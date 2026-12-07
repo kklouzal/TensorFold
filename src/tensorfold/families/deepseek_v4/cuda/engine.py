@@ -116,27 +116,34 @@ def prompt_room_bytes() -> int:
 
 # RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
 # startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
-# DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
-# Above five decoding streams, five draft at depth one and the rest decode ordinarily.
-DEFAULT_DRAFT_DEPTHS = (5, 4, 3, 2, 1)
+# DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted), the measured winner at ETP4, ETP2 and
+# ETP1 (8x V100, RotorQuant Q4, Avifenesh FT drafter; 2026-12-05, docs/recipes/deepseek-v41-v100.md "Drafting
+# through C8"): the verify depth of a vector of 1, 2, ... streams (its length is the verify bucket; more ready
+# streams decode ordinarily in the same turn), and the admitted widths from which rounds run ordinarily (steady, and
+# while a prompt fills long; ``LoadAdaptiveDraftDecoder``).
+DRAFT_DEPTHS = (5, 3, 3, 3, 2, 3, 3, 3)
+DRAFT_BYPASS_WIDTHS = (9, 2)
+# --dspark-fixed-depth calibration keeps its former bucket (the table 5,4,3,2,1: up to five streams per vector and
+# 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
+FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
+DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
+DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
+DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
 
 
 def _experiment_draft_depths():
-    """TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS="d1,d2,...": the depth of a vector of 1, 2, ... streams. Its
-    length is the verify bucket (more ready streams decode ordinarily in the same turn); each depth is 1..5."""
-    value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS")
+    """TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS="d1,d2,...": the depth of a vector of 1, 2, ... streams (1 to 16
+    depths, each 1..5), or None when unset."""
+    value = os.environ.get(DRAFT_DEPTHS_ENV)
     if value is None:
-        return DEFAULT_DRAFT_DEPTHS
+        return None
     parts = value.split(",")
     if not 1 <= len(parts) <= 16 or any(part not in ("1", "2", "3", "4", "5") for part in parts):
-        raise ValueError("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS must list 1 to 16 depths from 1 to 5, "
+        raise ValueError(f"{DRAFT_DEPTHS_ENV} must list 1 to 16 depths from 1 to 5, "
                          "comma-separated (the depth of a vector of 1, 2, ... streams)")
     return tuple(map(int, parts))
 
 
-DRAFT_DEPTHS = _experiment_draft_depths()
-DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
-MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -158,18 +165,24 @@ def _experiment_width(name):
     return int(value)
 
 
-def _experiment_draft_bypass_width():
-    """(steady, filling) admitted widths from which rounds run ordinarily, or None. The filling width (default: the
-    steady one) applies during a long fill (``LoadAdaptiveDraftDecoder.round``): drafted rounds then shrink the
-    prompt's share of each decode gap."""
-    width = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
-    filling = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH")
-    if width is None:
+def draft_schedule(fixed_depth: int | None):
+    """(depths, bypass): the DSpark verify depth table and the (steady, filling) admitted widths from which rounds
+    run ordinarily (None: the vector's excess streams decode ordinarily instead). Resolved once at startup from the
+    built-in values (``DRAFT_DEPTHS``/``DRAFT_BYPASS_WIDTHS``; ``FIXED_DEPTH_TABLE`` and no bypass under
+    ``fixed_depth``), each overridden by its experiment variable when set. An overridden steady width without a
+    filling one fills at the built-in filling width, or under ``fixed_depth`` at the steady width; a filling width
+    needs a steady one."""
+    depths, (steady, filling) = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTHS) if fixed_depth is None else (
+        FIXED_DEPTH_TABLE, (None, None))
+    depths = _experiment_draft_depths() or depths
+    steady = _experiment_width(DRAFT_BYPASS_WIDTH_ENV) or steady
+    filling = _experiment_width(DRAFT_FILL_BYPASS_WIDTH_ENV) or filling or steady
+    if steady is None:
         if filling is not None:
-            raise ValueError("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH requires "
-                             "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
-        return None
-    return width, width if filling is None else filling
+            raise ValueError(f"{DRAFT_FILL_BYPASS_WIDTH_ENV} requires {DRAFT_BYPASS_WIDTH_ENV} "
+                             "with --dspark-fixed-depth")
+        return depths, None
+    return depths, (steady, filling)
 
 
 def draft_blockers(s) -> tuple[str, ...]:
@@ -264,9 +277,12 @@ class DS41Engine:
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
-        draft_bypass_width = _experiment_draft_bypass_width() if rank == 0 else None
-        if draft_bypass_width is not None and (not serve or not rotorquant or draft_root is None):
+        if draft_root is not None:      # (DSpark implies RotorQuant Q4 serving: --kv-full-windows)
+            draft_depths, draft_bypass_width = draft_schedule(dspark_fixed_depth)
+        elif any(name in os.environ for name in (DRAFT_BYPASS_WIDTH_ENV, DRAFT_FILL_BYPASS_WIDTH_ENV)):
             raise ValueError("experimental DeepSeek DSpark draft bypass requires RotorQuant Q4 CUDA serving with DSpark")
+        else:
+            draft_depths, draft_bypass_width = (), None
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -289,7 +305,8 @@ class DS41Engine:
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
-                       kv_persist_max_bytes=kv_persist_max_bytes, draft_bypass_width=draft_bypass_width)
+                       kv_persist_max_bytes=kv_persist_max_bytes, draft_depths=draft_depths,
+                       draft_bypass_width=draft_bypass_width)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -308,7 +325,7 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, draft_bypass_width, startup):
+                    kv_persist_dir, kv_persist_max_bytes, draft_depths, draft_bypass_width, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -389,7 +406,7 @@ class DS41Engine:
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
-                        sum(depth * 6 ** i for i, depth in enumerate(DRAFT_DEPTHS))]
+                        sum(depth * 6 ** i for i, depth in enumerate(draft_depths))]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -660,9 +677,10 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_shapes = DRAFT_SHAPES
+            draft_shapes = tuple(enumerate(draft_depths, 1))
             if dspark_fixed_depth is not None:
-                width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (dspark_fixed_depth + 1))
+                rows = max(width * (depth + 1) for width, depth in draft_shapes)
+                width_limit = min(len(draft_shapes), rows // (dspark_fixed_depth + 1))
                 draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
             draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context),
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
@@ -845,8 +863,9 @@ class DS41Engine:
                 self.points, self.rerendered = message_points(token_id), rerendered_header(token_id)
                 if draft_bypass_width is not None:
                     self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
-                    print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
-                          f"{draft_bypass_width[0]} or higher ({draft_bypass_width[1]} while a prompt fills)", flush=True)
+                    print(f"[tensorfold] DeepSeek-V4.1 SM70: DSpark depths {','.join(map(str, draft_depths))}; "
+                          f"ordinary rounds at admitted width {draft_bypass_width[0]} or higher "
+                          f"({draft_bypass_width[1]} while a prompt fills)", flush=True)
                 else:
                     self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
         print(clock.line(), flush=True)

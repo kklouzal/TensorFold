@@ -75,7 +75,7 @@ For service tuning, see [configuration and flags](docs/fork-reference.md#configu
 ## Measured performance and tested hardware
 
 DeepSeek-V4.1 profile names below give the DSpark bypass width
-(`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH`): W*n* decodes ordinarily from
+(now built in; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH` overrides it): W*n* decodes ordinarily from
 *n* admitted requests and may draft below that. The W8 profile in the first table
 is therefore not the current deployment, which drafts through eight concurrent
 requests (bypass width 9; see [current configuration](#current-deepseek-v41-deployment)).
@@ -180,10 +180,14 @@ exactly, and the timing comparison found no established change.
 
 ### Current DeepSeek-V4.1 deployment
 
-The deployed V100 service (TP8/ETP4, RotorQuant Q4, 185 W per GPU) drafts through eight concurrent requests with
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=9`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=5,3,3,3,2,3,3,3` and
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=2`. These are experimental environment settings, not code
-defaults (the default depth table is `5,4,3,2,1` with no bypass width), so set them explicitly. The host also needs
+The deployed V100 service (TP8/ETP4, RotorQuant Q4, 185 W per GPU, `--draft-method dspark --mtp-drafts 5`)
+drafts through eight concurrent requests: depths `5,3,3,3,2,3,3,3`, bypass width 9, and fill bypass width 2. These
+are the code defaults for DSpark's stream-count schedule at every ETP degree, so production needs no environment
+settings for them; the startup log prints the effective values. They were measured at ETP4, ETP2 and ETP1 (see
+[Drafting through C8](docs/recipes/deepseek-v41-v100.md#drafting-through-c8-and-decode-overlap-2026-12-05)). The
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` and
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` variables remain optional per-value overrides for experiments.
+`--dspark-fixed-depth` calibration keeps its former bucket and runs without a bypass width. The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.
 

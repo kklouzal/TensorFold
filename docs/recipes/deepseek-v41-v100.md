@@ -1059,41 +1059,48 @@ with `--temperature 1.0 --top-p 0.95` to serve omitted-temperature requests
 with the reported coding-agent settings. Check the funded lane count and the
 deepest configured depth in `/v1/stats`.
 
-Draft streams verify in one vector of up to five streams. The depth follows
-the number of streams in the vector: 5 drafts for one stream, 4 for two, 3 for
-three, 2 for four and 1 for five, so a vector verifies about ten to twelve
-rows. The head's forward always computes five rows; the schedule spends them
-when few streams share a vector. `--mtp-drafts` accepts only the deepest
-value, 5. When more than five streams are decoding, five draft at depth 1 and
-the others decode in that turn's ordinary batch. Foreground streams take the
-vector first, then streams whose draft window is current. Each vector width
+Draft streams verify in one vector of up to eight streams. The depth follows
+the number of streams in the vector (the built-in table `5,3,3,3,2,3,3,3`): 5 drafts
+for one stream, 3 for two to four, 2 for five, and 3 for six to eight, so a vector
+verifies at most 32 rows. The head's forward always computes five rows; the schedule
+spends them when few streams share a vector. `--mtp-drafts` accepts only the deepest
+value, 5. From nine admitted requests (bypass width 9), and from two while a prompt
+fills long (fill bypass width 2), rounds run ordinarily; below that, foreground streams
+take the vector first, then streams whose draft window is current. Each vector width
 is captured at the context and at the 32,768-position index class below it
-(10 graphs at a 1M context). The full-window plan funds them before it sizes
-the KV pool. With fewer than five funded lanes the drafter is refused.
+(16 graphs at a 1M context). The full-window plan funds them before it sizes
+the KV pool. With fewer than eight funded lanes the drafter is refused. These values
+are the code defaults since 2026-12-07; the experiment variables below override each
+one. Rank 0's startup log prints the effective depths and widths.
 
 For fixed-depth calibration, replace `--mtp-drafts 5` with
 `--dspark-fixed-depth N` for `N` from 1 through 5. The verifier funds up to five
 streams per vector and limits the vector to 12 target rows, including one
-anchor per stream. Excess streams decode ordinarily in that turn. For the
+anchor per stream (the former default table `5,4,3,2,1`; the built-in stream-count
+values were not measured here, so fixed depth keeps that bucket and has no bypass
+width unless the experiment variables below set them). Excess streams decode ordinarily in that turn. For the
 D0 control, omit `--dspark-fixed-depth`, `--drafter`, and `--mtp-drafts` and
 use `--no-drafts`. The fixed-depth settings are experimental.
 
-The private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` setting (1–32)
-tests switching to ordinary scheduling at `N` admitted requests, counting
+The bypass width (built in: 9; the private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` override, 1–32)
+switches to ordinary scheduling at `N` admitted requests, counting
 prompt fills and decoding requests whose clients are still present. At the
 threshold it uses the ordinary prefill/decode scheduler, including graph
 run-ahead where eligible. Below the threshold it uses the configured DSpark
 depth policy. The drafter and its memory remain resident. Test runs can check
 `dspark.bypass_width`, `dspark.bypass_rounds` and
-`dspark.verify_rounds_by_active` in `/v1/stats`. The selector requires
-an explicit setting. See the [verified W8 profile](#verified-16-lane-w8-profile)
+`dspark.verify_rounds_by_active` in `/v1/stats`. See the [verified W8 profile](#verified-16-lane-w8-profile)
 for the measured width-eight configuration.
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N` (1–32, requires the bypass setting; default: the same
-width) sets the threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
+The fill bypass width (built in: 2; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N`, 1–32) sets the
+threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
 or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
 tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
-`dspark.fill_bypass_width`. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...` (1–16 entries, each 1–5; default
-`5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Every width's verify
+`dspark.fill_bypass_width`. The depth table (built in: `5,3,3,3,2,3,3,3`;
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...`, 1–16 entries, each 1–5) sets the verify depth for each vector
+width; its length is the verify bucket. Each variable overrides only its own value and is read once at startup.
+Under `--dspark-fixed-depth`, which has no built-in bypass, the fill width requires the bypass setting and defaults
+to the same width. Reproducing a run from before these defaults (table `5,4,3,2,1`, no bypass) needs the depth
+variable; bypass and fill widths of 32 come nearest to no bypass. Every width's verify
 graph captures into one shared memory pool, at the context and at the 32,768-position index class when the
 context is larger. The verify-capture allowance, which the KV pool funds, is 32 MiB per width, 24 MiB per width for
 the 32,768 class, 9 MiB per row of the widest frame (width x (depth + 1)), and 264 MiB of headroom for cold

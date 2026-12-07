@@ -522,7 +522,8 @@ class Layer:
     comp_shifts: tuple = ()        # ratio 2: ds41_gate.fp16_shift of (comp_wkv, comp_wgate) (tensor-core prompt rows)
     comp_norm: object = None
     idx_wq_b: object = None        # [512, 1280]
-    idx_proj: object = None        # [4, 5120]
+    idx_proj: object = None        # [4, 5120]: this rank's rows of idx_proj_all
+    idx_proj_all: object = None    # [32, 5120]: every rank's heads (sequence-parallel prompt rows, Target._prompt_rows)
     idx_wk: object = None          # [128, 512]
     idx_k_norm: object = None
     gate: object = None            # [384, 5120] BF16 when exact, else FP32 (Loader.fp32_coefficients)
@@ -644,7 +645,10 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
             ly.idx_k_norm = L.floating(p + "indexer.k_norm.weight", f32)
         if ly.has_indexer:
             ly.idx_wq_b = L.column(p + "indexer.attn_q_b.weight")
-            ly.idx_proj = L.column(p + "indexer.proj.weight")
+            # Loader.column's rows, as a view of the whole projection (+28 x 5120 FP16 per indexer layer)
+            ly.idx_proj_all = L.dense(p + "indexer.proj.weight")
+            heads = ly.idx_proj_all.shape[0] // TP
+            ly.idx_proj = ly.idx_proj_all[L.t * heads:(L.t + 1) * heads]
         ly.gate = L.fp32_coefficients(p + "ffn_gate_inp.weight")
         ly.gate_shift = fp16_shift(ly.gate)
         ly.gate_bias = L.floating(p + "exp_probs_b.bias", f32)

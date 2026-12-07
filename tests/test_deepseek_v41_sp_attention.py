@@ -1,0 +1,208 @@
+"""Sequence-parallel prompt attention (Target._prompt_rows): every rank projects only its own rows and gathers the
+projections. The tensors each attention consumer receives must equal the former path's (all rows gathered first,
+every projection on every row). Eight ranks run as threads over a barrier all-gather through the real
+Collectives.gather_rows (short last shard included); operands are small integers, so every product and sum is exact
+and the comparison is bitwise whatever the CPU kernels' summation order."""
+
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+WORLD = 8
+HIDDEN, Q_LORA, KV, LATENT, HEADS = 64, 32, 16, 16, 4
+
+
+class _World:
+    """In-process all-gather of eight rank threads (each rank's send in rank order)."""
+
+    def __init__(self):
+        self.slots = [None] * WORLD
+        self.barrier = threading.Barrier(WORLD)
+
+    def rank(self, r):
+        world = self
+
+        class Rank:
+            def all_gather(self, send, recv):
+                world.slots[r] = send.clone()
+                world.barrier.wait()
+                recv.copy_(torch.cat(world.slots).view_as(recv))
+                world.barrier.wait()
+
+        return Rank()
+
+
+def _ints(generator, *shape, low=-2, high=3):
+    return torch.randint(low, high, shape, generator=generator).half()
+
+
+def _layer(kind, g):
+    ratio, owns_kv, has_indexer = {"window": (0, False, False), "compressed": (1, False, False),
+                                   "indexer": (1, False, True), "source1": (1, True, True),
+                                   "source2": (2, True, True)}[kind]
+    wq, wkv = _ints(g, Q_LORA, HIDDEN), _ints(g, KV, HIDDEN)
+    ly = SimpleNamespace(index=5, ratio=ratio, owns_kv=owns_kv, has_indexer=has_indexer, source=2,
+                         qa_kv=lambda x: [(x.float() @ wq.float().t()).half(), (x.float() @ wkv.float().t()).half()],
+                         q_norm=torch.rand(Q_LORA, generator=g) + 0.5, kv_norm=torch.rand(KV, generator=g) + 0.5,
+                         wq_b=_ints(g, 512, Q_LORA, low=-1, high=2), wo_a=_ints(g, 8, 512, low=-1, high=2),
+                         wo_b=_ints(g, HIDDEN, 8, low=-1, high=2), sink=None)
+    if has_indexer:
+        ly.idx_proj_all = _ints(g, WORLD * HEADS, HIDDEN)
+        ly.idx_wq_b = _ints(g, 128, Q_LORA, low=-1, high=2)
+    if owns_kv:
+        ly.comp_wkv, ly.comp_wgate = _ints(g, LATENT, HIDDEN), _ints(g, LATENT, HIDDEN)
+        ly.comp_shifts = (0, 0)
+        ly.comp_norm = torch.rand(LATENT, generator=g) + 0.5
+        ly.idx_wk = _ints(g, 128, LATENT, low=-1, high=2)
+        ly.idx_k_norm = torch.ones(128)
+    return ly
+
+
+def _patch_kernels(monkeypatch, seen):
+    """Pass-through stand-ins for the GPU kernels around the projections; each records what it receives."""
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq
+
+    local = threading.local()
+    seen.local = local
+
+    def record(name, value):
+        local.log.setdefault(name, []).append(value.clone())
+
+    def rope(x, positions, table, *, group=None, decode_ring=None, inverse=False, fp4=False, out=None, **_):
+        if not inverse and not fp4:
+            record("window", x)
+        return x
+
+    def select(query, weights, *_, **__):
+        record("head", weights)
+        return torch.zeros(query.shape[0], 1, dtype=torch.int32)
+
+    monkeypatch.setattr(rope_qdq, "rope_qdq", rope)
+    monkeypatch.setattr(quant_rope, "apply_rope", lambda x, *_, **__: x)
+    monkeypatch.setattr(mu_packed, "insert_rows", lambda *_, **__: None)
+    monkeypatch.setattr(mu_packed, "insert_ring", lambda *_, **__: None)
+    monkeypatch.setattr(mu_packed, "select_positions", select)
+    return record
+
+
+def _owner(ly, rank, record, collectives):
+    from tensorfold.families.deepseek_v4.cuda import target
+
+    class C2:
+        def __call__(self, values, scores, *_, **__):
+            record("c2", torch.cat([values, scores], dim=1))
+            return values[:, :LATENT].half(), None
+
+        def commit_all(self, *_):
+            pass
+
+    t = object.__new__(target.Target)
+    t.g = SimpleNamespace(eps=1e-20, candidate_source=-1, candidate_block=0, candidate_blocks=0)
+    t.w = SimpleNamespace(rank=rank)
+    t.c = collectives
+    t.c2 = {ly.index: C2()}
+    t.pool = SimpleNamespace(rings={ly.index: None}, cache=None, layout=None)
+    t.rotor_cache = None
+    t.index_context = 4096
+
+    def linear(x, weight):
+        if weight is ly.wq_b:
+            record("qr", x)
+        elif weight is getattr(ly, "idx_wk", None):
+            record("latent", x)
+        return target.Target._linear(x, weight)
+
+    t._linear = linear
+    t._attend = lambda query, *_, **__: query / 512      # keeps the output projections finite in FP16
+    return t
+
+
+def _step(tokens):
+    from tensorfold.families.deepseek_v4.cuda import target
+
+    return target.Step(ids=torch.zeros(tokens, dtype=torch.int64), positions=torch.arange(tokens),
+                       valid=torch.ones(tokens, dtype=torch.bool), token_req=torch.zeros(tokens, dtype=torch.int32),
+                       qsl=torch.tensor([0, tokens], dtype=torch.int32), qsl_cpu=[0, tokens], num_reqs=1,
+                       req_slot=torch.zeros(1, dtype=torch.int32), block_table=torch.zeros(1, 1, dtype=torch.int32),
+                       prefill=[(0, 0, tokens, tokens - 1)], decode_index=None)
+
+
+@pytest.mark.parametrize("tokens", (1024, 1025))
+@pytest.mark.parametrize("kind", ("window", "compressed", "indexer", "source1", "source2"))
+def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(monkeypatch, kind, tokens):
+    from tensorfold.families.deepseek_v4.cuda import target
+    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+
+    g = torch.Generator().manual_seed(11)
+    ly = _layer(kind, g)
+    x = _ints(g, tokens, HIDDEN)
+    step = _step(tokens)
+    seen = SimpleNamespace()
+    record = _patch_kernels(monkeypatch, seen)
+
+    def reference(rank):
+        """The former path: all rows on every rank, this rank's 4 indexer heads."""
+        if ly.has_indexer:
+            ly.idx_proj = ly.idx_proj_all[rank * HEADS:(rank + 1) * HEADS]
+        seen.local.log = {}
+        sums = SimpleNamespace(sum=lambda partial: partial.clone(), world=SimpleNamespace(all_gather=None))
+        out = target.Target.attention(_owner(ly, rank, record, sums), ly, x, step, "table", {"topk": "previous"})
+        return seen.local.log, out
+
+    world = _World()
+    results, errors = [None] * WORLD, []
+
+    def sequence_parallel(rank):
+        try:
+            seen.local.log = {}
+            shard = target.Shard.of(tokens, rank, WORLD)
+            c = object.__new__(Collectives)
+            c.world = world.rank(rank)
+            c.scatter_sum = lambda padded, sh: padded[sh.first:sh.first + sh.rows].clone()
+            owner = _owner(ly, rank, record, c)
+            out = target.Target.attention(owner, ly, shard.take(x), step, "table", {"topk": "previous"}, shard)
+            results[rank] = shard, seen.local.log, out
+        except BaseException as error:      # the other ranks then time out at the barrier
+            errors.append(error)
+            world.barrier.abort()
+
+    if ly.has_indexer:
+        ly.idx_proj = ly.idx_proj_all[:HEADS]      # the rank's view; _prompt_rows reads its row count only
+    threads = [threading.Thread(target=sequence_parallel, args=(r,)) for r in range(WORLD)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors, errors
+    expected_consumers = {"qr", "window"} | ({"head"} if ly.has_indexer else set()) | (
+        {"latent"} if ly.owns_kv else set()) | ({"c2"} if ly.owns_kv and ly.ratio == 2 else set())
+    for rank, (shard, log, out) in enumerate(results):
+        want, want_out = reference(rank)
+        assert set(log) == set(want) == expected_consumers
+        for name in want:
+            (got,), (wanted,) = log[name], want[name]
+            assert got.dtype == wanted.dtype and torch.equal(got, wanted), f"{kind} rank {rank}: {name} differs"
+        assert torch.equal(out, shard.take(want_out).float()), f"{kind} rank {rank}: output rows differ"
+
+
+def test_shard_fp32_compressor_takes_the_whole_forwards_band(monkeypatch):
+    """The ratio-2 compressor's shard rows (122..1024 at >= SP_MIN tokens) would fall in ds41_gate.rows' band
+    (<= ROWS_MAX) by their own count; with the forward's row count they take tensor_rows, the full rows' path whose
+    rows are independent of M, so the gathered values and scores are the full path's bits."""
+    from tensorfold.cuda.sm70 import ds41_gate
+    from tensorfold.families.deepseek_v4.cuda import target
+
+    calls = []
+    monkeypatch.setattr(ds41_gate, "rows_admit", lambda x, w: 1 <= x.shape[0] <= ds41_gate.ROWS_MAX)
+    monkeypatch.setattr(ds41_gate, "tensor_admit", lambda x, w, shifts: True)
+    monkeypatch.setattr(ds41_gate, "rows", lambda x, w: calls.append("rows") or [None] * len(w))
+    monkeypatch.setattr(ds41_gate, "tensor_rows", lambda x, w, shifts: calls.append("tensor") or [None] * len(w))
+    weight = torch.zeros(64, 512, dtype=torch.bfloat16)
+    rows = torch.zeros(122, 512, dtype=torch.float16)
+    target.Target._fp32_linear(rows, weight, weight, shifts=(0, 0))
+    target.Target._fp32_linear(rows, weight, weight, shifts=(0, 0), tokens=1025)
+    target.Target._fp32_linear(rows[:100], weight, weight, shifts=(0, 0), tokens=200)
+    assert calls == ["rows", "tensor", "rows"]
