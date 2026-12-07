@@ -10,6 +10,8 @@ and 32 lanes. The held-out RotorQuant quality comparison returned seven
 equivalent and five inconclusive results. These checks cover that 128K
 configuration. The later W8 profile has its own source and workload below.
 
+Host settings: set `vm.compaction_proactiveness = 0` and `kernel.numa_balancing = 0` before you start the server. About 210 GB of pinned host memory (the Engram table and the host prefix tier) otherwise makes compaction and NUMA balancing thrash. See [Required host settings](../../README.md#required-host-settings-for-deepseek-v41-on-v100).
+
 ## Verified 16-lane W8 profile
 
 The verified deployment used source `0a1888de` in image `67b43e682057` on
