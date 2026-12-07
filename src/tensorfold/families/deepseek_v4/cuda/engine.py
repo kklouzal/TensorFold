@@ -66,7 +66,7 @@ T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
-RESERVE = 3 << 30          # bytes left free per rank for prompt transients, after the KV pool
+RESERVE = 9 << 28          # bytes left free per rank for prompt transients, after the KV pool (2.25 GiB)
 H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
@@ -114,8 +114,11 @@ def prompt_room_bytes() -> int:
     return int(torch.cuda.mem_get_info()[0]) + cached
 
 
-# RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
-# startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
+# RESERVE is 2.25 GiB (was 3 GiB, sized 2026-11-29 / 12-05 when prompt transients peaked near 2.5-2.9 GiB). Measured
+# 2026-12-07 on 8x V100 (worst case: two cold 1.04M-token prompts or one, two 65K decoding sessions, 4-image vision,
+# prefix resume, 131K teacher-forced score; per-GPU free memory is a low watermark: no runtime empty_cache):
+# transients 1.44-1.89 GiB at ETP4 over four runs, 1.86 GiB at ETP2, 1.76 GiB at ETP1, while startup leaves
+# 0.4-0.55 GiB above the reserve unnamed; at 2.25 GiB the worst observed run keeps >= 512 MiB free on every GPU.
 # DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted), the measured winner at ETP4, ETP2 and
 # ETP1 (8x V100, RotorQuant Q4, Avifenesh FT drafter; 2026-12-05, docs/recipes/deepseek-v41-v100.md "Drafting
 # through C8"): the verify depth of a vector of 1, 2, ... streams (its length is the verify bucket; more ready
