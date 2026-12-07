@@ -5,6 +5,14 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 DSpark drafting defaults are the deployed settings.** `--draft-method dspark` (the stream-count
+  schedule, `--mtp-drafts 5` or omitted) now drafts through eight concurrent requests by default at every ETP
+  degree: depths `5,3,3,3,2,3,3,3`, ordinary rounds from 9 admitted requests, and from 2 while a prompt fills long.
+  Production no longer needs `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS`, `..._DRAFT_BYPASS_WIDTH` or
+  `..._DRAFT_FILL_BYPASS_WIDTH`. Each one is now an optional override of its own value, read once at startup. Setting
+  them to those values behaves exactly as the defaults do. Rank 0's startup line prints the effective depths and
+  widths. `--dspark-fixed-depth` keeps its former bucket (table `5,4,3,2,1`) and runs without a bypass width.
+  See [the recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
 - **CUDA small all-gathers no longer hang forever on a missing peer.** A small-gather or row all-reduce wait
   (`TF_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
   which rank it awaited and fails the device context (as a device assert), so the cohort fails instead of hanging.

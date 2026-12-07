@@ -85,3 +85,82 @@ def test_dspark_admits_lower_target_etp(config, etp):
     model, draft = config
     args = cli.build_parser().parse_args([*command(model, draft), "--expert-tensor-parallel-size", str(etp)])
     cli._check_serve_options(args, families.detect(model), model)
+
+
+PRODUCTION_DRAFT_ENV = {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "9",
+                        "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS": "5,3,3,3,2,3,3,3",
+                        "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH": "2"}
+
+
+def startup_options(config, monkeypatch, tmp_path, env, *flags):
+    """The options DS41Engine resolves at startup (its rank-local ``_initialize`` arguments) from a production-style
+    DSpark command line plus ``flags``, under exactly the draft experiment variables ``env``."""
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    model, _ = config
+    for name in PRODUCTION_DRAFT_ENV:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    args = cli.build_parser().parse_args([
+        "serve", str(model), "--backend", "cuda", "--tp", "8", "--master", "127.0.0.1",
+        "--kv-dtype", deepseek_v4.ROTOR_KV_DTYPE, "--parallel", "16", "--kv-full-windows", "1", "--context", "1048576",
+        "--prefix-host-bytes", "137438953472", "--prefix-pin-ttl", "300", "--prefix-pin-slots", "16",
+        "--expert-balance-state", str(tmp_path / "expert-balance.json"), "--vision", *flags])
+    cli._check_serve_options(args, families.detect(model), model)
+    captured = []
+    monkeypatch.setattr(DS41Engine, "_initialize", lambda self, path, **options: captured.append(options))
+    depth = {"mtp_drafts": args.mtp_drafts, "dspark_fixed_depth": args.dspark_fixed_depth}
+    deepseek_v4.cuda_engine(model, drafter=args.drafter, draft_method=args.draft_method, tp=8, rank=0,
+                            context=args.context, parallel=args.parallel, kv_full_windows=args.kv_full_windows,
+                            kv_dtype=args.kv_dtype, expert_tensor_parallel_size=args.expert_tensor_parallel_size,
+                            expert_balance_state=args.expert_balance_state, prefix_host_bytes=args.prefix_host_bytes,
+                            prefix_pin_ttl=args.prefix_pin_ttl, prefix_pin_slots=args.prefix_pin_slots,
+                            **depth, **cli._vision_options(args))
+    (options,) = captured
+    del options["startup"]          # a fresh resource owner per construction
+    return options
+
+
+@pytest.mark.parametrize("etp", ["4", "2", "1"])
+def test_dspark_drafting_defaults_are_the_production_experiment_settings(config, monkeypatch, tmp_path, etp):
+    flags = ("--draft-method", "dspark", "--drafter", str(config[1]), "--mtp-drafts", "5",
+             "--expert-tensor-parallel-size", etp)
+    built_in = startup_options(config, monkeypatch, tmp_path, {}, *flags)
+    production = startup_options(config, monkeypatch, tmp_path, PRODUCTION_DRAFT_ENV, *flags)
+    assert built_in == production
+    assert built_in["draft_depths"] == (5, 3, 3, 3, 2, 3, 3, 3) and built_in["draft_bypass_width"] == (9, 2)
+
+
+def test_dspark_drafting_experiment_variables_override_each_default(config, monkeypatch, tmp_path):
+    flags = ("--draft-method", "dspark", "--drafter", str(config[1]), "--mtp-drafts", "5")
+    resolved = lambda env, *more: (lambda o: (o["draft_depths"], o["draft_bypass_width"]))(
+        startup_options(config, monkeypatch, tmp_path, env, *flags, *more))
+    assert resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS": "5,3,3,3,2",
+                     "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "6",
+                     "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH": "3"}) == ((5, 3, 3, 3, 2), (6, 3))
+    assert resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "4"}) == ((5, 3, 3, 3, 2, 3, 3, 3), (4, 2))
+    assert resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH": "1"}) == ((5, 3, 3, 3, 2, 3, 3, 3), (9, 1))
+    with pytest.raises(ValueError, match="DRAFT_DEPTHS must list 1 to 16 depths"):
+        resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS": "5,6"})
+
+
+def test_fixed_depth_calibration_keeps_its_former_bucket_without_a_bypass(config, monkeypatch, tmp_path):
+    flags = ("--draft-method", "dspark", "--drafter", str(config[1]), "--dspark-fixed-depth", "2")
+    options = startup_options(config, monkeypatch, tmp_path, {}, *flags)
+    assert options["draft_depths"] == (5, 4, 3, 2, 1) and options["draft_bypass_width"] is None
+    options = startup_options(config, monkeypatch, tmp_path, PRODUCTION_DRAFT_ENV, *flags)
+    assert options["draft_depths"] == (5, 3, 3, 3, 2, 3, 3, 3) and options["draft_bypass_width"] == (9, 2)
+    options = startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "6"},
+                              *flags)
+    assert options["draft_bypass_width"] == (6, 6)
+    with pytest.raises(ValueError, match="FILL_BYPASS_WIDTH requires"):
+        startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH": "2"},
+                        *flags)
+
+
+def test_ordinary_deepseek_has_no_draft_schedule_and_refuses_a_bypass(config, monkeypatch, tmp_path):
+    options = startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS": "5,4"})
+    assert options["draft_depths"] == () and options["draft_bypass_width"] is None
+    with pytest.raises(ValueError, match="draft bypass requires RotorQuant Q4 CUDA serving with DSpark"):
+        startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "9"})
