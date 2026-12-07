@@ -35,6 +35,27 @@ as its oracle): `_best` (busy, principal, resident-window filters), DeepSeek `pr
 (state at length, exact and demoted ends, `next` extension), Gemma's aligned boundary, and the three host tiers'
 `best` (exact ends for exact repeats on Gemma; for continuations on DeepSeek; `MIN_GAIN` against the VRAM reach).
 
+### Compact token ids and garbage-collection pauses (2026-12-07)
+
+DeepSeek-V4.1 holds every retained token sequence compact: kept points, host-tier points and host row extents are
+`array('i')` (`prefix_index.compact`), cut from the request's compact prompt (`PromptHash.ids`, built from the
+engine's validation copy on the submitting thread; an image prompt is converted at admission, after its re-keying).
+An extent shares its longest point's array instead of copying it, and the KV image's `ids.bin` is read back into
+arrays. The index compares compact points with list prompts by value through their int32 views. Before, these were
+Python lists: production rank 0 (~1,100 host points, ~330 extents, up to 96 kept points) held ~200M list pointers,
+and CPython walks every element of a tracked list in each collection that reaches it: rank 0 logged full collections
+of 1.5-2.2 s and young ones of 0.2-1.2 s, each stalling every stream (the decode stall budget is p99 <= 200 ms).
+Every serving rank also collects once and freezes its startup heap (`gc.freeze`) before serving.
+
+CPU reproduction (`tools/bench_prefix_gc.py`: a restored 16 GiB/rank tier of 495 entries / 330 extents / 1,102 points
+through `kv_persist` and `HostTier.load`, then 120 turns of 24 conversations of up to 600K tokens through the
+`PrefixOwner`; CPython 3.15.2 in the serving image): full collection 1.19 s -> 89 ms (18 ms with the startup freeze),
+young collections during serving max 376 -> 48 ms, list pointers held by the prefix cache 134.6M -> 2.3M (the index's
+eight recent prompts); per request, `keep_before`+`keep_end` median 64 -> 20 ms and `keep_reply` 8.6 -> 1.8 ms for
+prompts >= 200K tokens (slices and comparisons are `memcpy`/`memcmp`), `place` 4.8 -> 3.1 ms, and the
+submitting thread's prompt preparation +0.3-0.4 ms (one int32 copy); the restore's `HostTier.load` + keying 3.9 ->
+0.24 s.
+
 ## Value scoring
 
 Each distinct point key is a node with a reuse count, last use and `refs` (forks copied from it). A kept point's
