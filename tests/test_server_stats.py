@@ -440,7 +440,7 @@ class Timed:
                 "queue_s": 0.25}
 
 
-def test_the_reply_block_v2_names_the_request_and_times_it_from_arrival(tmp_path, capsys):
+def test_the_reply_block_names_the_request_and_times_it_from_arrival(tmp_path, capsys):
     app = app_for(tmp_path)
     app.engine = Timed(tokens=4)
     prepare = app.prepare
@@ -458,7 +458,7 @@ def test_the_reply_block_v2_names_the_request_and_times_it_from_arrival(tmp_path
                             {"messages": HI, "max_tokens": 8, "stream": True,
                              "stream_options": {"include_usage": True}})[2]
     assert status == 200 and headers["x-request-id"] == block["request_id"] == "harness-turn-7"
-    assert block["stats_version"] == 2 and block["prepare_s"] >= 0.1
+    assert block["stats_version"] == 3 and block["prepare_s"] >= 0.1
     assert block["ttft_s"] >= block["prepare_s"]                     # from arrival, preparation included (F4)
     assert block["queue_s"] >= 0.25                                   # the engine's queue, plus any turn wait
     assert block["decode_tps"] == round(3 / 0.5, 2)                   # tokens after the first over decode_s
@@ -852,11 +852,11 @@ def test_repeated_lane_yields_sum_decode_segments_and_preserve_prior_counters(mo
     from tensorfold.cuda import scheduler as scheduling
     from tensorfold.cuda.streams import Stream
 
-    clock = [102.0]
+    clock = [102.0]                          # decode segments run from each one's first token taken (first_taken)
     monkeypatch.setattr(scheduling.time, "perf_counter", lambda: clock[0])
-    prior = Stream([1], 8, started=90.0, finished=91.0, queue_s=0.125, prefill_s=0.125,
+    prior = Stream([1], 8, first_taken=90.0, finished=91.0, queue_s=0.125, prefill_s=0.125,
                    rounds=1, drafted=2, accepted=1, min_rows=2)
-    first = Stream([1], 8, background=True, out=[2], started=100.0, queue_s=0.25, prefill_s=0.25,
+    first = Stream([1], 8, background=True, out=[2], first_taken=100.0, queue_s=0.25, prefill_s=0.25,
                    rounds=2, drafted=3, accepted=1, min_rows=3, carry=prior.stats())
 
     class Decoder:
@@ -888,7 +888,7 @@ def test_repeated_lane_yields_sum_decode_segments_and_preserve_prior_counters(mo
 
     second = yield_lane()
     assert second.carry["decode_s"] == 3.0 and second.carry["queue_s"] == 0.375
-    second.started, second.queue_s, second.prefill_s = 103.0, 0.5, 0.375
+    second.first_taken, second.queue_s, second.prefill_s = 103.0, 0.5, 0.375
     second.take([2, 3])                         # replay the owed token, then write a fresh one
     second.rounds, second.drafted, second.accepted, second.min_rows = 3, 4, 2, 4
     decoder.streams[second.sid] = second
@@ -896,7 +896,7 @@ def test_repeated_lane_yields_sum_decode_segments_and_preserve_prior_counters(mo
     clock[0] = 106.0
     third = yield_lane()
     assert third.carry["decode_s"] == 6.0 and third.carry["queue_s"] == 0.875
-    third.started, third.finished, third.queue_s, third.prefill_s = 108.0, 112.0, 0.125, 0.5
+    third.first_taken, third.finished, third.queue_s, third.prefill_s = 108.0, 112.0, 0.125, 0.5
     third.rounds, third.drafted, third.accepted, third.min_rows = 4, 6, 4, 5
     combined = third.stats()
     assert {key: combined[key] for key in ("decode_s", "queue_s", "prefill_s", "rounds", "drafted", "accepted",
@@ -970,7 +970,8 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     reading = Decoder().usage()                 # DeepSeek-V4.1's shared-pool token figures (``Decoder.usage``)
     reading["kv"].update(pool_tokens=100, reserved_tokens=40, context_tokens=30, prefix_cache_tokens=20,
                          free_tokens=40, available_tokens=60, max_request_tokens=60,
-                         memory={"graph_measured_bytes": 1, "draft_graph_measured_bytes": 2, "startup_spare_bytes": 3,
+                         memory={"graph_measured_bytes": 1, "draft_graph_measured_bytes": 2,
+                                 "draft_graph_recapture_bytes": 5, "startup_spare_bytes": 3,
                                  "device_free_min_bytes": 4})
     deepseek.engine.scheduler.decoder.usage = lambda: reading
     deepseek_stats = stats.snapshot(deepseek)

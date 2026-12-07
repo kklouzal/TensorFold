@@ -43,8 +43,10 @@ class Health:
         self.live = counters.live
 
     @contextmanager
-    def running(self, prompt: int, out: list[int], arrived: float | None = None):
-        """Count a request as running while its ``generate`` runs, then fold its reply and ``stats`` into the totals."""
+    def running(self, prompt: int, out: list[int], arrived: float | None = None,
+                delivery: "Delivery | None" = None):
+        """Count a request as running while its ``generate`` runs, then fold its reply and ``stats`` into the totals;
+        with ``delivery`` (the HTTP owner's), the request stays running until that owner settles how it ended."""
 
         request = Request(prompt, out, arrived)
         with self.lock:
@@ -58,10 +60,30 @@ class Health:
             request.outcome = "error"
             raise
         finally:
-            fold = _fold(request)
-            with self.lock:
-                self.live.discard(request)
-                self.counters.add_locked(**fold)
+            if delivery is None:
+                self._settle(request, request.outcome == "abort")
+            else:
+                delivery.hold(request)
+
+    def _settle(self, request: Request, disconnected: bool) -> None:
+        fold = _fold(request)
+        with self.lock:
+            self.live.discard(request)
+            self.counters.add_locked(**fold, disconnected=disconnected)
+
+    @contextmanager
+    def delivering(self):
+        """The HTTP owner's scope of one generation request: the reply the app made is counted when the owner has
+        written it (``Delivery``). A request that never ran folds nothing."""
+
+        delivery = Delivery(self)
+        try:
+            yield delivery
+        except BaseException as error:
+            delivery.failed(error)
+            raise
+        finally:
+            delivery.settle()
 
     def snapshot(self, app) -> dict[str, Any]:
         """The counters now: finished totals, live replies' tokens so far, and a concurrent engine's streams."""
@@ -87,6 +109,44 @@ class Health:
         return body
 
 
+class Delivery:
+    """How one request ended, settled by its HTTP owner after its reply was written: an engine success whose final
+    write the client cut is ``abort`` (the client left), a failure after the reply was made is ``error``, and a
+    drain-deadline abort is ``abort`` but no client disconnection. Folds once."""
+
+    def __init__(self, health: Health) -> None:
+        self.health = health
+        self.request: Request | None = None
+        self.disconnected: bool | None = None
+        self.settled = False
+
+    def hold(self, request: Request) -> None:
+        """``running`` ended: the request stays live (its tokens counted) until ``settle``."""
+
+        self.request = request
+
+    def left(self, *, client: bool) -> None:
+        """The reply did not reach its client: it left (``client``), or the server's drain deadline ended it."""
+
+        if self.request is not None:
+            self.request.outcome = "abort"
+            self.disconnected = client
+
+    def failed(self, error: BaseException) -> None:
+        """The request failed after ``running`` ended (its reply bookkeeping, or writing it)."""
+
+        if self.request is not None and self.request.outcome not in ("abort", "error"):
+            self.request.outcome = "abort" if isinstance(error, RequestCancelled) else "error"
+
+    def settle(self) -> None:
+        if self.settled or self.request is None:
+            return
+        self.settled = True
+        request = self.request
+        disconnected = request.outcome == "abort" if self.disconnected is None else self.disconnected
+        self.health._settle(request, disconnected and request.outcome == "abort")
+
+
 def _fold(request: Request) -> dict[str, Any]:
     """A finished request's fields for ``Metrics.add_locked``: the engine's own decode time when it reports one (the
     figure /health sums), else first token to end."""
@@ -101,7 +161,8 @@ def _fold(request: Request) -> dict[str, Any]:
             "latency": max(0.0, ended - request.started),
             "ttft": (request.first - request.started) if request.first is not None else None,
             "decode": None if decode is None else max(0.0, decode), "queue": _seconds(stats, "queue_s"),
-            "prefill": _seconds(stats, "prefill_s"), "outcome": request.outcome}
+            "prefill": _seconds(stats, "prefill_s"), "prepare": _seconds(stats, "prepare_s"),
+            "outcome": request.outcome}
 
 
 def of(app) -> Health:
@@ -124,4 +185,4 @@ def _seconds(stats: dict[str, Any], key: str) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-__all__ = ["Health", "Request", "of"]
+__all__ = ["Delivery", "Health", "Request", "of"]

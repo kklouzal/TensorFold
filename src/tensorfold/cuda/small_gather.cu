@@ -42,10 +42,21 @@
 // that is observed hardware behaviour, not a documented CUDA guarantee. More
 // than two concurrently spinning communicators per device are unsupported (as
 // for NCCL kernels on concurrent streams).
+//
+// Bounded waits: a wait ends when its line or flag arrives, when the host sets
+// the communicator's abort flag (SmallGather::abort, before an aborting close:
+// outputs undefined), or after kSpinLimitNs without arrival. A peer that died
+// or fell out of step otherwise leaves the waiting kernel spinning forever while
+// its host thread may be blocked on the device. Past the limit the waiting
+// thread prints its rank, the source it awaited and the generation, then traps:
+// the context fails at the host's next synchronization (as a device assert), so
+// every rank still waiting fails the same way instead of hanging. The checks run
+// every 1024 spins of a wait that has not ended, never on an arrived line.
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 
 #include <cstdint>
+#include <cstdio>
 
 #include "small_gather_launch.h"
 
@@ -66,6 +77,35 @@ __device__ __forceinline__ uint4 load_line(const uint4* address) {
                : "l"(address)
                : "memory");
   return value;
+}
+
+// One hour: the longest a rank may be missing from a startup phase (comm.ready), which legitimately skews
+// the ranks' arrival at a collective by minutes (per-rank KV restore took 87-143 s on 8x V100, 2026-12-07).
+constexpr unsigned long long kSpinLimitNs = 3600ull * 1000000000ull;
+
+__device__ __forceinline__ unsigned long long global_ns() {
+  unsigned long long now;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+  return now;
+}
+
+// Out of line and noreturn: the spin loops keep their registers (no state is preserved across the call) and
+// only the expired path touches the printf frame.
+__device__ __noinline__ __attribute__((noreturn)) void spin_expired(int rank, int source, uint32_t generation) {
+  printf("[tensorfold] small gather: rank %d waited over %llu s for rank %d (generation %u); a peer is gone or "
+         "the ranks are out of step\n", rank, kSpinLimitNs / 1000000000ull, source, generation);
+  __trap();
+}
+
+// Every 1024 spins of one wait: false once the host set the abort flag; the first check starts the wait's
+// clock (`since`, 0 before it), and a wait past kSpinLimitNs traps (header).
+__device__ __forceinline__ bool keep_spinning(const volatile int* abort, unsigned long long& since, int rank,
+                                              int source, uint32_t generation) {
+  if (*abort) return false;
+  const unsigned long long now = global_ns();
+  if (since == 0ull) since = now;
+  else if (now - since > kSpinLimitNs) spin_expired(rank, source, generation);
+  return true;
 }
 
 __device__ __forceinline__ uint2 read_payload(const unsigned char* p, long long remaining) {
@@ -117,8 +157,9 @@ __global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
          index += stride) {
       uint4* local = p.mailbox[p.rank] + slot_base + index;
       uint4 value = load_line(local);
+      unsigned long long since = 0ull;
       for (uint32_t spins = 1; value.y != generation || value.w != generation; ++spins) {
-        if ((spins & 1023u) == 0u && *p.abort) {
+        if ((spins & 1023u) == 0u && !keep_spinning(p.abort, since, p.rank, source, generation)) {
           aborted = true;
           break;
         }
@@ -159,10 +200,11 @@ __global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
 // ReduceParams (small_gather_launch.h) carries the routes above.
 
 __device__ __forceinline__ bool wait_line(const uint4* address, uint32_t generation, const volatile int* abort,
-                                          uint4& value) {
+                                          uint4& value, int rank, int source) {
   value = load_line(address);
+  unsigned long long since = 0ull;
   for (uint32_t spins = 1; value.y != generation || value.w != generation; ++spins) {
-    if ((spins & 1023u) == 0u && *abort) return false;
+    if ((spins & 1023u) == 0u && !keep_spinning(abort, since, rank, source, generation)) return false;
     value = load_line(address);
   }
   return true;
@@ -209,7 +251,7 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
       const long long slot = (parity_base + source) * p.capacity;
       uint4* local = p.mailbox[p.rank] + slot + L + o * L + i;
       uint4 value;
-      if (!wait_line(local, generation, p.abort, value)) { aborted = true; break; }
+      if (!wait_line(local, generation, p.abort, value, p.rank, source)) { aborted = true; break; }
       store_line(p.mailbox[destination] + slot + i, value);
       store_line(local, make_uint4(0u, 0u, 0u, 0u));
     }
@@ -236,7 +278,7 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
           } else {
             uint4* local = p.mailbox[p.rank] + (parity_base + source) * p.capacity + i;
             if (value[source].y != generation || value[source].w != generation)
-              if (!wait_line(local, generation, p.abort, value[source])) { aborted = true; continue; }
+              if (!wait_line(local, generation, p.abort, value[source], p.rank, source)) { aborted = true; continue; }
             store_line(local, make_uint4(0u, 0u, 0u, 0u));
             x = __uint_as_float(value[source].x); y = __uint_as_float(value[source].z);
           }
@@ -262,7 +304,7 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
     for (long long h = first; h < half_lines && !aborted; h += stride) {
       uint4* local = p.mailbox[p.rank] + slot + h;
       uint4 value;
-      if (!wait_line(local, generation, p.abort, value)) { aborted = true; break; }
+      if (!wait_line(local, generation, p.abort, value, p.rank, source)) { aborted = true; break; }
       for (uint32_t out = p.forward[h % kSplit][source]; out; out &= out - 1)
         store_line(p.mailbox[__ffs(out) - 1] + slot + h, value);
       store_line(local, make_uint4(0u, 0u, 0u, 0u));
@@ -309,20 +351,24 @@ __device__ __forceinline__ long long bulk_data(const BulkParams& q, uint32_t par
          + (slot < p2 ? (long long)slot * q.s1 : (long long)p2 * q.s1 + (long long)(slot - p2) * q.s2);
 }
 
-// Spin (acquire, system scope) until the flag in this rank's memory holds `generation`; false on abort.
-__device__ __forceinline__ bool bulk_spin(const uint32_t* flag, uint32_t generation, const volatile int* abort) {
+// Spin (acquire, system scope) until the flag in this rank's memory holds `generation` (written by `source`);
+// false on abort; bounded as the LL waits (keep_spinning).
+__device__ __forceinline__ bool bulk_spin(const uint32_t* flag, uint32_t generation, const volatile int* abort,
+                                          int rank, int source) {
+  unsigned long long since = 0ull;
   for (uint32_t spins = 1;; ++spins) {
     uint32_t value;
     asm volatile("ld.acquire.sys.global.u32 %0, [%1];" : "=r"(value) : "l"(flag) : "memory");
     if (value == generation) return true;
-    if ((spins & 1023u) == 0u && *abort) return false;
+    if ((spins & 1023u) == 0u && !keep_spinning(abort, since, rank, source, generation)) return false;
   }
 }
 
 // Thread 0 waits; the whole block proceeds once the flag holds `generation` (uniform result).
-__device__ __forceinline__ bool bulk_wait(const uint32_t* flag, uint32_t generation, const volatile int* abort) {
+__device__ __forceinline__ bool bulk_wait(const uint32_t* flag, uint32_t generation, const volatile int* abort,
+                                          int rank, int source) {
   __shared__ int ok;
-  if (threadIdx.x == 0) ok = bulk_spin(flag, generation, abort) ? 1 : 0;
+  if (threadIdx.x == 0) ok = bulk_spin(flag, generation, abort, rank, source) ? 1 : 0;
   __syncthreads();
   const bool result = ok != 0;
   __syncthreads();  // `ok` is reused by the next wait
@@ -384,7 +430,7 @@ __global__ void __launch_bounds__(kThreads) bulk_allreduce_kernel(BulkParams q) 
         continue;
       const int slot = q.world + source * q.regions + o;
       uint32_t* flag = bulk_flag(q, q.rank, parity, slot, c);
-      if (!bulk_wait(flag, generation, q.abort)) { aborted = true; break; }
+      if (!bulk_wait(flag, generation, q.abort, q.rank, source)) { aborted = true; break; }
       const long long offset = (long long)c * q.chunk_rows * p1_row;
       bulk_copy(q.box[destination] + bulk_data(q, parity, source) + offset,
                 q.box[q.rank] + bulk_data(q, parity, slot) + offset, (long long)chunk_rows(c) * p1_row);
@@ -398,7 +444,7 @@ __global__ void __launch_bounds__(kThreads) bulk_allreduce_kernel(BulkParams q) 
     for (int c = blockIdx.x; c < q.chunks && !aborted; c += gridDim.x) {
       bool good = true;
       if (threadIdx.x < q.world && threadIdx.x != q.rank) {  // one waiting thread per source
-        good = bulk_spin(bulk_flag(q, q.rank, parity, threadIdx.x, c), generation, q.abort);
+        good = bulk_spin(bulk_flag(q, q.rank, parity, threadIdx.x, c), generation, q.abort, q.rank, threadIdx.x);
       }
       if (__syncthreads_or(!good)) { aborted = true; break; }
       const int n = chunk_rows(c) * (q.slice / 4);
@@ -434,7 +480,7 @@ __global__ void __launch_bounds__(kThreads) bulk_allreduce_kernel(BulkParams q) 
     const int slot = p2_slot + source;
     for (int c = blockIdx.x; c < q.chunks && !aborted; c += gridDim.x) {
       uint32_t* flag = bulk_flag(q, q.rank, parity, slot, c);
-      if (!bulk_wait(flag, generation, q.abort)) { aborted = true; break; }
+      if (!bulk_wait(flag, generation, q.abort, q.rank, source)) { aborted = true; break; }
       const long long offset = (long long)c * q.chunk_rows * p2_row;
       const unsigned char* from = q.box[q.rank] + bulk_data(q, parity, slot) + offset;
       const uint32_t out = q.forward[c % kSplit][source];
@@ -505,7 +551,7 @@ __global__ void __launch_bounds__(kThreads) bulk_allreduce_f32_kernel(BulkParams
         continue;
       const int slot = q.world + source * q.regions + o;
       uint32_t* flag = bulk_flag(q, q.rank, parity, slot, c);
-      if (!bulk_wait(flag, generation, q.abort)) { aborted = true; break; }
+      if (!bulk_wait(flag, generation, q.abort, q.rank, source)) { aborted = true; break; }
       const long long offset = (long long)c * q.chunk_rows * p1_row;
       bulk_copy(q.box[destination] + bulk_data(q, parity, source) + offset,
                 q.box[q.rank] + bulk_data(q, parity, slot) + offset, (long long)chunk_rows(c) * p1_row);
@@ -519,7 +565,7 @@ __global__ void __launch_bounds__(kThreads) bulk_allreduce_f32_kernel(BulkParams
     for (int c = blockIdx.x; c < q.chunks && !aborted; c += gridDim.x) {
       bool good = true;
       if (threadIdx.x < q.world && threadIdx.x != q.rank) {  // one waiting thread per source
-        good = bulk_spin(bulk_flag(q, q.rank, parity, threadIdx.x, c), generation, q.abort);
+        good = bulk_spin(bulk_flag(q, q.rank, parity, threadIdx.x, c), generation, q.abort, q.rank, threadIdx.x);
       }
       if (__syncthreads_or(!good)) { aborted = true; break; }
       const int n = chunk_rows(c) * (q.slice / 4);
@@ -552,7 +598,7 @@ __global__ void __launch_bounds__(kThreads) bulk_allreduce_f32_kernel(BulkParams
     const int slot = p2_slot + source;
     for (int c = blockIdx.x; c < q.chunks && !aborted; c += gridDim.x) {
       uint32_t* flag = bulk_flag(q, q.rank, parity, slot, c);
-      if (!bulk_wait(flag, generation, q.abort)) { aborted = true; break; }
+      if (!bulk_wait(flag, generation, q.abort, q.rank, source)) { aborted = true; break; }
       const long long offset = (long long)c * q.chunk_rows * p2_row;
       const unsigned char* from = q.box[q.rank] + bulk_data(q, parity, slot) + offset;
       const uint32_t out = q.forward[c % kSplit][source];

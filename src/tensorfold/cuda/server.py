@@ -1556,13 +1556,14 @@ class App:
             prepared: PreparedRequest | None = None, cancelled: Callable[[], bool] | None = None,
             request_id: str | None = None, arrived: float | None = None,
             progress: Callable[[dict[str, Any]], bool] | None = None,
-            _canonical_projection=None) -> dict[str, Any]:
+            delivery: health.Delivery | None = None, _canonical_projection=None) -> dict[str, Any]:
         """One reply; once ``cancelled()`` holds, a waiting request raises ``RequestCancelled`` unstarted, a running one stops at its next round and raises it after ``generate``.
 
         ``request_id`` names the request in its ``tensorfold`` block and ``done`` line (one is made if None);
         ``arrived`` is the handler's clock when the request came (perf_counter): its timings start there.
         ``progress`` receives llama.cpp's ``prompt_progress`` (total, cache, processed, time_ms) while the prompt
-        prefills, where the engine reports it, and returns False once the client has gone."""
+        prefills, where the engine reports it, and returns False once the client has gone. ``delivery`` (the HTTP
+        owner's ``health.Delivery``) counts the request when its reply was written, not when it was made."""
 
         if prepared is not None and getattr(prepared, "count_only", False):
             raise RequestError("count-only preparation cannot be used for generation; prepare the request for generation")
@@ -2048,7 +2049,7 @@ class App:
                     turns.take(background, cancelled, **({"tick": pulse} if body.get("stream") else {}))
                 except RequestCancelled:
                     # No engine turn was acquired, but this admitted request still has an outcome and queue time.
-                    with health.of(self).running(len(prompt), out, arrived) as request:
+                    with health.of(self).running(len(prompt), out, arrived, delivery) as request:
                         request.stats = {"queue_s": round(queued[0] + time.perf_counter() - waited, 4)}
                         raise
                 queued[0] += time.perf_counter() - waited
@@ -2078,7 +2079,7 @@ class App:
 
             try:
                 # running until its reply is made, then counted with how it ended; /health reads ``out``; rounds never call in
-                with health.of(self).running(len(prompt), out, arrived) as request, retire_cancelled_native():
+                with health.of(self).running(len(prompt), out, arrived, delivery) as request, retire_cancelled_native():
                     generation_primary = None
                     try:
                         if cancelled is not None and cancelled():            # the client left while this request waited
@@ -2132,6 +2133,7 @@ class App:
                             request.stats = {**(request.stats or {}),
                                              **timings(request.stats or {}, len(out), queued[0], prepare_s, arrived,
                                                        request.first)}
+                            request.stats.pop("_first_token_at", None)      # a clock reading, not a timing
                         except BaseException as bookkeeping:
                             if callback_primary is not None and bookkeeping is not callback_primary:
                                 raise callback_primary from bookkeeping
@@ -2452,21 +2454,29 @@ class App:
                                      encode=lambda t: list(self.tok.encode(t, add_special_tokens=False).ids))
 
 
-STATS_VERSION = 2          # the ``tensorfold`` block's keys: 2 adds request_id, queue_s, prepare_s, ttft_s and decode_tps
+# The ``tensorfold`` block's keys: 2 adds request_id, queue_s, prepare_s, ttft_s and decode_tps; 3 adds the TTFT
+# decomposition (admit_s, fill_wait_s, prefill_wall_s, prefill_device_s, first_token_s, deliver_s), makes queue_s
+# waiting alone (admission work is admit_s) and starts decode_s (so decode_tps) after the first token is taken.
+STATS_VERSION = 3
 
 
 def timings(stats: dict[str, Any], tokens: int, queued: float, prepare_s: float, arrived: float,
             first: float | None) -> dict[str, float]:
     """A reply's ``tensorfold`` timings past its engine's own: ``queue_s`` (waiting for a lane or the engine's turn,
     and for admission), ``prepare_s`` (arrival to a prepared prompt: template, tokens, images), ``ttft_s`` (arrival to
-    the first generated token) and ``decode_tps`` (tokens after the first over the engine's ``decode_s``). A time the
-    request did not have (no token, no decode time) is left out."""
+    the first generated token), ``deliver_s`` (the engine taking the first token to this thread handing it on: written
+    to a stream, or kept for a whole reply) and ``decode_tps`` (tokens after the first over the engine's ``decode_s``,
+    which starts once the first token is taken). A time the request did not have (no token, no decode time) is left
+    out."""
 
     engine_queue = stats.get("queue_s")
     out = {"queue_s": round(queued + (engine_queue if isinstance(engine_queue, (int, float)) else 0.0), 4),
            "prepare_s": round(max(0.0, prepare_s), 4)}
     if first is not None:
         out["ttft_s"] = round(max(0.0, first - arrived), 4)
+        taken = stats.get("_first_token_at")
+        if isinstance(taken, float):
+            out["deliver_s"] = round(max(0.0, first - taken), 4)
     decode = stats.get("decode_s")
     if isinstance(decode, (int, float)) and not isinstance(decode, bool) and decode > 0 and tokens > 1:
         out["decode_tps"] = round((tokens - 1) / decode, 2)
@@ -2475,12 +2485,15 @@ def timings(stats: dict[str, Any], tokens: int, queued: float, prepare_s: float,
 
 def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: list[int], finish: str,
                stats: dict[str, Any], request: Any) -> None:
-    """Log the request ID, decode rate from first to last token, and time to first token from arrival."""
+    """Log the request: its ID, the reply's ``decode_tps`` (tokens after the first over the engine's decode time,
+    which starts once the first token is taken; 0 without one), time to first token from arrival and that time's
+    parts (``timings`` and the engine's: prepare, queue, admit, fill wait, prefill wall and GPU, first token,
+    delivery; a part the engine does not report is left out)."""
 
-    ended = time.perf_counter()
-    first, started = getattr(request, "first", None), getattr(request, "started", ended)
-    decode = ended - first if first is not None else 0.0
-    rate = (len(out) - 1) / decode if decode > 0 and len(out) > 1 else 0.0
+    first, started = getattr(request, "first", None), getattr(request, "started", None)
+    rate = stats.get("decode_tps") or 0.0
+    parts = " ".join(f"{name}={stats[key]:.3f}s" for name, key in DONE_PARTS
+                     if isinstance(stats.get(key), (int, float)))
     draft_trace = ""
     if (admission := stats.get("dspark_admission")) is not None:
         eligibility = ",".join(admission) or "eligible"
@@ -2490,9 +2503,16 @@ def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: l
             draft_trace += f" dspark_fallback={fallback}"
     print(f"[tensorfold] done {request_id} prompt={prompt} cached={cached} thinking={thinking} "
           f"tokens={len(out)} sha={token_sha(out)} finish={finish} tok/s={rate:.1f} "
-          f"ttft={(first - started) if first is not None else -1:.2f}s prefill={stats.get('prefill_s', -1):.2f}s "
+          f"ttft={(first - started) if first is not None and started is not None else -1:.2f}s {parts} "
+          f"prefill={stats.get('prefill_s', -1):.2f}s "
           f"rounds={stats.get('rounds', 0)} accepted={stats.get('accepted', 0)}/{stats.get('drafted', 0)}{draft_trace}",
           flush=True)
+
+
+# The done line's TTFT parts: (its name there, the stats key).
+DONE_PARTS = (("prepare", "prepare_s"), ("queue", "queue_s"), ("admit", "admit_s"), ("fill_wait", "fill_wait_s"),
+              ("prefill_wall", "prefill_wall_s"), ("prefill_gpu", "prefill_device_s"),
+              ("first_token", "first_token_s"), ("deliver", "deliver_s"))
 
 
 from tensorfold.cuda.http import Server, make_handler, serve  # noqa: F401  (the HTTP side)

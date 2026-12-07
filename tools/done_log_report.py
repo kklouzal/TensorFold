@@ -3,8 +3,8 @@
 usage: docker logs CONTAINER 2>&1 | python3 tools/done_log_report.py [--buckets 16384,65536,131072] [-]
        python3 tools/done_log_report.py LOG [LOG...]
 
-Per log and prompt bucket: requests, median and 10th-percentile per-request decode tok/s (the line's ``tok/s``,
-first to last token), the token-weighted decode rate, and with TENSORFOLD_DS41_DRAFT_TRACE=1 the number of replies
+Per log and prompt bucket: requests, median and 10th-percentile per-request decode tok/s (the line's ``tok/s``:
+the reply's ``decode_tps``, the tokens after the first over the engine's decode time from the first token taken), the token-weighted decode rate, and with TENSORFOLD_DS41_DRAFT_TRACE=1 the number of replies
 that drafted not at all (``dspark_admission`` other than ``eligible``), that fell back to ordinary rounds, and that
 started from a partial draft window. Compare a new deployment's log with the previous deployment's.
 """

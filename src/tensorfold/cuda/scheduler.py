@@ -966,7 +966,7 @@ class Scheduler:
             elif stream.admission_status.issued_at is None:
                 stream.admission_status = replace(stream.admission_status, issued_at=time.monotonic())
             try:
-                admitted = self.decoder.admit(stream)
+                admitted = self._admit_timed(stream)[0]
                 if admitted is False:
                     stream.admission_status = replace(stream.admission_status, gpu_admitted=True)
                     self._queue_state(stream, "restoring", input_ready=True)
@@ -1014,6 +1014,19 @@ class Scheduler:
                 done.append(stream)
         return done
 
+    def _admit_timed(self, stream):
+        """``decoder.admit(stream)`` (its result) and the time it ended. Its work (prefix lookup, restores; a held
+        attempt's too) is the stream's ``admit_s``, not queue time: ``queued`` moves on by it, so ``queue_s`` stays
+        the waiting alone."""
+        began = time.perf_counter()
+        try:
+            result = self.decoder.admit(stream)
+        finally:
+            ended = time.perf_counter()
+            stream.admit_s += ended - began
+            stream.queued += ended - began
+        return result, ended
+
     def _admit(self, first=None) -> list[Stream]:
         done = []
         while self._occupied() < self._stream_limit():
@@ -1053,8 +1066,7 @@ class Scheduler:
                     self.boxes.pop(id(stream), None)
                     break
                 self._media_held_wait = False
-                self.decoder.admit(stream)
-                stream.admitted = time.perf_counter()             # one clock read an admission, not a round
+                stream.admitted = self._admit_timed(stream)[1]    # two clock reads an admission, not a round
                 stream.queue_s += stream.admitted - stream.queued
                 if stream.on_fill is not None:                    # its prefill starts from the rows it resumed
                     stream.on_fill(stream.cached)

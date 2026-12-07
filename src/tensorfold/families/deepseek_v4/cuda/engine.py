@@ -100,6 +100,20 @@ def draft_graph_bytes(shapes, context):
             + DRAFT_GRAPH_HEADROOM_BYTES)
 
 
+def prompt_room_bytes() -> int:
+    """Device memory a prompt forward can still take: the device's free memory plus the inactive blocks of torch's
+    default pool on the current stream (prompt transients reuse those first). A CUDA graph pool's free blocks are
+    left out (the graph keeps them for its replays; no eager allocation takes them), as are another stream's cached
+    blocks. Startup reporting only (/stats kv.memory.startup_spare_bytes): it synchronizes and walks the allocator's
+    segments (each rank's process allocates on its one visible device)."""
+    import torch
+    torch.cuda.synchronize()                # settled: no block still awaits a stream's free
+    stream = torch.cuda.current_stream().cuda_stream
+    cached = sum(s["total_size"] - s["active_size"] for s in torch.cuda.memory_snapshot(include_traces=False)
+                 if tuple(s["segment_pool_id"]) == (0, 0) and s["stream"] == stream)
+    return int(torch.cuda.mem_get_info()[0]) + cached
+
+
 # RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
 # startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
 # DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
@@ -698,6 +712,7 @@ class DS41Engine:
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
+        self.draft_graph_recapture_bytes = None     # a live expert placement's recapture (``_capture_draft_graphs``)
         self._warm()
         self.host_per_rank, self.host_slab = slab.finish()
         self.prefix.slab = self.host_slab
@@ -745,10 +760,11 @@ class DS41Engine:
                 self.graphs = DecodeGraphs(self, slots)
                 note[0] = f"{len(self.graphs.keys)}, warm-up runs {self.graphs.warm_seconds:.1f}"
             # Measured, for sizing the allowances from evidence (/stats kv.memory): the device memory the capture
-            # took (torch pool and graph/NCCL resources outside it) and what stayed free for prompt transients.
+            # took (torch pool and graph/NCCL resources outside it).
             self.graph_measured_bytes = free_before - torch.cuda.mem_get_info()[0]
+            # The reserve checks count torch's whole cache, graph pools' free blocks included (prompt forwards cannot
+            # take those: startup_spare_bytes below counts only what they can).
             spare = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-            self.startup_spare_bytes = spare
             if self.graphs.bytes > graph_bytes or spare < prompt_reserve:
                 raise RuntimeError(f"DeepSeek-V4.1 SM70 rank {rank}: decode graphs took {self.graphs.bytes >> 20} MiB "
                                    f"(sized {graph_bytes >> 20} MiB); {spare >> 20} MiB left for prompt transients, "
@@ -775,6 +791,10 @@ class DS41Engine:
                     raise RuntimeError("DeepSeek DSpark state differs from the full-window plan")
                 self._capture_draft_graphs(prompt_reserve, before=before, state=state)
             self.depth = self._draft_verify.depth
+        if capture:
+            # After the last startup capture: the room every rank leaves prompt transients, at its smallest (one
+            # collective; the capture decision is the same on every rank).
+            self.startup_spare_bytes = min(row[0] for row in self._gather_ints([prompt_room_bytes()]))
         if expert_balance_live:
             from .expert_live import LiveExpertPlacement
 
@@ -1527,24 +1547,36 @@ class DS41Engine:
             self._capture_draft_graphs(self._expert_prompt_reserve)
 
     def _capture_draft_graphs(self, prompt_reserve, *, before=None, state=0):
+        """Capture the DSpark verify shapes: at startup (``before``: free device memory before the verifier was
+        prepared; ``state``: its funded state bytes) or again after a live expert placement released them. The
+        allowance check charges the startup measurement (``draft_graph_measured_bytes``: the verifier's buffers,
+        captures and eager warm-up, less ``state``); a recapture only replaces the captures and warm-up, so it is
+        charged the startup figure with that part replaced by the recapture's (``draft_graph_recapture_bytes``)."""
         import torch
 
-        if before is None:
-            torch.cuda.synchronize()
-            torch.cuda.empty_cache()
-            before = torch.cuda.mem_get_info()[0]
+        recapture = before is None
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        captured_from = torch.cuda.mem_get_info()[0]
+        if recapture:
+            before = captured_from
         self._draft_verify.capture()
         self._warm_draft_eager()
         torch.cuda.empty_cache()
         free = torch.cuda.mem_get_info()[0]
-        used = before - free - state
-        self.draft_graph_measured_bytes = used
+        captures = captured_from - free
+        if recapture:
+            used = self.draft_graph_measured_bytes - self._draft_graph_startup_captures + captures
+            self.draft_graph_recapture_bytes = used
+        else:
+            used = before - free - state
+            self.draft_graph_measured_bytes, self._draft_graph_startup_captures = used, captures
         if self.rank == 0:
             shapes = self._draft_verify.shapes
-            print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
+            print(f"[tensorfold] DeepSeek DSpark verify {'re' if recapture else ''}captures: " + ", ".join(
                 f"width {shape.bucket} depth {shape.depth} index {shape.index_context} {taken >> 20} MiB"
                 for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
-                + f"; {used >> 20} MiB in all", flush=True)
+                + f"; captures and warm-up {captures >> 20} MiB; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
         # counts both, as the decode-graph check does.
         spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
@@ -1963,10 +1995,12 @@ class Decoder(PrefixOwner):
                        "max_request_tokens": min(e.context, available // per_token),
                        "usage_ratio": round(active / budget, 6) if budget else None,
                        "free_tokens_estimate": available // per_token,
-                       # measured device memory, rank 0: what graph capture took, what stayed free after
-                       # startup, and the lowest free memory after any prompt chunk since
+                       # measured device memory (docs/api.md): rank 0's graph captures (startup, and the
+                       # verify recapture after a live expert placement), every rank's smallest prompt room after
+                       # startup, and rank 0's lowest free memory after any prompt chunk since
                        "memory": {"graph_measured_bytes": e.graph_measured_bytes,
                                   "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
+                                  "draft_graph_recapture_bytes": e.draft_graph_recapture_bytes,
                                   "startup_spare_bytes": e.startup_spare_bytes,
                                   "device_free_min_bytes": self.device_free_min}}
 
@@ -2153,6 +2187,8 @@ class Decoder(PrefixOwner):
         foreground = [x for x in self.filling if not x.background]
         s = (foreground or self.filling)[0]
         n, start = len(s.prompt), s.pos
+        if not s.fill_started:                     # its prefill wall clock starts (Stream.stats), once a stream
+            s.fill_started, s.prefill_marks = time.perf_counter(), []
         if s.head is not None:                     # an exact repeat: the kept prompt end's own last-row logits
             logits, s.head = s.head, None
             return self._filled(s, (start, n, True, None, False), logits)
@@ -2168,8 +2204,9 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        self.timing = (stop - start, [])
+        self.timing = (stop - start, [], s)
         e.layer_marks = self.timing[1]
+        s.prefill_marks.append(self.timing[1])     # its GPU prompt time, read from these marks (Stream.prefill_chunk)
         unit = self._stop(stop - start, 0)
         sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
         layer = unit if unit < e.units else 0
@@ -2199,7 +2236,10 @@ class Decoder(PrefixOwner):
         logits) of ``s`` is done (``out``: its result)."""
         start, stop, last, sink, computed = chunk
         # Rank 0's low watermark of free device memory after prompt chunks: torch keeps its peak reservation, so
-        # this is the prompt reserve the transients never touched (one host query per chunk; usage()).
+        # this is the prompt reserve the transients never touched (one host query per chunk; usage()). Rank 0 only:
+        # no collective returns follower data per chunk (a 1M-token worst case on the graph-allowance branch,
+        # 2026-12-05, left rank 0 the lowest: 356.5 MiB vs 364.5 on ranks 1-7; rank 0 alone holds the full-row
+        # sampler and kept-point logits).
         free = self.e.free_device_bytes()
         if self.device_free_min is None or free < self.device_free_min:
             self.device_free_min = free
@@ -2320,11 +2360,13 @@ class Decoder(PrefixOwner):
         while self.timed and all(events[-1].query() for _, events in self.timed[0][1]):
             self._sample(*self.timed.pop(0))
 
-    def _sample(self, rows, marks) -> None:
+    def _sample(self, rows, marks, s=None) -> None:
         ms = [None] * self.e.units
         for first, events in marks:
             for j in range(1, len(events)):
                 ms[first + j - 1] = events[j - 1].elapsed_time(events[j])
+        if s is not None:                          # this read (as ever, when its events completed) also settles
+            s.prefill_chunk(marks)                 # the stream's share; it changes no cost-model timing
         if None not in ms:
             self.costs.add(rows, ms)
             if TRACE:

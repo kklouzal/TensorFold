@@ -111,7 +111,8 @@ class Step:
     ids: torch.Tensor            # [T] int64
     positions: torch.Tensor      # [T] int64
     valid: torch.Tensor          # [T] bool
-    token_req: torch.Tensor      # [T] int32 request row of each token (-1 padding)
+    token_req: torch.Tensor      # [T] int32 request row of each token (-1: no request; the engine's builders give
+                                 # every row one: padding rows are scratch-slot rows, graphs.py / dspark_graph)
     qsl: torch.Tensor            # [R + 1] int32 query start offsets
     qsl_cpu: list
     num_reqs: int

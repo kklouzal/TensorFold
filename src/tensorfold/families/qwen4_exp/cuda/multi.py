@@ -1512,21 +1512,31 @@ class MultiDecoder:
                 raise mark_error_state_retired(NoRoom(
                     f"a {len(s.prompt)}-token prompt with {s.count} reply tokens waits for a slot whose resident "
                     "window holds it"))
-        if window is not None:
-            st, resume, s.cached = window, None, 0
-        elif retained is not None:
-            st, resume, s.cached = self._slot_for(list(s.prompt), False,
-                                                principal=principal)
-        elif getattr(self, "admission_policy", "legacy") == "fifo":
-            st, resume, s.cached = self._slot_for(list(s.prompt), reuse,
-                                                principal=principal, extent=extent)
-        else:
-            st, resume, s.cached = self._slot_for(list(s.prompt), reuse, extent=extent)
+        # A request held for room is placed again later: only the placement that admits it counts (lookup, hits).
+        counted = getattr(self, "prefix_counters", None)
+        counted = None if counted is None else dict(counted)
+        try:
+            if window is not None:
+                st, resume, s.cached = window, None, 0
+            elif retained is not None:
+                st, resume, s.cached = self._slot_for(list(s.prompt), False,
+                                                    principal=principal)
+            elif getattr(self, "admission_policy", "legacy") == "fifo":
+                st, resume, s.cached = self._slot_for(list(s.prompt), reuse,
+                                                    principal=principal, extent=extent)
+            else:
+                st, resume, s.cached = self._slot_for(list(s.prompt), reuse, extent=extent)
+        except NoRoom:
+            if counted is not None:
+                self.prefix_counters.update(counted)
+            raise
         try:
             if not self._grow(st, st.limit if retained is not None else len(s.prompt) + self.depth + 2,
                               alone=not self.streams and not self.filling):
                 raise NoRoom(f"a {len(s.prompt)}-token prompt waits for memory until a live stream finishes")
         except NoRoom as error:
+            if counted is not None:
+                self.prefix_counters.update(counted)
             if resume is None:
                 self.free.append(st)
             elif "kept" in resume:                       # an exact repeat: the kept point (and end) it came from

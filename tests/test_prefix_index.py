@@ -492,9 +492,11 @@ def test_an_evicted_point_counts_once_its_placement_succeeds_and_at_any_age():
     index.resumed(0)
     index.admitted()
     assert index.record()["evicted_extended"] == 1
-    for i in range(prefix_index.EVICTED_CAP + 1):             # bounded: the most recent evictions
-        index.evicted(list(range(BLOCK * (i + 2))))
+    points = [list(range(i, i + BLOCK)) for i in range(prefix_index.EVICTED_CAP + 1)]   # distinct one-block points
+    for point in points:                                      # bounded: the most recent evictions
+        index.evicted(point)
     assert len(index._evicted) == prefix_index.EVICTED_CAP
+    assert index.key(points[0])[1] not in index._evicted and index.key(points[-1])[1] in index._evicted
 
 
 def test_point_keys_from_a_hashed_prompt_equal_fresh_keys():

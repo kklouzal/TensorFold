@@ -50,7 +50,8 @@ def test_a_finished_reply_prints_the_mac_server_s_done_line(tmp_path, capfd):
     done = [line for line in capfd.readouterr().out.splitlines() if line.startswith("[tensorfold] done req-")]
     assert len(done) == 1, done
     assert re.search(r" prompt=\d+ cached=2 thinking=False tokens=4 sha=[0-9a-f]{12} finish=length tok/s=[\d.]+ "
-                     r"ttft=[\d.]+s prefill=0\.25s rounds=4 accepted=4/12$", done[0]), done[0]
+                     r"ttft=[\d.]+s prepare=[\d.]+s queue=[\d.]+s prefill=0\.25s rounds=4 accepted=4/12$",
+                     done[0]), done[0]
 
 
 def test_a_poll_that_does_not_answer_200_still_prints(tmp_path, capfd):

@@ -42,7 +42,7 @@ class Engine:
 @pytest.fixture
 def served(tmp_path):
     engine = Engine()
-    app = server.App(engine, model_directory(tmp_path), "test")
+    app = engine.app = server.App(engine, model_directory(tmp_path), "test")
     httpd = Server(("127.0.0.1", 0), cuda_http.make_handler(app))
     handlers = []
     done = threading.Event()
@@ -131,6 +131,9 @@ def test_deadline_aborts_stream_with_error_event_and_done(served):
         status, headers, payload = replied[0]
         assert status == 503 and "Retry-After" in headers
         assert done.wait(10)
+        from tensorfold.server import metrics
+        counters = metrics.of(engine.app)          # aborted by the drain deadline: no client left
+        assert counters.outcomes["abort"] == 2 and counters.disconnects == 0
     finally:
         DRAIN[0] = 5.0
 

@@ -5,9 +5,93 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
-- **DeepSeek V4.1 builds its native extensions about 4x faster on a first start** (all six at once: 224 s -> 57 s
-  on 16 CPUs). The kernel sources no longer include the Torch headers: a kernel edit recompiles in 2-17 s (decode-MoE
-  kernels 53 s) instead of 85-165 s.
+- **CUDA small all-gathers no longer hang forever on a missing peer.** A small-gather or row all-reduce wait
+  (`TF_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
+  which rank it awaited and fails the device context (as a device assert), so the cohort fails instead of hanging.
+  Arrived data never reaches the check.
+- **DeepSeek V4.1 `/stats` capacity fields say what they measure.** `kv.memory.startup_spare_bytes` is now read
+  after the DSpark verify capture (it was read before it, overstating the room by its ~0.6 GiB), counts only memory
+  a prompt forward can take (not CUDA graph pools' free blocks), and is the smallest over the ranks.
+  `draft_graph_measured_bytes` keeps the startup measurement; a live expert placement's recapture is reported as
+  `draft_graph_recapture_bytes`, which its allowance check now uses. `device_free_min_bytes` is documented as
+  rank 0's. See [the API](docs/api.md).
+- **The CUDA reply's `tensorfold` block decomposes time to first token** (`stats_version` 3): `admit_s` (prefix
+  lookup and cache restores, now outside `queue_s`), `deliver_s`, and on DeepSeek V4.1 `fill_wait_s`,
+  `prefill_wall_s`, `first_token_s` and `prefill_device_s` (GPU time of the prompt's chunks). `decode_s`, and so
+  `decode_tps` and the `done` line's `tok/s`, now start after the first token is taken. The `done` line logs the
+  parts, and `/metrics` adds `request_prepare_time_seconds`. See [the API](docs/api.md#responses).
+- **CUDA request counters count what was delivered.** A reply whose final write the client cut is an `abort`, a
+  failure after the reply was made is an `error`, shutdown drain-deadline aborts are no longer client
+  disconnections, a request cancelled while its prompt filled no longer adds the host's uptime to decode time, and
+  prefix-cache lookups and tier hits count once per admitted request.
+- **CUDA request errors:** `max_tokens`/`max_completion_tokens` must be at least 1 (0 was the server default,
+  negatives were 1), JSON nested past 10,000 levels is HTTP 400 on every route, and a failure of the server's own
+  while preparing or counting a prompt is HTTP 500 (`server_error`) instead of 400.
+
+- **DeepSeek V4.1 builds its native extensions about 4x faster on a first start.** The six extensions its startup
+  builds in parallel took 57 s instead of 224 s on 16 CPUs (one after another: 175 s instead of 715 s). The lane's
+  other extensions, such as the prompt RoPE and router-gate kernels, still build one at a time when startup first
+  uses them, and are not in those times. The kernel sources no longer include the Torch headers, so a kernel edit
+  recompiles in 2-17 s (decode-MoE kernels 53 s) instead of 85-165 s. A new image built from unchanged sources reuses
+  every build (`small_gather` used to recompile for about 104 s on every image).
+- **DeepSeek V4.1 no longer stalls every stream for Python garbage collection.** Production rank 0 logged 1.55-1.78 s
+  collection pauses. Retained token ids are now compact arrays, and each serving rank freezes its startup heap. Under
+  long-context agent replays, the longest pause was 14 ms. `/stats` `gc` and `/metrics` report collections and slow
+  pauses (see [the API](docs/api.md#statistics)).
+- **Sampled requests without `seed` draw a fresh random seed,** as with OpenAI's API, so retries sample
+  independently. A request that sends `seed` is unchanged and reproducible. Prompt-derived seeds and
+  `TENSORFOLD_SEED_SALT` are gone ([request fields](docs/api.md#request-fields)).
+- **DeepSeek V4.1 serving waste removed** (8x V100, each fix checked against the deployed build with replies
+  unchanged unless noted):
+  - Prompt rendering is linear instead of quadratic, and serving ranks use a 0.5 ms GIL switch interval. While two
+    clients counted a 285K-token conversation, other streams' decode rounds took 23-25 ms instead of 61-66 ms.
+  - The first `top_p < 1` request no longer compiles a sampler (time to first token 1.48 -> 0.15 s), and the first
+    `json_object` request no longer builds its grammar (1.98 -> 0.14 s).
+  - A chat right after its own `/v1/tokenize` reuses the counted ids (`/stats` `prompt_reuse`), and prompt hashing
+    left the scheduler thread (lookup p99 9.2 -> 0.54 ms).
+  - A thinking prompt without tools keeps a point one token before its end, so its next turn resumes there: turn 2
+    cached 20,311 instead of 16,384 tokens (time to first token 1.12 -> 0.15 s). The extra split changes those
+    prompts' chunk boundaries, so their replies can differ by rounding.
+  - Continuations after a thinking budget or a non-strict required tool call resume the kept prefix and draft,
+    instead of a cold, undrafted prefill (prefill 7.39 -> 3.83 s; a repeat 0.15 s).
+  - Image prompts use the server's segment cache (first image request 1.28 -> 0.067 s), count-only image requests
+    skip resizing, and streamed tool-call replies are read incrementally (a 14.6K-token argument cost 0.34 s of
+    HTTP-thread time instead of 2.83 s).
+  - A host-tier spill orders its evictions once: the worst spill fell from 756 to 6.7 ms with the same victims.
+  - Session pin caps drop the least valuable pin instead of the oldest, and host-only pins have their own cap
+    (`--prefix-pin-fraction` of the host tier).
+- **A DeepSeek V4.1 expert rebalance no longer waits for every running request to finish.** The server fences at a
+  round boundary, applies the new placement and resumes the live requests: admissions waited 0.1-2.2 s when the
+  graphs could be kept and 9.5-11 s with a recapture, instead of 126 s in one production rebalance.
+- **DeepSeek V4.1 KV images (`--kv-persist-dir`) write and restore faster and survive an interrupted write.** Format
+  2 checksums 64 MiB pieces on four threads per rank, uses direct IO and a no-copy-on-write directory on btrfs, pins
+  host memory beside the reads, and stores token ids in binary. On 8x V100, a persist took 38.8 s instead of 75.8 s,
+  and the first production restore 37.8 s instead of 77 s. Format-1 images still restore. The previous image stays
+  until a newer one is published, and `tools/launch_cuda_tp.py` logs the shutdown grace and the `docker stop -t` it
+  needs (305 s for a 16 GiB/rank tier).
+- **The DeepSeek V4.1 host prefix tier pins all of its memory at startup.** Serving used to pin each growth step
+  inline, which froze every stream for 2.5-44 s when eight ranks pinned 1 GiB each. Pinning 2 GiB/rank at startup
+  took 6.1 s, and a restart that restores a KV image pins nothing more. The sampled C6 cell's first token came after
+  1.8-1.9 s instead of 3.7-7.3 s, with the 12-cell matrix unchanged.
+- **DeepSeek V4.1 prompts fill about 6% faster on eight V100s** at ETP4, ETP2 and ETP1. The router gate and
+  compressor run on tensor cores for prompt rows, with FP64 chunk sums that are closer to the exact result than the
+  former FP32 sgemm. The H64 RoPE chains are native kernels, and the allocator uses growable segments. KV pages rose
+  1.0-1.4% and decode rounds took 0.3-3.1% less time; teacher-forced quality and draft acceptance were unchanged. See
+  the
+  [recipe](docs/recipes/deepseek-v41-v100.md#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
+- **DeepSeek V4.1 fits 5.7% more KV pages on eight V100s.** Prefill routed experts decode the GGUF rows inside the
+  lattice GEMMs instead of transcoding them for every forward, bit-identically (+3.1% KV pages, agent-turn time to
+  first token 8-10% lower). DSpark's draft attention banks stay FP16 on a tensor-core GEMM (+2.5% KV pages,
+  aggregate decode +0.6%, greedy outputs identical). Against FP64 that GEMM has 11% lower mean and 35% lower maximum
+  error over all banks, but it is up to 8% worse in 6 of the 15 bank and row-count cells.
+- **DeepSeek V4.1 decodes 1-2% faster on eight V100s** with bit-identical outputs. The decode index kernels keep
+  more SMs busy (+1.1% aggregate decode at ETP4), and attention layers launch fewer kernels with a rank-local index
+  top-k (rounds 1-2% faster at C1, C2 and C8, and 1.0-1.2% faster on 40K-175K agent sessions).
+- **Benchmark tools score what changed.** `tools/matrix_benchmark.py` compare marks cells whose outputs changed
+  between arms and keeps their decode out of the verdict, and reports `decode_tail_tps`, the decode rate after the
+  prompts filled, beside the cohort output rate. `tools/agent_replay.py` compare refuses runs with errors or unequal
+  workloads, and the quality compare adds a cluster-robust interval. See
+  [benchmarking](docs/benchmarking.md#metrics).
 - **TensorFold serves on Linux with NVIDIA CUDA.** This removes the Apple Silicon inference engine, its memory planner,
   and per-user LaunchAgent management. CUDA still reads supported MLX-formatted checkpoints, and
   `tensorfold tui --url` still monitors remote endpoints.

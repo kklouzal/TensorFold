@@ -93,7 +93,7 @@ def test_the_capture_holds_the_redacted_request_its_tokens_and_stats(tmp_path, c
     assert record["kind"] == "ended_in_think" and record["finish"] == "stop"
     assert record["end_token"] == {"id": EOS, "text": "<|im_end|>"}
     assert record["token_ids"] == [ord(c) for c in "let me think"] + [EOS]
-    assert record["stats"]["request_id"] == record["request_id"] and record["stats"]["stats_version"] == 2
+    assert record["stats"]["request_id"] == record["request_id"] and record["stats"]["stats_version"] == 3
     assert record["body"]["messages"][0]["content"][1] == {"type": "image_url", "image_url": {"url": "<redacted>"}}
     assert "AAAA" not in files[0].read_text()
     assert f"failure captured: {files[0]}" in capsys.readouterr().out

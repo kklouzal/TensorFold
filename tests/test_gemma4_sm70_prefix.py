@@ -384,3 +384,40 @@ def test_gemma_conversation_turns_share_host_rows_and_restore_them_byte_exact(mo
     assert [op for op in e.ops if op[0] == ops.OP_HRESTORE][-1][3] >= 2    # rows from a chain of extents
     got = e.target.pool.full[s.slot][:, :, :s.cached]
     assert torch.equal(got, expect[2][:, :, :s.cached])
+
+
+def test_a_held_placement_counts_its_lookup_and_hit_once_at_admission(monkeypatch):
+    e = FakeEngine(budget=10**9)
+    o = Owner(e)
+    a = stream(range(2600))
+    o.place(a, 4096, True)
+    fill(o, a)
+    finish(o, a)
+    before = dict(o.prefix_counters)
+    grow = o._grow
+    monkeypatch.setattr(o, "_grow", lambda st, capacity: False)        # live streams hold the memory
+    b = stream(list(range(2600)) + [7, 8, 9])
+    with pytest.raises(NoRoom):
+        o.place(b, 4096, True)
+    assert o.prefix_counters == before                                 # a held request has not been admitted
+    monkeypatch.setattr(o, "_grow", grow)
+    o.place(b, 4096, True)                                             # the retry admits it: counted once
+    assert b.cached == 2048
+    assert o.prefix_counters["lookups"] == before["lookups"] + 1
+    assert o.prefix_counters["resume_hits"] == before["resume_hits"] + 1
+    assert o.prefix_counters["resume_tokens"] == before["resume_tokens"] + 2048
+
+
+def test_an_extension_with_no_aligned_point_below_is_no_hit():
+    e = FakeEngine(budget=10**9)
+    o = Owner(e)
+    a = stream(range(600))                           # no chunk boundary: only its exact end is kept
+    o.place(a, 1024, True)
+    fill(o, a)
+    finish(o, a)
+    b = stream(list(range(600)) + [7, 8])            # extends the end, but resumes at no aligned point: cold
+    o.place(b, 1024, True)
+    assert b.cached == 0
+    assert all(o.prefix_counters[t + "_hits"] == 0 and o.prefix_counters[t + "_tokens"] == 0
+               for t in ("resume", "fork", "host"))
+    assert o.prefix_counters["lookups"] == 2

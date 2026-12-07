@@ -461,7 +461,7 @@ class PrefixOwner(_gemma.PrefixOwner):
             return cached + 1, sid
         below = self._at_length(s.prompt, cached)
         aligned, sid = (0, None) if below is None else (len(below[0]), below[2]["sid"])
-        self._recount(cached - aligned)
+        self._recount(cached - aligned, cold=aligned == 0)
         if any(k[1] is st and len(k[0]) > aligned for k in self.kept):
             self.kept = [k for k in self.kept if not (k[1] is st and len(k[0]) > aligned)]
             self._sweep()

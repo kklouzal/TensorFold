@@ -74,6 +74,12 @@ For service tuning, see [configuration and flags](docs/fork-reference.md#configu
 
 ## Measured performance and tested hardware
 
+DeepSeek-V4.1 profile names below give the DSpark bypass width
+(`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH`): W*n* decodes ordinarily from
+*n* admitted requests and may draft below that. The W8 profile in the first table
+is therefore not the current deployment, which drafts through eight concurrent
+requests (bypass width 9; see [current configuration](#current-deepseek-v41-deployment)).
+
 The matched DeepSeek-V4.1 W8 comparison on **eight 32 GiB V100s** at 185 W per
 GPU used TP8/ETP4, RotorQuant Q4, 16 lanes, and a configured 1,048,576-token
 context. Two visits per profile covered six greedy and sampled cells at C1,
@@ -94,8 +100,8 @@ covers other hardware and historical deployments. New
 use 8,192-token prompts at C1, C2, C4, C8, C12, and C16 in greedy and sampled modes.
 
 On this 12-cell workload, the W4 threshold improved aggregate decode by **3.54%**
-and aggregate prefill by **4.98%** over W8, and W4 is now the installed setting
-(the W8 container is retained for rollback). All four visits fit 114,443 KV pages,
+and aggregate prefill by **4.98%** over W8, and W4 replaced W8 in production at
+that time. The changes below then widened drafting step by step. All four visits fit 114,443 KV pages,
 matched the 7,167 teacher-forced scores, and recorded the same sampled peak
 outside the target KV pool and window rings.
 [W4 measurements](docs/recipes/deepseek-v41-v100.md#measured-w4-threshold)
@@ -143,19 +149,43 @@ single-V100 layer microbenchmark summed over the 40 layers, rank-0 routed-expert
 1,024 and 15% at 2,048, and 1.8% at 8,192; the expert workspace shrinks from 540 to 360 MiB per GPU at ETP4. Serving
 (ETP4, A B B A): KV pool **+3.1%** (111,860 -> 115,329 pages), agent-turn time to first token 8-10% lower, 8K matrix
 neutral, outputs identical. [Prefill experts without transcode](docs/recipes/deepseek-v41-v100.md#prefill-experts-without-a-per-call-transcode-2026-12-05)
-DSpark draft attention banks now stay FP16 and run on a tensor-core GEMM with FP32 chunk sums, which is more
-accurate than the former FP32 sgemm against FP64. This frees about 119 MiB per GPU: KV pool **+2.5%**, aggregate
+DSpark draft attention banks now stay FP16 and run on a tensor-core GEMM with FP32 chunk sums. Against FP64 it is
+more accurate than the former FP32 sgemm in aggregate (mean error -11%, maximum -35%), though up to 8% worse in 6 of
+the 15 bank and row-count cells; both are at FP32 rounding level. This frees about 119 MiB per GPU: KV pool **+2.5%**, aggregate
 decode **+0.6%**, identical greedy outputs and unchanged acceptance. [DSpark FP16 banks](docs/recipes/deepseek-v41-v100.md#dspark-attention-banks-kept-fp16-2026-12-05)
 Prompt rows now run the router gate and compressor on tensor cores (more accurate than the FP32 sgemm against FP64),
 the H64 RoPE chains as native CUDA kernels, and fused glue; the allocator uses growable segments. Prefill rose
-**5.8-6.2%** at every ETP, aggregate decode **+0.9%** (ETP4), **+2.3%** (ETP2) and **+2.5%** (ETP1), with C8-C16 up
-3-5%, and the KV pool **+1.0-1.4%**. Quality was equivalent and paired draft acceptance unchanged.
+**5.8-6.2%** at every ETP, aggregate decode **+0.9%** (ETP4), **+2.3%** (ETP2) and **+2.5%** (ETP1), and the KV pool **+1.0-1.4%**. The
+C8-C16 cohort output rate rose 3-5%, but mostly from the faster prefill inside its window: re-scored with the
+post-prefill decode rate, those cells were unchanged within noise (0.985-1.047, all uncertain). Quality was equivalent and paired draft acceptance unchanged.
+The A/B arms of this and the later comparisons below loaded the default expert placement, not production's
+committed one, so their ratios are measured within that placement.
 [Prefill2 serving results](docs/recipes/deepseek-v41-v100.md#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06)
+The host prefix tier now pins all of its memory at startup. Pinning each growth step while serving froze every stream
+for 2.5-44 s when the eight ranks pinned 1 GiB each; at startup 2 GiB per GPU took 6.1 s. The sampled C6 cell's first
+token came after 1.8-1.9 s instead of 3.7-7.3 s, with the 12-cell matrix unchanged (aggregate decode 0.999,
+0.989-1.009). [Host tier pinning](docs/recipes/deepseek-v41-v100.md#launch)
+A series of waste fixes then removed serving stalls, each checked on the same host against the deployed build; those
+listed here left replies unchanged: Python garbage-collection pauses fell from 1.55-1.78 s to at most 14 ms, a live expert rebalance holds
+admissions for 0.1-11 s instead of waiting for every running request (126 s once in production), the worst host-tier
+spill fell from 756 to 7 ms, KV image persist and restore take about half as long (38.8 s instead of 75.8 s to
+persist), the first `top_p < 1` and `json_object` requests no longer compile at serving time, the first image
+request takes 0.067 s instead of 1.28 s, and a first start builds the parallel native extensions in 57 s instead
+of 224 s. See the [changelog](CHANGELOG.md).
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
 exactly, and the timing comparison found no established change.
 [Shared expert bank measurements](docs/optimization-validation.md#deepseek-v41-pp2-etp2-shared-expert-banks)
+
+### Current DeepSeek-V4.1 deployment
+
+The deployed V100 service (TP8/ETP4, RotorQuant Q4, 185 W per GPU) drafts through eight concurrent requests with
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=9`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=5,3,3,3,2,3,3,3` and
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=2`. These are experimental environment settings, not code
+defaults (the default depth table is `5,4,3,2,1` with no bypass width), so set them explicitly. The host also needs
+the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
+profile "W8 drafting"; by the naming above it is bypass width 9.
 
 ## Development governance and repository status
 

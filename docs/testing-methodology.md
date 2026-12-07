@@ -236,7 +236,7 @@ by kind 0.03 chat, 0.04 multilingual, 0.16 math, 0.27 prose, 0.31 code), v2's
 101K decode positions give an expected half-width of about **±0.0013–0.0014
 nats/token** for a change of that kind (v1: ±0.008), well inside M = 0.005.
 A change with larger per-token differences widens the interval in proportion
-to its sd; the bootstrap interval, not this estimate, decides.
+to its sd; the comparison's intervals, not this estimate, decide.
 
 Run time (TP8 Gemma 4 SM70, `--parallel 1`, DFlash draft rows 3): about 13
 minutes per repeat, estimated from v1's rates (~160 decode positions/s, ~1,900
@@ -245,14 +245,25 @@ prompt tokens/s), so `--repeat 2` fits in under 30 minutes plus server start.
 `score` reports mean NLL (nats/token) and perplexity separately for the
 **prefill** and **decode** paths; `--repeat N` also checks that repeats are
 bitwise identical. `compare` computes paired per-token differences
-d = NLL(B) − NLL(A) per path, with a 95% interval from a **4,000-resample
-document-block bootstrap** (tokens inside a document are correlated), top-1
-agreement and a KL lower bound. The margin **M = 0.005 nats/token** (about 0.5%
+d = NLL(B) − NLL(A) per path with two document-clustered 95% intervals (tokens
+inside a document are correlated): a **4,000-resample document-block
+bootstrap** and a **cluster-robust t interval** (CR1 standard error of the
+token-weighted mean over documents, Student t with G − 1 degrees of freedom for
+G documents). With about 16 documents the percentile bootstrap is mildly
+anti-conservative (resampling G clusters understates their spread by about
+(G − 1)/G and has no small-sample t correction): on the stored DS41 V100 quality
+runs of 2026-12-06 the cluster t interval was 5–19% wider. Each interval is
+judged by the table below and the **more conservative verdict** is kept (order
+`identical`, `better`, `equivalent`, `inconclusive`, `worse-within-margin`,
+`worse`); the result names the deciding interval (`verdict_interval`, `ci95`).
+None of the 15 stored comparisons against the r2qb reference changed verdict. The comparison also
+reports top-1 agreement, a KL lower bound and how many positions returned
+bitwise-equal top-k lists. The margin **M = 0.005 nats/token** (about 0.5%
 perplexity) is predeclared; never move it after seeing results.
 
 | Verdict | Condition on the 95% interval [lo, hi] of d | Acceptable? |
 | --- | --- | --- |
-| `identical` | every token scored bitwise equal | yes |
+| `identical` | every position's target-token score is bitwise equal (the rest of the top-k distribution is not checked: see the top-k identical count) | yes |
 | `better` | hi < 0 | yes |
 | `equivalent` | −M < lo ≤ 0 and hi < M | yes |
 | `worse-within-margin` | lo > 0 and hi ≤ M | **no**: an established loss, however small |

@@ -35,7 +35,8 @@ AST_AUTHORITY = {
     'vision': {'warm':'7d335ae38fd36871b294e3f9f0a23b92ca39fd17678f69130cf3a7b27d355242',
                'encode':'a8147f2e1f68bcdaa297d231ba3958c0f05e733a6be4d23edcdb11081f965fbd',
                'encode_suffix':'f6cbfe0ccc7e5f29df079005120fe954080820cf2251a57024575ae760e03a64'}}
-DYNAMIC = frozenset(('request_id','prefill_s','decode_s','queue_s','prepare_s','ttft_s','decode_tps','frontend_settlement_s','request_wall_s','cache_publication','cached'))
+DYNAMIC = frozenset(('request_id','prefill_s','decode_s','queue_s','prepare_s','ttft_s','decode_tps','frontend_settlement_s','request_wall_s','cache_publication','cached',
+                     'admit_s','fill_wait_s','prefill_wall_s','prefill_device_s','first_token_s','deliver_s'))
 HISTORICAL_PROFILE_COUNTERS = frozenset(('stats_version','rounds','drafts','drafted','accepted','min_rows'))
 
 

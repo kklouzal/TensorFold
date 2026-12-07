@@ -78,12 +78,24 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
     q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128, its weight likewise in w (``mu_reindex.query_heads``).
     The row's P = num_programs(1) programs stride over its live blocks (j = part, part + P, ...: the blocks whose
     first position is before the row's end, at most SHARD_BLOCKS), so live work spreads over every program whatever
-    the row's length; programs past the live blocks only read the row's coordinates."""
+    the row's length; programs past the live blocks only read the row's coordinates.
+    A valid row without a request (token_req < 0: padding under the Step contract) reads no keys, but the
+    selection ranks its (position + 1) // RATIO slots like any valid row's (it reads ``valid`` and ``positions``,
+    not token_req): those slots are set to -inf (the dead-slot value of ``mu_reindex.candidate_scores``) in a
+    loop of their own, so no slot the selection reads is left unwritten. TensorFold's Step builders give every
+    row a request (decode-graph padding rows are position 0 of the scratch slot: no slot to rank), so the fill
+    loop runs no iteration in serving."""
     t, part = tl.program_id(0), tl.program_id(1)
     r = tl.load(token_req + t).to(tl.int64)
     position = tl.load(positions + t).to(tl.int64)
-    live = (tl.load(valid_tokens + t) != 0) & (r >= 0)
-    end = tl.where(live, (position + 1) // RATIO, 0)
+    valid = tl.load(valid_tokens + t) != 0
+    end = tl.where(valid & (r >= 0), (position + 1) // RATIO, 0)
+    unowned = tl.where(valid & (r < 0), (position + 1) // RATIO, 0)
+    unowned_blocks = tl.minimum(tl.maximum(unowned - RANK * BN_ + WORLD_ * BN_ - 1, 0) // (WORLD_ * BN_), SHARD_BLOCKS)
+    for j in range(part, unowned_blocks, tl.num_programs(1)):
+        n = (j * WORLD_ + RANK) * BN_ + tl.arange(0, BN_)
+        tl.store(out + t.to(tl.int64) * N_OUT + j * BN_ + tl.arange(0, BN_),
+                 tl.full((BN_,), float("-inf"), tl.float16), n < unowned)
     ROWS: tl.constexpr = BLOCK_SIZE // RATIO
     # live blocks j: (j * WORLD + RANK) * BN < end, j < SHARD_BLOCKS
     blocks = tl.minimum(tl.maximum(end - RANK * BN_ + WORLD_ * BN_ - 1, 0) // (WORLD_ * BN_), SHARD_BLOCKS)

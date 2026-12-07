@@ -236,7 +236,9 @@ class Gather:
 
 
 def written_shards(pos, valid, req, ratio, width):
-    """[WORLD, T, width / WORLD]: the shard slots _shard_scores writes (positions before each live row's end)."""
+    """[WORLD, T, width / WORLD]: the shard slots _shard_scores scores (positions before each live row's end; a
+    valid row without a request ranks -inf instead, which the comparisons replace with the former values as they
+    do the unscored slots)."""
     end = torch.where(valid & (req >= 0), (pos + 1) // ratio, 0)
     part = width // WORLD
     slot = torch.arange(part, device=pos.device)

@@ -253,17 +253,43 @@ def generate_gated(generate: Callable[[list[int], int, Callable[[list[int]], boo
         else:                                    # on from the reply and the fix
             anchor = len(reply)
         runs.append(generate([*prompt, *reply[:anchor]], max_tokens - anchor, take))
+    return merge_run_stats(runs)
+
+
+# Engine stats a reply's runs add up: times and counts of every run.
+ADDITIVE_STATS = frozenset({"prefill_s", "decode_s", "queue_s", "rounds", "drafted", "accepted",
+                            "committed_output_tokens", "admit_s", "fill_wait_s", "prefill_wall_s", "prefill_device_s",
+                            "first_token_s"})
+# Per-run rates: a sum of rates is no rate. The server derives the reply's ``decode_tps`` from the summed ``decode_s``.
+RATE_STATS = frozenset({"decode_tps", "tokens_per_round"})
+
+
+def merge_run_stats(runs: Sequence[Any]) -> Any:
+    """One reply's engine stats from its runs' (a gate's continuations or replays): additive times and counts sum;
+    ``min_rows`` is the smallest nonzero width; ``cached`` is the first run's (the reply counts its prompt once: a
+    continuation re-reading its own prompt from the cache is not a further cached prompt token); ``output_ownership``
+    (one engine sequence's mailbox record) becomes the list of every run's record; rates are dropped; any other key
+    keeps its first run's value."""
+
     stats = dict(runs[0] or {})
+    if len(runs) == 1:
+        return stats
+    for key in RATE_STATS:
+        stats.pop(key, None)
+    owners = [run["output_ownership"] for run in runs if isinstance(run, dict) and "output_ownership" in run]
+    if owners:
+        stats["output_ownership"] = owners
     for run in runs[1:]:
         for key, value in (run or {}).items():
-            if key == "cached":
-                # The reply counts its prompt once (usage and metrics): a continuation re-reading its own prompt
-                # from the cache is not a further cached prompt token, so only the first run's hit is kept.
-                continue
             number = isinstance(value, (int, float)) and not isinstance(value, bool)
-            summed = number and isinstance(stats.get(key), (int, float))
-            stats[key] = stats[key] + value if summed else stats.get(key, value)     # times and rounds of every run
+            if key == "min_rows" and number:
+                rows = [r for r in (stats.get(key), value) if isinstance(r, (int, float)) and r]
+                stats[key] = min(rows, default=0)
+            elif key in ADDITIVE_STATS and number and isinstance(stats.get(key), (int, float)):
+                stats[key] = stats[key] + value
+            elif key not in RATE_STATS and key not in ("output_ownership", "cached"):
+                stats.setdefault(key, value)
     return stats
 
 
-__all__ = ["CallGate", "ThinkBudget", "call_format", "generate_gated"]
+__all__ = ["CallGate", "ThinkBudget", "call_format", "generate_gated", "merge_run_stats"]
