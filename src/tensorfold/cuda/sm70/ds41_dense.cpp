@@ -1,14 +1,178 @@
+// Bindings for the DeepSeek-V4.1 dmv13-plane dense projections (ds41_dense.cu). The tensor contracts, device guard
+// and stream are checked here; ds41_dense.cu launches on raw pointers.
 #include <torch/extension.h>
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAException.h>
+#include <cstdint>
 #include <vector>
-void ds41_pack_planes(torch::Tensor, int64_t, int64_t, int64_t, torch::Tensor, torch::Tensor,
-                      torch::Tensor);
-void ds41_restore_planes(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, int64_t,
-                         int64_t, int64_t, int64_t, int64_t, torch::Tensor);
-void ds41_dense_rows(torch::Tensor, std::vector<torch::Tensor>, std::vector<torch::Tensor>,
-                     std::vector<torch::Tensor>, std::vector<torch::Tensor>, std::vector<int64_t>,
-                     std::vector<int64_t>, int64_t, int64_t, int64_t, torch::Tensor, torch::Tensor,
-                     int64_t, int64_t);
-void ds41_q5k_rows(torch::Tensor, torch::Tensor, int64_t, torch::Tensor);
+#include "ds41_dense_launch.h"
+
+namespace {
+
+using namespace ds41_dense;
+constexpr int Q5K = kQ5K, Q8 = kQ8;
+
+bool fmt_ok(int64_t f) { return f == Q5K || f == Q8; }
+
+void check_plane(const torch::Tensor& t, const char* what) {
+  TORCH_CHECK(t.is_cuda() && t.scalar_type() == torch::kUInt8 && t.is_contiguous(),
+              "ds41_dense: ", what, " must be contiguous CUDA uint8");
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(t.data_ptr()) % 16 == 0, "ds41_dense: ", what,
+              " must be 16-byte aligned");
+}
+
+int64_t plane_bytes(int64_t fmt, int64_t tiles, int64_t G, int which) {
+  // which: 0 codes, 1 high, 2 scale (gguf_dmv13_dense.pack layout; Q8_0: compact scale plane)
+  if (which == 0) return tiles * G * 4 * 32 * 16 * (fmt == Q8 ? 2 : 1);
+  if (which == 1) return fmt == Q5K ? tiles * G * 32 * 16 : 0;
+  return tiles * G * 32 * (fmt == Q8 ? 8 : 16);
+}
+
+}  // namespace
+
+// Original GGUF rows [rows, row_bytes] -> planes for column steps [first_step, first_step + S).
+void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int64_t S,
+                      torch::Tensor codes, torch::Tensor high, torch::Tensor scale) {
+  const c10::cuda::CUDAGuard guard(raw.device());
+  TORCH_CHECK(gtype == kTypeQ8_0 || gtype == kTypeQ5_K, "ds41_dense: pack admits Q8_0 / Q5_K");
+  TORCH_CHECK(raw.is_cuda() && raw.scalar_type() == torch::kUInt8 && raw.dim() == 2 &&
+                  raw.stride(1) == 1,
+              "ds41_dense: raw rows must be CUDA uint8 [rows, bytes] with unit column stride");
+  const int64_t rows = raw.size(0), row_bytes = raw.stride(0);
+  TORCH_CHECK(first_step >= 0 && S >= 1, "ds41_dense: column window");
+  // Q8_0: 34 bytes per 32-column step; Q5_K: 176 bytes per 8 steps
+  const int64_t need = gtype == kTypeQ8_0 ? (first_step + S) * 34 : (first_step + S + 7) / 8 * 176;
+  TORCH_CHECK(need <= raw.size(1), "ds41_dense: column window beyond the row bytes");
+  const int64_t fmt = gtype == kTypeQ8_0 ? Q8 : Q5K;
+  const int64_t tiles = (rows + 31) / 32, G = (S + 3) / 4;
+  check_plane(codes, "codes");
+  check_plane(scale, "scale");
+  TORCH_CHECK(codes.numel() == plane_bytes(fmt, tiles, G, 0) &&
+                  scale.numel() == plane_bytes(fmt, tiles, G, 2) &&
+                  high.numel() == plane_bytes(fmt, tiles, G, 1),
+              "ds41_dense: plane sizes do not match the rows/window");
+  if (fmt == Q5K) check_plane(high, "high");
+  C10_CUDA_CHECK(launch_pack(raw.data_ptr<uint8_t>(), row_bytes, rows, gtype, first_step, S, G, tiles,
+                             codes.data_ptr(), high.data_ptr(), scale.data_ptr(),
+                             at::cuda::getCurrentCUDAStream()));
+}
+
+// Planes rows [32 tile0, 32 tile0 + out.size(0)) -> FP16 out [count, K] (row stride out.stride(0)).
+void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor scale,
+                         torch::Tensor head, int64_t fmt, int64_t n, int64_t K, int64_t first_step,
+                         int64_t tile0, torch::Tensor out) {
+  const c10::cuda::CUDAGuard guard(codes.device());
+  TORCH_CHECK(fmt_ok(fmt), "ds41_dense: restore admits Q5_K / Q8_0 planes");
+  TORCH_CHECK(out.is_cuda() && out.scalar_type() == torch::kFloat16 && out.dim() == 2 &&
+                  out.stride(1) == 1 && out.size(1) == K && out.stride(0) % 8 == 0 &&
+                  reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0 && K % 32 == 0,
+              "ds41_dense: restore output must be 16-byte aligned FP16 [count, K] rows");
+  const int64_t S = K / 32, G = (S + 3) / 4, tiles_all = (n + 31) / 32;
+  const int64_t count = out.size(0);
+  TORCH_CHECK(tile0 >= 0 && 32 * tile0 + count <= n && count >= 1, "ds41_dense: restore rows");
+  TORCH_CHECK(codes.numel() == plane_bytes(fmt, tiles_all, G, 0) &&
+                  scale.numel() == plane_bytes(fmt, tiles_all, G, 2) &&
+                  high.numel() == plane_bytes(fmt, tiles_all, G, 1),
+              "ds41_dense: plane sizes");
+  const int64_t SB = (first_step + S + 7) / 8 - first_step / 8;
+  if (fmt == Q5K)
+    TORCH_CHECK(head.is_cuda() && head.scalar_type() == torch::kUInt8 && head.is_contiguous() &&
+                    first_step >= 0 && head.numel() == n * SB * 16,
+                "ds41_dense: Q5_K restore needs the [n, super-blocks, 16] header plane");
+  const void* hi = high.numel() ? high.data_ptr() : nullptr;
+  const uint8_t* hp = fmt == Q5K ? head.data_ptr<uint8_t>() : nullptr;
+  C10_CUDA_CHECK(launch_restore(codes.data_ptr(), hi, scale.data_ptr(), n, fmt, hp, first_step, SB, tile0, count, K,
+                                S, G, reinterpret_cast<__half*>(out.data_ptr()), out.stride(0),
+                                at::cuda::getCurrentCUDAStream()));
+}
+
+// out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1, 2, 4).
+void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
+                     std::vector<torch::Tensor> high, std::vector<torch::Tensor> scale,
+                     std::vector<torch::Tensor> out, std::vector<int64_t> fmt,
+                     std::vector<int64_t> n, int64_t K, int64_t split, int64_t warps,
+                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt) {
+  const c10::cuda::CUDAGuard guard(x.device());
+  TORCH_CHECK(mt == 1 || mt == 2 || mt == 4, "ds41_dense: tiles must be 1, 2 or 4");
+  const int M = static_cast<int>(x.size(0));
+  TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt, "ds41_dense: M must fit the tiles");
+  TORCH_CHECK(x.is_cuda() && x.scalar_type() == torch::kFloat16 && x.stride(1) == 1 &&
+                  x.size(1) == K && x.stride(0) % 8 == 0 &&
+                  reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
+              "ds41_dense: x must be 16-byte aligned FP16 [M, K] rows");
+  TORCH_CHECK(K % 32 == 0 && K >= 32, "ds41_dense: K must be a positive multiple of 32");
+  Segment segs[kMaxSegments] = {};
+  const int nseg = static_cast<int>(codes.size());
+  TORCH_CHECK(nseg >= 1 && nseg <= kMaxSegments && high.size() == codes.size() &&
+                  scale.size() == codes.size() && out.size() == codes.size() &&
+                  fmt.size() == codes.size() && n.size() == codes.size(),
+              "ds41_dense: 1..4 segments");
+  const int S = static_cast<int>(K / 32);
+  const int G = (S + 3) / 4;
+  int tiles = 0;
+  for (int i = 0; i < nseg; ++i) {
+    Segment& s = segs[i];
+    TORCH_CHECK(fmt_ok(fmt[i]), "ds41_dense: segments are Q5_K / Q8_0 planes");
+    const int64_t T = (n[i] + 31) / 32;
+    TORCH_CHECK(codes[i].numel() == plane_bytes(fmt[i], T, G, 0) &&
+                    scale[i].numel() == plane_bytes(fmt[i], T, G, 2) &&
+                    high[i].numel() == plane_bytes(fmt[i], T, G, 1),
+                "ds41_dense: segment plane sizes");
+    TORCH_CHECK(out[i].is_cuda() && out[i].scalar_type() == torch::kFloat16 &&
+                    out[i].dim() == 2 && out[i].size(0) >= M && out[i].size(1) == n[i] &&
+                    out[i].stride(1) == 1,
+                "ds41_dense: segment output [M, n] FP16");
+    s.codes = codes[i].data_ptr();
+    s.high = high[i].numel() ? high[i].data_ptr() : nullptr;
+    s.scale = scale[i].data_ptr();
+    s.out = reinterpret_cast<__half*>(out[i].data_ptr());
+    s.out_ld = out[i].stride(0);
+    s.n = static_cast<int>(n[i]);
+    s.fmt = static_cast<int>(fmt[i]);
+    s.tile0 = tiles;
+    tiles += static_cast<int>((s.n + 32 * tp - 1) / (32 * tp));
+  }
+  TORCH_CHECK(split >= 1 && split <= 8, "ds41_dense: split 1..8");
+  TORCH_CHECK(split == 1 || (ws.scalar_type() == torch::kFloat32 &&
+                             ws.numel() >= int64_t(tiles) * split * mt * tp * 256),
+              "ds41_dense: workspace too small");
+  TORCH_CHECK(cnt.scalar_type() == torch::kInt32 && cnt.numel() >= tiles, "ds41_dense: counters");
+  int fa = segs[0].fmt, fb = fa;
+  for (int i = 1; i < nseg; ++i)
+    if (segs[i].fmt != fa) fb = segs[i].fmt;
+  const cudaStream_t st = at::cuda::getCurrentCUDAStream();
+  Rows outcome = Rows::kUnsupported;
+  const cudaError_t error =
+      launch_rows(segs, nseg, tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)), M,
+                  int(K), S, G, int(split), warps, tp, fa, fb, mt, ws.data_ptr<float>(), cnt.data_ptr<int>(), st,
+                  outcome);
+  TORCH_CHECK(outcome != Rows::kUnsupported, "ds41_dense: unsupported warps/tp/formats/tiles ", warps, "/", tp, "/",
+              fa, "/", fb, "/", mt);
+  TORCH_CHECK(outcome != Rows::kAttribute, "ds41_dense: shared memory attribute: ", cudaGetErrorString(error));
+  C10_CUDA_CHECK(error);
+}
+
+void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch::Tensor out) {
+  const c10::cuda::CUDAGuard guard(table.device());
+  TORCH_CHECK(table.is_cuda() && table.scalar_type() == torch::kUInt8 && table.dim() == 2 &&
+                  table.is_contiguous(),
+              "ds41_dense: Q5_K table must be contiguous CUDA uint8 [rows, bytes]");
+  TORCH_CHECK(ids.is_cuda() && ids.scalar_type() == torch::kInt64 && ids.dim() == 1 &&
+                  ids.is_contiguous(),
+              "ds41_dense: ids must be contiguous CUDA int64 [T]");
+  TORCH_CHECK(out.is_cuda() && out.scalar_type() == torch::kFloat16 && out.dim() == 2 &&
+                  out.is_contiguous() && out.size(0) == ids.size(0) && out.size(1) % 256 == 0 &&
+                  table.size(1) == out.size(1) / 256 * 176,
+              "ds41_dense: out must be contiguous FP16 [T, cols] matching the table rows");
+  const int T = static_cast<int>(ids.size(0));
+  if (T == 0) return;
+  TORCH_CHECK(T <= 65535, "ds41_dense: at most 65535 tokens per lookup");
+  C10_CUDA_CHECK(launch_q5k_rows(table.data_ptr<uint8_t>(), table.size(1), table.size(0), ids.data_ptr<int64_t>(),
+                                 first, T, static_cast<int>(out.size(1)), reinterpret_cast<__half*>(out.data_ptr()),
+                                 at::cuda::getCurrentCUDAStream()));
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("pack_planes", &ds41_pack_planes);
   m.def("restore_planes", &ds41_restore_planes);

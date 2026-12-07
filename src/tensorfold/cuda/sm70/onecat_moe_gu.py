@@ -94,7 +94,8 @@ def prepare(device):
         selected_headers()
         here = Path(__file__).parent
         sources = [here / "onecat_moe_gu.cpp", here / "onecat_moe_gu.cu"]
-        headers = [here / "onecat_dmv13_core.cuh", here.parent / "kernels/tensor_contracts.cuh"]
+        headers = [here / "onecat_dmv13_core.cuh", here / "onecat_dmv13_run.cuh",
+                   here.parent / "kernels/tensor_contracts.cuh"]
         identity = hashlib.sha256()
         for path in [*sources, *headers]:
             identity.update(path.read_bytes())

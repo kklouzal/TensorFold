@@ -2,9 +2,13 @@
 Commit 1b57260a834d40faa32bfc6ac18f050414a8f042
 Copyright contributors to the vLLM project (original SPDX preserved).
 
-onecat_dmv13_core.cuh is byte-identical to upstream
+onecat_dmv13_core.cuh and onecat_dmv13_run.cuh are upstream
 csrc/sm70_turbomind/ops/gguf_dmv13_core.cuh (Git blob
-30d368ccc7f5cb3c94972494fb5130af524511ab).
+30d368ccc7f5cb3c94972494fb5130af524511ab) split at its torch host
+wrapper (launch, run -> onecat_dmv13_run.cuh, so torch-free users include
+only the kernels): their text is upstream's byte for byte except the split
+comments, the torch/ATen and <vector> includes moved to the wrapper part,
+and the anonymous namespace closed and reopened at the split.
 onecat_moe_gu.cu derives its expert-grouped kernel from upstream
 csrc/sm70_turbomind/ops/gguf_moe_gu_sm70.cu (Git blob
 a4a83d36dfe790956f427d517e7b7d0f2ca046f2).
