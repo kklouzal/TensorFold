@@ -754,7 +754,11 @@ Against production `588d46d2`, 8x V100, 185 W, W8 drafting:
 | 2 | 1.023 (1.017-1.029) | 1.062 (1.057-1.066) | -1.2% / -1.5% / -2.8% | -7.8% |
 | 1 | 1.025 (1.018-1.031) | 1.059 (1.057-1.061) | -0.3% / -1.6% / -2.7% | -7.1% |
 
-  Aggregate decode at C8-C16 rose 2.8-4.2% at ETP4, 3.5-5.3% at ETP2 and 3.0-3.8% at ETP1. Prefill gained at every cell
+  Aggregate decode at C8-C16 rose 2.8-4.2% at ETP4, 3.5-5.3% at ETP2 and 3.0-3.8% at ETP1. That metric is the cohort
+  output rate, whose window includes the later requests' prompt fills; re-scored from the stored runs with the
+  post-prefill decode rate (`decode_tail_tps`, [Serving matrix metrics](../benchmarking.md#metrics)), the same cells
+  were 0.985-1.016 at ETP4, 1.002-1.047 at ETP2 and 0.996-1.029 at ETP1, all uncertain, so the rise was mostly the
+  prefill gain. The aggregate decode column is the comparison as run then, C1 cells included. Prefill gained at every cell
   that resolved: 11 of 12 at ETP4 and ETP2, and all 12 at ETP1. The comparison flags C1 decode at ETP4 (greedy
   0.896, sampled 0.942) and ETP2 (greedy 0.903). That is one prompt per cell, whose tokens differ from the
   production run's after the first changed logit: its rounds were 0.9-1.9% faster, but it accepted fewer drafts

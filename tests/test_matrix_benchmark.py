@@ -303,6 +303,24 @@ def test_aggregate_decode_uses_the_whole_cohort_interval(mb):
     assert mb.aggregate_decode_tps([]) is None
 
 
+def test_tail_decode_excludes_the_prompt_fill_span(mb):
+    """Request 2's first piece (its prompt fill) ends at t=4; request 1 decoded through that span. Only pieces after
+    t=4 count, each request's decode tokens apportioned evenly over its pieces after the first."""
+    requests = [
+        {"sent": 100.0, "arrivals_s": [1, 2, 3, 5, 6], "usage": {"completion_tokens": 9}},  # 8 tokens over 4 pieces
+        {"sent": 100.0, "arrivals_s": [4, 5, 6], "usage": {"completion_tokens": 5}},  # 4 tokens over 2 pieces
+    ]
+    assert mb.tail_decode_tps(requests) == pytest.approx((8 * 2 / 4 + 4) / 2)
+    assert mb.aggregate_decode_tps(requests) == pytest.approx(12 / 5)
+    assert mb.tail_decode_tps(requests[:1]) == mb.aggregate_decode_tps(requests[:1]) == pytest.approx(8 / 5)
+    assert mb.tail_decode_tps(requests[:1] + [{}]) is None
+    rounds = [{"usage": {"completion_tokens": 9}, "server": {"decode_s": 0.4, "rounds": 4}},
+              {"usage": {"completion_tokens": 5}, "server": {"decode_s": 0.2, "rounds": 1}}]
+    assert mb.server_round_metrics(rounds) == pytest.approx({"server_ms_per_round": 120.0,
+                                                            "server_tokens_per_round": 12 / 5})
+    assert mb.server_round_metrics(rounds + [{"usage": {"completion_tokens": 9}, "server": {}}]) == {}
+
+
 @pytest.mark.parametrize("record", [
     {},
     {"sent": "100", "arrivals_s": [1, 2], "usage": {"completion_tokens": 2}},
@@ -364,6 +382,7 @@ def test_opt_in_comparison_recovers_raw_aggregate_decode_and_requires_coverage(m
     result = compare(mb, tmp_path, ref, cand, aggregate=True)
     aggregate = result["aggregate"]["decode_agg_tps"]
     assert aggregate["geomean_ratio"] == pytest.approx(2.0) and aggregate["df"] == 0
+    assert result["aggregate"]["decode_tail_tps"]["geomean_ratio"] == pytest.approx(2.0)
     assert result["coverage"]["missing_aggregate_decode"] == []
     assert result["verdict"].startswith("uncertain")
 
@@ -473,3 +492,45 @@ def test_cross_process_aa_is_not_a_regression(mb, tmp_path):
                    files("rows3-s", "rows3-r"))
     assert gain["aggregate"]["decode_median_tps"]["ci95"][0] > 1
     assert gain["aggregate"]["decode_median_tps"]["gains"] == 5
+
+
+def with_outputs(path, outputs, rounds):
+    """Give every measured cell of a result file one request per repeat: output hash ``outputs[rep]`` and engine
+    statistics of 511 decode tokens over ``rounds`` rounds at 20 ms each."""
+    file = Path(path)
+    data = json.loads(file.read_text())
+    for cell in data["cells"]:
+        prompt = f"v1/greedy/sync/c{cell['c']}/l{cell['length']}/r{cell['rep']}/s0"
+        cell["requests"] = [{"key": prompt, "output_sha256": outputs[cell["rep"]], "usage": {"completion_tokens": 512},
+                             "server": {"decode_s": rounds * 0.02, "rounds": rounds, "token_sha": outputs[cell["rep"]]}}]
+    file.write_text(json.dumps(data))
+    return path
+
+
+def test_trajectory_changed_cells_report_rounds_and_leave_the_decode_verdict(mb, tmp_path):
+    """Regression test (P9 ETP4): C1 outputs repeat bit-identically within each arm but differ between them, so the
+    candidate's lower decode is draft acceptance on one fixed trajectory, not speed. Its decode must not reject the
+    candidate; prefill is still judged and engine ms/round and tokens/round are reported."""
+    values = {(1, 8192): [(4400, 145), (4410, 146)]}
+    ref = ",".join(with_outputs(arm(tmp_path, mb, f"r{i}.json", values, f"r{i}"), ["a0", "a1"], 177) for i in range(2))
+    slower = {(1, 8192): [(4700 + i, 131 + i) for i in range(2)]}
+    cand = ",".join(with_outputs(arm(tmp_path, mb, f"c{i}.json", {k: [(p * (1 + i / 1000), d) for p, d in v]
+                                                                    for k, v in slower.items()}, f"c{i}"),
+                                 ["b0", "b1"], 198) for i in range(2))
+    result = compare(mb, tmp_path, ref, cand)
+    row, = result["rows"]
+    assert row["trajectory"] == {"status": "changed", "prompts": 2, "repeatable_changed": 2, "varying": 0}
+    assert result["trajectory_changed"] == [row["cell"]]
+    assert row["decode_median_tps"]["excluded"] == "trajectory-changed" and row["decode_median_tps"]["ratio"] < 0.95
+    assert "decode_median_tps" not in result["aggregate"] and result["family_size"] == 1
+    assert row["prefill_agg_tps"]["class"] == "gain" and result["verdict"].startswith("superior")
+    assert "not judged" in result["verdict"] and "paired multi-prompt" in result["verdict"]
+    rounds = row["rounds"]
+    assert rounds["reference"] == pytest.approx({"ms_per_round": 20.0, "tokens_per_round": 511 / 177})
+    assert rounds["tokens_per_round_ratio"] == pytest.approx(177 / 198)
+    assert rounds["paired_tokens_per_round"]["prompts"] == 2
+
+    # Outputs that vary inside an arm carry trajectory noise in the session variance: judged as before.
+    with_outputs(ref.split(",")[1], ["x0", "x1"], 177)
+    varied = compare(mb, tmp_path, ref, cand)
+    assert varied["rows"][0]["trajectory"]["status"] == "varies" and varied["verdict"].startswith("regression")
