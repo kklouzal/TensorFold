@@ -264,3 +264,28 @@ def test_engram_gate_on_interpreter(inplace):
     assert (actual.data_ptr() == x.data_ptr()) == inplace
     torch.testing.assert_close(actual, expected, rtol=0.001, atol=2e-6)
     torch.testing.assert_close(actual[1], residual[1], rtol=0, atol=0)
+
+
+def _fp32_y(tokens, seed):
+    """FP32 sublayer outputs off the FP16 grid, with ties to even, the FP16 overflow midpoint, -0, inf and NaN."""
+    generator = torch.Generator().manual_seed(seed)
+    y = torch.randn(tokens, mhc_fused.H, generator=generator) * torch.logspace(-9, 4, mhc_fused.H)
+    y[0, :6] = torch.tensor([65520.0, -65519.0, -0.0, float("inf"), float("nan"), 1.0 + 2.0 ** -11])
+    return y
+
+
+@pytest.mark.parametrize("mix", [True, False])
+@pytest.mark.parametrize("tokens", [3, 9])
+def test_hc_transition_rounds_an_fp32_y_as_its_fp16_value(tokens, mix):
+    """An FP32 y (Collectives.sum_half's NCCL total) gives the bits of y.half() (torch's round to nearest even) on
+    the V3 (3 tokens) and windowed (9) paths."""
+    v = _transition_inputs(tokens, mix, seed=tokens)
+    y = _fp32_y(tokens, seed=tokens + 1)
+    lazy = dict(v, residual=v["residual"].clone(), y=y)
+    rounded = dict(v, residual=v["residual"].clone(), y=y.half())
+    out_l, mixes_l = mhc_fused.hc_transition(**lazy)
+    out_r, mixes_r = mhc_fused.hc_transition(**rounded)
+    assert torch.equal(lazy["residual"].view(torch.int32), rounded["residual"].view(torch.int32))
+    assert torch.equal(out_l.view(torch.int16), out_r.view(torch.int16))
+    for a, b in zip(mixes_l or (), mixes_r or ()):
+        assert torch.equal(a.view(torch.int32), b.view(torch.int32))

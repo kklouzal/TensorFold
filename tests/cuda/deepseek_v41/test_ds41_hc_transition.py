@@ -105,3 +105,18 @@ def test_windowed_path_over_several_windows_is_the_oracle(monkeypatch):
     expected = run(oracle, v, True)
     monkeypatch.setattr(mhc_fused, "_WINDOW", 16)
     assert_same(run(mhc_fused, v, True), expected)
+
+
+@pytest.mark.parametrize("mix", [True, False])
+@pytest.mark.parametrize("tokens", [1, 6, 16, 32, HC_ROWS + 1, 40])
+def test_fp32_y_is_rounded_as_loaded(tokens, mix):
+    """Collectives.sum_half hands the NCCL path's FP32 total to hc_transition: the kernels round it to FP16 (round
+    to nearest even) as they load it, so the outputs are the oracle's on y.half() bit for bit, V3 and windowed."""
+    v = inputs(tokens, "adverse", seed=300 + tokens + mix)
+    g = torch.Generator(device="cuda").manual_seed(tokens)
+    y = torch.randn(tokens, H, generator=g, device="cuda") * torch.logspace(-9, 4, H, device="cuda")
+    y[0, :6] = torch.tensor([65520.0, -65519.0, -0.0, float("inf"), float("nan"), 1.0 + 2.0 ** -11])
+    lazy = run(mhc_fused, dict(v, y=y), mix)
+    assert_same(lazy, run(mhc_fused, dict(v, y=y.half()), mix))
+    assert_same(lazy, run(oracle, dict(v, y=y.half()), mix))
+

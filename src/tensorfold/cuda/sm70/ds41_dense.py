@@ -18,6 +18,9 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
 * more rows: each member is restored to FP16 in bounded row chunks of ``Scratch.restore`` (the same weights,
   decoded by the kernel's own ``decode``) and multiplied with ``torch.matmul`` (no persistent FP16 copy).
 
+Caller-owned band outputs may be FP32 (all of a call's): each element is then the FP16-rounded output widened, the
+bits of the FP16 output's ``.float()`` without that pass (for FP32 consumers such as the cross-rank sums).
+
 Contracts. ``Scratch`` is shared by every ``Group`` of one device and serves calls issued in one stream order
 (split-K counters start zero and every completed launch leaves them zero; the restore buffer is reused by the
 next call). Calls are graph-capturable for ``rows <= ROWS_BAND`` (no allocation besides the outputs, which the
@@ -166,7 +169,8 @@ class Scratch:
 
 
 class Group:
-    """1..4 same-input projections; ``group(x)`` -> list of FP16 [rows, n_i] outputs, one dmv13 launch."""
+    """1..4 same-input projections; ``group(x)`` -> list of FP16 [rows, n_i] outputs, one dmv13 launch (in the
+    dense_rows band, caller-owned ``outs`` may instead be FP32: the FP16-rounded values widened, module docstring)."""
 
     def __init__(self, members, scratch: Scratch):
         members = list(members)

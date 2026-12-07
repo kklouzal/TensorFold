@@ -119,14 +119,15 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                     scale[i].numel() == plane_bytes(fmt[i], T, G, 2) &&
                     high[i].numel() == plane_bytes(fmt[i], T, G, 1),
                 "ds41_dense: segment plane sizes");
-    TORCH_CHECK(out[i].is_cuda() && out[i].scalar_type() == torch::kFloat16 &&
+    TORCH_CHECK(out[i].is_cuda() && out[i].scalar_type() == out[0].scalar_type() &&
+                    (out[i].scalar_type() == torch::kFloat16 || out[i].scalar_type() == torch::kFloat32) &&
                     out[i].dim() == 2 && out[i].size(0) >= M && out[i].size(1) == n[i] &&
                     out[i].stride(1) == 1,
-                "ds41_dense: segment output [M, n] FP16");
+                "ds41_dense: segment outputs [M, n], all FP16 or all FP32");
     s.codes = codes[i].data_ptr();
     s.high = high[i].numel() ? high[i].data_ptr() : nullptr;
     s.scale = scale[i].data_ptr();
-    s.out = reinterpret_cast<__half*>(out[i].data_ptr());
+    s.out = out[i].data_ptr();
     s.out_ld = out[i].stride(0);
     s.n = static_cast<int>(n[i]);
     s.fmt = static_cast<int>(fmt[i]);
@@ -145,8 +146,8 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   Rows outcome = Rows::kUnsupported;
   const cudaError_t error =
       launch_rows(segs, nseg, tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)), M,
-                  int(K), S, G, int(split), warps, tp, fa, fb, mt, ws.data_ptr<float>(), cnt.data_ptr<int>(), st,
-                  outcome);
+                  int(K), S, G, int(split), warps, tp, fa, fb, mt, ws.data_ptr<float>(), cnt.data_ptr<int>(),
+                  out[0].scalar_type() == torch::kFloat32, st, outcome);
   TORCH_CHECK(outcome != Rows::kUnsupported, "ds41_dense: unsupported warps/tp/formats/tiles ", warps, "/", tp, "/",
               fa, "/", fb, "/", mt);
   TORCH_CHECK(outcome != Rows::kAttribute, "ds41_dense: shared memory attribute: ", cudaGetErrorString(error));

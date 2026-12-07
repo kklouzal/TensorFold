@@ -189,7 +189,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.g = SimpleNamespace(hc=4, eps=1e-6)
     target.w = SimpleNamespace(layers=tuple(range(layers)))
     target.engram_trace = None
-    target.c = SimpleNamespace(sum=lambda x: x)
+    target.c = SimpleNamespace(sum=lambda x: x, sum_half=lambda x: x)
     target._norm = lambda x, _: x
     target._linear = lambda x, weight: x if weight is None else weight(x)
     target._fp32_linear = lambda x, *weights, shifts=(): [x if weight is None else weight(x) for weight in weights]

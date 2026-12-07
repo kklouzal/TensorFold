@@ -436,7 +436,7 @@ def _cold_fault(boundary):
     target = Target.__new__(Target)
     target.rotor_cache = RotorCache("cuda")
     target.pool = SimpleNamespace(rings=[torch.zeros((2, RING, 272), device="cuda", dtype=torch.uint8)])
-    target.c = SimpleNamespace(sum=lambda value: value)
+    target.c = SimpleNamespace(sum=lambda value: value, sum_half=lambda value: value)
     target._norm = lambda value, _weight: value
     target._linear = lambda value, weight: weight if weight is query else value
     layer = SimpleNamespace(index=0, qa_kv=lambda value: (value, rows), q_norm=None, kv_norm=None,

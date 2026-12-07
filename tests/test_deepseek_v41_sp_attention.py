@@ -148,7 +148,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         if ly.has_indexer:
             ly.idx_proj = ly.idx_proj_all[rank * HEADS:(rank + 1) * HEADS]
         seen.local.log = {}
-        sums = SimpleNamespace(sum=lambda partial: partial.clone(), world=SimpleNamespace(all_gather=None))
+        sums = SimpleNamespace(sum_half=lambda partial: partial.clone(), world=SimpleNamespace(all_gather=None))
         out = target.Target.attention(_owner(ly, rank, record, sums), ly, x, step, "table", {"topk": "previous"})
         return seen.local.log, out
 
