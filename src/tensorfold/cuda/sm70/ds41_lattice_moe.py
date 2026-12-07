@@ -62,8 +62,12 @@ DOWN_ROWS_VARIANT = 3                      # + FRAGMENT_VARIANT: the whole-block
 # at 4096 (ETP4 0.995-1.005) -> gate|up 16/17 direct to 3072 rows; IQ1_M whole-block down direct is faster at 4608
 # rows (ETP2/ETP1 layers 20/24: 0.986-0.993), mixed at 5120 (0.993-1.002), slower at 5632 (1.002-1.006); IQ2_XXS down
 # is mixed at 4608 (0.996 / 1.003) -> down rows 29 direct to 4608 rows, 16 keeps 4096.
+# EXF (2026-12-07, tests/cuda/deepseek_v41/ds41_direct_variant_bench.py: rank-0 ETP4 banks of layers 20/22/23/24/27,
+# full layers, 3 rotated mirrored rounds, every arm bitwise equal to the transcoded oracle): IQ2_XXS compact down
+# direct with tiling (7, 3) is faster at 2560 rows (layer 22: 0.959-0.964 per round) and 3072 (0.969-0.976), mixed at
+# 4096 (0.985-0.996) -> ("dn", 16) direct to 3072 rows with DIRECT_TILING below; 17 / 29 lose there (1.004-1.040).
 DIRECT_ROUTES = {("gu", 16): 3072 * TOP, ("gu", 17): 3072 * TOP, ("gu", 29): None,
-                 ("dn", 16): 12672, ("dn", 17): 12672, ("dn", 29): 12672,
+                 ("dn", 16): 3072 * TOP, ("dn", 17): 12672, ("dn", 29): 12672,
                  ("dr", 16): 4096 * TOP, ("dr", 17): 3072 * TOP, ("dr", 29): 4608 * TOP}
 TILE = 128          # experts per canonical tile (the friend's production VLLM_LOCAL_DS41_PF_MOE_TILE)
 CTAS = 640          # transcode CTAs (patch 140 default)
@@ -138,6 +142,22 @@ def canonical(kind, n, k):
 # The exact decode's instantiations (ds41kern_variants.cuh) of the rule's tilings (the friend's patch-340 variant
 # numbers 3/6/7): FP32-output gate|up, FP16 down.
 EXACT = {1152: {6: 0, 7: 1}, 5120: {3: 2, 6: 3, 7: 4}}
+
+
+# The GGUF-byte GEMMs' own tilings where the EXF bench (above) beat RULE's at ETP4 shapes only (the bench's banks):
+# (projection, GGUF type) -> [(fewest routes, most routes, patch-340 variant, swizzle)]. IQ1_M gate|up above 4096 rows
+# (8192: layer 20 0.972-0.982 per round with (7, 2) vs RULE's (7, 0); 4096: 0.988-1.005, kept); IQ2_XXS fragments
+# beyond RULE's 12,672-route bucket edge up to the raised direct limit.
+DIRECT_TILING = {("gu", 29): ((4096 * TOP + 1, 1 << 30, 7, 2),), ("dn", 16): ((12672 + 1, 3072 * TOP, 7, 3),)}
+
+
+def pick_direct(projection, decoder, n, k, routes):
+    """``pick`` for a GGUF-byte (direct) GEMM: DIRECT_TILING's tiling at the ETP4 shapes it was measured on."""
+    if (n, k) in ((2 * ROWS, HIDDEN), (HIDDEN, ROWS)):
+        for low, high, variant, swizzle in DIRECT_TILING.get((projection, decoder), ()):
+            if low <= routes <= high:
+                return EXACT[n][variant], swizzle
+    return pick(decoder, n, k, routes)
 
 
 def pick(decoder, n, k, routes):
@@ -334,7 +354,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
         tiles("gu", gate_type, 2 * inter, HIDDEN, 0, gate, up, x.contiguous(), rows, proj, ext.transcode)
     else:
         table, second = workspace.rows(gate, up, gate_type)
-        variant, swizzle = pick(gate_type, 2 * inter, HIDDEN, routes)
+        variant, swizzle = pick_direct("gu", gate_type, 2 * inter, HIDDEN, routes)
         ext.lattice_gemm_rows(proj, x.contiguous(), offsets, table, second, gate_type, 2 * inter, experts_n,
                               LATTICE[gate_type][0], rows, variant, swizzle)
     hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
@@ -342,7 +362,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     del proj
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
     if direct("dn" if fragment_down else "dr", down_type):
-        variant, swizzle = pick(down_type, HIDDEN, inter, routes)
+        variant, swizzle = pick_direct("dn" if fragment_down else "dr", down_type, HIDDEN, inter, routes)
         if fragment_down:
             table, variant = workspace.fragments(down, down_type, int(left)), FRAGMENT_VARIANT[variant]
         else:

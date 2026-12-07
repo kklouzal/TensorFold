@@ -91,7 +91,7 @@ def test_gguf_byte_experts_match_transcoded_oracle(lat, gate_kind, down_kind, le
     lat.check_banks(gate_up=[(gate, up, gate_kind)], fragments=[(down, down_kind, left)])
     # Both gate|up tilings, all three down tilings (<= 3456, <= 6528 and more routes) and the policy's transcode side
     # of both projections.
-    assert 2048 * 6 <= lat.DIRECT_ROUTES[("dn", down_kind)] < 2200 * 6
+    assert 2048 * 6 <= lat.DIRECT_ROUTES[("dn", down_kind)] < 3200 * 6   # 3200 rows: the transcode side
     for m in (128, 300, 1024, 1200, 2048, 2200, 3200):
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         ids, p = routes(m, experts, generator)
