@@ -39,7 +39,7 @@ def extension():
         raise RuntimeError("DeepSeek-V4.1 dp4a operators require a Volta-enabled PyTorch build and SM70 device")
     here = Path(__file__).parent
     sources = [here / "onecat_ds41.cpp", here / "onecat_ds41.cu"]
-    headers = [here / "onecat_ds41_dp4a.cuh", here / "onecat_ds41_codebooks.cuh"]
+    headers = [here / "onecat_ds41_launch.h", here / "onecat_ds41_dp4a.cuh", here / "onecat_ds41_codebooks.cuh"]
     # Upstream's compile options (torch's defaults, -O3; FMA contraction on).
     flags = ["-O3"]
     identity = hashlib.sha256(repr(flags).encode())
