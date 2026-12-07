@@ -400,6 +400,22 @@ class ExpertBalanceState:
                 return None
             return epoch, plan
 
+    def test_recommendation(self, *, limit):
+        """Developer test trigger (``expert_observer.TEST_REBALANCES``), in place of ``live_recommendation``: while
+        the committed epoch is below ``limit``, swap layer 0's slots ``epoch % group`` of groups 0 and 1 (``group``:
+        the slots per expert group), ignoring the route, interval and gain gates. From the identity placement the
+        first swap changes what the captures select (``capture_topology``: recaptured) and every later one does
+        not (kept), so a test arm exercises both apply paths deterministically."""
+        with self._lock:
+            self._require_open()
+            active, epoch = self._current, self._epoch
+        if epoch >= limit:
+            return None
+        group = len(active[0]) // (8 // self._etp)
+        row = list(active[0])
+        row[epoch % group], row[group + epoch % group] = row[group + epoch % group], row[epoch % group]
+        return epoch, plan_expert_transfers(active, (tuple(row), *active[1:]), etp=self._etp)
+
     def _fresh_routes(self, basis=None):
         """Routes (both phases) in the least observed layer since the last committed placement or `basis`."""
         basis = self._basis if basis is None else basis

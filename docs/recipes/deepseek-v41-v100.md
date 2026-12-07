@@ -1319,8 +1319,22 @@ experts back and forth. A proposal needs at least one half-life of routes
 placement, and at least one hour of wall time since that commit. Both counts
 persist in the sidecar, so restarts never reset them; version 1 and 2 sidecars
 count all saved routes toward the first proposal. When a proposal is eligible,
-the scheduler can apply it in the running server and logs the proposal and the
-commit. `/stats` reports `expert_balance`: history state (open, closed or poisoned), epoch, gate progress, prefill,
+the scheduler applies it in the running server: new admissions wait, the next
+round finishes the work in flight without starting any (the decode batch or
+DSpark vector in flight is collected and delivered, a part-run prompt chunk
+completes), the placement applies, and the running requests continue from where
+they paused (their KV and DSpark state do not depend on the placement). Earlier
+builds waited for every running request to finish first (126 s in one
+production rebalance, 113 s of it waiting). The apply recaptures the decode and
+DSpark verify graphs (about 12 s, as at startup) only when the placement changes
+what they select: a group's slots becoming or ceasing to be canonical, or an
+expert entering or leaving its canonical group; otherwise the banks and route
+maps are rewritten in place and the graphs are kept. The commit log line gives
+the hold, move and recapture times. Native verification of the fence and the
+kept-graph path is pending; a developer test arm can trigger rebalances with
+`TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N` (a fixed layer-0 swap about once a
+minute under load until epoch N; it commits test placements, so give it a
+scratch `--expert-balance-state`). `/stats` reports `expert_balance`: history state (open, closed or poisoned), epoch, gate progress, prefill,
 decode and objective imbalance (busiest group over the mean, per-layer mean and
 worst) and proposal, commit, refusal and startup commit counts.
 

@@ -1,5 +1,6 @@
 """Sample routed expert loads and retire one asynchronous history write at a time."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from random import Random
 from time import monotonic
@@ -8,6 +9,22 @@ import torch
 
 from tensorfold.cleanup import finish
 from .expert_usage import ExpertUsage
+
+
+def _test_rebalances():
+    """TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N (developer test arms only, not a serving option): instead of the
+    balance gates, every snapshot (about one a minute while requests run) proposes a fixed expert swap until the
+    committed epoch reaches N (``ExpertBalanceState.test_recommendation``), so a live rebalance can be triggered
+    deterministically. It commits test placements to the --expert-balance-state file: use a scratch one."""
+    value = os.environ.get("TENSORFOLD_DS41_TEST_EXPERT_REBALANCES")
+    if value is None:
+        return None
+    if not value.isdigit() or not 0 < int(value) < 1 << 20:
+        raise ValueError("TENSORFOLD_DS41_TEST_EXPERT_REBALANCES must be a positive integer (the epoch to stop at)")
+    return int(value)
+
+
+TEST_REBALANCES = _test_rebalances()
 
 
 class ExpertObserver:
@@ -59,7 +76,8 @@ class ExpertObserver:
         # Check the gate on every snapshot, not only on flushes: a flush follows a
         # half-life of new routes, which the persisted gate may not need.
         if not closing and self.publish_live is not None:
-            proposal = self.history.live_recommendation(minimum_routes=self.minimum_routes)
+            proposal = (self.history.live_recommendation(minimum_routes=self.minimum_routes) if TEST_REBALANCES is None
+                        else self.history.test_recommendation(limit=TEST_REBALANCES))
             if proposal is not None:
                 self.publish_live(proposal)
 

@@ -24,6 +24,19 @@ def local_expert_layout(row: tuple[int, ...], *, owner: int, group_slots: int):
     return selected, inverse
 
 
+def capture_topology(placement: Placement, *, group_slots: int) -> tuple:
+    """What a placement decides in a captured forward besides bank contents, per layer: whether any expert left its
+    canonical group (``expert_groups_changed``: the experimental W576 combine's path) and, per group, whether its
+    slots are canonical (no ``expert_to_local`` map: the router's variant). Every other placement effect is data the
+    captures read in place: the bank rows (swapped in place) and an existing map (rewritten in place). Every rank
+    derives it from the same agreed placements, so the cohort agrees on whether a placement change must recapture."""
+    groups = len(placement[0]) // group_slots
+    return tuple((expert_groups_changed(row, group_slots=group_slots),
+                  tuple(local_expert_layout(row, owner=group, group_slots=group_slots) is None
+                        for group in range(groups)))
+                 for row in placement)
+
+
 @dataclass(frozen=True, slots=True)
 class ExpertSwap:
     layer: int

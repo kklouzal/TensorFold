@@ -1,5 +1,6 @@
 """Apply one expert placement at a time on the quiescent TP8 cohort."""
 
+import time
 from dataclasses import dataclass
 from itertools import chain
 
@@ -15,7 +16,13 @@ from .expert_rebalance_wire import (
     placement_from_ids,
     validate_receipts,
 )
-from .expert_transfer import ExpertTransferPlan, expert_groups_changed, local_expert_layout, plan_expert_transfers
+from .expert_transfer import (
+    ExpertTransferPlan,
+    capture_topology,
+    expert_groups_changed,
+    local_expert_layout,
+    plan_expert_transfers,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +41,7 @@ class LiveExpertPlacement:
         self.digest = placement_digest(placement, etp=engine.expert_tensor_parallel_size)
         self.nonce = 0
         self.prepared = None
+        self.timing = None          # the last applied placement's (move, recapture or None) seconds on this rank
 
     def _round_trip(self, phase, transaction, ids=()):
         engine = self.engine
@@ -42,7 +50,8 @@ class LiveExpertPlacement:
         return validate_receipts((local, *engine.pipes.acknowledgments()), phase=phase, transaction=transaction)
 
     def apply(self, plan, *, expected_epoch, history):
-        """Leader only. The scheduler has stopped admitting work and drained all borrowers."""
+        """Leader only. The scheduler holds admission and the decoder is fenced: no device work in flight
+        (``Decoder.quiescent``); live streams' slot state survives, as retained prefixes do (below)."""
         engine = self.engine
         if engine.rank != 0 or self.prepared is not None:
             raise RuntimeError("only the idle placement leader may start a transfer")
@@ -59,9 +68,10 @@ class LiveExpertPlacement:
             except PeerRefusal:
                 self._round_trip(Phase.ABORTED, transaction)
                 raise
-            # Retained prefixes (VRAM kept points/snapshots, host tier, persisted images) survive: their KV/C2/
-            # Engram/DSpark rows do not depend on the expert layout, and the new placement computes the same
-            # function with a different reduction order (numerically equivalent, not bit-identical).
+            # Retained prefixes (VRAM kept points/snapshots, host tier, persisted images) and the fenced live
+            # streams' slots survive: their KV/C2/Engram/DSpark rows do not depend on the expert layout, and the
+            # new placement computes the same function with a different reduction order (numerically
+            # equivalent, not bit-identical). A live stream continues as one resumed from a kept point would.
             self._round_trip(Phase.APPLIED, transaction)
             committed = history.commit_live_placement(plan, expected_epoch=expected_epoch)
             if committed != self.epoch:
@@ -117,16 +127,24 @@ class LiveExpertPlacement:
         engine = self.engine
         if pending.movement is None:
             raise RuntimeError("expert placement apply requires a ready transfer")
-        # Release the previous captures only after the rank has fenced their readers in READY.
-        engine.graphs = None
-        if engine._draft_verify is not None:
-            engine._draft_verify.release_graphs()
+        started = time.perf_counter()
+        group_slots = pending.plan.group_slots
+        # The captures read the banks and an existing route map in place (both rewritten in place below): only a
+        # change of what they select (``capture_topology``, the same on every rank) needs new captures.
+        recapture = (capture_topology(self.placement, group_slots=group_slots)
+                     != capture_topology(pending.plan.proposed, group_slots=group_slots))
+        if recapture:
+            # Release the previous captures only after the rank has fenced their readers in READY.
+            engine.graphs = None
+            if engine._draft_verify is not None:
+                engine._draft_verify.release_graphs()
         pending.movement.enqueue()
         torch.cuda.current_stream(engine.comm.device).synchronize()
         engine.comm.check()
+        moved = time.perf_counter()
         for layer, row in zip(engine.w.layers, pending.plan.proposed, strict=True):
-            layer.expert_groups_changed = expert_groups_changed(row, group_slots=pending.plan.group_slots)
-            layout = local_expert_layout(row, owner=engine.w.group, group_slots=pending.plan.group_slots)
+            layer.expert_groups_changed = expert_groups_changed(row, group_slots=group_slots)
+            layout = local_expert_layout(row, owner=engine.w.group, group_slots=group_slots)
             if layout is None:
                 layer.expert_to_local = None
                 continue
@@ -136,11 +154,14 @@ class LiveExpertPlacement:
                 layer.expert_to_local = updated
             else:
                 layer.expert_to_local.copy_(updated)
-        # All ranks must finish paired P2P work before entering the capture collectives.
-        engine.comm.barrier()
-        engine.recapture_expert_graphs()
+        if recapture:
+            # All ranks must finish paired P2P work before entering the capture collectives.
+            engine.comm.barrier()
+            engine.recapture_expert_graphs()
         torch.cuda.current_stream(engine.comm.device).synchronize()
         engine.comm.check()
+        # (seconds moving the experts, seconds recapturing or None when the captures were kept)
+        self.timing = (moved - started, time.perf_counter() - moved if recapture else None)
         self.placement = pending.plan.proposed
         self.epoch = pending.transaction.target_epoch
         self.digest = pending.transaction.target_digest
