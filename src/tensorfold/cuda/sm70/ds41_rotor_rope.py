@@ -30,7 +30,7 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 prompt H64 chains require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_rotor_rope.cpp", here / "ds41_rotor_rope.cu"]
-    headers = [here / "ds41_rotor_rope.cuh"]
+    headers = [here / "ds41_rotor_rope.cuh", here / "ds41_rotor_rope_launch.h"]
     identity = hashlib.sha256(repr(CUDA_FLAGS).encode())
     update_source_digest(identity, (*sources, *headers))
     staged = stage_sources(sources, headers=headers)
