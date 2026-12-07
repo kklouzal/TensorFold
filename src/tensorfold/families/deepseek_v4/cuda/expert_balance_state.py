@@ -147,6 +147,7 @@ class ExpertBalanceState:
         self._others = {}
         self._placement_poisoned = False
         self._lock = Lock()
+        self._imbalances = None          # report's (loads, placement, summaries) for the last tables it read
         self._history_fd = _claim_history(self.path)
         legacy_fds = []
         try:
@@ -446,12 +447,20 @@ class ExpertBalanceState:
                        "routes_since_commit": self._fresh_routes(), "routes_required": minimum_routes,
                        "seconds_until_eligible": round(self._interval_left(None), 1),
                        "decode_weight": DECODE_WEIGHT, "min_gain": MIN_GAIN}
-        groups = 8 // self._etp
-        for name, rows in (("prefill", loads[0]), ("decode", loads[1]), ("objective", balance_objective(loads))):
-            ratios = [r for r in (imbalance(row, slots, groups) for row, slots in zip(rows, placement, strict=True))
-                      if r is not None]
-            summary[f"{name}_imbalance"] = ({"mean": round(fsum(ratios) / len(ratios), 4), "worst": round(max(ratios), 4)}
-                                            if ratios else None)
+        # Loads and placement are immutable tables the state replaces (a record about once a minute, a commit), so
+        # their summaries are computed once per pair of tables; a scrape in between reads them back.
+        cached = self._imbalances
+        if cached is None or cached[0] is not loads or cached[1] is not placement:
+            groups = 8 // self._etp
+            summaries = []
+            for name, rows in (("prefill", loads[0]), ("decode", loads[1]), ("objective", balance_objective(loads))):
+                ratios = [r for r in (imbalance(row, slots, groups) for row, slots in zip(rows, placement, strict=True))
+                          if r is not None]
+                summaries.append((name, (round(fsum(ratios) / len(ratios), 4), round(max(ratios), 4)) if ratios
+                                  else None))
+            cached = self._imbalances = (loads, placement, tuple(summaries))
+        for name, ratios in cached[2]:
+            summary[f"{name}_imbalance"] = {"mean": ratios[0], "worst": ratios[1]} if ratios is not None else None
         return summary
 
     def _validate_live_placement(self, plan, expected_epoch):

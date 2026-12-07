@@ -337,6 +337,24 @@ def test_dspark_stats_include_committed_rounds_by_active_count(tmp_path):
     assert reading["window_restarts"] == 3
 
 
+def test_a_metrics_scrape_reads_only_the_sections_it_renders(tmp_path, monkeypatch):
+    app = concurrent_app(tmp_path)
+    app.engine.capacity_plan = {"policy": "fixed", "lanes": [1, 2]}
+    app.engine.scheduler.decoder.verify_rounds_by_active = [0, 9]
+    app.engine.expert_balance_stats = lambda: {"epoch": 3}
+    full = stats.snapshot(app)
+    assert full["capacity_plan"] == app.engine.capacity_plan and full["capacity_plan"] is not app.engine.capacity_plan
+    assert full["dspark"] and full["expert_balance"] == {"epoch": 3}
+    text = metrics.render(app)
+    app.engine.expert_balance_stats = lambda: pytest.fail("a scrape built the expert-balance report")
+    monkeypatch.setattr(stats.runtime, "snapshot", lambda _app: pytest.fail("a scrape read the runtime section"))
+    scrape = stats.snapshot(app, scrape=True)
+    assert scrape["capacity_plan"] is None and not {"dspark", "expert_balance", "runtime", "host_payload"} & set(scrape)
+    for section in ("server", "model", "limits", "load", "kv", "prefix_cache", "totals"):
+        assert scrape[section] == full[section], section
+    assert metrics.render(app) == text
+
+
 def test_a_concurrent_engine_s_load_memory_and_prefix_cache(tmp_path):
     app = concurrent_app(tmp_path)
     body = stats.snapshot(app)

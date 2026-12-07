@@ -10,6 +10,17 @@ from tensorfold.families.deepseek_v4.cuda.expert_balance_state import ExpertBala
 from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
 
+def imbalance_summary(loads, placement, name, groups=2):
+    """report's {"mean", "worst"} of one table, recomputed (busiest group over the mean group load per layer)."""
+    from math import fsum
+
+    from tensorfold.families.deepseek_v4.cuda.expert_balance import balance_objective, imbalance
+
+    rows = {"prefill": loads[0], "decode": loads[1], "objective": balance_objective(loads)}[name]
+    ratios = [r for r in (imbalance(row, slots, groups) for row, slots in zip(rows, placement)) if r is not None]
+    return {"mean": round(fsum(ratios) / len(ratios), 4), "worst": round(max(ratios), 4)} if ratios else None
+
+
 def state(path, *, checkpoint="fixture", etp=4, current=None):
     return ExpertBalanceState(path, checkpoint=checkpoint, etp=etp, layers=1, experts=4,
                               half_life_routes=4, current=current)
@@ -175,6 +186,14 @@ def test_live_commit_is_epoch_bound_and_resumes_exact_placement(tmp_path):
     assert live.live_recommendation(minimum_routes=4, now=committed_at + interval) is not None
     report = live.report(minimum_routes=4)
     assert report["epoch"] == 1 and report["routes_since_commit"] == 16
+    # the imbalance summaries are read back until the loads or the placement change
+    loads, placement = live.snapshot()[0], live.placement_snapshot()[1]
+    fresh = {name: imbalance_summary(loads, placement, name) for name in ("prefill", "decode", "objective")}
+    assert {name: report[f"{name}_imbalance"] for name in fresh} == fresh
+    assert live.report(minimum_routes=4) == report
+    live.record(((crowded,), (tuple(reversed(crowded)),)))
+    changed = live.report(minimum_routes=4)
+    assert changed["decode_imbalance"] == imbalance_summary(live.snapshot()[0], placement, "decode")
     expected_loads = live.snapshot()
     live.flush()
     live.close()
