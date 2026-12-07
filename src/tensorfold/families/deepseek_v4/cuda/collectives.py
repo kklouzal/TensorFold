@@ -72,6 +72,9 @@ class Collectives:
         # The LL path's element limit; DSpark verify frames select with VERIFY_LL_MAX (``SpecShape._body``, at
         # capture, so replays keep it). The same code on every rank: every rank selects alike.
         self.ll_max = ETP1_LL_MAX if etp == 1 else LL_MAX
+        import os     # EXPERIMENT ONLY (branch claude/h12-ll-exp-20261207, not for merge): LL row limit override
+        if os.environ.get("TENSORFOLD_DS41_EXPERIMENT_LL_ROWS"):
+            self.ll_max = int(os.environ["TENSORFOLD_DS41_EXPERIMENT_LL_ROWS"]) * 5120
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes
