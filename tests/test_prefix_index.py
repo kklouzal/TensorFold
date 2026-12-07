@@ -542,19 +542,21 @@ def test_a_hash_built_before_admission_serves_the_same_keys_and_hits_without_has
 def test_ds41_prepare_prompt_builds_the_hash_and_message_points_the_admission_would():
     import numpy as np
 
-    from tensorfold.families.deepseek_v4.prompts_v41 import message_points
+    from tensorfold.families.deepseek_v4.prompts_v41 import message_points, rerendered_header
     from tensorfold.families.deepseek_v4.vendor import encoding_dsv41 as native
 
     names = {native.USER_SP_TOKEN: 3, native.SYSTEM_SP_TOKEN: 4, native.LATEST_REMINDER_SP_TOKEN: 5,
-             native.ASSISTANT_SP_TOKEN: 6, native.thinking_start_token: 7, native.thinking_end_token: 8}
-    points = message_points(names.get)
+             native.ASSISTANT_SP_TOKEN: 6, native.thinking_start_token: 7, native.thinking_end_token: 8,
+             native.dsml_token: 14}
+    points, rerendered = message_points(names.get), rerendered_header(names.get)
     rng = random.Random(3)
-    prompt = [rng.choice((3, 4, 6, 7, 8, 9, 10, 11, 12, 13)) for _ in range(5000)]
-    owner = SimpleNamespace(points=points)
+    prompt = [rng.choice((3, 4, 6, 7, 8, 9, 10, 11, 12, 13)) for _ in range(5000)] + [6, 7]
+    owner = SimpleNamespace(points=points, rerendered=rerendered)
     for values in (None, np.asarray(prompt, dtype=np.int64)):
         s = SimpleNamespace(prompt=list(prompt), vision=None)
         ds41.PrefixOwner.prepare_prompt(owner, s, values)
         assert s.message_points == points(prompt) and s.prompt_hash.tokens is s.prompt
+        assert s.header_point == rerendered(prompt) == len(prompt) - 1
         assert s.prompt_hash.chain == prefix_index.PromptHash(prompt).chain
     image = SimpleNamespace(prompt=list(prompt), vision=object())   # re-keyed at admission: nothing prepared
     ds41.PrefixOwner.prepare_prompt(owner, image, None)

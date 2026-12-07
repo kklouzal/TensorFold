@@ -459,8 +459,7 @@ def test_a_torn_temporary_generation_is_ignored_and_removed(monkeypatch, tmp_pat
     torn = root / "gen-9.tmp"
     torn.mkdir(mode=0o700)
     (torn / "rank-0.bin").write_bytes(b"partial")
-    meta, state = _restore(monkeypatch, root)
-    assert meta is not None and not torn.exists()
+    assert _restore(monkeypatch, root)[0] is not None and not torn.exists()
     # only a torn write: nothing to restore
     shutil.rmtree(root / "gen-1")
     torn.mkdir(mode=0o700)
