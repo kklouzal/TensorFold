@@ -32,18 +32,16 @@ struct Padded<Sm70_s884<A, TA, U, B, TB, V, oc, Tc, ro, ga>> {
   using type = Sm70_s884<Operand_A_BatchPadded<half>, TA, U, B, TB, V, oc, Tc, ro, ga>;
 };
 
-// Keep in sync with kVariants in ds41kern_op.cu. TensorFold: only the exact-sub-scale decode (Transform_HMMA_SM70_Lattice
-// Exact) at the tilings the patch-340 rule uses is built: 0/1 = the friend's 6/7 with FP32 output (gate|up into the
+// The variant counts (kVariants, kRowVariants, kDownVariants) are in ds41kern_launch.h; keep them in sync with the
+// cases below. TensorFold: only the exact-sub-scale decode (Transform_HMMA_SM70_LatticeExact) at the tilings the patch-340 rule uses is built: 0/1 = the friend's 6/7 with FP32 output (gate|up into the
 // SwiGLU unrounded), 2/3/4 = his 3/6/7 with FP16 output (down). His FP16-arithmetic variants 0-8 were removed (2.6x
 // the operator error, <= 7% faster MoE; ds41-lattice2).
-constexpr int kVariants = 5;
 
 template <int Type, int Group>
 Kernel* make_variant(int v);
 
 // TensorFold: gate|up straight from the original GGUF rows (gguf_rows.cuh), FP32 output, the tilings of the
 // canonical variants 0 (16x128x32) and 1 (32x128x64) at the same indices.
-constexpr int kRowVariants = 2;
 
 template <int Type, int Group>
 Kernel* make_row_variant(int v);
@@ -51,7 +49,6 @@ Kernel* make_row_variant(int v);
 // TensorFold: down straight from the GGUF bytes, FP16 output, at the tilings 16x128x32 (canonical variant 3),
 // 32x128x64 (variant 4) and 32x128x32 (variant 2's M/K at N 128): 0-2 from the compact ETP4 fragments (gguf_rows.cuh
 // FragmentIterator), 3-5 from whole-block rows with an input offset (RowsIterator, ETP2/ETP1).
-constexpr int kDownVariants = 6;
 
 template <int Type, int Group>
 Kernel* make_down_variant(int v);

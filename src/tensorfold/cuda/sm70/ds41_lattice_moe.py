@@ -100,12 +100,15 @@ def extension():
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 lattice prefill experts require a Volta-enabled PyTorch build and SM70")
+    # Tensor checks and bindings are host C++ (.cpp); the .cu files include no torch headers (one kernel .cu
+    # rebuilds without the ~100 s torch parse).
     sources = [_HERE / "ds41_lattice_moe.cpp", _HERE / "ds41_lattice_moe.cu",
-               *(_VENDOR / n for n in ("ds41kern_op.cu", "ds41kern_t16.cu", "ds41kern_t17.cu", "ds41kern_t29.cu",
+               *(_VENDOR / n for n in ("ds41kern_op.cpp", "ds41kern_op.cu", "ds41kern_t16.cu", "ds41kern_t17.cu",
+                                       "ds41kern_t29.cu", "gguf_prefill_transcode_sm70.cpp",
                                        "gguf_prefill_transcode_sm70.cu")),
                _VENDOR / "turbomind" / "kernels" / "gemm" / "kernel.cu"]
     headers = sorted(p for p in _VENDOR.rglob("*") if p.suffix in (".h", ".cuh"))
-    headers.append(_HERE / "ds41_down_fragments.cuh")
+    headers += [_HERE / "ds41_down_fragments.cuh", _HERE / "ds41_lattice_moe_launch.h"]
     # The friend's kern340/src/build.sh flags (default FMA contraction, like his build); TurboMind uses the CUDA
     # half/bfloat16 operators that Torch's extension defaults disable.
     flags = ["-O3", "-std=c++20", "--expt-relaxed-constexpr", "--expt-extended-lambda", "-DENABLE_SM70_TURBOMIND=1",
