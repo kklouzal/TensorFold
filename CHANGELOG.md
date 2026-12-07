@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 `/stats` capacity fields say what they measure.** `kv.memory.startup_spare_bytes` is now read
+  after the DSpark verify capture (it was read before it, overstating the room by its ~0.6 GiB), counts only memory
+  a prompt forward can take (not CUDA graph pools' free blocks), and is the smallest over the ranks.
+  `draft_graph_measured_bytes` keeps the startup measurement; a live expert placement's recapture is reported as
+  `draft_graph_recapture_bytes`, which its allowance check now uses. `device_free_min_bytes` is documented as
+  rank 0's. See [the API](docs/api.md).
 - **The CUDA reply's `tensorfold` block decomposes time to first token** (`stats_version` 3): `admit_s` (prefix
   lookup and cache restores, now outside `queue_s`), `deliver_s`, and on DeepSeek V4.1 `fill_wait_s`,
   `prefill_wall_s`, `first_token_s` and `prefill_device_s` (GPU time of the prompt's chunks). `decode_s`, and so
