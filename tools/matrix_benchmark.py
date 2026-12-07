@@ -411,6 +411,23 @@ def aggregate_decode_tps(requests: list[dict]) -> float | None:
     return rate if math.isfinite(rate) and rate > 0 else None
 
 
+def server_round_totals(requests) -> tuple[int, float, int] | None:
+    """(decode tokens after each first token, engine decode seconds, engine rounds) summed over requests that all
+    report the TensorFold per-request ``decode_s`` and ``rounds``; None when any request lacks them."""
+    tokens, seconds, rounds = 0, 0.0, 0
+    for request in requests if type(requests) is list and requests else ():
+        server = request.get("server") if type(request) is dict else None
+        usage = request.get("usage") if type(request) is dict else None
+        n = usage.get("completion_tokens") if type(usage) is dict else None
+        if type(server) is not dict or type(n) is not int or n < 2:
+            return None
+        decode, count = server.get("decode_s"), server.get("rounds")
+        if not finite_measurement(decode) or decode <= 0 or type(count) is not int or count <= 0:
+            return None
+        tokens, seconds, rounds = tokens + n - 1, seconds + decode, rounds + count
+    return (tokens, seconds, rounds) if rounds else None
+
+
 def rep_metrics(requests: list[dict]) -> dict:
     start = min(r["sent"] for r in requests)
     firsts = [r["sent"] - start + r["arrivals_s"][0] for r in requests if r["arrivals_s"]]
@@ -834,6 +851,85 @@ def session_ratio(groups: list[list[float]], family: int) -> dict:
             "class": klass(decide), "screen": klass(screen)}
 
 
+DECODE_METRICS = ("decode_median_tps", AGGREGATE_DECODE)
+
+
+def output_signatures(arm: dict, key: str) -> dict | None:
+    """prompt key -> [(output SHA-256, engine token hash)] over every session and repeat of one cell in an arm; None
+    when a measured request lacks its prompt key or output hash."""
+    found = {}
+    for cells in arm["sessions"].values():
+        for cell in (cells.get(key) or {}).values():
+            for record in cell.get("requests") or ():
+                if type(record) is not dict or type(record.get("key")) is not str or \
+                        type(record.get("output_sha256")) is not str:
+                    return None
+                token = (record.get("server") or {}).get("token_sha")
+                found.setdefault(record["key"], []).append((record["output_sha256"], token))
+    return found or None
+
+
+def trajectory(ref: dict, cand: dict, key: str) -> dict:
+    """Whether one cell's generated outputs repeat within each arm and differ between them. ``changed``: every prompt
+    repeated bit-identically in each arm (two or more observations each) and at least one prompt's output differs
+    between the arms. Such a cell decodes one fixed trajectory per prompt and arm, so its decode difference carries
+    the draft acceptance of those particular trajectories, not speed; the between-session variance cannot see it.
+    ``identical``: repeatable and equal; ``varies``: some prompt's output differs within an arm (trajectory noise is
+    then partly in the session variance); ``unreplicated``: some prompt ran once in an arm; ``unknown``: no hashes."""
+    a, b = output_signatures(ref, key), output_signatures(cand, key)
+    prompts = sorted(set(a) & set(b)) if a and b else []
+    if not prompts:
+        return {"status": "unknown", "prompts": 0}
+
+    def repeatable(observed):
+        return len(observed) >= 2 and len(set(observed)) == 1
+    varying = sum(len(set(a[p])) > 1 or len(set(b[p])) > 1 for p in prompts)
+    changed = sum(repeatable(a[p]) and repeatable(b[p]) and a[p][0] != b[p][0] for p in prompts)
+    if varying:
+        status = "varies"
+    elif any(len(a[p]) < 2 or len(b[p]) < 2 for p in prompts):
+        status = "unreplicated"
+    else:
+        status = "changed" if changed else "identical"
+    return {"status": status, "prompts": len(prompts), "repeatable_changed": changed, "varying": varying}
+
+
+def round_diagnostics(ref: dict, cand: dict, key: str) -> dict | None:
+    """Engine time and committed tokens per decode round of one cell, per arm, from the per-request server statistics:
+    ms/round = 1000 sum(decode_s) / sum(rounds) (wall time per round over each request's decode, so at C >= 2 it
+    includes rounds stalled by other requests' prompt fills) and tokens/round = sum(completion tokens - 1) /
+    sum(rounds) (draft acceptance). ``paired_tokens_per_round`` pairs each prompt across the arms (mean log over that
+    prompt's observations in an arm) with a t interval over prompts: the acceptance test needs many distinct prompts
+    (e.g. a C1 plan with 96 repeats)."""
+    out, per_prompt = {}, []
+    for name, arm in (("reference", ref), ("candidate", cand)):
+        totals, logs = [0, 0.0, 0], {}
+        for cells in arm["sessions"].values():
+            for cell in (cells.get(key) or {}).values():
+                for record in cell.get("requests") or ():
+                    request = server_round_totals([record])
+                    if request is None:
+                        return None
+                    n, seconds, rounds = request
+                    totals = [totals[0] + n, totals[1] + seconds, totals[2] + rounds]
+                    logs.setdefault(record.get("key"), []).append(math.log(n / rounds))
+        if not totals[2]:
+            return None
+        out[name] = {"ms_per_round": 1000 * totals[1] / totals[2], "tokens_per_round": totals[0] / totals[2]}
+        per_prompt.append(logs)
+    for metric in ("ms_per_round", "tokens_per_round"):
+        out[metric + "_ratio"] = out["candidate"][metric] / out["reference"][metric]
+    diffs = [statistics.fmean(per_prompt[1][p]) - statistics.fmean(per_prompt[0][p])
+             for p in sorted(set(per_prompt[0]) & set(per_prompt[1]), key=str)]
+    if diffs:
+        mean = statistics.fmean(diffs)
+        half = t_half(0.95, len(diffs) - 1) * statistics.stdev(diffs) / math.sqrt(len(diffs)) \
+            if len(diffs) > 1 else math.inf
+        out["paired_tokens_per_round"] = {"prompts": len(diffs), "ratio": math.exp(mean),
+                                          "ci95": [math.exp(mean - half), math.exp(mean + half)]}
+    return out
+
+
 def sort_key(key: str):
     _, mode, arrival, c, length = key.split("/")
     return mode, arrival, int(c[1:]), int(length[1:])
@@ -955,7 +1051,11 @@ RULE = ("unit: one server session (process). Per (cell, metric) and session: mea
         "bound < 1; 95% per-cell screens are reported, not decisive; df 0 leaves every interval unbounded. "
         "Aggregate per metric: per-session score = mean over the compared cells of its cell means (sessions that "
         "ran every compared cell), same pooling, 95% interval decides. Verdict: any cell or aggregate regression "
-        "rejects; superior needs a cell or aggregate gain, no regression and full coverage of reference cells.")
+        "rejects; superior needs a cell or aggregate gain, no regression and full coverage of reference cells. "
+        "Trajectory-changed cells (every prompt's output bit-identical across each arm's sessions, some differing "
+        "between the arms) are reported but their decode metrics enter neither the family, the aggregates nor the "
+        "verdict: they measure draft acceptance on one fixed trajectory per prompt, which the paired multi-prompt "
+        "acceptance test judges; prefill metrics are unaffected.")
 
 
 def compare(args) -> int:
@@ -976,6 +1076,11 @@ def compare(args) -> int:
             if seen.setdefault(session, index) != index:
                 raise ValueError(f"server session {session} appears in two arms/groups: a session is one unit")
     common = sorted(ref["cells"] & cand["cells"], key=sort_key)
+    trajectories = {key: trajectory(ref, cand, key) for key in common}
+    changed = [key for key in common if trajectories[key]["status"] == "changed"]
+
+    def judged(key, metric):
+        return metric not in DECODE_METRICS or key not in changed
     missing = sorted(ref["cells"] - cand["cells"], key=sort_key)
     extra = sorted(cand["cells"] - ref["cells"], key=sort_key)
 
@@ -994,10 +1099,11 @@ def compare(args) -> int:
         return sorted(shared), [(g, sid, statistics.fmean(math.log(values[r]) for r in shared))
                                 for g, sid, values in found]
 
-    family = max(1, sum(1 for key in common for metric in scored if session_means(key, metric)[0]))
+    family = max(1, sum(1 for key in common for metric in scored
+                        if judged(key, metric) and session_means(key, metric)[0]))
     rows, per_session = [], {metric: {} for metric in scored}
     for key in common:
-        row = {"cell": key}
+        row = {"cell": key, "trajectory": trajectories[key], "rounds": round_diagnostics(ref, cand, key)}
         for metric in scored:
             shared, means = session_means(key, metric)
             if not shared:
@@ -1007,15 +1113,18 @@ def compare(args) -> int:
             row[metric] = session_ratio(groups[:2] + [g for g in groups[2:] if g], family)
             row[metric].update(reference=math.exp(statistics.fmean(groups[0])),
                                candidate=math.exp(statistics.fmean(groups[1])), repeats=shared)
+            if not judged(key, metric):
+                row[metric]["excluded"] = "trajectory-changed"
+                continue
             for g, sid, m in means:
                 per_session[metric].setdefault((g, sid), {})[key] = m
         rows.append(row)
     aggregate = {}
     for metric in scored:
-        cells = [row[metric] for row in rows if row[metric]]
+        cells = [row[metric] for row in rows if row[metric] and "excluded" not in row[metric]]
         if not cells:
             continue
-        keys = [row["cell"] for row in rows if row[metric]]
+        keys = [row["cell"] for row in rows if row[metric] and "excluded" not in row[metric]]
         groups = [[] for _ in arms]
         for (g, _), means in per_session[metric].items():
             if all(key in means for key in keys):
@@ -1034,8 +1143,10 @@ def compare(args) -> int:
                              "gains": sum(c["class"] == "gain" for c in cells),
                              "regressions": sum(c["class"] == "regression" for c in cells),
                              "uncertain": sum(c["class"] == "uncertain" for c in cells)}
-    regressions = [(row["cell"], m) for row in rows for m in scored if row[m] and row[m]["class"] == "regression"]
-    gains = [(row["cell"], m) for row in rows for m in scored if row[m] and row[m]["class"] == "gain"]
+    regressions = [(row["cell"], m) for row in rows for m in scored
+                   if row[m] and "excluded" not in row[m] and row[m]["class"] == "regression"]
+    gains = [(row["cell"], m) for row in rows for m in scored
+             if row[m] and "excluded" not in row[m] and row[m]["class"] == "gain"]
     regressions += [("aggregate", m) for m, value in aggregate.items() if value["ci95"][1] < 1]
     gains += [("aggregate", m) for m, value in aggregate.items() if value["ci95"][0] > 1]
     missing_aggregate = []
@@ -1061,9 +1172,14 @@ def compare(args) -> int:
             verdict += " (no replicated server sessions: run two or more per arm or pass --calibration)"
     if regressions and gains:
         verdict += "; mixed with gains: adopt only with a REGION-specific selection decision"
+    if changed and any(m in DECODE_METRICS for m in scored):
+        verdict += ("; decode of trajectory-changed cells not judged (" + ", ".join(changed) + "): each arm repeats "
+                    "one fixed trajectory per prompt, so the difference is draft acceptance on those trajectories, not "
+                    "speed; judge acceptance with the paired multi-prompt test (paired tokens/round over many distinct "
+                    "C1 prompts, e.g. a 96-repeat C1 plan) and speed with server ms/round")
     result = {"schema": SCHEMA + ".comparison", "reference": ref["files"], "candidate": cand["files"],
               "calibration": [group["files"] for group in calibration], "rule": RULE, "family_size": family,
-              "verdict": verdict, "aggregate": aggregate, "rows": rows,
+              "verdict": verdict, "aggregate": aggregate, "rows": rows, "trajectory_changed": changed,
               "coverage": {"common": len(common), "missing_in_candidate": missing, "only_in_candidate": extra,
                            "missing_aggregate_decode": missing_aggregate,
                            "reference_gated": ref["gated"], "candidate_gated": cand["gated"]}}
@@ -1084,7 +1200,9 @@ def compare(args) -> int:
         if value is None:
             return "n/a"
         mark = {"gain": "+", "regression": "-", "uncertain": "?"}[value["class"]]
-        if value["class"] == "uncertain" and value["screen"] != "uncertain":
+        if "excluded" in value:
+            mark = "T"  # trajectory-changed: reported, not judged
+        elif value["class"] == "uncertain" and value["screen"] != "uncertain":
             mark += "!"  # the 95% screen alone flags it: more sessions needed
         lo, hi = value["ci_family"]
         return f"{value['ratio']:.3f} ({lo:.3f}-{hi:.3f}) {mark}"
@@ -1102,7 +1220,23 @@ def compare(args) -> int:
     for key in extra:
         print(f"  only in candidate: {key} ({ref['gated'].get(key, 'not run')})")
     print(f"cell intervals: familywise {1 - FAMILY_ALPHA / family:.5f} over {family} (cell, metric) pairs; "
-          "+ gain, - regression, ? uncertain, ! flagged by the per-cell 95% screen only")
+          "+ gain, - regression, ? uncertain, ! flagged by the per-cell 95% screen only, T trajectory-changed decode "
+          "(reported, not judged)")
+    if any(row["rounds"] for row in rows):
+        print("server rounds, reference -> candidate (ratio): ms/round = engine decode_s / rounds; tokens/round = "
+              "draft acceptance; paired = per-prompt tokens/round ratio (95%); trajectory")
+    for row in rows:
+        rounds, path = row["rounds"], row["trajectory"]
+        if not rounds:
+            continue
+        ref_r, cand_r = rounds["reference"], rounds["candidate"]
+        paired = rounds.get("paired_tokens_per_round")
+        lo, hi = paired["ci95"] if paired else (0.0, math.inf)
+        print(f"  {row['cell']}: ms/round {ref_r['ms_per_round']:.2f} -> {cand_r['ms_per_round']:.2f} "
+              f"({rounds['ms_per_round_ratio']:.3f}); tokens/round {ref_r['tokens_per_round']:.3f} -> "
+              f"{cand_r['tokens_per_round']:.3f} ({rounds['tokens_per_round_ratio']:.3f}); paired "
+              + (f"{paired['ratio']:.3f} ({lo:.3f}-{hi:.3f}) over {paired['prompts']} prompts" if paired else "n/a")
+              + f"; trajectory {path['status']}" + (" [decode not judged]" if row["cell"] in changed else ""))
     print("verdict:", verdict)
     return 0
 
