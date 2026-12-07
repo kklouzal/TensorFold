@@ -205,7 +205,9 @@ class ThinkBudget:
 def generate_gated(generate: Callable[[list[int], int, Callable[[list[int]], bool]], Any], prompt: Sequence[int],
                    max_tokens: int, gates: Sequence[Any], on_tokens: Callable[[list[int]], bool], *,
                    on_think_close: Callable[[int], None] | None = None) -> Any:
-    """Decode with ``gates``: at a cut go on from the prompt, reply and fix, or (a ``replay`` gate) run the prompt again."""
+    """Decode with ``gates``: at a cut go on from the prompt, reply and fix, or (a ``replay`` gate) run the prompt again.
+    The first run gets its own list of the prompt, or the prompt itself when it is a tuple (immutable: nothing to
+    protect, and a long prompt is not copied)."""
 
     reply: list[int] = []
     owed: list[int] = []                         # a replay's tokens already sent (a ``replay`` gate's cut)
@@ -245,7 +247,7 @@ def generate_gated(generate: Callable[[list[int], int, Callable[[list[int]], boo
         return state["stopped"] or state["cut"]
 
     anchor = 0                                   # reply tokens in the current run's prompt
-    runs = [generate(list(prompt), max_tokens, take)]
+    runs = [generate(prompt if type(prompt) is tuple else list(prompt), max_tokens, take)]
     while state["cut"] and not state["stopped"] and len(reply) < max_tokens:
         state["cut"] = False
         if state["replay"]:                      # from the same prompt again: its reply comes back token for token

@@ -652,13 +652,16 @@ class V41ChatTemplate:
             # the encoder's own refusals (bad effort, role, tool name or namespace) and literal-encoding limits
             raise TemplateError(str(exc)) from exc
 
-    def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None):
-        """The prompt's token ids, request text never becoming a control token."""
+    def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None, compact=False):
+        """The prompt's token ids, request text never becoming a control token: a list, or (``compact``) one
+        ``array('i')`` of the same ids (the server's ``PreparedRequest.prompt_ids``)."""
         options = {}
         if ids_credit is not None:
             options["ids_credit"] = ids_credit
         if cache_credit is not None:
             options["cache_credit"] = cache_credit
+        if compact:
+            options["compact"] = True
         return self.literals.encode(tokenizer, text, segments=segments, **options)
 
 

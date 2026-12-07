@@ -38,7 +38,9 @@ Token sequences. Every method takes lists, tuples or ``compact`` arrays (``array
 compared by value whatever their type. A long-lived holder keeps its sequences compact (DeepSeek-V4.1's kept points and
 host tier): an ``array`` is one buffer the cyclic garbage collector never walks, where a list of 600K tokens is 600K
 pointers that every collection reaching it visits (rank 0's 1.5-2.2 s full collections, 2026-12-07), and slicing or
-comparing it is a ``memcpy``/``memcmp`` (the index compares compact sequences through their int32 views).
+comparing it is a ``memcpy``/``memcmp`` (the index compares compact sequences through their int32 views). The recent
+prompts a request's lookups hashed hold its token list only until the request is over (``release``: DeepSeek-V4.1
+retires each request through it); then their compact ids.
 """
 
 from __future__ import annotations
@@ -279,6 +281,21 @@ class PrefixIndex:
             held = self._prompts.get(id(prompt))
             if held is None or held.tokens is not prompt or held.length != len(prompt):
                 self._remember(prompt, hashed)
+
+    def release(self, prompt) -> None:
+        """``prompt``'s request is over: its recent-prompt entry (``offer``/``_prompt``) keeps serving ``_covering``
+        from its compact ``ids``, keyed by their identity, instead of keeping the token list alive (a recent prompt
+        list of 600K tokens costs ~4 ms in every garbage collection that reaches it, and the full collections reach
+        all eight; 2026-12-07). Dropped when it has no compact ids. Lookups by the list's identity never come again."""
+        key = id(prompt)
+        hashed = self._prompts.get(key)
+        if hashed is None or hashed.tokens is not prompt or hashed.ids is prompt:
+            return
+        if hashed.ids is None:
+            del self._prompts[key]
+            return
+        hashed.tokens = hashed.ids
+        self._prompts = OrderedDict((id(hashed.ids) if k == key else k, v) for k, v in self._prompts.items())
 
     def _remember(self, prompt, hashed: PromptHash) -> PromptHash:
         self._prompts[id(prompt)] = hashed

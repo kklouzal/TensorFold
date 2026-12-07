@@ -3,6 +3,7 @@
 import random
 import threading
 import weakref
+from array import array
 from collections import OrderedDict
 
 import pytest
@@ -49,6 +50,9 @@ def test_segments_equal_the_whole_text_with_any_cache_bound(limit):
         assert enc.encode(convo) == tok.encode(convo, add_special_tokens=False).ids, turn
         other = chat(rng)
         assert enc.encode(other) == tok.encode(other, add_special_tokens=False).ids, turn
+        packed = enc.encode(other, compact=True)                 # the same ids as one array('i')
+        assert type(packed) is array and packed.typecode == "i"
+        assert packed.tolist() == tok.encode(other, add_special_tokens=False).ids, turn
     assert enc.held == sum(_size(text, ids) for text, ids in enc.cache.items())
     assert enc.held <= limit
 

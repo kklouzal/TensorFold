@@ -630,7 +630,7 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     assert e.warm_unit_ms[1] == [2, 2]
 
 
-def test_generate_takes_only_in_vocabulary_python_int_ids_and_hands_submit_its_list():
+def test_generate_takes_only_in_vocabulary_python_int_ids_and_hands_submit_one_tuple():
     import numpy as np
 
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
@@ -641,7 +641,9 @@ def test_generate_takes_only_in_vocabulary_python_int_ids_and_hands_submit_its_l
     engine.scheduler = SimpleNamespace(submit=lambda prompt, *args, **kwargs: submitted.append(prompt) or {})
     for good in ([0, 9, 3], (5,)):
         engine.generate(good, 1, None, lambda ids: None)
-        assert submitted[-1] is good                     # the scheduler's Stream takes its own copy
+        # the Stream's prompt: one immutable tuple (submit keeps a tuple as it is): a tuple passes as it is
+        assert type(submitted[-1]) is tuple and submitted[-1] == tuple(good)
+        assert (submitted[-1] is good) is (type(good) is tuple)
     for bad in ([], [0, 10], [-1], [1 << 64], [0, True], [np.int64(3)], [1.0], "abc", None):
         with pytest.raises(ValueError, match="nonempty list of in-vocabulary prompt token IDs"):
             engine.generate(bad, 1, None, lambda ids: None)

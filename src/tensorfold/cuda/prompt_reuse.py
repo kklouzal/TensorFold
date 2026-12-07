@@ -23,6 +23,7 @@ class Prepared:
     conversation: bytes | None  # the render's reasoning-recall digest (``remember_reply``'s ``conversation``)
     thought_open: bool
     owners: tuple[Any, ...]     # the tokenizer, template and segment encoder that made it (identity, never ids)
+    compact: Any = None         # the same ids as one array('i') (``PreparedRequest.prompt_ids``) or None; immutable
 
 
 class PromptReuse:
