@@ -420,9 +420,16 @@ class Target:
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
-        from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND
+        from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND, Group
         if tokens <= ROWS_BAND:
-            return self.c.sum(self._linear(projected, ly.wo_b))
+            if isinstance(ly.wo_b, Group):
+                # dense_rows writes the FP16-rounded partial widened to FP32: the bits the sum's .float() made of the
+                # FP16 partial, without that pass
+                partial = torch.empty(tokens, ly.wo_b.widths[0], dtype=torch.float32, device=projected.device)
+                ly.wo_b(projected, [partial])
+            else:
+                partial = self._linear(projected, ly.wo_b)
+            return self.c.sum_half(partial)     # FP32 on the NCCL path: hc_transition rounds it as it loads
         # The GEMM band (prompt rows; SP_MIN > ROWS_BAND): cuBLAS writes the FP32 partial from its FP32 accumulator
         # straight into the cross-rank sum's send buffer (no FP16 rounding of the partial, no widening pass).
         if shard is not None:
@@ -641,7 +648,7 @@ class Target:
                                            ly.gate_up_type, ly.down_type, ly.down_left,
                                            fragment_down=self.w.compact_expert_down,
                                            shared=shared_out, round_routed=round_routed)
-            return self.c.sum(send, torch.float16)
+            return self.c.sum_half(send)
         padded_rows = None
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
             if (self.fp32_sp and ly.expert_groups_changed and shard is not None and image is None
@@ -657,7 +664,7 @@ class Target:
                                           fragment_down=self.w.compact_expert_down)
         if fork:
             main.wait_stream(side)
-            return self.c.sum(add_halves(out, shared_out), torch.float16)
+            return self.c.sum_half(add_halves(out, shared_out))
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
             shared = self._linear(hidden, ly.sh_down)
@@ -667,7 +674,7 @@ class Target:
             else:
                 total = shard.padded_sum(out, shared)
             return self.c.scatter_sum(total, shard)
-        return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
+        return self.c.sum_half(add_halves(out, self._linear(hidden, ly.sh_down)))
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):
@@ -809,6 +816,8 @@ class Target:
                                                 following.hc["attn_base"])
                     state = (inputs, mix)
                 elif following is not None:
+                    # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
+                    y = y if y.dtype == torch.float16 else y.half()
                     hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
                     state = None
                 else:

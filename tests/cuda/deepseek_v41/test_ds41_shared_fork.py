@@ -61,7 +61,7 @@ def layer_and_owner():
         expert_groups_changed=False)
     owner = SimpleNamespace(
         g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=em.Workspace("cuda"),
-        w=SimpleNamespace(compact_expert_down=True), c=SimpleNamespace(sum=lambda y, dtype: y.to(dtype)),
+        w=SimpleNamespace(compact_expert_down=True), c=SimpleNamespace(sum_half=lambda y: y.half()),
         _linear=Target._linear, shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     return layer, owner
 

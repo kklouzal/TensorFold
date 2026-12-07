@@ -19,6 +19,9 @@
 #   count); without HOIST it is upstream's body. The mixes (_hc_mixes, shared with _transition_finish) hold the
 #   [4, 4] Sinkhorn matrix as four column vectors and spell out the reduction trees upstream's tl.sum/tl.max lower
 #   to; _transition_finish3 runs them in a program of their own per token at num_warps 1.
+# - y (the sublayer output) is loaded as .to(float16).to(float32) (2026-12-07): FP16 y unchanged (the cast to its own
+#   type is no operation: the same kernel code), and an FP32 y (Collectives.sum_half: the NCCL path's FP32 total)
+#   is rounded to FP16 (round to nearest even, cvt.rn.f16.f32 as torch's .to(float16)) as it is read.
 # - Triton 3.2 rewrites: none.
 """Fused V4.1 HC transition: expand (in place) + next mixes + delayed collapse.
 
@@ -73,7 +76,7 @@ def _transition_parts(
     r1 = tl.load(base + 1 * H + col)
     r2 = tl.load(base + 2 * H + col)
     r3 = tl.load(base + 3 * H + col)
-    yv = tl.load(y + t * H + col).to(tl.float32)
+    yv = tl.load(y + t * H + col).to(tl.float16).to(tl.float32)  # FP32 y: rounded to FP16 here (hc_transition)
     cb = comb + t * 16
     pb = post + t * 4
     # comb[source * 4 + output], same as the reference expand.
@@ -254,7 +257,9 @@ def hc_transition(
     hc_eps=1e-6,
     iters=20,
 ):
-    """In-place expand; returns (inputs_fp16, (pre, post, comb) or None)."""
+    """In-place expand; returns (inputs_fp16, (pre, post, comb) or None). ``y`` [T, 5120]: the FP16 sublayer
+    output, or FP32 values whose FP16 rounding it is (``Collectives.sum_half``); the kernels round it as they load
+    it, so both give the same bits."""
     tokens = residual.shape[0]
     if (
         residual.shape != (tokens, 4, H)
@@ -363,7 +368,7 @@ def _v3_new_residual(residual, y, post, comb, t, col, H: tl.constexpr):
     r1 = tl.load(base + 1 * H + col)
     r2 = tl.load(base + 2 * H + col)
     r3 = tl.load(base + 3 * H + col)
-    yv = tl.load(y + t * H + col).to(tl.float32)
+    yv = tl.load(y + t * H + col).to(tl.float16).to(tl.float32)  # FP32 y: rounded to FP16 here (hc_transition)
     cb = comb + t * 16
     pb = post + t * 4
     n0 = (

@@ -64,3 +64,27 @@ def test_path_selection_by_elements_and_admission():
     # the LL row limit outside verify frames: 16 rows at ETP4 and ETP2, 11 at ETP1 (measured per ETP)
     assert [C.Collectives(object(), etp=e).ll_max for e in (4, 2, 1)] == [C.LL_MAX, C.LL_MAX, C.ETP1_LL_MAX]
     assert (C.LL_MAX, C.ETP1_LL_MAX, C.VERIFY_LL_MAX) == (16 * 5120, 11 * 5120, 11 * 5120)
+
+
+class _Nccl:
+    """No small collectives; the NCCL all-reduce as eight equal contributions (the FP32 total 8 x partial)."""
+
+
+def test_sum_half_leaves_only_the_nccl_paths_rounding_to_the_consumer(monkeypatch):
+    """sum_half: the gather / LL paths' FP16 sum unchanged; on the NCCL path the in-place FP32 total, whose FP16
+    rounding (what hc_transition does as it loads it) is sum(partial, float16)'s value bit for bit."""
+    generator = torch.Generator().manual_seed(7)
+    partial = torch.randn(16, 5120, generator=generator) * torch.logspace(-8, 4, 5120)
+    partial[0, :4] = torch.tensor([65504.0 / 8 + 2.0, -0.0, float("inf"), float("nan")])   # overflow, -0, inf, NaN
+    c = C.Collectives(_Nccl())
+    monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
+    assert c.path(partial.numel(), 5120) == "nccl"
+    for operand in (partial.half(), partial):           # attention's FP16 partial, the MoE's FP32 add_halves
+        expected = c.sum(operand.clone(), torch.float16)
+        lazy = c.sum_half(operand.clone())
+        assert lazy.dtype == torch.float32
+        assert torch.equal(lazy.half().view(torch.int16), expected.view(torch.int16))
+    small = C.Collectives(_Comm())
+    sent = []
+    monkeypatch.setattr(small, "sum", lambda p, dtype: sent.append(dtype) or p.to(dtype))
+    assert small.sum_half(partial[:2].half()).dtype == torch.float16 and sent == [torch.float16]

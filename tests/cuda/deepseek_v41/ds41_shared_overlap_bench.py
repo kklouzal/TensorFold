@@ -234,7 +234,8 @@ def layer_mode(planes_dir, base_path, out_path):
             down_type=16, down_left=0, sh_gu=shared[i][0], sh_down=shared[i][1], expert_groups_changed=False))
     owner = SimpleNamespace(g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL),
                             decode_moe=em.Workspace("cuda"), w=SimpleNamespace(compact_expert_down=True),
-                            c=SimpleNamespace(sum=lambda y, dtype: y.to(dtype)), _linear=new.Target._linear,
+                            c=SimpleNamespace(sum=lambda y, dtype: y.to(dtype), sum_half=lambda y: y.half()),
+                            _linear=new.Target._linear,
                             shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     log("weights ready", torch.cuda.memory_allocated() >> 20, "MiB; fork threshold", new.SHARED_FORK_MIN)
     minimum = new.SHARED_FORK_MIN
