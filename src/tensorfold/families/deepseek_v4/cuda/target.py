@@ -68,7 +68,8 @@ class Shard:
     """Megatron-style sequence parallelism of one forward's rows: rank r owns rows [first, first + rows) with
     ``first`` = r * size, size = ceil(tokens / 8) (the last ranks' shards may be shorter; every rank has >= 1 row
     above 56 tokens). Cross-rank sums of row partials are FP32 reduce-scatters (rounded once to FP16 per shard,
-    as the FP32 all-reduce rounds), followed by FP16 all-gathers of the normalized next-sublayer inputs."""
+    as the FP32 all-reduce rounds), followed by all-gathers of the normalized expert inputs and of the attention
+    inputs' row projections (``Target._prompt_rows``; the attention input itself stays on its rank)."""
 
     tokens: int
     size: int
@@ -246,16 +247,18 @@ class Target:
         return torch.matmul(x, weight.t())
 
     @staticmethod
-    def _fp32_linear(x, *weights, shifts=()):
+    def _fp32_linear(x, *weights, shifts=(), tokens=None):
         """FP32 [rows, n_i] = x @ w_i.T for FP16 rows and FP32 coefficients (``Loader.fp32_coefficients``: BF16
         when exact). BF16 coefficients and up to ``ds41_gate.ROWS_MAX`` rows: the row grid (<= FP32_GRID_ROWS),
         ds41_gate's projection (the row grid's bits, <= FP32_TREE_ROWS) or one ``ds41_gate.rows`` launch for both
         weights; each a row's value independent of the row count within its band. More rows with every weight's
         ``shifts`` entry (ds41_gate.fp16_shift): one ``ds41_gate.tensor_rows`` launch (tensor cores, FP64 chunk
-        sums). Otherwise cuBLAS over the widened operands (the former FP32-coefficient path's bits)."""
+        sums; each row independent of the row count). Otherwise cuBLAS over the widened operands (the former
+        FP32-coefficient path's bits). ``tokens``: the row count that selects the band (default x's); a sequence
+        shard passes its forward's, so its rows take the path, and with tensor_rows the bits, of the whole."""
         from tensorfold.cuda.sm70 import ds41_gate
-        if ds41_gate.rows_admit(x, weights):
-            m = x.shape[0]
+        m = x.shape[0] if tokens is None else tokens
+        if m <= ds41_gate.ROWS_MAX and ds41_gate.rows_admit(x, weights):
             if m <= FP32_GRID_ROWS:
                 from .kernels.mhc import fp32_projection
                 return [fp32_projection(x, w) for w in weights]
@@ -277,13 +280,21 @@ class Target:
 
     # ---- attention (patch 87 attention_forward)
     def attention(self, ly, x, step: Step, table, shared, shard=None):
+        """Attention sublayer of FP16 input rows ``x`` [T, hidden]; with ``shard``, ``x`` holds only this rank's
+        rows and their row-wise projections are gathered (``_prompt_rows``)."""
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import decode_window_rope, rope_qdq
-        tokens = x.shape[0]
         positions = step.positions
-        q_low, kv_low = ly.qa_kv(x)
-        qr = self._norm(q_low, ly.q_norm)
+        if shard is None:
+            tokens = x.shape[0]
+            q_low, kv_low = ly.qa_kv(x)
+            qr = self._norm(q_low, ly.q_norm)
+            normalized_window = head = compressed = None
+        else:
+            tokens = shard.tokens
+            qr, normalized_window, head, compressed = self._prompt_rows(ly, x, shard)
+            x = None        # every later use of the input rows reads the gathered projections
         query = self._linear(qr, ly.wq_b).view(tokens, -1, 512)
         pool = self.pool
         ring = pool.rings[ly.index]
@@ -320,14 +331,17 @@ class Target:
             if fused_rotor and 1 <= tokens <= 64:
                 physical_window = decode_window_rope(kv_low, positions, table, ly.kv_norm, self.g.eps)
             else:
-                normalized_window = self._norm(kv_low, ly.kv_norm)
+                if normalized_window is None:
+                    normalized_window = self._norm(kv_low, ly.kv_norm)
                 physical_window = qr_ops.apply_rope(normalized_window, positions, table)
             window = rotor.pack(physical_window, valid, ly.index, decode_ring=h64_ring)
         elif decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring,
                               decode_norm=(ly.kv_norm, self.g.eps))
         else:
-            window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table,
+            if normalized_window is None:
+                normalized_window = self._norm(kv_low, ly.kv_norm)
+            window = rope_qdq(normalized_window, positions, table,
                               group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring)
         decode_keys = (ordinary_decode and rotor is not None and cold is None
                        and ly.ratio != 0 and tokens < FUSED_MIN_COMPRESSED)
@@ -337,7 +351,7 @@ class Target:
         extra = {}
         if ly.ratio:
             if ly.owns_kv:
-                latent = self._compress(ly, x, step)
+                latent = self._compress(ly, x, step, compressed)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
                 # Index key and compressed latent rotate at the window's first position, max(p - (ratio - 1), 0).
                 key = qr_ops.apply_rope(key, positions, table, shift=ly.ratio - 1)
@@ -353,7 +367,7 @@ class Target:
                     if cold is not None:
                         # Consumers read only the latest source. Keep its scratch pages across a layer pause.
                         scratch = pk.PackedLayout({ly.index: ly.ratio}, pool.layout.block_size)
-                        pages = torch.empty(cold["table"].numel(), scratch.page_bytes, device=x.device,
+                        pages = torch.empty(cold["table"].numel(), scratch.page_bytes, device=query.device,
                                             dtype=torch.uint8)
                         pk.insert_rows(pages, compact, positions, valid, step.token_req, cold["table"],
                                        layout=scratch, layer=ly.index, compressed=True)
@@ -362,7 +376,7 @@ class Target:
                 pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
             if ly.has_indexer:
-                shared["topk"] = self._select(ly, x, qr, step, table, shared)
+                shared["topk"] = self._select(ly, x, qr, step, table, shared, head)
             if cold is None:
                 extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                              topk=shared["topk"])
@@ -408,10 +422,45 @@ class Target:
             return self.c.scatter_sum(shard.padded(partial), shard)
         return self.c.sum(partial)
 
-    def _compress(self, ly, x, step):
+    def _prompt_rows(self, ly, x, shard: Shard):
+        """Sequence-parallel prompt rows: every row-wise operation of the attention input runs on this rank's
+        rows ``x`` [shard.rows, hidden], and the results, not the 5120-wide input, are gathered whole (exact
+        copies; 1792 instead of 5120 FP16 per row in most layers): the q_a / kv projections after their RMS
+        norms; in indexer layers the head weights of all 8 ranks' heads (each rank's [4, hidden] ``idx_proj``
+        slice in its own product, then this rank's heads of every row are kept); in KV-source layers the
+        compressor projection (ratio 1: the normalized latent; ratio 2: FP32 values and scores, the band the whole
+        forward takes). Shard rows exceed every row-count band (rms_norm 64, head_weights 64; SP_MIN / 8 - 6 =
+        122 rows at least), so each operation runs the full-row path's kernel; cuBLAS may pick another tiling
+        for the smaller M (the only possible bit difference). Returns (normalized q_a, normalized kv, head
+        weights or None, compressor projection or None), every tensor [shard.tokens, ...]."""
+        def gather(rows):
+            return self.c.gather_rows(rows, shard)
+
+        q_low, kv_low = ly.qa_kv(x)
+        qr, kv = gather(self._norm(q_low, ly.q_norm)), gather(self._norm(kv_low, ly.kv_norm))
+        head = compressed = None
+        if ly.has_indexer:
+            from .kernels import index_shard
+            heads = ly.idx_proj.shape[0]
+            rows = torch.cat([index_shard.head_weights(x, ly.idx_proj_all[r * heads:(r + 1) * heads])
+                              for r in range(WORLD)], dim=1)
+            head = gather(rows).view(shard.tokens, WORLD, heads)[:, self.w.rank].contiguous()
+        if ly.owns_kv:
+            if ly.ratio == 1:
+                compressed = gather(self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm))
+            else:
+                values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=ly.comp_shifts,
+                                                   tokens=shard.tokens)
+                compressed = gather(values), gather(scores)
+        return qr, kv, head, compressed
+
+    def _compress(self, ly, x, step, projected=None):
+        """Compressed latent rows of input rows ``x``; ``projected``: their row projection gathered by
+        ``_prompt_rows`` instead (ratio 1: the normalized latent; ratio 2: the FP32 values and scores)."""
         if ly.ratio == 1:
-            return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
-        values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=ly.comp_shifts)
+            return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm) if projected is None else projected
+        values, scores = (self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=ly.comp_shifts)
+                          if projected is None else projected)
         state = self.c2[ly.index]
         latent, _ = state(values, scores, step.positions, step.token_req, step.qsl, step.req_slot,
                           commit_single=step.single_token_slots and step.spec is None)
@@ -421,12 +470,13 @@ class Target:
             state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
         return latent
 
-    def _select(self, ly, x, qr, step, table, shared):
-        """Top-512 compressed positions per token, with the checkpoint's decoder candidate pool."""
+    def _select(self, ly, x, qr, step, table, shared, head=None):
+        """Top-512 compressed positions per token, with the checkpoint's decoder candidate pool. ``head``: this
+        rank's head weights of every row gathered by ``_prompt_rows`` (prompt rows; ``x`` is then None)."""
         from .kernels import index_shard
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
-        tokens = x.shape[0]
+        tokens = qr.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
         width = self.index_context // ly.ratio
         hierarchy = None
@@ -462,7 +512,7 @@ class Target:
                                              source=ly.source, ratio=ly.ratio, width=width, rank=self.w.rank,
                                              comm=self.c.world, hierarchy=hierarchy)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
-        weights = index_shard.head_weights(x, ly.idx_proj)
+        weights = index_shard.head_weights(x, ly.idx_proj) if head is None else head
         return pk.select_positions(query, weights, step.positions, step, self.pool.cache, step.block_table,
                                    layout=self.pool.layout, source=ly.source, ratio=ly.ratio,
                                    width=width, all_reduce=self._sum_half,
@@ -707,7 +757,8 @@ class Target:
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
         moe_step = step if step is not None and (
             step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None) else None
-        # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
+        # with a shard, HC state (hidden, pre, mixes) and the attention inputs hold this rank's rows (attention
+        # gathers their projections, _prompt_rows); the expert inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
         events = None
@@ -724,7 +775,7 @@ class Target:
                     state = None
                 if state is None:
                     attn_mix = hc_mixes(hidden, ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
-                    inputs = full(collapse_hc(hidden, pre, ly.attn_norm))
+                    inputs = collapse_hc(hidden, pre, ly.attn_norm)
                 else:
                     inputs, attn_mix = state
                 table = self.compressed_rope if ly.ratio else self.window_rope
@@ -745,7 +796,7 @@ class Target:
                     inputs, mix = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, following.attn_norm,
                                                 following.hc["attn_fn"], following.hc["attn_scale"],
                                                 following.hc["attn_base"])
-                    state = (full(inputs), mix)
+                    state = (inputs, mix)
                 elif following is not None:
                     hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
                     state = None
