@@ -146,7 +146,41 @@ def test_shard_scores_equal_the_former_kernel(index_class, ratio, mode):
             got = want.clone()
             oracle.shard_scores(q, w, cache, table, pos, valid, req, want, layout=layout, source=0, rank=rank)
             ish.shard_scores(q, w, cache, table, pos, valid, req, got, layout=layout, source=0, rank=rank)
+            want[unowned_slots(pos, valid, req, ratio, width)[rank]] = float("-inf")    # the former kernel left them
             assert torch.equal(bits(got), bits(want)), (rows, rank)
+
+
+def unowned_slots(pos, valid, req, ratio, width):
+    """[WORLD, T, width / WORLD]: the slots the selection ranks of valid rows without a request (token_req < 0),
+    which _shard_scores sets to -inf."""
+    return written_shards(pos, valid & (req < 0), torch.zeros_like(req), ratio, width)
+
+
+@pytest.mark.parametrize("ratio", (1, 4))
+def test_a_valid_row_without_a_request_ranks_minus_infinity_and_leaves_the_other_rows(ratio):
+    """A valid padding row (token_req -1) reads no keys; the slots the selection ranks for it ((position + 1) //
+    ratio, read through ``valid`` and ``positions``) hold -inf, its other slots stay unwritten, and every other row
+    has the bits it has when that row is invalid instead, which are the former kernel's."""
+    index_class = 2048
+    width = index_class // ratio
+    if width % (WORLD * BN):
+        pytest.skip("not a position-sharded width")
+    layout, cache, table, q, w, pos, valid, req = frame(6, index_class, ratio, 11, "random")
+    assert bool(valid[2]) and int(req[2]) == -1                          # frame(): row 2 is the padding row
+    pos[2] = index_class - 1                                             # it ranks every slot of every shard
+    dead = valid.clone()
+    dead[2] = False
+    others = torch.arange(6, device=pos.device) != 2
+    for rank in range(WORLD):
+        fresh = lambda: torch.full((6, width // WORLD), SENTINEL, dtype=torch.int16, device=DEVICE).view(torch.float16)
+        padded, invalid, former = fresh(), fresh(), fresh()
+        ish.shard_scores(q, w, cache, table, pos, valid, req, padded, layout=layout, source=0, rank=rank)
+        ish.shard_scores(q, w, cache, table, pos, dead, req, invalid, layout=layout, source=0, rank=rank)
+        oracle.shard_scores(q, w, cache, table, pos, valid, req, former, layout=layout, source=0, rank=rank)
+        assert torch.equal(bits(padded[others]), bits(invalid[others])), rank
+        assert torch.equal(bits(padded[others]), bits(former[others])), rank
+        assert bool((padded[2] == float("-inf")).all()), rank
+        assert bool((bits(invalid[2]) == SENTINEL).all()) and bool((bits(former[2]) == SENTINEL).all()), rank
 
 
 @pytest.mark.parametrize("mode", ["random", "poison"])
@@ -265,9 +299,10 @@ class Recorder:
 
 def run_select_decode(q, w, pos, valid, req, cache, table, *, layout, ratio, width, hierarchy, former_rows):
     """index_shard.select_decode on all 8 ranks: (per-rank results, per-rank candidates, the gathered rows,
-    the collective call log). The shard slots _shard_scores leaves unwritten (past a row's end; every slot of a
-    padding row, which the top-k still ranks over its position's length) take the former pipeline's unset values
-    (``former_rows``), so both rank identical bits."""
+    the collective call log). The shard slots _shard_scores does not score (past a row's end; every slot of a
+    padding row, which the top-k still ranks over its position's length: the former pipeline left those unset,
+    _shard_scores sets them to -inf) take the former pipeline's values (``former_rows``), so both rank identical
+    bits."""
     packed, _ = gather_operands(q, w)
     record, calls = {0: list(packed)}, []
     written = None if hierarchy is not None and not hierarchy[2] else written_shards(pos, valid, req, ratio, width)

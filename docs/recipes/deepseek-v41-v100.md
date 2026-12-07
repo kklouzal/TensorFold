@@ -739,7 +739,8 @@ What changes the output: the router gate and the compressor on tensor cores (384
 other change in these sections is bitwise unchanged; a build with only the tensor-core paths turned off produced
 tokens identical to production.
 
-Against production `588d46d2`, 8x V100, 185 W, W8 drafting:
+Against production `588d46d2`, 8x V100, 185 W, drafting through eight requests (bypass width 9, depths
+`5,3,3,3,2,3,3,3`, fill width 2), with the arms on the default expert placement (not production's committed one):
 
 * Teacher-forced quality (16 documents): prefill NLL 1.16456 -> 1.16339 (-0.00117, 95% CI -0.00344 to +0.00086),
   decode 0.80609 -> 0.80535 (-0.00073, CI -0.00348 to +0.00169), equivalent.
@@ -917,10 +918,15 @@ to choose ETP2 × EP4, with 96 routed experts per GPU sharded across each pair.
 Use `--expert-tensor-parallel-size 4` or omit the option to choose the default.
 All eight ranks must use the same degree. Check the effective value in
 `model.expert_tensor_parallel_size` from `/v1/stats`.
-ETP1 and ETP2 are experimental while native quality, memory, and throughput qualification is in progress.
 With DSpark enabled, these options change only the target's routed-expert
 layout. The FT drafter keeps its own ETP4 × EP2 layout and the same TP8
-vocabulary sharding. Lower-target-ETP DSpark serving is pending qualification.
+vocabulary sharding. ETP1 and ETP2 remain experimental. DSpark serving at ETP2 and ETP1 has run the 12-cell 8K
+throughput matrix in several A/B windows (8x V100, 185 W, RotorQuant Q4): the
+[faster drafted rounds](#faster-drafted-rounds-and-w6-drafting-2026-12-03) (+7.2% / +7.6% aggregate decode), the
+[shared depth table](#shared-verify-capture-pool-2026-12-04), [drafting through C8](#drafting-through-c8-and-decode-overlap-2026-12-05)
+(ETP2 1.012) and [prefill2](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06)
+(prefill +5.8-6.2%). Teacher-forced quality has not been run at ETP2 or ETP1, and worst-case memory (long decoding
+sessions beside cold 1M prompts) has not been checked at ETP2 or ETP1.
 
 The container needs `--ipc host --ulimit memlock=-1:-1 --cap-add IPC_LOCK` for the host-mapped Engram table and the
 pinned prefix tier. With warm extension and page caches, the C24/C32 matrix server became ready in about 45 s.
@@ -929,12 +935,17 @@ warm, down from 144-375 s, and 126 s with model pages dropped, down from 166 s. 
 read-only straight from the GGUF file (its page-cache pages are the one
 host copy; no second 103 GiB copy) and registers it on a thread while the weights load through pinned staging
 buffers; the host tier's chunks pin after the warm-up and any KV image restore; the decode graphs take about 9 s. Each rank prints one
-`startup (...)` line with every phase's start, wall time, CPU time and storage reads; rank 0's line ends with the
-`decoder` phase (its prefix owner loading a restored host tier's entries), which runs after the "loaded in" line. A
-first start that has to JIT-build the native extensions builds all six at once: about 57 s (175 s one after another;
-2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the kernel `.cu`
-files stopped including the Torch headers (their tensor checks and bindings are host `.cpp` files); the slowest
-remaining step is the DeepSeek decode-MoE kernels (53 s). Every extension builds from a content-addressed source copy,
+`startup (...)` line with every engine phase's start, wall time, CPU time and storage reads, through the warm-up
+forward; rank 0's line ends with the `decoder` phase (its prefix owner loading a restored host tier's entries),
+which runs after the "loaded in" line. The server's own start after that line (the scheduler thread, one garbage
+collection and heap freeze, the HTTP listener) is not in it. On a first start that has to JIT-build the native
+extensions, the six in the parallel prebuild (`small_gather`, `ds41_dense`, `onecat_ds41`, `ds41_decode_moe`,
+`ds41_lattice_moe`, `ds41_sparse_attention`; its `extensions` phase) build at once: about 57 s (175 s one after
+another; 2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the
+kernel `.cu` files stopped including the Torch headers (their tensor checks and bindings are host `.cpp` files);
+the slowest of them is the DeepSeek decode-MoE kernels (53 s). The lane's other extensions, such as `ds41_gate`
+and `ds41_rotor_rope`, are not in the prebuild: each builds alone when startup first uses it, and that time is not
+measured here. Every extension builds from a content-addressed source copy,
 so a new image with unchanged sources reuses its build. The model file must not be rewritten in place while a server runs: its pages are the
 registered Engram table.
 
@@ -1334,8 +1345,10 @@ DSpark verify graphs (about 12 s, as at startup) only when the placement changes
 what they select: a group's slots becoming or ceasing to be canonical, or an
 expert entering or leaving its canonical group; otherwise the banks and route
 maps are rewritten in place and the graphs are kept. The commit log line gives
-the hold, move and recapture times. Native verification of the fence and the
-kept-graph path is pending; a developer test arm can trigger rebalances with
+the hold, move and recapture times. On 8x V100 (developer trigger below), holds were 9.5-11.0 s with a
+recapture (move 0.1-0.2 s, recapture about 9 s) and 0.1-2.2 s with the graphs kept; 1-2 live requests resumed
+each time, agent replays through the fences had no errors, and greedy replies with kept graphs matched a fresh
+capture on the same placement in 24 of 24 uncached prompts. A developer test arm can trigger rebalances with
 `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N` (a fixed layer-0 swap about once a
 minute under load until epoch N; it commits test placements, so give it a
 scratch `--expert-balance-state`). `/stats` reports `expert_balance`: history state (open, closed or poisoned), epoch, gate progress, prefill,
@@ -1383,10 +1396,9 @@ does not rebalance it.
 Use `--no-expert-balance` to disable balancing. This also disables history
 collection and loading of a saved placement.
 
-The scheduler holds new admissions while
-active requests finish. The workers keep the cached prefixes (KV under
+The scheduler holds new admissions and fences at a round boundary (above). The workers keep the cached prefixes (KV under
 the old placement differs only by reduction order), move the packed expert banks, and rebuild the enabled decode graph
-catalogue. Admission resumes after all eight ranks confirm the placement and
+catalogue only when the placement changes what it selects (above). Admission resumes after all eight ranks confirm the placement and
 the new epoch is saved in the state file. A failed post-mutation transaction
 retires the cohort. ETP4 completed the native transition with the generic
 allowance. Validation with the 1,536 MiB allowance and performance
@@ -1426,7 +1438,7 @@ qualification remain pending.
   extra one-row forward, only when that is at least 256 tokens past its previous point): its next turn re-renders
   the generation header's `<think>` as `</think>`, so the exact end does not serve it, and it resumed at the last
   point below instead (a 20,312-token first turn's next turn resumed at 16,384, recomputing 3,927 tokens, +1.1 s
-  TTFT; the fix is CPU-tested, GPU check pending). A finished request also keeps its reply end, so a next turn whose prompt
+  TTFT; on 8x V100 with the fix, turn 2 resumed at 20,311 and its first token came after 0.15 s instead of 1.12 s). A finished request also keeps its reply end, so a next turn whose prompt
   re-renders the generated tokens identically resumes after the reply instead of prefilling it again; otherwise
   token comparison falls back to the prompt's points. Each early message point costs one extra prompt forward
   (about 0.21 s) on a cold prefill. The newest turn's points and any point another conversation forked from are
@@ -1441,8 +1453,11 @@ qualification remain pending.
   end of the previous reply), the request drafts from a window that starts at its own uncached tail (empty for an
   exact repeat) and fills as the reply drafts; the draft trace records `dspark_fallback=partial_window`. Before
   this change such requests did not draft. In production, short tails that decoded without drafts ran at 25-45
-  tok/s near 390K context; with the kept ring they drafted at 83-164 tok/s. The partial-window path is not yet
-  measured.
+  tok/s near 390K context; with the kept ring they drafted at 83-164 tok/s. The partial-window path was measured in the
+  [agent-session fix](#agent-session-regression-and-fix-2026-12-04): on a 175K-context sampled two-session replay
+  its replies drafted at about 112 tok/s where the previous build left them undrafted at 20-23 tok/s (no undrafted
+  replies of 20; 10th-percentile reply 66.1 against 24.7 tok/s), and three more visits per arm at 40K and 175K
+  followed.
 
 ## Measurements
 

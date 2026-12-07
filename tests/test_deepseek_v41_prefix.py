@@ -205,6 +205,7 @@ class _Engine:
         self.prefix_pin = (30.0, None, 0.25)          # the serving defaults (prefix_pins)
         self.host_per_rank, self.host_slab, self.page_bytes = 0, None, 100
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
+        self.draft_graph_recapture_bytes = None
         self.free_device_bytes = lambda: 1 << 30
         self.snap_bytes = 3 * self.page_bytes
         self.budget = pages * self.page_bytes
@@ -722,7 +723,7 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
                              slot_bytes=lambda capacity: -(-capacity // 64) * page,
                              graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30,
-                             draft_graph_measured_bytes=700 << 20)
+                             draft_graph_measured_bytes=700 << 20, draft_graph_recapture_bytes=None)
     decoder = object.__new__(Decoder)
     decoder.e, decoder.memory_waits, decoder.device_free_min = engine, 3, 2 << 30
     live = SimpleNamespace(st=SimpleNamespace(capacity=640), pos=500)     # 10 pages reserved, 500 rows written
@@ -738,8 +739,41 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     usage = decoder.usage()
     assert (usage["memory_waits"], usage["memory_stops"]) == (3, 0)
     assert kv["memory"] == {"graph_measured_bytes": 500 << 20, "draft_graph_measured_bytes": 700 << 20,
-                            "startup_spare_bytes": 4 << 30,
+                            "draft_graph_recapture_bytes": None, "startup_spare_bytes": 4 << 30,
                             "device_free_min_bytes": 2 << 30}
+
+
+def test_verify_recapture_keeps_the_startup_measurement_and_is_charged_against_the_allowance(monkeypatch):
+    """A live expert placement's verify recapture replaces only the captures and warm-up: the startup figure stays,
+    the recapture is reported beside it as the startup figure with that part replaced, and the allowance check
+    compares that (a recapture larger than the startup captures by more than the allowance's slack fails)."""
+    import torch
+
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    free = []
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (free.pop(0), 32 << 30))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 0)
+    e = object.__new__(DS41Engine)
+    e.rank, e._draft_graph_budget, e.draft_graph_recapture_bytes = 1, 1000 << 20, None
+    e._draft_verify = SimpleNamespace(capture=lambda: None, shapes=(), capture_bytes=[])
+    e._warm_draft_eager = lambda: None
+    gib = 1 << 30
+    # Startup: 10 GiB free before the verifier; its buffers took 200 MiB + 50 MiB state, then captures 400 MiB.
+    free[:] = [10 * gib - (250 << 20), 10 * gib - (650 << 20)]
+    e._capture_draft_graphs(1 << 30, before=10 * gib, state=50 << 20)
+    assert e.draft_graph_measured_bytes == 600 << 20 and e.draft_graph_recapture_bytes is None
+    # Recapture after the release: captures take 48 MiB; the startup figure stays, 248 MiB is charged.
+    free[:] = [8 * gib, 8 * gib - (48 << 20)]
+    e._capture_draft_graphs(1 << 30)
+    assert e.draft_graph_measured_bytes == 600 << 20 and e.draft_graph_recapture_bytes == 248 << 20
+    # A recapture taking 801 MiB is charged 1001 MiB > the 1000 MiB allowance.
+    free[:] = [8 * gib, 8 * gib - (801 << 20)]
+    with pytest.raises(RuntimeError, match="verify captures took 1001 MiB"):
+        e._capture_draft_graphs(1 << 30)
 
 
 def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
@@ -751,7 +785,7 @@ def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
     engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
                              slot_bytes=lambda capacity: -(-capacity // 64) * page,
                              graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30,
-                             draft_graph_measured_bytes=700 << 20)
+                             draft_graph_measured_bytes=700 << 20, draft_graph_recapture_bytes=None)
     decoder = object.__new__(Decoder)
     decoder.e, decoder.memory_waits, decoder.snap_bytes, decoder.device_free_min = engine, 0, 2 * page, None
     busy, idle = SimpleNamespace(capacity=640), SimpleNamespace(capacity=640)
