@@ -126,14 +126,18 @@ def test_extension_builds_from_a_content_addressed_copy_keyed_by_source_and_flag
     from pathlib import Path
 
     monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path))
-    installed = Path(small_gather.__file__).with_name("small_gather.cu")
-    name, (staged,) = small_gather._staged()
-    staged = Path(staged)
-    assert staged.parent.parent == tmp_path / "_sm70_sources" and staged.read_bytes() == installed.read_bytes()
-    before = staged.stat().st_mtime_ns
-    # Same bytes (e.g. a new image with a fresh install mtime): same module name, same path, untouched mtime.
-    assert small_gather._staged() == (name, [str(staged)])
-    assert staged.stat().st_mtime_ns == before
+    installed = Path(small_gather.__file__).parent
+    name, staged = small_gather._staged()
+    staged = [Path(path) for path in staged]
+    assert [path.name for path in staged] == ["small_gather.cpp", "small_gather.cu"]
+    root = staged[0].parent
+    assert root.parent == tmp_path / "_sm70_sources" and all(path.parent == root for path in staged)
+    for path in [*staged, root / "small_gather_launch.h"]:
+        assert path.read_bytes() == (installed / path.name).read_bytes()
+    before = [path.stat().st_mtime_ns for path in staged]
+    # Same bytes (e.g. a new image with a fresh install mtime): same module name, same paths, untouched mtimes.
+    assert small_gather._staged() == (name, [str(path) for path in staged])
+    assert [path.stat().st_mtime_ns for path in staged] == before
     monkeypatch.setattr(small_gather, "_FLAGS", ["-O2"])
     other, sources = small_gather._staged()
-    assert other != name and other.startswith("tf_small_gather_") and sources == [str(staged)]
+    assert other != name and other.startswith("tf_small_gather_") and sources == [str(path) for path in staged]

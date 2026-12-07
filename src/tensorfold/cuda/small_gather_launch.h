@@ -1,0 +1,84 @@
+// Host <-> device interface of the small all-gather / all-reduce kernels (small_gather.cu: protocol,
+// mailbox layouts and progress argument; small_gather.cpp: the SmallGather communicator that fills these
+// parameter blocks). Torch-free so the kernel translation unit compiles without Torch headers.
+#pragma once
+#include <cuda_fp16.h>
+#include <cuda_runtime_api.h>
+
+#include <cstdint>
+
+namespace tensorfold::small_gather {
+
+constexpr int kMaxWorld = 8;
+constexpr int kThreads = 256;
+constexpr int kSplit = 4;  // relayed lines are assigned to relays by line index % kSplit
+// Per-rank payload ceiling: at 256 KiB the measured in-graph latency already
+// equals NCCL's on 8x V100-SXM2 and NCCL is faster beyond (README), so larger
+// mailboxes would only cost memory (4 * world * capacity bytes per rank).
+constexpr long long kMaxCapacityBytes = 256 * 1024;
+constexpr long long kMaxBulkBytes = 8ll << 20;  // per-rank FP32 partial ceiling of the bulk all-reduce
+// Chunks per call: on 8x V100-SXM2 (in-graph, [rows, 2560]) 4-5 chunks were fastest at 40-120 rows
+// (120 rows: 2/5/10/20 chunks 86/73/82/104 us; 40 rows: 2/4/7 chunks 44/42/52 us).
+constexpr int kMaxBulkChunks = 4;
+
+struct Params {
+  const unsigned char* send;
+  unsigned char* recv;
+  long long bytes;
+  long long lines;
+  long long capacity;  // lines per (parity, source) slot
+  uint4* mailbox[kMaxWorld];  // mapped base of every destination written or read
+  uint32_t* state;            // [0] last generation, [1] block completion ticket
+  const volatile int* abort;  // mapped host flag; nonzero ends spinning on teardown
+  uint32_t forward[kSplit][kMaxWorld];  // [line % kSplit][source]: destinations this rank relays to
+  uint32_t direct;              // destinations of this rank's own lines
+  int order[kMaxWorld];         // source handled by each block row
+  int rank;
+  int world;
+};
+
+// small_allreduce_kernel's parameters (layout: small_gather.cu).
+struct ReduceParams {
+  Params base;
+  const float* send;
+  __half* recv;
+  int rows, dims, slice;
+  long long lines;               // L
+  int neighbours_max;            // nb: transit regions per slot
+  int via[kSplit][kMaxWorld];    // relay of this rank's lines to non-neighbour owner j (-1: direct)
+  int ordinal[kMaxWorld][kMaxWorld];  // [source][destination] transit region index, -1 for neighbours
+  int far[kMaxWorld][kMaxWorld];      // [source][region] destination of that transit region, -1 unused
+};
+
+// bulk_allreduce_kernel / bulk_allreduce_f32_kernel's parameters (layout: small_gather.cu).
+struct BulkParams {
+  const float* send;
+  __half* recv;            // FP16 [rows, dims] (FP32 for bulk_allreduce_f32_kernel)
+  unsigned char* box[kMaxWorld];  // bulk mailbox base of every mapped rank (own included)
+  uint32_t* state;
+  const volatile int* abort;
+  long long s1, s2;        // phase-1 / phase-2 slot strides (bytes)
+  long long parity_bytes;  // data bytes of one parity
+  long long flags;         // byte offset of the flag array
+  int rows, dims, slice, chunk_rows, chunks;
+  int regions;
+  int rank, world;
+  uint32_t direct;
+  uint32_t forward[kSplit][kMaxWorld];
+  int via[kSplit][kMaxWorld];
+  int ordinal[kMaxWorld][kMaxWorld];
+  int far[kMaxWorld][kMaxWorld];
+  int order[kMaxWorld];
+};
+
+enum class Kernel { kGather, kAllreduce, kBulk, kBulkF32 };
+
+// cudaOccupancyMaxActiveBlocksPerMultiprocessor of `kernel` at kThreads threads, no dynamic shared memory.
+cudaError_t occupancy(Kernel kernel, int* per_sm);
+// One launch on `stream` of a grid (blocks, rows) of kThreads threads; returns cudaGetLastError().
+cudaError_t launch_gather(const Params& p, unsigned blocks, unsigned rows, cudaStream_t stream);
+cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned rows, cudaStream_t stream);
+// f32: bulk_allreduce_f32_kernel (FP32 sums), otherwise bulk_allreduce_kernel (FP16 sums).
+cudaError_t launch_bulk(const BulkParams& q, bool f32, unsigned blocks, unsigned rows, cudaStream_t stream);
+
+}  // namespace tensorfold::small_gather
