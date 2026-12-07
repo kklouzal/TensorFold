@@ -573,7 +573,7 @@ def teacher_fixture(tmp_path, monkeypatch, prepared, *, chosen=3, close_error=No
     observer.setup()
     observer.install()
     stream = NS(prompt=[1, 2, 3], count=2, draft=False, vision=None, constraint=None, penalties=None,
-                probabilities=None, carry=None, owed=[], background=False,
+                probabilities=None, carry=None, background=False,
                 sampling=NS(temperature=0), out=[], error=None, cancel=None)
     return engine, observer, stream, events, notified, decode, multi
 

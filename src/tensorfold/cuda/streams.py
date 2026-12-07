@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
 
@@ -70,7 +70,6 @@ class Stream:
     background: bool = False                              # priority "background": after, and yielding to, the rest
     probabilities: Any = None
     carry: dict | None = None                             # the stats of the stream this one continues
-    owed: list[int] = field(default_factory=list)         # a replay's tokens sent before it gave way: checked, not resent
     error: Exception | None = None                        # why a stream ended without finishing
     cancel: Any = None                                    # the request's threading.Event, set once its client leaves
     waiting: bool = False                                 # held out of rounds until its caches can grow
@@ -91,7 +90,7 @@ class Stream:
     ready: float = 0.0                                    # when its prompt's logits were ready, where a decoder knows
     first_taken: float = 0.0                              # when its first token was taken (decode starts after it)
     finished: float = 0.0
-    queued: float = field(default_factory=time.perf_counter)   # when it joined the waiting queue (a replay: again);
+    queued: float = field(default_factory=time.perf_counter)   # when it joined the waiting queue (continuing: again);
     #                                                       moved on by the admission work done meanwhile (admit_s)
     queue_s: float = 0.0                                  # seconds it waited there for a lane, held for memory included
     admit_s: float = 0.0                                  # seconds the scheduler spent admitting it (prefix lookup,
@@ -101,30 +100,18 @@ class Stream:
     token_limit: Callable[[Sequence[int], Sequence[int]], tuple[int, bool]] | None = None
     profile_epoch: int | None = None  # identity only; ProfileGate/queue own the request lifetime
     session: str | None = None        # the client's session id (OpenAI user / X-Session-Id): prefix pins only
-    committed_output_tokens: int = 0                 # unique accepted output; replay and delivery do not advance it
+    committed_output_tokens: int = 0                 # unique accepted output, a continuation's carried; not delivery
 
     def take(self, new: list[int], eos: Sequence[int] = ()) -> None:
         """Append a round's tokens and emit them; the stream ends at its count, an end token or a stop."""
 
         if not self.first_taken:
             self.first_taken = time.perf_counter()
-        fresh = list(new)
-        if self.owed:                                     # a replay writes the tokens it sent before again first
-            k = min(len(self.owed), len(fresh))
-            if fresh[:k] != self.owed[:k]:
-                self.error = RuntimeError("a background request's replay differs from the reply it sent")
-                self.done, self.finished = True, time.perf_counter()
-                return                              # no divergent/new bytes or success-shaped counters
-            self.owed, fresh = self.owed[k:], fresh[k:]
         self.out.extend(new)
         self.context.extend(new)
-        self.committed_output_tokens += len(fresh)
+        self.committed_output_tokens += len(new)
         self.accepted += max(0, len(new) - 1)             # a round's kept drafts come before its own token
-        if self.owed and (len(self.out) >= self.count or self.out[-1] in eos):
-            self.error = RuntimeError("a background request ended before replaying the reply it sent")
-            self.done, self.finished = True, time.perf_counter()
-            return
-        stop = bool(self.emit(fresh)) if self.emit is not None and fresh else False
+        stop = bool(self.emit(new)) if self.emit is not None and new else False
         if self.error is not None or stop or len(self.out) >= self.count or self.out[-1] in eos:
             self.done = True
             self.finished = time.perf_counter()
@@ -199,17 +186,25 @@ class Stream:
         return {**own, **both, **first, "cached": self.carry["cached"], "min_rows": min(rows, default=0)}
 
     def continued(self) -> "Stream":
-        """Restart from the prompt and replay the grammar, withholding tokens already sent to the client."""
+        """The rest of this reply after it gave up its lane: the tokens already sent become prompt (context), and
+        decoding goes on at the next position with the rest of the allowance. Sampling keys on absolute positions,
+        so the continuation draws with the keys an uninterrupted run would; nothing sent is produced or sent again.
+        Its prompt holds reply tokens, so it keeps no prompt point of its own (``publish``), as a gate's
+        continuation; penalties count the sent tokens as reply; a stop-boundary callback sees them as its prefix.
+        Only a text stream without a grammar or a forced reply continues (``Scheduler._yield`` picks no other)."""
 
-        return Stream(self.prompt, self.count, self.sampling, draft=self.draft, stop_eos=self.stop_eos, emit=self.emit,
-                      token_limit=self.token_limit,
-                      background=self.background, probabilities=self.probabilities, penalties=self.penalties,
-                      constraint=self.constraint.fresh() if self.constraint is not None else None,
-                      carry=self.stats(), owed=[*self.out, *self.owed], cancel=self.cancel,
-                      profile_epoch=self.profile_epoch, session=self.session, committed_output_tokens=self.committed_output_tokens)
+        sent, limit, penalties = list(self.out), self.token_limit, self.penalties
+        if penalties is not None and penalties.prompt_length is None:
+            penalties = replace(penalties, prompt_length=len(self.prompt))
+        return Stream([*self.prompt, *sent], self.count - len(sent), self.sampling, draft=self.draft, publish=False,
+                      stop_eos=self.stop_eos, emit=self.emit,
+                      token_limit=None if limit is None else lambda new, prefix: limit(new, [*sent, *prefix]),
+                      background=self.background, probabilities=self.probabilities, penalties=penalties,
+                      carry=self.stats(), cancel=self.cancel, profile_epoch=self.profile_epoch, session=self.session,
+                      committed_output_tokens=self.committed_output_tokens)
 
 
-# A replay's times add to the stream it continues (the reply's first token stays the original's).
+# A continuation's times add to the stream it continues (the reply's first token stays the original's).
 CARRIED_TIMES = ("prefill_s", "decode_s", "queue_s", "admit_s", "fill_wait_s", "prefill_wall_s", "prefill_device_s",
                  "first_token_s")
 

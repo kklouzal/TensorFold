@@ -265,7 +265,7 @@ class Sim:
     def finish(self, s):
         o = self.o
         o.streams.pop(s.sid)
-        s.out, s.error, s.owed = s.reply, None, []
+        s.out, s.error = s.reply, None
         s.fed = len(s.prompt) + len(s.reply) - 1                 # the last reply token unfed (the usual finish)
         o.keep_reply(s)
         o.retire_slot(s)

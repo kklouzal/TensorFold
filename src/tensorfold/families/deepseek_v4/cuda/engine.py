@@ -192,7 +192,6 @@ def draft_blockers(s) -> tuple[str, ...]:
 
     return tuple(reason for blocked, reason in (
         (not s.draft, "draft_disabled"),
-        (bool(s.owed), "replay"),
         (s.token_limit is not None, "token_limit"),
         (s.forced is not None, "forced_tokens"),
         (s.constraint is not None and not s.stop_eos, "grammar_without_eos"),

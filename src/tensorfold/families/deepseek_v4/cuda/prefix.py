@@ -491,11 +491,11 @@ class PrefixOwner(_gemma.PrefixOwner):
         Kept as an ordinary point at len - 1 (the last token unfed) or, when it was fed, as the point one token
         early whose state is at the end (``at``, ``next``: the exact prompt end's convention), so a next turn that
         re-renders the reply's tokens identically resumes past it; one that does not matches the prompt's own
-        points (``_best`` compares tokens). Nothing is kept for a failed, replaying or one-token reply, or when the
+        points (``_best`` compares tokens). Nothing is kept for a failed or one-token reply, or when the
         fed count is not one of those two (rows past the reply: tokens the host never chose)."""
         st, fed = s.st, getattr(s, "fed", None)
         n = len(s.prompt) + len(getattr(s, "out", ()))
-        if (not s.keep_end or st is None or getattr(s, "error", None) is not None or getattr(s, "owed", None)
+        if (not s.keep_end or st is None or getattr(s, "error", None) is not None
                 or n - 1 <= len(s.prompt) or fed not in (n - 1, n)):
             return
         full = s.prompt_ids + compact(s.out)

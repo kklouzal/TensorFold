@@ -674,7 +674,7 @@ class WindowTeacher:
                 and stream.draft is True and stream.stop_eos is False
                 and (stream.sampling is None or stream.sampling.temperature == 0)
                 and stream.vision is None and stream.constraint is None and stream.penalties is None
-                and stream.probabilities is None and stream.carry is None and not stream.owed
+                and stream.probabilities is None and stream.carry is None
                 and not stream.background and stream.copies is None and not stream.stops
                 and getattr(stream, 'retention_request', None) is None,
                 'ordered cold greedy MTP request differs from its explicit forced case')

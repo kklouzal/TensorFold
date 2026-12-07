@@ -2131,7 +2131,7 @@ class OwnedTeacherFrames:
             if (self.stream is not None or self.decoder.streams or self.decoder.filling
                     or stream.draft or stream.vision is not None or stream.constraint is not None
                     or stream.penalties is not None or stream.probabilities is not None
-                    or stream.carry is not None or stream.owed or stream.background
+                    or stream.carry is not None or stream.background
                     or getattr(stream, 'retention_request', None) is not None
                     or getattr(stream, 'retention_window', None) is not None or stream.count != data['max_frames']
                     or len(stream.prompt) != len(data['input_ids'])

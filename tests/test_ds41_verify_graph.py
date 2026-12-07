@@ -1305,7 +1305,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3), settle_draft=lambda: None)
     decoder._broken = decoder.inflight = decoder.finishing = decoder.split = None
-    options = dict(draft=True, background=False, owed=False, token_limit=None, head=None, pos=0, prompt=[1, 2],
+    options = dict(draft=True, background=False, token_limit=None, head=None, pos=0, prompt=[1, 2],
                    forced=None, constraint=None, history=None, probabilities=None, sampling=None,
                    done=False, cancel=None, out=[10])
     text = SimpleNamespace(sid=0, vision=None, **options)
@@ -2035,7 +2035,7 @@ class _TimingEvent:
 
 
 def _cached_resume(**fields):
-    base = dict(draft=True, owed=[], token_limit=None, forced=None, constraint=None, stop_eos=True, history=None,
+    base = dict(draft=True, token_limit=None, forced=None, constraint=None, stop_eos=True, history=None,
                 probabilities=None, sampling=None, head=None, pos=1215, prompt=list(range(1255)), vision=None,
                 slot=1, background=False)
     return SimpleNamespace(**(base | fields))

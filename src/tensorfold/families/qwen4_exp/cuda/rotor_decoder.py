@@ -41,7 +41,7 @@ class RotorDecoderPolicy:
         if (owned_requests != 1 or participants != 1 or copy or request.done
                 or request.waiting or request.vision is not None
                 or request.constraint is not None or request.background
-                or request.probabilities is not None or request.owed or request.carry is not None):
+                or request.probabilities is not None or request.carry is not None):
             return False
         # The admitted production-equivalent comparisons use the canonical
         # None greedy policy. Non-None policies keep their original validation

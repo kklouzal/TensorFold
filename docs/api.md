@@ -206,8 +206,8 @@ sampled tokens can differ from `"draft": false` or from another proposal precisi
 retain full-token serial identity. Other engine/backend sampling contracts retain their own scope.
 
 The stochastic drafter uses a fixed request-local linear proposal block with independent proposal, acceptance and
-residual random streams. Greedy drafting retains its existing tree/chain policy. Background replay uses the same
-request and checks previously emitted tokens. See [migration validation](rejection-sampling-validation.md) for the
+residual random streams. Greedy drafting retains its existing tree/chain policy. A background request that yields
+its lane continues from the tokens it already sent, at the same positions and keys. See [migration validation](rejection-sampling-validation.md) for the
 implementation checkpoint and outstanding installed/native/model gates; historical coupled-sampler measurements
 do not qualify the migrated implementation.
 
@@ -244,10 +244,9 @@ It does not hold, and replies may differ (greedy ones included), when any of the
   in another order.
 
 The differences are rounding-level (FP16/FP32 sums in another order or by another kernel); teacher-forced quality
-and draft acceptance are measured, not assumed to match across them. One documented consequence: a `--parallel` background request that yields
-its lane replays undrafted from its prompt in another batch, and the replay must reproduce the tokens it already sent.
-If it does not, the request ends with an error ("a background request's replay differs from the reply it sent")
-instead of sending a divergent reply.
+and draft acceptance are measured, not assumed to match across them. A `--parallel` background request that yields
+its lane therefore does not decode its reply again: it continues from its prompt plus the tokens it already sent, in
+another lane and batch, with each later token drawn under the same position key as an uninterrupted run.
 
 ### Penalties
 
@@ -311,10 +310,12 @@ Responses streams pass on, so a client with an inactivity timeout keeps a long p
 left is never admitted; and a Flash Next prompt still prefilling stops before its next pass, keeping the state its
 passes committed, so the same prompt sent again resumes there. A background request (`priority: background`, or a
 session-title request) waits behind foreground ones. One decoding yields to a foreground request that waits (between
-rounds when one request runs at a time; its lane under `--parallel` when every lane is taken), then replays from its
-prompt later. The server checks and suppresses the tokens it already sent so the reply
-equals its solo run (where the engine reproduces it; on DeepSeek-V4.1 a differing replay ends the request with an
-error, see [Reproducibility on DeepSeek-V4.1 CUDA](#reproducibility-on-deepseek-v41-cuda)); a foreground prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
+rounds when one request runs at a time; its lane under `--parallel` when every lane is taken). Under `--parallel` it
+later continues from its prompt plus the tokens it already sent (they are its context; nothing is sent twice; sampling
+keeps its per-position keys), except a request under a grammar (`response_format`, strict tools) or with images, which
+keeps its lane; FIFO admission orders every request by arrival instead. When one request runs at a time it replays
+from its prompt later, and the server checks and suppresses the tokens it already sent, so the reply equals its solo
+run where the engine reproduces it. A foreground prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
 prefill a background prompt 1,024 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a
 short foreground request 0.3 s into a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s
 without the priority and 0.04 s alone (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving
@@ -410,8 +411,9 @@ N-byte tensor-parallel transport envelope"; the other requests go on. Single-GPU
 
 A request whose active tools (after `tool_choice`) include `"strict": true` (`tools[].function.strict` in chat,
 `tools[].strict` in Responses) decodes under one xgrammar grammar built from them, with the structured-output machinery
-above: drafting stays on, the sampling contract above applies, and a background request still yields
-its lane (it replays under the grammar from the start). `strict` must be a boolean or null. With thinking on, the
+above: drafting stays on, the sampling contract above applies, and under `--parallel` a background request keeps its
+lane (a grammar's state does not move to another lane); one request at a time, it yields and replays under the
+grammar from the start. `strict` must be a boolean or null. With thinking on, the
 grammar starts after `</think>`, so reasoning is never constrained, and a thinking budget's close stops at that token.
 The grammar holds only the calls and what `tool_choice` asks; prose is the model's own.
 
@@ -632,8 +634,9 @@ cell. The GPU coordinator never waits for output capacity or socket writes.
 Token chunks retain publication order. A slow client can retain its bounded CPU
 reply while unrelated sequences continue; cancellation does not undo committed
 tokens. `output_ownership` reports engine-sequence publication and caller dequeue
-counts, independently of network delivery. `committed_output_tokens` excludes
-background replay and advances when model output commits, before callbacks.
+counts, independently of network delivery. `committed_output_tokens` counts each
+reply token once (a yielded background request's continuation adds to it) and advances when model output commits,
+before callbacks.
 
 The rendered prompt and reserved reply must fit the effective context. An
 explicit `max_tokens` or `max_completion_tokens` that would put prompt plus

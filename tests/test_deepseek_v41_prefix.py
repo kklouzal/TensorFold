@@ -277,7 +277,7 @@ def _serve(o, prompt, reuse=True, reply=None, fed=-1, publish=True):
         if s.keep_end:
             o.keep_end(s, _Head())
     if reply is not None:
-        s.out, s.error, s.owed = list(reply), None, []
+        s.out, s.error = list(reply), None
         s.fed = len(prompt) + len(reply) + fed
         o.keep_reply(s)
     o.retire_slot(s)
