@@ -228,17 +228,17 @@ def make_handler(app: App):
                 progress = isinstance(body, dict) and flag(body, "return_progress", False) and bool(body.get("stream"))
             except RequestError as error:
                 return self._refuse(error)
-            except (json.JSONDecodeError, UnicodeDecodeError):
+            except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):    # nested past json_nesting's limit
                 return self._json(400, {"error": invalid_request("the request body is not JSON")})
             if tokenizer:                                   # vLLM's /tokenize and /detokenize
                 try:
                     reply = app.detokenize(body) if path.endswith("/detokenize") else app.tokenize(body, model=model)
                 except RequestError as exc:
                     return self._refuse(exc)
-                except Exception as exc:
+                except Exception as exc:            # client errors are RequestErrors: this one is the server's
                     json_output.allocation_failed(self, exc)
                     _log_error(exc)
-                    return self._json(400, {"error": invalid_request(_error_message(exc))})
+                    return self._json(500, {"error": server_error(_error_message(exc))})
                 return self._json(200, reply)
             projection = getattr(self, "_canonical_projection", None)
             field = "messages" if chat else "prompt"            # the field an error's code names (OpenAI's param)
@@ -252,10 +252,10 @@ def make_handler(app: App):
                         **({"_canonical_projection": projection} if projection is not None else {}))
             except RequestError as exc:
                 return self._refuse(exc, field)
-            except Exception as exc:
+            except Exception as exc:                # client errors are RequestErrors: this one is the server's
                 json_output.allocation_failed(self, exc)
                 _log_error(exc)
-                return self._json(400, {"error": invalid_request(_error_message(exc))})
+                return self._json(500, {"error": server_error(_error_message(exc))})
             rid = f"chatcmpl-{uuid.uuid4().hex[:24]}" if chat else f"cmpl-{uuid.uuid4().hex[:24]}"
             created = int(time.time())
             stream = bool(body.get("stream"))

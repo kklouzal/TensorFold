@@ -139,7 +139,7 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `tools` | OpenAI function tools; `function.strict: true` holds each call to its schema ([strict function tools](#strict-function-tools)) | All families |
 | `tool_choice` | `none` hides tools from the template; `required` or a named function makes the reply call a tool | All families |
 | `parallel_tool_calls` | False returns at most one completed call | All families |
-| `max_tokens`, `max_completion_tokens` | Explicit reply limit; rejected if prompt plus reply exceeds the window | All families |
+| `max_tokens`, `max_completion_tokens` | Explicit reply limit: an integer of at least 1 (or null for the server default; 0, negatives and fractions are HTTP 400); `max_tokens` wins when both are set; rejected if prompt plus reply exceeds the window | All families |
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero `temperature` or zero `top_p` is greedy | All families |
 | `presence_penalty`, `frequency_penalty`, `repetition_penalty` | OpenAI presence/frequency and vLLM repetition penalties ([penalties](#penalties)); greedy replies are penalized too | CUDA Gemma 4, Qwen dense and Qwen3.6 MoE CT NVFP4 on one GPU; others 400 |
 | `logit_bias` | Request-local token-ID to additive score map; finite values -100 to 100, before sampling ([penalties](#penalties)) | Same supported single-GPU CUDA penalty paths; active bias elsewhere 400 |
@@ -607,8 +607,9 @@ that compact a conversation on that error do so. An image prompt that expands pa
 way, and so are GLM-5.3's own context refusals on CUDA.
 When the request omits the reply limit, the server still caps its configured default to the remaining context.
 CUDA returns HTTP 400 before generation when the chat template rejects the request or
-`chat_template_kwargs` is neither an object nor null. A generation error returns HTTP 500 for a
-non-streamed request; after a stream opens, the server sends an error event of type `server_error`,
+`chat_template_kwargs` is neither an object nor null, and for a body that is not JSON (nested past 10,000 levels
+included). A failure of the server's own while preparing or counting a prompt returns HTTP 500 (`server_error`), as a
+generation error does for a non-streamed request; after a stream opens, the server sends an error event of type `server_error`,
 then `[DONE]`. On two CUDA ranks such an error can leave the ranks out of step, so restart both: the 27B's
 `--parallel` decoder refuses every later request until then, and the other two-rank engines don't detect it.
 The engine checks its allocated cache capacity and model window.
