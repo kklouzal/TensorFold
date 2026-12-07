@@ -81,7 +81,7 @@ class Stream:
     accepted: int = 0
     cached: int = 0
     prefill_s: float = 0.0
-    started: float = 0.0
+    started: float = 0.0                                  # when its prompt was filled (decode began); 0.0 until then
     finished: float = 0.0
     queued: float = field(default_factory=time.perf_counter)   # when it joined the waiting queue (a replay: again)
     queue_s: float = 0.0                                  # seconds it waited there for a lane, held for memory included
@@ -122,7 +122,9 @@ class Stream:
         self.min_rows = rows if self.min_rows == 0 else min(self.min_rows, rows)
 
     def stats(self) -> dict:
-        own = {"prefill_s": round(self.prefill_s, 4), "decode_s": round(max(self.finished - self.started, 0.0), 4),
+        # ``started`` stays 0.0 until the prompt is filled: a stream cancelled or failed while filling never decoded.
+        decode_s = max(self.finished - self.started, 0.0) if self.started else 0.0
+        own = {"prefill_s": round(self.prefill_s, 4), "decode_s": round(decode_s, 4),
                "rounds": self.rounds, "drafts": self.draft, "cached": self.cached, "min_rows": self.min_rows,
                "drafted": self.drafted, "accepted": self.accepted, "queue_s": round(self.queue_s, 4)}
         own["committed_output_tokens"] = self.committed_output_tokens
