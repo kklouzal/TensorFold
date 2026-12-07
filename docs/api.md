@@ -665,7 +665,9 @@ On CUDA the object carries `stats_version` (2), `request_id` (the reply's `x-req
 prepared prompt: template, tokens and images), `queue_s` (waiting for a lane or the engine's turn, held for memory
 included, and under `--max-pending-requests` for admission), `ttft_s` (to the first generated token) and
 `decode_tps` (the tokens after the first over `decode_s`). A timing the request did not have (no token, no decode
-time) is left out rather than reported as zero. A background reply that yielded its lane sums its runs. The server's `done` line names the
+time) is left out rather than reported as zero. A background reply that yielded its lane sums its runs. A reply
+that a thinking budget or a required tool call continued in further engine runs sums their times and counts, keeps
+the first run's `cached`, reports the smallest nonzero `min_rows`, and lists one `output_ownership` record per run. The server's `done` line names the
 request by the same id.
 
 A streamed request may send `return_progress: true` (llama.cpp's field; on CUDA a boolean, else HTTP 400) to receive
