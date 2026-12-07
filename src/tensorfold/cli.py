@@ -557,8 +557,9 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
             **{name: value for name, value in _model_overrides(args).items() if name != "eos_token_ids"},
         )
         owners["app"] = app
-        from tensorfold.server.gc_pauses import GcPauses
+        from tensorfold.server.gc_pauses import GcPauses, freeze_startup
 
+        freeze_startup()        # startup's objects (weights, graphs, a restored prefix tier) never walked again
         app.gc_pauses = owners["gc_pauses"] = GcPauses().install()   # /stats gc: this process's collection pauses
         _configure_api_records(args, app, owners)
         model_sampling = getattr(app.template, "default_temperature", None) is not None
@@ -589,9 +590,6 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         server = Server((args.host, int(args.port)), make_handler(app),
                         max_connections=getattr(args, "max_http_connections", None))
         owners["server"] = server
-        from tensorfold.server.gc_pauses import freeze_startup
-
-        freeze_startup()        # startup's objects (weights, graphs, a restored prefix tier) never walked again
         serve(app, args.host, int(args.port), server=server,
               drain_s=getattr(args, "shutdown_drain_s", 45.0))
         return 0
@@ -750,8 +748,8 @@ def _follow(engine, rank: int, owners: dict[str, Any]) -> None:
     every rank at the next collective; ``gc_pauses``), then rank 0's announcements until shutdown."""
     from tensorfold.server.gc_pauses import GcPauses, freeze_startup
 
+    freeze_startup()        # (before the timer: startup's collection is not a serving pause)
     owners["gc_pauses"] = GcPauses(label=f"rank {rank} ").install()
-    freeze_startup()
     engine.follow()
 
 

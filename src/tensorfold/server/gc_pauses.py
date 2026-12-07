@@ -87,6 +87,7 @@ class GcPauses:
 
 
 def freeze_startup() -> None:
-    """End of a serving rank's startup: collect startup's garbage, then freeze what survives (module docstring)."""
+    """End of a serving rank's startup, before its ``GcPauses`` is installed (this collection is not a serving
+    pause): collect startup's garbage, then freeze what survives (module docstring)."""
     gc.collect()
     gc.freeze()
