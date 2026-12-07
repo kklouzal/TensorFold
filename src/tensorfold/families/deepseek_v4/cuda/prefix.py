@@ -543,32 +543,30 @@ class HostTier(_gemma_host.HostTier):
         return self.owner.e.host_slab
 
     def _run(self, k: int) -> int | None:
-        taken = self.taken
+        """The first block of the lowest run of ``k`` free blocks within one chunk, or None."""
+        zeros = bytes(k)
         for first, blocks in self.arena.spans():
-            run = 0
-            for i in range(first, first + blocks):
-                run = 0 if taken[i] else run + 1
-                if run == k:
-                    return i - k + 1
+            start = self.taken.find(zeros, first, first + blocks)
+            if start >= 0:
+                return start
         return None
 
     def _place(self, k: int) -> int | None:
         start = self._run(k)
-        largest = max((blocks for _, blocks in self.arena.spans()), default=0)
-        while start is None and k <= largest:
-            # A partial spill also displaces whole entries worth less than it (``_value``): its chain's end stays in
-            # VRAM, but that end may not serve from here (a reply end or an end resumed without its end), so a
-            # long conversation's only servable copy must not lose to a cheap one-shot session's whole chain. It never
-            # displaces a pinned whole entry (an active session's only copy; ``_victim`` would override the pin).
-            entries = self._evictable(self.entries)
-            victims = [x for x in entries if self._partial(x)] or (entries if self._whole else [
-                x for x in self._unpinned(entries) if self._value(x) < self._incoming])
-            if not victims:
-                return None
-            self._drop(self._victim(victims))
-            self.counters["evictions"] += 1
-            start = self._run(k)
-        return start
+        if start is not None or k > max((blocks for _, blocks in self.arena.spans()), default=0):
+            return start
+        # Partial entries go first (pinned ones last among them), then: for a whole spill every other entry; for a
+        # partial spill only unpinned whole entries worth less than it (``_value``): its chain's end stays in VRAM,
+        # but that end may not serve from here (a reply end or an end resumed without its end), so a long
+        # conversation's only servable copy must not lose to a cheap one-shot session's whole chain. It never
+        # displaces a pinned whole entry (an active session's only copy). ``_partial`` reads only VRAM's kept points,
+        # which no eviction changes: the classes, like values and pins (``_order``), are read once.
+        order = self._order(self._evictable(self.entries))
+        partial = [item for item in order if self._partial(item[0])]
+        claimed = {id(item[0]) for item in partial}
+        rest = [item for item in order if id(item[0]) not in claimed and (
+            self._whole or not item[1] and item[2] < self._incoming)]
+        return self._evict(k, partial + rest)
 
     def spill(self, points, principal) -> None:
         """Gemma's spill, its entry marked whole or partial (the class docstring)."""
