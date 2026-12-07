@@ -216,7 +216,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     window_norm = torch.ones(512, device=DEVICE)
     column = torch.arange(512, device=DEVICE) / 512 - 0.5
     amplitude = 0.25 + step.positions.float()[:, None] / 64
-    comp = SimpleNamespace(index=3, ratio=2, comp_wkv=None, comp_wgate=lambda x: x * 0.5)
+    comp = SimpleNamespace(index=3, ratio=2, comp_wkv=None, comp_wgate=lambda x: x * 0.5, comp_shifts=())
 
     def layers_with_fixture_projections(state, _stop):
         batch = state["step"]
