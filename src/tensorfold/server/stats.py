@@ -135,6 +135,9 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
         if credit is not None:
             credit(draft_stats)
         result["dspark"] = draft_stats
+    reuse = getattr(app, "_prompt_reuse", None)
+    if reuse is not None:
+        result["prompt_reuse"] = reuse.stats()     # chat prompts reused from a /v1/tokenize of the same render
     balance = getattr(engine, "expert_balance_stats", None)
     if balance is not None and (record := balance()) is not None:
         result["expert_balance"] = record

@@ -963,6 +963,8 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     deepseek.engine.model_kv_dtype = "rotorquant-iso64-norm4-h64"
     deepseek.engine.yarn_factor = 2.0
     deepseek.engine.expert_tensor_parallel_size = 2
+    from tensorfold.cuda.prompt_reuse import PromptReuse
+    deepseek._prompt_reuse = PromptReuse()      # App.__init__ makes it (this fixture bypasses __init__)
     reading = Decoder().usage()                 # DeepSeek-V4.1's shared-pool token figures (``Decoder.usage``)
     reading["kv"].update(pool_tokens=100, reserved_tokens=40, context_tokens=30, prefix_cache_tokens=20,
                          free_tokens=40, available_tokens=60, max_request_tokens=60,

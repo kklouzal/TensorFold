@@ -755,6 +755,7 @@ Times are seconds, sizes bytes.
 | `totals.rounds`, `.drafted`, `.accepted` | Rounds, draft rows verified and drafts kept, summed |
 | `totals.preemptions` | Background requests that gave up their lane to a later one |
 | `totals.memory_waits`, `totals.memory_stops` | Rounds a stream sat out for memory; streams stopped when memory ran out. DeepSeek-V4.1 reserves a request's pages at admission, so its `memory_waits` counts admission attempts refused for KV pages (a held head retries once per scheduler pass, about once per decode round, so it approximates rounds the head waited) and `memory_stops` is always 0 |
+| `prompt_reuse.hits`, `.misses`, `.entries` | `/stats` only. Chat prompts (CUDA, DeepSeek-V4.1's encoder) whose token ids were reused from a recent `/v1/tokenize` or chat of the identical render (messages, active tools, thinking, `chat_template_kwargs`, `add_generation_prompt`, template and reasoning-recall state) instead of rendered and encoded again; lookups that rendered; prepared prompts kept (at most 4). Requests with images are not looked up |
 
 On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from Flash Next's
 concurrent engine (`--parallel N`) and DeepSeek-V4.1, whose `lanes.memory_wait` counts queued requests blocked on KV

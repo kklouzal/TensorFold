@@ -408,6 +408,7 @@ class ReasoningMemory:
         self._items: OrderedDict[bytes, str] = OrderedDict()
         self._entries, self._characters, self._held = entries, characters, 0
         self._lock = threading.Lock()
+        self.generation = 0      # advances on every change of what ``restore`` can recall (``render_state``)
 
     @staticmethod
     def chain(messages: list[dict[str, Any]]):
@@ -431,6 +432,7 @@ class ReasoningMemory:
             return
         key = hashlib.sha256(conversation + _canonical(reply)).digest()
         with self._lock:
+            self.generation += 1
             old = self._items.pop(key, None)
             if old is not None:
                 self._held -= len(old)
@@ -519,6 +521,10 @@ class V41ChatTemplate:
 
     def selected(self, *, tools=False) -> _Route:
         return self._route
+
+    def render_state(self):
+        """What ``render`` reads besides its arguments: only the reasoning memory (``cuda.prompt_reuse``)."""
+        return self._route.sha256, self.reasoning.generation
 
     def provenance(self, *, tools=False) -> dict[str, str]:
         return {"name": "deepseek_v41", "source": SOURCE, "sha256": self._route.sha256}

@@ -44,6 +44,7 @@ from tensorfold.server.tools import (
 
 from tensorfold.cuda import health
 from tensorfold.cuda.chat_template import load_chat_template
+from tensorfold.cuda.prompt_reuse import Prepared, PromptReuse
 from tensorfold.cuda.reply_text import StopStrings, StreamDecoder, hide_tool_calls, parse_tool_calls
 from tensorfold.cuda.turns import Turns, Yield
 from tensorfold.server.text import CHANNEL_MARKERS, THINK_MARKERS, is_title_request, reasoning_count, split_thinking
@@ -638,6 +639,7 @@ class App:
         if self.context_window < 0:
             raise ValueError("context_window must be 0 or a positive token count")
         self.turns = Turns()                # one request at a time where the engine decodes one
+        self._prompt_reuse = PromptReuse()  # /v1/tokenize -> chat of the same conversation renders once
         self._finalize_retention_resources()
         profiles = getattr(engine, "serving_profiles", None)
         # The endpoint's actual tokenizer, context and host commitments must
@@ -1063,9 +1065,11 @@ class App:
                 raise RequestError("messages must be a list")
             from tensorfold.server.prompts import has_images, prepare_images
 
+            seen = None
+
             def remembered(digest: bytes) -> None:
-                nonlocal conversation
-                conversation = digest
+                nonlocal seen
+                seen = digest
 
             def render(messages: list[dict[str, Any]], **images: bool) -> str:   # text renders as it always has
                 nonlocal thought_open, canonical
@@ -1088,7 +1092,8 @@ class App:
                                                 **({"add_generation_prompt": False} if not add_generation_prompt else {}),
                                                 # the body's own messages (images render rewritten ones): their
                                                 # digest is the one ``remember_reply`` keys the reply by
-                                                **({"conversation": remembered} if remember and not images else {}),
+                                                **({"conversation": remembered} if (remember or reuse is not None)
+                                                   and not images else {}),
                                                 **images)
                 except TemplateError as exc:     # the checkpoint's template refuses the request (``raise_exception``)
                     raise RequestError(f"the chat template rejected the request: {exc}") from exc
@@ -1100,7 +1105,15 @@ class App:
                 return text
 
             remember = for_generation and getattr(self.template, "remember_reply", None) is not None
-            if has_images(body["messages"]):
+            images = has_images(body["messages"])
+            # a chat following its own /v1/tokenize reuses those ids (``prompt_reuse``: pure renders only)
+            reuse = state = None
+            if not images and credit is None and not capture:
+                reuse, state = PromptReuse.key(self.template, messages=body["messages"], tools=tools,
+                                               thinking=thinking, kwargs=kwargs,
+                                               add_generation_prompt=add_generation_prompt,
+                                               max_render_bytes=getattr(self, "render_budget_bytes", None))
+            if images:
                 retire = (self.vision.requests.close_if_unclaimed
                           if getattr(self.vision, "is_media_runtime", False) else None)
                 rendered = prepare_images(self.vision, body["messages"],
@@ -1124,16 +1137,26 @@ class App:
 
                         rollback(rendered.vision, primary, lambda: retire(rendered.vision))
                     raise
-            text = render(body["messages"])
-            from tensorfold.server.prompt_literals import PromptEncodingError
-            try:
-                if credit is None:
-                    prompt = self.template.encode(self.tok, text, segments=self.segments)
-                else:
-                    prompt = self.template.encode(self.tok, text, segments=self.segments,
-                                                  ids_credit=credit.ids, cache_credit=credit.segment_cache)
-            except PromptEncodingError as exc:
-                raise RequestError(f"the chat template could not encode literal content: {exc}") from exc
+            owners = (self.tok, self.template, self.segments)
+            hit = None if reuse is None else self._prompt_reuse.get(reuse, owners)
+            if hit is not None:
+                prompt, seen, thought_open = list(hit.ids), hit.conversation, hit.thought_open
+            else:
+                text = render(body["messages"])
+                from tensorfold.server.prompt_literals import PromptEncodingError
+                try:
+                    if credit is None:
+                        prompt = self.template.encode(self.tok, text, segments=self.segments)
+                    else:
+                        prompt = self.template.encode(self.tok, text, segments=self.segments,
+                                                      ids_credit=credit.ids, cache_credit=credit.segment_cache)
+                except PromptEncodingError as exc:
+                    raise RequestError(f"the chat template could not encode literal content: {exc}") from exc
+                # kept only when the template's state did not change while it rendered
+                if reuse is not None and prompt and self.template.render_state() == state:
+                    self._prompt_reuse.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners))
+            if remember:
+                conversation = seen
         elif isinstance(body.get("prompt"), list):       # token ids (vLLM's and OpenAI's form): served as given
             prompt = self.token_ids(body["prompt"])
             if capture:
