@@ -383,6 +383,21 @@ def render(app: Any, *, server: Any = None) -> str:
                                  ("memory_stops_total", "memory_stops", "Streams stopped because memory ran out.")):
         if totals[key] is not None:
             _family(lines, name, "counter", help_text, [f"{PREFIX}{name} {totals[key]}"])
+    pauses = snap.get("gc")
+    if pauses is not None:
+        generations = sorted(pauses["by_generation"].items())
+        _family(lines, "gc_collections_total", "counter",
+                "Python garbage collections on the serving process, by generation (each holds the GIL).",
+                [f'{PREFIX}gc_collections_total{{generation="{g}"}} {v["collections"]}' for g, v in generations])
+        _family(lines, "gc_pause_seconds_total", "counter", "Seconds those collections took, by generation.",
+                [f'{PREFIX}gc_pause_seconds_total{{generation="{g}"}} {_num(v["seconds_total"])}'
+                 for g, v in generations])
+        _family(lines, "gc_pause_max_seconds", "gauge", "The longest collection since start, by generation.",
+                [f'{PREFIX}gc_pause_max_seconds{{generation="{g}"}} {_num(v["max_seconds"])}' for g, v in generations])
+        if pauses["recent_p99_seconds"] is not None:
+            _family(lines, "gc_pause_recent_p99_seconds", "gauge",
+                    "p99 seconds of the most recent collections (up to 1,024, any generation).",
+                    [f"{PREFIX}gc_pause_recent_p99_seconds {_num(pauses['recent_p99_seconds'])}"])
     server_info = snap["server"]
     _family(lines, "process_start_time_seconds", "gauge", "This server process's start, Unix seconds.",
             [f"{PREFIX}process_start_time_seconds {_num(server_info['started_unix_s'])}"])

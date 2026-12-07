@@ -756,6 +756,10 @@ Times are seconds, sizes bytes.
 | `totals.preemptions` | Background requests that gave up their lane to a later one |
 | `totals.memory_waits`, `totals.memory_stops` | Rounds a stream sat out for memory; streams stopped when memory ran out. DeepSeek-V4.1 reserves a request's pages at admission, so its `memory_waits` counts admission attempts refused for KV pages (a held head retries once per scheduler pass, about once per decode round, so it approximates rounds the head waited) and `memory_stops` is always 0 |
 | `prompt_reuse.hits`, `.misses`, `.entries` | `/stats` only. Chat prompts (CUDA, DeepSeek-V4.1's encoder) whose token ids were reused from a recent `/v1/tokenize` or chat of the identical render (messages, active tools, thinking, `chat_template_kwargs`, `add_generation_prompt`, template and reasoning-recall state) instead of rendered and encoded again; lookups that rendered; prepared prompts kept (at most 4). Requests with images are not looked up |
+| `gc.collections`, `.seconds_total`, `.max_seconds` | The CUDA server process's (rank 0's) Python garbage collections since start, the seconds they took and the longest; each holds the GIL, pausing HTTP, scheduler and decode threads alike (timed by `gc.callbacks`, start to stop) |
+| `gc.slow`, `gc.slow_threshold_seconds` | Collections longer than the threshold (0.1 s); each is also logged with its generation and the objects it collected |
+| `gc.recent_p99_seconds`, `gc.recent_samples` | p99 over the last 1,024 collections (null before the first), and how many that is |
+| `gc.by_generation` | `{"0","1","2"}`: each generation's `collections`, `seconds_total` and `max_seconds` |
 
 On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from Flash Next's
 concurrent engine (`--parallel N`) and DeepSeek-V4.1, whose `lanes.memory_wait` counts queued requests blocked on KV
@@ -881,7 +885,7 @@ labelled `version`, `backend`, `instance`, `source_revision`, `model`, `kv_dtype
 known). Where the engine counts them: the gauges `lanes{phase}` (`decode`, `prefill`, `memory_wait`), `lanes_max`,
 `requests_held_for_memory`, `kv_memory_budget_bytes`, `kv_memory_held_bytes`, `kv_memory_active_bytes`,
 `prefix_cache_entries`, `prefix_cache_capacity` and `prefix_cache_tokens`, and the counters `memory_waits_total` and
-`memory_stops_total`. `client_disconnections_total` (requests the client walked away from) and `preemptions_total`
+`memory_stops_total`. On the CUDA server, Python garbage collection (`/stats` `gc`): the counters `gc_collections_total{generation}` and `gc_pause_seconds_total{generation}`, and the gauges `gc_pause_max_seconds{generation}` and `gc_pause_recent_p99_seconds`. `client_disconnections_total` (requests the client walked away from) and `preemptions_total`
 (background work that gave up a lane to a later request) are published where the server counts those events, and
 never at a fabricated zero.
 

@@ -965,6 +965,8 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     deepseek.engine.expert_tensor_parallel_size = 2
     from tensorfold.cuda.prompt_reuse import PromptReuse
     deepseek._prompt_reuse = PromptReuse()      # App.__init__ makes it (this fixture bypasses __init__)
+    from tensorfold.server.gc_pauses import GcPauses
+    deepseek.gc_pauses = GcPauses()             # the CLI attaches it on the serving rank
     reading = Decoder().usage()                 # DeepSeek-V4.1's shared-pool token figures (``Decoder.usage``)
     reading["kv"].update(pool_tokens=100, reserved_tokens=40, context_tokens=30, prefix_cache_tokens=20,
                          free_tokens=40, available_tokens=60, max_request_tokens=60,
@@ -981,3 +983,37 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     for path in (*cuda, *adaptive, *gemma):  # capability sections retain the same documentation oracle
         assert any(path == name or path.startswith(name + ".") or name.startswith(path + ".")
                    for name in documented), f"/stats field {path} is not in docs/api.md"
+
+
+def test_gc_pauses_are_timed_by_generation_logged_when_slow_and_scraped(tmp_path):
+    import gc
+
+    from tensorfold.server.gc_pauses import GcPauses
+
+    now, logged = [0.0], []
+    pauses = GcPauses(clock=lambda: now[0], log=logged.append)
+    pauses._callback("stop", {"generation": 0})                 # installed mid-collection: not counted
+    for generation, seconds, collected in ((0, 0.002, 5), (2, 0.25, 70000), (0, 0.004, 1), (1, 0.01, 0)):
+        pauses._callback("start", {"generation": generation})
+        now[0] += seconds
+        pauses._callback("stop", {"generation": generation, "collected": collected, "uncollectable": 0})
+    record = pauses.record()
+    assert record["collections"] == 4 and record["slow"] == 1 and record["recent_samples"] == 4
+    assert record["max_seconds"] == 0.25 and record["recent_p99_seconds"] == 0.25
+    assert abs(record["seconds_total"] - 0.266) < 1e-9
+    assert record["by_generation"]["0"] == {"collections": 2, "seconds_total": 0.006, "max_seconds": 0.004}
+    assert logged == ["[tensorfold] GC pause 0.250 s: generation 2, collected 70000, uncollectable 0"]
+    app = app_for(tmp_path)
+    app.gc_pauses = pauses
+    assert stats.snapshot(app)["gc"] == stats.snapshot(app, scrape=True)["gc"] == record
+    text = metrics.render(app)
+    assert 'tensorfold:gc_collections_total{generation="2"} 1' in text
+    assert 'tensorfold:gc_pause_max_seconds{generation="2"} 0.25' in text
+    assert "tensorfold:gc_pause_recent_p99_seconds 0.25" in text
+    live = GcPauses(log=logged.append).install()
+    try:
+        gc.collect()
+        assert live.record()["by_generation"]["2"]["collections"] >= 1
+    finally:
+        live.close()
+    assert live._callback not in gc.callbacks

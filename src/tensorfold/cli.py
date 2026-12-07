@@ -557,6 +557,9 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
             **{name: value for name, value in _model_overrides(args).items() if name != "eos_token_ids"},
         )
         owners["app"] = app
+        from tensorfold.server.gc_pauses import GcPauses
+
+        app.gc_pauses = owners["gc_pauses"] = GcPauses().install()   # /stats gc: this process's collection pauses
         _configure_api_records(args, app, owners)
         model_sampling = getattr(app.template, "default_temperature", None) is not None
         displayed = app.sampling if model_sampling else sampling
@@ -745,7 +748,7 @@ def _close_serving(owners: dict[str, Any], primary: BaseException | None) -> Non
     failures = []
     drained = True
     for name, method in (("server", "server_close"), ("app", "close"), ("engine", "close"),
-                         ("api_records", "close")):
+                         ("api_records", "close"), ("gc_pauses", "close")):
         resource = owners.get(name)
         if resource is None:
             continue

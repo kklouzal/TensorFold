@@ -113,6 +113,9 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
                    "preemptions": metrics.preemptions(app),
                    "memory_waits": memory.get("memory_waits"), "memory_stops": memory.get("memory_stops")},
     }
+    pauses = getattr(app, "gc_pauses", None)
+    if pauses is not None:
+        result["gc"] = pauses.record()             # rank 0's Python collections (``gc_pauses``)
     if scrape:
         return result
     adaptive = runtime.snapshot(app)
