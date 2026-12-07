@@ -43,10 +43,11 @@ def extension():
         raise RuntimeError("DeepSeek-V4.1 MXFP4 operators require a Volta-enabled PyTorch build and SM70 device")
     here = Path(__file__).parent
     sources = [here / "mxfp4_ds41.cpp", here / "mxfp4_ds41.cu"]
+    headers = [here / "mxfp4_ds41_launch.h"]
     flags = ["-O3"]
     identity = hashlib.sha256(repr(flags).encode())
-    update_source_digest(identity, sources)
-    staged = stage_sources(sources)
+    update_source_digest(identity, [*sources, *headers])
+    staged = stage_sources(sources, headers=headers)
     return build.load("tf_mxfp4_ds41_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cflags=["-O3"], extra_cuda_cflags=flags)
 
