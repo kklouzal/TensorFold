@@ -39,6 +39,23 @@ source-built stack. The [NVIDIA build walkthrough](docs/fork-reference.md#build-
 covers the pinned inputs, and the [CUDA recipe](docs/recipes/cuda.md) maps
 checkpoint formats to their hardware requirements.
 
+### Required host settings for DeepSeek-V4.1 on V100
+
+DeepSeek-V4.1 pins about 210 GB of host memory: the Engram table (about 103 GiB) and the host prefix tier
+(`--prefix-host-bytes`). With the kernel defaults, proactive memory compaction and automatic NUMA balancing keep trying
+to move these pinned pages. Every attempt fails, and each one sends TLB-flush interrupts to every rank process. On the
+8x V100 host this added up to about 21 CPU-hours of `kcompactd` time in 58 hours and 13 billion failed page migrations.
+Set the following before you start the container, and persist them in `/etc/sysctl.d/`:
+
+```
+vm.compaction_proactiveness = 0
+kernel.numa_balancing = 0
+```
+
+Measured over 45 minutes of serving, `kcompactd` used 90% less CPU, failed migrations fell from about 63,000/s to
+14,000/s, and TLB shootdowns fell by 73%. The launcher already pins each rank and its memory to its GPU's NUMA node, so
+NUMA balancing has no work to do. The effect on serving latency was not measured separately.
+
 ## Supported models and formats
 
 The [recipe index](docs/recipes/README.md) lists checkpoint examples, drafting
