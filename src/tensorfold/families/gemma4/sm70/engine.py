@@ -704,15 +704,15 @@ class Decoder(PrefixOwner):
             self.streams.pop(getattr(s, "sid", None), None)
             if s in self.filling:
                 self.filling.remove(s)
-            if getattr(s, "st", None) is None:
-                continue
-            s.slot = None
-            if self.broken is None:
-                try:
-                    self.retire_slot(s)
-                except BaseException as error:
-                    self.broken = error
-                    raise
+            if getattr(s, "st", None) is not None:
+                s.slot = None
+                if self.broken is None:
+                    try:
+                        self.retire_slot(s)
+                    except BaseException as error:
+                        self.broken = error
+                        raise
+            self.prefix_index.release(s.prompt)     # the index keeps the prompt's compact ids, not its list
 
     def drop(self, error=None) -> list:
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""

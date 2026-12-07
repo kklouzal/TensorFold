@@ -129,3 +129,21 @@ def test_continuation_runs_merge_non_additive_stats_by_their_meaning():
         callback([WHY, WHY] if len(calls) == 1 else [DATA])
         return {"min_rows": 3 if len(calls) == 1 else 5}
     assert generate_gated(widths, [DATA] * 10, 8, [budget(2)], lambda tokens: False)["min_rows"] == 3
+
+
+def test_generate_gated_copies_a_list_prompt_and_passes_a_tuple_prompt_as_it_is():
+    """The first run's prompt: its own list of a list prompt, the tuple itself (immutable: DeepSeek-V4.1's compact
+    path, never copied); a continuation run is prompt + reply either way."""
+    from tensorfold.engine.call_gate import generate_gated
+    for prompt in ([DATA, NL], (DATA, NL)):
+        gate, received = budget(2), []
+
+        def generate(ids, count, callback, received=received):
+            received.append(ids)
+            callback([FENCE, NL, DATA] if len(received) == 1 else [DATA])
+            return {}
+
+        generate_gated(generate, prompt, 6, [gate], lambda tokens: False)
+        first = received[0]
+        assert (first is prompt) is (type(prompt) is tuple) and list(first) == list(prompt)
+        assert type(first) is type(prompt) and len(received) == 2 and received[1][:2] == [DATA, NL]

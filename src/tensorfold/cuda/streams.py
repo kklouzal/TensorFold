@@ -47,7 +47,7 @@ def prefix_limit(callback: Callable | None, new: Sequence[int], prefix: Sequence
 class Stream:
     """One request. ``emit`` receives each round's new tokens and returns True to stop the stream."""
 
-    prompt: list[int]
+    prompt: list[int] | tuple[int, ...]           # a tuple is held as given (``Scheduler.submit``; DeepSeek-V4.1's)
     count: int                                    # tokens to produce, the first sampled one included
     sampling: Any = None
     draft: bool = True                            # False: one row a round, the serial reference

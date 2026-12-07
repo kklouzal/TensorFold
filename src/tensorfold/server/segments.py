@@ -98,14 +98,18 @@ class SegmentEncoder:
                 return False
         return True
 
-    def encode(self, text: str, *, ids_credit=None, cache_credit=None) -> list[int]:
-        return self._encode(text, ids_credit=ids_credit, cache_credit=cache_credit)
+    def encode(self, text: str, *, ids_credit=None, cache_credit=None, compact: bool = False) -> list[int] | array:
+        """The ids as a list, or (``compact``) as one ``array('i')``: the cached segments' arrays copied whole, no
+        Python int made per token."""
+        return self._encode(text, ids_credit=ids_credit, cache_credit=cache_credit, compact=compact)
 
-    def encode_origin(self, text, controls, replacements, content_bounds, *, ids_credit=None, cache_credit=None):
+    def encode_origin(self, text, controls, replacements, content_bounds, *, ids_credit=None, cache_credit=None,
+                      compact: bool = False):
         return self._encode(text, frozenset(controls), replacements, content_bounds,
-                            ids_credit=ids_credit, cache_credit=cache_credit)
+                            ids_credit=ids_credit, cache_credit=cache_credit, compact=compact)
 
-    def _encode(self, text, controls=None, replacements=None, content_bounds=None, *, ids_credit=None, cache_credit=None):
+    def _encode(self, text, controls=None, replacements=None, content_bounds=None, *, ids_credit=None,
+                cache_credit=None, compact=False):
         origin = text if controls is not None else None
         if cache_credit is not None:
             # OriginText -> base str can copy: reserve before that conversion too.
@@ -169,7 +173,7 @@ class SegmentEncoder:
                 output_count += len(entry.ids) + (len(entry.controls) // 4 * expansion if origin is not None else 0)
             ids_credit(held_ids + previous_native + output_count + maximum_slice,
                        entries=entries, positions=held_positions + 4)
-        out: list[int] = []
+        out = array("i") if compact else []     # the same appends and extends either way
         base = 0
         for segment in segments:
             ids = known.get(segment)

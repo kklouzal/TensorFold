@@ -5,6 +5,13 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 rank 0 holds the GIL and pauses for garbage collection less per long prompt.** A chat prompt is
+  encoded once as a compact array that the engine validates and hashes directly (600K tokens: ~34 ms -> ~2 ms of
+  validation), and the prefix index no longer keeps the token lists of the last eight prompts alive after their
+  requests end (every full collection walked them: ~30 ms with 600K-token prompts, now ~1 ms). A chat prompt in
+  flight is one immutable tuple from the server to the scheduler's stream, never copied and never walked by the
+  collector (three 600K-token lists cost ~4 ms each in every young collection that reached them). The Gemma 4 SM70
+  lane releases its finished prompts the same way. Prompts, prefix keys and errors are unchanged.
 - **DeepSeek V4.1 DSpark drafting defaults are the deployed settings.** `--draft-method dspark` (the stream-count
   schedule, `--mtp-drafts 5` or omitted) now drafts through eight concurrent requests by default at every ETP
   degree: depths `5,3,3,3,2,3,3,3`, ordinary rounds from 9 admitted requests, and from 2 while a prompt fills long.

@@ -200,20 +200,25 @@ class PromptLiterals:
         measure(value)
         return request_values(value), True
 
-    def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None):
+    def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None, compact=False):
+        """The prompt's ids: a list, or (``compact``) one ``array('i')`` of the same ids."""
         options = {}
         if ids_credit is not None:
             options["ids_credit"] = ids_credit
         if cache_credit is not None:
             options["cache_credit"] = cache_credit
+        if compact:
+            options["compact"] = True
         def plain(value):
             if segments is not None:
                 return segments.encode(value, **options)
             if ids_credit is None:
-                return tokenizer.encode(value, add_special_tokens=False).ids
-            encoded = tokenizer.encode(value, add_special_tokens=False)
-            ids_credit(len(encoded), entries=1)
-            return encoded.ids
+                ids = tokenizer.encode(value, add_special_tokens=False).ids
+            else:
+                encoded = tokenizer.encode(value, add_special_tokens=False)
+                ids_credit(len(encoded), entries=1)
+                ids = encoded.ids
+            return array("i", ids) if compact else ids
         if not isinstance(text, RenderedPrompt):
             return plain(text)
         if not self.spellings:
@@ -379,7 +384,7 @@ class LiteralEncoder:
             return starts[index], ends[index]
         return content
 
-    def encode_origin(self, text, *, segments=None, ids_credit=None, cache_credit=None):
+    def encode_origin(self, text, *, segments=None, ids_credit=None, cache_credit=None, compact=False):
         if segments is not None:
             if segments.tok is not self.tokenizer:
                 raise PromptEncodingError("segment cache belongs to a different tokenizer")
@@ -388,6 +393,8 @@ class LiteralEncoder:
                 options["ids_credit"] = ids_credit
             if cache_credit is not None:
                 options["cache_credit"] = cache_credit
+            if compact:
+                options["compact"] = True
             return segments.encode_origin(text, self.control, self.replacements, self.content_bounds, **options)
         encoded = self.tokenizer.encode(str.__str__(text), add_special_tokens=False)
         budget = 0
@@ -406,7 +413,7 @@ class LiteralEncoder:
         content = (self.content_bounds(text, native_ids) if ids_credit is None else
                    self.content_bounds(text, native_ids, ids_credit=ids_credit, credit_base=budget,
                                        positions_base=4 * len(encoded), entries_base=1))
-        out = []
+        out = array("i") if compact else []
         for index, token_id in enumerate(native_ids):
             if token_id not in self.control:
                 out.append(token_id)
