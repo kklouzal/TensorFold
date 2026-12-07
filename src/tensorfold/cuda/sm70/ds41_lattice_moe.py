@@ -62,12 +62,8 @@ DOWN_ROWS_VARIANT = 3                      # + FRAGMENT_VARIANT: the whole-block
 # at 4096 (ETP4 0.995-1.005) -> gate|up 16/17 direct to 3072 rows; IQ1_M whole-block down direct is faster at 4608
 # rows (ETP2/ETP1 layers 20/24: 0.986-0.993), mixed at 5120 (0.993-1.002), slower at 5632 (1.002-1.006); IQ2_XXS down
 # is mixed at 4608 (0.996 / 1.003) -> down rows 29 direct to 4608 rows, 16 keeps 4096.
-# EXF (2026-12-07, tests/cuda/deepseek_v41/ds41_direct_variant_bench.py: rank-0 ETP4 banks of layers 20/22/23/24/27,
-# full layers, 3 rotated mirrored rounds, every arm bitwise equal to the transcoded oracle): IQ2_XXS compact down
-# direct with tiling (7, 3) is faster at 2560 rows (layer 22: 0.959-0.964 per round) and 3072 (0.969-0.976), mixed at
-# 4096 (0.985-0.996) -> ("dn", 16) direct to 3072 rows with DIRECT_TILING below; 17 / 29 lose there (1.004-1.040).
 DIRECT_ROUTES = {("gu", 16): 3072 * TOP, ("gu", 17): 3072 * TOP, ("gu", 29): None,
-                 ("dn", 16): 3072 * TOP, ("dn", 17): 12672, ("dn", 29): 12672,
+                 ("dn", 16): 12672, ("dn", 17): 12672, ("dn", 29): 12672,
                  ("dr", 16): 4096 * TOP, ("dr", 17): 3072 * TOP, ("dr", 29): 4608 * TOP}
 TILE = 128          # experts per canonical tile (the friend's production VLLM_LOCAL_DS41_PF_MOE_TILE)
 CTAS = 640          # transcode CTAs (patch 140 default)
@@ -144,11 +140,14 @@ def canonical(kind, n, k):
 EXACT = {1152: {6: 0, 7: 1}, 5120: {3: 2, 6: 3, 7: 4}}
 
 
-# The GGUF-byte GEMMs' own tilings where the EXF bench (above) beat RULE's at ETP4 shapes only (the bench's banks):
-# (projection, GGUF type) -> [(fewest routes, most routes, patch-340 variant, swizzle)]. IQ1_M gate|up above 4096 rows
-# (8192: layer 20 0.972-0.982 per round with (7, 2) vs RULE's (7, 0); 4096: 0.988-1.005, kept); IQ2_XXS fragments
-# beyond RULE's 12,672-route bucket edge up to the raised direct limit.
-DIRECT_TILING = {("gu", 29): ((4096 * TOP + 1, 1 << 30, 7, 2),), ("dn", 16): ((12672 + 1, 3072 * TOP, 7, 3),)}
+# The GGUF-byte GEMMs' own tilings where they beat RULE's at the ETP4 shapes they were measured on: (projection, GGUF
+# type) -> [(fewest routes, most routes, patch-340 variant, swizzle)]. EXF (2026-12-07,
+# tests/cuda/deepseek_v41/ds41_direct_variant_bench.py: rank-0 ETP4 banks, full layers, 3 rotated mirrored rounds,
+# bitwise equal to the transcoded oracle): IQ1_M gate|up at 8192 rows 0.972-0.982 per round (layer 20) with (7, 2)
+# vs RULE's (7, 0), 4096 rows 0.988-1.005 (kept); serving m12 A B B A prefill_agg 1.008 with item C, every cell up.
+# IQ2_XXS fragments direct (7, 3) at 2560/3072 rows won the bench (0.96-0.98) but not serving (2.4-3.2K-token prompts:
+# paired median prefill 1.0014 / 1.0005) -> not adopted.
+DIRECT_TILING = {("gu", 29): ((4096 * TOP + 1, 1 << 30, 7, 2),)}
 
 
 def pick_direct(projection, decoder, n, k, routes):
