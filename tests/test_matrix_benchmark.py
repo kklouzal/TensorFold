@@ -303,6 +303,24 @@ def test_aggregate_decode_uses_the_whole_cohort_interval(mb):
     assert mb.aggregate_decode_tps([]) is None
 
 
+def test_tail_decode_excludes_the_prompt_fill_span(mb):
+    """Request 2's first piece (its prompt fill) ends at t=4; request 1 decoded through that span. Only pieces after
+    t=4 count, each request's decode tokens apportioned evenly over its pieces after the first."""
+    requests = [
+        {"sent": 100.0, "arrivals_s": [1, 2, 3, 5, 6], "usage": {"completion_tokens": 9}},  # 8 tokens over 4 pieces
+        {"sent": 100.0, "arrivals_s": [4, 5, 6], "usage": {"completion_tokens": 5}},  # 4 tokens over 2 pieces
+    ]
+    assert mb.tail_decode_tps(requests) == pytest.approx((8 * 2 / 4 + 4) / 2)
+    assert mb.aggregate_decode_tps(requests) == pytest.approx(12 / 5)
+    assert mb.tail_decode_tps(requests[:1]) == mb.aggregate_decode_tps(requests[:1]) == pytest.approx(8 / 5)
+    assert mb.tail_decode_tps(requests[:1] + [{}]) is None
+    rounds = [{"usage": {"completion_tokens": 9}, "server": {"decode_s": 0.4, "rounds": 4}},
+              {"usage": {"completion_tokens": 5}, "server": {"decode_s": 0.2, "rounds": 1}}]
+    assert mb.server_round_metrics(rounds) == pytest.approx({"server_ms_per_round": 120.0,
+                                                            "server_tokens_per_round": 12 / 5})
+    assert mb.server_round_metrics(rounds + [{"usage": {"completion_tokens": 9}, "server": {}}]) == {}
+
+
 @pytest.mark.parametrize("record", [
     {},
     {"sent": "100", "arrivals_s": [1, 2], "usage": {"completion_tokens": 2}},
@@ -364,6 +382,7 @@ def test_opt_in_comparison_recovers_raw_aggregate_decode_and_requires_coverage(m
     result = compare(mb, tmp_path, ref, cand, aggregate=True)
     aggregate = result["aggregate"]["decode_agg_tps"]
     assert aggregate["geomean_ratio"] == pytest.approx(2.0) and aggregate["df"] == 0
+    assert result["aggregate"]["decode_tail_tps"]["geomean_ratio"] == pytest.approx(2.0)
     assert result["coverage"]["missing_aggregate_decode"] == []
     assert result["verdict"].startswith("uncertain")
 

@@ -16,9 +16,12 @@ Per request: TTFT = first streamed text piece - send; prefill tok/s = prompt tok
 (completion tokens - 1) / (last piece - first piece). SSE pieces can carry several tokens (DFlash rounds), so the
 client decode rate is a text-arrival estimate; the TensorFold per-request ``tensorfold`` object (engine
 ``prefill_s``/``decode_s``) is recorded beside it. Per cell repeat: prefill_agg = all prompt tokens / (last
-request's first piece - first send); decode_agg = committed tokens after excluding one first token per request,
-divided by the time between the first and last text arrivals across the cohort; decode_median = median request
-decode tok/s; total = (prompt + completion tokens) / makespan.
+request's first piece - first send); decode_agg (cohort output rate) = committed tokens after excluding one first
+token per request, divided by the time between the first and last text arrivals across the cohort (at C >= 2 with
+synchronous arrival that window includes the later requests' prompt fills); decode_tail = the post-prefill cohort
+decode rate (``tail_decode_tps``); decode_median = median request decode tok/s; server ms/round and tokens/round
+from the engine's per-request decode_s, rounds and completion tokens; total = (prompt + completion tokens) /
+makespan.
 """
 
 import argparse
@@ -52,6 +55,7 @@ DEFAULT_CONCURRENCY = (1, 2, 4, 8, 16)
 DEFAULT_LENGTHS = (8192,)
 SCORED = ("prefill_agg_tps", "decode_median_tps")
 AGGREGATE_DECODE = "decode_agg_tps"
+TAIL_DECODE = "decode_tail_tps"
 HEADER = ("Request {key}.\nBelow is an excerpt from a software project's documentation and source code.\n\n")
 FOOTER = ("\n\nWrite a detailed technical summary of the excerpt above: its purpose, its main components and "
           "any notable design decisions.")
@@ -380,12 +384,12 @@ def finite_measurement(value) -> bool:
         return False
 
 
-def aggregate_decode_tps(requests: list[dict]) -> float | None:
-    """Client-observed cohort decode, preserving stagger and time between streams."""
+def cohort_windows(requests: list[dict]) -> list[tuple[float, list, int]] | None:
+    """Per request (send time relative to the cohort's first send, text arrivals after its own send, completion
+    tokens), when every request has at least two ordered finite arrivals and two or more tokens."""
     if not requests:
         return None
     windows = []
-    completion = 0
     for request in requests:
         if type(request) is not dict:
             return None
@@ -396,19 +400,56 @@ def aggregate_decode_tps(requests: list[dict]) -> float | None:
                 or any(not finite_measurement(t) or t < 0 for t in arrivals)
                 or any(a > b for a, b in pairwise(arrivals)) or arrivals[-1] <= arrivals[0]):
             return None
-        windows.append((float(sent), float(arrivals[0]), float(arrivals[-1])))
-        completion += tokens - 1
+        windows.append((float(sent), arrivals, tokens))
     origin = min(sent for sent, _, _ in windows)
-    first = min(sent - origin + start for sent, start, _ in windows)
-    last = max(sent - origin + end for sent, _, end in windows)
-    interval = last - first
+    return [(sent - origin, arrivals, tokens) for sent, arrivals, tokens in windows]
+
+
+def finite_rate(tokens: float, interval: float) -> float | None:
     if not math.isfinite(interval) or interval <= 0:
         return None
     try:
-        rate = completion / interval
+        rate = tokens / interval
     except OverflowError:
         return None
     return rate if math.isfinite(rate) and rate > 0 else None
+
+
+def aggregate_decode_tps(requests: list[dict]) -> float | None:
+    """Cohort output rate: every request's tokens after its first over the earliest first to the latest last text
+    arrival, preserving stagger and time between streams. At C >= 2 with synchronous arrival the window includes the
+    later requests' prompt fills, so it moves with prefill speed too."""
+    windows = cohort_windows(requests)
+    if windows is None:
+        return None
+    first = min(sent + arrivals[0] for sent, arrivals, _ in windows)
+    last = max(sent + arrivals[-1] for sent, arrivals, _ in windows)
+    return finite_rate(sum(tokens - 1 for _, _, tokens in windows), last - first)
+
+
+def tail_decode_tps(requests: list[dict]) -> float | None:
+    """Post-prefill cohort decode rate: tokens arriving after the cohort's last first text piece (T0, when every
+    request has finished its prompt fill and no fill runs) up to its last text piece (T1), over T1 - T0. A request's
+    tokens after its first are apportioned evenly over its later text pieces (one piece per engine round; with
+    drafting a piece carries 1 to depth + 1 tokens), so a request contributes (tokens - 1) x (its pieces after T0) /
+    (its pieces after the first). Exact at C1, where it equals the cohort output rate; at C >= 2 the even split is an
+    estimate whose error averages over pieces and requests."""
+    windows = cohort_windows(requests)
+    if windows is None:
+        return None
+    start = max(sent + arrivals[0] for sent, arrivals, _ in windows)
+    end = max(sent + arrivals[-1] for sent, arrivals, _ in windows)
+    tokens = sum((n - 1) * sum(sent + t > start for t in arrivals[1:]) / (len(arrivals) - 1)
+                 for sent, arrivals, n in windows)
+    return finite_rate(tokens, end - start)
+
+
+def server_round_metrics(requests) -> dict:
+    totals = server_round_totals(requests)
+    if totals is None:
+        return {}
+    tokens, seconds, rounds = totals
+    return {"server_ms_per_round": 1000 * seconds / rounds, "server_tokens_per_round": tokens / rounds}
 
 
 def server_round_totals(requests) -> tuple[int, float, int] | None:
@@ -441,7 +482,7 @@ def rep_metrics(requests: list[dict]) -> dict:
     out = {"requests": len(requests), "prompt_tokens": prompt, "completion_tokens": completion,
            "makespan_s": makespan,
            "prefill_agg_tps": prompt / max(firsts) if len(firsts) == len(requests) and max(firsts) > 0 else None,
-           AGGREGATE_DECODE: aggregate_decode_tps(requests),
+           AGGREGATE_DECODE: aggregate_decode_tps(requests), TAIL_DECODE: tail_decode_tps(requests),
            "decode_median_tps": statistics.median(decode) if len(decode) == len(requests) else None,
            "decode_min_tps": min(decode) if len(decode) == len(requests) else None,
            "ttft_median_s": statistics.median(ttft) if ttft else None, "ttft_max_s": max(ttft) if ttft else None,
@@ -453,6 +494,7 @@ def rep_metrics(requests: list[dict]) -> dict:
     server_prefill = [m["server_prefill_s"] for m in per if m.get("server_prefill_s") is not None]
     if len(server_prefill) == len(requests):
         out["server_prefill_s_sum"] = sum(server_prefill)
+    out.update(server_round_metrics(requests))
     return out
 
 
@@ -695,6 +737,8 @@ def run(args) -> int:
                     print(json.dumps({"cell": cell["key"], "status": cell["status"],
                                       "prefill_agg_tps": metrics.get("prefill_agg_tps"),
                                       "decode_median_tps": metrics.get("decode_median_tps"),
+                                      TAIL_DECODE: metrics.get(TAIL_DECODE),
+                                      "server_ms_per_round": metrics.get("server_ms_per_round"),
                                       "problems": cell["problems"][:3]}), flush=True)
                     write_json(args.out, report)
                     if failures and args.fail_fast:
@@ -793,14 +837,20 @@ def load_arm(spec: str) -> dict:
     return arm
 
 
+RECOVERABLE = {AGGREGATE_DECODE: aggregate_decode_tps, TAIL_DECODE: tail_decode_tps,
+               "server_ms_per_round": lambda r: server_round_metrics(r).get("server_ms_per_round"),
+               "server_tokens_per_round": lambda r: server_round_metrics(r).get("server_tokens_per_round")}
+
+
 def rep_values(reps: dict, metric: str) -> dict:
+    """repeat -> value; metrics computed from the raw requests are recovered for results recorded before them."""
     values = {}
     for rep, cell in reps.items():
         value = cell["metrics"].get(metric)
-        if metric == AGGREGATE_DECODE:
+        if metric in RECOVERABLE:
             requests = cell.get("requests")
             if metric not in cell["metrics"] and type(requests) is list and len(requests) == cell["c"]:
-                value = aggregate_decode_tps(requests)
+                value = RECOVERABLE[metric](requests)
             if not finite_measurement(value) or value <= 0:
                 continue
         if value:
@@ -851,7 +901,7 @@ def session_ratio(groups: list[list[float]], family: int) -> dict:
             "class": klass(decide), "screen": klass(screen)}
 
 
-DECODE_METRICS = ("decode_median_tps", AGGREGATE_DECODE)
+DECODE_METRICS = ("decode_median_tps", AGGREGATE_DECODE, TAIL_DECODE)
 
 
 def output_signatures(arm: dict, key: str) -> dict | None:
@@ -1001,7 +1051,8 @@ def summary(args) -> int:
             continue
         sessions = [s[key] for s in arm["sessions"].values() if key in s]
         row = {"cell": key, "status": "measured", "reps": sum(len(s) for s in sessions), "sessions": len(sessions)}
-        for metric in (*SCORED, AGGREGATE_DECODE, "total_tps", "output_tps", "ttft_max_s", "server_decode_median_tps"):
+        for metric in (*SCORED, AGGREGATE_DECODE, TAIL_DECODE, "total_tps", "output_tps", "ttft_max_s",
+                       "server_decode_median_tps", "server_ms_per_round", "server_tokens_per_round"):
             values = [rep_values(s, metric) for s in sessions]
             if all(len(v) == len(s) for v, s in zip(values, sessions)):
                 row[metric] = describe(values)
@@ -1027,7 +1078,7 @@ def summary(args) -> int:
             return "n/a"
         lo, hi = value["ci95"]
         return f"{value['geomean']:.1f} ({lo:.1f}-{hi:.1f}) n={value['n']}/{value['sessions']}s"
-    grid(rows, cell, (*SCORED, AGGREGATE_DECODE))
+    grid(rows, cell, (*SCORED, AGGREGATE_DECODE, TAIL_DECODE, "server_ms_per_round"))
     return 0
 
 
@@ -1059,7 +1110,7 @@ RULE = ("unit: one server session (process). Per (cell, metric) and session: mea
 
 
 def compare(args) -> int:
-    scored = (AGGREGATE_DECODE, *SCORED) if args.aggregate_decode else SCORED
+    scored = (AGGREGATE_DECODE, TAIL_DECODE, *SCORED) if args.aggregate_decode else SCORED
     ref, cand = load_arm(args.reference), load_arm(args.candidate)
     calibration = [load_arm(spec) for spec in args.calibration]
     contract = ("plan", "output_tokens", "thinking")
@@ -1093,7 +1144,7 @@ def compare(args) -> int:
             return None, []
         shared = set.intersection(*(set(values) for _, _, values in found))
         if not shared:
-            if metric == AGGREGATE_DECODE:
+            if metric in (AGGREGATE_DECODE, TAIL_DECODE):
                 return None, []
             raise ValueError(f"{key} {metric}: the sessions share no repeat (run every session on the same repeats)")
         return sorted(shared), [(g, sid, statistics.fmean(math.log(values[r]) for r in shared))
@@ -1153,9 +1204,10 @@ def compare(args) -> int:
     if args.aggregate_decode:
         for row in rows:
             key = row["cell"]
-            if row[AGGREGATE_DECODE] is None or any(
-                    len(rep_values(session[key], AGGREGATE_DECODE)) != len(session[key])
-                    for arm in arms for session in arm["sessions"].values() if key in session):
+            if any(row[metric] is None or any(
+                    len(rep_values(session[key], metric)) != len(session[key])
+                    for arm in arms for session in arm["sessions"].values() if key in session)
+                   for metric in (AGGREGATE_DECODE, TAIL_DECODE)):
                 missing_aggregate.append(key)
     if missing:
         verdict = "incomplete: the candidate lacks reference-measured cells"
@@ -1318,7 +1370,8 @@ def main() -> int:
                    help="comma-separated result files of one identical-configuration A/A group (repeatable): extra "
                         "server sessions for the between-session variance")
     p.add_argument("--aggregate-decode", action="store_true",
-                   help="also score aggregate decode from each repeat's client-observed cohort interval")
+                   help="also score the cohort output rate (decode_agg) and the post-prefill cohort decode rate "
+                        "(decode_tail) from each repeat's raw text arrivals")
     p.add_argument("--json", type=Path)
 
     args = parser.parse_args()
