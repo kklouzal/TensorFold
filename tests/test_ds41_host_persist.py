@@ -332,6 +332,9 @@ IDENTITY = {"checkpoint": "abc", "kv_format": 1, "kv_dtype": "q4", "tp": 8, "etp
             "dspark": False, "engram": [1], "c2": [2, 8, 14], "snapshot_raw": 9}
 
 
+_EMPTY = {"next_id": 0, "extents": [], "entries": []}
+
+
 def _persist(path, identity=IDENTITY, max_bytes=1 << 40):
     from tensorfold.families.deepseek_v4.cuda.kv_persist import Persist
     return Persist(path, identity, 0, 1, max_bytes)
@@ -346,14 +349,37 @@ def _write_image(monkeypatch, path, **options):
     return rig, wants
 
 
-def _restore(monkeypatch, path, identity=IDENTITY):
+def _as_format_1(where):
+    """Rewrite a published image as the format-1 writer did: one sha256 over the rank payload, token ids inline in
+    meta.json, no ids.bin."""
+    import hashlib
+
     from tensorfold.families.deepseek_v4.cuda import kv_persist
-    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    def dump(name, value):
+        data = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+        (where / name).write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    manifest = json.loads((where / "MANIFEST").read_text())
+    identity = dict(manifest["identity"], format=1)
+    meta = kv_persist._unpack(json.loads((where / "meta.json").read_text()), (where / "ids.bin").read_bytes())
+    (where / "ids.bin").unlink()
+    sums = {"meta.json": dump("meta.json", meta)}
+    for name in [n for n in manifest["files"] if n.startswith("rank-")]:
+        tables = json.loads((where / name).read_text())
+        payload = (where / name.replace(".json", ".bin")).read_bytes()
+        sums[name] = dump(name, dict(tables, identity=identity, sha256=hashlib.sha256(payload).hexdigest()))
+    dump("MANIFEST", {"identity": identity, "gen": manifest["gen"], "files": sums})
+
+
+def _restore(monkeypatch, path, identity=IDENTITY, allocate=_zeros):
+    from tensorfold.families.deepseek_v4.cuda import kv_persist, prefix
 
     monkeypatch.setattr(prefix, "CHUNK_BYTES", 4 * MIB)
     persist = _persist(path, identity)
     target = _target(pages=200, rotorquant=True)
-    state = prefix.SlotState(target, prefix.HostArena(32 * MIB, allocate=_zeros), gather=lambda v: [list(v)])
+    state = prefix.SlotState(target, prefix.HostArena(32 * MIB, allocate=allocate), gather=lambda v: [list(v)])
     meta = kv_persist.restore(persist, state, state.gather)
     state.persist = persist
     return meta, state
@@ -472,7 +498,9 @@ def test_a_persist_killed_mid_write_leaves_the_restored_image(monkeypatch, tmp_p
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)
     assert _restore(monkeypatch, root)[0] is not None
-    gen = _persist(root, IDENTITY).begin()                 # the next shutdown's persist, killed before publishing
+    killed = _persist(root, IDENTITY)
+    gen = killed.begin(_EMPTY)                             # the next shutdown's persist, killed before publishing
+    killed._table_sums()                                   # (its table thread finished: no race with the sweep)
     (root / f"gen-{gen}.tmp" / "rank-0.bin").write_bytes(b"partial")
     assert gen == 2 and _restore(monkeypatch, root)[0] is not None
     assert [p.name for p in root.iterdir()] == ["gen-1"]
@@ -481,17 +509,241 @@ def test_a_persist_killed_mid_write_leaves_the_restored_image(monkeypatch, tmp_p
     assert _restore(monkeypatch, root)[0] is not None
 
 
-@pytest.mark.parametrize("name", ["rank-0.bin", "rank-0.json", "meta.json"])
-def test_corruption_rejects_the_image(monkeypatch, tmp_path, name):
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("name", ["rank-0.bin", "rank-0.json", "meta.json", "ids.bin"])
+def test_corruption_rejects_the_image(monkeypatch, tmp_path, name, legacy):
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    monkeypatch.setattr(kv_persist, "PIECE", 2 * MIB)          # several pieces per run, each with its digest
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)
+    if legacy:
+        if name == "ids.bin":
+            return
+        _as_format_1(root / "gen-1")
     path = root / "gen-1" / name
-    os.chmod(path, 0o600)
     data = bytearray(path.read_bytes())
-    data[len(data) // 2] ^= 0x40
-    path.write_bytes(bytes(data))
+    for at in (len(data) // 2, len(data) - 1):                 # a middle piece and the last one
+        data[at] ^= 0x40
+        path.write_bytes(bytes(data))
+        meta, state = _restore(monkeypatch, root)
+        assert meta is None and state.slab.chunks == [] and not state.host_layout and not any(root.iterdir())
+        _write_image(monkeypatch, root)
+        if legacy:
+            _as_format_1(root / "gen-1")
+        data = bytearray(path.read_bytes())
+
+
+def test_a_format_1_image_restores_the_same_table_and_bytes(monkeypatch, tmp_path):
+    """The image deployed before PIECE digests and ids.bin (format 1) is read and verified as written."""
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    want, state = _restore(monkeypatch, root)
+    _as_format_1(root / "gen-1")
+    assert not (root / "gen-1" / "ids.bin").exists()
+    meta, legacy = _restore(monkeypatch, root)
+    assert meta == want and legacy.host_layout == state.host_layout and legacy.host_extents == state.host_extents
+    assert [t.numel() for _, t in legacy.slab.chunks] == [t.numel() for _, t in state.slab.chunks]
+    assert all(torch.equal(a, b) for (_, a), (_, b) in zip(legacy.slab.chunks, state.slab.chunks))
+
+
+def test_restore_reads_pinned_chunks_while_pinning_the_next(monkeypatch, tmp_path):
+    """The next arena chunk pins while the workers read the chunks already pinned (in the image's chunk order, every
+    rank alike), not after the whole image is pinned."""
+    import threading
+
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    monkeypatch.setattr(kv_persist, "PIECE", 2 * MIB)
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    chunks = json.loads((root / "gen-1" / "rank-0.json").read_text())["chunks"]
+    assert len(chunks) >= 2
+    read, pinned = threading.Event(), []
+    real = kv_persist._pread
+    monkeypatch.setattr(kv_persist, "_pread", lambda fd, view, at: (real(fd, view, at), read.set()))
+
+    def allocate(nbytes):
+        if pinned:                                   # a later chunk: a read of an earlier one lands meanwhile
+            assert read.wait(10)
+        pinned.append(nbytes)
+        return _zeros(nbytes)
+
+    meta, _ = _restore(monkeypatch, root, allocate=allocate)
+    assert meta is not None and pinned == chunks
+
+
+@pytest.mark.parametrize("refusal", [RuntimeError, MemoryError])
+def test_a_pin_refused_mid_restore_discards_once_no_read_is_in_flight(monkeypatch, tmp_path, refusal):
+    import threading
+    import time
+
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    monkeypatch.setattr(kv_persist, "PIECE", 2 * MIB)
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    active, lock, pinned = [0], threading.Lock(), []
+    real = kv_persist._pread
+
+    def slow(fd, view, at):
+        with lock:
+            active[0] += 1
+        time.sleep(0.05)
+        real(fd, view, at)
+        with lock:
+            active[0] -= 1
+
+    def allocate(nbytes):
+        if pinned:
+            raise refusal("pin refused")
+        pinned.append(nbytes)
+        return _zeros(nbytes)
+
+    monkeypatch.setattr(kv_persist, "_pread", slow)
+    meta, state = _restore(monkeypatch, root, allocate=allocate)
+    assert meta is None and active == [0] and state.slab.chunks == [] and not any(root.iterdir())
+
+
+def test_a_failed_piece_write_publishes_nothing(monkeypatch, tmp_path):
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    monkeypatch.setattr(kv_persist, "PIECE", 2 * MIB)
+    writes, real = [], kv_persist._pwrite
+
+    def failing(fd, view, at):
+        writes.append(at)
+        if len(writes) == 2:
+            raise OSError(28, "No space left on device")
+        real(fd, view, at)
+
+    monkeypatch.setattr(kv_persist, "_pwrite", failing)
+    root = tmp_path / "kv"
+    rig = _Rig(monkeypatch, persist=_persist(root))
+    rig.spill(rig.chain(640, 1))
+    assert not rig.owner.persist_prefixes(rig.rank.persist)
+    assert len(writes) >= 2 and not any(root.iterdir())
+
+
+def test_a_filesystem_without_direct_io_keeps_buffered_io_and_the_image(monkeypatch, tmp_path):
+    """O_DIRECT is refused (EINVAL) by some filesystems: the payload then moves through the page cache, same bytes.
+    Any other fcntl failure is raised."""
+    import errno
+    import fcntl
+
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    real, refused = fcntl.fcntl, []
+
+    def no_direct(fd, cmd, arg=0):
+        if cmd == fcntl.F_SETFL and arg & os.O_DIRECT:
+            refused.append(fd)
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return real(fd, cmd, arg)
+
+    monkeypatch.setattr(kv_persist.fcntl, "fcntl", no_direct)
+    root = tmp_path / "kv"
+    rig, _ = _write_image(monkeypatch, root)
     meta, state = _restore(monkeypatch, root)
-    assert meta is None and state.slab.chunks == [] and not state.host_layout and not any(root.iterdir())
+    assert meta is not None and len(refused) == 2                     # the write and the read
+    for entry in rig.tier.entries:
+        lo, hi = entry["start"] * 2 * MIB, (entry["start"] + entry["blocks"]) * 2 * MIB
+        assert torch.equal(state.slab[lo:hi], rig.arena[lo:hi])
+    def broken(fd, cmd, arg=0):
+        raise OSError(errno.EBADF, "Bad file descriptor")
+
+    monkeypatch.setattr(kv_persist.fcntl, "fcntl", broken)
+    with pytest.raises(OSError):
+        kv_persist._direct(0)
+
+
+def test_the_image_directory_is_marked_no_copy_on_write_where_supported(monkeypatch, tmp_path):
+    import fcntl
+    import struct
+
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    fd = os.open(root / "gen-1", os.O_RDONLY)
+    try:
+        flags = struct.unpack("i", fcntl.ioctl(fd, kv_persist._FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+    except OSError:
+        pytest.skip("this filesystem has no inode flags")
+    finally:
+        os.close(fd)
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    kv_persist._nocow(probe)
+    fd = os.open(probe, os.O_RDONLY)
+    try:
+        supported = struct.unpack("i", fcntl.ioctl(fd, kv_persist._FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+    finally:
+        os.close(fd)
+    assert bool(flags & kv_persist._FS_NOCOW_FL) == bool(supported & kv_persist._FS_NOCOW_FL)
+
+
+def test_a_failed_table_write_publishes_nothing(monkeypatch, tmp_path):
+    """Rank 0's table is packed and written on a thread beside the payload writes; its failure fails the publish."""
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    def broken(meta):
+        raise ValueError("a host prefix token id does not fit the persisted KV image's int32 ids")
+
+    monkeypatch.setattr(kv_persist, "_pack", broken)
+    root = tmp_path / "kv"
+    rig = _Rig(monkeypatch, persist=_persist(root))
+    rig.spill(rig.chain(640, 1))
+    with pytest.raises(ValueError, match="int32"):
+        rig.owner.persist_prefixes(rig.rank.persist)
+    assert not any(root.iterdir()) and rig.rank.persist._table is None
+    rig.votes = [[[0]] * 7]                                    # another rank fails: abandon waits for the thread
+    monkeypatch.setattr(kv_persist, "_pack", lambda meta: ({}, b""))
+    assert not rig.owner.persist_prefixes(rig.rank.persist)
+    assert not any(root.iterdir()) and rig.rank.persist._table is None
+
+
+def test_rank_0_decodes_its_table_beside_the_reads_and_a_failure_is_voted(monkeypatch, tmp_path):
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    order, real_pread, real_unpack = [], kv_persist._pread, kv_persist._unpack
+    monkeypatch.setattr(kv_persist, "_pread", lambda fd, view, at: (order.append("read"), real_pread(fd, view, at)))
+    monkeypatch.setattr(kv_persist, "_unpack", lambda meta, ids: (order.append("decode"), real_unpack(meta, ids))[1])
+    meta, _ = _restore(monkeypatch, root)
+    assert meta is not None and order.count("decode") == 1 and "read" in order[:order.index("decode") + 1]
+
+    def broken(meta, ids):
+        raise ValueError("a persisted KV token id reference lies outside ids.bin")
+
+    monkeypatch.setattr(kv_persist, "_unpack", broken)
+    meta, state = _restore(monkeypatch, root)
+    assert meta is None and state.slab.chunks == [] and not any(root.iterdir())
+
+
+def test_token_ids_are_packed_once_per_entry_and_must_fit_int32():
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+
+    long, other = list(range(100, 160)), [7, 8, 9]
+    meta = {"next_id": 3, "extents": [{"xid": 1, "ids": [5, 6]}],
+            "entries": [{"hid": 2, "points": [[long[:10], {"pos": 10}], [long, {"pos": 60}], [other, {"pos": 3}],
+                                               [[], {"pos": 0}]]}]}
+    packed, ids = kv_persist._pack(meta)
+    assert len(ids) == 4 * (2 + 60 + 3)                                # the prefix points share the longest's ids
+    assert ids[:8] == bytes([5, 0, 0, 0, 6, 0, 0, 0])                  # little-endian int32
+    assert packed["entries"][0]["points"][0][0] == [packed["entries"][0]["points"][1][0][0], 10]
+    back = kv_persist._unpack(json.loads(json.dumps(packed)), ids)
+    assert back == meta
+    points = [ids for ids, _m in back["entries"][0]["points"]]
+    assert len({id(p) for p in points}) == len(points)                # distinct lists (the prefix index keys by id)
+    for bad in ((1 << 31), -(1 << 31) - 1):
+        with pytest.raises(ValueError, match="int32"):
+            kv_persist._pack(dict(meta, extents=[{"xid": 1, "ids": [bad]}]))
+    with pytest.raises(ValueError, match="outside"):
+        kv_persist._unpack(packed, ids[:-4])
+    with pytest.raises(ValueError, match="outside"):
+        kv_persist._unpack(dict(packed, extents=[{"xid": 1, "ids": [True, 1]}]), ids)
 
 
 def test_another_rank_refusing_discards_on_every_rank(monkeypatch, tmp_path):
@@ -544,8 +796,8 @@ def test_manifest_is_written_last_and_names_identity(monkeypatch, tmp_path):
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)
     manifest = json.loads((root / "gen-1" / "MANIFEST").read_text())
-    assert manifest["identity"]["checkpoint"] == "abc" and manifest["identity"]["format"] == 1
-    assert set(manifest["files"]) == {"meta.json", "rank-0.json"}
+    assert manifest["identity"]["checkpoint"] == "abc" and manifest["identity"]["format"] == 2
+    assert set(manifest["files"]) == {"meta.json", "ids.bin", "rank-0.json"}
 
 
 def test_the_options_are_deepseek_tp8_only(tmp_path):
@@ -633,13 +885,13 @@ def test_metrics_export_the_host_tier_pinned_bytes(monkeypatch):
 
 def test_arena_chunks_pinned_in_inference_mode_accept_later_copies():
     import torch
+
     from tensorfold.families.deepseek_v4.cuda.prefix import _pin
 
     with torch.inference_mode():
         chunk = _pin(4096) if torch.cuda.is_available() else None
     if chunk is None:          # CPU runner: the same rule without pinning
-        with torch.inference_mode():
-            with torch.inference_mode(False):
-                chunk = torch.empty(4096, dtype=torch.uint8)
+        with torch.inference_mode(), torch.inference_mode(False):
+            chunk = torch.empty(4096, dtype=torch.uint8)
     assert not chunk.is_inference()
     chunk[:16].copy_(torch.arange(16, dtype=torch.uint8))
