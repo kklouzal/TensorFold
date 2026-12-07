@@ -829,6 +829,7 @@ class DS41Engine:
                 self._expert_proposal_lock = Lock()
                 self._expert_proposal = None
                 self._expert_refused = None
+                self._expert_held_at = None             # when the pending proposal began holding admissions
                 self._expert_events = {"proposed": 0, "committed": 0, "refused": 0, "superseded": 0,
                                        "startup_committed": self._expert_startup_commits}
                 options["worker_maintenance"] = self._expert_maintenance
@@ -1430,7 +1431,8 @@ class DS41Engine:
                         self._expert_events["proposed"] += 1
                         moved = sum(len(step) for step in plan.rounds)
                         print(f"[tensorfold] DeepSeek expert rebalance proposed from epoch {epoch}: "
-                              f"{moved} swaps in {len(plan.rounds)} rounds; waits for an idle batch", flush=True)
+                              f"{moved} swaps in {len(plan.rounds)} rounds; applies at the next round boundary",
+                              flush=True)
                     self._expert_proposal = proposal
 
         if not self._closed:
@@ -1443,15 +1445,24 @@ class DS41Engine:
     def _expert_maintenance(self, closing, occupied):
         from .expert_rebalance_wire import PeerRefusal
 
+        decoder = self.decoder
         with self._expert_proposal_lock:
             if closing:
                 self._expert_proposal = None
+                decoder.fencing = False
                 return False
             if self._expert_proposal is None:
                 return False
-            if occupied:
-                return True     # Existing requests can progress; new admissions wait at the worker boundary.
+            if occupied and not decoder.quiescent():
+                # New admissions wait at the worker boundary; the next round fences the live streams (finishes the
+                # work in flight, starts none: ``Decoder.fence``), and the placement applies at the boundary after
+                # it. The streams continue once it is applied instead of having to finish first.
+                if not decoder.fencing:
+                    decoder.fencing, self._expert_held_at = True, time.perf_counter()
+                return True
             proposal, self._expert_proposal = self._expert_proposal, None
+        held = self._expert_held_at if decoder.fencing else time.perf_counter()   # admissions held since
+        decoder.fencing = False
         epoch, plan = proposal
         if self.expert_live.epoch != epoch or self.expert_live.placement != plan.current:
             with self._expert_proposal_lock:
@@ -1459,7 +1470,7 @@ class DS41Engine:
             return False        # A previous successful application superseded this queued proposal.
 
         try:
-            self.decoder.drain_idle_work("expert placement")
+            decoder.drain_idle_work("expert placement", live=bool(occupied))
             self.expert_observer.pause_for_placement()
             try:
                 applied = self.expert_live.apply(plan, expected_epoch=epoch, history=self.expert_observer.history)
@@ -1472,7 +1483,12 @@ class DS41Engine:
                 if applied:
                     with self._expert_proposal_lock:
                         self._expert_events["committed"] += 1
-                    print(f"[tensorfold] DeepSeek live expert placement epoch {self.expert_live.epoch} committed", flush=True)
+                    moved, captured = self.expert_live.timing
+                    print(f"[tensorfold] DeepSeek live expert placement epoch {self.expert_live.epoch} committed "
+                          f"{time.perf_counter() - held:.1f} s after admissions were held (experts moved in "
+                          f"{moved:.1f} s; " + ("captures kept" if captured is None else
+                                                f"recaptured in {captured:.1f} s")
+                          + f"; {decoder.live()} live requests resume)", flush=True)
             self.expert_observer.resume_after_placement()
         except BaseException as error:
             self.decoder.broken = error
@@ -1776,7 +1792,12 @@ class Decoder(PrefixOwner):
     Slots and their pages come from the prompt-prefix owner (``prefix.PrefixOwner``, the Gemma 4 SM70 / Flash Next
     policy): admission places a request in a kept chain (resume in place, fork, host tier) or cold; prompt chunks
     keep points at their boundaries and the exact prompt end; a finished stream's slot stays idle while it keeps
-    points."""
+    points.
+
+    ``fencing`` (an expert placement waits: ``DS41Engine._expert_maintenance``): the next round is a fence
+    (``fence``) instead, and none runs until the placement clears it."""
+
+    fencing = False
 
     def __init__(self, engine: DS41Engine):
         import torch
@@ -1835,13 +1856,58 @@ class Decoder(PrefixOwner):
                     or engine.image_features is not None or engine.tower_states or engine.tower_spans
                     or self.finishing not in (None, (None, None, None)))
 
-    def drain_idle_work(self, purpose: str) -> None:
-        """Fence the last DeepSeek graph and retire its metadata at a maintenance boundary (expert placement, the
-        shutdown KV image); ``purpose`` names it in the refusal."""
+    def quiescent(self) -> bool:
+        """No device work is in flight or paused: no decode batch launched and undecided, no prompt chunk part-way
+        or unread, no staged image rows. Live streams may remain, between their rounds or chunks (``fence``)."""
+        engine = self.e
+        return not (self.inflight is not None or self.ahead is not None or self.split is not None
+                    or engine.part is not None or self.timing is not None or engine.layer_marks is not None
+                    or engine.image_features is not None or self.finishing not in (None, (None, None, None)))
+
+    def fence(self) -> list:
+        """A round that finishes the work in flight and starts none (``fencing``): the decode batch in flight is
+        collected and its tokens delivered, a paused prompt chunk runs its remaining units and its result is read
+        (its stream then decodes, or waits for its next chunk), and the device is waited for. Leaves the decoder
+        ``quiescent`` with its live streams: a decoding stream continues from its last delivered token and a
+        filling stream from its next chunk, as after any round that launched nothing. Returns the streams that
+        ended."""
         import torch
 
         self._check()
-        if not self.idle():
+        done = []
+        with torch.inference_mode():
+            try:
+                if self.inflight is not None:
+                    for s, chosen in self._collect():
+                        if chosen is not None:
+                            s.take(chosen, self._ends(s))
+                        if s.done:
+                            done.append(s)
+                done += self._read_finishing()           # a chunk launched to its end last round
+                while self.split is not None:
+                    self._fill()                         # the paused chunk's next group (never a new chunk)
+                done += self._read_finishing()
+                torch.cuda.current_stream(self.e.target.device).synchronize()
+                self._absorb()
+            except BaseException as error:
+                self.broken = error
+                raise
+        return done
+
+    def _read_finishing(self) -> list:
+        finishing, self.finishing = self.finishing, None
+        if finishing is None or finishing[0] is None:
+            return []
+        return self._filled(*finishing)
+
+    def drain_idle_work(self, purpose: str, *, live: bool = False) -> None:
+        """Fence the last DeepSeek graph and retire its metadata at a maintenance boundary (expert placement, the
+        shutdown KV image); ``purpose`` names it in the refusal. ``live``: streams may remain, fenced
+        (``quiescent``: an expert placement); otherwise none may."""
+        import torch
+
+        self._check()
+        if not (self.quiescent() if live else self.idle()):
             raise RuntimeError(f"{purpose} requires drained prompt, decode, and image work")
         # An EOS/cancellation can retire the last logical stream after its successor was already submitted.
         # The scheduler cannot rely on another decoding round to observe that successor's completion.
@@ -2032,6 +2098,8 @@ class Decoder(PrefixOwner):
         decided tokens are delivered: reading its result waits for that unit, which runs behind the batch just
         decided, so a decoding stream's token never waits for the chunk's last group as well (two groups and a
         round). The next batch launches after it, with the stream that just filled."""
+        if self.fencing:
+            return self.fence()
         import torch
         self._check()
         done = []
@@ -2581,6 +2649,8 @@ class FixedDraftDecoder(Decoder):
                 s.draft_stale, s.draft_window_from = False, None
 
     def round(self):
+        if self.fencing:
+            return self.fence()
         self._check()
         finishing = self.finishing
         joining = finishing[0] if finishing is not None else None
@@ -2643,10 +2713,19 @@ class FixedDraftDecoder(Decoder):
         finally:
             self._draft_round_ms = None
 
-    def drain_idle_work(self, purpose: str) -> None:
+    def drain_idle_work(self, purpose: str, *, live: bool = False) -> None:
         if self._settle():
             raise RuntimeError(f"{purpose} found a live decision at the drained verify boundary")
-        super().drain_idle_work(purpose)
+        super().drain_idle_work(purpose, live=live)
+
+    def quiescent(self) -> bool:
+        return self.vector is None and super().quiescent()
+
+    def fence(self) -> list:
+        """The run-ahead vector in flight is collected and the last vector's commit announced (``_settle``) before
+        the ordinary fence."""
+        done = self._settle()
+        return done + super().fence()
 
     def drop(self, error=None) -> list:
         self.vector = None
@@ -2886,6 +2965,8 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         self.draft_bypass_rounds = 0
 
     def round(self):
+        if self.fencing:
+            return self.fence()
         # The width counts filling prompts (the paused/finishing one included), so a cold wave counts from
         # admission. The scheduler owns both collections, with no pending verify across turns.
         # The fill width applies to a long fill: a prompt chunk paused across turns (``_stop``), or a prompt with

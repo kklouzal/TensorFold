@@ -291,6 +291,7 @@ implemented.
 Retained prefixes (VRAM kept points and snapshots, host-tier entries, `--kv-persist-dir` images) survive a live expert
 rebalance and a restart on a different placement. The KV, C2, Engram and DSpark ring rows do not depend on the expert
 layout; the new placement computes the same experts with a different reduction order, so KV computed under the old
-placement is numerically equivalent (equally accurate, not bit-identical) to a fresh prefill under the new one. The
-rebalance only moves expert banks and recaptures graphs; the persisted image identity carries no placement (older
-images that still name one restore, the field is ignored).
+placement is numerically equivalent (equally accurate, not bit-identical) to a fresh prefill under the new one. For
+the same reason the running requests survive it: the rebalance fences them at a round boundary, moves expert banks,
+recaptures graphs when the placement changes what they select, and resumes them. The persisted image identity
+carries no placement (older images that still name one restore, the field is ignored).

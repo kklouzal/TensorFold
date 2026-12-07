@@ -322,8 +322,8 @@ def _restore_rig(monkeypatch):
 
     def evict(owner, *args, **kwargs):
         if kwargs.get("where") is not None:          # the restore's destination: its spill needs the whole arena
-            while tier._evictable(tier.entries):
-                tier._drop(tier._victim(tier._evictable(tier.entries)))
+            for entry, _pinned, _value in tier._order(tier._evictable(tier.entries)):
+                tier._drop(entry)
         return real_evict(owner, *args, **kwargs)
     monkeypatch.setattr(prefixes, "_take_free", lambda owner, extent=None, where=None: None)
     monkeypatch.setattr(prefixes, "evict", evict)

@@ -62,12 +62,9 @@ class HostTier:
 
     # ------------------------------------------------------------------------------------------ allocation
     def _run(self, k: int) -> int | None:
-        run = 0
-        for i, used in enumerate(self.taken):
-            run = 0 if used else run + 1
-            if run == k:
-                return i - k + 1
-        return None
+        """The first block of the lowest run of ``k`` free blocks, or None."""
+        start = self.taken.find(bytes(k))
+        return None if start < 0 else start
 
     def _drop(self, entry) -> None:
         self.taken[entry["start"]:entry["start"] + entry["blocks"]] = bytes(entry["blocks"])
@@ -94,11 +91,34 @@ class HostTier:
 
     def _place(self, k: int) -> int | None:
         start = self._run(k)
-        while start is None and self._evictable(self.entries):
-            self._drop(self._victim(self._evictable(self.entries)))
-            self.counters["evictions"] += 1
-            start = self._run(k)
+        if start is None:
+            start = self._evict(k, self._order(self._evictable(self.entries)))
         return start
+
+    def _evict(self, k: int, order) -> int | None:
+        """Evict ``order``'s (entry, pinned, value) in turn until a run of ``k`` blocks is free: its start, or None
+        (every one evicted). Each pinned victim counts a pin override."""
+        for entry, pinned, _value in order:
+            self._drop(entry)
+            self.counters["evictions"] += 1
+            if pinned:
+                self.owner.prefix_pins.overrides += 1
+            start = self._run(k)
+            if start is not None:
+                return start
+        return None
+
+    def _order(self, entries) -> list:
+        """``entries`` as (entry, pinned, ``_value``) in eviction order: those holding no pinned point
+        (``prefix_pins``), then the pinned ones (each a pin override), each group by value, lowest first, ties in
+        table order: each victim is the least valuable unpinned entry left, else the least valuable one. Values and
+        pins are read once, not per victim: evicting an entry changes no other entry's value or pins (a pin can only
+        expire meanwhile, or leave the host cap as entries go), so one ordering serves a spill's every eviction."""
+        free = self._unpinned(entries)
+        unpinned = {id(x) for x in free}
+        order = sorted(((x, False, self._value(x)) for x in free), key=lambda item: item[2])
+        return order + sorted(((x, True, self._value(x)) for x in entries if id(x) not in unpinned),
+                              key=lambda item: item[2])
 
     def _value(self, entry) -> float:
         """Eviction order (lowest first): 0 for a stale entry (``restore``), else its longest point's tokens x its
@@ -107,15 +127,6 @@ class HostTier:
             return 0.0
         ids = max((point[0] for point in entry["points"]), key=len)
         return len(ids) * self.owner.prefix_index.weight(ids, host=True)
-
-    def _victim(self, entries):
-        """The entry to evict: the lowest ``_value`` among entries holding no pinned point (``prefix_pins``), else
-        among all of them (counted as a pin override)."""
-        free = self._unpinned(entries)
-        victim = min(free or entries, key=self._value)
-        if not free:
-            self.owner.prefix_pins.overrides += 1
-        return victim
 
     def _unpinned(self, entries) -> list:
         """``entries`` holding no pinned point (``prefix_pins``; stale entries hold none)."""

@@ -159,7 +159,8 @@ def test_host_only_pins_are_capped_by_the_host_tier_least_valuable_first(monkeyp
     assert keys[0] | keys[1] <= pins.keys(o)             # within the host tier's fraction: both kept
     pins.fraction = (tier.bytes_holding(keys[1]) + 1) / tier.capacity_bytes
     assert pins.keys(o) == keys[1]                       # over the host cap: the less valuable host-only pin goes
-    assert tier._victim(tier.entries) is small and pins.overrides == 2   # no override for it now
+    first, pinned, _value = tier._order(tier.entries)[0]
+    assert first is small and not pinned and pins.overrides == 2         # no override for it now
 
 
 def test_explicit_session_refreshes_and_moves_its_pin():
@@ -198,10 +199,13 @@ def test_host_tier_evicts_a_pinned_entry_last(monkeypatch):
     assert len(tier.entries) == 2
     pinned, other = sorted(tier.entries, key=lambda x: x["points"][0][0][0] != 5)
     assert tier._value(pinned) < tier._value(other)      # by value alone the pinned entry would go first
-    assert tier._victim(tier.entries) is other and o.prefix_pins.overrides == 1
-    assert tier._victim([pinned]) is pinned and o.prefix_pins.overrides == 2
+    order = tier._order(tier.entries)
+    assert [(x is other, held) for x, held, _value in order] == [(True, False), (False, True)]
+    assert o.prefix_pins.overrides == 1
     clock.now += 31
-    assert tier._victim(tier.entries) is pinned          # expired: value order again
+    assert tier._order(tier.entries)[0][0] is pinned     # expired: value order again
+    assert tier._evict(tier.blocks, order) == 0 and tier.entries == []    # evicting the pinned entry: an override
+    assert o.prefix_pins.overrides == 2
 
 
 def test_pins_never_change_which_point_a_prompt_resumes():
