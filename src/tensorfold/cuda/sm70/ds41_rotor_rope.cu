@@ -20,9 +20,9 @@
 namespace {
 using namespace ds41_rotor;
 
-// Warps per CTA (WARPS, ds41_rotor_rope_launch.h). rotor-prompt call 1 (one V100, 185 W, CUDA graphs, 256..8192 rows): 4 warps within -2..+3% of 8
-// (8 faster at 256 and 2048..8192 rows for the query, mixed for the output); per-thread 128-byte loads/stores
-// without the warp staging were 1.3-1.6x slower.
+// Warps per CTA (WARPS, ds41_rotor_rope_launch.h). rotor-prompt call 1 (one V100, 185 W, CUDA graphs, 256..8192 rows):
+// 4 warps within -2..+3% of 8 (8 faster at 256 and 2048..8192 rows for the query, mixed for the output); per-thread
+// 128-byte loads/stores without the warp staging were 1.3-1.6x slower.
 
 // _report: latch error bit 1 and the first layer, then trap before this group's store.
 __device__ __forceinline__ void report(int* status, int layer) {
