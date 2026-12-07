@@ -807,10 +807,11 @@ class DS41Engine:
         if rank == 0 and serve:
             # The V4.1 encoder's message boundaries of a prompt's ids (kept-point and chunk-split candidates).
             from tensorfold.token_metadata import load_tokenizer
-            from ..prompts_v41 import message_points
+            from ..prompts_v41 import message_points, rerendered_header
             # after "loaded": the decoder's prefix owner loads the restored host tier's entries here (rank 0 only)
             with clock.phase("decoder"):
-                self.points = message_points(load_tokenizer(model_dir).token_to_id)
+                token_id = load_tokenizer(model_dir).token_to_id
+                self.points, self.rerendered = message_points(token_id), rerendered_header(token_id)
                 if draft_bypass_width is not None:
                     self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
                     print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
@@ -1802,7 +1803,7 @@ class Decoder(PrefixOwner):
         # round timing events, alternating (two decode batches in flight under run-ahead)
         self.events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(2)]
         self.flip = 0
-        self._init_prefix(engine, engine.points)
+        self._init_prefix(engine, engine.points, engine.rerendered)
 
     @property
     def broken(self):

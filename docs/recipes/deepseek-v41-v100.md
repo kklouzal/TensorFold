@@ -1400,7 +1400,11 @@ qualification remain pending.
   (at least 256 tokens apart; a shared preamble such as an agent sub-session's system prompt, tools and instructions
   can be forked at its last shared message, not only at the system prompt's end), at its last three message
   boundaries, at every 8192-token chunk end (bounding what an edit inside a long message recomputes; no extra
-  forward), and at its exact end. A finished request also keeps its reply end, so a next turn whose prompt
+  forward), and at its exact end. A thinking prompt without tools also keeps a point one token before its end (one
+  extra one-row forward, only when that is at least 256 tokens past its previous point): its next turn re-renders
+  the generation header's `<think>` as `</think>`, so the exact end does not serve it, and it resumed at the last
+  point below instead (a 20,312-token first turn's next turn resumed at 16,384, recomputing 3,927 tokens, +1.1 s
+  TTFT; the fix is CPU-tested, GPU check pending). A finished request also keeps its reply end, so a next turn whose prompt
   re-renders the generated tokens identically resumes after the reply instead of prefilling it again; otherwise
   token comparison falls back to the prompt's points. Each early message point costs one extra prompt forward
   (about 0.21 s) on a cold prefill. The newest turn's points and any point another conversation forked from are

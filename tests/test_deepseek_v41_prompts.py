@@ -135,10 +135,13 @@ def _turns(thinking, tools):
 @pytest.mark.parametrize('thinking', [False, True])
 @pytest.mark.parametrize('tools', [None, TOOLS])
 def test_message_points_end_each_message_and_hold_across_turns(tokenizer, thinking, tools):
-    from tensorfold.families.deepseek_v4.prompts_v41 import message_points
+    from tensorfold.families.deepseek_v4.prompts_v41 import message_points, rerendered_header
     wrap = wrapper(tokenizer)
     points = message_points(tokenizer.token_to_id)
+    header = rerendered_header(tokenizer.token_to_id)
     prompts = [wrap.apply_chat_template(m, tools=tools, enable_thinking=thinking) for m in _turns(thinking, tools)]
+    if tools or not thinking:            # the next turn renders the generation header unchanged
+        assert all(header(ids) is None for ids in prompts)
     ctl = {tokenizer.token_to_id(t) for t in (native.USER_SP_TOKEN, native.SYSTEM_SP_TOKEN)}
     head = {tokenizer.token_to_id(t) for t in (native.thinking_start_token, native.thinking_end_token)}
     A = tokenizer.token_to_id(native.ASSISTANT_SP_TOKEN)
@@ -160,8 +163,28 @@ def test_message_points_end_each_message_and_hold_across_turns(tokenizer, thinki
             # thinking without tools: a new user turn drops the earlier replies' reasoning, so the header of the
             # previous user turn re-renders (</think> for <think>); the turn resumes at that user message's start
             assert thinking and not tools and b[shared - 1] == A and b[shared] in head
+            assert header(a) == n - 1                # (an earlier reply's dropped reasoning may diverge first)
             last = max(p for p in points(a) if p <= shared)
             assert a[last] in ctl and A not in a[last:shared - 1]
+
+
+@pytest.mark.parametrize('thinking', [False, True])
+@pytest.mark.parametrize('tools', [None, TOOLS])
+def test_rerendered_header_is_where_a_chat_turn_diverges(tokenizer, thinking, tools):
+    """A plain chat's next turn shares its prompt up to the exact end, except thinking without tools: the next turn
+    re-renders the generation header's <think> as </think>, and ``rerendered_header`` names that n - 1."""
+    from tensorfold.families.deepseek_v4.prompts_v41 import rerendered_header
+    wrap = wrapper(tokenizer)
+    header = rerendered_header(tokenizer.token_to_id)
+    first = [{'role': 'system', 'content': 'Be brief.'}, {'role': 'user', 'content': 'Summarize this. ' * 50}]
+    second = first + [{'role': 'assistant', 'content': 'A summary.', 'reasoning_content': 'Read it.'},
+                      {'role': 'user', 'content': 'Shorter?'}]
+    a, b = (wrap.apply_chat_template(m, tools=tools, enable_thinking=thinking) for m in (first, second))
+    n = len(a)
+    shared = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), n)
+    assert header(a) == (n - 1 if thinking and not tools else None)
+    assert shared == (n - 1 if thinking and not tools else n)
+    assert header(b) == (len(b) - 1 if thinking and not tools else None)
 
 
 @pytest.mark.parametrize('thinking', [False, True])

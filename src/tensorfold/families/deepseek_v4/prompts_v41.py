@@ -33,7 +33,8 @@ def message_points(token_id: Any) -> Any:
         EOS) or the message before it ends at p;
       * an ``<｜Assistant｜>`` at a, with its ``<think>`` / ``</think>`` at a + 1: the user turn and its generation
         header end at a + 2 (else a + 1), where the reply starts; a prompt that ends there (the generation prompt)
-        ends at this point, so its next turn (which re-renders that header, thinking kept or not) resumes on it.
+        ends at this point, so its next turn resumes on it when it re-renders that header unchanged (thinking
+        without tools re-renders ``<think>`` as ``</think>``: ``rerendered_header``).
 
     Request text never encodes as a control token (``literal_prompts_v41``), so these ids are the encoder's own
     framing. Every point is a function of the ids before it and the id at it, never of the ids after it."""
@@ -62,6 +63,48 @@ def message_points(token_id: Any) -> Any:
         return [int(p) for p in found if 0 < p < len(arr)]
 
     return points
+
+
+def rerendered_header(token_id: Any) -> Any:
+    """-> ``header(ids)``: n - 1 for a prompt of n ids that ends in the thinking generation header
+    ``<｜Assistant｜><think>`` and carries no tools, else None. Tools join the leading system message (``_prepare``)
+    and their section always frames the call syntax with ``｜DSML｜``, so a prompt carries tools exactly when that id
+    comes before its first ``<｜User｜>`` (a reply's DSML calls come after it). Thinking without tools drops the
+    earlier replies' reasoning (the encoder's ``drop_thinking``), so the next turn re-renders this header as
+    ``<｜Assistant｜></think>``: it shares this prompt's first n - 1 ids, not n (the exact end, kept at n, does not
+    serve it). With tools, or without thinking, the next turn renders the header unchanged and resumes at the exact
+    end. Request text never encodes as a control token (``literal_prompts_v41``). A cost hint only: a chunk may end
+    at any position exactly."""
+
+    import numpy as np
+
+    from .vendor import encoding_dsv41 as native
+
+    def need(text: str) -> int:
+        found = token_id(text)
+        if found is None:
+            raise ValueError(f"the tokenizer has no {text} control token")
+        return int(found)
+
+    assistant, think = need(ASSISTANT), need(native.thinking_start_token)
+    user, dsml = need(native.USER_SP_TOKEN), need(native.dsml_token)
+
+    def header(ids: Any) -> int | None:
+        n = len(ids)
+        if n < 3 or ids[-1] != think or ids[-2] != assistant:
+            return None
+        arr = np.asarray(ids, dtype=np.int64)
+        for start in range(0, n, 1 << 15):     # only the leading system prompt is scanned, not a 500K-token prompt
+            block = arr[start:start + (1 << 15)]
+            users = np.flatnonzero(block == user)
+            system = block[:users[0]] if len(users) else block
+            if (system == dsml).any():
+                return None
+            if len(users):
+                break
+        return n - 1
+
+    return header
 
 
 # What an image part becomes for the encoder: upstream's image_url block (its source is never read; the server

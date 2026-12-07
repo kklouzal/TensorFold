@@ -446,6 +446,52 @@ def test_owner_resumes_at_message_boundaries():
     assert set(o.e.snaps) == o.snap_ids
 
 
+def _toy_rerendered(ids):
+    """``prompts_v41.rerendered_header`` over the toy controls (no tools token in toy prompts)."""
+    return len(ids) - 1 if len(ids) >= 3 and ids[-2] == A and ids[-1] == T else None
+
+
+def test_owner_thinking_turn_without_tools_resumes_at_its_rerendered_header():
+    """The measured 3-turn session: a cold 20K-token first turn of one user message. Its next turn re-renders the
+    generation header's <think> as </think> (thinking without tools), so it shares n - 1 ids: the n - 1 split keeps
+    the state there (one extra one-row forward), and the turn resumes at n - 1, not at the 16,384 cap below it."""
+    def points(ids):                     # _toy_points with T + 10 as </think>
+        return [p for p in range(1, len(ids)) if ids[p] == U or (p >= 2 and ids[p - 2] == A and ids[p - 1] in (T, T + 10))]
+
+    def session(rerendered):
+        o = _owner(rows=8192)
+        o.e.context, o.e.budget, o.keep, o.points, o.rerendered = 1 << 16, 10 ** 8, 64, points, rerendered
+        p1 = [1, U] + _msg(1, 20308) + [A, T]                                 # 20,312 tokens
+        n1 = len(p1)
+        c1, s1 = _serve(o, p1, reply=_msg(2, 200))
+        p2 = p1[:-1] + [T + 10] + _msg(3, 60) + [E, U] + _msg(4, 36) + [A, T]  # 20,412: </think>, reply, new user
+        c2, s2 = _serve(o, p2, reply=_msg(5, 200))
+        p3 = p2[:-1] + [T + 10] + _msg(6, 7) + [E, U] + [7, A, T]            # 20,424
+        c3, s3 = _serve(o, p3)
+        assert (n1, len(p2), len(p3)) == (20312, 20412, 20424)
+        assert s3.chunks == [c3]
+        assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
+        assert set(o.e.snaps) == o.snap_ids
+        return (c1, c2, c3), (s1.chunks, s2.chunks)
+
+    # before: the previous measurement (cached 0 -> 16,384 -> 20,312 on the GPU)
+    cached, chunks = session(None)
+    assert cached == (0, 16384, 20312) and chunks == ([0, 8192, 16384], [16384, 20312])
+    cached, chunks = session(_toy_rerendered)
+    # turn 2 resumes at n1 - 1; its own n - 1 is under MIN_CHUNK past that start (no split), so turn 3 resumes at
+    # turn 1's n - 1 (turn 2's split at 20,312 is gone: its chunk starts at 20,311)
+    assert cached == (0, 20311, 20311) and chunks == ([0, 8192, 16384, 20311], [20311])
+
+
+def test_chunk_splits_rerendered_header():
+    from tensorfold.families.deepseek_v4.cuda.prefix import MIN_CHUNK, chunk_splits
+    assert chunk_splits([], 0, 1000, 8192, 999) == [999]
+    assert chunk_splits([300], 0, 1000, 8192, 999) == [300, 999]
+    assert chunk_splits([300], 0, 300 + MIN_CHUNK, 8192, 299 + MIN_CHUNK) == [300]   # under MIN_CHUNK: no split
+    assert chunk_splits([], 0, 20000, 8192, 19999) == [8192, 16384, 19999]
+    assert chunk_splits([], 19999, 20000, 8192, 19999) == []                         # resumed there
+
+
 def test_owner_extension_of_an_exact_end_and_of_its_ids_less_one():
     """A prompt extending a kept end resumes its state; one sharing all but its last id (a re-rendered header)
     lands on the longest kept point below, and the chain's points past it go."""
