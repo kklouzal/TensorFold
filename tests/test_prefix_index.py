@@ -613,3 +613,37 @@ def test_ds41_prepare_prompt_builds_the_hash_and_message_points_the_admission_wo
     image = SimpleNamespace(prompt=list(prompt), vision=object())   # re-keyed at admission: nothing prepared
     ds41.PrefixOwner.prepare_prompt(owner, image, None)
     assert not hasattr(image, "prompt_hash") and not hasattr(image, "message_points")
+
+
+def test_a_released_prompt_list_is_not_retained_and_its_chain_still_serves_prefixes():
+    """``release``: the recent-prompt entry keeps its compact ids (same chain, same LRU place) and lets the list go,
+    so no garbage collection walks a finished request's prompt list; prefix keys stay bit-identical to hashing."""
+    import gc
+
+    from tensorfold.families.qwen4_exp.cuda.prefix_index import PromptHash, compact, key_of
+
+    rng = random.Random(5)
+    first, prompt = ([rng.randrange(1, 129_280) for _ in range(n)] for n in (3 * BLOCK + 9, 9 * BLOCK + 17))
+    index = PrefixIndex()
+    for tokens in (first, prompt):
+        index.offer(PromptHash(tokens), tokens)
+    hashed = index._prompts[id(prompt)]
+    ids = compact(prompt[:5 * BLOCK + 3])
+    index.share(ids, prompt)                                   # a kept point cut from the live prompt
+    shared = index.key(ids)
+
+    index.release(prompt)
+    assert hashed.tokens is hashed.ids and list(hashed.ids) == prompt
+    assert next(iter(index._prompts.values())).tokens is first          # order kept: the other entry is older
+    assert list(index._prompts.values())[-1] is hashed and id(prompt) not in index._prompts
+    assert not any(r is hashed or r is index._prompts for r in gc.get_referrers(prompt))
+    assert shared == key_of(prompt[:5 * BLOCK + 3])
+    for n in (BLOCK - 1, 4 * BLOCK, 7 * BLOCK + 5, len(prompt)):     # prefixes keyed from the kept chain, as hashed
+        part = compact(prompt[:n])
+        assert index._covering(part) is hashed and index.key(part) == key_of(prompt[:n])
+    later = compact(prompt[:6 * BLOCK])
+    index.share(later, prompt)             # the list's identity no longer resolves: hashed instead, same key
+    assert index.key(later) == key_of(prompt[:6 * BLOCK])
+    index.release(prompt)                  # released already: nothing left to release
+    index.release(first)
+    assert all(h.tokens is h.ids and index._prompts[id(h.ids)] is h for h in index._prompts.values())

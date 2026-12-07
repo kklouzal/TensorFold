@@ -74,6 +74,9 @@ class PreparedRequest:
     thought_open: bool = False   # the Gemma prompt ends inside the thought channel it opened: the reply begins in it
     penalties: Any = None   # active presence/frequency/repetition penalties (engine.penalties.Penalties), or None
     conversation: bytes | None = None  # the template's reasoning-recall digest of the rendered text messages, or None
+    # ``prompt`` compact (``array('i')``, the same ids; the encoder made both) where the engine takes ``prompt_ids``
+    # (``App.compact_prompts``): it validates and hashes this instead of a pass over the list. Never mutated.
+    prompt_ids: Any = None
 
     profile_binding: Any = None
     _profile_finalizer: Any = None
@@ -549,6 +552,7 @@ class App:
 
     reads_ignore_eos = False            # True where the engine reads ``ignore_eos`` itself; a ``stop_eos`` engine is given it
     segments: SegmentEncoder | None = None   # chat prompts a message at a time (None: encoded whole)
+    compact_prompts = False             # chat prompts also encoded compact (``PreparedRequest.prompt_ids``)
 
     def __init__(self, engine, model_dir: Path, served: str, *, default_thinking: bool = False,
                  sampling: dict[str, Any] | None = None, max_tokens: int = 4096,
@@ -621,6 +625,8 @@ class App:
         elif options != (None, None) and options != self.template.options:
             raise ValueError("engine and server must use the same captured chat template selection")
         self.segments = _segment_encoder(self.tok, self.template)
+        self.compact_prompts = ("prompt_ids" in inspect.signature(engine.generate).parameters
+                                and "compact" in inspect.signature(self.template.encode).parameters)
         bind = getattr(self.vision, "bind_encoder", None)
         if callable(bind):          # a vision frontend encoding image prompts as this App encodes text prompts
             bind(self.template, self.tok, self.segments)
@@ -1061,6 +1067,7 @@ class App:
         thought_open = False
         canonical = None
         conversation = None
+        prompt_ids = None
         capture = (for_generation and getattr(self.engine, "supports_canonical_prefix_archive", False) is True
                    and callable(getattr(self.engine, "cache_publication_intent", None)))
         if chat:
@@ -1145,11 +1152,16 @@ class App:
             hit = None if reuse is None else self._prompt_reuse.get(reuse, owners)
             if hit is not None:
                 prompt, seen, thought_open = list(hit.ids), hit.conversation, hit.thought_open
+                prompt_ids = hit.compact
             else:
                 text = render(body["messages"])
                 from tensorfold.server.prompt_literals import PromptEncodingError
                 try:
-                    if credit is None:
+                    if credit is None and self.compact_prompts:
+                        # one array from the encoder; the list is made from it (as the encoder made it before)
+                        prompt_ids = self.template.encode(self.tok, text, segments=self.segments, compact=True)
+                        prompt = prompt_ids.tolist()
+                    elif credit is None:
                         prompt = self.template.encode(self.tok, text, segments=self.segments)
                     else:
                         prompt = self.template.encode(self.tok, text, segments=self.segments,
@@ -1158,7 +1170,7 @@ class App:
                     raise RequestError(f"the chat template could not encode literal content: {exc}") from exc
                 # kept only when the template's state did not change while it rendered
                 if reuse is not None and prompt and self.template.render_state() == state:
-                    self._prompt_reuse.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners))
+                    self._prompt_reuse.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids))
             if remember:
                 conversation = seen
         elif isinstance(body.get("prompt"), list):       # token ids (vLLM's and OpenAI's form): served as given
@@ -1193,7 +1205,7 @@ class App:
         return PreparedRequest(prompt, max_tokens, tools, thinking, self.sampling_for(body, for_generation=for_generation),
                                ignore_eos=ignore_eos, stop=stop, grammar=compiled, think_budget=budget, calls=calls,
                                thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical,
-                               conversation=conversation)
+                               conversation=conversation, prompt_ids=prompt_ids)
 
     def _strict_calls(self, body: dict[str, Any], tools: list[dict[str, Any]], spec: Any,
                       policy: ToolCallPolicy, *, for_generation: bool = True) -> "strict_tools.Plan | None":
@@ -2032,6 +2044,9 @@ class App:
                     extra["progress"] = filled
                 if prepared.penalties is not None:      # a gate's continuation re-reads reply tokens as prompt: count them
                     extra["penalties"] = replace(prepared.penalties, prompt_length=len(prompt))
+                if prepared.prompt_ids is not None and len(ids) == len(prompt):
+                    # generate_gated's every run starts with the prompt, so a run as long as it is the prompt
+                    extra["prompt_ids"] = prepared.prompt_ids
                 funding = None if presentation_owner is None else presentation_owner.output_funding
                 if funding is not None:
                     funding.start(len(out))             # this call's mailbox gets the paid remainder

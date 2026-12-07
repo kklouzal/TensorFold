@@ -5,6 +5,11 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 rank 0 holds the GIL and pauses for garbage collection less per long prompt.** A chat prompt is
+  encoded once as a compact array that the engine validates and hashes directly (600K tokens: ~34 ms -> ~2 ms of
+  validation), and the prefix index no longer keeps the token lists of the last eight prompts alive after their
+  requests end (every full collection walked them: ~30 ms with 600K-token prompts, now ~1 ms). Prompts, prefix keys
+  and errors are unchanged.
 - **CUDA small all-gathers no longer hang forever on a missing peer.** A small-gather or row all-reduce wait
   (`TF_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
   which rank it awaited and fails the device context (as a device assert), so the cohort fails instead of hanging.

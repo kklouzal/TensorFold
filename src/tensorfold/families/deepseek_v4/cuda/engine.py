@@ -190,16 +190,27 @@ def draft_blockers(s) -> tuple[str, ...]:
     ) if blocked)
 
 
-def _vocabulary_ids(prompt, vocab: int):
+def _vocabulary_ids(prompt, vocab: int, compact=None):
     """``prompt`` as an int64 array when it is a nonempty list or tuple of Python ints (bools and numpy integers
     excluded) in ``[0, vocab)``, else None. C-level passes instead of a per-token Python loop (~35 -> ~21 ms at 510K
     tokens): an identity count of the element types, then the range of an int64 copy (values beyond int64 are out of
-    range). The copy also serves the prompt's prefix hash and message points (``Decoder.prepare_prompt``)."""
+    range). The copy also serves the prompt's prefix hash and message points (``Decoder.prepare_prompt``).
+
+    ``compact``: the same tokens as one ``array('i')`` (``generate``'s ``prompt_ids``: the server's encoder made the
+    list from it, so its elements are ints): only its range is checked, over its int32 view, and it is widened to
+    int64 (~2 ms instead of ~25-35 ms at 600K tokens: no pass over the list, each of which holds the GIL)."""
     import operator
 
     import numpy as np
 
-    if not isinstance(prompt, (list, tuple)) or not prompt or operator.countOf(map(type, prompt), int) != len(prompt):
+    if not isinstance(prompt, (list, tuple)) or not prompt:
+        return None
+    if compact is not None:
+        if type(compact) is not array.array or compact.typecode != "i" or len(compact) != len(prompt):
+            raise ValueError("prompt_ids must be the prompt's own token ids as one array('i')")
+        narrow = np.frombuffer(compact, dtype=np.int32)
+        return narrow.astype(np.int64) if int(narrow.min()) >= 0 and int(narrow.max()) < vocab else None
+    if operator.countOf(map(type, prompt), int) != len(prompt):
         return None
     try:
         values = np.frombuffer(array.array("q", prompt), dtype=np.int64)
@@ -1665,7 +1676,9 @@ class DS41Engine:
     def generate(self, prompt: list[int], max_tokens: int, sampling, on_tokens: Callable[[list[int]], Any],
                  draft: bool = True, stop_eos: bool = True, *, vision=None, constraint=None,
                  background: bool = False, progress=None, penalties=None, cache_prompt: bool = True,
-                 probabilities=None, session: str | None = None, **_ignored) -> dict[str, Any]:
+                 probabilities=None, session: str | None = None, prompt_ids=None, **_ignored) -> dict[str, Any]:
+        """``prompt_ids``: ``prompt`` as one ``array('i')`` its maker guarantees equal (the server's
+        ``PreparedRequest.prompt_ids``), validated and hashed in place of the list (``_vocabulary_ids``)."""
         if self.rank != 0:
             raise RuntimeError("only rank 0 generates")
         if vision is not None:
@@ -1674,7 +1687,7 @@ class DS41Engine:
                 raise ValueError("image input requires the server started with --vision")
             if type(vision) is not PreparedVision or tuple(prompt) != vision.token_ids:
                 raise ValueError("DeepSeek-V4.1 image prompts must be the vision frontend's prepared prompt")
-        values = _vocabulary_ids(prompt, self.vocab)
+        values = _vocabulary_ids(prompt, self.vocab, prompt_ids)
         if values is None:
             raise ValueError("DeepSeek-V4.1 needs a nonempty list of in-vocabulary prompt token IDs")
         if type(max_tokens) is not int or max_tokens < 1:
@@ -2099,17 +2112,17 @@ class Decoder(PrefixOwner):
     def retain_finished(self, done) -> None:
         """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
         keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
-        anything else, so a session's next turn finds the reply's prefix."""
+        anything else, so a session's next turn finds the reply's prefix. The prefix index then lets go of each
+        request's prompt list (``PrefixIndex.release``: it keeps the compact copy)."""
         for s in done:
-            if getattr(s, "st", None) is None:
-                continue
-            if self._broken is None:
+            if getattr(s, "st", None) is not None and self._broken is None:
                 try:
                     self.keep_reply(s)
                     self.retire_slot(s)
                 except BaseException as error:
                     self.broken = error
                     raise
+            self.prefix_index.release(s.prompt)
 
     def drop(self, error=None) -> list:
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""

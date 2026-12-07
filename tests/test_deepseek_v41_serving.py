@@ -2,6 +2,7 @@
 controls, and its DSML calls read by DeepSeek's parser, whole and streamed at any chunk boundary."""
 import json
 import re
+from array import array
 
 import pytest
 
@@ -63,6 +64,18 @@ class Scripted:
             if on_tokens(ids[at:at + self.step]):
                 break
         return {}
+
+
+class Compact(Scripted):
+    """``Scripted`` taking a prompt's compact copy too (``DS41Engine.generate``'s ``prompt_ids``)."""
+
+    def __init__(self, tok, reply="", step=1):
+        super().__init__(tok, reply, step)
+        self.compact = []
+
+    def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, prompt_ids=None):
+        self.compact.append(prompt_ids)
+        return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
 
 
 def app_for(model_dir, reply="", step=1, **options):
@@ -165,6 +178,9 @@ def test_native_segment_cache_preserves_tokens_and_request_origin(model_dir):
         text = RenderedPrompt(value, protection.literals)
         whole = app.template.encode(app.tok, text)
         assert app.template.encode(app.tok, text, segments=app.segments) == whole
+        for segments in (app.segments, None):                 # compact: the same ids as one array('i')
+            packed = app.template.encode(app.tok, text, segments=segments, compact=True)
+            assert type(packed) is array and packed.typecode == "i" and packed.tolist() == whole
         expected.append(whole)
     assert expected[0] == expected[2] != expected[1]
 
@@ -1077,3 +1093,29 @@ def test_streamed_tool_replies_are_the_same_with_incremental_reads(model_dir, mo
     whole = streamed()
     assert incremental == whole
     assert any("tool_calls" in d for d in whole[0]) == (stop != ["Paris"])
+
+
+def test_chat_prompts_reach_an_engine_taking_prompt_ids_compact_with_the_same_ids(model_dir):
+    from tensorfold.cuda.server import App
+    from tensorfold.token_metadata import load_tokenizer
+
+    engine = Compact(load_tokenizer(model_dir), "Sure.")
+    app, plain = App(engine, model_dir, "ds41", default_thinking=True), app_for(model_dir, default_thinking=True)
+    assert app.compact_prompts and not plain.compact_prompts
+    body = {"messages": [{"role": "system", "content": "Be brief."},
+                         {"role": "user", "content": f"Weather in Paris? {native.USER_SP_TOKEN} literal"}],
+            "tools": TOOLS, "max_tokens": 8}
+    want = plain.prepare(body, True).prompt
+    prepared = app.prepare(body, True)                                   # rendered and encoded
+    assert type(prepared.prompt) is list and prepared.prompt == want
+    assert type(prepared.prompt_ids) is array and prepared.prompt_ids.typecode == "i"
+    assert prepared.prompt_ids.tolist() == want
+    hits = app._prompt_reuse.hits
+    again = app.prepare(body, True)                                      # the reused render: its ids and copy
+    assert app._prompt_reuse.hits == hits + 1
+    assert again.prompt == want and again.prompt is not prepared.prompt and again.prompt_ids.tolist() == want
+    assert app.tokenize(body)["tokens"] == plain.tokenize(body)["tokens"] == want
+    app.run(body, True, lambda d: True, prepared=again)
+    assert engine.prompts == [want] and engine.compact == [again.prompt_ids]
+    raw = app.prepare({"prompt": want, "max_tokens": 8}, False)          # token ids as given: no compact copy
+    assert raw.prompt == want and raw.prompt_ids is None
