@@ -35,6 +35,12 @@ TensorFold changes to the vendored files ("modified" rows below):
   entry points; gguf_prefill_transcode_sm70.cu adds the bank-only FP16 overflow checks (check_rows over a column
   window / check_fragments); mainloop_sm70.h's Store hands the stats tile to a weight iterator that writes it (a
   two-argument Store), otherwise unchanged.
+- torch-free kernel sources (2026-12-07, C2): ds41kern_op.cu and gguf_prefill_transcode_sm70.cu keep the kernels,
+  kernel cache and launches on raw pointers and include no torch headers; their tensor checks (same conditions,
+  order and messages), device guards and streams moved to ds41kern_op.cpp / gguf_prefill_transcode_sm70.cpp (new
+  files derived from them) over ds41kern_launch.h / gguf_prefill_transcode_launch.h (new). The unbound
+  ds41kern max_swizzle / num_variants ops are not carried; the variant counts moved from ds41kern_variants.cuh to
+  ds41kern_launch.h.
 
 Files (vendored path <- origin, upstream sha256):
 ds41kern_op.cu  <-  friend overlay patch 340 kern340/src/ds41kern_op.cu  sha256 067542e57919f0495ae314720d6ad8e3be5fce7bd53f5fb7f67bccf20d551d2f  modified (see above)

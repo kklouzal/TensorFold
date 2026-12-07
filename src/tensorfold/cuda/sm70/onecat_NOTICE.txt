@@ -2,9 +2,13 @@
 Commit 1b57260a834d40faa32bfc6ac18f050414a8f042
 Copyright contributors to the vLLM project (original SPDX preserved).
 
-onecat_dmv13_core.cuh is byte-identical to upstream
+onecat_dmv13_core.cuh and onecat_dmv13_run.cuh are upstream
 csrc/sm70_turbomind/ops/gguf_dmv13_core.cuh (Git blob
-30d368ccc7f5cb3c94972494fb5130af524511ab).
+30d368ccc7f5cb3c94972494fb5130af524511ab) split at its torch host
+wrapper (launch, run -> onecat_dmv13_run.cuh, so torch-free users include
+only the kernels): their text is upstream's byte for byte except the split
+comments, the torch/ATen and <vector> includes moved to the wrapper part,
+and the anonymous namespace closed and reopened at the split.
 onecat_moe_gu.cu derives its expert-grouped kernel from upstream
 csrc/sm70_turbomind/ops/gguf_moe_gu_sm70.cu (Git blob
 a4a83d36dfe790956f427d517e7b7d0f2ca046f2).
@@ -40,6 +44,8 @@ daf0385c453de5b778f790c6c6b14de098ef22d6): quantize_q8, v41_swiglu_q8,
 v41_shared_swiglu, gate_up, v41_gate_reuse/v41_reuse_plan, raw_down_unroute;
 the calling convention follows vllm/model_executor/layers/quantization/
 gguf_v41_moe.py _v41_experts (Git blob 86f874a9ea5b8a479f1fbc10e387a3eae22513d6).
+Its host wrappers (argument checks, device guards, streams) are in
+onecat_ds41.cpp, around torch-free launchers declared in onecat_ds41_launch.h.
 onecat_ds41_dp4a.cuh adapts csrc/sm70_turbomind/ops/gguf_q8_1.cuh (Git blob
 00e0f6990b72e7a5e647e2115ad826544ab613d7) and gguf_dp4a.cuh (Git blob
 6b941a23fd9084f9230841463a313f0fc04ebbb6), keeping only the IQ2_XXS/IQ2_XS/

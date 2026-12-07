@@ -5,6 +5,9 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 builds its native extensions about 4x faster on a first start** (all six at once: 224 s -> 57 s
+  on 16 CPUs). The kernel sources no longer include the Torch headers: a kernel edit recompiles in 2-17 s (decode-MoE
+  kernels 53 s) instead of 85-165 s.
 - **TensorFold serves on Linux with NVIDIA CUDA.** This removes the Apple Silicon inference engine, its memory planner,
   and per-user LaunchAgent management. CUDA still reads supported MLX-formatted checkpoints, and
   `tensorfold tui --url` still monitors remote endpoints.

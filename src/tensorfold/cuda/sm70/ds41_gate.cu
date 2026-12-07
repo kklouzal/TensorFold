@@ -40,15 +40,12 @@
 // output tile: per 32-value K step it loads the FP16 x tile and the BF16 w tile (converted exactly to h in registers)
 // into the other of two shared-memory stages, and each warp runs 2 x 2 wmma 16x16x16 tiles per 16 K. Each output is
 // a fixed function of its row and column operands (independent of M). No state across calls.
-#include <torch/all.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAGuard.h>
-#include <c10/cuda/CUDAException.h>
+//
+// Torch-free: the tensor checks, device guard and stream are ds41_gate.cpp's (launch API: ds41_gate_launch.h).
 #include <cuda_fp16.h>
 #include <mma.h>
 #include <cstdint>
-#include <cmath>
-#include <vector>
+#include "ds41_gate_launch.h"
 
 namespace {
 
@@ -155,15 +152,14 @@ __global__ void gate_finish(const float* __restrict__ parts, float* __restrict__
 }
 
 template <bool BF16, int RT, int EB>
-void launch(const at::Tensor& x, const void* weight, at::Tensor& parts, int m, int n, int k, cudaStream_t stream) {
+void launch(const __half* x, const void* weight, float* parts, int m, int n, int k, cudaStream_t stream) {
     const dim3 grid((n + EB - 1) / EB, k / BLOCK, (m + RT - 1) / RT);
-    gate_blocks<BF16, RT, EB><<<grid, LEAVES, 0, stream>>>(
-        reinterpret_cast<const __half*>(x.data_ptr<at::Half>()), weight, parts.data_ptr<float>(), m, n, k);
+    gate_blocks<BF16, RT, EB><<<grid, LEAVES, 0, stream>>>(x, weight, parts, m, n, k);
 }
 
 template <bool BF16>
-bool dispatch(int64_t rt, int64_t eb, const at::Tensor& x, const void* weight, at::Tensor& parts, int m, int n,
-              int k, cudaStream_t stream) {
+bool dispatch(int64_t rt, int64_t eb, const __half* x, const void* weight, float* parts, int m, int n, int k,
+              cudaStream_t stream) {
 #define TF_GATE_TILE(R, E)                                         \
     if (rt == R && eb == E) {                                      \
         launch<BF16, R, E>(x, weight, parts, m, n, k, stream);     \
@@ -407,130 +403,51 @@ __global__ void __launch_bounds__(64 * WARPS_M) tensor_rows(const __half* __rest
     }
 }
 
+static_assert(BLOCK == ds41_gate::kBlock && ROWS_BN == ds41_gate::kRowsBn && ROWS_KC == ds41_gate::kRowsKc &&
+              TC_BN == ds41_gate::kTensorBn && TC_KALIGN == ds41_gate::kTensorKAlign);
+
 }  // namespace
 
-void ds41_gate_projection(const at::Tensor& x, const at::Tensor& weight, at::Tensor parts, at::Tensor out,
-                          int64_t rt, int64_t eb) {
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous(),
-                "ds41_gate: x must be contiguous CUDA FP16 [M, K]");
-    const bool bf16 = weight.scalar_type() == at::kBFloat16;
-    TORCH_CHECK(weight.device() == x.device() && (bf16 || weight.scalar_type() == at::kFloat) && weight.dim() == 2 &&
-                    weight.is_contiguous() && weight.size(1) == x.size(1),
-                "ds41_gate: weight must be contiguous BF16/FP32 [N, K] on x's device");
-    const int64_t m = x.size(0), n = weight.size(0), k = x.size(1);
-    TORCH_CHECK(m >= 1 && m <= 64 && n >= 1 && n <= (int64_t(1) << 24) && k >= BLOCK && k % BLOCK == 0 &&
-                    k / BLOCK <= 65535,
-                "ds41_gate: shape outside 1 <= M <= 64, K % 1024 == 0");
-    TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 && reinterpret_cast<uintptr_t>(weight.data_ptr()) % 16 == 0,
-                "ds41_gate: x and weight must be 16-byte aligned");
-    TORCH_CHECK(parts.device() == x.device() && parts.scalar_type() == at::kFloat && parts.is_contiguous() &&
-                    parts.dim() == 3 && parts.size(0) == k / BLOCK && parts.size(1) == m && parts.size(2) == n,
-                "ds41_gate: parts must be contiguous FP32 [K / 1024, M, N]");
-    TORCH_CHECK(out.device() == x.device() && out.scalar_type() == at::kFloat && out.is_contiguous() &&
-                    out.dim() == 2 && out.size(0) == m && out.size(1) == n,
-                "ds41_gate: out must be contiguous FP32 [M, N]");
-    const c10::cuda::CUDAGuard guard(x.device());
-    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-    const bool known = bf16 ? dispatch<true>(rt, eb, x, weight.data_ptr(), parts, int(m), int(n), int(k), stream)
-                            : dispatch<false>(rt, eb, x, weight.data_ptr(), parts, int(m), int(n), int(k), stream);
-    TORCH_CHECK(known, "ds41_gate: no instantiated tile ", rt, " x ", eb);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-    const int64_t size = m * n;
-    gate_finish<<<unsigned((size + 255) / 256), 256, 0, stream>>>(parts.data_ptr<float>(), out.data_ptr<float>(),
-                                                                   size, int(k / BLOCK));
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+namespace ds41_gate {
+
+cudaError_t launch_projection(bool bf16, int64_t rt, int64_t eb, const __half* x, const void* weight,
+                              float* parts, float* out, int m, int n, int k, cudaStream_t stream, bool& known) {
+    known = bf16 ? dispatch<true>(rt, eb, x, weight, parts, m, n, k, stream)
+                 : dispatch<false>(rt, eb, x, weight, parts, m, n, k, stream);
+    if (!known) return cudaSuccess;
+    const cudaError_t launched = cudaGetLastError();
+    if (launched != cudaSuccess) return launched;
+    const int64_t size = int64_t(m) * n;
+    gate_finish<<<unsigned((size + 255) / 256), 256, 0, stream>>>(parts, out, size, k / BLOCK);
+    return cudaGetLastError();
 }
 
-void ds41_rows_projection(const at::Tensor& x, const std::vector<at::Tensor>& weights, at::Tensor parts,
-                          const std::vector<at::Tensor>& outs) {
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous() &&
-                    reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
-                "ds41_rows: x must be 16-byte aligned contiguous CUDA FP16 [M, K]");
-    const int64_t m = x.size(0), k = x.size(1);
-    TORCH_CHECK(m >= 1 && k >= ROWS_KC && k % ROWS_KC == 0 && k / ROWS_KC <= 65535 && k <= (int64_t(1) << 26),
-                "ds41_rows: shape outside M >= 1, K % 512 == 0");
-    TORCH_CHECK((weights.size() == 1 || weights.size() == 2) && outs.size() == weights.size(),
-                "ds41_rows: one or two weights and outputs");
-    int64_t n[2] = {0, 0};
-    for (size_t i = 0; i < weights.size(); ++i) {
-        const at::Tensor& w = weights[i];
-        TORCH_CHECK(w.device() == x.device() && w.scalar_type() == at::kBFloat16 && w.dim() == 2 && w.is_contiguous() &&
-                        w.size(1) == k && w.size(0) >= ROWS_BN && w.size(0) % ROWS_BN == 0 &&
-                        reinterpret_cast<uintptr_t>(w.data_ptr()) % 16 == 0,
-                    "ds41_rows: weights must be 16-byte aligned contiguous BF16 [N, K], N % 64 == 0");
-        n[i] = w.size(0);
-        TORCH_CHECK(outs[i].device() == x.device() && outs[i].scalar_type() == at::kFloat && outs[i].is_contiguous() &&
-                        outs[i].dim() == 2 && outs[i].size(0) == m && outs[i].size(1) == n[i],
-                    "ds41_rows: outputs must be contiguous FP32 [M, N]");
-    }
-    const int64_t ntot = n[0] + n[1], splits = k / ROWS_KC;
-    TORCH_CHECK(ntot / ROWS_BN <= 65535 && m * ntot <= (int64_t(1) << 31) / splits,
-                "ds41_rows: output too large");
-    TORCH_CHECK(parts.device() == x.device() && parts.scalar_type() == at::kFloat && parts.is_contiguous() &&
-                    parts.dim() == 3 && parts.size(0) == splits && parts.size(1) == m && parts.size(2) == ntot,
-                "ds41_rows: parts must be contiguous FP32 [K / 512, M, N0 + N1]");
-    const c10::cuda::CUDAGuard guard(x.device());
-    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-    const __half* xp = reinterpret_cast<const __half*>(x.data_ptr<at::Half>());
-    const uint16_t* w0 = reinterpret_cast<const uint16_t*>(weights[0].data_ptr());
-    const uint16_t* w1 = weights.size() == 2 ? reinterpret_cast<const uint16_t*>(weights[1].data_ptr()) : w0;
-    const int mt = m <= 16 ? 16 : m <= 32 ? 32 : 64;
+cudaError_t launch_rows(const __half* x, const uint16_t* w0, const uint16_t* w1, float* parts, float* out0,
+                        float* out1, int64_t m, int64_t k, int64_t n0, int64_t ntot, int64_t splits, int mt,
+                        cudaStream_t stream) {
     const dim3 grid(unsigned(ntot / ROWS_BN), unsigned(splits), unsigned((m + mt - 1) / mt));
-    TORCH_CHECK(grid.z <= 65535, "ds41_rows: too many rows");
-    float* pp = parts.data_ptr<float>();
     if (mt == 16)
-        rows_parts<16><<<grid, ROWS_THREADS, 0, stream>>>(xp, w0, w1, int(n[0]), int(ntot), pp, int(m), int(k));
+        rows_parts<16><<<grid, ROWS_THREADS, 0, stream>>>(x, w0, w1, int(n0), int(ntot), parts, int(m), int(k));
     else if (mt == 32)
-        rows_parts<32><<<grid, ROWS_THREADS, 0, stream>>>(xp, w0, w1, int(n[0]), int(ntot), pp, int(m), int(k));
+        rows_parts<32><<<grid, ROWS_THREADS, 0, stream>>>(x, w0, w1, int(n0), int(ntot), parts, int(m), int(k));
     else
-        rows_parts<64><<<grid, ROWS_THREADS, 0, stream>>>(xp, w0, w1, int(n[0]), int(ntot), pp, int(m), int(k));
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+        rows_parts<64><<<grid, ROWS_THREADS, 0, stream>>>(x, w0, w1, int(n0), int(ntot), parts, int(m), int(k));
+    const cudaError_t launched = cudaGetLastError();
+    if (launched != cudaSuccess) return launched;
     const int64_t size = m * ntot;
-    rows_finish<<<unsigned((size + 255) / 256), 256, 0, stream>>>(
-        pp, outs[0].data_ptr<float>(), outs.size() == 2 ? outs[1].data_ptr<float>() : nullptr, int(m), int(n[0]),
-        int(ntot), int(splits));
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    rows_finish<<<unsigned((size + 255) / 256), 256, 0, stream>>>(parts, out0, out1, int(m), int(n0), int(ntot),
+                                                                 int(splits));
+    return cudaGetLastError();
 }
 
-// out_i [M, N_i] FP32 = x @ w_i.T for FP16 x [M, K] (K % 64 == 0) and one or two BF16 w_i [N_i, K] (N_i % 64 == 0)
-// whose values are exactly FP16 after times 2^shift_i (ds41_gate.fp16_shift); see tensor_rows.
-void ds41_tensor_rows(const at::Tensor& x, const std::vector<at::Tensor>& weights, const std::vector<int64_t>& shifts,
-                      const std::vector<at::Tensor>& outs) {
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous() &&
-                    reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
-                "ds41_tensor_rows: x must be 16-byte aligned contiguous CUDA FP16 [M, K]");
-    const int64_t m = x.size(0), k = x.size(1);
-    TORCH_CHECK(m >= 1 && m <= (int64_t(1) << 26) && k >= TC_KALIGN && k % TC_KALIGN == 0 && k <= (int64_t(1) << 20),
-                "ds41_tensor_rows: shape outside 1 <= M <= 2^26, 64 <= K <= 2^20, K % 64 == 0");
-    TORCH_CHECK((weights.size() == 1 || weights.size() == 2) && outs.size() == weights.size() &&
-                    shifts.size() == weights.size(),
-                "ds41_tensor_rows: one or two weights, shifts and outputs");
-    int64_t n[2] = {0, 0};
-    float scale[2] = {1.0f, 1.0f};
-    for (size_t i = 0; i < weights.size(); ++i) {
-        const at::Tensor& w = weights[i];
-        TORCH_CHECK(w.device() == x.device() && w.scalar_type() == at::kBFloat16 && w.dim() == 2 && w.is_contiguous() &&
-                        w.size(1) == k && w.size(0) >= TC_BN && w.size(0) % TC_BN == 0 &&
-                        reinterpret_cast<uintptr_t>(w.data_ptr()) % 16 == 0,
-                    "ds41_tensor_rows: weights must be 16-byte aligned contiguous BF16 [N, K], N % 64 == 0");
-        TORCH_CHECK(shifts[i] >= -100 && shifts[i] <= 100, "ds41_tensor_rows: shift out of range");
-        n[i] = w.size(0);
-        scale[i] = std::ldexp(1.0f, int(shifts[i]));
-        TORCH_CHECK(outs[i].device() == x.device() && outs[i].scalar_type() == at::kFloat && outs[i].is_contiguous() &&
-                        outs[i].dim() == 2 && outs[i].size(0) == m && outs[i].size(1) == n[i],
-                    "ds41_tensor_rows: outputs must be contiguous FP32 [M, N]");
-    }
-    const int64_t tiles = (n[0] + n[1]) / TC_BN;
-    TORCH_CHECK(tiles <= 65535, "ds41_tensor_rows: too many columns");
-    const c10::cuda::CUDAGuard guard(x.device());
-    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-    const __half* xp = reinterpret_cast<const __half*>(x.data_ptr<at::Half>());
-    const uint16_t* w0 = reinterpret_cast<const uint16_t*>(weights[0].data_ptr());
-    const uint16_t* w1 = weights.size() == 2 ? reinterpret_cast<const uint16_t*>(weights[1].data_ptr()) : w0;
-    float* o0 = outs[0].data_ptr<float>();
-    float* o1 = outs.size() == 2 ? outs[1].data_ptr<float>() : o0;
+cudaError_t launch_tensor_rows(const __half* x, int64_t m, int64_t k, const uint16_t* w0, const uint16_t* w1,
+                               int64_t n0, int64_t n1, float scale0, float scale1, float* out0, float* out1,
+                               cudaStream_t stream) {
+    const int64_t tiles = (n0 + n1) / TC_BN;
     const dim3 grid(unsigned((m + TC_BM - 1) / TC_BM), unsigned(tiles));
     tensor_rows<TC_BM, TC_BK, TC_WARPS_M, TC_CHUNK><<<grid, TC_THREADS, 0, stream>>>(
-        xp, int(m), int(k), w0, w1, int(n[0] / TC_BN), scale[0], scale[1], o0, o1, int(n[0]), int(n[1]));
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+        x, int(m), int(k), w0, w1, int(n0 / TC_BN), scale0, scale1, out0, out1, int(n0), int(n1));
+    return cudaGetLastError();
 }
+
+}  // namespace ds41_gate

@@ -16,6 +16,7 @@
 #define DMV_FULLK 0
 namespace dmvns {
 #include "onecat_dmv13_core.cuh"
+#include "onecat_dmv13_run.cuh"
 }
 namespace owned_onecat {
 using namespace dmvns;

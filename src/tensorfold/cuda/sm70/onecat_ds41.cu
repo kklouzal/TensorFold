@@ -13,14 +13,11 @@
 //  * host checks also require the alignment the kernels' word loads assume.
 // dequantize_kernel is TensorFold-owned, written from ggml-quants.c's
 // reference dequantize_row_* (MIT) with explicit FP32 rounding per operation.
-#include <torch/all.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAGuard.h>
-#include <c10/cuda/CUDAException.h>
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <cstdint>
 #include "onecat_ds41_dp4a.cuh"
+#include "onecat_ds41_launch.h"
 
 namespace {
 using tensorfold::onecat_ds41::Q8_1;
@@ -29,7 +26,10 @@ template <int Type>
 using LatticeDot = tensorfold::onecat_ds41::V41LatticeDot<Type>;
 using tensorfold::onecat_ds41::quantize_q8_1_warp;
 
-constexpr int kHidden = 5120, kRows = 576, kTop = 6;
+using tensorfold::onecat_ds41::kHidden;
+using tensorfold::onecat_ds41::kRows;
+using tensorfold::onecat_ds41::kTop;
+static_assert(sizeof(Q8_1) == tensorfold::onecat_ds41::kQ8_1Bytes);
 
 __global__ void quantize_q8(Q8_1* out, const half* input, int k) {
   const int column = blockIdx.x * blockDim.x + threadIdx.x;
@@ -370,264 +370,128 @@ __global__ void dequantize_kernel(const uint8_t* packed, half* out,
   }
 }
 
-int block_bytes(int64_t type) {
-  return type == 16 ? 66 : type == 17 ? 74 : 56;
-}
-
-void require_sm70(const torch::Tensor& t) {
-  TORCH_CHECK(t.is_cuda(), "DeepSeek-V4.1 SM70 operators require CUDA tensors");
-  const auto* props = at::cuda::getDeviceProperties(t.get_device());
-  TORCH_CHECK(props->major == 7 && props->minor == 0, "GGUF dp4a requires SM70");
-}
-
-bool aligned(const torch::Tensor& t, int64_t bytes) {
-  return reinterpret_cast<uintptr_t>(t.data_ptr()) % bytes == 0;
-}
-
-void check_ids(const torch::Tensor& ids, const torch::Tensor& like, int64_t m) {
-  TORCH_CHECK(ids.device() == like.device() &&
-                  (ids.scalar_type() == torch::kInt32 ||
-                   ids.scalar_type() == torch::kInt64) &&
-                  ids.is_contiguous() && ids.dim() == 2 && ids.size(0) == m &&
-                  ids.size(1) == kTop,
-              "V4.1 routes require contiguous int32/int64 ids [M,6]");
-}
-
-void check_gate_up(const torch::Tensor& out, const torch::Tensor& activation,
-                   const torch::Tensor& ids, const torch::Tensor& gate,
-                   const torch::Tensor& up, int64_t type) {
-  TORCH_CHECK(type == 16 || type == 17 || type == 29,
-              "V4.1 gate/up requires IQ2_XXS(16)/IQ2_XS(17)/IQ1_M(29)");
-  require_sm70(activation);
-  TORCH_CHECK(activation.scalar_type() == torch::kUInt8 &&
-                  activation.dim() == 3 && activation.size(0) >= 1 &&
-                  activation.size(0) <= 6 && activation.size(1) == kHidden / 32 &&
-                  activation.size(2) == sizeof(Q8_1) &&
-                  activation.is_contiguous() && aligned(activation, 4),
-              "V4.1 gate/up requires Q8_1 [M<=6,160,36] activation");
-  const int64_t m = activation.size(0);
-  check_ids(ids, activation, m);
-  const int64_t bytes = kHidden / 256 * block_bytes(type);
-  TORCH_CHECK(gate.device() == activation.device() &&
-                  up.device() == activation.device() &&
-                  gate.scalar_type() == torch::kUInt8 &&
-                  up.scalar_type() == torch::kUInt8 && gate.is_contiguous() &&
-                  up.is_contiguous() && gate.dim() == 3 &&
-                  gate.sizes() == up.sizes() && gate.size(0) > 0 &&
-                  gate.size(0) <= 65535 && gate.size(1) == kRows &&
-                  (gate.size(2) == bytes || gate.size(2) == (bytes + 7) / 8 * 8) &&
-                  aligned(gate, 2) && aligned(up, 2),
-              "V4.1 gate/up requires original expert rows [E,576,20*block]");
-  TORCH_CHECK(out.device() == activation.device() && out.is_contiguous() &&
-                  out.scalar_type() == torch::kFloat16 && out.dim() == 4 &&
-                  out.size(0) == m && out.size(1) == kTop && out.size(2) == 2 &&
-                  out.size(3) == kRows,
-              "V4.1 gate/up requires FP16 output [M,6,2,576]");
-}
-
 template <int Type, class Index, bool Guarded>
-void launch_gate_up(const torch::Tensor& out, const torch::Tensor& activation,
-                    const torch::Tensor& ids, const torch::Tensor& gate,
-                    const torch::Tensor& up, const int* mode,
-                    cudaStream_t stream) {
+void launch_gate_up(void* out, const void* activation, const void* ids, const uint8_t* gate, const uint8_t* up,
+                    int64_t routes, int64_t row_bytes, int64_t experts, const int* mode, cudaStream_t stream) {
   gate_up<Type, Index, Guarded>
-      <<<dim3((kRows + 7) / 8, ids.numel()), 128, (kHidden / 32) * sizeof(Q8_1),
+      <<<dim3((kRows + 7) / 8, routes), 128, (kHidden / 32) * sizeof(Q8_1),
          stream>>>(
-          reinterpret_cast<half*>(out.data_ptr()),
-          reinterpret_cast<const Q8_1*>(activation.data_ptr()),
-          ids.data_ptr<Index>(), gate.data_ptr<uint8_t>(),
-          up.data_ptr<uint8_t>(), kRows, kHidden, gate.size(2), kTop,
-          gate.size(0), mode);
+          reinterpret_cast<half*>(out),
+          reinterpret_cast<const Q8_1*>(activation),
+          static_cast<const Index*>(ids), gate,
+          up, kRows, kHidden, row_bytes, kTop,
+          experts, mode);
 }
 
 template <int Type>
-void dispatch_gate_up(const torch::Tensor& out, const torch::Tensor& activation,
-                      const torch::Tensor& ids, const torch::Tensor& gate,
-                      const torch::Tensor& up) {
-  const auto stream = at::cuda::getCurrentCUDAStream();
-  if (ids.scalar_type() == torch::kInt32)
-    launch_gate_up<Type, int32_t, false>(out, activation, ids, gate, up, nullptr, stream);
+void dispatch_gate_up(bool ids32, void* out, const void* activation, const void* ids, const uint8_t* gate,
+                      const uint8_t* up, int64_t routes, int64_t row_bytes, int64_t experts, cudaStream_t stream) {
+  if (ids32)
+    launch_gate_up<Type, int32_t, false>(out, activation, ids, gate, up, routes, row_bytes, experts, nullptr, stream);
   else
-    launch_gate_up<Type, int64_t, false>(out, activation, ids, gate, up, nullptr, stream);
+    launch_gate_up<Type, int64_t, false>(out, activation, ids, gate, up, routes, row_bytes, experts, nullptr, stream);
 }
 
 template <class Index>
-void launch_adaptive(const torch::Tensor& out, const torch::Tensor& activation,
-                     const torch::Tensor& ids, const torch::Tensor& gate,
-                     const torch::Tensor& up) {
+void launch_adaptive(void* out, const void* activation, const void* ids, const uint8_t* gate, const uint8_t* up,
+                     int64_t routes, int64_t row_bytes, int64_t experts, int32_t* compact, int* mode,
+                     cudaStream_t stream) {
   constexpr int Type = 29;
-  const auto stream = at::cuda::getCurrentCUDAStream();
-  auto compact = torch::empty({6, 6}, ids.options().dtype(torch::kInt32));
-  auto mode = torch::empty({1}, ids.options().dtype(torch::kInt32));
   v41_reuse_plan<Index><<<1, 64, 0, stream>>>(
-      ids.data_ptr<Index>(), compact.data_ptr<int32_t>(), mode.data_ptr<int>(),
-      32, gate.size(0));
+      static_cast<const Index*>(ids), compact, mode,
+      32, experts);
   // Both branches are captured. The device decision executes exactly one;
   // the fallback retains the caller's original index width and dot order.
-  launch_gate_up<Type, Index, true>(out, activation, ids, gate, up,
-                                    mode.data_ptr<int>(), stream);
+  launch_gate_up<Type, Index, true>(out, activation, ids, gate, up, routes, row_bytes, experts, mode, stream);
   v41_gate_reuse<Type, int32_t, true><<<dim3(72, 36), 128, 0, stream>>>(
-      reinterpret_cast<half*>(out.data_ptr()),
-      reinterpret_cast<const Q8_1*>(activation.data_ptr()),
-      compact.data_ptr<int32_t>(), gate.data_ptr<uint8_t>(),
-      up.data_ptr<uint8_t>(), gate.size(2), mode.data_ptr<int>());
+      reinterpret_cast<half*>(out),
+      reinterpret_cast<const Q8_1*>(activation),
+      compact, gate,
+      up, row_bytes, mode);
 }
 
 template <int Type, class Index, int Tiles>
-void launch_down(const torch::Tensor& out, const torch::Tensor& input,
-                 const torch::Tensor& ids, const torch::Tensor& weights,
-                 int left) {
+void launch_down(void* out, const void* input, const void* ids, const uint8_t* weights, int64_t rows, int64_t n,
+                 int64_t row_bytes, int64_t experts, int left, cudaStream_t stream) {
   raw_down_unroute<Type, Index, Tiles>
-      <<<dim3(out.size(1) / 8 / Tiles, out.size(0)), 128,
-         kTop * 18 * sizeof(Q8_1), at::cuda::getCurrentCUDAStream()>>>(
-          reinterpret_cast<half*>(out.data_ptr()), input.data_ptr(),
-          ids.data_ptr<Index>(), weights.data_ptr<uint8_t>(), out.size(1),
-          weights.size(2), left / 32, kTop, weights.size(0));
+      <<<dim3(n / 8 / Tiles, rows), 128,
+         kTop * 18 * sizeof(Q8_1), stream>>>(
+          reinterpret_cast<half*>(out), input,
+          static_cast<const Index*>(ids), weights, n,
+          row_bytes, left / 32, kTop, experts);
 }
 
 template <int Type, class Index>
-void dispatch_down(const torch::Tensor& out, const torch::Tensor& input,
-                   const torch::Tensor& ids, const torch::Tensor& weights,
-                   int left) {
+void dispatch_down(void* out, const void* input, const void* ids, const uint8_t* weights, int64_t rows, int64_t n,
+                   int64_t row_bytes, int64_t experts, int left, cudaStream_t stream) {
   // Upstream's default tiles: IQ1_M 2 for M1 and 4 otherwise; IQ2 1.
   if constexpr (Type == 29) {
-    if (input.size(0) == 1)
-      launch_down<Type, Index, 2>(out, input, ids, weights, left);
+    if (rows == 1)
+      launch_down<Type, Index, 2>(out, input, ids, weights, rows, n, row_bytes, experts, left, stream);
     else
-      launch_down<Type, Index, 4>(out, input, ids, weights, left);
+      launch_down<Type, Index, 4>(out, input, ids, weights, rows, n, row_bytes, experts, left, stream);
   } else {
-    launch_down<Type, Index, 1>(out, input, ids, weights, left);
+    launch_down<Type, Index, 1>(out, input, ids, weights, rows, n, row_bytes, experts, left, stream);
   }
 }
 }  // namespace
 
-void ds41_quantize_q8_1(torch::Tensor out, const torch::Tensor& input) {
-  require_sm70(input);
-  TORCH_CHECK(input.dim() == 2 && input.is_contiguous() &&
-                  input.scalar_type() == torch::kFloat16 && input.size(0) >= 1 &&
-                  input.size(0) <= 20 && input.size(1) > 0 &&
-                  input.size(1) % 256 == 0 && out.device() == input.device() &&
-                  out.scalar_type() == torch::kUInt8 && out.is_contiguous() &&
-                  out.dim() == 3 && out.size(0) == input.size(0) &&
-                  out.size(1) == input.size(1) / 32 &&
-                  out.size(2) == sizeof(Q8_1) && aligned(out, 4),
-              "Expected FP16 [M<=20,K%256] and Q8_1 [M,K/32,36]");
-  const c10::cuda::CUDAGuard guard(input.device());
-  const dim3 grid((input.size(1) + 255) / 256, input.size(0));
-  quantize_q8<<<grid, 256, 0, at::cuda::getCurrentCUDAStream()>>>(
-      reinterpret_cast<Q8_1*>(out.data_ptr()),
-      reinterpret_cast<const half*>(input.data_ptr()), input.size(1));
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+namespace tensorfold::onecat_ds41 {
+
+cudaError_t launch_quantize_q8_1(void* out, const void* input, int64_t rows, int64_t k, cudaStream_t stream) {
+  const dim3 grid((k + 255) / 256, rows);
+  quantize_q8<<<grid, 256, 0, stream>>>(
+      reinterpret_cast<Q8_1*>(out),
+      reinterpret_cast<const half*>(input), k);
+  return cudaGetLastError();
 }
 
-void ds41_swiglu_q8(torch::Tensor out, const torch::Tensor& projection,
-                    const torch::Tensor& probabilities) {
-  require_sm70(projection);
-  TORCH_CHECK(projection.is_contiguous() &&
-                  projection.scalar_type() == torch::kFloat16 &&
-                  projection.dim() == 4 && projection.size(0) > 0 &&
-                  projection.size(0) <= 6 && projection.size(1) == 6 &&
-                  projection.size(2) == 2 && projection.size(3) == 576 &&
-                  out.device() == projection.device() && out.is_contiguous() &&
-                  out.scalar_type() == torch::kUInt8 && out.dim() == 4 &&
-                  out.size(0) == projection.size(0) && out.size(1) == 6 &&
-                  out.size(2) == 18 && out.size(3) == sizeof(Q8_1) &&
-                  probabilities.device() == projection.device() &&
-                  probabilities.is_contiguous() &&
-                  probabilities.scalar_type() == torch::kFloat32 &&
-                  probabilities.dim() == 2 &&
-                  probabilities.size(0) == projection.size(0) &&
-                  probabilities.size(1) == 6,
-              "V4.1 SwiGLU Q8 requires FP16 M1..6 projections and FP32 routes");
-  const c10::cuda::CUDAGuard guard(projection.device());
-  v41_swiglu_q8<<<dim3(3, projection.size(0) * 6), 256, 0,
-                  at::cuda::getCurrentCUDAStream()>>>(
-      reinterpret_cast<Q8_1*>(out.data_ptr()),
-      reinterpret_cast<const half*>(projection.data_ptr()),
-      probabilities.data_ptr<float>());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+cudaError_t launch_swiglu_q8(void* out, const void* projection, const float* probabilities, int64_t rows,
+                             cudaStream_t stream) {
+  v41_swiglu_q8<<<dim3(3, rows * 6), 256, 0, stream>>>(
+      reinterpret_cast<Q8_1*>(out),
+      reinterpret_cast<const half*>(projection),
+      probabilities);
+  return cudaGetLastError();
 }
 
-void ds41_shared_swiglu(torch::Tensor out, const torch::Tensor& gate,
-                        const torch::Tensor& up) {
-  require_sm70(gate);
-  TORCH_CHECK(gate.is_contiguous() && gate.dim() == 2 &&
-                  gate.scalar_type() == torch::kFloat16 &&
-                  up.device() == gate.device() && up.is_contiguous() &&
-                  up.scalar_type() == torch::kFloat16 &&
-                  up.sizes() == gate.sizes() && out.device() == gate.device() &&
-                  out.is_contiguous() && out.scalar_type() == torch::kFloat16 &&
-                  out.sizes() == gate.sizes(),
-              "V4.1 shared SwiGLU requires matching contiguous FP16 matrices");
-  if (!gate.numel()) return;
-  const c10::cuda::CUDAGuard guard(gate.device());
-  v41_shared_swiglu<<<(gate.numel() + 255) / 256, 256, 0,
-                      at::cuda::getCurrentCUDAStream()>>>(
-      reinterpret_cast<half*>(out.data_ptr()),
-      reinterpret_cast<const half*>(gate.data_ptr()),
-      reinterpret_cast<const half*>(up.data_ptr()), gate.numel());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+cudaError_t launch_shared_swiglu(void* out, const void* gate, const void* up, int64_t count, cudaStream_t stream) {
+  v41_shared_swiglu<<<(count + 255) / 256, 256, 0, stream>>>(
+      reinterpret_cast<half*>(out),
+      reinterpret_cast<const half*>(gate),
+      reinterpret_cast<const half*>(up), count);
+  return cudaGetLastError();
 }
 
-void ds41_gate_up(torch::Tensor out, const torch::Tensor& activation,
-                  const torch::Tensor& ids, const torch::Tensor& gate,
-                  const torch::Tensor& up, int64_t type) {
-  check_gate_up(out, activation, ids, gate, up, type);
-  const c10::cuda::CUDAGuard guard(activation.device());
+cudaError_t launch_gate_up(int type, bool ids32, void* out, const void* activation, const void* ids,
+                           const uint8_t* gate, const uint8_t* up, int64_t routes, int64_t row_bytes,
+                           int64_t experts, cudaStream_t stream) {
   if (type == 16)
-    dispatch_gate_up<16>(out, activation, ids, gate, up);
+    dispatch_gate_up<16>(ids32, out, activation, ids, gate, up, routes, row_bytes, experts, stream);
   else if (type == 17)
-    dispatch_gate_up<17>(out, activation, ids, gate, up);
+    dispatch_gate_up<17>(ids32, out, activation, ids, gate, up, routes, row_bytes, experts, stream);
   else
-    dispatch_gate_up<29>(out, activation, ids, gate, up);
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+    dispatch_gate_up<29>(ids32, out, activation, ids, gate, up, routes, row_bytes, experts, stream);
+  return cudaGetLastError();
 }
 
-void ds41_gate_adaptive(torch::Tensor out, const torch::Tensor& activation,
-                        const torch::Tensor& ids, const torch::Tensor& gate,
-                        const torch::Tensor& up, int64_t type) {
-  check_gate_up(out, activation, ids, gate, up, type);
-  TORCH_CHECK(type == 29 && activation.size(0) == 6,
-              "V4.1 adaptive gate/up is the M6 IQ1_M schedule");
-  const c10::cuda::CUDAGuard guard(activation.device());
-  if (ids.scalar_type() == torch::kInt32)
-    launch_adaptive<int32_t>(out, activation, ids, gate, up);
+cudaError_t launch_gate_adaptive(bool ids32, void* out, const void* activation, const void* ids, const uint8_t* gate,
+                                 const uint8_t* up, int64_t routes, int64_t row_bytes, int64_t experts,
+                                 int32_t* compact, int* mode, cudaStream_t stream) {
+  if (ids32)
+    launch_adaptive<int32_t>(out, activation, ids, gate, up, routes, row_bytes, experts, compact, mode, stream);
   else
-    launch_adaptive<int64_t>(out, activation, ids, gate, up);
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+    launch_adaptive<int64_t>(out, activation, ids, gate, up, routes, row_bytes, experts, compact, mode, stream);
+  return cudaGetLastError();
 }
 
-void ds41_down(torch::Tensor out, const torch::Tensor& input,
-               const torch::Tensor& ids, const torch::Tensor& weights,
-               int64_t type, int64_t left) {
-  TORCH_CHECK(type == 16 || type == 17 || type == 29,
-              "V4.1 down requires IQ2_XXS(16)/IQ2_XS(17)/IQ1_M(29)");
-  require_sm70(input);
-  TORCH_CHECK(input.is_contiguous() && input.scalar_type() == torch::kUInt8 &&
-                  input.dim() == 4 && input.size(0) >= 1 && input.size(0) <= 6 &&
-                  input.size(1) == kTop && input.size(2) == 18 &&
-                  input.size(3) == sizeof(Q8_1) && aligned(input, 4),
-              "V4.1 down requires Q8_1 input [M<=6,6,18,36]");
-  TORCH_CHECK(left >= 0 && left < 256 && left % 64 == 0,
-              "V4.1 down left offset must be 0/64/128/192");
-  check_ids(ids, input, input.size(0));
-  TORCH_CHECK(out.device() == input.device() && out.is_contiguous() &&
-                  out.scalar_type() == torch::kFloat16 && out.dim() == 2 &&
-                  out.size(0) == input.size(0) && out.size(1) == kHidden,
-              "V4.1 down requires FP16 output [M,5120]");
-  TORCH_CHECK(weights.device() == input.device() && weights.is_contiguous() &&
-                  weights.scalar_type() == torch::kUInt8 && weights.dim() == 3 &&
-                  weights.size(0) > 0 && weights.size(0) <= 65535 &&
-                  weights.size(1) == kHidden &&
-                  weights.size(2) == ((left + 576 + 255) / 256) * block_bytes(type) &&
-                  aligned(weights, 2),
-              "V4.1 down requires original rows [E,5120,3*block]");
-  const c10::cuda::CUDAGuard guard(input.device());
-#define DS41_DOWN(TYPE)                                                    \
-  if (ids.scalar_type() == torch::kInt32)                                  \
-    dispatch_down<TYPE, int32_t>(out, input, ids, weights, int(left));     \
-  else                                                                     \
-    dispatch_down<TYPE, int64_t>(out, input, ids, weights, int(left))
+cudaError_t launch_down(int type, bool ids32, void* out, const void* input, const void* ids, const uint8_t* weights,
+                        int64_t rows, int64_t n, int64_t row_bytes, int64_t experts, int left, cudaStream_t stream) {
+#define DS41_DOWN(TYPE)                                                                                   \
+  if (ids32)                                                                                              \
+    dispatch_down<TYPE, int32_t>(out, input, ids, weights, rows, n, row_bytes, experts, left, stream);    \
+  else                                                                                                    \
+    dispatch_down<TYPE, int64_t>(out, input, ids, weights, rows, n, row_bytes, experts, left, stream)
   if (type == 16) {
     DS41_DOWN(16);
   } else if (type == 17) {
@@ -636,41 +500,17 @@ void ds41_down(torch::Tensor out, const torch::Tensor& input,
     DS41_DOWN(29);
   }
 #undef DS41_DOWN
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return cudaGetLastError();
 }
 
-void ds41_dequantize(torch::Tensor out, const torch::Tensor& packed,
-                     int64_t type) {
-  require_sm70(packed);
-  int block, bytes;
-  switch (type) {
-    case 8: block = 32; bytes = 34; break;
-    case 13: block = 256; bytes = 176; break;
-    case 16: block = 256; bytes = 66; break;
-    case 17: block = 256; bytes = 74; break;
-    case 20: block = 32; bytes = 18; break;
-    case 29: block = 256; bytes = 56; break;
-    default: TORCH_CHECK(false, "dequantize supports GGML types 8/13/16/17/20/29, got ", type);
-  }
-  TORCH_CHECK(packed.scalar_type() == torch::kUInt8 && packed.dim() == 2 &&
-                  packed.is_contiguous() && out.device() == packed.device() &&
-                  out.scalar_type() == torch::kFloat16 && out.dim() == 2 &&
-                  out.is_contiguous() && aligned(out, 16) &&
-                  out.size(0) == packed.size(0) && out.size(1) > 0 &&
-                  out.size(1) <= INT32_MAX && out.size(1) % block == 0 &&
-                  packed.size(1) == out.size(1) / block * bytes,
-              "dequantize requires uint8 [rows, cols/block*bytes] and FP16 [rows, cols]");
-  const int64_t rows = packed.size(0), cols = out.size(1);
-  if (!rows) return;
-  const c10::cuda::CUDAGuard guard(packed.device());
+cudaError_t launch_dequantize(int type, const uint8_t* packed, void* out, int64_t rows, int64_t row_bytes,
+                              int64_t cols, cudaStream_t stream) {
   const int64_t work = rows * (cols / 8);
   const int blocks = int(std::min<int64_t>((work + 255) / 256, 65535 * 8));
-  const auto stream = at::cuda::getCurrentCUDAStream();
-  const auto* source = packed.data_ptr<uint8_t>();
-  auto* target = reinterpret_cast<half*>(out.data_ptr());
+  auto* target = reinterpret_cast<half*>(out);
   switch (type) {
 #define DS41_DQ(T, B, S) \
-  case T: dequantize_kernel<T, B, S><<<blocks, 256, 0, stream>>>(source, target, rows, packed.size(1), int(cols)); break
+  case T: dequantize_kernel<T, B, S><<<blocks, 256, 0, stream>>>(packed, target, rows, row_bytes, int(cols)); break
     DS41_DQ(8, 32, 34);
     DS41_DQ(13, 256, 176);
     DS41_DQ(16, 256, 66);
@@ -679,5 +519,7 @@ void ds41_dequantize(torch::Tensor out, const torch::Tensor& packed,
     DS41_DQ(29, 256, 56);
 #undef DS41_DQ
   }
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return cudaGetLastError();
 }
+
+}  // namespace tensorfold::onecat_ds41

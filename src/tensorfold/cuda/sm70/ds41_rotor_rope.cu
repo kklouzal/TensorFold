@@ -10,21 +10,19 @@
 //
 // cs [T, 64] holds each row's RoPE cosines (0..31) and sines (32..63) as _rope_pairs reads or computes them
 // (rotor_rope._rope_cs, the same Triton expression), so no libdevice transcendental runs here.
-#include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAException.h>
-#include <c10/cuda/CUDAGuard.h>
-#include <climits>
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+#include <cstdint>
+#include <type_traits>
 #include "ds41_rotor_rope.cuh"
+#include "ds41_rotor_rope_launch.h"
 
 namespace {
 using namespace ds41_rotor;
 
-enum Load { kScalar = 0, kStaged = 1 };
-// Warps per CTA. rotor-prompt call 1 (one V100, 185 W, CUDA graphs, 256..8192 rows): 4 warps within -2..+3% of 8
-// (8 faster at 256 and 2048..8192 rows for the query, mixed for the output); per-thread 128-byte loads/stores
-// without the warp staging were 1.3-1.6x slower.
-constexpr int WARPS = 8;
+// Warps per CTA (WARPS, ds41_rotor_rope_launch.h). rotor-prompt call 1 (one V100, 185 W, CUDA graphs, 256..8192 rows):
+// 4 warps within -2..+3% of 8 (8 faster at 256 and 2048..8192 rows for the query, mixed for the output); per-thread
+// 128-byte loads/stores without the warp staging were 1.3-1.6x slower.
 
 // _report: latch error bit 1 and the first layer, then trap before this group's store.
 __device__ __forceinline__ void report(int* status, int layer) {
@@ -164,48 +162,24 @@ __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
 }
 
 template<bool OUTPUT, int LOAD>
-void launch(const at::Tensor& x, const at::Tensor& cs, const at::Tensor& valid, at::Tensor& out,
-            at::Tensor& status, int blocks, int64_t layer, cudaStream_t stream) {
+void launch(const __half* x, const float* cs, const bool* valid, __half* out, int* status, int blocks, int heads,
+            int64_t x_row, int64_t x_head, int64_t x_col, int64_t valid_stride, int layer, cudaStream_t stream) {
     const int threads = WARPS * 32;
     rotor_rows_kernel<OUTPUT, LOAD><<<(blocks + threads - 1) / threads, threads, 0, stream>>>(
-        static_cast<const __half*>(x.data_ptr()), cs.data_ptr<float>(), valid.data_ptr<bool>(),
-        static_cast<__half*>(out.data_ptr()), status.data_ptr<int>(), blocks, int(x.size(1)), x.stride(0),
-        x.stride(1), x.stride(2), valid.stride(0), int(layer));
+        x, cs, valid, out, status, blocks, heads, x_row, x_head, x_col, valid_stride, layer);
 }
 }  // namespace
 
-// x FP16 [T, H, 512] (any strides), cs FP32 [T, 64] contiguous, valid bool [>= T], out contiguous FP16 [T, H, 512],
-// status int32 [2]. load: 1 staged (needs 16-byte rows: unit column stride, 8-value-aligned strides and base),
-// 0 scalar (any strides).
-void ds41_rotor_rows(const at::Tensor& x, const at::Tensor& cs, const at::Tensor& valid, at::Tensor out,
-                     at::Tensor status, bool output, int64_t layer, int64_t load) {
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 3 && x.size(2) == 512 && x.size(1) >= 1,
-                "ds41_rotor_rows: x must be CUDA FP16 [T, H, 512]");
-    const int64_t rows = x.size(0), blocks = rows * x.size(1) * 8;
-    // The grid's last thread index (blocks rounded up to whole CTAs) and the launch's rounding must fit in int.
-    TORCH_CHECK(blocks <= INT_MAX - WARPS * 32, "ds41_rotor_rows: too many rows");
-    TORCH_CHECK(cs.device() == x.device() && cs.scalar_type() == at::kFloat && cs.dim() == 2 && cs.size(0) == rows &&
-                cs.size(1) == 64 && cs.is_contiguous() && reinterpret_cast<uintptr_t>(cs.data_ptr()) % 16 == 0,
-                "ds41_rotor_rows: cs must be contiguous FP32 [T, 64]");
-    TORCH_CHECK(valid.device() == x.device() && valid.scalar_type() == at::kBool && valid.dim() == 1 &&
-                valid.size(0) >= rows, "ds41_rotor_rows: valid must be bool [>= T]");
-    TORCH_CHECK(out.device() == x.device() && out.scalar_type() == at::kHalf && out.sizes() == x.sizes() &&
-                out.is_contiguous() && reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0,
-                "ds41_rotor_rows: out must be contiguous FP16 like x");
-    TORCH_CHECK(status.device() == x.device() && status.scalar_type() == at::kInt && status.numel() >= 2 &&
-                status.is_contiguous(), "ds41_rotor_rows: status must be int32 [2]");
-    const bool rows16 = x.stride(2) == 1 && x.stride(1) % 8 == 0 && x.stride(0) % 8 == 0 &&
-                        reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0;
-    TORCH_CHECK(load == kScalar || rows16, "ds41_rotor_rows: vector loads need 16-byte rows");
-    TORCH_CHECK(load == kScalar || load == kStaged, "ds41_rotor_rows: unknown load");
-    if (!blocks) return;
-    const c10::cuda::CUDAGuard guard(x.device());
-    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+cudaError_t ds41_rotor::rows_launch(bool output, int load, const __half* x, const float* cs, const bool* valid,
+                                    __half* out, int* status, int blocks, int heads, int64_t x_row, int64_t x_head,
+                                    int64_t x_col, int64_t valid_stride, int layer, cudaStream_t stream) {
     const auto by_output = [&](auto selected_output) {
         constexpr bool O = decltype(selected_output)::value;
-        if (load == kStaged) launch<O, kStaged>(x, cs, valid, out, status, int(blocks), layer, stream);
-        else launch<O, kScalar>(x, cs, valid, out, status, int(blocks), layer, stream);
+        if (load == kStaged) launch<O, kStaged>(x, cs, valid, out, status, blocks, heads, x_row, x_head, x_col,
+                                                valid_stride, layer, stream);
+        else launch<O, kScalar>(x, cs, valid, out, status, blocks, heads, x_row, x_head, x_col, valid_stride, layer,
+                                stream);
     };
     if (output) by_output(std::true_type{}); else by_output(std::false_type{});
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return cudaGetLastError();
 }

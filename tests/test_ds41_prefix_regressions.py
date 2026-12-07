@@ -1,9 +1,13 @@
 """Regressions from the DeepSeek-V4.1 TP8 production prefix cache (2026-11-29), on the CPU recording engine of
 test_deepseek_v41_prefix: placement must never lose the point it resumes, and lookups must stay O(points)."""
 
+from array import array
+from types import SimpleNamespace
+
 import pytest
 
-from tests.test_deepseek_v41_prefix import OP_RESTORE, U, A, T, _msg
+from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
+from tests.test_deepseek_v41_prefix import OP_RESTORE, U, A, T, _Head, _msg
 
 torch = pytest.importorskip("torch")
 
@@ -201,7 +205,7 @@ def test_random_traffic_keeps_every_point_true_to_its_slot_and_every_restore_liv
             convs.append(prompt)
         convs = convs[-6:]
         for ids, st, _snap, _tail in o.kept:
-            assert ids == rows[st.index][:len(ids)], (step, st.index, len(ids))
+            assert list(ids) == rows[st.index][:len(ids)], (step, st.index, len(ids))
         for entry in o.host_tier.entries:
             top = max((p[0] for p in entry["points"]), key=len)
             assert all(top[:len(p[0])] == p[0] for p in entry["points"]), step
@@ -356,3 +360,58 @@ def test_a_failed_restore_clears_restoring(monkeypatch):
     with pytest.raises(RuntimeError, match="injected"):
         prefixes._restore_host(o, q, prefixes._UNSCOPED, None)
     assert tier.restoring is None
+
+
+def test_retained_token_ids_are_compact_and_cut_from_the_prepared_prompt(monkeypatch):
+    """Production (2026-12-07): rank 0's kept points, host points and host row extents held their token ids as lists
+    (~200M pointers in all), and every full garbage collection walked them for 1.5-2.2 s with every stream stalled.
+    Every point and extent the owner retains (kept at a split, at the prompt end, at the reply end; spilled; restored)
+    is a compact ``array('i')`` cut from the request's compact prompt (``PromptHash.ids``: no second copy), never a
+    list, and a lookup against list prompts still verifies and serves it (no collision)."""
+    import numpy as np
+
+    from tests.test_deepseek_v41_prefix import _age, _host_owner, _serve
+    from tensorfold.families.gemma4.sm70 import prefix_host
+    from tensorfold.families.qwen4_exp.cuda.prefix_index import PromptHash
+    monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
+    o = _host_owner()
+
+    def compact_only():
+        held = [k[0] for k in o.kept] + [ids for e in o.host_tier.entries for ids, _m in e["points"]]
+        for entry in o.host_tier.entries:
+            x = entry["extent"]
+            while x is not None:
+                held.append(x["ids"])
+                x = x["parent"]
+        assert held and all(type(ids) is array and ids.typecode == "i" for ids in held)
+
+    p1 = [1] + _msg(1, 9000) + [U] + _msg(2, 300) + [A, T]
+    _serve(o, p1, reply=_msg(3, 40))
+    compact_only()
+    for i in range(12):                                  # other conversations push p1's chain into host RAM
+        _age(o, 60.0)
+        _serve(o, [1] + _msg(100 + i, 2500) + [U] + _msg(200 + i, 300) + [A, T], reply=_msg(300 + i, 20))
+    assert any(list(ids[:20]) == p1[:20] for e in o.host_tier.entries for ids, _m in e["points"])
+    compact_only()
+    hits = o.prefix_counters["host_hits"]
+    p2 = p1 + _msg(4, 300) + [U] + _msg(5, 200) + [A, T]
+    s = SimpleNamespace(prompt=list(p2), count=4, draft=True, vision=None)
+    o.prepare_prompt(s, np.asarray(p2, dtype=np.int64))
+    prepared = s.prompt_hash
+    assert type(prepared) is PromptHash and type(prepared.ids) is array
+    o.place(s, o._cap(len(p2) + 4), True)
+    assert s.prompt_ids is prepared.ids and s.cached > 9000
+    assert o.prefix_counters["host_hits"] == hits + 1 and o.prefix_index.collisions == 0
+    o.filling.append(s)
+    start = s.pos
+    while start < len(p2):
+        o.keep_before(s, start)
+        start = chunk_end(s.bounds, start, len(p2))
+    o.filling.remove(s)
+    o.keep_end(s, _Head())
+    s.out, s.error, s.owed, s.fed = _msg(6, 30), None, [], len(p2) + 29
+    o.keep_reply(s)
+    o.retire_slot(s)
+    compact_only()
+    assert any(len(k[0]) == len(p2) + 29 and list(k[0]) == p2 + s.out[:29] for k in o.kept)   # the reply end
+    assert _serve(o, p2 + s.out + [U, 9, A, T])[0] >= len(p2) + 29                         # served from it

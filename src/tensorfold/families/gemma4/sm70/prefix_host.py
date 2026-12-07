@@ -275,7 +275,7 @@ class HostTier:
         if first is not None:
             xid, self.next_id = self.next_id, self.next_id + 1
             extent = {"xid": xid, "parent": base, "first": first, "end": rows, "start": start, "blocks": xk,
-                      "depth": 1 if base is None else base["depth"] + 1, "refs": 1, "alive": True, "ids": list(ids)}
+                      "depth": 1 if base is None else base["depth"] + 1, "refs": 1, "alive": True, "ids": ids}
             self.extents += 1
         hid, self.next_id = self.next_id, self.next_id + 1
         gone, self._gone = self._gone, []

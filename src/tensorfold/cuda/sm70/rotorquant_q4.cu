@@ -1,16 +1,13 @@
 // Current-stream, allocation-free packed Q4 codec for TensorFold's SM70 policy.
-#include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAException.h>
+#include <cuda_runtime.h>
 #include <cuda_fp16.h>
-#include <optional>
 #include <algorithm>
+#include <cstdint>
 #include <type_traits>
 #include "rotorquant_q4.cuh"
+#include "rotorquant_q4_launch.h"
 
 namespace {
-using T = at::Tensor;
-using O = std::optional<T>;
 
 __device__ void latch(int* status, int errors, int layer) {
     if (status && errors) {
@@ -200,43 +197,38 @@ __global__ void decode_kernel(const uint8_t* codes, const float* scales, Output*
 }
 
 template<class Input, int CODEC, bool TRAP_ON_ERROR>
-void launch_encode(const T& x, T& codes, T& scales, const O& position, const O& status,
-                   const O& valid, int rows, int error, int layer, cudaStream_t stream) {
-    const int64_t blocks = int64_t(rows) * x.size(1) * (x.size(2) / 128);
+void launch_encode(const Input* x, uint8_t* codes, float* scales, const void* position, bool position64, int* status,
+                   const int* valid, int rows, int heads, int dim, int64_t source_stride, int64_t capacity, int error,
+                   int layer, cudaStream_t stream) {
+    const int64_t blocks = int64_t(rows) * heads * (dim / 128);
     // Just the device control is checked for an empty fatal-mode launch.
     if (!blocks && !(TRAP_ON_ERROR && valid)) return;
     encode_kernel<Input, CODEC, TRAP_ON_ERROR><<<int(std::max<int64_t>(blocks, 1)), 128, 0, stream>>>(
-        static_cast<const Input*>(x.data_ptr()), codes.data_ptr<uint8_t>(), scales.data_ptr<float>(),
-        position ? position->data_ptr() : nullptr, position && position->scalar_type() == at::kLong,
-        status ? status->data_ptr<int>() : nullptr, valid ? valid->data_ptr<int>() : nullptr,
-        rows, x.size(1), x.size(2), x.stride(0), codes.size(0), error, layer);
+        x, codes, scales, position, position64, status, valid, rows, heads, dim, source_stride, capacity, error,
+        layer);
 }
 
 template<class Input, class Output, int CODEC, bool TRAP_ON_ERROR>
-void launch_rotate(const T& x, T& out, const O& status, const O& valid,
-                   int rows, bool inverse, int error, int layer, cudaStream_t stream) {
-    const int64_t blocks = int64_t(rows) * x.size(1) * (x.size(2) / 128);
+void launch_rotate(const Input* x, Output* out, int* status, const int* valid, int rows, int heads, int dim,
+                   int64_t source_stride, bool inverse, int error, int layer, cudaStream_t stream) {
+    const int64_t blocks = int64_t(rows) * heads * (dim / 128);
     if (!blocks && !(TRAP_ON_ERROR && valid)) return;
     const auto invoke = [&](auto direction) {
         rotate_kernel<Input, Output, CODEC, decltype(direction)::value, TRAP_ON_ERROR>
             <<<int(std::max<int64_t>(blocks, 1)), 128, 0, stream>>>(
-            static_cast<const Input*>(x.data_ptr()), static_cast<Output*>(out.data_ptr()),
-            status ? status->data_ptr<int>() : nullptr, valid ? valid->data_ptr<int>() : nullptr,
-            rows, x.size(1), x.size(2), x.stride(0), error, layer);
+            x, out, status, valid, rows, heads, dim, source_stride, error, layer);
     };
     if (inverse) invoke(std::true_type{}); else invoke(std::false_type{});
 }
 
 template<class Output, int CODEC>
-void launch_decode(const T& codes, const T& scales, T& out, const O& status, const O& valid,
-                   int rows, bool inverse, int error, int layer, cudaStream_t stream) {
-    const int64_t blocks = int64_t(rows) * out.size(1) * (out.size(2) / 128);
+void launch_decode(const uint8_t* codes, const float* scales, Output* out, int* status, const int* valid, int rows,
+                   int heads, int dim, bool inverse, int error, int layer, cudaStream_t stream) {
+    const int64_t blocks = int64_t(rows) * heads * (dim / 128);
     if (!blocks) return;
     const auto invoke = [&](auto direction) {
         decode_kernel<Output, CODEC, decltype(direction)::value><<<int(blocks), 128, 0, stream>>>(
-            codes.data_ptr<uint8_t>(), scales.data_ptr<float>(), static_cast<Output*>(out.data_ptr()),
-            status ? status->data_ptr<int>() : nullptr, valid ? valid->data_ptr<int>() : nullptr,
-            rows, out.size(1), out.size(2), error, layer);
+            codes, scales, out, status, valid, rows, heads, dim, error, layer);
     };
     if (inverse) invoke(std::true_type{}); else invoke(std::false_type{});
 }
@@ -272,99 +264,109 @@ __global__ void copy_kernel(const uint8_t* source, uint8_t* target, const void* 
 }
 }  // namespace
 
-void sm70_rq4_encode_cuda(const T& x, T& codes, T& scales, const O& position, const O& status,
-                          const O& valid, int codec, int rows, int error, int layer, bool trap_on_error) {
-    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+cudaError_t tf_rq4_launch::encode(bool half_input, int codec, bool trap_on_error, const void* x, uint8_t* codes,
+                                  float* scales, const void* position, bool position64, int* status,
+                                  const int* valid, int rows, int heads, int dim, int64_t source_stride,
+                                  int64_t capacity, int error, int layer, cudaStream_t stream) {
     const auto invoke = [&](auto trap) {
         dispatch_codec(codec, [&](auto selected) {
             constexpr int format = decltype(selected)::value;
             constexpr bool fatal = decltype(trap)::value;
-            if (x.scalar_type() == at::kHalf)
-                launch_encode<__half, format, fatal>(x, codes, scales, position, status, valid, rows, error, layer, stream);
-            else launch_encode<float, format, fatal>(x, codes, scales, position, status, valid, rows, error, layer, stream);
+            if (half_input)
+                launch_encode<__half, format, fatal>(static_cast<const __half*>(x), codes, scales, position,
+                                                     position64, status, valid, rows, heads, dim, source_stride,
+                                                     capacity, error, layer, stream);
+            else launch_encode<float, format, fatal>(static_cast<const float*>(x), codes, scales, position,
+                                                     position64, status, valid, rows, heads, dim, source_stride,
+                                                     capacity, error, layer, stream);
         });
     };
     if (trap_on_error) invoke(std::true_type{}); else invoke(std::false_type{});
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return cudaGetLastError();
 }
 
-void sm70_rq4_pack_h64_cuda(const T& x, const T& valid, T& out, T& status, int layer,
-                            T* ring, const T* positions, const T* slots) {
-    if (!x.size(0)) return;
-    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
-    const int blocks = int(x.size(0) * 4);
+cudaError_t tf_rq4_launch::pack_h64(bool half_input, const void* x, const bool* valid, uint8_t* out, int* status,
+                                    int64_t source_row, int64_t source_col, int64_t valid_stride, int layer,
+                                    uint8_t* ring, const int64_t* positions, const int* slots, int scratch,
+                                    int blocks, cudaStream_t stream) {
     const auto launch = [&](auto input) {
         using Value = std::remove_const_t<std::remove_pointer_t<decltype(input)>>;
         if (ring) {
-            pack_h64_kernel<Value, true><<<blocks, 128, 0, stream>>>(input, valid.data_ptr<bool>(), out.data_ptr<uint8_t>(),
-                status.data_ptr<int>(), x.stride(0), x.stride(1), valid.stride(0), layer,
-                ring->data_ptr<uint8_t>(), positions->data_ptr<int64_t>(), slots->data_ptr<int>(), int(ring->size(0) - 1));
+            pack_h64_kernel<Value, true><<<blocks, 128, 0, stream>>>(input, valid, out, status, source_row,
+                source_col, valid_stride, layer, ring, positions, slots, scratch);
         } else {
-            pack_h64_kernel<Value, false><<<blocks, 128, 0, stream>>>(input, valid.data_ptr<bool>(), out.data_ptr<uint8_t>(),
-                status.data_ptr<int>(), x.stride(0), x.stride(1), valid.stride(0), layer, nullptr, nullptr, nullptr, 0);
+            pack_h64_kernel<Value, false><<<blocks, 128, 0, stream>>>(input, valid, out, status, source_row,
+                source_col, valid_stride, layer, nullptr, nullptr, nullptr, 0);
         }
     };
-    if (x.scalar_type() == at::kHalf) launch(static_cast<const __half*>(x.data_ptr()));
-    else launch(static_cast<const float*>(x.data_ptr()));
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    if (half_input) launch(static_cast<const __half*>(x));
+    else launch(static_cast<const float*>(x));
+    return cudaGetLastError();
 }
 
-void sm70_rq4_rotate_cuda(const T& x, T& out, const O& status, const O& valid,
-                          int codec, int rows, bool inverse, int error, int layer, bool trap_on_error) {
-    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+cudaError_t tf_rq4_launch::rotate(bool half_input, bool half_output, int codec, bool trap_on_error, const void* x,
+                                  void* out, int* status, const int* valid, int rows, int heads, int dim,
+                                  int64_t source_stride, bool inverse, int error, int layer, cudaStream_t stream) {
     const auto invoke = [&](auto trap) {
         dispatch_codec(codec, [&](auto selected) {
             constexpr int format = decltype(selected)::value;
             constexpr bool fatal = decltype(trap)::value;
-            if (x.scalar_type() == at::kHalf) {
-                if (out.scalar_type() == at::kHalf)
-                    launch_rotate<__half, __half, format, fatal>(x, out, status, valid, rows, inverse, error, layer, stream);
-                else launch_rotate<__half, float, format, fatal>(x, out, status, valid, rows, inverse, error, layer, stream);
-            } else if (out.scalar_type() == at::kHalf)
-                launch_rotate<float, __half, format, fatal>(x, out, status, valid, rows, inverse, error, layer, stream);
-            else launch_rotate<float, float, format, fatal>(x, out, status, valid, rows, inverse, error, layer, stream);
+            const auto* hx = static_cast<const __half*>(x);
+            const auto* fx = static_cast<const float*>(x);
+            auto* ho = static_cast<__half*>(out);
+            auto* fo = static_cast<float*>(out);
+            if (half_input) {
+                if (half_output)
+                    launch_rotate<__half, __half, format, fatal>(hx, ho, status, valid, rows, heads, dim,
+                                                                 source_stride, inverse, error, layer, stream);
+                else launch_rotate<__half, float, format, fatal>(hx, fo, status, valid, rows, heads, dim,
+                                                                 source_stride, inverse, error, layer, stream);
+            } else if (half_output)
+                launch_rotate<float, __half, format, fatal>(fx, ho, status, valid, rows, heads, dim, source_stride,
+                                                            inverse, error, layer, stream);
+            else launch_rotate<float, float, format, fatal>(fx, fo, status, valid, rows, heads, dim, source_stride,
+                                                            inverse, error, layer, stream);
         });
     };
     if (trap_on_error) invoke(std::true_type{}); else invoke(std::false_type{});
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return cudaGetLastError();
 }
 
-void sm70_rq4_rotate_h64_cuda(const T& x, const T& valid, T& out, T& status, bool inverse, int layer) {
-    if (!x.size(0)) return;
-    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
-    const int blocks = int(x.size(0) * x.size(1) * (x.size(2) / 128));
+cudaError_t tf_rq4_launch::rotate_h64(bool half_values, const void* x, const bool* valid, void* out, int* status,
+                                      int blocks, int heads, int dim, int64_t source_row, int64_t source_head,
+                                      int64_t source_col, int64_t valid_stride, bool inverse, int layer,
+                                      cudaStream_t stream) {
     const auto typed = [&](auto output) {
         using Value = std::remove_pointer_t<decltype(output)>;
         const auto launch = [&](auto direction) {
             rotate_h64_kernel<Value, decltype(direction)::value><<<blocks, 128, 0, stream>>>(
-                static_cast<const Value*>(x.data_ptr()), valid.data_ptr<bool>(), output, status.data_ptr<int>(),
-                x.size(1), x.size(2), x.stride(0), x.stride(1), x.stride(2), valid.stride(0), layer);
+                static_cast<const Value*>(x), valid, output, status, heads, dim, source_row, source_head,
+                source_col, valid_stride, layer);
         };
         if (inverse) launch(std::true_type{}); else launch(std::false_type{});
     };
-    if (x.scalar_type() == at::kHalf) typed(static_cast<__half*>(out.data_ptr()));
-    else typed(out.data_ptr<float>());
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    if (half_values) typed(static_cast<__half*>(out));
+    else typed(static_cast<float*>(out));
+    return cudaGetLastError();
 }
 
-void sm70_rq4_decode_cuda(const T& codes, const T& scales, T& out, const O& status, const O& valid,
-                          int codec, int rows, bool inverse, int error, int layer) {
-    const auto stream = at::cuda::getCurrentCUDAStream(out.get_device());
+cudaError_t tf_rq4_launch::decode(bool half_output, int codec, const uint8_t* codes, const float* scales, void* out,
+                                  int* status, const int* valid, int rows, int heads, int dim, bool inverse,
+                                  int error, int layer, cudaStream_t stream) {
     dispatch_codec(codec, [&](auto selected) {
-        if (out.scalar_type() == at::kHalf)
-            launch_decode<__half, decltype(selected)::value>(codes, scales, out, status, valid, rows, inverse, error, layer, stream);
-        else launch_decode<float, decltype(selected)::value>(codes, scales, out, status, valid, rows, inverse, error, layer, stream);
+        if (half_output)
+            launch_decode<__half, decltype(selected)::value>(codes, scales, static_cast<__half*>(out), status, valid,
+                                                             rows, heads, dim, inverse, error, layer, stream);
+        else launch_decode<float, decltype(selected)::value>(codes, scales, static_cast<float*>(out), status, valid,
+                                                             rows, heads, dim, inverse, error, layer, stream);
     });
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return cudaGetLastError();
 }
 
-void sm70_rq4_copy_cuda(const T& x, T& target, const O& position, const O& status, const O& valid, int layer) {
-    if (!x.size(0)) return;
-    const int64_t row_bytes = target.numel() / std::max<int64_t>(target.size(0), 1) * target.element_size();
-    copy_kernel<<<int(x.size(0)), 256, 0, at::cuda::getCurrentCUDAStream(x.get_device())>>>(
-        static_cast<const uint8_t*>(x.data_ptr()), static_cast<uint8_t*>(target.data_ptr()),
-        position ? position->data_ptr() : nullptr, position && position->scalar_type() == at::kLong,
-        status ? status->data_ptr<int>() : nullptr, valid ? valid->data_ptr<int>() : nullptr,
-        x.size(0), target.size(0), x.stride(0) * x.element_size(), row_bytes, layer);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+cudaError_t tf_rq4_launch::copy(const uint8_t* x, uint8_t* target, const void* position, bool position64,
+                                int* status, const int* valid, int rows, int64_t capacity, int64_t source_stride,
+                                int64_t row_bytes, int layer, cudaStream_t stream) {
+    copy_kernel<<<rows, 256, 0, stream>>>(x, target, position, position64, status, valid, rows, capacity,
+                                          source_stride, row_bytes, layer);
+    return cudaGetLastError();
 }

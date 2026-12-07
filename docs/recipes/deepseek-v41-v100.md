@@ -927,9 +927,11 @@ host copy; no second 103 GiB copy) and registers it on a thread while the weight
 buffers; the host tier's chunks pin after the warm-up and any KV image restore; the decode graphs take about 9 s. Each rank prints one
 `startup (...)` line with every phase's start, wall time, CPU time and storage reads; rank 0's line ends with the
 `decoder` phase (its prefix owner loading a restored host tier's entries), which runs after the "loaded in" line. A
-first start that has to JIT-build the native extensions builds all six at once (about 210 s of compilation, measured
-on the CPU, against 713 s one after another); the small all-gather builds from a content-addressed source copy, so a
-new image with unchanged sources reuses its build. The model file must not be rewritten in place while a server runs: its pages are the
+first start that has to JIT-build the native extensions builds all six at once: about 57 s (175 s one after another;
+2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the kernel `.cu`
+files stopped including the Torch headers (their tensor checks and bindings are host `.cpp` files); the slowest
+remaining step is the DeepSeek decode-MoE kernels (53 s). Every extension builds from a content-addressed source copy,
+so a new image with unchanged sources reuses its build. The model file must not be rewritten in place while a server runs: its pages are the
 registered Engram table.
 
 `tools/launch_cuda_tp.py` starts each rank through `python -m tensorfold.cuda.numa_memory -- …`, which resolves the

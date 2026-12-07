@@ -1017,3 +1017,27 @@ def test_gc_pauses_are_timed_by_generation_logged_when_slow_and_scraped(tmp_path
     finally:
         live.close()
     assert live._callback not in gc.callbacks
+    follower = GcPauses(clock=lambda: now[0], log=logged.append, label="rank 3 ")   # a follower's own log line
+    follower._callback("start", {"generation": 1})
+    now[0] += 0.5
+    follower._callback("stop", {"generation": 1, "collected": 2, "uncollectable": 0})
+    assert logged[-1] == "[tensorfold] rank 3 GC pause 0.500 s: generation 1, collected 2, uncollectable 0"
+
+
+def test_startup_freeze_moves_the_startup_heap_out_of_later_collections():
+    """``freeze_startup`` (every serving rank, after startup): startup's survivors go to the permanent generation
+    (``/stats`` ``gc.frozen_objects``), so a later full collection no longer walks them."""
+    import gc
+
+    from tensorfold.server.gc_pauses import GcPauses, freeze_startup
+
+    held = [[i] for i in range(50_000)]                      # startup state that lives until exit
+    try:
+        freeze_startup()
+        frozen = gc.get_freeze_count()
+        assert frozen >= len(held) and GcPauses().record()["frozen_objects"] == frozen
+        gc.collect()
+        assert gc.get_freeze_count() == frozen               # a collection leaves the frozen generation alone
+    finally:
+        gc.unfreeze()
+    assert GcPauses().record()["frozen_objects"] == 0

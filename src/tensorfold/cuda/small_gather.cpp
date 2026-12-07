@@ -1,0 +1,447 @@
+// The small all-gather / all-reduce communicator (pybind module): mailbox allocation, CUDA IPC mapping, route
+// validation and stream joins around the kernels of small_gather.cu (protocol, ordering and progress argument in its
+// header comment), launched through small_gather_launch.h.
+#include <torch/extension.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#include "small_gather_launch.h"
+
+namespace {
+
+using namespace tensorfold::small_gather;
+
+
+void check(cudaError_t status, const char* what) {
+  TORCH_CHECK(status == cudaSuccess, "small all-gather ", what, ": ", cudaGetErrorString(status));
+}
+
+class SmallGather {
+ public:
+  SmallGather(int64_t rank, int64_t world, int64_t capacity_bytes) {
+    TORCH_CHECK(world >= 2 && world <= kMaxWorld && rank >= 0 && rank < world, "small all-gather requires 2..8 ranks");
+    TORCH_CHECK(capacity_bytes > 0 && capacity_bytes % 8 == 0 && capacity_bytes <= kMaxCapacityBytes,
+                "small all-gather capacity must be a positive multiple of 8 bytes up to ", kMaxCapacityBytes);
+    rank_ = int(rank);
+    world_ = int(world);
+    capacity_lines_ = capacity_bytes / 8;
+    for (auto& peer : mailbox_) peer = nullptr;
+    try {
+      allocate();
+    } catch (...) {
+      try {
+        release();
+      } catch (...) {
+      }
+      throw;  // The allocation failure is primary.
+    }
+    mailbox_[rank_] = reinterpret_cast<uint4*>(own_);
+  }
+
+  void allocate() {
+    check(cudaGetDevice(&device_), "device query");
+    mailbox_bytes_ = size_t(2) * world_ * capacity_lines_ * sizeof(uint4);
+    check(cudaMalloc(&own_, mailbox_bytes_), "mailbox allocation");
+    check(cudaMalloc(&state_, 2 * sizeof(uint32_t)), "state allocation");
+    check(cudaHostAlloc(&abort_host_, sizeof(int), cudaHostAllocMapped), "abort flag allocation");
+    *abort_host_ = 0;
+    check(cudaHostGetDevicePointer(reinterpret_cast<void**>(&abort_device_), abort_host_, 0), "abort flag mapping");
+    check(cudaMemset(own_, 0, mailbox_bytes_), "mailbox clear");
+    check(cudaMemset(state_, 0, 2 * sizeof(uint32_t)), "state clear");
+    check(cudaEventCreateWithFlags(&tail_, cudaEventDisableTiming), "event creation");
+    check(cudaDeviceSynchronize(), "initial clear");  // Zeroed before the handle can be published.
+    int per_sm = 0, sms = 0;
+    check(occupancy(Kernel::kGather, &per_sm), "occupancy");
+    check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_), "SM count");
+    // At most half the device's resident blocks per launch (header: two
+    // communicators stay co-resident). At the 256 KiB ceiling a row needs 128
+    // blocks; fewer only loop more lines per thread.
+    row_blocks_ = std::max(1, per_sm * sms / (2 * world_));
+    check(occupancy(Kernel::kAllreduce, &per_sm), "occupancy");
+    reduce_row_blocks_ = std::max(1, per_sm * sms / (2 * (world_ + 2)));
+  }
+  ~SmallGather() {
+    try {
+      release();  // The Python owner calls release() explicitly and reports its failure.
+    } catch (...) {
+    }
+  }
+
+  py::bytes handle() const {
+    cudaIpcMemHandle_t value;
+    check(cudaIpcGetMemHandle(&value, own_), "IPC export");
+    return py::bytes(reinterpret_cast<const char*>(&value), sizeof(value));
+  }
+
+  std::string pci_bus_id() const {
+    char text[64] = {0};
+    check(cudaDeviceGetPCIBusId(text, sizeof(text), device_), "PCI bus query");
+    return text;
+  }
+
+  // handles[r] for every destination this rank writes; forward[k * world + s] relays
+  // lines of source s whose index % kSplit == k.
+  // incoming: sources whose own lines this rank receives directly (row order only).
+  void connect(const std::vector<py::bytes>& handles, int64_t direct, int64_t incoming,
+               const std::vector<int64_t>& forward) {
+    TORCH_CHECK(!connected_ && int(handles.size()) == world_ && int(forward.size()) == kSplit * world_,
+                "small all-gather connects once with one handle and route per rank");
+    const uint32_t all = (1u << world_) - 1u, self = 1u << rank_;
+    uint32_t targets = uint32_t(direct);
+    TORCH_CHECK(direct >= 0 && (targets & ~all) == 0 && (targets & self) == 0, "invalid direct route");
+    for (int k = 0; k < kSplit; ++k) {
+      for (int source = 0; source < world_; ++source) {
+        const int64_t raw = forward[k * world_ + source];
+        const uint32_t out = uint32_t(raw);
+        TORCH_CHECK(raw >= 0 && (out & ~all) == 0 && (out & self) == 0 && (out >> source & 1u) == 0 &&
+                        (source != rank_ || out == 0),
+                    "invalid relay route");
+        forward_[k][source] = out;
+        targets |= out;
+      }
+    }
+    direct_ = uint32_t(direct);
+    int row = 0;
+    order_[row++] = rank_;
+    for (int pass = 0; pass < 2; ++pass)
+      for (int source = 0; source < world_; ++source)
+        if (source != rank_ && bool(incoming >> source & 1) == (pass == 0)) order_[row++] = source;
+    for (int peer = 0; peer < world_; ++peer) {
+      if (!(targets >> peer & 1u)) continue;
+      const std::string raw = handles[peer];
+      TORCH_CHECK(raw.size() == sizeof(cudaIpcMemHandle_t), "IPC handle size mismatch");
+      cudaIpcMemHandle_t value;
+      std::memcpy(&value, raw.data(), sizeof(value));
+      void* mapped = nullptr;
+      check(cudaIpcOpenMemHandle(&mapped, value, cudaIpcMemLazyEnablePeerAccess), "IPC open");
+      mailbox_[peer] = reinterpret_cast<uint4*>(mapped);
+      opened_.push_back(mapped);
+    }
+    connected_ = true;
+  }
+
+  void gather(int64_t send, int64_t recv, int64_t bytes, int64_t stream_value) {
+    TORCH_CHECK(connected_ && !released_, "small all-gather is not connected");
+    TORCH_CHECK(bytes > 0 && (bytes + 7) / 8 <= capacity_lines_, "small all-gather payload exceeds its capacity");
+    auto stream = reinterpret_cast<cudaStream_t>(stream_value);
+    const auto capture = join_stream(stream);
+    Params p{};
+    p.send = reinterpret_cast<const unsigned char*>(send);
+    p.recv = reinterpret_cast<unsigned char*>(recv);
+    p.bytes = bytes;
+    p.lines = (bytes + 7) / 8;
+    fill_base_params(p);
+    const long long blocks = std::min<long long>((p.lines + kThreads - 1) / kThreads, row_blocks_);
+    record_launch_tail(launch_gather(p, unsigned(blocks), unsigned(world_), stream), stream, capture);
+  }
+
+
+  // via[k * world + j]: relay of this rank's residue-k phase-1 lines to owner j (-1: NVLink neighbour or self);
+  // ordinal[s * world + j]: transit region of the pair (s, j) on its relays (-1: neighbours). Identical on
+  // every rank (computed from the gather routes); `regions` = transit regions per slot.
+  void connect_reduce(const std::vector<int64_t>& via, const std::vector<int64_t>& ordinal, int64_t regions) {
+    TORCH_CHECK(connected_ && !reduce_connected_ && int(via.size()) == kSplit * world_
+                    && int(ordinal.size()) == world_ * world_ && regions >= 0 && regions < world_,
+                "small all-reduce connects once after the gather with one route table per rank");
+    for (int k = 0; k < kSplit; ++k)
+      for (int j = 0; j < world_; ++j) {
+        const int64_t relay = via[k * world_ + j];
+        TORCH_CHECK(relay >= -1 && relay < world_ && relay != rank_ && (relay < 0 || mailbox_[relay] != nullptr)
+                        && (relay >= 0 || j == rank_ || mailbox_[j] != nullptr),
+                    "invalid all-reduce relay");
+        via_[k][j] = int(relay);
+      }
+    for (int a = 0; a < world_ * world_; ++a) {
+      TORCH_CHECK(ordinal[a] >= -1 && ordinal[a] < regions, "invalid all-reduce transit region");
+      ordinal_[a / world_][a % world_] = int(ordinal[a]);
+    }
+    regions_ = int(regions);
+    reduce_connected_ = true;
+  }
+
+  // Lines one slot needs for a [rows, dims] all-reduce (0 when the shape is outside this communicator).
+  long long reduce_lines(int64_t rows, int64_t dims) const {
+    if (!reduce_connected_ || rows <= 0 || dims <= 0 || dims % (4 * world_) != 0) return 0;
+    const long long lines = rows * (dims / world_) / 2;
+    const long long need = (1 + regions_) * lines + lines / 2;
+    return need <= capacity_lines_ ? need : 0;
+  }
+
+  // send: FP32 [rows, dims] partials; recv: FP16 [rows, dims] rank-ordered sums. Caller checked reduce_lines.
+  void allreduce(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value) {
+    TORCH_CHECK(connected_ && !released_ && reduce_lines(rows, dims) > 0, "small all-reduce shape is not admitted");
+    auto stream = reinterpret_cast<cudaStream_t>(stream_value);
+    const auto capture = join_stream(stream);
+    ReduceParams q{};
+    fill_base_params(q.base);
+    q.send = reinterpret_cast<const float*>(send);
+    q.recv = reinterpret_cast<__half*>(recv);
+    q.rows = int(rows);
+    q.dims = int(dims);
+    q.slice = int(dims / world_);
+    q.lines = rows * (dims / world_) / 2;
+    q.neighbours_max = regions_;
+    for (int k = 0; k < kSplit; ++k)
+      for (int j = 0; j < kMaxWorld; ++j) q.via[k][j] = j < world_ ? via_[k][j] : -1;
+    for (int a = 0; a < kMaxWorld; ++a)
+      for (int b = 0; b < kMaxWorld; ++b) {
+        q.ordinal[a][b] = a < world_ && b < world_ ? ordinal_[a][b] : -1;
+        q.far[a][b] = -1;
+      }
+    for (int a = 0; a < world_; ++a)
+      for (int b = 0; b < world_; ++b)
+        if (ordinal_[a][b] >= 0) q.far[a][ordinal_[a][b]] = b;
+    // The widest role: the transit relay scans world x regions x lines items (about a third its own).
+    const long long work = std::max<long long>(q.lines, (long long)world_ * regions_ * q.lines / 4);
+    const long long blocks = std::min<long long>((work + kThreads - 1) / kThreads, reduce_row_blocks_);
+    record_launch_tail(launch_allreduce(q, unsigned(blocks), unsigned(world_ + 2), stream), stream, capture);
+  }
+
+  // Bulk all-reduce mailbox for FP32 partials of up to `bytes` per rank (after connect_reduce). `wide`: phase-2
+  // slots hold FP32 sums (allreduce_bulk_f32) instead of FP16 (slot bytes s1 instead of s1 / 2). Returns
+  // this rank's IPC handle; connect_bulk maps every NVLink neighbour's (the only ranks this rank writes).
+  py::bytes open_bulk(int64_t bytes, bool wide) {
+    TORCH_CHECK(reduce_connected_ && bulk_own_ == nullptr && bytes > 0 && bytes % (16 * world_) == 0
+                    && bytes <= kMaxBulkBytes,
+                "bulk all-reduce opens once after connect_reduce with a positive capacity up to ", kMaxBulkBytes,
+                " bytes, a multiple of 16 x world");
+    bulk_s1_ = bytes / world_;
+    bulk_s2_ = wide ? bulk_s1_ : bulk_s1_ / 2;
+    bulk_wide_ = wide;
+    bulk_parity_bytes_ = (long long)world_ * (1 + regions_) * bulk_s1_ + (long long)world_ * bulk_s2_;
+    bulk_flags_ = 2 * bulk_parity_bytes_;
+    const size_t total = size_t(bulk_flags_) + size_t(2) * world_ * (2 + regions_) * kMaxBulkChunks * sizeof(uint32_t);
+    check(cudaMalloc(&bulk_own_, total), "bulk mailbox allocation");
+    check(cudaMemset(bulk_own_, 0, total), "bulk mailbox clear");
+    check(cudaDeviceSynchronize(), "bulk mailbox clear");  // Zeroed before the handle is published.
+    bulk_box_[rank_] = reinterpret_cast<unsigned char*>(bulk_own_);
+    cudaIpcMemHandle_t value;
+    check(cudaIpcGetMemHandle(&value, bulk_own_), "bulk IPC export");
+    return py::bytes(reinterpret_cast<const char*>(&value), sizeof(value));
+  }
+
+  void connect_bulk(const std::vector<py::bytes>& handles) {
+    TORCH_CHECK(bulk_own_ != nullptr && !bulk_connected_ && int(handles.size()) == world_,
+                "bulk all-reduce connects once after open_bulk with one handle per rank");
+    for (int peer = 0; peer < world_; ++peer) {
+      if (peer == rank_ || mailbox_[peer] == nullptr) continue;  // the ranks this rank writes
+      const std::string raw = handles[peer];
+      TORCH_CHECK(raw.size() == sizeof(cudaIpcMemHandle_t), "IPC handle size mismatch");
+      cudaIpcMemHandle_t value;
+      std::memcpy(&value, raw.data(), sizeof(value));
+      void* mapped = nullptr;
+      check(cudaIpcOpenMemHandle(&mapped, value, cudaIpcMemLazyEnablePeerAccess), "bulk IPC open");
+      bulk_box_[peer] = reinterpret_cast<unsigned char*>(mapped);
+      opened_.push_back(mapped);
+    }
+    int per_sm = 0, sms = 0;
+    check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_), "SM count");
+    check(occupancy(Kernel::kBulk, &per_sm), "occupancy");
+    bulk_row_blocks_[0] = std::max(1, per_sm * sms / (2 * (world_ + 2)));
+    check(occupancy(Kernel::kBulkF32, &per_sm), "occupancy");
+    bulk_row_blocks_[1] = std::max(1, per_sm * sms / (2 * (world_ + 2)));
+    bulk_connected_ = true;
+  }
+
+  // Rows per chunk for a [rows, dims] bulk all-reduce (FP32 output: `f32`), or 0 when the shape is outside its
+  // mailbox (FP32 output needs a wide one).
+  int64_t bulk_chunk_rows(int64_t rows, int64_t dims, bool f32) const {
+    if (!bulk_connected_ || (f32 && !bulk_wide_) || rows <= 0 || dims <= 0 || dims % (8 * world_) != 0) return 0;
+    const long long slice_bytes = dims / world_ * 4;
+    if (rows * slice_bytes > bulk_s1_) return 0;
+    return (rows + kMaxBulkChunks - 1) / kMaxBulkChunks;
+  }
+
+  // send: FP32 [rows, dims] partials (16-byte aligned); recv: FP16 [rows, dims] rank-ordered sums (8-byte aligned).
+  void allreduce_bulk(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value) {
+    launch_bulk<__half>(send, recv, rows, dims, stream_value);
+  }
+
+  // send: FP32 [rows, dims] partials; recv: FP32 [rows, dims] rank-ordered sums (both 16-byte aligned; wide mailbox).
+  void allreduce_bulk_f32(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value) {
+    launch_bulk<float>(send, recv, rows, dims, stream_value);
+  }
+
+  template <typename Out>
+  void launch_bulk(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value) {
+    constexpr bool f32 = std::is_same<Out, float>::value;
+    const int64_t chunk_rows = bulk_chunk_rows(rows, dims, f32);
+    TORCH_CHECK(connected_ && !released_ && chunk_rows > 0 && send % 16 == 0 && recv % int64_t(sizeof(Out) * 4) == 0,
+                "bulk all-reduce shape or alignment is not admitted");
+    auto stream = reinterpret_cast<cudaStream_t>(stream_value);
+    const auto capture = join_stream(stream);
+    BulkParams q{};
+    q.send = reinterpret_cast<const float*>(send);
+    q.recv = reinterpret_cast<__half*>(recv);
+    for (int r = 0; r < kMaxWorld; ++r) q.box[r] = bulk_box_[r];
+    q.state = state_;
+    q.abort = abort_device_;
+    q.s1 = bulk_s1_;
+    q.s2 = bulk_s2_;
+    q.parity_bytes = bulk_parity_bytes_;
+    q.flags = bulk_flags_;
+    q.rows = int(rows);
+    q.dims = int(dims);
+    q.slice = int(dims / world_);
+    q.chunk_rows = int(chunk_rows);
+    q.chunks = int((rows + chunk_rows - 1) / chunk_rows);
+    q.regions = regions_;
+    q.rank = rank_;
+    q.world = world_;
+    q.direct = direct_;
+    for (int k = 0; k < kSplit; ++k)
+      for (int j = 0; j < kMaxWorld; ++j) {
+        q.forward[k][j] = forward_[k][j];
+        q.via[k][j] = j < world_ ? via_[k][j] : -1;
+      }
+    for (int a = 0; a < kMaxWorld; ++a)
+      for (int b = 0; b < kMaxWorld; ++b) {
+        q.ordinal[a][b] = a < world_ && b < world_ ? ordinal_[a][b] : -1;
+        q.far[a][b] = -1;
+      }
+    for (int a = 0; a < world_; ++a)
+      for (int b = 0; b < world_; ++b)
+        if (ordinal_[a][b] >= 0) q.far[a][ordinal_[a][b]] = b;
+    for (int r = 0; r < kMaxWorld; ++r) q.order[r] = order_[r];
+    const long long units = (long long)(world_ - 1) * q.chunks;
+    const long long blocks = std::min<long long>(units, bulk_row_blocks_[f32]);
+    const cudaError_t launched =
+        tensorfold::small_gather::launch_bulk(q, f32, unsigned(blocks), unsigned(world_ + 2), stream);
+    record_launch_tail(launched, stream, capture);
+  }
+
+  // Test-only: start the generation sequence after `last` (every rank seeds the
+  // same value) so wrap handling is exercised. Only before the first gather.
+  void seed_generation(int64_t last) {
+    TORCH_CHECK(!has_tail_ && !released_ && last >= 0 && last <= 0xFFFFFFFFll,
+                "small all-gather generation is seeded once before any gather");
+    const uint32_t value = uint32_t(last);
+    check(cudaMemcpy(state_, &value, sizeof(value), cudaMemcpyHostToDevice), "generation seed");
+  }
+
+  // Ends spinning kernels; their outputs are undefined. Teardown only.
+  void abort() {
+    if (abort_host_ != nullptr) *reinterpret_cast<volatile int*>(abort_host_) = 1;
+    aborted_ = true;
+  }
+
+  // Callers fence the device first, so no local kernel uses any mapping. In an
+  // ordinary close every rank issued the same calls, so every write into this
+  // mailbox was consumed by a completed local call and no peer still writes it.
+  // After abort() peers may still be inside (or not yet past) a gather that
+  // writes this mailbox through their IPC mapping. The CUDA documentation does
+  // not define freeing an allocation that another process still has mapped, so
+  // an aborted communicator deliberately retains its own mailbox (bounded:
+  // 4 * world * capacity bytes per aborted communicator) until process exit.
+  void release() {
+    if (released_) return;
+    released_ = true;
+    cudaError_t first = cudaSuccess;
+    auto keep = [&](cudaError_t status) { if (first == cudaSuccess && status != cudaSuccess) first = status; };
+    for (void* mapped : opened_) keep(cudaIpcCloseMemHandle(mapped));
+    opened_.clear();
+    if (tail_ != nullptr) keep(cudaEventDestroy(tail_));
+    if (own_ != nullptr && !aborted_) keep(cudaFree(own_));  // Retained after abort (above).
+    if (bulk_own_ != nullptr && !aborted_) keep(cudaFree(bulk_own_));
+    if (state_ != nullptr) keep(cudaFree(state_));
+    if (abort_host_ != nullptr) keep(cudaFreeHost(abort_host_));
+    tail_ = nullptr;
+    own_ = nullptr;
+    bulk_own_ = nullptr;
+    state_ = nullptr;
+    abort_host_ = nullptr;
+    check(first, "release");
+  }
+
+ private:
+  unsigned long long join_stream(cudaStream_t stream) {
+    cudaStreamCaptureStatus status;
+    unsigned long long capture = 0;
+    check(cudaStreamGetCaptureInfo(stream, &status, &capture), "capture query");
+    if (status != cudaStreamCaptureStatusActive) capture = 0;
+    // Join only within the same capture or between uncaptured streams.
+    if (has_tail_ && tail_stream_ != stream && tail_capture_ == capture)
+      check(cudaStreamWaitEvent(stream, tail_, 0), "stream join");
+    return capture;
+  }
+
+  // launched: the launcher's cudaGetLastError() right after its launch.
+  void record_launch_tail(cudaError_t launched, cudaStream_t stream, unsigned long long capture) {
+    check(launched, "launch");
+    check(cudaEventRecord(tail_, stream), "stream tail");
+    has_tail_ = true;
+    tail_stream_ = stream;
+    tail_capture_ = capture;
+  }
+
+  void fill_base_params(Params& p) const {
+    p.capacity = capacity_lines_;
+    for (int r = 0; r < kMaxWorld; ++r) p.mailbox[r] = mailbox_[r];
+    p.state = state_;
+    p.abort = abort_device_;
+    for (int k = 0; k < kSplit; ++k)
+      for (int r = 0; r < kMaxWorld; ++r) p.forward[k][r] = forward_[k][r];
+    p.direct = direct_;
+    p.rank = rank_;
+    p.world = world_;
+    for (int r = 0; r < kMaxWorld; ++r) p.order[r] = order_[r];
+  }
+
+  int rank_ = 0, world_ = 0, device_ = 0;
+  long long capacity_lines_ = 0;
+  size_t mailbox_bytes_ = 0;
+  void* own_ = nullptr;
+  uint32_t* state_ = nullptr;
+  int* abort_host_ = nullptr;
+  int* abort_device_ = nullptr;
+  uint4* mailbox_[kMaxWorld];
+  uint32_t forward_[kSplit][kMaxWorld] = {};
+  uint32_t direct_ = 0;
+  int order_[kMaxWorld] = {};
+  long long row_blocks_ = 1, reduce_row_blocks_ = 1;
+  int via_[kSplit][kMaxWorld] = {};
+  int ordinal_[kMaxWorld][kMaxWorld] = {};
+  int regions_ = 0;
+  bool reduce_connected_ = false;
+  void* bulk_own_ = nullptr;
+  unsigned char* bulk_box_[kMaxWorld] = {};
+  long long bulk_s1_ = 0, bulk_s2_ = 0, bulk_parity_bytes_ = 0, bulk_flags_ = 0;
+  long long bulk_row_blocks_[2] = {1, 1};  // per output type: FP16, FP32
+  bool bulk_connected_ = false, bulk_wide_ = false;
+  std::vector<void*> opened_;
+  cudaEvent_t tail_ = nullptr;
+  cudaStream_t tail_stream_ = nullptr;
+  unsigned long long tail_capture_ = 0;
+  bool has_tail_ = false, connected_ = false, released_ = false, aborted_ = false;
+};
+
+}  // namespace
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  py::class_<SmallGather>(m, "SmallGather")
+      .def(py::init<int64_t, int64_t, int64_t>())
+      .def("handle", &SmallGather::handle)
+      .def("pci_bus_id", &SmallGather::pci_bus_id)
+      .def_property_readonly_static("split", [](py::object) { return kSplit; })
+      .def("connect", &SmallGather::connect)
+      .def("gather", &SmallGather::gather)
+      .def("connect_reduce", &SmallGather::connect_reduce)
+      .def("reduce_lines", &SmallGather::reduce_lines)
+      .def("allreduce", &SmallGather::allreduce)
+      .def("open_bulk", &SmallGather::open_bulk, py::arg("bytes"), py::arg("wide") = false)
+      .def("connect_bulk", &SmallGather::connect_bulk)
+      .def("bulk_chunk_rows", &SmallGather::bulk_chunk_rows, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
+      .def("allreduce_bulk", &SmallGather::allreduce_bulk)
+      .def("allreduce_bulk_f32", &SmallGather::allreduce_bulk_f32)
+      .def_property_readonly_static("max_bulk", [](py::object) { return kMaxBulkBytes; })
+      .def("seed_generation", &SmallGather::seed_generation)
+      .def_property_readonly_static("max_capacity", [](py::object) { return kMaxCapacityBytes; })
+      .def("abort", &SmallGather::abort)
+      .def("release", &SmallGather::release);
+}

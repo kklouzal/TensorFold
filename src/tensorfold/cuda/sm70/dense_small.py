@@ -40,9 +40,10 @@ def extension():
         raise RuntimeError("small dense GEMM requires an SM70 device")
     root = Path(__file__).parent
     sources = [root / "dense_small_bindings.cpp", root / "dense_small.cu"]
+    headers = [root / "dense_small_launch.h"]
     digest = hashlib.sha256(repr(CUDA_FLAGS).encode())
-    update_source_digest(digest, sources)
-    staged = stage_sources(sources, headers=[], source_root=root.parent)
+    update_source_digest(digest, [*sources, *headers])
+    staged = stage_sources(sources, headers=headers, source_root=root.parent)
     return build.load("tf_sm70_dense_small_" + digest.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])
 

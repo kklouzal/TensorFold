@@ -33,6 +33,12 @@ later prompt extends (whole-block granularity: the point's block hash; the ``EVI
 remembered), counted once at the admission whose placement succeeds: within ``REUSE_WINDOW`` seconds
 (``evicted_reused``) and at any age (``evicted_extended``, by age band, with the tokens the placement did not resume).
 A restored host tier's points are keyed at startup (``prime``), not by the first admission's lookup.
+
+Token sequences. Every method takes lists, tuples or ``compact`` arrays (``array('i')``, int32) as token sequences,
+compared by value whatever their type. A long-lived holder keeps its sequences compact (DeepSeek-V4.1's kept points and
+host tier): an ``array`` is one buffer the cyclic garbage collector never walks, where a list of 600K tokens is 600K
+pointers that every collection reaching it visits (rank 0's 1.5-2.2 s full collections, 2026-12-07), and slicing or
+comparing it is a ``memcpy``/``memcmp`` (the index compares compact sequences through their int32 views).
 """
 
 from __future__ import annotations
@@ -60,11 +66,31 @@ _R = (np.random.default_rng(0x7F4A7C15).integers(0, 1 << 63, size=BLOCK, dtype=n
     np.uint64(1)
 
 
+if array("i").itemsize != 4:
+    raise ImportError("compact token sequences are C int arrays, which must be 32 bits here")
+
+
+def compact(tokens) -> array:
+    """``tokens`` as a compact sequence (``array('i')``; itself when it is one). OverflowError when a token does not
+    fit int32 (token ids are below 2^31: the engines validate them, image span ids included)."""
+    return tokens if type(tokens) is array and tokens.typecode == "i" else array("i", tokens)
+
+
+def _view(tokens):
+    """The int32 view of a compact sequence (no copy), else None."""
+    return np.frombuffer(tokens, dtype=np.int32) if type(tokens) is array and tokens.typecode == "i" else None
+
+
+def _int64(tokens) -> np.ndarray:
+    values = _view(tokens)
+    return values.astype(np.int64) if values is not None else np.frombuffer(array("q", tokens), dtype=np.int64)
+
+
 def chain(tokens, blocks: int) -> list[int]:
     """h_1..h_blocks of ``tokens`` (whole blocks only)."""
     if blocks <= 0:
         return []
-    return _chain(np.frombuffer(array("q", tokens[:blocks * BLOCK]), dtype=np.int64), blocks)
+    return _chain(_int64(tokens[:blocks * BLOCK]), blocks)
 
 
 def _chain(values, blocks: int) -> list[int]:
@@ -121,23 +147,35 @@ def _int32(values):
     return None
 
 
-class PromptHash:
-    """A prompt's block chain and its tokens as an int32 array, computed once (held by reference so its identity
-    stays valid). The array verifies candidates (``longest``): comparing two arrays of 680K tokens takes well under a
-    millisecond, slicing and comparing the lists ~20 ms. ``values``: the tokens as an int64 array when the caller
-    has one (a request's validation copy), else converted here (~9 ms per 285K tokens). Pure: any thread may build
-    one (a request's own, before its admission: ``PrefixIndex.offer``)."""
+def _same(a, b) -> bool:
+    """Token equality of two sequences of any representation (a list never equals an ``array`` by ``==``)."""
+    return a == b if type(a) is type(b) else list(a) == list(b)
 
-    __slots__ = ("tokens", "length", "chain", "array")
+
+class PromptHash:
+    """A prompt's block chain and its tokens compact (``ids``, None when a token does not fit int32; ``tokens``
+    itself when compact) with their int32 view (``array``), computed once (held by reference so its identity stays
+    valid). The array verifies candidates (``longest``): comparing two arrays of 680K tokens takes well under a
+    millisecond, slicing and comparing the lists ~20 ms; a holder of long-lived sequences cuts them from ``ids``
+    (DeepSeek-V4.1's kept points). ``values``: the tokens as an int64 array when the caller has one (a request's
+    validation copy), else converted here (~9 ms per 285K tokens from a list). Pure: any thread may build one (a
+    request's own, before its admission: ``PrefixIndex.offer``)."""
+
+    __slots__ = ("tokens", "length", "chain", "ids", "array")
 
     def __init__(self, tokens, values=None) -> None:
         self.tokens, self.length = tokens, len(tokens)
         if values is None:
-            values = np.frombuffer(array("q", tokens), dtype=np.int64)
+            values = _int64(tokens)
         elif values.dtype != np.int64 or values.shape != (self.length,):
             raise ValueError("a prompt hash takes the prompt's own int64 token array")
         self.chain = _chain(values, self.length // BLOCK)
-        self.array = _int32(values)
+        if _view(tokens) is not None:
+            self.ids = tokens
+        else:
+            narrow = _int32(values)
+            self.ids = None if narrow is None else array("i", narrow.tobytes())
+        self.array = None if self.ids is None else _view(self.ids)
 
     def extends(self, key) -> bool:
         """Whether a point keyed ``key`` may be a prefix of this prompt (hash equality; ``longest`` verifies)."""
@@ -185,7 +223,7 @@ class PrefixIndex:
             k = n // BLOCK
             key = n, cover.chain[k - 1] if k else 0, tuple(tokens[k * BLOCK:])
         self._pending += time.perf_counter() - start
-        self._keys[id(tokens)] = (tokens, key, None)
+        self._keys[id(tokens)] = (tokens, key, _view(tokens))
         return key
 
     def share(self, ids, source) -> None:
@@ -211,11 +249,14 @@ class PrefixIndex:
         else:                                          # h_k = h_have * M^(k - have) + the chain of the blocks past it
             rest = chain(ids[have * BLOCK:], k - have)[-1]
             h = ((hashed.chain[have - 1] if have else 0) * pow(_M, k - have, 1 << 64) + rest) % (1 << 64)
-        values = hashed.array                          # a view of the source's tokens (a prefix), no copy
-        if values is not None and n > hashed.length:   # an extension: the source's tokens and the rest
-            rest = _int32(np.frombuffer(array("q", ids[hashed.length:]), dtype=np.int64))
-            values = None if rest is None else np.concatenate((values, rest))
-        self._keys[id(ids)] = (ids, (n, h, tuple(ids[k * BLOCK:])), None if values is None else values[:n])
+        values = _view(ids)                            # compact ids: their own view
+        if values is None:
+            values = hashed.array                      # a view of the source's tokens (a prefix), no copy
+            if values is not None and n > hashed.length:   # an extension: the source's tokens and the rest
+                rest = _int32(_int64(ids[hashed.length:]))
+                values = None if rest is None else np.concatenate((values, rest))
+            values = None if values is None else values[:n]
+        self._keys[id(ids)] = (ids, (n, h, tuple(ids[k * BLOCK:])), values)
         self._pending += time.perf_counter() - start
 
     def _covering(self, tokens):
@@ -223,8 +264,11 @@ class PrefixIndex:
         request keeps are prefixes of its prompt, so their keys and hit paths reuse its chain (a 650K-token chain
         costs tens of milliseconds of scheduler-thread time; the comparison a few)."""
         n = len(tokens)
+        values = _view(tokens)
         for hashed in reversed(self._prompts.values()):
-            if len(hashed.tokens) == hashed.length >= n and (not n or hashed.tokens[n - 1] == tokens[-1]) and hashed.tokens[:n] == tokens:
+            if len(hashed.tokens) == hashed.length >= n and (not n or hashed.tokens[n - 1] == tokens[-1]) and (
+                    _same(hashed.tokens[:n], tokens) if values is None or hashed.array is None
+                    else np.array_equal(hashed.array[:n], values)):
                 return hashed
         return None
 
@@ -304,12 +348,12 @@ class PrefixIndex:
 
     def _equal(self, hashed, ids) -> bool:
         """Whether ``ids`` equals the hashed prompt's first ``len(ids)`` tokens, token by token: by their int32
-        arrays when both are known (``share``), else by the lists."""
+        arrays when both are known (``share``, compact ids), else by value (``_same``)."""
         held = self._keys.get(id(ids))
-        values = None if held is None or held[0] is not ids else held[2]
+        values = held[2] if held is not None and held[0] is ids and held[2] is not None else _view(ids)
         if values is not None and hashed.array is not None:
             return bool(np.array_equal(hashed.array[:len(ids)], values))
-        return hashed.tokens[:len(ids)] == ids
+        return _same(hashed.tokens[:len(ids)], ids)
 
     def admitted(self) -> None:
         """One admission's lookup is done: record its index time. Evictions its prompt extends that ``resumed`` did

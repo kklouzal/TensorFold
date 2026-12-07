@@ -2151,7 +2151,6 @@ class Decoder(PrefixOwner):
         if not last:
             self.filling.append(s)                     # round-robin: back of the line
             return []
-        s.context = list(s.prompt)
         s.started = time.perf_counter()
         self.streams[s.sid] = s
         try:
