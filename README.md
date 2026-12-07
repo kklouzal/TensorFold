@@ -52,6 +52,8 @@ vm.compaction_proactiveness = 0
 kernel.numa_balancing = 0
 ```
 
+Proactive compaction is off, so free memory fragments across container restarts. Compact once immediately before starting the container, after any previous one has exited (`sudo sysctl vm.compact_memory=1`, about 50 s). Without it, pinning the host prefix tier at startup slowed from 28 s to 147 s, and production KV restores grew from 77 s to 270 s over four restarts.
+
 Measured over 45 minutes of serving, `kcompactd` used 90% less CPU, failed migrations fell from about 63,000/s to
 14,000/s, and TLB shootdowns fell by 73%. The launcher already pins each rank and its memory to its GPU's NUMA node, so
 NUMA balancing has no work to do. The effect on serving latency was not measured separately.
