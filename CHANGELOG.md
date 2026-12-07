@@ -5,6 +5,10 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **CUDA small all-gathers no longer hang forever on a missing peer.** A small-gather or row all-reduce wait
+  (`TF_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
+  which rank it awaited and fails the device context (as a device assert), so the cohort fails instead of hanging.
+  Arrived data never reaches the check.
 - **DeepSeek V4.1 `/stats` capacity fields say what they measure.** `kv.memory.startup_spare_bytes` is now read
   after the DSpark verify capture (it was read before it, overstating the room by its ~0.6 GiB), counts only memory
   a prompt forward can take (not CUDA graph pools' free blocks), and is the smallest over the ranks.
