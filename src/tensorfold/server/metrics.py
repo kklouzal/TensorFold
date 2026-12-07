@@ -20,7 +20,8 @@ from typing import Any
 PREFIX = "tensorfold:"
 # Every histogram's upper edges, seconds: a request near a million tokens prefills for minutes. +Inf is added rendered.
 BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 2400.0, 4800.0)
-# How a finished request ended: its finish_reason, "abort" (its client left) or "error" (it failed).
+# How a finished request ended: its finish_reason, "abort" (its client left, or the shutdown drain deadline ended it)
+# or "error" (it failed, its reply's bookkeeping included). A reply counts as finished once its owner wrote it.
 OUTCOMES = ("stop", "length", "tool_calls", "abort", "error")
 _MADE = threading.Lock()
 
@@ -90,6 +91,7 @@ class Metrics:
         self.prefill_s = 0.0
         self.decode_s = 0.0
         self.outcomes = dict.fromkeys(OUTCOMES, 0)
+        self.disconnects = 0                          # aborts whose client left (not a drain deadline's)
         self.latency, self.ttft, self.decode, self.queue, self.prefill, self.tpot = (Histogram() for _ in HISTOGRAMS)
         self.http_requests: dict[tuple[str, int], int] = {}
         self.http_replies: dict[int, int] = {}
@@ -111,8 +113,9 @@ class Metrics:
     def add_locked(self, *, prompt: int, generation: int, drafted: int = 0, accepted: int = 0, cached: int = 0,
                    rounds: int = 0, latency: float | None = None, ttft: float | None = None,
                    decode: float | None = None, queue: float | None = None, prefill: float | None = None,
-                   outcome: str | None = None) -> None:
-        """Fold one finished request (the caller holds ``lock``). A None time is one the request did not have."""
+                   outcome: str | None = None, disconnected: bool = False) -> None:
+        """Fold one finished request (the caller holds ``lock``). A None time is one the request did not have;
+        ``disconnected``: it ended because its client left."""
 
         self.requests += 1
         self.prompt += int(prompt)
@@ -138,6 +141,8 @@ class Metrics:
             self.prefill.observe(prefill)
         if outcome in self.outcomes:
             self.outcomes[outcome] += 1
+        if disconnected:
+            self.disconnects += 1
 
     def reading(self) -> "Metrics":
         """A copy of every counter, with ``live_requests``/``live_tokens`` (the requests in flight and the tokens
@@ -296,7 +301,8 @@ def render(app: Any, *, server: Any = None) -> str:
                "Decode seconds over the tokens after the first, per finished request (vLLM's TPOT); drafted rounds "
                "commit several tokens at once.", reading.tpot)
     _family(lines, "request_success_total", "counter",
-            "Finished requests by how they ended: their finish_reason, abort (the client left) or error.",
+            "Finished requests by how they ended: their finish_reason (the reply was written), abort (the client left "
+            "or the shutdown drain deadline passed) or error.",
             [f'{PREFIX}request_success_total{{finished_reason="{reason}"}} {count}'
              for reason, count in reading.outcomes.items()])
     _family(lines, "prefix_cache_queries_total", "counter",
@@ -472,9 +478,9 @@ def requests_now(app: Any) -> tuple[int, int]:
 
 
 def _disconnects(app: Any, reading: Metrics) -> int | None:
-    """Requests that ended in ``abort`` after their client left."""
+    """Requests that ended in ``abort`` because their client left (a drain deadline's aborts are not counted)."""
 
-    return reading.outcomes["abort"] if getattr(app, "engine", None) is not None else None
+    return reading.disconnects if getattr(app, "engine", None) is not None else None
 
 
 def preemptions(app: Any) -> int | None:

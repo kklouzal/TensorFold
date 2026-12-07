@@ -754,7 +754,7 @@ Times are seconds, sizes bytes.
 | `prefix_cache.evictions`, `.eviction_history`, `.eviction_history_capacity` | Cumulative component evictions and the last 32 events, each with component, absolute start/stop token positions, logical bytes and reason. No prompt text or token IDs |
 | `prefix_cache.last_lookup.{requested_tokens,matched_tokens,materialized_tokens}` | Latest archive lookup, including canonical publication: requested length, safely restorable match and imported frontier at that lookup. All required target/drafter groups determine reuse; final publication has its own completion receipt |
 | `prefix_cache.metadata_status`, `.metadata_failure_type`, `.metadata_owners`, `.host_metadata_claim_bytes`, `.host_admission_observed` | Optional metadata state, bounded failure class, registered owners, outstanding host claims, and whether physical host admission was observed. An observation is not an OS reservation |
-| `totals.requests`, `totals.finished.{stop,length,tool_calls}`, `totals.cancelled`, `totals.failed` | Finished requests, by finish reason, client gone, or failed |
+| `totals.requests`, `totals.finished.{stop,length,tool_calls}`, `totals.cancelled`, `totals.failed` | Finished requests, by finish reason (counted once the reply was written), cancelled (client gone, or the shutdown drain deadline), or failed (bookkeeping after the reply was made included) |
 | `totals.prompt_tokens`, `totals.cached_prompt_tokens`, `totals.generated_tokens` | Of finished requests |
 | `totals.generated_tokens_live` | The same with the running replies' tokens so far (CUDA) |
 | `totals.queue_seconds`, `.prefill_seconds`, `.decode_seconds` | Summed over finished requests |
@@ -885,14 +885,14 @@ token ratio under this name, which `kv_cache_usage_ratio{pool}` keeps.
 
 More families: `request_queue_time_seconds`, `request_prefill_time_seconds` and
 `request_time_per_output_token_seconds` (decode seconds over the tokens after the first) histograms;
-`request_success_total{finished_reason}` (`stop`, `length`, `tool_calls`, `abort` for a client that left, `error`);
+`request_success_total{finished_reason}` (`stop`, `length`, `tool_calls` once the reply was written, `abort` for a client that left, its final write included, or the shutdown drain deadline, `error`);
 `prefix_cache_queries_total` and `prefix_cache_hits_total` (prompt tokens and those found cached, vLLM's names,
 counted when a request finishes rather than when it is admitted); `process_start_time_seconds`; and `build_info` (1,
 labelled `version`, `backend`, `instance`, `source_revision`, `model`, `kv_dtype`, `mtp_drafts` and `lanes` where
 known). Where the engine counts them: the gauges `lanes{phase}` (`decode`, `prefill`, `memory_wait`), `lanes_max`,
 `requests_held_for_memory`, `kv_memory_budget_bytes`, `kv_memory_held_bytes`, `kv_memory_active_bytes`,
 `prefix_cache_entries`, `prefix_cache_capacity` and `prefix_cache_tokens`, and the counters `memory_waits_total` and
-`memory_stops_total`. On the CUDA server, Python garbage collection (`/stats` `gc`): the counters `gc_collections_total{generation}` and `gc_pause_seconds_total{generation}`, and the gauges `gc_pause_max_seconds{generation}` and `gc_pause_recent_p99_seconds`. `client_disconnections_total` (requests the client walked away from) and `preemptions_total`
+`memory_stops_total`. On the CUDA server, Python garbage collection (`/stats` `gc`): the counters `gc_collections_total{generation}` and `gc_pause_seconds_total{generation}`, and the gauges `gc_pause_max_seconds{generation}` and `gc_pause_recent_p99_seconds`. `client_disconnections_total` (requests the client walked away from, not drain-deadline aborts) and `preemptions_total`
 (background work that gave up a lane to a later request) are published where the server counts those events, and
 never at a fabricated zero.
 

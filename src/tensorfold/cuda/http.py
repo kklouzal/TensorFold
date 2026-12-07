@@ -63,7 +63,7 @@ def make_handler(app: App):
             print(f"[tensorfold] {self.address_string()} {fmt % args}", flush=True)
 
         def _json(self, code: int, payload: dict[str, Any], *, encoded: bytes | None = None,
-                  retry_after: int | None = None) -> None:
+                  retry_after: int | None = None) -> bool:
             # Owned serializers may supply a complete immutable JSON snapshot,
             # encoded AFTER all payload augmentation. Headers/auth/metrics and
             # write failure handling remain exactly the native path below.
@@ -83,6 +83,8 @@ def make_handler(app: App):
                 self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError):          # the client has gone
                 self.close_connection = True
+                return False
+            return True
 
         def _discard_body(self) -> bool:
             """Read a refused request's body, so it cannot reach the next request on this connection."""
@@ -266,6 +268,11 @@ def make_handler(app: App):
             def drain_aborted() -> bool:
                 return abort.is_set() and not self.server.stopping.is_set()
 
+            def by_client() -> bool:
+                """A cancelled request's client left (not the drain deadline or the server's stop)."""
+                stopping = getattr(self.server, "stopping", None)
+                return not abort.is_set() and not (stopping is not None and stopping.is_set())
+
             def chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
                 choice = ({"index": 0, "delta": delta, "finish_reason": finish} if chat else
                           {"index": 0, "text": delta.get("content", ""), "logprobs": None, "finish_reason": finish})
@@ -274,154 +281,166 @@ def make_handler(app: App):
                     frame["usage"] = None
                 return frame
 
-            if stream:
-                opened = False
-                said_role = not chat                # a chat stream's reply opens with the assistant's role chunk
+            with health.of(app).delivering() as delivery:     # counted once its reply is written (S7)
+                if stream:
+                    opened = False
+                    said_role = not chat                # a chat stream's reply opens with the assistant's role chunk
 
-                def open_stream() -> None:
-                    nonlocal opened
-                    if not opened:
-                        responses.open_event_stream(self)
-                        opened = True
+                    def open_stream() -> None:
+                        nonlocal opened
+                        if not opened:
+                            responses.open_event_stream(self)
+                            opened = True
 
-                def write(frame: dict[str, Any] | None) -> None:
-                    """Open the stream if it is not, write the role chunk if it is not out yet, then ``frame``."""
-                    nonlocal said_role
-                    open_stream()
-                    if not said_role:
-                        said_role = True
-                        self.wfile.write(json_output.dumps(self, chunk({"role": "assistant"}), prefix="data: ", suffix="\n\n", as_bytes=True))
-                    if frame is not None:
-                        self.wfile.write(json_output.dumps(self, frame, prefix="data: ", suffix="\n\n", as_bytes=True))
-                    self.wfile.flush()
+                    def write(frame: dict[str, Any] | None) -> None:
+                        """Open the stream if it is not, write the role chunk if it is not out yet, then ``frame``."""
+                        nonlocal said_role
+                        open_stream()
+                        if not said_role:
+                            said_role = True
+                            self.wfile.write(json_output.dumps(self, chunk({"role": "assistant"}), prefix="data: ", suffix="\n\n", as_bytes=True))
+                        if frame is not None:
+                            self.wfile.write(json_output.dumps(self, frame, prefix="data: ", suffix="\n\n", as_bytes=True))
+                        self.wfile.flush()
 
-                if not defer_headers:
-                    try:
-                        write(None)
-                    except OSError:                 # the client has gone: the run notices at its first write
-                        pass
-
-                def emit(delta: dict[str, Any] | None) -> bool:
-                    """Write output or accepted activity (None opens SSE and writes a keepalive comment)."""
-                    try:
-                        if delta is None:
-                            # App emits accepted queue/prefill activity only
-                            # after preparation/admission. Open deferred SSE
-                            # here; later failures use the existing SSE error
-                            # +DONE path rather than a contradictory late 503.
+                    if not defer_headers:
+                        try:
                             write(None)
-                            self.wfile.write(b": keepalive\n\n")
+                        except OSError:                 # the client has gone: the run notices at its first write
+                            pass
+
+                    def emit(delta: dict[str, Any] | None) -> bool:
+                        """Write output or accepted activity (None opens SSE and writes a keepalive comment)."""
+                        try:
+                            if delta is None:
+                                # App emits accepted queue/prefill activity only
+                                # after preparation/admission. Open deferred SSE
+                                # here; later failures use the existing SSE error
+                                # +DONE path rather than a contradictory late 503.
+                                write(None)
+                                self.wfile.write(b": keepalive\n\n")
+                                self.wfile.flush()
+                                return True
+                            write(chunk(delta))
+                            return True
+                        except OSError:             # reset, broken pipe, timed out, host unreachable: the client has gone
+                            return False
+
+                    def show_progress(progress: dict[str, Any]) -> bool:
+                        """llama.cpp's ``prompt_progress`` frame, which carries no output; False: the client has gone."""
+                        frame = chunk({"role": "assistant", "content": None} if chat else {})
+                        frame["prompt_progress"] = progress
+                        try:
+                            open_stream()
+                            self.wfile.write(json_output.dumps(self, frame, prefix="data: ", suffix="\n\n", as_bytes=True))
                             self.wfile.flush()
                             return True
-                        write(chunk(delta))
-                        return True
-                    except OSError:             # reset, broken pipe, timed out, host unreachable: the client has gone
-                        return False
+                        except OSError:
+                            return False
 
-                def show_progress(progress: dict[str, Any]) -> bool:
-                    """llama.cpp's ``prompt_progress`` frame, which carries no output; False: the client has gone."""
-                    frame = chunk({"role": "assistant", "content": None} if chat else {})
-                    frame["prompt_progress"] = progress
                     try:
-                        open_stream()
-                        self.wfile.write(json_output.dumps(self, frame, prefix="data: ", suffix="\n\n", as_bytes=True))
-                        self.wfile.flush()
-                        return True
+                        result = app.run(body, chat, emit, prepared=prepared, cancelled=cancelled,
+                                         **({"_canonical_projection": projection} if projection is not None else {}),
+                                         request_id=self.request_id, arrived=self.arrived,
+                                         **({"progress": show_progress} if progress else {}),
+                                         delivery=delivery)
+                    except RequestCancelled:
+                        self.close_connection = True
+                        delivery.left(client=by_client())
+                        if drain_aborted():             # a terminal error event and [DONE], not a cut stream
+                            if not opened:
+                                return self._drain_refusal(False)
+                            return self._stream_error(error_body(CapacityError(DRAIN_MESSAGE)))
+                        return
+                    except RequestError as exc:
+                        delivery.failed(exc)
+                        if not opened:
+                            return self._refuse(exc, field)
+                        return self._stream_error(error_body(exc, field))
+                    except Exception as exc:
+                        delivery.failed(exc)
+                        json_output.allocation_failed(self, exc)
+                        _log_error(exc)
+                        if not opened:
+                            return self._json(500, {"error": server_error(_error_message(exc))})
+                        return self._stream_error(server_error(_error_message(exc)))
+                    delivered = True                    # every final frame reached the socket
+                    try:
+                        write(None)                         # a reply with no token yet: its headers and role now
                     except OSError:
-                        return False
-
+                        delivered = False
+                    if result["final"]:
+                        delivered = emit(result["final"]) and delivered
+                    if result["calls"]:
+                        for i, call in enumerate(result["calls"]):
+                            if i < result.get("calls_streamed", 0):      # sent as deltas already
+                                continue
+                            delivered = emit({"tool_calls": [{"index": i, "id": call["id"], "type": "function",
+                                                  "function": {"name": call["function"]["name"],
+                                                               "arguments": call["function"]["arguments"]}}]}) and delivered
+                    end = chunk({}, result["finish"])
+                    if result.get("stop_sequence") is not None:
+                        end["stop_sequence"] = result["stop_sequence"]
+                    end["tensorfold"] = result["stats"]
+                    frames = [end]
+                    if separate_usage:                              # the spec: usage rides its own chunk before [DONE]
+                        # with the stats too, so a client pairs usage with the timings on one frame (llama.cpp's place)
+                        frames.append({"id": rid, "object": kind, "created": created, "model": model,
+                                       "choices": [], "usage": usage_of(result), "tensorfold": result["stats"]})
+                    else:
+                        end["usage"] = usage_of(result)
+                    try:
+                        self.wfile.write("".join(json_output.dumps(self, frame, prefix="data: ", suffix="\n\n") for frame in frames).encode()
+                                         + b"data: [DONE]\n\n")
+                        self.wfile.flush()
+                    except OSError:                             # reset, broken pipe, timed out: the client has gone
+                        delivered = False
+                    if not delivered:
+                        delivery.left(client=by_client())
+                    self.close_connection = True
+                    return
                 try:
-                    result = app.run(body, chat, emit, prepared=prepared, cancelled=cancelled,
+                    result = app.run(body, chat, lambda delta: True, prepared=prepared, cancelled=cancelled,
                                      **({"_canonical_projection": projection} if projection is not None else {}),
-                                     request_id=self.request_id, arrived=self.arrived,
-                                     **({"progress": show_progress} if progress else {}))
+                                     request_id=self.request_id, arrived=self.arrived, delivery=delivery)
                 except RequestCancelled:
                     self.close_connection = True
-                    if drain_aborted():             # a terminal error event and [DONE], not a cut stream
-                        if not opened:
-                            return self._drain_refusal(False)
-                        return self._stream_error(error_body(CapacityError(DRAIN_MESSAGE)))
+                    delivery.left(client=by_client())
+                    if drain_aborted():
+                        return self._drain_refusal(False)
                     return
                 except RequestError as exc:
-                    if not opened:
-                        return self._refuse(exc, field)
-                    return self._stream_error(error_body(exc, field))
+                    delivery.failed(exc)
+                    return self._refuse(exc, field)
                 except Exception as exc:
+                    delivery.failed(exc)
                     json_output.allocation_failed(self, exc)
                     _log_error(exc)
-                    if not opened:
-                        return self._json(500, {"error": server_error(_error_message(exc))})
-                    return self._stream_error(server_error(_error_message(exc)))
-                try:
-                    write(None)                         # a reply with no token yet: its headers and role now
-                except OSError:
-                    pass
-                if result["final"]:
-                    emit(result["final"])
-                if result["calls"]:
-                    for i, call in enumerate(result["calls"]):
-                        if i < result.get("calls_streamed", 0):      # sent as deltas already
-                            continue
-                        emit({"tool_calls": [{"index": i, "id": call["id"], "type": "function",
-                                              "function": {"name": call["function"]["name"],
-                                                           "arguments": call["function"]["arguments"]}}]})
-                end = chunk({}, result["finish"])
-                if result.get("stop_sequence") is not None:
-                    end["stop_sequence"] = result["stop_sequence"]
-                end["tensorfold"] = result["stats"]
-                frames = [end]
-                if separate_usage:                              # the spec: usage rides its own chunk before [DONE]
-                    # with the stats too, so a client pairs usage with the timings on one frame (llama.cpp's place)
-                    frames.append({"id": rid, "object": kind, "created": created, "model": model,
-                                   "choices": [], "usage": usage_of(result), "tensorfold": result["stats"]})
+                    try:
+                        self._json(500, {"error": server_error(_error_message(exc))})
+                    except OSError:
+                        pass
+                    return
+                usage = usage_of(result)
+                if chat:
+                    message: dict[str, Any] = {"role": "assistant", "content": result["content"] or None}
+                    if result["reasoning"]:
+                        message["reasoning_content"] = result["reasoning"]
+                    if result["calls"]:
+                        message["tool_calls"] = result["calls"]
+                    payload = {"id": rid, "object": "chat.completion", "created": created, "model": model,
+                               "choices": [{"index": 0, "message": message, "logprobs": result.get("logprobs"),
+                                            "finish_reason": result["finish"]}],
+                               "usage": usage, "tensorfold": result["stats"]}
                 else:
-                    end["usage"] = usage_of(result)
-                try:
-                    self.wfile.write("".join(json_output.dumps(self, frame, prefix="data: ", suffix="\n\n") for frame in frames).encode()
-                                     + b"data: [DONE]\n\n")
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-                self.close_connection = True
-                return
-            try:
-                result = app.run(body, chat, lambda delta: True, prepared=prepared, cancelled=cancelled,
-                                 **({"_canonical_projection": projection} if projection is not None else {}),
-                                 request_id=self.request_id, arrived=self.arrived)
-            except RequestCancelled:
-                self.close_connection = True
-                if drain_aborted():
-                    return self._drain_refusal(False)
-                return
-            except RequestError as exc:
-                return self._refuse(exc, field)
-            except Exception as exc:
-                json_output.allocation_failed(self, exc)
-                _log_error(exc)
-                try:
-                    self._json(500, {"error": server_error(_error_message(exc))})
-                except OSError:
-                    pass
-                return
-            usage = usage_of(result)
-            if chat:
-                message: dict[str, Any] = {"role": "assistant", "content": result["content"] or None}
-                if result["reasoning"]:
-                    message["reasoning_content"] = result["reasoning"]
-                if result["calls"]:
-                    message["tool_calls"] = result["calls"]
-                payload = {"id": rid, "object": "chat.completion", "created": created, "model": model,
-                           "choices": [{"index": 0, "message": message, "logprobs": result.get("logprobs"),
-                                        "finish_reason": result["finish"]}],
-                           "usage": usage, "tensorfold": result["stats"]}
-            else:
-                payload = {"id": rid, "object": "text_completion", "created": created, "model": model,
-                           "choices": [{"index": 0, "text": result["content"], "logprobs": None,
-                                        "finish_reason": result["finish"]}],
-                           "usage": usage, "tensorfold": result["stats"]}
-            if result.get("stop_sequence") is not None:
-                payload["stop_sequence"] = result["stop_sequence"]
-            self._json(200, payload)
+                    payload = {"id": rid, "object": "text_completion", "created": created, "model": model,
+                               "choices": [{"index": 0, "text": result["content"], "logprobs": None,
+                                            "finish_reason": result["finish"]}],
+                               "usage": usage, "tensorfold": result["stats"]}
+                if result.get("stop_sequence") is not None:
+                    payload["stop_sequence"] = result["stop_sequence"]
+                if not self._json(200, payload):
+                    delivery.left(client=by_client())
 
         def _post_decisions(self, method: str = "decisions") -> None:
             decide = getattr(app, method, None)

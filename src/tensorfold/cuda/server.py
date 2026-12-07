@@ -1556,13 +1556,14 @@ class App:
             prepared: PreparedRequest | None = None, cancelled: Callable[[], bool] | None = None,
             request_id: str | None = None, arrived: float | None = None,
             progress: Callable[[dict[str, Any]], bool] | None = None,
-            _canonical_projection=None) -> dict[str, Any]:
+            delivery: health.Delivery | None = None, _canonical_projection=None) -> dict[str, Any]:
         """One reply; once ``cancelled()`` holds, a waiting request raises ``RequestCancelled`` unstarted, a running one stops at its next round and raises it after ``generate``.
 
         ``request_id`` names the request in its ``tensorfold`` block and ``done`` line (one is made if None);
         ``arrived`` is the handler's clock when the request came (perf_counter): its timings start there.
         ``progress`` receives llama.cpp's ``prompt_progress`` (total, cache, processed, time_ms) while the prompt
-        prefills, where the engine reports it, and returns False once the client has gone."""
+        prefills, where the engine reports it, and returns False once the client has gone. ``delivery`` (the HTTP
+        owner's ``health.Delivery``) counts the request when its reply was written, not when it was made."""
 
         if prepared is not None and getattr(prepared, "count_only", False):
             raise RequestError("count-only preparation cannot be used for generation; prepare the request for generation")
@@ -2048,7 +2049,7 @@ class App:
                     turns.take(background, cancelled, **({"tick": pulse} if body.get("stream") else {}))
                 except RequestCancelled:
                     # No engine turn was acquired, but this admitted request still has an outcome and queue time.
-                    with health.of(self).running(len(prompt), out, arrived) as request:
+                    with health.of(self).running(len(prompt), out, arrived, delivery) as request:
                         request.stats = {"queue_s": round(queued[0] + time.perf_counter() - waited, 4)}
                         raise
                 queued[0] += time.perf_counter() - waited
@@ -2078,7 +2079,7 @@ class App:
 
             try:
                 # running until its reply is made, then counted with how it ended; /health reads ``out``; rounds never call in
-                with health.of(self).running(len(prompt), out, arrived) as request, retire_cancelled_native():
+                with health.of(self).running(len(prompt), out, arrived, delivery) as request, retire_cancelled_native():
                     generation_primary = None
                     try:
                         if cancelled is not None and cancelled():            # the client left while this request waited
