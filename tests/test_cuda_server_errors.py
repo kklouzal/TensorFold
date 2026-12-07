@@ -197,14 +197,15 @@ def test_glm_check_reports_what_prepare_refuses(tmp_path):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_unexpected_error_while_preparing_gets_400_and_is_logged(tmp_path, stream, capsys):
+def test_unexpected_error_while_preparing_gets_500_and_is_logged(tmp_path, stream, capsys):
+    # Client errors are RequestErrors; anything else while preparing is the server's failure, not a bad request.
     app = app_for(tmp_path)
     with http_server(app) as port:
         status, kind, text = request(port, {"messages": [{"role": "user", "content": "BOOM"}], "stream": stream})
         after = request(port, {"messages": HI, "max_tokens": 8})
-    assert (status, kind) == (400, "application/json")
-    assert json.loads(text) == {"error": {"message": "tokenizer stand-in failed", "type": "invalid_request_error",
-                                          "param": None, "code": None}}
+    assert (status, kind) == (500, "application/json")
+    assert json.loads(text)["error"]["type"] == "server_error"
+    assert "tokenizer stand-in failed" in json.loads(text)["error"]["message"]
     assert after[0] == 200 and len(app.engine.calls) == 1
     err = capsys.readouterr()
     assert "[tensorfold] request error: RuntimeError: tokenizer stand-in failed" in err.out

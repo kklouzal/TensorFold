@@ -105,3 +105,27 @@ def test_continuation_run_sums_times_but_keeps_first_runs_cached_prompt():
     assert len(calls) == 2
     # cached_prompt_tokens must stay <= prompt_tokens (the prompt is counted once per reply)
     assert stats == {"cached": 9, "prefill_s": 2.0, "rounds": 4}
+
+
+def test_continuation_runs_merge_non_additive_stats_by_their_meaning():
+    from tensorfold.engine.call_gate import generate_gated
+    gate = budget(2)
+    calls = []
+    def generate(prompt, count, callback):
+        calls.append(len(prompt))
+        callback([WHY, WHY] if len(calls) == 1 else [DATA])
+        return {"cached": 0, "min_rows": 0 if len(calls) == 1 else 2, "decode_s": 0.5,
+                "decode_tps": 40.0, "drafts": True, "output_ownership": {"published_token_ids": len(calls)}}
+    stats = generate_gated(generate, [DATA] * 10, 8, [gate], lambda tokens: False)
+    assert len(calls) == 2
+    assert stats["min_rows"] == 2                            # the smallest nonzero width, never a sum
+    assert stats["decode_s"] == 1.0 and "decode_tps" not in stats     # a sum of rates is no rate
+    assert stats["drafts"] is True
+    assert stats["output_ownership"] == [{"published_token_ids": 1}, {"published_token_ids": 2}]
+
+    calls.clear()
+    def widths(prompt, count, callback):
+        calls.append(len(prompt))
+        callback([WHY, WHY] if len(calls) == 1 else [DATA])
+        return {"min_rows": 3 if len(calls) == 1 else 5}
+    assert generate_gated(widths, [DATA] * 10, 8, [budget(2)], lambda tokens: False)["min_rows"] == 3

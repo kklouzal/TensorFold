@@ -111,7 +111,8 @@ def _parameter_end(text, start, close_pattern, *, finished=False):
 
 
 def _valid_quoted_literal(value):
-    """Use the actual accepted value grammars only for ambiguous delimiter spans."""
+    """Use the actual accepted value grammars only for ambiguous delimiter spans. Model output nested deeper than
+    the parsers recurse (RecursionError, MemoryError) is no valid literal, as ``tool_parameters`` decodes it."""
     import ast
     import json
     from tensorfold.tool_parameters import closed_json
@@ -121,12 +122,12 @@ def _valid_quoted_literal(value):
             try:
                 json.loads(candidate)
                 return True
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 pass
     try:
         ast.literal_eval(value.strip())
         return True
-    except (ValueError, SyntaxError):
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
         return False
 
 

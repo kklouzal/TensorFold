@@ -2153,6 +2153,8 @@ class Decoder(PrefixOwner):
         foreground = [x for x in self.filling if not x.background]
         s = (foreground or self.filling)[0]
         n, start = len(s.prompt), s.pos
+        if not s.fill_started:                     # its prefill wall clock starts (Stream.stats), once a stream
+            s.fill_started, s.prefill_marks = time.perf_counter(), []
         if s.head is not None:                     # an exact repeat: the kept prompt end's own last-row logits
             logits, s.head = s.head, None
             return self._filled(s, (start, n, True, None, False), logits)
@@ -2168,8 +2170,9 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        self.timing = (stop - start, [])
+        self.timing = (stop - start, [], s)
         e.layer_marks = self.timing[1]
+        s.prefill_marks.append(self.timing[1])     # its GPU prompt time, read from these marks (Stream.prefill_chunk)
         unit = self._stop(stop - start, 0)
         sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
         layer = unit if unit < e.units else 0
@@ -2320,11 +2323,13 @@ class Decoder(PrefixOwner):
         while self.timed and all(events[-1].query() for _, events in self.timed[0][1]):
             self._sample(*self.timed.pop(0))
 
-    def _sample(self, rows, marks) -> None:
+    def _sample(self, rows, marks, s=None) -> None:
         ms = [None] * self.e.units
         for first, events in marks:
             for j in range(1, len(events)):
                 ms[first + j - 1] = events[j - 1].elapsed_time(events[j])
+        if s is not None:                          # this read (as ever, when its events completed) also settles
+            s.prefill_chunk(marks)                 # the stream's share; it changes no cost-model timing
         if None not in ms:
             self.costs.add(rows, ms)
             if TRACE:

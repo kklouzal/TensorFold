@@ -107,3 +107,72 @@ def test_a_concurrent_stream_reports_its_drafted_rows_and_kept_drafts():
     s.take([8])                               # a one-row round
     stats = s.stats()
     assert (stats["rounds"], stats["drafted"], stats["accepted"]) == (2, 3, 1)
+
+
+def _outcomes(app):
+    from tensorfold.server import metrics
+    counters = metrics.of(app)
+    return {k: v for k, v in counters.outcomes.items() if v}, counters.disconnects
+
+
+def test_a_failure_after_the_reply_was_made_counts_as_an_error(tmp_path, monkeypatch):
+    from tensorfold.cuda import server
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the done line failed")
+
+    monkeypatch.setattr(server, "print_done", broken)          # bookkeeping after the engine's reply
+    app = app_for(tmp_path, StatsEngine())
+    with serving(app) as port:
+        status, _ = post(port, {"messages": MESSAGES, "max_tokens": 4})
+        after = health_of(port)
+    assert status == 500 and after["requests_total"] == 1 and after["requests_running"] == 0
+    assert _outcomes(app) == ({"error": 1}, 0)
+
+
+def test_a_reply_whose_final_write_the_client_cut_is_an_abort_and_a_disconnection(tmp_path):
+    from tensorfold.cuda import server
+
+    app = app_for(tmp_path, StatsEngine())
+    handler = server.make_handler(app)
+    written = handler._json
+
+    def cut(self, code, payload, **kwargs):                    # the bytes go out, then the peer resets
+        written(self, code, payload, **kwargs)
+        return code != 200
+
+    handler._json = cut
+    with serving(app, handler) as port:
+        status, _ = post(port, {"messages": MESSAGES, "max_tokens": 4})
+        assert status == 200
+        after = health_of(port)
+    assert after["requests_total"] == 1 and after["requests_running"] == 0
+    assert _outcomes(app) == ({"abort": 1}, 1)
+
+
+def test_a_delivered_reply_counts_its_finish_reason(tmp_path):
+    app = app_for(tmp_path, StatsEngine())
+    with serving(app) as port:
+        for stream in (False, True):
+            status, _ = post(port, {"messages": MESSAGES, "max_tokens": 4, "stream": stream})
+            assert status == 200
+    assert _outcomes(app) == ({"length": 2}, 0)
+
+
+def test_delivery_settles_once_and_keeps_the_request_live_until_then():
+    from tensorfold.server import metrics
+    from tensorfold.server.cancellation import RequestCancelled
+
+    app = SimpleNamespace()
+    tracker = health.of(app)
+    with tracker.delivering() as delivery:
+        with tracker.running(3, [1, 2], delivery=delivery) as request:
+            request.outcome = "stop"
+        assert len(tracker.live) == 1 and metrics.of(app).requests == 0      # its tokens still count as live
+        delivery.left(client=False)                                         # the drain deadline ended it
+    assert len(tracker.live) == 0 and _outcomes(app) == ({"abort": 1}, 0)
+    with pytest.raises(RequestCancelled):
+        with tracker.delivering() as delivery:
+            with tracker.running(3, [1], delivery=delivery):
+                raise RequestCancelled("the client left")
+    assert _outcomes(app) == ({"abort": 2}, 1)
