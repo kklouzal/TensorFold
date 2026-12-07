@@ -1789,18 +1789,26 @@ neither sum and in `untimed_warm_turns`), the 10th-percentile turn rate
 sessions, turns, context, output cap, stagger or mode: an errored session ends
 early and would compare fewer, shorter turns.
 
-Decision rule: one visit per arm is a screen. Decide on at least two visits per
-arm and context in alternating then reversed order (A B B A). A metric
-**regresses** when every candidate visit is worse than every reference visit and
-the difference of the arm means exceeds the spread between the reference's own
-visits; it **gains** under the mirror condition; anything else is
-**uncertain**, neither a win nor a tie, and needs more visits before adoption
-when the candidate's point estimate is worse. A regression in either context
-blocks adoption even when the matrix improves. When the arms' replies differ
-(an output-changing candidate), the visits replay different conversations, so
-decode differences also carry draft acceptance on those trajectories, as in
-trajectory-changed matrix cells: judge acceptance with the paired acceptance
-test and treat the replay difference as unpaired.
+#### Replay decision rule
+
+This rule decides every replay comparison:
+
+- **Screen or decision.** One visit per arm is a screen and decides nothing.
+  A decision needs at least two visits per arm and context, in alternating then
+  reversed order (A B B A).
+- **Regression.** A metric regresses when every candidate visit is worse than
+  every reference visit and the difference of the arm means exceeds the spread
+  between the reference's own visits.
+- **Gain.** A metric gains under the mirror condition.
+- **Uncertain.** Anything else is uncertain: neither a win nor a tie. When the
+  candidate's point estimate is worse, it needs more visits before adoption.
+- **Blocking.** A regression in either context blocks adoption even when the
+  matrix improves.
+- **Output-changing candidates.** When the arms' replies differ, the visits
+  replay different conversations. Their decode differences then also carry
+  draft acceptance on those trajectories, as in trajectory-changed matrix
+  cells. Judge acceptance with the paired acceptance test, and treat the replay
+  difference as unpaired.
 
 After deploying, also read production's own `done` lines (`docker logs`): the
 per-request `tok/s`, `dspark_admission`, and `dspark_fallback` fields, grouped
