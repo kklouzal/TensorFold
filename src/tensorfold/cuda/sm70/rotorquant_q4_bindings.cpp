@@ -1,21 +1,83 @@
 // Checked caller-owned buffers; CUDA values remain device-side and graph-safe.
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <utility>
+#include "rotorquant_q4_launch.h"
 
 using T = at::Tensor;
 using O = std::optional<T>;
 
-void sm70_rq4_encode_cuda(const T&, T&, T&, const O&, const O&, const O&, int, int, int, int, bool);
-void sm70_rq4_pack_h64_cuda(const T&, const T&, T&, T&, int, T*, const T*, const T*);
-void sm70_rq4_rotate_cuda(const T&, T&, const O&, const O&, int, int, bool, int, int, bool);
-void sm70_rq4_rotate_h64_cuda(const T&, const T&, T&, T&, bool, int);
-void sm70_rq4_decode_cuda(const T&, const T&, T&, const O&, const O&, int, int, bool, int, int);
-void sm70_rq4_copy_cuda(const T&, T&, const O&, const O&, const O&, int);
+namespace {
+// Raw-pointer launches of rotorquant_q4.cu on the tensors' current streams (callers checked them below).
+int* status_ptr(const O& status) { return status ? status->data_ptr<int>() : nullptr; }
+const int* valid_ptr(const O& valid) { return valid ? valid->data_ptr<int>() : nullptr; }
+
+void sm70_rq4_encode_cuda(const T& x, T& codes, T& scales, const O& position, const O& status,
+                          const O& valid, int codec, int rows, int error, int layer, bool trap_on_error) {
+    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+    C10_CUDA_CHECK(tf_rq4_launch::encode(
+        x.scalar_type() == at::kHalf, codec, trap_on_error, x.data_ptr(), codes.data_ptr<uint8_t>(),
+        scales.data_ptr<float>(), position ? position->data_ptr() : nullptr,
+        position && position->scalar_type() == at::kLong, status_ptr(status), valid_ptr(valid), rows, x.size(1),
+        x.size(2), x.stride(0), codes.size(0), error, layer, stream));
+}
+
+void sm70_rq4_pack_h64_cuda(const T& x, const T& valid, T& out, T& status, int layer,
+                            T* ring, const T* positions, const T* slots) {
+    if (!x.size(0)) return;
+    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+    const int blocks = int(x.size(0) * 4);
+    C10_CUDA_CHECK(tf_rq4_launch::pack_h64(
+        x.scalar_type() == at::kHalf, x.data_ptr(), valid.data_ptr<bool>(), out.data_ptr<uint8_t>(),
+        status.data_ptr<int>(), x.stride(0), x.stride(1), valid.stride(0), layer,
+        ring ? ring->data_ptr<uint8_t>() : nullptr, ring ? positions->data_ptr<int64_t>() : nullptr,
+        ring ? slots->data_ptr<int>() : nullptr, ring ? int(ring->size(0) - 1) : 0, blocks, stream));
+}
+
+void sm70_rq4_rotate_cuda(const T& x, T& out, const O& status, const O& valid,
+                          int codec, int rows, bool inverse, int error, int layer, bool trap_on_error) {
+    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+    C10_CUDA_CHECK(tf_rq4_launch::rotate(
+        x.scalar_type() == at::kHalf, out.scalar_type() == at::kHalf, codec, trap_on_error, x.data_ptr(),
+        out.data_ptr(), status_ptr(status), valid_ptr(valid), rows, x.size(1), x.size(2), x.stride(0), inverse,
+        error, layer, stream));
+}
+
+void sm70_rq4_rotate_h64_cuda(const T& x, const T& valid, T& out, T& status, bool inverse, int layer) {
+    if (!x.size(0)) return;
+    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+    const int blocks = int(x.size(0) * x.size(1) * (x.size(2) / 128));
+    const bool half = x.scalar_type() == at::kHalf;
+    void* const output = half ? out.data_ptr() : out.data_ptr<float>();
+    C10_CUDA_CHECK(tf_rq4_launch::rotate_h64(half, x.data_ptr(), valid.data_ptr<bool>(), output,
+                                             status.data_ptr<int>(), blocks, x.size(1), x.size(2), x.stride(0),
+                                             x.stride(1), x.stride(2), valid.stride(0), inverse, layer, stream));
+}
+
+void sm70_rq4_decode_cuda(const T& codes, const T& scales, T& out, const O& status, const O& valid,
+                          int codec, int rows, bool inverse, int error, int layer) {
+    const auto stream = at::cuda::getCurrentCUDAStream(out.get_device());
+    C10_CUDA_CHECK(tf_rq4_launch::decode(
+        out.scalar_type() == at::kHalf, codec, codes.data_ptr<uint8_t>(), scales.data_ptr<float>(), out.data_ptr(),
+        status_ptr(status), valid_ptr(valid), rows, out.size(1), out.size(2), inverse, error, layer, stream));
+}
+
+void sm70_rq4_copy_cuda(const T& x, T& target, const O& position, const O& status, const O& valid, int layer) {
+    if (!x.size(0)) return;
+    const int64_t row_bytes = target.numel() / std::max<int64_t>(target.size(0), 1) * target.element_size();
+    C10_CUDA_CHECK(tf_rq4_launch::copy(
+        static_cast<const uint8_t*>(x.data_ptr()), static_cast<uint8_t*>(target.data_ptr()),
+        position ? position->data_ptr() : nullptr, position && position->scalar_type() == at::kLong,
+        status_ptr(status), valid_ptr(valid), x.size(0), target.size(0), x.stride(0) * x.element_size(), row_bytes,
+        layer, at::cuda::getCurrentCUDAStream(x.get_device())));
+}
+}  // namespace
 
 namespace {
 void check(const T& value, const T& owner, at::ScalarType dtype, const char* name, bool contiguous = true) {

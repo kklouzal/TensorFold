@@ -36,7 +36,7 @@ def extension():
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "rotorquant_q4_bindings.cpp", root / "rotorquant_q4.cu"]
-    headers = [root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]
+    headers = [root / "rotorquant_q4_launch.h", root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]
     identity = hashlib.sha256(prepared.__name__.encode())
     update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers)
