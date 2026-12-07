@@ -40,7 +40,8 @@ def extension():
 
     here = Path(__file__).parent
     sources = [here / "ds41_sparse_attention.cpp", here / "ds41_sparse_attention.cu"]
-    headers = [here / "rotorquant_q4.cuh", here / "rotorquant_q4_tables.cuh"]
+    headers = [here / name for name in (
+        "ds41_sparse_attention_launch.h", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     flags = ["-O3", "--fmad=false"]
     identity = hashlib.sha256(repr(flags).encode())
     update_source_digest(identity, (*sources, *headers))
