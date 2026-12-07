@@ -63,8 +63,9 @@ def test_real_rank_transport_contract_remains_96_mib():
 
 def test_configured_tp_bounds_cover_text_requests_and_keep_media_at_the_transport_cap():
     frame = rank_protocol.tp_frame_bytes(262144)
-    # Four 262,144-ID lists of 10-digit IDs, the grammar wire budget and fixed fields; far below 96 MiB.
-    assert 4 * 262144 * 11 + 4 * rank_protocol.TP_GRAMMAR_BYTES < frame < 32 << 20
+    # Three 262,144-ID lists (prompt, kept points, teacher-forced reply) of 10-digit IDs, the grammar wire budget and
+    # fixed fields; far below 96 MiB.
+    assert 3 * 262144 * 11 + 4 * rank_protocol.TP_GRAMMAR_BYTES < frame < 32 << 20
     assert rank_protocol.tp_frame_bytes(262144, media=True) == rank_protocol.MAX_MESSAGE_BYTES
     assert rank_protocol.tp_frame_bytes(1 << 30) == rank_protocol.MAX_MESSAGE_BYTES
     with pytest.raises(ValueError, match="1000-byte tensor-parallel transport envelope"):

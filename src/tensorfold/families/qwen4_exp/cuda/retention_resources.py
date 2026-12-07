@@ -1116,7 +1116,7 @@ def continuation_payload_bytes(*, context, vocab_size, presentation, max_body_by
 
     # Actual Stream lists, CUDA App out, and StreamDecoder.ids. Temporary token
     # slices in decode/stop/copy-proposal work coexist with those owners.
-    common_lists = ("stream.out", "stream.context", "stream.committed", "stream.drafts", "stream.stops", "stream.owed")
+    common_lists = ("stream.out", "stream.context", "stream.committed", "stream.drafts", "stream.stops")
     leader_lists = ("app.out", "decoder.ids", "decoder.before_ids", "decoder.after_ids", "stop.tail_ids")
     copy_lists = ("copy.query", "copy.starts", "copy.best", "copy.context_slice") if copy_enabled else ()
     token_lists = common_lists + leader_lists + copy_lists
@@ -1308,15 +1308,15 @@ def tp_rpc_python_payload(continuation_terms, *, world, context, max_pending_req
     recursion = encoded["runtime_recursion_limit"]
     frame_header = encoded["encoder_frame_header_bytes"]
 
-    # _state_digest borrows draft/owed/cur payloads; only these pointer
+    # _state_digest borrows draft/cur payloads; only these pointer
     # containers and len(out) scalar are new. Incremental hashing retains at
     # most one JSON chunk and its encoded bytes, not a joined N-request string.
-    digest_row = (layout["tuple"] + 12 * layout["pointer"]
+    digest_row = (layout["tuple"] + 11 * layout["pointer"]
         + pointers(6) + pointers(8) + layout["tuple"] + 3 * layout["pointer"] + layout["integer"])
     digest_metadata = pending * digest_row + 2 * pointers(pending) + pointers(4) + pointers(4) + 2 * pointers(2)
     digest_working = digest_metadata + encoder_metadata + text + raw
 
-    # One source pack/control graph: prompt/owed/carry aliases are not new
+    # One source pack/control graph: prompt/carry aliases are not new
     # payloads. R*node bounds only the newly created RPC metadata subset.
     # Variable source subtrees are declared JSON/token lists (source tuples
     # are smaller than the equivalent append lists). Fixed Stats/controller
@@ -1356,12 +1356,12 @@ def tp_rpc_python_payload(continuation_terms, *, world, context, max_pending_req
     }
     # Stream/carry/media/retention children survive their parent body through
     # ordinary references. These new follower RPC metadata subsets are paid
-    # once per logical caller; prompt integers/owed lists use their roles above.
+    # once per logical caller; prompt integers/lists use their roles above.
     child_schema = None
     child_payload = graph
     if ordinary_fifo_children:
         # Enforced FIFO carry=None removes the opaque dictionary root.
-        # Prompt/owed lists and integers have separate follower roles above;
+        # Prompt lists and integers have separate follower roles above;
         # follow() rebuilds grammar Spec.text instead of retaining its int list.
         # Strings in Spec/principal/typed Intent consume disjoint wire extents.
         # Three LogicalReferences and the bounded typed records have <=30
@@ -1485,7 +1485,7 @@ def _model_host_projection(catalog, *, tokenizer, max_pending_requests, max_wait
     ordinary_children = (json_policy is not None and catalog.policy is None
         and fifo_child_schema is not None and getattr(decoder, "media_runtime", None) is None)
     if fifo_child_schema is not None and (fifo_child_schema != {"schema": "tensorfold.tp-fifo-retained-children",
-            "version": 1, "context": context, "vocab": bound.vocab_size}):
+            "version": 2, "context": context, "vocab": bound.vocab_size}):
         raise ValueError("FIFO child schema differs from the actual model/tokenizer geometry")
     rpc_python = tp_rpc_python_payload(terms, world=catalog.world, context=context,
         max_pending_requests=max_pending_requests, max_http_body_bytes=body_bytes, json_policy=json_policy,
@@ -1886,7 +1886,7 @@ def _finalize_dynamic_http(catalog, record, core, materialized, scheduler, *,
     def rpc_request_base(extent_tokens):
         """Prepay one forecast submission frame; rpc() tops up a larger actual frame.
 
-        Prompt and owed IDs together stay within the request's token extent;
+        Prompt IDs stay within the request's token extent;
         fixed Stream/sampling/admission metadata is bounded by one header unit.
         The forecast only selects how much is paid at generation; lease.rpc()
         charges any actual encoded excess before publication, so it is not a

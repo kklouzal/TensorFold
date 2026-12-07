@@ -8,7 +8,7 @@ from . import dspark_weights as dw
 
 
 def sampled_draftable(sampling) -> bool:
-    """A positive finite temperature: verification draws the serial decoder's tokens (``decide_sampled``)."""
+    """A positive finite temperature: verification draws with the serial decoder's keyed rule (``decide_sampled``)."""
     return sampling is not None and math.isfinite(sampling.temperature) and sampling.temperature > 0
 
 
@@ -58,10 +58,12 @@ def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, cons
 
     Row j (the anchor, then each proposal) samples position ``position + 1 + j`` with ``sample_rows``, the serial
     decoder's rule (seed, position and token keyed), and a proposal survives only its parent's draw, as greedy
-    verification keeps an argmax. Every emitted token is the token serial decoding draws, so drafting changes no
-    reply; a point-mass proposal survives with probability p(token), as under standard rejection. A reply grammar
-    first drops proposals no path can keep, then masks each retained row by its path. ``sampler``: a one-rank
-    full-vocabulary ``DeviceSampler`` that draws every retained row at once under the same rule (a top-k-off
+    verification keeps an argmax. Every emitted token is the target's own keyed draw from its verify row, so
+    drafting adds no drafter bias: a point-mass proposal survives with probability p(token), as under standard
+    rejection. Verify-row logits are not bit-identical to the decode-row logits of an undrafted run (multi-row
+    frames, other kernels and reduction orders), so a drafted reply can differ from it at a near-tie draw. A reply
+    grammar first drops proposals no path can keep, then masks each retained row by its path. ``sampler``: a
+    one-rank full-vocabulary ``DeviceSampler`` that draws every retained row at once under the same rule (a top-k-off
     policy); each row keeps ``sample_rows``' NaN/+inf and no-finite-score errors, raised only if the row is reached.
     """
     from tensorfold.cuda.sampling import sample_rows

@@ -16,8 +16,8 @@ follows [Leviathan, Kalman and Matias (ICML 2023)](https://proceedings.mlr.press
 
 Sampled drafting uses fixed request-local linear blocks. Greedy drafting retains
 its existing tree/chain path. Proposal positions and random domains do not depend
-on a physical batch slot or scheduler packing. Background requests replay their
-original prompt and check already emitted tokens. A fixed request seed and engine
+on a physical batch slot or scheduler packing. A background request that yields its
+lane continues from its prompt plus the tokens it already sent, at the same positions. A fixed request seed and engine
 configuration must remain reproducible across cache reuse and supported batching.
 Sampled serial/drafted tokens and different proposal configurations may differ;
 greedy serial identity remains required. Other CUDA families retain their

@@ -18,7 +18,7 @@ def peer(policy):
 
 
 def fifo_stream():
-    value = Stream([1, 2], 3, owed=[4, 5])
+    value = Stream([1, 2], 3)
     value.admission_ticket = 7
     value.principal = "alice"
     value.admission_status = NS(ticket=7, principal="alice")
@@ -27,14 +27,14 @@ def fifo_stream():
     return value
 
 
-def test_fifo_roundtrip_keeps_none_carry_and_existing_context_replay_roles():
+def test_fifo_roundtrip_keeps_none_carry_and_prompt_role():
     sender, receiver = peer("fifo"), peer("fifo")
     original = fifo_stream()
     body = sender._pack(original)
     restored = receiver._unpack(body)
     assert body["carry"] is None and restored.carry is None
-    assert restored.prompt == [1, 2] and restored.owed == [4, 5]
-    assert restored.prompt is not body["prompt"] and restored.owed is not body["owed"]
+    assert restored.prompt == [1, 2] and "owed" not in body
+    assert restored.prompt is not body["prompt"]
     assert restored.admission_ticket == 7 and restored.principal == "alice"
     assert restored.output_capacity == 3
 
@@ -65,23 +65,23 @@ def test_fifo_receiver_rejects_non_none_carry_before_grammar_or_stream_publicati
 @pytest.mark.parametrize("carry", [None, {}, {"prefill_s": 1.0, "cached": 2, "stages": [1, 2]}])
 def test_legacy_continuation_statistics_remain_supported(carry):
     sender, receiver = peer("legacy"), peer("legacy")
-    original = Stream([1], 3, carry=carry, owed=[2])
+    original = Stream([1, 2], 2, carry=carry)
     body = sender._pack(original)
     restored = receiver._unpack(body)
-    assert restored.carry is carry and restored.owed == [2]
+    assert restored.carry is carry and restored.prompt == [1, 2] and restored.count == 2
 
 
 def test_fifo_schema_capability_requires_actual_geometry_and_preserves_legacy():
     value = peer("fifo")
     assert value.fifo_retained_child_schema() == {
-        "schema": "tensorfold.tp-fifo-retained-children", "version": 1, "context": 128, "vocab": 1024}
+        "schema": "tensorfold.tp-fifo-retained-children", "version": 2, "context": 128, "vocab": 1024}
     value.decoder.logical_context = None
     with pytest.raises(ValueError, match="actual logical context"):
         value.fifo_retained_child_schema()
     assert peer("legacy").fifo_retained_child_schema() is None
 
 
-@pytest.mark.parametrize("role", ["prompt", "owed"])
+@pytest.mark.parametrize("role", ["prompt"])
 @pytest.mark.parametrize("invalid", [{"opaque": []}, [[1]], [True], [-1], [1024], [0] * 129, (1, 2)])
 @pytest.mark.parametrize("receiving", [False, True], ids=["source", "received"])
 def test_fifo_token_children_reject_opaque_invalid_or_overwindow_values_before_grammar(
@@ -123,13 +123,13 @@ def test_fifo_received_scalar_roles_cannot_retain_opaque_json_trees(monkeypatch,
 def test_fifo_children_keep_exact_window_and_unrestricted_supported_scalar_widths():
     owner = peer("fifo")
     stream = fifo_stream()
-    stream.prompt, stream.owed = [0] * 128, [1023] * 128
+    stream.prompt = [1023] * 128
     body = owner._pack(stream)
     big = 10**4000
     body.update(profile_epoch=big, committed_output_tokens=big,
                 sampling=[-big, 0.5, big, 1.0, 0.0])
     restored = owner._unpack(body)
-    assert len(restored.prompt) == len(restored.owed) == 128
+    assert restored.prompt == [1023] * 128
     assert restored.profile_epoch == restored.committed_output_tokens == big
     assert restored.sampling.seed == -big and restored.sampling.top_k == big
 

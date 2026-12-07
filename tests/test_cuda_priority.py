@@ -53,7 +53,7 @@ class Lanes:
         return live
 
 
-def test_a_background_stream_gives_its_lane_to_a_foreground_request_and_replays():
+def test_a_background_stream_gives_its_lane_to_a_foreground_request_and_continues():
     dec = Lanes()
     sched = Scheduler(dec, max_streams=1)
     sched.start()
@@ -67,36 +67,114 @@ def test_a_background_stream_gives_its_lane_to_a_foreground_request_and_replays(
     worker.join()
     assert front == [(7 + i) % 97 for i in range(5)]
     assert back == [(10 + i) % 97 for i in range(60)]         # every token once, as without the yield
-    assert sched.yields == 1 and dec.admitted[2] == ([1] * 10, True)      # it replays from its own prompt
-    assert stats["back"]["rounds"] > 59                       # the replay's rounds count too (the work was redone)
+    assert sched.yields == 1
+    prompt, background = dec.admitted[2]                      # it continues from its prompt and the sent tokens
+    sent = len(prompt) - 10
+    assert background and 5 <= sent < 60 and prompt == [1] * 10 + back[:sent]
+    assert stats["back"]["committed_output_tokens"] == 60
+    assert stats["back"]["rounds"] == 58                      # nothing decoded twice: each lane's first token is
+    #                                                           its admission's, the other 58 one a round
 
 
-def test_a_background_stream_under_a_grammar_yields_and_replays_with_its_grammar_from_the_start():
-    """A grammar (response_format or strict tools) no longer pins a background lane: the replay decodes under a fresh
-    copy of it (``Constraint.fresh``), so its masks follow the replayed tokens from the first."""
+class Keyed(Lanes):
+    """A sampled decoder: each token is the keyed draw (``exact_sampling.choose``) at its absolute position from
+    logits that depend on the token before it, two tokens a round (a drafted row kept). An uninterrupted run and a
+    continuation draw the same tokens only if the continuation keeps the context and the positions."""
 
-    class Grammar:
-        def __init__(self, generation=0):
-            self.generation = generation
+    def __init__(self):
+        super().__init__()
+        self.rounds_of, self.first_taken = {}, []
 
-        def fresh(self):
-            return Grammar(self.generation + 1)
+    @staticmethod
+    def _draw(s, context):
+        import numpy as np
+
+        from tensorfold.engine.exact_sampling import choose
+
+        ids = np.arange(32, dtype=np.int64)
+        values = np.cos(ids * 0.7 + context[-1] * 1.3).astype(np.float32) * 3.0
+        return choose(values, ids, len(context), s.sampling)
+
+    def admit(self, s):
+        s.sid, self.next = self.next, self.next + 1
+        self.admitted.append((list(s.prompt), s.background))
+        self.streams[s.sid] = s
+        s.cached = len(s.prompt) - 1 if s.carry is not None else 0       # a continuation resumes its kept reply
+        s.take([self._draw(s, s.prompt)])
+        self.first_taken.append(s.first_taken)
+
+    def round(self):
+        time.sleep(0.003)
+        for s in list(self.streams.values()):
+            if not s.done:
+                context = [*s.prompt, *s.out]
+                new = [self._draw(s, context)]
+                if len(s.out) + 1 < s.count:
+                    new.append(self._draw(s, [*context, new[0]]))
+                s.counted(len(new))
+                if s.background:
+                    self.rounds_of[id(s)] = self.rounds_of.get(id(s), 0) + 1
+                s.take(new)
+        return [s for s in self.streams.values() if s.done]
+
+
+def test_a_yielded_sampled_background_reply_equals_its_uninterrupted_run():
+    from tensorfold.engine.exact_sampling import Sampling
+
+    sampling, prompt, count = Sampling(1234, 1.0, 0, 1.0, 0.0), [5] * 9, 40
+
+    def run(foreground):
+        dec = Keyed()
+        sched = Scheduler(dec, max_streams=1)
+        sched.start()
+        deltas, stats = [], {}
+        worker = threading.Thread(target=lambda: stats.update(sched.submit(
+            prompt, count, sampling, True, lambda new: deltas.append(list(new)) or False, background=True)))
+        worker.start()
+        if foreground:
+            _until(lambda: sum(map(len, deltas)) >= 7)
+            sched.submit([3] * 4, 3, sampling, True, lambda new: False)
+        worker.join()
+        sched.close()
+        return dec, sched, deltas, stats
+
+    _, solo, reference, solo_stats = run(False)
+    dec, sched, deltas, stats = run(True)
+    tokens = [token for delta in deltas for token in delta]
+    assert solo.yields == 0 and sched.yields == 1
+    assert tokens == [token for delta in reference for token in delta] and len(tokens) == count
+    assert len(set(map(len, deltas)) - {1, 2}) == 0           # deltas are the rounds' own tokens: none resent
+    resumed, _ = dec.admitted[2]
+    assert resumed == prompt + tokens[:len(resumed) - len(prompt)]
+    assert stats["committed_output_tokens"] == solo_stats["committed_output_tokens"] == count
+    assert stats["rounds"] == sum(dec.rounds_of.values())     # both lanes' rounds, the yielded one's carried
+    assert len(dec.rounds_of) == 2
+    assert stats["drafted"] == stats["accepted"] == count - 2 - stats["rounds"]    # two admissions' first tokens
+    assert stats["cached"] == 0                               # the request's own prompt; not its continuation's
+    assert stats["_first_token_at"] == dec.first_taken[0] < dec.first_taken[2]     # the reply's first token
+
+
+def test_a_background_stream_under_a_grammar_keeps_its_lane():
+    """A grammar's matcher state (response_format or strict tools) does not move to another lane: a background
+    stream under one decodes to its end, and the foreground request takes the next free lane."""
 
     dec = Lanes()
     admitted = []
     real = dec.admit
-    dec.admit = lambda s: (admitted.append(s.constraint), real(s))
+    dec.admit = lambda s: (admitted.append((s.constraint, s.background)), real(s))
     sched = Scheduler(dec, max_streams=1)
     sched.start()
-    back, front, original = [], [], Grammar()
+    back, front, original = [], [], object()
     worker = threading.Thread(target=lambda: sched.submit(
         [1] * 10, 60, None, True, lambda new: back.extend(new) or False, background=True, constraint=original))
     worker.start()
     _until(lambda: len(back) >= 5)
     sched.submit([2] * 7, 5, None, True, lambda new: front.extend(new) or False)
+    assert len(back) == 60                                    # it finished before the foreground was admitted
     worker.join()
-    assert back == [(10 + i) % 97 for i in range(60)] and sched.yields == 1
-    assert admitted[0] is original and admitted[1] is None and admitted[2].generation == 1
+    sched.close()
+    assert back == [(10 + i) % 97 for i in range(60)] and sched.yields == 0
+    assert admitted == [(original, True), (None, False)]
 
 
 def test_background_requests_wait_for_the_foreground_ones_queued_with_them():

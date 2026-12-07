@@ -17,7 +17,7 @@ from test_tp_ack_envelope import Store, actor
 
 def recorded_state(value):
     """Independent pre-change record contract; retain every row and field."""
-    state = [(wire, s.sid, s.count, s.cached, len(s.out), s.out[-8:], s.drafts, s.owed,
+    state = [(wire, s.sid, s.count, s.cached, len(s.out), s.out[-8:], s.drafts,
               bool(s.done), bool(s.waiting), None if s.st is None else [
                   s.st.pos, getattr(s.st, "mtp_len", None), getattr(s.st, "mtp_drafted", None),
                   getattr(s.st, "cur", None), getattr(s.st, "slot_generation", None)],
@@ -40,7 +40,7 @@ def test_streamed_digest_matches_all_legacy_utf8_bytes_without_joined_encoder_ou
     for index in range(count):
         stream = Stream([1, 2], 20, st=None if index % 2 else NS(
             pos=19, mtp_len=18, mtp_drafted=2, cur=[2, 1], slot_generation=7),
-            sid=index, out=list(range(12)), drafts=[3, 5], owed=[8, 9])
+            sid=index, out=list(range(12)), drafts=[3, 5])
         stream.cached, stream.done, stream.waiting = index, bool(index % 3), bool(index % 5)
         stream.admission_ticket, stream.principal = index + 11, "\u96ea\U0001f600" * 17
         stream.error = ValueError("existing failure") if index % 7 else None

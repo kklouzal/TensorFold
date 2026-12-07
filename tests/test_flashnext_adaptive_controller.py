@@ -242,15 +242,6 @@ def test_decoder_round_executes_only_the_bounded_fair_microbatch(decoder_round):
     assert [len(stream.out) for stream in decoder.streams.values()] == [3, 2, 2, 2, 2]
 
 
-def test_useful_output_metrics_exclude_owed_replay(decoder_round):
-    decoder, _ = decoder_round
-    for stream in decoder.streams.values():
-        stream.owed = [50]
-    decoder.round()
-    assert decoder.controller.record()["total_committed_tokens"] == 0
-    assert decoder.streams[0].out == [10, 50]
-
-
 def test_useful_output_metrics_exclude_failed_grammar_publication(decoder_round):
     from tensorfold.engine.grammar import GrammarError
 
@@ -291,7 +282,7 @@ def test_standalone_prefill_metrics_include_first_outputs_once(decoder_round, mo
     import torch
     decoder, _ = decoder_round
     stream = decoder.streams[0]
-    stream.out, stream.owed = [], []
+    stream.out = []
     decoder.streams, decoder.filling = {}, [stream]
     decoder._pieces = lambda: [(stream, 0, 2)]
     decoder._note_passed = decoder._read_ahead = lambda *args: None
@@ -321,7 +312,7 @@ def test_bound_input_failures_cannot_be_localized_as_independent_request_errors(
 
     decoder, _executed = decoder_round
     stream = decoder.streams[0]
-    stream.prompt, stream.out, stream.owed = [11, 12], [], []
+    stream.prompt, stream.out = [11, 12], []
     decoder.w.positions = object()  # only the preparation/error boundary is entered
     decoder.w.meta["coordinate_profile_identity"] = "a" * 64
     context = decoder.pbuf.input_preparation_context = install_input_preparation(decoder.w)

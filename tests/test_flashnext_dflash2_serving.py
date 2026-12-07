@@ -1,9 +1,7 @@
 """Current-operation DFlash draws, rejection, stop and publication ownership."""
 
 from types import SimpleNamespace as NS
-import threading
 
-import numpy as np
 import pytest
 import torch
 
@@ -172,149 +170,27 @@ def test_grammar_pruning_retains_original_q_packet_and_unreachable_tails(dflash_
     assert decoder.streams[1].out == [10, 50]
 
 
-def join_replay(decoder, source, monkeypatch):
-    """The real prompt-to-decode coordinator adopts Stream.continued's transcript."""
-    replay = source.continued()
-    replay.sid = source.sid
-    replay.st = NS(pos=len(replay.prompt), slot_generation=3, capacity=decoder.capacity, image_positions=None,
-                   discard_target_tentative=lambda: None)
-    replay.st.dflash2 = NS(end=replay.st.pos, generation=3, enabled=source.draft,
-                          profile_identity="fixture-only", check=lambda **_kw: None)
-    decoder.streams, decoder.filling = {}, [replay]
-    engine = NS(mbuf=None, buf=decoder.buf, sample=lambda *_a, **_k: pytest.fail("replay anchor was redrawn"))
-    decoder.fills = {replay.sid: [engine, False, 0, [], None]}
+def test_yielded_reply_joins_as_a_continuation_prompt_and_draws_at_its_next_position(dflash_round, monkeypatch):
+    """A yielded background reply (``Stream.continued``) is an ordinary prompt: the tokens it sent are context, its
+    first token is drawn at the next absolute position, and only new tokens are published."""
+    decoder, _executed, _events = dflash_round
+    source = decoder.streams[0]
+    source.out, source.context, source.committed_output_tokens = [10, 5], [*source.prompt, 10, 5], 2
+    delivered, positions = [], []
+    source.emit = lambda new: delivered.append(list(new))
+    continued = source.continued()
+    assert continued.prompt == [*source.prompt, 10, 5] and continued.count == source.count - 2
+    continued.sid, continued.cached = source.sid, len(continued.prompt) - 1     # resumed at the kept reply end
+    continued.st = NS(pos=len(continued.prompt), slot_generation=3, capacity=decoder.capacity, image_positions=None,
+                      discard_target_tentative=lambda: None)
+    continued.st.dflash2 = NS(end=continued.st.pos, generation=3, enabled=True,
+                              profile_identity="fixture-only", check=lambda **_kw: None)
+    decoder.streams, decoder.filling = {}, [continued]
+    engine = NS(mbuf=None, buf=decoder.buf,
+                sample=lambda _logits, at, _sampling, **_k: positions.append(list(at)) or [6])
+    decoder.fills = {continued.sid: [engine, False, 0, [], None]}
     monkeypatch.setattr(multi, "_kv_check", lambda *_a, **_k: None)
     monkeypatch.setattr(multi.image_rows, "finish", lambda *_a: None)
-    decoder._joined([(replay, 0, len(replay.prompt))], torch.zeros((1, 64)), [torch.zeros((1, 1))], 0.)
-    return replay
-
-
-@pytest.mark.parametrize("before,after", [(1, 0), (0, 3)])
-def test_actual_selector_rejection_replay_forces_published_ids_across_policy_changes(
-        dflash_round, monkeypatch, before, after):
-    from tensorfold.families.qwen4_exp.cuda.dflash2_provider import selector_chain
-
-    decoder, _executed, events = dflash_round
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-
-    decoder.controller = AdaptiveController(slots=5, row_budget=8, proposal_limit=3, prefill_tokens=2048)
-    decoder.controller.work_observations.configure_indexer(ratio=4, budget=2048, heads=4, target_caches=12)
-    decoder.depth, decoder.buf.rows, decoder.speculation = 3, 8, MethodGeometry("dflash2", 3)
-    source = decoder.streams[0]
-    source.prompt, source.out, source.context = [1] * 10, [12], [1] * 10 + [12]
-    source.st.pos = source.st.dflash2.end = 10
-    source.sampling, source.background = Sampling(0, 1.), True
-    emitted, stops, draws = [], [], []
-    source.emit = lambda new: emitted.append(list(new)) or False
-    source.token_limit = lambda new, prefix: stops.append((list(new), list(prefix))) or (len(new), False)
-    decoder.streams = {source.sid: source}
-    p = ProbabilityRow(np.arange(16), np.ones(16))
-    values = np.log(np.asarray([.9] + [.1 / 15] * 15)).astype(np.float32)
-
-    def propose(states, anchors, counts, samplings, positions):
-        draws.append(list(counts))
-        return [selector_chain(np.broadcast_to(np.arange(16), (count, 16)),
-                   np.broadcast_to(values, (count, 16, 16)), sampling=sampling, first_position=position)
-                if count else ChainPacket((), (), position)
-                for count, sampling, position in zip(counts, samplings, positions)]
-
-    decoder.w.dflash2.propose_many = propose
-    monkeypatch.setattr(multi, "compute", lambda weights, segments, buffers, **kwargs:
-                        torch.zeros((segments[-1][2], 16)))  # independent uniform-target fixture, including bonus row
-    monkeypatch.setattr("tensorfold.cuda.sampling.effective_rows", lambda logits, sampling: [p for _ in logits])
-    decoder.controller.request(proposal_limit=before, row_budget=before + 1)
-    decoder.round()
-    canonical = list(source.out)
-    assert canonical[:2] == [12, 5 if before else 13]  # The independent D14 seed0 witness.
-    delivered = list(emitted)
-    replay = join_replay(decoder, source, monkeypatch)
-    assert replay.out == [12] and replay.owed == canonical[1:]
-    assert emitted == delivered
-    decoder.controller.request(proposal_limit=after, row_budget=after + 1)
-    draws.clear()
-    stops.clear()
-    while replay.owed:
-        decoder.round()
-    assert replay.out == canonical and replay.error is None
-    assert replay.st.pos == replay.st.dflash2.end == len(source.prompt) + len(canonical) - 1
-    assert not draws and not stops and emitted == delivered
-    decoder.round()  # Only the new suffix uses the current frozen policy.
-    assert draws == [[after]] and len(emitted) > len(delivered)
-    assert decoder.controller.record()["work_observations"]["totals"]["target_replay_rows_submitted"] == len(canonical) - 1
-
-
-def test_replay_first_anchor_multiple_yields_grammar_and_cancellation(dflash_round, monkeypatch):
-    decoder, _executed, events = dflash_round
-    source = decoder.streams[0]
-    source.out, source.context = [10, 5, 6, 7], [1, 10, 5, 6, 7]
-    delivered, grammar = [], []
-    source.emit = lambda new: delivered.append(list(new))
-    source.cancel = threading.Event()
-
-    class Grammar:
-        def fresh(self):
-            return Grammar()
-
-        def advance(self, tokens):
-            grammar.extend(tokens)
-
-        def mask(self, *_a):
-            pytest.fail("canonical replay invoked grammar sampling mask")
-
-        def window(self, *_a):
-            pytest.fail("canonical replay built a proposal grammar window")
-
-    source.constraint = Grammar()
-    source.token_limit = lambda *_a: pytest.fail("canonical replay invoked text-stop callback")
-    replay = join_replay(decoder, source, monkeypatch)
-    decoder.streams = {replay.sid: replay}
-    decoder.controller.request(proposal_limit=0, row_budget=1)
-    decoder.round()
-    assert replay.out == [10, 5] and replay.owed == [6, 7]
-    again = join_replay(decoder, replay, monkeypatch)  # Always-yields during reconstruction too.
-    while again.owed:
-        decoder.round()
-    assert again.out == source.out and not delivered and again.error is None
-    assert grammar == [10, 5, 10, 5, 6, 7]
-    # Cancellation at the coordinator boundary does not wait for owed tokens
-    # or invoke a fresh-output callback to discover disconnection.
-    cancelled = join_replay(decoder, again, monkeypatch)
-    events.clear()
-    cancelled.cancel.set()
-    assert decoder.round() == [cancelled]
-    assert cancelled.done and cancelled.owed == [5, 6, 7] and not events and not delivered
-
-
-def test_first_anchor_only_replay_and_context_edge_allow_only_one_fresh_row(dflash_round, monkeypatch):
-    decoder, _executed, events = dflash_round
-    source = decoder.streams[0]
-    source.count = 2
-    decoder.logical_context = len(source.prompt) + source.count
-    delivered = []
-    source.emit = lambda new: delivered.append(list(new))
-    replay = join_replay(decoder, source, monkeypatch)
-    assert replay.out == [10] and not replay.owed and not delivered
-    decoder.round()
-    assert next(event[1] for event in events if event[0] == "forward") == [1]
-    assert replay.done and len(replay.out) == 2 and replay.st.pos == replay.st.dflash2.end == 2
-    assert delivered == [[20]]
-
-
-def test_reconstruction_failure_does_not_consume_owed_or_publish(dflash_round, monkeypatch):
-    decoder, _executed, events = dflash_round
-    source = decoder.streams[0]
-    source.out, source.context = [10, 5], [1, 10, 5]
-    delivered = []
-    source.emit = lambda new: delivered.append(new)
-    replay = join_replay(decoder, source, monkeypatch)
-    primary = RuntimeError("accepted-feature reconstruction failed")
-
-    def fail(_accepted):
-        raise primary
-
-    decoder.w.dflash2.commit_many = fail
-    with pytest.raises(RuntimeError) as caught:
-        decoder.round()
-    assert caught.value is primary
-    assert replay.out == [10] and replay.owed == [5] and not delivered
-    assert replay.st.pos == 2 and replay.st.dflash2.end == 1
+    decoder._joined([(continued, 0, len(continued.prompt))], torch.zeros((1, 64)), [torch.zeros((1, 1))], 0.)
+    assert positions == [[len(source.prompt) + 2]]
+    assert continued.out == [6] and delivered == [[6]] and continued.committed_output_tokens == 3

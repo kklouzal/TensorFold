@@ -409,7 +409,7 @@ def test_retained_token_ids_are_compact_and_cut_from_the_prepared_prompt(monkeyp
         start = chunk_end(s.bounds, start, len(p2))
     o.filling.remove(s)
     o.keep_end(s, _Head())
-    s.out, s.error, s.owed, s.fed = _msg(6, 30), None, [], len(p2) + 29
+    s.out, s.error, s.fed = _msg(6, 30), None, len(p2) + 29
     o.keep_reply(s)
     o.retire_slot(s)
     compact_only()

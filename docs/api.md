@@ -206,10 +206,47 @@ sampled tokens can differ from `"draft": false` or from another proposal precisi
 retain full-token serial identity. Other engine/backend sampling contracts retain their own scope.
 
 The stochastic drafter uses a fixed request-local linear proposal block with independent proposal, acceptance and
-residual random streams. Greedy drafting retains its existing tree/chain policy. Background replay uses the same
-request and checks previously emitted tokens. See [migration validation](rejection-sampling-validation.md) for the
+residual random streams. Greedy drafting retains its existing tree/chain policy. A background request that yields
+its lane continues from the tokens it already sent, at the same positions and keys. See [migration validation](rejection-sampling-validation.md) for the
 implementation checkpoint and outstanding installed/native/model gates; historical coupled-sampler measurements
 do not qualify the migrated implementation.
+
+### Reproducibility on DeepSeek-V4.1 CUDA
+
+DeepSeek-V4.1 `--tp 8` (ETP 4, 2 or 1, DSpark on or off) draws each sampled token with noise keyed by the request's
+seed, the position and the token id, and a greedy token is the argmax, so a reply is fixed by its scores. The scores themselves are reproducible bit for bit only
+when the request runs the same kernels on the same row shapes again. That holds for:
+
+- the same request sent again alone (one stream, C1) to the same server, with the same prompt, seed, sampling
+  settings, `draft` setting and prefix-cache state (for example cold both times, or both resuming the same kept
+  prefix), on the same expert placement. The kernels use no floating-point atomics, and the collectives' order is
+  fixed by shape.
+
+It does not hold, and replies may differ (greedy ones included), when any of these change:
+
+- **Concurrent batching.** Batch composition depends on arrival timing, and these choices depend on the number of
+  rows in a step. The TP8 FP16 sums of attention and MoE partials are rank-ordered up to 16 rows of 5,120 (11 inside
+  DSpark verify frames, and at ETP1), and NCCL-ordered above that. The quantized dense projections are row-count
+  independent up to 64 rows and run cuBLAS above; the FP16 indexer query/key and ratio-1 compressor projections run
+  cuBLAS at every row count, whose tiling depends on M. The ratio-2 compressor projection changes kernels at 16 and
+  256 rows. Compressed attention changes from gather + bmm to the fused kernel at 33 step tokens, and window
+  attention at 2. Decode graphs pad rows to their bucket. The DSpark
+  depth table and the verify-frame shape depend on the number of drafting streams. The per-row Triton/CUDA kernels
+  themselves are batch invariant (the decode MoE, the indexer score kernels, dense rows up to 64): what differs are
+  the row-count-dependent choices above.
+- **Drafting.** Verify rows are computed in multi-row frames and decode rows are not, so their scores are not bit
+  identical. Each emitted token is still the target's own keyed draw (greedy: argmax) from its verify row, so drafting
+  adds no drafter bias to the reply's distribution. A drafted reply can still differ from its `"draft": false` run
+  wherever a draw or argmax sits at a near tie.
+- **Prefix-cache state.** A resumed prefix holds the KV its first run wrote (reply tokens' KV from decode or verify
+  rows), and a cold prompt recomputes it with prefill kernels on other chunk shapes.
+- **Expert placement.** A live rebalance (at most once an hour) or a restart on another placement sums the experts
+  in another order.
+
+The differences are rounding-level (FP16/FP32 sums in another order or by another kernel); teacher-forced quality
+and draft acceptance are measured, not assumed to match across them. A `--parallel` background request that yields
+its lane therefore does not decode its reply again: it continues from its prompt plus the tokens it already sent, in
+another lane and batch, with each later token drawn under the same position key as an uninterrupted run.
 
 ### Penalties
 
@@ -273,9 +310,12 @@ Responses streams pass on, so a client with an inactivity timeout keeps a long p
 left is never admitted; and a Flash Next prompt still prefilling stops before its next pass, keeping the state its
 passes committed, so the same prompt sent again resumes there. A background request (`priority: background`, or a
 session-title request) waits behind foreground ones. One decoding yields to a foreground request that waits (between
-rounds when one request runs at a time; its lane under `--parallel` when every lane is taken), then replays from its
-prompt later. The server checks and suppresses the tokens it already sent so the reply
-equals its solo run; a foreground prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
+rounds when one request runs at a time; its lane under `--parallel` when every lane is taken). Under `--parallel` it
+later continues from its prompt plus the tokens it already sent (they are its context; nothing is sent twice; sampling
+keeps its per-position keys), except a request under a grammar (`response_format`, strict tools) or with images, which
+keeps its lane; FIFO admission orders every request by arrival instead. When one request runs at a time it replays
+from its prompt later, and the server checks and suppresses the tokens it already sent, so the reply equals its solo
+run where the engine reproduces it. A foreground prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
 prefill a background prompt 1,024 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a
 short foreground request 0.3 s into a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s
 without the priority and 0.04 s alone (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving
@@ -371,8 +411,9 @@ N-byte tensor-parallel transport envelope"; the other requests go on. Single-GPU
 
 A request whose active tools (after `tool_choice`) include `"strict": true` (`tools[].function.strict` in chat,
 `tools[].strict` in Responses) decodes under one xgrammar grammar built from them, with the structured-output machinery
-above: drafting stays on, the sampling contract above applies, and a background request still yields
-its lane (it replays under the grammar from the start). `strict` must be a boolean or null. With thinking on, the
+above: drafting stays on, the sampling contract above applies, and under `--parallel` a background request keeps its
+lane (a grammar's state does not move to another lane); one request at a time, it yields and replays under the
+grammar from the start. `strict` must be a boolean or null. With thinking on, the
 grammar starts after `</think>`, so reasoning is never constrained, and a thinking budget's close stops at that token.
 The grammar holds only the calls and what `tool_choice` asks; prose is the model's own.
 
@@ -593,8 +634,9 @@ cell. The GPU coordinator never waits for output capacity or socket writes.
 Token chunks retain publication order. A slow client can retain its bounded CPU
 reply while unrelated sequences continue; cancellation does not undo committed
 tokens. `output_ownership` reports engine-sequence publication and caller dequeue
-counts, independently of network delivery. `committed_output_tokens` excludes
-background replay and advances when model output commits, before callbacks.
+counts, independently of network delivery. `committed_output_tokens` counts each
+reply token once (a yielded background request's continuation adds to it) and advances when model output commits,
+before callbacks.
 
 The rendered prompt and reserved reply must fit the effective context. An
 explicit `max_tokens` or `max_completion_tokens` that would put prompt plus
@@ -706,7 +748,8 @@ move when a request ends, taken from the engine's own statistics: `prompt_tokens
 
 For exactness comparisons, hold the checkpoint, template, runtime, prompt, seed and sampling settings
 constant, then compare the decoded reply with `draft` enabled and disabled. Repeat with fresh and reused
-prefixes and concurrent versus solo requests as supported by the family.
+prefixes and concurrent versus solo requests as supported by the family (DeepSeek-V4.1 promises only the scope in
+[Reproducibility on DeepSeek-V4.1 CUDA](#reproducibility-on-deepseek-v41-cuda)).
 
 A sampled request without `seed` draws a fresh random 63-bit seed, so a retry or a repeated evaluation samples
 independently, as with OpenAI's API. To reproduce samples, send a `seed` per request (for example one per session and
@@ -916,7 +959,8 @@ never at a fabricated zero.
 
 `POST /v1/responses` takes OpenAI's Responses request and runs it as the equivalent chat completion, through the
 same handler and engine path. A response has that chat completion's prompt and tokens (the `tensorfold` block's
-`token_sha` matches), drafts, and equals its `"draft": false` run and its solo run.
+`token_sha` matches) and drafts. It equals its `"draft": false` run and its solo run wherever the engine's chat
+completion does (on DeepSeek-V4.1 see [Reproducibility](#reproducibility-on-deepseek-v41-cuda)).
 
 - `input` is a string or a list of items: messages (`input_text`, and `input_image` with `--vision`),
   `function_call`, `function_call_output` (its `output` text, or `input_text` and `input_image` parts with

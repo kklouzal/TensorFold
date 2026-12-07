@@ -72,17 +72,15 @@ def test_interrupted_token_publication_preserves_exact_owned_payload_and_failure
     assert mailbox.record()["queued_token_ids"] == 0
 
 
-def test_canonical_commit_precedes_callback_and_replay_does_not_recount():
+def test_canonical_commit_precedes_callback_and_continuation_does_not_recount():
     observed = []
     stream = Stream([1], 8, emit=lambda new: observed.append((list(new), stream.committed_output_tokens)))
     stream.take([2, 3])
     assert observed == [([2, 3], 2)]
     continued = stream.continued()
     continued.emit = lambda new: observed.append((list(new), continued.committed_output_tokens))
-    continued.take([2])
-    assert continued.committed_output_tokens == 2
-    continued.take([3, 4])
-    assert continued.committed_output_tokens == 3
+    assert continued.prompt == [1, 2, 3] and continued.committed_output_tokens == 2
+    continued.take([4])
     assert observed[-1] == ([4], 3)
     assert continued.stats()["committed_output_tokens"] == 3
 

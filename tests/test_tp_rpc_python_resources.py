@@ -29,14 +29,14 @@ def test_list_partition_preserves_original_total_and_common_stream_contract(enab
     value = terms(copy=enabled)
     part = value["list_partition"]
     sequence = part["per_list_pointer_bytes"] + part["prompt_integer_pool_bytes"]
-    assert part["common_stream_bytes"] == 6 * sequence
+    assert part["common_stream_bytes"] == 5 * sequence
     assert part["leader_frontend_bytes"] == 5 * sequence
     assert part["copy_bytes"] == (4 * sequence if enabled else 0)
     assert value["continuation_lists"] == (
         part["common_stream_bytes"] + part["leader_frontend_bytes"] + part["copy_bytes"])
     fields = Stream.__dataclass_fields__
     common = [name for name in value["token_list_roles"] if name.startswith("stream.")]
-    assert {name.removeprefix("stream.") for name in common} == {"out", "context", "committed", "drafts", "stops", "owed"}
+    assert {name.removeprefix("stream.") for name in common} == {"out", "context", "committed", "drafts", "stops"}
     assert all(name.removeprefix("stream.") in fields for name in common)
 
 
@@ -55,7 +55,7 @@ def test_followers_pay_prompt_once_and_never_replicate_leader_frontend(enabled):
 
 
 def test_actual_unpack_clones_pointer_lists_while_sharing_parsed_integer_objects():
-    raw = json.dumps({"prompt": [987654, 987655], "owed": [987656], "count": 4,
+    raw = json.dumps({"prompt": [987654, 987655], "count": 4,
         "sampling": None, "grammar": [], "draft": False, "stop_eos": True,
         "background": False, "carry": {"tag": "owned"}, "profile_epoch": 0,
         "committed_output_tokens": 0})
@@ -63,9 +63,9 @@ def test_actual_unpack_clones_pointer_lists_while_sharing_parsed_integer_objects
     decoder = TensorParallelDecoder.__new__(TensorParallelDecoder)
     decoder.admission_policy = "legacy"
     stream = decoder._unpack(body)
-    assert stream.prompt is not body["prompt"] and stream.owed is not body["owed"]
+    assert stream.prompt is not body["prompt"]
     assert all(a is b for a, b in zip(stream.prompt, body["prompt"], strict=True))
-    assert stream.owed[0] is body["owed"][0] and stream.carry is body["carry"]
+    assert stream.carry is body["carry"]
     budget = project(terms(context=8), context=8)["per_follower_scope"]
     assert budget["prompt_pointer_list"] >= sys.getsizeof(stream.prompt)
     assert budget["prompt_integer_pool"] >= sum(sys.getsizeof(token) for token in stream.prompt)
