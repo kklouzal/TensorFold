@@ -219,6 +219,10 @@ class Target:
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
         # canonical-bank workspace is the caller's (allocated before the KV pool is sized).
         self.lattice = lattice
+        # The dmv13 GEMM band's 40 MiB FP16 restore chunk is the head of the lattice bank (ds41_dense contract): both
+        # are scratch rewritten before every read, used only on the forward's stream (a decode fork's shared-expert
+        # Groups run beside the EM3 experts, never the lattice: < MIN_TOKENS rows) and by quiescent expert movement.
+        w.dense_scratch.borrow_restore(lattice.scratch)
         self.bias_vl = bias_vl             # [layers, experts] FP32: image rows' router bias (--vision), else None
         self.expert_usage = None          # rank 0's optional global-route counts, set before graph capture
         # Engram lookup telemetry for the deferred hot-row VRAM cache candidate (off unless the variable names a
