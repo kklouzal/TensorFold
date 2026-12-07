@@ -14,12 +14,15 @@ Subcommands:
            every turn and records send, first and last arrival, usage, the server's per-request ``tensorfold``
            object and /stats before and after. Standard library.
   summary  One line per result file.
-  compare  Candidate/reference ratios of the summary metrics.
+  compare  Candidate/reference ratios of the summary metrics. Refuses runs that are not the same workload: both must
+           have no errors, the same (session, turn) set and the same sessions, turns, context, output cap, stagger
+           and mode (an errored session ends early and would compare fewer, shorter turns).
 
 Per turn: ttft = first streamed delta (text, reasoning or tool-call arguments) - send; decode tok/s = (completion
 tokens - 1) / (last delta - first delta). Turn 0 of each session is a cold fill and is excluded from the warm
-metrics: warm_decode_tps = sum(completion - 1) / sum(decode seconds) over warm turns; warm_turn_s = their summed
-wall time; turn_decode_p10/p50 are percentiles of warm per-turn rates. Fallback counts come from the server's
+metrics: warm_decode_tps = sum(completion - 1) / sum(decode seconds) over warm turns with a positive decode interval
+(a turn whose output arrived in one piece has none and counts in neither sum); warm_turn_s = the summed wall time of
+every warm turn; turn_decode_p10/p50 are percentiles of warm per-turn rates. Fallback counts come from the server's
 per-request draft trace when it reports one (TENSORFOLD_DS41_DRAFT_TRACE=1).
 """
 
@@ -47,6 +50,7 @@ TOOL = {"type": "function", "function": {
     "name": "read_section", "description": "Read one numbered section of the working file.",
     "parameters": {"type": "object", "properties": {"index": {"type": "integer"}}, "required": ["index"]}}}
 METRICS = ("warm_decode_tps", "turn_decode_p10", "turn_decode_p50", "warm_turn_s", "ttft_p50_s", "total_s")
+WORKLOAD = ("sessions", "turns", "context_chars", "max_tokens", "stagger_s", "mode")
 
 
 def corpus_files(root: Path) -> list[Path]:
@@ -198,7 +202,8 @@ def cmd_run(args):
 
 def summarize(result):
     warm = [r for r in result["turns"] if r["turn"] > 0]
-    decode_s = sum(r["decode_s"] for r in warm)
+    timed = [r for r in warm if r["decode_s"] > 0]
+    decode_s = sum(r["decode_s"] for r in timed)
     rates = sorted(r["decode_tps"] for r in warm if r["decode_tps"] is not None)
     ttfts = sorted(r["ttft_s"] for r in warm if r["ttft_s"] is not None)
     trace = [r["server"] or {} for r in result["turns"]]
@@ -207,7 +212,8 @@ def summarize(result):
         return values[min(len(values) - 1, int(q * len(values)))] if values else None
 
     return {"label": result.get("label"), "turns": len(result["turns"]), "errors": len(result["errors"]),
-            "warm_decode_tps": sum(r["completion_tokens"] - 1 for r in warm) / decode_s if decode_s else None,
+            "warm_decode_tps": sum(r["completion_tokens"] - 1 for r in timed) / decode_s if decode_s else None,
+            "untimed_warm_turns": len(warm) - len(timed),
             "turn_decode_p10": pct(rates, 0.1), "turn_decode_p50": pct(rates, 0.5),
             "warm_turn_s": sum(r["end_s"] for r in warm), "ttft_p50_s": pct(ttfts, 0.5),
             "total_s": result["total_s"], "completion_tokens": sum(r["completion_tokens"] for r in result["turns"]),
@@ -222,13 +228,33 @@ def cmd_summary(args):
     return 0
 
 
+def comparability(ref: dict, cand: dict) -> list[str]:
+    """Why two replay results do not measure the same workload (empty when they do)."""
+    problems = [f"{name} has {len(run['errors'])} error(s)" for name, run in (("reference", ref), ("candidate", cand))
+                if run["errors"]]
+    turns = [{(r["session"], r["turn"]) for r in run["turns"]} for run in (ref, cand)]
+    if turns[0] != turns[1]:
+        problems.append(f"(session, turn) sets differ: {len(turns[0] - turns[1])} only in the reference, "
+                        f"{len(turns[1] - turns[0])} only in the candidate")
+    for key in WORKLOAD:
+        a, b = ref.get("args", {}).get(key), cand.get("args", {}).get(key)
+        if a != b:
+            problems.append(f"--{key.replace('_', '-')} differs: {a} vs {b}")
+    return problems
+
+
 def cmd_compare(args):
-    ref, cand = (summarize(json.loads(Path(p).read_text())) for p in (args.reference, args.candidate))
+    runs = [json.loads(Path(p).read_text()) for p in (args.reference, args.candidate)]
+    problems = comparability(*runs)
+    if problems:
+        print("not comparable: " + "; ".join(problems), file=sys.stderr)
+        return 2
+    ref, cand = (summarize(run) for run in runs)
     for key in METRICS:
         a, b = ref[key], cand[key]
         ratio = b / a if a and b is not None else None
         print(f"{key:18s} ref {a!s:>10.10} cand {b!s:>10.10} ratio {ratio if ratio is None else round(ratio, 3)}")
-    for key in ("undrafted_admissions", "ordinary_fallbacks", "partial_windows", "errors"):
+    for key in ("undrafted_admissions", "ordinary_fallbacks", "partial_windows", "untimed_warm_turns"):
         print(f"{key:18s} ref {ref[key]:>10} cand {cand[key]:>10}")
     return 0
 

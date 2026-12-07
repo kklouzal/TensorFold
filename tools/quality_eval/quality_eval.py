@@ -351,9 +351,44 @@ def _coarse_kl(p_top: list, q_top: list) -> tuple[float, float] | None:
     return max(kl, 0.0), p_tail
 
 
+def _t_central(t: float, df: int) -> float:
+    """P(|T| <= t) for Student's t with integer df >= 1 (closed forms, Abramowitz & Stegun 26.7.3-26.7.4)."""
+    theta = math.atan(t / math.sqrt(df))
+    c2, term, total = math.cos(theta) ** 2, 1.0, 1.0
+    if df % 2:  # odd: (2/pi)(theta + sin(theta) cos(theta) (1 + 2/3 cos^2 + 2*4/(3*5) cos^4 + ...))
+        for k in range(1, (df - 1) // 2):
+            term *= c2 * (2 * k) / (2 * k + 1)
+            total += term
+        return 2 / math.pi * (theta + (math.sin(theta) * math.cos(theta) * total if df > 1 else 0.0))
+    for k in range(1, df // 2):  # even: sin(theta) (1 + 1/2 cos^2 + 1*3/(2*4) cos^4 + ...)
+        term *= c2 * (2 * k - 1) / (2 * k)
+        total += term
+    return math.sin(theta) * total
+
+
+def _t_quantile(level: float, df: int) -> float:
+    """Two-sided Student t quantile q with P(|T| <= q) = level."""
+    lo, hi = 0.0, 1.0
+    while _t_central(hi, df) < level:
+        hi *= 2.0
+    for _ in range(200):
+        mid = (lo + hi) / 2.0
+        lo, hi = (mid, hi) if _t_central(mid, df) < level else (lo, mid)
+    return hi
+
+
 def _paired(diffs: list, rng: random.Random, groups: list, boot: int) -> dict:
-    """Mean of B-A per-token NLL differences; SE and percentile CI by a document-blocked bootstrap (tokens within a
-    document are correlated, so resampling tokens alone would understate the uncertainty)."""
+    """Mean of B-A per-token NLL differences d = sum / tokens, with two document-clustered 95% intervals (tokens
+    within a document are correlated, so resampling or t over tokens alone would understate the uncertainty):
+
+      ci95_bootstrap  percentile interval of a document-blocked bootstrap. With few documents (G ~ 16) it is
+                      mildly anti-conservative: resampling G clusters understates the spread by about (G-1)/G and
+                      percentiles carry no small-sample t correction.
+      ci95_cluster_t  cluster-robust (CR1) interval of the ratio mean: se^2 = G/(G-1) sum_g (S_g - d n_g)^2 /
+                      (sum_g n_g)^2 over documents g with difference sum S_g over n_g tokens, and a Student t
+                      quantile with G-1 degrees of freedom; unbounded with one document.
+
+    ``compare`` judges each and keeps the more conservative verdict."""
     n = len(diffs)
     mean = math.fsum(diffs) / n
     var = math.fsum((d - mean) ** 2 for d in diffs) / max(1, n - 1)
@@ -369,23 +404,52 @@ def _paired(diffs: list, rng: random.Random, groups: list, boot: int) -> dict:
     lo, hi = means[int(0.025 * boot)], means[min(boot - 1, int(0.975 * boot))]
     boot_mean = math.fsum(means) / boot
     boot_se = math.sqrt(math.fsum((m - boot_mean) ** 2 for m in means) / max(1, boot - 1))
-    return {"n": n, "documents": len(blocks), "mean_diff": mean, "token_sd": math.sqrt(var),
-            "naive_se": math.sqrt(var / n), "block_se": boot_se, "ci95": [lo, hi],
-            "identical_tokens": sum(1 for d in diffs if d == 0.0)}
+    g = len(blocks)
+    if g > 1:
+        cluster_se = math.sqrt(g / (g - 1) * math.fsum((s - mean * c) ** 2 for s, c in blocks)) / n
+        half = _t_quantile(0.95, g - 1) * cluster_se
+    else:
+        cluster_se, half = math.inf, math.inf
+    cluster = [mean - half, mean + half]
+    return {"n": n, "documents": g, "mean_diff": mean, "token_sd": math.sqrt(var),
+            "naive_se": math.sqrt(var / n), "block_se": boot_se, "cluster_se": cluster_se,
+            "ci95_bootstrap": [lo, hi], "ci95_cluster_t": cluster, "identical_tokens": sum(1 for d in diffs if d == 0.0)}
+
+
+VERDICTS = ("identical", "better", "equivalent", "inconclusive", "worse-within-margin", "worse")  # most favourable first
+
+
+def _verdict(ci: list, m: float, identical: bool) -> str:
+    lo, hi = ci
+    if identical:
+        return "identical"
+    if hi < 0:
+        return "better"
+    if lo > 0 and hi > m:
+        return "worse"
+    if -m < lo and hi < m and lo <= 0:
+        return "equivalent"
+    if lo > 0:
+        return "worse-within-margin"
+    return "inconclusive"
 
 
 def compare(args) -> None:
     """Verdict per path (prefill, decode) on mean per-token NLL difference d = NLL(B) - NLL(A), in nats/token.
 
     Predeclared sensitivity (policy D14/F4): ``--margin`` M (default 0.005 nats/token, about 0.5% perplexity) is
-    the smallest difference treated as material; it is fixed before looking at results. With the 95% document-
-    blocked bootstrap CI [lo, hi] of d:
+    the smallest difference treated as material; it is fixed before looking at results. With a 95% CI [lo, hi]
+    of d (the document-blocked bootstrap and the cluster-robust t interval of ``_paired`` are each judged and the
+    more conservative verdict is kept, in the order identical, better, equivalent, inconclusive,
+    worse-within-margin, worse; ``ci95`` and ``verdict_interval`` name the interval that decided):
       better      hi < 0              (B's NLL is lower: a significant improvement, however small)
       worse       lo > 0 and hi > M   (significantly higher NLL that cannot be excluded from being material)
       equivalent  -M < lo and hi < M  (TOST-style: the whole CI lies inside the margin)
       worse-within-margin lo > 0 and hi <= M (a real but immaterial loss: reported, never called equivalent)
       inconclusive otherwise          (non-significance is not equivalence: rerun with more tokens or keep A)
-    Identical tokens (bitwise equal scores) give d = 0 exactly and an 'identical' verdict.
+    Identical tokens (bitwise equal target-token scores) give d = 0 exactly and an 'identical' verdict. 'identical'
+    compares only each position's target-token logprob; ``top_identical_positions`` reports how many positions
+    also returned bitwise-equal top-k lists (the rest of the distribution).
     """
     a, b = json.loads(Path(args.a).read_text()), json.loads(Path(args.b).read_text())
     if a["tokens_sha256"] != b["tokens_sha256"]:
@@ -414,7 +478,7 @@ def compare(args) -> None:
             if x["id"] != y["id"]:
                 raise SystemExit(f"{key}: different target tokens")
             per_kind.setdefault(kind, []).append((-y["logprob"]) - (-x["logprob"]))
-        diffs, groups, agree, kls, tails, nll_a, nll_b = [], [], 0, [], [], [], []
+        diffs, groups, agree, kls, tails, nll_a, nll_b, same_top = [], [], 0, [], [], [], [], 0
         for key in keys:
             (_, x), (_, y) = ra[key], rb[key]
             d = (-y["logprob"]) - (-x["logprob"])
@@ -422,6 +486,7 @@ def compare(args) -> None:
             groups.append(key[0])
             nll_a.append(-x["logprob"])
             nll_b.append(-y["logprob"])
+            same_top += x["top"] == y["top"]
             if x["top"] and y["top"]:
                 agree += int(x["top"][0][0] == y["top"][0][0])
                 got = _coarse_kl(x["top"], y["top"])
@@ -429,23 +494,14 @@ def compare(args) -> None:
                     kls.append(got[0])
                     tails.append(got[1])
         stats = _paired(diffs, rng, groups, args.bootstrap)
+        judged = [(_verdict(stats[name], args.margin, stats["identical_tokens"] == len(diffs)), name)
+                  for name in ("ci95_bootstrap", "ci95_cluster_t")]
+        verdict, interval = max(judged, key=lambda item: VERDICTS.index(item[0]))  # ties keep the bootstrap
+        stats.update(ci95=stats[interval], verdict_interval=interval)
         lo, hi = stats["ci95"]
-        m = args.margin
-        if stats["identical_tokens"] == len(diffs):
-            verdict = "identical"
-        elif hi < 0:
-            verdict = "better"
-        elif lo > 0 and hi > m:
-            verdict = "worse"
-        elif -m < lo and hi < m and lo <= 0:
-            verdict = "equivalent"
-        elif lo > 0:
-            verdict = "worse-within-margin"
-        else:
-            verdict = "inconclusive"
         mean_a, mean_b = math.fsum(nll_a) / len(nll_a), math.fsum(nll_b) / len(nll_b)
         entry = {"verdict": verdict, "nll_a": mean_a, "nll_b": mean_b, "ppl_a": math.exp(mean_a),
-                 "ppl_b": math.exp(mean_b), **stats,
+                 "ppl_b": math.exp(mean_b), **stats, "top_identical_positions": same_top,
                  "per_kind_mean_diff": {k: math.fsum(v) / len(v) for k, v in sorted(per_kind.items())}}
         if kls:
             kls_sorted = sorted(kls)
@@ -454,9 +510,11 @@ def compare(args) -> None:
                           "kl_lower_bound_max": kls_sorted[-1], "tail_mass_mean": math.fsum(tails) / len(tails),
                           "kl_positions": len(kls)})
         result["paths"][path] = entry
+        (blo, bhi), (tlo, thi) = stats["ci95_bootstrap"], stats["ci95_cluster_t"]
         print(f"{path:8s} {verdict:20s} nll A {mean_a:.5f} B {mean_b:.5f}  d {stats['mean_diff']:+.5f} "
-              f"CI95 [{lo:+.5f}, {hi:+.5f}] (block SE {stats['block_se']:.5f}, n {stats['n']}, "
-              f"{stats['documents']} docs)"
+              f"CI95 [{lo:+.5f}, {hi:+.5f}] {interval[5:]} (bootstrap [{blo:+.5f}, {bhi:+.5f}], cluster t "
+              f"[{tlo:+.5f}, {thi:+.5f}]; block SE {stats['block_se']:.5f}, cluster SE {stats['cluster_se']:.5f}, "
+              f"n {stats['n']}, {stats['documents']} docs, top-k identical {same_top}/{len(keys)})"
               + (f"  top1 {entry['top1_agreement']:.4f}  KL>= {entry['kl_lower_bound_mean']:.2e} "
                  f"(p99 {entry['kl_lower_bound_p99']:.2e})" if kls else ""))
     if args.out:

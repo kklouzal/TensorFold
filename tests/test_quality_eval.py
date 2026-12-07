@@ -60,3 +60,22 @@ def test_quality_compare_requires_matching_decode_modes(tmp_path):
     candidate.write_text(json.dumps({**metadata, "decode_mode": "serial"}))
     with pytest.raises(SystemExit, match="different decoding modes"):
         quality_eval.main(["compare", str(ref), str(candidate)])
+
+
+@pytest.mark.parametrize("df,quantile", [(1, 12.7062), (2, 4.3027), (5, 2.5706), (15, 2.1314), (30, 2.0423)])
+def test_student_t_quantile_matches_tables(df, quantile):
+    assert quality_eval._t_quantile(0.95, df) == pytest.approx(quantile, abs=1e-4)
+
+
+def test_cluster_t_interval_and_conservative_verdict():
+    # Two documents: sums 0.3 over 2 tokens and 0.1 over 2 tokens, mean d = 0.1 per token.
+    diffs, groups = [0.1, 0.2, 0.0, 0.1], ["a", "a", "b", "b"]
+    stats = quality_eval._paired(diffs, quality_eval.random.Random(0), groups, 200)
+    se = (2 * ((0.3 - 0.2) ** 2 + (0.1 - 0.2) ** 2)) ** 0.5 / 4
+    assert stats["cluster_se"] == pytest.approx(se)
+    assert stats["ci95_cluster_t"] == pytest.approx([0.1 - 12.7062 * se, 0.1 + 12.7062 * se], abs=1e-4)
+    # The bootstrap alone would establish a loss within the margin; the wider cluster t interval would call it
+    # equivalent. The more conservative verdict is kept.
+    assert quality_eval._verdict([0.0001, 0.004], 0.005, False) == "worse-within-margin"
+    assert quality_eval._verdict([-0.0003, 0.004], 0.005, False) == "equivalent"
+    assert max(("equivalent", "worse-within-margin"), key=quality_eval.VERDICTS.index) == "worse-within-margin"
