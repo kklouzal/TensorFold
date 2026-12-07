@@ -1,5 +1,5 @@
 """Requests submit from any thread; one worker thread runs the rounds, and a slow client only fills its own queue."""
-# Background requests go last; one decoding yields its lane to a waiting request and re-queues to replay later.
+# Background requests go last; one decoding yields its lane to a waiting request and re-queues to continue later.
 
 from __future__ import annotations
 
@@ -1189,13 +1189,18 @@ class Scheduler:
                 "the requested serving profile lease is unavailable or obsolete; retry preparation"))
 
     def _yield(self) -> None:
-        """Lanes full, a foreground request waiting: the newest background stream (no images) re-queues."""
+        """Legacy admission, lanes full, a foreground request waiting: the newest background stream re-queues as its
+        continuation (``Stream.continued``). Image, grammar and teacher-forced streams keep their lanes: a grammar's
+        matcher state (and a forced reply's offset) is not carried into a new lane. FIFO admission never yields: its
+        tickets order every request, background ones included."""
 
-        if self.decoder.live() < self._stream_limit() or not self.waiting.foreground():
+        if (self.admission_policy != "legacy" or self.decoder.live() < self._stream_limit()
+                or not self.waiting.foreground()):
             return
         live = list(getattr(self.decoder, "streams", {}).values())
-        stream = next((s for s in reversed(live) if s.background and not s.done
-                       and s.vision is None and len(s.out) < s.count), None)
+        stream = next((s for s in reversed(live) if s.background and not s.done and s.vision is None
+                       and s.constraint is None and getattr(s.probabilities, "forced", None) is None
+                       and len(s.out) < s.count), None)
         if stream is None:
             return
         box = self.boxes[id(stream)]

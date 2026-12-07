@@ -565,10 +565,9 @@ the current frozen operation's reply/context/row budgets before drawing.
 An enabled request with runtime proposal length zero maintains the bounded
 conditioning window. Request `draft:false` selects the serial reference and
 skips draft capture/conditioning; its inactive draft snapshot cannot initialize
-a later enabled request. Background reconstruction forces already-published
-canonical token IDs through target state and enabled draft conditioning without
-sampling or publishing them again. Only the fresh suffix uses the current
-proposal policy. Sampling uses standard rejection with
+a later enabled request. A background request that yields its lane continues
+from its prompt plus its already-published token IDs, prefilled as its context,
+and draws only the fresh suffix under the current proposal policy. Sampling uses standard rejection with
 the actual conditional selector probabilities. `--mtp-confidence` does not
 truncate DFlash selector paths. Target graphs are disabled for this initial
 feature-capture implementation. Other DFlash architectures, TP geometries,

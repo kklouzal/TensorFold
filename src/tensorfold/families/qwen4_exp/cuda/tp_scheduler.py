@@ -29,7 +29,7 @@ from . import media_requests
 ERROR_AGREEMENT_S = 120.0
 
 MAX_PROTOCOL_SEQUENCE = (1 << 63) - 1
-FIFO_CHILD_SCHEMA = ("tensorfold.tp-fifo-retained-children", 1)
+FIFO_CHILD_SCHEMA = ("tensorfold.tp-fifo-retained-children", 2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -491,13 +491,12 @@ class TensorParallelDecoder:
         return {"schema": FIFO_CHILD_SCHEMA[0], "version": FIFO_CHILD_SCHEMA[1],
                 "context": context, "vocab": vocab}
 
-    def _validate_fifo_children(self, prompt, owed, sampling, epoch, committed):
+    def _validate_fifo_children(self, prompt, sampling, epoch, committed):
         context, vocab = self._fifo_child_geometry()
-        for role, values in (("prompt", prompt), ("owed", owed)):
-            if type(values) is not list or len(values) > context:
-                raise ValueError(f"FIFO {role} must be a token list within the logical context")
-            if any(type(token) is not int or not 0 <= token < vocab for token in values):
-                raise ValueError(f"FIFO {role} token IDs differ from the selected model vocabulary")
+        if type(prompt) is not list or len(prompt) > context:
+            raise ValueError("FIFO prompt must be a token list within the logical context")
+        if any(type(token) is not int or not 0 <= token < vocab for token in prompt):
+            raise ValueError("FIFO prompt token IDs differ from the selected model vocabulary")
         # These fields otherwise survive directly in Stream/Sampling. Reject
         # opaque wire trees; scalar integer widths remain the parser's domain.
         if (sampling is not None and (type(sampling) is not list or len(sampling) != 5
@@ -522,12 +521,12 @@ class TensorParallelDecoder:
         wire_sampling = None if sampling is None else [sampling.seed, sampling.temperature, sampling.top_k,
                                                        sampling.top_p, sampling.min_p]
         if self.admission_policy == "fifo":
-            self._validate_fifo_children(stream.prompt, stream.owed, wire_sampling,
+            self._validate_fifo_children(stream.prompt, wire_sampling,
                                          stream.profile_epoch, stream.committed_output_tokens)
         result = {"prompt": stream.prompt, "count": stream.count, "draft": stream.draft,
                 "stop_eos": stream.stop_eos, "background": stream.background,
                 "sampling": wire_sampling,
-                "grammar": pack(stream.constraint), "owed": stream.owed, "carry": stream.carry,
+                "grammar": pack(stream.constraint), "carry": stream.carry,
                 "token_limit": stream.token_limit is not None, "profile_epoch": stream.profile_epoch,
                 "committed_output_tokens": stream.committed_output_tokens}
         if stream.probabilities is not None:      # private teacher scoring: every rank forces and gathers alike
@@ -564,7 +563,7 @@ class TensorParallelDecoder:
         if self.admission_policy == "fifo":
             if body["carry"] is not None:
                 raise ValueError("received FIFO request cannot carry legacy continuation statistics")
-            self._validate_fifo_children(body["prompt"], body["owed"], body["sampling"],
+            self._validate_fifo_children(body["prompt"], body["sampling"],
                                          body["profile_epoch"], body["committed_output_tokens"])
         from tensorfold.engine.exact_sampling import Sampling
 
@@ -577,7 +576,7 @@ class TensorParallelDecoder:
                       None if body["sampling"] is None else Sampling(*body["sampling"]),
                       draft=bool(body["draft"]), stop_eos=bool(body["stop_eos"]),
                       background=bool(body["background"]), constraint=constraint,
-                      owed=list(body["owed"]), carry=body["carry"], profile_epoch=body["profile_epoch"],
+                      carry=body["carry"], profile_epoch=body["profile_epoch"],
                       committed_output_tokens=body["committed_output_tokens"])
         stream._tp_token_limit = bool(body.get("token_limit", False))
         if body.get("teacher") is not None:
@@ -726,7 +725,7 @@ class TensorParallelDecoder:
 
     def _state_digest(self):
         state = [(wire, stream.sid, stream.count, stream.cached, len(stream.out), stream.out[-8:],
-                  stream.drafts, stream.owed, bool(stream.done), bool(stream.waiting),
+                  stream.drafts, bool(stream.done), bool(stream.waiting),
                   None if stream.st is None else [stream.st.pos, getattr(stream.st, "mtp_len", None),
                                                   getattr(stream.st, "mtp_drafted", None),
                                                   getattr(stream.st, "cur", None),

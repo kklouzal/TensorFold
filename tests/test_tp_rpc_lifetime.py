@@ -48,7 +48,7 @@ def follower(*, apply_error=None, cleanup_error=None):
         prompt, carry = Prompt([int("987654")]), Body(tag="owned-child")
         body = Body(stream={"prompt": prompt, "count": 2, "sampling": None,
             "draft": False, "stop_eos": True, "background": False, "grammar": [],
-            "owed": [], "carry": carry, "profile_epoch": 0, "committed_output_tokens": 0,
+            "carry": carry, "profile_epoch": 0, "committed_output_tokens": 0,
             "admission_ticket": 7, "principal": "trusted", "output_capacity": 2, "retention": None})
         oracle.body, oracle.prompt, oracle.carry = weakref.ref(body), weakref.ref(prompt), weakref.ref(carry)
         return body

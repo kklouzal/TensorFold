@@ -229,11 +229,17 @@ def test_leader_tokenizer_failure_publishes_error_status_before_propagation():
     assert sent == [[0, 0, 1]]
 
 
-def test_background_continuation_keeps_pure_stop_policy():
+def test_background_continuation_keeps_pure_stop_policy_over_the_whole_reply():
     from tensorfold.cuda.streams import Stream
 
+    seen = []
+
     def policy(new, prefix):
+        seen.append((list(new), list(prefix)))
         return len(new), False
     stream = Stream([1, 2], 10, token_limit=policy)
+    stream.out = [7, 8]
     stream.finished = stream.started = 1.0
-    assert stream.continued().token_limit is policy
+    continued = stream.continued()
+    assert continued.token_limit([9], [5]) == (1, False)
+    assert seen == [([9], [7, 8, 5])]          # the sent tokens stay part of the stop boundary's prefix

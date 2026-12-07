@@ -1486,8 +1486,6 @@ class MultiDecoder:
                 raise mark_error_state_retired(ValueError(
                     f"a prompt of {len(s.prompt)} tokens leaves no room in the {self.capacity}-token context"))
         s.count = max(1, min(s.count, room))
-        if getattr(self.w, "dflash2", None) is not None and len(s.owed) > s.count:
-            raise ValueError("committed replay exceeds the current context/reply allowance")
         if any(x.waiting for x in self.streams.values()):
             raise mark_error_state_retired(NoRoom("streams already wait for memory; a new request waits until one finishes"))
         t0 = time.perf_counter()
@@ -1728,7 +1726,7 @@ class MultiDecoder:
         if stream.sid in self.fills or host is not None and host.fill is not None:
             return 1
         remaining = stream.count - len(stream.out)
-        if getattr(self.w, "dflash2", None) is not None and stream.draft and not stream.owed:
+        if getattr(self.w, "dflash2", None) is not None and stream.draft:
             return min(remaining, self._proposal_count(stream, remaining) + 1)
         return min(remaining, 1 + len(stream.drafts))
 
@@ -1749,13 +1747,12 @@ class MultiDecoder:
 
     @staticmethod
     def _output_marks(streams):
-        return [(stream, len(stream.out), len(stream.owed)) for stream in streams]
+        return [(stream, len(stream.out)) for stream in streams]
 
     @staticmethod
     def _useful_outputs(marks):
-        # Stream.take consumes owed background replay before invoking emit.
-        # A failed grammar advance or replay mismatch contributes no output.
-        return sum(max(0, len(stream.out) - before - owed) for stream, before, owed in marks)
+        # A failed grammar advance contributes no output.
+        return sum(max(0, len(stream.out) - before) for stream, before in marks)
 
     def _prefix_limits(self, streams, news):
         active = any(s.token_limit is not None or getattr(s, "_tp_token_limit", False) for s in streams)
@@ -2371,21 +2368,20 @@ class MultiDecoder:
             try:                                             # this request's own policy, grammar and capture
                 if s.cached < len(s.prompt) - 1:             # it computed its kept point: keep its end there too
                     self._keep_end(s, mtp, logits, last)
-                replay = getattr(self.w, "dflash2", None) is not None and bool(s.owed)
-                if s.constraint is not None and not replay:  # replay advances the canonical grammar without a draw
+                if s.constraint is not None:                 # a reply's grammar: the first token too
                     logits = s.constraint.mask(logits, None, self.w.meta.get("vocab_offset", 0))
                 forced = teacher_scoring.forced(s)
-                first = (s.owed[0] if replay else forced[0] if forced is not None else
+                first = (forced[0] if forced is not None else
                          e.sample(logits, [len(s.prompt)], s.sampling,
                          **({"gathered": False} if getattr(self.w, "dflash2", None) is not None else {}))[0])
-                limit, terminal = (1, False) if replay else self._prefix_limits([s], [[first]])[0]
+                limit, terminal = self._prefix_limits([s], [[first]])[0]
                 if not limit:
                     s.done = True
                     s.started = s.finished = time.perf_counter()
                     self._capture_retained(s, last)
                     joined.append(s)
                     continue
-                if s.probabilities is not None and not replay:
+                if s.probabilities is not None:
                     if self.w.comm is not None or forced is not None:
                         teacher_scoring.capture(self.w, logits, [first], [len(s.prompt)], s.probabilities,
                                                 origins=["prompt-end"] if forced is not None else None)
@@ -2513,16 +2509,7 @@ class MultiDecoder:
             self.controller.accept(plan)
             self.apply_execution_family()
         pdl.ON = self.pdl                                # this decoder's launch policy (one process global)
-        cancelled = []
-        if getattr(self.w, "dflash2", None) is not None:
-            for s in self.streams.values():
-                if not s.done and s.cancel is not None and s.cancel.is_set():
-                    # Checked reconstruction emits no fresh token callback.
-                    # Observe cancellation at the same quiescent boundary so
-                    # a long owed prefix cannot defer request retirement.
-                    s.done, s.finished = True, time.perf_counter()
-                    cancelled.append(s)
-        ended = cancelled + self._make_room()          # all issued work from the previous round has resolved
+        ended = self._make_room()                      # all issued work from the previous round has resolved
         ended += self._join_ends()
         live = [s for s in self.streams.values() if self._runnable(s)]
         # A merged window takes its rows out of the pass: when the pass quota (e.g. an administered prefill_tokens)
@@ -2546,7 +2533,7 @@ class MultiDecoder:
                 del s.drafts[plan["proposal_limit"]:]
         grammars, failed = {}, []
         for s in live:                                   # a grammar cuts the drafts no accepted path can hold
-            if s.constraint is not None and not (dflash is not None and s.owed):
+            if s.constraint is not None:
                 tokens = [s.out[-1]] + list(s.drafts)
                 try:
                     grammars[s.sid] = s.constraint.window(tokens, list(range(-1, len(tokens) - 1)))
@@ -2660,8 +2647,7 @@ class MultiDecoder:
                 if logits is None:
                     logits = compute(self.w, segs, self.buf, check=False)     # the frame's status: checked below
             if self.controller is not None:
-                self.controller.work_observations.target(segs, replay_rows=sum(
-                    end - begin for s, (_state, begin, end) in zip(live, segs) if dflash is not None and s.owed))
+                self.controller.work_observations.target(segs)
                 if pieces:
                     self.controller.work_observations.target(
                         psegs, prefill=True,
@@ -2702,13 +2688,7 @@ class MultiDecoder:
             words.settle()
             paths, sampled = [], []
             for s, (state, begin, end), positions0 in zip(live, segs, positions):
-                if s.owed:
-                    # These outputs already belong to the canonical transcript.
-                    # Consume the pending canonical input, force its known next
-                    # token, and let Stream.take check it without re-emission.
-                    path, terminal = [0], s.owed[0]
-                    rows = [terminal]
-                elif not s.draft:
+                if not s.draft:
                     rows = (sample_rows(logits[begin:end], positions0, s.sampling) if self.w.comm is None else
                             tp_sample_rows(self.w, logits[begin:end], positions0, s.sampling, plan=self._sample_plan))
                     path, terminal = [0], rows[0]
@@ -2742,20 +2722,14 @@ class MultiDecoder:
                      for s, (_, tokens), rows in zip(live, windows, sampled)]
         if self.controller is not None:
             for s, (_, tokens), (path, _end) in zip(live, windows, paths):
-                if dflash is None or not s.owed:
-                    self.controller.work_observations.verification(len(tokens) - 1, max(0, len(path) - 1))
+                self.controller.work_observations.verification(len(tokens) - 1, max(0, len(path) - 1))
         proposed = [[tokens[r] for r in path[1:]] + [end]
                     for (_, tokens), (path, end) in zip(windows, paths)]
-        if dflash is None:
-            boundaries = self._prefix_limits(live, proposed)
-        else:
-            fresh = [(s, new) for s, new in zip(live, proposed) if not s.owed]
-            decisions = iter(self._prefix_limits([s for s, _ in fresh], [new for _, new in fresh]))
-            boundaries = [(1, False) if s.owed else next(decisions) for s in live]
+        boundaries = self._prefix_limits(live, proposed)
         paths = [(path[:count], new[count - 1] if count else end)
                  for (path, end), new, (count, _stop) in zip(paths, proposed, boundaries)]
         for s, (_, tokens), (_, a0, _), (path, end), pos in zip(live, windows, segs, paths, positions):
-            if s.probabilities is not None and path and not (dflash is not None and s.owed):
+            if s.probabilities is not None and path:
                 if self.w.comm is not None or teacher_scoring.forced(s) is not None:
                     teacher_scoring.capture(self.w, logits, [tokens[r] for r in path[1:]] + [end],
                                             [pos[r] for r in path], s.probabilities, rows=[a0 + r for r in path],
@@ -2798,7 +2772,7 @@ class MultiDecoder:
             # any output, including a warm zero-proposal operation.
             self._commit_dflash([(s.st, len(path)) for s, (path, _end) in zip(live, paths) if path],
                 zero_proposal_rows=sum(len(path) for s, (path, _end) in zip(live, paths)
-                                       if s.draft and not s.owed and not packets[s.sid].chain.tokens))
+                                       if s.draft and not packets[s.sid].chain.tokens))
             for s in live:
                 s.drafts = []
         else:
@@ -2859,7 +2833,7 @@ class MultiDecoder:
             if available < 1:
                 break
             s = by_id[sid]
-            count = self.speculation.cap_proposals(limit if s.draft and not s.owed else 0,
+            count = self.speculation.cap_proposals(limit if s.draft else 0,
                 reply_tokens=max(0, s.count - len(s.out)),
                 context_tokens=max(0, logical - s.st.pos - 1), target_rows=available)
             capacity = getattr(s, "output_capacity", None)
@@ -2876,7 +2850,7 @@ class MultiDecoder:
         for s in live:
             if s.sid not in selected_ids:
                 self._flush(s)
-        fresh = [(s, count) for s, count in zip(selected, counts) if s.draft and not s.owed]
+        fresh = [(s, count) for s, count in zip(selected, counts) if s.draft]
         for s in selected:
             s.drafts = []
         try:

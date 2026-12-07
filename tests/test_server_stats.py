@@ -881,15 +881,16 @@ def test_repeated_lane_yields_sum_decode_segments_and_preserve_prior_counters(mo
     def yield_lane():
         scheduler._yield()
         assert scheduler.waiting.get_nowait() == foreground
-        replay, owner = scheduler.waiting.get_nowait()
+        continued, owner = scheduler.waiting.get_nowait()
         assert owner is box and not scheduler.boxes and not decoder.streams
         scheduler.waiting.put(foreground)
-        return replay
+        return continued
 
     second = yield_lane()
     assert second.carry["decode_s"] == 3.0 and second.carry["queue_s"] == 0.375
     second.first_taken, second.queue_s, second.prefill_s = 103.0, 0.5, 0.375
-    second.take([2, 3])                         # replay the owed token, then write a fresh one
+    assert second.prompt == [1, 2] and second.count == 7     # it continues after the token already sent
+    second.take([3])
     second.rounds, second.drafted, second.accepted, second.min_rows = 3, 4, 2, 4
     decoder.streams[second.sid] = second
     scheduler.boxes[id(second)] = box

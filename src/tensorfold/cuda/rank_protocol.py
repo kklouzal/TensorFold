@@ -17,14 +17,14 @@ MAX_ACK_BYTES = 64 << 10
 # Grammar source bytes a text-only tensor-parallel request frame carries (engine.grammar.pack spends at most four
 # wire bytes per UTF-8 byte, including its activation metadata); larger grammars are refused at publication.
 TP_GRAMMAR_BYTES = 2 << 20
-_TOKEN_WIRE_BYTES = 44      # prompt, owed, kept points and a teacher-forced list: <= 4 x (10 digits + separator)
+_TOKEN_WIRE_BYTES = 33      # prompt, kept points and a teacher-forced list: <= 3 x (10 digits + separator)
 _FRAME_FIXED_BYTES = 1 << 20  # scalars, sampling, retention record, control lists (<= P/S entries), framing
 
 
 def tp_frame_bytes(context, *, media=False):
     """The per-configuration bound of one tensor-parallel command frame (all ranks derive the same value).
 
-    A text request frame holds at most ``context`` IDs in each of its prompt, owed, point and teacher lists, its
+    A text request frame holds at most ``context`` IDs in each of its prompt, point and teacher lists, its
     grammar wire and fixed fields. Media frames keep the global cap (their envelope bounds them separately).
     Senders refuse a larger frame before publication (``bounded_json(limit=...)``), so the bound is fail-closed.
     """

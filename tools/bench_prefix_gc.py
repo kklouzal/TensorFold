@@ -196,7 +196,7 @@ def _serve(owner, rng, args, timings):
             if s.keep_end:
                 owner.keep_end(s, _Head())
             keep += time.perf_counter() - k0
-        s.out, s.error, s.owed = reply, None, []
+        s.out, s.error = reply, None
         s.fed = len(s.prompt) + len(reply) - 1
         t3 = time.perf_counter()
         owner.keep_reply(s)
