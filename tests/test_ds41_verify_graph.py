@@ -1263,10 +1263,10 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     assert decoder.draft_bypass_rounds == 2
 
 
-@pytest.mark.parametrize(("value", "width"), [(None, None), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
+@pytest.mark.parametrize(("value", "width"), [(None, 9), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
                                               ("", -1), ("7.0", -1)])
 def test_experimental_draft_bypass_width_environment(monkeypatch, value, width):
-    from tensorfold.families.deepseek_v4.cuda.engine import _experiment_draft_bypass_width
+    from tensorfold.families.deepseek_v4.cuda.engine import draft_schedule
 
     key = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
     if value is None:
@@ -1274,25 +1274,28 @@ def test_experimental_draft_bypass_width_environment(monkeypatch, value, width):
     else:
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", raising=False)
+    monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS", raising=False)
     if width == -1:
         with pytest.raises(ValueError, match="must be an integer from 1 to 32"):
-            _experiment_draft_bypass_width()
+            draft_schedule(None)
     else:
-        assert _experiment_draft_bypass_width() == (None if width is None else (width, width))
+        assert draft_schedule(None) == ((5, 3, 3, 3, 2, 3, 3, 3), (width, 2))
 
 
 def test_experimental_draft_fill_bypass_width_environment(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import _experiment_draft_bypass_width
+    from tensorfold.families.deepseek_v4.cuda.engine import draft_schedule
 
+    monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS", raising=False)
     monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", "3")
     monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH", raising=False)
+    assert draft_schedule(None)[1] == (9, 3)
     with pytest.raises(ValueError, match="requires TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
-        _experiment_draft_bypass_width()
+        draft_schedule(2)
     monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH", "6")
-    assert _experiment_draft_bypass_width() == (6, 3)
+    assert draft_schedule(None)[1] == draft_schedule(2)[1] == (6, 3)
     monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", "0")
     with pytest.raises(ValueError, match="FILL_BYPASS_WIDTH must be an integer from 1 to 32"):
-        _experiment_draft_bypass_width()
+        draft_schedule(None)
 
 
 def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
@@ -1404,9 +1407,8 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
 
 def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_width():
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, VerifyEntry
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_DEPTHS, DRAFT_SHAPES
-
-    assert DRAFT_SHAPES == ((1, 5), (2, 4), (3, 3), (4, 2), (5, 1))
+    DRAFT_DEPTHS = (5, 4, 3, 2, 1)
+    DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
     spec, head, ran, committed = SimpleNamespace(commit=lambda *_: None), object(), [], []
     shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, spec=spec, head=head, index_context=64, scratch=7,
                               target=SimpleNamespace(device=torch.device("cpu")),
