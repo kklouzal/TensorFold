@@ -335,7 +335,7 @@ _BUILD = threading.Lock()
 
 
 def for_model(model_dir: str | Path, vocab_size: int, stop_ids: Sequence[int]) -> Grammars:
-    """``Grammars.for_model``, built once per checkpoint (the first structured request pays a second or two)."""
+    """``Grammars.for_model``, built once per checkpoint (a second or two; the CUDA App builds it at startup)."""
 
     key = (str(Path(model_dir).resolve()), int(vocab_size), tuple(int(t) for t in stop_ids))
     with _BUILD:

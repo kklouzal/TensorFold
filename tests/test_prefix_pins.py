@@ -63,7 +63,7 @@ def test_pinned_chain_survives_16_lane_churn_within_ttl_and_unpinned_chains_go_f
 
     for i in range(6):                                   # six idle conversations; the last three keep their pins
         turn(o, prompt(i))
-        clock.now += 1
+        clock.now += 1 if i != 2 else 31                 # the first three's pins expire (still worth more by value)
     pinned = {id(slot_of(o, prompt(i))) for i in (3, 4, 5)}
     assert o.prefix_pins.slots_of(o) == pinned
     live = []
@@ -120,6 +120,46 @@ def test_page_cap_drops_the_oldest_pin():
     turn(o, [11] * 1600)
     assert o.prefix_pins.slots_of(o) == {id(slot_of(o, [11] * 1600))}
     assert o.prefix_usage()["pinned_bytes"] == CHAIN
+
+
+def test_slot_cap_drops_the_least_valuable_pin_not_the_oldest():
+    o, clock = owner(keep_slots=6, pin=(30.0, 2, 1.0))
+    turn(o, [10] * 2600)                                 # oldest, but the longest chain: worth the most
+    for i in (11, 12):
+        clock.now += 1
+        turn(o, [i] * 1100)
+    assert o.prefix_pins.slots_of(o) == {id(slot_of(o, [10] * 2600)), id(slot_of(o, [12] * 1100))}
+
+
+def test_page_cap_keeps_a_large_older_pin_over_a_small_newer_one():
+    budget = 10 * CHAIN
+    o, clock = owner(budget=budget, keep_slots=6, pin=(30.0, 4, 1.5 * CHAIN / budget))
+    turn(o, [10] * 1900)
+    clock.now += 1
+    turn(o, [11] * 1100)                                 # same pages, fewer tokens: the one that goes
+    assert o.prefix_pins.slots_of(o) == {id(slot_of(o, [10] * 1900))}
+    assert o.prefix_usage()["pinned_bytes"] == CHAIN
+
+
+def test_host_only_pins_are_capped_by_the_host_tier_least_valuable_first(monkeypatch):
+    from tensorfold.families.gemma4.sm70 import prefix_host
+    monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
+    o, clock = owner(budget=CHAIN + 2048 * TOKEN, keep_slots=2, streams=1, host=64 << 20, pin=(30.0, 4, 1.0))
+    turn(o, [5] * 1600, session="a")                     # pinned, then spilled by the next admission
+    clock.now += 1
+    turn(o, [7] * 1800, session="b")                     # pinned, longer and newer: worth more
+    clock.now += 1
+    turn(o, [9] * 1600, error=RuntimeError())            # spills [7]: both pins are host-only now
+    tier, pins = o.host_tier, o.prefix_pins
+    assert len(tier.entries) == 2 and not pins.slots_of(o)
+    small, large = sorted(tier.entries, key=lambda x: x["points"][0][0][0])
+    keys = [{o.prefix_index.key(p[0]) for p in entry["points"]} for entry in (small, large)]
+    assert 0 < tier.bytes_holding(keys[0]) <= tier.bytes_holding(keys[1])
+    assert tier.bytes_holding(keys[0] | keys[1]) == tier.bytes_holding(keys[0]) + tier.bytes_holding(keys[1])
+    assert keys[0] | keys[1] <= pins.keys(o)             # within the host tier's fraction: both kept
+    pins.fraction = (tier.bytes_holding(keys[1]) + 1) / tier.capacity_bytes
+    assert pins.keys(o) == keys[1]                       # over the host cap: the less valuable host-only pin goes
+    assert tier._victim(tier.entries) is small and pins.overrides == 2   # no override for it now
 
 
 def test_explicit_session_refreshes_and_moves_its_pin():
@@ -253,4 +293,4 @@ def test_a_pinned_point_is_its_slots_own_not_an_equal_point_elsewhere():
     pins = Pins(ttl=30.0, slots=2, fraction=1.0, clock=lambda: 0.0)
     pins.pin(o, a)
     assert pins.points() == {(id(a), id(root_a))}
-    assert tuple(root_b) in pins.keys()                   # host entries still match by key (a spilled chain)
+    assert tuple(root_b) in pins.keys(o)                  # host entries still match by key (a spilled chain)

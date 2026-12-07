@@ -113,6 +113,9 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
                    "preemptions": metrics.preemptions(app),
                    "memory_waits": memory.get("memory_waits"), "memory_stops": memory.get("memory_stops")},
     }
+    pauses = getattr(app, "gc_pauses", None)
+    if pauses is not None:
+        result["gc"] = pauses.record()             # rank 0's Python collections (``gc_pauses``)
     if scrape:
         return result
     adaptive = runtime.snapshot(app)
@@ -135,6 +138,9 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
         if credit is not None:
             credit(draft_stats)
         result["dspark"] = draft_stats
+    reuse = getattr(app, "_prompt_reuse", None)
+    if reuse is not None:
+        result["prompt_reuse"] = reuse.stats()     # chat prompts reused from a /v1/tokenize of the same render
     balance = getattr(engine, "expert_balance_stats", None)
     if balance is not None and (record := balance()) is not None:
         result["expert_balance"] = record

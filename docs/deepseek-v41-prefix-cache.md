@@ -223,9 +223,16 @@ Pins only reorder the single eviction order, value within each group:
 
 An eviction that must take a pinned victim does so and counts `pin_overrides`: pins never cause `NoRoom`, never hold
 a request and never change which point a prompt resumes (lookup does not read pins). Bounds: at most
-`--prefix-pin-slots` pins (default keep_slots // 2) and pinned chains' ledger bytes (slot pages plus snapshots) at
-most `--prefix-pin-fraction` (default 0.25) of the KV budget; past either cap the oldest pin is dropped. Expired pins
-drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; pins are never announced or persisted. The clock is injectable (`Pins.clock`). CPU tests:
+`--prefix-pin-slots` pins (default keep_slots // 2); the VRAM chains of pins whose slot still keeps them (ledger
+bytes: slot pages plus snapshots) at most `--prefix-pin-fraction` (default 0.25) of the KV budget; and the host-tier
+entries of host-only pins (the chain left VRAM, its spilled copy remains: snapshot blocks plus referenced row extents,
+each shared extent once) at most the same fraction of the host tier's capacity per rank (`--prefix-host-bytes`
+137438953472 on eight ranks: 4 GiB of each rank's 16 GiB at the default fraction). Past a cap the least valuable pin that counts toward it is
+dropped, by the prefix tier's value: its chain's longest point's tokens x that point's node weight (reuse count and
+recency, `PrefixIndex.key_weight`), the oldest first among equal values, so a large live session is not unpinned to
+keep a small idle one. The count and VRAM caps apply when a pin is made; the host cap also each time the host tier
+chooses a victim (a pin becomes host-only after it was made). Expired pins drop lazily at the next pin, eviction or
+lookup of the pin set. Rank 0 decides; pins are never announced or persisted. The clock is injectable (`Pins.clock`). CPU tests:
 `tests/test_prefix_pins.py`. GPU effect (hit rate of returning sessions under churn, override counts) is unmeasured.
 
 ## Instrumentation (`/stats` `prefix_cache`)

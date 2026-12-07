@@ -60,7 +60,7 @@ from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_H
                                                  OP_SNAP)
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex, PromptHash
 
 from .kernels.kv_pack import I_ROW
 from .target import BLOCK
@@ -360,8 +360,29 @@ class PrefixOwner(_gemma.PrefixOwner):
     def _cap(self, rows: int) -> int:
         return min(self.e.context, -(-rows // BLOCK) * BLOCK)
 
+    def prepare_prompt(self, s, values=None) -> None:
+        """On the submitting thread, before the request is queued: its prompt's prefix hash (``PromptHash``) and
+        message points, from ``values`` (the prompt as int64, the engine's validation copy) when given, so its
+        admission lookups and chunk splits on the scheduler thread compute neither (each ~10 ms per 285K tokens
+        from the list there, ~1 ms from the array here). Image prompts are re-keyed at admission
+        (``vision.prefix_ids``): both are computed there, as before. Reads only immutable owner state."""
+        if s.vision is not None:
+            return
+        from array import array
+
+        import numpy as np
+
+        if values is None:
+            values = np.frombuffer(array("q", s.prompt), dtype=np.int64)
+        s.prompt_hash = PromptHash(s.prompt, values)
+        s.message_points = self.points(values) if self.points is not None else []
+
     def place(self, s, capacity: int, reuse: bool) -> None:
+        hashed = getattr(s, "prompt_hash", None)
+        if reuse and hashed is not None:
+            self.prefix_index.offer(hashed, s.prompt)
         super().place(s, capacity, reuse)
+        s.prompt_hash = None             # placed: the index holds it while it serves; a held retry kept it
         if not reuse:
             s.bounds = self._splits(s)
 

@@ -1,6 +1,7 @@
 """DeepSeek-V4.1 on the CUDA OpenAI server: prompts by DeepSeek's V4.1 encoder (not Jinja), thinking and effort
 controls, and its DSML calls read by DeepSeek's parser, whole and streamed at any chunk boundary."""
 import json
+import re
 
 import pytest
 
@@ -115,6 +116,26 @@ def test_construction_warms_the_literal_codec_and_capabilities_before_any_reques
     monkeypatch.setattr(prompt_literals, "LiteralEncoder", None)   # a first-request build would now fail
     prompt_text(app, {"messages": [{"role": "user", "content": "Hi"}]})
     assert app.template.literals._encoders == [(owner, encoder)]
+
+
+def test_construction_prepares_the_grammar_compiler_and_json_object_grammar(model_dir, monkeypatch):
+    pytest.importorskip("xgrammar")
+    from tensorfold.cuda.server import App
+    from tensorfold.engine import grammar
+    from tensorfold.token_metadata import load_tokenizer
+
+    class Structured(Scripted):
+        def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
+            return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
+
+    app = App(Structured(load_tokenizer(model_dir)), model_dir, "ds41")
+    built = app.grammars
+    monkeypatch.setattr(grammar.Grammars, "for_model", None)        # a first-request build would now fail
+    body = {"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 8, "response_format": {"type": "json_object"}}
+    spec, compiled = app.prepare(body, True).grammar
+    assert spec.kind == "json" and app.grammars is built
+    assert built.accepts(compiled, '{"a": 1}') and not built.accepts(compiled, "[1]")
+    assert not hasattr(app_for(model_dir), "grammars")              # no constraint: structured output is not served
 
 
 def test_native_segment_cache_preserves_tokens_and_request_origin(model_dir):
@@ -390,6 +411,56 @@ def test_a_served_reply_is_recalled_by_the_digest_its_prepare_carried(model_dir)
     follow = [*body["messages"], {"role": "assistant", "content": result["content"], "tool_calls": result["calls"]},
               {"role": "tool", "tool_call_id": result["calls"][0]["id"], "content": "Sunny"}]
     assert "need the weather" in prompt_text(app, {**body, "messages": follow})
+
+
+def test_a_chat_reuses_its_tokenize_prompt_only_for_the_identical_render(model_dir):
+    from tensorfold.cuda.prompt_reuse import PromptReuse
+
+    app = app_for(model_dir, "need the weather</think>Checking.\n\n" + BLOCK, default_thinking=True)
+    fresh = app_for(model_dir, default_thinking=True)
+    fresh._prompt_reuse = PromptReuse(0)                                       # keeps nothing: every prepare renders
+    body = {"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Weather?"}],
+            "tools": TOOLS, "max_tokens": 4096}
+    counted = app.tokenize({"messages": body["messages"], "tools": TOOLS})["tokens"]
+    prepared = app.prepare(body, True)
+    want = fresh.prepare(body, True)
+    assert app._prompt_reuse.stats() == {"hits": 1, "misses": 1, "entries": 1}
+    assert prepared.prompt == counted == want.prompt and prepared.conversation == want.conversation is not None
+    prepared.prompt.append(0)                                                   # each hit owns its list
+    assert app.prepare(body, True).prompt == want.prompt
+    # every input of the render is in the key: each variant renders afresh and matches an uncached prepare
+    variants = [{**body, "messages": [*body["messages"], {"role": "user", "content": "And tomorrow?"}]},
+                {**body, "tools": TOOLS[:1]}, {**body, "tool_choice": "none"},
+                {**body, "chat_template_kwargs": {"thinking": False}}, {**body, "reasoning_effort": "max"},
+                {**body, "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": 1}]}]
+    for variant in variants:
+        hits = app._prompt_reuse.hits
+        try:
+            got = app.prepare(variant, True).prompt
+        except RequestError as exc:
+            with pytest.raises(RequestError, match=re.escape(str(exc))):
+                fresh.prepare(variant, True)
+        else:
+            assert got == fresh.prepare(variant, True).prompt
+        assert app._prompt_reuse.hits == hits
+    no_prompt = app.tokenize({"messages": body["messages"], "tools": TOOLS, "add_generation_prompt": False})
+    assert no_prompt["tokens"] == fresh.tokenize({"messages": body["messages"], "tools": TOOLS,
+                                                  "add_generation_prompt": False})["tokens"] != counted
+    # a remembered reply changes what the next render recalls: the prompt counted before it is not reused
+    result = app.run(body, True, lambda d: True, prepared=app.prepare(body, True))
+    follow = {**body, "messages": [*body["messages"], {"role": "assistant", "content": result["content"],
+                                                       "tool_calls": result["calls"]},
+                                   {"role": "tool", "tool_call_id": result["calls"][0]["id"], "content": "Sunny"}]}
+    other = app_for(model_dir, default_thinking=True)                         # has not seen that reply
+    before = other.tokenize(follow)["tokens"]
+    other.template.remember_reply(body["messages"], result["content"], result["calls"], "need the weather")
+    hits = other._prompt_reuse.hits
+    after = other.prepare(follow, True).prompt
+    assert other._prompt_reuse.hits == hits and after != before
+    assert after == app.prepare(follow, True).prompt                           # as the app that served the reply
+    assert "need the weather" in other.tok.decode(after, skip_special_tokens=False)
+    assert "need the weather" not in other.tok.decode(before, skip_special_tokens=False)
+    assert other.prepare(follow, True).prompt == after and other._prompt_reuse.hits == hits + 1
 
 
 def test_a_cut_or_malformed_block_is_no_call(model_dir):
