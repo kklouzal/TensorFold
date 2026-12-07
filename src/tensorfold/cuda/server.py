@@ -621,6 +621,9 @@ class App:
         elif options != (None, None) and options != self.template.options:
             raise ValueError("engine and server must use the same captured chat template selection")
         self.segments = _segment_encoder(self.tok, self.template)
+        bind = getattr(self.vision, "bind_encoder", None)
+        if callable(bind):          # a vision frontend encoding image prompts as this App encodes text prompts
+            bind(self.template, self.tok, self.segments)
         self.default_thinking = default_thinking
         fixed = self._fixed_thinking(False)
         if fixed is not None:
@@ -1121,7 +1124,8 @@ class App:
                                                                   allow_audio=bool(getattr(self.vision, 'audio', False))),
                                           context_limit=self._context_limit() if for_generation else None,
                                           limits=getattr(self, "image_limits", DEFAULT_LIMITS),
-                                          max_visual_tokens=getattr(self, "vision_image_tokens", None))
+                                          max_visual_tokens=getattr(self, "vision_image_tokens", None),
+                                          count_only=not for_generation)
                 try:
                     return PreparedRequest(rendered.tokens, max_tokens, tools, thinking,
                                            self.sampling_for(body, for_generation=for_generation),

@@ -828,7 +828,7 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     image_id = tok.token_to_id(native.IMAGE_PLACEHOLDER)
     monkeypatch.setattr(V, "IMAGE_TOKEN_ID", image_id)
     engine = Scripted(load_tokenizer(model_dir))
-    engine.vision = V.Frontend(model_dir, context_window=1_048_576)
+    engine.vision = V.Frontend(context_window=1_048_576)
     app = App(engine, model_dir, "ds41")
 
     def url(color):
@@ -860,3 +860,102 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     assert keys[a:b] != V.prefix_ids(prepared("blue").vision, vocab)[a:b]
     two = prepared("red", "blue").vision
     assert len(two.blocks) == 2 and two.token_ids.count(image_id) == 2 * span
+
+
+def _image_conversation():
+    """Earlier turns with images, a tool call and its result, then a new user turn with two images (PNGs made here,
+    one larger than its patch plan so preprocessing resizes it)."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    def part(color, size):
+        buf = io.BytesIO()
+        image = Image.new("RGB", size, color)
+        for x in range(0, size[0], 5):
+            image.putpixel((x, x % size[1]), (x % 251, 7, 11))
+        image.save(buf, format="PNG")
+        return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}}
+
+    call = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.txt"}'}}
+    return [{"role": "system", "content": "Be brief."},
+            {"role": "user", "content": [{"type": "text", "text": "What is this?"}, part("red", (40, 30))]},
+            {"role": "assistant", "content": "A red rectangle.", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "weather days"},
+            {"role": "user", "content": [part("blue", (30, 50)), {"type": "text", "text": "And these?"},
+                                         part("green", (3000, 2000))]}]
+
+
+def _vision_app(model_dir, monkeypatch, *, real):
+    from tokenizers import AddedToken, Tokenizer
+
+    from tensorfold.cuda.server import App
+    from tensorfold.families.deepseek_v4.cuda import vision as V
+    from tensorfold.token_metadata import load_tokenizer
+
+    if not real:
+        tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+        tok.add_tokens([AddedToken(native.IMAGE_PLACEHOLDER, special=False)])
+        tok.save(str(model_dir / "tokenizer.json"))
+        monkeypatch.setattr(V, "IMAGE_TOKEN_ID", tok.token_to_id(native.IMAGE_PLACEHOLDER))
+    engine = Scripted(load_tokenizer(model_dir))
+    engine.vision = V.Frontend(context_window=1_048_576)
+    return App(engine, model_dir, "ds41"), V
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch, real):
+    """The vision frontend encodes with the App's renderer, tokenizer and segment cache: the same ids (spans
+    expanded) as encoding the rendered prompt whole, from a cold and a warm cache; a count gives the same ids
+    without resizing or patchifying its images."""
+    pytest.importorskip("PIL")
+    if real:
+        from tests.test_ds41_reasoning_replay import MODEL
+
+        if not (MODEL / "tokenizer.json").exists():
+            pytest.skip("the DeepSeek-V4.1 tokenizer is not present")
+        model_dir = MODEL
+    app, V = _vision_app(model_dir, monkeypatch, real=real)
+    frontend = app.vision
+    assert (frontend.template, frontend.tokenizer, frontend.segments) == (app.template, app.tok, app.segments)
+    if real:
+        assert app.segments is not None
+    tools = [{"type": "function", "function": {"name": "read_file", "parameters": {
+        "type": "object", "properties": {"path": {"type": "string"}}}}}]
+    body = {"messages": _image_conversation(), "tools": tools, "max_tokens": 8}
+    cold = app.prepare(body, True)
+    warm = app.prepare(body, True)
+    counted = app.prepare_for_count(body, True)
+    frontend.segments = None                             # the rendered prompt encoded whole
+    whole = app.prepare(body, True)
+    frontend.segments = app.segments
+    assert list(cold.prompt) == list(warm.prompt) == list(counted.prompt) == list(whole.prompt)
+    assert cold.vision.token_ids == whole.vision.token_ids == tuple(whole.prompt)
+    assert cold.vision.blocks == counted.vision.blocks == whole.vision.blocks and len(whole.vision.blocks) == 3
+    image_id = V.IMAGE_TOKEN_ID
+    for frame, (a, b) in zip(whole.vision.frames, whole.vision.blocks):
+        assert whole.prompt[a - 1] != image_id and whole.prompt[a:b] == [image_id] * frame.tokens
+    assert list(whole.prompt).count(image_id) == sum(frame.tokens for frame in whole.vision.frames)
+    import numpy as np
+    from tensorfold.vision.images import ImageInput
+
+    assert isinstance(whole.vision.frames[2].pixels, np.ndarray)     # the large image: resized and patchified
+    assert all(isinstance(frame.pixels, ImageInput) for frame in counted.vision.frames)
+    for kept, made in zip(counted.vision.frames, whole.vision.frames):
+        assert (kept.n_vit_h, kept.n_vit_w, kept.content_hash) == (made.n_vit_h, made.n_vit_w, made.content_hash)
+        assert np.array_equal(kept.patches, made.patches)
+    assert V.prefix_ids(counted.vision, 1000) == V.prefix_ids(whole.vision, 1000)
+    with pytest.raises(ValueError, match="another App"):
+        frontend.bind_encoder(app.template, app.tok, object())
+
+
+def test_image_frontend_refuses_a_tokenizer_with_another_placeholder_id(model_dir):
+    from tensorfold.families.deepseek_v4.cuda import vision as V
+    from tensorfold.token_metadata import load_tokenizer
+
+    frontend = V.Frontend(context_window=4096)
+    with pytest.raises(RuntimeError, match="no bound prompt encoder"):
+        frontend.prepare_image_stream("", iter(()), 1)
+    with pytest.raises(ValueError, match="is not id"):
+        frontend.bind_encoder(None, load_tokenizer(model_dir), None)

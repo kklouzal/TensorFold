@@ -307,6 +307,70 @@ def test_image_preparation_is_bounded_and_refuses_with_capacity_errors(monkeypat
     prompts.image_slot().release()
 
 
+def test_a_streaming_frontend_decodes_many_images_alone_but_renders_and_encodes_beside_others(monkeypatch):
+    """MANY_IMAGES bounds one multi-image request's decoded images at a time: a streaming frontend takes it at its
+    first image and gives it back after its last, so its prompt text renders and encodes outside it; an early stop
+    gives it back; a wait that runs out is a capacity refusal; a count reaches the frontend."""
+    import threading
+
+    from tensorfold.server import prompts
+    from tensorfold.server.errors import CapacityError
+    from tensorfold.vision.images import ImageLimits
+
+    lock = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(prompts, "MANY_IMAGES", lock)
+    monkeypatch.setattr(prompts, "IMAGE_SLOTS", threading.BoundedSemaphore(1))
+
+    def free():
+        if lock.acquire(blocking=False):
+            lock.release()
+            return True
+        return False
+
+    class Stream:
+        image_limits = ImageLimits(max_images=None)
+
+        def __init__(self, stop_after=None):
+            self.seen, self.stop_after = [], stop_after
+
+        def prepare_image_stream(self, rendered, images, count, *, max_prompt_tokens=None, count_only=False):
+            self.seen.append(("encode", free(), count, count_only))
+            for index, image in enumerate(images):
+                self.seen.append(("image", free()))
+                if index == self.stop_after:
+                    raise ValueError("expanded image prompt exceeds the context")
+            self.seen.append(("expand", free()))
+            return NS(token_ids=(1, 2))
+
+    def render(_messages):
+        stream.seen.append(("render", free()))
+        return "rendered"
+
+    two = [{"role": "user", "content": [*image_messages()[0]["content"], image_messages("blue")[0]["content"][1]]}]
+    stream = Stream()
+    assert prepare_images(stream, two, render, count_only=True).tokens == [1, 2]
+    assert stream.seen == [("render", True), ("encode", True, 2, True), ("image", False), ("image", False),
+                           ("expand", True)]
+    stream = Stream()
+    prepare_images(stream, image_messages(), render)             # one image: never takes it
+    assert stream.seen == [("render", True), ("encode", True, 1, False), ("image", True), ("expand", True)]
+    stream = Stream(stop_after=0)
+    with pytest.raises(RequestError, match="context") as refused:
+        prepare_images(stream, two, render)
+    assert not isinstance(refused.value, CapacityError) and free()
+    monkeypatch.setattr(prompts, "IMAGE_WAIT_S", 0.01)
+    stream = Stream()
+    lock.acquire()
+    try:
+        with pytest.raises(CapacityError, match="busy"):
+            prepare_images(stream, two, render)
+    finally:
+        lock.release()
+    assert stream.seen[-1] == ("encode", False, 2, False) and free()
+    assert prompts.IMAGE_SLOTS.acquire(blocking=False)           # the slot was given back
+    prompts.IMAGE_SLOTS.release()
+
+
 def test_request_log_redacts_every_image_part():
     from tensorfold.server.failure_capture import redact_media
 
