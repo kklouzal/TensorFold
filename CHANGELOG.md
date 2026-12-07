@@ -5,6 +5,19 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **The CUDA reply's `tensorfold` block decomposes time to first token** (`stats_version` 3): `admit_s` (prefix
+  lookup and cache restores, now outside `queue_s`), `deliver_s`, and on DeepSeek V4.1 `fill_wait_s`,
+  `prefill_wall_s`, `first_token_s` and `prefill_device_s` (GPU time of the prompt's chunks). `decode_s`, and so
+  `decode_tps` and the `done` line's `tok/s`, now start after the first token is taken. The `done` line logs the
+  parts, and `/metrics` adds `request_prepare_time_seconds`. See [the API](docs/api.md#responses).
+- **CUDA request counters count what was delivered.** A reply whose final write the client cut is an `abort`, a
+  failure after the reply was made is an `error`, shutdown drain-deadline aborts are no longer client
+  disconnections, a request cancelled while its prompt filled no longer adds the host's uptime to decode time, and
+  prefix-cache lookups and tier hits count once per admitted request.
+- **CUDA request errors:** `max_tokens`/`max_completion_tokens` must be at least 1 (0 was the server default,
+  negatives were 1), JSON nested past 10,000 levels is HTTP 400 on every route, and a failure of the server's own
+  while preparing or counting a prompt is HTTP 500 (`server_error`) instead of 400.
+
 - **DeepSeek V4.1 builds its native extensions about 4x faster on a first start** (all six at once: 224 s -> 57 s
   on 16 CPUs). The kernel sources no longer include the Torch headers: a kernel edit recompiles in 2-17 s (decode-MoE
   kernels 53 s) instead of 85-165 s.
