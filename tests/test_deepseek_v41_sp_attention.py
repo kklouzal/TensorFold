@@ -39,6 +39,17 @@ def _ints(generator, *shape, low=-2, high=3):
     return torch.randint(low, high, shape, generator=generator).half()
 
 
+class _Gemm:
+    """wo_b stand-in for the prompt rows' ds41_dense.Group.gemm: FP32 outputs of the FP16 operands' product."""
+
+    def __init__(self, weight):
+        self.weight = weight
+
+    def gemm(self, x, outs):
+        outs[0].copy_(x.float() @ self.weight.float().t())
+        return outs
+
+
 def _layer(kind, g):
     ratio, owns_kv, has_indexer = {"window": (0, False, False), "compressed": (1, False, False),
                                    "indexer": (1, False, True), "source1": (1, True, True),
@@ -48,7 +59,7 @@ def _layer(kind, g):
                          qa_kv=lambda x: [(x.float() @ wq.float().t()).half(), (x.float() @ wkv.float().t()).half()],
                          q_norm=torch.rand(Q_LORA, generator=g) + 0.5, kv_norm=torch.rand(KV, generator=g) + 0.5,
                          wq_b=_ints(g, 512, Q_LORA, low=-1, high=2), wo_a=_ints(g, 8, 512, low=-1, high=2),
-                         wo_b=_ints(g, HIDDEN, 8, low=-1, high=2), sink=None)
+                         wo_b=_Gemm(_ints(g, HIDDEN, 8, low=-1, high=2)), sink=None)
     if has_indexer:
         ly.idx_proj_all = _ints(g, WORLD * HEADS, HIDDEN)
         ly.idx_wq_b = _ints(g, 128, Q_LORA, low=-1, high=2)
@@ -100,7 +111,7 @@ def _owner(ly, rank, record, collectives):
             pass
 
     t = object.__new__(target.Target)
-    t.g = SimpleNamespace(eps=1e-20, candidate_source=-1, candidate_block=0, candidate_blocks=0)
+    t.g = SimpleNamespace(eps=1e-20, candidate_source=-1, candidate_block=0, candidate_blocks=0, hidden=HIDDEN)
     t.w = SimpleNamespace(rank=rank)
     t.c = collectives
     t.c2 = {ly.index: C2()}
@@ -148,7 +159,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         if ly.has_indexer:
             ly.idx_proj = ly.idx_proj_all[rank * HEADS:(rank + 1) * HEADS]
         seen.local.log = {}
-        sums = SimpleNamespace(sum=lambda partial: partial.clone(), world=SimpleNamespace(all_gather=None))
+        sums = SimpleNamespace(sum=lambda partial, dtype=None: partial.clone(), world=SimpleNamespace(all_gather=None))
         out = target.Target.attention(_owner(ly, rank, record, sums), ly, x, step, "table", {"topk": "previous"})
         return seen.local.log, out
 
@@ -206,3 +217,33 @@ def test_shard_fp32_compressor_takes_the_whole_forwards_band(monkeypatch):
     target.Target._fp32_linear(rows, weight, weight, shifts=(0, 0), tokens=1025)
     target.Target._fp32_linear(rows[:100], weight, weight, shifts=(0, 0), tokens=200)
     assert calls == ["rows", "tensor", "rows"]
+
+
+@pytest.mark.parametrize("tokens", (65, 1000))
+def test_prompt_wo_b_partial_reaches_the_sum_unrounded(monkeypatch, tokens):
+    """Above the dmv13 rows band, wo_b's FP32 GEMM output is the cross-rank sum's send itself: values FP16 cannot
+    hold arrive unrounded, and the sum rounds once to FP16."""
+    from tensorfold.families.deepseek_v4.cuda import target
+
+    g = torch.Generator().manual_seed(3)
+    ly = _layer("window", g)
+    fine = 1 + 2.0 ** -20                           # not an FP16 value
+
+    class Fine:
+        def gemm(self, x, outs):
+            assert x.dtype == torch.float16 and x.shape == (tokens, 8)
+            outs[0].fill_(fine)
+            return outs
+
+    ly.wo_b = Fine()
+    seen = SimpleNamespace()
+    _patch_kernels(monkeypatch, seen)
+    seen.local.log = {}
+    calls = []
+    sums = SimpleNamespace(sum=lambda partial, dtype=None: calls.append((partial.clone(), dtype)) or "summed",
+                           world=SimpleNamespace(all_gather=None))
+    owner = _owner(ly, 0, lambda *_: None, sums)
+    out = target.Target.attention(owner, ly, _ints(g, tokens, HIDDEN), _step(tokens), "table", {"topk": "previous"})
+    (partial, dtype), = calls
+    assert out == "summed" and dtype == torch.float16
+    assert partial.dtype == torch.float32 and partial.shape == (tokens, HIDDEN) and bool((partial == fine).all())

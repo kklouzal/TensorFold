@@ -85,21 +85,19 @@ class Shard:
     def take(self, x):
         return x[self.first:self.first + self.rows]
 
-    def padded(self, partial):
-        """[world * size, dims] FP32 copy of [tokens, dims] partials, zero rows past ``tokens``."""
-        out = torch.empty(self.size * 8, partial.shape[-1], dtype=torch.float32, device=partial.device)
-        out[:self.tokens].copy_(partial)
+    def send(self, dims, device):
+        """[world * size, dims] FP32 reduce-scatter send buffer: rows past ``tokens`` zero, the first ``tokens`` rows
+        the caller's to write."""
+        out = torch.empty(self.size * 8, dims, dtype=torch.float32, device=device)
         out[self.tokens:].zero_()
         return out
 
     def padded_sum(self, first, second):
-        """``padded(first)`` plus FP16 ``second`` [tokens, dims] in one pass (both exactly widened, one FP32 add: the
-        bits of ``padded(first)[:tokens] += second``)."""
+        """``send`` holding FP16 ``first`` plus FP16 ``second`` [tokens, dims] (both exactly widened, one FP32 add)."""
         from .kernels.band import add_halves
 
-        out = torch.empty(self.size * 8, first.shape[-1], dtype=torch.float32, device=first.device)
+        out = self.send(first.shape[-1], first.device)
         add_halves(first, second, out=out[:self.tokens])
-        out[self.tokens:].zero_()
         return out
 
 
@@ -422,10 +420,18 @@ class Target:
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
-        partial = self._linear(projected, ly.wo_b)
+        from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND
+        if tokens <= ROWS_BAND:
+            return self.c.sum(self._linear(projected, ly.wo_b))
+        # The GEMM band (prompt rows; SP_MIN > ROWS_BAND): cuBLAS writes the FP32 partial from its FP32 accumulator
+        # straight into the cross-rank sum's send buffer (no FP16 rounding of the partial, no widening pass).
         if shard is not None:
-            return self.c.scatter_sum(shard.padded(partial), shard)
-        return self.c.sum(partial)
+            send = shard.send(self.g.hidden, projected.device)
+            ly.wo_b.gemm(projected, [send[:tokens]])
+            return self.c.scatter_sum(send, shard)
+        partial = torch.empty(tokens, self.g.hidden, dtype=torch.float32, device=projected.device)
+        ly.wo_b.gemm(projected, [partial])
+        return self.c.sum(partial, torch.float16)
 
     def _prompt_rows(self, ly, x, shard: Shard):
         """Sequence-parallel prompt rows: every row-wise operation of the attention input runs on this rank's
