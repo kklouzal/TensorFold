@@ -499,3 +499,63 @@ def test_point_keys_from_a_hashed_prompt_equal_fresh_keys():
         assert index.key(prompt[:n]) == prefix_index.key_of(prompt[:n])
     other = prompt[:2 * BLOCK] + [1001] * 3                  # not a prefix of the prompt: hashed afresh
     assert index.key(other) == prefix_index.key_of(other)
+
+
+def test_a_hash_built_before_admission_serves_the_same_keys_and_hits_without_hashing(monkeypatch):
+    """A request's PromptHash, built off the scheduler thread from its validation copy (int64 values) and offered at
+    placement, equals the one the lookup builds from the list, and the lookups, point keys and shares it serves equal
+    the list path's on a long prompt; the offered prompt is never rehashed. A hash of another list (an image
+    prompt's re-keyed ids) or of a changed length is ignored."""
+    import numpy as np
+
+    rng = random.Random(11)
+    prompt = [rng.randrange(129280) for _ in range(300_000 + 17)]
+    values = np.asarray(prompt, dtype=np.int64)
+    built, fresh = prefix_index.PromptHash(prompt, values), prefix_index.PromptHash(prompt)
+    assert built.chain == fresh.chain and np.array_equal(built.array, fresh.array)
+    with pytest.raises(ValueError):
+        prefix_index.PromptHash(prompt, values[:-1])
+    slot = Slot(10**9)
+    points = [prompt[:n] for n in (BLOCK, 777 * BLOCK, 4000 * BLOCK + 3)] + [prompt[:5 * BLOCK] + [7]]
+    lists, offered = PrefixIndex(), PrefixIndex()
+    want = [lists.longest(prompt, [(ids, (ids, slot)) for ids in points], limit=limit)
+            for limit in (None, 777 * BLOCK, 2 * BLOCK)]
+    end = prompt + [5, 6]
+    end_key = prefix_index.key_of(end)
+    calls = []
+    real = prefix_index._chain
+    monkeypatch.setattr(prefix_index, "_chain", lambda v, blocks: calls.append(blocks) or real(v, blocks))
+    offered.offer(built, prompt)
+    got = [offered.longest(prompt, [(ids, (ids, slot)) for ids in points], limit=limit)
+           for limit in (None, 777 * BLOCK, 2 * BLOCK)]
+    assert [None if f is None else f[0] for f in got] == [None if f is None else f[0] for f in want]
+    assert [offered.key(ids) for ids in points[:3]] == [lists.key(ids) for ids in points[:3]]
+    offered.share(end, prompt)
+    assert offered.key(end) == end_key and offered.collisions == lists.collisions == 0
+    assert calls and all(blocks < 10 for blocks in calls)    # only the short non-prefix point: no prompt rehash
+    ignored = PrefixIndex()
+    ignored.offer(built, list(prompt))                       # another list: not this prompt's identity
+    ignored.offer(prefix_index.PromptHash(prompt[:10]), prompt)
+    assert not ignored._prompts
+
+
+def test_ds41_prepare_prompt_builds_the_hash_and_message_points_the_admission_would():
+    import numpy as np
+
+    from tensorfold.families.deepseek_v4.prompts_v41 import message_points
+    from tensorfold.families.deepseek_v4.vendor import encoding_dsv41 as native
+
+    names = {native.USER_SP_TOKEN: 3, native.SYSTEM_SP_TOKEN: 4, native.LATEST_REMINDER_SP_TOKEN: 5,
+             native.ASSISTANT_SP_TOKEN: 6, native.thinking_start_token: 7, native.thinking_end_token: 8}
+    points = message_points(names.get)
+    rng = random.Random(3)
+    prompt = [rng.choice((3, 4, 6, 7, 8, 9, 10, 11, 12, 13)) for _ in range(5000)]
+    owner = SimpleNamespace(points=points)
+    for values in (None, np.asarray(prompt, dtype=np.int64)):
+        s = SimpleNamespace(prompt=list(prompt), vision=None)
+        ds41.PrefixOwner.prepare_prompt(owner, s, values)
+        assert s.message_points == points(prompt) and s.prompt_hash.tokens is s.prompt
+        assert s.prompt_hash.chain == prefix_index.PromptHash(prompt).chain
+    image = SimpleNamespace(prompt=list(prompt), vision=object())   # re-keyed at admission: nothing prepared
+    ds41.PrefixOwner.prepare_prompt(owner, image, None)
+    assert not hasattr(image, "prompt_hash") and not hasattr(image, "message_points")

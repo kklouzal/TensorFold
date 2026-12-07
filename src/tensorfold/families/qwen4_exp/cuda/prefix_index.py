@@ -3,7 +3,8 @@
 Lookup. A token sequence is keyed by its chained block hashes: blocks of ``BLOCK`` tokens, block j hashed to b_j and
 h_i = sum_{j<=i} b_j * M^(i-j) (mod 2^64, M odd), so h_i identifies the whole prefix through block i. A point of n
 tokens is keyed (n, h_{n//B}, its tail tokens past the last whole block). A prompt is hashed once (vectorized, cached
-by identity across a held request's retries: callers pass the same list), and a point is a candidate prefix of it when
+by identity across a held request's retries: callers pass the same list; or built before admission and
+``offer``ed: DeepSeek-V4.1 hashes on the submitting thread), and a point is a candidate prefix of it when
 its block hash equals the prompt's at the same block and its tail tokens equal the prompt's there: one integer and at
 most B - 1 token comparisons per point, not a slice comparison of up to the point's whole length. The candidates are
 ordered longest first (ties: the caller's order, as the scans this replaced) and only the one a caller selects is
@@ -120,16 +121,21 @@ def _int32(values):
     return None
 
 
-class _Hashed:
+class PromptHash:
     """A prompt's block chain and its tokens as an int32 array, computed once (held by reference so its identity
     stays valid). The array verifies candidates (``longest``): comparing two arrays of 680K tokens takes well under a
-    millisecond, slicing and comparing the lists ~20 ms."""
+    millisecond, slicing and comparing the lists ~20 ms. ``values``: the tokens as an int64 array when the caller
+    has one (a request's validation copy), else converted here (~9 ms per 285K tokens). Pure: any thread may build
+    one (a request's own, before its admission: ``PrefixIndex.offer``)."""
 
     __slots__ = ("tokens", "length", "chain", "array")
 
-    def __init__(self, tokens) -> None:
+    def __init__(self, tokens, values=None) -> None:
         self.tokens, self.length = tokens, len(tokens)
-        values = np.frombuffer(array("q", tokens), dtype=np.int64)
+        if values is None:
+            values = np.frombuffer(array("q", tokens), dtype=np.int64)
+        elif values.dtype != np.int64 or values.shape != (self.length,):
+            raise ValueError("a prompt hash takes the prompt's own int64 token array")
         self.chain = _chain(values, self.length // BLOCK)
         self.array = _int32(values)
 
@@ -150,7 +156,7 @@ class PrefixIndex:
         self.clock = clock
         self._keys: dict[int, tuple] = {}             # id(sequence) -> (sequence, key, int32 tokens or None)
         self._verified: dict[tuple, tuple] = {}       # (id(prompt), id(ids)) -> (prompt, ids): verified since the admission began
-        self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> _Hashed (a few recent prompts)
+        self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> PromptHash (a few recent prompts)
         self.nodes: dict[tuple, Node] = {}
         self._evicted: OrderedDict = OrderedDict()   # block hash -> (blocks, eviction time, point length)
         self._matched: list = []                     # this admission's remembered evictions its prompt extends
@@ -222,16 +228,26 @@ class PrefixIndex:
                 return hashed
         return None
 
-    def _prompt(self, prompt) -> _Hashed:
-        hashed = self._prompts.get(id(prompt))
-        if hashed is not None and hashed.tokens is prompt and hashed.length == len(prompt):
-            self._prompts.move_to_end(id(prompt))
-            return hashed
-        hashed = _Hashed(prompt)
+    def offer(self, hashed: PromptHash, prompt) -> None:
+        """``prompt``'s hash built before its admission (``PromptHash``, off the scheduler thread): its lookups then
+        hash nothing. Ignored unless it was built from this very list at its current length."""
+        if hashed.tokens is prompt and hashed.length == len(prompt):
+            held = self._prompts.get(id(prompt))
+            if held is None or held.tokens is not prompt or held.length != len(prompt):
+                self._remember(prompt, hashed)
+
+    def _remember(self, prompt, hashed: PromptHash) -> PromptHash:
         self._prompts[id(prompt)] = hashed
         while len(self._prompts) > 8:
             self._prompts.popitem(last=False)
         return hashed
+
+    def _prompt(self, prompt) -> PromptHash:
+        hashed = self._prompts.get(id(prompt))
+        if hashed is not None and hashed.tokens is prompt and hashed.length == len(prompt):
+            self._prompts.move_to_end(id(prompt))
+            return hashed
+        return self._remember(prompt, PromptHash(prompt))
 
     def prune(self, live) -> None:
         """Forget keys and nodes of sequences not in ``live`` (every live sequence; after each placement, so the key

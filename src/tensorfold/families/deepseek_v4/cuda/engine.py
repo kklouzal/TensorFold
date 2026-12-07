@@ -176,21 +176,22 @@ def draft_blockers(s) -> tuple[str, ...]:
     ) if blocked)
 
 
-def _vocabulary_ids(prompt, vocab: int) -> bool:
-    """Whether ``prompt`` is a nonempty list or tuple of Python ints (bools and numpy integers excluded) in
-    ``[0, vocab)``. C-level passes instead of a per-token Python loop (~35 -> ~21 ms at 510K tokens): an identity
-    count of the element types, then the range of an int64 copy (values beyond int64 are out of range)."""
+def _vocabulary_ids(prompt, vocab: int):
+    """``prompt`` as an int64 array when it is a nonempty list or tuple of Python ints (bools and numpy integers
+    excluded) in ``[0, vocab)``, else None. C-level passes instead of a per-token Python loop (~35 -> ~21 ms at 510K
+    tokens): an identity count of the element types, then the range of an int64 copy (values beyond int64 are out of
+    range). The copy also serves the prompt's prefix hash and message points (``Decoder.prepare_prompt``)."""
     import operator
 
     import numpy as np
 
     if not isinstance(prompt, (list, tuple)) or not prompt or operator.countOf(map(type, prompt), int) != len(prompt):
-        return False
+        return None
     try:
         values = np.frombuffer(array.array("q", prompt), dtype=np.int64)
     except OverflowError:
-        return False
-    return int(values.min()) >= 0 and int(values.max()) < vocab
+        return None
+    return values if int(values.min()) >= 0 and int(values.max()) < vocab else None
 
 
 class DS41Engine:
@@ -1626,7 +1627,8 @@ class DS41Engine:
                 raise ValueError("image input requires the server started with --vision")
             if type(vision) is not PreparedVision or tuple(prompt) != vision.token_ids:
                 raise ValueError("DeepSeek-V4.1 image prompts must be the vision frontend's prepared prompt")
-        if not _vocabulary_ids(prompt, self.vocab):
+        values = _vocabulary_ids(prompt, self.vocab)
+        if values is None:
             raise ValueError("DeepSeek-V4.1 needs a nonempty list of in-vocabulary prompt token IDs")
         if type(max_tokens) is not int or max_tokens < 1:
             raise ValueError("max_tokens must be a positive integer")
@@ -1643,7 +1645,8 @@ class DS41Engine:
         # submit copies the prompt into the Stream it owns
         return self.scheduler.submit(prompt, max_tokens, sampling, bool(draft and cache_prompt), on_tokens,
                                      stop_eos=stop_eos, vision=vision,
-                                     constraint=constraint, probabilities=probabilities, progress=progress, **options)
+                                     constraint=constraint, probabilities=probabilities, progress=progress,
+                                     prompt_values=values, **options)
 
     def drain(self) -> None:
         """Requests retire inside the scheduler; nothing to fence for a caller."""
