@@ -599,7 +599,8 @@ the real-operand ratios above, where it rejects both rejected accumulations; on 
 measured 0.52x, and the rejected accumulations were not run on them. The DSpark reference oracle now accumulates
 its projections in FP64 (see that test's docstring); against it the k16 head's largest same-input stage update is
 6.8e-3 (bound 1e-2). The affected CUDA tests passed on the V100 (39 passed: dense_small, glue, reference,
-speculation). Draft proposals change bits; target output does not.
+speculation). Draft proposals change bits; verification still decides every emitted token (which rows run as
+verify rows can change, and with it near-tie tokens).
 
 Serving, 8x V100 ETP4, `c29e9d06` against `2e94d16c`, A B B A:
 
@@ -1129,8 +1130,11 @@ ordinary rounds restarts its window at its anchor. Its first proposals see
 only the query rows, and the window refills as each verification inserts its
 rows. This changes proposal quality only: verification still decides every
 emitted token. Background requests draft too. A yielded background request
-replays with target-only decoding, and because verification emits the serial
-decoder's tokens, the replay reproduces them. Image requests draft as well.
+replays with target-only decoding and must reproduce the tokens it already
+sent. Verify-row and decode-row logits are not bit-identical, and the replay
+runs in another batch, so a replay that differs at a near tie ends the request
+with an error instead of sending a divergent reply (see
+[reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda)). Image requests draft as well.
 When a prompt's last 128 positions include image span rows, the drafter's
 window holds their layer 37-39 taps like text rows. These policies (the depth
 schedule, drafting with more than one vector of streams, restarted windows,
@@ -1141,9 +1145,12 @@ every stream above three.
 Sampled verification is coupled to serial decoding. Each verification row
 draws the target's own keyed token, using the serial sampler's seed, position
 and token key, and a proposal survives only if it equals its parent row's
-draw. Drafting therefore never changes a sampled reply: the emitted tokens
-are the tokens target-only decoding draws from the same logits. A proposal
-survives with probability equal to its target probability. For sampled
+draw. Every emitted token is therefore the target's own keyed draw from its
+verify row, so drafting adds no drafter bias to the reply's distribution, and
+a proposal survives with probability equal to its target probability. Given
+identical logits the draw equals target-only decoding's; verify rows are
+computed in multi-row frames, so their logits are not bit-identical to decode
+rows', and a drafted reply can differ from the undrafted one at a near tie. For sampled
 streams the drafter's Markov steps add the target's keyed Gumbel noise at each
 draft position, so its proposals follow the same random draw where the two
 distributions agree. Greedy proposals are unchanged.
