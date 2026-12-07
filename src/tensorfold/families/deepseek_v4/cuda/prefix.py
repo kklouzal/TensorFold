@@ -354,12 +354,12 @@ class PrefixOwner(_gemma.PrefixOwner):
         meta, runs, keep = tier.export(persist.max_bytes)
         if not meta["entries"]:
             return False
-        gen = persist.begin()
+        gen = persist.begin(meta)                   # rank 0's table is written beside the ranks' payloads
         try:
             if not self.e.announce(OP_HPERSIST, gen, ids=[len(runs), *(v for run in runs for v in run), *keep]):
                 persist.abandon(gen)
                 return False
-            persist.publish(gen, meta)
+            persist.publish(gen)
         except BaseException:
             persist.abandon(gen)
             raise
