@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from tensorfold.markup_lex import DSML41_CALLS, _call_end, markup_regions
+from tensorfold.markup_lex import DSML41_CALLS, MarkupRegion, _call_end, markup_regions
 
 from . import prompts_v41
 from .prompts_v41 import SOURCE, render_literals
@@ -192,6 +192,81 @@ def _blocks(text: str, finished: bool, positions=None):
                 if region.kind == "call" and region.opener == OPENER)
 
 
+class Frames:
+    """One streamed answer's frames (``_blocks`` with its generated DSML ``positions``, unfinished), read a round
+    at a time: a round's answer extends the last one, so the decisions that no extension can change are kept and
+    only the positions after them are read again. Kept: complete frames (their scan decides nothing past their
+    closer), the skips before them, and each frame start's lexer status (``markup_regions`` reaches an opener
+    that is whole in the text the same way in every extension). An open frame is read as such without a scan
+    while no closer follows its opener (only a closer completes one). The hide and the call stream of a round
+    read one answer: its frames are read once. A finished answer, or one that does not extend the last, is read
+    whole (``_blocks``)."""
+
+    def __init__(self) -> None:
+        self._reset()
+        self._round = None           # (answer, positions, frames) of the last read
+
+    def _reset(self) -> None:
+        self.text = ""               # the answer the kept decisions were read from
+        self.kept: list[MarkupRegion] = []
+        self.end = 0                 # ``_blocks``' ``end`` after the kept frames
+        self.read = ()               # the positions decided for good
+        self.opaque: dict[int, bool] = {}    # frame start -> not a call region the lexer reaches
+        self.open = (-1, 0)          # (frame start, offset): no closer follows its opener before the offset
+
+    def __call__(self, text: str, finished: bool, positions) -> list[MarkupRegion]:
+        if finished:
+            return list(_blocks(text, finished, positions))
+        last = self._round
+        if last is not None and last[0] is text and last[1] is positions:
+            return last[2]
+        if not text.startswith(self.text) or positions[:len(self.read)] != self.read:
+            self._reset()
+        frames, end, final, unquoted, length = list(self.kept), self.end, True, None, len(text)
+        for index in range(len(self.read), len(positions)):
+            start = positions[index] - 1
+            if start < end:
+                continue
+            if not text.startswith(OPENER, start):
+                final = final and start + len(OPENER) <= length      # a partial opener may still complete
+                continue
+            opaque = False
+            if start:
+                opaque = self.opaque.get(start)
+                if opaque is None:
+                    if unquoted is None:
+                        unquoted = {region.start for region in _blocks(text, finished)}
+                    opaque = self.opaque[start] = start not in unquoted
+                if opaque and not text.endswith("\n\n", 0, start):
+                    if final:
+                        self.read = positions[:index + 1]
+                    continue
+            payload = start + len(OPENER)
+            searched = self.open[1] if self.open[0] == start else payload
+            if text.find(CLOSER, max(payload, searched - len(CLOSER) + 1)) >= 0:
+                frame = _call_end(text, start, OPENER, CLOSER, False, repeated=False, finished=finished)
+            else:
+                frame = MarkupRegion("call", start, length, OPENER, CLOSER, payload, length, False)
+                self.open = (start, length)
+            if frame.complete and frame.payload_end + 2 not in positions:
+                if final:
+                    self.read = positions[:index + 1]
+                continue
+            if opaque:
+                frame = replace(frame, end=length, complete=False)
+            frames.append(frame)
+            end = frame.end
+            final = final and frame.complete
+            if final:
+                self.kept.append(frame)
+                self.end, self.read = end, positions[:index + 1]
+        if final:
+            self.read = positions
+        self.text = text
+        self._round = (text, positions, frames)
+        return frames
+
+
 def _decode_region(text, region, positions):
     block = text[region.start:region.end]
     if positions is not None:
@@ -230,15 +305,16 @@ def parse(text: str, tools: list[dict[str, Any]], *, max_calls: int | None = Non
     return "".join(residue).strip(), calls or None
 
 
-def hide(text: str, *, finished: bool, positions=None) -> str:
-    """The answer without its DSML blocks; while streaming, a tail that may begin one is held back."""
+def hide(text: str, *, finished: bool, positions=None, frames: Frames | None = None) -> str:
+    """The answer without its DSML blocks; while streaming, a tail that may begin one is held back. ``frames``:
+    the reply's ``Frames`` (its rounds read incrementally)."""
 
     from tensorfold.server.text import _partial_tag, hide_tool_calls
 
     if positions is None:
         return hide_tool_calls(text, finished=finished, openers=(OPENER, OPENER.lower()))
     parts, cursor = [], 0
-    for region in _blocks(text, finished, positions):
+    for region in (_blocks(text, finished, positions) if frames is None else frames(text, finished, positions)):
         parts.append(text[cursor:region.start])
         cursor = region.end
     tail = text[cursor:]
@@ -289,11 +365,13 @@ class CallStreamer:
         self.index = -1              # the last call sent
         self.streamed = False
 
-    def feed(self, text: str, *, finished: bool = False, positions=None) -> list[dict[str, Any]]:
+    def feed(self, text: str, *, finished: bool = False, positions=None,
+             frames: Frames | None = None) -> list[dict[str, Any]]:
         from tensorfold.server.tools import stream_tool_call_deltas
 
         out: list[dict[str, Any]] = []
-        for region in _blocks(text, finished, positions):
+        for region in (_blocks(text, finished, positions) if frames is None or positions is None
+                       else frames(text, finished, positions)):
             if region.start < self.pos:
                 continue
             if not region.complete:
@@ -318,6 +396,7 @@ class Calls:
     parse = staticmethod(parse)
     hide = staticmethod(hide)
     streamer = CallStreamer
+    frames = Frames              # a streamed reply's incremental frame reader (``hide`` and ``streamer.feed``)
     controls = (native.thinking_end_token, native.dsml_token)
     reply_parts = staticmethod(reply_parts)
     complete = staticmethod(complete)

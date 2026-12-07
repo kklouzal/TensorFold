@@ -1668,6 +1668,8 @@ class App:
                             and (strict is not None or not gemma) else None)
             answer_raw = [""]
             answer_positions = [()]
+            # the family's incremental frame reader: each round reads only what the last round's answer left open
+            frames = family_calls.frames() if controls else None
             native_starts = tuple(t for t in (self.tok.token_to_id("<|channel>"), self.tok.token_to_id("<|think|>"))
                                   if t is not None) if gemma else ()
             grammar_state = [None]  # request-owned boundary, independent of producer/rank matcher copies
@@ -1693,7 +1695,8 @@ class App:
             def visible(finished: bool) -> tuple[str, str]:
                 raw = stream.final() if finished else stream.text
                 # Match stop strings before splitting reasoning from answer text.
-                raw = stops.visible(raw, partial=not finished) if stops.strings else raw
+                # (streaming: ``stream.text`` only grows, so stops are looked for in its new characters)
+                raw = stops.visible(raw, partial=not finished, extends=not finished) if stops.strings else raw
                 if gemma and split_reasoning:
                     from tensorfold.server.gemma_values import split_gemma_thinking
                     boundary = grammar_state[0]
@@ -1770,7 +1773,8 @@ class App:
 
                     answer = hide_gemma_calls(answer, finished=finished)
                 elif tools and prepared.grammar is None:
-                    answer = (family_calls.hide(answer, finished=finished, positions=answer_positions[0]) if controls else
+                    answer = (family_calls.hide(answer, finished=finished, positions=answer_positions[0], frames=frames)
+                              if controls else
                               policy.content(answer, finished=finished) if policy.single else
                               family_calls.hide(answer, finished=finished) if family_calls is not None
                               else hide_tool_calls(answer, finished=finished))
@@ -1858,8 +1862,8 @@ class App:
                         if not emit(None):
                             stopped["client"] = True
                     if calls_stream is not None and not stopped["client"]:
-                        call_deltas = (calls_stream.feed(answer_raw[0], positions=answer_positions[0]) if controls
-                                       else calls_stream.feed(answer_raw[0]))
+                        call_deltas = (calls_stream.feed(answer_raw[0], positions=answer_positions[0], frames=frames)
+                                       if controls else calls_stream.feed(answer_raw[0]))
                         for call_delta in call_deltas:   # never the reasoning
                             if not emit(call_delta):
                                 stopped["client"] = True

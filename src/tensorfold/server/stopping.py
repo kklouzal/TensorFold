@@ -25,11 +25,14 @@ def visible_before_stop(text: str, strings: tuple[str, ...], *, partial: bool = 
     ends = [at for stop in strings if (at := text.find(stop)) >= 0]
     if ends:
         return text[:min(ends)]
-    if partial:
-        held = max((size for stop in strings for size in range(1, min(len(stop), len(text) + 1))
-                    if text.endswith(stop[:size])), default=0)
-        return text[:len(text) - held]
-    return text
+    return text[:len(text) - held_stop(text, strings)] if partial else text
+
+
+def held_stop(text: str, strings: tuple[str, ...]) -> int:
+    """How many trailing characters of ``text`` could begin a stop string (held back while streaming)."""
+
+    return max((size for stop in strings for size in range(1, min(len(stop), len(text) + 1))
+                if text.endswith(stop[:size])), default=0)
 
 
 def matched_stop(text: str, strings: tuple[str, ...]) -> str | None:
