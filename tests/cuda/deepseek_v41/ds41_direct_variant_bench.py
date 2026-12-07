@@ -22,17 +22,20 @@ only direct GEMM at 8192 rows) by the m12 A B B A matrix (prefill_agg gain, no r
 by the greedy 175K / 40K replays' incremental-turn TTFT (window X1 procedure). Median ratios in (0.990, 1.010) keep
 the current choice (P5). Anything slower is rejected.
 
-  python ds41_direct_variant_bench.py DATA OUT_JSON      (DATA: prefill2-data with etp4e0/L{20,22,23,24,27})
+  python ds41_direct_variant_bench.py DATA OUT_JSON      (DATA: prefill2-data with etp4e0/L{20,22,23,24,27}; env
+  BENCH_ROUNDS (3), BENCH_REPS (6), BENCH_LAYERS (20,22,23,24,27))
 """
 
 import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))     # this checkout's source, not an installed copy
 from tensorfold.cuda.sm70 import ds41_lattice_moe as lat
 
 DEV = torch.device("cuda")
