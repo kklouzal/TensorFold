@@ -58,15 +58,10 @@
 // Down 0-11 = EM2 shapes + R S; 12-23 = + S; 24-29 = shapes {0, 1, 2, 3, 4,
 // 10} + R S F; 30-35 = shapes {0, 4, 5, 10, 11, 7} + R S F P (F where it fits
 // 46 KB). The schedule (ds41_decode_moe.py) picks per type and M.
-#include <torch/all.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAGuard.h>
-#include <c10/cuda/CUDAException.h>
 #include <cuda_fp16.h>
 #include <cstdint>
-#include <initializer_list>
-#include <limits>
 #include <vector>
+#include "ds41_decode_moe_launch.h"
 #include "onecat_ds41_dp4a.cuh"
 #include "ds41_down_fragments.cuh"
 
@@ -74,11 +69,6 @@ namespace tensorfold::ds41_decode_moe {
 using tensorfold::onecat_ds41::Q8_1;
 using tensorfold::onecat_ds41::quantize_q8_1_warp;
 using tensorfold::onecat_ds41::sign_mask;
-
-constexpr int kTopK = 6;
-constexpr int kMaxRoutes = 64 * kTopK;  // 384
-constexpr int kMaxExperts = 1024;
-constexpr int kEtp4Intermediate = 576, kEtp2Intermediate = 1152, kEtp1Intermediate = 2304;
 
 template <int Type>
 constexpr int block_bytes() {
@@ -159,7 +149,6 @@ __device__ __forceinline__ uint32_t apply_sign(uint32_t magnitude, uint32_t mask
 // ---- one 32-weight group -----------------------------------------------------
 // book / signs: this lane's copy (base + (lane & (copies - 1))); entry e at [e * copies].
 // F (IQ1_M): book is the 4096-entry folded table (entry = final words).
-enum class DownStorage { raw, compact, padded };
 
 template <int Type, int RG = 1, int SR = 1, int F = 0, bool Bounded = false, DownStorage Storage = DownStorage::raw>
 struct Group {
@@ -791,8 +780,6 @@ __host__ __device__ constexpr DownShape down_shape(int shape) {
 struct Variant {
   int shape, mode;
 };
-constexpr int kGateUpVariants = 28, kDownVariants = 36;
-constexpr int kWideGateUp = 4, kWideDown = 4;
 __host__ __device__ constexpr Variant gate_up_variant(int v) {
   constexpr int extra[4] = {4, 8, 9, 0};
   return v < 10 ? Variant{v, 0} : v < 20 ? Variant{v - 10, 1} : v < 24 ? Variant{extra[v - 20], 2}
@@ -809,7 +796,7 @@ inline int gate_up_rows(int variant) {
 }
 inline int gate_up_chunk(int variant) { return gate_up_shape(gate_up_variant(variant).shape).chunk; }
 inline int down_chunk(int variant) { return down_shape(down_variant(variant).shape).chunk; }
-inline int chunk_of(int gate_up_variant_, int down_variant_) {
+int chunk_of(int gate_up_variant_, int down_variant_) {
   // One plan serves both kernels: the smaller chunk.
   const int a = gate_up_chunk(gate_up_variant_), b = down_chunk(down_variant_);
   return a < b ? a : b;
@@ -993,11 +980,6 @@ bool supports_fragment_variant(int type, int variant) {
 #undef DS41_FRAGMENT_17
 #undef DS41_FRAGMENT_29
 
-inline int block_bytes_of(int type) { return type == 16 ? 66 : type == 17 ? 74 : 56; }
-inline int book_entries_of(int type) {
-  return type == 16 ? book_entries<16>() : type == 17 ? book_entries<17>() : book_entries<29>();
-}
-
 // ---- host: one fixed workspace per device ----------------------------------------
 // Byte layout (each region 256-aligned), sized for 64 rows (384 routes).
 constexpr int64_t align256(int64_t n) { return (n + 255) / 256 * 256; }
@@ -1027,9 +1009,14 @@ static_assert(kEtp4Layout.bytes != kEtp2Layout.bytes && kEtp4Layout.bytes != kEt
                   kEtp2Layout.bytes != kEtp1Layout.bytes,
               "workspace size identifies expert width");
 
+const WorkspaceLayout& layout_of(int width) {
+  return width == kEtp4Intermediate ? kEtp4Layout : width == kEtp2Intermediate ? kEtp2Layout : kEtp1Layout;
+}
+
 struct Views {
   uint8_t* base;
   const WorkspaceLayout& layout;
+  Views(uint8_t* ws, int width) : base(ws), layout(layout_of(width)) {}
   int4* xq() const { return reinterpret_cast<int4*>(base + kXq); }
   float* xd() const { return reinterpret_cast<float*>(base + kXd); }
   int32_t* units() const { return reinterpret_cast<int32_t*>(base + kUnits); }
@@ -1047,135 +1034,37 @@ struct Views {
   const uint2* signs() const { return reinterpret_cast<const uint2*>(base + layout.signs); }
 };
 
-void require(bool ok, const char* what) { TORCH_CHECK(ok, "ds41_decode_moe: ", what); }
-bool aligned(const torch::Tensor& t, int bytes) {
-  return reinterpret_cast<uintptr_t>(t.data_ptr()) % bytes == 0;
-}
-bool is_type(int64_t type) { return type == 16 || type == 17 || type == 29; }
+int64_t workspace_bytes(int intermediate) { return layout_of(intermediate).bytes; }
 
-Views workspace_of(const torch::Tensor& ws, const torch::Tensor& like) {
-  const auto& layout = ws.numel() == kEtp4Layout.bytes ? kEtp4Layout
-                     : ws.numel() == kEtp2Layout.bytes ? kEtp2Layout : kEtp1Layout;
-  require(ws.is_cuda() && ws.scalar_type() == torch::kUInt8 && ws.is_contiguous() && ws.dim() == 1 &&
-              ws.numel() == layout.bytes && aligned(ws, 256) && ws.device() == like.device(),
-          "workspace must be an aligned uint8 tensor sized for its intermediate width on the operands' device");
-  return Views{ws.data_ptr<uint8_t>(), layout};
+std::vector<std::vector<int64_t>> variants() {
+  std::vector<std::vector<int64_t>> out;
+  for (int v = 0; v < kGateUpVariants; ++v) out.push_back({0, gate_up_chunk(v), gate_up_rows(v) % 32 == 0});
+  for (int v = 0; v < kDownVariants; ++v) out.push_back({1, down_chunk(v), 0});
+  return out;
 }
 
-int rows_of(const torch::Tensor& probabilities) {
-  require(probabilities.is_cuda() && probabilities.scalar_type() == torch::kFloat32 &&
-              probabilities.is_contiguous() && probabilities.dim() == 2 && probabilities.size(1) == kTopK &&
-              probabilities.size(0) >= 1 && probabilities.size(0) <= 64,
-          "probabilities must be float32 [1 <= M <= 64, 6]");
-  return int(probabilities.size(0));
+void launch_init(uint8_t* ws, int width, cudaStream_t stream) {
+  const Views v(ws, width);
+  build_book<16><<<(book_entries<16>() + 255) / 256, 256, 0, stream>>>(const_cast<uint2*>(v.book(16)));
+  build_book<17><<<(book_entries<17>() + 255) / 256, 256, 0, stream>>>(const_cast<uint2*>(v.book(17)));
+  build_book<29><<<(book_entries<29>() + 255) / 256, 256, 0, stream>>>(const_cast<uint2*>(v.book(29)));
+  build_signs<<<1, 128, 0, stream>>>(const_cast<uint2*>(v.signs()));
 }
 
-void check_gate_banks(const torch::Tensor& gate, const torch::Tensor& up, int64_t type, int width,
-                      const torch::Tensor& like) {
-  require(is_type(type), "gate/up type must be IQ2_XXS(16)/IQ2_XS(17)/IQ1_M(29)");
-  require(gate.device() == like.device() && gate.scalar_type() == torch::kUInt8 && gate.is_contiguous() &&
-              gate.dim() == 3 && gate.size(0) >= 1 && gate.size(0) <= kMaxExperts && gate.size(1) == width &&
-              gate.size(2) == 20 * block_bytes_of(type) && gate.sizes() == up.sizes() &&
-              up.device() == like.device() && up.scalar_type() == torch::kUInt8 && up.is_contiguous() &&
-              aligned(gate, 8) && aligned(up, 8),
-          "gate/up must be aligned original uint8 [E <= 1024, intermediate, 20 * block] matching workspace");
-}
-
-template <DownStorage Storage, int Type>
-constexpr int fragment_row_width() {
-  using Fragment = tensorfold::ds41_down_fragments::Layout<Type>;
-  static_assert(Storage != DownStorage::raw, "fragment width requires fragment storage");
-  if constexpr (Storage == DownStorage::compact)
-    return Fragment::compact_row_bytes;
-  else
-    return Fragment::padded_row_bytes;
-}
-
-template <DownStorage Storage = DownStorage::raw>
-void check_down_bank(const torch::Tensor& down, int64_t type, int64_t left, int width, const torch::Tensor& like) {
-  require(is_type(type), "down type must be IQ2_XXS(16)/IQ2_XS(17)/IQ1_M(29)");
-  if constexpr (Storage != DownStorage::raw)
-    require(width == kEtp4Intermediate, "down fragments require ETP4");
-  const bool valid_left = width == kEtp4Intermediate ? left >= 0 && left % 64 == 0 && left < 256
-                        : width == kEtp2Intermediate ? left == 0 || left == 128 : left == 0;
-  require(valid_left, "down left offset must be 0 for ETP1, 0/128 for ETP2, or 0/64/128/192 for ETP4");
-
-  int64_t row_width;
-  if constexpr (Storage == DownStorage::raw) {
-    row_width = ((left + width + 255) / 256) * block_bytes_of(type);
-  } else {
-    row_width = type == 16 ? fragment_row_width<Storage, 16>()
-               : type == 17 ? fragment_row_width<Storage, 17>() : fragment_row_width<Storage, 29>();
-  }
-  require(down.device() == like.device() && down.scalar_type() == torch::kUInt8 && down.is_contiguous() &&
-              down.dim() == 3 && down.size(0) >= 1 && down.size(0) <= kMaxExperts && down.size(1) == 5120 &&
-              down.size(2) == row_width && aligned(down, Storage == DownStorage::padded ? 16 : 8),
-          Storage == DownStorage::raw
-              ? "down must be aligned original uint8 [E, 5120, blocks * block_bytes] matching workspace and left"
-              : "down fragment row width or alignment disagrees with the selected storage");
-}
-
-int check_prep(const torch::Tensor& x, const torch::Tensor& ids, const torch::Tensor& probabilities,
-               int experts, int chunk) {
-  const int m = rows_of(probabilities);
-  require(x.is_cuda() && x.scalar_type() == torch::kFloat16 && x.is_contiguous() && x.dim() == 2 &&
-              x.size(0) == m && x.size(1) == 5120 && aligned(x, 2),
-          "x must be FP16 [M, 5120]");
-  require(ids.device() == x.device() && ids.scalar_type() == torch::kInt32 && ids.is_contiguous() &&
-              ids.sizes() == probabilities.sizes() && probabilities.device() == x.device(),
-          "ids must be int32 [M, 6] like probabilities");
-  require(experts >= 1 && experts <= kMaxExperts && chunk >= 1 && chunk <= 16, "experts/chunk");
-  return m;
-}
-
-void launch_prep(const Views& v, const torch::Tensor& x, const torch::Tensor& ids, const torch::Tensor& probabilities,
-                 int m, int experts, int chunk, cudaStream_t stream) {
-  prep_kernel<<<1 + m * 10, 512, 0, stream>>>(v.xq(), v.xd(), reinterpret_cast<const half*>(x.data_ptr()),
-                                              ids.data_ptr<int32_t>(), probabilities.data_ptr<float>(),
+void launch_prep(uint8_t* ws, int width, const void* x, const int32_t* ids, const float* probabilities, int m,
+                 int experts, int chunk, cudaStream_t stream) {
+  const Views v(ws, width);
+  prep_kernel<<<1 + m * 10, 512, 0, stream>>>(v.xq(), v.xd(), reinterpret_cast<const half*>(x), ids, probabilities,
                                               m * kTopK, experts, chunk, v.units(), v.count(), v.order());
 }
 
-struct OperandSpan { uintptr_t begin, end; };
-
-// The fused binding can receive contiguous dtype views, even of the workspace or another operand.
-// Compare complete address spans rather than only data_ptr equality or storage identity.
-OperandSpan fused_operand_span(const torch::Tensor& value) {
-  require(value.layout() == at::kStrided && value.is_contiguous() && !value.is_neg() && !value.is_conj() &&
-              value.storage_offset() >= 0 && value.numel() > 0,
-          "shared combine requires plain nonempty contiguous operands");
-  const auto element = value.element_size();
-  const uint64_t stored = value.storage().nbytes() / element;
-  const uint64_t offset = value.storage_offset(), elements = value.numel();
-  require(offset <= stored && elements <= stored - offset, "shared combine operand backing storage is too small");
-  const auto begin = reinterpret_cast<uintptr_t>(value.data_ptr());
-  require(elements <= (std::numeric_limits<uintptr_t>::max() - begin) / element,
-          "shared combine operand address extent overflows");
-  return {begin, begin + uintptr_t(elements) * element};
-}
-
-bool disjoint(OperandSpan a, OperandSpan b) {
-  return a.end <= b.begin || b.end <= a.begin;
-}
-
-void check_fused_ownership(const torch::Tensor& ws, const torch::Tensor& out,
-                           std::initializer_list<const torch::Tensor*> inputs) {
-  const auto scratch = fused_operand_span(ws), written = fused_operand_span(out);
-  require(disjoint(scratch, written), "shared combine needs disjoint workspace and output");
-  for (const auto* input : inputs) {
-    const auto borrowed = fused_operand_span(*input);
-    require(disjoint(scratch, borrowed) && disjoint(written, borrowed),
-            "shared combine needs disjoint workspace, output and live inputs");
-  }
-}
-
-void launch_gate_up_any(const Views& v, const torch::Tensor& probabilities, const torch::Tensor& gate,
-                        const torch::Tensor& up, int type, int variant, cudaStream_t stream) {
-  const int routes = rows_of(probabilities) * kTopK, fused = gate_up_rows(variant) % 32 == 0;
-  const int width = v.layout.intermediate;
-#define DS41_GATE_ARGS(T)                                                                              \
-  stream, routes, v.down_in(), v.projection(), v.xq(), v.xd(), probabilities.data_ptr<float>(),         \
-      v.units(), v.count(), v.order(), gate.data_ptr<uint8_t>(), up.data_ptr<uint8_t>(),                 \
-      int(gate.size(2)), v.book(T), v.signs(), fused
+void launch_gate_up(uint8_t* ws, int width, const float* probabilities, int routes, const uint8_t* gate,
+                    const uint8_t* up, int stride, int type, int variant, cudaStream_t stream) {
+  const Views v(ws, width);
+  const int fused = gate_up_rows(variant) % 32 == 0;
+#define DS41_GATE_ARGS(T)                                                                                      \
+  stream, routes, v.down_in(), v.projection(), v.xq(), v.xd(), probabilities, v.units(), v.count(), v.order(), \
+      gate, up, stride, v.book(T), v.signs(), fused
 #define DS41_GATE(T)                                                                                   \
   do {                                                                                                 \
     if (width == kEtp4Intermediate)                                                                     \
@@ -1194,18 +1083,16 @@ void launch_gate_up_any(const Views& v, const torch::Tensor& probabilities, cons
 #undef DS41_GATE
 #undef DS41_GATE_ARGS
   if (!fused)
-    swiglu_q8_kernel<<<dim3(1, routes), 576, 0, stream>>>(v.down_in(), v.projection(),
-                                                          probabilities.data_ptr<float>());
+    swiglu_q8_kernel<<<dim3(1, routes), 576, 0, stream>>>(v.down_in(), v.projection(), probabilities);
 }
 
-template <DownStorage Storage = DownStorage::raw>
-void launch_down_any(const Views& v, const torch::Tensor& probabilities, const torch::Tensor& down, int type,
-                     int left, int variant, cudaStream_t stream) {
-  const int routes = rows_of(probabilities) * kTopK;
+template <DownStorage Storage>
+void launch_down_any(const Views& v, int routes, const uint8_t* down, int row_stride, int type, int left, int variant,
+                     cudaStream_t stream) {
   const int width = v.layout.intermediate;
-#define DS41_DOWN_ARGS(T)                                                                              \
-  stream, routes, v.partial(), v.down_in(), v.units(), v.count(), v.order(), down.data_ptr<uint8_t>(),  \
-      int(down.size(2)), left / 32, v.book(T), v.signs()
+#define DS41_DOWN_ARGS(T) \
+  stream, routes, v.partial(), v.down_in(), v.units(), v.count(), v.order(), down, row_stride, left / 32, v.book(T), \
+      v.signs()
 #define DS41_DOWN(T)                                                          \
   do {                                                                        \
     if constexpr (Storage != DownStorage::raw)                                \
@@ -1227,166 +1114,29 @@ void launch_down_any(const Views& v, const torch::Tensor& probabilities, const t
 #undef DS41_DOWN_ARGS
 }
 
-void launch_combine(const Views& v, const torch::Tensor& out, const torch::Tensor& probabilities,
-                    cudaStream_t stream) {
-  const int m = rows_of(probabilities);
-  require(out.device() == probabilities.device() && out.scalar_type() == torch::kFloat16 &&
-              out.is_contiguous() && out.dim() == 2 && out.size(0) == m && out.size(1) == 5120,
-          "out must be FP16 [M, 5120]");
-  combine_kernel<<<dim3(5120 / 128, m), 128, 0, stream>>>(reinterpret_cast<half*>(out.data_ptr()), v.partial(),
-                                                          probabilities.data_ptr<float>(), m);
+void launch_down(uint8_t* ws, int width, DownStorage storage, int routes, const uint8_t* down, int row_stride,
+                 int type, int left, int variant, cudaStream_t stream) {
+  const Views v(ws, width);
+  switch (storage) {
+    case DownStorage::raw:
+      return launch_down_any<DownStorage::raw>(v, routes, down, row_stride, type, left, variant, stream);
+    case DownStorage::compact:
+      return launch_down_any<DownStorage::compact>(v, routes, down, row_stride, type, left, variant, stream);
+    case DownStorage::padded:
+      return launch_down_any<DownStorage::padded>(v, routes, down, row_stride, type, left, variant, stream);
+  }
 }
 
-void check_variants(int64_t gate_up_variant_, int64_t down_variant_, int width) {
-  require(gate_up_variant_ >= 0 && gate_up_variant_ < kGateUpVariants, "gate/up variant");
-  require(down_variant_ >= 0 && down_variant_ < kDownVariants, "down variant");
-  if (width != kEtp4Intermediate)
-    require(gate_up_variant_ == kWideGateUp && down_variant_ == kWideDown,
-            "ETP1 and ETP2 require gate/up and down variant 4");
+void launch_combine(uint8_t* ws, int width, void* out, const float* probabilities, int m, cudaStream_t stream) {
+  const Views v(ws, width);
+  combine_kernel<<<dim3(5120 / 128, m), 128, 0, stream>>>(reinterpret_cast<half*>(out), v.partial(), probabilities,
+                                                          m);
+}
+
+void launch_combine_shared(uint8_t* ws, int width, float* out, const float* probabilities, const void* shared,
+                           const int64_t* round_routed, int m, cudaStream_t stream) {
+  const Views v(ws, width);
+  combine_shared_kernel<<<dim3(5120 / 128, m), 128, 0, stream>>>(
+      out, v.partial(), probabilities, reinterpret_cast<const half*>(shared), round_routed, m);
 }
 }  // namespace tensorfold::ds41_decode_moe
-
-using namespace tensorfold::ds41_decode_moe;
-
-int64_t ds41_decode_moe_workspace_bytes(int64_t intermediate) {
-  require(intermediate == kEtp4Intermediate || intermediate == kEtp2Intermediate || intermediate == kEtp1Intermediate,
-          "intermediate width must be 576 (ETP4), 1152 (ETP2), or 2304 (ETP1)");
-  return intermediate == kEtp4Intermediate ? kEtp4Layout.bytes
-       : intermediate == kEtp2Intermediate ? kEtp2Layout.bytes : kEtp1Layout.bytes;
-}
-
-void ds41_decode_moe_init(torch::Tensor ws) {
-  const Views v = workspace_of(ws, ws);
-  const c10::cuda::CUDAGuard guard(ws.device());
-  const auto stream = at::cuda::getCurrentCUDAStream();
-  build_book<16><<<(book_entries<16>() + 255) / 256, 256, 0, stream>>>(const_cast<uint2*>(v.book(16)));
-  build_book<17><<<(book_entries<17>() + 255) / 256, 256, 0, stream>>>(const_cast<uint2*>(v.book(17)));
-  build_book<29><<<(book_entries<29>() + 255) / 256, 256, 0, stream>>>(const_cast<uint2*>(v.book(29)));
-  build_signs<<<1, 128, 0, stream>>>(const_cast<uint2*>(v.signs()));
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
-
-std::vector<std::vector<int64_t>> ds41_decode_moe_variants() {
-  // [gate/up: chunk, fused (32-row CTAs)] per variant, then [down: chunk] per variant.
-  std::vector<std::vector<int64_t>> out;
-  for (int v = 0; v < kGateUpVariants; ++v) out.push_back({0, gate_up_chunk(v), gate_up_rows(v) % 32 == 0});
-  for (int v = 0; v < kDownVariants; ++v) out.push_back({1, down_chunk(v), 0});
-  return out;
-}
-
-template <DownStorage Storage, bool WithShared = false>
-void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch::Tensor& x,
-                  const torch::Tensor& ids, const torch::Tensor& probabilities, const torch::Tensor& gate,
-                  const torch::Tensor& up, const torch::Tensor& down, int64_t gate_type, int64_t down_type,
-                  int64_t left, int64_t gate_up_variant_, int64_t down_variant_,
-                  const torch::Tensor* shared = nullptr, const torch::Tensor* round_routed = nullptr) {
-  const Views v = workspace_of(ws, x);
-  check_gate_banks(gate, up, gate_type, v.layout.intermediate, x);
-  check_down_bank<Storage>(down, down_type, left, v.layout.intermediate, x);
-  require(gate.size(0) == down.size(0), "gate/up and down expert counts must match");
-  check_variants(gate_up_variant_, down_variant_, v.layout.intermediate);
-  if constexpr (Storage != DownStorage::raw)
-    require(supports_fragment_variant(int(down_type), int(down_variant_)),
-            "down fragment requires a scheduled ordinary variant");
-  const c10::cuda::CUDAGuard guard(x.device());
-  const auto stream = at::cuda::getCurrentCUDAStream();
-  const int experts = gate.size(0), chunk = chunk_of(int(gate_up_variant_), int(down_variant_));
-  const int m = check_prep(x, ids, probabilities, experts, chunk);
-  if constexpr (WithShared) {
-    static_assert(Storage == DownStorage::compact);
-    require(v.layout.intermediate == 576 && out.device() == x.device() && shared->device() == x.device() &&
-                round_routed->device() == x.device() && out.scalar_type() == torch::kFloat32 &&
-                shared->scalar_type() == torch::kFloat16 && round_routed->scalar_type() == torch::kInt64 &&
-                out.is_contiguous() && shared->is_contiguous() && round_routed->is_contiguous() &&
-                out.dim() == 2 && out.size(0) == m && out.size(1) == 5120 &&
-                shared->sizes() == out.sizes() &&
-                round_routed->dim() == 1 && round_routed->size(0) == 1,
-            "shared combine requires compact W576, FP32 out and FP16 shared [M, 5120], and int64 round flag [1]");
-    check_fused_ownership(ws, out, {&x, &ids, &probabilities, &gate, &up, &down, shared, round_routed});
-  }
-  launch_prep(v, x, ids, probabilities, m, experts, chunk, stream);
-  launch_gate_up_any(v, probabilities, gate, up, int(gate_type), int(gate_up_variant_), stream);
-  launch_down_any<Storage>(v, probabilities, down, int(down_type), int(left), int(down_variant_), stream);
-  if constexpr (WithShared) {
-    combine_shared_kernel<<<dim3(5120 / 128, m), 128, 0, stream>>>(
-      out.data_ptr<float>(), v.partial(), probabilities.data_ptr<float>(),
-      reinterpret_cast<const half*>(shared->data_ptr()), round_routed->data_ptr<int64_t>(), m);
-  } else {
-    launch_combine(v, out, probabilities, stream);
-  }
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
-
-void ds41_decode_moe_experts(torch::Tensor ws, torch::Tensor out, const torch::Tensor& x,
-                             const torch::Tensor& ids, const torch::Tensor& probabilities,
-                             const torch::Tensor& gate, const torch::Tensor& up, const torch::Tensor& down,
-                             int64_t gate_type, int64_t down_type, int64_t left, int64_t gate_up_variant_,
-                             int64_t down_variant_) {
-  experts_impl<DownStorage::raw>(ws, out, x, ids, probabilities, gate, up, down,
-                                gate_type, down_type, left, gate_up_variant_, down_variant_);
-}
-
-void ds41_decode_moe_experts_fragments(torch::Tensor ws, torch::Tensor out, const torch::Tensor& x,
-                                       const torch::Tensor& ids, const torch::Tensor& probabilities,
-                                       const torch::Tensor& gate, const torch::Tensor& up, const torch::Tensor& down,
-                                       int64_t gate_type, int64_t down_type, int64_t left, int64_t gate_up_variant_,
-                                       int64_t down_variant_, bool padded) {
-  if (padded) {
-    experts_impl<DownStorage::padded>(ws, out, x, ids, probabilities, gate, up, down,
-                                     gate_type, down_type, left, gate_up_variant_, down_variant_);
-  } else {
-    experts_impl<DownStorage::compact>(ws, out, x, ids, probabilities, gate, up, down,
-                                      gate_type, down_type, left, gate_up_variant_, down_variant_);
-  }
-}
-
-// The private workspace wrapper allocates a fresh FP32 out, disjoint from all live inputs and stage scratch.
-void ds41_decode_moe_experts_fragments_shared(torch::Tensor ws, torch::Tensor out, const torch::Tensor& x,
-                                              const torch::Tensor& ids, const torch::Tensor& probabilities,
-                                              const torch::Tensor& gate, const torch::Tensor& up,
-                                              const torch::Tensor& down, int64_t gate_type, int64_t down_type,
-                                              int64_t left, int64_t gate_up_variant_, int64_t down_variant_,
-                                              const torch::Tensor& shared, const torch::Tensor& round_routed) {
-  experts_impl<DownStorage::compact, true>(ws, out, x, ids, probabilities, gate, up, down,
-                                         gate_type, down_type, left, gate_up_variant_, down_variant_,
-                                         &shared, &round_routed);
-}
-
-// Stage ops for the schedule sweep (tests/cuda/bench_ds41_decode_moe.py): same launches, one at a time.
-// Caller contract (unchecked: the plan lives on the device): gate_up / down variants' chunks must be >= the
-// chunk passed to prep (experts() uses the smaller of the pair's).
-void ds41_decode_moe_prep(torch::Tensor ws, const torch::Tensor& x, const torch::Tensor& ids,
-                          const torch::Tensor& probabilities, int64_t experts, int64_t chunk) {
-  const Views v = workspace_of(ws, x);
-  const c10::cuda::CUDAGuard guard(x.device());
-  const int m = check_prep(x, ids, probabilities, int(experts), int(chunk));
-  launch_prep(v, x, ids, probabilities, m, int(experts), int(chunk), at::cuda::getCurrentCUDAStream());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
-
-void ds41_decode_moe_gate_up(torch::Tensor ws, const torch::Tensor& probabilities, const torch::Tensor& gate,
-                             const torch::Tensor& up, int64_t type, int64_t variant) {
-  const Views v = workspace_of(ws, gate);
-  check_gate_banks(gate, up, type, v.layout.intermediate, probabilities);
-  check_variants(variant, kWideDown, v.layout.intermediate);
-  const c10::cuda::CUDAGuard guard(gate.device());
-  launch_gate_up_any(v, probabilities, gate, up, int(type), int(variant), at::cuda::getCurrentCUDAStream());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
-
-void ds41_decode_moe_down(torch::Tensor ws, const torch::Tensor& probabilities, const torch::Tensor& down,
-                          int64_t type, int64_t left, int64_t variant) {
-  const Views v = workspace_of(ws, down);
-  check_down_bank(down, type, left, v.layout.intermediate, probabilities);
-  check_variants(kWideGateUp, variant, v.layout.intermediate);
-  const c10::cuda::CUDAGuard guard(down.device());
-  launch_down_any(v, probabilities, down, int(type), int(left), int(variant), at::cuda::getCurrentCUDAStream());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
-
-void ds41_decode_moe_combine(torch::Tensor ws, torch::Tensor out, const torch::Tensor& probabilities) {
-  const Views v = workspace_of(ws, out);
-  const c10::cuda::CUDAGuard guard(out.device());
-  launch_combine(v, out, probabilities, at::cuda::getCurrentCUDAStream());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
