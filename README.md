@@ -22,8 +22,10 @@ RotorQuant KV storage.
 | **Evaluating a model or format** | [Check supported models and formats](#supported-models-and-formats) |
 
 Sampled requests follow OpenAI's seed semantics: a request that sends `seed` is reproducible for one server
-configuration, and one without it draws a fresh random seed, so retries sample independently
-([API reference](docs/api.md#request-fields)). Prompt-derived seeds and `TENSORFOLD_SEED_SALT` are gone.
+configuration within the engine's determinism scope, and one without it draws a fresh random seed, so retries sample
+independently ([API reference](docs/api.md#request-fields)). On DeepSeek-V4.1 that scope is the same request run
+alone with the same cache state and expert placement; concurrent batching and drafting can change tokens, greedy
+ones included ([reproducibility](docs/api.md#reproducibility-on-deepseek-v41-cuda)). Prompt-derived seeds and `TENSORFOLD_SEED_SALT` are gone.
 
 ## Build and run the NVIDIA container
 

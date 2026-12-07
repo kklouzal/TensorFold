@@ -211,6 +211,44 @@ request and checks previously emitted tokens. See [migration validation](rejecti
 implementation checkpoint and outstanding installed/native/model gates; historical coupled-sampler measurements
 do not qualify the migrated implementation.
 
+### Reproducibility on DeepSeek-V4.1 CUDA
+
+DeepSeek-V4.1 `--tp 8` (ETP 4, 2 or 1, DSpark on or off) draws each sampled token with noise keyed by the request's
+seed, the position and the token id, and a greedy token is the argmax, so a reply is fixed by its scores. The scores themselves are reproducible bit for bit only
+when the request runs the same kernels on the same row shapes again. That holds for:
+
+- the same request sent again alone (one stream, C1) to the same server, with the same prompt, seed, sampling
+  settings, `draft` setting and prefix-cache state (for example cold both times, or both resuming the same kept
+  prefix), on the same expert placement. The kernels use no floating-point atomics, and the collectives' order is
+  fixed by shape.
+
+It does not hold, and replies may differ (greedy ones included), when any of these change:
+
+- **Concurrent batching.** Batch composition depends on arrival timing, and these choices depend on the number of
+  rows in a step. The TP8 FP16 sums of attention and MoE partials are rank-ordered up to 16 rows of 5,120 (11 inside
+  DSpark verify frames, and at ETP1), and NCCL-ordered above that. The quantized dense projections are row-count
+  independent up to 64 rows and run cuBLAS above; the FP16 indexer query/key and ratio-1 compressor projections run
+  cuBLAS at every row count, whose tiling depends on M. The ratio-2 compressor projection changes kernels at 16 and
+  256 rows. Compressed attention changes from gather + bmm to the fused kernel at 33 step tokens, and window
+  attention at 2. Decode graphs pad rows to their bucket. The DSpark
+  depth table and the verify-frame shape depend on the number of drafting streams. The per-row Triton/CUDA kernels
+  themselves are batch invariant (the decode MoE, the indexer score kernels, dense rows up to 64): what differs are
+  the row-count-dependent choices above.
+- **Drafting.** Verify rows are computed in multi-row frames and decode rows are not, so their scores are not bit
+  identical. Each emitted token is still the target's own keyed draw (greedy: argmax) from its verify row, so drafting
+  adds no drafter bias to the reply's distribution. A drafted reply can still differ from its `"draft": false` run
+  wherever a draw or argmax sits at a near tie.
+- **Prefix-cache state.** A resumed prefix holds the KV its first run wrote (reply tokens' KV from decode or verify
+  rows), and a cold prompt recomputes it with prefill kernels on other chunk shapes.
+- **Expert placement.** A live rebalance (at most once an hour) or a restart on another placement sums the experts
+  in another order.
+
+The differences are rounding-level (FP16/FP32 sums in another order or by another kernel); teacher-forced quality
+and draft acceptance are measured, not assumed to match across them. One documented consequence: a `--parallel` background request that yields
+its lane replays undrafted from its prompt in another batch, and the replay must reproduce the tokens it already sent.
+If it does not, the request ends with an error ("a background request's replay differs from the reply it sent")
+instead of sending a divergent reply.
+
 ### Penalties
 
 `logit_bias` follows the [additive OpenAI score convention](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create):
@@ -275,7 +313,8 @@ passes committed, so the same prompt sent again resumes there. A background requ
 session-title request) waits behind foreground ones. One decoding yields to a foreground request that waits (between
 rounds when one request runs at a time; its lane under `--parallel` when every lane is taken), then replays from its
 prompt later. The server checks and suppresses the tokens it already sent so the reply
-equals its solo run; a foreground prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
+equals its solo run (where the engine reproduces it; on DeepSeek-V4.1 a differing replay ends the request with an
+error, see [Reproducibility on DeepSeek-V4.1 CUDA](#reproducibility-on-deepseek-v41-cuda)); a foreground prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
 prefill a background prompt 1,024 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a
 short foreground request 0.3 s into a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s
 without the priority and 0.04 s alone (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving
@@ -706,7 +745,8 @@ move when a request ends, taken from the engine's own statistics: `prompt_tokens
 
 For exactness comparisons, hold the checkpoint, template, runtime, prompt, seed and sampling settings
 constant, then compare the decoded reply with `draft` enabled and disabled. Repeat with fresh and reused
-prefixes and concurrent versus solo requests as supported by the family.
+prefixes and concurrent versus solo requests as supported by the family (DeepSeek-V4.1 promises only the scope in
+[Reproducibility on DeepSeek-V4.1 CUDA](#reproducibility-on-deepseek-v41-cuda)).
 
 A sampled request without `seed` draws a fresh random 63-bit seed, so a retry or a repeated evaluation samples
 independently, as with OpenAI's API. To reproduce samples, send a `seed` per request (for example one per session and
@@ -916,7 +956,8 @@ never at a fabricated zero.
 
 `POST /v1/responses` takes OpenAI's Responses request and runs it as the equivalent chat completion, through the
 same handler and engine path. A response has that chat completion's prompt and tokens (the `tensorfold` block's
-`token_sha` matches), drafts, and equals its `"draft": false` run and its solo run.
+`token_sha` matches) and drafts. It equals its `"draft": false` run and its solo run wherever the engine's chat
+completion does (on DeepSeek-V4.1 see [Reproducibility](#reproducibility-on-deepseek-v41-cuda)).
 
 - `input` is a string or a list of items: messages (`input_text`, and `input_image` with `--vision`),
   `function_call`, `function_call_output` (its `output` text, or `input_text` and `input_image` parts with
