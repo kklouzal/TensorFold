@@ -51,7 +51,7 @@ class Histogram:
         return other
 
 
-HISTOGRAMS = ("latency", "ttft", "decode", "queue", "prefill", "tpot")
+HISTOGRAMS = ("latency", "ttft", "decode", "queue", "prefill", "tpot", "prepare")
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +92,8 @@ class Metrics:
         self.decode_s = 0.0
         self.outcomes = dict.fromkeys(OUTCOMES, 0)
         self.disconnects = 0                          # aborts whose client left (not a drain deadline's)
-        self.latency, self.ttft, self.decode, self.queue, self.prefill, self.tpot = (Histogram() for _ in HISTOGRAMS)
+        (self.latency, self.ttft, self.decode, self.queue, self.prefill, self.tpot,
+         self.prepare) = (Histogram() for _ in HISTOGRAMS)
         self.http_requests: dict[tuple[str, int], int] = {}
         self.http_replies: dict[int, int] = {}
         self._http_labels: frozenset[str] | None = None
@@ -113,7 +114,7 @@ class Metrics:
     def add_locked(self, *, prompt: int, generation: int, drafted: int = 0, accepted: int = 0, cached: int = 0,
                    rounds: int = 0, latency: float | None = None, ttft: float | None = None,
                    decode: float | None = None, queue: float | None = None, prefill: float | None = None,
-                   outcome: str | None = None, disconnected: bool = False) -> None:
+                   prepare: float | None = None, outcome: str | None = None, disconnected: bool = False) -> None:
         """Fold one finished request (the caller holds ``lock``). A None time is one the request did not have;
         ``disconnected``: it ended because its client left."""
 
@@ -139,6 +140,8 @@ class Metrics:
         if prefill is not None:
             self.prefill_s += max(0.0, float(prefill))
             self.prefill.observe(prefill)
+        if prepare is not None:
+            self.prepare.observe(prepare)
         if outcome in self.outcomes:
             self.outcomes[outcome] += 1
         if disconnected:
@@ -264,11 +267,15 @@ def render(app: Any, *, server: Any = None) -> str:
             [f"{PREFIX}mtp_drafted_total {totals['drafted']}"])
     _family(lines, "mtp_accepted_total", "counter", "Draft tokens kept on finished requests.",
             [f"{PREFIX}mtp_accepted_total {totals['accepted']}"])
-    _histogram(lines, "request_latency_seconds", "Seconds from arrival to the reply leaving.", reading.latency)
-    _histogram(lines, "time_to_first_token_seconds", "Seconds from arrival to the first generated token.",
+    _histogram(lines, "request_latency_seconds",
+               "Seconds from arrival until the server wrote the whole reply (body or final stream frames).",
+               reading.latency)
+    _histogram(lines, "time_to_first_token_seconds",
+               "Seconds from arrival to the first generated token written to a stream (handed on for a whole reply).",
                reading.ttft)
     _histogram(lines, "request_decode_seconds",
-               "Seconds a finished request spent decoding. generation_tokens_total over its sum is the decode rate.",
+               "Seconds a finished request decoded, from its first token taken to its last (the engine's decode_s). "
+               "generation_tokens_total less one token a request, over its sum, is the decode rate.",
                reading.decode)
 
     # vLLM names and meanings: a vLLM dashboard needs only the "tensorfold:" prefix swapped.
@@ -289,14 +296,19 @@ def render(app: Any, *, server: Any = None) -> str:
     _family(lines, "spec_decode_num_accepted_tokens_total", "counter", "Draft tokens kept on finished requests.",
             [f"{PREFIX}spec_decode_num_accepted_tokens_total {totals['accepted']}"])
     _histogram(lines, "e2e_request_latency_seconds",
-               "Seconds from arrival to the reply leaving, under vLLM's name.", reading.latency)
+               "Seconds from arrival until the server wrote the whole reply, under vLLM's name.", reading.latency)
     _histogram(lines, "request_decode_time_seconds",
                "Seconds a finished request spent decoding, under vLLM's name.", reading.decode)
     _histogram(lines, "request_queue_time_seconds",
-               "Seconds a finished request waited for a lane (and, with --max-pending-requests, for admission).",
+               "Seconds a finished request waited for a lane (and, with --max-pending-requests, for admission); "
+               "the scheduler's admission work (prefix lookup, restores) is not waiting and is left out.",
                reading.queue)
     _histogram(lines, "request_prefill_time_seconds",
-               "Seconds a finished request's prompt took to prefill, as its engine counts them.", reading.prefill)
+               "Host seconds a finished request's engine spent launching its prompt chunks (its prefill_s; the "
+               "reply's prefill_wall_s and prefill_device_s give the wall and GPU times).", reading.prefill)
+    _histogram(lines, "request_prepare_time_seconds",
+               "Seconds from arrival to a finished request's prepared prompt (template, tokens, images).",
+               reading.prepare)
     _histogram(lines, "request_time_per_output_token_seconds",
                "Decode seconds over the tokens after the first, per finished request (vLLM's TPOT); drafted rounds "
                "commit several tokens at once.", reading.tpot)

@@ -436,6 +436,8 @@ class _Stream:
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
         self.done, self.stop_eos, self.out, self.times = False, False, [], []
+        self.fill_started = self.started = self.ready = 0.0    # Stream's prefill timeline (Stream.stats)
+        self.prefill_device_s = None
 
     def take(self, new, eos=()):
         self.out += new
@@ -483,6 +485,21 @@ def test_a_cancelled_one_row_prompt_does_not_supply_run_ahead_tokens(monkeypatch
 
     _serve(d, [])
     assert decoding.out == [7] * decoding.count and cancelled.out == []
+
+
+def test_a_prompt_reports_its_whole_gpu_time_and_wall_span_when_its_first_token_is_taken(monkeypatch):
+    """prefill_device_s sums the stream's own chunk events (read once complete, no wait) and is whole by the time
+    the first token is taken, even with no later chunk to trigger the read; ``ready`` ends the GPU span, not the
+    host's early read of the last chunk's (still running) result."""
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 10.0)
+    s = _Stream(0, 64, 1, clock)
+    d.filling.append(s)
+    while not s.out:
+        d.round()
+    assert s.prefill_device_s == pytest.approx(0.08, abs=0.001)       # 8 units of 10 ms, one chunk
+    assert s.started - s.fill_started < 0.01                          # the host launched it all without waiting
+    assert s.ready - s.fill_started == pytest.approx(0.08, abs=0.005)  # ready when its GPU span ended
+    assert d.timed == []
 
 
 def test_a_chunks_last_group_does_not_hold_back_a_decoded_token(monkeypatch):

@@ -100,13 +100,13 @@ class Replay(unittest.TestCase):
 
 
     def test_stream_cancelled_while_filling_reports_no_decode_time(self):
-        # A filling stream never set ``started``; its cancel sets ``finished`` to the host clock. decode_s must not
+        # A filling stream never took a token; its cancel sets ``finished`` to the host clock. decode_s must not
         # become that clock value (it folds into /stats, /health and the decode histogram).
         stream, _ = self.stream([])
         stream.done, stream.finished = True, 12345.0
         self.assertEqual(stream.stats()["decode_s"], 0.0)
-        stream.started, stream.finished = 100.0, 100.5
-        self.assertEqual(stream.stats()["decode_s"], 0.5)
+        stream.started, stream.first_taken, stream.finished = 99.5, 100.0, 100.5
+        self.assertEqual(stream.stats()["decode_s"], 0.5)          # from the first token taken
         resumed = Stream([10], 8, carry=stream.stats())     # a preempted stream's replay cancelled while filling
         resumed.finished = 12345.0
         self.assertEqual(resumed.stats()["decode_s"], 0.5)

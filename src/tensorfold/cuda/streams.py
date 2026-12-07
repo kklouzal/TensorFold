@@ -80,11 +80,20 @@ class Stream:
     drafted: int = 0                                      # drafted rows its rounds verified, and the ones kept
     accepted: int = 0
     cached: int = 0
-    prefill_s: float = 0.0
-    started: float = 0.0                                  # when its prompt was filled (decode began); 0.0 until then
+    # Host perf_counter timeline of one stream (0.0: not reached). TTFT decomposes contiguously into
+    # queue_s | admit_s | fill_wait (admitted -> fill_started) | prefill wall (-> ready) | first token (-> first_taken).
+    prefill_s: float = 0.0                                # host seconds enqueueing its prompt chunks
+    prefill_device_s: float | None = None                 # GPU seconds of its prompt chunks (CUDA events), if timed
+    fill_started: float = 0.0                             # when a decoder first turned to its prompt
+    started: float = 0.0                                  # when its last prompt chunk's result was read
+    ready: float = 0.0                                    # when its prompt's logits were ready, where a decoder knows
+    first_taken: float = 0.0                              # when its first token was taken (decode starts after it)
     finished: float = 0.0
-    queued: float = field(default_factory=time.perf_counter)   # when it joined the waiting queue (a replay: again)
+    queued: float = field(default_factory=time.perf_counter)   # when it joined the waiting queue (a replay: again);
+    #                                                       moved on by the admission work done meanwhile (admit_s)
     queue_s: float = 0.0                                  # seconds it waited there for a lane, held for memory included
+    admit_s: float = 0.0                                  # seconds the scheduler spent admitting it (prefix lookup,
+    #                                                       restores), failed (held) attempts included
     admitted: float = 0.0                                 # when a lane took it
     on_fill: Callable[[int], None] | None = None         # prompt rows its state holds, after each prefill pass
     token_limit: Callable[[Sequence[int], Sequence[int]], tuple[int, bool]] | None = None
@@ -95,6 +104,8 @@ class Stream:
     def take(self, new: list[int], eos: Sequence[int] = ()) -> None:
         """Append a round's tokens and emit them; the stream ends at its count, an end token or a stop."""
 
+        if not self.first_taken:
+            self.first_taken = time.perf_counter()
         fresh = list(new)
         if self.owed:                                     # a replay writes the tokens it sent before again first
             k = min(len(self.owed), len(fresh))
@@ -122,11 +133,23 @@ class Stream:
         self.min_rows = rows if self.min_rows == 0 else min(self.min_rows, rows)
 
     def stats(self) -> dict:
-        # ``started`` stays 0.0 until the prompt is filled: a stream cancelled or failed while filling never decoded.
-        decode_s = max(self.finished - self.started, 0.0) if self.started else 0.0
+        """The engine side of the reply's ``tensorfold`` block. ``decode_s`` runs from the first token taken to the
+        end (0 for a stream that took none: cancelled or failed while filling); intervals of the timeline a decoder
+        does not mark are left out. ``_first_token_at`` (a perf_counter time) is for the server's ``deliver_s``."""
+        decode_s = max(self.finished - self.first_taken, 0.0) if self.first_taken else 0.0
         own = {"prefill_s": round(self.prefill_s, 4), "decode_s": round(decode_s, 4),
                "rounds": self.rounds, "drafts": self.draft, "cached": self.cached, "min_rows": self.min_rows,
-               "drafted": self.drafted, "accepted": self.accepted, "queue_s": round(self.queue_s, 4)}
+               "drafted": self.drafted, "accepted": self.accepted, "queue_s": round(self.queue_s, 4),
+               "admit_s": round(self.admit_s, 4)}
+        if self.fill_started and self.admitted:
+            own["fill_wait_s"] = round(max(self.fill_started - self.admitted, 0.0), 4)
+        if self.fill_started and self.ready and self.first_taken:
+            own["prefill_wall_s"] = round(max(self.ready - self.fill_started, 0.0), 4)
+            own["first_token_s"] = round(max(self.first_taken - self.ready, 0.0), 4)
+        if self.prefill_device_s is not None:
+            own["prefill_device_s"] = round(self.prefill_device_s, 4)
+        if self.first_taken:
+            own["_first_token_at"] = self.first_taken
         own["committed_output_tokens"] = self.committed_output_tokens
         if (admission := getattr(self, "dspark_admission", None)) is not None:
             own["dspark_admission"] = admission
@@ -135,10 +158,12 @@ class Stream:
                 own["dspark_shadow"] = True
         if self.carry is None:
             return own
-        both = {k: round(self.carry[k] + own[k], 4) for k in ("prefill_s", "decode_s", "queue_s")}
+        both = {k: round(self.carry.get(k, 0.0) + own.get(k, 0.0), 4) for k in CARRIED_TIMES
+                if k in own or k in self.carry}
         both.update({k: self.carry[k] + own[k] for k in ("rounds", "drafted", "accepted")})
         rows = [r for r in (self.carry["min_rows"], own["min_rows"]) if r]
-        return {**own, **both, "cached": self.carry["cached"], "min_rows": min(rows, default=0)}
+        first = {"_first_token_at": self.carry["_first_token_at"]} if "_first_token_at" in self.carry else {}
+        return {**own, **both, **first, "cached": self.carry["cached"], "min_rows": min(rows, default=0)}
 
     def continued(self) -> "Stream":
         """Restart from the prompt and replay the grammar, withholding tokens already sent to the client."""
@@ -149,6 +174,11 @@ class Stream:
                       constraint=self.constraint.fresh() if self.constraint is not None else None,
                       carry=self.stats(), owed=[*self.out, *self.owed], cancel=self.cancel,
                       profile_epoch=self.profile_epoch, session=self.session, committed_output_tokens=self.committed_output_tokens)
+
+
+# A replay's times add to the stream it continues (the reply's first token stays the original's).
+CARRIED_TIMES = ("prefill_s", "decode_s", "queue_s", "admit_s", "fill_wait_s", "prefill_wall_s", "prefill_device_s",
+                 "first_token_s")
 
 
 def next_fill(filling: list[Stream]) -> Stream:

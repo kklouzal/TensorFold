@@ -2153,6 +2153,8 @@ class Decoder(PrefixOwner):
         foreground = [x for x in self.filling if not x.background]
         s = (foreground or self.filling)[0]
         n, start = len(s.prompt), s.pos
+        if not s.fill_started:                     # its prefill wall clock starts (Stream.stats), once a stream
+            s.fill_started = time.perf_counter()
         if s.head is not None:                     # an exact repeat: the kept prompt end's own last-row logits
             logits, s.head = s.head, None
             return self._filled(s, (start, n, True, None, False), logits)
@@ -2168,7 +2170,7 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        self.timing = (stop - start, [])
+        self.timing = (stop - start, [], s)         # the stream's own GPU prompt time comes from its marks
         e.layer_marks = self.timing[1]
         unit = self._stop(stop - start, 0)
         sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
@@ -2227,7 +2229,24 @@ class Decoder(PrefixOwner):
             s.error, s.done, s.finished = error, True, time.perf_counter()
             return [s]
         s.take([first], self._ends(s))
+        self._prefill_times(s)
         return [s] if s.done else []
+
+    def _prefill_times(self, s) -> None:
+        """After its first token: the stream's GPU prompt time (``prefill_device_s``: its chunks' unit events) and
+        when its logits were ready (``ready``: its first chunk's start plus the GPU span from its first unit to its
+        last, decode rounds between them included). _choose read the last chunk's result, so its marks are complete:
+        reading them waits for nothing. A stream whose marks are not all read reports neither."""
+        self._absorb()
+        if any(len(entry) > 2 and entry[2] is s for entry in self.timed):
+            return
+        gpu = getattr(s, "_prefill_gpu", None)
+        if gpu is None:                            # no chunk ran (an exact repeat's kept logits)
+            s.prefill_device_s, s.ready = 0.0, s.started
+        else:
+            spent, first, last = gpu
+            s.prefill_device_s, s.ready = spent / 1000.0, s.fill_started + first.elapsed_time(last) / 1000.0
+            s._prefill_gpu = None
 
     def _encode(self, s, start: int, stop: int) -> bool:
         """The image rows of prompt chunk [start, stop) of ``s`` into every rank's ``e.image_features`` (None: no
@@ -2320,11 +2339,14 @@ class Decoder(PrefixOwner):
         while self.timed and all(events[-1].query() for _, events in self.timed[0][1]):
             self._sample(*self.timed.pop(0))
 
-    def _sample(self, rows, marks) -> None:
+    def _sample(self, rows, marks, s=None) -> None:
         ms = [None] * self.e.units
         for first, events in marks:
             for j in range(1, len(events)):
                 ms[first + j - 1] = events[j - 1].elapsed_time(events[j])
+        if s is not None and marks:                # the stream's GPU prompt time: completed events, no wait
+            spent, first, _last = getattr(s, "_prefill_gpu", None) or (0.0, marks[0][1][0], None)
+            s._prefill_gpu = (spent + sum(m for m in ms if m is not None), first, marks[-1][1][-1])
         if None not in ms:
             self.costs.add(rows, ms)
             if TRACE:

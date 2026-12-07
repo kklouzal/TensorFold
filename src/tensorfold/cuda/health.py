@@ -161,7 +161,8 @@ def _fold(request: Request) -> dict[str, Any]:
             "latency": max(0.0, ended - request.started),
             "ttft": (request.first - request.started) if request.first is not None else None,
             "decode": None if decode is None else max(0.0, decode), "queue": _seconds(stats, "queue_s"),
-            "prefill": _seconds(stats, "prefill_s"), "outcome": request.outcome}
+            "prefill": _seconds(stats, "prefill_s"), "prepare": _seconds(stats, "prepare_s"),
+            "outcome": request.outcome}
 
 
 def of(app) -> Health:

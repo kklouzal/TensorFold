@@ -660,16 +660,30 @@ TensorFold also reports generation statistics such as decode rate, time to first
 `tensorfold` object: on a non-streamed reply's top level, and on a stream's finish chunk and (with
 `stream_options.include_usage`) its usage chunk too, so the timings ride the frame that carries usage.
 
-On CUDA the object carries `stats_version` (2), `request_id` (the reply's `x-request-id`), the engine's own
-`prefill_s`, `decode_s` (first token to the last), `rounds`, `drafts`, `cached`, `min_rows`, `drafted` and `accepted`,
-`token_sha`, and the request's timings, in seconds from the moment its request line was read: `prepare_s` (to a
-prepared prompt: template, tokens and images), `queue_s` (waiting for a lane or the engine's turn, held for memory
-included, and under `--max-pending-requests` for admission), `ttft_s` (to the first generated token) and
-`decode_tps` (the tokens after the first over `decode_s`). A timing the request did not have (no token, no decode
-time) is left out rather than reported as zero. A background reply that yielded its lane sums its runs. A reply
-that a thinking budget or a required tool call continued in further engine runs sums their times and counts, keeps
-the first run's `cached`, reports the smallest nonzero `min_rows`, and lists one `output_ownership` record per run. The server's `done` line names the
-request by the same id.
+On CUDA the object carries `stats_version` (3), `request_id` (the reply's `x-request-id`), the engine's own
+`prefill_s` (host seconds launching the prompt's chunks), `decode_s` (from the first token taken to the last),
+`rounds`, `drafts`, `cached`, `min_rows`, `drafted` and `accepted`, `token_sha`, and the request's timings, in seconds
+from the moment its request line was read: `prepare_s` (to a prepared prompt: template, tokens and images), `queue_s`
+(waiting for a lane or the engine's turn, held for memory included, and under `--max-pending-requests` for admission;
+waiting only), `ttft_s` (to the first generated token written to a stream, or handed on for a whole reply) and
+`decode_tps` (the tokens after the first over `decode_s`; the `done` line's `tok/s` is the same figure).
+
+Engines that run requests through the CUDA lane scheduler also report `admit_s` (the scheduler's admission work:
+prefix lookup and cache restores, held attempts included; not part of `queue_s`) and, for a streamed or whole reply,
+`deliver_s` (the engine taking the first token to the HTTP thread writing it, or keeping it for a whole reply).
+DeepSeek-V4.1 decomposes the rest of `ttft_s`: `fill_wait_s` (admitted to the scheduler first turning to its prompt),
+`prefill_wall_s` (from there to its logits being ready: that turn plus the GPU span of its prompt chunks, first unit to
+last, decode rounds that ran between them included), `first_token_s` (logits ready to the first token taken: launch
+lag behind GPU work in flight, image encoding, and the first sample and its read) and `prefill_device_s` (the GPU
+seconds of the prompt's chunks alone, from the same CUDA events; no device wait is added to read them). For a reply of
+one engine run, `prepare_s` + `queue_s` + `admit_s` + `fill_wait_s` + `prefill_wall_s` + `first_token_s` +
+`deliver_s` equals `ttft_s` up to the host's submission work between preparing and queueing and the rounding.
+A timing the request did not have (no token, no decode time) is left out
+rather than reported as zero. A background reply that yielded its lane sums its runs. A reply that a thinking budget
+or a required tool call continued in further engine runs sums their times and counts, keeps the first run's `cached`,
+reports the smallest nonzero `min_rows`, and lists one `output_ownership` record per run. The server's `done` line
+names the request by the same id and logs `tok/s`, `ttft` and the parts above (`prepare`, `queue`, `admit`,
+`fill_wait`, `prefill_wall`, `prefill_gpu`, `first_token`, `deliver`).
 
 A streamed request may send `return_progress: true` (llama.cpp's field; on CUDA a boolean, else HTTP 400) to receive
 llama.cpp's `prompt_progress` frames while its prompt prefills: a chunk with no output (`delta` `{"role":
@@ -874,9 +888,9 @@ a permanent zero. Histograms share the edges 0.01 s to 4,800 s. Request timings 
 The scrape carries `requests_running`, `requests_waiting`, `prompt_tokens_total`, `generation_tokens_total`,
 `kv_cache_usage_ratio` (one `pool` label per live stream: its tokens over its context window), `mtp_drafted_total` and `mtp_accepted_total`
 (draft tokens verified and kept on finished requests; the engines keep one draft counter, so copies and chain
-drafts share it), `request_latency_seconds`, `time_to_first_token_seconds` and `request_decode_seconds` (each
-finished request's decode time; `generation_tokens_total`
-over its `_sum` is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under
+drafts share it), `request_latency_seconds` (arrival until the whole reply was written), `time_to_first_token_seconds` and
+`request_decode_seconds` (each finished request's `decode_s`, from its first token taken; `generation_tokens_total`
+less one token per request, over its `_sum`, is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under
 vLLM's names with vLLM's meanings (`num_requests_running`, `num_requests_waiting`,
 `spec_decode_num_draft_tokens_total`, `spec_decode_num_accepted_tokens_total`, `e2e_request_latency_seconds`,
 `request_decode_time_seconds`, `num_preemptions_total`), so a dashboard copied from vLLM fills by swapping the
@@ -884,8 +898,9 @@ vLLM's names with vLLM's meanings (`num_requests_running`, `num_requests_waiting
 (`/stats`' `kv.usage_ratio`), published where the engine reports KV memory; earlier releases published a per-stream
 token ratio under this name, which `kv_cache_usage_ratio{pool}` keeps.
 
-More families: `request_queue_time_seconds`, `request_prefill_time_seconds` and
-`request_time_per_output_token_seconds` (decode seconds over the tokens after the first) histograms;
+More families: `request_queue_time_seconds` (waiting only), `request_prefill_time_seconds` (the engine's
+`prefill_s`), `request_prepare_time_seconds` (`prepare_s`) and `request_time_per_output_token_seconds` (decode
+seconds over the tokens after the first) histograms;
 `request_success_total{finished_reason}` (`stop`, `length`, `tool_calls` once the reply was written, `abort` for a client that left, its final write included, or the shutdown drain deadline, `error`);
 `prefix_cache_queries_total` and `prefix_cache_hits_total` (prompt tokens and those found cached, vLLM's names,
 counted when a request finishes rather than when it is admitted); `process_start_time_seconds`; and `build_info` (1,

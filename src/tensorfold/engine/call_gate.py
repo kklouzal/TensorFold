@@ -258,7 +258,8 @@ def generate_gated(generate: Callable[[list[int], int, Callable[[list[int]], boo
 
 # Engine stats a reply's runs add up: times and counts of every run.
 ADDITIVE_STATS = frozenset({"prefill_s", "decode_s", "queue_s", "rounds", "drafted", "accepted",
-                            "committed_output_tokens"})
+                            "committed_output_tokens", "admit_s", "fill_wait_s", "prefill_wall_s", "prefill_device_s",
+                            "first_token_s"})
 # Per-run rates: a sum of rates is no rate. The server derives the reply's ``decode_tps`` from the summed ``decode_s``.
 RATE_STATS = frozenset({"decode_tps", "tokens_per_round"})
 
