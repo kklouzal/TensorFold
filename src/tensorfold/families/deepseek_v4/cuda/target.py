@@ -591,19 +591,14 @@ class Target:
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
         # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
-        # here and joined before add_halves, so the kernels and the FP32 sum are the inline path's. Ownership (one
+        # after routing (below) and joined before add_halves, so the kernels and the FP32 sum are the inline path's. Ownership (one
         # forward stream at a time, as the dense Scratch already requires): x was written on the current stream
         # before the fork and is released by the caller after the join; the branch's tensors are allocated on
         # shared_stream and, once freed, reused only by shared_stream work that a later fork orders after this
-        # layer's add_halves. Between fork and join the main stream launches no ds41_dense Group (router and
+        # layer's add_halves. Between fork and join the main stream launches no ds41_dense Group (routed
         # experts only), so the Groups' shared Scratch still has one user at a time.
         fork = (shard is None and not fused_shared
                 and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
-        if fork:
-            main, side = torch.cuda.current_stream(), self.shared_stream
-            side.wait_stream(main)
-            with torch.cuda.stream(side):
-                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift)
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
@@ -650,6 +645,13 @@ class Target:
                 from .kernels.band import place_routes
 
                 local, weights = place_routes(ids, probabilities, expert_to_local)
+        if fork:
+            # Forked after routing: the gate projection and router are short kernels on the critical path and run
+            # 1.5-2x slower beside the shared branch (node traces); the routed experts it overlaps instead are long.
+            main, side = torch.cuda.current_stream(), self.shared_stream
+            side.wait_stream(main)
+            with torch.cuda.stream(side):
+                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
         if fused_shared:
             if (shard is not None or image is not None or not step.single_token_slots or not step.pack_window_ring
                     or x.shape[0] >= lattice_moe.MIN_TOKENS):
