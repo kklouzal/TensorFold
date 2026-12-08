@@ -5,6 +5,10 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 drafts through 12 concurrent requests.** The DSpark depth table is now `5,4,4,3,3,3,3,3,2,2,3,3`
+  (was `5,3,3,3,2,3,3,3`, ordinary from 9 requests). In steady concurrent decode, drafting at 9-12 requests ran
+  8-29% faster than decoding ordinarily. From 13 requests rounds still decode ordinarily. The table was deployed
+  before its 12-cell matrix validation finished; draft graphs for 12 widths use part of the KV pool.
 - **DeepSeek V4.1 KV pool +5.4% at ETP4, +2.8% at ETP2: the prompt reserve is set per ETP degree (ETP4 1,824 MiB,
   ETP2 1,984 MiB, ETP1 2,208 MiB).** The worst case's largest transient was the private teacher-forced score
   (`TENSORFOLD_PRIVATE_SCORE`); it now scores 2,048 rows at a time with bitwise-identical results. The worst case at

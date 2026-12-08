@@ -129,13 +129,17 @@ def prompt_room_bytes() -> int:
 # (2026-12-08) the same worst case at 2,208 MiB left 1,408-1,428 (ETP4), 1,272 (ETP2) and 1,016 MiB (ETP1): the
 # reserve drops by the smaller gain against every earlier run, rounded down to 32 MiB (ETP4 -384, ETP2 -224 MiB;
 # ETP1, bound elsewhere, unchanged).
-# DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted), the measured winner at ETP4, ETP2 and
-# ETP1 (8x V100, RotorQuant Q4, Avifenesh FT drafter; 2026-12-05, docs/recipes/deepseek-v41-v100.md "Drafting
-# through C8"): the verify depth of a vector of 1, 2, ... streams (its length is the verify bucket; more ready
-# streams decode ordinarily in the same turn), and the admitted widths from which rounds run ordinarily (steady, and
-# while a prompt fills long; ``LoadAdaptiveDraftDecoder``).
-DRAFT_DEPTHS = (5, 3, 3, 3, 2, 3, 3, 3)
-DRAFT_BYPASS_WIDTHS = (9, 2)
+# DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted): the verify depth of a vector of 1, 2, ...
+# streams (its length is the verify bucket; more ready streams decode ordinarily in the same turn), and the admitted
+# widths from which rounds run ordinarily (steady, and while a prompt fills long; ``LoadAdaptiveDraftDecoder``).
+# The table (2026-12-08, docs/recipes/deepseek-v41-v100.md "Drafting through C12") is the per-width winner of
+# steady-state concurrent-decode sweeps of depths 1-5 against no drafting at 1-16 requests (8x V100, 200 W, ETP4),
+# with C3 at depth 4 and C5 at depth 3 (the sweep's D5 / D4 there did not hold in an A B B A repeat) and C6 at depth 3
+# (a tie with 4). A verify frame is width x (depth + 1) rows and dense_rows / the HC band step at 32 rows: widths 7-10
+# keep their frames at <= 32 rows, widths 11-12 are past 32 at any depth >= 2 and take depth 3 (<= 64-row band).
+# Drafting stops at 13 streams (C13-C16 drafted only +4-5% in long decode and lost in the 12-cell matrix).
+DRAFT_DEPTHS = (5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3)
+DRAFT_BYPASS_WIDTHS = (13, 2)
 # --dspark-fixed-depth calibration keeps its former bucket (the table 5,4,3,2,1: up to five streams per vector and
 # 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
 FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
