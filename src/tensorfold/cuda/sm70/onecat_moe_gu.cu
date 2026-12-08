@@ -50,19 +50,14 @@ __global__ void initialize(const void* ids,bool wide,half* out) {
  const half value=valid?__float2half_rn(0.f):__float2half_rn(__int_as_float(0x7fffffff));
  for(int i=threadIdx.x;i<11*160;i+=blockDim.x) out[blockIdx.x*11*160+i]=value;
 }
-template <int FMT, int KW, bool Upstream>
-__global__ void __launch_bounds__(32 * KW * TN) moe_gu(EArgs a) {
-  extern __shared__ uint4 smem[];
-  __shared__ int sid[MAXR], s_expert, s_cnt, s_route[MAXC], s_tok[MAXC];
-  const int t = threadIdx.x, warp = t / 32, lane = t % 32;
-  // Distinct experts in ascending id order: slot u = u-th set bit of a 512-bit
-  // presence mask.
-  __shared__ unsigned s_mask[16];
-  __shared__ bool valid[8];
-  // initialize precedes every GU panel on the same stream. Slot10 is
-  // immutable here: global sharedID512 never enters an E256 presence mask.
-  // Its first Half is a paid row-status cell (+0 valid / NaN poisoned).
-  if(t<a.routes/a.top_k) valid[t]=__half_as_ushort(a.hout[(t*a.top_k+10)*a.n])==0;
+// The GU kernels' shared prologue and epilogue (inlined: each kernel's sm_70 SASS is the one it had with them
+// written in place, audit B8). The kernels keep their __shared__ declarations (same layout).
+// gu_expert (moe_gu): this block's expert (blockIdx.y-th distinct local expert of valid rows, ascending id) or -1,
+// after the kernel marked its valid rows; gu_routes: the routes that picked it (at most MAXC, route order) and their
+// count.
+template <class Args>
+__device__ __forceinline__ int gu_expert(const Args& a, int t, int* sid, int& s_expert, unsigned* s_mask,
+                                         const bool* valid) {
   if (t < 16) s_mask[t] = 0u;
   if (t == 0) s_expert = -1;
   __syncthreads();
@@ -89,8 +84,12 @@ __global__ void __launch_bounds__(32 * KW * TN) moe_gu(EArgs a) {
     }
   }
   __syncthreads();
-  const int e = s_expert;
-  if (e < 0) return;
+  return s_expert;
+}
+
+template <class Args>
+__device__ __forceinline__ int gu_routes(const Args& a, int t, int e, const int* sid, int& s_cnt, int* s_route,
+                                         int* s_tok) {
   if (t < 32) {
     int cnt = 0;
     for (int base = 0; base < a.routes; base += 32) {
@@ -109,7 +108,64 @@ __global__ void __launch_bounds__(32 * KW * TN) moe_gu(EArgs a) {
     if (t == 0) s_cnt = cnt < MAXC ? cnt : MAXC;
   }
   __syncthreads();
-  const int cnt = s_cnt;
+  return s_cnt;
+}
+
+// One token tile's gate/up partials (acc, per warp) summed over the K warps into SiLU(gate) * up, stored at the
+// tile's routes (Upstream: the upstream FP16 rounding points).
+template <int KW, bool Upstream, class Args>
+__device__ __forceinline__ void gu_store(const Args& a, uint4* smem, const float* acc, int t, int warp, int lane,
+                                         int cc, const int* s_route) {
+  __syncthreads();
+  float* red = reinterpret_cast<float*>(smem);
+#pragma unroll
+  for (int i = 0; i < 8; ++i) red[warp * 256 + lane * 8 + i] = acc[i];
+  __syncthreads();
+  for (int v = t; v < 256;
+       v += blockDim.x) {  // 256 outputs (8 tokens x 32 rows) per tile
+    float g = 0.f, u = 0.f;
+#pragma unroll
+    for (int k = 0; k < KW; ++k) {
+      g += red[(k * TN + 0) * 256 + v];
+      u += red[(k * TN + 1) * 256 + v];
+    }
+    const int lv = v >> 3, i = v & 7;
+    const int token = (i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1);
+    const int col = (i & 1) | (((lv >> 1) & 1) << 1) | ((i >> 2) << 2);
+    const int lrow = ((lv >> 2) & 3) * 8 + col;
+    const int row = blockIdx.x * 32 + lrow;
+    if (token < cc && row < a.n) {
+      half value;
+      if constexpr (Upstream) {
+        const float g16 = __half2float(__float2half_rn(g));
+        const float u16 = __half2float(__float2half_rn(u));
+        const half silu = __float2half_rn(g16 / (1.f + expf(-g16)));
+        value = __hmul(silu, __float2half_rn(u16));
+      } else {
+        value = __float2half_rn((g / (1.f + expf(-g))) * u);
+      }
+      a.hout[static_cast<int64_t>(s_route[token]) * a.n + row] = value;
+    }
+  }
+  __syncthreads();
+}
+template <int FMT, int KW, bool Upstream>
+__global__ void __launch_bounds__(32 * KW * TN) moe_gu(EArgs a) {
+  extern __shared__ uint4 smem[];
+  __shared__ int sid[MAXR], s_expert, s_cnt, s_route[MAXC], s_tok[MAXC];
+  const int t = threadIdx.x, warp = t / 32, lane = t % 32;
+  // Distinct experts in ascending id order: slot u = u-th set bit of a 512-bit
+  // presence mask.
+  __shared__ unsigned s_mask[16];
+  __shared__ bool valid[8];
+  // initialize precedes every GU panel on the same stream. Slot10 is
+  // immutable here: global sharedID512 never enters an E256 presence mask.
+  // Its first Half is a paid row-status cell (+0 valid / NaN poisoned).
+  // (Kept in the kernel: inside gu_expert this line compiles with an inverted predicate.)
+  if(t<a.routes/a.top_k) valid[t]=__half_as_ushort(a.hout[(t*a.top_k+10)*a.n])==0;
+  const int e = gu_expert(a, t, sid, s_expert, s_mask, valid);
+  if (e < 0) return;
+  const int cnt = gu_routes(a, t, e, sid, s_cnt, s_route, s_tok);
   const int tin = warp % TN, kslot = warp / TN;
   Seg sg{};
   sg.codes = (tin ? a.uc : a.gc) + e * a.cstride;
@@ -127,38 +183,7 @@ __global__ void __launch_bounds__(32 * KW * TN) moe_gu(EArgs a) {
     float acc[8] = {};
     body6<FMT, KW, TN>(sg, blockIdx.x, true, kslot, tin, 0, G, 4 * G, G, a.x,
                        a.ldx, cc, xs, lut, acc, a.tab, s_tok + c0);
-    __syncthreads();
-    float* red = reinterpret_cast<float*>(smem);
-#pragma unroll
-    for (int i = 0; i < 8; ++i) red[warp * 256 + lane * 8 + i] = acc[i];
-    __syncthreads();
-    for (int v = t; v < 256;
-         v += blockDim.x) {  // 256 outputs (8 tokens x 32 rows) per tile
-      float g = 0.f, u = 0.f;
-#pragma unroll
-      for (int k = 0; k < KW; ++k) {
-        g += red[(k * TN + 0) * 256 + v];
-        u += red[(k * TN + 1) * 256 + v];
-      }
-      const int lv = v >> 3, i = v & 7;
-      const int token = (i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1);
-      const int col = (i & 1) | (((lv >> 1) & 1) << 1) | ((i >> 2) << 2);
-      const int lrow = ((lv >> 2) & 3) * 8 + col;
-      const int row = blockIdx.x * 32 + lrow;
-      if (token < cc && row < a.n) {
-        half value;
-        if constexpr (Upstream) {
-          const float g16 = __half2float(__float2half_rn(g));
-          const float u16 = __half2float(__float2half_rn(u));
-          const half silu = __float2half_rn(g16 / (1.f + expf(-g16)));
-          value = __hmul(silu, __float2half_rn(u16));
-        } else {
-          value = __float2half_rn((g / (1.f + expf(-g))) * u);
-        }
-        a.hout[static_cast<int64_t>(s_route[c0 + token]) * a.n + row] = value;
-      }
-    }
-    __syncthreads();
+    gu_store<KW, Upstream>(a, smem, acc, t, warp, lane, cc, s_route + c0);
   }
 }
 
@@ -358,6 +383,7 @@ __global__ void __launch_bounds__(32 * KW * TN) moe_gu_raw_iq2(RawArgs a) {
   // initialize precedes every GU panel on the same stream. Slot10 is
   // immutable here: global sharedID512 never enters an E256 presence mask.
   // Its first Half is a paid row-status cell (+0 valid / NaN poisoned).
+  // The presence prologue stays inline here: through gu_expert this kernel's predicate registers change.
   if(t<a.routes/a.top_k) valid[t]=__half_as_ushort(a.hout[(t*a.top_k+10)*a.n])==0;
   if (t < 16) s_mask[t] = 0u;
   if (t == 0) s_expert = -1;
@@ -387,25 +413,7 @@ __global__ void __launch_bounds__(32 * KW * TN) moe_gu_raw_iq2(RawArgs a) {
   __syncthreads();
   const int e = s_expert;
   if (e < 0) return;
-  if (t < 32) {
-    int cnt = 0;
-    for (int base = 0; base < a.routes; base += 32) {
-      const int r = base + t;
-      const bool hit = r < a.routes && sid[r] == e;
-      const unsigned bal = __ballot_sync(0xffffffffu, hit);
-      if (hit) {
-        const int j = cnt + __popc(bal & ((1u << t) - 1u));
-        if (j < MAXC) {
-          s_route[j] = r;
-          s_tok[j] = r / a.top_k;
-        }
-      }
-      cnt += __popc(bal);
-    }
-    if (t == 0) s_cnt = cnt < MAXC ? cnt : MAXC;
-  }
-  __syncthreads();
-  const int cnt = s_cnt;
+  const int cnt = gu_routes(a, t, e, sid, s_cnt, s_route, s_tok);
   const int tin = warp % TN, kslot = warp / TN;
   RawSeg sg = tin ? a.raw_up : a.raw_gate;
   sg.bytes += int64_t(e) * sg.expert_stride;
@@ -419,38 +427,7 @@ __global__ void __launch_bounds__(32 * KW * TN) moe_gu_raw_iq2(RawArgs a) {
     float acc[8] = {};
     body6_raw_iq2<KW, TN>(sg, blockIdx.x, true, kslot, tin, 0, G, 4 * G, G, a.x,
                        a.ldx, cc, xs, lut, acc, a.tab, s_tok + c0);
-    __syncthreads();
-    float* red = reinterpret_cast<float*>(smem);
-#pragma unroll
-    for (int i = 0; i < 8; ++i) red[warp * 256 + lane * 8 + i] = acc[i];
-    __syncthreads();
-    for (int v = t; v < 256;
-         v += blockDim.x) {  // 256 outputs (8 tokens x 32 rows) per tile
-      float g = 0.f, u = 0.f;
-#pragma unroll
-      for (int k = 0; k < KW; ++k) {
-        g += red[(k * TN + 0) * 256 + v];
-        u += red[(k * TN + 1) * 256 + v];
-      }
-      const int lv = v >> 3, i = v & 7;
-      const int token = (i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1);
-      const int col = (i & 1) | (((lv >> 1) & 1) << 1) | ((i >> 2) << 2);
-      const int lrow = ((lv >> 2) & 3) * 8 + col;
-      const int row = blockIdx.x * 32 + lrow;
-      if (token < cc && row < a.n) {
-        half value;
-        if constexpr (Upstream) {
-          const float g16 = __half2float(__float2half_rn(g));
-          const float u16 = __half2float(__float2half_rn(u));
-          const half silu = __float2half_rn(g16 / (1.f + expf(-g16)));
-          value = __hmul(silu, __float2half_rn(u16));
-        } else {
-          value = __float2half_rn((g / (1.f + expf(-g))) * u);
-        }
-        a.hout[static_cast<int64_t>(s_route[c0 + token]) * a.n + row] = value;
-      }
-    }
-    __syncthreads();
+    gu_store<KW, Upstream>(a, smem, acc, t, warp, lane, cc, s_route + c0);
   }
 }
 } // namespace owned_onecat
