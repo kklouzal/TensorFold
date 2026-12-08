@@ -5,6 +5,11 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 KV pool +5.4% at ETP4, +2.8% at ETP2: the prompt reserve is set per ETP degree (ETP4 1,824 MiB,
+  ETP2 1,984 MiB, ETP1 2,208 MiB).** The worst case's largest transient was the private teacher-forced score
+  (`TENSORFOLD_PRIVATE_SCORE`); it now scores 2,048 rows at a time with bitwise-identical results. The worst case at
+  the new reserves left at least 996 / 1,032 / 1,016 MiB free on every GPU. KV pages: ETP4 144,127 (was 136,725),
+  ETP2 158,776 (was 154,458), ETP1 unchanged. Serving outputs are identical.
 - **DeepSeek V4.1 KV pool +1.1-1.4%: the prompt reserve is 2,208 MiB per GPU (was 2.25 GiB).** Prompt Engram rows
   now use the lattice prefill workspace instead of their own 96 MiB buffer. The same worst case left at least 953 MiB
   free on every GPU. KV pages: ETP4 136,725 (was 134,874), ETP2 154,458, ETP1 166,023. Outputs are identical. The
