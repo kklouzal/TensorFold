@@ -65,9 +65,10 @@ GitHub has the full notes and the measurements behind them.
   failure after the reply was made is an `error`, shutdown drain-deadline aborts are no longer client
   disconnections, a request cancelled while its prompt filled no longer adds the host's uptime to decode time, and
   prefix-cache lookups and tier hits count once per admitted request.
-- **CUDA request errors:** `max_tokens`/`max_completion_tokens` must be at least 1 (0 was the server default,
-  negatives were 1), JSON nested past 10,000 levels is HTTP 400 on every route, and a failure of the server's own
-  while preparing or counting a prompt is HTTP 500 (`server_error`) instead of 400.
+- **CUDA request errors:** JSON nested past 10,000 levels is HTTP 400 on every route, and a failure of the server's
+  own while preparing or counting a prompt is HTTP 500 (`server_error`) instead of 400. `max_tokens` and
+  `max_completion_tokens` keep their contract: absent, `null` or 0 means the server default (`--max-tokens`), and a
+  negative value is 1.
 
 - **DeepSeek V4.1 builds its native extensions about 4x faster on a first start.** The six extensions its startup
   builds in parallel took 57 s instead of 224 s on 16 CPUs (one after another: 175 s instead of 715 s). The lane's
