@@ -54,6 +54,7 @@ def app_for(tmp_path, engine, names=QWEN, effort=None, budget=0, thinking=True):
     app = server.App.__new__(server.App)
     app.engine, app.served, app.tok = engine, "fake-cuda", Tokens()
     app.template = ChatTemplate(tmp_path)
+    app._prompt_reuse = server.PromptReuse()     # as App.__init__
     app.default_thinking, app.reasoning_effort, app.thinking_budget = thinking, effort, budget
     app.sampling, app.max_tokens = {"temperature": 0.0}, 24
     app.native_context_window = app.context_window = 0
@@ -267,6 +268,7 @@ def test_the_budget_under_a_grammar_closes_at_think_end_and_the_grammar_starts_a
     app = server.App.__new__(server.App)
     app.engine, app.served, app.tok, app.model_dir = engine, "fake-cuda", Text(), tmp_path
     app.template = ChatTemplate(tmp_path)
+    app._prompt_reuse = server.PromptReuse()     # as App.__init__
     app.default_thinking, app.reasoning_effort, app.thinking_budget = True, None, 0
     app.sampling, app.max_tokens = {"temperature": 0.0}, 64
     app.native_context_window = app.context_window = 0

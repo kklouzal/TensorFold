@@ -24,7 +24,8 @@ from tests.test_openai_compliance import exchange, frames
 from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 from tensorfold.families.qwen4_exp.cuda.prefix_pins import OFF as PINS_OFF
 
-SECTIONS = {"object", "schema_version", "time", "server", "model", "limits", "load", "kv", "prefix_cache", "totals", "capacity_plan"}
+SECTIONS = {"object", "schema_version", "time", "server", "model", "limits", "load", "kv", "prefix_cache", "totals", "capacity_plan",
+            "prompt_reuse"}
 LOAD = {"requests_in_flight", "requests_running", "requests_waiting", "lanes", "held_for_memory",
         "http_connections_in_use", "draining", "stream_tokens"}
 TOTALS = {"requests", "finished", "cancelled", "failed", "prompt_tokens", "cached_prompt_tokens", "generated_tokens",
@@ -283,9 +284,9 @@ class Decoder:
     keep = 8
 
     def __init__(self):
-        self.streams = {0: SimpleNamespace(waiting=False, context=list(range(30)), prompt=[1] * 20),
-                        1: SimpleNamespace(waiting=True, context=list(range(10)), prompt=[1] * 10)}
-        self.filling = [SimpleNamespace(context=[], prompt=[1] * 50)]
+        self.streams = {0: SimpleNamespace(waiting=False, out=[2] * 10, prompt=[1] * 20),
+                        1: SimpleNamespace(waiting=True, out=[], prompt=[1] * 10)}
+        self.filling = [SimpleNamespace(out=[], prompt=[1] * 50)]
 
     def live(self):
         return len(self.streams) + len(self.filling)

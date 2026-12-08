@@ -450,3 +450,88 @@ def test_finish_releases_the_prompt_list_and_the_next_turns_resume_as_before():
             prompt = prompt + [7 + n] * 900
         runs.append(got)
     assert runs[0] == runs[1] and runs[1][-1][0] >= 2048
+
+
+def test_a_continuation_resumes_but_keeps_no_point_of_its_own():
+    """``Stream.publish`` False (a thinking-budget or required-call continuation: prompt + reply so far) resumes the
+    request's kept prefix but keeps no split point or prompt end (``cache_prompt=False``, as DeepSeek-V4.1)."""
+    e = FakeEngine(budget=10**9)
+    o = Owner(e)
+    a = stream(range(2600))
+    o.place(a, 4096, True)
+    fill(o, a)
+    finish(o, a)
+    kept = list(o.kept)
+    b = stream(list(range(2600)) + [7] * 1500)
+    o.place(b, 8192, True, publish=False)
+    assert b.cached == 2048 and b.stops == [] and not b.keep_end
+    fill(o, b)
+    finish(o, b)
+    assert [k[0] for k in o.kept] == [k[0] for k in kept]          # nothing kept past the original prompt
+    c = stream(list(range(2600)) + [7] * 1500)
+    o.place(c, 8192, True)                                          # an ordinary request keeps its points
+    assert c.stops == [4096] and c.keep_end
+
+
+def test_prepared_prompt_keys_and_points_equal_the_admission_s_and_kept_ids_are_compact():
+    """``prepare_prompt`` (the submitting thread) hashes the prompt and finds its message points from the engine's
+    int64 validation copy; placement then keys, resumes and keeps exactly what it does from the list, and every kept
+    point's ids are a compact slice of the prompt (``array('i')``), never a list."""
+    from array import array
+
+    import numpy as np
+
+    from tensorfold.families.qwen4_exp.cuda.prefix_index import key_of
+
+    def points(ids):
+        return [int(p) for p in np.flatnonzero(np.asarray(ids, dtype=np.int64) == 5)]
+
+    def run(prepare):
+        e = FakeEngine(budget=10**9)
+        o = Owner(e, points=points)
+        out = []
+        first = [1] * 1100 + [5] + [2] * 1500
+        for prompt in (first, first + [5] + [3] * 1200, first[:2000] + [4] * 900):
+            s = stream(prompt)
+            s.prompt, s.vision = tuple(prompt), None
+            if prepare:
+                values = o.prepare_prompt(s, np.asarray(prompt, dtype=np.int64))
+                assert values is not None and s.message_points == points(prompt)
+            o.place(s, 8192, True)
+            assert getattr(s, "prompt_hash", None) is None
+            out.append((s.cached, list(s.stops), s.keep_end))
+            fill(o, s)
+            finish(o, s)
+        for ids, *_ in o.kept:
+            assert type(ids) is array and ids.typecode == "i"
+        return out, sorted((len(k[0]), key_of(k[0])) for k in o.kept), [op for op in e.ops]
+
+    assert run(True) == run(False)
+    image = SimpleNamespace(prompt=(1, 2, 3), vision=object())       # re-keyed at admission: nothing prepared
+    assert Owner(FakeEngine(budget=10**9)).prepare_prompt(image) is None and not hasattr(image, "prompt_hash")
+
+
+def test_generate_validates_into_prompt_values_and_publishes_only_cached_prompts():
+    """``generate``: the prompt is validated in C-level passes into the int64 copy ``prepare_prompt`` hashes (from
+    the server's compact ``prompt_ids`` when given), submitted as one tuple, and ``cache_prompt=False`` (the server's
+    continuation of one request) submits ``publish=False``."""
+    from array import array
+
+    from tensorfold.families.gemma4.sm70.engine import Gemma4SM70Engine
+
+    calls = []
+    engine = object.__new__(Gemma4SM70Engine)
+    engine.rank, engine.vocab, engine.context_window, engine._closed = 0, 100, 1000, False
+    engine.scheduler = SimpleNamespace(submit=lambda prompt, *args, **kwargs: calls.append((prompt, kwargs)))
+    engine.generate([3, 4, 5], 8, None, print)
+    engine.generate((3, 4, 5), 8, None, print, cache_prompt=False, prompt_ids=array("i", [3, 4, 5]))
+    (first, a), (second, b) = calls
+    assert first == second == (3, 4, 5) and type(first) is tuple and type(second) is tuple
+    assert a["publish"] is True and b["publish"] is False
+    assert a["prompt_values"].tolist() == b["prompt_values"].tolist() == [3, 4, 5]
+    assert str(a["prompt_values"].dtype) == str(b["prompt_values"].dtype) == "int64"
+    for bad in ([], [3, 100], [3, -1], [3, True], [3, 4.0], [1 << 70]):
+        with pytest.raises(ValueError, match="in-vocabulary prompt token IDs"):
+            engine.generate(bad, 8, None, print)
+    with pytest.raises(ValueError, match="prompt_ids"):
+        engine.generate([3, 4], 8, None, print, prompt_ids=array("i", [3]))

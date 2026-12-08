@@ -651,7 +651,7 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
     from tensorfold.families.deepseek_v4.cuda.engine import (
         _HEAD, DS41Engine, OP_DRAFT_COMMIT_DEVICE, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
     )
-    from tensorfold.families.deepseek_v4.cuda.round_sampling import greedy_tokens
+    from tensorfold.cuda.tp_rows import greedy_tokens
 
     frames, echoes, ranks = [], [], []
 
@@ -917,7 +917,7 @@ def test_strict_dsml_speculation_masks_only_reachable_rows_and_commits_selected_
     from tensorfold.engine.grammar import Grammars
     from tensorfold.families.deepseek_v4.cuda.dspark_serving import decide_constrained
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
-    from tensorfold.families.deepseek_v4.cuda.round_sampling import compact_packet, greedy_tokens
+    from tensorfold.cuda.tp_rows import compact_packet, greedy_tokens
     from tensorfold.families.deepseek_v4.strict_tools_v41 import CLOSE, INVOKE_END, OPEN, Plan
 
     tools = [{"type": "function", "function": {"name": "now", "strict": True}}]

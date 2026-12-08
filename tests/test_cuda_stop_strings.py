@@ -93,6 +93,7 @@ def make_app(tmp_path, engine, cls=server.App):
     app.served = "fake-cuda"
     app.tok = TOK
     app.template = ChatTemplate(tmp_path)
+    app._prompt_reuse = server.PromptReuse()     # as App.__init__
     if cls is GlmApp:
         app.template = ThinkingOffTemplate(app.template)
     app.default_thinking = False

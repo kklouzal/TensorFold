@@ -6,21 +6,27 @@ point (rows past it are rewritten before any read) and a snapshot holds the slid
 (``cuda.markers.resume_points``: the second message, the last assistant and the last other message) and the prompt's
 end less one token (``entry_end``: a next turn re-renders the generation prompt's tail), which also keeps the exact
 prompt end with its last-row logits, so an exact repeat resumes with no prompt row at all and replies exactly as the
-original request did. Placement (resume in place, fork into a free slot, cold), the lookup index, retention values,
-session pins (``prefix_pins``: a finished request's chain is evicted last for ``--prefix-pin-ttl`` seconds) and the
-chain ladder are ``prefixes``' own; this mixin supplies the owner surface it reads (``kept``, ``free``,
-``prefix_index``, ``keep``, ``depth``, ``_busy``, ``_grow``, ``_drop_kept`` ...) and the memory ledger: full caches and
-snapshots are charged to the engine's KV budget; a request that needs room first releases free slots' caches,
-then evicts the least valuable idle chains.
+original request did. A kept point's ids are a compact slice (``array('i')``) of its request's compact prompt
+(``PromptHash.ids``, hashed on the submitting thread: ``prepare_prompt``), never a list the garbage collector walks.
+Placement (resume in place, fork into a free slot, cold), the lookup index, retention values, session pins
+(``prefix_pins``: a finished request's chain is evicted last for ``--prefix-pin-ttl`` seconds) and the chain ladder
+are ``prefixes``' own; this mixin supplies the owner surface it reads (``kept``, ``free``, ``prefix_index``, ``keep``,
+``depth``, ``_busy``, ``_grow``, ``_drop_kept`` ...) and the memory ledger: full caches and snapshots are charged to
+the engine's KV budget; a request that needs room first releases free slots' caches, then evicts the least valuable
+idle chains.
 
 Every operation is announced to all ranks (rank 0 decides); snapshot ids are rank-replicated.
 """
 
 from __future__ import annotations
 
+from array import array
+
+import numpy as np
+
 from tensorfold.cuda.memory_gate import NoRoom
 from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex, PromptHash, compact
 from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
 
 from .ops import OP_ATTACH, OP_COPY, OP_DETACH, OP_DROP, OP_GROW, OP_RESTORE, OP_SNAP
@@ -177,10 +183,31 @@ class PrefixOwner:
             self.e.announce(OP_DROP, sid)
 
     # ------------------------------------------------------------------------------------------ admission
-    def place(self, s, capacity: int, reuse: bool) -> None:
+    def prepare_prompt(self, s, values=None):
+        """On the submitting thread, before the request is queued: its prompt's prefix hash (``PromptHash``) and
+        message points, from ``values`` (the prompt as int64, the engine's validation copy) when given, so its
+        admission lookups and kept points on the scheduler thread compute neither (each ~10 ms per 285K tokens from
+        the list there, ~1 ms from the array here). Returns ``values`` (None for an image prompt: re-keyed at
+        admission, as before). Reads only immutable owner state."""
+        if s.vision is not None:
+            return None
+        if values is None:
+            values = np.frombuffer(array("q", s.prompt), dtype=np.int64)
+        s.prompt_hash = PromptHash(s.prompt, values)
+        s.message_points = self.points(values) if self.points is not None else []
+        return values
+
+    def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
         """Choose ``s``'s slot (reuse a kept point, or cold) with ``capacity`` full-cache rows; NoRoom when the
         live streams hold the memory. Sets ``s.st``, ``s.slot``, ``s.cached``, ``s.pos`` and ``s.head`` (an exact
-        repeat's stored last-row logits)."""
+        repeat's stored last-row logits). ``publish`` False (a gated continuation of one request, ``Stream.publish``)
+        still resumes a kept point when ``reuse``, but keeps none of its own (no split points, no prompt end)."""
+        hashed = getattr(s, "prompt_hash", None)
+        if reuse and hashed is not None:
+            self.prefix_index.offer(hashed, s.prompt)
+        if reuse and publish:            # the compact ids its kept points are cut from (``_point_ids``)
+            s.prompt_ids = (hashed.ids if hashed is not None and hashed.tokens is s.prompt and hashed.ids is not None
+                            else compact(s.prompt))
         self._extent = capacity
         before = dict(self.prefix_counters)
         try:
@@ -224,10 +251,13 @@ class PrefixOwner:
             s.st, s.slot, s.cached, s.pos = st, st.index, cached, cached
             s.stops = self._stops(s) if reuse else []
             s.keep_end = reuse
+            if not publish:
+                s.stops, s.keep_end = [], False
         except NoRoom:
             # A held request is placed again later: only the placement that admits it counts (lookup, hit, tokens).
             self.prefix_counters.update(before)
             raise
+        s.prompt_hash = None             # placed: the index holds it while it serves; a held retry kept it
 
     def _resume_at(self, s, st, resume, cached: int, sid):
         """Where a placed request resumes (its cached count and the snapshot to restore): an exact-end point
@@ -253,7 +283,9 @@ class PrefixOwner:
         message start and before its end. Prefill chunks are aligned to these boundaries, so a request resuming at
         one computes exactly the chunks a cold prefill of its prompt would: its replies equal the cold ones."""
         rows = self.e.prompt_rows
-        found = self.points(s.prompt) if self.points is not None else []
+        found = getattr(s, "message_points", None)       # prepare_prompt's
+        if found is None:
+            found = self.points(s.prompt) if self.points is not None else []
         bounds = {p // rows * rows for p in (*found, prefixes.entry_end(s.prompt))}
         return sorted(b for b in bounds if s.cached < b < len(s.prompt))
 
@@ -272,9 +304,9 @@ class PrefixOwner:
             self._sweep()
 
     def _point_ids(self, s, n: int):
-        """The token ids of a point kept at ``n`` of ``s``'s prompt (never mutated: kept, spilled and keyed by
-        identity)."""
-        return s.prompt[:n]
+        """The token ids of a point kept at ``n`` of ``s``'s prompt: a slice of its compact ids (``place``; never
+        mutated: kept, spilled and keyed by identity, and no list for the garbage collector to walk)."""
+        return s.prompt_ids[:n]
 
     def keep_end(self, s, logits) -> None:
         """After the prompt's last chunk: keep its exact end (state and last-row logits) for exact repeats, as the
@@ -289,7 +321,7 @@ class PrefixOwner:
         snap = {"sid": sid, "pos": n - 1, "mtp_len": n - 1, "exact": True,
                 "prompt_end": {"token": s.prompt[-1], "state": {"sid": sid, "pos": n, "mtp_len": n},
                                "tail": None, "head": logits.clone(), "last": None}}
-        ids = s.prompt[:n - 1]
+        ids = self._point_ids(s, n - 1)
         self.prefix_index.share(ids, s.prompt)
         prefixes.remember(self, ids, s.st, snap, None)
         self._sweep()

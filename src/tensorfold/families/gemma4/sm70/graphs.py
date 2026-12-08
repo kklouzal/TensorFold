@@ -19,6 +19,8 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from tensorfold.cuda.tp_rows import compact_packet
+
 from .target import Layout
 
 MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS = 1, 2, 3     # TAPS: serial steps that keep the drafter context
@@ -62,9 +64,7 @@ class Shape:
 
     def _compact(self, local):
         t = self.e.target
-        values, index = local.max(dim=-1)
-        bad = (torch.isnan(local) | torch.isposinf(local)).any(dim=-1)
-        packed = torch.stack([values, (index + t.rank * t.shard).float(), bad.float()], -1).contiguous()
+        packed = compact_packet(local, t.rank)          # local: this rank's [rows, t.shard] logits
         recv = torch.empty((t.world,) + tuple(packed.shape), dtype=torch.float32, device=t.device)
         t.comm.all_gather(packed, recv)
         return recv

@@ -8,10 +8,11 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
+from tensorfold.cuda.tp_rows import compact_packet
+
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class
 from .kernels.triton_utils import jit, on_triton_device, tl, triton
-from .round_sampling import compact_packet
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
 
 
