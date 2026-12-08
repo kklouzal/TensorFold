@@ -146,15 +146,3 @@ def forward(w: Weights, tokens: torch.Tensor) -> torch.Tensor:
     """Logits (T, V) fp32 for ``tokens`` from an empty state."""
 
     return logits(w, hidden(w, tokens))
-
-
-@torch.no_grad()
-def mtp_logits(w: Weights, h: torch.Tensor, next_tokens: torch.Tensor) -> torch.Tensor:
-    """The MTP head over a whole sequence: h (T, D) the main model's final hidden states, next_tokens (T,)."""
-
-    c, m = w.config, w.mtp
-    e = embed(w, next_tokens)
-    x = _dense(torch.cat([_rms(e, m.enorm, c.eps), _rms(h, m.hnorm, c.eps)], dim=-1), m.eh_proj)
-    x = x + attention(m.attn, _rms(x, m.attn_norm, c.eps), c)
-    x = x + moe(m.moe, _rms(x, m.moe_norm, c.eps), c.top_k, c.scaling, c.norm_topk)
-    return logits(w, _rms(x, m.final_norm, c.eps))

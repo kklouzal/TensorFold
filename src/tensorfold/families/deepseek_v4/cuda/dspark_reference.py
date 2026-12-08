@@ -160,15 +160,3 @@ def forward_one(w, embeds, anchor_pos, windows, valid):
     for s, window in zip(w.stages, windows):
         hidden, pre, _ = stage(w, s, hidden, pre, positions, window, valid)
     return collapse(hidden, pre)
-
-
-def markov_greedy(w, logits, anchor):
-    """logits FP32 [5, V]; argmax(logits_j + W_head @ embed(prev_j)), lowest index on ties."""
-    head = w.markov_head.float()
-    prev, out = int(anchor), []
-    for j in range(dw.BLOCK):
-        bias = head @ w.markov_embed[prev].float()
-        value = logits[j].float() + bias
-        prev = int(torch.nonzero(value == value.max())[0])
-        out.append(prev)
-    return out
