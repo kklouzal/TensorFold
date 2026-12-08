@@ -51,16 +51,22 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
     soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
     score = tl.sqrt(soft)
     key = tl.where(valid, score + tl.load(bias + e, valid, 0.0), float("-inf"))
+    # One max per pick: the key's order-preserving int32 image (sign-magnitude -> two's complement; ``+ 0.0`` makes a
+    # -0.0 key +0.0, so equal keys stay equal) above the inverted expert id, so the max is the best key and, among
+    # equal keys, the lowest id -- the former max / tied-min pair. A chosen key drops to the int64 minimum.
+    bits = (key + 0.0).to(tl.int32, bitcast=True)
+    order = tl.where(bits < 0, bits ^ 0x7FFFFFFF, bits)
+    packed = (order.to(tl.int64) << 32) | (BLOCK - 1 - e).to(tl.int64)
     k = tl.arange(0, 8)
     chosen = tl.zeros((8,), tl.int32)
-    values = tl.zeros((8,), tl.float32)
     for j in tl.static_range(K):
-        best = tl.max(key, 0)
-        index = tl.min(tl.where(key == best, e, BLOCK), 0)
-        value = tl.sum(tl.where(e == index, score, 0.0), 0)
-        chosen = tl.where(k == j, index, chosen)
-        values = tl.where(k == j, value, values)
-        key = tl.where(e == index, float("-inf"), key)
+        best = tl.max(packed, 0)
+        chosen = tl.where(k == j, (BLOCK - 1 - (best & 0xFFFFFFFF)).to(tl.int32), chosen)
+        packed = tl.where(packed == best, -9223372036854775808, packed)
+    # The chosen experts' scores, recomputed from their logits with the expression above (the same bits).
+    g = tl.load(logits + t * E + chosen, k < K, 0.0)
+    soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
+    values = tl.where(k < K, tl.sqrt(soft), 0.0)
     total = tl.sum(tl.where(k < K, values, 0.0), 0)
     out = values / (total + 1e-20) * SCALE
     if expert_counts is not None:
@@ -100,7 +106,7 @@ def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=Non
             logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
             E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
             PHASE_STRIDE=0 if expert_counts is None else expert_counts.stride(0), SCRATCH_SLOT=scratch_slot,
-            num_warps=4,
+            num_warps=1,
         )
     return local, weights
 
