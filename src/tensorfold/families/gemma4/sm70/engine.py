@@ -524,13 +524,16 @@ class Gemma4SM70Engine:
     def generate(self, prompt: list[int], max_tokens: int, sampling, on_tokens: Callable[[list[int]], Any],
                  draft: bool = True, stop_eos: bool = True, *, vision=None, constraint=None,
                  background: bool = False, progress=None, penalties=None, cache_prompt: bool = True,
-                 probabilities=None, session: str | None = None, **_ignored) -> dict[str, Any]:
+                 probabilities=None, session: str | None = None, prompt_ids=None, **_ignored) -> dict[str, Any]:
+        """``prompt_ids``: ``prompt`` as one ``array('i')`` its maker guarantees equal (the server's
+        ``PreparedRequest.prompt_ids``), validated and hashed in place of the list (``vocabulary_ids``)."""
+        from tensorfold.cuda.prompt_ids import vocabulary_ids
         if self.rank != 0:
             raise RuntimeError("only rank 0 generates")
         if vision is not None:
             raise ValueError("Gemma 4 SM70 does not serve image/video input yet")
-        if not isinstance(prompt, (list, tuple)) or not prompt or any(
-                type(t) is not int or not 0 <= t < self.vocab for t in prompt):
+        values = vocabulary_ids(prompt, self.vocab, prompt_ids)
+        if values is None:
             raise ValueError("Gemma 4 needs a nonempty list of in-vocabulary prompt token IDs")
         if type(max_tokens) is not int or max_tokens < 1:
             raise ValueError("max_tokens must be a positive integer")
@@ -543,8 +546,13 @@ class Gemma4SM70Engine:
             options["session"] = session                 # prefix pins (prefix_pins)
         if penalties is not None and penalties.active:
             options["penalties"] = penalties
-        return self.scheduler.submit(list(prompt), max_tokens, sampling, draft, on_tokens, stop_eos=stop_eos,
-                                     constraint=constraint, probabilities=probabilities, progress=progress, **options)
+        # ``cache_prompt`` False (a gated continuation of one request: its prompt is the request's prompt + reply so
+        # far) resumes the kept prefix and drafts as any request, but keeps no prompt point of its own (``publish``).
+        # The Stream holds the prompt as one tuple (submit copies a list), which no garbage collection walks.
+        prompt = prompt if type(prompt) is tuple else tuple(prompt)
+        return self.scheduler.submit(prompt, max_tokens, sampling, draft, on_tokens, stop_eos=stop_eos,
+                                     constraint=constraint, probabilities=probabilities, progress=progress,
+                                     prompt_values=values, publish=bool(cache_prompt), **options)
 
     def drain(self) -> None:
         """Requests retire inside the scheduler; nothing to fence for a caller."""
@@ -667,7 +675,7 @@ class Decoder(PrefixOwner):
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
             reuse = False
         try:
-            self.place(s, capacity, reuse)
+            self.place(s, capacity, reuse, publish=s.publish)
         except NoRoom:
             raise
         except BaseException as error:
@@ -790,9 +798,9 @@ class Decoder(PrefixOwner):
             # scored; a last chunk's final row (scored against the first forced token, unused) also returns
             # its logits.
             after = prompt[stop] if not last else (s.forced[0] if s.forced is not None else 0)
-            out = e.announce(OP_FORWARD, s.slot, start, stop - start, flags | F_SCORE, prompt[start:stop] + [after])
-        else:
-            out = e.announce(OP_FORWARD, s.slot, start, stop - start, flags, prompt[start:stop])
+            out = e.announce(OP_FORWARD, s.slot, start, stop - start, flags | F_SCORE, [*prompt[start:stop], after])
+        else:                                      # a list, as the followers' (the prompt is a tuple)
+            out = e.announce(OP_FORWARD, s.slot, start, stop - start, flags, list(prompt[start:stop]))
         s.prefill_s += time.perf_counter() - t0
         if plan[0] < e.layer_count:
             self.split = (s, (start, stop, last, sink, True), plan[1:])
@@ -819,7 +827,6 @@ class Decoder(PrefixOwner):
         if not last:
             self.filling.append(s)                     # round-robin: back of the line
             return []
-        s.context = list(prompt)
         s.started = time.perf_counter()
         self.streams[s.sid] = s
         try:
@@ -829,7 +836,8 @@ class Decoder(PrefixOwner):
                 from tensorfold.cuda.sampling import sample_rows
                 first = sample_rows(self._shape(s, logits), [n], s.sampling)[0]
             if s.probabilities is not None:
-                self._score(s, logits, n - 1, first)
+                from tensorfold.cuda.tp_rows import score_token
+                score_token(s, logits, n - 1, first, "prompt-end")
             if s.constraint is not None:
                 s.constraint.advance([first])
             if s.history is not None:
@@ -919,9 +927,8 @@ class Decoder(PrefixOwner):
     def _collect(self):
         """Wait (GIL released) for the batch in flight; decide each live stream's tokens: [(stream, chosen | None)]
         (None: the request failed alone, its error set)."""
-        import numpy as np
-
         from tensorfold.cuda.sampling import sample_rows
+        from tensorfold.cuda.tp_rows import greedy_tokens, score_token
 
         from .graphs import MODE_ROUND
         e = self.e
@@ -937,11 +944,7 @@ class Decoder(PrefixOwner):
             self.costs[key] = 0.9 * self.costs[key] + 0.1 * (now - t0) * 1000
             proposed = proposals.view(bucket, n - 1).tolist() if proposals is not None else None
             if compact is not None:
-                best = compact.cpu().numpy()                   # [world, rows, 3] (already complete)
-                choice = best[:, :, 0].argmax(axis=0)          # first (lowest) rank among equal maxima
-                tokens = best[choice, np.arange(best.shape[1]), 1].astype(np.int64).tolist()
-                maxima = best[choice, np.arange(best.shape[1]), 0]
-                bad = best[:, :, 2].any(axis=0) | ~np.isfinite(maxima)
+                greedy = greedy_tokens(compact.cpu(), compact.shape[1])     # [world, rows, 3] (already complete)
                 fullrow = {g: g if aligned else i for i, g in enumerate(full)}
             else:                                              # complete rows for every segment
                 fullrow = {g: g for g in range(len(group))}
@@ -958,9 +961,9 @@ class Decoder(PrefixOwner):
                     if s.forced is not None:
                         sampled = s.forced[emitted:emitted + n]
                     elif logits is None:
-                        if bad[g * n:(g + 1) * n].any():
+                        if any(error is not None for _, error in greedy[g * n:(g + 1) * n]):
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
-                        sampled = tokens[g * n:(g + 1) * n]
+                        sampled = [token for token, _ in greedy[g * n:(g + 1) * n]]
                     elif mode == MODE_ROUND:
                         sampled = sample_rows(logits, list(range(start + 1, start + n + 1)), s.sampling)
                     else:
@@ -968,7 +971,7 @@ class Decoder(PrefixOwner):
                     chosen = _accepted(sampled, inputs, room, self._ends(s)) if mode == MODE_ROUND else sampled[:1]
                     if s.probabilities is not None:
                         for row in range(len(chosen)):
-                            self._score(s, logits[row:row + 1], start + row, chosen[row], origin=(row, n))
+                            score_token(s, logits[row:row + 1], start + row, chosen[row], (row, n))
                     if s.constraint is not None:
                         s.constraint.advance(chosen)
                     if s.history is not None:
@@ -1008,20 +1011,3 @@ class Decoder(PrefixOwner):
             logits = s.history.apply(logits, copy=s.constraint is None)
         return logits
 
-    @staticmethod
-    def _score(s, logits, position, token, origin="prompt-end"):
-        """Probabilities sink: log probability of ``token`` after ``position`` (+ top)."""
-        import torch
-        sink = s.probabilities
-        lp = torch.log_softmax(logits[-1:].float(), -1)[0]
-        if sink.top:
-            values, ids = torch.topk(lp, sink.top)
-            tops, topv = ids.tolist(), values.tolist()
-        else:
-            tops, topv = [], []
-        nxt = position + 1
-        if nxt < sink.start:
-            return
-        sink.add([nxt], [token], [float(lp[token])], [tops], [topv])
-        if hasattr(sink, "origins"):
-            sink.origins([nxt], [origin])

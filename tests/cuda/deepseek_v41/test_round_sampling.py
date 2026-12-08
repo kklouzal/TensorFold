@@ -10,7 +10,8 @@ import torch
 
 from tensorfold.cuda.sampling import sample_rows
 from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.deepseek_v4.cuda.round_sampling import RowSampling, _Nucleus, compact_packet, greedy_tokens
+from tensorfold.cuda.tp_rows import compact_packet, greedy_tokens
+from tensorfold.families.deepseek_v4.cuda.round_sampling import RowSampling, _Nucleus
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 WORLD, SHARD = 8, 16160            # DS41: 129280 = 8 x 16160

@@ -283,9 +283,9 @@ class Decoder:
     keep = 8
 
     def __init__(self):
-        self.streams = {0: SimpleNamespace(waiting=False, context=list(range(30)), prompt=[1] * 20),
-                        1: SimpleNamespace(waiting=True, context=list(range(10)), prompt=[1] * 10)}
-        self.filling = [SimpleNamespace(context=[], prompt=[1] * 50)]
+        self.streams = {0: SimpleNamespace(waiting=False, out=[2] * 10, prompt=[1] * 20),
+                        1: SimpleNamespace(waiting=True, out=[], prompt=[1] * 10)}
+        self.filling = [SimpleNamespace(out=[], prompt=[1] * 50)]
 
     def live(self):
         return len(self.streams) + len(self.filling)

@@ -345,7 +345,7 @@ class _Timeline:
 def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=256):
     """The real Decoder over a fake engine: decode rounds of ``round_ms``, prompt units of ``unit_ms(rows)``."""
     from tensorfold.families.deepseek_v4.cuda import engine as E
-    from tensorfold.families.deepseek_v4.cuda import round_sampling as RS
+    from tensorfold.cuda import tp_rows
     from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts, UnitCosts
     clock = _Timeline()
 
@@ -408,7 +408,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
 
     monkeypatch.setattr(E, "time", SimpleNamespace(perf_counter=lambda: clock.now / 1e3))
     monkeypatch.setattr(torch.cuda, "Event", Event)
-    monkeypatch.setattr(RS, "greedy_tokens", lambda packet, n: [(7, None)] * n)
+    monkeypatch.setattr(tp_rows, "greedy_tokens", lambda packet, n: [(7, None)] * n)
     d = object.__new__(E.Decoder)
     d.device_free_min = None
     d.e = Engine()

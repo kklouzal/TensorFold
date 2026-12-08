@@ -234,7 +234,7 @@ def rank_main(rank, model, out, port, spec, kv_dtype, yarn_factor):
 def drive(e, out, spec, phases):
     import torch
     from tensorfold.families.deepseek_v4.cuda.engine import F_COMPACT
-    from tensorfold.families.deepseek_v4.cuda.round_sampling import greedy_tokens
+    from tensorfold.cuda.tp_rows import greedy_tokens
     from tensorfold.families.gemma4.sm70.ops import OP_ATTACH
     ids_all = json.load(open(os.path.join(out, "prompt-ids.json")))
     names = {v: k for k, v in CASES_BY_ID.items()}

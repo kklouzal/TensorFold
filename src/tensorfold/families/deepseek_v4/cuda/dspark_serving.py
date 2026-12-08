@@ -124,7 +124,7 @@ def decide_unmasked(constraint, choices, anchor, proposed, room, eos):
 
 def decide_constrained(constraint, logits, choices, anchor, proposed, room, eos):
     """Read only reachable target choices in the reply grammar's current state."""
-    from .round_sampling import compact_packet, greedy_tokens
+    from tensorfold.cuda.tp_rows import compact_packet, greedy_tokens
 
     window = constraint.window([anchor, *proposed], list(range(-1, len(proposed))))
     # A linear proposal chain can only lose a suffix. The target has already

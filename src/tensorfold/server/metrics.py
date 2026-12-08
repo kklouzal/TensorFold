@@ -543,13 +543,10 @@ def stream_tokens(app: Any) -> list[int]:
 
 
 def _occupied(stream: Any) -> int:
-    """The stream's context gains the prompt when decode starts."""
+    """Its prompt and the reply tokens taken so far (``Stream.take``): no decoder keeps a copy of the prompt for
+    this (DeepSeek-V4.1 and Gemma 4 SM70 keep none)."""
 
-    context = getattr(stream, "context", None) or ()
-    if len(context):
-        return len(context)
-    prompt = getattr(stream, "prompt", None) or ()
-    return len(prompt)
+    return len(stream.prompt) + len(stream.out)
 
 
 def _positive(value: Any) -> int:
