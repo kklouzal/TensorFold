@@ -8,6 +8,8 @@ import torch
 import triton
 import triton.language as tl
 
+from tensorfold.cuda.moe import _router  # the shared MoE router kernel (its PDL flag off)
+
 # fixed K split of the mixing dots (a function of the shape only; changing it changes bits for every row alike)
 HC_BLOCKS = 16
 
@@ -274,24 +276,6 @@ def swiglu(gu: torch.Tensor, out: torch.Tensor, xs: torch.Tensor, limit: float) 
     if block < 64:
         raise ValueError(f"swiglu: width {w} is not a multiple of 64")
     _swiglu[(rows, w // block)](gu, out, xs, float(limit), W=w, BLOCK=block, num_warps=4)
-
-
-@triton.jit
-def _router(X, W, OUT, M, x_stride, D: tl.constexpr, NE: tl.constexpr, BM: tl.constexpr,
-            BLOCK_E: tl.constexpr, BK: tl.constexpr):
-    """OUT[m, e] = fp32 x[m] . w[e] (bf16 inputs, tensor cores, K in BK steps in order)."""
-
-    rm = tl.program_id(0) * BM + tl.arange(0, BM)
-    re = tl.program_id(1) * BLOCK_E + tl.arange(0, BLOCK_E)
-    rk = tl.arange(0, BK)
-    m_ok = rm < M
-    e_ok = re < NE
-    acc = tl.zeros((BM, BLOCK_E), dtype=tl.float32)
-    for k0 in range(0, D, BK):
-        x = tl.load(X + rm[:, None] * x_stride + (k0 + rk)[None, :], mask=m_ok[:, None], other=0.0)
-        w = tl.load(W + re[:, None] * D + (k0 + rk)[None, :], mask=e_ok[:, None], other=0.0)
-        acc = tl.dot(x, tl.trans(w), acc)
-    tl.store(OUT + rm[:, None] * NE + re[None, :], acc, mask=m_ok[:, None] & e_ok[None, :])
 
 
 @triton.jit
