@@ -856,7 +856,8 @@ class DS41Engine:
                       f"{self.engram.size / 2**30:.1f} GiB in {self.engram.seconds:.0f} s, host RAM only: VRAM residency "
                       f"{self.engram.device_bytes} B")
             print(f"[tensorfold] DeepSeek-V4.1 SM70: loaded in {self.load_seconds:.0f} s (Engram table {engram} + per-step working buffer "
-                  f"{self.target.engram_rows.numel() * 2 / 2**20:.1f} MiB; prompt rows in the lattice bank); KV pool {pages} pages of "
+                  f"{self.target.engram_rows.numel() * 2 / 2**20:.1f} MiB; prompt rows in the lattice bank); "
+                  f"KV pool {pages} pages of "
                   f"{page_bytes} B ({pages * 64} tokens), {slots} streams", flush=True)
         if rank == 0 and serve:
             # The V4.1 encoder's message boundaries of a prompt's ids (kept-point and chunk-split candidates).
