@@ -860,7 +860,11 @@ No cell regressed; speed is unchanged within the matrix's resolution and the KV 
 Each ETP's four arms ran at one cap. Greedy C1/C2 and sampled C1 changed trajectory (D-WOB changes outputs) and are
 reported, not judged. No cell regressed at any ETP.
 
-Measured and not adopted on 2026-12-08: an ETP1 trace of 16-row LL sums (the LL sum's 90th percentile was 308 us
+Measured and not adopted on 2026-12-08: forking the decode shared expert after routing instead of before the gate
+projection (the router got 1.3 us faster per call at C1 drafted, but the 16-row routed experts slowed by 5 us per
+layer beside the shared branch; ETP4 aggregate decode 0.999, 0.992-1.005), a persistent one-hot HC pre-mix instead
+of a captured zeros-and-fill (the 96 us idle edge after that memset appears only under Nsight node tracing:
+untraced greedy C1 took 19.62 ms per round before and 19.61 after, with identical tokens), an ETP1 trace of 16-row LL sums (the LL sum's 90th percentile was 308 us
 against NCCL's 202 at ETP1, 72 at ETP4; production keeps 11 LL rows at ETP1), the wo_a split-K serving slowdown
 (at most 1.2% at C1/C2, not reproducible on one GPU) and the long-context merge floor (at most 0.3%, beyond 32K
 positions only).
