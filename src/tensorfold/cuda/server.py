@@ -1102,8 +1102,8 @@ class App:
                                                 **({"add_generation_prompt": False} if not add_generation_prompt else {}),
                                                 # the body's own messages (images render rewritten ones): their
                                                 # digest is the one ``remember_reply`` keys the reply by
-                                                **({"conversation": remembered} if (remember or reuse is not None)
-                                                   and not images else {}),
+                                                **({"conversation": remembered} if memory and (remember or reuse
+                                                   is not None) and not images else {}),
                                                 **images)
                 except TemplateError as exc:     # the checkpoint's template refuses the request (``raise_exception``)
                     raise RequestError(f"the chat template rejected the request: {exc}") from exc
@@ -1114,7 +1114,8 @@ class App:
                     thought_open = prompt_opens_thought(trusted_prompt_text(text))
                 return text
 
-            remember = for_generation and getattr(self.template, "remember_reply", None) is not None
+            memory = getattr(self.template, "remember_reply", None) is not None   # a reasoning-recall renderer
+            remember = for_generation and memory
             images = has_images(body["messages"])
             # a chat following its own /v1/tokenize reuses those ids (``prompt_reuse``: pure renders only)
             reuse = state = None

@@ -44,6 +44,21 @@ LINEAR_SCAN_SOURCES = frozenset({
 })
 
 
+# What a Jinja render can read besides its arguments: the clock and Jinja's own randomness. A template using none of
+# them renders a pure function of its arguments (``render_state``).
+_IMPURE_NAMES = frozenset(("strftime_now", "lipsum"))
+_IMPURE_FILTERS = frozenset(("random",))
+
+
+def _pure(env, text: str) -> bool:
+    """No name load of those globals (even one a template rebinds: conservative) and no use of those filters."""
+    from jinja2 import nodes
+
+    tree = env.parse(text)
+    return not (any(node.name in _IMPURE_NAMES for node in tree.find_all(nodes.Name))
+                or any(node.name in _IMPURE_FILTERS for node in tree.find_all(nodes.Filter)))
+
+
 def compiled_source(source: TemplateSource) -> str:
     """The Jinja text compiled for ``source``: its own text, with the proven scan stops for the sources above."""
     text = source.source
@@ -79,18 +94,20 @@ class ChatTemplate:
         env.globals["raise_exception"] = raise_exception
         env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
         env = origin_environment(env)
-        compiled, routes = {}, []
+        compiled, routes, pure = {}, [], True
         probe_tools = [{"type": "function", "function": {"name": "tf_template_probe",
                         "parameters": {"type": "object", "properties": {}}}}]
         for route, source in enumerate(sources):
             if source not in compiled:
-                template = env.from_string(compiled_source(source))
-                compiled[source] = template, effort_levels(source.source), source.sha256
+                text = compiled_source(source)
+                pure = pure and _pure(env, text)
+                compiled[source] = env.from_string(text), effort_levels(source.source), source.sha256
             template, efforts, fingerprint = compiled[source]
             late = late_system_role(lambda messages, template=template, tools=probe_tools if route else None:
                 template.render(**self.specials, messages=messages, tools=tools, add_generation_prompt=False))
             routes.append(CompiledTemplate(source, template, efforts, late, fingerprint))
         self._routes = tuple(routes)
+        self._render_state = tuple(route.sha256 for route in self._routes) if pure else None
         active = self._routes[0]
         self.template, self.efforts, self.late_system = active.template, active.efforts, active.late_system
         override = tokenizer_override()
@@ -101,6 +118,12 @@ class ChatTemplate:
     def selected(self, *, tools=False):
         """The captured compilation used by this request route; no metadata I/O or compilation."""
         return self._routes[int(bool(tools))]
+
+    def render_state(self):
+        """What ``render`` reads besides its arguments (``cuda.prompt_reuse``): nothing when no route reads the clock
+        (``strftime_now``) or Jinja's randomness (``lipsum``, ``random``): the routes' fingerprints; else None (a
+        render that is not a pure function of its arguments is never reused)."""
+        return self._render_state
 
     def provenance(self, *, tools=False):
         active = self.selected(tools=tools)
@@ -141,13 +164,16 @@ class ChatTemplate:
 
             raise TemplateError(str(exc)) from exc
 
-    def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None):
-        """Count and generate from the same provenance-aware token sequence."""
+    def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None, compact=False):
+        """Count and generate from the same provenance-aware token sequence: a list, or (``compact``) one
+        ``array('i')`` of the same ids."""
         options = {}
         if ids_credit is not None:
             options["ids_credit"] = ids_credit
         if cache_credit is not None:
             options["cache_credit"] = cache_credit
+        if compact:
+            options["compact"] = True
         return self.literals.encode(tokenizer, text, segments=segments, **options)
 
 

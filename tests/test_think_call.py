@@ -84,6 +84,7 @@ def test_the_cuda_server_returns_the_call(tmp_path, call):
         app = server.App.__new__(server.App)
         app.engine, app.served, app.tok = engine, "fake-cuda", Tokens()
         app.template = ChatTemplate(tmp_path)
+        app._prompt_reuse = server.PromptReuse()     # as App.__init__
         app.default_thinking, app.sampling, app.max_tokens = True, {"temperature": 0.0}, 256
         app.native_context_window = app.context_window = 0
         app.lock = threading.Lock()

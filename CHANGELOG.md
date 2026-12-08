@@ -5,6 +5,14 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on eight V100s ports DeepSeek V4.1's serving fixes; prompts, prefix keys and replies are unchanged.**
+  A chat that follows its own `/v1/tokenize` reuses the counted ids: this now holds for every Jinja chat template
+  that reads neither the clock nor Jinja's randomness, not only DeepSeek V4.1's encoder. The reuse key now keeps
+  dictionary key order, because a template can render the same content differently in another order. Gemma prompts
+  are validated and hashed on the HTTP thread, as one compact array and tuple, so admission computes neither. Kept
+  prefix states hold compact ids instead of lists. Thinking-budget and required-call continuations no longer keep
+  prefix states of their own (`cache_prompt`). The per-stream `/stats` `load.stream_tokens` and `/metrics`
+  `kv_cache_usage_ratio` count prompt plus reply again on DeepSeek V4.1 (they counted only the reply).
 - **Gemma 4 chat prompts render in time linear in the message count.** Google's 4d7ae498 template and both Harness
   derivatives scanned from every message to the end of the conversation; for these exact files the scans now stop at
   their first match. The prompt text is identical (checked over a generated corpus). A 661-message tool session
