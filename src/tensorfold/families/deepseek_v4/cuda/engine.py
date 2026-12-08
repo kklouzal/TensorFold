@@ -66,7 +66,7 @@ T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
-RESERVE = 9 << 28          # bytes left free per rank for prompt transients, after the KV pool (2.25 GiB)
+RESERVE = 2208 << 20      # bytes left free per rank for prompt transients, after the KV pool (2.25 GiB - 96 MiB)
 H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
@@ -119,7 +119,9 @@ def prompt_room_bytes() -> int:
 # sessions, 4-image vision, prefix resume, 131K teacher-forced score; per-GPU free memory is a low watermark: no
 # runtime empty_cache): transients 1.44-1.98 GiB at ETP4 over six runs, 1.86-1.90 GiB at ETP2, 1.74-1.80 GiB at
 # ETP1. With this reserve the lowest free memory on any GPU was 833 / 1,263 MiB (ETP4, one run with a live expert
-# placement), 931 MiB (ETP2) and 973 MiB (ETP1), above the 512 MiB floor.
+# placement), 931 MiB (ETP2) and 973 MiB (ETP1), above the 512 MiB floor. Those runs still allocated the Target's
+# 96 MiB Engram rows buffer after sizing; prompt rows now borrow the lattice bank (sized before the pool) and the
+# remaining buffer is 1.5 MiB, so the reserve dropped by 96 MiB with the same margin (2026-12-08).
 # DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted), the measured winner at ETP4, ETP2 and
 # ETP1 (8x V100, RotorQuant Q4, Avifenesh FT drafter; 2026-12-05, docs/recipes/deepseek-v41-v100.md "Drafting
 # through C8"): the verify depth of a vector of 1, 2, ... streams (its length is the verify bucket; more ready
@@ -854,7 +856,7 @@ class DS41Engine:
                       f"{self.engram.size / 2**30:.1f} GiB in {self.engram.seconds:.0f} s, host RAM only: VRAM residency "
                       f"{self.engram.device_bytes} B")
             print(f"[tensorfold] DeepSeek-V4.1 SM70: loaded in {self.load_seconds:.0f} s (Engram table {engram} + per-step working buffer "
-                  f"{self.target.engram_rows.numel() * 2 >> 20} MiB); KV pool {pages} pages of "
+                  f"{self.target.engram_rows.numel() * 2 / 2**20:.1f} MiB; prompt rows in the lattice bank); KV pool {pages} pages of "
                   f"{page_bytes} B ({pages * 64} tokens), {slots} streams", flush=True)
         if rank == 0 and serve:
             # The V4.1 encoder's message boundaries of a prompt's ids (kept-point and chunk-split candidates).
