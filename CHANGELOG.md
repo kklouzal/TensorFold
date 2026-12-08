@@ -5,6 +5,10 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 KV pool +1.1-1.4%: the prompt reserve is 2,208 MiB per GPU (was 2.25 GiB).** Prompt Engram rows
+  now use the lattice prefill workspace instead of their own 96 MiB buffer. The same worst case left at least 953 MiB
+  free on every GPU. KV pages: ETP4 136,725 (was 134,874), ETP2 154,458, ETP1 166,023. Outputs are identical. The
+  expert router picks each expert with one packed max (bitwise equal, 10.05 instead of 11.36 us per call in serving).
 - **DeepSeek V4.1 KV pool +10-12%: the prompt reserve is 2.25 GiB per GPU (was 3 GiB).** Prompt transients now
   peak at 1.4-2.0 GiB in the worst case (cold 1M prompts, decoders, vision, resume and a 131K score). At the
   new reserve that worst case left at least 833 MiB free on every GPU at ETP4, ETP2 and ETP1. KV pages: ETP4 134,874 (was

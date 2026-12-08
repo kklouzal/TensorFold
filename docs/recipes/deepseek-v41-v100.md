@@ -831,8 +831,9 @@ slower in their cells), and depth 2 at widths 6-8 on ETP1 (C6-C8 0.996 and 0.989
 * **Packed router (RL v2).** `route_local` picks each of the six experts with one 64-bit max over the key's
   order-preserving integer image above the inverted expert id (the best key, and the lowest id among equal keys),
   instead of a max, a tied-index min and a masked sum per pick; the chosen scores are recomputed from their logits
-  with the same expression. Bitwise equal to the former kernel and to `route_topk` (540 checks: ties, saturated
-  softplus, -0.0 bias, placements, expert counts). In serving (node traces, ETP4, rank 0) the router took 10.05 us
+  with the same expression. Bitwise equal to the former kernel and to `route_topk` (540 checks of the packed kernel
+  at one warp: ties, saturated softplus, -0.0 bias, placements, expert counts; the adopted 4-warp build again
+  against the former kernel at 1-96 rows, and no trajectory change in the matrix). In serving (node traces, ETP4, rank 0) the router took 10.05 us
   per call at C1 drafted (was 11.36) and 8.67 us at C16 (was 10.72), 0.05-0.08 ms per decode round. A one-warp
   version that was faster on an idle GPU took 18.3 us in serving, where the router shares SMs with the shared-expert
   branch, so it was not used.
