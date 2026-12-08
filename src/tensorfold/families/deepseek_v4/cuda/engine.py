@@ -64,9 +64,11 @@ if len(set(_OPS)) != len(_OPS):
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
+SCORE_ROWS = 2048          # rows per scored chunk (private teacher-forced score; bounds its temporaries)
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
-RESERVE = 2208 << 20      # bytes left free per rank for prompt transients, after the KV pool (2.25 GiB - 96 MiB)
+# bytes left free per rank for prompt transients after the KV pool, per ETP degree (measured worst cases below)
+RESERVE = {4: 1824 << 20, 2: 1984 << 20, 1: 2208 << 20}
 H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
@@ -122,7 +124,11 @@ def prompt_room_bytes() -> int:
 # placement), 931 MiB (ETP2) and 973 MiB (ETP1), above the 512 MiB floor. Those runs still allocated the Target's
 # 96 MiB Engram rows buffer after sizing; prompt rows now borrow the lattice bank (sized before the pool) and the
 # remaining buffer is 1.5 MiB, so the reserve dropped by 96 MiB (2026-12-08). The same worst case at 2,208 MiB left
-# at least 953 (ETP4), 1,013 (ETP2) and 1,077 MiB (ETP1) free on every GPU.
+# at least 953 (ETP4), 1,013 (ETP2) and 1,077 MiB (ETP1) free on every GPU. The worst case's largest transient was
+# then the private teacher-forced score's full-size log-sum-exp / top-k temporaries; scored 2,048 rows at a time
+# (2026-12-08) the same worst case at 2,208 MiB left 1,408-1,428 (ETP4), 1,272 (ETP2) and 1,016 MiB (ETP1): the
+# reserve drops by the smaller gain against every earlier run, rounded down to 32 MiB (ETP4 -384, ETP2 -224 MiB;
+# ETP1, bound elsewhere, unchanged).
 # DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted), the measured winner at ETP4, ETP2 and
 # ETP1 (8x V100, RotorQuant Q4, Avifenesh FT drafter; 2026-12-05, docs/recipes/deepseek-v41-v100.md "Drafting
 # through C8"): the verify depth of a vector of 1, 2, ... streams (its length is the verify bucket; more ready
@@ -670,7 +676,7 @@ class DS41Engine:
         # (GRAPH_BYTES + GRAPH_EACH_BYTES per captured key; see their measurements).
         compact_128k = compact_profile and self.w.compact_expert_down and slab.per_rank == 2 << 30
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(graph_keys) if capture else 0
-        prompt_reserve = RESERVE
+        prompt_reserve = RESERVE[etp]
         funding = None
         draft_budget = {}
         c2_sources = sum(g.compress_ratios[layer] == 2 for layer in g.kv_sources)
@@ -977,7 +983,7 @@ class DS41Engine:
         print(f"[tensorfold] DeepSeek-V4.1 SM70: vision tower warm ({frame.tokens}-token image): rank {self.rank}, "
               f"blocks {sum(ms):.0f} ms ({self.tower_block_ms:.1f} ms max), "
               f"transient peak {peak >> 20} MiB of {free >> 20} MiB free", flush=True)
-        if peak > RESERVE:
+        if peak > RESERVE[self.expert_tensor_parallel_size]:
             raise RuntimeError("the DeepSeek-V4.1 vision tower's transients exceed the prompt reserve")
 
     def _tower(self, kind, handle, x=0, y=0, ids=(), pixels=None):
@@ -1197,7 +1203,17 @@ class DS41Engine:
 
     def _score_rows(self, local, targets):
         """Per row: (target log probability, top log probabilities, top ids) merged across the vocabulary shards
-        (each rank sends its log-sum-exp, target logit and top entries; the Gemma 4 SM70 provider's packet)."""
+        (each rank sends its log-sum-exp, target logit and top entries; the Gemma 4 SM70 provider's packet).
+        Scored SCORE_ROWS rows at a time (every rank alike: one packet gather per chunk): the per-row results are
+        the same, and the log-sum-exp / top-k temporaries of an 8,192-row prompt step stay ~1/4 of the logits'
+        size instead of their full size (the worst case's largest prompt transient)."""
+        if local.shape[0] > SCORE_ROWS:
+            scores = ([], [], [])
+            for start in range(0, local.shape[0], SCORE_ROWS):
+                part = self._score_rows(local[start:start + SCORE_ROWS], targets[start:start + SCORE_ROWS])
+                for acc, got in zip(scores, part):
+                    acc.extend(got)
+            return scores
         import torch
         rows, shard = local.shape
         base = self.rank * shard

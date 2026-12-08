@@ -848,6 +848,28 @@ The 12-cell matrix (A B B A against `e649695a`, all 12 cells comparable, no traj
 
 No cell regressed; speed is unchanged within the matrix's resolution and the KV gain is the result.
 
+## Prompt reserve per ETP degree after a chunked score (2026-12-08)
+
+8x V100 at 200 W; source `ae6c02a8` against the deployed `2edcb12a`. Allocator history over a whole worst-case run
+(ETP4, snapshots every 60 s) put the largest reserved-memory jump (+480 MiB, on top of a 505 MiB logits buffer) in
+the private teacher-forced score (`POST /v1/tensorfold/score`, `TENSORFOLD_PRIVATE_SCORE=1` only): full-size
+log-sum-exp and top-k temporaries over an 8,192-row step's FP32 vocabulary-shard logits. The score now runs 2,048
+rows per chunk; its per-row results are bitwise the same (1 to 8,192 rows, ties included). The same worst case at
+the old 2,208 MiB reserve then left 1,408-1,428 MiB (ETP4), 1,272 MiB (ETP2) and 1,016 MiB (ETP1) free, against
+953-1,001 / 1,013-1,036 / 1,077-1,080 MiB before. ETP1 is bound elsewhere, so the reserve is now set per ETP degree,
+lowered by the smaller measured gain rounded down to 32 MiB:
+
+| ETP | Prompt reserve | KV pages | Lowest free memory in the worst case |
+|---|---|---|---|
+| 4 | 2,208 -> **1,824 MiB** | 136,725 -> **144,127** (+5.41%) | 996 / 1,028 MiB (two runs) |
+| 2 | 2,208 -> **1,984 MiB** | 154,458 -> **158,776** (+2.80%) | 1,032 MiB |
+| 1 | 2,208 MiB | 166,023 | 1,016 MiB |
+
+No request failed and the 512 MiB floor held on every GPU; 24 of 24 greedy 8K prompts were token-identical. Serving
+speed is unaffected (only the pool size changes). Removing the 400 MiB concatenated copy of the Engram projection
+gather (the largest pair of live tensors in the same trace) did not lower the binding peak (lowest free memory
+980-1,001 / 1,036 / 1,080 MiB), so it was not adopted.
+
 **The 2026-12-07 changes at every ETP degree.** Against the start of 2026-12-07 (`1cc7d868`), the deployed
 `e649695a` (C3, D-WOB, item C, the IQ1_M tiling and the reserve) measured, A B B A over the 12 cells:
 
@@ -1077,7 +1099,7 @@ placement. Rank 0 logs the sampled per-node split.
 The 128K text profile uses `--kv-dtype rotorquant-iso64-norm4-h64 --context 131072` with the
 checkpoint's native YaRN factor. With CUDA graphs enabled and the standard prompt chunk size,
 ETP4 H64 text with an admitted context of at most 128K reserves 2.5 GiB on each GPU for prompt work.
-Every other profile (ETP4 with vision or a 1M context, ETP2, ETP1) uses a 2,208 MiB prompt reserve.
+Every other profile (ETP4 with vision or a 1M context, ETP2, ETP1) uses a prompt reserve per ETP degree: 1,824 MiB at ETP4, 1,984 MiB at ETP2 and 2,208 MiB at ETP1.
 The KV allocator budgets for decode graphs and uses the available memory on the tightest GPU
 to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, and KV budget.
 
@@ -1122,7 +1144,7 @@ The planner uses the minimum free device bytes across the eight ranks after
 loading the model, enabled vision tower and drafter, and persistent expert
 workspace. For each lane count it charges
 the window rings, the generic allowance for that count's actual graph keys,
-and the 2,208 MiB prompt reserve. The resulting shared pool must fund
+and the per-ETP prompt reserve. The resulting shared pool must fund
 every selected full-context window and page-rounded stable prefix snapshots.
 Startup fails if it cannot fund one window or the actual capture violates its
 allowance. The pool does not prefill each lane's history at startup. Retained

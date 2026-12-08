@@ -192,6 +192,13 @@ instead of 11.36 us per call in serving (bitwise equal). The 12-cell matrix show
 aggregate decode +1.4% / +1.0% / +1.2% and prefill +1.0% / +0.3% / +0.4% at ETP4 / ETP2 / ETP1, with no regressed
 cell. [Results](docs/recipes/deepseek-v41-v100.md#prompt-engram-rows-in-the-lattice-bank-and-a-packed-router-2026-12-08)
 
+Later on 2026-12-08, a whole-run allocator trace of that worst case found its largest transient in the private
+teacher-forced score (full-size log-sum-exp and top-k temporaries over an 8,192-row step's logits). Scoring 2,048
+rows at a time (bitwise the same results) let the prompt reserve be set per ETP degree: ETP4 1,824 MiB and ETP2 1,984
+MiB (ETP1, bound elsewhere, stays 2,208): **+5.41%** KV pages at ETP4 (136,725 -> 144,127) and **+2.80%** at ETP2
+(154,458 -> 158,776), with at least 996 MiB free on every GPU in the worst case and identical outputs.
+[Results](docs/recipes/deepseek-v41-v100.md#prompt-reserve-per-etp-degree-after-a-chunked-score-2026-12-08)
+
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
 exactly, and the timing comparison found no established change.
