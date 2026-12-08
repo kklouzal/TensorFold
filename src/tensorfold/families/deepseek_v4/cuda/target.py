@@ -234,6 +234,10 @@ class Target:
             raise ValueError(f"the lattice bank ({lattice.scratch.numel()} B) cannot hold the restore chunk and "
                              f"{max_tokens} Engram rows ({end} B)")
         self.engram_prompt_rows = lattice.scratch[start:end].view(torch.float16).view(max_tokens, 24 * 256)
+        # Every forward's initial HC pre-mix ([1, 0, 0, 0] per row), read only: a slice of this, not a fresh
+        # zeros + fill. A captured 96-byte memset node there stalled each drafted verify replay ~96 us (node traces).
+        self.hc_pre = torch.zeros(max_tokens, self.g.hc, dtype=torch.float32, device=device)
+        self.hc_pre[:, 0] = 1
         self.bias_vl = bias_vl             # [layers, experts] FP32: image rows' router bias (--vision), else None
         self.expert_usage = None          # rank 0's optional global-route counts, set before graph capture
         # Engram lookup telemetry for the deferred hot-row VRAM cache candidate (off unless the variable names a
@@ -749,8 +753,7 @@ class Target:
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
         hidden = hidden.float()[:, None].expand(-1, g.hc, -1).contiguous()
-        pre = torch.zeros(hidden.shape[0], g.hc, device=hidden.device, dtype=torch.float32)
-        pre[:, 0] = 1
+        pre = self.hc_pre[:hidden.shape[0]]
         shared = {"topk": None}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows

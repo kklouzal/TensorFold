@@ -37,6 +37,7 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
     target.hash_state = Hash()
     target.rotor_cache = object()
     target.engram_trace = None
+    target.hc_pre = torch.eye(4)[[0] * 4]
     target.embed = lambda ids: torch.empty(len(ids), 512, dtype=torch.float16)
     spec = Speculation.__new__(Speculation)
     spec._target = target
