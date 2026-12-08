@@ -48,7 +48,6 @@ def cuda_app(tmp_path, window=0):
     app = server.App.__new__(server.App)
     app.engine, app.served, app.tok = Engine(), "fake-cuda", VocabTokens()
     app.template = ChatTemplate(tmp_path)
-    app._prompt_reuse = server.PromptReuse()     # as App.__init__
     app.default_thinking, app.reasoning_effort, app.thinking_budget = True, None, 0
     app.vision = None
     app.sampling, app.max_tokens = {"temperature": 0.0}, 8

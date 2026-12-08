@@ -1119,7 +1119,8 @@ class App:
             images = has_images(body["messages"])
             # a chat following its own /v1/tokenize reuses those ids (``prompt_reuse``: pure renders only)
             reuse = state = None
-            if not images and credit is None and not capture:
+            store = getattr(self, "_prompt_reuse", None)       # an App built without __init__ keeps none
+            if store is not None and not images and credit is None and not capture:
                 reuse, state = PromptReuse.key(self.template, messages=body["messages"], tools=tools,
                                                thinking=thinking, kwargs=kwargs,
                                                add_generation_prompt=add_generation_prompt,
@@ -1150,7 +1151,7 @@ class App:
                         rollback(rendered.vision, primary, lambda: retire(rendered.vision))
                     raise
             owners = (self.tok, self.template, self.segments)
-            hit = None if reuse is None else self._prompt_reuse.get(reuse, owners)
+            hit = None if reuse is None else store.get(reuse, owners)
             if hit is not None:
                 # a compact entry's tuple is handed out as it is (immutable); the list form gets its own copy
                 prompt = hit.ids if hit.compact is not None else list(hit.ids)
@@ -1174,7 +1175,7 @@ class App:
                     raise RequestError(f"the chat template could not encode literal content: {exc}") from exc
                 # kept only when the template's state did not change while it rendered
                 if reuse is not None and prompt and self.template.render_state() == state:
-                    self._prompt_reuse.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids))
+                    store.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids))
             if remember:
                 conversation = seen
         elif isinstance(body.get("prompt"), list):       # token ids (vLLM's and OpenAI's form): served as given

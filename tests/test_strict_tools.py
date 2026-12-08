@@ -808,7 +808,6 @@ def _app(tmp_path, engine, grammars, template=QWEN_CALLS):
     app = server.App.__new__(server.App)
     app.engine, app.served, app.model_dir = engine, "fake-cuda", tmp_path
     app.tok, app.template = MarkupTokenizer(), ChatTemplate(tmp_path)
-    app._prompt_reuse = server.PromptReuse()     # as App.__init__
     app.default_thinking, app.sampling, app.max_tokens = False, {"temperature": 0.0}, 2000
     app.native_context_window = app.context_window = 0
     app.lock = threading.Lock()

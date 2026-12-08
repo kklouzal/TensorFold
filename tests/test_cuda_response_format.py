@@ -356,7 +356,6 @@ def _app(tmp_path, engine, grammars=None):
     app.model_dir = tmp_path
     app.tok = TextTokenizer()
     app.template = ChatTemplate(tmp_path)
-    app._prompt_reuse = server.PromptReuse()     # as App.__init__
     app.default_thinking = False
     app.sampling = {"temperature": 0.0}
     app.max_tokens = 64

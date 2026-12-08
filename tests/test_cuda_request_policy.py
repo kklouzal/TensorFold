@@ -33,7 +33,6 @@ def app_for(tmp_path, content="Hello"):
     app.served = "fake-cuda"
     app.tok = TextTokenizer()
     app.template = ChatTemplate(tmp_path)
-    app._prompt_reuse = server.PromptReuse()     # as App.__init__
     app.default_thinking = False
     app.sampling = {"temperature": 0.0}
     app.max_tokens = 4096

@@ -11,7 +11,6 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.prompt_reuse import PromptReuse
 from tensorfold.cuda.server import App
 from tensorfold.cuda.streams import PrefixCache
 from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
@@ -79,7 +78,6 @@ def cuda_app(frontend, tmp_path):
     app.engine_calls = []
 
     app.template = prepared_chat_template(tmp_path, "rendered prompt")
-    app._prompt_reuse = PromptReuse()                   # as App.__init__
     original_render = app.template.render
 
     def render(messages, **kwargs):
