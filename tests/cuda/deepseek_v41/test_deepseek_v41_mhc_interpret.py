@@ -260,7 +260,8 @@ def test_engram_gate_on_interpreter(inplace):
     gate.masked_fill_(~mask[:, None], 0)
     expected = (h + gate[..., None] * projection[:, 4 * 5120 :].float()[:, None]).half()
     x = residual.clone()
-    actual = apply_engram_gate(x, projection, q_weight, k_weight, mask, inplace=inplace)
+    parts = projection.view(tokens, 8, 3200).transpose(0, 1).contiguous()     # the gather's rank-major layout
+    actual = apply_engram_gate(x, parts, q_weight, k_weight, mask, inplace=inplace)
     assert (actual.data_ptr() == x.data_ptr()) == inplace
     torch.testing.assert_close(actual, expected, rtol=0.001, atol=2e-6)
     torch.testing.assert_close(actual[1], residual[1], rtol=0, atol=0)

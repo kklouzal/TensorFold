@@ -159,9 +159,12 @@ def test_v41_engram_gate_per_stream_fp32_and_bounded_fp16_store(tokens, inplace)
     gate.masked_fill_(~mask[:, None], 0)
     expected = (h + gate[..., None] * projection[:, 4 * 5120 :].float()[:, None]).half()
     x = residual.cuda()
+    # the gather's rank-major layout, as a row slice of a larger buffer (the sequence-parallel shard case)
+    parts = torch.zeros(8, tokens + 3, 3200, dtype=torch.float16)
+    parts[:, 2 : 2 + tokens] = projection.view(tokens, 8, 3200).transpose(0, 1)
     actual = apply_engram_gate(
         x,
-        projection.cuda(),
+        parts.cuda()[:, 2 : 2 + tokens],
         q_weight.cuda(),
         k_weight.cuda(),
         mask.cuda(),
@@ -185,7 +188,8 @@ def test_engram_preserves_wide_fp32_hc_storage_inplace():
     dot *= torch.rsqrt(key.square().mean(-1) + 1e-20) * 5120**-0.5
     gate = torch.sigmoid(torch.copysign(dot.abs().clamp_min(1e-6).sqrt(), dot))
     expected = residual + gate[..., None] * projection[:, 20480:].float()[:, None]
-    actual = apply_engram_gate(residual, projection, q, k, inplace=True)
+    parts = projection.view(6, 8, 3200).transpose(0, 1).contiguous()
+    actual = apply_engram_gate(residual, parts, q, k, inplace=True)
     assert actual.data_ptr() == residual.data_ptr()
     assert actual.dtype == torch.float32 and torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, rtol=2e-7, atol=2e-6)

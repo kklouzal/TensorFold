@@ -696,9 +696,11 @@ class Target:
         channel = self.g.engram_layers.index(ly.index)
         buffer = self.engram_rows if tokens <= self.engram_rows.shape[0] else self.engram_prompt_rows
         rows = self.engram.lookup(hashes, channel, buffer[:tokens])
-        projected = self.c.gather(self._linear(rows, ly.engram_wkv))
+        # Rank-major [8, tokens, 3200]: the gate reads the column shards in place (no concatenated 400 MiB copy at
+        # an 8,192-row prompt step).
+        projected = self.c.gather_rank_major(self._linear(rows, ly.engram_wkv))
         if shard is not None:       # every rank projects all rows (column-sharded weight); gates its own rows
-            projected, valid = shard.take(projected), shard.take(valid)
+            projected, valid = projected[:, shard.first:shard.first + shard.rows], shard.take(valid)
         return apply_engram_gate(hidden, projected, ly.engram_q, ly.engram_k, valid, inplace=True)
 
     # ---- the whole forward (begin / layers / end: a prompt chunk may pause between layers while decode rounds run)

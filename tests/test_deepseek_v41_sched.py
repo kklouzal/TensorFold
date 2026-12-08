@@ -314,7 +314,7 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t.g = SimpleNamespace(engram_layers=(1,))
     t.engram = Engram()
     t.engram_rows = torch.empty(tokens, 6, dtype=torch.float16)
-    t.c = SimpleNamespace(gather=lambda x: x)
+    t.c = SimpleNamespace(gather_rank_major=lambda x: x[None])
     t._linear = lambda x, w: x
     hashes = torch.arange(tokens)[:, None, None].expand(tokens, 2, 24).contiguous()
     step = SimpleNamespace(valid=torch.arange(tokens) % 5 != 0)
@@ -323,7 +323,7 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t.engram_layer(ly, hidden, hashes, step.valid, shard)
     rows = torch.arange(shard.first, shard.first + shard.rows)
     assert seen["hidden"] == (shard.rows, 4, h)
-    assert torch.equal(seen["projected"][:, 0], rows.half())
+    assert torch.equal(seen["projected"][0, :, 0], rows.half())
     assert torch.equal(seen["valid"], step.valid[rows])
 
 
