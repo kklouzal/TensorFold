@@ -1688,6 +1688,11 @@ class App:
             answer_positions = [()]
             # the family's incremental frame reader: each round reads only what the last round's answer left open
             frames = family_calls.frames() if controls else None
+            if gemma:                            # Gemma's channel split and call hiding, read a round at a time
+                from tensorfold.server.gemma_values import GemmaCallHider, GemmaThinkingReader
+                gemma_split = GemmaThinkingReader(opened=prepared.thought_open, expect_thinking=thinking,
+                                                  allow_tool_calls=bool(tools))
+                gemma_hide = GemmaCallHider()
             native_starts = tuple(t for t in (self.tok.token_to_id("<|channel>"), self.tok.token_to_id("<|think|>"))
                                   if t is not None) if gemma else ()
             grammar_state = [None]  # request-owned boundary, independent of producer/rank matcher copies
@@ -1716,7 +1721,6 @@ class App:
                 # (streaming: ``stream.text`` only grows, so stops are looked for in its new characters)
                 raw = stops.visible(raw, partial=not finished, extends=not finished) if stops.strings else raw
                 if gemma and split_reasoning:
-                    from tensorfold.server.gemma_values import split_gemma_thinking
                     boundary = grammar_state[0]
                     call_start = None
                     if (tools and boundary is not None and boundary.answer_offset is not None
@@ -1729,9 +1733,7 @@ class App:
                             skip_special_tokens=False))
                         if call_start > len(raw):
                             call_start = None  # a user stop cut precedes that intent
-                    reasoning, answer = split_gemma_thinking(raw, finished=finished,
-                        opened=prepared.thought_open, expect_thinking=thinking,
-                        allow_tool_calls=bool(tools), answer_start=call_start)
+                    reasoning, answer = gemma_split(raw, finished=finished, answer_start=call_start)
                 elif grammar_state[0] is not None:
                     from tensorfold.token_metadata import decode_presentation
                     toks = out[lazy_base[0]:] if lazy_base[0] else out
@@ -1787,9 +1789,7 @@ class App:
                 if strict is not None:
                     answer = strict.content(answer, finished=finished)
                 elif tools and gemma and prepared.grammar is None:
-                    from tensorfold.server.gemma_values import hide_gemma_calls
-
-                    answer = hide_gemma_calls(answer, finished=finished)
+                    answer = gemma_hide(answer, finished=finished)
                 elif tools and prepared.grammar is None:
                     answer = (family_calls.hide(answer, finished=finished, positions=answer_positions[0], frames=frames)
                               if controls else

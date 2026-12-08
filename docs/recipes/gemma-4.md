@@ -118,7 +118,7 @@ previous turn of the conversation, a shared system block, an edited later messag
 reports the reused tokens as `usage.prompt_tokens_details.cached_tokens`. States are kept at prefill chunk
 boundaries (multiples of `--prefill-rows`, default 1,024) at or before the template's message starts and the prompt end, plus each prompt's exact end for
 exact repeats, so a resumed request computes exactly the chunks a cold prefill would and replies identically.
-A thinking-budget or required-call continuation of one request (its prompt holds the reply so far) resumes the request's kept prefix but keeps no state of its own. The prompt is hashed, and its message starts found, on the HTTP thread before it queues; kept states hold their token ids as compact arrays, not lists. A chat that follows its own `/v1/tokenize` reuses the counted token ids (`/stats` `prompt_reuse`).
+A thinking-budget or required-call continuation of one request (its prompt holds the reply so far) resumes the request's kept prefix but keeps no state of its own. The prompt is hashed, and its message starts found, on the HTTP thread before it queues; kept states hold their token ids as compact arrays, not lists. A chat that follows its own `/v1/tokenize` reuses the counted token ids (`/stats` `prompt_reuse`). A streamed reply's reasoning/answer split and call hiding read only each round's new text unless it holds a `<`.
 Kept conversations live in extra slots (sized at startup so their rings take 1/16 of the free device memory: 26 at
 `--parallel 8`, at least `max(8, --parallel)`) and in the KV budget; the least valuable idle ones are
 evicted when a request needs room. A pinned host-RAM tier (on by default: 64 GiB across the eight ranks, at most a quarter of MemAvailable;

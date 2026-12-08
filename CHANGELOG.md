@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 streamed replies split reasoning from the answer, and hide calls, in time proportional to the new
+  text.** A round whose new text holds no `<` after a settled read appends it (as DeepSeek V4.1 reads its calls);
+  other rounds read the whole reply as before. Every round's reasoning, content and calls are identical
+  (checked against the whole-text split over 10,000 generated token-by-token streams). For a synthetic
+  20,000-token reply with code and quotes (CPU), the HTTP thread spends 0.6 s instead of 34 s with thinking on,
+  and 0.8 s instead of 51 s with thinking off.
 - **Gemma 4 on eight V100s ports DeepSeek V4.1's serving fixes; prompts, prefix keys and replies are unchanged.**
   A chat that follows its own `/v1/tokenize` reuses the counted ids: this now holds for every Jinja chat template
   that reads neither the clock nor Jinja's randomness, not only DeepSeek V4.1's encoder. The reuse key now keeps

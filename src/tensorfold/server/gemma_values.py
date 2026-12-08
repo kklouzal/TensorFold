@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 from tensorfold.server.text import _partial_tag
-from tensorfold.markup_lex import GEMMA_STRING, CALL_MARKS, markup_regions
+from tensorfold.markup_lex import GEMMA_STRING, CALL_MARKS, markup_regions, partial_call_suffix
 
 GEMMA_OPEN, GEMMA_CLOSE = "<|tool_call>", "<tool_call|>"
 GEMMA_KEY = re.compile(r"[A-Za-z_][\w.-]*")
@@ -93,6 +93,31 @@ def gemma_json(text: str) -> str:
 
 def hide_gemma_calls(text: str, *, finished: bool) -> str:
     """Hide only lexical native calls, never quoted examples or opaque strings."""
+    return _hide_gemma_calls(text, finished)[0]
+
+
+class GemmaCallHider:
+    """``hide_gemma_calls`` of one streamed answer, read a round at a time as ``GemmaThinkingReader`` reads the
+    reply: an answer extending the last by text without ``<``, after a settled read, appends it; any other round
+    reads the whole answer. Equal to ``hide_gemma_calls`` on every round (tests/test_gemma_thinking_reader.py)."""
+
+    def __init__(self) -> None:
+        self._text, self._shown, self._settled = "", "", False
+
+    def __call__(self, text: str, *, finished: bool) -> str:
+        last = self._text
+        if (self._settled and not finished and len(text) >= len(last) and text.startswith(last)
+                and text.find('<', len(last)) < 0):
+            shown = self._shown + text[len(last):]
+        else:
+            shown, self._settled = _hide_gemma_calls(text, finished)
+        self._text, self._shown = text, shown
+        return shown
+
+
+def _hide_gemma_calls(text, finished):
+    """``hide_gemma_calls``, and whether an extension of ``text`` without ``<`` is shown appended to it (no
+    unfinished call or possible marker at the end, ``_settled``; no tail hidden as a call's trailing space)."""
     parts, at = [], 0
     for region in markup_regions(text, finished=finished):
         if region.kind == 'call' and region.opener == GEMMA_OPEN:
@@ -101,14 +126,15 @@ def hide_gemma_calls(text: str, *, finished: bool) -> str:
     tail = text[at:]
     protected = markup_regions(tail)
     quoted_tail = bool(protected and protected[-1].end == len(tail) and protected[-1].kind != 'call')
+    trailing = bool(at) and GEMMA_CLOSE.startswith(tail.lstrip())     # a call's trailing space: hidden
     if not finished and not quoted_tail:
-        if at and GEMMA_CLOSE.startswith(tail.lstrip()):
+        if trailing:
             tail = ''
         else:
             held = max(_partial_tag(tail, GEMMA_OPEN), _partial_tag(tail, GEMMA_CLOSE))
             tail = tail[:len(tail) - held]
     parts.append(tail)
-    return ''.join(parts)
+    return ''.join(parts), not finished and not trailing and _settled(text)
 
 
 def prompt_opens_thought(prompt: str) -> bool:
@@ -225,6 +251,69 @@ def split_gemma_thinking(text: str, *, finished: bool, opened: bool = False,
     headers are withheld rather than published then retracted during streaming.
     ``reasoning_only`` is a caller-proved phase, not an invented prompt opener.
     """
+    return _split_gemma(text, finished, opened, expect_thinking, reasoning_only, allow_tool_calls, answer_start)[:2]
+
+
+# Every marker, tag and call opener the lexer, the split and the control cleanup read starts with ``<`` and one of
+# these (``<|channel>``, ``</think>``, ``<｜DSML｜...``, ``<tool_call>``, ``<parameter=``, a ``<name:tool_call>``
+# namespace ...), and is shorter than ``_MARKER_SPAN`` unless it is a namespace opener. A tail from the last ``<``
+# without ``>`` that starts so and is not longer may still become one.
+_MARKER_START = re.compile(r'<(?:[|/｜A-Za-z_]|$)')
+_MARKER_SPAN = 64
+
+
+def _settled(text: str, *, calls: bool = True) -> bool:
+    """Whether every decision the Gemma split (``_split_gemma``) or its presentation (``_safe_join``,
+    ``_clean_controls``) made from ``text`` holds for ``text`` + any extension without ``<``: every marker, tag and
+    call opener starts with ``<`` (so the extension holds none), and no other lexical span can change how a marker
+    in ``text`` is read (only a call payload keeps marker bytes literal). Not when an unfinished call region ends
+    it (its payload reads every later character; ``calls`` False: the caller checked), a possible marker or opener
+    prefix ends it, or a control marker ends it (its removal reads the character after it)."""
+    if calls:
+        regions = markup_regions(text)
+        if regions and regions[-1].kind == 'call' and not regions[-1].complete:
+            return False
+    start = text.rfind('<')
+    if start >= 0:
+        tail = text[start:]
+        if ('>' not in tail and _MARKER_START.match(tail)
+                and (len(tail) <= _MARKER_SPAN or partial_call_suffix(tail) == len(tail))):
+            return False
+    return not text.endswith(_CONTROL)
+
+
+class GemmaThinkingReader:
+    """``split_gemma_thinking`` of one streamed reply, read a round at a time. A round whose text extends the last
+    round's by text without ``<`` (no marker, tag or call opener starts there), after a read whose every decision
+    such an extension cannot change (``_settled``: the text and the side its end went to), appends them
+    to that side (reasoning, answer, or the undecided prefix neither shows yet): O(new text) instead of a lexical
+    pass over the whole reply. Any other round (a ``<``, a finished reply, a caller-proved
+    ``answer_start``, a text that does not extend the last) reads the whole text. Equal to ``split_gemma_thinking``
+    on every round (tests/test_gemma_thinking_reader.py)."""
+
+    def __init__(self, *, opened: bool = False, expect_thinking: bool = False, allow_tool_calls: bool = True):
+        self._options = opened, expect_thinking, False, allow_tool_calls
+        self._text, self._parts, self._side = "", ("", ""), None
+
+    def __call__(self, text: str, *, finished: bool, answer_start: int | None = None) -> tuple[str, str]:
+        side, last = self._side, self._text
+        if (side is not None and not finished and answer_start is None and len(text) >= len(last)
+                and text.startswith(last) and text.find('<', len(last)) < 0):
+            reasoning, answer = self._parts
+            if side == 'reason':
+                reasoning += text[len(last):]
+            elif side == 'answer':
+                answer += text[len(last):]
+        else:
+            reasoning, answer, self._side = _split_gemma(text, finished, *self._options, answer_start)
+        self._text, self._parts = text, (reasoning, answer)
+        return reasoning, answer
+
+
+def _split_gemma(text, finished, opened, expect_thinking, reasoning_only, allow_tool_calls, answer_start):
+    """``split_gemma_thinking``'s (reasoning, answer), and the side (``'reason'``, ``'answer'``, ``'pending'``) an
+    extension of ``text`` without ``<`` would go to with every earlier decision unchanged, or None when such an
+    extension could change one (``GemmaThinkingReader``)."""
     if answer_start is not None and (type(answer_start) is not int or not 0 <= answer_start <= len(text)):
         raise ValueError('Gemma answer_start must be a character offset within the current literal text')
     if answer_start is not None and (not allow_tool_calls or reasoning_only):
@@ -284,10 +373,14 @@ def split_gemma_thinking(text: str, *, finished: bool, opened: bool = False,
             actual = re.match(r'<function=[^>\s]+>', body, re.IGNORECASE) is not None
         return (region.start, region.end) if actual else None
 
+    open_call = False                   # an unfinished call region: its payload reads every later character
+
     def scan(start):
+        nonlocal open_call
         regions = [replace(region, start=region.start + start, end=region.end + start,
                            payload_start=region.payload_start + start, payload_end=region.payload_end + start)
                    for region in markup_regions(text[start:], finished=finished)]
+        open_call = open_call or bool(regions and regions[-1].kind == 'call' and not regions[-1].complete)
         # Channel tokens are structural even in ordinary Markdown/JSON quotes.
         # Only genuine tool-frame quoted data keeps these bytes literal.
         protected = []
@@ -483,12 +576,21 @@ def split_gemma_thinking(text: str, *, finished: bool, opened: bool = False,
             held = max(_partial_tag(joined, '<|channel>'), _partial_tag(joined, THOUGHT_CLOSE))
             end = parts[-1][2]
             if held and not any(left <= end - held < right for left, right in protected):
-                joined = joined[:-held]
-        return _clean_controls(joined, finished=finished)
+                return _clean_controls(joined[:-held], finished=finished), joined
+        return _clean_controls(joined, finished=finished), joined
 
-    r = presentation(reason)
-    a = '' if reasoning_only else presentation(answer)
-    return r, a
+    r, r_joined = presentation(reason)
+    a, a_joined = ('', '') if reasoning_only else presentation(answer)
+    side = None
+    if not finished and answer_start is None and not open_call and at == len(text):
+        last = max((parts[-1][2] for parts in (reason, answer, pending) if parts), default=-1)
+        if last == len(text) and _settled(text, calls=False):
+            side = 'reason' if reasoning_only or mode == 'reason' else 'pending' if unframed else 'answer'
+            if side != 'pending':
+                shown, joined = (r, r_joined) if side == 'reason' else (a, a_joined)
+                if not (_settled(joined) and _settled(shown)):
+                    side = None
+    return r, a, side
 
 
 class GemmaJSONStream:
