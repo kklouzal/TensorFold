@@ -6,7 +6,6 @@ the current stream through completion and capture/replay retirement. There is
 no state cache, hidden allocation during execution, or cross-stream handoff.
 """
 from dataclasses import dataclass
-import hashlib
 from pathlib import Path
 
 MAX_ROWS = 65535  # The preprocessing/output kernels use CUDA grid dimension y.
@@ -231,9 +230,8 @@ class Prepared:
 def prepare(device, *, batch=False):
     """Resolve this private native component before caller admission/capture."""
     import torch
-    from tensorfold.cuda import build
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     if type(batch) is not bool:
         raise ValueError('value8 batch preparation mode must be explicit boolean')
@@ -246,11 +244,8 @@ def prepare(device, *, batch=False):
         here = Path(__file__).parent
         sources = [here / "gdn_value8.cpp", here / "gdn_value8.cu"]
         headers = [here.parent / "kernels/tensor_contracts.cuh"]
-        digest = hashlib.sha256()
-        update_source_digest(digest, [*sources, *headers])
-        staged = stage_sources(sources, headers=headers, source_root=here.parent)
-        module = build.load("tf_sm70_gdn_value8_" + digest.hexdigest()[:20], staged,
-                            need=(7, 0), extra_cflags=["-O3"], extra_cuda_cflags=["-O3", "--fmad=false"])
+        module = load_extension("tf_sm70_gdn_value8_", sources, headers, seed=b"",
+                                cuda_flags=["-O3", "--fmad=false"], source_root=here.parent)
         module.prepare()
         if batch:
             module.prepare_batch()

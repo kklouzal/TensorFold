@@ -20,7 +20,6 @@ Graph-capturable without host synchronization.
 """
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 import torch
@@ -32,22 +31,17 @@ CURRENT_WINDOW_MAX = 8192
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
-
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 sparse attention requires a Volta-enabled PyTorch build and SM70 device")
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     here = Path(__file__).parent
     sources = [here / "ds41_sparse_attention.cpp", here / "ds41_sparse_attention.cu"]
     headers = [here / name for name in (
         "ds41_sparse_attention_launch.h", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     flags = ["-O3", "--fmad=false"]
-    identity = hashlib.sha256(repr(flags).encode())
-    update_source_digest(identity, (*sources, *headers))
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_ds41_sparse_attention_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cflags=["-O3"], extra_cuda_cflags=flags)
+    return load_extension("tf_ds41_sparse_attention_", sources, headers, seed=repr(flags).encode(),
+                          cuda_flags=flags)
 
 
 def prepare():

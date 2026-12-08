@@ -7,7 +7,6 @@ loop) for anything outside the validated geometry.
 """
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 import torch
@@ -17,19 +16,16 @@ CUDA_FLAGS = ("-O3", "--fmad=false")
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     prepared = _native()  # The selected SM70/toolkit/ABI admission and identity, as gdn_native.
     root = Path(__file__).parent
     sources = [root / "gdn_replay_many.cu"]
     headers = [root.parent / "kernels/gdn_recurrence.cuh", root / "gdn_common.cuh"]
-    digest = hashlib.sha256(prepared.__name__.encode() + repr(CUDA_FLAGS).encode())
-    update_source_digest(digest, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers, source_root=root.parent)
-    return build.load("tf_sm70_gdn_replay_many_" + digest.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])
+    return load_extension("tf_sm70_gdn_replay_many_", sources, headers,
+                          seed=prepared.__name__.encode() + repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS,
+                          source_root=root.parent)
 
 
 def _table(state, rows):

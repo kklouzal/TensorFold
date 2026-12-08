@@ -1,24 +1,18 @@
 """Private exact SM70 greedy packet epilogue, with no tensor allocation."""
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "greedy_bindings.cpp", root / "greedy.cu"]
     header = root.parent / "kernels/tensor_contracts.cuh"
     flags = ["-O3", "--fmad=false"]
-    identity = hashlib.sha256(prepared.__name__.encode())
-    identity.update(repr(flags).encode())
-    update_source_digest(identity, [*sources, header])
-    staged = stage_sources(sources, headers=[header], source_root=root.parent)
-    return build.load("tf_sm70_greedy_"+identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=flags, extra_cflags=["-O3"])
+    return load_extension("tf_sm70_greedy_", sources, [header], seed=prepared.__name__.encode() + repr(flags).encode(),
+                          cuda_flags=flags, source_root=root.parent)

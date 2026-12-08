@@ -16,7 +16,6 @@ A failed retirement is terminal; abandoned native resources are retained with
 a diagnostic. Initial operand references are released after positive warmup.
 """
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 import threading
 import weakref
@@ -29,10 +28,9 @@ from .prefill_dense import _plain
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     headers = selected_headers()
     if headers is None:
@@ -40,13 +38,9 @@ def extension():
     root = Path(__file__).parent
     sources = [root / 'dense_backends.cpp', root / 'dense_backends.cu']
     included = [root / 'dense_backends.cuh', root / 'prefill_dense_contracts.cuh']
-    identity = hashlib.sha256(_native().__name__.encode())
-    identity.update(headers.headers_sha256.encode())
-    update_source_digest(identity, [*sources, *included])
-    return build.load('tf_sm70_dense_' + identity.hexdigest()[:20],
-                      stage_sources(sources, headers=included), need=(7, 0),
-                      extra_cflags=['-O3'], extra_cuda_cflags=['-O3'],
-                      extra_ldflags=['-lcublas', '-lcublasLt'])
+    return load_extension('tf_sm70_dense_', sources, included,
+                          seed=_native().__name__.encode() + headers.headers_sha256.encode(),
+                          cuda_flags=['-O3'], ldflags=['-lcublas', '-lcublasLt'])
 
 
 class Context:

@@ -1,7 +1,6 @@
 """Native FP16 chain/replay for the existing Flash Next State/GDNScratch ABI."""
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 SPLIT_MIN_ROWS = 64  # prompt-chunk sized GDN chains; see chain()
@@ -9,19 +8,16 @@ SPLIT_MIN_ROWS = 64  # prompt-chunk sized GDN chains; see chain()
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     prepared = _native()  # Retain the selected SM70/toolkit/ABI admission and identity.
     root = Path(__file__).parent
     sources = [root / "gdn_bindings.cpp", root / "gdn.cu", root / "gdn_prefill_split.cu"]
-    identity = hashlib.sha256(prepared.__name__.encode())
-    headers = [root.parent / "kernels/gdn_recurrence.cuh", root.parent / "kernels/tensor_contracts.cuh", root / "gdn_common.cuh"]
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers, source_root=root.parent)
-    return build.load("tf_sm70_gdn_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])
+    headers = [root.parent / "kernels/gdn_recurrence.cuh", root.parent / "kernels/tensor_contracts.cuh",
+               root / "gdn_common.cuh"]
+    return load_extension("tf_sm70_gdn_", sources, headers, seed=prepared.__name__.encode(),
+                          cuda_flags=["-O3", "--fmad=false"], source_root=root.parent)
 
 
 def chain(p, conv, weight, initial, decay_parameter, bias, norm, eps, rows, scratch, final, output, sums,

@@ -13,7 +13,6 @@ graph-capturable once the extension is built (``prepare`` before capture). The c
 current-stream completion.
 """
 
-import hashlib
 from functools import cache, lru_cache
 from pathlib import Path
 
@@ -41,20 +40,14 @@ CUDA_FLAGS = ("-O3", "--fmad=false")
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
-
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("the DeepSeek-V4.1 gate projection requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_gate.cpp", here / "ds41_gate.cu"]
     headers = [here / "ds41_gate_launch.h"]
-    identity = hashlib.sha256(repr(CUDA_FLAGS).encode())
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_ds41_gate_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cflags=["-O3"], extra_cuda_cflags=list(CUDA_FLAGS))
+    return load_extension("tf_ds41_gate_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
 def prepare():

@@ -7,7 +7,6 @@ caller contents and MUST NOT be consumed. One immutable CTA owns every written
 expert, even with repeated picks across rows. No counts/readback/allocator.
 """
 from dataclasses import dataclass
-import hashlib
 from pathlib import Path
 
 from .onecat_moe_gu import FORMATS
@@ -95,9 +94,8 @@ class Prepared:
 
 def prepare(device):
     import torch
-    from tensorfold.cuda import build
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     device = torch.device(device)
     if device.type != 'cuda' or device.index is None:
@@ -111,10 +109,6 @@ def prepare(device):
         here = Path(__file__).parent
         sources = [here/'onecat_gpu_packing.cpp', here/'onecat_gpu_packing.cu']
         headers = [here/'gguf_decode_tables.cuh']
-        digest = hashlib.sha256()
-        update_source_digest(digest, (*sources, *headers))
-        staged = stage_sources(sources, headers=headers)
-        module = build.load('tf_onecat_pack_'+digest.hexdigest()[:20], staged, need=(7, 0),
-                            extra_cflags=['-O3'], extra_cuda_cflags=['-O3', '--fmad=false'])
+        module = load_extension('tf_onecat_pack_', sources, headers, seed=b'', cuda_flags=['-O3', '--fmad=false'])
         module.prepare()
     return Prepared(module, device)

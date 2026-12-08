@@ -7,7 +7,6 @@ row, independent of the call's row count. Capturable: no workspace beyond the ca
 """
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 import torch
@@ -24,19 +23,15 @@ CUDA_FLAGS = ("-O3", "--fmad=false")
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     prepared = _native()  # The selected SM70/toolkit/ABI admission and identity, as gdn_native.
     root = Path(__file__).parent
     sources = [root / "shared_ffn_bindings.cpp", root / "shared_ffn.cu"]
     header = root.parent / "kernels/tensor_contracts.cuh"
-    digest = hashlib.sha256(prepared.__name__.encode() + repr(CUDA_FLAGS).encode())
-    update_source_digest(digest, [*sources, header])
-    staged = stage_sources(sources, headers=[header])
-    return build.load("tf_sm70_shared_ffn_" + digest.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])
+    return load_extension("tf_sm70_shared_ffn_", sources, [header],
+                          seed=prepared.__name__.encode() + repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
 def selected(x, gate, up, down):

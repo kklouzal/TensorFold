@@ -22,7 +22,6 @@ descriptor-addressed tensor through stream completion, as for the RN family.
 """
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 from .paged_attention_descriptor import ABI_VERSION, SCHEMA_ID, WORDS
@@ -33,20 +32,16 @@ CUDA_FLAGS = ("-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-s
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "prompt_attention_bindings.cpp", root / "prompt_attention.cu"]
     headers = [root / "paged_attention_host.cuh", root / "paged_attention_descriptor.cuh", root / "paged_attention_device.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]
-    digest = hashlib.sha256(prepared.__name__.encode())
-    update_source_digest(digest, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers, source_root=root.parent)
-    module = build.load("tf_sm70_prompt_attention_" + digest.hexdigest()[:20], staged, need=(7, 0),
-                        extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])
+    module = load_extension("tf_sm70_prompt_attention_", sources, headers, seed=prepared.__name__.encode(),
+                            cuda_flags=CUDA_FLAGS, source_root=root.parent)
     if (getattr(module, "descriptor_abi", None), getattr(module, "descriptor_words", None),
             getattr(module, "descriptor_schema_id", None), getattr(module, "family", None)) != (
                 ABI_VERSION, WORDS, SCHEMA_ID, FAMILY):

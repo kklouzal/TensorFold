@@ -25,7 +25,6 @@ requires model quality/resource/performance qualification.
 """
 
 from dataclasses import dataclass
-import hashlib
 from pathlib import Path
 
 PIN = "1b57260a834d40faa32bfc6ac18f050414a8f042"
@@ -139,9 +138,8 @@ class Prepared:
 
 def prepare(device):
     import torch
-    from tensorfold.cuda import build
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     device = torch.device(device)
     if device.type != "cuda" or device.index is None:
@@ -155,15 +153,6 @@ def prepare(device):
         root = Path(__file__).parent
         sources = [root / "onecat_moe_down.cpp", root / "onecat_moe_down.cu"]
         headers = [root.parent / "kernels/tensor_contracts.cuh", root / "gguf_decode_tables.cuh"]
-        identity = hashlib.sha256()
-        update_source_digest(identity, [*sources, *headers])
-        staged = stage_sources(sources, headers=headers)
-        module = build.load(
-            "tf_onecat_down_" + identity.hexdigest()[:20],
-            staged,
-            need=(7, 0),
-            extra_cflags=["-O3"],
-            extra_cuda_cflags=["-O3", "--fmad=false"],
-        )
+        module = load_extension("tf_onecat_down_", sources, headers, seed=b"", cuda_flags=["-O3", "--fmad=false"])
         module.prepare()
     return Prepared(module, device)

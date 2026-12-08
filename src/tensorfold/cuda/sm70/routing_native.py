@@ -1,6 +1,5 @@
 """Stable SM70 expert routing with the pinned Torch softmax and FP16 boundaries."""
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 # Selected by default: the native serial logits are bitwise the per-row FP32 GEMV reference at 1..256
@@ -33,19 +32,15 @@ def logits(x, weight, out):
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "routing_bindings.cpp", root / "routing.cu"]
     header = root.parent / "kernels/tensor_contracts.cuh"
-    identity = hashlib.sha256(prepared.__name__.encode())
-    update_source_digest(identity, [*sources, header])
-    staged = stage_sources(sources, headers=[header])
-    return build.load("tf_sm70_routing_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])
+    return load_extension("tf_sm70_routing_", sources, [header], seed=prepared.__name__.encode(),
+                          cuda_flags=["-O3", "--fmad=false"])
 
 
 def indices(logits, count):

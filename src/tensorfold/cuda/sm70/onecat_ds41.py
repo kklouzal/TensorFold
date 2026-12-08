@@ -18,7 +18,6 @@ The caller retains operands until current-stream completion.
 """
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 import torch
@@ -32,8 +31,7 @@ HIDDEN, ROWS, TOP = 5120, 576, 6
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 dp4a operators require a Volta-enabled PyTorch build and SM70 device")
@@ -42,11 +40,7 @@ def extension():
     headers = [here / "onecat_ds41_launch.h", here / "onecat_ds41_dp4a.cuh", here / "onecat_ds41_codebooks.cuh"]
     # Upstream's compile options (torch's defaults, -O3; FMA contraction on).
     flags = ["-O3"]
-    identity = hashlib.sha256(repr(flags).encode())
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_onecat_ds41_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cflags=["-O3"], extra_cuda_cflags=flags)
+    return load_extension("tf_onecat_ds41_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
 
 def prepare():

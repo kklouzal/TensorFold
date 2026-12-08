@@ -11,7 +11,6 @@ is uncaptured and restricted to the preparing host thread/current CUDA stream.
 No vendor-unconditional gamma/error certificate or model qualification is implied.
 """
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 import threading
 
@@ -22,19 +21,15 @@ from tensorfold.cleanup import raise_failures
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / 'prefill_dense.cpp', root / 'prefill_dense.cu']
     header = root / 'prefill_dense_contracts.cuh'
-    identity = hashlib.sha256(prepared.__name__.encode())
-    update_source_digest(identity, [*sources, header])
-    staged = stage_sources(sources, headers=[header])
-    return build.load('tf_sm70_prefill_dense_' + identity.hexdigest()[:20], staged, need=(7, 0),
-        extra_cuda_cflags=['-O3', '--fmad=false'], extra_cflags=['-O3'], extra_ldflags=['-lcublas'])
+    return load_extension('tf_sm70_prefill_dense_', sources, [header], seed=prepared.__name__.encode(),
+                          cuda_flags=['-O3', '--fmad=false'], ldflags=['-lcublas'])
 
 
 def _plain(tensor):

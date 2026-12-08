@@ -21,9 +21,8 @@ WORKSPACE_BYTES = HALF_OFFSET + TILE * DIM * 2
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources
+    from .source_cache import load_extension
     from .rotorquant_q4_tables import verify
 
     verify()
@@ -32,12 +31,8 @@ def extension():
     sources = [root / "reference_owner_tiles_bindings.cpp", root / "reference_owner_tiles.cu"]
     headers = [root / n for n in ("packed_kv_decode.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     headers.append(root.parent / "kernels/tensor_contracts.cuh")
-    digest = hashlib.sha256(prepared.__name__.encode())
-    for p in [*sources, *headers]:
-        digest.update(p.name.encode() + b"\0" + p.read_bytes())
-    staged = stage_sources(sources, headers=headers, source_root=root.parent)
-    return build.load("tf_sm70_reference_tiles_" + digest.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=["-O3", "--fmad=false", "--ftz=false"], extra_cflags=["-O3"])
+    return load_extension("tf_sm70_reference_tiles_", sources, headers, seed=prepared.__name__.encode(),
+                          cuda_flags=["-O3", "--fmad=false", "--ftz=false"], source_root=root.parent)
 
 
 def preparation_identity():

@@ -9,7 +9,6 @@ graph-capturable once the extension is built (``prepare`` before capture). The c
 current-stream completion.
 """
 
-import hashlib
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,20 +21,15 @@ LOAD_SCALAR, LOAD_STAGED = 0, 1
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
-
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("the DeepSeek-V4.1 prompt H64 chains require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_rotor_rope.cpp", here / "ds41_rotor_rope.cu"]
     headers = [here / "ds41_rotor_rope.cuh", here / "ds41_rotor_rope_launch.h"]
-    identity = hashlib.sha256(repr(CUDA_FLAGS).encode())
-    update_source_digest(identity, (*sources, *headers))
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_ds41_rotor_rope_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cflags=["-O3"], extra_cuda_cflags=list(CUDA_FLAGS))
+    return load_extension("tf_ds41_rotor_rope_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
+                          cuda_flags=CUDA_FLAGS)
 
 
 def prepare():
