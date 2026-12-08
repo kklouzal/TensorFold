@@ -11,7 +11,7 @@ import threading
 from typing import Any, Callable, Iterator
 import weakref
 
-from tensorfold.cleanup import finish, raise_failures, rollback
+from tensorfold.cleanup import chain_state, finish, raise_failures, restore_chain, rollback
 from tensorfold.server.errors import CapacityError
 
 
@@ -250,8 +250,7 @@ class RequestLimit:
                 yield
         except BaseException as error:
             primary = error
-            prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                     BaseException.__suppress_context__.__get__(error))
+            prior = chain_state(error)
             raise
         finally:
             try:
@@ -266,16 +265,12 @@ class RequestLimit:
                     self._retire(owner)
             except BaseException as cleanup:
                 if primary is not None:
-                    BaseException.__cause__.__set__(primary, prior[0])
-                    BaseException.__context__.__set__(primary, prior[1])
-                    BaseException.__suppress_context__.__set__(primary, prior[2])
+                    restore_chain(primary, prior)
                     raise_failures(primary, [cleanup])
                 raise
             else:
                 if primary is not None:
-                    BaseException.__cause__.__set__(primary, prior[0])
-                    BaseException.__context__.__set__(primary, prior[1])
-                    BaseException.__suppress_context__.__set__(primary, prior[2])
+                    restore_chain(primary, prior)
 
     @contextmanager
     def inherited_request(self):
@@ -356,8 +351,7 @@ class RequestLimit:
         except BaseException as primary:
             if owner is None:
                 raise
-            prior = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-                     BaseException.__suppress_context__.__get__(primary))
+            prior = chain_state(primary)
             try:
                 # No queue has been published yet: registration is reversible.
                 with self._lock:
@@ -366,13 +360,9 @@ class RequestLimit:
                     self._retire(owner)
             except BaseException as cleanup:
                 self._closed.set()
-                BaseException.__cause__.__set__(primary, prior[0])
-                BaseException.__context__.__set__(primary, prior[1])
-                BaseException.__suppress_context__.__set__(primary, prior[2])
+                restore_chain(primary, prior)
                 raise_failures(primary, [cleanup])
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            restore_chain(primary, prior)
             raise
 
     def release(self, worker: Any) -> None:

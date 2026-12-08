@@ -16,7 +16,7 @@ import threading
 from typing import Iterator
 
 from .expert_rank import BLOCKED, calibrate, partition, scan
-from tensorfold.cleanup import raise_failures
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 
 import numpy as np
 import torch
@@ -500,8 +500,7 @@ class HostExpertCache:
                 yield layer.views, mapping
             except BaseException as error:
                 primary = error
-                prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                         BaseException.__suppress_context__.__get__(error))
+                prior = chain_state(error)
                 raise
             finally:
                 try:
@@ -509,16 +508,12 @@ class HostExpertCache:
                 except BaseException as error:
                     self._failure = "expert last-use event publication failed"
                     if primary is not None:
-                        BaseException.__cause__.__set__(primary, prior[0])
-                        BaseException.__context__.__set__(primary, prior[1])
-                        BaseException.__suppress_context__.__set__(primary, prior[2])
+                        restore_chain(primary, prior)
                         raise_failures(primary, [error])
                     raise
                 else:
                     if primary is not None:
-                        BaseException.__cause__.__set__(primary, prior[0])
-                        BaseException.__context__.__set__(primary, prior[1])
-                        BaseException.__suppress_context__.__set__(primary, prior[2])
+                        restore_chain(primary, prior)
                 finally:
                     self._last_stream = stream
                     self._active = False

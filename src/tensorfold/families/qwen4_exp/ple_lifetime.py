@@ -7,7 +7,7 @@ explicit retry; no mapped/pinned authority can retire before quiescence.
 """
 from __future__ import annotations
 
-from tensorfold.cleanup import raise_failures
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 
 
 def _note(primary, message):
@@ -46,21 +46,16 @@ class PLETables:
                 raise ValueError("the PLE table owner is closed")
             self.tables.append(table)
         except BaseException as primary:
-            prior = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-                     BaseException.__suppress_context__.__get__(primary))
+            prior = chain_state(primary)
             try:
                 table.close()
                 if self.tables and self.tables[-1] is table:
                     self.tables.pop()
                 self.unpublished = None
             except BaseException as cleanup:
-                BaseException.__cause__.__set__(primary, prior[0])
-                BaseException.__context__.__set__(primary, prior[1])
-                BaseException.__suppress_context__.__set__(primary, prior[2])
+                restore_chain(primary, prior)
                 raise_failures(primary, [cleanup])
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            restore_chain(primary, prior)
             raise
         self.unpublished = None
         return table
@@ -81,8 +76,7 @@ class PLETables:
         def record(error):
             nonlocal prior
             if not errors:
-                prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                         BaseException.__suppress_context__.__get__(error))
+                prior = chain_state(error)
             errors.append(error)
 
         for future in self.reads:
@@ -126,7 +120,5 @@ class PLETables:
                     self.closed = True
         if errors:
             primary = errors[0]
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            restore_chain(primary, prior)
             raise_failures(primary, errors[1:])

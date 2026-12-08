@@ -16,7 +16,8 @@ CLEANUP = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(CLEANUP)
 tree = ast.parse(SOURCE.read_text())
 cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'ReadAhead')
-SCOPE = {'ThreadPoolExecutor': ThreadPoolExecutor, 'threading': threading, 'raise_failures': CLEANUP.raise_failures}
+SCOPE = {'ThreadPoolExecutor': ThreadPoolExecutor, 'threading': threading, 'raise_failures': CLEANUP.raise_failures,
+         'chain_state': CLEANUP.chain_state, 'restore_chain': CLEANUP.restore_chain}
 exec(compile(ast.Module(body=[cls], type_ignores=[]), str(SOURCE), 'exec'), SCOPE)
 ReadAhead = SCOPE['ReadAhead']
 

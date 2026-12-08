@@ -27,7 +27,7 @@ import torch
 import triton
 import triton.language as tl
 
-from tensorfold.cleanup import raise_failures
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 
 from tensorfold.cuda.expert_cache import HostExpertCache, _Policy
 from .cache_layout import ExpertSpec, plan
@@ -40,18 +40,6 @@ _DTYPE = {"I16": torch.int16, "I32": torch.int32, "U32": torch.int32, "F16": tor
 _READ_WINDOW = 16 << 20
 _READ_RUN = _READ_WINDOW - 3 * 4096
 _READ_EXPERTS = 64
-
-
-def _chain(error):
-    """Native cause/context/suppression, read without exception attribute hooks."""
-    return (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-            BaseException.__suppress_context__.__get__(error))
-
-
-def _restore_chain(error, chain):
-    BaseException.__cause__.__set__(error, chain[0])
-    BaseException.__context__.__set__(error, chain[1])
-    BaseException.__suppress_context__.__set__(error, chain[2])
 
 
 def _integer(value, name, minimum=1):
@@ -464,7 +452,7 @@ class Exl3HostExpertCache(HostExpertCache):
                 yield (layer.views, mapping)
             except BaseException as error:
                 primary = error
-                prior = _chain(error)
+                prior = chain_state(error)
                 raise
             finally:
                 try:
@@ -472,12 +460,12 @@ class Exl3HostExpertCache(HostExpertCache):
                 except BaseException as error:
                     self._failure = 'expert last-use event publication failed'
                     if primary is not None:
-                        _restore_chain(primary, prior)
+                        restore_chain(primary, prior)
                         raise_failures(primary, [error])
                     raise
                 else:
                     if primary is not None:
-                        _restore_chain(primary, prior)
+                        restore_chain(primary, prior)
                 finally:
                     self._last_stream, self._active = (stream, False)
 
@@ -591,7 +579,7 @@ def _finish_reads(ahead, queued, *, close=True):
     def record(error):
         nonlocal prior
         if not errors:
-            prior = _chain(error)
+            prior = chain_state(error)
         errors.append(error)
 
     for future in pending:
@@ -622,7 +610,7 @@ def _finish_reads(ahead, queued, *, close=True):
     queued.clear()
     queued.update(remaining)  # interrupted waits remain owned through final shutdown
     if errors:
-        _restore_chain(errors[0], prior)
+        restore_chain(errors[0], prior)
     return errors
 
 
@@ -656,13 +644,13 @@ class CompactReadSession:
             raise ValueError("EXL3 read session must borrow this checkpoint Pack")
 
     def __exit__(self, kind, primary, traceback):
-        prior = None if primary is None else _chain(primary)
+        prior = None if primary is None else chain_state(primary)
         try:
             self.close()
         except BaseException as cleanup:
             if primary is None:
                 raise
-            _restore_chain(primary, prior)
+            restore_chain(primary, prior)
             raise_failures(primary, [cleanup])
 
     def close(self):
@@ -678,7 +666,7 @@ class CompactReadSession:
         def record(error):
             nonlocal prior
             if not errors:
-                prior = _chain(error)
+                prior = chain_state(error)
             errors.append(error)
 
         try:
@@ -728,7 +716,7 @@ class CompactReadSession:
             record(RuntimeError("EXL3 reader shutdown or future status observation is incomplete"))
         if errors:
             primary = errors[0]
-            _restore_chain(primary, prior)
+            restore_chain(primary, prior)
             raise_failures(primary, errors)
 
 
@@ -836,7 +824,7 @@ def _joint_payloads(pk, metadata, reads=None):
             yield iterator
         except BaseException as error:
             primary = error
-            prior = _chain(primary)
+            prior = chain_state(primary)
             raise
         finally:
             errors = []
@@ -845,25 +833,25 @@ def _joint_payloads(pk, metadata, reads=None):
             except BaseException as error:
                 if primary is None:
                     primary = error
-                    prior = _chain(error)
+                    prior = chain_state(error)
                 errors.append(error)
             try:
                 for error in _finish_reads(session.ahead, session.queued, close=False):
                     if primary is None:
                         primary = error
-                        prior = _chain(error)
+                        prior = chain_state(error)
                     errors.append(error)
             except BaseException as error:
                 if primary is None:
                     primary = error
-                    prior = _chain(error)
+                    prior = chain_state(error)
                 errors.append(error)
             finally:
                 session.active = False
                 session.poisoned |= primary is not None or bool(errors)
             if errors:
                 if primary is not None:
-                    _restore_chain(primary, prior)
+                    restore_chain(primary, prior)
                 raise_failures(primary, errors)
 
 

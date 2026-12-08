@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import numpy as np
 
-from tensorfold.cleanup import raise_failures
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 
 def row_ids(ids, rows, *, copy=False):
     """Validate external row IDs before narrowing; copied asynchronous IDs are owned."""
@@ -128,17 +128,14 @@ class ReadAhead:
 
             def record(error, terminal):
                 if all(error is not row[0] for row in failures + cleanup_errors):
-                    prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                             BaseException.__suppress_context__.__get__(error))
+                    prior = chain_state(error)
                     row = (error, prior, terminal)
                     observed.append(row)
                     (failures if terminal else cleanup_errors).append(row)
 
             def restore():
                 for error, prior, _ in failures + cleanup_errors:
-                    BaseException.__cause__.__set__(error, prior[0])
-                    BaseException.__context__.__set__(error, prior[1])
-                    BaseException.__suppress_context__.__set__(error, prior[2])
+                    restore_chain(error, prior)
 
             joined = False
             try:
@@ -195,14 +192,11 @@ class ReadAhead:
             if errors:
                 raise_failures(errors[0], errors[1:])
         except BaseException as primary:
-            prior = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-                     BaseException.__suppress_context__.__get__(primary))
+            prior = chain_state(primary)
             secondary = []
             for error, roots, _ in observed:
                 if error is not primary:
-                    BaseException.__cause__.__set__(error, roots[0])
-                    BaseException.__context__.__set__(error, roots[1])
-                    BaseException.__suppress_context__.__set__(error, roots[2])
+                    restore_chain(error, roots)
                     secondary.append(error)
             try:
                 with self._condition:
@@ -215,11 +209,7 @@ class ReadAhead:
                         self._closing = False
                         self._condition.notify_all()
             except BaseException as cleanup:
-                BaseException.__cause__.__set__(primary, prior[0])
-                BaseException.__context__.__set__(primary, prior[1])
-                BaseException.__suppress_context__.__set__(primary, prior[2])
+                restore_chain(primary, prior)
                 raise_failures(primary, [*secondary, cleanup])
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            restore_chain(primary, prior)
             raise_failures(primary, secondary)

@@ -9,19 +9,12 @@ from __future__ import annotations
 
 import threading
 
-from tensorfold.cleanup import raise_failures
-
-
-def _failure_roots(error):
-    return (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-            BaseException.__suppress_context__.__get__(error))
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 
 
 def _raise_failures(primary, errors, prior):
     """Retire journals before reporting all concrete statuses and saved roots."""
-    BaseException.__cause__.__set__(primary, prior[0])
-    BaseException.__context__.__set__(primary, prior[1])
-    BaseException.__suppress_context__.__set__(primary, prior[2])
+    restore_chain(primary, prior)
     raise_failures(primary, errors)
 
 
@@ -178,7 +171,7 @@ class TableLifetime:
                 future.result()
         except BaseException as error:
             primary = error
-            prior, errors = _failure_roots(primary), []
+            prior, errors = chain_state(primary), []
             with self.condition:
                 self.broken = error
                 self.reads[journal] = (terminal, error)
@@ -241,7 +234,7 @@ class TableLifetime:
                 # Snapshot failed dispatch roots before a pool callback can
                 # rewrite them. Live terminal journals remain authoritative
                 # until the pool and every actual worker have retired.
-                retained = [(original, _failure_roots(original))
+                retained = [(original, chain_state(original))
                             for _, original in self.reads.values() if original is not None]
                 interrupted = None
                 while True:
@@ -268,12 +261,10 @@ class TableLifetime:
                                 # dispatch owner. Preserve fail-fast release
                                 # ordering and keep the journal for retry.
                                 _raise_failures(error, [item for item in terminal
-                                                       if isinstance(item, BaseException)], _failure_roots(error))
+                                                       if isinstance(item, BaseException)], chain_state(error))
                             errors.append(error)
                 for original, prior in retained:
-                    BaseException.__cause__.__set__(original, prior[0])
-                    BaseException.__context__.__set__(original, prior[1])
-                    BaseException.__suppress_context__.__set__(original, prior[2])
+                    restore_chain(original, prior)
                 self.reads.clear()
                 while True:
                     try:
@@ -301,9 +292,7 @@ class TableLifetime:
                     # captured roots now, before the next close can snapshot
                     # foreign cleanup's mutations as authoritative history.
                     for original, prior in retained:
-                        BaseException.__cause__.__set__(original, prior[0])
-                        BaseException.__context__.__set__(original, prior[1])
-                        BaseException.__suppress_context__.__set__(original, prior[2])
+                        restore_chain(original, prior)
                 if errors and error is not errors[0]:
                     # Descriptor release may fail after journal retirement.
                     # Keep the previously reported dispatch statuses together

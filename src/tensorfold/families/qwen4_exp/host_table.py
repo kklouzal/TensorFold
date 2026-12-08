@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tensorfold.cleanup import raise_failures, rollback
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain, rollback
 from tensorfold.families.qwen4_exp.ssd_table import SSDTable, _span
 from tensorfold.families.qwen4_exp.read_ahead import ReadAhead, row_ids
 from tensorfold.families.qwen4_exp.table_lifetime import PythonPool, TableLifetime, release_files
@@ -27,17 +27,6 @@ GATHER_THREADS = 16
 GATHER_SPLIT = 512
 
 
-def _failure_roots(primary):
-    return (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-            BaseException.__suppress_context__.__get__(primary))
-
-
-def _restore_failure_roots(primary, prior):
-    BaseException.__cause__.__set__(primary, prior[0])
-    BaseException.__context__.__set__(primary, prior[1])
-    BaseException.__suppress_context__.__set__(primary, prior[2])
-
-
 def _cleanup_failed(primary, cleanup, prior, message, *secondary):
     """Keep actual cleanup/annotation statuses and roots before foreign close."""
     errors = [cleanup, *secondary]
@@ -45,13 +34,13 @@ def _cleanup_failed(primary, cleanup, prior, message, *secondary):
         BaseException.add_note(primary, message)
     except BaseException as annotation:
         errors.append(annotation)
-    _restore_failure_roots(primary, prior)
+    restore_chain(primary, prior)
     raise_failures(primary, errors)
 
 
 def _retain_prefetch_lifetime(primary, cleanup, life) -> None:
     """Publish retry authority through BaseException's native instance dictionary."""
-    prior = _failure_roots(primary)
+    prior = chain_state(primary)
     for error in (primary, cleanup):
         try:
             dictionary = BaseException.__dict__["__dict__"].__get__(error)
@@ -85,14 +74,14 @@ def _retire_local_file(file, slot) -> None:
             if interrupted is None:
                 interrupted = error
     try:
-        prior = None if interrupted is None else _failure_roots(interrupted)
+        prior = None if interrupted is None else chain_state(interrupted)
         _release_unpublished_file(slot)
     except BaseException as cleanup:
         if interrupted is not None:
             _cleanup_failed(interrupted, cleanup, prior, "unpublished file close also failed; owner retained")
         raise
     if interrupted is not None:
-        _restore_failure_roots(interrupted, prior)
+        restore_chain(interrupted, prior)
         raise interrupted
 
 
@@ -212,12 +201,12 @@ class _MappedTable:
                 self._fds.append(fd)
             except BaseException as primary:
                 if file is not None:
-                    prior = _failure_roots(primary)
+                    prior = chain_state(primary)
                     try:
                         _retire_local_file(file, self._unpublished_file)
                     except BaseException as cleanup:
                         _cleanup_failed(primary, cleanup, prior, "unpublished mapped file close failed; owner retained")
-                    _restore_failure_roots(primary, prior)
+                    restore_chain(primary, prior)
                 raise
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise ValueError(f"{path.name}: the n-gram checkpoint must be a regular file")
@@ -272,7 +261,7 @@ class _MappedTable:
                     _unlock_pins(self._pins)
                     return False
         except BaseException as primary:
-            prior = _failure_roots(primary)
+            prior = chain_state(primary)
             try:
                 _unlock_pins(self._pins)
             except BaseException as cleanup:
@@ -283,7 +272,7 @@ class _MappedTable:
                 except BaseException as publication:
                     statuses.append(publication)
                 _cleanup_failed(primary, cleanup, prior, "mapped table pin rollback also failed; pins retained", *statuses)
-            _restore_failure_roots(primary, prior)
+            restore_chain(primary, prior)
             raise
         return True
 
@@ -588,12 +577,12 @@ def open_table(model_dir: Path, shards: list[tuple[str, str]], scale, *, ssd: bo
         table.weight_scale = float(scale("weight_scale"))
         return table
     except BaseException as primary:
-        prior = _failure_roots(primary)
+        prior = chain_state(primary)
         try:
             table.close()
         except BaseException as cleanup:
             _cleanup_failed(primary, cleanup, prior, "n-gram scale setup cleanup also failed")
-        _restore_failure_roots(primary, prior)
+        restore_chain(primary, prior)
         raise
 
 
@@ -648,7 +637,7 @@ def _prefetch_file(path, files, guard, slot):
         yield file
     except BaseException as error:
         primary = error
-        prior = _failure_roots(error)
+        prior = chain_state(error)
         raise
     finally:
         if file is not None:
@@ -666,7 +655,7 @@ def _prefetch_file(path, files, guard, slot):
                     with guard:
                         files.remove(file)
             if primary is not None:
-                _restore_failure_roots(primary, prior)
+                restore_chain(primary, prior)
 
 
 def _prefetch(arrays: list[np.ndarray], workers: int = 8) -> float:
@@ -718,7 +707,7 @@ def _prefetch(arrays: list[np.ndarray], workers: int = 8) -> float:
         life.call(_joined_copy, life, pool, read, spans, workers)
     except BaseException as error:
         primary = error
-        prior = _failure_roots(error)
+        prior = chain_state(error)
         raise
     finally:
         try:
@@ -729,12 +718,12 @@ def _prefetch(arrays: list[np.ndarray], workers: int = 8) -> float:
                 _release_prefetch_files([], files=files, slots=slots)
         except BaseException as cleanup:
             if primary is None:
-                primary, prior = cleanup, _failure_roots(cleanup)
-            _restore_failure_roots(primary, prior)
+                primary, prior = cleanup, chain_state(cleanup)
+            restore_chain(primary, prior)
             _retain_prefetch_lifetime(primary, cleanup, life)
             _cleanup_failed(primary, cleanup, prior, "n-gram prefetch cleanup also failed; owner retained")
         if primary is not None:
-            _restore_failure_roots(primary, prior)
+            restore_chain(primary, prior)
     return time.perf_counter() - t0
 
 
@@ -775,10 +764,10 @@ def _ssd_table(files, *, read_ahead=True):
     try:
         return wrap(table)
     except BaseException as primary:
-        prior = _failure_roots(primary)
+        prior = chain_state(primary)
         try:
             table.close()
         except BaseException as cleanup:
             _cleanup_failed(primary, cleanup, prior, "n-gram read-ahead wrapper construction cleanup failed; table retained")
-        _restore_failure_roots(primary, prior)
+        restore_chain(primary, prior)
         raise

@@ -16,7 +16,7 @@ import torch
 
 from tensorfold.cuda.sm70 import compact_indexer as native
 from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.cleanup import raise_failures
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 
 SCHEMA = "tensorfold.compact-indexer-v1"
 RATIO = 4
@@ -460,8 +460,7 @@ class Staging:
             yield
         except BaseException as error:
             primary = error
-            prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                     BaseException.__suppress_context__.__get__(error))
+            prior = chain_state(error)
         if self._errors[int(mtp)] is None:
             try:
                 self.mark(mtp=mtp)
@@ -472,9 +471,7 @@ class Staging:
         elif primary is None:
             secondary = self._errors[int(mtp)]
         if primary is not None:
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            restore_chain(primary, prior)
         raise_failures(primary, () if secondary is None else (secondary,))
 
     def begin(self, *, mtp):
@@ -728,8 +725,7 @@ class Cache:
             yield marked
         except BaseException as error:
             primary = error
-            prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                     BaseException.__suppress_context__.__get__(error))
+            prior = chain_state(error)
         if self._retirement_error is not None:
             # A writer/mark already failed. Retain the borrower rather than
             # retrying uncertain retirement or exposing the shared role.
@@ -737,8 +733,7 @@ class Cache:
                 span.staging._errors[int(span.mtp)] = self._retirement_error
             if primary is None:
                 primary = self._retirement_error
-                prior = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-                         BaseException.__suppress_context__.__get__(primary))
+                prior = chain_state(primary)
         else:
             try:
                 self._read_done(tensors, span=span, mark_cache=not marked[0])
@@ -748,9 +743,7 @@ class Cache:
                     span.staging._errors[int(span.mtp)] = error
                 secondary = error
         if primary is not None:
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            restore_chain(primary, prior)
         raise_failures(primary, () if secondary is None else (secondary,))
 
     def wait_native_reuse(self):
@@ -1026,8 +1019,7 @@ class CompactIndexer:
             yield
         except BaseException as error:
             primary = error
-            prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                     BaseException.__suppress_context__.__get__(error))
+            prior = chain_state(error)
         try:
             if self._transfer_done is not None:
                 stream = torch.cuda.current_stream(self.empty.device)
@@ -1043,9 +1035,7 @@ class CompactIndexer:
         else:
             self._transfer_borrowers = other._transfer_borrowers = ()
         if primary is not None:
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            restore_chain(primary, prior)
         raise_failures(primary, () if secondary is None else (secondary,))
 
     def layer(self, ordinal):

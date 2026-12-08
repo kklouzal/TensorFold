@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tensorfold.cuda import prompt_precision
-from tensorfold.cleanup import finish, raise_failures, rollback
+from tensorfold.cleanup import chain_state, finish, raise_failures, restore_chain, rollback
 from . import CONFIDENCE, DEPTH
 from .retention_policy import RetentionPolicy
 
@@ -2323,7 +2323,7 @@ class FlashNextEngine:
             finish((future.result for future in reads))
         except BaseException as error:
             primary = error
-            prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error), BaseException.__suppress_context__.__get__(error))
+            prior = chain_state(error)
         errors = []
         try:
             if all((future.done() for future in reads)):
@@ -2334,9 +2334,7 @@ class FlashNextEngine:
             if errors:
                 errors.extend((root for root in prior[:2] if root is not None and root is not primary))
             else:
-                BaseException.__cause__.__set__(primary, prior[0])
-                BaseException.__context__.__set__(primary, prior[1])
-                BaseException.__suppress_context__.__set__(primary, prior[2])
+                restore_chain(primary, prior)
         raise_failures(primary, errors)
 
     def _rollback_startup(self) -> None:

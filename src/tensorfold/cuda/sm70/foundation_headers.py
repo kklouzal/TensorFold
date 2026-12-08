@@ -16,7 +16,7 @@ import shlex
 import stat
 import threading
 
-from tensorfold.cleanup import raise_failures
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 from tensorfold.file_io import file_stamp
 
 MANIFEST_ENV = "TENSORFOLD_SM70_FOUNDATION_MANIFEST"
@@ -77,16 +77,13 @@ def _read(path, consume):
         result = consume(stream)
     except BaseException as error:
         primary = error
-        prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                 BaseException.__suppress_context__.__get__(error))
+        prior = chain_state(error)
     try:
         stream.close()
     except BaseException as error:
         cleanup[0] = error
     if primary is not None:
-        BaseException.__cause__.__set__(primary, prior[0])
-        BaseException.__context__.__set__(primary, prior[1])
-        BaseException.__suppress_context__.__set__(primary, prior[2])
+        restore_chain(primary, prior)
     raise_failures(primary, cleanup if cleanup[0] is not None else ())
     return result
 
