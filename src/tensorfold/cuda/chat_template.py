@@ -29,6 +29,32 @@ class CompiledTemplate:
     sha256: str
 
 
+# Google's Gemma 4 template (google/gemma-4-26B-A4B-it@4d7ae498) and its two Harness derivatives scan from every
+# message to the end of the conversation for the next non-tool role, and from every tool-calling message to the end
+# for its results: O(messages^2) per render. Each scan's remaining iterations are empty once its flag is set, so for
+# these exact sources the scans stop there (`break`; the environment enables loopcontrols): the same text in
+# O(messages). Keyed by the bytes the proof covers (tests/test_gemma4_chat_template_linear.py); provenance still
+# names the source as given.
+_SCAN_STOPS = (("{%- set ns_tool_scan.stopped = true -%}", "{%- set ns_tool_scan.stopped = true -%}{%- break -%}"),
+               ("{%- set next_nt.found = true -%}", "{%- set next_nt.found = true -%}{%- break -%}"))
+LINEAR_SCAN_SOURCES = frozenset({
+    "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",  # gemma4-chat-template-google-4d7ae498
+    "c59098e2887e6739a3a64aa74fd2dd5e2e98ab3fbf27937a34e0421f2f4fed33",  # gemma4-chat-template-harness-20261119
+    "c9bfe97c9d9e90beef33adfeaea4b38ec7e6b0410c3427cca6f82874fe950539",  # gemma4-chat-template-harness-20261119-t4
+})
+
+
+def compiled_source(source: TemplateSource) -> str:
+    """The Jinja text compiled for ``source``: its own text, with the proven scan stops for the sources above."""
+    text = source.source
+    if source.sha256 in LINEAR_SCAN_SOURCES:
+        for old, new in _SCAN_STOPS:
+            if text.count(old) != 1:
+                raise AssertionError(f"chat template {source.sha256}: scan marker {old!r} is not unique")
+            text = text.replace(old, new)
+    return text
+
+
 class ChatTemplate:
     """The model's own Jinja chat template, rendered the way Hugging Face's apply_chat_template does."""
 
@@ -58,7 +84,7 @@ class ChatTemplate:
                         "parameters": {"type": "object", "properties": {}}}}]
         for route, source in enumerate(sources):
             if source not in compiled:
-                template = env.from_string(source.source)
+                template = env.from_string(compiled_source(source))
                 compiled[source] = template, effort_levels(source.source), source.sha256
             template, efforts, fingerprint = compiled[source]
             late = late_system_role(lambda messages, template=template, tools=probe_tools if route else None:

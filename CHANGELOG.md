@@ -5,6 +5,10 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 chat prompts render in time linear in the message count.** Google's 4d7ae498 template and both Harness
+  derivatives scanned from every message to the end of the conversation; for these exact files the scans now stop at
+  their first match. The prompt text is identical (checked over a generated corpus). A 661-message tool session
+  renders in 0.12 s instead of 0.93 s on the HTTP thread (CPU, server render), 201 messages in 35 ms instead of 106 ms.
 - **DeepSeek V4.1 drafts through 12 concurrent requests.** The DSpark depth table is now `5,4,4,3,3,3,3,3,2,2,3,3`
   (was `5,3,3,3,2,3,3,3`, ordinary from 9 requests). In steady concurrent decode, drafting at 9-12 requests ran
   8-29% faster than decoding ordinarily. From 13 requests rounds still decode ordinarily. The table was deployed
