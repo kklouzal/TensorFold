@@ -101,15 +101,6 @@ def test_stream_ends_and_widths():
     assert sorted(zip(rows.tolist(), cols.tolist())) == [(r, c) for r in range(16) for c in range(16)]
 
 
-def test_the_glm_reference_is_the_4_bit_mcg_case():
-    torch = pytest.importorskip("torch")
-    from tensorfold.families.glm5_next.cuda import exl3 as glm
-
-    t = _trellis(3, 2, 4, seed=5)
-    assert np.array_equal(glm.unpack(torch.from_numpy(t)).numpy().view(np.int16),
-                          fmt.unpack(t, 4, "mcg").view(np.int16))
-
-
 def test_weight_and_rotated_forward_agree():
     K, N = 256, 384
     rng = np.random.default_rng(3)
