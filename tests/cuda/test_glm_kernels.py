@@ -305,7 +305,8 @@ def test_dflash2_attention_and_conv_against_torch():
 
     import torch.nn.functional as F
 
-    from tensorfold.families.glm5_next.cuda.dflash2 import _dattn_kernel, _dconv
+    from tensorfold.cuda.dflash_prep import dconv
+    from tensorfold.families.glm5_next.cuda.dflash2 import _dattn_kernel
 
     gen = torch.Generator(device="cuda").manual_seed(0)
     H, KV, N, HD, CAP, window = 16, 4, 8, 128, 2568, 2047
@@ -333,7 +334,7 @@ def test_dflash2_attention_and_conv_against_torch():
     base = torch.randn((2, 2, D), generator=gen, device="cuda").bfloat16()
     res = torch.randn((N, D), generator=gen, device="cuda").bfloat16()
     for branch in (0, 1):
-        got = _dconv(x, dyn, base, branch, gs, res)
+        got = dconv(x, dyn, base, branch, gs, res)
         d = dyn.view(N, 2, 2, D // gs)
         k0 = (base[branch, 0].float() + d[:, branch, 0].float().repeat_interleave(gs, -1)).bfloat16().float()
         k1 = (base[branch, 1].float() + d[:, branch, 1].float().repeat_interleave(gs, -1)).bfloat16().float()

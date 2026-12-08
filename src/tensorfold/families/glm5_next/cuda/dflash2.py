@@ -13,7 +13,7 @@ import triton
 import triton.language as tl
 from safetensors import safe_open
 
-from tensorfold.cuda.dflash_prep import _prep_kernel
+from tensorfold.cuda.dflash_prep import _prep_kernel, dconv
 from tensorfold.engine.exact_sampling import Sampling, uniform_rows
 
 from . import glue, qmm
@@ -22,32 +22,6 @@ from .weights import Weights
 EDGE = 0.6        # the selector's edge score weight in a chain pick
 NOISE = 0.7       # the target's keyed noise weight when sampling
 NO_LIMIT = 1e30
-
-
-@triton.jit
-def _dconv_kernel(X, DYN, BASE, RES, OUT, D: tl.constexpr, G: tl.constexpr, GS: tl.constexpr,
-                  BRANCH: tl.constexpr, HAS_RES: tl.constexpr, BLOCK: tl.constexpr):
-    """Two-tap grouped dynamic convolution over the block (row r mixes rows r and r - 1), plus the residual."""
-
-    row = tl.program_id(0)
-    c = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
-    ok = c < D
-    x = tl.load(X + row * D + c, mask=ok, other=0.0).to(tl.float32)
-    prev = tl.load(X + (row - 1) * D + c, mask=ok & (row > 0), other=0.0).to(tl.float32)
-    grp = c // GS
-    d0 = tl.load(DYN + ((row * 2 + BRANCH) * 2) * G + grp, mask=ok, other=0.0).to(tl.float32)
-    d1 = tl.load(DYN + ((row * 2 + BRANCH) * 2 + 1) * G + grp, mask=ok, other=0.0).to(tl.float32)
-    b0 = tl.load(BASE + (BRANCH * 2) * D + c, mask=ok, other=0.0).to(tl.float32)
-    b1 = tl.load(BASE + (BRANCH * 2 + 1) * D + c, mask=ok, other=0.0).to(tl.float32)
-    k0 = (b0 + d0).to(tl.bfloat16).to(tl.float32)
-    k1 = (b1 + d1).to(tl.bfloat16).to(tl.float32)
-    y = (x * k0 + prev * k1).to(tl.bfloat16)
-    if HAS_RES:
-        r = tl.load(RES + row * D + c, mask=ok, other=0.0).to(tl.float32)
-        y = (r + y.to(tl.float32)).to(tl.bfloat16)
-    tl.store(OUT + row * D + c, y, mask=ok)
-
-
 
 
 @triton.jit
@@ -94,18 +68,6 @@ def _dattn_kernel(Q, K, V, OUT, POS, window, scale, N: tl.constexpr, G: tl.const
         m_i = m_new
     out = acc / l_i[:, None]
     tl.store(OUT + qr[:, None] * (NH * HD) + qh[:, None] * HD + d[None, :], out.to(tl.bfloat16))
-
-
-def _dconv(x: torch.Tensor, dyn: torch.Tensor, base: torch.Tensor, branch: int, group_size: int,
-           residual: torch.Tensor | None = None) -> torch.Tensor:
-    rows, d = x.shape
-    x = x.contiguous()
-    out = torch.empty_like(x)
-    block = 1024
-    _dconv_kernel[(rows, triton.cdiv(d, block))](x, dyn.contiguous(), base, residual if residual is not None else x,
-                                                 out, D=d, G=d // group_size, GS=group_size, BRANCH=branch,
-                                                 HAS_RES=residual is not None, BLOCK=block, num_warps=4)
-    return out
 
 
 @dataclass
@@ -284,21 +246,21 @@ class Drafter:
         rows = x.shape[0]
         normed, xs = self._norm(x, L.in_norm)
         dyn = qmm.matmul(normed, L.a_kp, xs)
-        q, k, v = self._prep(qmm.matmul(_dconv(normed, dyn, L.a_base, 0, self.gs), L.qkv), L, cos, sin, self.heads)
+        q, k, v = self._prep(qmm.matmul(dconv(normed, dyn, L.a_base, 0, self.gs), L.qkv), L, cos, sin, self.heads)
         self.kc[i].index_copy_(1, idx, k)
         self.vc[i].index_copy_(1, idx, v)
         out = torch.empty((rows, self.heads * self.hd), dtype=torch.bfloat16, device=self.dev)
         _dattn_kernel[(self.kvh,)](q, self.kc[i], self.vc[i], out, self.pos_dev, self.window, self.hd ** -0.5,
                                    N=rows, G=self.heads // self.kvh, NH=self.heads, HD=self.hd, CAP=self.cap, BK=64,
                                    CAUSAL=self.causal, RING=bool(self.ring), num_warps=4)
-        x = _dconv(self._row(out, L.o), dyn, L.a_base, 1, self.gs, x)
+        x = dconv(self._row(out, L.o), dyn, L.a_base, 1, self.gs, x)
         normed, xs = self._norm(x, L.post_norm)
         dyn = qmm.matmul(normed, L.m_kp, xs)
-        gu = qmm.matmul(_dconv(normed, dyn, L.m_base, 0, self.gs), L.gu)
+        gu = qmm.matmul(dconv(normed, dyn, L.m_base, 0, self.gs), L.gu)
         act = torch.empty((rows, self.inter), dtype=torch.bfloat16, device=self.dev)
         axs = torch.empty((rows, self.inter // 64), dtype=torch.float32, device=self.dev)
         glue.swiglu(gu, act, axs, NO_LIMIT)
-        return _dconv(self._row(act, L.down, axs), dyn, L.m_base, 1, self.gs, x)
+        return dconv(self._row(act, L.down, axs), dyn, L.m_base, 1, self.gs, x)
 
     # -- the context --------------------------------------------------------------------------------------------
     def _taps_compute(self, n: int) -> None:

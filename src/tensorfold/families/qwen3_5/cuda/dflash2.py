@@ -7,10 +7,9 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-import triton
-import triton.language as tl
 
-from tensorfold.cuda.dflash_prep import _prep_kernel
+from tensorfold.cuda.dflash_prep import _prep_kernel, dconv
+from tensorfold.cuda.kernels.affine import quantize4 as affine_quantize4
 from tensorfold.cuda.direct_read import SafeTensors
 from tensorfold.engine.exact_sampling import Sampling
 from tensorfold.tensor_file import checkpoint_path, read_metadata_json
@@ -24,43 +23,6 @@ from .qmm_fast import matmul, matmul_rows, rows, tile, untile
 from .weights import Exl3, Plain, QLinear, Weights
 
 
-@triton.jit
-def _dconv_kernel(X, DYN, BASE, RES, OUT, SEG, D: tl.constexpr, G: tl.constexpr, GS: tl.constexpr,
-                  BRANCH: tl.constexpr, HAS_RES: tl.constexpr, BLOCK: tl.constexpr):
-    """``_conv`` and its residual add as one kernel; row r mixes rows r and r-1 of its ``SEG``-row block."""
-
-    row = tl.program_id(0)
-    c = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
-    ok = c < D
-    x = tl.load(X + row * D + c, mask=ok, other=0.0).to(tl.float32)
-    prev = tl.load(X + (row - 1) * D + c, mask=ok & (row % SEG > 0), other=0.0).to(tl.float32)
-    grp = c // GS
-    d0 = tl.load(DYN + ((row * 2 + BRANCH) * 2) * G + grp, mask=ok, other=0.0).to(tl.float32)
-    d1 = tl.load(DYN + ((row * 2 + BRANCH) * 2 + 1) * G + grp, mask=ok, other=0.0).to(tl.float32)
-    b0 = tl.load(BASE + (BRANCH * 2) * D + c, mask=ok, other=0.0).to(tl.float32)
-    b1 = tl.load(BASE + (BRANCH * 2 + 1) * D + c, mask=ok, other=0.0).to(tl.float32)
-    k0 = (b0 + d0).to(tl.bfloat16).to(tl.float32)
-    k1 = (b1 + d1).to(tl.bfloat16).to(tl.float32)
-    y = (x * k0 + prev * k1).to(tl.bfloat16)
-    if HAS_RES:
-        r = tl.load(RES + row * D + c, mask=ok, other=0.0).to(tl.float32)
-        y = (r + y.to(tl.float32)).to(tl.bfloat16)
-    tl.store(OUT + row * D + c, y, mask=ok)
-
-
-def _dconv(x: torch.Tensor, dyn: torch.Tensor, base: torch.Tensor, branch: int, group_size: int,
-           residual: torch.Tensor | None = None, seg: int | None = None) -> torch.Tensor:
-    rows, d = x.shape
-    x = x.contiguous()
-    dyn = dyn.contiguous()
-    out = torch.empty_like(x)
-    block = 1024
-    _dconv_kernel[(rows, triton.cdiv(d, block))](x, dyn, base, residual if residual is not None else x, out,
-                                                 seg or rows, D=d, G=d // group_size, GS=group_size, BRANCH=branch,
-                                                 HAS_RES=residual is not None, BLOCK=block, num_warps=4)
-    return out
-
-
 def _norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
     xf = x.float()
     return (xf * torch.rsqrt((xf * xf).mean(dim=-1, keepdim=True) + eps)
@@ -70,17 +32,7 @@ def _norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
 def quantize4(w: torch.Tensor) -> QLinear:
     """bf16 (N, K) -> MLX-style affine 4-bit, groups of 64 along K: q = round((w - min) / scale)."""
 
-    n, k = w.shape
-    g = w.float().view(n, k // 64, 64)
-    lo, hi = g.amin(-1), g.amax(-1)
-    scale = ((hi - lo) / 15).clamp_min(1e-8).to(torch.bfloat16)
-    bias = lo.to(torch.bfloat16)
-    q = torch.round((g - bias.float()[..., None]) / scale.float()[..., None]).clamp(0, 15).to(torch.int32)
-    q = q.view(n, k // 8, 8)
-    words = torch.zeros((n, k // 8), dtype=torch.int32, device=w.device)
-    for j in range(8):
-        words |= q[..., j] << (4 * j)
-    return QLinear(words, scale.contiguous(), bias.contiguous())
+    return QLinear(*affine_quantize4(w))
 
 
 def _sub_parts(head, spans: tuple[tuple[int, int], ...]) -> list[tuple[object, int, int]]:
@@ -329,20 +281,20 @@ class DFlash2:
         normed = F.rms_norm(x, (self.hidden,), w[base + "input_layernorm.weight"], self.eps)
         dyn = self._lin(normed, base + "attention_conv.kernel_projection.weight")
         conv = w[base + "attention_conv.base_kernel"]
-        q, k, v = self._prep(self._lin(_dconv(normed, dyn, conv, 0, self.group_size, seg=length),
+        q, k, v = self._prep(self._lin(dconv(normed, dyn, conv, 0, self.group_size, seg=length),
                                        base + "self_attn.qkv.weight"), i, cos, sin, self.heads_local)
         out = block_attention(q, k, v, [snap[0][i] for snap in ctx], [snap[1][i] for snap in ctx], length,
                               self.window, self.head_dim ** -0.5, self.is_causal)
-        x = _dconv(self._row(out, base + "self_attn.o_proj.weight"), dyn, conv, 1, self.group_size, x, seg=length)
+        x = dconv(self._row(out, base + "self_attn.o_proj.weight"), dyn, conv, 1, self.group_size, x, seg=length)
         normed = F.rms_norm(x, (self.hidden,), w[base + "post_attention_layernorm.weight"], self.eps)
         dyn = self._lin(normed, base + "mlp_conv.kernel_projection.weight")
         conv = w[base + "mlp_conv.base_kernel"]
-        h = _dconv(normed, dyn, conv, 0, self.group_size, seg=length)
+        h = dconv(normed, dyn, conv, 0, self.group_size, seg=length)
         xs = group_sums(h)
         act, act_xs = swiglu(matmul(h, self.q4[base + "mlp.gate_proj.weight"], xs),
                              matmul(h, self.q4[base + "mlp.up_proj.weight"], xs))
         mlp = self._row(act, base + "mlp.down_proj.weight", act_xs)
-        return _dconv(mlp, dyn, conv, 1, self.group_size, x, seg=length)
+        return dconv(mlp, dyn, conv, 1, self.group_size, x, seg=length)
 
     def in_vocab(self, token: int) -> bool:
         """Whether the drafter's head can propose ``token`` at all."""

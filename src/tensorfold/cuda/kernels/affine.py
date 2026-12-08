@@ -27,6 +27,32 @@ def input_slice(k: int, bits: int, group: int, rank: int, world: int = 2):
     return (a * group * bits // 32, b * group * bits // 32), (a, b)
 
 
+def quantize4(w, chunk: int | None = None):
+    """bf16 (N, K) -> MLX affine 4-bit (int32 words (N, K/8), bf16 scales and biases (N, K/64)), groups of 64 along
+    K, for weights that only draft: scale = (max - min) / 15 and bias = min, each rounded to bf16, then
+    q = round((w - bias) / scale) in 0..15. Rows quantize alone, so ``chunk`` rows a step (bounding the fp32
+    temporaries; None: all rows at once) give the same words."""
+    import torch
+
+    n, k = w.shape
+    chunk = chunk or n
+    words = torch.empty((n, k // 8), dtype=torch.int32, device=w.device)
+    scales = torch.empty((n, k // 64), dtype=torch.bfloat16, device=w.device)
+    biases = torch.empty_like(scales)
+    for r in range(0, n, chunk):
+        g = w[r:r + chunk].float().view(-1, k // 64, 64)
+        lo, hi = g.amin(-1), g.amax(-1)
+        scale = ((hi - lo) / 15).clamp_min(1e-8).to(torch.bfloat16)
+        bias = lo.to(torch.bfloat16)
+        q = torch.round((g - bias.float()[..., None]) / scale.float()[..., None]).clamp(0, 15).to(torch.int32)
+        q = q.view(-1, k // 8, 8)
+        part = torch.zeros(q.shape[:2], dtype=torch.int32, device=w.device)
+        for j in range(8):
+            part |= q[..., j] << (4 * j)
+        words[r:r + chunk], scales[r:r + chunk], biases[r:r + chunk] = part, scale, bias
+    return words, scales, biases
+
+
 def _validate(x, q):
     import torch
 

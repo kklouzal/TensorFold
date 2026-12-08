@@ -1,7 +1,52 @@
-"""Shared Qwen3-style DFlash2 normalization and rotary preparation kernel."""
+"""Shared Qwen3-style DFlash2 kernels: the grouped dynamic convolution and the normalization and rotary preparation."""
 
+import torch
 import triton
 import triton.language as tl
+
+
+@triton.jit
+def _dconv_kernel(X, DYN, BASE, RES, OUT, SEG, D: tl.constexpr, G: tl.constexpr, GS: tl.constexpr,
+                  BRANCH: tl.constexpr, HAS_RES: tl.constexpr, BLOCK: tl.constexpr):
+    """Two-tap grouped dynamic convolution plus the residual: row r mixes rows r and r - 1 of its ``SEG``-row block
+    (``SEG`` None: the launch's rows are one block)."""
+
+    row = tl.program_id(0)
+    c = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    ok = c < D
+    x = tl.load(X + row * D + c, mask=ok, other=0.0).to(tl.float32)
+    if SEG is None:
+        has_prev = row > 0
+    else:
+        has_prev = row % SEG > 0
+    prev = tl.load(X + (row - 1) * D + c, mask=ok & has_prev, other=0.0).to(tl.float32)
+    grp = c // GS
+    d0 = tl.load(DYN + ((row * 2 + BRANCH) * 2) * G + grp, mask=ok, other=0.0).to(tl.float32)
+    d1 = tl.load(DYN + ((row * 2 + BRANCH) * 2 + 1) * G + grp, mask=ok, other=0.0).to(tl.float32)
+    b0 = tl.load(BASE + (BRANCH * 2) * D + c, mask=ok, other=0.0).to(tl.float32)
+    b1 = tl.load(BASE + (BRANCH * 2 + 1) * D + c, mask=ok, other=0.0).to(tl.float32)
+    k0 = (b0 + d0).to(tl.bfloat16).to(tl.float32)
+    k1 = (b1 + d1).to(tl.bfloat16).to(tl.float32)
+    y = (x * k0 + prev * k1).to(tl.bfloat16)
+    if HAS_RES:
+        r = tl.load(RES + row * D + c, mask=ok, other=0.0).to(tl.float32)
+        y = (r + y.to(tl.float32)).to(tl.bfloat16)
+    tl.store(OUT + row * D + c, y, mask=ok)
+
+
+def dconv(x: torch.Tensor, dyn: torch.Tensor, base: torch.Tensor, branch: int, group_size: int,
+          residual: torch.Tensor | None = None, seg: int | None = None) -> torch.Tensor:
+    """``_dconv_kernel`` over x [rows, D] bf16 in ``seg``-row blocks (None: one block)."""
+
+    rows, d = x.shape
+    x = x.contiguous()
+    dyn = dyn.contiguous()
+    out = torch.empty_like(x)
+    block = 1024
+    _dconv_kernel[(rows, triton.cdiv(d, block))](x, dyn, base, residual if residual is not None else x, out, seg,
+                                                 D=d, G=d // group_size, GS=group_size, BRANCH=branch,
+                                                 HAS_RES=residual is not None, BLOCK=block, num_warps=4)
+    return out
 
 
 @triton.jit

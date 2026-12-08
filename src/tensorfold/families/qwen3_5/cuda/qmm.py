@@ -6,6 +6,8 @@ import torch
 import triton
 import triton.language as tl
 
+from tensorfold.cuda.kernels.slice_sum import slice_sum
+
 BN = 64                   # output columns per program
 
 
@@ -45,15 +47,15 @@ def _group_sums(X, XS, K: tl.constexpr, KG: tl.constexpr, GB: tl.constexpr):
 
 
 @triton.jit
-def _qmm(X, XS, W, S, B, OUT, PART, M,
-         N: tl.constexpr, K: tl.constexpr, SK: tl.constexpr, BM: tl.constexpr, BLOCK_N: tl.constexpr):
+def slice_dots(X, XS, W, S, B, M, rm, rn, pid_s, N: tl.constexpr, K: tl.constexpr, SK: tl.constexpr,
+               BM: tl.constexpr, BLOCK_N: tl.constexpr):
+    """Rows ``rm`` x columns ``rn`` of x (M, K) bf16 times the packed (N, K) weight over K slice ``pid_s``: fp32 sums
+    of the slice's 64-input groups in group order (the lane matmul's and the TP row partial's shared K loop), and
+    the row and column masks. Operations in the kernels' original order: each compiles to the PTX it had."""
+
     KG: tl.constexpr = K // 64
     PER: tl.constexpr = KG // SK
     K8: tl.constexpr = K // 8
-    pid_n = tl.program_id(1)
-    pid_s = tl.program_id(2)
-    rm = tl.program_id(0) * BM + tl.arange(0, BM)
-    rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
     rk = tl.arange(0, 64)
     rw = tl.arange(0, 8)
     shifts = tl.arange(0, 8) * 4
@@ -73,21 +75,22 @@ def _qmm(X, XS, W, S, B, OUT, PART, M,
         # Match the native CUDA contract explicitly: scale into acc, then add the bias correction.
         # Compiler-dependent contraction must not change a stored-layout row or TP partial.
         acc = tl.fma(xs[:, None], b[None, :], tl.fma(p, s[None, :], acc))
+    return acc, m_ok, n_ok
+
+
+@triton.jit
+def _qmm(X, XS, W, S, B, OUT, PART, M,
+         N: tl.constexpr, K: tl.constexpr, SK: tl.constexpr, BM: tl.constexpr, BLOCK_N: tl.constexpr):
+    pid_n = tl.program_id(1)
+    pid_s = tl.program_id(2)
+    rm = tl.program_id(0) * BM + tl.arange(0, BM)
+    rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    acc, m_ok, n_ok = slice_dots(X, XS, W, S, B, M, rm, rn, pid_s, N, K, SK, BM, BLOCK_N)
     out_mask = m_ok[:, None] & n_ok[None, :]
     if SK == 1:
         tl.store(OUT + rm[:, None] * N + rn[None, :], acc.to(tl.bfloat16), mask=out_mask)
     else:
         tl.store(PART + (pid_s * M + rm[:, None]) * N + rn[None, :], acc, mask=out_mask)
-
-
-@triton.jit
-def _reduce(PART, OUT, total, SK: tl.constexpr, BLOCK: tl.constexpr):
-    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    ok = offs < total
-    acc = tl.load(PART + offs, mask=ok, other=0.0)
-    for s in tl.static_range(1, SK):
-        acc = acc + tl.load(PART + s * total + offs, mask=ok, other=0.0)
-    tl.store(OUT + offs, acc.to(tl.bfloat16), mask=ok)
 
 
 def group_sums(x: torch.Tensor) -> torch.Tensor:
@@ -145,7 +148,7 @@ def lane_matmul(x: torch.Tensor, weight: torch.Tensor, scales: torch.Tensor, bia
     if sk > 1:
         total = m * n
         block = 1024
-        _reduce[(triton.cdiv(total, block),)](part, out, total, SK=sk, BLOCK=block, num_warps=4)
+        slice_sum[(triton.cdiv(total, block),)](part, out, total, SK=sk, BLOCK=block, F32=False, num_warps=4)
     return out
 
 

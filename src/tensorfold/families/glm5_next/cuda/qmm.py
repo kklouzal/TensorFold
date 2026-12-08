@@ -9,6 +9,9 @@ import triton
 import triton.language as tl
 
 from tensorfold.cuda.kernels import qmm as shared
+from tensorfold.cuda.kernels.affine import quantize4 as affine_quantize4
+from tensorfold.cuda.kernels.b16 import B16, make_b16  # EXL3 checkpoints keep every non-expert weight in BF16
+from tensorfold.cuda.kernels.slice_sum import slice_sum
 
 BN = 64                   # columns per stored tile
 GS = 64                   # inputs per quantization group
@@ -116,55 +119,10 @@ def group_sums(x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor
     return out
 
 
-@triton.jit
-def _reduce(PART, OUT, total, SK: tl.constexpr, BLOCK: tl.constexpr, F32: tl.constexpr):
-    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    ok = offs < total
-    acc = tl.load(PART + offs, mask=ok, other=0.0)
-    for s in tl.static_range(1, SK):
-        acc = acc + tl.load(PART + s * total + offs, mask=ok, other=0.0)
-    if F32:
-        tl.store(OUT + offs, acc, mask=ok)
-    else:
-        tl.store(OUT + offs, acc.to(tl.bfloat16), mask=ok)
-
-
-@dataclass
-class B16:
-    """A BF16 matrix [n, k] as the checkpoint stores it (EXL3 checkpoints keep every non-expert weight in BF16)."""
-
-    weight: torch.Tensor      # [n, k] bf16, contiguous
-    n: int
-    k: int
-
-    def nbytes(self) -> int:
-        return self.weight.numel() * self.weight.element_size()
-
-
-def make_b16(weight: torch.Tensor) -> B16:
-    w = weight.to(torch.bfloat16).contiguous()
-    return B16(w, int(w.shape[0]), int(w.shape[1]))
-
-
 def quantize4(w: torch.Tensor, chunk: int = 8192) -> Q4:
     """Quantize bf16 weights to tiled affine 4-bit groups of 64 for drafting only, never verification."""
 
-    n, k = w.shape
-    words = torch.empty((n, k // 8), dtype=torch.int32, device=w.device)
-    scales = torch.empty((n, k // 64), dtype=torch.bfloat16, device=w.device)
-    biases = torch.empty_like(scales)
-    for r in range(0, n, chunk):
-        g = w[r:r + chunk].float().view(-1, k // 64, 64)
-        lo, hi = g.amin(-1), g.amax(-1)
-        scale = ((hi - lo) / 15).clamp_min(1e-8).to(torch.bfloat16)
-        bias = lo.to(torch.bfloat16)
-        q = torch.round((g - bias.float()[..., None]) / scale.float()[..., None]).clamp(0, 15).to(torch.int32)
-        q = q.view(-1, k // 8, 8)
-        part = torch.zeros(q.shape[:2], dtype=torch.int32, device=w.device)
-        for j in range(8):
-            part |= q[..., j] << (4 * j)
-        words[r:r + chunk], scales[r:r + chunk], biases[r:r + chunk] = part, scale, bias
-    return make_q4(words, scales.contiguous(), biases.contiguous())
+    return make_q4(*affine_quantize4(w, chunk))
 
 
 def stack_b16(parts: list[torch.Tensor]) -> B16:
@@ -254,5 +212,5 @@ def _matmul_b16(x: torch.Tensor, q: B16, *, out: torch.Tensor | None, f32: bool,
                BLOCK_N=B16_BN, BK=B16_BK, F32=f32, num_warps=warps, num_stages=stages)
     if sk > 1:
         total = m * q.n
-        _reduce[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, F32=f32, num_warps=4)
+        slice_sum[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, F32=f32, num_warps=4)
     return out

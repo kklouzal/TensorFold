@@ -50,6 +50,25 @@ def _tile(q, k, v, m, l, o, valid, scale: tl.constexpr):
 
 
 @triton.jit
+def fold_step(m, l, o, cm, cl, co, ROWS: tl.constexpr):
+    """One chunk partial (max ``cm``, denominator ``cl``, output ``co``) folded into the running ``m``, ``l``, ``o``
+    of a chunk merge; an empty chunk (``cl`` 0) changes nothing. ROWS: ``o`` is [rows, columns] with ``m``/``l`` per
+    row; otherwise ``m``/``l`` are scalars and ``o`` is one row's columns. Returns (o, l, m), the order the merges
+    assigned them in place: the loop-carried order, so each merge compiles to the code it had."""
+
+    active = cl > 0.0
+    next_m = tl.where(active, tl.maximum(m, cm), m)
+    a = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
+    b = tl.where(active, tl.exp(cm - next_m), 0.0)
+    if ROWS:
+        o = o * a[:, None] + co * b[:, None]
+    else:
+        o = o * a + co * b
+    l = l * a + cl * b
+    return o, l, next_m
+
+
+@triton.jit
 def _shared(Q, KC, VC, OFF, STREAM, ITEMS, PO, PM, PL, W, H: tl.constexpr, HK: tl.constexpr, D: tl.constexpr,
             G: tl.constexpr, CH: tl.constexpr, SCALE: tl.constexpr):
     """(Item, KV head), heads fastest: 16 (row, head) pairs of one stream against one chunk of committed keys."""
@@ -146,13 +165,7 @@ def _merge(PO, PM, PL, OUT, STREAM, ROWS, W, H: tl.constexpr, D: tl.constexpr, G
         cm = tl.load(PM + base, mask=gg < G, other=float("-inf"))
         cl = tl.load(PL + base, mask=gg < G, other=0.0)
         co = tl.load(PO + base[:, None] * D + d[None, :], mask=gg[:, None] < G, other=0.0)
-        active = cl > 0.0
-        next_m = tl.where(active, tl.maximum(m, cm), m)
-        a = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-        b = tl.where(active, tl.exp(cm - next_m), 0.0)
-        o = o * a[:, None] + co * b[:, None]
-        l = l * a + cl * b
-        m = next_m
+        o, l, m = fold_step(m, l, o, cm, cl, co, ROWS=True)
     result = o / l[:, None]
     tl.store(OUT + (node * H + head[:, None]) * D + d[None, :], result.to(tl.bfloat16), mask=gg[:, None] < G)
 
