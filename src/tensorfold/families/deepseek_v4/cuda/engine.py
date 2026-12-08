@@ -64,6 +64,7 @@ if len(set(_OPS)) != len(_OPS):
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
+SCORE_ROWS = 2048          # rows per scored chunk (private teacher-forced score; bounds its temporaries)
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
 RESERVE = 2208 << 20      # bytes left free per rank for prompt transients, after the KV pool (2.25 GiB - 96 MiB)
@@ -1197,7 +1198,17 @@ class DS41Engine:
 
     def _score_rows(self, local, targets):
         """Per row: (target log probability, top log probabilities, top ids) merged across the vocabulary shards
-        (each rank sends its log-sum-exp, target logit and top entries; the Gemma 4 SM70 provider's packet)."""
+        (each rank sends its log-sum-exp, target logit and top entries; the Gemma 4 SM70 provider's packet).
+        Scored SCORE_ROWS rows at a time (every rank alike: one packet gather per chunk): the per-row results are
+        the same, and the log-sum-exp / top-k temporaries of an 8,192-row prompt step stay ~1/4 of the logits'
+        size instead of their full size (the worst case's largest prompt transient)."""
+        if local.shape[0] > SCORE_ROWS:
+            scores = ([], [], [])
+            for start in range(0, local.shape[0], SCORE_ROWS):
+                part = self._score_rows(local[start:start + SCORE_ROWS], targets[start:start + SCORE_ROWS])
+                for acc, got in zip(scores, part):
+                    acc.extend(got)
+            return scores
         import torch
         rows, shard = local.shape
         base = self.rank * shard
