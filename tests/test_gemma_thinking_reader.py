@@ -141,3 +141,13 @@ def test_every_marker_the_split_reads_starts_and_spans_as_the_reader_assumes():
     long = "<" + "n" * 100 + ":tool_call>"
     for cut in range(1, len(long)):
         assert gemma_values._MARKER_START.match(long[:cut]) and partial_call_suffix(long[:cut]) == cut
+
+
+def test_a_marker_joined_by_control_removal_is_not_settled():
+    """Removing a control marker can join a possible call opener (DeepSeek V4.1's ``<｜DSML｜ calls>`` holds a space)
+    that the cleaned answer holds back although neither the raw text nor the shown answer ends with one."""
+    text = 'P "q<|channel>thought\nR<channel|>B "<｜DSML｜<|turn> call'
+    reader = GemmaThinkingReader(opened=False, expect_thinking=False, allow_tool_calls=True)
+    assert reader(text, finished=False) == split_gemma_thinking(text, finished=False)
+    assert reader._side is None
+    assert reader(text + "s>", finished=False) == split_gemma_thinking(text + "s>", finished=False)

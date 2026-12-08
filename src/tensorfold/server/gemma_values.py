@@ -205,6 +205,12 @@ def _safe_join(parts):
 
 
 def _clean_controls(text, *, finished):
+    return _cleaned(text, finished)[0]
+
+
+def _cleaned(text, finished):
+    """``_clean_controls``, and how many characters it held back (a possible marker at the end of the cleaned text,
+    which can begin before a removed control marker: ``_split_gemma``'s side check)."""
     parts, at = [], 0
     for region in markup_regions(text):
         plain = text[at:region.start]
@@ -217,8 +223,8 @@ def _clean_controls(text, *, finished):
     opaque_tail = bool(protected and protected[-1].end == len(result))
     if not finished and not opaque_tail:
         held = max((_partial_tag(result, marker) for marker in (*_CONTROL, '</think>', *(o for o, _ in CALL_MARKS))), default=0)
-        result = result[:len(result) - held]
-    return result
+        return result[:len(result) - held], held
+    return result, 0
 
 
 def _clean_plain(text):
@@ -576,19 +582,21 @@ def _split_gemma(text, finished, opened, expect_thinking, reasoning_only, allow_
             held = max(_partial_tag(joined, '<|channel>'), _partial_tag(joined, THOUGHT_CLOSE))
             end = parts[-1][2]
             if held and not any(left <= end - held < right for left, right in protected):
-                return _clean_controls(joined[:-held], finished=finished), joined
-        return _clean_controls(joined, finished=finished), joined
+                return (*_cleaned(joined[:-held], finished), joined)
+        return (*_cleaned(joined, finished), joined)
 
-    r, r_joined = presentation(reason)
-    a, a_joined = ('', '') if reasoning_only else presentation(answer)
+    r, r_held, r_joined = presentation(reason)
+    a, a_held, a_joined = ('', 0, '') if reasoning_only else presentation(answer)
     side = None
     if not finished and answer_start is None and not open_call and at == len(text):
         last = max((parts[-1][2] for parts in (reason, answer, pending) if parts), default=-1)
         if last == len(text) and _settled(text, calls=False):
             side = 'reason' if reasoning_only or mode == 'reason' else 'pending' if unframed else 'answer'
             if side != 'pending':
-                shown, joined = (r, r_joined) if side == 'reason' else (a, a_joined)
-                if not (_settled(joined) and _settled(shown)):
+                # the cleaned text, nothing held: removing a control marker can join a possible marker that neither
+                # ``joined`` nor ``shown`` ends with (``<｜DSML｜`` + ``<|turn>`` + `` call``)
+                shown, held, joined = (r, r_held, r_joined) if side == 'reason' else (a, a_held, a_joined)
+                if held or not (_settled(joined) and _settled(shown)):
                     side = None
     return r, a, side
 
