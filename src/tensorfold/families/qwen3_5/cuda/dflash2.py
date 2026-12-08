@@ -9,8 +9,8 @@ import torch
 import torch.nn.functional as F
 
 from tensorfold.cuda.dflash_prep import _prep_kernel, dconv
-from tensorfold.cuda.kernels.affine import quantize4 as affine_quantize4
 from tensorfold.cuda.direct_read import SafeTensors
+from tensorfold.cuda.kernels.affine import quantize4 as affine_quantize4
 from tensorfold.engine.exact_sampling import Sampling
 from tensorfold.tensor_file import checkpoint_path, read_metadata_json
 
