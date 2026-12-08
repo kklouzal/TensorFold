@@ -74,6 +74,7 @@ def app_for(tmp_path, engine):
     app = server.App.__new__(server.App)
     app.engine, app.served, app.tok = engine, "fake-cuda", Tokens()
     app.template = ChatTemplate(tmp_path)
+    app._prompt_reuse = server.PromptReuse()     # as App.__init__
     app.default_thinking = False
     app.sampling = {"temperature": 0.0}
     app.max_tokens = 256

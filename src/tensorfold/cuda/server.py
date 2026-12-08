@@ -1119,8 +1119,8 @@ class App:
             images = has_images(body["messages"])
             # a chat following its own /v1/tokenize reuses those ids (``prompt_reuse``: pure renders only)
             reuse = state = None
-            store = getattr(self, "_prompt_reuse", None)       # an App built without __init__ keeps none
-            if store is not None and not images and credit is None and not capture:
+            store = self._prompt_reuse
+            if not images and credit is None and not capture:
                 reuse, state = PromptReuse.key(self.template, messages=body["messages"], tools=tools,
                                                thinking=thinking, kwargs=kwargs,
                                                add_generation_prompt=add_generation_prompt,
