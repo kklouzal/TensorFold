@@ -207,10 +207,12 @@ exactly, and the timing comparison found no established change.
 ### Current DeepSeek-V4.1 deployment
 
 The deployed V100 service (TP8/ETP4, RotorQuant Q4, 200 W per GPU since 2026-12-08 (185 W before), `--draft-method dspark --mtp-drafts 5`)
-drafts through eight concurrent requests: depths `5,3,3,3,2,3,3,3`, bypass width 9, and fill bypass width 2. These
-are the code defaults for DSpark's stream-count schedule at every ETP degree, so production needs no environment
-settings for them; the startup log prints the effective values. They were measured at ETP4, ETP2 and ETP1 (see
-[Drafting through C8](docs/recipes/deepseek-v41-v100.md#drafting-through-c8-and-decode-overlap-2026-12-05)). The
+drafts through twelve concurrent requests: depths `5,4,4,3,3,3,3,3,2,2,3,3`, bypass width 13, and fill bypass width 2
+(since 2026-12-08; before: through eight, `5,3,3,3,2,3,3,3`, bypass width 9). These are the code defaults for DSpark's
+stream-count schedule at every ETP degree, so production needs no environment settings for them; the startup log
+prints the effective values. The table comes from steady-state concurrent-decode sweeps at ETP4 and was deployed by
+operator decision before its 12-cell matrix validation finished (see
+[Drafting through C12](docs/recipes/deepseek-v41-v100.md#drafting-through-c12-2026-12-08)). The
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` and
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` variables remain optional per-value overrides for experiments.
 `--dspark-fixed-depth` calibration keeps its former bucket and runs without a bypass width. The host also needs

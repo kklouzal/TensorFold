@@ -848,6 +848,46 @@ The 12-cell matrix (A B B A against `e649695a`, all 12 cells comparable, no traj
 
 No cell regressed; speed is unchanged within the matrix's resolution and the KV gain is the result.
 
+## Drafting through C12 (2026-12-08)
+
+8x V100 at 200 W, ETP4, production build `745b030d`. Steady-state concurrent decode: C requests (8K prompts, thinking
+off) start together; the window opens only when the server reports all C lanes decoding and none filling, and tok/s
+is the server's generated-token counter over 40 s (prefill excluded). One server per setting: depth D at every width
+(drafting admitted through 16 streams) or no drafting (D0). Geometric mean of greedy and sampled, tok/s:
+
+| C | D5 | D4 | D3 | D2 | D1 | D0 | adopted |
+|---|---|---|---|---|---|---|---|
+| 1 | 219 | 207 | 184 | 149 | 111 | 80 | 5 |
+| 2 | 272 | 304 | 304 | 264 | 204 | 145 | 4 |
+| 3 | 350 | 338 | 332 | 321 | 276 | 200 | 4 |
+| 4 | 390 | 391 | 410 | 369 | 329 | 254 | 3 |
+| 5 | 413 | 431 | 409 | 411 | 362 | 302 | 3 |
+| 6 | 409 | 469 | 469 | 432 | 384 | 344 | 3 |
+| 7 | 440 | 458 | 504 | 466 | 419 | 379 | 3 |
+| 8 | 449 | 476 | 525 | 501 | 459 | 415 | 3 |
+| 9 | 463 | 484 | 505 | 531 | 453 | 422 | 2 |
+| 10 | 497 | 498 | 527 | 558 | 481 | 452 | 2 |
+| 11 | 454 | 530 | 538 | 527 | 500 | 480 | 3 |
+| 12 | 472 | 553 | 570 | 554 | 531 | 508 | 3 |
+| 13 | 485 | 492 | 551 | 549 | 537 | 525 | off |
+| 14 | 499 | 518 | 574 | 574 | 557 | 551 | off |
+| 15 | 512 | 528 | 599 | 575 | 575 | 571 | off |
+| 16 | 533 | 544 | 618 | 599 | 596 | 594 | off |
+
+An A B B A repeat against the former production schedule (C9-C16 drafting, both visits, greedy / sampled) gained
+C9 1.29 / 1.22, C10 1.26 / 1.19, C11 1.16 / 1.08, C12 1.15 / 1.10 and C13-C16 1.02-1.07; it did not confirm the
+sweep's C3 = 5 (visits 0.96-1.06) or C5 = 4 (sampled 0.956), so C3 and C5 take depths 4 and 3, and C6 takes 3 (tied
+with 4). A verify frame is width x (depth + 1) rows, and `dense_rows` (32 rows per weight pass) and the HC band step
+at 32 rows: widths 7-10 keep their frames at 32 rows or fewer, while widths 11 and 12 exceed 32 rows at any depth of
+2 or more and take depth 3 (44 and 48 rows).
+
+In the 12-cell matrix (8K prompts, 512-token replies, synchronized start), drafting through 16 streams did not pay:
+aggregate decode 0.996, post-prefill decode 0.930 (C16 sampled 0.744) and prefill 0.994 against production at ETP4.
+Rounds do not draft while prompts fill, and the 512-token replies leave little steady drafting after the fills, so
+C13-C16 stay ordinary. The C1-C12 table was deployed by operator decision before its own matrix validation (ETP4,
+ETP2, ETP1) finished; that validation is outstanding. Drafting through 12 streams sizes draft graphs for 12 widths,
+which takes KV pages from the pool (a 16-width depth-3 table left 129,940 pages against 144,127).
+
 ## Prompt reserve per ETP degree after a chunked score (2026-12-08)
 
 8x V100 at 200 W; source `ae6c02a8` against the deployed `2edcb12a`. Allocator history over a whole worst-case run
