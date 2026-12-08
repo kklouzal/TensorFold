@@ -184,6 +184,14 @@ about 0.5% in every cell). IQ1_M gate|up uses a faster tiling at 8,192 rows (pre
 three together gave aggregate decode **+0.5%** and prefill **+0.8%** over the build before them, with identical
 greedy outputs and no regressed cell. [Results](docs/recipes/deepseek-v41-v100.md#prompt-reserve-fp32-wo_b-partials-fewer-fp16fp32-round-trips-and-an-iq1_m-tiling-2026-12-07)
 
+On 2026-12-08, prompt Engram rows moved into the lattice bank and the prompt reserve fell by the freed 96 MiB to
+2,208 MiB per GPU: **+1.37%** KV pages at ETP4 (134,874 -> 136,725), +1.21% at ETP2 and +1.13% at ETP1, with the same
+worst-case margin (at least 953 MiB free on every GPU) and identical outputs. A packed router kernel takes 10.05
+instead of 11.36 us per call in serving (bitwise equal). The 12-cell matrix showed no change in speed at any ETP
+(aggregate decode 1.000-1.001). The 2026-12-07 changes, measured at every ETP against the start of that day, gave
+aggregate decode +1.4% / +1.0% / +1.2% and prefill +1.0% / +0.3% / +0.4% at ETP4 / ETP2 / ETP1, with no regressed
+cell. [Results](docs/recipes/deepseek-v41-v100.md#prompt-engram-rows-in-the-lattice-bank-and-a-packed-router-2026-12-08)
+
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
 exactly, and the timing comparison found no established change.
@@ -191,7 +199,7 @@ exactly, and the timing comparison found no established change.
 
 ### Current DeepSeek-V4.1 deployment
 
-The deployed V100 service (TP8/ETP4, RotorQuant Q4, 185 W per GPU, `--draft-method dspark --mtp-drafts 5`)
+The deployed V100 service (TP8/ETP4, RotorQuant Q4, 200 W per GPU since 2026-12-08 (185 W before), `--draft-method dspark --mtp-drafts 5`)
 drafts through eight concurrent requests: depths `5,3,3,3,2,3,3,3`, bypass width 9, and fill bypass width 2. These
 are the code defaults for DSpark's stream-count schedule at every ETP degree, so production needs no environment
 settings for them; the startup log prints the effective values. They were measured at ETP4, ETP2 and ETP1 (see

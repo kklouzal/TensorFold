@@ -207,7 +207,6 @@ class Target:
             if layer.owns_kv and layer.ratio == 2:
                 self.c2[layer.index] = mu_state.MuC2State(layer.comp_norm, slots=slots - 1, trap=True)
         self.local = w.local_experts
-        self.engram_rows = torch.empty(max_tokens, 24 * 256, dtype=torch.float16, device=device)
         from tensorfold.cuda.sm70 import ds41_decode_moe
         # Routed experts below the grouped-prefill threshold.
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
@@ -221,6 +220,20 @@ class Target:
         # are scratch rewritten before every read, used only on the forward's stream (a decode fork's shared-expert
         # Groups run beside the EM3 experts, never the lattice: < MIN_TOKENS rows) and by quiescent expert movement.
         w.dense_scratch.borrow_restore(lattice.scratch)
+        # Engram rows [tokens, 24 * 256] FP16, written by the lookup and read by the next projection only. Steps of
+        # fewer than lattice MIN_TOKENS rows (decode, verify and draft graphs, short prompt tails) keep their own
+        # buffer; a prompt step's rows (the lattice regime) borrow the lattice bank after the restore chunk, under
+        # the same contract: forward-stream order, rewritten before every read, never held across the layer's MoE
+        # (the projection reads them before that MoE's lattice GEMMs overwrite the bank).
+        from tensorfold.cuda.sm70 import ds41_dense, ds41_lattice_moe
+        row_bytes = 24 * 256 * 2
+        self.engram_rows = torch.empty(min(max_tokens, ds41_lattice_moe.MIN_TOKENS - 1), 24 * 256,
+                                       dtype=torch.float16, device=device)
+        start, end = ds41_dense.RESTORE_BYTES, ds41_dense.RESTORE_BYTES + max_tokens * row_bytes
+        if lattice.scratch.numel() < end:
+            raise ValueError(f"the lattice bank ({lattice.scratch.numel()} B) cannot hold the restore chunk and "
+                             f"{max_tokens} Engram rows ({end} B)")
+        self.engram_prompt_rows = lattice.scratch[start:end].view(torch.float16).view(max_tokens, 24 * 256)
         self.bias_vl = bias_vl             # [layers, experts] FP32: image rows' router bias (--vision), else None
         self.expert_usage = None          # rank 0's optional global-route counts, set before graph capture
         # Engram lookup telemetry for the deferred hot-row VRAM cache candidate (off unless the variable names a
@@ -681,7 +694,8 @@ class Target:
         from .kernels.engram import apply_engram_gate
         tokens = hashes.shape[0]        # every row of the step (with a shard, hidden holds only this rank's)
         channel = self.g.engram_layers.index(ly.index)
-        rows = self.engram.lookup(hashes, channel, self.engram_rows[:tokens])
+        buffer = self.engram_rows if tokens <= self.engram_rows.shape[0] else self.engram_prompt_rows
+        rows = self.engram.lookup(hashes, channel, buffer[:tokens])
         projected = self.c.gather(self._linear(rows, ly.engram_wkv))
         if shard is not None:       # every rank projects all rows (column-sharded weight); gates its own rows
             projected, valid = shard.take(projected), shard.take(valid)
