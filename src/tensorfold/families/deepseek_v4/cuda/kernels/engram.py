@@ -285,7 +285,10 @@ def _engram_gate(
     k_weight,
     mask,
     out,
+    RANK_STRIDE,
+    ROW_STRIDE,
     H: tl.constexpr,
+    PART: tl.constexpr,
     EPS: tl.constexpr,
     MASKED: tl.constexpr,
     BLOCK: tl.constexpr,
@@ -294,7 +297,10 @@ def _engram_gate(
     col = tl.arange(0, BLOCK)
     valid = col < H
     h = tl.load(residual + (token * 4 + stream) * H + col, valid, 0).to(tl.float32)
-    key = tl.load(kv + (token * 5 + stream) * H + col, valid, 0).to(tl.float32)
+    # kv is the gather's rank-major [8, rows, PART] buffer: column c of the logical [rows, 5 * H] projection is
+    # rank c // PART's column c % PART (the former torch.cat order), so no concatenated copy is made.
+    c = stream * H + col
+    key = tl.load(kv + (c // PART) * RANK_STRIDE + token * ROW_STRIDE + c % PART, valid, 0).to(tl.float32)
     weight = tl.load(q_weight + stream * H + col, valid, 0) * tl.load(
         k_weight + stream * H + col, valid, 0
     )
@@ -312,7 +318,8 @@ def _engram_gate(
     gate = tl.sigmoid(signed)
     if MASKED:
         gate = tl.where(tl.load(mask + token), gate, 0)
-    value = tl.load(kv + (token * 5 + 4) * H + col, valid, 0).to(tl.float32)
+    c = 4 * H + col
+    value = tl.load(kv + (c // PART) * RANK_STRIDE + token * ROW_STRIDE + c % PART, valid, 0).to(tl.float32)
     tl.store(out + (token * 4 + stream) * H + col, h + gate * value, valid)
 
 
@@ -326,13 +333,21 @@ def apply_engram_gate(
     inplace=False,
     eps=1e-20,
 ):
-    """FP32 per-stream gate; preserve the caller's HC storage without a copy."""
+    """FP32 per-stream gate; preserve the caller's HC storage without a copy.
+
+    ``projected_kv`` is the column-sharded projection as the gather left it, rank-major ``[ranks, n, 5 * hidden /
+    ranks]`` FP16 (a row slice of it is fine: rows and ranks are strided, columns contiguous); logical column c is
+    rank c // part's column c % part."""
     n, hc, hidden = residual.shape
     if (
         not on_triton_device(residual)
         or residual.dtype not in (torch.float16, torch.float32)
         or hc != 4
-        or projected_kv.shape != (n, 5 * hidden)
+        or projected_kv.ndim != 3
+        or projected_kv.shape[1] != n
+        or projected_kv.shape[0] * projected_kv.shape[2] != 5 * hidden
+        or projected_kv.stride(2) != 1
+        or projected_kv.device != residual.device
         or projected_kv.dtype != torch.float16
         or q_weight.shape != (4, hidden)
         or k_weight.shape != (4, hidden)
@@ -340,7 +355,7 @@ def apply_engram_gate(
         or k_weight.dtype != torch.float32
         or any(
             t.device != residual.device or not t.is_contiguous()
-            for t in (residual, projected_kv, q_weight, k_weight)
+            for t in (residual, q_weight, k_weight)
         )
         or (
             token_mask is not None
@@ -360,7 +375,10 @@ def apply_engram_gate(
         k_weight,
         token_mask if token_mask is not None else residual,
         result,
+        projected_kv.stride(0),
+        projected_kv.stride(1),
         H=hidden,
+        PART=projected_kv.shape[2],
         EPS=eps,
         MASKED=token_mask is not None,
         BLOCK=triton.next_power_of_2(hidden),
