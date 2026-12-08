@@ -815,6 +815,55 @@ equivalent for prefill and decode; ETP1 equivalent for prefill, decode inconclus
 Not adopted after measurement: draft depths one higher or lower at widths 2-8 and bypass widths 8 and 10 (each 1-8%
 slower in their cells), and depth 2 at widths 6-8 on ETP1 (C6-C8 0.996 and 0.989, not the +1% the rule required).
 
+## Prompt Engram rows in the lattice bank and a packed router (2026-12-08)
+
+8x V100 at 200 W, TP8, drafting through eight requests; source `88316b6f` against the deployed build `e649695a`.
+
+* **Engram rows (EGR).** The Target kept a 96 MiB FP16 Engram rows buffer (8,192 rows x 6,144) per GPU, allocated
+  after the KV pool is sized. Steps below the lattice threshold (decode, verify and draft graphs, prompt tails under
+  128 rows) now use a 1.5 MiB buffer; prompt steps write their rows into the lattice bank after the 40 MiB restore
+  chunk, under the same contract (forward-stream order, written by the lookup and read by the next projection before
+  the layer's MoE overwrites the bank). The prompt reserve dropped by the same 96 MiB (2,304 -> 2,208 MiB). Outputs
+  are identical (24 of 24 greedy 8K prompts token-identical). KV pool: ETP4 134,874 -> **136,725** pages (+1.37%),
+  ETP2 152,608 -> **154,458** (+1.21%), ETP1 164,173 -> **166,023** (+1.13%). The worst case (two cold 1.04M-token
+  prompts at ETP4, one at ETP2/ETP1, plus a 131K teacher-forced score) left at least 953 / 1,013 / 1,077 MiB free on
+  every GPU at ETP4 / ETP2 / ETP1, above the 512 MiB floor, with no failed request.
+* **Packed router (RL v2).** `route_local` picks each of the six experts with one 64-bit max over the key's
+  order-preserving integer image above the inverted expert id (the best key, and the lowest id among equal keys),
+  instead of a max, a tied-index min and a masked sum per pick; the chosen scores are recomputed from their logits
+  with the same expression. Bitwise equal to the former kernel and to `route_topk` (540 checks: ties, saturated
+  softplus, -0.0 bias, placements, expert counts). In serving (node traces, ETP4, rank 0) the router took 10.05 us
+  per call at C1 drafted (was 11.36) and 8.67 us at C16 (was 10.72), 0.05-0.08 ms per decode round. A one-warp
+  version that was faster on an idle GPU took 18.3 us in serving, where the router shares SMs with the shared-expert
+  branch, so it was not used.
+
+The 12-cell matrix (A B B A against `e649695a`, all 12 cells comparable, no trajectory change):
+
+| ETP | Aggregate decode | Post-prefill decode | Prefill | Median decode |
+|---|---|---|---|---|
+| 4 | 1.000 (0.997-1.004) | 0.999 (0.985-1.014) | 0.999 (0.989-1.009) | 1.002 (0.995-1.009) |
+| 2 | 1.001 (0.995-1.006) | 1.000 (0.990-1.011) | 0.999 (0.994-1.004) | 1.003 (0.994-1.012) |
+| 1 | 1.000 (0.995-1.005) | 1.001 (0.991-1.011) | 0.999 (0.997-1.002) | 0.999 (0.991-1.006) |
+
+No cell regressed; speed is unchanged within the matrix's resolution and the KV gain is the result.
+
+**The 2026-12-07 changes at every ETP degree.** Against the start of 2026-12-07 (`1cc7d868`), the deployed
+`e649695a` (C3, D-WOB, item C, the IQ1_M tiling and the reserve) measured, A B B A over the 12 cells:
+
+| ETP | Aggregate decode | Post-prefill decode | Prefill | Median decode | Cap |
+|---|---|---|---|---|---|
+| 4 | **1.014** (1.009-1.020) | 1.015 (1.008-1.023) | **1.010** (1.003-1.017) | 1.018 (1.005-1.031) | 185 W |
+| 2 | 1.010 (0.997-1.023) | 1.016 (0.995-1.037) | 1.003 (0.991-1.016) | 1.012 (0.994-1.030) | 200 W |
+| 1 | **1.012** (1.005-1.019) | 1.020 (1.009-1.030) | **1.004** (1.003-1.004) | 1.005 (1.002-1.008) | 200 W |
+
+Each ETP's four arms ran at one cap. Greedy C1/C2 and sampled C1 changed trajectory (D-WOB changes outputs) and are
+reported, not judged. No cell regressed at any ETP.
+
+Measured and not adopted on 2026-12-08: an ETP1 trace of 16-row LL sums (the LL sum's 90th percentile was 308 us
+against NCCL's 202 at ETP1, 72 at ETP4; production keeps 11 LL rows at ETP1), the wo_a split-K serving slowdown
+(at most 1.2% at C1/C2, not reproducible on one GPU) and the long-context merge floor (at most 0.3%, beyond 32K
+positions only).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -1023,7 +1072,7 @@ placement. Rank 0 logs the sampled per-node split.
 The 128K text profile uses `--kv-dtype rotorquant-iso64-norm4-h64 --context 131072` with the
 checkpoint's native YaRN factor. With CUDA graphs enabled and the standard prompt chunk size,
 ETP4 H64 text with an admitted context of at most 128K reserves 2.5 GiB on each GPU for prompt work.
-Every other profile (ETP4 with vision or a 1M context, ETP2, ETP1) uses a 2.25 GiB prompt reserve.
+Every other profile (ETP4 with vision or a 1M context, ETP2, ETP1) uses a 2,208 MiB prompt reserve.
 The KV allocator budgets for decode graphs and uses the available memory on the tightest GPU
 to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, and KV budget.
 
@@ -1068,7 +1117,7 @@ The planner uses the minimum free device bytes across the eight ranks after
 loading the model, enabled vision tower and drafter, and persistent expert
 workspace. For each lane count it charges
 the window rings, the generic allowance for that count's actual graph keys,
-and the 2.25 GiB prompt reserve. The resulting shared pool must fund
+and the 2,208 MiB prompt reserve. The resulting shared pool must fund
 every selected full-context window and page-rounded stable prefix snapshots.
 Startup fails if it cannot fund one window or the actual capture violates its
 allowance. The pool does not prefill each lane's history at startup. Retained
