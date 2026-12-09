@@ -61,6 +61,24 @@ TRACE = os.environ.get("TF_GEMMA_ROUND_TRACE") == "1"     # diagnostic: per-shap
 DRAW_KEYED, DRAW_TOP_K = 0, 1
 DRAW_RECORD = 11
 LANE = "Gemma 4 SM70: "         # log prefix (pin_agreed, kv_persist)
+# Drafting bypass while a prompt fills long (DeepSeek-V4.1's fill bypass width, ``DRAFT_BYPASS_WIDTHS[1]``): from this
+# many admitted requests (decoding and filling), drafting streams take serial rounds (their taps keep the drafter
+# context) while a prompt chunk is paused across rounds or a prompt has more than ``--prefill-rows`` rows left, so the
+# cheaper serial round leaves the layer groups more of the decode gap. DeepSeek-V4.1 measured its value on DSpark
+# (removing it cost 2.2% matrix prefill, C2/C4 4-8%, TTFT +10%); for Gemma 4 it is pending a live A/B.
+DRAFT_FILL_BYPASS_WIDTH = 2
+DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
+
+
+def fill_bypass_width() -> int:
+    """The fill bypass width: DRAFT_FILL_BYPASS_WIDTH, or its experiment override (1 to MAX_STREAMS; a width above
+    ``--parallel`` never bypasses), read once at startup."""
+    value = os.environ.get(DRAFT_FILL_BYPASS_WIDTH_ENV)
+    if value is None:
+        return DRAFT_FILL_BYPASS_WIDTH
+    if value not in map(str, range(1, MAX_STREAMS + 1)):
+        raise ValueError(f"{DRAFT_FILL_BYPASS_WIDTH_ENV} must be an integer from 1 to {MAX_STREAMS}")
+    return int(value)
 
 
 class Gemma4SM70Engine:
@@ -894,6 +912,8 @@ class Decoder(PrefixOwner):
         # Drafting by batch width (/stats ``dflash``): DFlash rounds of ``width`` streams, and [width][k] the streams
         # in them whose first k drafts were accepted (k <= block - 1).
         self.verify_rounds_by_active = self.accepted_by_active = None
+        self.draft_fill_bypass_width = fill_bypass_width()     # /stats ``dflash``: the width and the rounds it bypassed
+        self.draft_bypass_rounds = 0
         if engine.head is not None:
             self.verify_rounds_by_active = [0] * (engine.streams + 1)
             self.accepted_by_active = [[]] + [[0] * engine.block for _ in range(engine.streams)]
@@ -1212,11 +1232,29 @@ class Decoder(PrefixOwner):
         if None not in ms:
             self.prompt_costs.add(rows, ms)
 
+    def _fill_bypass(self) -> bool:
+        """Drafting streams decode serially this round: a long fill (a prompt chunk paused across rounds, or a prompt
+        with more than ``prompt_rows`` rows left) with at least ``draft_fill_bypass_width`` admitted requests, filling
+        ones included (DeepSeek-V4.1 ``LoadAdaptiveDraftDecoder``). A prompt whose chunk runs within one round (a
+        cached resume's short tail) leaves the decoding streams drafting."""
+        limit = self.draft_fill_bypass_width
+        if self.live() < limit:
+            return False
+        if self.split is None and not any(len(s.prompt) - s.pos > self.e.prompt_rows for s in self.filling):
+            return False
+        width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
+                    for s in (*self.streams.values(), *self.filling))
+        return width >= limit
+
     def _mode(self, count):
-        """DFlash for latency-bound batches (padded rows within one tile: the C1 policy); wider batches draft when
-        the measured tokens per ms beat serial steps at this batch size (periodic probe)."""
+        """Serial rounds (taps kept) during a long fill (``_fill_bypass``); otherwise DFlash for latency-bound
+        batches (padded rows within one tile: the C1 policy), and wider batches draft when the measured tokens per
+        ms beat serial steps at this batch size (periodic probe)."""
         from .graphs import MODE_ROUND, MODE_SERIAL_TAPS, buckets
         from .target import DECODE_ROWS
+        if self._fill_bypass():
+            self.draft_bypass_rounds += 1
+            return MODE_SERIAL_TAPS
         bucket = next(b for b in buckets(self.e.streams) if b >= count)
         if bucket * self.e.block <= DECODE_ROWS:
             return MODE_ROUND

@@ -150,6 +150,7 @@ def decoder(monkeypatch, engine=None):
     d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
     d.memory_waits, d.device_free_min = 0, None
+    d.draft_fill_bypass_width, d.draft_bypass_rounds = E.fill_bypass_width(), 0
     d.verify_rounds_by_active = [0] * (STREAMS + 1)
     d.accepted_by_active = [[]] + [[0] * BLOCK for _ in range(STREAMS)]
     d.started, d.done = Event(), Event()
@@ -193,9 +194,10 @@ def scenario(monkeypatch, *, base=False):
     """Requests of several sizes arriving over time (drafting and serial, exact chunk multiples, tails, one-token
     replies, an exact repeat, a stop by the client's own check, one cancelled mid-chunk) served to the end.
     ``base``: the scheduling policies added after the trace digest's base revision are held at that revision's
-    behaviour (the last chunk's per-row prompt cost)."""
+    behaviour (no fill bypass, the last chunk's per-row prompt cost)."""
     d = decoder(monkeypatch)
     if base:
+        d.draft_fill_bypass_width = E.MAX_STREAMS + 1
         d.prompt_costs = LastChunk([40.0 / 64] * L)
     stopped = []
 
@@ -498,4 +500,85 @@ def test_dflash_rounds_and_accepted_drafts_are_counted_by_width(monkeypatch, tmp
     reading = stats.snapshot(app)
     assert "dspark" not in reading
     assert reading["dflash"] == {"verify_rounds_by_active": {str(w): rounds[w] for w in range(1, STREAMS + 1)},
-                                 "accepted_by_active": {str(w): accepted[w] for w in range(1, STREAMS + 1)}}
+                                 "accepted_by_active": {str(w): accepted[w] for w in range(1, STREAMS + 1)},
+                                 "bypass_width": None, "fill_bypass_width": E.DRAFT_FILL_BYPASS_WIDTH,
+                                 "bypass_rounds": d.draft_bypass_rounds}
+    assert d.draft_bypass_rounds > 0                                  # the scenario's long prompts fill beside replies
+
+
+# ------------------------------------------------------------------------------------------------- fill bypass
+
+def modes_of(d, sid):
+    """The modes of the batches that carried stream ``sid``, in launch order."""
+    out = []
+    for op in d.e.ops:
+        if op[0] == OP_BATCH and sid in op[5][0:3 * op[3]:3]:
+            out.append(op[1])
+    return out
+
+
+def test_drafting_streams_decode_serially_while_a_long_prompt_fills(monkeypatch):
+    """DeepSeek-V4.1's fill bypass: from two admitted requests, a long fill (a chunk paused across rounds, or more
+    than prompt_rows rows left) turns the drafting streams' rounds serial (taps kept); they draft again once it
+    filled. Replies stay the serial ones."""
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL_TAPS
+    d = decoder(monkeypatch)
+    decoding = stream(0, 20, 60)
+    d.filling.append(decoding)
+    while not decoding.out:
+        d.round()
+    d.filling.append(stream(1, 200, 3))                          # 200 rows: 3 chunks of 64, then a tail
+    seen = []
+    while d.live():
+        bypass, ops = d._fill_bypass(), len(d.e.ops)              # the state the round's first launch sees
+        d.finish(d.round())
+        seen += [(bypass, op[1]) for op in d.e.ops[ops:] if op[0] == OP_BATCH and 0 in op[5][0:3 * op[3]:3]]
+    assert (True, MODE_SERIAL_TAPS) in seen and (False, MODE_ROUND) in seen
+    assert all(mode == (MODE_SERIAL_TAPS if bypass else MODE_ROUND) for bypass, mode in seen)
+    assert d.draft_bypass_rounds == sum(bypass for bypass, _ in seen)
+    assert decoding.out == serial(decoding) and d.e.ops[-1][1] == MODE_ROUND
+
+
+def test_a_short_fill_and_a_lone_request_keep_drafting(monkeypatch):
+    d = decoder(monkeypatch)
+    decoding = stream(0, 20, 40)
+    d.filling.append(decoding)
+    while not decoding.out:
+        d.round()
+    d.filling.append(stream(1, 10, 2))                           # a tail: one eager forward, never paused
+    while d.live():
+        d.finish(d.round())
+    assert set(modes_of(d, 0)) == {MODE_ROUND} and d.draft_bypass_rounds == 0
+    d = decoder(monkeypatch)
+    d.draft_fill_bypass_width = 3                                  # two admitted requests: below the width
+    decoding = stream(0, 20, 40)
+    d.filling.append(decoding)
+    while not decoding.out:
+        d.round()
+    d.filling.append(stream(1, 200, 2))
+    while d.live():
+        d.finish(d.round())
+    assert set(modes_of(d, 0)) == {MODE_ROUND} and d.draft_bypass_rounds == 0
+
+
+def test_a_cancelled_request_does_not_count_toward_the_width(monkeypatch):
+    import threading
+    d = decoder(monkeypatch)
+    d.streams = {0: stream(0, 20, 40)}
+    d.split = (stream(1, 200, 2), None, [])
+    d.filling = [d.split[0]]
+    assert d._fill_bypass()
+    d.filling[0].cancel = threading.Event()
+    d.filling[0].cancel.set()
+    assert not d._fill_bypass()
+
+
+def test_the_fill_bypass_width_override(monkeypatch):
+    monkeypatch.delenv(E.DRAFT_FILL_BYPASS_WIDTH_ENV, raising=False)
+    assert E.fill_bypass_width() == E.DRAFT_FILL_BYPASS_WIDTH == 2
+    monkeypatch.setenv(E.DRAFT_FILL_BYPASS_WIDTH_ENV, "5")
+    assert E.fill_bypass_width() == 5
+    for bad in ("0", "33", "2.0", " 2", ""):
+        monkeypatch.setenv(E.DRAFT_FILL_BYPASS_WIDTH_ENV, bad)
+        with pytest.raises(ValueError, match="1 to 32"):
+            E.fill_bypass_width()
