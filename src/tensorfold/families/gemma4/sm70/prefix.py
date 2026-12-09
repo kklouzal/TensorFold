@@ -127,6 +127,10 @@ class Slot:
 class PrefixOwner:
     """Mixin for the engine's Decoder (rank 0): slots, the prefix-cache owner surface and the KV ledger."""
 
+    # Finished streams whose slots ``retain_finished`` has not retired yet: busy, so the room or the kept-point cap
+    # one's reply end needs never evicts (releases and frees) another's slot it still owns.
+    retaining: tuple = ()
+
     def _init_prefix(self, engine, points, rerendered=None, reply_rerendered=None) -> None:
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
@@ -151,7 +155,7 @@ class PrefixOwner:
 
     # ------------------------------------------------------------------------------------------ owner surface
     def _busy(self) -> set[int]:
-        return {id(s.st) for s in (*self.streams.values(), *self.filling) if s.st is not None}
+        return {id(s.st) for s in (*self.streams.values(), *self.filling, *self.retaining) if s.st is not None}
 
     def _cap(self, rows: int) -> int:
         from .target import CHUNK

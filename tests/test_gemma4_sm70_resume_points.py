@@ -176,6 +176,26 @@ def test_reply_and_header_points_are_evicted_spilled_and_restored_with_their_cha
     assert o.held == ledger(o) <= e.budget
 
 
+def test_streams_retained_together_never_evict_each_others_unretired_slots():
+    """Two streams finish in one round (``retain_finished`` gets both): the first reply end's snapshot needs room,
+    and the only idle-looking chain is the second stream's, whose slot is not retired yet. It must not be evicted
+    (released and freed while that stream still owns it, then given a reply end): every kept point's slot stays out
+    of the free list and the ledger holds."""
+    _e, o = owner(budget=2 * 2048 * 10 + 6 * SNAP, streams=2)
+    a, b = stream([5] * 1500 + EMPTY, [7] * 30 + [TOOL]), stream([9] * 1600 + EMPTY, [6] * 30 + [TOOL])
+    for s in (a, b):
+        o.prepare_prompt(s)
+        o.place(s, 2048, True)
+        fill(o, s)
+        o.streams[id(s)] = s
+        s.sid = id(s)
+    Decoder.finish(o, [a, b])
+    Decoder.retain_finished(o, [a, b])
+    assert not any(k[1] is st for k in o.kept for st in o.free)
+    assert all(st.capacity for st in {id(k[1]): k[1] for k in o.kept}.values())
+    assert o.held == ledger(o) <= o.e.budget
+
+
 def test_a_header_beyond_the_rings_slack_is_not_kept():
     """The rings hold ``prompt_rows`` rows past the window: a header farther than that from the prompt end has no
     snapshot after the last chunk (never for Gemma's three- and four-token openers; the bound is checked)."""
