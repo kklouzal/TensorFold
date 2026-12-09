@@ -10,7 +10,6 @@ import pytest
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 
 from tensorfold import cli
-from tensorfold.families.glm5_next.cuda import LATENT
 
 
 @pytest.mark.parametrize("available,room", [(None, None), (17, None), (17, 9), (0, 0)])
@@ -324,7 +323,7 @@ def test_real_constructors_shrink_default_and_refuse_explicit_before_loading(tmp
     calls, capacity = fake_runtime
     from tensorfold.cuda.geometry import gdn_geometry, mla_geometry
     text = small_config()
-    geometry = (mla_geometry(text, world, 8, latent=LATENT) if family == "mla" else
+    geometry = (mla_geometry(text, world, 8) if family == "mla" else
                 gdn_geometry(text, world, 1, indexed=True) if family == "indexed" else
                 expected_linear_geometry(text, world))
     budget = geometry.needed(12000) + 32768
@@ -423,7 +422,7 @@ def test_actual_distributed_startup_agrees_on_smaller_rank_before_loading(tmp_pa
 
     checkpoint(tmp_path, small_config(), HEAD)
     calls, capacity = fake_runtime
-    geom = (mla_geometry(small_config(), 2, 8, latent=LATENT) if family == "mla" else
+    geom = (mla_geometry(small_config(), 2, 8) if family == "mla" else
             gdn_geometry(small_config(), 2, 1, indexed=True, kept=5) if family == "indexed" else
             expected_linear_geometry(small_config(), 2))
     transform = split_weights(rule) if family == "mla" else indexed_weights(2, False) if family == "indexed" else linear_weights

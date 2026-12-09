@@ -159,12 +159,10 @@ class DSAW:
     q_norm: torch.Tensor
     kv_norm: torch.Tensor
     q_b: Q4
-    kv_k: Q4                  # key rows of kv_b for the local heads
-    kv_v: Q4                  # value rows
     o: Q4
     heads: int
+    absorb: object            # latent.AbsorbW or AbsorbQ4: kv_b split per head, for attention on the latent cache
     index: IndexW | None = None
-    absorb: object = None     # latent.AbsorbW: kv_b split per head, for attention on the latent cache
 
 
 @dataclass
@@ -310,27 +308,21 @@ def load(model_dir: str | Path, *, rank: int, device: str = "cuda", mtp: bool = 
             krows, vrows = rows[:, :cfg.qk_dim].reshape(-1), rows[:, cfg.qk_dim:].reshape(-1)
             if exl3:
                 w = t(p + "kv_b_proj.weight")
-                kv_k, kv_v = make_b16(w[krows]), make_b16(w[vrows])
-                full_k, full_v = (lambda: w[krows].float()), (lambda: w[vrows].float())
+                absorb = latent.AbsorbW.from_rows(w[krows].float(), w[vrows].float(), HL)
             else:
                 w, s, b = trip(p + "kv_b_proj")
-                kv_k = make_q4(w[krows], s[krows], b[krows])
-                kv_v = make_q4(w[vrows], s[vrows], b[vrows])
-            if not latent.ENABLED:
-                absorb = None
-            elif exl3:
-                absorb = latent.AbsorbW.from_rows(full_k(), full_v(), HL)
-            elif cfg.group_size == 64:        # the checkpoint's own 4-bit rows, read as they are stored
-                absorb = latent.AbsorbQ4((w[krows], s[krows], b[krows]), (w[vrows], s[vrows], b[vrows]), HL)
-            else:
-                absorb = latent.AbsorbW.from_rows(latent.dequant_mlx4(w[krows], s[krows], b[krows], cfg.group_size),
-                                                  latent.dequant_mlx4(w[vrows], s[vrows], b[vrows], cfg.group_size), HL)
+                if cfg.group_size == 64:        # the checkpoint's own 4-bit rows, read as they are stored
+                    absorb = latent.AbsorbQ4((w[krows], s[krows], b[krows]), (w[vrows], s[vrows], b[vrows]), HL)
+                else:
+                    absorb = latent.AbsorbW.from_rows(latent.dequant_mlx4(w[krows], s[krows], b[krows], cfg.group_size),
+                                                      latent.dequant_mlx4(w[vrows], s[vrows], b[vrows], cfg.group_size),
+                                                      HL)
             ix = IndexW(stack([p + "indexer.wk", p + "indexer.weights_proj"]), q4(p + "indexer.wq_b"),
                         t(p + "indexer.k_norm.weight"), t(p + "indexer.k_norm.bias"),
                         t(p + "indexer.index_kpool_compress_gate", torch.bfloat16).contiguous(),
                         t(p + "indexer.index_kpool_compress_ape", torch.bfloat16).contiguous())
             return DSAW(proj, t(p + "q_a_layernorm.weight"), t(p + "kv_a_layernorm.weight"), q4(p + "q_b_proj"),
-                        kv_k, kv_v, q4(p + "o_proj"), HL, ix, absorb)
+                        q4(p + "o_proj"), HL, absorb, ix)
 
         def mlp(p: str) -> MLPW:
             gu = stack([p + "gate_proj", p + "up_proj"])

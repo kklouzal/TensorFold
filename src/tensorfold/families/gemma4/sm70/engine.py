@@ -47,6 +47,10 @@ from .prefix_host import BLOCK_BYTES, _to_slab
 F_LOGITS_LAST, F_APPEND, F_SCORE = 2, 4, 16
 STOP_SHIFT = 8                  # OP_FORWARD flags >> STOP_SHIFT: the layer a split prompt forward pauses at (0: all)
 SCORE_TOP = 20
+# Most rows one teacher-forced head + score block takes (Decoder scored chunks; near-equal blocks of a chunk): bounds
+# the persistent vocabulary-shard logits scratch (128 KiB per row) and the scoring temporaries to this many rows
+# instead of --prefill-rows (DeepSeek-V4.1's chunked score, SCC aa21d91d, at this lane's step size).
+SCORE_ROWS = 256
 MAX_STREAMS = 32
 SAFETY = 1 << 30                # bytes left free per rank beyond the measured prompt transient
 RING_SHARE = (1, 16)            # default keep_slots: all slots' target rings in this share of the free memory
@@ -93,6 +97,13 @@ class Gemma4SM70Engine:
         self.streams = streams
         self.prompt_rows = PROMPT_ROWS = prompt_rows()     # --prefill-rows (identical environment on every rank)
         torch.cuda.set_device(0)
+        # Growable allocator segments from the first device allocation, as DeepSeek-V4.1 (1fd9a672): with fixed
+        # segments small persistent tensors pin split segments whose free remainder the KV budget's free-memory sample
+        # cannot use (DS41: 51-94 MB per GPU stranded; growable: none, +1.0-1.4% KV, speed unchanged), and this lane's
+        # full-attention caches of many sizes attach and detach at admission (Qwen 3.5's reason for the same setting).
+        # The small-gather/bulk mailboxes and NCCL buffers are outside the PyTorch allocator; the pinned host slab is
+        # host memory.
+        torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
         # The NVLink small all-gather for the per-layer FP32 decode partials is this provider's measured default
         # (6.2 -> 5.0 ms per serial step); every rank sets the same value before the communicator opens.
         os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
@@ -185,7 +196,7 @@ class Gemma4SM70Engine:
         for mode in modes:
             for count in buckets(streams):
                 self.shapes[(mode, count)] = Shape(self, mode, count)
-        # Grow every prompt scratch to its admitted maximum (the scoring op sizes the all-row logits scratch),
+        # Grow every prompt scratch to its admitted maximum (the scoring op sizes the logits scratch: SCORE_ROWS rows),
         # measuring the transient peak a prompt chunk adds, then every decode scratch at the widest shape.
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
@@ -393,7 +404,7 @@ class Gemma4SM70Engine:
         lay.stage([slot], [start], ids)
         lay.upload()
         tokens = lay.ids32.long()
-        mode = "all" if score is not None else "last" if flags & F_LOGITS_LAST else "none"
+        mode = "last" if flags & F_LOGITS_LAST and score is None else "none"     # scored: the head runs in _score
         append = bool(flags & F_APPEND) and self.head is not None
         state = self.target.begin(tokens, lay, prompt=prompt, logits=mode, taps=append)
         self.part = (state, lay, flags, score, append)
@@ -414,11 +425,27 @@ class Gemma4SM70Engine:
         if append:
             self.head.append(taps, lay, prompt=state["prompt"])
         if score is not None:
-            scores = self._score_rows(local, score)
             # F_LOGITS_LAST too: a scored prompt's last chunk also returns its last row (same forward, so the
             # scorer's prompt arithmetic is the serving path's).
-            return (scores, self._gathered(local[-1:])) if flags & F_LOGITS_LAST else scores
+            return self._score(state["x"], score, bool(flags & F_LOGITS_LAST))
         return self._gathered(local)
+
+    def _score(self, x, targets, last):
+        """Scores of a finished forward's final rows ``x`` against ``targets`` (``_score_rows`` per row), and with
+        ``last`` its last row's complete logits. The head and the scores run in near-equal blocks of at most
+        SCORE_ROWS rows (every rank alike: one packet gather per block), so the logits scratch and the scoring
+        temporaries stay SCORE_ROWS rows. Per-row results are those of one whole-forward block: the head is
+        row-count invariant (bf16_rows), and a forward of 16 rows or more takes no block below 16 rows (from 16 rows
+        the launch configuration of PyTorch's CUDA row reductions no longer depends on the row count)."""
+        rows = x.shape[0]
+        blocks = -(-rows // SCORE_ROWS)
+        scores = ([], [], [])
+        for b in range(blocks):
+            start, stop = b * rows // blocks, (b + 1) * rows // blocks
+            local = self.target.head(x, start, stop)
+            for acc, got in zip(scores, self._score_rows(local, targets[start:stop])):
+                acc.extend(got)
+        return (scores, self._gathered(local[-1:])) if last else scores
 
     def _score_rows(self, local, targets):
         """Per row: (log-sum-exp, target logit, top values, top ids) merged across vocabulary shards."""
@@ -426,13 +453,13 @@ class Gemma4SM70Engine:
         rows, shard = local.shape
         base = self.rank * shard
         lse = torch.logsumexp(local, -1)
-        t = torch.tensor(targets, dtype=torch.int64, device="cuda") - base
+        t = torch.tensor(targets, dtype=torch.int64, device=local.device) - base
         inside = (t >= 0) & (t < shard)
         tl = torch.where(inside, local.gather(1, t.clamp(0, shard - 1)[:, None])[:, 0],
                          torch.full_like(lse, float("-inf")))
         tv, ti = torch.topk(local, SCORE_TOP, -1)
         packet = torch.cat([lse[:, None], tl[:, None], tv, (ti + base).float()], 1).contiguous()
-        recv = torch.empty((self.world,) + tuple(packet.shape), dtype=torch.float32, device="cuda")
+        recv = torch.empty((self.world,) + tuple(packet.shape), dtype=torch.float32, device=local.device)
         self.comm.all_gather(packet, recv)
         glse = torch.logsumexp(recv[:, :, 0], 0)
         target = recv[:, :, 1].max(0).values - glse
