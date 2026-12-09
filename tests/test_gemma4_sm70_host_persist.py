@@ -120,7 +120,7 @@ class _Owner:
             pass
 
         o = Owner()
-        o.e, o.streams, o.filling, o.broken = e, {}, [], None
+        o.e, o.streams, o.filling, o._broken = e, {}, [], None
         o._init_prefix(e, None)
         o.host_tier = HostTier(o, e.host_per_rank)
         o._load_restored(e)

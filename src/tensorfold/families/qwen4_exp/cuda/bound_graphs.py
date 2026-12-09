@@ -15,6 +15,8 @@ from .profile_construction import replay as profile_replay
 
 import torch
 
+from tensorfold.cuda.capacity import all_ranks_agree
+
 from . import history_runtime
 from .forward import _kv_begin, _kv_check, compute, stage, stage_late
 from .mtp import mtp_compute, mtp_stage
@@ -308,13 +310,7 @@ class BoundStateGraphs:
         return key, lanes, b, bound, run, counts, indices, segment_indices
 
     def _agree(self, allowed):
-        comm = self.dec.w.comm
-        if comm is None:
-            return bool(allowed)
-        send = torch.tensor([int(allowed)], dtype=torch.int64, device=self.dec.w.device)
-        receive = torch.empty(comm.world, dtype=torch.int64, device=send.device)
-        comm.all_gather(send, receive)
-        return bool(receive.min().item())
+        return all_ranks_agree(torch, self.dec.w.comm, allowed, self.dec.w.device)
 
     def _capture(self, kind, key, lanes, b, segs, run):
         owner = self.owner

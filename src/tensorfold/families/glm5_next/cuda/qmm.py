@@ -10,6 +10,7 @@ import triton.language as tl
 
 from tensorfold.cuda.kernels import qmm as shared
 from tensorfold.cuda.kernels.affine import quantize4 as affine_quantize4
+from tensorfold.cuda.kernels.qmm_tiles import k_split_rule
 from tensorfold.cuda.kernels.b16 import B16, make_b16  # EXL3 checkpoints keep every non-expert weight in BF16
 from tensorfold.cuda.kernels.slice_sum import slice_sum
 
@@ -75,18 +76,9 @@ SHAPE_SK: dict[str, int] = {"12576x4096": 4, "4096x4096": 2, "2048x4096": 4, "81
                             "4096x8192": 8}
 
 
-def split_k(n: int, k: int) -> int:
-    """Choose K slices from shape alone until column tiles times slices reach SPLIT_TARGET; changing the target changes every row equally."""
-
-    forced = SHAPE_SK.get(f"{n}x{k}")
-    if forced:
-        return forced
-    tiles = -(-n // BN)
-    groups = k // GS
-    sk = 1
-    while sk < 8 and tiles * sk < SPLIT_TARGET and groups % (sk * 2) == 0 and groups // (sk * 2) >= 8:
-        sk *= 2
-    return sk
+# K slices of a shape without a SHAPE_SK entry (``matmul`` reads the table first): from the shape alone, until
+# column tiles times slices reach SPLIT_TARGET; changing the target changes every row equally
+split_k = k_split_rule(BN, GS, 8, SPLIT_TARGET, 8)
 
 
 def bucket(m: int) -> int:
@@ -177,18 +169,12 @@ def matmul(x: torch.Tensor, q: Q4 | B16, xs: torch.Tensor | None = None, *, out:
         raise ValueError(f"matmul: x {tuple(x.shape)} {x.dtype} does not match K={q.k}")
     if out is not None and (out.shape != (x.shape[0], q.n) or not out.is_contiguous()):
         raise ValueError(f"matmul: out {tuple(out.shape)} must be a contiguous ({x.shape[0]}, {q.n})")
-    return shared.matmul(x, q, group_sums(x) if xs is None else xs, sk=split_k(q.n, q.k), f32=f32, out=out)
+    sk = SHAPE_SK.get(f"{q.n}x{q.k}") or split_k(q.n, q.k)
+    return shared.matmul(x, q, group_sums(x) if xs is None else xs, sk=sk, f32=f32, out=out)
 
 
-def b16_split_k(n: int, k: int) -> int:
-    """K slices of a BF16 matmul: like ``split_k``, fixed by the shape, in units of B16_BK."""
-
-    tiles = -(-n // B16_BN)
-    steps = k // B16_BK
-    sk = 1
-    while sk < 8 and tiles * sk < SPLIT_TARGET and steps % (sk * 2) == 0 and steps // (sk * 2) >= 4:
-        sk *= 2
-    return sk
+# K slices of a BF16 matmul: like ``split_k``, fixed by the shape, in units of B16_BK
+b16_split_k = k_split_rule(B16_BN, B16_BK, 8, SPLIT_TARGET, 4)
 
 
 def _matmul_b16(x: torch.Tensor, q: B16, *, out: torch.Tensor | None, f32: bool,

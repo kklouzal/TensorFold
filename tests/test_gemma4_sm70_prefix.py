@@ -46,7 +46,7 @@ class FakeEngine:
 
 class Owner(PrefixOwner):
     def __init__(self, engine, points=None, host=0):
-        self.e, self.streams, self.filling, self.broken = engine, {}, [], None
+        self.e, self.streams, self.filling, self._broken = engine, {}, [], None
         self._init_prefix(engine, points)
         if host:
             from tensorfold.families.gemma4.sm70.prefix_host import HostTier

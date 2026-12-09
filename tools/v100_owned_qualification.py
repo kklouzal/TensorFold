@@ -4428,30 +4428,9 @@ def _attach_graph_use_observer(engine, output, capability, grouped_gate_up):
     engine.close = closing
 
 
-def worker(argv):
-    # Validate the borrowed supervisor capability before importing CLI/Torch.
-    import fcntl
-
-    value = os.environ.get(FAILURE_FD_ENV, "")
-    if not value.isdecimal():
-        raise ValueError("private worker requires the supervised failure pipe")
-    descriptor = int(value)
-    flags = fcntl.fcntl(descriptor, fcntl.F_GETFL)
-    if (not stat.S_ISFIFO(os.fstat(descriptor).st_mode)
-            or flags & os.O_ACCMODE != os.O_WRONLY or not flags & os.O_NONBLOCK):
-        raise ValueError("private worker requires the borrowed nonblocking supervisor writer")
-    parser = argparse.ArgumentParser(description="Internal supervised worker")
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--router-row-input", type=Path)
-    parser.add_argument("--history-input", type=Path)
-    parser.add_argument("--history-run-id")
-    parser.add_argument("--benchmark-plan", type=Path)
-    parser.add_argument("--benchmark-client", type=Path)
-    parser.add_argument("--benchmark-trace-data")
-    parser.add_argument("--teacher-plan", type=Path)
-    parser.add_argument('--teacher-client-bytes', type=int)
-    parser.add_argument('--prepared-teacher-operation', type=Path)
-    parser.add_argument('--prepared-teacher-operation-sha')
+def _add_trial_arguments(parser):
+    """The private trial/diagnostic options the supervisor (``main``) and its rank workers (``worker``) both
+    take, in this order (each parser's own options keep their places around them)."""
     parser.add_argument("--scheduler-diagnostic-grants", type=Path, help="versioned diagnostic-only C1-prefill/C1x2/C8x2 host/headroom/disk grants")
     parser.add_argument("--scheduler-trace", type=Path)
     parser.add_argument("--scheduler-trace-prefill-start", type=int, help="private committed C1 prefill cursor threshold; default0 with trace")
@@ -4480,6 +4459,33 @@ def worker(argv):
     parser.add_argument("--ragged-replay-input", type=Path, help="fixed idle native R28/N8 component oracle DATA; excludes benchmarks/teachers")
     parser.add_argument("--prepared-feature-receipts", action="store_true",
                         help="private bounded post-close Graph/Plan receipts; requires benchmark")
+
+
+def worker(argv):
+    # Validate the borrowed supervisor capability before importing CLI/Torch.
+    import fcntl
+
+    value = os.environ.get(FAILURE_FD_ENV, "")
+    if not value.isdecimal():
+        raise ValueError("private worker requires the supervised failure pipe")
+    descriptor = int(value)
+    flags = fcntl.fcntl(descriptor, fcntl.F_GETFL)
+    if (not stat.S_ISFIFO(os.fstat(descriptor).st_mode)
+            or flags & os.O_ACCMODE != os.O_WRONLY or not flags & os.O_NONBLOCK):
+        raise ValueError("private worker requires the borrowed nonblocking supervisor writer")
+    parser = argparse.ArgumentParser(description="Internal supervised worker")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--router-row-input", type=Path)
+    parser.add_argument("--history-input", type=Path)
+    parser.add_argument("--history-run-id")
+    parser.add_argument("--benchmark-plan", type=Path)
+    parser.add_argument("--benchmark-client", type=Path)
+    parser.add_argument("--benchmark-trace-data")
+    parser.add_argument("--teacher-plan", type=Path)
+    parser.add_argument('--teacher-client-bytes', type=int)
+    parser.add_argument('--prepared-teacher-operation', type=Path)
+    parser.add_argument('--prepared-teacher-operation-sha')
+    _add_trial_arguments(parser)
     parser.add_argument("--execution-rows", type=int)
     parser.add_argument("serve_args", nargs=argparse.REMAINDER)
     selected = parser.parse_args(argv)
@@ -5036,34 +5042,7 @@ def main(argv=None, *, _benchmark_operation=None, _prepared_teacher_operation=No
     parser.add_argument("--benchmark-client", type=Path)
     parser.add_argument("--teacher-plan", type=Path, help="private none/greedy raw full-vocabulary capture or frozen-prefix replay DATA; never P3")
     parser.add_argument('--teacher-client', type=Path, help='closed one-request client DATA; normal shutdown only after validated completion')
-    parser.add_argument("--scheduler-diagnostic-grants", type=Path, help="versioned diagnostic-only C1-prefill/C1x2/C8x2 host/headroom/disk grants")
-    parser.add_argument("--scheduler-trace", type=Path)
-    parser.add_argument("--scheduler-trace-prefill-start", type=int, help="private committed C1 prefill cursor threshold; default0 with trace")
-    parser.add_argument("--dense-implementation", choices=("reference", "native32"))
-    parser.add_argument("--reference-tiles", action="store_true", help="private pre-budget reference attention preparation")
-    parser.add_argument("--grouped-gate-up-rows", type=int, choices=(2, 4),
-                        help="private prepared grouped gate/up trial; requires grouped down")
-    parser.add_argument("--onecat-gu-method", help="private typed 1Cat GU trial; explicit credits required")
-    parser.add_argument("--onecat-down-method", choices=("tensorfold", "onecat-q8-slots"), default="tensorfold",
-                        help="target down projection; Q8_1 candidate applies only to IQ4_NL, MTP remains TensorFold FP32")
-    parser.add_argument("--onecat-iq2-source", choices=("active-frame", "raw"), default="active-frame",
-                        help="IQ2_S target GU source; raw bypasses active-frame packing for that format")
-    parser.add_argument("--onecat-prefill-method", choices=("tensorfold", "candidate"), default="tensorfold",
-                        help="target prefill expert implementation; candidate uses the selected GU/down path in bounded panels")
-    parser.add_argument("--graph-use-receipts", action="store_true",
-                        help="bounded per-rank serving graph counters at positive Engine retirement")
-    parser.add_argument('--commit-trace-events', type=int, help='finite diagnostic commit-batch event credit; never P3')
-    parser.add_argument('--commit-trace-nvtx', action='store_true', help='numeric NVTX batch markers; diagnostic only')
-    parser.add_argument('--commit-trace-graph-attempts', action='store_true',
-                        help='use finite trace credit for graph shape/outcome histogram; no CUDA/NVTX calls; never P3')
-    parser.add_argument("--onecat-device-budget-bytes", type=int, help="explicit per-rank additional plane credit")
-    parser.add_argument("--onecat-global-host-bytes", type=int, help="explicit global cold packing host credit")
-    parser.add_argument("--gdn-batch-parity", action="store_true", help="diagnostic live batch-vs-scalar GDN and ordered segments; P3 invalid")
-    parser.add_argument("--q8-preparation-parity", action="store_true", help="diagnostic one warmed C24 round same-input Q8 writer witness; P3 invalid")
-    parser.add_argument("--normalization-parity", action="store_true", help="diagnostic same-input raw-bit normalization witness; invalidates performance timings")
-    parser.add_argument("--ragged-replay-input", type=Path, help="fixed idle native R28/N8 component oracle DATA; excludes benchmarks/teachers")
-    parser.add_argument("--prepared-feature-receipts", action="store_true",
-                        help="private bounded post-close Graph/Plan receipts; requires benchmark")
+    _add_trial_arguments(parser)
     parser.add_argument("--execution-rows", type=int, help="private prepared MTP row envelope; requires explicit depth/parallel")
     parser.add_argument("--router-row-input", type=Path, help="private four-row layer0 capture DATA; diagnostic overhead only")
     parser.add_argument("--history-input", type=Path, help="private C/N/R/L and expected prompt-ID SHA DATA")

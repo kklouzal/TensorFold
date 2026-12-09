@@ -7,6 +7,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / "src/tensorfold/families/qwen3_5/cuda/qmm.py"
+TILES = REPO / "src/tensorfold/cuda/kernels/qmm_tiles.py"
 
 
 class Tensor:
@@ -71,8 +72,10 @@ class Controls(unittest.TestCase):
         functions = [
             n
             for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name in ("bucket", "split_k", "group_sums", "lane_matmul")
+            if isinstance(n, ast.FunctionDef) and n.name in ("bucket", "group_sums", "lane_matmul")
+            or isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "split_k" for t in n.targets)
         ]
+        exec(compile(TILES.read_text(), str(TILES), "exec"), self.scope)          # k_split_rule (pure host code)
         exec(
             compile(
                 ast.Module(body=functions, type_ignores=[]),

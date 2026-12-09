@@ -169,14 +169,8 @@ class ChatTemplate:
     def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None, compact=False):
         """Count and generate from the same provenance-aware token sequence: a list, or (``compact``) one
         ``array('i')`` of the same ids."""
-        options = {}
-        if ids_credit is not None:
-            options["ids_credit"] = ids_credit
-        if cache_credit is not None:
-            options["cache_credit"] = cache_credit
-        if compact:
-            options["compact"] = True
-        return self.literals.encode(tokenizer, text, segments=segments, **options)
+        return self.literals.encode(tokenizer, text, segments=segments, ids_credit=ids_credit,
+                                    cache_credit=cache_credit, compact=compact)
 
 
 def load_chat_template(model_dir, *, template_file=None, template_name=None):
