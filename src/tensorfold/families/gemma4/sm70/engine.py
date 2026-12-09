@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_groups
+from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_costs, layer_groups, note_layer_cost
 from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
 
 from .ops import (
@@ -211,9 +211,9 @@ class Gemma4SM70Engine:
         self._forward(self.pad, 0, warm, F_SCORE | (F_APPEND if self.head is not None else 0), [0] * (warm + 1))
         torch.cuda.synchronize()
         transient = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
-        if rank == 0:     # the Decoder's first per-layer prompt cost estimate (position 0; serving refines it)
+        if rank == 0:     # the Decoder's first per-layer prompt cost sample (warm rows, position 0; serving adds more)
             (_, events), = self.layer_marks
-            self.warm_layer_ms = [events[j - 1].elapsed_time(events[j]) / warm for j in range(1, len(events))]
+            self.warm_layer_cost = (warm, [events[j - 1].elapsed_time(events[j]) for j in range(1, len(events))])
             self.layer_marks = None
         # Prompt tails of at most DECODE_ROWS rows (a prompt's last chunk, or a resumed prompt's suffix) take the
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
@@ -869,7 +869,9 @@ class Decoder(PrefixOwner):
         self.split = None                               # (stream, chunk, remaining layer stops) of a paused chunk
         self.finishing = None                           # (stream, chunk, result) of a last chunk launched to its end
         self.round_ms = max(engine.costs.values())      # GPU time of a recent decode round (EMA; CUDA events)
-        self.layer_ms = engine.warm_layer_ms            # per prompt row, per layer: the last measured chunk
+        self.layer_samples = [[] for _ in range(engine.layer_count)]    # measured chunks' layer costs (note_layer_cost)
+        warm, ms = engine.warm_layer_cost
+        note_layer_cost(self.layer_samples, warm, 0, ms)
         self.timing = None                              # (rows, marks, stream) of the chunk being launched
         self.timed = []                                 # launched chunks' marks not read yet, oldest first
         self.memory_waits = 0                           # admissions refused for KV room (usage())
@@ -1151,15 +1153,16 @@ class Decoder(PrefixOwner):
 
     def _plan(self, rows) -> list:
         """Layer stops of the next prompt chunk (the last is every layer). With no stream decoding: one forward.
-        Otherwise groups of about equal measured cost, so that a group plus a decode round stays near GAP_MS:
-        a decoding stream then waits one group, not the whole chunk, for its next round. The grouping changes
-        no kernel (bitwise the same chunk), so it may follow the load."""
+        Otherwise groups of about equal estimated cost at its rows, so that a group plus a decode round stays near
+        GAP_MS: a decoding stream then waits one group, not the whole chunk, for its next round. The grouping changes
+        no kernel (bitwise the same chunk), so it may follow the load. A tail of at most DECODE_ROWS rows takes the
+        decode arithmetic, which never pauses (``_forward``): one forward."""
+        from .target import DECODE_ROWS
         L = self.e.layer_count
         self._absorb()
-        if not self.streams:
+        if not self.streams or rows <= DECODE_ROWS:
             return [L]
-        cost = [ms * rows for ms in self.layer_ms]
-        return layer_groups(cost, group_target(self.GAP_MS, self.round_ms))
+        return layer_groups(layer_costs(self.layer_samples, rows), group_target(self.GAP_MS, self.round_ms))
 
     def _timed(self) -> None:
         """The chunk in flight was launched to its end: its marks wait for ``_absorb`` (never waits on the GPU)
@@ -1179,18 +1182,15 @@ class Decoder(PrefixOwner):
 
     def _sample(self, rows, marks, s) -> None:
         """One completed chunk: the stream's GPU prompt time (``Stream.prefill_chunk``) and, for a chunk of prompt
-        arithmetic (more than DECODE_ROWS rows: short tails decode eagerly at another per-row cost), the per-layer
-        per-row costs the next groups are cut by (``layer_ms``: the latest such chunk)."""
+        arithmetic (more than DECODE_ROWS rows: short tails decode eagerly at another cost), its per-layer costs at
+        its rows, which the next groups are cut by (``layer_costs``)."""
         from .target import DECODE_ROWS
         s.prefill_chunk(marks)
         if rows <= DECODE_ROWS:
             return
-        ms = [None] * self.e.layer_count
         for first, events in marks:
-            for j in range(1, len(events)):
-                ms[first + j - 1] = events[j - 1].elapsed_time(events[j]) / rows
-        if None not in ms:
-            self.layer_ms = ms
+            note_layer_cost(self.layer_samples, rows, first,
+                            [events[j - 1].elapsed_time(events[j]) for j in range(1, len(events))])
 
     def _mode(self, count):
         """DFlash for latency-bound batches (padded rows within one tile: the C1 policy); wider batches draft when

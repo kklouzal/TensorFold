@@ -116,6 +116,61 @@ def layer_groups(cost: list[float], target: float) -> list[int]:
         parts += 1
 
 
+# A prompt pass's per-layer GPU cost is not proportional to its rows: each layer streams its (MoE) weights once a
+# pass, a near-fixed cost (Gemma 4 SM70, V100 TP8: 25-121-row chunks measured 0.58-2.15 ms a row, summed over the
+# layers, 1,024-row chunks 0.17-0.27). ``layer_groups`` is cut by each layer's cost at the planned pass's own rows,
+# estimated from measured passes: per layer, the latest sample (``[rows, ms]``) of each power-of-two row class, sorted
+# by rows (at most one per bit length of the row count; plain lists, so the tensor-parallel leader ships them).
+
+
+def note_layer_cost(samples: list[list[list]], rows: int, first: int, ms: list[float]) -> None:
+    """Record a measured pass of ``rows`` rows: layers ``first``, ``first + 1``, ... took ``ms`` GPU ms each. It
+    replaces each layer's sample of the same power-of-two row class (the latest of a class stands for it)."""
+
+    if type(rows) is not int or rows <= 0 or first < 0 or first + len(ms) > len(samples):
+        raise ValueError(f"a layer-cost sample of {rows} rows for layers {first}..{first + len(ms) - 1} "
+                         f"of {len(samples)}")
+    size = rows.bit_length()
+    for layer, cost in zip(samples[first:first + len(ms)], ms):
+        i = 0
+        while i < len(layer) and layer[i][0].bit_length() < size:
+            i += 1
+        if i < len(layer) and layer[i][0].bit_length() == size:
+            layer[i] = [rows, cost]
+        else:
+            layer.insert(i, [rows, cost])
+
+
+def layer_costs(samples: list[list[list]], rows: int) -> list[float | None]:
+    """Each layer's estimated GPU ms for a pass of ``rows`` rows (None: the layer has no sample): its sample at those
+    rows, else the line through the two nearest samples (interpolated between, extended beyond them). A layer's cost
+    grows with its rows while its cost per row falls (the weights' fixed share), so an extension is held within those
+    bounds: below the smallest sample (r, y), between y * rows / r and y; above the largest, between y and
+    y * rows / r. One sample alone scales by rows."""
+
+    out = []
+    for layer in samples:
+        n = len(layer)
+        i = 0
+        while i < n and layer[i][0] < rows:
+            i += 1
+        if i < n and layer[i][0] == rows:
+            out.append(layer[i][1])
+            continue
+        if n <= 1:
+            out.append(layer[0][1] * rows / layer[0][0] if n else None)
+            continue
+        j = min(max(i, 1), n - 1)                    # the pair around rows, or the nearest two
+        (r1, y1), (r2, y2) = layer[j - 1], layer[j]
+        y = y1 + (y2 - y1) * (rows - r1) / (r2 - r1)
+        if i == 0:
+            y = min(max(y, y1 * rows / r1), y1)
+        elif i == n:
+            y = min(max(y, y2), y2 * rows / r2)
+        out.append(y)
+    return out
+
+
 def size(info: dict, name: str = "tensor") -> int:
     return math.prod(info["shape"]) * itemsize(info, name)
 

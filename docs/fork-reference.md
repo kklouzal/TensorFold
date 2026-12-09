@@ -2610,9 +2610,11 @@ prompt pass whose estimated cost exceeds the target runs in groups of layers, on
 round, with an ordinary decode round after each. A reply then waits about one group plus
 one round (target 175 ms, the same constant as Gemma 4's layer groups) instead of the whole
 pass. There is no setting:
-- **Automatic:** groups are cut from measured per-layer GPU time (CUDA events) and the
-  round's time beside its group. Every rank cuts the same layers, from the leader's
-  estimates. A pass with no live reply, or one that fits the target, runs whole (merged
+- **Automatic:** groups are cut from measured per-layer GPU time (CUDA events) at the
+  pass's own row count (each layer's latest cost per power-of-two row class, interpolated;
+  since 2026-12-09, before which the latest pass's cost per row was scaled to any pass) and
+  the round's time beside its group. Every rank cuts the same layers, from the leader's
+  estimates and samples (its next round frame carries them). A pass with no live reply, or one that fits the target, runs whole (merged
   rounds, above).
 - **Numerics:** a grouped pass runs the standalone pass's kernels in the same order, so its
   prompt rows are the standalone pass's rows; the rounds between groups are ordinary decode

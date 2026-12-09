@@ -145,7 +145,8 @@ def decoder(monkeypatch, engine=None):
     d.streams, d.filling, d.next_id, d._broken, d.eos = {}, [], 0, None, ()
     d.tokens_per_round, d.serial_rounds, d.trace = float(BLOCK), 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
-    d.inflight, d.split, d.finishing, d.round_ms, d.layer_ms = [], None, None, 20.0, [40.0 / 64] * L
+    d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
+    d.layer_samples = [[[64, 40.0]] for _ in range(L)]        # one 64-row chunk: 40 ms a layer
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
     d.memory_waits, d.device_free_min = 0, None
     d.verify_rounds_by_active = [0] * (STREAMS + 1)
@@ -205,10 +206,8 @@ def scenario(monkeypatch):
     return d, everyone, cancel
 
 
-def test_last_chunk_read_moves_no_operation_and_no_token(monkeypatch):
-    """Every rank runs the same operations in the same order, with the same arguments, as the base revision
-    (d1f4d294, which read a last chunk's logits in the round that launched it), and every reply is the serial one.
-    The digest was taken from the base revision's Decoder on this rig."""
+def traced(monkeypatch):
+    """The scenario's replies checked against serial steps; (operation count, digest of the operations and replies)."""
     d, everyone, cancel = scenario(monkeypatch)
     for s in everyone:
         if s is cancel:
@@ -218,8 +217,28 @@ def test_last_chunk_read_moves_no_operation_and_no_token(monkeypatch):
         else:
             assert s.out == serial(s), s.sid
     trace = repr((d.e.ops, [s.out for s in everyone])).encode()
-    assert (len(d.e.ops), hashlib.sha256(trace).hexdigest()) == (
-        BASE_OPS, BASE_DIGEST)
+    return len(d.e.ops), hashlib.sha256(trace).hexdigest()
+
+
+def test_last_chunk_read_moves_no_operation_and_no_token(monkeypatch):
+    """Every rank runs the same operations in the same order, with the same arguments, as the base revision
+    (d1f4d294, which read a last chunk's logits in the round that launched it), and every reply is the serial one.
+    The digest was taken from the base revision's Decoder on this rig, whose layer groups were cut by the latest
+    chunk's cost per row: with that cost model substituted, this Decoder's trace is still the base revision's."""
+    def note(samples, rows, first, ms):
+        for layer, cost in zip(samples[first:first + len(ms)], ms):
+            layer[:] = [[rows, cost]]
+    monkeypatch.setattr(E, "note_layer_cost", note)
+    monkeypatch.setattr(E, "layer_costs", lambda samples, rows: [y / r * rows for (r, y), in samples])
+    assert traced(monkeypatch) == (BASE_OPS, BASE_DIGEST)
+
+
+def test_layer_groups_follow_the_chunk_rows_cost(monkeypatch):
+    """Since 2026-12-09 groups are cut by each layer's cost at the chunk's own rows (``layer_costs``). This rig's
+    layers take 40 ms whatever the rows (all fixed cost): after a 22-row last chunk, the base revision cut the next
+    64-row chunks one layer a group (40 / 22 ms a row), this Decoder three layers a group, so fewer rounds interleave;
+    every reply is still the serial one."""
+    assert traced(monkeypatch) == (111, "860d87c7cad14ebf80b0d1f16f744eb84dbbd374a1b3eb6dcfe02cf6a437658a")
 
 
 BASE_OPS, BASE_DIGEST = 115, "8f214143fb774d575ef192f399826db6cd24cb6b8ef856c38993857e96614050"
@@ -294,13 +313,13 @@ def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypat
     later = [(0, [Event(True, 0.0)] + [Event(True, 20.0 * (j + 1)) for j in range(L)])]
     s.prefill_marks += [pending, later]
     d.timed = [(100, pending, s), (50, later, s)]
-    before = list(d.layer_ms)
+    before = [list(layer) for layer in d.layer_samples]
     d._absorb()
-    assert d.layer_ms == before and len(d.timed) == 2             # the first is still running: nothing read
+    assert d.layer_samples == before and len(d.timed) == 2             # the first is still running: nothing read
     for event in pending[0][1]:
         event.done = True
     d._plan(64)
-    assert d.timed == [] and d.layer_ms == pytest.approx([20.0 / 50] * L)    # both read, the later one last
+    assert d.timed == [] and d.layer_samples == [[[50, 20.0], [100, 10.0]]] * L   # both read (100 replaced 64's class)
     assert s.prefill_gpu[0] == pytest.approx(60.0 + 120.0)
 
 
@@ -309,9 +328,9 @@ def test_tails_feed_the_stream_time_but_not_the_layer_costs(monkeypatch):
     s = stream(0, 10, 2)
     s.prefill_marks = [[(0, [Event(True, 0.0), Event(True, 5.0)])]]
     d.timed = [(10, s.prefill_marks[0], s)]
-    before = list(d.layer_ms)
+    before = [list(layer) for layer in d.layer_samples]
     d._absorb()
-    assert d.layer_ms == before and s.prefill_gpu[0] == 5.0
+    assert d.layer_samples == before and s.prefill_gpu[0] == 5.0
 
 
 def test_fence_reads_every_queued_measurement(monkeypatch):

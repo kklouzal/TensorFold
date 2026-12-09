@@ -27,11 +27,15 @@ Each scheduler round is pipelined:
    the previous code's, `tests/test_gemma4_sm70_rounds.py`). The decode-gap effect is not measured on the V100s yet.
 4. while any stream decodes, a chunk runs in layer groups instead, one group per round, so the decode rounds
    ride inside the prompt pass: a decoding stream waits for one group plus its round instead of the whole chunk
-   (decode stall during prefill). Groups are cut at layer boundaries by the per-layer cost of the latest measured
-   chunk (CUDA events; each launched chunk's events queue until they complete and are then read, oldest first, never
+   (decode stall during prefill). Groups are cut at layer boundaries by each layer's estimated cost at the chunk's
+   own rows (CUDA events; each launched chunk's events queue until they complete and are then read, oldest first, never
    waiting: until 2026-12-09 a chunk still running when the next was planned, every chunk run whole under load, was
-   dropped and the groups kept an older or the startup cost) so that a group plus the recent decode round (its own GPU
-   time) is at most about 160 ms (`Decoder.GAP_MS`, 175 ms until 2026-12-05; groups are added until none exceeds it, since a long-context
+   dropped and the groups kept an older or the startup cost). A layer keeps the latest measured cost of each
+   power-of-two row class (the startup chunk's first) and the plan interpolates between them, so a full chunk after
+   short ones is no longer costed at their per-row rate: on eight V100s 25-121-row chunks measured 0.58-2.15 ms a row against
+   0.17-0.27 for 1,024-row chunks (each layer streams its expert weights once a chunk), and until 2026-12-09 the latest
+   chunk's per-row cost times the rows cut a full chunk after a short one into several times the groups it needed. A
+   group plus the recent decode round (its own GPU time) is at most about 160 ms (`Decoder.GAP_MS`, 175 ms until 2026-12-05; groups are added until none exceeds it, since a long-context
    full-attention layer is large). Measured with 7 decoding streams: gap p99 180 ms for 30K and 64K prompts
    (budget 200; before: 371 ms at 30K). The chunk's kernels, rows and boundaries do not change, so its arithmetic is bitwise the
    same for any grouping (the prompt's residual stream and drafter taps live in prompt-only scratch between

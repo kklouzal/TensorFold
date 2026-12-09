@@ -14,7 +14,7 @@ import torch
 from tensorfold.cleanup import clear_failure_frames, raise_failures, rollback
 from tensorfold.cuda import pdl
 from tensorfold.cuda.capacity import LIMIT_ENV, available_bytes, cuda_limit_bytes, gather_ints
-from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_groups
+from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_costs, layer_groups, note_layer_cost
 from tensorfold.cuda.kernels import gdn
 from tensorfold.cuda.logprobs import capture
 from tensorfold.cuda.markers import MIN_GAP
@@ -199,7 +199,9 @@ class MultiDecoder:
         # sized to DECODE_GAP_MS (merged targets; a pass with no live reply runs whole)
         # (not with media inputs: _group_start takes none, and their prompts ride merged passes whole)
         self.gap_ms = DECODE_GAP_MS if self.merged and self.vision is None and self.media_runtime is None else None
-        self.layer_ms = None              # GPU ms per prompt row of each layer, from the last grouped passes
+        # grouped passes' layer costs (note_layer_cost), the leader's measurements on every rank; the leader's samples
+        # not yet published (tensor parallel: its next round frame carries them, ``gap_frame``)
+        self.layer_samples, self.layer_notes = [[] for _ in w.layers], []
         self.group_round_ms = None        # a grouped round's time beside its group (its decode round), EWMA
         self.buf = Buffers(w, rows, capacity, moe_prefill=True)
         self.mbuf = Buffers(w, rows, capacity, owner_role="mtp") if w.mtp is not None else None
@@ -1806,12 +1808,30 @@ class MultiDecoder:
         return self.execution_manifest_installer(relative_name)
 
     def gap_inputs(self) -> dict:
-        """This rank's layer-group cost estimates (ms); under tensor parallelism the leader's go with each round."""
+        """This rank's round cost estimates (ms) for layer groups; under tensor parallelism the leader's go with each
+        round (``gap_frame``)."""
 
-        return {"layer_ms": None if self.layer_ms is None else list(self.layer_ms),
-                "row_ms": None if self.row_s is None else self.row_s * 1e3,
+        return {"row_ms": None if self.row_s is None else self.row_s * 1e3,
                 "round_ms": self.group_round_ms if self.group_round_ms is not None else
                 None if self.round_s is None else self.round_s * 1e3}
+
+    def gap_frame(self) -> dict:
+        """The leader's round frame part: its estimates and its layer-cost samples not yet published, which the
+        other ranks add to their copy of its table (``take_gap_frame``), so every rank cuts the same layers."""
+
+        return {**self.gap_inputs(), "layer_notes": list(self.layer_notes)}
+
+    def take_gap_frame(self, gap: dict) -> None:
+        """Every rank's published round frame part (``gap_frame``): the leader's estimates for this round; the other
+        ranks add its new samples to their tables, the leader drops them as sent (a frame that failed before
+        publication left them for the next)."""
+
+        if self.w.comm.rank == 0:
+            self.layer_notes = []
+        else:
+            for rows, first, ms in gap["layer_notes"]:
+                note_layer_cost(self.layer_samples, rows, first, ms)
+        self._gap_inputs = gap
 
     def _layer_stops(self, rows: int) -> list[int] | None:
         """Layer stops of a prompt pass of ``rows`` rows beside decoding replies, or None: a merged
@@ -1819,11 +1839,11 @@ class MultiDecoder:
 
         inputs = self._gap_inputs if self._gap_inputs is not None else self.gap_inputs()
         L = len(self.w.layers)
-        layer_ms, row_ms, round_ms = inputs["layer_ms"], inputs["row_ms"], inputs["round_ms"]
-        layer_ms = [None] * L if layer_ms is None else layer_ms
+        row_ms, round_ms = inputs["row_ms"], inputs["round_ms"]
+        layer_ms = layer_costs(self.layer_samples, rows)        # a layer not measured yet: the round's per-row share
         if round_ms is None or row_ms is None and None in layer_ms:
             return None
-        cost = [(row_ms / L if ms is None else ms) * rows for ms in layer_ms]
+        cost = [row_ms / L * rows if ms is None else ms for ms in layer_ms]
         stops = layer_groups(cost, group_target(self.gap_ms, round_ms))
         return None if stops == [L] else stops
 
@@ -1918,15 +1938,16 @@ class MultiDecoder:
 
     def _group_timed(self, marks, seconds: float) -> None:
         """A grouped round's costs once its events completed (the round's host wait follows the group): each of the
-        group's layers' GPU ms per row, and the round's time beside the group."""
+        group's layers' GPU ms at the pass's rows (the leader's; ``gap_frame``), and the round's time beside it."""
 
         first, rows, events = marks
         if not events[-1].query():
             return
-        layer_ms = [None] * len(self.w.layers) if self.layer_ms is None else self.layer_ms
-        for j in range(1, len(events)):
-            layer_ms[first + j - 1] = events[j - 1].elapsed_time(events[j]) / rows
-        self.layer_ms = layer_ms
+        if self.w.comm is None or self.w.comm.rank == 0:
+            ms = [events[j - 1].elapsed_time(events[j]) for j in range(1, len(events))]
+            note_layer_cost(self.layer_samples, rows, first, ms)
+            if self.w.comm is not None:
+                self.layer_notes.append([rows, first, ms])
         other = max(0.0, seconds * 1e3 - events[0].elapsed_time(events[-1]))
         self.group_round_ms = other if self.group_round_ms is None else 0.7 * self.group_round_ms + 0.3 * other
 

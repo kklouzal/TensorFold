@@ -900,7 +900,7 @@ class TensorParallelDecoder:
             if "execution" in body:
                 self.decoder.accept_execution(body["execution"])
             if "gap" in body:
-                self.decoder._gap_inputs = body["gap"]
+                self.decoder.take_gap_frame(body["gap"])
             return self.decoder.round()
         if kind == "media_failure":
             from tensorfold.vision.images_http import ImageInputError
@@ -1146,7 +1146,7 @@ class TensorParallelDecoder:
             body["execution"] = freeze()
         if getattr(self.decoder, "gap_ms", None) is not None:
             # layer groups follow the leader's measured costs, so every rank cuts a pass at the same layers
-            body["gap"] = self.decoder.gap_inputs()
+            body["gap"] = self.decoder.gap_frame()
         return ended + self._invoke(body)
 
     def input_readiness(self):
