@@ -206,6 +206,24 @@ def test_host_point_must_save_min_gain_tokens_beyond_the_best_vram_point(gain, r
     assert (cached == 200) is restored
 
 
+def test_an_exact_repeat_whose_end_only_the_host_holds_restores_it_below_min_gain():
+    """Live L8/L17: an exact repeat whose prompt end only the host tier holds (a next turn resumed its reply-start
+    boundary in place) restores that end (no prompt row, the end's logits) though a VRAM point 4 tokens below it
+    leaves less than MIN_GAIN to gain (Gemma 4's tier does not: tests/test_gemma4_sm70_prefix.py)."""
+    host = tier(capacity=1 << 20)
+    decoder = owner([], host)
+    ids = list(range(200))
+    snap = snapshot(200)
+    snap["prompt_end"] = {"token": 5, "state": snapshot(201, seed=2), "tail": None, "last": torch.ones(3),
+                          "head": torch.ones(4)}
+    prefixes.remember(decoder, ids, state(0, rank=0, rows=256), snap, None)
+    prefixes.slot_for(decoder, [7] * 30, True)                     # spilled with its end
+    prefixes.remember(decoder, ids[:196], state(4, rank=0, rows=256, seed=60), snapshot(196), None)
+    decoder.free.append(state(8, rank=0, rows=256, seed=80))
+    _slot, resume, cached = prefixes.slot_for(decoder, ids + [5], True)
+    assert cached == 201 and "head" in resume and decoder.prefix_counters["host_hits"] == 1
+
+
 def test_spills_agree_point_sizes_once_per_shape_not_per_spill(monkeypatch):
     host = tier(capacity=1 << 20)
     calls = []

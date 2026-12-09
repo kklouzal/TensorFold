@@ -18,13 +18,12 @@ import os
 
 import torch
 
-from tensorfold.cuda.sm70.gemma4_native import extension
+from tensorfold.cuda.sm70.gemma4_native import MAX_PROMPT_ROWS, extension
 
 from ..cuda.weights import TAP_LAYERS
 
 DECODE_ROWS = 16
 PROMPT_ROWS = 1024          # default rows of one prompt forward (`serve --prefill-rows`; sliding ring = window + rows)
-MAX_PROMPT_ROWS = 4096      # largest --prefill-rows Gemma takes (rings and prompt scratch grow with it)
 CHUNK = 256                 # attention key chunk (native AC)
 # Decode rows from which each cross-rank sum takes the rank-ordered FP32 bulk all-reduce (NCCL.all_reduce_rows_f32;
 # bitwise the tails' rank-order sum of the gathered partials) instead of the all-gather (small gather up to 256 KiB
@@ -143,14 +142,21 @@ def kv_row_bytes(fmt: int, d: int) -> int:
 
 
 def prompt_rows() -> int:
-    """Rows of one prompt chunk: `serve --prefill-rows` (TENSORFOLD_PREFILL_ROWS, read the same on every rank), a
-    multiple of the 256-key attention chunk up to MAX_PROMPT_ROWS; default PROMPT_ROWS. Chunk boundaries (and the
-    prefix cache's kept points) are multiples of it from position 0, fixed for the server's life."""
+    """Rows of one prompt chunk: `serve --prefill-rows` (TENSORFOLD_PREFILL_ROWS, read the same on every rank),
+    ``checked_prompt_rows``; default PROMPT_ROWS. Chunk boundaries (and the prefix cache's kept points) are multiples
+    of it from position 0, fixed for the server's life."""
     from tensorfold.cuda.geometry import PREFILL_ROWS_ENV, prefill_rows_value
     value = os.environ.get(PREFILL_ROWS_ENV, "").strip()
-    rows = prefill_rows_value(value) if value else PROMPT_ROWS
-    if rows % CHUNK or rows > MAX_PROMPT_ROWS:
-        raise ValueError(f"Gemma 4 --tp 8 --prefill-rows: a multiple of {CHUNK} up to {MAX_PROMPT_ROWS}, not {rows}")
+    return checked_prompt_rows(prefill_rows_value(value) if value else PROMPT_ROWS)
+
+
+def checked_prompt_rows(rows: int) -> int:
+    """``rows`` when one prompt chunk may take them: a multiple of the 256-key attention chunk up to the native prompt
+    kernels' bound (``gemma4_native.MAX_PROMPT_ROWS``); else ValueError naming the limit (serve_options checks
+    `--prefill-rows` before any weight loads)."""
+    if rows % CHUNK or not 0 < rows <= MAX_PROMPT_ROWS:
+        raise ValueError(f"Gemma 4 --tp 8 --prefill-rows: a multiple of {CHUNK} up to {MAX_PROMPT_ROWS} (the most rows "
+                         f"the SM70 prompt kernels take), not {rows}")
     return rows
 
 

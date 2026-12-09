@@ -83,13 +83,13 @@ def _state(world, rank, slot, seed, *, zero=False, kv_identity=KV_IDENTITY, key_
     return st
 
 
-def _snapshot(world, rank, pos, seed, *, principal=None, end=False):
+def _snapshot(world, rank, pos, seed, *, principal=None, end=False, kv_identity=KV_IDENTITY):
     """A kept point's State snapshot: recurrent and conv state, PLE tail and n-gram history (NumPy), KV identity and
     status, compact-indexer tails on their owner rank only; with ``end``, the prompt end one row later."""
     g = torch.Generator().manual_seed(7000 * seed + pos * 3 + rank)
     snap = {"pos": pos, "rec": torch.randn((3, 5), generator=g), "conv": torch.randn((2, 4), generator=g).half(),
             "ple_tail": torch.randn(6, generator=g), "ple_history": np.array([7, 8, pos], dtype=np.int64),
-            "mtp_len": pos, "kv_identity": KV_IDENTITY, "kv_status": (0, -2),
+            "mtp_len": pos, "kv_identity": kv_identity, "kv_status": (0, -2),
             "compact_indexer": {"schema": "tensorfold.compact-indexer-v1", "lengths": (pos, pos),
                                 "tails": tuple({"origin": 0, "length": pos, "pooled_valid": pos // 4,
                                                 "raw": torch.randn((4, 2), generator=g).half(),
@@ -98,7 +98,7 @@ def _snapshot(world, rank, pos, seed, *, principal=None, end=False):
     if principal is not None:
         snap["prefix_principal"] = principal
     if end:
-        snap["prompt_end"] = {"token": 5, "state": _snapshot(world, rank, pos + 1, seed + 1),
+        snap["prompt_end"] = {"token": 5, "state": _snapshot(world, rank, pos + 1, seed + 1, kv_identity=kv_identity),
                               "tail": torch.randn(4, generator=g), "last": torch.randn(4, generator=g),
                               "head": torch.randn(16, generator=g)}
     return snap
@@ -158,7 +158,7 @@ class Cohort:
 
 
 def _engine(tmp_path, cohort, rank, *, seed=0, persist=True, max_bytes=None, kv="kv-pair-v1-q4", prefill_rows=512,
-            mtp=True, states=None, slab=SLAB, sm70_profile="reference"):
+            mtp=True, states=None, slab=SLAB, sm70_profile="reference", kv_identity=KV_IDENTITY):
     """One rank of the Flash Next engine's persistence surface over CPU tensors, its image directory opened and
     restored as at startup (after the warmup, before serving)."""
     from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
@@ -167,12 +167,14 @@ def _engine(tmp_path, cohort, rank, *, seed=0, persist=True, max_bytes=None, kv=
     gather = cohort.gather(rank)
     tier = HostPrefixTier(slab, device="cpu", pin=False)
     tier._agree = lambda local: max(row[0] for row in gather([local]))      # the rank-agreed point sizes
-    states = states or [_state(cohort.world, rank, slot, seed, zero=True) for slot in range(SLOTS)]
+    states = states or [_state(cohort.world, rank, slot, seed, zero=True, kv_identity=kv_identity)
+                        for slot in range(SLOTS)]
     multi = NS(states=tuple(states), host_tier=tier, kept=[], prefix_index=PrefixIndex(), streams={}, filling=[])
     e = object.__new__(FlashNextEngine)
     e.rank, e.tp, e.model_dir, e.mtp_model_dir = rank, cohort.world, model, mtp_dir if mtp else None
     e.kv_pair, e.prefill_rows, e.multi, e._abort_comm = NS(identity=kv), prefill_rows, multi, False
     e.w, e.sm70_profile, e._owner_preparation = NS(cfg=NS(execution_dtype="float16")), sm70_profile, None
+    e._sm70_weight_manifest_identity = None             # a GGUF source (an SM70 NVFP4 source: its manifest's digest)
     e.tp_decoder = NS(failure=None, persist_kv=lambda: e.persist_rank_image())
     e._kv_persist = e._open_persist(tmp_path / "kv", max_bytes, gather) if persist else None
     return e
@@ -183,12 +185,13 @@ def _conversations(e, world, rank, base=0):
     principal, an MTP tail), A's second turn (28, prompt end) and B (20) still kept in VRAM. Returns the source
     States and every point's original snapshot and tail by its ids' first and length."""
     multi = e.multi
-    a, b = _state(world, rank, 0, 1), _state(world, rank, 1, 2)
+    identity = multi.states[0].kv_identity               # the slots' (``_engine``'s kv_identity)
+    a, b = _state(world, rank, 0, 1, kv_identity=identity), _state(world, rank, 1, 2, kv_identity=identity)
     points = {}
 
     def keep(st, n, start, principal=None, end=False, tail=None):
         ids = list(range(base + start, base + start + n))
-        snap = _snapshot(world, rank, n, start, principal=principal, end=end)
+        snap = _snapshot(world, rank, n, start, principal=principal, end=end, kv_identity=identity)
         points[(ids[0], n)] = (snap, tail)
         return ids, st, snap, tail
 
@@ -318,6 +321,55 @@ def test_a_single_rank_image_round_trips(tmp_path):
     (e, _sources, _points), = _image(tmp_path, world=1)
     restored, = _restore(tmp_path, world=1)
     _same(e.multi.host_tier.entries, restored.multi.host_tier.entries)
+
+
+def _bound(activation, position="p" * 64):
+    """A State kv_identity on the production unique TP8 path: every slot is bound to the (default) position profile
+    and to this startup's coordinate activation (a fresh nonce per startup: ``FlashNextEngine._bind_coordinate_profile``,
+    with or without --position-profile-manifest)."""
+    return (*KV_IDENTITY[:3], ("position-profile-v1", position, 0), ("coordinate-profile-v1", activation),
+            *KV_IDENTITY[3:])
+
+
+def test_a_new_startup_s_coordinate_activation_restores_the_image(tmp_path):
+    """Live L12: every slot's identity names its startup's coordinate activation, a nonce no stored byte depends on.
+    The image stores none; a restart (a new nonce) restores every entry under its slots' own identity, the snapshots
+    (and prompt ends) included, so ``State.restore``'s identity check passes."""
+    old = _image(tmp_path, kv_identity=_bound("a" * 64))
+    image = tmp_path / "kv" / "gen-1"
+    assert all("a" * 64 not in (image / f"rank-{rank}.json").read_text() for rank in range(2))
+    new = _restore(tmp_path, kv_identity=_bound("b" * 64))
+    for (before, _sources, points), after in zip(old, new):
+        restored = after.multi.host_tier
+        assert len(restored.entries) == 3 and restored.extents == before.multi.host_tier.extents == 3
+        for entry in restored.entries:
+            assert entry["kv_identity"] == _bound("b" * 64)
+            for index, (ids, _snap, _tail) in enumerate(entry["points"]):
+                target = after.multi.states[2 if ids[0] == 100 else 3]
+                assert restored.restorable(entry, target)
+                _ids, snap, _tail = restored.restore(entry, index, target)
+                assert snap["kv_identity"] == target.kv_identity == _bound("b" * 64)
+                if "prompt_end" in snap:
+                    assert snap["prompt_end"]["state"]["kv_identity"] == _bound("b" * 64)
+                want = dict(points[(ids[0], len(ids))][0], kv_identity=_bound("b" * 64))
+                if "prompt_end" in want:
+                    end = want["prompt_end"]
+                    want["prompt_end"] = dict(end, state=dict(end["state"], kv_identity=_bound("b" * 64)))
+                _same(want, snap, "snapshot")                 # every other byte and value as written
+                target.host_rows = None
+            entry_extent = entry["extent"]
+            while entry_extent is not None:
+                assert entry_extent["kv_identity"] == _bound("b" * 64)
+                entry_extent = entry_extent["parent"]
+
+
+def test_another_position_profile_still_rejects_the_image(tmp_path, capsys):
+    """Only the activation nonce is portable: a slot bound to another position profile matches no entry."""
+    _image(tmp_path, kv_identity=_bound("a" * 64))
+    capsys.readouterr()
+    new = _restore(tmp_path, kv_identity=_bound("b" * 64, position="q" * 64))
+    assert all(not e.multi.host_tier.entries for e in new) and _listing(tmp_path / "kv") == []
+    assert "Flash Next SM70: persisted KV image discarded (ValueError" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------------------------------------- rejections
@@ -587,9 +639,12 @@ def test_identity_names_what_the_stored_bytes_depend_on(tmp_path):
     assert identity["target_layers"] == LAYERS and identity["mtp_layer"] and identity["block_bytes"] == BLOCK_BYTES
     assert "parallel" not in identity and "capacity" not in identity
     assert identity["numerics"] == {"execution_dtype": "float16", "sm70_profile": "reference",
-                                    "precision": "checkpoint", "prompt_fp8": False, "owner_preparation": None}
+                                    "precision": "checkpoint", "prompt_fp8": False, "owner_preparation": None,
+                                    "family_manifest": None}
     e._owner_preparation = NS(numerical_selection={"native_family": {"policy": "p", "reference_bit_identity": False}})
     assert e._kv_identity()["numerics"]["owner_preparation"]["native_family"]["policy"] == "p"
+    e._sm70_weight_manifest_identity = "f" * 64           # NVFP4: the manifest names the linear/expert kernel families
+    assert e._kv_identity()["numerics"]["family_manifest"] == "f" * 64
     json.dumps(identity, allow_nan=False)                 # stored as JSON
     e.mtp_model_dir = None
     assert e._kv_identity()["mtp"] is None

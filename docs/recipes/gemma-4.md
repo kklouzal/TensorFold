@@ -139,7 +139,10 @@ agent's next step). A next turn or agent step resumes at whichever its re-render
 the chunk boundary below it (up to 1,023 prompt tokens, plus the previous reply where it is rendered back). A request
 resumed at a chunk boundary computes exactly the chunks a cold prefill would; one resumed at an exact end, a
 reply-start boundary or a reply end may differ from its cold prefill in the last bits (accepted 2026-12-09, as on
-DeepSeek V4.1), and an exact repeat computes no prompt row and replies exactly as the original request did.
+DeepSeek V4.1), and an exact repeat computes no prompt row and replies exactly as the original request did. The
+exception: an exact repeat whose end is only in host RAM, while a VRAM point lies fewer than 64 tokens before it,
+resumes at that point (restoring the end copies the whole conversation's rows from host RAM, measured slower: see
+[concurrent serving](../gemma4-sm70-concurrency.md#prompt-prefix-reuse)).
 With thinking on, Google's template and the -20261119 Harness files render returned reasoning as
 `reasoning + '\n<channel|>'`, never as the model wrote it, so an agent step resumes at the previous step's
 reply-start boundary (or its exact end) and recomputes the previous reply and the tool results. The -20261208 Harness
@@ -178,7 +181,7 @@ restart has been tested on CPU only, not yet on the V100s.
 `--parallel N` (1-32; `auto` means 1) serves up to N requests together through the shared CUDA scheduler
 (`--parallel 8` is the tested setting: one request decodes as fast as with `--parallel 1`, and eight requests
 of up to 200,000 reply tokens fit the KV budget at the full 262,144-token context): prompts prefill in
-fixed 1,024-row chunks (`--prefill-rows N`, a multiple of 256 up to 4,096, changes the chunk), round-robin
+fixed 1,024-row chunks (`--prefill-rows N`, a multiple of 256 up to 1,024, the most the SM70 prompt kernels take, changes the chunk), round-robin
 across waiting prompts, with one batched decode round (all decoding streams, padded to a graph bucket) between
 chunks. While any stream decodes, a chunk runs in layer groups with a decode round between groups, so a
 decoding stream waits for one group (target 160 ms with its round; 175 ms until 2026-12-05) instead of the whole chunk; the prompt's

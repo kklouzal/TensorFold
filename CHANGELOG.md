@@ -5,6 +5,28 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Flash Next's `--kv-persist-dir` image now restores on the production TP8 path, an exact repeat after a
+  host-restored turn resumes at its prompt's end again (Flash Next, DeepSeek V4.1), and Gemma 4 refuses `--prefill-rows` above 1,024 at
+  startup.** Every Flash Next slot on the unique TP8 path is bound to a coordinate activation, a namespace drawn
+  fresh at each startup (with or without `--position-profile-manifest`); its State KV identity named it, so the first
+  V100 restart discarded every image ("KV identity matches no slot"). No stored byte depends on that nonce: the image
+  now stores the identity without it and a restore binds the slots' own, while everything the stored rows depend on
+  (checkpoint, KV codec, numerics, position profile, logical context, expert reduction) is still compared, and an
+  SM70 NVFP4 source's family manifest (its linear and expert kernel families) joins the compared numerics.
+  `--position-profile-manifest` is no longer refused with the flag. In every lane with a host prefix tier (Flash
+  Next, Gemma 4, DeepSeek V4.1), a next turn restored from host RAM at the previous prompt's reply-start boundary
+  resumes that boundary in place, so the previous prompt's exact end stays in host RAM only; its exact repeat
+  resumed 4 tokens early from VRAM (recomputing them) because the host point saved less than 64 tokens. An exact
+  repeat whose end only the host tier holds is now restored from there on Flash Next and DeepSeek V4.1 (no prompt
+  row, the end's logits), as a VRAM fork would have kept it (V100, after a restart: DeepSeek V4.1 0.054 s from host
+  RAM, 0.761 s cold; Flash Next's F1 check passes). Gemma 4 keeps resuming the VRAM point: its restore copies the
+  conversation's full-cache rows (402 MiB/rank at 29.5K tokens), and with 8 streams decoding that exact repeat took
+  0.107 s TTFT and stalled decode 69 ms from host RAM against 0.061 s and 22 ms from the VRAM reply-start point (4 rows
+  recomputed, the same reply). Gemma 4 on eight V100s accepted `--prefill-rows` up to 4,096 but its native prompt kernels
+  take at most 1,024 rows, so 2,048 crashed the first prompt forward after loading; option checking and the engine
+  now refuse it naming the limit (one definition, compiled into the kernel's guard: the Gemma 4 SM70 extension
+  rebuilds once). CPU-tested; the V100 reruns are pending.
+
 - **Gemma 4 on eight V100s no longer holds a decoding stream's tokens behind a finishing prompt's last layer group,
   and reports DeepSeek V4.1's capacity and timing readings.** A prompt's last chunk is now read in the next round,
   after that round's tokens are delivered (DeepSeek V4.1 did this first; it removed ~275 ms gaps there): the GPU runs

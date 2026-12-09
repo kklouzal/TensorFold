@@ -108,3 +108,32 @@ def test_plan_adds_groups_rather_than_overshoot_the_target():
     assert stops[-1] == L and stops == sorted(set(stops))
     assert max(groups) <= target or len(groups) == L
 
+
+
+def test_prefill_rows_are_bounded_by_the_native_prompt_kernels(monkeypatch):
+    """Live L8: --prefill-rows 2048 passed the old 4,096 bound and crashed the first prompt forward (the native
+    expert prompt combine takes at most 1,024 rows). Option checking and the engine's resolver refuse it, naming the
+    native bound (one definition: gemma4_native.MAX_PROMPT_ROWS, compiled into the kernels' guard)."""
+    import argparse
+    from types import SimpleNamespace
+
+    import pytest
+
+    from tensorfold import serve_options
+    from tensorfold.cuda.geometry import PREFILL_ROWS_ENV
+    from tensorfold.cuda.sm70 import gemma4_native
+    from tensorfold.families import gemma4
+    from tensorfold.families.gemma4.sm70 import target
+
+    assert target.MAX_PROMPT_ROWS is gemma4_native.MAX_PROMPT_ROWS == 1024
+    family = SimpleNamespace(model_type="gemma4", package=gemma4)
+    for rows in (256, 512, 1024):
+        serve_options.check(argparse.Namespace(tp=8, master="127.0.0.1", prefill_rows=rows), family)
+        monkeypatch.setenv(PREFILL_ROWS_ENV, str(rows))
+        assert target.prompt_rows() == rows
+    for rows in (2048, 4096, 1280, 384):
+        with pytest.raises(ValueError, match=r"multiple of 256 up to 1024 \(the most rows the SM70 prompt kernels"):
+            serve_options.check(argparse.Namespace(tp=8, master="127.0.0.1", prefill_rows=rows), family)
+        monkeypatch.setenv(PREFILL_ROWS_ENV, str(rows))
+        with pytest.raises(ValueError, match="up to 1024"):
+            target.prompt_rows()

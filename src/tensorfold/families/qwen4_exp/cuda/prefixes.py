@@ -237,7 +237,12 @@ def _spill(owner, entries) -> None:
 
 def _restore_host(owner, prompt, principal, extent):
     """Restore the host tier's longest point the prompt extends into a free (or freed idle) slot with the same
-    history ownership, when it saves ``MIN_GAIN`` tokens beyond the best VRAM point; else None."""
+    history ownership, when it saves ``MIN_GAIN`` tokens beyond the best VRAM point, or, with a tier that declares
+    ``exact_repeat_below_min_gain``, when it is the exact end of this very prompt (an exact repeat: no prompt row
+    computed, the original reply) and no VRAM point reaches that end; else None. (A host restore resumes in place: a
+    prompt resuming an entry's shorter point, as a next turn resumes its previous prompt's reply-start boundary,
+    leaves that prompt's exact end in host RAM only, where a VRAM fork would have kept it on its chain; such a tier
+    serves its exact repeat from there as it would have been from VRAM, any other resumes the VRAM point.)"""
 
     from .prefix_host import MIN_GAIN
 
@@ -247,10 +252,14 @@ def _restore_host(owner, prompt, principal, extent):
         return None
     entry, index = found
     vram = _best(owner, prompt, principal=principal)
-    reach = getattr(owner, "prefix_reach", None)
-    if vram is not None and len(entry["points"][index][0]) - (
-            len(vram[0]) if reach is None else reach(vram, prompt)) < MIN_GAIN:
-        return None
+    if vram is not None:
+        reach = getattr(owner, "prefix_reach", None)
+        vram_reach = _resumed(vram, prompt)[2] if reach is None else reach(vram, prompt)
+        n = len(entry["points"][index][0])
+        exact = (host.exact_repeat_below_min_gain and n + 1 == len(prompt)
+                 and host.ends_with(entry, index, prompt[-1]))
+        if n - vram_reach < MIN_GAIN and not (exact and vram_reach < len(prompt)):
+            return None
     rows = max(entry["rows"], len(prompt) + owner.depth + 2)
 
     def usable(st):

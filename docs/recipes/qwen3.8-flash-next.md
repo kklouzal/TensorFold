@@ -385,11 +385,12 @@ reads back; entries keep their order, values and blocks, so a conversation resto
 same bytes as it would have before the restart. The image restores only under the same checkpoint and MTP companion
 files, stored format, KV codec, `--prefill-rows`, history placement (page size, attention degree), layer geometry and
 arithmetic selections (execution dtype, `TENSORFOLD_SM70_PROFILE`, `--precision`, prompt FP8, the execution
-preparation's numerical selection), and only when each entry's KV identity (logical context, expert reduction, owned
-expert plan) matches the slots; otherwise every rank discards it and the server starts cold. `--kv-persist-max-bytes` bounds the image per rank (the
+preparation's numerical selection, an NVFP4 source's family manifest), and only when each entry's KV identity (logical context, position profile,
+expert reduction, owned expert plan; not the per-startup coordinate activation, which no stored byte depends on)
+matches the slots; otherwise every rank discards it and the server starts cold. `--kv-persist-max-bytes` bounds the image per rank (the
 most valuable entries first). DIR is created 0700 and must belong to the server's user; one server and one deployment
 per directory (`DIR/.lock`; a mismatched image is deleted). The retention policy's RAM tier, vision and serving
-profiles have no host prefix tier and refuse the flag, as do position profiles (each startup is a new KV identity). Allow the write in the stop timeout: `tools/launch_cuda_tp.py`
+profiles have no host prefix tier and refuse the flag. Allow the write in the stop timeout: `tools/launch_cuda_tp.py`
 logs its allowance (192 s with the default drain and 8 GiB/rank tier, so `docker stop -t 203`). CPU-tested only: the
 V100 restart and its persist and restore times are not measured yet.
 

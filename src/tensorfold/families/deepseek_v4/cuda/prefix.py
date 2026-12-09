@@ -321,7 +321,13 @@ class HostTier(_gemma_host.HostTier):
     (``_partial``); any other entry (a whole evicted chain, ``prefixes.evict`` or the shutdown persist; the points a
     resume in place rewrites; a partial entry whose chain end has since left VRAM) is the only copy a returning
     conversation can restore: whole. Any spill evicts partial entries before whole ones (each class by value); a
-    partial spill evicts only whole entries worth less than it."""
+    partial spill evicts only whole entries worth less than it.
+
+    Unlike Gemma 4's, it restores an exact repeat's end only it holds even below ``MIN_GAIN``
+    (``prefixes._restore_host``): live 2026-12-09 on 8xV100, an exact repeat after a restart took 0.054 s from host
+    RAM (cold: 0.761 s)."""
+
+    exact_repeat_below_min_gain = True
 
     def __init__(self, owner, capacity_bytes: int) -> None:
         super().__init__(owner, capacity_bytes)

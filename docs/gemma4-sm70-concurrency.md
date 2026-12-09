@@ -15,7 +15,7 @@ Each scheduler round is pipelined:
    own threads detokenize and stream while the GPU runs) and decide each stream's tokens;
 2. launch the next batched decode round at once for every stream that continues;
 3. while it runs, deliver the decided tokens and issue the next prompt chunk. Prompts fill round-robin (each
-   waiting prompt's next fixed `--prefill-rows` chunk in turn, default 1,024 rows, a multiple of 256 up to 4,096;
+   waiting prompt's next fixed `--prefill-rows` chunk in turn, default 1,024 rows, a multiple of 256 up to 1,024;
    foreground first). Chunk boundaries are fixed per prompt, so a prompt's arithmetic never
    depends on load. Concurrent prompts finish together and their decode batches stay full, and every prompt
    chunk is followed by one batched decode round. A prompt's last chunk is read in the next round, after that
@@ -135,10 +135,17 @@ neither borrows nor keeps. Usage reports the reused tokens as `prompt_tokens_det
   MemAvailable, the smallest rank's choice; `0` disables): points `prefixes` drops are copied (full-cache rows below the
   chain's longest point and every point's snapshot) into one pinned slab per rank allocated at startup, in
   contiguous runs of 2 MiB blocks (least valuable entries evicted first), and restored byte-exactly into a free
-  slot when a prompt extends a host point by at least 64 tokens beyond its best VRAM point. Copies are ordered on
-  the device stream; nothing is written to disk. Every point whose state is at its length (boundaries, reply-start
-  boundaries, reply ends) and every exact end is spilled; an exact end serves exact repeats and prompts that
-  continue it.
+  slot when a prompt extends a host point by at least 64 tokens beyond its best VRAM point. An exact repeat whose
+  end only the host tier holds follows the same rule (a next turn restored at the previous prompt's reply-start
+  boundary resumes it in place, leaving that prompt's exact end in host RAM only): with a VRAM point fewer than 64
+  tokens before its end it resumes there and recomputes those rows. Flash Next and DeepSeek V4.1 restore such an end
+  from host RAM instead; on Gemma the restore copies the chain's full-cache rows (402 MiB/rank for a 29.5K-token
+  conversation), which cost more (2026-12-09, 8xV100 TP8, that conversation's exact repeat after a restart with 8
+  streams decoding: host exact end 0.107 s TTFT and a 69 ms longest decode stall, the VRAM reply-start point with 4
+  rows recomputed 0.061 s and 22 ms, the same reply; short conversations on par). Copies are ordered on the device
+  stream; nothing is written to disk (except
+  `--kv-persist-dir`). Every point whose state is at its length (boundaries, reply-start boundaries, reply ends) and
+  every exact end is spilled; an exact end serves exact repeats and prompts that continue it.
 
 ## Memory
 
@@ -173,8 +180,8 @@ review needs.
 Since 2026-12-08 the caching allocator uses growable (expandable) segments from the first device allocation, as
 DeepSeek V4.1 does, so small persistent tensors no longer strand split segments outside the budget's free-memory
 sample. A teacher-forced (scored) prompt chunk projects the head and scores its rows in blocks of at most 256 rows,
-so the persistent logits scratch is 32 MiB per rank instead of 128 MiB at the default 1,024-row prompt chunk
-(512 MiB at 4,096); scores are bitwise those of one whole-chunk block. The resulting budget change is not measured yet;
+so the persistent logits scratch is 32 MiB per rank instead of 128 MiB at the default 1,024-row prompt chunk;
+scores are bitwise those of one whole-chunk block. The resulting budget change is not measured yet;
 the budget quoted below predates both.
 
 | Per-stream tokens (prompt + output) | FP16 KV per stream (MiB, rank) | Q8 KV per stream | FP16 streams | Q8 streams |
