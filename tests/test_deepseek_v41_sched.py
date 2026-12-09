@@ -73,7 +73,7 @@ def test_one_row_scored_chunk_never_replays_a_decode_graph():
 # ----------------------------------------------------------------------------------------------- schedule
 
 def test_unit_costs_interpolate_inside_and_bound_outside_the_anchors():
-    from tensorfold.families.deepseek_v4.cuda.schedule import UnitCosts
+    from tensorfold.cuda.geometry import UnitCosts
     c = UnitCosts(256, [10.0, 20.0])
     assert c.predict(512) == [20.0, 40.0]               # one anchor: proportional above it (an overestimate)
     assert c.predict(64) == [10.0, 20.0]                # and its own time below it (a unit never gets dearer)
@@ -102,7 +102,7 @@ def test_small_chunks_never_set_the_cost_of_a_large_one():
     """Short chat turns (14..57 rows) cost the fixed launch time per unit, flat within noise; their two anchors' slope
     put a 4096-row chunk near their own cost, so it ran in one group (a 1.4 s stall) while streams decoded. The
     estimate beyond the largest measured chunk is now that chunk's time per row, and the warm-up stays an anchor."""
-    from tensorfold.families.deepseek_v4.cuda.schedule import UnitCosts
+    from tensorfold.cuda.geometry import UnitCosts
     warm = [2.2] * 80                                    # 256 rows
     c = UnitCosts(256, warm)
     for rows, ms in ((18, 1.26), (14, 1.25), (35, 1.27), (31, 1.24), (44, 1.24), (57, 1.21)):
@@ -237,8 +237,9 @@ class _Event:
 
 
 def _decoder(units=8, streams=1):
+    from tensorfold.cuda.geometry import UnitCosts
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
-    from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts, UnitCosts
+    from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts
     d = object.__new__(Decoder)
     d.e = SimpleNamespace(units=units, graphs=SimpleNamespace(sizes=(1, 2, 4, 8, 16, 24, 32)),
                           free_device_bytes=lambda: 1 << 30)
@@ -344,9 +345,10 @@ class _Timeline:
 
 def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=256):
     """The real Decoder over a fake engine: decode rounds of ``round_ms``, prompt units of ``unit_ms(rows)``."""
-    from tensorfold.families.deepseek_v4.cuda import engine as E
     from tensorfold.cuda import tp_rows
-    from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts, UnitCosts
+    from tensorfold.cuda.geometry import UnitCosts
+    from tensorfold.families.deepseek_v4.cuda import engine as E
+    from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts
     clock = _Timeline()
 
     class Event:

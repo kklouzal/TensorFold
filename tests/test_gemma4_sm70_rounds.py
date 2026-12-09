@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tensorfold.cuda.geometry import UnitCosts, group_target, layer_groups
 from tensorfold.cuda.streams import Stream
 from tensorfold.families.gemma4.sm70 import engine as E
 from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets
@@ -145,7 +146,8 @@ def decoder(monkeypatch, engine=None):
     d.streams, d.filling, d.next_id, d._broken, d.eos = {}, [], 0, None, ()
     d.tokens_per_round, d.serial_rounds, d.trace = float(BLOCK), 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
-    d.inflight, d.split, d.finishing, d.round_ms, d.layer_ms = [], None, None, 20.0, [40.0 / 64] * L
+    d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
+    d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
     d.memory_waits, d.device_free_min = 0, None
     d.verify_rounds_by_active = [0] * (STREAMS + 1)
@@ -174,10 +176,27 @@ def serial(s):
     return tokens
 
 
-def scenario(monkeypatch):
+class LastChunk:
+    """The base revision's prompt cost model: the last measured chunk's per-row cost, scaled by the rows."""
+
+    def __init__(self, per_row):
+        self.per_row = per_row
+
+    def add(self, rows, ms):
+        self.per_row = [x / rows for x in ms]
+
+    def predict(self, rows):
+        return [x * rows for x in self.per_row]
+
+
+def scenario(monkeypatch, *, base=False):
     """Requests of several sizes arriving over time (drafting and serial, exact chunk multiples, tails, one-token
-    replies, an exact repeat, a stop by the client's own check, one cancelled mid-chunk) served to the end."""
+    replies, an exact repeat, a stop by the client's own check, one cancelled mid-chunk) served to the end.
+    ``base``: the scheduling policies added after the trace digest's base revision are held at that revision's
+    behaviour (the last chunk's per-row prompt cost)."""
     d = decoder(monkeypatch)
+    if base:
+        d.prompt_costs = LastChunk([40.0 / 64] * L)
     stopped = []
 
     def stop_after_seven(new):
@@ -209,7 +228,7 @@ def test_last_chunk_read_moves_no_operation_and_no_token(monkeypatch):
     """Every rank runs the same operations in the same order, with the same arguments, as the base revision
     (d1f4d294, which read a last chunk's logits in the round that launched it), and every reply is the serial one.
     The digest was taken from the base revision's Decoder on this rig."""
-    d, everyone, cancel = scenario(monkeypatch)
+    d, everyone, cancel = scenario(monkeypatch, base=True)
     for s in everyone:
         if s is cancel:
             assert s.out == [] and s.done
@@ -294,13 +313,13 @@ def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypat
     later = [(0, [Event(True, 0.0)] + [Event(True, 20.0 * (j + 1)) for j in range(L)])]
     s.prefill_marks += [pending, later]
     d.timed = [(100, pending, s), (50, later, s)]
-    before = list(d.layer_ms)
     d._absorb()
-    assert d.layer_ms == before and len(d.timed) == 2             # the first is still running: nothing read
-    for event in pending[0][1]:
+    assert (d.prompt_costs.small, d.prompt_costs.large) == ((64, [40.0] * L), None) and len(d.timed) == 2
+    for event in pending[0][1]:                                     # the first is still running: nothing read
         event.done = True
     d._plan(64)
-    assert d.timed == [] and d.layer_ms == pytest.approx([20.0 / 50] * L)    # both read, the later one last
+    assert d.timed == []                                            # both read, oldest first: 100 rows, then 50
+    assert (d.prompt_costs.small, d.prompt_costs.large) == ((50, [20.0] * L), (100, [10.0] * L))
     assert s.prefill_gpu[0] == pytest.approx(60.0 + 120.0)
 
 
@@ -309,9 +328,40 @@ def test_tails_feed_the_stream_time_but_not_the_layer_costs(monkeypatch):
     s = stream(0, 10, 2)
     s.prefill_marks = [[(0, [Event(True, 0.0), Event(True, 5.0)])]]
     d.timed = [(10, s.prefill_marks[0], s)]
-    before = list(d.layer_ms)
     d._absorb()
-    assert d.layer_ms == before and s.prefill_gpu[0] == 5.0
+    assert (d.prompt_costs.small, d.prompt_costs.large) == ((64, [40.0] * L), None) and s.prefill_gpu[0] == 5.0
+
+
+def test_a_short_suffix_does_not_oversplit_the_next_full_chunk(monkeypatch):
+    """DeepSeek-V4.1's two-anchor cost model (UnitCosts): a short resumed suffix, whose time is mostly fixed per
+    layer, becomes the small anchor; a full chunk is still predicted from the full-chunk anchor instead of the short
+    chunk's per-row cost scaled up (which cut it into needlessly many groups)."""
+    d = decoder(monkeypatch)
+    d.streams = {9: stream(9, 4, 4)}
+    full = d._plan(64)
+    s = stream(0, 300, 4)
+    marks = [(0, [Event(True, 0.0)] + [Event(True, 30.0 * (j + 1)) for j in range(L)])]   # 30 ms a layer, 20 rows
+    s.prefill_marks = [marks]
+    d.timed = [(20, marks, s)]
+    assert d._plan(64) == full and d.prompt_costs.small == (20, [30.0] * L)
+    base = LastChunk([40.0 / 64] * L)
+    base.add(20, [30.0] * L)
+    assert len(layer_groups(base.predict(64), group_target(d.GAP_MS, d.round_ms))) > len(full)   # the old cut
+    assert len(d._plan(32)) <= len(full)                            # between the anchors: interpolated
+
+
+def test_a_tail_is_one_group_whatever_its_predicted_cost(monkeypatch):
+    """A prompt tail of at most 16 rows runs whole on every rank (decode arithmetic never pauses): a split plan for
+    it would send OP_LAYERS to ranks with no paused forward. The two-anchor model predicts a tail at the small
+    anchor's whole time, so this was reachable."""
+    d = decoder(monkeypatch)
+    d.streams = {9: stream(9, 4, 40)}
+    d.prompt_costs = UnitCosts(64, [400.0] * L)
+    assert len(d._plan(64)) == L and d._plan(16) == [L]
+    s = stream(0, 10, 2)
+    d.filling = [s]
+    d._fill()
+    assert d.split is None and d.finishing is not None and OP_LAYERS not in [op[0] for op in d.e.ops]
 
 
 def test_fence_reads_every_queued_measurement(monkeypatch):

@@ -25,10 +25,11 @@ from itertools import chain
 from pathlib import Path
 from typing import Any, Callable
 
+from tensorfold.cuda.geometry import UnitCosts
 from tensorfold.cuda.prompt_ids import vocabulary_ids
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
-from .schedule import RoundCosts, UnitCosts
+from .schedule import RoundCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
