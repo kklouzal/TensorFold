@@ -1,6 +1,7 @@
 """Gemma 4 SM70 Decoder: a prompt chunk runs in layer groups while streams decode (engine.Decoder._plan/_fill),
 against a recording fake engine. No GPU."""
 
+from tensorfold.cuda.geometry import UnitCosts
 from tensorfold.cuda.streams import Stream
 from tensorfold.families.gemma4.sm70 import engine as E
 from tensorfold.families.gemma4.sm70.ops import OP_FORWARD, OP_LAYERS
@@ -27,10 +28,11 @@ class FakeEngine:
 
 
 def decoder(layer_ms, round_ms=20.0):
+    """``layer_ms``: per layer, ms per prompt row of a 1,024-row chunk (its cost anchor)."""
     d = object.__new__(E.Decoder)
     d.e, d.streams, d.filling, d.split, d.finishing, d.timing, d.timed = FakeEngine(), {}, [], None, None, None, []
     d.device_free_min = None
-    d.layer_ms, d.round_ms, d.eos = layer_ms, round_ms, ()
+    d.prompt_costs, d.round_ms, d.eos = UnitCosts(1024, [ms * 1024 for ms in layer_ms]), round_ms, ()
     d.keep_before = lambda s, start: None
     return d
 
