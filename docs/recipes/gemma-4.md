@@ -196,6 +196,12 @@ what a request can reserve now and the largest request that fits, in tokens) and
 block with DFlash rounds and accepted drafts by batch width ([API](../api.md#statistics),
 [concurrent serving](../gemma4-sm70-concurrency.md#memory)). A prompt's last chunk is read one round later, after the
 decoding streams' tokens are delivered, so they no longer wait for its last layer group; outputs are unchanged.
+Four more DeepSeek V4.1 scheduling changes are in, each CPU-tested with replies unchanged and each pending a live A/B
+on the V100s ([concurrent serving](../gemma4-sm70-concurrency.md#scheduling)): run-ahead decode rounds (the next
+round is staged on the GPUs from the current one's outputs and launched before rank 0 waits, where no host decision
+is needed), drafting streams decoding serially while a prompt fills long with two or more requests admitted
+(`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width), DFlash-versus-serial costs from each
+round's own GPU time, and prompt layer groups cut from a two-anchor cost model.
 `--kv-dtype` selects the full-attention KV format (K and V alike): `bf16` keeps FP16 caches (the CLI default,
 10,752 B/token/rank), `rotorquant8-norm` stores RotorQuant Q8 (5,792 B/token: 16 instead of 8 full 262,144-token
 streams fit; the Compose default) and `rotorquant-iso64-norm4-h64` Q4 (3,232 B/token). Sliding-window rings stay

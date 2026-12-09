@@ -80,7 +80,10 @@ CPU-tested only; their V100 restarts and timings are not validated yet.
 Gemma 4 on eight V100s reports DeepSeek-V4.1's capacity and timing readings: per-reply `usage.kv`, the KV pool in
 tokens with `memory_waits` and the lowest free GPU memory after a prompt chunk in `/stats`, the time-to-first-token
 decomposition, and DFlash acceptance by batch width ([API](docs/api.md#statistics),
-[Gemma recipe](docs/recipes/gemma-4.md)); CPU-tested, not yet run on the V100s.
+[Gemma recipe](docs/recipes/gemma-4.md)); CPU-tested, not yet run on the V100s. It also takes DeepSeek-V4.1's
+run-ahead decode rounds, its drafting bypass while a prompt fills (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`
+overrides the width), GPU-timed DFlash/serial costs and its two-anchor prompt cost model; replies are unchanged
+(CPU-tested) and the speed effect is pending a live A/B on the V100s.
 
 ## Measured performance and tested hardware
 

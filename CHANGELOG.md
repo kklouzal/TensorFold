@@ -5,6 +5,19 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on eight V100s takes four more DeepSeek V4.1 scheduling changes; replies are unchanged, speed is not
+  measured yet.** Run-ahead decode rounds: when the round in flight can only continue unchanged (the same greedy or
+  device-sampled streams, none near its token limit, no prompt finishing), the next round is staged on the GPUs from
+  its outputs (DFlash acceptance included) and launched before the leading rank waits for the current one, so the
+  GPUs no longer idle while it decides and stages (part of DeepSeek V4.1's 7-8% decode gain); the leading rank checks
+  every such round against its own decision and stops the server rather than serve a different reply. While a prompt
+  fills long and two or more requests are admitted, drafting requests decode serially, leaving the prompt more of the
+  decode gap (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`, 1-32, overrides the width; `/stats` `dflash`
+  reports it and `bypass_rounds`). The DFlash-versus-serial choice at six or more requests now compares each round's
+  own GPU time rather than host time that included a prompt group queued ahead of it, and prompt layer groups are
+  cut from a small and a large measured chunk rather than the last chunk alone, so a short resumed prompt no longer
+  splits the next full chunk into too many groups. Tested on CPU only; each change is pending a live A/B on the
+  V100s.
 - **Gemma 4 on eight V100s no longer holds a decoding stream's tokens behind a finishing prompt's last layer group,
   and reports DeepSeek V4.1's capacity and timing readings.** A prompt's last chunk is now read in the next round,
   after that round's tokens are delivered (DeepSeek V4.1 did this first; it removed ~275 ms gaps there): the GPU runs
