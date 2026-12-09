@@ -3,7 +3,8 @@
 A shape (mode, B) owns a Layout of B segments (one per stream, padded with the pad slot), its staged token
 inputs and its outputs. Serial: one row per stream (its last token); serial-taps also appends the row's taps
 to the drafter (drafting requests that take a serial round).
-Round: the drafter proposes block - 1 rows per stream (greedy, all-gathered argmax), the target verifies
+Round: the drafter proposes n - 1 rows per stream (n: the bucket's verify rows, engine ``round_rows``, at most
+block; greedy, all-gathered argmax), the target verifies
 [anchor, proposals] and the drafter appends every verified row's taps (positions a later block rewrites before
 reading them). Both leave no pending state, so a stream may switch modes between rounds. Outputs: per verify
 row the all-gathered shard maxima (value, global index, NaN/+inf flag) [world, rows, 3]; the proposals; and

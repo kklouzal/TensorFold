@@ -202,7 +202,8 @@ def decoder(monkeypatch, engine=None):
     d.memory_waits, d.device_free_min = 0, None
     d.draft_fill_bypass_width, d.draft_bypass_rounds = E.fill_bypass_width(), 0
     d.verify_rounds_by_active = [0] * (STREAMS + 1)
-    d.accepted_by_active = [[]] + [[0] * BLOCK for _ in range(STREAMS)]
+    d.accepted_by_active = [[]] + [[0] * d.e.round_rows[next(b for b in buckets(STREAMS) if b >= w)]
+                                   for w in range(1, STREAMS + 1)]
     d.events, d.flip = [[Event(), Event(), Event()], [Event(), Event(), Event()]], 0
     d.keep_before = lambda s, start: d.e.ops.append(("keep_before", s.sid, start))
     d.keep_end = lambda s, logits: d.e.ops.append(("keep_end", s.sid, logits.token))
@@ -551,7 +552,8 @@ def test_dflash_rounds_and_accepted_drafts_are_counted_by_width(monkeypatch, tmp
     from tensorfold.server import stats
     d, everyone, _ = scenario(monkeypatch)
     rounds, accepted = d.verify_rounds_by_active, d.accepted_by_active
-    assert sum(rounds) > 0 and rounds[0] == 0 and all(len(h) == BLOCK for h in accepted[1:])
+    assert sum(rounds) > 0 and rounds[0] == 0
+    assert [len(h) for h in accepted[1:]] == [BLOCK] * 6 + [2] * 2   # widths 7-8: the bucket of 8 verifies 2 rows
     # every stream of a DFlash round is counted once at its width, unless it ended after the launch
     assert 0 < sum(map(sum, accepted[1:])) <= sum(w * rounds[w] for w in range(1, STREAMS + 1))
     assert accepted[1][0] and accepted[1][BLOCK - 1]                 # rejections and full acceptances both occur
@@ -662,6 +664,19 @@ def test_the_fill_bypass_width_override(monkeypatch):
         monkeypatch.setenv(E.DRAFT_FILL_BYPASS_WIDTH_ENV, bad)
         with pytest.raises(ValueError, match="1 to 32"):
             E.fill_bypass_width()
+
+
+def test_draft_rows_by_bucket_width_and_their_override(monkeypatch):
+    monkeypatch.delenv(E.DRAFT_ROWS_ENV, raising=False)
+    widths = buckets(32)
+    assert E.draft_rows(5, widths) == {w: 5 if w < 8 else 2 for w in widths}
+    assert E.draft_rows(2, widths) == dict.fromkeys(widths, 2)
+    monkeypatch.setenv(E.DRAFT_ROWS_ENV, "5,4,3")                    # the last entry for every wider bucket
+    assert E.draft_rows(5, widths) == {w: {1: 5, 2: 4}.get(w, 3) for w in widths}
+    for bad in ("", "1", "6", "3,", " 3", "3.0", ",".join(["3"] * 33)):
+        monkeypatch.setenv(E.DRAFT_ROWS_ENV, bad)
+        with pytest.raises(ValueError, match="from 2 to --draft-rows 5"):
+            E.draft_rows(5, widths)
 
 
 # ------------------------------------------------------------------------------------------------- run-ahead

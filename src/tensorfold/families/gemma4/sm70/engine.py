@@ -947,10 +947,10 @@ class Decoder(PrefixOwner):
     A round runs at most one prompt chunk (the next foreground filling request's next prompt_rows rows, round-robin;
     fixed boundaries, so a prompt's numerics never depend on load), or while streams decode one layer group of it, and
     one batched round over every decoding stream (decode interleaves by scheduling: one round between chunks or
-    layer groups). Requests
-    without grammar/penalties (greedy or sampled) draft with DFlash (``block`` verify rows a stream) when the measured round costs
-    and acceptance favour it over serial steps; other requests take one row a round. All decoding streams of a
-    mode share one batched forward (graph shape padded to a bucket)."""
+    layer groups). Requests without grammar/penalties (greedy or sampled) draft with DFlash (the bucket's
+    ``round_rows`` verify rows a stream) when the measured round costs and acceptance favour it over serial steps;
+    other requests take one row a round. All decoding streams of a mode share one batched forward (graph shape padded
+    to a bucket)."""
 
     COHORT = "Gemma 4 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     PROBE = 32          # serial rounds of drafting streams before one DFlash round refreshes the acceptance rate
@@ -970,7 +970,7 @@ class Decoder(PrefixOwner):
         self.next_id = 0
         self._broken = None                             # fail closed (``PrefixOwner.broken``)
         self.eos = tuple(engine.eos)
-        # DFlash tokens a stream gains per round (EMA), by verify rows (``round_rows``): widths of fewer rows accept less
+        # DFlash tokens a stream gains per round (EMA), by verify rows (``round_rows``): fewer rows accept less
         self.tokens_per_round = {n: float(n) for n in set(engine.round_rows.values())}
         self.serial_rounds = 0
         self.costs = dict(engine.costs)                 # measured ms per (mode, bucket), EMA
@@ -986,13 +986,16 @@ class Decoder(PrefixOwner):
         self.memory_waits = 0                           # admissions refused for KV room (usage())
         self.device_free_min = None                     # rank 0's lowest free device bytes after a prompt chunk
         # Drafting by batch width (/stats ``dflash``): DFlash rounds of ``width`` streams, and [width][k] the streams
-        # in them whose first k drafts were accepted (k <= block - 1).
+        # in them whose first k drafts were accepted (k < that width's bucket's ``round_rows``).
         self.verify_rounds_by_active = self.accepted_by_active = None
         self.draft_fill_bypass_width = fill_bypass_width()     # /stats ``dflash``: the width and the rounds it bypassed
         self.draft_bypass_rounds = 0
         if engine.head is not None:
             self.verify_rounds_by_active = [0] * (engine.streams + 1)
-            self.accepted_by_active = [[]] + [[0] * engine.block for _ in range(engine.streams)]
+            from .graphs import buckets
+            rows = [engine.round_rows[next(b for b in buckets(engine.streams) if b >= w)]
+                    for w in range(1, engine.streams + 1)]
+            self.accepted_by_active = [[]] + [[0] * n for n in rows]
         import torch
         # A batch's CUDA events: before its first group and after each group (at most two: DFlash and serial). Its
         # groups' own GPU times update ``costs`` and its start to done ``round_ms``: launch-to-done host time would
@@ -1578,7 +1581,7 @@ class Decoder(PrefixOwner):
                     f = [round(v / k[0], 3) for v in k[1:]]
                     print(f"[trace] {key}: {k[0]} rounds, launch-to-done {f[0]} decide {f[1]} | send {f[2]} stage "
                           f"{f[3]} replay-call {f[4]} until-wait {f[5]} wait {f[6]} ms, DFlash tokens/round "
-                          f"{self.tokens_per_round.get(n, 0.0):.2f}", flush=True)
+                          f"{self.tokens_per_round.get(e.round_rows.get(bucket), 0.0):.2f}", flush=True)
         self.inflight = []
         return decided
 
