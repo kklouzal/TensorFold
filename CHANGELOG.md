@@ -5,6 +5,21 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on eight V100s takes three more DeepSeek V4.1 scheduling changes: decode tail +3.6%, prefill +0.8%,
+  replies unchanged.** Run-ahead decode rounds: when the round in flight can only continue unchanged (the same greedy or
+  device-sampled streams, none near its token limit, no prompt finishing), the next round is staged on the GPUs from
+  its outputs (DFlash acceptance included) and launched before the leading rank waits for the current one, so the
+  GPUs no longer idle while it decides and stages (part of DeepSeek V4.1's 7-8% decode gain); the leading rank checks
+  every such round against its own decision and stops the server rather than serve a different reply. While a prompt
+  fills long and two or more requests are admitted, drafting requests decode serially, leaving the prompt more of the
+  decode gap (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`, 1-32, overrides the width; `/stats` `dflash`
+  reports it and `bypass_rounds`). The DFlash-versus-serial choice at six or more requests now compares each round's
+  own GPU time rather than host time that included a prompt group queued ahead of it. P2H (8x V100 TP8,
+  `--parallel 32`, image of c72119be against c7a029e8, 10-cell greedy matrix C1/8/16/24/32 x 4K/16K, 512 tokens,
+  2+2 sessions A B B A): aggregate decode tail +3.6% (1.015-1.057), decode median +2.6%, prefill +0.8%
+  (1.002-1.015), C1 decode +2.1-2.4%, no cell regressed; a 16K newcomer with 7 requests decoding: TTFT 3.96 -> 3.67
+  s, gap p99 137.2 -> 132.3 ms; replies identical (26 probes, 16 token digests).
+
 - **Gemma 4 on eight V100s cuts a prompt's layer groups from DeepSeek V4.1's two-anchor cost model, so a full chunk
   after short prompts is no longer split into needlessly many groups, and the cost anchor from startup is no longer
   the process's first forward.** With streams decoding, a chunk's layer groups were cut from the latest chunk's

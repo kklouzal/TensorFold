@@ -1,16 +1,18 @@
 """Gemma 4 SM70 Decoder rounds against a recording fake engine (no GPU): the last prompt chunk's result read in the
-next round, the chunk-timing queue, the TTFT decomposition, the capacity readings and the drafting counters."""
+next round, the chunk-timing queue, the TTFT decomposition, the capacity readings, the drafting counters, the fill
+bypass, the mode costs and run-ahead rounds (the fake stages them with the engine's own ``graphs.successor``)."""
 
 import hashlib
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 from tensorfold.cuda.geometry import UnitCosts, group_target, layer_groups
 from tensorfold.cuda.streams import Stream
 from tensorfold.families.gemma4.sm70 import engine as E
-from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets
-from tensorfold.families.gemma4.sm70.ops import OP_BATCH, OP_FORWARD, OP_LAYERS
+from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets, successor
+from tensorfold.families.gemma4.sm70.ops import OP_AHEAD, OP_BATCH, OP_FORWARD, OP_LAYERS
 
 L = 6
 BLOCK = 3
@@ -49,22 +51,32 @@ class Logits:
 
 
 class Packet:
-    def __init__(self, rows):
-        self.rows, self.shape = rows, (8, len(rows), 3)
+    """A round's compact packet: ``rows`` [(token, error)] as the host reads it, and the device tensor of one rank
+    (value 1, or NaN for a failed row; the token as its column) the run-ahead successor reads."""
 
-    def cpu(self):
+    def __init__(self, rows, bucket_rows=None):
+        self.rows, self.shape = rows, (8, len(rows), 3)
+        pad = (bucket_rows or len(rows)) - len(rows)
+        self.tensor = torch.tensor([[[float("nan") if err else 1.0, float(tok or 0), 1.0 if err else 0.0]
+                                     for tok, err in rows] + [[1.0, 0.0, 0.0]] * pad])
+
+    def to(self, *_args, **_kw):                   # Decoder._landing's pinned copy
         return self
 
 
 class Proposals:
     def __init__(self, rows):
         self.rows = rows
+        self.tensor = torch.tensor([t for row in rows for t in row], dtype=torch.int64)
 
     def view(self, bucket, width):
         return self
 
     def tolist(self):
         return self.rows
+
+    def to(self, *_args, **_kw):
+        return self
 
 
 class FakeEngine:
@@ -80,6 +92,10 @@ class FakeEngine:
         self.ops, self.layer_marks, self.part, self.marks = [], None, None, [0.0, 0.0, 0.0]
         self.paused = None
         self.free = [5 << 30]
+        self.last = {}              # per shape: (streams, entries, packet, proposals, draws): the device's last round
+        self.ran = []               # every round's rows as the device ran them: (mode, bucket, entries)
+        self.bad = set()            # (slot, position) of verify rows whose packet row fails (NaN)
+        self.diverge = None         # a hook that alters a run-ahead round's staged anchors
 
     def free_device_bytes(self):
         return self.free[0]
@@ -114,19 +130,52 @@ class FakeEngine:
             return out
         if op == OP_BATCH:
             mode, bucket, count = a, b, c
+            entries = [tuple(ids[3 * i:3 * i + 3]) for i in range(count)]
+            return self._round(mode, bucket, entries, ids[3 * count + d:])
+        if op == OP_AHEAD:
+            mode, bucket, k = a, b, c
             n = BLOCK if mode == MODE_ROUND else 1
-            entries = [ids[3 * i:3 * i + 3] for i in range(count)]
-            rows, proposals = [], []
-            for slot, pos, last in entries:
-                inputs = [last]
-                for r in range(n - 1):
-                    good = target(pos + r, inputs[-1])
-                    inputs.append(good if (pos + r) % 5 else good + 1)
-                rows += [(target(pos + r, token), None) for r, token in enumerate(inputs)]
-                proposals.append(inputs[1:])
-            proposals += [[0] * (n - 1)] * (bucket - count)
-            return Packet(rows), Proposals(proposals) if n > 1 else None, None, True, None
+            count, entries, packet, proposals, draws = self.last[(mode, bucket)]
+            assert count == k
+            counts, anchors = successor(packet.tensor, None if proposals is None else proposals.tensor, k, n,
+                                        draws and (draws[2], draws[0]), self.vocab)
+            if self.diverge is not None:
+                anchors = self.diverge(anchors)
+            entries = [(slot, pos + int(c), int(t)) for (slot, pos, _), c, t in zip(entries, counts, anchors)]
+            out = self._round(mode, bucket, entries, ids)
+            return (*out, (torch.tensor([e[1] for e in entries]), anchors))
         return None
+
+    def _round(self, mode, bucket, entries, records):
+        """A batch over ``entries`` as the device runs it: verify rows' tokens (the drafter proposes the target's
+        token except at positions divisible by 5), and the device draws of the segments in ``records`` (the target's
+        token too; their packet rows hold token 1, which a successor reading them instead of the draws would take)."""
+        n = BLOCK if mode == MODE_ROUND else 1
+        self.ran.append((mode, bucket, entries))
+        drawn = [records[i] for i in range(0, len(records), E.DRAW_RECORD)]
+        rows, proposals, draw_rows = [], [], {}
+        for g, (slot, pos, last) in enumerate(entries):
+            inputs = [last]
+            for r in range(n - 1):
+                good = target(pos + r, inputs[-1])
+                inputs.append(good if (pos + r) % 5 else good + 1)
+            mine = [(target(pos + r, token), "nan" if (slot, pos + r) in self.bad else None)
+                    for r, token in enumerate(inputs)]
+            if g in drawn:
+                draw_rows[g] = mine
+                mine = [(1, err) for _, err in mine]
+            rows += mine
+            proposals.append(inputs[1:])
+        proposals += [[0] * (n - 1)] * (bucket - len(entries))
+        packet = Packet(rows, bucket * n)
+        draws = None
+        if drawn:
+            got = [row for g in drawn for row in draw_rows[g]]
+            draws = (torch.tensor([t for t, _ in got]), Packet(got),
+                     torch.tensor([g * n + r for g in drawn for r in range(n)]))
+        proposals = Proposals(proposals) if n > 1 else None
+        self.last[(mode, bucket)] = (len(entries), entries, packet, proposals, draws)
+        return packet, proposals, None, True, draws
 
 
 def decoder(monkeypatch, engine=None):
@@ -150,16 +199,17 @@ def decoder(monkeypatch, engine=None):
     d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
     d.memory_waits, d.device_free_min = 0, None
+    d.draft_fill_bypass_width, d.draft_bypass_rounds = E.fill_bypass_width(), 0
     d.verify_rounds_by_active = [0] * (STREAMS + 1)
     d.accepted_by_active = [[]] + [[0] * BLOCK for _ in range(STREAMS)]
-    d.started, d.done = Event(), Event()
+    d.events, d.flip = [[Event(), Event(), Event()], [Event(), Event(), Event()]], 0
     d.keep_before = lambda s, start: d.e.ops.append(("keep_before", s.sid, start))
     d.keep_end = lambda s, logits: d.e.ops.append(("keep_end", s.sid, logits.token))
     return d
 
 
-def stream(sid, n, count, *, drafts=True, emit=None, head=None):
-    s = Stream([(sid * 13 + i) % 900 + 5 for i in range(n)], count, None, draft=drafts, stop_eos=False, emit=emit)
+def stream(sid, n, count, *, drafts=True, emit=None, head=None, stop_eos=False):
+    s = Stream([(sid * 13 + i) % 900 + 5 for i in range(n)], count, None, draft=drafts, stop_eos=stop_eos, emit=emit)
     s.sid = s.slot = sid
     s.st, s.pos = SimpleNamespace(capacity=0), 0
     s.head, s.keep_end, s.forced, s.constraint, s.history = head, True, None, None, None
@@ -167,13 +217,23 @@ def stream(sid, n, count, *, drafts=True, emit=None, head=None):
     return s
 
 
-def serial(s):
-    """Its reply as serial steps of ``target`` would make it."""
+def serial(s, extra=0):
+    """Its reply as serial steps of ``target`` would make it (``extra`` tokens past its count: the chain's rows a
+    run-ahead round may compute after the reply ended)."""
     tokens, last = [], s.prompt[-1]
-    for pos in range(len(s.prompt) - 1, len(s.prompt) - 1 + s.count):
+    for pos in range(len(s.prompt) - 1, len(s.prompt) - 1 + s.count + extra):
         last = target(pos, last)
         tokens.append(last)
     return tokens
+
+
+def on_chain(d, everyone):
+    """Every row the device ran for a stream is its serial chain's: the anchor at each segment's start is the chain's
+    token there (run-ahead rows included, even past a reply that ended)."""
+    chains = {s.sid: list(s.prompt) + serial(s, 2 * BLOCK) for s in everyone}
+    for mode, _, entries in d.e.ran:
+        for slot, start, anchor in entries:
+            assert chains[slot][start] == anchor, (mode, slot, start)
 
 
 class LastChunk:
@@ -193,10 +253,12 @@ def scenario(monkeypatch, *, base=False):
     """Requests of several sizes arriving over time (drafting and serial, exact chunk multiples, tails, one-token
     replies, an exact repeat, a stop by the client's own check, one cancelled mid-chunk) served to the end.
     ``base``: the scheduling policies added after the trace digest's base revision are held at that revision's
-    behaviour (the last chunk's per-row prompt cost)."""
+    behaviour (no fill bypass, the last chunk's per-row prompt cost, no run-ahead)."""
     d = decoder(monkeypatch)
     if base:
+        d.draft_fill_bypass_width = E.MAX_STREAMS + 1
         d.prompt_costs = LastChunk([40.0 / 64] * L)
+        d.RUN_AHEAD = False
     stopped = []
 
     def stop_after_seven(new):
@@ -498,4 +560,360 @@ def test_dflash_rounds_and_accepted_drafts_are_counted_by_width(monkeypatch, tmp
     reading = stats.snapshot(app)
     assert "dspark" not in reading
     assert reading["dflash"] == {"verify_rounds_by_active": {str(w): rounds[w] for w in range(1, STREAMS + 1)},
-                                 "accepted_by_active": {str(w): accepted[w] for w in range(1, STREAMS + 1)}}
+                                 "accepted_by_active": {str(w): accepted[w] for w in range(1, STREAMS + 1)},
+                                 "bypass_width": None, "fill_bypass_width": E.DRAFT_FILL_BYPASS_WIDTH,
+                                 "bypass_rounds": d.draft_bypass_rounds}
+    assert d.draft_bypass_rounds > 0                                  # the scenario's long prompts fill beside replies
+
+
+# ------------------------------------------------------------------------------------------------- mode costs
+
+def test_mode_costs_are_each_group_s_own_device_time(monkeypatch):
+    """DeepSeek-V4.1 RoundCosts (D-ST10): a batch's DFlash and serial groups update their (mode, bucket) costs from
+    their own CUDA events, and round_ms from the batch's first to last event; host time since launch (which would
+    include a prompt group queued ahead) is not used."""
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL
+    d = decoder(monkeypatch)
+    clock = iter(range(0, 10 ** 6, 1000))                           # 1,000 s between host readings
+    monkeypatch.setattr(E, "time", SimpleNamespace(perf_counter=lambda: float(next(clock))))
+    a, b = stream(0, 20, 9), stream(1, 20, 9, drafts=False)
+    for s in (a, b):
+        s.out = [7]
+        d.streams[s.sid] = s
+    d.events = [[Event(at=100.0), Event(at=130.0), Event(at=145.0)]] * 2
+    d._launch([a, b], {})
+    assert [g[0] for g in d.inflight] == [MODE_ROUND, MODE_SERIAL]
+    d._collect()
+    assert d.costs[(MODE_ROUND, 1)] == pytest.approx(0.9 * 10.0 + 0.1 * 30.0)
+    assert d.costs[(MODE_SERIAL, 1)] == pytest.approx(0.9 * 10.0 + 0.1 * 15.0)
+    assert d.round_ms == pytest.approx(0.8 * 20.0 + 0.2 * 45.0)
+
+
+# ------------------------------------------------------------------------------------------------- fill bypass
+
+def modes_of(d, sid, since=0):
+    """The modes of the batches (host-staged or run-ahead) that carried stream ``sid``, in launch order."""
+    return [mode for mode, _, entries in d.e.ran[since:] if sid in [slot for slot, _, _ in entries]]
+
+
+def test_drafting_streams_decode_serially_while_a_long_prompt_fills(monkeypatch):
+    """DeepSeek-V4.1's fill bypass: from two admitted requests, a long fill (a chunk paused across rounds, or more
+    than prompt_rows rows left) turns the drafting streams' rounds serial (taps kept); they draft again once it
+    filled. Replies stay the serial ones."""
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL_TAPS
+    d = decoder(monkeypatch)
+    decoding = stream(0, 20, 60)
+    d.filling.append(decoding)
+    while not decoding.out:
+        d.round()
+    d.filling.append(stream(1, 200, 3))                          # 200 rows: 3 chunks of 64, then a tail
+    seen = []
+    while d.live():
+        bypass, ran = d._fill_bypass(), len(d.e.ran)              # the state the round's first launch sees
+        d.finish(d.round())
+        seen += [(bypass, mode) for mode in modes_of(d, 0, ran)]
+    assert (True, MODE_SERIAL_TAPS) in seen and (False, MODE_ROUND) in seen
+    assert all(mode == (MODE_SERIAL_TAPS if bypass else MODE_ROUND) for bypass, mode in seen)
+    assert d.draft_bypass_rounds == sum(bypass for bypass, _ in seen)
+    assert decoding.out == serial(decoding) and d.e.ops[-1][1] == MODE_ROUND
+
+
+def test_a_short_fill_and_a_lone_request_keep_drafting(monkeypatch):
+    d = decoder(monkeypatch)
+    decoding = stream(0, 20, 40)
+    d.filling.append(decoding)
+    while not decoding.out:
+        d.round()
+    d.filling.append(stream(1, 10, 2))                           # a tail: one eager forward, never paused
+    while d.live():
+        d.finish(d.round())
+    assert set(modes_of(d, 0)) == {MODE_ROUND} and d.draft_bypass_rounds == 0
+    d = decoder(monkeypatch)
+    d.draft_fill_bypass_width = 3                                  # two admitted requests: below the width
+    decoding = stream(0, 20, 40)
+    d.filling.append(decoding)
+    while not decoding.out:
+        d.round()
+    d.filling.append(stream(1, 200, 2))
+    while d.live():
+        d.finish(d.round())
+    assert set(modes_of(d, 0)) == {MODE_ROUND} and d.draft_bypass_rounds == 0
+
+
+def test_a_cancelled_request_does_not_count_toward_the_width(monkeypatch):
+    import threading
+    d = decoder(monkeypatch)
+    d.streams = {0: stream(0, 20, 40)}
+    d.split = (stream(1, 200, 2), None, [])
+    d.filling = [d.split[0]]
+    assert d._fill_bypass()
+    d.filling[0].cancel = threading.Event()
+    d.filling[0].cancel.set()
+    assert not d._fill_bypass()
+
+
+def test_the_fill_bypass_width_override(monkeypatch):
+    monkeypatch.delenv(E.DRAFT_FILL_BYPASS_WIDTH_ENV, raising=False)
+    assert E.fill_bypass_width() == E.DRAFT_FILL_BYPASS_WIDTH == 2
+    monkeypatch.setenv(E.DRAFT_FILL_BYPASS_WIDTH_ENV, "5")
+    assert E.fill_bypass_width() == 5
+    for bad in ("0", "33", "2.0", " 2", ""):
+        monkeypatch.setenv(E.DRAFT_FILL_BYPASS_WIDTH_ENV, bad)
+        with pytest.raises(ValueError, match="1 to 32"):
+            E.fill_bypass_width()
+
+
+# ------------------------------------------------------------------------------------------------- run-ahead
+
+def test_run_ahead_rounds_keep_every_row_on_its_serial_chain(monkeypatch):
+    """The scenario (arrivals between rounds, a cancel mid-chunk, a client stop, an exact repeat, drafting and
+    serial requests) with run-ahead: replies are the serial ones, every row the device ran (run-ahead rows staged by
+    ``graphs.successor`` included) is on its stream's serial chain, and each stream's rounds start where they did
+    with every round host-staged (a stream may have one more: its run-ahead round after it ended)."""
+    d, everyone, cancel = scenario(monkeypatch)
+    for s in everyone:
+        if s is cancel:
+            assert s.out == [] and s.done
+        elif s.emit is not None:
+            assert s.out == serial(s)[:7]
+        else:
+            assert s.out == serial(s), s.sid
+    assert sum(op[0] == OP_AHEAD for op in d.e.ops) > 20
+    on_chain(d, everyone)
+    monkeypatch.setattr(E.Decoder, "RUN_AHEAD", False)
+    ref, again, _ = scenario(monkeypatch)
+    assert [s.out for s in again] == [s.out for s in everyone]
+    assert not any(op[0] == OP_AHEAD for op in ref.e.ops)
+
+    def starts(dec, sid):
+        return [(mode, start) for mode, _, entries in dec.e.ran for slot, start, _ in entries if slot == sid]
+    for s in everyone:
+        mine, base = starts(d, s.sid), starts(ref, s.sid)
+        assert mine[:len(base)] == base and len(mine) - len(base) <= 1, s.sid
+
+
+def test_a_lone_stream_runs_ahead_until_its_count_could_end_it(monkeypatch):
+    d = decoder(monkeypatch)
+    s = stream(0, 20, 40)
+    d.filling.append(s)
+    while d.live():
+        d.finish(d.round())
+    kinds = [op[0] for op in d.e.ops if op[0] in (OP_BATCH, OP_AHEAD)]
+    assert kinds[0] == OP_BATCH and set(kinds[1:]) == {OP_AHEAD}            # host-staged once, then on the device
+    assert s.out == serial(s)
+    # a round runs ahead only while the count cannot end the stream: every row inside its admitted capacity
+    assert max(start for _, _, entries in d.e.ran for _, start, _ in entries) + BLOCK <= len(s.prompt) + s.count
+    on_chain(d, [s])
+
+
+def test_an_end_token_wastes_one_run_ahead_round_and_the_rest_continue(monkeypatch):
+    a, b = stream(0, 20, 60, stop_eos=True), stream(1, 30, 60)
+    eos = serial(a)[12]
+    assert eos not in serial(a)[:12]
+    d = decoder(monkeypatch)
+    d.eos = (eos,)
+    d.filling += [a, b]
+    while d.live():
+        d.finish(d.round())
+    assert a.out == serial(a)[:13] and b.out == serial(b)
+    rows_a = [start for _, _, entries in d.e.ran for slot, start, _ in entries if slot == 0]
+    assert rows_a[-1] > len(a.prompt) + len(a.out) - 1                      # a run-ahead round past its reply
+    assert rows_a[-1] + BLOCK - 1 < len(a.prompt) + a.count + BLOCK         # inside its admitted capacity
+    on_chain(d, [a, b])
+
+
+def test_a_yielded_stream_s_run_ahead_rows_are_skipped(monkeypatch):
+    """Scheduler._yield finishes a decoding stream between rounds while its run-ahead round is in flight."""
+    d = decoder(monkeypatch)
+    a, b = stream(0, 20, 60), stream(1, 30, 60)
+    d.filling += [a, b]
+    while len(a.out) < 20:
+        d.finish(d.round())
+    assert d.inflight and any(op[0] == OP_AHEAD for op in d.e.ops[-3:])
+    taken = list(a.out)
+    d.finish([a])
+    while d.live():
+        d.finish(d.round())
+    assert a.out == taken and b.out == serial(b)
+    on_chain(d, [a, b])
+
+
+def test_sampled_streams_run_ahead_on_their_device_draws(monkeypatch):
+    """Device-drawn streams run ahead from their draws (their packet rows hold another token: a successor that read
+    the greedy choice instead would diverge and fail the round)."""
+    d = decoder(monkeypatch)
+    a, b = stream(0, 20, 40), stream(1, 30, 40)
+    for s in (a, b):
+        s.full, s.greedy, s.draw = True, False, [E.DRAW_KEYED] + [0] * 9
+    d.filling += [a, b]
+    while d.live():
+        d.finish(d.round())
+    assert sum(op[0] == OP_AHEAD for op in d.e.ops) > 10
+    assert a.out == serial(a) and b.out == serial(b)
+    on_chain(d, [a, b])
+
+
+def test_a_failed_row_fails_its_stream_alone_under_run_ahead(monkeypatch):
+    d = decoder(monkeypatch)
+    a, b = stream(0, 20, 40), stream(1, 30, 40)
+    d.e.bad.add((0, 30))                                          # a NaN in a verify row of a's reply
+    d.filling += [a, b]
+    while d.live():
+        d.finish(d.round())
+    assert isinstance(a.error, ValueError) and 0 < len(a.out) < 40 and a.out == serial(a)[:len(a.out)]
+    assert b.out == serial(b) and sum(op[0] == OP_AHEAD for op in d.e.ops) > 5
+
+
+def test_a_divergent_run_ahead_round_fails_the_cohort(monkeypatch):
+    d = decoder(monkeypatch)
+    a = stream(0, 20, 40)
+    d.filling.append(a)
+    while not any(op[0] == OP_AHEAD for op in d.e.ops):
+        d.finish(d.round())
+    d.e.diverge = lambda anchors: anchors + 1
+    with pytest.raises(RuntimeError, match="diverged"):
+        while True:
+            d.finish(d.round())
+    assert d.broken is not None and d.drop() == [a]
+    with pytest.raises(RuntimeError, match="out of step"):
+        d.round()
+
+
+def test_a_failed_run_ahead_launch_breaks_the_decoder(monkeypatch):
+    d = decoder(monkeypatch)
+    a = stream(0, 20, 40)
+    d.filling.append(a)
+    while not a.out:
+        d.round()
+    announce = d.e.announce
+
+    def fail(op, *args, **kw):
+        if op == OP_AHEAD:
+            raise RuntimeError("pipe")
+        return announce(op, *args, **kw)
+    d.e.announce = fail
+    with pytest.raises(RuntimeError, match="pipe"):
+        d.round()
+    assert d.broken is not None and d.drop() == [a]
+
+
+def test_an_idle_fence_collects_an_orphan_run_ahead_round(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    a = stream(0, 20, 60, stop_eos=True)
+    d = decoder(monkeypatch)
+    d.eos = (serial(a)[12],)
+    d.filling.append(a)
+    while d.live():
+        d.finish(d.round())
+    assert d.idle() and d.inflight and d.inflight[0][3] != [None]     # its run-ahead round, never collected
+    d.fence_idle()
+    assert d.inflight == []
+
+
+def test_what_does_not_run_ahead(monkeypatch):
+    """A stream added, a stream decided on the host (complete rows), a count that could end it, a shape that gathers
+    complete rows, or a mode change (a long fill starts) keep the next round host-staged."""
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL
+
+    def ready(*streams):
+        d = decoder(monkeypatch)
+        for s in streams:
+            s.out = [7]
+            d.streams[s.sid] = s
+        d._launch(list(streams), {})
+        return d
+    a, b = stream(0, 20, 40), stream(1, 20, 40)
+    assert ready(a, b)._can_run_ahead()
+    d = ready(a)
+    d.streams[1] = b
+    assert not d._can_run_ahead()                                  # b joined after the launch
+    d = ready(a, b)
+    b.full = True
+    assert not d._can_run_ahead()                                  # b's token needs its complete row
+    b.full, a.count = False, 1 + BLOCK
+    assert not d._can_run_ahead()                                  # a's count could end it this round
+    a.count = 40
+    c = stream(2, 20, 40, drafts=False)
+    d = ready(c)
+    assert d.inflight[0][0] == MODE_SERIAL and not d._can_run_ahead()   # one tile of serial rows: gathered whole
+    d = ready(a, b)
+    d.split = (stream(3, 300, 2), None, [])
+    d.filling = [d.split[0]]
+    serial_rounds, bypassed = d.serial_rounds, d.draft_bypass_rounds
+    assert not d._can_run_ahead()                                  # the fill bypass makes the next round serial
+    assert (d.serial_rounds, d.draft_bypass_rounds) == (serial_rounds, bypassed)   # asking commits nothing
+
+
+def test_successor_is_the_host_acceptance():
+    """``graphs.successor`` against ``accepted_prefix`` (no room or end cut) over every 3-row verify of a small
+    alphabet, with the greedy rule over two ranks' packets and device draws replacing some rows."""
+    import itertools
+
+    from tensorfold.engine.draft_acceptance import accepted_prefix
+    n = 3
+    cases = list(itertools.product(range(3), repeat=2 * n - 1))
+    k = len(cases)
+    tokens = torch.tensor([c[:n] for c in cases]).reshape(-1)
+    proposals = torch.tensor([c[n:] for c in cases]).reshape(-1)
+    compact = torch.zeros((2, k * n + 6, 3))                        # padding rows past k segments
+    compact[0, :k * n, 0], compact[1, :k * n, 0] = 1.0, 1.0         # a tie: the first rank's column wins
+    compact[0, :k * n, 1], compact[1, :k * n, 1] = tokens.float(), 7.0
+    counts, anchors = successor(compact, proposals, k, n)
+    for i, c in enumerate(cases):
+        chosen = accepted_prefix(list(c[:n]), [9, *c[n:]], 99, ())
+        assert (counts[i].item(), anchors[i].item()) == (len(chosen), chosen[-1])
+    compact[1, :k * n, 0] = 2.0                                     # the second rank holds every maximum
+    counts, anchors = successor(compact, proposals, k, n)
+    assert counts.tolist() == [1] * k and anchors.tolist() == [7] * k
+    index = torch.tensor([0, 1, 2, 5])                              # draws: segment 0, and segment 1's last row
+    drawn = torch.tensor([4, 5, -1, 10 ** 9])                       # out of range draws (failed rows) embed 0
+    compact[1, :k * n, 0] = 0.0
+    counts, anchors = successor(compact, proposals, k, n, (index, drawn), vocab=6)
+    assert (counts[0].item(), anchors[0].item()) == (1, 4)         # 4 != the first proposal: the first row's draw
+    assert anchors[1].item() == accepted_prefix([0, 0, 0], [9, 0, 0], 99, ())[-1] == 0
+    single, last = successor(compact[:, :4], None, 4, 1)
+    assert single.tolist() == [1] * 4 and last.tolist() == tokens[:4].tolist()
+
+
+@pytest.mark.parametrize("n,heads", [(BLOCK, (2, 4)), (1, (2,))])
+def test_advance_stages_the_host_s_next_round(n, heads):
+    """``Shape.advance`` writes the device tables the host's ``stage`` would write for the next round (positions
+    moved on by each segment's accepted count, the decided anchor), the rest untouched."""
+    from tensorfold.families.gemma4.sm70.graphs import Shape
+    from tensorfold.families.gemma4.sm70.target import Layout
+    count, k = 4, 3
+    slots, starts = [5, 2, 9, 0], [40, 17, 300, 0]
+    mask = 77
+
+    def staged(positions, anchors):
+        lay = Layout("cpu", n, count, heads)
+        ids = [mask] * (n * count)
+        ids[0::n] = anchors
+        lay.stage(slots, positions, ids)
+        lay.upload()
+        return lay
+    shape = object.__new__(Shape)
+    shape.n, shape.count = n, count
+    shape.lay = staged(starts, [11, 12, 13, 0])
+    tokens = [[21, 22, 23], [31, 32, 33], [41, 42, 43]][:k]
+    proposals = [[21, 22], [31, 99], [98, 42]] if n > 1 else None
+    compact = torch.zeros((1, count * n, 3))
+    compact[0, :k * n, 0] = 1.0
+    compact[0, :k * n, 1] = torch.tensor([t for row in tokens for t in row[:n]], dtype=torch.float32)
+    flat = None if proposals is None else torch.tensor([p for row in proposals for p in row] + [0] * (n - 1))
+    new, anchors = shape.advance(k, compact, flat)
+    counts = [3, 2, 1] if n > 1 else [1, 1, 1]
+    want = [a + c for a, c in zip(starts[:k], counts)]
+    assert new.tolist() == want and anchors.tolist() == [tokens[g][counts[g] - 1] for g in range(k)]
+    assert torch.equal(shape.lay.dev, staged(want + starts[k:], anchors.tolist() + [0]).dev)
+
+
+def test_an_ahead_without_its_previous_round_is_refused():
+    engine = object.__new__(E.Gemma4SM70Engine)
+    engine.shapes = {(MODE_ROUND, 2): SimpleNamespace(gather_all=False)}
+    engine.last = {}
+    with pytest.raises(RuntimeError, match="previous round of the same rows"):
+        engine._run(OP_AHEAD, MODE_ROUND, 2, 2, 0, [])
+    engine.last[(MODE_ROUND, 2)] = (1, None, None, None)                # another stream count
+    with pytest.raises(RuntimeError, match="previous round of the same rows"):
+        engine._run(OP_AHEAD, MODE_ROUND, 2, 2, 0, [])

@@ -12,6 +12,12 @@ the local logit shard for requests that need complete rows (gathered after the r
 Graphs are captured identically on every rank at startup (the bodies contain collectives) in one shared pool,
 after an eager warm-up has grown every scratch buffer to its largest shape. Slots and positions arrive through
 the layout's device tables, so one graph per shape serves every stream and position.
+
+Run-ahead (``Shape.advance``, engine ``OP_AHEAD``): a shape's next round over the same streams can be staged on the
+device from its last round's outputs, with no host decision: each segment's verify tokens as rank 0 would decide
+them (the compact packet's greedy choice, or the segment's device draws), the accepted count (``accepted_prefix``
+without its room/end cuts: the leader runs ahead only where neither can bind), the next anchor and positions. Every
+rank holds the same all-gathered packet, proposals and draws, so every rank stages the same tables.
 """
 
 from __future__ import annotations
@@ -30,6 +36,36 @@ BUCKETS = (1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 28, 32)
 def buckets(streams: int) -> tuple[int, ...]:
     """Batch sizes with a shape: the bucket ladder up to ``streams``, and ``streams`` itself."""
     return tuple(sorted({b for b in BUCKETS if b < streams} | {streams}))
+
+
+def gathers_all(mode: int, count: int) -> bool:
+    """Plain serial shapes of one row tile (the sampled/grammar/penalty path) gather every row's complete vocabulary
+    inside the graph, as the C1 engine did: no eager collective after the replay, and no compact packet."""
+    return mode == MODE_SERIAL and count <= 16
+
+
+def successor(compact: torch.Tensor, proposals, k: int, n: int, drawn=None, vocab: int = 0):
+    """The device decision of a round's first ``k`` segments of ``n`` verify rows: (int64 [k] tokens each accepts,
+    int64 [k] the next anchor). A row's token is the compact packet's greedy choice (``tp_rows.greedy_tokens``'
+    rule: the first rank holding the row maximum, its column) or, for the rows of ``drawn`` = (int64 row index,
+    int64 tokens), its device draw; a draw outside [0, vocab) (only a row whose NaN/+inf/no-finite check fails it on
+    rank 0, so its stream ends) becomes token 0, which a run-ahead row may embed. Accepted: one plus the leading
+    proposals equal to their rows' tokens (``draft_acceptance.accepted_prefix`` without the room and end cuts)."""
+    rows = k * n
+    best = compact[:, :rows]
+    choice = best[:, :, 0].argmax(0)                     # first (lowest) rank among equal maxima
+    tokens = best[:, :, 1].gather(0, choice[None])[0].long()
+    if drawn is not None:
+        index, drawn_tokens = drawn
+        valid = (drawn_tokens >= 0) & (drawn_tokens < vocab)
+        tokens.index_copy_(0, index, torch.where(valid, drawn_tokens, torch.zeros_like(drawn_tokens)))
+    tokens = tokens.view(k, n)
+    if n > 1:
+        match = (tokens[:, :n - 1] == proposals.reshape(-1, n - 1)[:k]).long()
+        counts = 1 + match.cumprod(1).sum(1)
+    else:
+        counts = torch.ones(k, dtype=torch.int64, device=tokens.device)
+    return counts, tokens.gather(1, (counts - 1)[:, None])[:, 0]
 
 
 class Shape:
@@ -51,7 +87,7 @@ class Shape:
             self.prop_arange = torch.arange(m, device=t.device)
         # Plain serial shapes of one row tile (the sampled/grammar/penalty path) also gather every row's complete
         # vocabulary inside the graph, as the C1 engine did: no eager collective after the replay.
-        self.gather_all = mode == MODE_SERIAL and rows <= 16
+        self.gather_all = gathers_all(mode, count)
         self.full_rows = None
         self.graph = None
         self.out = None
@@ -61,6 +97,22 @@ class Shape:
         self.ids_host[0::self.n] = anchors
         self.lay.stage(slots, positions, self.ids_host)
         self.lay.upload()
+
+    def advance(self, k, compact, proposals, drawn=None, vocab=0):
+        """Stage, on the device, this shape's round after its last one over the same ``k`` streams (``successor``
+        of that round's outputs ``compact``/``proposals``/``drawn``): each segment's positions move on by its
+        accepted count and its anchor row takes the decided token; slots, row counts, mask rows and padding stay
+        as the last ``stage`` left them. Stream-ordered behind the last round and before the next replay, which
+        overwrites its outputs. -> (int64 [k] new segment starts, int64 [k] anchors)."""
+        n, lay = self.n, self.lay
+        counts, anchors = successor(compact, proposals, k, n, drawn, vocab)
+        starts = lay.seg(lay.heads[0])[1, :k].long() + counts
+        rows = k * n
+        lay.row_pos[:rows].copy_((starts[:, None] + torch.arange(n, device=starts.device)).reshape(-1))
+        for H in lay.heads:
+            lay.seg(H)[1, :k].copy_(starts)
+        lay.ids32[0:rows:n].copy_(anchors)
+        return starts, anchors
 
     def _compact(self, local):
         t = self.e.target

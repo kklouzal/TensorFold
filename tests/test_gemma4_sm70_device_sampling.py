@@ -82,15 +82,17 @@ class Recorder:
         assert op == OP_BATCH
         return E.Gemma4SM70Engine._run(self, op, a, b, c, d, list(ids))
 
+    marks = [0.0] * 3
+
     def _batch(self, mode, count, entries, full, drawn=()):
         self.batches.append((mode, count, entries, full, drawn))
-        return "out"
+        return None, None, None, False, None
 
 
 def test_launch_frame_carries_host_rows_and_device_records_in_draw_order():
     d = object.__new__(E.Decoder)
     d.e, d.inflight = Recorder(), []
-    d.started = d.done = SimpleNamespace(record=lambda: None)
+    d.events, d.flip = [[SimpleNamespace(record=lambda: None)] * 3] * 2, 0
     d._mode = lambda count: MODE_ROUND
     keyed = Sampling(9, temperature=0.5, top_k=0, top_p=0.9)
     group = [stream(0, GEMMA_DEFAULT), stream(1, None), stream(2, keyed),
@@ -119,8 +121,6 @@ def test_collect_hands_device_draws_to_their_streams_and_fails_a_bad_row_alone()
     n, bucket = 3, 4
     d = object.__new__(E.Decoder)
     d.e = SimpleNamespace(block=n, marks=[0.0] * 3)
-    d.done = SimpleNamespace(synchronize=lambda: None)
-    d.started = SimpleNamespace(elapsed_time=lambda done: 1.0)
     d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, 2.0, (), {}
     d.verify_rounds_by_active, d.accepted_by_active = [0] * 5, [[]] + [[0] * n for _ in range(4)]
     group = [stream(0, GEMMA_DEFAULT), stream(1, None), stream(2, GEMMA_DEFAULT)]
@@ -132,7 +132,9 @@ def test_collect_hands_device_draws_to_their_streams_and_fails_a_bad_row_alone()
     tokens = torch.tensor([10, 99, 98, 30, 31, 32])                     # segments 0 then 2 (draw order)
     draws = (tokens, checks_packet(6, bad=(4,)))                        # a NaN in stream 2's second row
     entries = [(s.slot, 12, 5) for s in group]
-    d.inflight = [(MODE_ROUND, bucket, group, entries, [], [0, 2], (compact, proposals, None, False, draws), 0.0)]
+    event = SimpleNamespace(synchronize=lambda: None, elapsed_time=lambda done: 1.0)
+    d.inflight = [(MODE_ROUND, bucket, group, entries, [], [0, 2], (compact, proposals, None, False, draws, None), 0.0,
+                   (event, event), [0.0] * 3)]
     decided = dict((s.sid, chosen) for s, chosen in d._collect())
     assert decided[0] == [10, 99]                   # proposal 10 kept, 99 replaces 11
     assert decided[1] == [20, 21, 22]
@@ -164,7 +166,7 @@ def test_draws_use_each_segments_rows_and_positions(monkeypatch):
     entries = [(g, 40 + 9 * g, 1) for g in range(bucket)]
     drawn = sorted(([g, *E.draw_record(s, vocab)] for g, s in policies.items()), key=lambda r: r[1])
     drawn = [(r[0], r[1], r[2:]) for r in drawn]
-    tokens, checks = engine._draw(shape, compact, entries, drawn)
+    tokens, checks, index = engine._draw(shape, compact, drawn, [e[1] for e in entries])
     check = host.validate_policy
     monkeypatch.setattr(host, "validate_rows", lambda logits, positions, sampling: check(positions, sampling))
     want = []
@@ -172,3 +174,7 @@ def test_draws_use_each_segments_rows_and_positions(monkeypatch):
         want += host.sample_rows(local[g * n:(g + 1) * n], [entries[g][1] + 1 + r for r in range(n)], policies[g])
     assert tokens.tolist() == want
     assert checks.shape == (1, len(drawn) * n, 3)
+    assert index.tolist() == [g * n + r for g, _, _ in drawn for r in range(n)]
+    # a run-ahead round's draws take the segments' starts as a device tensor: the same positions, the same draws
+    again, _, _ = engine._draw(shape, compact, drawn, torch.tensor([e[1] for e in entries]))
+    assert again.tolist() == want
