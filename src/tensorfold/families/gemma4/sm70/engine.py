@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_groups
+from tensorfold.cuda.geometry import DECODE_GAP_MS, UnitCosts, group_target, layer_groups
 from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
 
 from .ops import (
@@ -202,19 +202,9 @@ class Gemma4SM70Engine:
         for mode in modes:
             for count in buckets(streams):
                 self.shapes[(mode, count)] = Shape(self, mode, count)
-        # Grow every prompt scratch to its admitted maximum (the scoring op sizes the logits scratch: SCORE_ROWS rows),
-        # measuring the transient peak a prompt chunk adds, then every decode scratch at the widest shape.
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-        warm = PROMPT_ROWS
-        self.layer_marks = [] if rank == 0 else None
-        self._forward(self.pad, 0, warm, F_SCORE | (F_APPEND if self.head is not None else 0), [0] * (warm + 1))
-        torch.cuda.synchronize()
-        transient = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
-        if rank == 0:     # the Decoder's first per-layer prompt cost estimate (position 0; serving refines it)
-            (_, events), = self.layer_marks
-            self.warm_layer_ms = [events[j - 1].elapsed_time(events[j]) / warm for j in range(1, len(events))]
-            self.layer_marks = None
+        # Every prompt scratch at its admitted maximum and the measured prompt transient (_warm_prompt), then every
+        # decode scratch at the widest shape.
+        transient = self._warm_prompt()
         # Prompt tails of at most DECODE_ROWS rows (a prompt's last chunk, or a resumed prompt's suffix) take the
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
@@ -411,6 +401,33 @@ class Gemma4SM70Engine:
                 target, drafter = snaps[k]
                 self.snaps[sid] = ((*target, dev(base), dev(base + 1)),
                                    None if drafter is None else (*drafter, dev(base + 2), dev(base + 3)))
+
+    def _warm_prompt(self) -> int:
+        """Startup, every rank, no control frames: grow every prompt scratch to its admitted maximum (the scoring op
+        sizes the logits scratch: SCORE_ROWS rows) in one PROMPT_ROWS chunk at position 0 on the pad slot, and return
+        the transient peak (bytes) it adds. Rank 0 then times the Decoder's first prompt cost anchor
+        (``warm_unit_ms``: per-layer ms of PROMPT_ROWS rows at position 0; serving refines it, ``UnitCosts``) on a
+        second such chunk with a serving chunk's flags: the first one is the process's first prompt forward, whose
+        layers carry first-use costs (lazy initialisation, allocator growth, library handles), and that sample stays
+        the full-chunk anchor until a serving chunk of comparable rows replaces it, so the first long prompt was cut
+        into one group per layer (live L18, 8x V100). DeepSeek-V4.1 times its sample the same way
+        (``DS41Engine._warm``). The second chunk costs one PROMPT_ROWS forward of startup and leaves the measured
+        transient as it was."""
+        import torch
+        warm, append = self.prompt_rows, F_APPEND if self.head is not None else 0
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        self._forward(self.pad, 0, warm, F_SCORE | append, [0] * (warm + 1))
+        torch.cuda.synchronize()
+        transient = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
+        self.layer_marks = [] if self.rank == 0 else None
+        self._forward(self.pad, 0, warm, append, [0] * warm)
+        if self.rank == 0:
+            torch.cuda.synchronize()
+            (_, events), = self.layer_marks
+            self.warm_unit_ms = (warm, [events[j - 1].elapsed_time(events[j]) for j in range(1, len(events))])
+        self.layer_marks = None
+        return transient
 
     # ---------------------------------------------------------------------------------------------- shared ops
     def _forward(self, slot, start, rows, flags, ids):
@@ -869,7 +886,7 @@ class Decoder(PrefixOwner):
         self.split = None                               # (stream, chunk, remaining layer stops) of a paused chunk
         self.finishing = None                           # (stream, chunk, result) of a last chunk launched to its end
         self.round_ms = max(engine.costs.values())      # GPU time of a recent decode round (EMA; CUDA events)
-        self.layer_ms = engine.warm_layer_ms            # per prompt row, per layer: the last measured chunk
+        self.prompt_costs = UnitCosts(*engine.warm_unit_ms)     # per-layer prompt chunk ms by rows (two anchors)
         self.timing = None                              # (rows, marks, stream) of the chunk being launched
         self.timed = []                                 # launched chunks' marks not read yet, oldest first
         self.memory_waits = 0                           # admissions refused for KV room (usage())
@@ -1151,15 +1168,18 @@ class Decoder(PrefixOwner):
 
     def _plan(self, rows) -> list:
         """Layer stops of the next prompt chunk (the last is every layer). With no stream decoding: one forward.
-        Otherwise groups of about equal measured cost, so that a group plus a decode round stays near GAP_MS:
-        a decoding stream then waits one group, not the whole chunk, for its next round. The grouping changes
-        no kernel (bitwise the same chunk), so it may follow the load."""
+        Otherwise groups of about equal predicted cost (``prompt_costs``: DeepSeek-V4.1's two-anchor model of
+        measured chunks, so a short resumed suffix's cost no longer scales up to a full chunk's), so that a group
+        plus a decode round stays near GAP_MS: a decoding stream then waits one group, not the whole chunk, for its
+        next round. The grouping changes no kernel (bitwise the same chunk), so it may follow the load. A tail of at
+        most DECODE_ROWS rows runs whole (the engine never pauses decode arithmetic: ``_forward``), so it is one group
+        whatever its predicted cost."""
+        from .target import DECODE_ROWS
         L = self.e.layer_count
         self._absorb()
-        if not self.streams:
+        if not self.streams or rows <= DECODE_ROWS:
             return [L]
-        cost = [ms * rows for ms in self.layer_ms]
-        return layer_groups(cost, group_target(self.GAP_MS, self.round_ms))
+        return layer_groups(self.prompt_costs.predict(rows), group_target(self.GAP_MS, self.round_ms))
 
     def _timed(self) -> None:
         """The chunk in flight was launched to its end: its marks wait for ``_absorb`` (never waits on the GPU)
@@ -1179,8 +1199,8 @@ class Decoder(PrefixOwner):
 
     def _sample(self, rows, marks, s) -> None:
         """One completed chunk: the stream's GPU prompt time (``Stream.prefill_chunk``) and, for a chunk of prompt
-        arithmetic (more than DECODE_ROWS rows: short tails decode eagerly at another per-row cost), the per-layer
-        per-row costs the next groups are cut by (``layer_ms``: the latest such chunk)."""
+        arithmetic (more than DECODE_ROWS rows: short tails decode eagerly at another per-row cost), its per-layer
+        times as a cost anchor of its rows (``prompt_costs``)."""
         from .target import DECODE_ROWS
         s.prefill_chunk(marks)
         if rows <= DECODE_ROWS:
@@ -1188,9 +1208,9 @@ class Decoder(PrefixOwner):
         ms = [None] * self.e.layer_count
         for first, events in marks:
             for j in range(1, len(events)):
-                ms[first + j - 1] = events[j - 1].elapsed_time(events[j]) / rows
+                ms[first + j - 1] = events[j - 1].elapsed_time(events[j])
         if None not in ms:
-            self.layer_ms = ms
+            self.prompt_costs.add(rows, ms)
 
     def _mode(self, count):
         """DFlash for latency-bound batches (padded rows within one tile: the C1 policy); wider batches draft when

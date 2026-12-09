@@ -5,6 +5,22 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on eight V100s cuts a prompt's layer groups from DeepSeek V4.1's two-anchor cost model, so a full chunk
+  after short prompts is no longer split into needlessly many groups, and the cost anchor from startup is no longer
+  the process's first forward.** With streams decoding, a chunk's layer groups were cut from the latest chunk's
+  per-row cost scaled by the rows; after a short resumed suffix (whose time is mostly fixed per layer) a full chunk
+  looked several times its cost. The groups now come from a small and a large measured chunk (the startup warm-up
+  first; `tensorfold.cuda.geometry.UnitCosts`, moved there from DeepSeek V4.1 unchanged), and a tail of at most 16
+  rows is always one group. Live on 8x V100 (TP8, 2 streams decoding, against image 05cfd715): after a burst of
+  29-118-row prompts the next 1,024-row chunk ran in 2 groups instead of 5; time to first token and prefill were equal
+  or better (32K prompt: 7.58 s against 7.84 s), decode gap p99 at most 150 ms, replies identical. That run also
+  showed the first long prompt after startup cut into 29 groups, one per layer: the startup anchor was timed on the
+  process's first prompt forward, inflated by first-use costs. Startup now times it on a second 1,024-row forward
+  (as DeepSeek V4.1 already did); the measured prompt transient is still the first forward's. L19 (8x V100 TP8, image of
+  f729c3b5 against b1be3bbb): no measurable startup cost (rank-0 load 51.2/51.6 s against 52.1/51.4 s, KV budget
+  unchanged); the first 34K prompt after startup ran its first 1,024-row chunk in 2 groups (base 15, L18 29), TTFT 8.27
+  s against 8.38 s, gap p99 150.6 ms against 154.3 ms, replies identical.
+
 - **Flash Next's `--kv-persist-dir` image now restores on the production TP8 path, an exact repeat after a
   host-restored turn resumes at its prompt's end again (Flash Next, DeepSeek V4.1), and Gemma 4 refuses `--prefill-rows` above 1,024 at
   startup.** Every Flash Next slot on the unique TP8 path is bound to a coordinate activation, a namespace drawn
