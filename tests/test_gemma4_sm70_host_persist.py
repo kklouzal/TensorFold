@@ -519,7 +519,7 @@ def test_the_options_take_gemma_and_deepseek_tp8_only(tmp_path):
         serve_options.check(argparse.Namespace(tp=8, master="127.0.0.1", kv_persist_dir=tmp_path,
                                                kv_persist_max_bytes=1 << 30), family)
     other = SimpleNamespace(model_type="qwen4_exp", package=SimpleNamespace(CUDA_TP8=False))
-    with pytest.raises(ValueError, match="Gemma 4 or DeepSeek-V4.1"):
+    with pytest.raises(ValueError, match="Gemma 4, DeepSeek-V4.1 or Flash Next"):
         serve_options.check(argparse.Namespace(tp=8, kv_persist_dir=tmp_path), other)
     with pytest.raises(ValueError, match="--kv-persist-dir"):
         serve_options.check(argparse.Namespace(tp=1, kv_persist_dir=tmp_path),

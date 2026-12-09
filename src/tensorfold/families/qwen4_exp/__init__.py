@@ -120,6 +120,8 @@ CUDA_QUANTIZATION = (4, 32)
 CUDA_DECODE_SHARE = True           # --parallel rounds size their prompt pass by --decode-share (0: whole passes)
 CUDA_PREFILL_FP8 = True            # --prefill-fp8: an NVFP4 checkpoint's MXFP8 linears have an FP8 prompt kernel
 CUDA_KV_PAIRS = True               # independent key/value storage, including asymmetric quantization
+KV_PERSIST_TP8 = True              # --tp 8 unique GPU histories: --kv-persist-dir writes and restores the host
+                                   # prefix tier (cuda.kv_persist; the engine refuses other modes)
 
 
 def check_vram_experts(model_dir: str | Path, gib: float | str, *, tp: int = 1) -> None:
@@ -321,6 +323,9 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         engine_options["kv_short_window"] = options["kv_short_window"]
     if options.get("prefix_host_bytes") is not None:
         engine_options["prefix_host_bytes"] = options["prefix_host_bytes"]
+    for name in ("kv_persist_dir", "kv_persist_max_bytes"):
+        if options.get(name) is not None:
+            engine_options[name] = options[name]
     for name in ("eos_token_ids", "chat_template_file", "chat_template_name"):
         if options.get(name) is not None:
             engine_options[name] = options[name]

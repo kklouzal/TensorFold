@@ -1,8 +1,9 @@
 """The host prefix tier written to disk at a graceful shutdown and restored at the next startup (``--kv-persist-dir``,
 off by default): shared by the lanes whose tiers are the Gemma 4 SM70 ``HostTier`` (DeepSeek-V4.1 SM70 and Gemma 4
-SM70 on eight V100s). This module moves bytes and tables; a lane supplies what they mean: its identity (everything
-that fixes the meaning of the payload bytes), its rank tables' encoding and decoding, its log prefix, and when to
-persist (an idle decoder at shutdown).
+SM70 on eight V100s) and by Flash Next SM70's ``HostPrefixTier`` (TP8 unique histories, every rank holding the
+replicated table: ``Persist(replicated=True)``). This module moves bytes and tables; a lane supplies what they mean:
+its identity (everything that fixes the meaning of the payload bytes), its rank tables' encoding and decoding, its log
+prefix, and when to persist (an idle decoder at shutdown).
 
 This is user-authorized conversation KV, opt-in and bounded (``--kv-persist-max-bytes`` per rank), not a cache of
 prepared weights or graphs (the project keeps no disk caches of prepared data): every byte restored is a byte copy of
@@ -13,8 +14,9 @@ Layout (one image per directory; one directory per deployment)::
     DIR/gen-N/rank-R.bin     the rank's arena blocks of the kept entries, run after run
     DIR/gen-N/rank-R.json    the rank's tables (entry snapshot regions, extent offsets), runs, chunk sizes, and the
                              sha256 of every PIECE of the payload (each run cut into PIECE-byte pieces)
-    DIR/gen-N/meta.json      rank 0's host-tier table (principals, points, extents); token id lists are [offset,
-                             length] references into ids.bin (an entry's points that prefix its longest share it)
+    DIR/gen-N/meta.json      rank 0's host-tier table (principals, points, extents; a replicated lane's every rank
+                             reads it); token id lists are [offset, length] references into ids.bin (an entry's
+                             points that prefix its longest share it)
     DIR/gen-N/ids.bin        those token ids, little-endian int32
     DIR/gen-N/MANIFEST       identity, generation, sha256 of every other file (written last)
     DIR/.lock                held (POSIX record lock) by the serving process's rank 0 for its lifetime: a second
@@ -328,13 +330,14 @@ def _lock(root: Path) -> int:
 class Persist:
     """One rank's view of the image directory (every rank holds the same ``identity``). ``lane`` prefixes the log
     lines; ``comparable`` (the lane's, or None: the identity as stored) maps a stored identity to the form compared
-    with the current one (a lane's migration of images written by an earlier build). Rank 0 holds the directory's
-    lock from here on."""
+    with the current one (a lane's migration of images written by an earlier build); ``replicated``: every rank reads
+    the host-tier table (``meta.json``, ``ids.bin``), for a lane whose ranks each hold that table (Flash Next SM70),
+    not rank 0 alone. Rank 0 holds the directory's lock from here on."""
 
     def __init__(self, root, identity: dict, rank: int, world: int, max_bytes: int, *, lane: str,
-                 comparable=None) -> None:
+                 comparable=None, replicated: bool = False) -> None:
         self.root = open_root(root)
-        self.rank, self.world, self.max_bytes = rank, world, max_bytes
+        self.rank, self.world, self.max_bytes, self.replicated = rank, world, max_bytes, replicated
         self.lane, self._comparable = lane, comparable or (lambda stored: stored)
         self.identity = json.loads(json.dumps(dict(identity, format=FORMAT, world=self.world)))
         self._table = None                  # rank 0, from begin to publish/abandon: (thread, future) writing meta
@@ -435,9 +438,10 @@ class Persist:
                 shutil.rmtree(child, ignore_errors=True)
 
     def find(self):
-        """(gen, this rank's validated tables, rank 0: a call returning the meta) of the newest published image, or
-        None when there is none; raises ValueError on an image that does not match or is corrupt (checksums of the
-        table files). Rank 0 decodes the meta's token ids later (``restore``: beside the payload reads)."""
+        """(gen, this rank's validated tables, rank 0 (every rank when ``replicated``): a call returning the meta) of
+        the newest published image, or None when there is none; raises ValueError on an image that does not match or
+        is corrupt (checksums of the table files). The meta's token ids are decoded later (``restore``: beside the
+        payload reads)."""
         gens = _generations(self.root)
         if not gens:
             return None
@@ -452,7 +456,7 @@ class Persist:
                 or tables.get("gen") != gen):
             raise ValueError("a persisted KV rank file does not belong to this image")
         meta = None
-        if self.rank == 0:
+        if self.rank == 0 or self.replicated:
             table = _read_json(where / "meta.json", files["meta.json"])
             if manifest["identity"]["format"] == 1:             # token ids inline
                 meta = lambda: table
@@ -566,10 +570,10 @@ def restore(persist: Persist, arena, into, gather, decode):
     """Startup, every rank (with a chunked arena: before any CUDA graph capture, which forbids pinning): the newest
     image into ``arena`` and the rank tables ``into`` = (layout dict, extents dict). ``gather(values)`` is one
     collective -> every rank's values. ``decode(tables, meta)`` -> (layout, extents) decodes this rank's stored tables
-    (``meta``: rank 0's host-tier table, None on other ranks) and raises ValueError (or KeyError/TypeError) on a
-    malformed image, which joins the vote. Returns rank 0's host-tier metadata (None on other ranks, or when nothing
-    was restored). Every rank restores, or none does; a rejected image is removed now, an adopted one when a newer
-    generation is published."""
+    (``meta``: rank 0's host-tier table; None on other ranks unless ``persist.replicated``) and raises ValueError (or
+    KeyError/TypeError) on a malformed image, which joins the vote. Returns that host-tier metadata (None on other
+    ranks unless replicated, or when nothing was restored). Every rank restores, or none does; a rejected image is
+    removed now, an adopted one when a newer generation is published."""
     fixed = bool(arena.chunks)              # a pinned fixed slab: the image's runs must fit it
     found, failure = None, None
     if persist.rank == 0:
@@ -590,7 +594,7 @@ def restore(persist: Persist, arena, into, gather, decode):
     _gen, tables, meta = found
     started = time.perf_counter()
     try:
-        pinning, meta = persist.read_rank(gen, arena, tables, meta)   # rank 0 decodes its table beside the reads
+        pinning, meta = persist.read_rank(gen, arena, tables, meta)   # the table is decoded beside the reads
         layout, extents = decode(tables, meta)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, MemoryError) as error:   # a refused pin too
         failure = error

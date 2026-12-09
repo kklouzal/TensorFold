@@ -26,6 +26,21 @@ KEEP = 8                 # prompt states (one token before each end) a concurren
 # Reserve bounded tower workspace separately from its weights; override for measured deployments.
 VISION_WORKSPACE = 4 * 2**30
 STARTUP_SECONDS = 3600  # Existing store/startup allowance; inference has separate deadlines.
+LANE = "Flash Next SM70: "  # log prefix (kv_persist)
+
+
+def _checkpoint_files(root) -> list:
+    """The files a persisted KV image names a checkpoint by (``kv_persist.checkpoint_stamp``): its GGUF shards, or its
+    safetensors files, and its config.json."""
+    from tensorfold.gguf_file import GGUFCheckpoint, resolve_gguf
+
+    root = Path(root)
+    entry = resolve_gguf(root)
+    files = list(GGUFCheckpoint.open(entry).paths) if entry is not None else sorted(root.glob("*.safetensors"))
+    if not files:
+        raise ValueError(f"--kv-persist-dir: no checkpoint files found in {root}")
+    config = root / "config.json"
+    return files + ([config] if root.is_dir() and config.is_file() else [])
 
 
 def _owned_graph_request(*, sm70, gguf, owned, adaptive, tp, etp, indexer_history):
@@ -78,7 +93,7 @@ def _expert_authority(cache) -> tuple[str, dict | None]:
 class FlashNextEngine:
     """``eos``, ``generate`` (rank 0 or one GPU) and ``follow`` (peer ranks), as the CUDA server expects."""
 
-    def __init__(self, model_dir: Path, *, depth: int=DEPTH, confidence: float=CONFIDENCE, draft_vocab: str | int | None='default', max_len: int | None=None, context_explicit: bool | None=None, tp: int=1, rank: int=0, master: str='', port: int=29551, prefetch: bool=True, graphs: bool=True, streams: int=1, ple_on_ssd: bool=False, kv_dtype: str='bf16', share: float=0.0, vision: bool=False, vision_urls: bool=False, yarn_factor: float | None=None, vram_experts: float | str | None=None, kv_key_dtype: str | None=None, kv_value_dtype: str | None=None, expert_session=None, kv_full_windows: int | None=None, kv_short_window: int | str | None=None, vram_experts_pin: str="off", eos_token_ids=None, chat_template_file=None, chat_template_name=None, mtp_model_dir: Path | None=None, dspark_model_dir: Path | None=None, dflash2_model_dir: Path | None=None, indexer_history: str="gpu", adaptive_sessions: bool=False, session_ceiling: int | None=None, execution_rows: int | None=None, execution_profile_manifest: Path | None=None, position_profile_manifest: Path | None=None, media_profile_manifest: Path | None=None, family_manifest: Path | None=None, _prepared_family_plan=None, serving_profile_root: Path | None=None, max_waiting_input_bytes: int | None=None, max_waiting_input_bytes_per_principal: int | None=None, output_queue_tokens: int | None=None, queue_timeout_s: float | None=None, retention_policy: RetentionPolicy | None=None, expert_tensor_parallel_size: int | None=None, prefix_host_bytes: int | None=None, _owned_expert_native: bool=False, _owned_expert_gate_up=None, _reference_owner_tiles: bool=False, _owned_qualification_host: tuple=(), _owned_qualification_device: tuple=()) -> None:
+    def __init__(self, model_dir: Path, *, depth: int=DEPTH, confidence: float=CONFIDENCE, draft_vocab: str | int | None='default', max_len: int | None=None, context_explicit: bool | None=None, tp: int=1, rank: int=0, master: str='', port: int=29551, prefetch: bool=True, graphs: bool=True, streams: int=1, ple_on_ssd: bool=False, kv_dtype: str='bf16', share: float=0.0, vision: bool=False, vision_urls: bool=False, yarn_factor: float | None=None, vram_experts: float | str | None=None, kv_key_dtype: str | None=None, kv_value_dtype: str | None=None, expert_session=None, kv_full_windows: int | None=None, kv_short_window: int | str | None=None, vram_experts_pin: str="off", eos_token_ids=None, chat_template_file=None, chat_template_name=None, mtp_model_dir: Path | None=None, dspark_model_dir: Path | None=None, dflash2_model_dir: Path | None=None, indexer_history: str="gpu", adaptive_sessions: bool=False, session_ceiling: int | None=None, execution_rows: int | None=None, execution_profile_manifest: Path | None=None, position_profile_manifest: Path | None=None, media_profile_manifest: Path | None=None, family_manifest: Path | None=None, _prepared_family_plan=None, serving_profile_root: Path | None=None, max_waiting_input_bytes: int | None=None, max_waiting_input_bytes_per_principal: int | None=None, output_queue_tokens: int | None=None, queue_timeout_s: float | None=None, retention_policy: RetentionPolicy | None=None, expert_tensor_parallel_size: int | None=None, prefix_host_bytes: int | None=None, kv_persist_dir: Path | None=None, kv_persist_max_bytes: int | None=None, _owned_expert_native: bool=False, _owned_expert_gate_up=None, _reference_owner_tiles: bool=False, _owned_qualification_host: tuple=(), _owned_qualification_device: tuple=()) -> None:
         if type(_owned_expert_native) is not bool:
             raise ValueError("private owned expert selection must be a literal boolean")
         if (type(_owned_qualification_host) is not tuple or _owned_qualification_host and (not _owned_expert_native
@@ -124,6 +139,9 @@ class FlashNextEngine:
             serving_profile_root = profile_root(serving_profile_root)
             if not adaptive_sessions or indexer_history != "gpu" or expert_session is not None or vram_experts is not None:
                 raise ValueError("serving profiles require resident adaptive Flash Next GGUF GPU histories")
+            if kv_persist_dir is not None:
+                raise ValueError("--kv-persist-dir is not supported with --serving-profile-root (a profile replacement "
+                                 "rebuilds the decoder and its host prefix tier)")
         profile_options = dict(locals())
         profile_options.pop("self")
         profile_options.pop("model_dir")
@@ -165,7 +183,7 @@ class FlashNextEngine:
 
         with startup_failure_context(rank) as diagnostic:
             try:
-                self._initialize(model_dir, depth=depth, confidence=confidence, draft_vocab=draft_vocab, max_len=max_len, context_explicit=context_explicit, tp=tp, rank=rank, master=master, port=port, prefetch=prefetch, graphs=graphs, streams=streams, ple_on_ssd=ple_on_ssd, kv_dtype=kv_dtype, share=share, vision=vision, vision_urls=vision_urls, yarn_factor=yarn_factor, vram_experts=vram_experts, kv_key_dtype=kv_key_dtype, kv_value_dtype=kv_value_dtype, expert_session=expert_session, kv_full_windows=kv_full_windows, kv_short_window=kv_short_window, vram_experts_pin=vram_experts_pin, eos_token_ids=eos_token_ids, chat_template_file=chat_template_file, chat_template_name=chat_template_name, mtp_model_dir=mtp_model_dir, dspark_model_dir=dspark_model_dir, dflash2_model_dir=dflash2_model_dir, indexer_history=indexer_history, adaptive_sessions=adaptive_sessions, session_ceiling=session_ceiling, execution_rows=execution_rows, execution_profile_manifest=execution_profile_manifest, family_manifest=family_manifest, position_profile_manifest=position_profile_manifest, media_profile_manifest=media_profile_manifest, max_waiting_input_bytes=max_waiting_input_bytes, max_waiting_input_bytes_per_principal=max_waiting_input_bytes_per_principal, output_queue_tokens=output_queue_tokens, queue_timeout_s=queue_timeout_s, retention_policy=retention_policy, expert_tensor_parallel_size=expert_tensor_parallel_size, prefix_host_bytes=prefix_host_bytes)
+                self._initialize(model_dir, depth=depth, confidence=confidence, draft_vocab=draft_vocab, max_len=max_len, context_explicit=context_explicit, tp=tp, rank=rank, master=master, port=port, prefetch=prefetch, graphs=graphs, streams=streams, ple_on_ssd=ple_on_ssd, kv_dtype=kv_dtype, share=share, vision=vision, vision_urls=vision_urls, yarn_factor=yarn_factor, vram_experts=vram_experts, kv_key_dtype=kv_key_dtype, kv_value_dtype=kv_value_dtype, expert_session=expert_session, kv_full_windows=kv_full_windows, kv_short_window=kv_short_window, vram_experts_pin=vram_experts_pin, eos_token_ids=eos_token_ids, chat_template_file=chat_template_file, chat_template_name=chat_template_name, mtp_model_dir=mtp_model_dir, dspark_model_dir=dspark_model_dir, dflash2_model_dir=dflash2_model_dir, indexer_history=indexer_history, adaptive_sessions=adaptive_sessions, session_ceiling=session_ceiling, execution_rows=execution_rows, execution_profile_manifest=execution_profile_manifest, family_manifest=family_manifest, position_profile_manifest=position_profile_manifest, media_profile_manifest=media_profile_manifest, max_waiting_input_bytes=max_waiting_input_bytes, max_waiting_input_bytes_per_principal=max_waiting_input_bytes_per_principal, output_queue_tokens=output_queue_tokens, queue_timeout_s=queue_timeout_s, retention_policy=retention_policy, expert_tensor_parallel_size=expert_tensor_parallel_size, prefix_host_bytes=prefix_host_bytes, kv_persist_dir=kv_persist_dir, kv_persist_max_bytes=kv_persist_max_bytes)
                 if serving_profile_root is not None:
                     from .serving_runtime import ServingProfiles
 
@@ -224,7 +242,8 @@ class FlashNextEngine:
                  max_waiting_input_bytes_per_principal: int | None = None,
                  output_queue_tokens: int | None = None, queue_timeout_s: float | None = None,
                  retention_policy: RetentionPolicy | None = None,
-                 expert_tensor_parallel_size: int | None = None, prefix_host_bytes: int | None = None) -> None:
+                 expert_tensor_parallel_size: int | None = None, prefix_host_bytes: int | None = None,
+                 kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None) -> None:
         initialize_started = time.perf_counter()
         requested_graphs = bool(graphs)  # Preserve user intent when whole-round qualification declines.
         self.graphs_requested = requested_graphs
@@ -1399,6 +1418,19 @@ class FlashNextEngine:
         if prefix_host_bytes and not prefix_host_supported:
             raise ValueError("--prefix-host-bytes requires concurrent SM70 unique TP8 GPU histories with MTP drafting, "
                              "no retention policy and no vision")
+        if kv_persist_max_bytes is not None and (kv_persist_dir is None or type(kv_persist_max_bytes) is not int
+                                                 or kv_persist_max_bytes <= 0):
+            raise ValueError("kv_persist_max_bytes requires kv_persist_dir and a positive byte count")
+        if kv_persist_dir is not None and (not prefix_host_supported or prefix_host_bytes == 0 or managed):
+            # The retention policy's RAM tier (retained_catalog) is a separate, non-durable design: not persisted.
+            raise ValueError("--kv-persist-dir requires the Flash Next host prefix tier: concurrent SM70 unique TP8 "
+                             "GPU histories with MTP drafting, no retention policy, no vision, no serving profiles and "
+                             "--prefix-host-bytes not 0")
+        if kv_persist_dir is not None and position_profile_manifest is not None:
+            # A bound State's kv_identity names its coordinate-profile activation (a fresh nonce every startup), so no
+            # persisted entry could ever match a later process: refuse rather than write images that always discard.
+            raise ValueError("--kv-persist-dir is not supported with --position-profile-manifest (each startup's "
+                             "coordinate activation is a new KV identity)")
         explicit_host_tier = prefix_host_bytes is not None
         if not explicit_host_tier:
             # On by default where supported: DEFAULT_BYTES across the ranks, at most a quarter of MemAvailable.
@@ -2229,6 +2261,10 @@ class FlashNextEngine:
             self.vision.warm()
             torch.cuda.empty_cache()
         warm_s = time.perf_counter() - started
+        self._kv_persist = None
+        if kv_persist_dir is not None:
+            # Every rank, after the warmup (it sees the empty tier, as without persistence) and before serving.
+            self._kv_persist = self._open_persist(kv_persist_dir, kv_persist_max_bytes, gather)
         self.eos = tuple(w.cfg.eos)
         self.model_dir = Path(model_dir)
         self.served = 0
@@ -3050,11 +3086,24 @@ class FlashNextEngine:
                     while getattr(self, '_calls', None):
                         lifecycle.wait(0.1)
                         self._prune_requests()
+                persisted = None
                 if not getattr(self, '_abort_comm', False) and getattr(self, 'comm', None) is not None:
-                    self._send_shutdown()
-                self._close_resources()
+                    try:
+                        self.before_close()          # the scheduler drained: persist, then stop the ranks
+                    except BaseException as error:  # the stop frame and the release still follow; raised after them
+                        persisted = error
+                try:
+                    if not getattr(self, '_abort_comm', False) and getattr(self, 'comm', None) is not None:
+                        self._send_shutdown()
+                    self._close_resources()
+                except BaseException as error:
+                    if persisted is not None:
+                        raise_failures(persisted, [error])
+                    raise
                 with lifecycle:
                     self._closed = True
+                if persisted is not None:
+                    raise persisted
             finally:
                 with lifecycle:
                     if getattr(self, '_close_running', None) is lease:
@@ -3289,6 +3338,132 @@ class FlashNextEngine:
         if not math.isfinite(probe.logsumexp) or not all(math.isfinite(value) for value in probe.label_logits):
             raise ValueError("label scoring produced a non-finite logit")
         return probe.label_logits, probe.logsumexp
+
+    # ---------------------------------------------------------------------------------------------- KV persistence
+    def _open_persist(self, root, max_bytes, gather):
+        """``--kv-persist-dir``, every rank: the image directory (``cuda.kv_persist``; every rank holds and reads the
+        replicated host-tier table) and the restore of its newest image into the empty host prefix tier."""
+        from tensorfold.cuda.kv_persist import Persist, restore
+
+        multi = self.multi
+        tier = None if multi is None else multi.host_tier
+        if tier is None or getattr(self, "tp_decoder", None) is None:
+            # Pinning the default tier was refused (pin_agreed), or no tensor-parallel scheduler owns the shutdown.
+            raise ValueError("--kv-persist-dir requires the Flash Next host prefix tier, pinned on every TP8 rank")
+        if tier.entries or tier.extents or len(tier.free) != tier.blocks:
+            raise RuntimeError("the host prefix tier must be empty before a persisted image is restored")
+        limit = tier.capacity if max_bytes is None else min(max_bytes, tier.capacity)
+        persist = Persist(root, self._kv_identity(), self.rank, self.tp, limit, lane=LANE, replicated=True)
+        self._kv_gather = gather
+        decoded = ({}, {})
+        meta = restore(persist, tier.arena, decoded, gather,
+                       lambda tables, meta: tier.decode(meta, {int(k): v for k, v in tables["layout"].items()},
+                                                        {int(k): v for k, v in tables["extents"].items()},
+                                                        multi.states))
+        if meta is not None:
+            tier.adopt(meta, *decoded)
+            for entry in tier.entries:          # keyed now: the first lookup hashes nothing
+                multi.prefix_index.prime([ids for ids, _snap, _tail in entry["points"]])
+        return persist
+
+    def _kv_identity(self) -> dict:
+        """What a persisted KV image must match (``cuda.kv_persist``; Persist adds the format and world size), the same
+        on every rank: this family, the tier's stored representation (``prefix_host.KV_FORMAT``), the checkpoint and
+        its MTP companion (their files), the KV pair codec, the prompt piece rows (where kept points lie), the unique
+        history placement (page size, attention degree, group), the layer/pooling geometry and the numerics the stored
+        rows and states were computed with: the process-fixed arithmetic selections (execution dtype, SM70 operator
+        profile, --precision, prompt FP8, the owner preparation's numerical selection: native families, prepared
+        linears, attention and dense backends), none of them bit-identical to another, so an entry continues exactly as
+        this server computes it from scratch (as a live server never mixes them). Each entry also carries the State
+        ``kv_identity`` it was spilled under (KV codec, working policy, logical context, expert reduction and owned
+        expert plan), checked against this decoder's slots by ``HostPrefixTier.decode``, as is every stored region's
+        dtype and row shape. Not --parallel, the windows, the tier's size (an image must fit the slab) or the source
+        revision and libraries (``prefix_host.KV_FORMAT``'s bump rule covers the stored representation)."""
+        from tensorfold.cuda import precision
+        from tensorfold.cuda.kv_persist import checkpoint_stamp
+
+        from .prefix_host import BLOCK_BYTES, KV_FORMAT
+
+        st = self.multi.states[0]
+        placement = st.history_placement
+        preparation = self._owner_preparation
+        numerics = {"execution_dtype": str(self.w.cfg.execution_dtype), "sm70_profile": self.sm70_profile,
+                    "precision": precision.mode(), "prompt_fp8": prompt_precision.fp8(),
+                    "owner_preparation": None if preparation is None else preparation.numerical_selection}
+        return {"family": "qwen4_exp-sm70", "kv_format": KV_FORMAT, "numerics": numerics,
+                "checkpoint": checkpoint_stamp(_checkpoint_files(self.model_dir), None),
+                "mtp": (None if self.mtp_model_dir is None
+                        else checkpoint_stamp(_checkpoint_files(self.mtp_model_dir), None)),
+                "kv_pair": self.kv_pair.identity, "prefill_rows": self.prefill_rows,
+                "page_tokens": placement.page_tokens, "attention_degree": placement.degree,
+                "group_size": placement.group_size, "target_layers": len(st.kc), "mtp_layer": hasattr(st, "mtp_kc"),
+                "ratio": st.ratio, "block_bytes": BLOCK_BYTES}
+
+    def persist_rank_image(self):
+        """Every rank, at rank 0's ``kv_persist`` scheduler operation (``before_close``): spill every kept point into
+        the host tier, export it (every rank selects the same entries), and write this rank's part of a new image;
+        rank 0 publishes it when every rank succeeded. Returns (published, rank 0's failure to begin or publish)."""
+        import torch
+
+        from tensorfold.cuda.kv_persist import persist_rank
+
+        from . import prefixes
+
+        persist, multi, gather = self._kv_persist, self.multi, self._kv_gather
+        tier = multi.host_tier
+        if torch.cuda.is_available():
+            # Rank 0 runs this on the closing thread, not the scheduler's: every round's writes, on whatever stream
+            # that thread used, are complete before the spills read the slots (the spills order after this stream).
+            torch.cuda.synchronize()
+        prefixes._spill(multi, list(multi.kept))       # ordered like any spill: the same on every rank
+        failure, gen = None, -1
+        try:
+            meta, runs, keep, layout, extents = tier.export(persist.max_bytes)
+        except ValueError as error:                    # a value this format does not store: voted below
+            failure = error
+            print(f"[tensorfold] {LANE}exporting this rank's KV image failed: {error}", flush=True)
+        if self.rank == 0 and failure is None and meta["entries"]:
+            try:
+                gen = persist.begin(meta)
+            except (OSError, ValueError) as error:
+                failure = error
+        votes = gather([gen, int(failure is None)])
+        gen = votes[0][0]
+        if gen < 0 or not all(ok for _gen, ok in votes):
+            if self.rank == 0 and gen >= 0:
+                persist.abandon(gen)
+            return False, failure if self.rank == 0 else None
+        ok = persist_rank(persist, tier.arena, gen, [len(runs), *(v for run in runs for v in run), *keep],
+                          lambda _keep: (layout, extents), gather, LANE)
+        if self.rank != 0:
+            return ok, None
+        try:
+            if ok:
+                persist.publish(gen)
+            else:
+                persist.abandon(gen)
+        except Exception as error:                     # reported by before_close once every rank has returned
+            persist.abandon(gen)
+            return False, error
+        return ok, None
+
+    def before_close(self) -> bool:
+        """Rank 0, after the scheduler drained and before the stop frame: persist the host prefix tier
+        (``--kv-persist-dir``) through one ordered scheduler operation on every rank (``persist_rank_image``). Returns
+        whether an image was published."""
+        persist, multi, decoder = getattr(self, "_kv_persist", None), self.multi, getattr(self, "tp_decoder", None)
+        if persist is None or multi is None or decoder is None or self.rank != 0:
+            return False
+        if decoder.failure is not None or self._abort_comm or multi.streams or multi.filling:
+            print(f"[tensorfold] {LANE}KV image not persisted (the decoder is not idle)", flush=True)
+            return False
+        started = time.perf_counter()
+        published, failure = decoder.persist_kv()
+        if failure is not None:
+            raise failure
+        if published:
+            print(f"[tensorfold] {LANE}KV image persisted in {time.perf_counter() - started:.1f} s", flush=True)
+        return published
 
     def follow(self) -> None:
         """Peer rank: decode every request rank 0 serves, until rank 0 stops."""
