@@ -246,10 +246,11 @@ class DFlash:
     # ------------------------------------------------------------------------------------------- proposals
     @torch.inference_mode()
     def logits(self, ids, lay):
-        """This rank's softcapped head shard [segments * (block - 1), shard] for block rows 1.. of every segment.
+        """This rank's softcapped head shard [segments * (n - 1), shard] for rows 1.. of every segment of n rows.
 
-        ``ids``: device int64 [segments * block] (anchor, then mask ids, per segment); ``lay``: block-row segments
-        at each stream's committed length (uploaded). Attention spans the largest capacity (later keys masked)."""
+        ``ids``: device int64 [segments * n] (anchor, then mask ids, per segment; n = ``lay.n`` <= block); ``lay``:
+        n-row segments at each stream's committed length (uploaded). Attention spans the largest capacity (later keys
+        masked)."""
         cfg, ext, H, d = self.cfg, self.ext, self.heads, self.d
         rows, n = lay.rows, lay.n
         x = torch.empty((rows, cfg.hidden), dtype=torch.float32, device=self.device)

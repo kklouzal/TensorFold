@@ -213,7 +213,9 @@ decode median +2.6% and prefill +0.8% on the 10-cell `--parallel 32` matrix, no 
 round is staged on the GPUs from the current one's outputs and launched before rank 0 waits, where no host decision
 is needed), drafting streams decoding serially while a prompt fills long with two or more requests admitted
 (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width), and DFlash-versus-serial costs from each
-round's own GPU time.
+round's own GPU time. DFlash rounds of eight or more requests verify at most 2 rows per request (narrower rounds keep
+`--draft-rows`; `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS` overrides the rows by batch width): decode +3.4%, C32 16K
++6.5%, C1 and prefill unchanged, no cell slower, replies identical (G9D, 10-cell `--parallel 32` matrix).
 `--kv-dtype` selects the full-attention KV format (K and V alike): `bf16` keeps FP16 caches (the CLI default,
 10,752 B/token/rank), `rotorquant8-norm` stores RotorQuant Q8 (5,792 B/token: 16 instead of 8 full 262,144-token
 streams fit; the Compose default) and `rotorquant-iso64-norm4-h64` Q4 (3,232 B/token). Sliding-window rings stay

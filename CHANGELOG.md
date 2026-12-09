@@ -5,6 +5,17 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on eight V100s verifies fewer DFlash rows at wide batches: decode +3.4%, replies unchanged.** A DFlash
+  round over eight or more requests verifies at most 2 rows per request (one draft); narrower rounds keep
+  `--draft-rows` (DeepSeek V4.1's per-width drafting depth). A 1-rep screen at `--parallel 32` found 2 rows 4-8%
+  faster at 16K from C8 to C32 and 10% slower at C1, 4 rows slower from C8 up.
+  `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."` (the rows of a batch bucket of 1, 2, ... requests, the last
+  for every wider one, each 2 to `--draft-rows`) overrides the table; the startup log prints it, and `/stats` `dflash`
+  `accepted_by_active` lists hold each width's own rows. G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of
+  fd854fca, the table against 3 rows at every width, 10-cell greedy matrix, 2+2 sessions A B B A): aggregate
+  decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7% (1.016-1.038), prefill 0.998 (0.986-1.011);
+  C32 16K decode +6.5%, median +8.2%; C1 rounds unchanged; no cell regressed; a C8 16K newcomer: TTFT 3.68 s both,
+  gap p99 131.7 -> 130.5 ms; replies identical (24 probes, 16 token digests).
 - **Gemma 4 on eight V100s takes three more DeepSeek V4.1 scheduling changes: decode tail +3.6%, prefill +0.8%,
   replies unchanged.** Run-ahead decode rounds: when the round in flight can only continue unchanged (the same greedy or
   device-sampled streams, none near its token limit, no prompt finishing), the next round is staged on the GPUs from

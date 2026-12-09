@@ -72,6 +72,29 @@ DRAFT_FILL_BYPASS_WIDTH = 2
 DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
 
 
+# Verify rows by batch width (DeepSeek-V4.1's per-width DSpark depth, ``depth_for``): a DFlash round over a bucket of at
+# least WIDE_DRAFT_BUCKET streams verifies at most WIDE_DRAFT_ROWS rows per stream (one draft); narrower buckets verify
+# --draft-rows. Gemma 4 V100 screen (2026-12-09, --parallel 32, one session per arm against two at 3 rows): 2 rows
+# decoded 4-8% faster at 16K from C8 to C32 (C1 -10%), 4 rows lost from C8 up; a bucket of 8 at 2 rows is one 16-row
+# tile, which always drafts.
+WIDE_DRAFT_BUCKET, WIDE_DRAFT_ROWS = 8, 2
+DRAFT_ROWS_ENV = "TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS"
+
+
+def draft_rows(block: int, widths) -> dict[int, int]:
+    """Verify rows of a DFlash round by bucket width (``widths``), at most ``block`` (--draft-rows): the built-in
+    rule, or TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,...", the rows of a bucket of 1, 2, ... streams (the last
+    entry for every wider bucket), each 2..block. Read once at startup."""
+    value = os.environ.get(DRAFT_ROWS_ENV)
+    if value is None:
+        return {w: block if w < WIDE_DRAFT_BUCKET else min(block, WIDE_DRAFT_ROWS) for w in widths}
+    parts = value.split(",")
+    if not 1 <= len(parts) <= MAX_STREAMS or any(part not in map(str, range(2, block + 1)) for part in parts):
+        raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to {MAX_STREAMS} row counts from 2 to --draft-rows {block}, "
+                         "comma-separated (the rows of a bucket of 1, 2, ... streams)")
+    return {w: int(parts[min(w, len(parts)) - 1]) for w in widths}
+
+
 def fill_bypass_width() -> int:
     """The fill bypass width: DRAFT_FILL_BYPASS_WIDTH, or its experiment override (1 to MAX_STREAMS; a width above
     ``--parallel`` never bypasses), read once at startup."""
@@ -204,6 +227,8 @@ class Gemma4SM70Engine:
         self.layer_marks = None         # rank 0: per-layer CUDA events of prompt forwards (Decoder part sizing)
         self.max_rows = self.block
         self.max_draft = self.block - 1
+        # DFlash verify rows by bucket width (``draft_rows``); ``block`` stays the widest (capacity, rings, snapshots)
+        self.round_rows = draft_rows(self.block, buckets(streams)) if self.head is not None else {}
         self._gather = torch.empty(tp * 16 * self.target.shard, dtype=torch.float32, device="cuda")
         from tensorfold.cuda.control_pipes import ControlPipes
         self.pipes = ControlPipes(self.comm.store, rank, tp, timeout_s=PIPE_TIMEOUT)
@@ -227,16 +252,17 @@ class Gemma4SM70Engine:
             for count in buckets(streams):
                 self.shapes[(mode, count)] = Shape(self, mode, count)
         # Every prompt scratch at its admitted maximum and the measured prompt transient (_warm_prompt), then every
-        # decode scratch at the widest shape.
+        # decode scratch at its largest shape.
         transient = self._warm_prompt()
         # Prompt tails of at most DECODE_ROWS rows (a prompt's last chunk, or a resumed prompt's suffix) take the
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
                       [0] * (DECODE_ROWS + 1))
-        for mode in modes:
-            shape = self.shapes[(mode, streams)]
-            shape.stage([self.pad] * streams, [0] * streams, [0] * streams)
-            shape.run()
+        for mode in modes:      # the widest bucket, and the most rows (per-width DFlash rows: maybe a narrower one)
+            most = max((self.shapes[(mode, b)] for b in buckets(streams)), key=lambda sh: sh.lay.rows)
+            for shape in {id(sh): sh for sh in (self.shapes[(mode, streams)], most)}.values():
+                shape.stage([self.pad] * shape.count, [0] * shape.count, [0] * shape.count)
+                shape.run()
         self.graphs = graphs
         if graphs:
             pool = torch.cuda.graph_pool_handle()
@@ -290,6 +316,9 @@ class Gemma4SM70Engine:
                   "slots keep idle conversations", flush=True)
             curve = ", ".join(f"{'?SRT'[m]}{b}: {ms:.1f}" for (m, b), ms in sorted(self.costs.items()))
             print(f"[tensorfold] round ms by shape (calibration, position 0): {curve}", flush=True)
+            if self.round_rows:
+                rows = ", ".join(f"{b}: {n}" for b, n in sorted(self.round_rows.items()))
+                print(f"[tensorfold] Gemma 4 SM70: DFlash verify rows by bucket {rows}", flush=True)
             from tensorfold.cuda.markers import resume_points
             from tensorfold.cuda.scheduler import Scheduler
             self.points = resume_points(model_dir, turn=True, template=self.chat_template)
@@ -918,10 +947,10 @@ class Decoder(PrefixOwner):
     A round runs at most one prompt chunk (the next foreground filling request's next prompt_rows rows, round-robin;
     fixed boundaries, so a prompt's numerics never depend on load), or while streams decode one layer group of it, and
     one batched round over every decoding stream (decode interleaves by scheduling: one round between chunks or
-    layer groups). Requests
-    without grammar/penalties (greedy or sampled) draft with DFlash (``block`` verify rows a stream) when the measured round costs
-    and acceptance favour it over serial steps; other requests take one row a round. All decoding streams of a
-    mode share one batched forward (graph shape padded to a bucket)."""
+    layer groups). Requests without grammar/penalties (greedy or sampled) draft with DFlash (the bucket's
+    ``round_rows`` verify rows a stream) when the measured round costs and acceptance favour it over serial steps;
+    other requests take one row a round. All decoding streams of a mode share one batched forward (graph shape padded
+    to a bucket)."""
 
     COHORT = "Gemma 4 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     PROBE = 32          # serial rounds of drafting streams before one DFlash round refreshes the acceptance rate
@@ -941,7 +970,8 @@ class Decoder(PrefixOwner):
         self.next_id = 0
         self._broken = None                             # fail closed (``PrefixOwner.broken``)
         self.eos = tuple(engine.eos)
-        self.tokens_per_round = float(engine.block)     # DFlash tokens a stream gains per round (EMA)
+        # DFlash tokens a stream gains per round (EMA), by verify rows (``round_rows``): fewer rows accept less
+        self.tokens_per_round = {n: float(n) for n in set(engine.round_rows.values())}
         self.serial_rounds = 0
         self.costs = dict(engine.costs)                 # measured ms per (mode, bucket), EMA
         self.trace = {}
@@ -956,13 +986,16 @@ class Decoder(PrefixOwner):
         self.memory_waits = 0                           # admissions refused for KV room (usage())
         self.device_free_min = None                     # rank 0's lowest free device bytes after a prompt chunk
         # Drafting by batch width (/stats ``dflash``): DFlash rounds of ``width`` streams, and [width][k] the streams
-        # in them whose first k drafts were accepted (k <= block - 1).
+        # in them whose first k drafts were accepted (k < that width's bucket's ``round_rows``).
         self.verify_rounds_by_active = self.accepted_by_active = None
         self.draft_fill_bypass_width = fill_bypass_width()     # /stats ``dflash``: the width and the rounds it bypassed
         self.draft_bypass_rounds = 0
         if engine.head is not None:
             self.verify_rounds_by_active = [0] * (engine.streams + 1)
-            self.accepted_by_active = [[]] + [[0] * engine.block for _ in range(engine.streams)]
+            from .graphs import buckets
+            rows = [engine.round_rows[next(b for b in buckets(engine.streams) if b >= w)]
+                    for w in range(1, engine.streams + 1)]
+            self.accepted_by_active = [[]] + [[0] * n for n in rows]
         import torch
         # A batch's CUDA events: before its first group and after each group (at most two: DFlash and serial). Its
         # groups' own GPU times update ``costs`` and its start to done ``round_ms``: launch-to-done host time would
@@ -1317,10 +1350,11 @@ class Decoder(PrefixOwner):
             self.draft_bypass_rounds += commit
             return MODE_SERIAL_TAPS
         bucket = next(b for b in buckets(self.e.streams) if b >= count)
-        if bucket * self.e.block <= DECODE_ROWS:
+        n = self.e.round_rows[bucket]
+        if bucket * n <= DECODE_ROWS:
             return MODE_ROUND
         round_ms, serial_ms = self.costs[(MODE_ROUND, bucket)], self.costs[(MODE_SERIAL_TAPS, bucket)]
-        if self.tokens_per_round * serial_ms >= round_ms or self.serial_rounds >= self.PROBE:
+        if self.tokens_per_round[n] * serial_ms >= round_ms or self.serial_rounds >= self.PROBE:
             if commit:
                 self.serial_rounds = 0
             return MODE_ROUND
@@ -1404,7 +1438,7 @@ class Decoder(PrefixOwner):
         if len(current) != len(members) or {id(s) for s in current} != {id(s) for s in members}:
             return False
         for mode, bucket, group, *_ in batch:
-            n = self.e.block if mode == MODE_ROUND else 1
+            n = self.e.round_rows[bucket] if mode == MODE_ROUND else 1
             if gathers_all(mode, bucket) or any((s.full and s.draw is None) or s.count - len(s.out) <= n
                                                  for s in group):
                 return False
@@ -1463,7 +1497,7 @@ class Decoder(PrefixOwner):
         decided = []
         for (mode, bucket, group, entries, full, drawn, (compact, proposals, rows, aligned, draws, staged), t0,
              (started, done), marks) in self.inflight:
-            n = e.block if mode == MODE_ROUND else 1
+            n = e.round_rows[bucket] if mode == MODE_ROUND else 1
             key = (mode, bucket)
             self.costs[key] = 0.9 * self.costs[key] + 0.1 * started.elapsed_time(done)
             proposed = proposals.view(bucket, n - 1).tolist() if proposals is not None else None
@@ -1535,7 +1569,7 @@ class Decoder(PrefixOwner):
                     histogram[kept] += 1
                 decided.append((s, chosen))
             if drafted:
-                self.tokens_per_round = 0.8 * self.tokens_per_round + 0.2 * (gained / drafted)
+                self.tokens_per_round[n] = 0.8 * self.tokens_per_round[n] + 0.2 * (gained / drafted)
             if TRACE:
                 k = self.trace.setdefault(key, [0] + [0.0] * 7)
                 m = marks
@@ -1547,7 +1581,7 @@ class Decoder(PrefixOwner):
                     f = [round(v / k[0], 3) for v in k[1:]]
                     print(f"[trace] {key}: {k[0]} rounds, launch-to-done {f[0]} decide {f[1]} | send {f[2]} stage "
                           f"{f[3]} replay-call {f[4]} until-wait {f[5]} wait {f[6]} ms, DFlash tokens/round "
-                          f"{self.tokens_per_round:.2f}", flush=True)
+                          f"{self.tokens_per_round.get(e.round_rows.get(bucket), 0.0):.2f}", flush=True)
         self.inflight = []
         return decided
 
