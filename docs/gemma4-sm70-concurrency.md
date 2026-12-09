@@ -42,7 +42,14 @@ re-probe DFlash every 32 serial rounds. Output does not depend on that choice. R
 penalties take one row per round. Plain serial batches of up to 16 rows
 gather complete vocabulary rows inside their CUDA graph, as the C1 engine did. Other batches exchange
 per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for the requests that need them
-(sampled, grammar, penalty and scored requests).
+(grammar, penalty and scored requests, `top_k` above 128). Other sampled requests draw on the device after the round
+(`Gemma4SM70Engine._draw`, `tensorfold.cuda.device_sampling`): every rank keeps its shard and takes the same
+all-gathers; top-k off uses the keyed nucleus draw (exact fixed-point masses, a radix-selected top-p boundary), and
+`top_k` 1-128 merges the ranks' top-k score keys into the exact global top k, then one program per row repeats the
+host's `choose_rows` arithmetic in its order (NumPy's pairwise sum, a sequential cumulative sum, min-p, the keyed
+Gumbel argmax). The OP_BATCH frame carries each such stream's policy words; rank 0 reads the tokens and the rows'
+NaN/+inf checks after the round's done event. Plain serial batches draw on rank 0 over the rows they gathered. Draws
+equal the host sampler's except for a last-bit difference of the device's FP64 log/exp at a near tie.
 
 Followers mirror the control frames (attach, detach, prompt chunk, batch, stop and the prefix-cache operations below) over the existing same-host
 control pipes and run identical kernels and collectives.

@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import torch
 
-from .device_sampling import _mix64  # the seeded draw hash, one definition
+from tensorfold.cuda.device_sampling import _mix64  # the seeded draw hash, one definition
+
 from .kernels.triton_utils import jit, tl, triton
 
 ROWS = 128

@@ -5,6 +5,13 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on eight V100s samples decode rows on the GPUs.** Sampled requests without grammar, penalties or log
+  probabilities, including the model's default top-k 64 / top-p 0.95, no longer gather complete vocabulary rows and
+  sample on the CPU after each round: each GPU works on its vocabulary slice and only small candidate packets are
+  exchanged. DeepSeek V4.1's device sampler is now shared and also handles top-k up to 128 with the host sampler's
+  exact rules. A seed gives the same reply as before except at a near tie where the GPU's last-bit log/exp
+  differs from the CPU's (DeepSeek V4.1's existing contract). Speed on the V100s is not measured yet; top-k above
+  128, grammar and penalties keep the CPU sampler.
 - **GLM-5.3-Flash always attends on the latent cache; `TF_GLM_LATENT` is gone.** The per-head key and value path
   (`TF_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
   the latent path, the default since it shipped, is unchanged. The engine no longer loads the unused per-head

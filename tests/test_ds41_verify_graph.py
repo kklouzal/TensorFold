@@ -1742,7 +1742,7 @@ def test_paused_prefill_disjointness_is_checked_before_vector_transport():
 def test_paused_prefill_check_reads_entry_slots_not_sampling_words():
     """Production crash: a paused prompt in slot 0 while a top_p=1.0 sampled lane verifies. Its device-sampling
     words (shift word 0) follow the entries and must not be read as slots."""
-    from tensorfold.families.deepseek_v4.cuda.device_sampling import WORDS, row_words
+    from tensorfold.cuda.device_sampling import WORDS, row_words
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_VERIFY_BATCH
 
     engine = DS41Engine.__new__(DS41Engine)
@@ -1839,7 +1839,7 @@ def test_sampled_verify_honors_filters_room_and_end_tokens(cpu_effective_rows):
 def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_tokens():
     from tensorfold.cuda.streams import Stream
     from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.deepseek_v4.cuda.device_sampling import WORDS, row_words
+    from tensorfold.cuda.device_sampling import WORDS, row_words
     from tensorfold.families.deepseek_v4.cuda.engine import (
         FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH,
     )

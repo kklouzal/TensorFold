@@ -57,6 +57,9 @@ RING_SHARE = (1, 16)            # default keep_slots: all slots' target rings in
 _HEAD = struct.Struct("<qqqqq")  # op, a, b, c, d
 PIPE_TIMEOUT = 600.0
 TRACE = os.environ.get("TF_GEMMA_ROUND_TRACE") == "1"     # diagnostic: per-shape round timing lines on rank 0
+# OP_BATCH device draw records: segment, kind, the policy's 9 control words (device_sampling WORDS / TOP_K_WORDS)
+DRAW_KEYED, DRAW_TOP_K = 0, 1
+DRAW_RECORD = 11
 
 
 class Gemma4SM70Engine:
@@ -236,6 +239,15 @@ class Gemma4SM70Engine:
                 shape.run()
             torch.cuda.synchronize()
             self.costs[key] = (time.perf_counter() - t0) * 1000 / 3
+        # Keyed device sampling of sampled streams' decode rows (``_draw``): every rank on its vocabulary shard, and
+        # rank 0 alone over the complete rows a plain serial graph already gathered. Every kernel variant compiles
+        # here, so no request compiles at serving time.
+        from tensorfold.cuda.device_sampling import DeviceSampler
+        self.sampler = DeviceSampler(self.comm, rank=rank, world=tp, shard=self.target.shard,
+                                     device=self.target.device)
+        self.full_sampler = (DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=self.target.device)
+                             if rank == 0 and any(shape.gather_all for shape in self.shapes.values()) else None)
+        self._warm_sampling()
         torch.cuda.synchronize()
         torch.cuda.empty_cache()            # graph pools keep their blocks; free cached ones count as device free
         free, _total = torch.cuda.mem_get_info()
@@ -481,10 +493,11 @@ class Gemma4SM70Engine:
         out = recv.permute(1, 0, 2).reshape(n, -1)
         return out.clone() if out.data_ptr() == recv.data_ptr() else out
 
-    def _batch(self, mode, count, entries, full):
+    def _batch(self, mode, count, entries, full, drawn=()):
         """One decode round over ``entries`` [(slot, start, anchor)] padded to the ``count`` shape. Returns the
-        device compact maxima, proposals, the gathered complete rows of the ``full`` segments (or None) and
-        whether those rows are indexed by segment (every segment gathered) rather than by position in ``full``."""
+        device compact maxima, proposals, the gathered complete rows of the ``full`` segments (or None), whether
+        those rows are indexed by segment (every segment gathered) rather than by position in ``full``, and the
+        device draws of the ``drawn`` segments (``_draw``; None without any)."""
         import torch
         shape = self.shapes[(mode, count)]
         pad = count - len(entries)
@@ -499,9 +512,10 @@ class Gemma4SM70Engine:
         compact, proposals = shape.run()
         if TRACE:
             self.marks.append(time.perf_counter())
+        draws = self._draw(shape, compact, entries, drawn) if drawn else None
         rows = None
         if shape.gather_all:                           # every row gathered inside the graph (graph-owned)
-            return compact, proposals, shape.full_rows, True
+            return compact, proposals, shape.full_rows, True, draws
         if full:
             n = shape.n
             if full == list(range(len(full))):          # a prefix of the segments: a view, no index upload
@@ -510,7 +524,62 @@ class Gemma4SM70Engine:
                 index = torch.tensor([g * n + r for g in full for r in range(n)], dtype=torch.int64)
                 local = shape.local.index_select(0, index.to("cuda", non_blocking=True))
             rows = self._gathered(local)
-        return compact, proposals, rows, False
+        return compact, proposals, rows, False, draws
+
+    def _warm_sampling(self):
+        """One row of every device draw on zeros: the sharded draw with and without a top-p cut and the top-k draw
+        on every rank (the same collectives), and the same on rank 0's complete-row sampler."""
+        import torch
+
+        from tensorfold.cuda.device_sampling import row_words, top_k_words
+        from tensorfold.engine.exact_sampling import Sampling
+        nucleus = [Sampling(0, temperature=1.0, top_k=0, top_p=top_p) for top_p in (1.0, 0.5)]
+        top_k = Sampling(0, temperature=1.0, top_k=1, top_p=0.5)
+        for sampler in (self.sampler, self.full_sampler):
+            if sampler is None:
+                continue
+            local = torch.zeros((1, sampler.shard), dtype=torch.float32, device=self.target.device)
+            top = torch.zeros(1, dtype=torch.float32, device=self.target.device)
+            positions = torch.zeros(1, dtype=torch.int64, device=self.target.device)
+            for policy in nucleus:
+                sampler.sample(local, top, positions, sampler.words(row_words(policy), 1))
+            sampler.top_k(local, positions, sampler.top_k_policy(top_k_words(top_k, self.vocab), 1))
+        torch.cuda.synchronize()
+
+    def _draw(self, shape, compact, entries, drawn):
+        """The device draws of ``drawn`` [(segment, kind, words)] (keyed rows first, then top-k rows; ``Decoder``
+        orders them) in one round: every verify row of a segment at its token's position. -> (int64 tokens [rows],
+        their rows' FP32 compact packets [world, rows, 3] for the NaN/+inf/no-finite checks), or None on ranks that
+        draw nothing (complete gathered rows are drawn on rank 0 alone)."""
+        import torch
+
+        from tensorfold.cuda.tp_rows import compact_packet
+        n = shape.n
+        if shape.gather_all:
+            sampler, rows = self.full_sampler, shape.full_rows
+            if sampler is None:
+                return None
+        else:
+            sampler, rows = self.sampler, shape.local
+        index = sampler.upload([g * n + r for g, _, _ in drawn for r in range(n)])
+        local = rows.index_select(0, index)
+        if shape.gather_all:
+            checks = compact_packet(local, 0)[None]
+        else:
+            checks = compact.index_select(1, index)
+        top = checks[:, :, 0].max(0).values           # the rows' maxima (NaN propagates: those rows fail on rank 0)
+        positions = sampler.upload([entries[g][1] + 1 + r for g, _, _ in drawn for r in range(n)])
+        keyed = [words for _, kind, words in drawn if kind == DRAW_KEYED]
+        split = len(keyed) * n
+        tokens = []
+        if keyed:
+            words = [w for row in keyed for _ in range(n) for w in row]
+            tokens.append(sampler.sample(local[:split], top[:split], positions[:split], sampler.words(words, split)))
+        if split < local.shape[0]:
+            words = [w for _, kind, row in drawn if kind == DRAW_TOP_K for _ in range(n) for w in row]
+            tokens.append(sampler.top_k(local[split:], positions[split:],
+                                        sampler.top_k_policy(words, local.shape[0] - split)))
+        return (tokens[0] if len(tokens) == 1 else torch.cat(tokens)), checks
 
     def _run(self, op, a, b, c, d, ids):
         if op == OP_ATTACH:
@@ -525,10 +594,13 @@ class Gemma4SM70Engine:
             return self._forward(a, b, c, d, ids)
         if op == OP_LAYERS:
             return self._layers(a)
-        if op == OP_BATCH:
+        if op == OP_BATCH:                    # ids: entries (3 each), d full-row segments, device draw records
             n = 3 * c
             entries = [tuple(ids[i:i + 3]) for i in range(0, n, 3)]
-            return self._batch(a, b, entries, list(ids[n:]))
+            records = ids[n + d:]
+            drawn = [(records[i], records[i + 1], list(records[i + 2:i + DRAW_RECORD]))
+                     for i in range(0, len(records), DRAW_RECORD)]
+            return self._batch(a, b, entries, list(ids[n:n + d]), drawn)
         raise RuntimeError(f"unknown Gemma 4 SM70 control operation {op}")
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
@@ -600,6 +672,17 @@ class Gemma4SM70Engine:
                     self.scheduler = None
             finally:
                 self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))
+
+
+def draw_record(sampling, vocab: int):
+    """A sampled stream's device draw record (kind, 9 control words), or None for a policy the host samples: keyed
+    draws for top_k off (``device_sampling.eligible``), top-k draws for 1 <= min(top_k, vocab) <= KMAX."""
+    from tensorfold.cuda.device_sampling import eligible, row_words, top_k_eligible, top_k_words
+    if eligible(sampling):
+        return [DRAW_KEYED, *row_words(sampling)]
+    if top_k_eligible(sampling, vocab):
+        return [DRAW_TOP_K, *top_k_words(sampling, vocab)]
+    return None
 
 
 class Decoder(PrefixOwner):
@@ -722,6 +805,9 @@ class Decoder(PrefixOwner):
         # sampler's reply.
         s.drafts = bool(s.draft and e.head is not None and s.constraint is None and s.history is None)
         s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
+        s.draw = None
+        if s.full and not s.greedy and s.constraint is None and s.history is None and s.probabilities is None:
+            s.draw = draw_record(s.sampling, e.vocab)
         self.filling.append(s)
 
     def cancel(self, gone) -> list:
@@ -960,16 +1046,20 @@ class Decoder(PrefixOwner):
         self.started.record()
         for mode, group in groups:
             bucket = next(b for b in buckets(e.streams) if b >= len(group))
-            entries, full = [], []
+            entries, full, drawn = [], [], []
             for g, s in enumerate(group):
                 extra = pending.get(id(s), ())
                 last = extra[-1] if extra else s.out[-1]
                 entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, last))
-                if s.full:
+                if s.draw is not None:
+                    drawn.append([g, *s.draw])
+                elif s.full:
                     full.append(g)
+            drawn.sort(key=lambda record: record[1])        # keyed draws first, then top-k (``_draw``)
             t0 = time.perf_counter()
-            out = e.announce(OP_BATCH, mode, bucket, len(entries), 0, [x for entry in entries for x in entry] + full)
-            self.inflight.append((mode, bucket, group, entries, full, out, t0))
+            out = e.announce(OP_BATCH, mode, bucket, len(entries), len(full),
+                             [x for entry in entries for x in entry] + full + [x for r in drawn for x in r])
+            self.inflight.append((mode, bucket, group, entries, full, [r[0] for r in drawn], out, t0))
         self.done.record()
 
     def _collect(self):
@@ -986,7 +1076,7 @@ class Decoder(PrefixOwner):
         if self.inflight:
             self.round_ms = 0.8 * self.round_ms + 0.2 * self.started.elapsed_time(self.done)
         decided = []
-        for mode, bucket, group, entries, full, (compact, proposals, rows, aligned), t0 in self.inflight:
+        for mode, bucket, group, entries, full, drawn, (compact, proposals, rows, aligned, draws), t0 in self.inflight:
             n = e.block if mode == MODE_ROUND else 1
             key = (mode, bucket)
             self.costs[key] = 0.9 * self.costs[key] + 0.1 * (now - t0) * 1000
@@ -996,6 +1086,12 @@ class Decoder(PrefixOwner):
                 fullrow = {g: g if aligned else i for i, g in enumerate(full)}
             else:                                              # complete rows for every segment
                 fullrow = {g: g for g in range(len(group))}
+            drawrow = {}
+            if drawn:                                          # device draws: tokens and their rows' checks
+                tokens, checks = draws
+                drawn_tokens = tokens.cpu().tolist()
+                drawn_checks = greedy_tokens(checks.cpu(), len(drawn_tokens))
+                drawrow = {g: i for i, g in enumerate(drawn)}
             gained = drafted = 0
             for g, s in enumerate(group):
                 if s.done or self.streams.get(s.sid) is not s:
@@ -1008,6 +1104,11 @@ class Decoder(PrefixOwner):
                     logits = rows[fullrow[g] * n:(fullrow[g] + 1) * n] if g in fullrow else None
                     if s.forced is not None:
                         sampled = s.forced[emitted:emitted + n]
+                    elif g in drawrow:
+                        i = drawrow[g] * n
+                        if any(error is not None for _, error in drawn_checks[i:i + n]):
+                            raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
+                        sampled = drawn_tokens[i:i + n]
                     elif logits is None:
                         if any(error is not None for _, error in greedy[g * n:(g + 1) * n]):
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
