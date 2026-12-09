@@ -1426,6 +1426,11 @@ class FlashNextEngine:
             raise ValueError("--kv-persist-dir requires the Flash Next host prefix tier: concurrent SM70 unique TP8 "
                              "GPU histories with MTP drafting, no retention policy, no vision, no serving profiles and "
                              "--prefix-host-bytes not 0")
+        if kv_persist_dir is not None and position_profile_manifest is not None:
+            # A bound State's kv_identity names its coordinate-profile activation (a fresh nonce every startup), so no
+            # persisted entry could ever match a later process: refuse rather than write images that always discard.
+            raise ValueError("--kv-persist-dir is not supported with --position-profile-manifest (each startup's "
+                             "coordinate activation is a new KV identity)")
         explicit_host_tier = prefix_host_bytes is not None
         if not explicit_host_tier:
             # On by default where supported: DEFAULT_BYTES across the ranks, at most a quarter of MemAvailable.
@@ -3365,17 +3370,27 @@ class FlashNextEngine:
         """What a persisted KV image must match (``cuda.kv_persist``; Persist adds the format and world size), the same
         on every rank: this family, the tier's stored representation (``prefix_host.KV_FORMAT``), the checkpoint and
         its MTP companion (their files), the KV pair codec, the prompt piece rows (where kept points lie), the unique
-        history placement (page size, attention degree, group) and the layer/pooling geometry. Each entry also carries
-        the State ``kv_identity`` it was spilled under (KV codec, working policy, logical context, position profile,
-        expert reduction), checked against this decoder's slots by ``HostPrefixTier.decode``, as is every stored
-        region's dtype and row shape. Not --parallel, the windows or the tier's size (an image must fit the slab)."""
+        history placement (page size, attention degree, group), the layer/pooling geometry and the numerics the stored
+        rows and states were computed with: the process-fixed arithmetic selections (execution dtype, SM70 operator
+        profile, --precision, prompt FP8, the owner preparation's numerical selection: native families, prepared
+        linears, attention and dense backends), none of them bit-identical to another, so an entry continues exactly as
+        this server computes it from scratch (as a live server never mixes them). Each entry also carries the State
+        ``kv_identity`` it was spilled under (KV codec, working policy, logical context, expert reduction and owned
+        expert plan), checked against this decoder's slots by ``HostPrefixTier.decode``, as is every stored region's
+        dtype and row shape. Not --parallel, the windows, the tier's size (an image must fit the slab) or the source
+        revision and libraries (``prefix_host.KV_FORMAT``'s bump rule covers the stored representation)."""
+        from tensorfold.cuda import precision
         from tensorfold.cuda.kv_persist import checkpoint_stamp
 
         from .prefix_host import BLOCK_BYTES, KV_FORMAT
 
         st = self.multi.states[0]
         placement = st.history_placement
-        return {"family": "qwen4_exp-sm70", "kv_format": KV_FORMAT,
+        preparation = self._owner_preparation
+        numerics = {"execution_dtype": str(self.w.cfg.execution_dtype), "sm70_profile": self.sm70_profile,
+                    "precision": precision.mode(), "prompt_fp8": prompt_precision.fp8(),
+                    "owner_preparation": None if preparation is None else preparation.numerical_selection}
+        return {"family": "qwen4_exp-sm70", "kv_format": KV_FORMAT, "numerics": numerics,
                 "checkpoint": checkpoint_stamp(_checkpoint_files(self.model_dir), None),
                 "mtp": (None if self.mtp_model_dir is None
                         else checkpoint_stamp(_checkpoint_files(self.mtp_model_dir), None)),

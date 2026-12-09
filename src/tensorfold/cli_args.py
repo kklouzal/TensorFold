@@ -331,12 +331,13 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "pins it whole at startup in 256 MiB+ power-of-two chunks (a refused pin lowers the size to what is pinned), each rank's share rounded down to whole 2 MiB blocks (startup warns when the agreed size falls short of the share); Gemma 4 and Flash Next round each rank's share down to a power of two (the pinned allocator's granularity: one fixed slab). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
     speed.add_argument("--kv-persist-dir", type=Path, default=None, metavar="DIR",
                        help="Gemma 4, DeepSeek-V4.1 or Flash Next (unique GPU histories, MTP drafting, no retention "
-                            "policy, vision or serving profiles) --tp 8 serving: on a graceful shutdown write the host "
+                            "policy, vision, serving or position profiles) --tp 8 serving: on a graceful shutdown write the host "
                             "prefix tier (every retained conversation prefix, spilled from VRAM first) to DIR and "
                             "restore it at the next startup when the checkpoint (and Gemma's drafter or Flash Next's "
                             "MTP companion), KV format, --kv-dtype and geometry match (Gemma and Flash Next: also "
-                            "--prefill-rows; Gemma: --context; Flash Next: the logical context, history placement and "
-                            "expert reduction); off by default. DIR is created "
+                            "--prefill-rows; Gemma: --context; Flash Next: the logical context, history placement, "
+                            "expert reduction and arithmetic selections: SM70 profile, --precision, prompt FP8, owner "
+                            "preparation); off by default. DIR is created "
                             "0700 and must be owned by this user; one server at a time (DIR/.lock), one directory per "
                             "deployment (an image that does not match is deleted). A restored image stays until a newer "
                             "one is published. Allow the shutdown time to write it: tools/launch_cuda_tp.py waits "

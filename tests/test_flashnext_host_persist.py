@@ -158,7 +158,7 @@ class Cohort:
 
 
 def _engine(tmp_path, cohort, rank, *, seed=0, persist=True, max_bytes=None, kv="kv-pair-v1-q4", prefill_rows=512,
-            mtp=True, states=None, slab=SLAB):
+            mtp=True, states=None, slab=SLAB, sm70_profile="reference"):
     """One rank of the Flash Next engine's persistence surface over CPU tensors, its image directory opened and
     restored as at startup (after the warmup, before serving)."""
     from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
@@ -172,6 +172,7 @@ def _engine(tmp_path, cohort, rank, *, seed=0, persist=True, max_bytes=None, kv=
     e = object.__new__(FlashNextEngine)
     e.rank, e.tp, e.model_dir, e.mtp_model_dir = rank, cohort.world, model, mtp_dir if mtp else None
     e.kv_pair, e.prefill_rows, e.multi, e._abort_comm = NS(identity=kv), prefill_rows, multi, False
+    e.w, e.sm70_profile, e._owner_preparation = NS(cfg=NS(execution_dtype="float16")), sm70_profile, None
     e.tp_decoder = NS(failure=None, persist_kv=lambda: e.persist_rank_image())
     e._kv_persist = e._open_persist(tmp_path / "kv", max_bytes, gather) if persist else None
     return e
@@ -321,7 +322,7 @@ def test_a_single_rank_image_round_trips(tmp_path):
 
 # ------------------------------------------------------------------------------------------------- rejections
 @pytest.mark.parametrize("change", ["kv_pair", "prefill_rows", "model", "mtp", "no_mtp", "kv_identity", "geometry",
-                                    "kv_format", "world"])
+                                    "kv_format", "world", "numerics"])
 def test_a_stale_identity_rejects_and_removes_the_image(tmp_path, monkeypatch, capsys, change):
     _image(tmp_path)
     options, world = {}, 2
@@ -339,6 +340,8 @@ def test_a_stale_identity_rejects_and_removes_the_image(tmp_path, monkeypatch, c
         monkeypatch.setattr(prefix_host, "KV_FORMAT", prefix_host.KV_FORMAT + 1)
     elif change == "world":
         world = 1
+    elif change == "numerics":                           # another arithmetic selection: not bit-identical rows
+        options["sm70_profile"] = "optimized"
     capsys.readouterr()
     cohort = Cohort(world)
 
@@ -583,6 +586,10 @@ def test_identity_names_what_the_stored_bytes_depend_on(tmp_path):
     assert (identity["page_tokens"], identity["attention_degree"], identity["group_size"]) == (PAGE, 1, 2)
     assert identity["target_layers"] == LAYERS and identity["mtp_layer"] and identity["block_bytes"] == BLOCK_BYTES
     assert "parallel" not in identity and "capacity" not in identity
+    assert identity["numerics"] == {"execution_dtype": "float16", "sm70_profile": "reference",
+                                    "precision": "checkpoint", "prompt_fp8": False, "owner_preparation": None}
+    e._owner_preparation = NS(numerical_selection={"native_family": {"policy": "p", "reference_bit_identity": False}})
+    assert e._kv_identity()["numerics"]["owner_preparation"]["native_family"]["policy"] == "p"
     json.dumps(identity, allow_nan=False)                 # stored as JSON
     e.mtp_model_dir = None
     assert e._kv_identity()["mtp"] is None

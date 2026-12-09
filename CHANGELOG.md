@@ -11,10 +11,11 @@ GitHub has the full notes and the measurements behind them.
   recurrent and convolution state, PLE tails, compact-indexer tails, MTP tails and exact-repeat prompt ends) to DIR
   with the tier's table; the next startup restores it after the warmup and before the first request, and a returning
   conversation resumes from host RAM with the same bytes as before the restart. The image restores only under the
-  same checkpoint and MTP companion files, KV format, `--prefill-rows`, history placement and layer geometry, and
-  each entry only into slots with its KV identity (KV codec, logical context, position profile, expert reduction);
-  anything else discards it. Supported where the tier is: unique TP8 GPU histories with MTP drafting, no retention
-  policy, no vision, no serving profiles (other modes refuse the flag at startup). The shared image code now lets every
+  same checkpoint and MTP companion files, KV format, `--prefill-rows`, history placement, layer geometry and
+  arithmetic selections (SM70 profile, `--precision`, prompt FP8, execution preparation numerics), and each entry
+  only into slots with its KV identity (KV codec, logical context, expert reduction, owned expert plan); anything
+  else discards it. Supported where the tier is: unique TP8 GPU histories with MTP drafting, no retention policy, no
+  vision, no serving or position profiles (other modes refuse the flag at startup). The shared image code now lets every
   rank read the tier's table (Flash Next's ranks each hold it); Gemma 4 and DeepSeek V4.1 images are unchanged.
   Tested on CPU only: the V100 restart and its persist and restore times are not measured yet.
 - **Gemma 4 on eight V100s keeps its retained conversations across a graceful restart with `--kv-persist-dir DIR`
