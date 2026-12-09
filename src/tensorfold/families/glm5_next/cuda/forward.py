@@ -13,12 +13,10 @@ import triton.language as tl
 from tensorfold.cuda import experts as grouped
 from tensorfold.cuda.exl3.experts import Scratch as Exl3Scratch
 from tensorfold.cuda.geometry import MLA_PROMPT_ATT_ROWS as PROMPT_ATT_ROWS  # a dense latent call's prompt rows
-from tensorfold.cuda.kernels import prefill_attention
 from tensorfold.cuda.kernels import qmm as shared
 
 from . import exl3_generic, glue, latent, prof, qmm, sparse
 from . import kda as kda_mod
-from .attention import AttnScratch, attention, kv_write
 from .weights import LayerW, Weights
 
 
@@ -47,14 +45,10 @@ class Buffers:
         self.ids = torch.zeros((rows,), dtype=torch.int32, device=dev)
         self.ids_host = torch.zeros((rows,), dtype=torch.int32, pin_memory=torch.cuda.is_available())
         self.staged = torch.cuda.Event() if torch.cuda.is_available() else None
-        if latent.ENABLED:
-            # Dense attention only ever covers contexts up to the dense limit; longer rows go sparse.
-            self.attn = None
-            # a prompt chunk's dense pass runs PROMPT_ATT_ROWS rows at a time: its fp32 partials hold that many rows
-            self.lat_s = latent.LatentScratch(rows, HL, latent.chunks_for(min(capacity, 2560) + rows), dev,
-                                              lw=c.kv_lora, part_rows=PROMPT_ATT_ROWS if prefill else rows)
-        else:
-            self.attn = AttnScratch(1 if prefill else rows, HL, c.qk_dim, capacity, dev)
+        # Dense attention only ever covers contexts up to the dense limit; longer rows go sparse.
+        # a prompt chunk's dense pass runs PROMPT_ATT_ROWS rows at a time: its fp32 partials hold that many rows
+        self.lat_s = latent.LatentScratch(rows, HL, latent.chunks_for(min(capacity, 2560) + rows), dev,
+                                          lw=c.kv_lora, part_rows=PROMPT_ATT_ROWS if prefill else rows)
         if prefill:
             kda_layers = [l for l in w.layers if l.kind == "kda"]
             width = kda_layers[0].kda.proj.n if kda_layers else 0
@@ -81,7 +75,6 @@ class Buffers:
         self.lat = torch.empty((rows, c.kv_lora), dtype=bf, device=dev)
         self.xs_lat = torch.empty((rows, c.kv_lora // 64), dtype=f32, device=dev)
         self.q = torch.empty((rows, HL, c.qk_dim), dtype=bf, device=dev)
-        self.kn = torch.empty((rows, HL, c.qk_dim), dtype=bf, device=dev)
         self.vn = torch.empty((rows, HL, c.v_dim), dtype=bf, device=dev)
         self.xs_ao = torch.empty((rows, HL * c.v_dim // 64), dtype=f32, device=dev)
         # DSA indexer (long contexts)
@@ -144,7 +137,6 @@ class State:
     def __init__(self, w: Weights, capacity: int, rows: int) -> None:
         c = w.cfg
         dev = w.device
-        HL = c.heads // w.world
         LL = c.lin_heads // w.world
         self.capacity = capacity
         self.pos = 0
@@ -162,21 +154,12 @@ class State:
         self.proj = torch.zeros((n, rows, width), dtype=torch.bfloat16, device=dev)
         self.scratch_set = kda_mod.KDAScratchSet(n, rows, LL, dev) if n else None
         self.scratch = self.scratch_set.views if n else []
-        if latent.ENABLED:           # one 512-wide latent a token and layer (kc), no separate values (vc)
-            self.kc = [torch.zeros((capacity, c.kv_lora), dtype=torch.bfloat16, device=dev) for _ in dsa_layers]
-            self.vc = [None for _ in dsa_layers]
-        else:
-            self.kc = [torch.zeros((capacity, HL, c.qk_dim), dtype=torch.bfloat16, device=dev) for _ in dsa_layers]
-            self.vc = [torch.zeros((capacity, HL, c.v_dim), dtype=torch.bfloat16, device=dev) for _ in dsa_layers]
+        # one 512-wide latent a token and layer: the key and value of every head (kv_b absorbed at attention)
+        self.kc = [torch.zeros((capacity, c.kv_lora), dtype=torch.bfloat16, device=dev) for _ in dsa_layers]
         self.mtp_len = 0
         self.mtp_drafted = 0
         if w.mtp is not None:
-            if latent.ENABLED:
-                self.mtp_kc = torch.zeros((capacity, c.kv_lora), dtype=torch.bfloat16, device=dev)
-                self.mtp_vc = None
-            else:
-                self.mtp_kc = torch.zeros((capacity, HL, c.qk_dim), dtype=torch.bfloat16, device=dev)
-                self.mtp_vc = torch.zeros((capacity, HL, c.v_dim), dtype=torch.bfloat16, device=dev)
+            self.mtp_kc = torch.zeros((capacity, c.kv_lora), dtype=torch.bfloat16, device=dev)
         # DSA indexer caches (long contexts only): per layer (and the MTP layer, last) keys, gates, pool keys
         self.index = None
         if w.meta.get("long_context"):
@@ -260,47 +243,6 @@ def kda_block(layer: LayerW, w: Weights, st: State, b: Buffers, R: int, cut: Cut
     return out_proj(w, b, out, k.o, None if pre else qmm.group_sums(out, b.kxs[:R]), R)
 
 
-def dsa_block(layer: LayerW, w: Weights, kc: torch.Tensor, vc: torch.Tensor, pos_dev: torch.Tensor, b: Buffers,
-              R: int, nch: int | None, index=None, host_pos: int | None = None,
-              sparse_np: int | None = None) -> torch.Tensor:
-    """Write every index key and pool; rows past the dense limit attend to their top-512 pools (host_pos eager, or sparse_np in a captured graph)."""
-
-    c = w.cfg
-    a = layer.dsa
-    mm(b, b.normed[:R], a.proj, b.xs[:R], b.dp[:R])
-    glue.rmsnorm(b.dp[:R, :c.q_lora], a.q_norm, c.eps, b.qr[:R], b.xs_qr[:R])
-    glue.rmsnorm(b.dp[:R, c.q_lora:], a.kv_norm, c.eps, b.lat[:R], b.xs_lat[:R])
-    HL = a.heads
-    mm(b, b.qr[:R], a.q_b, b.xs_qr[:R], b.q[:R].view(R, HL * c.qk_dim))
-    if a.absorb is not None:
-        return _dsa_latent(a, w, kc, pos_dev, b, R, nch, index, host_pos, sparse_np)
-    if sparse_np is not None:
-        raise ValueError("sparse CUDA graphs need the latent cache (TF_GLM_LATENT=1)")
-    mm(b, b.lat[:R], a.kv_k, b.xs_lat[:R], b.kn[:R].view(R, HL * c.qk_dim))
-    mm(b, b.lat[:R], a.kv_v, b.xs_lat[:R], b.vn[:R].view(R, HL * c.v_dim))
-    kv_write(b.kn[:R], b.vn[:R], kc, vc, pos_dev)
-    sparse_rows = index is not None and host_pos is not None and host_pos + R - 1 >= c.dense_limit
-    if index is not None:
-        ik, ig, pk = index
-        ix = a.index
-        mm(b, b.normed[:R], ix.kw, b.xs[:R], b.ikr[:R])
-        glue.router(b.normed[:R], ix.gate, b.igr[:R])
-        sparse.index_update(b.ikr[:R, :c.index_dim], b.igr[:R], ix.ln_w, ix.ln_b, ix.ape, ik, ig, pk, pos_dev)
-    if sparse_rows and host_pos >= c.dense_limit:     # every row sparse: the dense pass is skipped
-        o = torch.empty((R, HL, c.v_dim), dtype=torch.bfloat16, device=b.q.device) if b.prefill else b.attn.out[:R]
-    elif b.prefill:
-        o = prefill_attention.attention(b.q[:R], kc, vc, host_pos, scale=c.qk_dim ** -0.5)
-    else:
-        o = attention(b.q[:R], kc, vc, pos_dev, b.attn, scale=c.qk_dim ** -0.5, nch=nch)
-    if sparse_rows:
-        mm(b, b.qr[:R], ix.qb, b.xs_qr[:R], b.qi[:R])
-        tokens, counts = sparse.select_tokens(b.qi[:R], b.ikr[:R, c.index_dim:], pk, host_pos, R,
-                                              pk.shape[0] - 2, pos_dev)
-        sparse.sparse_attention(b.q[:R], kc, vc, tokens, counts, o, c.qk_dim ** -0.5)
-    o = o.view(R, HL * c.v_dim)
-    return out_proj(w, b, o, a.o, None if b.prefill else qmm.group_sums(o, b.xs_ao[:R]), R)
-
-
 def dense_attention(qa: torch.Tensor, lc: torch.Tensor, pos_dev: torch.Tensor, s: latent.LatentScratch, *,
                     scale: float, nch: int, out: torch.Tensor) -> torch.Tensor:
     """``latent.attention`` in blocks of ``part_rows`` rows, each at its first row's position: one call's bits a row."""
@@ -316,12 +258,19 @@ def dense_attention(qa: torch.Tensor, lc: torch.Tensor, pos_dev: torch.Tensor, s
     return out
 
 
-def _dsa_latent(a, w: Weights, lc: torch.Tensor, pos_dev: torch.Tensor, b: Buffers, R: int, nch: int | None,
-                index, host_pos: int | None, sparse_np: int | None = None) -> torch.Tensor:
-    """DSA on the latent cache: the same indexer and selection, attention over latents with kv_b's key blocks absorbed into the query."""
+def dsa_block(layer: LayerW, w: Weights, lc: torch.Tensor, pos_dev: torch.Tensor, b: Buffers, R: int,
+              nch: int | None, index=None, host_pos: int | None = None,
+              sparse_np: int | None = None) -> torch.Tensor:
+    """DSA on the latent cache lc: write every index key and pool; rows past the dense limit attend to their top-512
+    pools (host_pos eager, or sparse_np in a captured graph), with kv_b's key blocks absorbed into the query."""
 
     c = w.cfg
+    a = layer.dsa
+    mm(b, b.normed[:R], a.proj, b.xs[:R], b.dp[:R])
+    glue.rmsnorm(b.dp[:R, :c.q_lora], a.q_norm, c.eps, b.qr[:R], b.xs_qr[:R])
+    glue.rmsnorm(b.dp[:R, c.q_lora:], a.kv_norm, c.eps, b.lat[:R], b.xs_lat[:R])
     HL = a.heads
+    mm(b, b.qr[:R], a.q_b, b.xs_qr[:R], b.q[:R].view(R, HL * c.qk_dim))
     s = b.lat_s
     with prof.timed("dsa: latent write"):
         latent.latent_write(b.lat[:R], lc, pos_dev)
@@ -403,7 +352,7 @@ def layer_forward(layer: LayerW, w: Weights, st: State, b: Buffers, R: int, nch:
     else:
         di = st.dsa_index[layer.index]
         with prof.timed("dsa (total)"):
-            g = dsa_block(layer, w, st.kc[di], st.vc[di], st.pos_dev, b, R, nch,
+            g = dsa_block(layer, w, st.kc[di], st.pos_dev, b, R, nch,
                           st.index[di] if st.index is not None else None, host_pos, sparse_np)
     with prof.timed("hc"):
         glue.hc_post(x, x, g, b.post[:R], b.comb[:R])
@@ -458,9 +407,7 @@ def compute(w: Weights, st: State, b: Buffers, R: int, *, nch: int | None = None
 
 
 def chunks_for(st: State, R: int) -> int:
-    from .attention import CHUNK
-
-    return -(-(st.pos + R) // CHUNK)
+    return latent.chunks_for(st.pos + R)
 
 
 @triton.jit

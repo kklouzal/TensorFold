@@ -7,11 +7,9 @@ import triton
 import triton.language as tl
 
 from tensorfold.cuda.geometry import MLA_SELECT_ROWS as SELECT_ROWS  # a prompt chunk's rows scored at once
-from tensorfold.cuda.kernels.attention import _tile, fold_step  # the online-softmax steps, one definition
 
 POOL = 4
 TOPK_POOLS = 512
-BR = 16
 
 
 @triton.jit
@@ -215,74 +213,3 @@ def select_tokens(qi: torch.Tensor, wts: torch.Tensor, pk: torch.Tensor, pos: in
     tokens[:, TOPK_POOLS * POOL:] = torch.where(tail_ok, tail, -1)
     counts = torch.where(npool > TOPK_POOLS, TOPK_POOLS * POOL + tail_ok.sum(1), 0).to(torch.int32)
     return tokens, counts
-
-
-@triton.jit
-def _sparse_chunks(Q, KC, VC, TOK, CNT, PO, PM, PL, W: tl.constexpr, H: tl.constexpr, D: tl.constexpr,
-                   CH: tl.constexpr, SCALE: tl.constexpr):
-    """Attend selected tokens in list order with the query in row 0 of a 16-row tile and the other tile rows idle."""
-
-    r = tl.program_id(0)
-    h = tl.program_id(1)
-    c = tl.program_id(2)
-    n = tl.load(CNT + r)
-    d = tl.arange(0, D)
-    g = tl.arange(0, 16)
-    q = tl.load(Q + (r * H + h) * D + d[None, :] + g[:, None] * 0, mask=(g == 0)[:, None], other=0).to(tl.bfloat16)
-    m = tl.full((16,), float("-inf"), tl.float32)
-    l = tl.zeros((16,), tl.float32)
-    o = tl.zeros((16, D), tl.float32)
-    for t in range(CH // 64):
-        idx = c * CH + t * 64 + tl.arange(0, 64)
-        ok = idx < n
-        tok = tl.load(TOK + r * W + idx, mask=ok, other=0).to(tl.int64)
-        kk = tl.load(KC + (tok[:, None] * H + h) * D + d[None, :], mask=ok[:, None], other=0).to(tl.bfloat16)
-        vv = tl.load(VC + (tok[:, None] * H + h) * D + d[None, :], mask=ok[:, None], other=0).to(tl.bfloat16)
-        m, l, o = _tile(q, kk, vv, m, l, o, ok, SCALE)
-    base = (c * 128 + r) * H + h
-    tl.store(PO + base * D + d[None, :] + g[:, None] * 0, o, mask=(g == 0)[:, None])
-    tl.store(PM + base + g * 0, m, mask=g == 0)
-    tl.store(PL + base + g * 0, l, mask=g == 0)
-
-
-@triton.jit
-def _sparse_merge(PO, PM, PL, OUT, CNT, H: tl.constexpr, D: tl.constexpr, NCH: tl.constexpr, CH: tl.constexpr):
-    r = tl.program_id(0)
-    h = tl.program_id(1)
-    n = tl.load(CNT + r)
-    if n == 0:
-        return
-    d = tl.arange(0, D)
-    m = float("-inf")
-    l = 0.0
-    o = tl.zeros((D,), tl.float32)
-    for c in range(NCH):
-        if c * CH < n:
-            base = (c * 128 + r) * H + h
-            cm = tl.load(PM + base)
-            cl = tl.load(PL + base)
-            co = tl.load(PO + base * D + d)
-            o, l, m = fold_step(m, l, o, cm, cl, co, ROWS=False)
-    tl.store(OUT + (r * H + h) * D + d, (o / l).to(tl.bfloat16))
-
-
-PART_ROWS = 128          # rows of one launch: the kernels keep a row's chunk partials at c * 128 + r
-
-
-def sparse_attention(q: torch.Tensor, kc: torch.Tensor, vc: torch.Tensor, tokens: torch.Tensor, counts: torch.Tensor,
-                     out: torch.Tensor, scale: float) -> None:
-    """Write attention for rows with positive counts into out [R, H, D] in launches of up to 128 rows, leaving other rows untouched."""
-
-    R, H, D = q.shape
-    W = tokens.shape[1]
-    CH = 512
-    nch = triton.cdiv(W, CH)
-    po = torch.empty((nch * PART_ROWS * H * D,), dtype=torch.float32, device=q.device)
-    pm = torch.empty((nch * PART_ROWS * H,), dtype=torch.float32, device=q.device)
-    pl = torch.empty((nch * PART_ROWS * H,), dtype=torch.float32, device=q.device)
-    for r0 in range(0, R, PART_ROWS):
-        n = min(PART_ROWS, R - r0)
-        rows = slice(r0, r0 + n)
-        _sparse_chunks[(n, H, nch)](q[rows], kc, vc, tokens[rows], counts[rows], po, pm, pl, W=W, H=H, D=D, CH=CH,
-                                    SCALE=scale, num_warps=4, num_stages=1)
-        _sparse_merge[(n, H)](po, pm, pl, out[rows], counts[rows], H=H, D=D, NCH=nch, CH=CH, num_warps=4)
