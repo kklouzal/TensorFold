@@ -27,6 +27,7 @@ from tensorfold.cuda.geometry import DECODE_GAP_MS, UnitCosts, group_target, lay
 from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
 
 from .ops import (
+    OP_AHEAD,
     OP_ATTACH,
     OP_BATCH,
     OP_COPY,
@@ -216,6 +217,10 @@ class Gemma4SM70Engine:
         # Startup runs identically on every rank (collectives), without control frames.
         self._attach(self.pad, PROMPT_ROWS + CHUNK)
         self.shapes = {}
+        # Per shape, its last round (every rank): (streams, compact packet, proposals, device draws), the device
+        # source of a run-ahead successor (``_ahead``). Valid until the shape's next replay, which only that successor
+        # or a later host-staged round of the shape issues (prompt forwards and tails never replay a shape).
+        self.last = {}
         modes = (MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS) if self.head is not None else (MODE_SERIAL,)
         for mode in modes:
             for count in buckets(streams):
@@ -525,7 +530,8 @@ class Gemma4SM70Engine:
         """One decode round over ``entries`` [(slot, start, anchor)] padded to the ``count`` shape. Returns the
         device compact maxima, proposals, the gathered complete rows of the ``full`` segments (or None), whether
         those rows are indexed by segment (every segment gathered) rather than by position in ``full``, and the
-        device draws of the ``drawn`` segments (``_draw``; None without any)."""
+        device draws of the ``drawn`` segments (``_draw``; None without any). The round becomes the shape's last
+        (``self.last``: a run-ahead successor's source)."""
         import torch
         shape = self.shapes[(mode, count)]
         pad = count - len(entries)
@@ -540,7 +546,8 @@ class Gemma4SM70Engine:
         compact, proposals = shape.run()
         if TRACE:
             self.marks.append(time.perf_counter())
-        draws = self._draw(shape, compact, entries, drawn) if drawn else None
+        draws = self._draw(shape, compact, drawn, [e[1] for e in entries]) if drawn else None
+        self.last[(mode, count)] = (len(entries), compact, proposals, draws)
         rows = None
         if shape.gather_all:                           # every row gathered inside the graph (graph-owned)
             return compact, proposals, shape.full_rows, True, draws
@@ -574,11 +581,36 @@ class Gemma4SM70Engine:
             sampler.top_k(local, positions, sampler.top_k_policy(top_k_words(top_k, self.vocab), 1))
         torch.cuda.synchronize()
 
-    def _draw(self, shape, compact, entries, drawn):
+    def _ahead(self, mode, count, k, drawn):
+        """OP_AHEAD (every rank): the run-ahead successor of shape (mode, count)'s last round over the same ``k``
+        streams, staged on the device (``Shape.advance``: no host decision, so the leader launches it before
+        collecting that round), replayed, and drawn for ``drawn`` (the same records) at the device positions.
+        Returns ``_batch``'s values (no complete rows) and the staged (starts, anchors), which rank 0 checks against
+        its own decision when it collects this round."""
+        shape = self.shapes[(mode, count)]
+        last = self.last.get((mode, count))
+        if shape.gather_all or last is None or last[0] != k:
+            raise RuntimeError("a Gemma 4 SM70 run-ahead round needs the previous round of the same rows")
+        _, compact, proposals, draws = last
+        if TRACE:
+            self.marks = [time.perf_counter()]
+        starts, anchors = shape.advance(k, compact, proposals, None if draws is None else (draws[2], draws[0]),
+                                        self.vocab)
+        if TRACE:
+            self.marks.append(time.perf_counter())
+        compact, proposals = shape.run()
+        if TRACE:
+            self.marks.append(time.perf_counter())
+        draws = self._draw(shape, compact, drawn, starts) if drawn else None
+        self.last[(mode, count)] = (k, compact, proposals, draws)
+        return compact, proposals, None, False, draws, (starts, anchors)
+
+    def _draw(self, shape, compact, drawn, starts):
         """The device draws of ``drawn`` [(segment, kind, words)] (keyed rows first, then top-k rows; ``Decoder``
-        orders them) in one round: every verify row of a segment at its token's position. -> (int64 tokens [rows],
-        their rows' FP32 compact packets [world, rows, 3] for the NaN/+inf/no-finite checks), or None on ranks that
-        draw nothing (complete gathered rows are drawn on rank 0 alone)."""
+        orders them) in one round: every verify row of a segment at its token's position (``starts``: the segments'
+        first positions, a host list or, for a run-ahead round, a device int64 tensor). -> (int64 tokens [rows],
+        their rows' FP32 compact packets [world, rows, 3] for the NaN/+inf/no-finite checks, the rows' int64 index
+        in the shape), or None on ranks that draw nothing (complete gathered rows are drawn on rank 0 alone)."""
         import torch
 
         from tensorfold.cuda.tp_rows import compact_packet
@@ -596,21 +628,27 @@ class Gemma4SM70Engine:
         else:
             checks = compact.index_select(1, index)
         top = checks[:, :, 0].max(0).values           # the rows' maxima (NaN propagates: those rows fail on rank 0)
-        positions = [entries[g][1] + 1 + r for g, _, _ in drawn for r in range(n)]
         keyed = [words for _, kind, words in drawn if kind == DRAW_KEYED]
         split = len(keyed) * n
+
+        # Each kind takes its own positions tensor: a slice at an odd row offset is an 8-byte-aligned pointer, which
+        # Triton keys as another specialization than the warmed 16-byte-aligned one (a compile in a serving round).
+        def positions(kind):
+            segments = [g for g, k, _ in drawn if k == kind]
+            if isinstance(starts, list):
+                return sampler.upload([starts[g] + 1 + r for g in segments for r in range(n)])
+            at = starts.index_select(0, sampler.upload(segments))
+            return (at[:, None] + torch.arange(1, n + 1, device=at.device)).reshape(-1)
+
         tokens = []
-        # Each kind uploads its own positions: a slice at an odd row offset is an 8-byte-aligned pointer, which Triton
-        # keys as another specialization than the warmed 16-byte-aligned one (a compile in a serving round).
         if keyed:
             words = [w for row in keyed for _ in range(n) for w in row]
-            tokens.append(sampler.sample(local[:split], top[:split], sampler.upload(positions[:split]),
-                                         sampler.words(words, split)))
+            tokens.append(sampler.sample(local[:split], top[:split], positions(DRAW_KEYED), sampler.words(words, split)))
         if split < local.shape[0]:
             words = [w for _, kind, row in drawn if kind == DRAW_TOP_K for _ in range(n) for w in row]
-            tokens.append(sampler.top_k(local[split:], sampler.upload(positions[split:]),
+            tokens.append(sampler.top_k(local[split:], positions(DRAW_TOP_K),
                                         sampler.top_k_policy(words, local.shape[0] - split)))
-        return (tokens[0] if len(tokens) == 1 else torch.cat(tokens)), checks
+        return (tokens[0] if len(tokens) == 1 else torch.cat(tokens)), checks, index
 
     def _run(self, op, a, b, c, d, ids):
         if op == OP_ATTACH:
@@ -635,6 +673,9 @@ class Gemma4SM70Engine:
             drawn = [(records[i], records[i + 1], list(records[i + 2:i + DRAW_RECORD]))
                      for i in range(0, len(records), DRAW_RECORD)]
             return self._batch(a, b, entries, list(ids[n:n + d]), drawn)
+        if op == OP_AHEAD:                    # ids: device draw records
+            return self._ahead(a, b, c, [(ids[i], ids[i + 1], list(ids[i + 2:i + DRAW_RECORD]))
+                                         for i in range(0, len(ids), DRAW_RECORD)])
         raise RuntimeError(f"unknown Gemma 4 SM70 control operation {op}")
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
@@ -883,6 +924,10 @@ class Decoder(PrefixOwner):
 
     COHORT = "Gemma 4 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     PROBE = 32          # serial rounds of drafting streams before one DFlash round refreshes the acceptance rate
+    # Run-ahead (DeepSeek-V4.1 6f956666/3042b8b0): a batch that can only continue unchanged launches its successor
+    # before the host waits for it (``_launch_ahead``). False holds every round host-staged: the reference order the
+    # run-ahead tests compare with.
+    RUN_AHEAD = True
     draft_stats_key = "dflash"      # /stats block of the drafting counters (server.stats; DeepSeek-V4.1: dspark)
     # Target decode gap while a prompt fills (ms): one layer group of the prompt chunk plus one decode round. The
     # user's budget is a live-stream gap p99 <= 200 ms; the margin covers cost-estimate error and the p99 spread.
@@ -922,7 +967,9 @@ class Decoder(PrefixOwner):
         # groups' own GPU times update ``costs`` and its start to done ``round_ms``: launch-to-done host time would
         # include the prompt group queued ahead of it (the whole gap), which would shrink the next groups and skew
         # the DFlash-versus-serial comparison during and after fills (DeepSeek-V4.1 RoundCosts, D-ST10).
-        self.events = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
+        # Two sets, alternating: a run-ahead successor is launched before its predecessor is collected.
+        self.events = [[torch.cuda.Event(enable_timing=True) for _ in range(3)] for _ in range(2)]
+        self.flip = 0
         self._init_prefix(engine, engine.points, engine.rerendered, engine.reply_rerendered)
         if engine.host_per_rank:
             from .prefix_host import HostTier
@@ -1050,17 +1097,27 @@ class Decoder(PrefixOwner):
         round). The next batch then launches with the stream that just filled. It is the batch the read in the
         previous round would have launched: the same streams in the same order (the new stream last), the same rows
         (its anchor is the token just delivered instead of a pending one), and the device runs the same operations in
-        the same order, so no computed value or token changes; only the host's read moves."""
+        the same order, so no computed value or token changes; only the host's read moves.
+
+        Run-ahead (DeepSeek-V4.1): when the batch in flight can only continue unchanged whatever it decides
+        (``_can_run_ahead``), its successor is launched before the wait, staged on the device from the batch's own
+        outputs (``OP_AHEAD``), so the GPU does not idle while the host decides, delivers and stages. A stream that
+        ends on an end token (or is stopped or yielded) in the batch in flight wastes its successor's rows; they lie
+        past its reply, inside its admitted capacity, and its slot retires behind them in stream order."""
         import torch
         self._check()
         done = []
         with torch.inference_mode():
             try:
                 finishing, self.finishing = self.finishing, None
-                decided = self._collect() if self.inflight else []
+                before = self.inflight
+                ahead = self._launch_ahead() if before and finishing is None else None
+                decided = self._collect() if before else []
+                if ahead is not None:
+                    self.inflight = self._followed(before, ahead, decided)
                 ending = {id(s) for s, chosen in decided if chosen is None or self._ends_after(s, chosen)}
                 live = [s for s in self.streams.values() if not s.done and id(s) not in ending]
-                if live and finishing is None:
+                if live and ahead is None and finishing is None:
                     self._launch(live, {id(s): chosen for s, chosen in decided if chosen is not None})
                 for s, chosen in decided:
                     if chosen is not None:
@@ -1248,23 +1305,25 @@ class Decoder(PrefixOwner):
                     for s in (*self.streams.values(), *self.filling))
         return width >= limit
 
-    def _mode(self, count):
+    def _mode(self, count, commit=True):
         """Serial rounds (taps kept) during a long fill (``_fill_bypass``); otherwise DFlash for latency-bound
         batches (padded rows within one tile: the C1 policy), and wider batches draft when the measured tokens per
-        ms beat serial steps at this batch size (periodic probe)."""
+        ms beat serial steps at this batch size (periodic probe). ``commit``: count the choice (a launch makes it;
+        a run-ahead check only asks)."""
         from .graphs import MODE_ROUND, MODE_SERIAL_TAPS, buckets
         from .target import DECODE_ROWS
         if self._fill_bypass():
-            self.draft_bypass_rounds += 1
+            self.draft_bypass_rounds += commit
             return MODE_SERIAL_TAPS
         bucket = next(b for b in buckets(self.e.streams) if b >= count)
         if bucket * self.e.block <= DECODE_ROWS:
             return MODE_ROUND
         round_ms, serial_ms = self.costs[(MODE_ROUND, bucket)], self.costs[(MODE_SERIAL_TAPS, bucket)]
         if self.tokens_per_round * serial_ms >= round_ms or self.serial_rounds >= self.PROBE:
-            self.serial_rounds = 0
+            if commit:
+                self.serial_rounds = 0
             return MODE_ROUND
-        self.serial_rounds += 1
+        self.serial_rounds += commit
         return MODE_SERIAL_TAPS
 
     def _launch(self, live, pending):
@@ -1281,26 +1340,111 @@ class Decoder(PrefixOwner):
         if serial:
             groups.append((MODE_SERIAL_TAPS if drafting and not groups else MODE_SERIAL, serial))
         self.inflight = []
-        events = self.events
+        events = self._events()
         events[0].record()
         for i, (mode, group) in enumerate(groups):
             bucket = next(b for b in buckets(e.streams) if b >= len(group))
-            entries, full, drawn = [], [], []
-            for g, s in enumerate(group):
+            entries = []
+            for s in group:
                 extra = pending.get(id(s), ())
                 last = extra[-1] if extra else s.out[-1]
                 entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, last))
-                if s.draw is not None:
-                    drawn.append([g, *s.draw])
-                elif s.full:
-                    full.append(g)
-            drawn.sort(key=lambda record: record[1])        # keyed draws first, then top-k (``_draw``)
+            full, drawn = self._records(group)
             t0 = time.perf_counter()
             out = e.announce(OP_BATCH, mode, bucket, len(entries), len(full),
                              [x for entry in entries for x in entry] + full + [x for r in drawn for x in r])
+            self.inflight.append((mode, bucket, group, entries, full, [r[0] for r in drawn], self._landing(out), t0,
+                                  (events[i], events[i + 1]), list(e.marks)))
             events[i + 1].record()
-            self.inflight.append((mode, bucket, group, entries, full, [r[0] for r in drawn], out, t0,
-                                  (events[i], events[i + 1])))
+
+    @staticmethod
+    def _records(group):
+        """A group's segments that need complete rows, and its device draw records (keyed draws first, then top-k:
+        ``_draw``)."""
+        full, drawn = [], []
+        for g, s in enumerate(group):
+            if s.draw is not None:
+                drawn.append([g, *s.draw])
+            elif s.full:
+                full.append(g)
+        drawn.sort(key=lambda record: record[1])
+        return full, drawn
+
+    def _events(self):
+        events = self.events[self.flip]
+        self.flip ^= 1
+        return events
+
+    @staticmethod
+    def _landing(out):
+        """Rank 0's copies of a launched group's outputs: the compact packet, proposals, device draws and a run-ahead
+        round's staged (starts, anchors) go to pinned host memory behind the group (non-blocking device-to-host
+        copies; the group's done event follows them), so collecting it reads them with no other device wait: not
+        behind work launched after it (prompt layer groups, a run-ahead successor that replays the same graph and
+        overwrites its outputs). Complete rows stay on the device for the host sampler."""
+        compact, proposals, rows, aligned, draws, *ahead = out
+        host = lambda t: None if t is None else t.to("cpu", non_blocking=True)
+        if draws is not None:
+            draws = (host(draws[0]), host(draws[1]))
+        return (host(compact), host(proposals), rows, aligned, draws,
+                tuple(map(host, ahead[0])) if ahead else None)
+
+    def _can_run_ahead(self) -> bool:
+        """The batch in flight continues unchanged one more round whatever tokens it decides: the same streams are
+        decoding (none ended, added or yielded since its launch), each decided on the device (plain greedy from the
+        compact packet, or a device draw: no grammar, penalties, probabilities, forced reply or complete rows), each
+        with more reply tokens left than its rows this round (no count-based end), no group of a shape that gathers
+        complete rows, and the drafting streams' mode unchanged (``_mode``, uncommitted). The rows of a stream that
+        ends on an end token anyway lie inside its admitted capacity: prompt + count + block rows."""
+        from .graphs import MODE_ROUND, gathers_all
+        batch = self.inflight
+        members = [s for record in batch for s in record[2]]
+        current = [s for s in self.streams.values() if not s.done]
+        if len(current) != len(members) or {id(s) for s in current} != {id(s) for s in members}:
+            return False
+        for mode, bucket, group, *_ in batch:
+            n = self.e.block if mode == MODE_ROUND else 1
+            if gathers_all(mode, bucket) or any((s.full and s.draw is None) or s.count - len(s.out) <= n
+                                                 for s in group):
+                return False
+        drafting = sum(s.drafts for s in members)
+        return not drafting or self._mode(drafting, commit=False) == batch[0][0]
+
+    def _launch_ahead(self):
+        """Launch the run-ahead successor of the batch in flight (``_can_run_ahead``) or return None: each group
+        again, staged on the device (``OP_AHEAD``). Its rows' (start, anchor) entries are filled in from the batch
+        in flight once that is collected (``_followed``)."""
+        if not self.RUN_AHEAD or not self._can_run_ahead():
+            return None
+        e = self.e
+        drafting = sum(s.drafts for record in self.inflight for s in record[2])
+        if drafting:
+            self._mode(drafting)                        # the launch's own mode choice (its probe count)
+        batch = []
+        events = self._events()
+        events[0].record()
+        for i, (mode, bucket, group, *_) in enumerate(self.inflight):
+            _, drawn = self._records(group)
+            t0 = time.perf_counter()
+            out = e.announce(OP_AHEAD, mode, bucket, len(group), 0, [x for r in drawn for x in r])
+            batch.append((mode, bucket, group, [None] * len(group), [], [r[0] for r in drawn], self._landing(out), t0,
+                          (events[i], events[i + 1]), list(e.marks)))
+            events[i + 1].record()
+        return batch
+
+    @staticmethod
+    def _followed(before, ahead, decided):
+        """The run-ahead batch ``ahead`` with each stream's (slot, start, anchor) as the host decided them in its
+        predecessor ``before``: the anchor's position moved on by the tokens chosen, the last of them the anchor.
+        A stream that failed has none (it ended)."""
+        chosen = {id(s): c for s, c in decided if c is not None}
+        for previous, record in zip(before, ahead):
+            for g, s in enumerate(record[2]):
+                c = chosen.get(id(s))
+                if c is not None:
+                    slot, start, _ = previous[3][g]
+                    record[3][g] = (slot, start + len(c), c[-1])
+        return ahead
 
     def _collect(self):
         """Wait (GIL released) for the batch in flight; decide each live stream's tokens: [(stream, chosen | None)]
@@ -1311,27 +1455,29 @@ class Decoder(PrefixOwner):
         from .graphs import MODE_ROUND
         e = self.e
         waited = time.perf_counter()
-        first, last = self.inflight[0][-1][0], self.inflight[-1][-1][1]
-        last.synchronize()
+        first, last = self.inflight[0][8][0], self.inflight[-1][8][1]
+        last.synchronize()                              # the batch and its host copies (``_landing``)
         now = time.perf_counter()
         self.round_ms = 0.8 * self.round_ms + 0.2 * first.elapsed_time(last)
         decided = []
-        for (mode, bucket, group, entries, full, drawn, (compact, proposals, rows, aligned, draws), t0,
-             (started, done)) in self.inflight:
+        for (mode, bucket, group, entries, full, drawn, (compact, proposals, rows, aligned, draws, staged), t0,
+             (started, done), marks) in self.inflight:
             n = e.block if mode == MODE_ROUND else 1
             key = (mode, bucket)
             self.costs[key] = 0.9 * self.costs[key] + 0.1 * started.elapsed_time(done)
             proposed = proposals.view(bucket, n - 1).tolist() if proposals is not None else None
+            if staged is not None:                      # a run-ahead round: the device's (start, anchor) per stream
+                staged = list(zip(*(t.tolist() for t in staged)))
             if compact is not None:
-                greedy = greedy_tokens(compact.cpu(), compact.shape[1])     # [world, rows, 3] (already complete)
+                greedy = greedy_tokens(compact, compact.shape[1])     # [world, rows, 3] (landed on the host)
                 fullrow = {g: g if aligned else i for i, g in enumerate(full)}
             else:                                              # complete rows for every segment
                 fullrow = {g: g for g in range(len(group))}
             drawrow = {}
             if drawn:                                          # device draws: tokens and their rows' checks
                 tokens, checks = draws
-                drawn_tokens = tokens.cpu().tolist()
-                drawn_checks = greedy_tokens(checks.cpu(), len(drawn_tokens))
+                drawn_tokens = tokens.tolist()
+                drawn_checks = greedy_tokens(checks, len(drawn_tokens))
                 drawrow = {g: i for i, g in enumerate(drawn)}
             gained = drafted = 0
             histogram = None
@@ -1341,6 +1487,10 @@ class Decoder(PrefixOwner):
             for g, s in enumerate(group):
                 if s.done or self.streams.get(s.sid) is not s:
                     continue                                    # ended/cancelled/yielded after this launch
+                if staged is not None and (entries[g] is None or tuple(entries[g][1:]) != staged[g]):
+                    # every rank ran rows the host did not choose: replies would leave their serial chains
+                    raise RuntimeError("a Gemma 4 SM70 run-ahead round diverged from the host's decision "
+                                       f"(stream {s.sid}: host {entries[g]}, device {staged[g]})")
                 start, anchor = entries[g][1], entries[g][2]
                 inputs = [anchor] + (proposed[g] if proposed is not None else [])
                 emitted = len(s.out)                    # the launch-time pending tokens were delivered since
@@ -1387,7 +1537,7 @@ class Decoder(PrefixOwner):
                 self.tokens_per_round = 0.8 * self.tokens_per_round + 0.2 * (gained / drafted)
             if TRACE:
                 k = self.trace.setdefault(key, [0] + [0.0] * 7)
-                m = e.marks
+                m = marks
                 k[0] += 1
                 for i, dt in enumerate((now - t0, time.perf_counter() - now, m[0] - t0, m[1] - m[0], m[2] - m[1],
                                         waited - m[2], now - waited)):

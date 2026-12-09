@@ -480,8 +480,9 @@ class PrefixOwner:
         finished: every token but the last (each one a verify row, or the anchor row of the next round), or None
         when the drafter context is incomplete (a stream that does not draft takes rows without the drafter's taps
         when it shares no round with a drafting stream: ``Decoder._launch``). Rows past it (a rejected proposal, or
-        a block launched before the stream ended) do not reach the window a point at n - 1 keeps: rings hold
-        ``prompt_rows`` > ``block`` rows beyond it."""
+        the blocks launched before the stream ended: a run-ahead round and its predecessor, at most 2 x block - 2
+        rows) do not reach the window a point at n - 1 keeps: rings hold ``prompt_rows`` (>= 256) > 2 x ``block``
+        (<= 16) rows beyond it."""
         return n - 1 if getattr(s, "drafts", False) or self.e.head is None else None
 
     def keep_reply(self, s) -> None:
