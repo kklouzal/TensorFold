@@ -533,15 +533,20 @@ class Target:
         """The head over the finished state: (local_logits or None, taps or None), as ``forward``."""
         if state["next"] != len(self.w.layers):
             raise RuntimeError("a Gemma 4 forward ended before its last layer")
-        rows, logits, x = state["rows"], state["logits"], state["x"]
+        rows, logits = state["rows"], state["logits"]
         out = None
         if logits != "none":
-            final = x if logits == "all" else x[rows - 1:]
-            m = final.shape[0]
-            out = self._buf("logits", (m, self.shard))
-            self.ext.bf16_rows(final.contiguous(), m, self.w.head, self.shard, self.c.hidden, out, self.shard,
-                               self.c.softcap)
+            out = self.head(state["x"], 0 if logits == "all" else rows - 1, rows)
         return out, state["taps"]
+
+    def head(self, x, start, stop):
+        """This rank's softcapped vocabulary-shard logits of the final rows ``x[start:stop]``, in the "logits"
+        scratch (valid until the next head). Row-count invariant (bf16_rows), so any row split gives the same bits."""
+        m = stop - start
+        out = self._buf("logits", (m, self.shard))
+        self.ext.bf16_rows(x[start:stop].contiguous(), m, self.w.head, self.shard, self.c.hidden, out, self.shard,
+                           self.c.softcap)
+        return out
 
     def _experts_prompt(self, layer, x16, local, weights, out, rows):
         """Prompt experts: one batch for short chunks, otherwise groups of sixteen.
