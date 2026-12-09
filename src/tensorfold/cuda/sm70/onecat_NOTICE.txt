@@ -8,7 +8,10 @@ csrc/sm70_turbomind/ops/gguf_dmv13_core.cuh (Git blob
 wrapper (launch, run -> onecat_dmv13_run.cuh, so torch-free users include
 only the kernels): their text is upstream's byte for byte except the split
 comments, the torch/ATen and <vector> includes moved to the wrapper part,
-and the anonymous namespace closed and reopened at the split.
+the anonymous namespace closed and reopened at the split, and (2026-12-09)
+body6's segment type made a template parameter (default Seg; commented in
+place) so onecat_moe_gu.cu's raw-IQ2 kernel runs the same body with its own
+segment loads (generated sm_70 code of every kernel unchanged).
 onecat_moe_gu.cu derives its expert-grouped kernel from upstream
 csrc/sm70_turbomind/ops/gguf_moe_gu_sm70.cu (Git blob
 a4a83d36dfe790956f427d517e7b7d0f2ca046f2).

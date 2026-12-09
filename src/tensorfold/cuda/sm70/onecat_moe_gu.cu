@@ -252,8 +252,9 @@ void onecat_prepare() {
 
 namespace owned_onecat {
 
-// Separate rawIQ2 experiment. The incumbent packed kernel/body stay literal
-// controls. Only these integer Ld loads differ; all Half/MMA math is shared.
+// Separate rawIQ2 experiment. The incumbent packed kernel stays the literal
+// control. Only these integer Ld loads differ (body6 with RawSeg, load below);
+// all Half/MMA math is shared.
 struct RawSeg { const uint8_t* bytes; int64_t expert_stride, row_stride, offset; };
 struct RawArgs : EArgs { RawSeg raw_gate, raw_up; };
 __device__ __forceinline__ uint32_t raw16(const uint8_t* b) {
@@ -287,88 +288,11 @@ __global__ void raw_iq2_words(RawSeg source, int expert, int tile, int group, ui
   }
 }
 
-template <int KW, int TN>
-__device__ __forceinline__ void body6_raw_iq2(
-    const RawSeg& sg, int t, bool on, int kslot, int pid, int g0, int g1, int S,
-    int G, const half* __restrict__ x, int ldx, int M, uint4* xs, half2* lut,
-    float (&acc)[8], const uint4* __restrict__ tab, const int* rmap = nullptr) {
-  constexpr int FMT = IQ2S;
-  constexpr int NT = 32 * KW * TN, PARTS = 4 / TN;
-  const int lane = threadIdx.x % 32;
-  const int r = (lane & 3) + ((lane & 16) ? 4 : 0);
-  Ld<FMT> A;
-  int g = g0 + kslot;
-  uint4* slot = xs + kslot * 256;
-  uint4 X[PARTS];
-  auto xload = [&](int gg) {
-#pragma unroll
-    for (int jj = 0; jj < PARTS; ++jj) {
-      const int idx = lane + 32 * (pid + TN * jj), c = idx >> 3, row = idx & 7;
-      X[jj] = make_uint4(0, 0, 0, 0);
-      if (row < M)
-        X[jj] = __ldg(reinterpret_cast<const uint4*>(
-            x + (rmap ? rmap[row] : row) * ldx + gg * 128 + c * 8));
-    }
-  };
-  auto xstore = [&](int b) {
-#pragma unroll
-    for (int jj = 0; jj < PARTS; ++jj)
-      slot[b * 128 + lane + 32 * (pid + TN * jj)] = X[jj];
-  };
-  auto xsync = [&]() {
-    if constexpr (TN > 1)
-      asm volatile("bar.sync %0, %1;" ::"r"(kslot + 1), "r"(TN * 32)
-                   : "memory");
-    else
-      __syncwarp();
-  };
-  if (g < g1) {
-    if (on) load_raw_iq2(A, sg, t, g, lane);
-    xload(g);
-  }
-  static_assert(DMV_IQ4_PRMT,
-                "pair mode needs the shared-memory-free IQ4 decode");
-  if (tab != nullptr) {
-    uint4* t4 = reinterpret_cast<uint4*>(lut);
-    for (int i = threadIdx.x; i < tab_vecs<FMT>(); i += NT)
-      t4[i] = __ldg(tab + i);
-  }
-  __syncthreads();
-  if (g >= g1) return;
-  xstore(0);
-  xsync();
-  int cur = 0;
-  while (true) {
-    Ld<FMT> B;
-    const int gn = g + KW;
-    const bool more = gn < g1;
-    if (more) {
-      if (on) load_raw_iq2(B, sg, t, gn, lane);
-      xload(gn);
-    }
-    if (on) {
-#pragma unroll
-      for (int st = 0; st < 4; ++st) {
-        const uint4* xp = slot + cur * 128 + (st * 4) * 8 + r;
-        uint4 xa[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) xa[j] = xp[j * 8];
-        uint32_t hw[16];
-        decode<FMT>(A, st, hw, lut);
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-          mma(acc, xa[j].x, xa[j].y, hw[4 * j], hw[4 * j + 1]);
-          mma(acc, xa[j].z, xa[j].w, hw[4 * j + 2], hw[4 * j + 3]);
-        }
-      }
-    }
-    if (!more) break;
-    cur ^= 1;
-    xstore(cur);
-    xsync();
-    A = B;
-    g = gn;
-  }
+// body6's segment load for RawSeg (S and G are the packed planes' strides: unused here).
+template <int FMT>
+__device__ __forceinline__ void load(Ld<FMT>& L, const RawSeg& source, int tile, int group, int, int, int lane) {
+  static_assert(FMT == IQ2S, "raw segments hold IQ2_S blocks");
+  load_raw_iq2(L, source, tile, group, lane);
 }
 template <int KW, bool Upstream>
 __global__ void __launch_bounds__(32 * KW * TN) moe_gu_raw_iq2(RawArgs a) {
@@ -425,7 +349,7 @@ __global__ void __launch_bounds__(32 * KW * TN) moe_gu_raw_iq2(RawArgs a) {
   for (int c0 = 0; c0 < cnt; c0 += MAXT) {
     const int cc = cnt - c0 < MAXT ? cnt - c0 : MAXT;
     float acc[8] = {};
-    body6_raw_iq2<KW, TN>(sg, blockIdx.x, true, kslot, tin, 0, G, 4 * G, G, a.x,
+    body6<FMT, KW, TN>(sg, blockIdx.x, true, kslot, tin, 0, G, 4 * G, G, a.x,
                        a.ldx, cc, xs, lut, acc, a.tab, s_tok + c0);
     gu_store<KW, Upstream>(a, smem, acc, t, warp, lane, cc, s_route + c0);
   }

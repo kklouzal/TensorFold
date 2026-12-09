@@ -4,7 +4,7 @@
 //
 // Provenance: 1Cat-vLLM 4d57473d (vllm/models/deepseek_v41/dense_tm.py,
 // quantization/gguf_dmv13_dense.py pack(), csrc/sm70_turbomind/ops/
-// gguf_dmv13_core.cuh = ./onecat_dmv13_core.cuh unchanged) and the friend's
+// gguf_dmv13_core.cuh = ./onecat_dmv13_core.cuh, see onecat_NOTICE.txt) and the friend's
 // overlay patch 112 (ds41mu_files/ds41mu_dmv.cu: dense_mv with MT 8-row tiles
 // per weight pass, every row bit-identical to its 8-row dmv13 piece).
 //

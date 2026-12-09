@@ -393,9 +393,11 @@ __device__ __forceinline__ void decode(const Ld<FMT>& L, int st,
 __device__ __constant__ int8_t kIQ4[16] = {
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
-template <int FMT, int KW, int TN>
+// TensorFold: the segment type is a template parameter (Seg here); onecat_moe_gu.cu's raw-IQ2 kernel passes its
+// RawSeg, whose load<FMT> overload (found by argument-dependent lookup) is the only difference.
+template <int FMT, int KW, int TN, class SegT = Seg>
 __device__ __forceinline__ void body6(
-    const Seg& sg, int t, bool on, int kslot, int pid, int g0, int g1, int S,
+    const SegT& sg, int t, bool on, int kslot, int pid, int g0, int g1, int S,
     int G, const half* __restrict__ x, int ldx, int M, uint4* xs, half2* lut,
     float (&acc)[8], const uint4* __restrict__ tab, const int* rmap = nullptr) {
   constexpr int NT = 32 * KW * TN, PARTS = 4 / TN;
