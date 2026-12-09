@@ -81,11 +81,12 @@ LOGITS = Logits()
 
 
 def fill(owner, s, logits=LOGITS):
-    """Prefill the prompt in aligned 1,024-row chunks, keeping its points, as the Decoder's _fill does."""
+    """Prefill the prompt in 1,024-row chunks aligned to multiples of 1,024, keeping its points, as the Decoder's
+    _fill does."""
     owner.filling.append(s)
     start = s.pos
     while start < len(s.prompt):
-        stop = min(len(s.prompt), start + 1024)
+        stop = min(len(s.prompt), (start // 1024 + 1) * 1024)
         owner.keep_before(s, start)
         if stop == len(s.prompt) and s.keep_end:
             owner.keep_end(s, logits)
@@ -101,7 +102,7 @@ def ledger(owner):
     return sum(owner._bytes(st) for st in owner.slots) + SNAP * len(owner.snap_ids)
 
 
-def test_extension_resumes_at_aligned_boundary_and_exact_repeat_uses_prompt_end():
+def test_extension_resumes_at_the_exact_end_and_exact_repeat_uses_prompt_end():
     e = FakeEngine(budget=10**9)
     o = Owner(e)
     a = stream(range(2600))
@@ -110,9 +111,9 @@ def test_extension_resumes_at_aligned_boundary_and_exact_repeat_uses_prompt_end(
     fill(o, a)
     assert o.held == ledger(o)
     finish(o, a)
-    b = stream(list(range(2600)) + [7, 8, 9])       # extends a's exact end: resumes at the boundary below it
+    b = stream(list(range(2600)) + [7, 8, 9])       # extends a's exact end: resumes at its end's state
     o.place(b, 4096, True)
-    assert b.cached == 2048 and b.head is None and o.prefix_counters["resume_tokens"] == 2048
+    assert b.cached == 2600 and b.head is None and o.prefix_counters["resume_tokens"] == 2600
     assert any(op[0] == ops.OP_RESTORE for op in e.ops)
     fill(o, b)
     finish(o, b)
@@ -122,16 +123,17 @@ def test_extension_resumes_at_aligned_boundary_and_exact_repeat_uses_prompt_end(
     assert o.held == ledger(o)
 
 
-def test_short_extension_without_boundary_starts_cold_in_place():
+def test_a_divergence_inside_the_end_without_boundary_starts_cold_in_place():
     e = FakeEngine(budget=10**9)
     o = Owner(e)
     a = stream(range(600))
     o.place(a, 1024, True)
     fill(o, a)
     finish(o, a)
-    b = stream(list(range(600)) + [1])
+    b = stream(list(range(599)) + [7, 1])           # shares the exact end's point (599), not its token: no state
     o.place(b, 1024, True)
-    assert b.cached == 0 and e.ops[-1][0] == ops.OP_ATTACH      # rings emptied, rows rewritten identically
+    assert b.cached == 0 and e.ops[-1][0] == ops.OP_ATTACH      # rings emptied, rows rewritten
+    assert not o.kept                               # the rewritten end is gone from the slot it resumed in
 
 
 def test_message_points_and_no_reuse():
@@ -199,9 +201,9 @@ def test_host_tier_spills_evicted_chain_and_restores_it(monkeypatch):
     assert entry["extent"]["start"] + entry["extent"]["blocks"] == entry["start"]
     assert stored and min(stored) >= entry["start"] * prefix_host.BLOCK_BYTES + SNAP
     assert max(stored) + (1 << 20) <= (entry["start"] + entry["blocks"]) * prefix_host.BLOCK_BYTES
-    c = stream(list(range(1600)) + [1, 2])           # extends a: its aligned point restored from host
+    c = stream(list(range(1600)) + [1, 2])           # extends a: its exact end restored from host
     o.place(c, 2048, True)
-    assert c.cached == 1024 and o.prefix_counters["host_hits"] == 1
+    assert c.cached == 1600 and o.prefix_counters["host_hits"] == 1
     assert any(op[0] == ops.OP_HRESTORE for op in e.ops)
     assert o.held == ledger(o) and o.held <= e.budget
     fill(o, c)
@@ -224,9 +226,9 @@ def test_an_extension_resumed_in_place_demotes_the_exact_end_it_rewrites(monkeyp
     finish(o, a)
     b = stream(list(range(1600)) + [1, 2])
     o.place(b, 2048, True)
-    assert b.cached == 1024 and o.prefix_counters["resume_hits"] == 1
+    assert b.cached == 1600 and o.prefix_counters["resume_hits"] == 1
     (demoted,) = [k[2] for k in o.kept if len(k[0]) == 1599]
-    assert "prompt_end" not in demoted and "exact" not in demoted
+    assert "prompt_end" not in demoted and "exact" not in demoted and demoted["at"] == 1600
     fill(o, b)
     finish(o, b)
     other = stream([9] * 1600)                       # evicts the chain: spilled to the host tier
@@ -236,7 +238,7 @@ def test_an_extension_resumed_in_place_demotes_the_exact_end_it_rewrites(monkeyp
     spilled = [(len(ids), m["exact"], m["prompt_end"] is not None) for x in o.host_tier.entries
                for ids, m in x["points"]]
     assert all(exact == end for _n, exact, end in spilled) and (1024, False, False) in spilled
-    assert all(n % 1024 == 0 or exact for n, exact, _end in spilled)
+    assert (1599, False, False) not in spilled                     # its state is one row past it: never served
     d = stream(range(1600))                          # a's repeat: its end is gone, the aligned point serves it
     o.place(d, 2048, True)
     assert d.cached == 1024 and d.head is None and o.prefix_counters["host_hits"] == 1
@@ -300,7 +302,7 @@ def test_host_restore_cycles_keep_the_ledger(monkeypatch):
         finish(o, b)
         c = stream(list(range(1600)) + [1, 2])
         o.place(c, 2048, True)
-        assert c.cached == 1024
+        assert c.cached == 1600
         finish(o, c)
     assert o.held == ledger(o)
 
@@ -369,8 +371,10 @@ def test_gemma_conversation_turns_share_host_rows_and_restore_them_byte_exact(mo
         o.place(other, 2048, True)
         fill(o, other)
         finish(o, other)
-    # each later spill of the conversation copies only rows past those already in host (aligned chunks: 1,024 rows)
-    assert tier.counters["shared_bytes"] >= 4 * 1024 * e.token_bytes
+    # each later spill of the conversation copies only rows past those already in host: every turn resumes at the
+    # previous one's exact end (2,000, then 2,900 rows restored), and builds on turn 0's 1,999 rows (turn 2 takes
+    # turn 1's 900-row extent into its own copy: a restore reads logarithmic chains, prefix_host._base)
+    assert tier.counters["shared_bytes"] == 2 * 1999 * e.token_bytes
     copied = {id(x["extent"]): x["extent"] for x in tier.entries}
     assert all(x["first"] < x["end"] for x in copied.values())
     while (victim := prefixes.evict(o, None)) is not None:     # every idle chain to host, as _room does
@@ -402,20 +406,20 @@ def test_a_held_placement_counts_its_lookup_and_hit_once_at_admission(monkeypatc
     assert o.prefix_counters == before                                 # a held request has not been admitted
     monkeypatch.setattr(o, "_grow", grow)
     o.place(b, 4096, True)                                             # the retry admits it: counted once
-    assert b.cached == 2048
+    assert b.cached == 2600
     assert o.prefix_counters["lookups"] == before["lookups"] + 1
     assert o.prefix_counters["resume_hits"] == before["resume_hits"] + 1
-    assert o.prefix_counters["resume_tokens"] == before["resume_tokens"] + 2048
+    assert o.prefix_counters["resume_tokens"] == before["resume_tokens"] + 2600
 
 
-def test_an_extension_with_no_aligned_point_below_is_no_hit():
+def test_a_point_resumed_at_no_state_below_it_is_no_hit():
     e = FakeEngine(budget=10**9)
     o = Owner(e)
     a = stream(range(600))                           # no chunk boundary: only its exact end is kept
     o.place(a, 1024, True)
     fill(o, a)
     finish(o, a)
-    b = stream(list(range(600)) + [7, 8])            # extends the end, but resumes at no aligned point: cold
+    b = stream(list(range(599)) + [7, 8])            # the end's point, but not its token: no state below: cold
     o.place(b, 1024, True)
     assert b.cached == 0
     assert all(o.prefix_counters[t + "_hits"] == 0 and o.prefix_counters[t + "_tokens"] == 0
@@ -442,6 +446,7 @@ def test_finish_releases_the_prompt_list_and_the_next_turns_resume_as_before():
             got.append((s.cached, sorted(len(k[0]) for k in o.kept)))
             if release:
                 Decoder.finish(o, [s])
+                Decoder.retain_finished(o, [s])
                 assert not any(h.tokens is s.prompt for h in o.prefix_index._prompts.values())
                 assert all(r is s or r is vars(s) for r in gc.get_referrers(s.prompt))
             else:
@@ -464,7 +469,7 @@ def test_a_continuation_resumes_but_keeps_no_point_of_its_own():
     kept = list(o.kept)
     b = stream(list(range(2600)) + [7] * 1500)
     o.place(b, 8192, True, publish=False)
-    assert b.cached == 2048 and b.stops == [] and not b.keep_end
+    assert b.cached == 2600 and b.stops == [] and not b.keep_end
     fill(o, b)
     finish(o, b)
     assert [k[0] for k in o.kept] == [k[0] for k in kept]          # nothing kept past the original prompt

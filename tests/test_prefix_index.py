@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from tensorfold.families.deepseek_v4.cuda import prefix as ds41
-from tensorfold.families.gemma4.sm70 import prefix as gemma
 from tensorfold.families.gemma4.sm70 import prefix_host as gemma_host
 from tensorfold.families.qwen4_exp.cuda import prefix_host as qwen_host
 from tensorfold.families.qwen4_exp.cuda import prefix_index, prefixes
@@ -50,29 +49,6 @@ def old_aligned_ds41(kept, prompt, cached):
         if aligned < n <= cached and ds41.state_at(snap) == n and _eq(prompt[:n], ids):
             aligned, sid = n, snap["sid"]
     return aligned, sid
-
-
-def old_aligned_gemma(kept, prompt, cached, rows):
-    best = (0, None)
-    for ids, _st, snap, _tail in kept:
-        n = len(ids)
-        if best[0] < n <= cached and n % rows == 0 and not snap.get("exact") and _eq(prompt[:n], ids):
-            best = (n, snap["sid"])
-    return best
-
-
-def old_host_gemma(entries, prompt, principal):
-    found, length = None, 0
-    for entry in entries:
-        if entry["principal"] != principal:
-            continue
-        for index, (ids, meta) in enumerate(entry["points"]):
-            n = len(ids)
-            if meta["exact"] and not (len(prompt) == n + 1 and prompt[-1] == meta["prompt_end"]["token"]):
-                continue
-            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and _eq(prompt[:n], ids):
-                found, length = (entry, index), n
-    return found
 
 
 def old_host_ds41(entries, prompt, principal):
@@ -168,7 +144,6 @@ def test_the_index_selects_what_the_linear_scans_selected(seed, pack):
     index = PrefixIndex()
     owner = SimpleNamespace(kept=kept, prefix_index=index)
     owner._at_length = lambda prompt, limit: ds41.PrefixOwner._at_length(owner, prompt, limit)
-    owner.e = SimpleNamespace(prompt_rows=rng.choice((1, 16, 64)))
     tier = SimpleNamespace(entries=host)
     tier._points = lambda principal: gemma_host.HostTier._points(tier, principal)
     qwen = SimpleNamespace(entries=[{**e, "points": [(ids, None, None) for ids, _m in e["points"]]} for e in host],
@@ -186,11 +161,10 @@ def test_the_index_selects_what_the_linear_scans_selected(seed, pack):
         below = ds41.PrefixOwner._at_length(owner, prompt, cached)
         assert ((0, None) if below is None else (len(below[0]), below[2]["sid"])) == \
             old_aligned_ds41(kept, prompt, cached)
-        assert gemma.PrefixOwner._aligned(owner, prompt, cached) == \
-            old_aligned_gemma(kept, prompt, cached, owner.e.prompt_rows)
         for principal in (None, "a"):
-            assert gemma_host.HostTier.best(tier, prompt, principal, index) == old_host_gemma(host, prompt, principal)
-            assert ds41.HostTier.best(tier, prompt, principal, index) == old_host_ds41(host, prompt, principal)
+            # (one rule for both lanes: the Gemma base's, which DeepSeek-V4.1 inherits)
+            assert gemma_host.HostTier.best(tier, prompt, principal, index) == old_host_ds41(host, prompt, principal)
+            assert ds41.HostTier.best is gemma_host.HostTier.best
             got = qwen_host.HostPrefixTier.best(qwen, prompt, principal, index)
             want = old_host_qwen(qwen.entries, prompt, principal)
             assert got == want

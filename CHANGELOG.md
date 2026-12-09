@@ -16,6 +16,27 @@ GitHub has the full notes and the measurements behind them.
   MLP runs on a second stream beside the router and routed experts. On Gemma 4 26B-A4B TP8 (2026-12-09) the KV budget rose
   from 22.81 to 22.95 GiB per GPU, startup round calibration ran 3-6% faster from 3 rows (one calibration, not an
   A B B A), scores and greedy replies matched the previous build exactly, and the worst case kept 1,097 MiB free. Gemma's V100 deployment notes now compact host memory once before each start, as DeepSeek V4.1's do.
+- **New Harness Gemma 4 templates render returned reasoning exactly as the model wrote it.**
+  `deploy/gb10/gemma4-chat-template-harness-20261208.jinja` and `-20261208-t4.jinja` (T5) render an agent step's
+  returned `reasoning_content` as `<|channel>thought\n` + reasoning + `<channel|>` instead of adding a newline before
+  the close. With thinking on, a client that returns the reasoning now re-renders the previous step token for token,
+  so on eight V100s the next step resumes after the previous reply instead of recomputing it. Prompts without
+  returned reasoning are byte-identical to the -20261119 files. Not deployed yet: Harness pins template fingerprints.
+- **Fixed: DeepSeek V4.1 could resume a later request from another conversation's freed KV pages.** When two or more requests finished in the same decode round under KV pressure or at the kept-point cap,
+  keeping the first one's reply end could evict the second one's not-yet-retired slot; the second reply end was then
+  kept over released pages and a later request resuming it read stale rows. Requests that finish together are now
+  never evicted for each other until each is retired.
+- **Gemma 4 on eight V100s resumes a conversation's next turn where its re-rendered prompt still matches, not at
+  the 1,024-token chunk boundary below it.** Each prompt now also keeps its reply-start boundary (before the
+  generation prompt's `<|channel>thought` opener, which the templates do not render back), its exact end resumes
+  prompts that continue it, and a tool-call step without reasoning keeps its reply's end, which the Harness
+  templates render back in the agent's next step. Turns and agent steps re-prefill up to 1,023 fewer prompt tokens,
+  and with thinking off an agent step also skips the previous reply. A request resumed at one of these points may
+  differ from a cold prefill in the last bits (as on DeepSeek V4.1); one resumed at a chunk boundary or an exact
+  repeat replies exactly as before. With thinking on and the current templates, returned reasoning renders
+  differently from what the model wrote, so the previous reply is always recomputed. Each kept turn holds up to two more ring snapshots (about 30
+  MB per GPU each, charged to the KV budget and evicted with the conversation), and kept points are capped at six
+  per kept-conversation slot instead of four. TTFT gains on the V100s are not measured yet.
 - **Gemma 4 streamed replies split reasoning from the answer, and hide calls, in time proportional to the new
   text.** A round whose new text holds no `<` after a settled read appends it (as DeepSeek V4.1 reads its calls);
   other rounds read the whole reply as before. Every round's reasoning, content and calls are identical
