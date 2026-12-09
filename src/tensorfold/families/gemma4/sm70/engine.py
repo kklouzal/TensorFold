@@ -259,6 +259,11 @@ class Gemma4SM70Engine:
             from tensorfold.cuda.markers import resume_points
             from tensorfold.cuda.scheduler import Scheduler
             self.points = resume_points(model_dir, turn=True, template=self.chat_template)
+            from tensorfold.token_metadata import load_tokenizer
+
+            from .prefix import renders_reasoning_verbatim, turn_marks
+            self.rerendered, self.reply_rerendered = turn_marks(
+                load_tokenizer(model_dir), reasoning_verbatim=renders_reasoning_verbatim(self.chat_template))
             self.decoder = Decoder(self)
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
             self.scheduler = Scheduler(self.decoder, max_streams=streams, queue_timeout_s=queue_timeout_s)
@@ -634,7 +639,7 @@ class Decoder(PrefixOwner):
         # The round's own GPU time, start to done: launch-to-done would include the prompt group queued ahead of it
         # (the whole gap), which would shrink the next groups.
         self.started, self.done = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        self._init_prefix(engine, engine.points)
+        self._init_prefix(engine, engine.points, engine.rerendered, engine.reply_rerendered)
         if engine.host_per_rank:
             from .prefix_host import HostTier
             self.host_tier = HostTier(self, engine.host_per_rank)
@@ -720,7 +725,7 @@ class Decoder(PrefixOwner):
         self.filling.append(s)
 
     def cancel(self, gone) -> list:
-        """Filling requests whose clients left end now (their slots retire in ``finish``)."""
+        """Filling requests whose clients left end now (their slots retire in ``retain_finished``)."""
         out = []
         for s in gone:
             if self.split is not None and self.split[0] is s:
@@ -735,19 +740,33 @@ class Decoder(PrefixOwner):
         return out
 
     def finish(self, done) -> None:
+        """Finished streams leave the rounds; their slots stay held until ``retain_finished``."""
         for s in done:
             self.streams.pop(getattr(s, "sid", None), None)
             if s in self.filling:
                 self.filling.remove(s)
             if getattr(s, "st", None) is not None:
                 s.slot = None
-                if self.broken is None:
+
+    def retain_finished(self, done) -> None:
+        """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
+        keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
+        anything else, so a session's next turn finds the reply's prefix. The prefix index then lets go of each
+        request's prompt list (``PrefixIndex.release``: it keeps the compact ids). Slots not retired yet stay busy
+        (``retaining``)."""
+        self.retaining = tuple(done)
+        try:
+            for s in done:
+                if getattr(s, "st", None) is not None and self.broken is None:
                     try:
+                        self.keep_reply(s)
                         self.retire_slot(s)
                     except BaseException as error:
                         self.broken = error
                         raise
-            self.prefix_index.release(s.prompt)     # the index keeps the prompt's compact ids, not its list
+                self.prefix_index.release(s.prompt)
+        finally:
+            self.retaining = ()
 
     def drop(self, error=None) -> list:
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""
@@ -789,7 +808,7 @@ class Decoder(PrefixOwner):
         return len(s.out) + len(chosen) >= s.count or (s.stop_eos and chosen[-1] in self.eos)
 
     def _fill(self) -> list:
-        """The next fixed ``prompt_rows``-row chunk (``--prefill-rows``) of the next filling request, round-robin:
+        """The next ``prompt_rows``-aligned chunk (``--prefill-rows``) of the next filling request, round-robin:
         concurrent prompts finish together, so their decode batches stay full. While streams decode, a chunk runs in
         layer groups, one per round (``_plan``), so each decode round waits for one group instead of the whole
         chunk."""
@@ -807,8 +826,10 @@ class Decoder(PrefixOwner):
         foreground = [x for x in self.filling if not x.background]
         s = (foreground or self.filling)[0]
         prompt, n, start = s.prompt, len(s.prompt), s.pos
-        stop = min(n, start + e.prompt_rows)        # load-invariant chunk boundaries: a prompt's arithmetic never
-        #                                             depends on what else the server is doing
+        # Load-invariant chunk boundaries at multiples of prompt_rows (a prompt's arithmetic never depends on what
+        # else the server is doing): a resume between two (an exact end, a reply-start boundary or a reply end) first
+        # computes up to the next, so the chunks after it and their kept boundaries are a cold prefill's.
+        stop = min(n, (start // e.prompt_rows + 1) * e.prompt_rows)
         last = stop == n
         # Every prompt row feeds the drafter (a kept point serves later drafting requests too).
         flags = (F_LOGITS_LAST if last else 0) | (F_APPEND if e.head is not None else 0)

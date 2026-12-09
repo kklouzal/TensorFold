@@ -29,7 +29,7 @@ class CompiledTemplate:
     sha256: str
 
 
-# Google's Gemma 4 template (google/gemma-4-26B-A4B-it@4d7ae498) and its two Harness derivatives scan from every
+# Google's Gemma 4 template (google/gemma-4-26B-A4B-it@4d7ae498) and its four Harness derivatives scan from every
 # message to the end of the conversation for the next non-tool role, and from every tool-calling message to the end
 # for its results: O(messages^2) per render. Each scan's remaining iterations are empty once its flag is set, so for
 # these exact sources the scans stop there (`break`; the environment enables loopcontrols): the same text in
@@ -41,6 +41,8 @@ LINEAR_SCAN_SOURCES = frozenset({
     "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",  # gemma4-chat-template-google-4d7ae498
     "c59098e2887e6739a3a64aa74fd2dd5e2e98ab3fbf27937a34e0421f2f4fed33",  # gemma4-chat-template-harness-20261119
     "c9bfe97c9d9e90beef33adfeaea4b38ec7e6b0410c3427cca6f82874fe950539",  # gemma4-chat-template-harness-20261119-t4
+    "4577701d619a314a6b80f87de807a03d7d2f3fc8fe9cd323b135fea6aeddda7c",  # gemma4-chat-template-harness-20261208
+    "6e40d0624f96f98cb45c18322ff0c352a4f11d8457d38a50e098e8a8ecf723c1",  # gemma4-chat-template-harness-20261208-t4
 })
 
 
