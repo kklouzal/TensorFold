@@ -175,8 +175,8 @@ review needs.
 Since 2026-12-08 the caching allocator uses growable (expandable) segments from the first device allocation, as
 DeepSeek V4.1 does, so small persistent tensors no longer strand split segments outside the budget's free-memory
 sample. A teacher-forced (scored) prompt chunk projects the head and scores its rows in blocks of at most 256 rows,
-so the persistent logits scratch is 32 MiB per rank instead of 128 MiB at the default 1,024-row prompt chunk
-(512 MiB at 4,096); scores are bitwise those of one whole-chunk block. The resulting budget change is not measured yet;
+so the persistent logits scratch is 32 MiB per rank instead of 128 MiB at the default 1,024-row prompt chunk;
+scores are bitwise those of one whole-chunk block. The resulting budget change is not measured yet;
 the budget quoted below predates both.
 
 | Per-stream tokens (prompt + output) | FP16 KV per stream (MiB, rank) | Q8 KV per stream | FP16 streams | Q8 streams |

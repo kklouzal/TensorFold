@@ -11,7 +11,8 @@ GitHub has the full notes and the measurements behind them.
   fresh at each startup (with or without `--position-profile-manifest`); its State KV identity named it, so the first
   V100 restart discarded every image ("KV identity matches no slot"). No stored byte depends on that nonce: the image
   now stores the identity without it and a restore binds the slots' own, while everything the stored rows depend on
-  (checkpoint, KV codec, numerics, position profile, logical context, expert reduction) is still compared.
+  (checkpoint, KV codec, numerics, position profile, logical context, expert reduction) is still compared, and an
+  SM70 NVFP4 source's family manifest (its linear and expert kernel families) joins the compared numerics.
   `--position-profile-manifest` is no longer refused with the flag. In every lane with a host prefix tier (Flash
   Next, Gemma 4, DeepSeek V4.1), a next turn restored from host RAM at the previous prompt's reply-start boundary
   resumes that boundary in place, so the previous prompt's exact end stays in host RAM only; its exact repeat

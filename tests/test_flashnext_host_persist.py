@@ -174,6 +174,7 @@ def _engine(tmp_path, cohort, rank, *, seed=0, persist=True, max_bytes=None, kv=
     e.rank, e.tp, e.model_dir, e.mtp_model_dir = rank, cohort.world, model, mtp_dir if mtp else None
     e.kv_pair, e.prefill_rows, e.multi, e._abort_comm = NS(identity=kv), prefill_rows, multi, False
     e.w, e.sm70_profile, e._owner_preparation = NS(cfg=NS(execution_dtype="float16")), sm70_profile, None
+    e._sm70_weight_manifest_identity = None             # a GGUF source (an SM70 NVFP4 source: its manifest's digest)
     e.tp_decoder = NS(failure=None, persist_kv=lambda: e.persist_rank_image())
     e._kv_persist = e._open_persist(tmp_path / "kv", max_bytes, gather) if persist else None
     return e
@@ -638,9 +639,12 @@ def test_identity_names_what_the_stored_bytes_depend_on(tmp_path):
     assert identity["target_layers"] == LAYERS and identity["mtp_layer"] and identity["block_bytes"] == BLOCK_BYTES
     assert "parallel" not in identity and "capacity" not in identity
     assert identity["numerics"] == {"execution_dtype": "float16", "sm70_profile": "reference",
-                                    "precision": "checkpoint", "prompt_fp8": False, "owner_preparation": None}
+                                    "precision": "checkpoint", "prompt_fp8": False, "owner_preparation": None,
+                                    "family_manifest": None}
     e._owner_preparation = NS(numerical_selection={"native_family": {"policy": "p", "reference_bit_identity": False}})
     assert e._kv_identity()["numerics"]["owner_preparation"]["native_family"]["policy"] == "p"
+    e._sm70_weight_manifest_identity = "f" * 64           # NVFP4: the manifest names the linear/expert kernel families
+    assert e._kv_identity()["numerics"]["family_manifest"] == "f" * 64
     json.dumps(identity, allow_nan=False)                 # stored as JSON
     e.mtp_model_dir = None
     assert e._kv_identity()["mtp"] is None

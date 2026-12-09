@@ -3368,7 +3368,8 @@ class FlashNextEngine:
         history placement (page size, attention degree, group), the layer/pooling geometry and the numerics the stored
         rows and states were computed with: the process-fixed arithmetic selections (execution dtype, SM70 operator
         profile, --precision, prompt FP8, the owner preparation's numerical selection: native families, prepared
-        linears, attention and dense backends), none of them bit-identical to another, so an entry continues exactly as
+        linears, attention and dense backends; an SM70 NVFP4 source's family manifest: its linear and expert kernel
+        families), none of them bit-identical to another, so an entry continues exactly as
         this server computes it from scratch (as a live server never mixes them). Each entry also carries the State
         ``kv_identity`` it was spilled under (KV codec, working policy, logical context, position profile, expert
         reduction and owned expert plan; not its coordinate activation, a per-startup nonce no stored byte depends on:
@@ -3385,7 +3386,8 @@ class FlashNextEngine:
         preparation = self._owner_preparation
         numerics = {"execution_dtype": str(self.w.cfg.execution_dtype), "sm70_profile": self.sm70_profile,
                     "precision": precision.mode(), "prompt_fp8": prompt_precision.fp8(),
-                    "owner_preparation": None if preparation is None else preparation.numerical_selection}
+                    "owner_preparation": None if preparation is None else preparation.numerical_selection,
+                    "family_manifest": self._sm70_weight_manifest_identity}
         return {"family": "qwen4_exp-sm70", "kv_format": KV_FORMAT, "numerics": numerics,
                 "checkpoint": checkpoint_stamp(_checkpoint_files(self.model_dir), None),
                 "mtp": (None if self.mtp_model_dir is None

@@ -337,7 +337,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "MTP companion), KV format, --kv-dtype and geometry match (Gemma and Flash Next: also "
                             "--prefill-rows; Gemma: --context; Flash Next: the logical context, history placement, "
                             "expert reduction and arithmetic selections: SM70 profile, --precision, prompt FP8, owner "
-                            "preparation); off by default. DIR is created "
+                            "preparation, NVFP4 family manifest); off by default. DIR is created "
                             "0700 and must be owned by this user; one server at a time (DIR/.lock), one directory per "
                             "deployment (an image that does not match is deleted). A restored image stays until a newer "
                             "one is published. Allow the shutdown time to write it: tools/launch_cuda_tp.py waits "
