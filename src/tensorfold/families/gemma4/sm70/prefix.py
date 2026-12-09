@@ -2,22 +2,46 @@
 
 A kept point is (prompt ids, slot, snapshot record, None): the slot's full-attention caches hold every row below the
 point (rows past it are rewritten before any read) and a snapshot holds the sliding-window ring rows the point needs
-(target and drafter rings are overwritten as the slot moves on). Points are the template's message starts
-(``cuda.markers.resume_points``: the second message, the last assistant and the last other message) and the prompt's
-end less one token (``entry_end``: a next turn re-renders the generation prompt's tail), which also keeps the exact
-prompt end with its last-row logits, so an exact repeat resumes with no prompt row at all and replies exactly as the
-original request did. A kept point's ids are a compact slice (``array('i')``) of its request's compact prompt
-(``PromptHash.ids``, hashed on the submitting thread: ``prepare_prompt``), never a list the garbage collector walks.
+(target and drafter rings are overwritten as the slot moves on). A point's state is at its length, except an exact
+end's (``state_at``). Points:
+
+  * chunk boundaries (multiples of ``prompt_rows``) at or before the template's message starts
+    (``cuda.markers.resume_points``: the second message, the last assistant and the last other message) and before
+    the prompt's end (``_stops``), kept before the chunk that starts there;
+  * the prompt's exact end (``keep_end``), kept as the point one token early (``prefixes``' prompt-end convention)
+    with its last-row logits: an exact repeat resumes with no prompt row at all and replies exactly as the original
+    request did, and a prompt continuing it (a next turn that re-renders the whole prompt) resumes at its end;
+  * the reply-start boundary (``rerendered``, ``turn_marks``): a prompt ending in the generation prompt's thought
+    channel opener (``<|channel>thought\\n``, or the empty channel ``<|channel>thought\\n<channel|>`` without thinking)
+    also keeps the point before it. The deployed templates render an earlier model message without that opener
+    (reasoning dropped, and the harness templates' empty channel only after the last user message), so a next turn
+    or agent step shares this prompt up to there, not to its end. The rings still hold the rows below it when the
+    prompt's last chunk ends (ring = window + ``prompt_rows``), so it costs a snapshot, no extra forward;
+  * a finished reply's end (``keep_reply``): the state of prompt + reply less its last token, when the next request
+    can render the reply back token for token (``reply_rerendered``): a reply in a thought channel never is (the
+    templates render returned reasoning as ``reasoning + '\\n<channel|>'``, and the server's reasoning keeps the
+    reply's own newline, or drop it), nor one that closed its turn (``<turn|>``: the next turn renders it before its
+    user message, without the harness templates' empty channel). What remains is a tool-call step without thinking
+    (it stops at ``<|tool_response>``): the harness templates render it back after the results, so the agent's next
+    step resumes past it; ``_best`` compares tokens, so a step rendered otherwise resumes at the points above.
+
+A request resumes at a kept point's state wherever it is (``_resume_at``). Prompt chunks are aligned to multiples of
+``prompt_rows`` (``Decoder._fill``: a resume between boundaries first computes up to the next one), so a request
+resuming at an aligned point of a chain prefilled from the start computes exactly the chunks a cold prefill of its
+prompt would (bitwise equal replies); a resume at an exact end, a reply-start boundary or a reply end computes its
+rows in other chunks than its cold prefill: equal up to the reductions' rounding (user decision 2026-12-09, as
+DeepSeek-V4.1), and so are the points it keeps after it. A kept point's ids are a compact slice (``array('i')``) of
+its request's compact prompt (``PromptHash.ids``, hashed on the submitting thread: ``prepare_prompt``), never a list
+the garbage collector walks.
 Placement (resume in place, fork into a free slot, cold), the lookup index, retention values, session pins
 (``prefix_pins``: a finished request's chain is evicted last for ``--prefix-pin-ttl`` seconds) and the chain ladder
 are ``prefixes``' own; this mixin supplies the owner surface it reads (``kept``, ``free``, ``prefix_index``, ``keep``,
 ``depth``, ``_busy``, ``_grow``, ``_drop_kept`` ...) and the memory ledger: full caches and snapshots are charged to
 the engine's KV budget; a request that needs room first releases free slots' caches, then evicts the least valuable
-idle chains.
+idle chains. DeepSeek-V4.1's owner (``deepseek_v4.cuda.prefix``) subclasses this one.
 
 Every operation is announced to all ranks (rank 0 decides); snapshot ids are rank-replicated.
 """
-
 from __future__ import annotations
 
 from array import array
@@ -36,6 +60,42 @@ def pins_for(engine) -> Pins:
     """The engine's session pins (``prefix_pins``): ``engine.prefix_pin`` = (ttl, slots or None, fraction)."""
     ttl, slots, fraction = engine.prefix_pin
     return Pins(ttl=ttl, slots=engine.keep_slots // 2 if slots is None else slots, fraction=fraction)
+
+
+def state_at(snap) -> int:
+    """The position a kept point's snapshot holds the state of (an exact end's ``at``, else its ``pos``)."""
+    return snap.get("at", snap["pos"])
+
+
+THOUGHT_OPENER = ("<|channel>", "thought\n")    # the generation prompt's thought channel (``turn_marks``)
+
+
+def turn_marks(tokenizer):
+    """(``rerendered``, ``reply_rerendered``) for Gemma 4's chat format from its tokenizer (the module docstring):
+    ``rerendered(ids)`` is where a prompt ending in the generation prompt's thought-channel opener
+    (``<|channel>thought\\n``, or the empty channel ``<|channel>thought\\n<channel|>``) starts it, else None;
+    ``reply_rerendered(out)`` is whether a finished reply holds no thought-channel marker and does not end its turn
+    (``<turn|>``, ``<eos>``). (None, None) for a tokenizer without these control tokens."""
+    channel, close = tokenizer.token_to_id(THOUGHT_OPENER[0]), tokenizer.token_to_id("<channel|>")
+    turn, eos = tokenizer.token_to_id("<turn|>"), tokenizer.token_to_id("<eos>")
+    if None in (channel, close, turn, eos):
+        return None, None
+    opener = (channel, *tokenizer.encode(THOUGHT_OPENER[1], add_special_tokens=False).ids)
+    tails = ((*opener, close), opener)
+    closers, markers = frozenset((turn, eos)), frozenset((channel, close))
+
+    def rerendered(ids) -> int | None:
+        n = len(ids)
+        for tail in tails:
+            k = len(tail)
+            if n > k and tuple(int(x) for x in ids[n - k:]) == tail:
+                return n - k
+        return None
+
+    def reply_rerendered(out) -> bool:
+        return out[-1] not in closers and markers.isdisjoint(out)
+
+    return rerendered, reply_rerendered
 
 
 class Slot:
@@ -67,17 +127,20 @@ class Slot:
 class PrefixOwner:
     """Mixin for the engine's Decoder (rank 0): slots, the prefix-cache owner surface and the KV ledger."""
 
-    def _init_prefix(self, engine, points) -> None:
+    def _init_prefix(self, engine, points, rerendered=None, reply_rerendered=None) -> None:
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
         self.kept: list = []
         self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
         self.prefix_pins = pins_for(engine)
-        self.keep = 4 * max(1, engine.keep_slots)        # kept points (a prompt keeps up to four)
+        # kept points: a turn keeps its boundaries, its end, its reply-start boundary and its reply end
+        self.keep = 6 * max(1, engine.keep_slots)
         self.depth = engine.block - 1
         self.host_tier = None
         self.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
         self.points = points                             # message starts of a prompt (markers), or None
+        self.rerendered = rerendered                     # a prompt's reply-start boundary (``turn_marks``), or None
+        self.reply_rerendered = reply_rerendered         # which finished replies keep their end, or None: all
         self.held = 0                                    # ledger bytes: attached full caches + snapshots
         self.snap_bytes = engine.target.pool.snapshot_bytes() + (
             engine.head.snapshot_bytes() if engine.head is not None else 0)
@@ -184,17 +247,18 @@ class PrefixOwner:
 
     # ------------------------------------------------------------------------------------------ admission
     def prepare_prompt(self, s, values=None):
-        """On the submitting thread, before the request is queued: its prompt's prefix hash (``PromptHash``) and
-        message points, from ``values`` (the prompt as int64, the engine's validation copy) when given, so its
-        admission lookups and kept points on the scheduler thread compute neither (each ~10 ms per 285K tokens from
-        the list there, ~1 ms from the array here). Returns ``values`` (None for an image prompt: re-keyed at
-        admission, as before). Reads only immutable owner state."""
+        """On the submitting thread, before the request is queued: its prompt's prefix hash (``PromptHash``),
+        message points and reply-start boundary (``header_point``), from ``values`` (the prompt as int64, the
+        engine's validation copy) when given, so its admission lookups and kept points on the scheduler thread compute
+        none of them (each ~10 ms per 285K tokens from the list there, ~1 ms from the array here). Returns ``values``
+        (None for an image prompt: re-keyed at admission, as before). Reads only immutable owner state."""
         if s.vision is not None:
             return None
         if values is None:
             values = np.frombuffer(array("q", s.prompt), dtype=np.int64)
         s.prompt_hash = PromptHash(s.prompt, values)
         s.message_points = self.points(values) if self.points is not None else []
+        s.header_point = self.rerendered(values) if self.rerendered is not None else None
         return values
 
     def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
@@ -259,14 +323,51 @@ class PrefixOwner:
             raise
         s.prompt_hash = None             # placed: the index holds it while it serves; a held retry kept it
 
+    # ---- lookup hook (``prefixes``)
+    def _at_length(self, prompt, limit: int):
+        """The longest kept point of at most ``limit`` tokens the prompt extends whose state is at its length."""
+        found = self.prefix_index.longest(prompt, [(k[0], k) for k in self.kept],
+                                          lambda k: state_at(k[2]) == len(k[0]), limit=limit, minimum=1)
+        return None if found is None else found[1]
+
+    def prefix_reach(self, entry, prompt) -> int:
+        """Where a resume from VRAM point ``entry`` lands for ``prompt`` (``_resumed`` then ``_resume_at``)."""
+        snap, n = entry[2], len(entry[0])
+        end = snap.get("prompt_end")
+        if end is not None and len(prompt) == n + 1 and prompt[-1] == end["token"]:
+            return n + 1
+        if state_at(snap) == n:
+            return n
+        if state_at(snap) == n + 1 < len(prompt) and snap.get("next") == prompt[n]:
+            return n + 1
+        below = self._at_length(prompt, n)
+        return 0 if below is None else len(below[0])
+
     def _resume_at(self, s, st, resume, cached: int, sid):
-        """Where a placed request resumes (its cached count and the snapshot to restore): an exact-end point
-        extended resumes at the aligned boundary below it (exact chunk arithmetic)."""
-        if s.head is None and cached % self.e.prompt_rows:
-            aligned, sid = self._aligned(s.prompt, cached)
-            self._recount(cached - aligned, cold=aligned == 0)
-            cached = aligned
-        return cached, sid
+        """Where a placed request resumes (its cached count and the snapshot to restore). A kept point's state is
+        exact at its length, except an exact end's: kept one token early (``prefixes``' prompt-end convention), its
+        snapshot holds the state at the prompt end (``at``), one token (``next``) further. A prompt continuing with
+        that token resumes there (a next turn: the exact end extended; a fork copies that row too); any other lands
+        on the longest kept point below whose state is at its length, or cold, and the points of ``st`` past the
+        landing go (this request rewrites their rows), so no point whose state is not at its length is resumed
+        there. (``prefixes`` demotes an end it resumes without its end: ``at`` and ``next`` stay; such a point never
+        spills, ``HostTier._servable``.)"""
+        state = resume["state"]
+        if s.head is not None or state_at(state) == cached:
+            return cached, sid
+        if state_at(state) == cached + 1 < len(s.prompt) and state.get("next") == s.prompt[cached]:
+            src = next((k[1] for k in self.kept if k[2] is state), st)
+            if src is not st:                            # a fork copied the point's rows: also the end's last
+                self.e.announce(OP_COPY, src.index, st.index, cached + 1)
+            self._recount(-1)
+            return cached + 1, sid
+        below = self._at_length(s.prompt, cached)
+        aligned, sid = (0, None) if below is None else (len(below[0]), below[2]["sid"])
+        self._recount(cached - aligned, cold=aligned == 0)
+        if any(k[1] is st and len(k[0]) > aligned for k in self.kept):
+            self.kept = [k for k in self.kept if not (k[1] is st and len(k[0]) > aligned)]
+            self._sweep()
+        return aligned, sid
 
     def _recount(self, tokens: int, cold: bool = False) -> None:
         """Take back reused tokens a placement counted but the request recomputes (its latest counted tier); ``cold``:
@@ -280,8 +381,8 @@ class PrefixOwner:
 
     def _stops(self, s) -> list[int]:
         """Chunk boundaries (multiples of the engine's prompt_rows) this prompt keeps states at: the boundary at or before each
-        message start and before its end. Prefill chunks are aligned to these boundaries, so a request resuming at
-        one computes exactly the chunks a cold prefill of its prompt would: its replies equal the cold ones."""
+        message start and before its end. Prefill chunks are aligned to these boundaries (``Decoder._fill``), so a
+        request resuming at one computes exactly the chunks a cold prefill of its prompt would from there."""
         rows = self.e.prompt_rows
         found = getattr(s, "message_points", None)       # prepare_prompt's
         if found is None:
@@ -309,31 +410,87 @@ class PrefixOwner:
         return s.prompt_ids[:n]
 
     def keep_end(self, s, logits) -> None:
-        """After the prompt's last chunk: keep its exact end (state and last-row logits) for exact repeats, as the
-        point one token before it (``prefixes``' prompt-end convention). A request that merely extends this point
-        resumes at the aligned boundary below it instead (``place``)."""
+        """After the prompt's last chunk: its reply-start boundary (``_keep_header``), then its exact end (state at n)
+        as the point one token early with the last-row logits (an exact repeat computes nothing) and the token past
+        it (``next``: a prompt continuing it resumes at n). When n - 1 is a kept point at its length, that point
+        serves both (one row computed)."""
+        self._keep_header(s)
         n = len(s.prompt)
-        if n < 2:
+        ids = self._point_ids(s, n - 1)
+        if n < 2 or any(k[1] is s.st and k[0] == ids and state_at(k[2]) == n - 1 for k in self.kept):
             return
         sid = self._snapshot(s.st, n)
         if sid is None:
             return
-        snap = {"sid": sid, "pos": n - 1, "mtp_len": n - 1, "exact": True,
-                "prompt_end": {"token": s.prompt[-1], "state": {"sid": sid, "pos": n, "mtp_len": n},
-                               "tail": None, "head": logits.clone(), "last": None}}
-        ids = self._point_ids(s, n - 1)
+        end = {"token": s.prompt[-1], "state": {"sid": sid, "pos": n, "mtp_len": n}, "tail": None,
+               "head": logits.clone(), "last": None}
         self.prefix_index.share(ids, s.prompt)
-        prefixes.remember(self, ids, s.st, snap, None)
+        prefixes.remember(self, ids, s.st, {"sid": sid, "pos": n - 1, "mtp_len": n - 1, "exact": True, "at": n,
+                                            "next": s.prompt[-1], "prompt_end": end}, None)
         self._sweep()
 
-    def _aligned(self, prompt, cached: int):
-        """The longest kept chunk-boundary point at or below ``cached`` that prefixes ``prompt`` (its length and
-        snapshot id), or (0, None)."""
-        rows = self.e.prompt_rows
-        found = self.prefix_index.longest(prompt, [(k[0], k) for k in self.kept],
-                                          lambda k: len(k[0]) % rows == 0 and not k[2].get("exact"),
-                                          limit=cached, minimum=1)
-        return (0, None) if found is None else (len(found[0]), found[1][2]["sid"])
+    def _keep_header(self, s) -> None:
+        """The prompt's reply-start boundary h (``rerendered``) as a point at its length, snapshotted after the prompt's
+        last chunk: the slot's full caches hold every row below h, and its rings still hold the window below h when
+        h is within ``prompt_rows`` of the prompt end (ring = window + ``prompt_rows``; written up to n - 1) and this
+        request wrote or restored them (h at or past its resume). Kept before the exact end (a slot's points are kept
+        shortest first)."""
+        if hasattr(s, "header_point"):                   # prepare_prompt's
+            h = s.header_point
+        else:
+            h = self.rerendered(s.prompt) if self.rerendered is not None else None
+        n = len(s.prompt)
+        if h is None or not (s.cached <= h and 0 < h < n - 1 and n - h < self.e.prompt_rows):
+            return
+        ids = self._point_ids(s, h)
+        if any(k[1] is s.st and k[0] == ids and state_at(k[2]) == h for k in self.kept):
+            return
+        sid = self._snapshot(s.st, h)
+        if sid is not None:
+            self.prefix_index.share(ids, s.prompt)
+            prefixes.remember(self, ids, s.st, {"sid": sid, "pos": h, "mtp_len": h}, None)
+            self._sweep()
+
+    def _reply_fed(self, s, n: int) -> int | None:
+        """How many tokens of prompt + reply (``n``) the slot's state holds, target and drafter, once the stream has
+        finished: every token but the last (each one a verify row, or the anchor row of the next round), or None
+        when the drafter context is incomplete (a stream that does not draft takes rows without the drafter's taps
+        when it shares no round with a drafting stream: ``Decoder._launch``). Rows past it (a rejected proposal, or
+        a block launched before the stream ended) do not reach the window a point at n - 1 keeps: rings hold
+        ``prompt_rows`` > ``block`` rows beyond it."""
+        return n - 1 if getattr(s, "drafts", False) or self.e.head is None else None
+
+    def keep_reply(self, s) -> None:
+        """A finished (or yielded: ``Scheduler._yield``) request's reply end: its slot holds the state of its first
+        ``fed`` tokens of prompt + reply (``_reply_fed``). Kept as an ordinary point at len - 1 (the last token unfed)
+        or, when it was fed, as the point one token early whose state is at the end (``at``, ``next``: the exact
+        prompt end's convention), so a next turn that re-renders the reply's tokens identically resumes past it; one
+        that does not matches the prompt's own points (``_best`` compares tokens). Nothing is kept for a failed or
+        one-token reply, a finished reply no next request renders back (``reply_rerendered``; a yielded stream's
+        continuation resumes its own tokens), a request that keeps no prompt end (``keep_end``: no reuse, or a
+        continuation), or when the fed count is not one of those two (rows past the reply: tokens the host never
+        chose)."""
+        st, out = s.st, getattr(s, "out", ())
+        n = len(s.prompt) + len(out)
+        if (not s.keep_end or st is None or getattr(s, "error", None) is not None or n - 1 <= len(s.prompt)
+                or (self.reply_rerendered is not None and s.done and not self.reply_rerendered(out))):
+            return
+        fed = self._reply_fed(s, n)
+        if fed not in (n - 1, n):
+            return
+        full = s.prompt_ids + compact(out)
+        ids = full[:n - 1]
+        if any(k[1] is st and k[0] == ids for k in self.kept):
+            return
+        sid = self._snapshot(st, fed)
+        if sid is None:
+            return
+        snap = {"sid": sid, "pos": n - 1, "mtp_len": n - 1}
+        if fed == n:
+            snap.update(at=n, next=full[-1])
+        self.prefix_index.share(ids, s.prompt)          # prompt + reply: only the reply's blocks are hashed
+        prefixes.remember(self, ids, st, snap, None)
+        self._sweep()
 
     def retire_slot(self, s) -> None:
         """A finished stream's slot: idle kept when it holds points, else free (its caches released)."""

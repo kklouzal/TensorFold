@@ -27,6 +27,7 @@ from __future__ import annotations
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
 from .ops import OP_HRESTORE, OP_HSPILL
+from .prefix import state_at
 
 MAX_CHAIN = 4                # row extents a restore reads at most (``_base`` merges longer chains)
 ALIGN = 256                  # byte alignment of an exact end's logits inside its entry
@@ -227,15 +228,17 @@ class HostTier:
         return blocks
 
     def _servable(self, point) -> bool:
-        """Whether a kept point serves a later request from host RAM: an exact end, or an aligned chunk boundary."""
-        return bool(point[2].get("exact")) or len(point[0]) % self.owner.e.prompt_rows == 0
+        """Any point whose state is at its length (a resume needs no alignment) and an exact end with its end; an
+        exact end ``prefixes`` demoted (its state one row past it) serves nothing from here."""
+        snap = point[2]
+        return snap.get("prompt_end") is not None if snap.get("exact") else state_at(snap) == len(point[0])
 
     # ------------------------------------------------------------------------------------------ prefixes surface
     def spill(self, points, principal) -> None:
         o = self.owner
-        # A host point serves exact repeats (an exact end) or extensions from an aligned chunk boundary (``best``,
-        # ``PrefixOwner.place``'s exact chunk arithmetic). A former exact end whose end a resume rewrote (``prefixes``
-        # drops both) is neither unless aligned: its rows would be copied for nothing.
+        # A host point serves a prompt extending it from its state (``best``, ``PrefixOwner._resume_at``). A former
+        # exact end whose end a resume rewrote (``prefixes`` drops both) serves nothing: its rows would be copied for
+        # nothing.
         points = [k for k in points if self._servable(k)]
         if not points:
             return
@@ -311,11 +314,12 @@ class HostTier:
 
     def best(self, prompt, principal, index):
         """The (entry, point index) with the longest point the prompt extends (``index``: the owner's
-        ``prefix_index``), an exact end only for an exact repeat (aligned points serve the rest), or None."""
+        ``prefix_index``), an exact end only when the prompt continues it (an exact repeat, or a prompt extending the
+        end: ``PrefixOwner._resume_at``), or None."""
 
         def accept(found):
             ids, meta = found[0]["points"][found[1]]
-            return not meta["exact"] or len(prompt) == len(ids) + 1 and prompt[-1] == meta["prompt_end"]["token"]
+            return not meta["exact"] or prompt[len(ids)] == meta["prompt_end"]["token"]
 
         found = index.longest(prompt, self._points(principal), accept, minimum=1)
         return None if found is None else found[1]
@@ -395,6 +399,8 @@ class HostTier:
         if end is not None:
             snap["prompt_end"] = {"token": end["token"], "state": {"sid": sid, "pos": end["pos"], "mtp_len": end["pos"]},
                                   "tail": None, "head": end["head"].to("cuda", non_blocking=True), "last": None}
+        if meta["exact"]:                    # the snapshot holds the end's state (``PrefixOwner.keep_end``)
+            snap.update(at=end["pos"], next=end["token"])
         return snap
 
     def record(self) -> dict:

@@ -336,6 +336,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
         self.points = points
         self.rerendered = rerendered                     # prompts_v41.rerendered_header, or None
+        self.reply_rerendered = None                     # every reply end is kept (``keep_reply``)
         self.held = 0                                    # ledger bytes: attached slot pages + snapshot pages
         self.snap_bytes = engine.snap_bytes
         self.snap_ids: set[int] = set()
@@ -373,14 +374,6 @@ class PrefixOwner(_gemma.PrefixOwner):
     def _cap(self, rows: int) -> int:
         return min(self.e.context, -(-rows // BLOCK) * BLOCK)
 
-    def prepare_prompt(self, s, values=None):
-        """Gemma's (prefix hash and message points off the scheduler thread), and the rerendered header point.
-        Image prompts are re-keyed at admission (``vision.prefix_ids``): all are computed there, as before."""
-        values = super().prepare_prompt(s, values)
-        if values is not None:
-            s.header_point = self.rerendered(values) if self.rerendered is not None else None
-        return values
-
     def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
         """Gemma's placement; a prompt that keeps nothing (``reuse`` False) also gets its chunk splits (``_splits``)."""
         super().place(s, capacity, reuse, publish)
@@ -399,100 +392,16 @@ class PrefixOwner(_gemma.PrefixOwner):
         s.bounds = self._splits(s)
         return list(s.bounds)
 
-    # ---- lookup hook (``prefixes``)
-    def _at_length(self, prompt, limit: int):
-        """The longest kept point of at most ``limit`` tokens the prompt extends whose state is at its length."""
-        found = self.prefix_index.longest(prompt, [(k[0], k) for k in self.kept],
-                                          lambda k: state_at(k[2]) == len(k[0]), limit=limit, minimum=1)
-        return None if found is None else found[1]
+    def _keep_header(self, s) -> None:
+        """Nothing after the prompt's last chunk: the rerendered header is a chunk split (``_stops``), kept there (the
+        compressor partials and Engram history hold only the state where a forward ends, no earlier position)."""
 
-    def prefix_reach(self, entry, prompt) -> int:
-        """Where a resume from VRAM point ``entry`` lands for ``prompt`` (``_resumed`` then ``_resume_at``)."""
-        snap, n = entry[2], len(entry[0])
-        end = snap.get("prompt_end")
-        if end is not None and len(prompt) == n + 1 and prompt[-1] == end["token"]:
-            return n + 1
-        if state_at(snap) == n:
-            return n
-        if state_at(snap) == n + 1 < len(prompt) and snap.get("next") == prompt[n]:
-            return n + 1
-        below = self._at_length(prompt, n)
-        return 0 if below is None else len(below[0])
-
-    def _resume_at(self, s, st, resume, cached: int, sid):
-        """A kept point's state is exact at its length, except an exact end's: kept one token early (``prefixes``'
-        prompt-end convention), its snapshot holds the state at the prompt end (``at``), one token (``next``)
-        further. A prompt continuing with that token resumes there (a next turn: the exact end extended; a fork
-        copies that row too); any other lands on the longest kept point below whose state is at its length, or
-        cold, and the points of ``st`` past the landing go (this request rewrites their rows), so no point whose
-        state is not at its length is resumed there. (``prefixes`` demotes an end it resumes without its end:
-        ``at`` and ``next`` stay; such a point never spills, ``HostTier._servable``.)"""
-        state = resume["state"]
-        if s.head is not None or state_at(state) == cached:
-            return cached, sid
-        if state_at(state) == cached + 1 < len(s.prompt) and state.get("next") == s.prompt[cached]:
-            src = next((k[1] for k in self.kept if k[2] is state), st)
-            if src is not st:                            # a fork copied the point's rows: also the end's last
-                self.e.announce(OP_COPY, src.index, st.index, cached + 1)
-            self._recount(-1)
-            return cached + 1, sid
-        below = self._at_length(s.prompt, cached)
-        aligned, sid = (0, None) if below is None else (len(below[0]), below[2]["sid"])
-        self._recount(cached - aligned, cold=aligned == 0)
-        if any(k[1] is st and len(k[0]) > aligned for k in self.kept):
-            self.kept = [k for k in self.kept if not (k[1] is st and len(k[0]) > aligned)]
-            self._sweep()
-        return aligned, sid
-
-    def keep_end(self, s, logits) -> None:
-        """The exact prompt end (state at n) as the point one token early with the last-row logits (an exact
-        repeat computes nothing) and the token past it (``next``: a prompt continuing it resumes at n). When n - 1
-        is a kept split, that point serves both (one row computed)."""
-        n = len(s.prompt)
-        ids = s.prompt_ids[:n - 1]
-        if n < 2 or any(k[1] is s.st and k[0] == ids and state_at(k[2]) == n - 1 for k in self.kept):
-            return
-        sid = self._snapshot(s.st, n)
-        if sid is None:
-            return
-        end = {"token": s.prompt[-1], "state": {"sid": sid, "pos": n, "mtp_len": n}, "tail": None,
-               "head": logits.clone(), "last": None}
-        self.prefix_index.share(ids, s.prompt)
-        prefixes.remember(self, ids, s.st, {"sid": sid, "pos": n - 1, "mtp_len": n - 1, "exact": True, "at": n,
-                                            "next": s.prompt[-1], "prompt_end": end}, None)
-        self._sweep()
-
-    def keep_reply(self, s) -> None:
-        """A finished request's reply end: its slot holds the state of its first ``s.fed`` tokens of prompt + reply
-        (every token fed back; the last reply token is fed only when a run-ahead row or a cancelled batch fed it).
-        Kept as an ordinary point at len - 1 (the last token unfed) or, when it was fed, as the point one token
-        early whose state is at the end (``at``, ``next``: the exact prompt end's convention), so a next turn that
-        re-renders the reply's tokens identically resumes past it; one that does not matches the prompt's own
-        points (``_best`` compares tokens). Nothing is kept for a failed or one-token reply, or when the
-        fed count is not one of those two (rows past the reply: tokens the host never chose)."""
-        st, fed = s.st, getattr(s, "fed", None)
-        n = len(s.prompt) + len(getattr(s, "out", ()))
-        if (not s.keep_end or st is None or getattr(s, "error", None) is not None
-                or n - 1 <= len(s.prompt) or fed not in (n - 1, n)):
-            return
-        full = s.prompt_ids + compact(s.out)
-        ids = full[:n - 1]
-        if any(k[1] is st and k[0] == ids for k in self.kept):
-            return
-        sid = self._snapshot(st, fed)
-        if sid is None:
-            return
-        snap = {"sid": sid, "pos": n - 1, "mtp_len": n - 1}
-        if fed == n:
-            snap.update(at=n, next=full[-1])
-        self.prefix_index.share(ids, s.prompt)          # prompt + reply: only the reply's blocks are hashed
-        prefixes.remember(self, ids, st, snap, None)
-        self._sweep()
+    def _reply_fed(self, s, n: int) -> int | None:
+        """The positions the slot's state holds, counted as the rows were fed (``Decoder``: ``s.fed``)."""
+        return getattr(s, "fed", None)
 
 
-def state_at(snap) -> int:
-    """The position a kept point's snapshot holds the state of (an exact end's ``at``, else its ``pos``)."""
-    return snap.get("at", snap["pos"])
+state_at = _gemma.state_at                       # (the Gemma base's: an exact end's state is one row past it)
 
 
 class HostTier(_gemma_host.HostTier):
@@ -674,29 +583,6 @@ class HostTier(_gemma_host.HostTier):
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         return extent_bytes(self.owner.e.layout, first, rows)
-
-    def _servable(self, point) -> bool:
-        """Any point whose state is at its length (a message boundary: a resume needs no alignment here) and an exact end
-        with its end; an exact end ``prefixes`` demoted (its state one row past it) serves nothing from here."""
-        snap = point[2]
-        return snap.get("prompt_end") is not None if snap.get("exact") else state_at(snap) == len(point[0])
-
-    def best(self, prompt, principal, index):
-        """Gemma 4 SM70's lookup, where an exact end also serves a prompt continuing it (``_resume_at``)."""
-
-        def accept(found):
-            ids, meta = found[0]["points"][found[1]]
-            return not meta["exact"] or prompt[len(ids)] == meta["prompt_end"]["token"]
-
-        found = index.longest(prompt, self._points(principal), accept, minimum=1)
-        return None if found is None else found[1]
-
-    @staticmethod
-    def _snap(meta, sid) -> dict:
-        snap = _gemma_host.HostTier._snap(meta, sid)
-        if meta["exact"]:                    # the snapshot holds the end's state (``PrefixOwner.keep_end``)
-            snap.update(at=meta["prompt_end"]["pos"], next=meta["prompt_end"]["token"])
-        return snap
 
 
 # ---------------------------------------------------------------------------------------------- every rank: copies
