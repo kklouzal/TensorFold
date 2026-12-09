@@ -88,7 +88,17 @@ aggregate decode tail +3.6% (95% interval 1.015-1.057), decode median +2.6% (1.0
 (1.002-1.015), C1 decode +2.1-2.4%, no cell regressed; with 7 requests decoding, a 16K newcomer's time to first
 token 3.96 -> 3.67 s and the decoding streams' delivery gap p99 137.2 -> 132.3 ms. The screens behind each: the
 fill bypass alone, C2/4/8 16K newcomers decode +2.4%, TTFT 3.92 -> 3.71 s; GPU-timed costs, C8-C32 prefill +3.1%
-(serial rounds chosen more often at 4K C16-C32), C32 16K gap p99 185 -> 155 ms. Requests with grammar or
+(serial rounds chosen more often at 4K C16-C32), C32 16K gap p99 185 -> 155 ms. A DFlash round's verify rows
+depend on its batch bucket (since 2026-12-09, as DeepSeek V4.1's per-width DSpark depth): buckets of 8 or more
+requests verify at most 2 rows per request, narrower ones `--draft-rows`
+(`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."`: the rows of a bucket of 1, 2, ... requests, the last for every
+wider one, each 2 to `--draft-rows`). A bucket of 8 at 2 rows fills one 16-row tile, so it always drafts; the
+measured tokens per round are kept per row count. Capacity, drafter rings and snapshots stay sized by `--draft-rows`.
+G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table against 3 rows at every width, 10-cell
+greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
+(1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;
+C8 16K newcomer TTFT 3.68 s both, gap p99 131.7 -> 130.5 ms; replies identical. The 1-rep screen behind it: 2 rows
+against 3 everywhere, 16K C8-C32 decode +4-8%, C1 -10%; 4 rows lost from C8 up. Requests with grammar or
 penalties take one row per round. Plain serial batches of up to 16 rows
 gather complete vocabulary rows inside their CUDA graph, as the C1 engine did. Other batches exchange
 per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for the requests that need them
