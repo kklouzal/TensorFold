@@ -65,7 +65,6 @@ if len(set(_OPS)) != len(_OPS):
     raise ImportError("DeepSeek-V4.1 control operation codes must be distinct")
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
-SCORE_TOP = 20
 SCORE_ROWS = 2048          # rows per scored chunk (private teacher-forced score; bounds its temporaries)
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
@@ -1184,35 +1183,20 @@ class DS41Engine:
 
     def _score_rows(self, local, targets):
         """Per row: (target log probability, top log probabilities, top ids) merged across the vocabulary shards
-        (each rank sends its log-sum-exp, target logit and top entries; the Gemma 4 SM70 provider's packet).
-        Scored SCORE_ROWS rows at a time (every rank alike: one packet gather per chunk): the per-row results are
-        the same, and the log-sum-exp / top-k temporaries of an 8,192-row prompt step stay ~1/4 of the logits'
-        size instead of their full size (the worst case's largest prompt transient)."""
-        if local.shape[0] > SCORE_ROWS:
-            scores = ([], [], [])
-            for start in range(0, local.shape[0], SCORE_ROWS):
-                part = self._score_rows(local[start:start + SCORE_ROWS], targets[start:start + SCORE_ROWS])
-                for acc, got in zip(scores, part):
-                    acc.extend(got)
-            return scores
-        import torch
-        rows, shard = local.shape
-        base = self.rank * shard
-        lse = torch.logsumexp(local, -1)
-        t = torch.tensor(targets, dtype=torch.int64, device=local.device) - base
-        inside = (t >= 0) & (t < shard)
-        tl = torch.where(inside, local.gather(1, t.clamp(0, shard - 1)[:, None])[:, 0],
-                         torch.full_like(lse, float("-inf")))
-        tv, ti = torch.topk(local, SCORE_TOP, -1)
-        packet = torch.cat([lse[:, None], tl[:, None], tv, (ti + base).float()], 1).contiguous()
-        recv = torch.empty((self.world,) + tuple(packet.shape), dtype=torch.float32, device=local.device)
-        self.comm.all_gather(packet, recv)
-        glse = torch.logsumexp(recv[:, :, 0], 0)
-        target = recv[:, :, 1].max(0).values - glse
-        values = recv[:, :, 2:2 + SCORE_TOP].permute(1, 0, 2).reshape(rows, -1)
-        index = recv[:, :, 2 + SCORE_TOP:].permute(1, 0, 2).reshape(rows, -1)
-        top, order = torch.topk(values, SCORE_TOP, -1)
-        return target.tolist(), (top - glse[:, None]).tolist(), index.gather(1, order).long().tolist()
+        (``tp_rows.score_rows``, the packet the Gemma 4 SM70 provider shares). Scored SCORE_ROWS rows at a time
+        (every rank alike: one packet gather per chunk): the per-row results are the same, and the log-sum-exp /
+        top-k temporaries of an 8,192-row prompt step stay ~1/4 of the logits' size instead of their full size (the
+        worst case's largest prompt transient)."""
+        from tensorfold.cuda.tp_rows import score_rows
+        if local.shape[0] <= SCORE_ROWS:
+            return score_rows(self.comm, self.rank, self.world, local, targets)
+        scores = ([], [], [])
+        for start in range(0, local.shape[0], SCORE_ROWS):
+            part = score_rows(self.comm, self.rank, self.world, local[start:start + SCORE_ROWS],
+                              targets[start:start + SCORE_ROWS])
+            for acc, got in zip(scores, part):
+                acc.extend(got)
+        return scores
 
     def _run(self, op, a, b, c, d, ids):
         verifier = getattr(self, "_draft_verify", None)

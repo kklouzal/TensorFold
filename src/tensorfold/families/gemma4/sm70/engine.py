@@ -47,7 +47,6 @@ from .prefix_host import BLOCK_BYTES, _to_slab
 
 F_LOGITS_LAST, F_APPEND, F_SCORE = 2, 4, 16
 STOP_SHIFT = 8                  # OP_FORWARD flags >> STOP_SHIFT: the layer a split prompt forward pauses at (0: all)
-SCORE_TOP = 20
 # Most rows one teacher-forced head + score block takes (Decoder scored chunks; near-equal blocks of a chunk): bounds
 # the persistent vocabulary-shard logits scratch (128 KiB per row) and the scoring temporaries to this many rows
 # instead of --prefill-rows (DeepSeek-V4.1's chunked score, SCC aa21d91d, at this lane's step size).
@@ -452,42 +451,22 @@ class Gemma4SM70Engine:
         return self._gathered(local)
 
     def _score(self, x, targets, last):
-        """Scores of a finished forward's final rows ``x`` against ``targets`` (``_score_rows`` per row), and with
-        ``last`` its last row's complete logits. The head and the scores run in near-equal blocks of at most
+        """Scores of a finished forward's final rows ``x`` against ``targets`` (``tp_rows.score_rows`` per row), and
+        with ``last`` its last row's complete logits. The head and the scores run in near-equal blocks of at most
         SCORE_ROWS rows (every rank alike: one packet gather per block), so the logits scratch and the scoring
         temporaries stay SCORE_ROWS rows. Per-row results are those of one whole-forward block: the head is
         row-count invariant (bf16_rows), and a forward of 16 rows or more takes no block below 16 rows (from 16 rows
         the launch configuration of PyTorch's CUDA row reductions no longer depends on the row count)."""
+        from tensorfold.cuda.tp_rows import score_rows
         rows = x.shape[0]
         blocks = -(-rows // SCORE_ROWS)
         scores = ([], [], [])
         for b in range(blocks):
             start, stop = b * rows // blocks, (b + 1) * rows // blocks
             local = self.target.head(x, start, stop)
-            for acc, got in zip(scores, self._score_rows(local, targets[start:stop])):
+            for acc, got in zip(scores, score_rows(self.comm, self.rank, self.world, local, targets[start:stop])):
                 acc.extend(got)
         return (scores, self._gathered(local[-1:])) if last else scores
-
-    def _score_rows(self, local, targets):
-        """Per row: (log-sum-exp, target logit, top values, top ids) merged across vocabulary shards."""
-        import torch
-        rows, shard = local.shape
-        base = self.rank * shard
-        lse = torch.logsumexp(local, -1)
-        t = torch.tensor(targets, dtype=torch.int64, device=local.device) - base
-        inside = (t >= 0) & (t < shard)
-        tl = torch.where(inside, local.gather(1, t.clamp(0, shard - 1)[:, None])[:, 0],
-                         torch.full_like(lse, float("-inf")))
-        tv, ti = torch.topk(local, SCORE_TOP, -1)
-        packet = torch.cat([lse[:, None], tl[:, None], tv, (ti + base).float()], 1).contiguous()
-        recv = torch.empty((self.world,) + tuple(packet.shape), dtype=torch.float32, device=local.device)
-        self.comm.all_gather(packet, recv)
-        glse = torch.logsumexp(recv[:, :, 0], 0)
-        target = recv[:, :, 1].max(0).values - glse
-        values = recv[:, :, 2:2 + SCORE_TOP].permute(1, 0, 2).reshape(rows, -1)
-        index = recv[:, :, 2 + SCORE_TOP:].permute(1, 0, 2).reshape(rows, -1)
-        top, order = torch.topk(values, SCORE_TOP, -1)
-        return target.tolist(), (top - glse[:, None]).tolist(), index.gather(1, order).long().tolist()
 
     def _gathered(self, local):
         """Complete vocabulary rows [n, vocab], owned by the caller (never a view of the shared receive buffer:

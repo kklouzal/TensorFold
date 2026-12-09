@@ -10,6 +10,7 @@ import threading
 import pytest
 import torch
 
+from tensorfold.cuda.tp_rows import score_rows
 from tensorfold.families.gemma4.sm70 import engine as E
 
 CUDA = torch.cuda.is_available()
@@ -100,7 +101,8 @@ def bits(value):
 def check(device, world, shard, rows):
     es, targets = engines(device, world, shard, rows, seed=rows)
     score, x = targets[1:], torch.empty(rows, 1)
-    whole = run(es, lambda e: (e._score_rows(e.target.logits, score), e._gathered(e.target.logits[-1:])))
+    whole = run(es, lambda e: (score_rows(e.comm, e.rank, e.world, e.target.logits, score),
+                                e._gathered(e.target.logits[-1:])))
     blocked = run(es, lambda e: e._score(x, score, True))
     for r in range(world):
         (ws, wl), (bs, bl) = whole[r], blocked[r]
