@@ -727,8 +727,9 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
                              draft_graph_measured_bytes=700 << 20, draft_graph_recapture_bytes=None)
     decoder = object.__new__(Decoder)
     decoder.e, decoder.memory_waits, decoder.device_free_min = engine, 3, 2 << 30
-    live = SimpleNamespace(st=SimpleNamespace(capacity=640), pos=500)     # 10 pages reserved, 500 rows written
-    filling = SimpleNamespace(st=SimpleNamespace(capacity=1280), pos=64)  # 20 pages
+    # 10 pages reserved; a 436-token prompt and 64 reply tokens: context 500 (``pos`` stops at the prompt end)
+    live = SimpleNamespace(st=SimpleNamespace(capacity=640), pos=436, out=[7] * 64)
+    filling = SimpleNamespace(st=SimpleNamespace(capacity=1280), pos=64, out=[])  # 20 pages, 64 prompt rows
     decoder.streams, decoder.filling = {1: live}, [filling, SimpleNamespace(st=None, pos=0)]
     decoder.held = 30 * page + 45 * page                                  # live slots + idle chains/snapshots
     decoder.prefix_usage = lambda: {"entries": 0}
@@ -790,7 +791,7 @@ def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
     decoder = object.__new__(Decoder)
     decoder.e, decoder.memory_waits, decoder.snap_bytes, decoder.device_free_min = engine, 0, 2 * page, None
     busy, idle = SimpleNamespace(capacity=640), SimpleNamespace(capacity=640)
-    decoder.streams, decoder.filling = {1: SimpleNamespace(st=busy, pos=100)}, []
+    decoder.streams, decoder.filling = {1: SimpleNamespace(st=busy, pos=100, out=[])}, []
     end = {"state": {"sid": 2}}
     decoder.kept = [([1], busy, {"sid": 1, "prompt_end": end}, None), ([2], idle, {"sid": 3}, None)]
     decoder.held = 10 * page + 10 * page + 3 * 2 * page          # two slots + three snapshots

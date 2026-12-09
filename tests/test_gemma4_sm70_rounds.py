@@ -393,7 +393,7 @@ def test_gemma_usage_reports_the_shared_pool_reading(monkeypatch):
     d.held, d.kept, d.snap_bytes = 60 * 4096, [], 4096
     d.prefix_usage = lambda: {"entries": 0}
     live = stream(0, 100, 4)
-    live.st, live.pos = SimpleNamespace(capacity=1024), 100
+    live.st, live.pos, live.out = SimpleNamespace(capacity=1024), 100, [7, 8]     # context: 100 prompt rows + 2
     d.streams = {0: live}
 
     def place(*_a, **_k):
@@ -410,7 +410,7 @@ def test_gemma_usage_reports_the_shared_pool_reading(monkeypatch):
     kv = usage["kv"]
     assert (usage["memory_waits"], usage["memory_stops"]) == (1, 0)
     assert kv["memory"] == {"device_free_min_bytes": 3 << 30}
-    assert kv["pool_tokens"] == 6400 and kv["reserved_tokens"] == 1024 and kv["context_tokens"] == 100
+    assert kv["pool_tokens"] == 6400 and kv["reserved_tokens"] == 1024 and kv["context_tokens"] == 102
     assert kv["prefix_cache_tokens"] == 60 * 64 - 1024 and kv["available_tokens"] == 6400 - 1024
     assert kv["max_request_tokens"] == 4096 and kv["usage_ratio"] == 0.16
     from tensorfold.cuda.server import App

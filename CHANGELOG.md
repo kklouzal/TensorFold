@@ -14,8 +14,11 @@ GitHub has the full notes and the measurements behind them.
   `prefill_device_s` breakdown; `/stats` reports the KV pool in tokens, `memory_waits`,
   `kv.memory.device_free_min_bytes` and a `dflash` block (rounds and accepted drafts by batch width). `kv.active_bytes`,
   `usage_ratio` and `free_tokens_estimate` now count snapshots kept on a live request's slot as reserved. DeepSeek
-  V4.1's readings come from the same code and are unchanged. Tested on CPU only: the decode-gap effect on the V100s
-  is not measured yet.
+  V4.1's readings come from the same code and are unchanged apart from `kv.context_tokens` (next entry). Tested on
+  CPU only: the decode-gap effect on the V100s is not measured yet.
+- **`/stats` `kv.context_tokens` on DeepSeek V4.1 and Gemma 4 (eight V100s) now counts the live requests' reply
+  tokens, as documented.** It summed only their computed prompt rows, so a decoding request's reply was missing;
+  it now adds the tokens each has taken (each reply's `usage.kv.context_tokens` already counted them).
 - **Flash Next on eight V100s keeps its retained conversations across a graceful restart with `--kv-persist-dir DIR`
   (`--kv-persist-max-bytes` bounds it), as Gemma 4 and DeepSeek V4.1 do.** At shutdown every kept prompt point is
   spilled into the host-RAM prefix tier and each GPU writes its share (history rows and indexer pools, MTP rows,

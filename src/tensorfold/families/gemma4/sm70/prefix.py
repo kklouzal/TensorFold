@@ -553,7 +553,9 @@ class PrefixOwner:
         """usage()'s ``kv`` record alone (every finished reply's usage.kv reads it: no prefix-cache walk)."""
         e = self.e
         budget, per_token = e.budget, e.token_bytes
-        live = [(st, s.pos) for s in (*self.streams.values(), *self.filling) if (st := s.st) is not None]
+        # A live request's context: its prompt rows computed (``pos`` stops at the prompt end) plus the reply tokens
+        # taken, as its reply's usage.kv.context_tokens (prompt + output) counts it.
+        live = [(st, s.pos + len(s.out)) for s in (*self.streams.values(), *self.filling) if (st := s.st) is not None]
         busy = {id(st) for st, _pos in live}
         pinned = set()
         for _ids, st, snap, _tail in list(getattr(self, "kept", ())):
