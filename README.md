@@ -83,6 +83,11 @@ Gemma 4 on eight V100s reports DeepSeek-V4.1's capacity and timing readings: per
 tokens with `memory_waits` and the lowest free GPU memory after a prompt chunk in `/stats`, the time-to-first-token
 decomposition, and DFlash acceptance by batch width ([API](docs/api.md#statistics),
 [Gemma recipe](docs/recipes/gemma-4.md)); CPU-tested, not yet run on the V100s.
+Its prompt layer groups are cut from DeepSeek-V4.1's two-anchor cost model (2026-12-09, 8x V100, 2 streams decoding,
+against image 05cfd715): a 1,024-row chunk after short prompts ran in 2 groups instead of 5, time to first token and
+prefill were equal or better (32K: 7.58 s against 7.84 s), decode gap p99 at most 150 ms, replies identical. The
+startup cost anchor is now timed on a second warm-up forward (an estimated 0.2 s of startup); that fix is not yet verified on
+the V100s ([concurrent serving](docs/gemma4-sm70-concurrency.md#scheduling)).
 
 ## Measured performance and tested hardware
 

@@ -27,11 +27,21 @@ Each scheduler round is pipelined:
    the previous code's, `tests/test_gemma4_sm70_rounds.py`). The decode-gap effect is not measured on the V100s yet.
 4. while any stream decodes, a chunk runs in layer groups instead, one group per round, so the decode rounds
    ride inside the prompt pass: a decoding stream waits for one group plus its round instead of the whole chunk
-   (decode stall during prefill). Groups are cut at layer boundaries by the per-layer cost of the latest measured
-   chunk (CUDA events; each launched chunk's events queue until they complete and are then read, oldest first, never
-   waiting: until 2026-12-09 a chunk still running when the next was planned, every chunk run whole under load, was
-   dropped and the groups kept an older or the startup cost) so that a group plus the recent decode round (its own GPU
-   time) is at most about 160 ms (`Decoder.GAP_MS`, 175 ms until 2026-12-05; groups are added until none exceeds it, since a long-context
+   (decode stall during prefill). Groups are cut at layer boundaries by per-layer costs of measured chunks (CUDA
+   events; each launched chunk's events queue until they complete and are then read, oldest first, never waiting:
+   until 2026-12-09 a chunk still running when the next was planned, every chunk run whole under load, was dropped and
+   the groups kept an older or the startup cost). Since 2026-12-09 the costs come from DeepSeek V4.1's two-anchor
+   model (`tensorfold.cuda.geometry.UnitCosts`: a small and a large measured chunk, the startup warm-up first; linear
+   between them, bounded beyond), not from the latest chunk's per-row cost scaled by the rows, which made a full chunk
+   after a short resumed suffix look several times its cost and cut it into too many groups; a tail of at most 16 rows
+   is always one group (it runs whole). Live run L18 (8x V100 TP8, 2 streams decoding, against image 05cfd715): after
+   a burst of 29-118-row prompts the next 1,024-row chunk ran in 2 groups instead of 5; time to first token and
+   prefill were equal or better (32K: 7.58 s against 7.84 s), gap p99 at most 150 ms, replies identical. The startup
+   anchor is timed on a second 1,024-row warm-up forward (`Gemma4SM70Engine._warm_prompt`, an estimated 0.2 s of startup;
+   the prompt transient is still measured around the first): in L18 it was the process's first prompt forward,
+   inflated by first-use costs, and the first long prompt after startup ran in 29 groups, one per layer. That fix is
+   CPU-tested only; on the V100s it is not verified yet. Groups are sized so that a group plus the recent decode
+   round (its own GPU time) is at most about 160 ms (`Decoder.GAP_MS`, 175 ms until 2026-12-05; groups are added until none exceeds it, since a long-context
    full-attention layer is large). Measured with 7 decoding streams: gap p99 180 ms for 30K and 64K prompts
    (budget 200; before: 371 ms at 30K). The chunk's kernels, rows and boundaries do not change, so its arithmetic is bitwise the
    same for any grouping (the prompt's residual stream and drafter taps live in prompt-only scratch between

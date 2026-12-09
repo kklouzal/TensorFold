@@ -187,7 +187,12 @@ chunks. While any stream decodes, a chunk runs in layer groups with a decode rou
 decoding stream waits for one group (target 160 ms with its round; 175 ms until 2026-12-05) instead of the whole chunk; the prompt's
 arithmetic is unchanged (2026-11-20, a 30K prompt arriving with 7 decoding streams: decode gap p99 371 -> 180 ms,
 the decoding streams progressed 2x faster, and that prompt's time to first token grew 14%; p99 at most 180 ms up
-to 64K prompts, greedy and sampled). Startup captures a serial, a serial-with-drafter-taps and a
+to 64K prompts, greedy and sampled). Since 2026-12-09 the groups are cut from DeepSeek V4.1's two-anchor prompt
+cost model instead of the latest chunk's per-row cost: with 2 streams decoding on the V100s, a 1,024-row chunk after a
+burst of short prompts ran in 2 groups instead of 5, time to first token and prefill were equal or better (32K:
+7.58 s against 7.84 s), gap p99 at most 150 ms and replies identical. Its startup anchor is now timed on a second
+warm-up forward (an estimated 0.2 s of startup), not the process's first, which had cut the first long prompt into one
+group per layer; that fix is not yet verified on the V100s. Startup captures a serial, a serial-with-drafter-taps and a
 DFlash round graph per bucket (1, 2, 3, 4, 6, 8, 12, ... up to N) and prints the per-rank KV budget. Each
 admitted request reserves full-attention KV for its prompt plus `max_tokens`; one that does not fit waits for a
 stream to finish. Every decode batch keeps the C1 arithmetic per stream (bitwise); see
