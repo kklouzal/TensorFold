@@ -86,8 +86,7 @@ decomposition, and DFlash acceptance by batch width ([API](docs/api.md#statistic
 Its prompt layer groups are cut from DeepSeek-V4.1's two-anchor cost model (2026-12-09, 8x V100, 2 streams decoding,
 against image 05cfd715): a 1,024-row chunk after short prompts ran in 2 groups instead of 5, time to first token and
 prefill were equal or better (32K: 7.58 s against 7.84 s), decode gap p99 at most 150 ms, replies identical. The
-startup cost anchor is now timed on a second warm-up forward (an estimated 0.2 s of startup); that fix is not yet verified on
-the V100s ([concurrent serving](docs/gemma4-sm70-concurrency.md#scheduling)).
+startup cost anchor is now timed on a second warm-up forward: L19 (8x V100 TP8, image of f729c3b5 against b1be3bbb): no measurable startup cost (rank-0 load 51.2/51.6 s against 52.1/51.4 s, KV budget unchanged); the first 34K prompt after startup ran its first 1,024-row chunk in 2 groups (base 15, L18 29), TTFT 8.27 s against 8.38 s, gap p99 150.6 ms against 154.3 ms, replies identical ([concurrent serving](docs/gemma4-sm70-concurrency.md#scheduling)).
 
 ## Measured performance and tested hardware
 

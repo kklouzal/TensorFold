@@ -37,10 +37,11 @@ Each scheduler round is pipelined:
    is always one group (it runs whole). Live run L18 (8x V100 TP8, 2 streams decoding, against image 05cfd715): after
    a burst of 29-118-row prompts the next 1,024-row chunk ran in 2 groups instead of 5; time to first token and
    prefill were equal or better (32K: 7.58 s against 7.84 s), gap p99 at most 150 ms, replies identical. The startup
-   anchor is timed on a second 1,024-row warm-up forward (`Gemma4SM70Engine._warm_prompt`, an estimated 0.2 s of startup;
-   the prompt transient is still measured around the first): in L18 it was the process's first prompt forward,
-   inflated by first-use costs, and the first long prompt after startup ran in 29 groups, one per layer. That fix is
-   CPU-tested only; on the V100s it is not verified yet. Groups are sized so that a group plus the recent decode
+   anchor is timed on a second 1,024-row warm-up forward (`Gemma4SM70Engine._warm_prompt`; the prompt transient is still
+   measured around the first): in L18 it was the process's first prompt forward, inflated by first-use costs, and the
+   first long prompt after startup ran in 29 groups, one per layer. L19 (8x V100 TP8, f729c3b5 against b1be3bbb): no
+   measurable startup cost, KV budget unchanged; the first 34K prompt after startup ran its first chunk in 2 groups
+   (base 15), TTFT 8.27 s against 8.38 s, gap p99 150.6 ms against 154.3 ms, replies identical. Groups are sized so that a group plus the recent decode
    round (its own GPU time) is at most about 160 ms (`Decoder.GAP_MS`, 175 ms until 2026-12-05; groups are added until none exceeds it, since a long-context
    full-attention layer is large). Measured with 7 decoding streams: gap p99 180 ms for 30K and 64K prompts
    (budget 200; before: 371 ms at 30K). The chunk's kernels, rows and boundaries do not change, so its arithmetic is bitwise the

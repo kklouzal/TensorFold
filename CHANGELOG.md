@@ -16,8 +16,7 @@ GitHub has the full notes and the measurements behind them.
   or better (32K prompt: 7.58 s against 7.84 s), decode gap p99 at most 150 ms, replies identical. That run also
   showed the first long prompt after startup cut into 29 groups, one per layer: the startup anchor was timed on the
   process's first prompt forward, inflated by first-use costs. Startup now times it on a second 1,024-row forward
-  (as DeepSeek V4.1 already did), an estimated 0.2 s more startup; the measured prompt transient is still the first
-  forward's. CPU-tested; the cold-start fix is not yet verified on the V100s.
+  (as DeepSeek V4.1 already did); the measured prompt transient is still the first forward's. L19 (8x V100 TP8, image of f729c3b5 against b1be3bbb): no measurable startup cost (rank-0 load 51.2/51.6 s against 52.1/51.4 s, KV budget unchanged); the first 34K prompt after startup ran its first 1,024-row chunk in 2 groups (base 15, L18 29), TTFT 8.27 s against 8.38 s, gap p99 150.6 ms against 154.3 ms, replies identical.
 
 - **Flash Next's `--kv-persist-dir` image now restores on the production TP8 path, an exact repeat after a
   host-restored turn resumes at its prompt's end again (Flash Next, DeepSeek V4.1), and Gemma 4 refuses `--prefill-rows` above 1,024 at
