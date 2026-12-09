@@ -120,8 +120,8 @@ def checks_packet(rows, bad=()):
 def test_collect_hands_device_draws_to_their_streams_and_fails_a_bad_row_alone():
     n, bucket = 3, 4
     d = object.__new__(E.Decoder)
-    d.e = SimpleNamespace(block=n, marks=[0.0] * 3)
-    d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, 2.0, (), {}
+    d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3)
+    d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, {n: 2.0}, (), {}
     d.verify_rounds_by_active, d.accepted_by_active = [0] * 5, [[]] + [[0] * n for _ in range(4)]
     group = [stream(0, GEMMA_DEFAULT), stream(1, None), stream(2, GEMMA_DEFAULT)]
     d.streams = {s.sid: s for s in group}

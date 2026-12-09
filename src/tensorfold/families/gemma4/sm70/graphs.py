@@ -72,7 +72,7 @@ class Shape:
     def __init__(self, engine, mode: int, count: int):
         t = engine.target
         self.e, self.mode, self.count = engine, mode, count
-        self.n = engine.block if mode == MODE_ROUND else 1
+        self.n = engine.round_rows[count] if mode == MODE_ROUND else 1
         heads = (2, engine.head.heads) if engine.head is not None else (2,)
         self.lay = Layout(t.device, self.n, count, heads)
         rows = self.lay.rows

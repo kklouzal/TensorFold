@@ -86,6 +86,7 @@ class FakeEngine:
 
     prompt_rows, layer_count, block, streams, vocab, context_window = 64, L, BLOCK, STREAMS, 1000, 4096
     eos = ()
+    round_rows = E.draft_rows(BLOCK, buckets(STREAMS))     # the bucket of 8 verifies 2 rows, narrower ones BLOCK
 
     def __init__(self):
         self.head = object()
@@ -134,7 +135,7 @@ class FakeEngine:
             return self._round(mode, bucket, entries, ids[3 * count + d:])
         if op == OP_AHEAD:
             mode, bucket, k = a, b, c
-            n = BLOCK if mode == MODE_ROUND else 1
+            n = self.round_rows[bucket] if mode == MODE_ROUND else 1
             count, entries, packet, proposals, draws = self.last[(mode, bucket)]
             assert count == k
             counts, anchors = successor(packet.tensor, None if proposals is None else proposals.tensor, k, n,
@@ -150,7 +151,7 @@ class FakeEngine:
         """A batch over ``entries`` as the device runs it: verify rows' tokens (the drafter proposes the target's
         token except at positions divisible by 5), and the device draws of the segments in ``records`` (the target's
         token too; their packet rows hold token 1, which a successor reading them instead of the draws would take)."""
-        n = BLOCK if mode == MODE_ROUND else 1
+        n = self.round_rows[bucket] if mode == MODE_ROUND else 1
         self.ran.append((mode, bucket, entries))
         drawn = [records[i] for i in range(0, len(records), E.DRAW_RECORD)]
         rows, proposals, draw_rows = [], [], {}
@@ -193,7 +194,7 @@ def decoder(monkeypatch, engine=None):
     d = object.__new__(E.Decoder)
     d.e = engine or FakeEngine()
     d.streams, d.filling, d.next_id, d._broken, d.eos = {}, [], 0, None, ()
-    d.tokens_per_round, d.serial_rounds, d.trace = float(BLOCK), 0, {}
+    d.tokens_per_round, d.serial_rounds, d.trace = {n: float(n) for n in set(d.e.round_rows.values())}, 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
     d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
     d.prompt_costs = UnitCosts(64, [40.0] * L)
