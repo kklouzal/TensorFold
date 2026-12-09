@@ -3,10 +3,10 @@
 #include <ATen/ATen.h>
 #include <algorithm>
 #include <ATen/cuda/CUDAContext.h>
-#include <cooperative_groups.h>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
+#include "qmm_cluster.cuh"
 #include "qmm_frag.cuh"
 #include "qmm_policy.cuh"
 #include "kernel_configuration.cuh"
@@ -191,30 +191,7 @@ __global__ void __launch_bounds__(WM * WN * 32) qmm_kernel(
             __trap();                                     // no clusters before sm_90: the host never launches this
 #else
             // K slices of a tile form a cluster: slice 0 adds peers' partials in slice order, as reduce_kernel does
-            auto cluster = cooperative_groups::this_cluster();
-            float* mine = reinterpret_cast<float*>(buf);
-            if (slice != 0) {
-#pragma unroll
-                for (int i = 0; i < T::MT; ++i)
-#pragma unroll
-                    for (int j = 0; j < T::NT; ++j)
-#pragma unroll
-                        for (int e = 0; e < 4; ++e) mine[((i * T::NT + j) * 4 + e) * T::THREADS + tid] = acc[i][j][e];
-            }
-            cluster.sync();
-            if (slice == 0) {
-                for (int peer = 1; peer < SK; ++peer) {
-                    const float* theirs = cluster.map_shared_rank(mine, peer);
-#pragma unroll
-                    for (int i = 0; i < T::MT; ++i)
-#pragma unroll
-                        for (int j = 0; j < T::NT; ++j)
-#pragma unroll
-                            for (int e = 0; e < 4; ++e)
-                                acc[i][j][e] = acc[i][j][e] + theirs[((i * T::NT + j) * 4 + e) * T::THREADS + tid];
-                }
-            }
-            cluster.sync();                               // peers keep their memory until slice 0 has read it
+            cluster_slice_sum<T>(acc, buf, slice, SK, tid);
             if (slice != 0) return;
 #endif
         }

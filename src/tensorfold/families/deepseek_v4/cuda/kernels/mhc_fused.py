@@ -22,6 +22,8 @@
 # - y (the sublayer output) is loaded as .to(float16).to(float32) (2026-12-07): FP16 y unchanged (the cast to its own
 #   type is no operation: the same kernel code), and an FP32 y (Collectives.sum_half: the NCCL path's FP32 total)
 #   is rounded to FP16 (round to nearest even, cvt.rn.f16.f32 as torch's .to(float16)) as it is read.
+# - _transition_parts (2026-12-09) calls _v3_new_residual and _parts_collapse, the V3 helpers that hold its expand
+#   and collapse expressions verbatim; generated code unchanged (Triton 3.2 PTX/SASS identical, sm_70/80/90).
 # - Triton 3.2 rewrites: none.
 """Fused V4.1 HC transition: expand (in place) + next mixes + delayed collapse.
 
@@ -71,61 +73,14 @@ def _transition_parts(
 ):
     t, chunk = tl.program_id(0), tl.program_id(1)
     col = chunk * COLS + tl.arange(0, COLS)
+    n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
     base = residual + t * 4 * H
-    r0 = tl.load(base + 0 * H + col)
-    r1 = tl.load(base + 1 * H + col)
-    r2 = tl.load(base + 2 * H + col)
-    r3 = tl.load(base + 3 * H + col)
-    yv = tl.load(y + t * H + col).to(tl.float16).to(tl.float32)  # FP32 y: rounded to FP16 here (hc_transition)
-    cb = comb + t * 16
-    pb = post + t * 4
-    # comb[source * 4 + output], same as the reference expand.
-    n0 = (
-        tl.load(cb + 0) * r0
-        + tl.load(cb + 4) * r1
-        + tl.load(cb + 8) * r2
-        + tl.load(cb + 12) * r3
-        + tl.load(pb + 0) * yv
-    )
-    n1 = (
-        tl.load(cb + 1) * r0
-        + tl.load(cb + 5) * r1
-        + tl.load(cb + 9) * r2
-        + tl.load(cb + 13) * r3
-        + tl.load(pb + 1) * yv
-    )
-    n2 = (
-        tl.load(cb + 2) * r0
-        + tl.load(cb + 6) * r1
-        + tl.load(cb + 10) * r2
-        + tl.load(cb + 14) * r3
-        + tl.load(pb + 2) * yv
-    )
-    n3 = (
-        tl.load(cb + 3) * r0
-        + tl.load(cb + 7) * r1
-        + tl.load(cb + 11) * r2
-        + tl.load(cb + 15) * r3
-        + tl.load(pb + 3) * yv
-    )
     tl.store(base + 0 * H + col, n0)
     tl.store(base + 1 * H + col, n1)
     tl.store(base + 2 * H + col, n2)
     tl.store(base + 3 * H + col, n3)
-    pc = cpre + t * 4
-    coll = (
-        n0 * tl.load(pc + 0)
-        + n1 * tl.load(pc + 1)
-        + n2 * tl.load(pc + 2)
-        + n3 * tl.load(pc + 3)
-    )
-    tl.store(cbuf + t * H + col, coll)
-    tl.store(csquares + t * CHUNKS + chunk, tl.sum(coll * coll, 0))
+    _parts_collapse(cpre, cbuf, squares, csquares, n0, n1, n2, n3, t, chunk, col, MIX, H, CHUNKS)
     if MIX:
-        tl.store(
-            squares + t * CHUNKS + chunk,
-            tl.sum(n0 * n0 + n1 * n1 + n2 * n2 + n3 * n3, 0),
-        )
         for r in tl.static_range(24):
             w = fn + r * 4 * H
             d = (
@@ -371,6 +326,7 @@ def _v3_new_residual(residual, y, post, comb, t, col, H: tl.constexpr):
     yv = tl.load(y + t * H + col).to(tl.float16).to(tl.float32)  # FP32 y: rounded to FP16 here (hc_transition)
     cb = comb + t * 16
     pb = post + t * 4
+    # comb[source * 4 + output], same as the reference expand.
     n0 = (
         tl.load(cb + 0) * r0
         + tl.load(cb + 4) * r1
