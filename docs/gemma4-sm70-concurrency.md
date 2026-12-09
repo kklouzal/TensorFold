@@ -65,12 +65,35 @@ neither borrows nor keeps. Usage reports the reused tokens as `prompt_tokens_det
 
 - Points: prefill chunk boundaries (multiples of `--prefill-rows`, default 1,024) at or before the chat template's message starts
   (`cuda.markers.resume_points`: the second message, the last assistant start and the last other message) and
-  before the prompt end, plus each prompt's exact end (with its last-row logits) for exact repeats, kept as the
-  point one token before the end (`prefixes`' convention). Prefills are chunked at multiples of `--prefill-rows` from
-  position 0, and every resume starts on such a boundary (a request that merely extends an exact end resumes at the
-  boundary below it), so a resumed request computes exactly the chunks a cold prefill of its prompt computes and
-  replies bitwise like the cold request; an exact repeat computes no prompt row. The price is recomputing up to
-  one chunk less one row of the shared prefix (1,023 rows at the default; measured below).
+  before the prompt end; each prompt's exact end (with its last-row logits), kept as the point one token before the
+  end (`prefixes`' convention) whose state is at the end, so an exact repeat computes no prompt row and a prompt
+  continuing it resumes at the end; the reply-start boundary (`prefix.turn_marks`): a prompt ending in the
+  generation prompt's thought-channel opener (`<|channel>thought\n`, or `<|channel>thought\n<channel|>` without
+  thinking) also keeps the point before it; and a finished reply's end (prompt + reply less its unfed last token,
+  `keep_reply`, kept after the reply is sent: `Decoder.retain_finished`) when the next request can render the reply
+  back token for token. A request resumes at a kept point's state wherever it is (2026-12-09, port item 11; the
+  rules are DeepSeek V4.1's, which subclasses this owner). Prefills are chunked at multiples of `--prefill-rows`; a
+  resume between two boundaries first computes up to the next one. A request resumed at a boundary of a chain
+  prefilled from position 0 computes exactly the chunks a cold prefill computes and replies bitwise like the cold
+  request; one resumed at an exact end, a reply-start boundary or a reply end (and the points it keeps after it)
+  differs from its cold prefill only in the reductions' rounding (accepted by the user 2026-12-09). Until then
+  every resume started on a boundary and recomputed up to one chunk less one row (1,023 rows at the default).
+- What the deployed templates render back (`tests/test_gemma4_sm70_resume_points.py`, checkpoint tokenizer, Harness
+  -t4 template, an agent session of two tool steps and a new user turn): thinking off, each agent step resumes past
+  the previous step's reply (T2 renders the empty channel back); thinking on, at the previous step's reply-start
+  boundary, or its exact end when the client returns the reasoning (returned reasoning renders as
+  `reasoning + '\n<channel|>'` while the server's reasoning text keeps the model's own newline, so the reply end is
+  never shared and is not kept); a new user turn resumes at the first step's reply-start boundary (the turn's
+  channels and returned reasoning are no longer rendered), or, thinking on without returned reasoning, at the last
+  step's. A reply that ends its turn (`<turn|>`) is rendered without its channel by the next turn, so its end is not
+  kept. Google's 4d7ae498 template renders an OpenAI tool step's text after its results, so its next step shares
+  neither the reply-start boundary nor the end of a step that follows a tool result.
+- Reply-start boundaries and reply ends need no extra forward: the rings hold `--prefill-rows` rows past their
+  window (target ring = window + `--prefill-rows`; the drafter's likewise), so the rows below a point a few tokens
+  before the prompt end, or one token before a reply's end (DFlash writes at most `--draft-rows` rows past it),
+  are still there when it is snapshotted. A reply end needs the drafter's context of every reply row: only a
+  drafting stream (whose rounds always append their taps) keeps one. A yielded background stream keeps its reply
+  end for its continuation (`Scheduler._yield`).
 - State of a point: full-attention caches are linear, so the rows below a point stay valid while later rows are
   rewritten before any read. Sliding-window rings are overwritten as a slot moves on, so the ring rows a point needs
   (its last window + 1 positions: 25 target layers and the drafter's sliding layers, 29.7 MB per rank) are copied
@@ -89,7 +112,9 @@ neither borrows nor keeps. Usage reports the reused tokens as `prompt_tokens_det
   chain's longest point and every point's snapshot) into one pinned slab per rank allocated at startup, in
   contiguous runs of 2 MiB blocks (least valuable entries evicted first), and restored byte-exactly into a free
   slot when a prompt extends a host point by at least 64 tokens beyond its best VRAM point. Copies are ordered on
-  the device stream; nothing is written to disk. An exact end on the host serves only exact repeats.
+  the device stream; nothing is written to disk. Every point whose state is at its length (boundaries, reply-start
+  boundaries, reply ends) and every exact end is spilled; an exact end serves exact repeats and prompts that
+  continue it.
 
 ## Memory
 
@@ -157,7 +182,9 @@ accepted lossy contract). Prefix reuse under Q8 replies identically to a cold Q8
   rare outliers of 2–3.5 nats late in documents. Neither interval is within the predeclared 0.005 margin, so
   the wide arithmetic was never enabled. The default arithmetic's teacher-forced
   scores were identical to the previous engine's for every prefill and decode position of corpus v1.
-- Prompt chunks keep the C1 prompt arithmetic and fixed boundaries.
+- Prompt chunks keep the C1 prompt arithmetic and boundaries at multiples of `--prefill-rows`. A prompt resumed
+  between two boundaries (an exact end, a reply-start boundary, a reply end) computes its rows in other chunks than
+  its cold prefill: equal up to the reductions' rounding (user decision 2026-12-09).
 - The drafter's sliding layers read rings instead of linear caches, which reorders their attention sums.
   Proposals can differ from the earlier implementation; verified output cannot.
 
@@ -171,8 +198,9 @@ Evidence in the claude-perf ledger section "Gemma 4 V100 parity (g4p)"; one serv
   boundary below the kept end) equal the cold `"draft": false` reply bitwise (4 documents of quality corpus v2);
   a conversation evicted to the host tier and extended replies identically. Teacher-forced exact repeats score
   identically to cold (80 documents). Resuming an extension one token before its end without the boundary
-  alignment was measured inconclusive against cold (decode d +0.0043 nats, 95% CI [-0.0165, +0.0229]) and is not
-  used.
+  alignment was measured inconclusive against cold (decode d +0.0043 nats, 95% CI [-0.0165, +0.0229]); it was not
+  used until the user accepted last-bit differences from cold prefill for resumed prompts on 2026-12-09 (port item
+  11: resumes at exact ends, reply-start boundaries and reply ends; GPU validation pending).
 - Chat (two interleaved conversations with 7-11K-token prompts, thinking on, T 1.0): later-turn time to first
   token 1.59 s cold, 0.19 s reused; exact repeat 0.013 s.
 - C1 decode, 4K/16K prompts: greedy 268/238 tok/s, sampled 235/219 (previous engine 263/234 and 202/184);

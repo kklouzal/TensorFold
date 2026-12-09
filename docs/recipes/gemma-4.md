@@ -116,8 +116,18 @@ is exactly the serial (`"draft": false`) reply. Requests with grammar constraint
 Prompt-prefix reuse is automatic: a request resumes from the longest kept prompt state its prompt extends (a
 previous turn of the conversation, a shared system block, an edited later message), at any temperature, and
 reports the reused tokens as `usage.prompt_tokens_details.cached_tokens`. States are kept at prefill chunk
-boundaries (multiples of `--prefill-rows`, default 1,024) at or before the template's message starts and the prompt end, plus each prompt's exact end for
-exact repeats, so a resumed request computes exactly the chunks a cold prefill would and replies identically.
+boundaries (multiples of `--prefill-rows`, default 1,024) at or before the template's message starts and the prompt
+end, at each prompt's exact end, at its reply-start boundary (before the generation prompt's
+`<|channel>thought\n` opener, or the empty channel without thinking: the templates render earlier model messages
+without it) and at the end of a tool-call reply without reasoning (the Harness templates render it back in the
+agent's next step). A next turn or agent step resumes at whichever its re-rendered prompt still shares, instead of
+the chunk boundary below it (up to 1,023 prompt tokens, plus the previous reply where it is rendered back). A request
+resumed at a chunk boundary computes exactly the chunks a cold prefill would; one resumed at an exact end, a
+reply-start boundary or a reply end may differ from its cold prefill in the last bits (accepted 2026-12-09, as on
+DeepSeek V4.1), and an exact repeat computes no prompt row and replies exactly as the original request did.
+With thinking on, a reply's reasoning is never rendered back as generated (the templates write returned
+reasoning as `reasoning + '\n<channel|>'`), so an agent step resumes at the previous step's reply-start boundary and
+recomputes the previous reply and the tool results.
 A thinking-budget or required-call continuation of one request (its prompt holds the reply so far) resumes the request's kept prefix but keeps no state of its own. The prompt is hashed, and its message starts found, on the HTTP thread before it queues; kept states hold their token ids as compact arrays, not lists. A chat that follows its own `/v1/tokenize` reuses the counted token ids (`/stats` `prompt_reuse`). A streamed reply's reasoning/answer split and call hiding read only each round's new text unless it holds a `<`.
 Kept conversations live in extra slots (sized at startup so their rings take 1/16 of the free device memory: 26 at
 `--parallel 8`, at least `max(8, --parallel)`) and in the KV budget; the least valuable idle ones are
