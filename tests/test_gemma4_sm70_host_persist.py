@@ -497,7 +497,7 @@ def test_idle_and_fence_idle_collect_a_retired_stream_s_batch(monkeypatch):
     from tensorfold.families.gemma4.sm70.engine import Decoder
     d = object.__new__(Decoder)
     d.e = SimpleNamespace(part=None)
-    d.streams, d.filling, d.split, d.inflight = {}, [], None, [("batch",)]
+    d.streams, d.filling, d.split, d.inflight, d.finishing, d.timed = {}, [], None, [("batch",)], None, []
     assert d.idle()
     collected = []
     d._collect = lambda: collected.append(True) or []
@@ -505,6 +505,8 @@ def test_idle_and_fence_idle_collect_a_retired_stream_s_batch(monkeypatch):
     d.fence_idle()
     assert collected == [True]
     d.split = object()
+    assert not d.idle()
+    d.split, d.finishing = None, (object(), None, None)          # a last chunk whose result is not read yet
     assert not d.idle()
 
 

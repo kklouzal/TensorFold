@@ -1954,58 +1954,16 @@ class Decoder(PrefixOwner):
         if self.timed:
             raise RuntimeError(f"{purpose} found unread prompt events after the device fence")
 
-    def usage(self) -> dict:
-        """/stats' KV-memory, prefix-cache and memory-wait readings.
-
-        The page ledger (``held``) is every attached slot cache plus every snapshot. Live requests (decoding or
-        filling) reserve their slot's pages at admission (prompt + max_tokens); the rest of ``held`` is the prefix
-        cache (idle kept chains, released slots' caches, snapshots), which admission evicts on demand. So a new
-        request can reserve up to ``available_tokens`` = pool - reserved. Snapshots kept on a live stream's slot are
-        not evictable (``prefixes.evict`` skips busy slots) until it finishes, so they count as reserved, not cache.
-        Token counts are ledger bytes over the per-token bytes (page bytes / 64), so they include page rounding.
-
-        Called from HTTP threads while the scheduler thread mutates the decoder: each shared field is read once
-        (C-level copies of ``streams``/``filling``/``kept``, one read of each ``st``/``capacity``), and the
-        derived figures are clamped, so a reading taken mid-update is momentarily inexact but never fails."""
-        return {"kv": self.kv_usage(), "prefix_cache": self.prefix_usage(),
-                # Admission attempts refused for KV pages; a live stream never stops for memory (it owns its
-                # reservation), so stops stay 0.
-                "memory_waits": self.memory_waits, "memory_stops": 0}
-
-    def kv_usage(self) -> dict:
-        """usage()'s ``kv`` record alone (every finished reply's usage.kv reads it: no prefix-cache walk)."""
+    def memory_reading(self) -> dict:
+        """``kv.memory`` (``PrefixOwner.kv_usage``; docs/api.md): rank 0's graph captures (startup, and the verify
+        recapture after a live expert placement), every rank's smallest prompt room after startup, and rank 0's
+        lowest free memory after any prompt chunk since."""
         e = self.e
-        budget, per_token = e.budget, e.token_bytes
-        live = [(st, s.pos) for s in (*self.streams.values(), *self.filling) if (st := s.st) is not None]
-        busy = {id(st) for st, _pos in live}
-        pinned = set()
-        for _ids, st, snap, _tail in list(getattr(self, "kept", ())):
-            if id(st) in busy:
-                pinned.add(snap["sid"])
-                if (end := snap.get("prompt_end")) is not None:
-                    pinned.add(end["state"]["sid"])
-        active = sum(e.slot_bytes(cap) for st, _pos in live if (cap := st.capacity))
-        active = min(budget, active + len(pinned) * getattr(self, "snap_bytes", 0))
-        held = self.held
-        cached = max(0, held - active)
-        free = max(0, budget - held)
-        available = max(0, budget - active)
-        return {"budget_bytes": budget, "held_bytes": held, "active_bytes": active,
-                       "bytes_per_token": per_token, "pool_tokens": budget // per_token,
-                       "reserved_tokens": active // per_token, "context_tokens": sum(pos for _st, pos in live),
-                       "prefix_cache_tokens": cached // per_token, "free_tokens": free // per_token,
-                       "available_tokens": available // per_token,
-                       "max_request_tokens": min(e.context, available // per_token),
-                       "usage_ratio": round(active / budget, 6) if budget else None,
-                       "free_tokens_estimate": available // per_token,
-                       # measured device memory (docs/api.md): rank 0's graph captures (startup, and the
-                       # verify recapture after a live expert placement), every rank's smallest prompt room after
-                       # startup, and rank 0's lowest free memory after any prompt chunk since
-                       "memory": {"graph_measured_bytes": e.graph_measured_bytes,
-                                  "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
-                                  "draft_graph_recapture_bytes": e.draft_graph_recapture_bytes,
-                                  "startup_spare_bytes": e.startup_spare_bytes,
-                                  "device_free_min_bytes": self.device_free_min}}
+        return {"graph_measured_bytes": e.graph_measured_bytes,
+                "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
+                "draft_graph_recapture_bytes": e.draft_graph_recapture_bytes,
+                "startup_spare_bytes": e.startup_spare_bytes,
+                "device_free_min_bytes": self.device_free_min}
 
     def _check(self):
         if self._broken is not None:
@@ -2223,14 +2181,7 @@ class Decoder(PrefixOwner):
         """Prompt chunk ``chunk`` (start, stop, last, scoring sink, computed: False for an exact repeat's kept
         logits) of ``s`` is done (``out``: its result)."""
         start, stop, last, sink, computed = chunk
-        # Rank 0's low watermark of free device memory after prompt chunks: torch keeps its peak reservation, so
-        # this is the prompt reserve the transients never touched (one host query per chunk; usage()). Rank 0 only:
-        # no collective returns follower data per chunk (a 1M-token worst case on the graph-allowance branch,
-        # 2026-12-05, left rank 0 the lowest: 356.5 MiB vs 364.5 on ranks 1-7; rank 0 alone holds the full-row
-        # sampler and kept-point logits).
-        free = self.e.free_device_bytes()
-        if self.device_free_min is None or free < self.device_free_min:
-            self.device_free_min = free
+        self.note_device_free()                    # the prompt reserve's low watermark (usage())
         n = len(s.prompt)
         logits = out
         if sink is not None:                   # scored chunk: scores, or (scores, last row) for a last chunk

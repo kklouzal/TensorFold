@@ -1,8 +1,7 @@
 """Gemma 4 SM70 Decoder: a prompt chunk runs in layer groups while streams decode (engine.Decoder._plan/_fill),
 against a recording fake engine. No GPU."""
 
-from types import SimpleNamespace
-
+from tensorfold.cuda.streams import Stream
 from tensorfold.families.gemma4.sm70 import engine as E
 from tensorfold.families.gemma4.sm70.ops import OP_FORWARD, OP_LAYERS
 
@@ -15,6 +14,9 @@ class FakeEngine:
     def __init__(self):
         self.ops, self.layer_marks = [], None
 
+    def free_device_bytes(self):
+        return 1 << 30
+
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
         self.ops.append((op, a, b, c, d))
         if op == OP_FORWARD:
@@ -26,15 +28,17 @@ class FakeEngine:
 
 def decoder(layer_ms, round_ms=20.0):
     d = object.__new__(E.Decoder)
-    d.e, d.streams, d.filling, d.split, d.measuring = FakeEngine(), {}, [], None, None
+    d.e, d.streams, d.filling, d.split, d.finishing, d.timing, d.timed = FakeEngine(), {}, [], None, None, None, []
+    d.device_free_min = None
     d.layer_ms, d.round_ms, d.eos = layer_ms, round_ms, ()
     d.keep_before = lambda s, start: None
     return d
 
 
 def request(n):
-    return SimpleNamespace(prompt=list(range(n)), pos=0, head=None, background=False, probabilities=None,
-                           slot=3, prefill_s=0.0, keep_end=False, on_fill=None, forced=None)
+    s = Stream(list(range(n)), 4)
+    s.pos, s.head, s.slot, s.keep_end, s.forced = 0, None, 3, False, None
+    return s
 
 
 def test_plan_without_decoding_streams_is_one_forward():

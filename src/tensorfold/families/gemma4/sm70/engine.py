@@ -306,6 +306,11 @@ class Gemma4SM70Engine:
         rows = [self.target.pool.token_bytes()] + ([self.head.token_bytes()] if self.head is not None else [])
         return sum(-(-capacity * b // granule) * granule for b in rows)
 
+    def free_device_bytes(self) -> int:
+        """Free device memory now (cudaMemGetInfo: a host query, no device synchronization)."""
+        import torch
+        return torch.cuda.mem_get_info()[0]
+
     def _attach(self, slot, capacity):
         """A new sequence in ``slot``: full caches of ``capacity`` rows (kept when already that size), empty rings."""
         pool = self.target.pool
@@ -843,6 +848,7 @@ class Decoder(PrefixOwner):
 
     COHORT = "Gemma 4 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     PROBE = 32          # serial rounds of drafting streams before one DFlash round refreshes the acceptance rate
+    draft_stats_key = "dflash"      # /stats block of the drafting counters (server.stats; DeepSeek-V4.1: dspark)
     # Target decode gap while a prompt fills (ms): one layer group of the prompt chunk plus one decode round. The
     # user's budget is a live-stream gap p99 <= 200 ms; the margin covers cost-estimate error and the p99 spread.
     GAP_MS = DECODE_GAP_MS
@@ -861,9 +867,19 @@ class Decoder(PrefixOwner):
         engine.marks = [0.0, 0.0, 0.0]
         self.inflight = []                              # launched groups whose tokens are not decided yet
         self.split = None                               # (stream, chunk, remaining layer stops) of a paused chunk
+        self.finishing = None                           # (stream, chunk, result) of a last chunk launched to its end
         self.round_ms = max(engine.costs.values())      # GPU time of a recent decode round (EMA; CUDA events)
         self.layer_ms = engine.warm_layer_ms            # per prompt row, per layer: the last measured chunk
-        self.measuring = None                           # (rows, marks) of the chunk being timed
+        self.timing = None                              # (rows, marks, stream) of the chunk being launched
+        self.timed = []                                 # launched chunks' marks not read yet, oldest first
+        self.memory_waits = 0                           # admissions refused for KV room (usage())
+        self.device_free_min = None                     # rank 0's lowest free device bytes after a prompt chunk
+        # Drafting by batch width (/stats ``dflash``): DFlash rounds of ``width`` streams, and [width][k] the streams
+        # in them whose first k drafts were accepted (k <= block - 1).
+        self.verify_rounds_by_active = self.accepted_by_active = None
+        if engine.head is not None:
+            self.verify_rounds_by_active = [0] * (engine.streams + 1)
+            self.accepted_by_active = [[]] + [[0] * engine.block for _ in range(engine.streams)]
         import torch
         # The round's own GPU time, start to done: launch-to-done would include the prompt group queued ahead of it
         # (the whole gap), which would shrink the next groups.
@@ -880,24 +896,19 @@ class Decoder(PrefixOwner):
     def idle(self) -> bool:
         """No prompt or decode work remains (the shutdown KV image). The decode batch in flight may still be set: the
         launched successor of a stream that ended or was cancelled meanwhile (``fence_idle`` collects it)."""
-        return not (self.streams or self.filling or self.split is not None or self.e.part is not None)
+        return not (self.streams or self.filling or self.split is not None or self.finishing is not None
+                    or self.e.part is not None)
 
     def fence_idle(self) -> None:
-        """Collect an idle decoder's batch in flight (no live stream takes its tokens) and wait for the device."""
+        """Collect an idle decoder's batch in flight (no live stream takes its tokens), wait for the device and read
+        every queued chunk measurement."""
         import torch
         if self.inflight and self._collect():
             raise RuntimeError("an idle Gemma 4 SM70 decoder found a live decision in flight")
         torch.cuda.synchronize()
-
-    def usage(self) -> dict:
-        """/stats' KV-memory and prefix-cache readings (ints and lists this worker replaces whole)."""
-        budget = self.e.budget
-        active = sum(self._bytes(s.st) for s in (*self.streams.values(), *self.filling) if s.st is not None)
-        per_token = self.e.token_bytes
-        return {"kv": {"budget_bytes": budget, "held_bytes": self.held, "active_bytes": active,
-                       "usage_ratio": round(active / budget, 6) if budget > 0 else None, "bytes_per_token": per_token,
-                       "free_tokens_estimate": max(0, budget - active) // per_token if per_token else None},
-                "prefix_cache": self.prefix_usage()}
+        self._absorb()
+        if self.timed:
+            raise RuntimeError("an idle Gemma 4 SM70 decoder found unread prompt events after the device fence")
 
     def _check(self):
         if self.broken is not None:
@@ -930,6 +941,7 @@ class Decoder(PrefixOwner):
         try:
             self.place(s, capacity, reuse, publish=s.publish)
         except NoRoom:
+            self.memory_waits += 1
             raise
         except BaseException as error:
             self.broken = error
@@ -955,12 +967,16 @@ class Decoder(PrefixOwner):
             if self.split is not None and self.split[0] is s:
                 # its paused chunk is abandoned on every rank: rows at or past the chunk start are rewritten before
                 # any read (kept points lie at or before it and carry their own ring snapshots)
-                self.split = None
+                self.split = self.timing = self.e.layer_marks = None
                 self.e.announce(OP_LAYERS, -1)
+            if self.finishing is not None and self.finishing[0] is s:
+                self.finishing = None              # its last chunk ran on every rank; its result is not read
             if s in self.filling:
-                self.filling.remove(s)
-                s.done, s.finished = True, time.perf_counter()
                 out.append(s)
+        # Fallible cohort operations precede retirement. On failure drop() still finds every cancelled request.
+        for s in out:
+            self.filling.remove(s)
+            s.done, s.finished = True, time.perf_counter()
         return out
 
     def finish(self, done) -> None:
@@ -976,6 +992,8 @@ class Decoder(PrefixOwner):
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""
         live = [s for s in self.streams.values() if not s.done] + self.filling
         self.streams, self.filling, self.inflight, self.split = {}, [], [], None
+        self.finishing = self.timing = self.e.layer_marks = None
+        self.timed = []
         if self.broken is None:
             self.broken = error or RuntimeError("a Gemma 4 SM70 round failed")
         return live
@@ -985,22 +1003,38 @@ class Decoder(PrefixOwner):
         """One pipelined step: wait for the batch in flight and decide its tokens, launch the next batch at once,
         then (while it runs) deliver the decided tokens and run the next prompt chunk. A stream that ends or is
         cancelled during delivery may have one more launched row block; its results are ignored, and its slot
-        detaches after that work in stream order."""
+        detaches after that work in stream order.
+
+        A prompt's last chunk, launched to its end in the previous round (``finishing``), finishes here after this
+        round's decided tokens are delivered: reading its logits waits for that chunk, which runs behind the batch
+        just decided, so a decoding stream's token never waits for the chunk's last group as well (two groups and a
+        round). The next batch then launches with the stream that just filled. It is the batch the read in the
+        previous round would have launched: the same streams in the same order (the new stream last), the same rows
+        (its anchor is the token just delivered instead of a pending one), and the device runs the same operations in
+        the same order, so no computed value or token changes; only the host's read moves."""
         import torch
         self._check()
         done = []
         with torch.inference_mode():
             try:
+                finishing, self.finishing = self.finishing, None
                 decided = self._collect() if self.inflight else []
                 ending = {id(s) for s, chosen in decided if chosen is None or self._ends_after(s, chosen)}
                 live = [s for s in self.streams.values() if not s.done and id(s) not in ending]
-                if live:
+                if live and finishing is None:
                     self._launch(live, {id(s): chosen for s, chosen in decided if chosen is not None})
                 for s, chosen in decided:
                     if chosen is not None:
                         s.take(chosen, self._ends(s))
                     if s.done:
                         done.append(s)
+                if finishing is not None:
+                    filled = finishing[0]
+                    done += self._filled(*finishing)
+                    if not filled.done:
+                        live.append(filled)
+                    if live:
+                        self._launch(live, {})          # every decided token is delivered: none pending
                 if self.filling:
                     done += self._fill()
             except BaseException as error:
@@ -1026,10 +1060,12 @@ class Decoder(PrefixOwner):
             if stop < e.layer_count:
                 return []
             self.split = None
-            return self._filled(s, chunk, out)
+            return self._launched(s, chunk, out)
         foreground = [x for x in self.filling if not x.background]
         s = (foreground or self.filling)[0]
         prompt, n, start = s.prompt, len(s.prompt), s.pos
+        if not s.fill_started:                     # its prefill wall clock starts (Stream.stats), once a stream
+            s.fill_started, s.prefill_marks = time.perf_counter(), []
         # Load-invariant chunk boundaries at multiples of prompt_rows (a prompt's arithmetic never depends on what
         # else the server is doing): a resume between two (an exact end, a reply-start boundary or a reply end) first
         # computes up to the next, so the chunks after it and their kept boundaries are a cold prefill's.
@@ -1044,6 +1080,9 @@ class Decoder(PrefixOwner):
             return self._filled(s, (start, n, True, None, False), logits)
         self.keep_before(s, start)
         plan = self._plan(stop - start)
+        self.timing = (stop - start, [], s)
+        e.layer_marks = self.timing[1]
+        s.prefill_marks.append(self.timing[1])     # its GPU prompt time, read from these marks (Stream.prefill_chunk)
         flags |= plan[0] << STOP_SHIFT if plan[0] < e.layer_count else 0
         if sink is not None:
             # One forward per chunk, as unscored prompts: every row whose next token is a prompt token is
@@ -1057,12 +1096,22 @@ class Decoder(PrefixOwner):
         if plan[0] < e.layer_count:
             self.split = (s, (start, stop, last, sink, True), plan[1:])
             return []
-        return self._filled(s, (start, stop, last, sink, True), out)
+        return self._launched(s, (start, stop, last, sink, True), out)
+
+    def _launched(self, s, chunk, out) -> list:
+        """Chunk ``chunk`` of ``s`` was launched to its end: its marks queue for ``_absorb``; a last chunk's result
+        is read in the next round (``round``: ``finishing``), any other at once (it holds no logits to wait for)."""
+        self._timed()
+        if chunk[2]:
+            self.finishing = (s, chunk, out)
+            return []
+        return self._filled(s, chunk, out)
 
     def _filled(self, s, chunk, out) -> list:
         """A prompt chunk ``chunk`` (start, stop, last, scoring sink, computed: False for an exact repeat's kept
         logits) of ``s`` is done (``out``: its result)."""
         start, stop, last, sink, computed = chunk
+        self.note_device_free()                    # the prompt reserve's low watermark (usage())
         prompt, n = s.prompt, len(s.prompt)
         logits = out
         if sink is not None:                   # scored chunk: (scores) or, for a last chunk, (scores, last row)
@@ -1105,28 +1154,39 @@ class Decoder(PrefixOwner):
         Otherwise groups of about equal measured cost, so that a group plus a decode round stays near GAP_MS:
         a decoding stream then waits one group, not the whole chunk, for its next round. The grouping changes
         no kernel (bitwise the same chunk), so it may follow the load."""
-        e = self.e
-        L = e.layer_count
-        from .target import DECODE_ROWS
+        L = self.e.layer_count
         self._absorb()
-        if rows > DECODE_ROWS:                  # time prompt-arithmetic chunks only (short tails decode eagerly)
-            self.measuring = (rows, [])
-            e.layer_marks = self.measuring[1]
         if not self.streams:
             return [L]
         cost = [ms * rows for ms in self.layer_ms]
         return layer_groups(cost, group_target(self.GAP_MS, self.round_ms))
 
+    def _timed(self) -> None:
+        """The chunk in flight was launched to its end: its marks wait for ``_absorb`` (never waits on the GPU)
+        behind any earlier chunk's still unread ones. While streams decode, each round's wait on its decode batch
+        completes every chunk launched before that batch, so at most the last two chunks stay unread; with no stream
+        decoding, the chunks of the filling prompts until a last chunk's result read (at most the admitted prompts'
+        context over ``prompt_rows``)."""
+        self.timed.append(self.timing)
+        self.timing = self.e.layer_marks = None
+
     def _absorb(self) -> None:
-        """Per-layer per-row costs from the timed chunk once its events completed (never waits)."""
-        if self.measuring is None:
+        """Read the queued chunks whose events completed, oldest first (never waits; the rest stay queued). No
+        measurement is dropped: one that had not completed when the next chunk began would otherwise be lost, and
+        under load every chunk run whole is still running then."""
+        while self.timed and all(events[-1].query() for _, events in self.timed[0][1]):
+            self._sample(*self.timed.pop(0))
+
+    def _sample(self, rows, marks, s) -> None:
+        """One completed chunk: the stream's GPU prompt time (``Stream.prefill_chunk``) and, for a chunk of prompt
+        arithmetic (more than DECODE_ROWS rows: short tails decode eagerly at another per-row cost), the per-layer
+        per-row costs the next groups are cut by (``layer_ms``: the latest such chunk)."""
+        from .target import DECODE_ROWS
+        s.prefill_chunk(marks)
+        if rows <= DECODE_ROWS:
             return
-        rows, marks = self.measuring
-        self.measuring, self.e.layer_marks = None, None
         ms = [None] * self.e.layer_count
         for first, events in marks:
-            if not events[-1].query():
-                return
             for j in range(1, len(events)):
                 ms[first + j - 1] = events[j - 1].elapsed_time(events[j]) / rows
         if None not in ms:
@@ -1211,6 +1271,10 @@ class Decoder(PrefixOwner):
                 drawn_checks = greedy_tokens(checks.cpu(), len(drawn_tokens))
                 drawrow = {g: i for i, g in enumerate(drawn)}
             gained = drafted = 0
+            histogram = None
+            if mode == MODE_ROUND:                             # every member drafts (``_launch``)
+                self.verify_rounds_by_active[len(group)] += 1
+                histogram = self.accepted_by_active[len(group)]
             for g, s in enumerate(group):
                 if s.done or self.streams.get(s.sid) is not s:
                     continue                                    # ended/cancelled/yielded after this launch
@@ -1248,9 +1312,13 @@ class Decoder(PrefixOwner):
                     decided.append((s, None))
                     continue
                 s.counted(n)
-                if s.drafts and mode == MODE_ROUND:
+                if histogram is not None:
                     gained += len(chosen)
                     drafted += 1
+                    kept = 0                                    # leading drafts this round accepted
+                    while kept < min(len(chosen), n - 1) and chosen[kept] == inputs[kept + 1]:
+                        kept += 1
+                    histogram[kept] += 1
                 decided.append((s, chosen))
             if drafted:
                 self.tokens_per_round = 0.8 * self.tokens_per_round + 0.2 * (gained / drafted)

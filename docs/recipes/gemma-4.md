@@ -189,6 +189,13 @@ DFlash round graph per bucket (1, 2, 3, 4, 6, 8, 12, ... up to N) and prints the
 admitted request reserves full-attention KV for its prompt plus `max_tokens`; one that does not fit waits for a
 stream to finish. Every decode batch keeps the C1 arithmetic per stream (bitwise); see
 [concurrent serving](../gemma4-sm70-concurrency.md) for the memory table, numerical contract and validation.
+As on DeepSeek V4.1, each reply carries `usage.kv` (this conversation's context, the KV pool, what is reserved,
+what a request can reserve now and the largest request that fits, in tokens) and its time to first token decomposed
+(`fill_wait_s`, `prefill_wall_s`, `first_token_s`, `prefill_device_s`); `/stats` adds the pool in tokens,
+`memory_waits`, `kv.memory.device_free_min_bytes` (the lowest free GPU memory after a prompt chunk) and a `dflash`
+block with DFlash rounds and accepted drafts by batch width ([API](../api.md#statistics),
+[concurrent serving](../gemma4-sm70-concurrency.md#memory)). A prompt's last chunk is read one round later, after the
+decoding streams' tokens are delivered, so they no longer wait for its last layer group; outputs are unchanged.
 `--kv-dtype` selects the full-attention KV format (K and V alike): `bf16` keeps FP16 caches (the CLI default,
 10,752 B/token/rank), `rotorquant8-norm` stores RotorQuant Q8 (5,792 B/token: 16 instead of 8 full 262,144-token
 streams fit; the Compose default) and `rotorquant-iso64-norm4-h64` Q4 (3,232 B/token). Sliding-window rings stay

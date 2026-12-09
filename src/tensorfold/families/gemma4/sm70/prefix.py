@@ -575,6 +575,72 @@ class PrefixOwner:
         except Exception as failure:          # noqa: BLE001 - the original failure stays the served error
             print(f"[tensorfold] TP supervisor notification failed: {failure}", flush=True)
 
+    # ------------------------------------------------------------------------------------------ capacity readings
+    # The owning Decoder sets ``memory_waits`` (admissions refused for KV room) and ``device_free_min`` (None until a
+    # prompt chunk ran) in its constructor; Gemma 4 SM70 and DeepSeek-V4.1 share these readings.
+    def usage(self) -> dict:
+        """/stats' KV-memory, prefix-cache and memory-wait readings.
+
+        The ledger (``held``) is every attached slot cache plus every snapshot. Live requests (decoding or filling)
+        reserve their slot's cache at admission (prompt + max_tokens); the rest of ``held`` is the prefix cache (idle
+        kept chains, released slots' caches, snapshots), which admission evicts on demand. So a new request can
+        reserve up to ``available_tokens`` = pool - reserved. Snapshots kept on a live stream's slot are not
+        evictable (``prefixes.evict`` skips busy slots) until it finishes, so they count as reserved, not cache.
+        Token counts are ledger bytes over the per-token bytes, so they include the cache's allocation rounding.
+
+        Called from HTTP threads while the scheduler thread mutates the decoder: each shared field is read once
+        (C-level copies of ``streams``/``filling``/``kept``, one read of each ``st``/``capacity``), and the
+        derived figures are clamped, so a reading taken mid-update is momentarily inexact but never fails."""
+        return {"kv": self.kv_usage(), "prefix_cache": self.prefix_usage(),
+                # Admission attempts refused for KV room; a live stream never stops for memory (it owns its
+                # reservation), so stops stay 0.
+                "memory_waits": self.memory_waits, "memory_stops": 0}
+
+    def kv_usage(self) -> dict:
+        """usage()'s ``kv`` record alone (every finished reply's usage.kv reads it: no prefix-cache walk)."""
+        e = self.e
+        budget, per_token = e.budget, e.token_bytes
+        # A live request's context: its prompt rows computed (``pos`` stops at the prompt end) plus the reply tokens
+        # taken, as its reply's usage.kv.context_tokens (prompt + output) counts it.
+        live = [(st, s.pos + len(s.out)) for s in (*self.streams.values(), *self.filling) if (st := s.st) is not None]
+        busy = {id(st) for st, _pos in live}
+        pinned = set()
+        for _ids, st, snap, _tail in list(getattr(self, "kept", ())):
+            if id(st) in busy:
+                pinned.add(snap["sid"])
+                if (end := snap.get("prompt_end")) is not None:
+                    pinned.add(end["state"]["sid"])
+        active = sum(e.slot_bytes(cap) for st, _pos in live if (cap := st.capacity))
+        active = min(budget, active + len(pinned) * getattr(self, "snap_bytes", 0))
+        held = self.held
+        cached = max(0, held - active)
+        free = max(0, budget - held)
+        available = max(0, budget - active)
+        return {"budget_bytes": budget, "held_bytes": held, "active_bytes": active,
+                "bytes_per_token": per_token, "pool_tokens": budget // per_token,
+                "reserved_tokens": active // per_token, "context_tokens": sum(pos for _st, pos in live),
+                "prefix_cache_tokens": cached // per_token, "free_tokens": free // per_token,
+                "available_tokens": available // per_token,
+                "max_request_tokens": min(e.context_window, available // per_token),
+                "usage_ratio": round(active / budget, 6) if budget else None,
+                "free_tokens_estimate": available // per_token,
+                "memory": self.memory_reading()}
+
+    def memory_reading(self) -> dict:
+        """``kv.memory``: measured device memory (docs/api.md). Rank 0's lowest free memory after any prompt chunk
+        since startup (``note_device_free``); a lane adds its own startup measurements."""
+        return {"device_free_min_bytes": self.device_free_min}
+
+    def note_device_free(self) -> None:
+        """Rank 0's low watermark of free device memory, sampled after each prompt chunk: torch keeps its peak
+        reservation, so this is the prompt reserve the transients never touched (one host query per chunk, no
+        device synchronization; usage()). Rank 0 only: no collective returns follower data per chunk (a 1M-token
+        DeepSeek-V4.1 worst case, 2026-12-05, left rank 0 the lowest: 356.5 MiB vs 364.5 on ranks 1-7; rank 0
+        alone holds the full-row sampler and kept-point logits)."""
+        free = self.e.free_device_bytes()
+        if self.device_free_min is None or free < self.device_free_min:
+            self.device_free_min = free
+
     def prefix_usage(self) -> dict:
         return prefixes.usage(self, self.kept, snapshots=len(self.snap_ids))
 
