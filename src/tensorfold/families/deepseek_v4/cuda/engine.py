@@ -25,6 +25,8 @@ from itertools import chain
 from pathlib import Path
 from typing import Any, Callable
 
+from tensorfold.cuda.prompt_ids import vocabulary_ids
+
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
 from .schedule import RoundCosts, UnitCosts
 
@@ -217,35 +219,6 @@ def draft_blockers(s) -> tuple[str, ...]:
         (s.probabilities is not None, "probabilities"),
         (s.sampling is not None and not sampled_draftable(s.sampling), "sampling"),
     ) if blocked)
-
-
-def _vocabulary_ids(prompt, vocab: int, compact=None):
-    """``prompt`` as an int64 array when it is a nonempty list or tuple of Python ints (bools and numpy integers
-    excluded) in ``[0, vocab)``, else None. C-level passes instead of a per-token Python loop (~35 -> ~21 ms at 510K
-    tokens): an identity count of the element types, then the range of an int64 copy (values beyond int64 are out of
-    range). The copy also serves the prompt's prefix hash and message points (``Decoder.prepare_prompt``).
-
-    ``compact``: the same tokens as one ``array('i')`` (``generate``'s ``prompt_ids``: the server's encoder made the
-    list from it, so its elements are ints): only its range is checked, over its int32 view, and it is widened to
-    int64 (~2 ms instead of ~25-35 ms at 600K tokens: no pass over the list, each of which holds the GIL)."""
-    import operator
-
-    import numpy as np
-
-    if not isinstance(prompt, (list, tuple)) or not prompt:
-        return None
-    if compact is not None:
-        if type(compact) is not array.array or compact.typecode != "i" or len(compact) != len(prompt):
-            raise ValueError("prompt_ids must be the prompt's own token ids as one array('i')")
-        narrow = np.frombuffer(compact, dtype=np.int32)
-        return narrow.astype(np.int64) if int(narrow.min()) >= 0 and int(narrow.max()) < vocab else None
-    if operator.countOf(map(type, prompt), int) != len(prompt):
-        return None
-    try:
-        values = np.frombuffer(array.array("q", prompt), dtype=np.int64)
-    except OverflowError:
-        return None
-    return values if int(values.min()) >= 0 and int(values.max()) < vocab else None
 
 
 class DS41Engine:
@@ -1724,7 +1697,7 @@ class DS41Engine:
                  background: bool = False, progress=None, penalties=None, cache_prompt: bool = True,
                  probabilities=None, session: str | None = None, prompt_ids=None, **_ignored) -> dict[str, Any]:
         """``prompt_ids``: ``prompt`` as one ``array('i')`` its maker guarantees equal (the server's
-        ``PreparedRequest.prompt_ids``), validated and hashed in place of the list (``_vocabulary_ids``)."""
+        ``PreparedRequest.prompt_ids``), validated and hashed in place of the list (``vocabulary_ids``)."""
         if self.rank != 0:
             raise RuntimeError("only rank 0 generates")
         if vision is not None:
@@ -1733,7 +1706,7 @@ class DS41Engine:
                 raise ValueError("image input requires the server started with --vision")
             if type(vision) is not PreparedVision or tuple(prompt) != vision.token_ids:
                 raise ValueError("DeepSeek-V4.1 image prompts must be the vision frontend's prepared prompt")
-        values = _vocabulary_ids(prompt, self.vocab, prompt_ids)
+        values = vocabulary_ids(prompt, self.vocab, prompt_ids)
         if values is None:
             raise ValueError("DeepSeek-V4.1 needs a nonempty list of in-vocabulary prompt token IDs")
         if type(max_tokens) is not int or max_tokens < 1:
@@ -2523,7 +2496,9 @@ class Decoder(PrefixOwner):
 
     def _collect(self):
         """Wait for the batch in flight; decide each stream's token: [(stream, [token] | None)]."""
-        from .round_sampling import device_sampled, greedy_tokens
+        from tensorfold.cuda.tp_rows import greedy_tokens
+
+        from .round_sampling import device_sampled
         live, positions, compact, rows, sampled, t0, (started, done, bucket), _, tokens = self.inflight
         self.inflight = None
         done.synchronize()
@@ -2584,21 +2559,9 @@ class Decoder(PrefixOwner):
 
     @staticmethod
     def _score(s, logits, position, token):
-        """Probabilities sink: log probability of ``token`` after ``position`` (+ top)."""
-        import torch
-        sink = s.probabilities
-        lp = torch.log_softmax(logits[-1:].float(), -1)[0]
-        if sink.top:
-            values, ids = torch.topk(lp, sink.top)
-            tops, topv = ids.tolist(), values.tolist()
-        else:
-            tops, topv = [], []
-        nxt = position + 1
-        if nxt < sink.start:
-            return
-        sink.add([nxt], [token], [float(lp[token])], [tops], [topv])
-        if hasattr(sink, "origins"):
-            sink.origins([nxt], ["prompt-end" if nxt == len(s.prompt) else (0, 1)])
+        """Probabilities sink: log probability of ``token`` after ``position`` (+ top); a decode row's origin."""
+        from tensorfold.cuda.tp_rows import score_token
+        score_token(s, logits, position, token, "prompt-end" if position + 1 == len(s.prompt) else (0, 1))
 
 
 class _Vector:
@@ -2950,7 +2913,7 @@ class FixedDraftDecoder(Decoder):
         uncancelled lane exactly so; otherwise the counts commit in the next verify or an acknowledged commit."""
         from .dspark_graph import refuse_poisoned
         from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
-        from .round_sampling import greedy_tokens
+        from tensorfold.cuda.tp_rows import greedy_tokens
 
         e = self.e
         owner = e._draft_verify

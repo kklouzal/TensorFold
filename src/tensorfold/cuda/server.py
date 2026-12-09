@@ -1102,8 +1102,8 @@ class App:
                                                 **({"add_generation_prompt": False} if not add_generation_prompt else {}),
                                                 # the body's own messages (images render rewritten ones): their
                                                 # digest is the one ``remember_reply`` keys the reply by
-                                                **({"conversation": remembered} if (remember or reuse is not None)
-                                                   and not images else {}),
+                                                **({"conversation": remembered} if memory and (remember or reuse
+                                                   is not None) and not images else {}),
                                                 **images)
                 except TemplateError as exc:     # the checkpoint's template refuses the request (``raise_exception``)
                     raise RequestError(f"the chat template rejected the request: {exc}") from exc
@@ -1114,10 +1114,12 @@ class App:
                     thought_open = prompt_opens_thought(trusted_prompt_text(text))
                 return text
 
-            remember = for_generation and getattr(self.template, "remember_reply", None) is not None
+            memory = getattr(self.template, "remember_reply", None) is not None   # a reasoning-recall renderer
+            remember = for_generation and memory
             images = has_images(body["messages"])
             # a chat following its own /v1/tokenize reuses those ids (``prompt_reuse``: pure renders only)
             reuse = state = None
+            store = self._prompt_reuse
             if not images and credit is None and not capture:
                 reuse, state = PromptReuse.key(self.template, messages=body["messages"], tools=tools,
                                                thinking=thinking, kwargs=kwargs,
@@ -1149,7 +1151,7 @@ class App:
                         rollback(rendered.vision, primary, lambda: retire(rendered.vision))
                     raise
             owners = (self.tok, self.template, self.segments)
-            hit = None if reuse is None else self._prompt_reuse.get(reuse, owners)
+            hit = None if reuse is None else store.get(reuse, owners)
             if hit is not None:
                 # a compact entry's tuple is handed out as it is (immutable); the list form gets its own copy
                 prompt = hit.ids if hit.compact is not None else list(hit.ids)
@@ -1173,7 +1175,7 @@ class App:
                     raise RequestError(f"the chat template could not encode literal content: {exc}") from exc
                 # kept only when the template's state did not change while it rendered
                 if reuse is not None and prompt and self.template.render_state() == state:
-                    self._prompt_reuse.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids))
+                    store.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids))
             if remember:
                 conversation = seen
         elif isinstance(body.get("prompt"), list):       # token ids (vLLM's and OpenAI's form): served as given
@@ -1686,6 +1688,11 @@ class App:
             answer_positions = [()]
             # the family's incremental frame reader: each round reads only what the last round's answer left open
             frames = family_calls.frames() if controls else None
+            if gemma:                            # Gemma's channel split and call hiding, read a round at a time
+                from tensorfold.server.gemma_values import GemmaCallHider, GemmaThinkingReader
+                gemma_split = GemmaThinkingReader(opened=prepared.thought_open, expect_thinking=thinking,
+                                                  allow_tool_calls=bool(tools))
+                gemma_hide = GemmaCallHider()
             native_starts = tuple(t for t in (self.tok.token_to_id("<|channel>"), self.tok.token_to_id("<|think|>"))
                                   if t is not None) if gemma else ()
             grammar_state = [None]  # request-owned boundary, independent of producer/rank matcher copies
@@ -1714,7 +1721,6 @@ class App:
                 # (streaming: ``stream.text`` only grows, so stops are looked for in its new characters)
                 raw = stops.visible(raw, partial=not finished, extends=not finished) if stops.strings else raw
                 if gemma and split_reasoning:
-                    from tensorfold.server.gemma_values import split_gemma_thinking
                     boundary = grammar_state[0]
                     call_start = None
                     if (tools and boundary is not None and boundary.answer_offset is not None
@@ -1727,9 +1733,7 @@ class App:
                             skip_special_tokens=False))
                         if call_start > len(raw):
                             call_start = None  # a user stop cut precedes that intent
-                    reasoning, answer = split_gemma_thinking(raw, finished=finished,
-                        opened=prepared.thought_open, expect_thinking=thinking,
-                        allow_tool_calls=bool(tools), answer_start=call_start)
+                    reasoning, answer = gemma_split(raw, finished=finished, answer_start=call_start)
                 elif grammar_state[0] is not None:
                     from tensorfold.token_metadata import decode_presentation
                     toks = out[lazy_base[0]:] if lazy_base[0] else out
@@ -1785,9 +1789,7 @@ class App:
                 if strict is not None:
                     answer = strict.content(answer, finished=finished)
                 elif tools and gemma and prepared.grammar is None:
-                    from tensorfold.server.gemma_values import hide_gemma_calls
-
-                    answer = hide_gemma_calls(answer, finished=finished)
+                    answer = gemma_hide(answer, finished=finished)
                 elif tools and prepared.grammar is None:
                     answer = (family_calls.hide(answer, finished=finished, positions=answer_positions[0], frames=frames)
                               if controls else

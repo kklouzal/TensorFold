@@ -36,7 +36,8 @@ import time
 import numpy as np
 import torch
 
-from .round_sampling import compact_packet
+from tensorfold.cuda.tp_rows import compact_packet
+
 from .target import Step
 
 BUCKETS = tuple(range(1, 17)) + (24, 32)

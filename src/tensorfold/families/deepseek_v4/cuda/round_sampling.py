@@ -5,10 +5,8 @@ device in a decode graph round (``device_sampling``: the host rule below, bit fo
 shard); their tokens land in the same wait. Eager rounds keep the host path for them.
 
 Plain greedy streams (no sampling, grammar, penalties, probabilities or forced reply) choose from the decode graph's
-compact packet: per rank and row the shard maximum, its first column (global ID) and a NaN/+inf flag, all-gathered in
-the graph (8 x [rows, 3] FP32) and copied to pinned host memory behind it (``graphs.Shape``). The first rank holding
-the global maximum gives its first column: exactly ``argmax`` of the concatenated full row (the vocabulary shards are
-contiguous in rank order, every value is the same FP32 word), with ``sample_rows``' greedy errors.
+compact packet (``tensorfold.cuda.tp_rows``), all-gathered in the graph (8 x [rows, 3] FP32) and copied to pinned
+host memory behind it (``graphs.Shape``).
 
 Every other stream needs its full-vocabulary row (the round's eager gather after the graph): its grammar mask and
 penalties are applied when the round launches (their state already holds every decided token), then the rows'
@@ -60,34 +58,6 @@ def needs_row(s, graph: bool = True) -> bool:
     ``graph``: a decode graph round, whose keyed draw serves ``device_sampled`` streams."""
     return (not plain(s) and not (graph and device_sampled(s))
             and not (s.forced is not None and s.probabilities is None))
-
-
-def compact_packet(local: torch.Tensor, rank: int) -> torch.Tensor:
-    """This rank's [rows, 3] FP32 packet of its contiguous vocabulary shard ``local`` [rows, vocab / world]: the
-    maximum, its first column as a global ID (torch.max's documented first-maximum rule; IDs < 2**24 are exact
-    in FP32) and a NaN/+inf flag."""
-    values, index = local.max(dim=-1)
-    bad = (torch.isnan(local) | torch.isposinf(local)).any(dim=-1)
-    return torch.stack([values, (index + rank * local.shape[1]).float(), bad.float()], -1).contiguous()
-
-
-def greedy_tokens(host: torch.Tensor, n: int):
-    """The compact packet [world, bucket, 3] (pinned, landed) -> per real row (token, error or None)."""
-    best = host.numpy()[:, :n]
-    choice = best[:, :, 0].argmax(axis=0)                  # first (lowest) rank among equal maxima
-    rows = np.arange(n)
-    tokens = best[choice, rows, 1].astype(np.int64)
-    maxima = best[choice, rows, 0]
-    bad = best[:, :, 2].any(axis=0)
-    out = []
-    for r in range(n):
-        if bad[r]:
-            out.append((None, ValueError("sampling scores contain NaN or positive infinity")))
-        elif not np.isfinite(maxima[r]):
-            out.append((None, ValueError("a complete vocabulary row needs at least one finite score")))
-        else:
-            out.append((int(tokens[r]), None))
-    return out
 
 
 class _Nucleus:

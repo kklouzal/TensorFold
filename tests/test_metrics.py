@@ -90,8 +90,8 @@ def test_histogram_buckets_are_cumulative_and_a_missing_first_token_is_not_count
 
 
 def test_a_concurrent_queue_is_waiting_and_its_cache_is_its_own_pool():
-    stream = SimpleNamespace(context=list(range(25)), prompt=list(range(20)))
-    filling = SimpleNamespace(context=[], prompt=list(range(10)))
+    stream = SimpleNamespace(out=list(range(5)), prompt=list(range(20)))
+    filling = SimpleNamespace(out=[], prompt=list(range(10)))
     decoder = SimpleNamespace(streams={1: stream}, filling=[filling], live=lambda: 2, context=100)
 
     class Queue:
@@ -195,8 +195,8 @@ def test_the_vllm_mirror_names_carry_the_same_readings():
         assert sample(body, f"{metrics.PREFIX}{native}") == sample(body, f"{metrics.PREFIX}{mirror}")
     # vLLM's KV usage is a memory reading: absent where no engine reports one, never a per-stream token ratio
     assert f"{metrics.PREFIX}kv_cache_usage_perc" not in body
-    stream = SimpleNamespace(context=list(range(40)))
-    filling = SimpleNamespace(context=[], prompt=[])
+    stream = SimpleNamespace(out=list(range(10)), prompt=list(range(30)))
+    filling = SimpleNamespace(out=[], prompt=[])
     decoder = SimpleNamespace(live=lambda: 2, streams={1: stream}, filling=[filling], context=80)
     app = SimpleNamespace(engine=SimpleNamespace(
         scheduler=SimpleNamespace(decoder=decoder, waiting=SimpleNamespace(qsize=lambda: 2), held=None),

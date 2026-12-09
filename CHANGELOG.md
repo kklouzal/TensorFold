@@ -5,6 +5,24 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 streamed replies split reasoning from the answer, and hide calls, in time proportional to the new
+  text.** A round whose new text holds no `<` after a settled read appends it (as DeepSeek V4.1 reads its calls);
+  other rounds read the whole reply as before. Every round's reasoning, content and calls are identical
+  (checked against the whole-text split over 10,000 generated token-by-token streams). For a synthetic
+  20,000-token reply with code and quotes (CPU), the HTTP thread spends 0.6 s instead of 34 s with thinking on,
+  and 0.8 s instead of 51 s with thinking off.
+- **Gemma 4 on eight V100s ports DeepSeek V4.1's serving fixes; prompts, prefix keys and replies are unchanged.**
+  A chat that follows its own `/v1/tokenize` reuses the counted ids: this now holds for every Jinja chat template
+  that reads neither the clock nor Jinja's randomness, not only DeepSeek V4.1's encoder. The reuse key now keeps
+  dictionary key order, because a template can render the same content differently in another order. Gemma prompts
+  are validated and hashed on the HTTP thread, as one compact array and tuple, so admission computes neither. Kept
+  prefix states hold compact ids instead of lists. Thinking-budget and required-call continuations no longer keep
+  prefix states of their own (`cache_prompt`). The per-stream `/stats` `load.stream_tokens` and `/metrics`
+  `kv_cache_usage_ratio` count prompt plus reply again on DeepSeek V4.1 (they counted only the reply).
+- **Gemma 4 chat prompts render in time linear in the message count.** Google's 4d7ae498 template and both Harness
+  derivatives scanned from every message to the end of the conversation; for these exact files the scans now stop at
+  their first match. The prompt text is identical (checked over a generated corpus). A 661-message tool session
+  renders in 0.12 s instead of 0.93 s on the HTTP thread (CPU, server render), 201 messages in 35 ms instead of 106 ms.
 - **DeepSeek V4.1 drafts through 12 concurrent requests.** The DSpark depth table is now `5,4,4,3,3,3,3,3,2,2,3,3`
   (was `5,3,3,3,2,3,3,3`, ordinary from 9 requests). In steady concurrent decode, drafting at 9-12 requests ran
   8-29% faster than decoding ordinarily. From 13 requests rounds still decode ordinarily. The table was deployed
@@ -61,9 +79,10 @@ GitHub has the full notes and the measurements behind them.
   failure after the reply was made is an `error`, shutdown drain-deadline aborts are no longer client
   disconnections, a request cancelled while its prompt filled no longer adds the host's uptime to decode time, and
   prefix-cache lookups and tier hits count once per admitted request.
-- **CUDA request errors:** `max_tokens`/`max_completion_tokens` must be at least 1 (0 was the server default,
-  negatives were 1), JSON nested past 10,000 levels is HTTP 400 on every route, and a failure of the server's own
-  while preparing or counting a prompt is HTTP 500 (`server_error`) instead of 400.
+- **CUDA request errors:** JSON nested past 10,000 levels is HTTP 400 on every route, and a failure of the server's
+  own while preparing or counting a prompt is HTTP 500 (`server_error`) instead of 400. `max_tokens` and
+  `max_completion_tokens` keep their contract: absent, `null` or 0 means the server default (`--max-tokens`), and a
+  negative value is 1.
 
 - **DeepSeek V4.1 builds its native extensions about 4x faster on a first start.** The six extensions its startup
   builds in parallel took 57 s instead of 224 s on 16 CPUs (one after another: 175 s instead of 715 s). The lane's

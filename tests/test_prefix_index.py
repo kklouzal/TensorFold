@@ -603,15 +603,16 @@ def test_ds41_prepare_prompt_builds_the_hash_and_message_points_the_admission_wo
     points, rerendered = message_points(names.get), rerendered_header(names.get)
     rng = random.Random(3)
     prompt = [rng.choice((3, 4, 6, 7, 8, 9, 10, 11, 12, 13)) for _ in range(5000)] + [6, 7]
-    owner = SimpleNamespace(points=points, rerendered=rerendered)
+    owner = object.__new__(ds41.PrefixOwner)         # only the two immutable fields prepare_prompt reads
+    owner.points, owner.rerendered = points, rerendered
     for values in (None, np.asarray(prompt, dtype=np.int64)):
         s = SimpleNamespace(prompt=list(prompt), vision=None)
-        ds41.PrefixOwner.prepare_prompt(owner, s, values)
+        owner.prepare_prompt(s, values)
         assert s.message_points == points(prompt) and s.prompt_hash.tokens is s.prompt
         assert s.header_point == rerendered(prompt) == len(prompt) - 1
         assert s.prompt_hash.chain == prefix_index.PromptHash(prompt).chain
     image = SimpleNamespace(prompt=list(prompt), vision=object())   # re-keyed at admission: nothing prepared
-    ds41.PrefixOwner.prepare_prompt(owner, image, None)
+    owner.prepare_prompt(image, None)
     assert not hasattr(image, "prompt_hash") and not hasattr(image, "message_points")
 
 

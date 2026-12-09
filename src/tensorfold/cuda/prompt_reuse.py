@@ -2,8 +2,9 @@
 then send it ~250 ms later) reuses the token ids instead of rendering and encoding the conversation again.
 
 Only templates whose render is a pure function of its arguments plus a state token they report take part
-(``render_state``: DeepSeek-V4.1's encoder and its ``ReasoningMemory`` generation); the key digests every argument of
-that render. Requests with images, host payload credits or canonical capture never take part."""
+(``render_state``: DeepSeek-V4.1's encoder and its ``ReasoningMemory`` generation; a Jinja template that reads neither
+the clock nor Jinja's randomness, ``ChatTemplate``); the key digests every argument of that render. Requests with
+images, host payload credits or canonical capture never take part."""
 
 from __future__ import annotations
 
@@ -44,9 +45,11 @@ class PromptReuse:
         if state is None:
             return None, None
         try:
-            # ensure_ascii: exact for any parsed JSON string (lone surrogates included); 1, 1.0 and true stay distinct
+            # ensure_ascii: exact for any parsed JSON string (lone surrogates included); 1, 1.0 and true stay distinct.
+            # Keys in their given order: a render may iterate a mapping in order (a tool's properties through
+            # ``tojson``), so the same content in another key order is another render.
             text = json.dumps([messages, tools, bool(thinking), kwargs, add_generation_prompt, max_render_bytes,
-                               repr(state)], sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+                               repr(state)], ensure_ascii=True, separators=(",", ":"))
         except (TypeError, ValueError):
             return None, None       # not plain JSON: render it, never reuse it
         return hashlib.sha256(text.encode("ascii")).digest(), state

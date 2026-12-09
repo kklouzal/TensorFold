@@ -194,7 +194,7 @@ def test_draft_rows_draw_each_keyed_lane_at_its_positions():
 
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
-    from tensorfold.families.deepseek_v4.cuda.round_sampling import compact_packet
+    from tensorfold.cuda.tp_rows import compact_packet
 
     g = torch.Generator(device="cuda").manual_seed(13)
     bucket, width, vocab = 3, 4, 8 * 2020

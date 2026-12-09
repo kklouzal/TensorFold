@@ -29,6 +29,47 @@ class CompiledTemplate:
     sha256: str
 
 
+# Google's Gemma 4 template (google/gemma-4-26B-A4B-it@4d7ae498) and its two Harness derivatives scan from every
+# message to the end of the conversation for the next non-tool role, and from every tool-calling message to the end
+# for its results: O(messages^2) per render. Each scan's remaining iterations are empty once its flag is set, so for
+# these exact sources the scans stop there (`break`; the environment enables loopcontrols): the same text in
+# O(messages). Keyed by the bytes the proof covers (tests/test_gemma4_chat_template_linear.py); provenance still
+# names the source as given.
+_SCAN_STOPS = (("{%- set ns_tool_scan.stopped = true -%}", "{%- set ns_tool_scan.stopped = true -%}{%- break -%}"),
+               ("{%- set next_nt.found = true -%}", "{%- set next_nt.found = true -%}{%- break -%}"))
+LINEAR_SCAN_SOURCES = frozenset({
+    "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",  # gemma4-chat-template-google-4d7ae498
+    "c59098e2887e6739a3a64aa74fd2dd5e2e98ab3fbf27937a34e0421f2f4fed33",  # gemma4-chat-template-harness-20261119
+    "c9bfe97c9d9e90beef33adfeaea4b38ec7e6b0410c3427cca6f82874fe950539",  # gemma4-chat-template-harness-20261119-t4
+})
+
+
+# What a Jinja render can read besides its arguments: the clock and Jinja's own randomness. A template using none of
+# them renders a pure function of its arguments (``render_state``).
+_IMPURE_NAMES = frozenset(("strftime_now", "lipsum"))
+_IMPURE_FILTERS = frozenset(("random",))
+
+
+def _pure(env, text: str) -> bool:
+    """No name load of those globals (even one a template rebinds: conservative) and no use of those filters."""
+    from jinja2 import nodes
+
+    tree = env.parse(text)
+    return not (any(node.name in _IMPURE_NAMES for node in tree.find_all(nodes.Name))
+                or any(node.name in _IMPURE_FILTERS for node in tree.find_all(nodes.Filter)))
+
+
+def compiled_source(source: TemplateSource) -> str:
+    """The Jinja text compiled for ``source``: its own text, with the proven scan stops for the sources above."""
+    text = source.source
+    if source.sha256 in LINEAR_SCAN_SOURCES:
+        for old, new in _SCAN_STOPS:
+            if text.count(old) != 1:
+                raise AssertionError(f"chat template {source.sha256}: scan marker {old!r} is not unique")
+            text = text.replace(old, new)
+    return text
+
+
 class ChatTemplate:
     """The model's own Jinja chat template, rendered the way Hugging Face's apply_chat_template does."""
 
@@ -53,18 +94,20 @@ class ChatTemplate:
         env.globals["raise_exception"] = raise_exception
         env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
         env = origin_environment(env)
-        compiled, routes = {}, []
+        compiled, routes, pure = {}, [], True
         probe_tools = [{"type": "function", "function": {"name": "tf_template_probe",
                         "parameters": {"type": "object", "properties": {}}}}]
         for route, source in enumerate(sources):
             if source not in compiled:
-                template = env.from_string(source.source)
-                compiled[source] = template, effort_levels(source.source), source.sha256
+                text = compiled_source(source)
+                pure = pure and _pure(env, text)
+                compiled[source] = env.from_string(text), effort_levels(source.source), source.sha256
             template, efforts, fingerprint = compiled[source]
             late = late_system_role(lambda messages, template=template, tools=probe_tools if route else None:
                 template.render(**self.specials, messages=messages, tools=tools, add_generation_prompt=False))
             routes.append(CompiledTemplate(source, template, efforts, late, fingerprint))
         self._routes = tuple(routes)
+        self._render_state = tuple(route.sha256 for route in self._routes) if pure else None
         active = self._routes[0]
         self.template, self.efforts, self.late_system = active.template, active.efforts, active.late_system
         override = tokenizer_override()
@@ -75,6 +118,12 @@ class ChatTemplate:
     def selected(self, *, tools=False):
         """The captured compilation used by this request route; no metadata I/O or compilation."""
         return self._routes[int(bool(tools))]
+
+    def render_state(self):
+        """What ``render`` reads besides its arguments (``cuda.prompt_reuse``): nothing when no route reads the clock
+        (``strftime_now``) or Jinja's randomness (``lipsum``, ``random``): the routes' fingerprints; else None (a
+        render that is not a pure function of its arguments is never reused)."""
+        return self._render_state
 
     def provenance(self, *, tools=False):
         active = self.selected(tools=tools)
@@ -115,13 +164,16 @@ class ChatTemplate:
 
             raise TemplateError(str(exc)) from exc
 
-    def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None):
-        """Count and generate from the same provenance-aware token sequence."""
+    def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None, compact=False):
+        """Count and generate from the same provenance-aware token sequence: a list, or (``compact``) one
+        ``array('i')`` of the same ids."""
         options = {}
         if ids_credit is not None:
             options["ids_credit"] = ids_credit
         if cache_credit is not None:
             options["cache_credit"] = cache_credit
+        if compact:
+            options["compact"] = True
         return self.literals.encode(tokenizer, text, segments=segments, **options)
 
 

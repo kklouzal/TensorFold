@@ -40,7 +40,7 @@ def chain_slots(o):
 
 
 def slot_of(o, prompt):
-    return next(k[1] for k in o.kept if k[0] == list(prompt[:len(k[0])]) and len(k[0]) > 1000)
+    return next(k[1] for k in o.kept if list(k[0]) == list(prompt[:len(k[0])]) and len(k[0]) > 1000)   # compact ids
 
 
 CHAIN = 2048 * TOKEN + 2 * SNAP          # a 1,600-token chain: its slot and two snapshots

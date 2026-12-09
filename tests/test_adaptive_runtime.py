@@ -18,7 +18,7 @@ from tensorfold.server.errors import RequestError
 def app_for():
     controller = AdaptiveController(slots=40, row_budget=32, proposal_limit=3, prefill_tokens=512)
     shared = SimpleNamespace(pos=128)
-    active = SimpleNamespace(st=shared, waiting=False)
+    active = SimpleNamespace(st=shared, waiting=False, prompt=(), out=[])
     decoder = SimpleNamespace(controller=controller, streams={4: active}, filling=[],
                               kept=[([1], shared, {}, None), ([1, 2], shared, {}, None)])
     scheduler = SimpleNamespace(decoder=decoder, waiting=queue.Queue(), held=None, max_streams=40)
