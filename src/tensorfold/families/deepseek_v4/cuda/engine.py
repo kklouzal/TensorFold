@@ -65,7 +65,6 @@ if len(set(_OPS)) != len(_OPS):
     raise ImportError("DeepSeek-V4.1 control operation codes must be distinct")
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
-SCORE_TOP = 20
 SCORE_ROWS = 2048          # rows per scored chunk (private teacher-forced score; bounds its temporaries)
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
@@ -722,7 +721,7 @@ class DS41Engine:
         self.prompt_rows = MAX_TOKENS
         self.part = None                    # a paused prompt forward (state, logits rows, slots), same on all ranks
         self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
-        from .device_sampling import DeviceSampler
+        from tensorfold.cuda.device_sampling import DeviceSampler
         from .graphs import DecodeGraphs, SlotPages
         self.sampler = DeviceSampler(self.comm, rank=rank, world=tp, shard=self.vocab // tp, device=device)
         # rank 0: keyed draws of full gathered rows (grammar-masked verification rows)
@@ -1184,35 +1183,20 @@ class DS41Engine:
 
     def _score_rows(self, local, targets):
         """Per row: (target log probability, top log probabilities, top ids) merged across the vocabulary shards
-        (each rank sends its log-sum-exp, target logit and top entries; the Gemma 4 SM70 provider's packet).
-        Scored SCORE_ROWS rows at a time (every rank alike: one packet gather per chunk): the per-row results are
-        the same, and the log-sum-exp / top-k temporaries of an 8,192-row prompt step stay ~1/4 of the logits'
-        size instead of their full size (the worst case's largest prompt transient)."""
-        if local.shape[0] > SCORE_ROWS:
-            scores = ([], [], [])
-            for start in range(0, local.shape[0], SCORE_ROWS):
-                part = self._score_rows(local[start:start + SCORE_ROWS], targets[start:start + SCORE_ROWS])
-                for acc, got in zip(scores, part):
-                    acc.extend(got)
-            return scores
-        import torch
-        rows, shard = local.shape
-        base = self.rank * shard
-        lse = torch.logsumexp(local, -1)
-        t = torch.tensor(targets, dtype=torch.int64, device=local.device) - base
-        inside = (t >= 0) & (t < shard)
-        tl = torch.where(inside, local.gather(1, t.clamp(0, shard - 1)[:, None])[:, 0],
-                         torch.full_like(lse, float("-inf")))
-        tv, ti = torch.topk(local, SCORE_TOP, -1)
-        packet = torch.cat([lse[:, None], tl[:, None], tv, (ti + base).float()], 1).contiguous()
-        recv = torch.empty((self.world,) + tuple(packet.shape), dtype=torch.float32, device=local.device)
-        self.comm.all_gather(packet, recv)
-        glse = torch.logsumexp(recv[:, :, 0], 0)
-        target = recv[:, :, 1].max(0).values - glse
-        values = recv[:, :, 2:2 + SCORE_TOP].permute(1, 0, 2).reshape(rows, -1)
-        index = recv[:, :, 2 + SCORE_TOP:].permute(1, 0, 2).reshape(rows, -1)
-        top, order = torch.topk(values, SCORE_TOP, -1)
-        return target.tolist(), (top - glse[:, None]).tolist(), index.gather(1, order).long().tolist()
+        (``tp_rows.score_rows``, the packet the Gemma 4 SM70 provider shares). Scored SCORE_ROWS rows at a time
+        (every rank alike: one packet gather per chunk): the per-row results are the same, and the log-sum-exp /
+        top-k temporaries of an 8,192-row prompt step stay ~1/4 of the logits' size instead of their full size (the
+        worst case's largest prompt transient)."""
+        from tensorfold.cuda.tp_rows import score_rows
+        if local.shape[0] <= SCORE_ROWS:
+            return score_rows(self.comm, self.rank, self.world, local, targets)
+        scores = ([], [], [])
+        for start in range(0, local.shape[0], SCORE_ROWS):
+            part = score_rows(self.comm, self.rank, self.world, local[start:start + SCORE_ROWS],
+                              targets[start:start + SCORE_ROWS])
+            for acc, got in zip(scores, part):
+                acc.extend(got)
+        return scores
 
     def _run(self, op, a, b, c, d, ids):
         verifier = getattr(self, "_draft_verify", None)
@@ -1232,7 +1216,7 @@ class DS41Engine:
                     raise ValueError("invalid DeepSeek DSpark tap frame")
                 return self._step(entries, tokens, rows, d & ~F_DRAFT_TAPS, ids[-1])
             if d & F_SAMPLE:
-                from .device_sampling import WORDS
+                from tensorfold.cuda.device_sampling import WORDS
 
                 if len(ids) != n + b + c + WORDS * a:
                     raise ValueError("invalid DeepSeek sampled decode frame")
@@ -1276,7 +1260,7 @@ class DS41Engine:
         ``device_sampling`` words follow the entries in lane order (verification only; disjoint from c). A verify
         after a pending vector ends with that vector's (slot, count) commits in its frame order. Device-decision
         frames carry c end tokens and, for OP_DRAFT_VERIFY_AHEAD, d = the rows' furthest end (``ahead_shape``)."""
-        from .device_sampling import WORDS
+        from tensorfold.cuda.device_sampling import WORDS
 
         verifier = getattr(self, "_draft_verify", None)
         width = 3 if op == OP_DRAFT_VERIFY_BATCH else 2
@@ -1311,7 +1295,7 @@ class DS41Engine:
         verifier, width = self._check_draft_vector(op, sequence, count, c, d, ids)
         rows = tuple(tuple(ids[i:i + width]) for i in range(0, count * width, width))
         if op == OP_DRAFT_VERIFY_BATCH:
-            from .device_sampling import WORDS, lane_noise
+            from tensorfold.cuda.device_sampling import WORDS, lane_noise
 
             end = count * width + WORDS * d.bit_count()
             words, tail = ids[count * width:end], ids[end:]
@@ -1362,7 +1346,7 @@ class DS41Engine:
         """Every rank: the keyed draw of each row of the ``lanes`` bitmask's lanes (row j of a lane at position
         p samples p + 1 + j, the serial decoder's key; p as staged on the device, a run-ahead lane's included), from
         the vector's local logits and gathered packet."""
-        from .device_sampling import WORDS, Policy, lane_rows, nucleus_cut, policy_values
+        from tensorfold.cuda.device_sampling import WORDS, Policy, lane_rows, nucleus_cut, policy_values
 
         shape = verifier.pending_shape
         width = shape.rows
@@ -1627,7 +1611,7 @@ class DS41Engine:
         collectives)."""
         import torch
         from tensorfold.engine.exact_sampling import Sampling
-        from .device_sampling import Policy, policy_values, row_words
+        from tensorfold.cuda.device_sampling import Policy, policy_values, row_words
 
         for shape in self._draft_verify.shapes:
             shape.warm_eager()
@@ -2457,7 +2441,7 @@ class Decoder(PrefixOwner):
     @staticmethod
     def _sample_words(live):
         """Every row's device_sampling words when a row draws on the device, else None (no sampler work)."""
-        from .device_sampling import row_words
+        from tensorfold.cuda.device_sampling import row_words
         from .round_sampling import device_sampled
 
         chosen = [s.sampling if device_sampled(s) else None for s in live]
@@ -2848,7 +2832,7 @@ class FixedDraftDecoder(Decoder):
         return self._continue(vector)
 
     def _launch_vector(self, live, entries):
-        from .device_sampling import eligible, row_words
+        from tensorfold.cuda.device_sampling import eligible, row_words
         from .dspark_serving import sampled_draftable
         from .round_sampling import unmasked
 

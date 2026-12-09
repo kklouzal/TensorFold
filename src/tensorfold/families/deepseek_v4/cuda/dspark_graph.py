@@ -355,7 +355,7 @@ class SpecShape:
         """Startup, after ``capture``: compile the eager Triton work between this shape's replays (``accept``
         with and without keyed lanes, any end-token count; ``device_sampling.lane_rows`` at every keyed lane count)
         on scratch copies of its buffers, so no serving round compiles."""
-        from .device_sampling import lane_rows
+        from tensorfold.cuda.device_sampling import lane_rows
 
         if self._outs is None or not on_triton_device(self._staged):
             return

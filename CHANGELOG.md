@@ -18,6 +18,14 @@ GitHub has the full notes and the measurements behind them.
   vision, no serving or position profiles (other modes refuse the flag at startup). The shared image code now lets every
   rank read the tier's table (Flash Next's ranks each hold it); Gemma 4 and DeepSeek V4.1 images are unchanged.
   Tested on CPU only: the V100 restart and its persist and restore times are not measured yet.
+- **Gemma 4 on eight V100s samples decode rows on the GPUs.** Sampled requests without grammar, penalties or log
+  probabilities, including the model's default top-k 64 / top-p 0.95, no longer sample on the CPU after each round:
+  each GPU works on its vocabulary slice and only small candidate packets are exchanged (plain serial rounds of up to
+  16 rows, which already gather complete rows inside their graph, draw on the first GPU). DeepSeek V4.1's device
+  sampler is now shared and also handles top-k up to 128 with the host sampler's exact rules. A seed gives the same
+  reply as before except at a near tie where the GPU's last-bit log/exp differs from the CPU's (DeepSeek V4.1's
+  existing contract). Speed on the V100s is not measured yet; top-k above 128, grammar and penalties (including
+  `logit_bias`) keep the CPU sampler.
 - **Gemma 4 on eight V100s keeps its retained conversations across a graceful restart with `--kv-persist-dir DIR`
   (`--kv-persist-max-bytes` bounds it), as DeepSeek V4.1 does.** At shutdown every kept chain is spilled into the host
   tier and each GPU's tier (full-attention rows, ring snapshots, DFlash drafter state, exact-end logits, reply ends) is

@@ -6,7 +6,7 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("CUDA required", allow_module_level=True)
 
-from tensorfold.families.deepseek_v4.cuda import device_sampling as ds
+from tensorfold.cuda import device_sampling as ds
 from tensorfold.families.deepseek_v4.cuda.dspark_markov import ShardedMarkov
 
 C1, C2, M1, M2 = (ds._signed(c) for c in (0x9E3779B97F4A7C15, 0xD1B54A32D192ED03, 0xBF58476D1CE4E5B9,

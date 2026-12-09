@@ -1,24 +1,42 @@
-"""Keyed top-k-off nucleus/min-p draws of decode rows on the device, under the host sampler's rule.
+"""Keyed draws of decode rows on the device, each rank on its vocabulary shard, under the host sampler's rules.
 
-``round_sampling._Nucleus`` + ``tensorfold.cuda.sampling._support``/``_draw_support`` choose a positive-temperature
-token from the full gathered row: FP64 scores centered on the row maximum and multiplied by the row's FP64 inverse
-temperature, fixed-point masses ``floor(exp(scaled) * 2**40)``, the nucleus as the shortest (score desc, id asc)
-prefix whose exact integer mass reaches ``ceil(top_p * total)``, the min-p prefix ``scaled >= ln(min_p)``, and the
-keyed Gumbel argmax ``scaled - log(-log(uniform(seed, position, id)))`` over that support.
+Two families of positive-temperature policy (shared by DeepSeek V4.1 and Gemma 4 on V100s):
 
-Here every rank keeps its contiguous vocabulary shard. The boundary of the nucleus is found by an exact radix
-select over the monotone FP32 score key (four 8-bit passes, each an all-gathered integer mass histogram summed in
-rank order, so every rank takes identical decisions), then the boundary's equal-score ties are taken in global ID
+top_k off (``DeviceSampler.sample``): ``tensorfold.cuda.sampling.nucleus_rows`` (``_support``/``_draw_support``)
+chooses a token from the full gathered row: FP64 scores centered on the row maximum and multiplied by the row's FP64
+inverse temperature (CUDA's ``tensor / scalar``), fixed-point masses ``floor(exp(scaled) * 2**40)``, the nucleus as
+the shortest (score desc, id asc) prefix whose exact integer mass reaches ``ceil(top_p * total)``, the min-p prefix
+``scaled >= ln(min_p)``, and the keyed Gumbel argmax ``scaled - log(-log(uniform(seed, position, id)))`` over that
+support. Here every rank keeps its contiguous vocabulary shard. The boundary of the nucleus is found by an exact
+radix select over the monotone FP32 score key (four 8-bit passes, each an all-gathered integer mass histogram summed
+in rank order, so every rank takes identical decisions), then the boundary's equal-score ties are taken in global ID
 order. Triton kernels recompute each element's scaled score, mass and key in registers (no row-sized storage);
-integer atomics keep every histogram deterministic. Integer masses and the exact limb product for ``top_p * total`` keep the support identical to the host's.
-The draw is the same keyed Gumbel per (seed, position, global ID); each rank sends its best (score, key, id) and the
-first lexicographic maximum wins: the host's first maximum in support order. Scores, masses and support are
-bit-identical to the host's; the Gumbel log runs on the device's FP64 log instead of the host libm, a last-ulp
-difference that can only reorder two noisy scores equal to within one ulp.
+integer atomics keep every histogram deterministic. Integer masses and the exact limb product for ``top_p * total``
+keep the support identical to the host's. The draw is the same keyed Gumbel per (seed, position, global ID); each
+rank sends its best (score, key, id) and the first lexicographic maximum wins: the host's first maximum in support
+order. When no row has a nucleus cut (top_p 1.0: every support term ``num == 0`` holds) the radix select decides
+nothing, so the draw runs alone.
 
-No host synchronization: the result stays on the device (a run-ahead decode round reads it). Rows whose inverse
-temperature word is zero are not sampled (their token comes from the greedy packet). When no row has a nucleus cut
-(top_p 1.0: every support term ``num == 0`` holds) the radix select decides nothing, so the draw runs alone.
+top_k on, 1 <= min(top_k, vocab) <= ``KMAX`` (``DeviceSampler.top_k``): ``tensorfold.engine.exact_sampling.
+choose_rows`` over the complete row (``sample_rows``' candidates with exact tie repair): the top_k scores in (score
+desc, id asc) order, FP64 ``(score - first) / max(temperature, 1e-6)`` (a true division), and with 0 < top_p < 1
+the prefix of ``count(cumsum(p) < top_p) + 1`` terms, ``p = exp(scaled) / sum(exp(scaled))`` in NumPy's order (the
+sum is NumPy's pairwise float64 add.reduce, which for at most 128 terms is one block of eight sequential
+accumulators; the cumulative sum is sequential), then the min-p prefix ``scaled >= 0 + ln(min_p)`` and the same keyed
+Gumbel argmax. Here each rank keys its shard's scores as distinct int64 ``(monotone FP32 score, ~id)``, so a top-k
+over keys is the exact (score desc, id asc) order including ties; every rank's top min(k, shard) keys are
+all-gathered and the global top k is taken from them (a global top-k element is in its rank's top k). One program
+per row then replays the host arithmetic on those k candidates, term by term in the host's order.
+
+Equality with the host: supports, scaled scores and fixed-point masses are bit-identical. Two transcendental
+results come from the device's FP64 libdevice instead of the host's NumPy/libm: the Gumbel ``log`` (both families: a
+last-ulp difference can only reorder two noisy scores equal to within one ulp) and, for top_k rows with a top_p cut,
+the ``exp`` of the normalized weights (a last-ulp difference can only move the cut when a cumulative weight is within
+a few ulps of top_p). Under the Triton CPU interpreter both are NumPy's, and the device draw equals the host draw
+token for token.
+
+No host synchronization: the result stays on the device. Rows whose inverse temperature word is zero are not sampled
+by ``sample`` (their token comes from the greedy packet).
 """
 
 from __future__ import annotations
@@ -30,8 +48,7 @@ from typing import NamedTuple
 import torch
 
 from tensorfold.cuda.sampling import MASS
-
-from .kernels.triton_utils import jit, tl, tldevice, triton
+from tensorfold.cuda.triton_launch import jit, tl, tldevice, triton
 
 if MASS != 1099511627776.0:          # _element's fixed-point scale is the host sampler's
     raise ImportError("device sampling assumes the host sampler's 2**40 fixed-point mass")
@@ -74,7 +91,7 @@ def row_words(sampling) -> list[int]:
         return [0] * WORDS
     if not eligible(sampling):
         raise ValueError("device sampling needs positive temperature, top_k off and an exact top_p")
-    inverse = 1.0 / max(float(sampling.temperature), 1e-6)      # round_sampling._Nucleus's reciprocal
+    inverse = 1.0 / max(float(sampling.temperature), 1e-6)      # CUDA's division by a Python scalar
     if 0.0 < sampling.top_p < 1.0:
         num, den = float(sampling.top_p).as_integer_ratio()
         shift = den.bit_length() - 1
@@ -110,6 +127,46 @@ def lane_noise(words) -> tuple[int, int]:
     return pair(0), pair(2)
 
 
+KMAX = 128                  # widest device top_k: NumPy sums at most 128 weights as one 8-accumulator block
+TOP_K_WORDS = 9             # int32 words per top-k row: seed (2), temperature bits (2), top_p bits (2), min_log
+                            # bits (2), min(top_k, vocab) (1)
+
+
+def top_k_eligible(sampling, vocab: int) -> bool:
+    """A policy the device top-k draw serves: positive finite temperature, 1 <= min(top_k, vocab) <= KMAX, finite
+    top_p and min_p (the server's ranges)."""
+    return (sampling is not None and math.isfinite(sampling.temperature) and sampling.temperature > 0
+            and 0 < min(sampling.top_k, vocab) <= KMAX and math.isfinite(sampling.top_p)
+            and math.isfinite(sampling.min_p))
+
+
+def top_k_words(sampling, vocab: int) -> list[int]:
+    """The row's TOP_K_WORDS int32 control words (``top_k_eligible`` policies only)."""
+    if not top_k_eligible(sampling, vocab):
+        raise ValueError("device top-k sampling needs positive temperature and 1 <= min(top_k, vocab) <= KMAX")
+    temperature = max(float(sampling.temperature), 1e-6)       # choose_rows' divisor
+    return [*_split(int(sampling.seed)), *_split(_bits(temperature)), *_split(_bits(float(sampling.top_p))),
+            *_split(_bits(sampling.min_log)), min(int(sampling.top_k), vocab)]
+
+
+def top_k_values(words, rows: int) -> list[int]:
+    """Host words [rows * TOP_K_WORDS] -> the device top-k policy's rows * 5 int64 values, row-major: seed,
+    temperature FP64 bits, top_p FP64 bits, min_log FP64 bits, k."""
+    if len(words) != rows * TOP_K_WORDS:
+        raise ValueError("device top-k sampling needs TOP_K_WORDS control words per row")
+    pair = lambda i: (words[i] & 0xFFFFFFFF) | (words[i + 1] << 32)
+    values = [v for r in range(0, rows * TOP_K_WORDS, TOP_K_WORDS)
+              for v in (pair(r), pair(r + 2), pair(r + 4), pair(r + 6), words[r + 8])]
+    if not all(1 <= k <= KMAX for k in values[4::5]):
+        raise ValueError("device top-k sampling needs 1 <= k <= KMAX")
+    return values
+
+
+class TopK(NamedTuple):
+    rows: torch.Tensor          # device int64 [rows, 5] (``top_k_values``)
+    width: int                  # the widest row's k
+
+
 BLOCK = 1024
 
 
@@ -120,6 +177,15 @@ def _mix64(x):
     x = x ^ (x >> 27)
     x = x * 0x94D049BB133111EB
     return x ^ (x >> 31)
+
+
+@jit
+def _uniform(seed, position, ids):
+    """``exact_sampling.uniform``: the open-interval FP64 key of (seed, position, global token IDs as uint64)."""
+    x = _mix64(seed.to(tl.uint64, bitcast=True) + 0x9E3779B97F4A7C15)
+    x = _mix64(x ^ (position.to(tl.uint64, bitcast=True) * 0xD1B54A32D192ED03))
+    x = _mix64(x ^ ids)
+    return (x >> 12).to(tl.float64) * (2.0 ** -52) + (2.0 ** -53)
 
 
 @jit
@@ -242,12 +308,7 @@ def _draw(local, top, policy, positions, state, every_counts, best, RANK: tl.con
         rank = before + tl.cumsum(tie.to(tl.int64), 0)
         nucleus = (key > boundary) | (tie & (rank <= quota))
         support = support & ((tl.load(policy + b * 5 + 2) == 0) | nucleus)
-    seed = tl.load(policy + b * 5).to(tl.uint64, bitcast=True)
-    pos = tl.load(positions + b).to(tl.uint64, bitcast=True)
-    x = _mix64(seed + 0x9E3779B97F4A7C15)
-    x = _mix64(x ^ (pos * 0xD1B54A32D192ED03))
-    x = _mix64(x ^ (v + FIRST_ID).to(tl.uint64))
-    u = (x >> 12).to(tl.float64) * (2.0 ** -52) + (2.0 ** -53)
+    u = _uniform(tl.load(policy + b * 5), tl.load(positions + b), (v + FIRST_ID).to(tl.uint64))
     score = tl.where(support, scaled - tldevice.log(-tldevice.log(u)), float("-inf"))
     m = tl.max(score, 0)
     hit = score == m
@@ -292,6 +353,111 @@ def _merge(every, tokens, WORLD: tl.constexpr, PW: tl.constexpr):
     hit = valid & (score == m)
     k = tl.max(tl.where(hit, key, -1), 0)
     tl.store(tokens + b, tl.min(tl.where(hit & (key == k), ids, 9223372036854775807), 0))
+
+
+@jit
+def _keys(local, keys, FIRST_ID: tl.constexpr, V: tl.constexpr, BLOCK: tl.constexpr):
+    """Each score's top-k key ``monotone(score) * 2**32 + 0xFFFFFFFF - id`` (int64): descending keys are (score desc,
+    id asc), -0.0 keyed as 0.0 (FP32 compares them equal), every key distinct."""
+    pid, b = tl.program_id(0), tl.program_id(1)
+    v = pid * BLOCK + tl.arange(0, BLOCK)
+    valid = v < V
+    bits = (tl.load(local + b * V + v, valid, 0.0) + 0.0).to(tl.int32, bitcast=True)
+    monotone = tl.where(bits >= 0, bits, bits ^ 2147483647).to(tl.int64)
+    tl.store(keys + b * V + v, monotone * 4294967296 + (4294967295 - (v + FIRST_ID).to(tl.int64)), valid)
+
+
+@jit
+def _value(key):
+    """A top-k candidate key's FP32 score, widened to FP64 (the key's high word is the score's monotone int32)."""
+    high = key >> 32
+    bits = tl.where(high >= 0, high, high ^ 2147483647)
+    return bits.to(tl.int32).to(tl.float32, bitcast=True).to(tl.float64)
+
+
+@jit
+def _weight(row, i, first, temperature):
+    """Candidate i's unnormalized weight ``exp((score - first) / temperature)`` (choose_rows' ``exp(scaled)``)."""
+    return tldevice.exp((_value(tl.load(row + i)) - first) / temperature)
+
+
+@jit
+def _pairwise(row, n, first, temperature):
+    """NumPy's float64 add.reduce of the n <= 128 weights (``pairwise_sum``: below eight terms one sequential sum,
+    else eight strided accumulators combined as ((r0+r1)+(r2+r3))+((r4+r5)+(r6+r7)), then the tail in order). The
+    first weight is exp(0) = 1 and none is negative, so the reduction's signed-zero start changes nothing."""
+    total = (first - first) * 0.0
+    if n < 8:
+        for i in range(0, n):
+            total += _weight(row, i, first, temperature)
+    else:
+        r0 = _weight(row, 0, first, temperature)
+        r1 = _weight(row, 1, first, temperature)
+        r2 = _weight(row, 2, first, temperature)
+        r3 = _weight(row, 3, first, temperature)
+        r4 = _weight(row, 4, first, temperature)
+        r5 = _weight(row, 5, first, temperature)
+        r6 = _weight(row, 6, first, temperature)
+        r7 = _weight(row, 7, first, temperature)
+        whole = n - n % 8
+        for i in range(8, whole, 8):
+            r0 += _weight(row, i, first, temperature)
+            r1 += _weight(row, i + 1, first, temperature)
+            r2 += _weight(row, i + 2, first, temperature)
+            r3 += _weight(row, i + 3, first, temperature)
+            r4 += _weight(row, i + 4, first, temperature)
+            r5 += _weight(row, i + 5, first, temperature)
+            r6 += _weight(row, i + 6, first, temperature)
+            r7 += _weight(row, i + 7, first, temperature)
+        total = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
+        for i in range(whole, n):
+            total += _weight(row, i, first, temperature)
+    return total
+
+
+@jit
+def _top_k_keep(candidates, policy, keep, KP: tl.constexpr):
+    """Per row: how many leading candidates (score desc, id asc) the host keeps: the top k, cut by top_p (when
+    0 < top_p < 1: ``count(cumsum(weight / total) < top_p) + 1``, the cumulative sum in order) and by min_p (the
+    prefix with ``scaled >= scaled[0] + min_log``)."""
+    b = tl.program_id(0)
+    row = candidates + b * KP
+    k = tl.load(policy + b * 5 + 4)
+    temperature = tl.load(policy + b * 5 + 1).to(tl.float64, bitcast=True)
+    top_p = tl.load(policy + b * 5 + 2).to(tl.float64, bitcast=True)
+    min_log = tl.load(policy + b * 5 + 3).to(tl.float64, bitcast=True)
+    first = _value(tl.load(row))
+    lane = tl.arange(0, KP)
+    valid = lane < k
+    scaled = (_value(tl.load(row + lane, valid, 0)) - first) / temperature
+    floor = (first - first) / temperature + min_log
+    kept = tl.minimum(tl.sum((valid & (scaled >= floor)).to(tl.int64), 0), k)
+    if (top_p > 0.0) & (top_p < 1.0):
+        total = _pairwise(row, k, first, temperature)
+        reach = total * 0.0
+        below = k * 0
+        for i in range(0, k):
+            reach += _weight(row, i, first, temperature) / total
+            below += (reach < top_p).to(tl.int64)
+        kept = tl.minimum(kept, below + 1)
+    tl.store(keep + b, kept)
+
+
+@jit
+def _top_k_draw(candidates, keep, policy, positions, tokens, KP: tl.constexpr):
+    """Per row: the first maximum of ``scaled - log(-log(uniform))`` over the kept candidates."""
+    b = tl.program_id(0)
+    lane = tl.arange(0, KP)
+    kept = lane < tl.load(keep + b)
+    key = tl.load(candidates + b * KP + lane, kept, 0)
+    temperature = tl.load(policy + b * 5 + 1).to(tl.float64, bitcast=True)
+    first = _value(tl.load(candidates + b * KP))
+    scaled = (_value(key) - first) / temperature
+    ids = 4294967295 - (key & 4294967295)
+    u = _uniform(tl.load(policy + b * 5), tl.load(positions + b), ids.to(tl.uint64))
+    score = tl.where(kept, scaled - tldevice.log(-tldevice.log(u)), float("-inf"))
+    best = tl.min(tl.where(score == tl.max(score, 0), lane, KP), 0)
+    tl.store(tokens + b, tl.sum(tl.where(lane == best, ids, 0), 0))
 
 
 @jit
@@ -344,8 +510,12 @@ class DeviceSampler:
 
     def upload(self, values):
         """A host int64 list on the device without a host wait: a pinned staging copy (the caching host
-        allocator keeps the block until the copy completes), queued behind the stream's work."""
-        return torch.tensor(values, dtype=torch.int64).pin_memory().to(self.device, non_blocking=True)
+        allocator keeps the block until the copy completes), queued behind the stream's work. A CPU sampler (the
+        Triton interpreter's tests) takes the host tensor itself."""
+        values = torch.tensor(values, dtype=torch.int64)
+        if self.device.type == "cpu":
+            return values
+        return values.pin_memory().to(self.device, non_blocking=True)
 
     def words(self, words, rows: int) -> Policy:
         """Host words [rows * WORDS] -> their ``Policy`` (the device rows behind one pinned staging copy)."""
@@ -388,4 +558,42 @@ class DeviceSampler:
         tokens = torch.empty(rows, dtype=torch.int64, device=dev)
         _merge[(rows,)](self._gather(packet), tokens, WORLD=self.world, PW=triton.next_power_of_2(self.world),
                         num_warps=1)
+        return tokens
+
+    def top_k_policy(self, words, rows: int) -> TopK:
+        """Host words [rows * TOP_K_WORDS] -> their ``TopK`` policy (one pinned staging copy)."""
+        values = top_k_values(words, rows)
+        if any(k > self.world * self.shard for k in values[4::5]):
+            raise ValueError("device top-k sampling needs k at most the vocabulary")
+        return TopK(self.upload(values).view(rows, 5), max(values[4::5]))
+
+    def top_k_support(self, local, policy: TopK):
+        """The rows' candidates and kept counts: (int64 keys [rows, KMAX], the top k in (score desc, id asc)
+        order from the first column, identical on every rank; int64 [rows] how many lead the host's support).
+        Columns at or past a row's k are not written."""
+        rows, width = local.shape
+        if width != self.shard or not local.is_contiguous() or local.dtype != torch.float32:
+            raise ValueError("device sampling needs this rank's contiguous FP32 vocabulary shard rows")
+        words = policy.rows
+        if words.shape != (rows, 5) or not words.is_contiguous() or words.dtype != torch.int64:
+            raise ValueError("device top-k sampling needs one contiguous int64 policy row per sampled row")
+        keys = torch.empty((rows, width), dtype=torch.int64, device=local.device)
+        _keys[(self.blocks, rows)](local, keys, FIRST_ID=self.rank * width, V=width, BLOCK=BLOCK, num_warps=8)
+        mine = torch.topk(keys, min(policy.width, width), dim=-1, sorted=False).values
+        pooled = self._gather(mine.contiguous()).permute(1, 0, 2).reshape(rows, -1)
+        width = min(policy.width, pooled.shape[1])
+        candidates = torch.empty((rows, KMAX), dtype=torch.int64, device=local.device)
+        candidates[:, :width] = torch.topk(pooled, width, dim=-1).values
+        keep = torch.empty(rows, dtype=torch.int64, device=local.device)
+        _top_k_keep[(rows,)](candidates, words, keep, KP=KMAX, num_warps=1, enable_fp_fusion=False)
+        return candidates, keep
+
+    def top_k(self, local, positions, policy: TopK):
+        """local FP32 [rows, shard] (contiguous); positions int64 [rows] (the drawn token's position); ``policy``
+        (``top_k_policy``, the same words on every rank: every rank takes the same all-gather). -> int64 [rows]
+        tokens, identical on every rank."""
+        candidates, keep = self.top_k_support(local, policy)
+        tokens = torch.empty(local.shape[0], dtype=torch.int64, device=local.device)
+        _top_k_draw[(local.shape[0],)](candidates, keep, policy.rows, positions.contiguous(), tokens, KP=KMAX,
+                                       num_warps=4, enable_fp_fusion=False)
         return tokens

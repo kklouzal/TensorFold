@@ -68,7 +68,7 @@ def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, cons
     """
     from tensorfold.cuda.sampling import sample_rows
 
-    from .device_sampling import eligible
+    from tensorfold.cuda.device_sampling import eligible
 
     if len(logits) != len(proposed) + 1 or room <= 0:
         raise ValueError("invalid DSpark verification result geometry")
@@ -92,7 +92,7 @@ def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, cons
 
 def _device_rows(sampler, rows, position, sampling):
     """[(token, error)] of full rows [n, vocab] drawn at positions position + 1 + j (one host read)."""
-    from .device_sampling import row_words
+    from tensorfold.cuda.device_sampling import row_words
 
     n = rows.shape[0]
     rows = rows.float().contiguous()

@@ -4,13 +4,15 @@ The compact greedy packet: per rank and row the maximum of its contiguous vocabu
 column as a global ID and a NaN/+inf flag, all-gathered as [world, rows, 3] FP32. The first rank holding the global
 maximum gives its first column: exactly ``argmax`` of the concatenated full row (the shards are contiguous in rank
 order, every value is the same FP32 word), with ``sample_rows``' greedy errors. Also the probabilities sink's
-per-token score.
+per-token score and the teacher-forced score packet (each family keeps its own row chunking around ``score_rows``).
 """
 
 from __future__ import annotations
 
 import numpy as np
 import torch
+
+SCORE_TOP = 20             # top log probabilities per teacher-forced score row
 
 
 def compact_packet(local: torch.Tensor, rank: int) -> torch.Tensor:
@@ -51,3 +53,27 @@ def score_token(s, logits: torch.Tensor, position: int, token: int, origin) -> N
     sink.add([nxt], [token], [float(lp[token])], [tops], [topv])
     if hasattr(sink, "origins"):
         sink.origins([nxt], [origin])
+
+
+def score_rows(comm, rank: int, world: int, local: torch.Tensor, targets):
+    """Per row of this rank's contiguous vocabulary shard ``local`` [rows, vocab / world]: (target log probability,
+    top SCORE_TOP log probabilities, their ids) merged across the shards. Every rank sends its log-sum-exp, target
+    logit (-inf outside its shard), top entries and their global IDs in one [rows, 2 + 2 * SCORE_TOP] packet, so
+    every rank makes the same single ``comm.all_gather`` and returns the same lists."""
+    rows, shard = local.shape
+    base = rank * shard
+    lse = torch.logsumexp(local, -1)
+    t = torch.tensor(targets, dtype=torch.int64, device=local.device) - base
+    inside = (t >= 0) & (t < shard)
+    tl = torch.where(inside, local.gather(1, t.clamp(0, shard - 1)[:, None])[:, 0],
+                     torch.full_like(lse, float("-inf")))
+    tv, ti = torch.topk(local, SCORE_TOP, -1)
+    packet = torch.cat([lse[:, None], tl[:, None], tv, (ti + base).float()], 1).contiguous()
+    recv = torch.empty((world,) + tuple(packet.shape), dtype=torch.float32, device=local.device)
+    comm.all_gather(packet, recv)
+    glse = torch.logsumexp(recv[:, :, 0], 0)
+    target = recv[:, :, 1].max(0).values - glse
+    values = recv[:, :, 2:2 + SCORE_TOP].permute(1, 0, 2).reshape(rows, -1)
+    index = recv[:, :, 2 + SCORE_TOP:].permute(1, 0, 2).reshape(rows, -1)
+    top, order = torch.topk(values, SCORE_TOP, -1)
+    return target.tolist(), (top - glse[:, None]).tolist(), index.gather(1, order).long().tolist()
