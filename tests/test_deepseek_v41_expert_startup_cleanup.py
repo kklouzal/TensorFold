@@ -84,12 +84,13 @@ def test_native_codec_skips_rotorquant_experiments_without_changing_live_balance
 
 
 def test_wrong_agreed_host_tier_refused_and_nothing_pinned_at_startup(monkeypatch):
+    from tensorfold.cuda import host_arena
     from tensorfold.families.deepseek_v4.cuda import prefix
 
     tensor = lambda values, **options: values
     empty = lambda length, **options: SimpleNamespace(min=lambda: 1 << 30)
     monkeypatch.setattr(prefix, "torch", SimpleNamespace(tensor=tensor, empty=empty, int64=object()))
-    monkeypatch.setattr(prefix, "_pin", lambda nbytes: pytest.fail("pinned at startup"))
+    monkeypatch.setattr(host_arena, "pin", lambda nbytes: pytest.fail("pinned at startup"))
     comm = SimpleNamespace(all_gather=lambda mine, agreed: None)
     with pytest.raises(ValueError, match="host prefix bytes per rank"):
         prefix.HostSlab(comm, 8, 16 << 30, required_per_rank=2 << 30)

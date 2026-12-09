@@ -62,20 +62,40 @@ from bisect import bisect_right
 
 import torch
 
+from tensorfold.cuda import kv_persist
+from tensorfold.cuda.host_arena import HostArena, capturing
 from tensorfold.families.gemma4.sm70 import prefix as _gemma
 from tensorfold.families.gemma4.sm70 import prefix_host as _gemma_host
-from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_HRESTORE, OP_HSPILL, OP_RESTORE,
-                                                 OP_SNAP)
+from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_HPERSIST, OP_HRESTORE, OP_HSPILL,
+                                                 OP_RESTORE, OP_SNAP)
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex, compact
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 from .kernels.kv_pack import I_ROW
 from .target import BLOCK
 
 WIDTH = 512
-OP_HPERSIST = 39            # every rank writes its host arena image (kv_persist) and agrees (38: retired OP_HGROW)
+LANE = "DeepSeek-V4.1 SM70: "   # log prefix (kv_persist)
 OPS = (OP_SNAP, OP_RESTORE, OP_DROP, OP_COPY, OP_GROW, OP_HSPILL, OP_HRESTORE, OP_HPERSIST)
+
+
+def comparable(identity):
+    """A persisted KV image identity as compared with the current one (``kv_persist.Persist``). Images written before
+    prefixes survived expert placement changes also carry a ``placement`` digest; the KV they hold is numerically
+    equivalent under any placement (only the expert reduction order differs), so that field is ignored and such
+    images restore. A format-1 image holds the same payload bytes and table (only its checksum and token id encodings
+    differ, both still read: ``kv_persist.Persist.find``, ``read_rank``), so it restores too."""
+    if isinstance(identity, dict):
+        identity = {k: v for k, v in identity.items() if k != "placement"}
+        if identity.get("format") == 1:
+            identity["format"] = kv_persist.FORMAT
+    return identity
+
+
+def open_persist(root, identity: dict, rank: int, world: int, max_bytes: int) -> kv_persist.Persist:
+    """This lane's view of the image directory (its log prefix and ``comparable``)."""
+    return kv_persist.Persist(root, identity, rank, world, max_bytes, lane=LANE, comparable=comparable)
 
 
 def snapshot_bytes(ring_bytes: int, c2_sources: int) -> int:
@@ -218,97 +238,6 @@ class HostSlab:
         return (self.per_rank, HostArena(self.per_rank)) if self.per_rank else (0, None)
 
 
-CHUNK_BYTES = 256 << 20      # the arena's smallest pinned chunk per rank (a power of two of 2 MiB blocks)
-
-
-def _pin(nbytes: int):
-    # A normal tensor even when the startup pin or restore runs inside inference mode: an inference tensor refuses
-    # the in-place spill copies made later outside that mode.
-    with torch.inference_mode(False):
-        return torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
-
-
-def _capturing() -> bool:
-    return torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-
-
-class HostArena:
-    """One rank's host prefix memory, pinned in chunks up to ``cap`` bytes (the tier's capacity) at startup.
-
-    Byte offsets address one virtual range: chunk i covers [its start, start + size), the chunks back to back from 0,
-    each a power of two (the pinned allocator's granularity) of at least ``CHUNK_BYTES`` and the bytes already pinned
-    (``next_size``), except that the last chunks take the largest power of two the remaining room holds (``cap`` is
-    whole blocks, not necessarily a power of two). Every view (``arena[a:b]``) lies inside one chunk:
-    ``HostTier._run`` never places a run across a chunk boundary. Chunks are added only by ``grow`` on every rank
-    alike, at startup (a persisted image's chunks, ``kv_persist.restore``, then the rest, ``SlotState.hpin``), never
-    during a CUDA graph capture (a pinned allocation is not allowed in a global-mode capture), and are kept until the
-    process ends. Serving never pins: growing inline on the scheduler thread (the former ``OP_HGROW``) froze all
-    serving for 2.5-44 s on one 1 GiB/rank chunk pinned by 8 V100 ranks at once."""
-
-    def __init__(self, cap: int, *, allocate=None) -> None:
-        if cap % BLOCK_BYTES:
-            raise ValueError("the host prefix arena capacity must be whole 2 MiB blocks")
-        self.cap = cap
-        self.chunks: list = []                       # [(start byte, pinned uint8 tensor)]
-        self._allocate = _pin if allocate is None else allocate
-
-    @classmethod
-    def of(cls, tensor):
-        """A fully pinned arena over one existing buffer (tests, fixed slabs)."""
-        arena = cls(tensor.numel())
-        arena.chunks.append((0, tensor))
-        return arena
-
-    @property
-    def pinned(self) -> int:
-        return sum(t.numel() for _, t in self.chunks)
-
-    def spans(self):
-        """(first block, blocks) of every chunk."""
-        return [(base // BLOCK_BYTES, t.numel() // BLOCK_BYTES) for base, t in self.chunks]
-
-    def __getitem__(self, key: slice):
-        start, stop = key.start, key.stop
-        for base, t in self.chunks:
-            if base <= start and stop <= base + t.numel():
-                return t[start - base:stop - base]
-        raise IndexError(f"host prefix range [{start}, {stop}) is not inside one pinned chunk")
-
-    def offset_of(self, tensor) -> int:
-        """The arena offset of a view ``__getitem__`` returned."""
-        pointer = tensor.data_ptr()
-        for base, t in self.chunks:
-            if t.data_ptr() <= pointer < t.data_ptr() + t.numel():
-                return base + pointer - t.data_ptr()
-        raise ValueError("the tensor is not a view of the host prefix arena")
-
-    def next_size(self) -> int:
-        """The bytes of the next chunk (0: the arena is at its capacity): at least what is pinned already, so the
-        pinned total doubles and the largest chunk stays at least half of it. A run lies inside one chunk; doubling
-        keeps every run up to the largest power of two not above half the capacity placeable (half of a power-of-two
-        capacity; 4 GiB of 12 GiB: two 4 GiB chunks). Past the doublings the remaining room (whole blocks) takes the
-        largest power of two that fits it. The size is a power of two even when what is pinned is not (a restored
-        image persisted by a build whose runtime growth pinned a larger chunk for a long run): the pinned allocator
-        rounds a request up to one."""
-        room = self.cap - self.pinned
-        size = max(CHUNK_BYTES, 1 << max(0, self.pinned - 1).bit_length())   # a power of two
-        return size if size <= room else 1 << (room.bit_length() - 1) if room > 0 else 0
-
-    def grow(self, nbytes: int) -> None:
-        if _capturing():
-            raise RuntimeError("the host prefix arena cannot pin memory during a CUDA graph capture")
-        if nbytes % BLOCK_BYTES or nbytes <= 0 or self.pinned + nbytes > self.cap:
-            raise ValueError(f"invalid host prefix arena growth by {nbytes} B")
-        self.chunks.append((self.pinned, self._allocate(nbytes)))
-
-    def drop_last(self) -> None:
-        self.chunks.pop()
-
-    def lower_cap(self) -> None:
-        """A refused pin: the capacity becomes what is pinned (for the rest of the process)."""
-        self.cap = self.pinned
-
-
 # ---------------------------------------------------------------------------------------------- rank 0: the owner
 class Slot(_gemma.Slot):
     @property
@@ -344,32 +273,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self._extent = 0
         self._counted = None
         self.host_tier = HostTier(self, engine.host_per_rank) if engine.host_per_rank else None
-        restored = getattr(engine, "kv_restored", None)    # kv_persist.restore's table (startup)
-        if restored is not None:
-            engine.kv_restored = None
-            self.host_tier.load(restored)
-
-    def persist_prefixes(self, persist) -> bool:
-        """Graceful shutdown, rank 0, the owner idle: every kept chain is spilled whole into the host tier, then the
-        tier's entries (whole chains first, most valuable first, up to ``persist.max_bytes`` per rank) are written by
-        every rank (``OP_HPERSIST``) and published. Returns whether an image was published."""
-        tier = self.host_tier
-        if tier is None or self.streams or self.filling:
-            return False
-        prefixes._spill(self, list(self.kept))
-        meta, runs, keep = tier.export(persist.max_bytes)
-        if not meta["entries"]:
-            return False
-        gen = persist.begin(meta)                   # rank 0's table is written beside the ranks' payloads
-        try:
-            if not self.e.announce(OP_HPERSIST, gen, ids=[len(runs), *(v for run in runs for v in run), *keep]):
-                persist.abandon(gen)
-                return False
-            persist.publish(gen)
-        except BaseException:
-            persist.abandon(gen)
-            raise
-        return True
+        self._load_restored(engine)
 
     def _cap(self, rows: int) -> int:
         return min(self.e.context, -(-rows // BLOCK) * BLOCK)
@@ -423,10 +327,6 @@ class HostTier(_gemma_host.HostTier):
         super().__init__(owner, capacity_bytes)
         self._whole = True
         self._incoming = 0.0                         # the spilling entry's value (``_place``)
-
-    @property
-    def arena(self):
-        return self.owner.e.host_slab
 
     def _run(self, k: int) -> int | None:
         """The first block of the lowest run of ``k`` free blocks within one chunk, or None."""
@@ -489,97 +389,11 @@ class HostTier(_gemma_host.HostTier):
         out["pinned_bytes_per_rank"] = self.arena.pinned
         return out
 
-    # ---- shutdown persistence (kv_persist): rank 0's table as plain data, and back
-    def export(self, max_bytes: int):
-        """The entries (whole before partial, most valuable first) whose blocks and extent chains fit ``max_bytes``
-        per rank, as (metadata, merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits
-        are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
-        chosen, extents, used = [], {}, 0
-        for entry in sorted(self.entries, key=lambda x: (not self._partial(x), self._value(x)), reverse=True):
-            new, extent = [], entry["extent"]
-            while extent is not None and extent["xid"] not in extents:
-                new.append(extent)
-                extent = extent["parent"]
-            cost = (entry["blocks"] + sum(x["blocks"] for x in new)) * BLOCK_BYTES
-            if used + cost > max_bytes:
-                continue
-            used += cost
-            chosen.append(entry)
-            extents.update((x["xid"], x) for x in new)
-
-        def end_of(meta):
-            end = meta["prompt_end"]
-            if end is None:
-                return None
-            head = end["head"]
-            return {"token": end["token"], "pos": end["pos"],
-                    "head": [self.arena.offset_of(head), str(head.dtype).removeprefix("torch."), list(head.shape)]}
-
-        meta = {"next_id": self.next_id,
-                "extents": [{"xid": x["xid"], "parent": None if x["parent"] is None else x["parent"]["xid"],
-                             "first": x["first"], "end": x["end"], "start": x["start"], "blocks": x["blocks"],
-                             "depth": x["depth"], "ids": x["ids"]}
-                            for x in sorted(extents.values(), key=lambda x: x["depth"])],
-                "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
-                             "extent": None if e["extent"] is None else e["extent"]["xid"],
-                             "value": self._value(e), "principal": e["principal"], "whole": not self._partial(e),
-                             "points": [[ids, {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
-                                                     "prompt_end": end_of(m)}] for ids, m in e["points"]]}
-                            for e in chosen]}
-        spans = sorted([(e["start"], e["blocks"]) for e in chosen]
-                       + [(x["start"], x["blocks"]) for x in extents.values() if x["blocks"]])
-        chunk_of = lambda block: next(i for i, (lo, n) in enumerate(self.arena.spans()) if lo <= block < lo + n)
-        runs: list = []                              # merged within a chunk (an arena view never spans two)
-        for first, blocks in spans:
-            if runs and runs[-1][0] + runs[-1][1] == first and chunk_of(runs[-1][0]) == chunk_of(first):
-                runs[-1][1] += blocks
-            else:
-                runs.append([first, blocks])
-        return meta, runs, [e["hid"] for e in chosen] + list(extents)
-
     def load(self, meta) -> None:
-        """Adopt a restored table (``export``'s metadata) over an arena already holding its blocks."""
-        if self.entries or self.extents or any(self.taken):
-            raise RuntimeError("a restored host prefix table needs an empty tier")
-        extents = {}
-        for x in meta["extents"]:
-            parent = None if x["parent"] is None else extents[x["parent"]]
-            extents[x["xid"]] = {"xid": x["xid"], "parent": parent, "first": x["first"], "end": x["end"],
-                                 "start": x["start"], "blocks": x["blocks"], "depth": x["depth"], "refs": 0,
-                                 "alive": True, "ids": compact(x["ids"])}
-            if parent is not None:
-                parent["refs"] += 1
-        for e in meta["entries"]:
-            points = []
-            for ids, m in e["points"]:
-                end = m["prompt_end"]
-                if end is not None:
-                    offset, name, shape = end["head"]
-                    dtype = getattr(torch, name)
-                    size = dtype.itemsize
-                    for n in shape:
-                        size *= n
-                    end = {"token": end["token"], "pos": end["pos"],
-                           "head": self.arena[offset:offset + size].view(dtype).view(shape)}
-                points.append((compact(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
-                                           "prompt_end": end}))
-            extent = None if e["extent"] is None else extents[e["extent"]]
-            if extent is not None:
-                extent["refs"] += 1
-            self.entries.append({"hid": e["hid"], "points": points, "rows": e["rows"], "start": e["start"],
-                                 "blocks": e["blocks"], "extent": extent, "stale": not e["value"],
-                                 "principal": e["principal"], "whole": True})   # (nothing is in VRAM now)
-            self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
-            if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
-                index = self.owner.prefix_index
-                index.prime([ids for ids, _meta in points])     # keyed now: the first lookup hashes nothing
-                index.kept(max((ids for ids, _meta in points), key=len))
-        for x in extents.values():
-            if not x["refs"]:
-                raise ValueError("a restored host prefix extent has no referrer")
-            self.taken[x["start"]:x["start"] + x["blocks"]] = bytes([1]) * x["blocks"]
-        self.extents = len(extents)
-        self.next_id = meta["next_id"]
+        """The base tier's restore; every restored entry is whole (nothing is in VRAM now)."""
+        super().load(meta)
+        for entry in self.entries:
+            entry["whole"] = True
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         return extent_bytes(self.owner.e.layout, first, rows)
@@ -690,7 +504,7 @@ class SlotState:
         """Pin one more arena chunk of ``blocks`` blocks; every rank keeps it, or (any rank refused) every rank
         releases it and lowers its capacity. A capture in progress is an invariant failure, identical on every rank
         (no rank enters the collective)."""
-        if _capturing():
+        if capturing():
             raise RuntimeError("the host prefix arena cannot grow during a CUDA graph capture")
         failure = None
         try:
@@ -707,23 +521,21 @@ class SlotState:
         return False
 
     def hpersist(self, gen: int, ids) -> bool:
-        """Write this rank's arena image of generation ``gen``; ids: n runs, the runs' (first block, blocks) pairs,
-        then the kept entry and extent ids. Every rank's outcome is agreed; returns whether all succeeded."""
-        failure = None
-        try:
-            n = ids[0]
-            runs = [[ids[1 + 2 * i], ids[2 + 2 * i]] for i in range(n)]
-            keep = set(ids[1 + 2 * n:])
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()             # the spills' device-to-host copies are complete
-            self.persist.write_rank(gen, self.slab, runs,
-                                    {k: v for k, v in self.host_layout.items() if k in keep},
-                                    {k: v for k, v in self.host_extents.items() if k in keep})
-        except Exception as error:                   # every failure still reaches the vote (no rank left waiting)
-            failure = error
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: writing this rank's KV image failed: "
-                  f"{type(error).__name__}: {error}", flush=True)
-        return all(ok for ok, in self.gather([int(failure is None)]))
+        """Write this rank's arena image of generation ``gen`` (``kv_persist.persist_rank``); every rank's outcome is
+        agreed."""
+        return kv_persist.persist_rank(self.persist, self.slab, gen, ids, self.tables, self.gather, LANE)
+
+    def tables(self, keep):
+        """This rank's host tables of the kept entry and extent ids, as the image stores them."""
+        return ({k: v for k, v in self.host_layout.items() if k in keep},
+                {k: v for k, v in self.host_extents.items() if k in keep})
+
+    @staticmethod
+    def decode_tables(tables, meta):
+        """A restored image's rank tables (``tables``' layout and extents) as ``host_layout``/``host_extents`` hold
+        them (``kv_persist.restore``)."""
+        return ({int(k): [tuple(r) for r in v] for k, v in tables["layout"].items()},
+                {int(k): (v[0], list(v[1])) for k, v in tables["extents"].items()})
 
     # ---- KV rows by position (host extents)
     def _segments(self, first: int, end: int):

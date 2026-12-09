@@ -327,16 +327,19 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="Flash Next concurrent SM70 unique TP8 GPU histories, or Gemma 4 on eight V100s (--tp 8): "
                             "pinned host RAM (all ranks together) "
                             "that keeps prompt points the GPU prefix cache evicts, restored on a hit instead of "
-                            "prefilled again; written to disk only with --kv-persist-dir (DeepSeek-V4.1); DeepSeek-V4.1 "
+                            "prefilled again; written to disk only with --kv-persist-dir (Gemma 4 and DeepSeek-V4.1 --tp 8); DeepSeek-V4.1 "
                             "pins it whole at startup in 256 MiB+ power-of-two chunks (a refused pin lowers the size to what is pinned), each rank's share rounded down to whole 2 MiB blocks (startup warns when the agreed size falls short of the share); Gemma 4 and Flash Next round each rank's share down to a power of two (the pinned allocator's granularity: one fixed slab). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
     speed.add_argument("--kv-persist-dir", type=Path, default=None, metavar="DIR",
-                       help="DeepSeek-V4.1 --tp 8 serving: on a graceful shutdown write the host prefix tier (every "
-                            "retained conversation prefix, spilled from VRAM first) to DIR and restore it at the next "
-                            "startup when the checkpoint, KV format, geometry and expert placement match; off by "
-                            "default. DIR is created 0700 and must be owned by this user; a restored image stays until "
-                            "a newer one is published. Allow the shutdown time to write it: tools/launch_cuda_tp.py waits "
-                            "drain + 15 s + 30 s + 1.25 x the image bound per rank at 100 MiB/s (measured worst case) and "
-                            "logs it; docker stop -t must exceed that (305 with the default drain and a 16 GiB/rank tier)")
+                       help="Gemma 4 or DeepSeek-V4.1 --tp 8 serving: on a graceful shutdown write the host prefix "
+                            "tier (every retained conversation prefix, spilled from VRAM first) to DIR and restore it at "
+                            "the next startup when the checkpoint (and Gemma's drafter), KV format, --kv-dtype and "
+                            "geometry match (Gemma: also --prefill-rows and --context); off by default. DIR is created "
+                            "0700 and must be owned by this user; one server at a time (DIR/.lock), one directory per "
+                            "deployment (an image that does not match is deleted). A restored image stays until a newer "
+                            "one is published. Allow the shutdown time to write it: tools/launch_cuda_tp.py waits "
+                            "drain + 15 s + 30 s + 1.25 x the image bound per rank at 100 MiB/s (measured worst case on "
+                            "DeepSeek-V4.1) and logs it; docker stop -t must exceed that (305 with the default drain and "
+                            "a 16 GiB/rank tier; 203 with Gemma 4's default 8 GiB/rank tier)")
     speed.add_argument("--kv-persist-max-bytes", type=int, default=None, metavar="BYTES",
                        help="With --kv-persist-dir: at most BYTES per rank written (whole conversations first, most "
                             "valuable first; default: the host prefix tier's capacity)")

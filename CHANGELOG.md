@@ -12,6 +12,17 @@ GitHub has the full notes and the measurements behind them.
   exact rules. A seed gives the same reply as before except at a near tie where the GPU's last-bit log/exp
   differs from the CPU's (DeepSeek V4.1's existing contract). Speed on the V100s is not measured yet; top-k above
   128, grammar and penalties keep the CPU sampler.
+- **Gemma 4 on eight V100s keeps its retained conversations across a graceful restart with `--kv-persist-dir DIR`
+  (`--kv-persist-max-bytes` bounds it), as DeepSeek V4.1 does.** At shutdown every kept chain is spilled into the host
+  tier and each GPU's tier (full-attention rows, ring snapshots, DFlash drafter state, exact-end logits, reply ends) is
+  written to DIR; the next startup restores it before the first request, and a returning conversation resumes from
+  host RAM exactly as it would have before the restart. The image restores only under the same checkpoint and drafter
+  files, `--drafter-bits`, `--kv-dtype`, `--prefill-rows`, `--context` and cache geometry; anything else discards it.
+  Both models share one implementation; DeepSeek V4.1's image files are byte-for-byte what the previous build wrote
+  and existing images restore unchanged. A server now holds `DIR/.lock`, so a second server pointed at the same
+  directory fails at startup instead of deleting the first one's image. The Gemma compose file now waits 203 s on
+  stop (Docker's 10 s default cut even the 45 s drain). Tested on CPU only: the V100 restart and its persist and
+  restore times are not measured yet.
 - **GLM-5.3-Flash always attends on the latent cache; `TF_GLM_LATENT` is gone.** The per-head key and value path
   (`TF_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
   the latent path, the default since it shipped, is unchanged. The engine no longer loads the unused per-head

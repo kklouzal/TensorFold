@@ -334,10 +334,10 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
     if persist_bytes is not None and (persist_dir is None or type(persist_bytes) is not int
                                       or not 0 < persist_bytes <= sys.maxsize):
         raise ValueError("--kv-persist-max-bytes requires --kv-persist-dir and a positive byte count")
-    if persist_dir is not None and (getattr(family, "model_type", "") != "deepseek_v41"
+    if persist_dir is not None and (not getattr(getattr(family, "package", None), "KV_PERSIST_TP8", False)
                                     or getattr(args, "tp", 1) != 8 or host_bytes == 0):
-        raise ValueError("--kv-persist-dir requires DeepSeek-V4.1 CUDA serving on eight V100s (--tp 8) with the host "
-                         "prefix tier")
+        raise ValueError("--kv-persist-dir requires Gemma 4 or DeepSeek-V4.1 CUDA serving on eight V100s (--tp 8) with "
+                         "the host prefix tier")
     windows = getattr(args, "kv_full_windows", None)
     if getattr(args, "kv_short_window", None) is not None and (
             getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")

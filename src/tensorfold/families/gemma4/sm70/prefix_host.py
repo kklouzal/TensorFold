@@ -19,18 +19,85 @@ first, each group in order of value: their longest point's tokens x its ``prefix
 cache's decayed reuse count x a host recency factor with the longer ``HOST_HALFLIFE``).
 
 Rank 0 owns the entry table and decides; every rank executes the same copies (``OP_HSPILL``/``OP_HRESTORE``) and
-derives identical slab offsets from identical tensor shapes. Nothing is persisted.
+derives identical slab offsets from identical tensor shapes.
+
+Persistence (``--kv-persist-dir``, ``cuda.kv_persist``): at a graceful shutdown the owner spills every kept chain and
+``export`` turns this table into plain data for the image; at the next startup ``load`` adopts the restored table
+over an arena already holding its blocks. DeepSeek-V4.1's tier (``deepseek_v4.cuda.prefix.HostTier``) subclasses this
+one and shares both.
 """
 
 from __future__ import annotations
 
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+from tensorfold.families.qwen4_exp.cuda.prefix_index import compact
 
 from .ops import OP_HRESTORE, OP_HSPILL
 from .prefix import state_at
 
 MAX_CHAIN = 4                # row extents a restore reads at most (``_base`` merges longer chains)
 ALIGN = 256                  # byte alignment of an exact end's logits inside its entry
+HEAD_DTYPES = ("float16", "bfloat16", "float32")    # an exact end's stored logits (a restored table names one)
+
+
+def check_table(meta, runs, rows_limit: int, snaps: dict, extents: set) -> None:
+    """Raise ValueError unless ``meta`` (a restored image's rank-0 table, ``HostTier.export``'s form with compact ids)
+    is one ``HostTier.load`` adopts as written: ids and references consistent (extent parents listed before their
+    children, every entry's extent listed, every extent referenced), every entry and extent inside one of the image's
+    ``runs`` ([[first block, blocks]]) and in this rank's tables (``snaps``: entry id -> snapshots, ``extents``: extent
+    ids), at most ``rows_limit`` rows, point snapshot indices inside the entry, and exact ends' logits of a known dtype
+    inside their entry's blocks. Run before the restore's last vote, so a malformed image is discarded on every rank
+    instead of failing the startup after it."""
+    def ints(*values):
+        return all(type(v) is int and v >= 0 for v in values)
+
+    def inside(start, blocks):
+        return blocks == 0 or any(first <= start and start + blocks <= first + n for first, n in runs)
+
+    try:
+        next_id, seen, refs = meta["next_id"], set(), {}
+        if not ints(next_id):
+            raise ValueError
+        for x in meta["extents"]:
+            parent = x["parent"]
+            if (not ints(x["xid"], x["first"], x["end"], x["start"], x["blocks"], x["depth"])
+                    or x["xid"] in seen or x["xid"] >= next_id or x["xid"] not in extents
+                    or not x["first"] <= x["end"] <= rows_limit or len(x["ids"]) > rows_limit
+                    or parent is not None and parent not in seen or not inside(x["start"], x["blocks"])):
+                raise ValueError
+            seen.add(x["xid"])
+            refs[x["xid"]] = 0
+            if parent is not None:
+                refs[parent] += 1
+        hids = set()
+        for e in meta["entries"]:
+            hid, extent = e["hid"], e["extent"]
+            if (not ints(hid, e["rows"], e["start"], e["blocks"]) or hid in hids or hid in seen or hid >= next_id
+                    or hid not in snaps or e["rows"] > rows_limit or not inside(e["start"], e["blocks"])
+                    or extent is not None and extent not in seen or type(e["value"]) not in (int, float)):
+                raise ValueError
+            hids.add(hid)
+            if extent is not None:
+                refs[extent] += 1
+            for ids, m in e["points"]:
+                end = m["prompt_end"]
+                if (len(ids) > e["rows"] or not ints(m["pos"], m["snap"]) or m["snap"] >= snaps[hid]
+                        or type(m["exact"]) is not bool):
+                    raise ValueError
+                if end is not None:
+                    offset, name, shape = end["head"]
+                    if not ints(end["token"], end["pos"], offset, *shape) or name not in HEAD_DTYPES:
+                        raise ValueError
+                    size = {"float16": 2, "bfloat16": 2, "float32": 4}[name]
+                    for n in shape:
+                        size *= n
+                    if not e["start"] * BLOCK_BYTES <= offset <= offset + size <= (
+                            e["start"] + e["blocks"]) * BLOCK_BYTES:
+                        raise ValueError
+        if any(not n for n in refs.values()):
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("the persisted host prefix table is malformed") from error
 
 
 def _to_slab(slab, offset, tensor):
@@ -60,6 +127,16 @@ class HostTier:
     def capacity_bytes(self) -> int:
         """Per rank (``blocks``; DeepSeek-V4.1 lowers it after a refused pin)."""
         return self.blocks * BLOCK_BYTES
+
+    @property
+    def arena(self):
+        """The pinned host memory the blocks address (``cuda.host_arena.HostArena``)."""
+        return self.owner.e.host_slab
+
+    def _partial(self, entry) -> bool:
+        """Whether VRAM still holds the chain end of ``entry`` (DeepSeek-V4.1 classifies spills; here every entry is
+        whole): ``export`` keeps whole entries first."""
+        return False
 
     # ------------------------------------------------------------------------------------------ allocation
     def _run(self, k: int) -> int | None:
@@ -408,3 +485,104 @@ class HostTier:
         return {"capacity_bytes_per_rank": self.capacity_bytes, "used_bytes_per_rank": sum(self.taken) * BLOCK_BYTES,
                 "entries": len(self.entries), "extents": self.extents,
                 "points": sum(len(entry["points"]) for entry in self.entries), **dict(self.counters)}
+
+    # ------------------------------------------------------------------------------------------ persistence
+    # (cuda.kv_persist): rank 0's table as plain data, and back
+    def export(self, max_bytes: int):
+        """The entries (whole before partial, most valuable first) whose blocks and extent chains fit ``max_bytes``
+        per rank, as (metadata, merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits
+        are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
+        chosen, extents, used = [], {}, 0
+        for entry in sorted(self.entries, key=lambda x: (not self._partial(x), self._value(x)), reverse=True):
+            new, extent = [], entry["extent"]
+            while extent is not None and extent["xid"] not in extents:
+                new.append(extent)
+                extent = extent["parent"]
+            cost = (entry["blocks"] + sum(x["blocks"] for x in new)) * BLOCK_BYTES
+            if used + cost > max_bytes:
+                continue
+            used += cost
+            chosen.append(entry)
+            extents.update((x["xid"], x) for x in new)
+
+        def end_of(meta):
+            end = meta["prompt_end"]
+            if end is None:
+                return None
+            head = end["head"]
+            return {"token": end["token"], "pos": end["pos"],
+                    "head": [self.arena.offset_of(head), str(head.dtype).removeprefix("torch."), list(head.shape)]}
+
+        meta = {"next_id": self.next_id,
+                "extents": [{"xid": x["xid"], "parent": None if x["parent"] is None else x["parent"]["xid"],
+                             "first": x["first"], "end": x["end"], "start": x["start"], "blocks": x["blocks"],
+                             "depth": x["depth"], "ids": x["ids"]}
+                            for x in sorted(extents.values(), key=lambda x: x["depth"])],
+                "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
+                             "extent": None if e["extent"] is None else e["extent"]["xid"],
+                             "value": self._value(e), "principal": e["principal"], "whole": not self._partial(e),
+                             "points": [[ids, {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
+                                                     "prompt_end": end_of(m)}] for ids, m in e["points"]]}
+                            for e in chosen]}
+        spans = sorted([(e["start"], e["blocks"]) for e in chosen]
+                       + [(x["start"], x["blocks"]) for x in extents.values() if x["blocks"]])
+        chunk_of = lambda block: next(i for i, (lo, n) in enumerate(self.arena.spans()) if lo <= block < lo + n)
+        runs: list = []                              # merged within a chunk (an arena view never spans two)
+        for first, blocks in spans:
+            if runs and runs[-1][0] + runs[-1][1] == first and chunk_of(runs[-1][0]) == chunk_of(first):
+                runs[-1][1] += blocks
+            else:
+                runs.append([first, blocks])
+        return meta, runs, [e["hid"] for e in chosen] + list(extents)
+
+    def load(self, meta) -> None:
+        """Adopt a restored table (``export``'s metadata) over an arena already holding its blocks. An exact end's
+        logits must be one of HEAD_DTYPES and lie inside its entry's blocks."""
+        import torch
+
+        if self.entries or self.extents or any(self.taken):
+            raise RuntimeError("a restored host prefix table needs an empty tier")
+        extents = {}
+        for x in meta["extents"]:
+            parent = None if x["parent"] is None else extents[x["parent"]]
+            extents[x["xid"]] = {"xid": x["xid"], "parent": parent, "first": x["first"], "end": x["end"],
+                                 "start": x["start"], "blocks": x["blocks"], "depth": x["depth"], "refs": 0,
+                                 "alive": True, "ids": compact(x["ids"])}
+            if parent is not None:
+                parent["refs"] += 1
+        for e in meta["entries"]:
+            points = []
+            for ids, m in e["points"]:
+                end = m["prompt_end"]
+                if end is not None:
+                    offset, name, shape = end["head"]
+                    if name not in HEAD_DTYPES:
+                        raise ValueError(f"a restored host prefix entry's logits have an unknown dtype {name!r}")
+                    dtype = getattr(torch, name)
+                    size = dtype.itemsize
+                    for n in shape:
+                        size *= n
+                    lo, hi = e["start"] * BLOCK_BYTES, (e["start"] + e["blocks"]) * BLOCK_BYTES
+                    if not lo <= offset <= offset + size <= hi:
+                        raise ValueError("a restored host prefix entry's logits lie outside its blocks")
+                    end = {"token": end["token"], "pos": end["pos"],
+                           "head": self.arena[offset:offset + size].view(dtype).view(shape)}
+                points.append((compact(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
+                                           "prompt_end": end}))
+            extent = None if e["extent"] is None else extents[e["extent"]]
+            if extent is not None:
+                extent["refs"] += 1
+            self.entries.append({"hid": e["hid"], "points": points, "rows": e["rows"], "start": e["start"],
+                                 "blocks": e["blocks"], "extent": extent, "stale": not e["value"],
+                                 "principal": e["principal"]})
+            self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
+            if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
+                index = self.owner.prefix_index
+                index.prime([ids for ids, _meta in points])     # keyed now: the first lookup hashes nothing
+                index.kept(max((ids for ids, _meta in points), key=len))
+        for x in extents.values():
+            if not x["refs"]:
+                raise ValueError("a restored host prefix extent has no referrer")
+            self.taken[x["start"]:x["start"] + x["blocks"]] = bytes([1]) * x["blocks"]
+        self.extents = len(extents)
+        self.next_id = meta["next_id"]

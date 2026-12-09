@@ -1,5 +1,8 @@
-"""DeepSeek-V4.1 SM70: the host prefix tier written to disk at a graceful shutdown and restored at the next startup
-(``--kv-persist-dir``, off by default).
+"""The host prefix tier written to disk at a graceful shutdown and restored at the next startup (``--kv-persist-dir``,
+off by default): shared by the lanes whose tiers are the Gemma 4 SM70 ``HostTier`` (DeepSeek-V4.1 SM70 and Gemma 4
+SM70 on eight V100s). This module moves bytes and tables; a lane supplies what they mean: its identity (everything
+that fixes the meaning of the payload bytes), its rank tables' encoding and decoding, its log prefix, and when to
+persist (an idle decoder at shutdown).
 
 This is user-authorized conversation KV, opt-in and bounded (``--kv-persist-max-bytes`` per rank), not a cache of
 prepared weights or graphs (the project keeps no disk caches of prepared data): every byte restored is a byte copy of
@@ -14,20 +17,24 @@ Layout (one image per directory; one directory per deployment)::
                              length] references into ids.bin (an entry's points that prefix its longest share it)
     DIR/gen-N/ids.bin        those token ids, little-endian int32
     DIR/gen-N/MANIFEST       identity, generation, sha256 of every other file (written last)
+    DIR/.lock                held (POSIX record lock) by the serving process's rank 0 for its lifetime: a second
+                             server pointed at DIR fails at startup instead of deleting the first one's image
 
 Publication: rank 0 creates ``gen-N.tmp`` (no copy-on-write where the filesystem has it: ``_nocow``) and writes
 ``meta.json`` and ``ids.bin`` on one thread while every rank writes and fsyncs its files; when every rank succeeded
 rank 0 writes ``MANIFEST``, fsyncs, renames the directory to ``gen-N`` and fsyncs ``DIR``; older generations are then
 deleted. A ``.tmp`` directory (a torn write) is never read and is removed at the next startup. Restore validates the
-manifest's identity (checkpoint, KV format, TP/ETP, page and snapshot geometry, C2 set, Engram, DSpark, format
-version; not the expert placement) and every checksum, on every rank, before the restored table is adopted; any
-mismatch or failure on any rank discards the image on every rank. A format-1 image (one sha256 over the payload,
-token ids inline in meta.json) is read and verified as written.
+manifest's identity (the lane's, plus this module's format version and the world size: DeepSeek-V4.1 names its
+checkpoint, KV format, TP/ETP, page and snapshot geometry, C2 set, Engram, DSpark, not the expert placement) and
+every checksum, on every rank, before the restored table is adopted; any mismatch or failure on any rank discards the
+image on every rank. A format-1 image (DeepSeek-V4.1 only: one sha256 over the payload, token ids inline in
+meta.json) is read and verified as written.
 
 Throughput (8 ranks restore and persist ~13 GiB each at once; sha256 runs ~0.4 GB/s per core here): every rank
 hashes and moves its pieces on WORKERS threads (hashlib, numpy copies and file syscalls release the GIL); the restore
 pins the next arena chunk on the calling thread while those threads read and verify the pieces of the chunks already
-pinned, and rank 0 decodes its table there once every piece is submitted. Payload IO is direct (``O_DIRECT``) where
+pinned (a fixed slab, ``HostArena.of``, is pinned already: nothing to pin), and rank 0 decodes its table there once
+every piece is submitted. Payload IO is direct (``O_DIRECT``) where
 the filesystem supports it, through page-aligned bounce buffers (no alignment needed from the arena, and no direct IO
 into pinned memory): the image neither fills the page cache nor makes it reclaim (a buffered restore reclaimed ~34M
 pages under memory pressure; a buffered shutdown write can evict cached model files), and on a no-copy-on-write
@@ -41,6 +48,9 @@ entry is content-addressed by its exact token ids under an identical identity (c
 its KV is what a fresh prefill of those tokens would produce, independent of anything served since (under any expert
 placement: only the expert reduction order differs, numerically equivalent, not bit-identical); it only lacks newer
 entries. Disk: while a shutdown persist writes, the directory holds the restored image and the new one.
+
+A rejected image is deleted, whichever lane wrote it: use one directory per deployment. The lock file sits outside
+every ``gen-*`` directory, so images written before it existed restore unchanged.
 
 Security: ``DIR`` is created 0700 and must be owned by this effective user with no group/other permissions (else
 startup fails); files are created 0600. Token ids are written to ``meta.json`` and ``ids.bin`` only, never logged.
@@ -72,6 +82,7 @@ if array("i").itemsize != 4:
 FORMAT = 2              # 2: PIECE digests and ids.bin (1: one payload digest, inline token ids; still read)
 MANIFEST = "MANIFEST"
 IDS = "ids.bin"
+LOCK = ".lock"
 PIECE = 64 << 20        # payload digest and IO unit: whole 2 MiB arena blocks (a different size is a new FORMAT)
 WORKERS = 4             # per rank: 8 ranks x 4 threads keep 2 NVMe busy (sha256 ~0.4 GB/s per thread)
 _SLICE = 1 << 16        # token ids converted per call (_pack)
@@ -92,6 +103,25 @@ def open_root(path) -> Path:
         raise ValueError(f"--kv-persist-dir {root} must be owned by uid {os.geteuid()} with mode 0700 "
                          f"(found uid {info.st_uid}, mode {stat.S_IMODE(info.st_mode):04o})")
     return root
+
+
+def files_stamp(files, config) -> str:
+    """A checkpoint's identity from its ordered file identities ``files`` ((resolved path, device, inode, size,
+    mtime_ns, ctime_ns) each) and parsed configuration: sha256 of both as canonical JSON. Names the checkpoint without
+    reading its payload again (also DeepSeek-V4.1's expert placement identity); a re-copied file is another
+    checkpoint, so its images are discarded, never misread."""
+    payload = json.dumps([files, config], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def checkpoint_stamp(paths, config) -> str:
+    """``files_stamp`` of the files at ``paths`` (stat'ed now)."""
+    files = []
+    for path in paths:
+        path = Path(path).resolve(strict=True)
+        info = path.stat()
+        files.append((str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return files_stamp(files, config)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -279,27 +309,36 @@ def _generations(root: Path) -> list[int]:
     return sorted(out)
 
 
-def _comparable(identity):
-    """An image identity as compared with the current one. Images written before prefixes survived expert
-    placement changes also carry a ``placement`` digest; the KV they hold is numerically equivalent under any
-    placement (only the expert reduction order differs), so that field is ignored and such images restore. A
-    format-1 image holds the same payload bytes and table (only its checksum and token id encodings differ, both still
-    read: ``find``, ``read_rank``), so it restores too."""
-    if isinstance(identity, dict):
-        identity = {k: v for k, v in identity.items() if k != "placement"}
-        if identity.get("format") == 1:
-            identity["format"] = FORMAT
-    return identity
+def _lock(root: Path) -> int:
+    """An exclusive POSIX record lock on ``root``/LOCK (created 0600), held on the returned descriptor until the process
+    ends (it is never closed: closing any descriptor of the file would release the process's lock). A record lock
+    belongs to the process, so it excludes another server (another process, or a container on this host), not a
+    second ``Persist`` in this one."""
+    fd = os.open(root / LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        os.close(fd)
+        if error.errno in (errno.EACCES, errno.EAGAIN):
+            raise ValueError(f"--kv-persist-dir {root} is in use by another server (it holds {LOCK})") from error
+        raise
+    return fd
 
 
 class Persist:
-    """One rank's view of the image directory (every rank holds the same ``identity``)."""
+    """One rank's view of the image directory (every rank holds the same ``identity``). ``lane`` prefixes the log
+    lines; ``comparable`` (the lane's, or None: the identity as stored) maps a stored identity to the form compared
+    with the current one (a lane's migration of images written by an earlier build). Rank 0 holds the directory's
+    lock from here on."""
 
-    def __init__(self, root, identity: dict, rank: int, world: int, max_bytes: int) -> None:
+    def __init__(self, root, identity: dict, rank: int, world: int, max_bytes: int, *, lane: str,
+                 comparable=None) -> None:
         self.root = open_root(root)
         self.rank, self.world, self.max_bytes = rank, world, max_bytes
+        self.lane, self._comparable = lane, comparable or (lambda stored: stored)
         self.identity = json.loads(json.dumps(dict(identity, format=FORMAT, world=self.world)))
         self._table = None                  # rank 0, from begin to publish/abandon: (thread, future) writing meta
+        self._lock = _lock(self.root) if rank == 0 else None
 
     # ---- shutdown (rank 0 drives; every rank writes its part)
     def begin(self, meta: dict) -> int:
@@ -384,7 +423,7 @@ class Persist:
             try:
                 self._table_sums()
             except (OSError, ValueError) as error:  # the image is abandoned anyway; the caller reports why
-                print(f"[tensorfold] DeepSeek-V4.1 SM70: writing the KV image table failed too: "
+                print(f"[tensorfold] {self.lane}writing the KV image table failed too: "
                       f"{type(error).__name__}: {error}", flush=True)
         shutil.rmtree(self.root / f"gen-{gen}.tmp", ignore_errors=True)
 
@@ -405,7 +444,7 @@ class Persist:
         gen = gens[-1]
         where = self.root / f"gen-{gen}"
         manifest = _read_json(where / MANIFEST, limit=1 << 20)
-        if _comparable(manifest.get("identity")) != self.identity or manifest.get("gen") != gen:
+        if self._comparable(manifest.get("identity")) != self.identity or manifest.get("gen") != gen:
             raise ValueError("the persisted KV image was written by a different model, KV format or layout")
         files = manifest["files"]
         tables = _read_json(where / f"rank-{self.rank}.json", files[f"rank-{self.rank}.json"])
@@ -423,14 +462,16 @@ class Persist:
         return gen, tables, meta
 
     def read_rank(self, gen: int, arena, tables, beside=None):
-        """Pin the image's chunks (``tables['chunks']``) into the empty ``arena`` and read this rank's blocks into
-        them, checksums verified. This thread pins chunk i + 1 while WORKERS threads read and hash the pieces of the
-        chunks already pinned; the chunks are pinned in the image's order (every rank alike). ``beside()``, when
-        given, runs on this thread once every piece is submitted (while the last ones read). Returns (seconds spent
-        pinning, ``beside()``'s result or None)."""
+        """Read this rank's blocks into ``arena``, checksums verified: an empty arena first pins the image's chunks
+        (``tables['chunks']``; this thread pins chunk i + 1 while WORKERS threads read and hash the pieces of the
+        chunks already pinned, in the image's order, every rank alike); a pinned one (a fixed slab) takes the blocks
+        where its own chunks hold them. ``beside()``, when given, runs on this thread once every piece is submitted
+        (while the last ones read). Returns (seconds spent pinning, ``beside()``'s result or None)."""
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
-        chunks, single = tables["chunks"], tables["identity"]["format"] == 1   # format 1: one payload digest
+        fixed = bool(arena.chunks)
+        single = tables["identity"]["format"] == 1          # format 1: one payload digest
+        chunks = [t.numel() for _, t in arena.chunks] if fixed else tables["chunks"]
         pieces = list(_pieces(tables["runs"], BLOCK_BYTES))
         ends = [sum(chunks[:j + 1]) for j in range(len(chunks))]
         by_chunk = [[] for _ in chunks]                 # the pieces inside each chunk (an arena view never spans two)
@@ -455,9 +496,10 @@ class Persist:
         def feed(submit):
             nonlocal pinning, result
             for j, size in enumerate(chunks):
-                started = time.perf_counter()
-                arena.grow(size)
-                pinning += time.perf_counter() - started
+                if not fixed:
+                    started = time.perf_counter()
+                    arena.grow(size)
+                    pinning += time.perf_counter() - started
                 for i in by_chunk[j]:
                     _at, lo, n = pieces[i]
                     views[i] = arena[lo:lo + n].numpy()
@@ -492,18 +534,49 @@ def _why(failure) -> str:
     return "another rank refused it" if failure is None else f"{type(failure).__name__}: {failure}"
 
 
-def restore(persist: Persist, state, gather):
-    """Startup, every rank, before any CUDA graph capture: the newest image into ``state``'s arena and host tables.
-    ``gather(values)`` is one collective -> every rank's values. Returns rank 0's host-tier metadata (None on other
-    ranks, or when nothing was restored). Every rank restores, or none does; a rejected image is removed now, an
-    adopted one when a newer generation is published."""
-    arena = state.slab
+def persist_rank(persist: Persist, arena, gen: int, ids, tables, gather, lane: str) -> bool:
+    """Every rank, at rank 0's announcement of generation ``gen``: write this rank's arena image; ``ids``: n runs, the
+    runs' (first block, blocks) pairs, then the kept entry and extent ids; ``tables(keep)`` -> this rank's (layout,
+    extents) of those ids, JSON-ready. Every rank's outcome is agreed (one ``gather``); returns whether all
+    succeeded."""
+    import torch
+
+    failure = None
+    try:
+        n = ids[0]
+        runs = [[ids[1 + 2 * i], ids[2 + 2 * i]] for i in range(n)]
+        keep = set(ids[1 + 2 * n:])
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()             # the spills' device-to-host copies are complete
+        persist.write_rank(gen, arena, runs, *tables(keep))
+    except Exception as error:                   # every failure still reaches the vote (no rank left waiting)
+        failure = error
+        print(f"[tensorfold] {lane}writing this rank's KV image failed: {type(error).__name__}: {error}", flush=True)
+    return all(ok for ok, in gather([int(failure is None)]))
+
+
+def _run_end(tables) -> int:
+    """The arena bytes a rank file's runs reach."""
+    from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+
+    return max(((first + blocks) * BLOCK_BYTES for first, blocks in tables["runs"]), default=0)
+
+
+def restore(persist: Persist, arena, into, gather, decode):
+    """Startup, every rank (with a chunked arena: before any CUDA graph capture, which forbids pinning): the newest
+    image into ``arena`` and the rank tables ``into`` = (layout dict, extents dict). ``gather(values)`` is one
+    collective -> every rank's values. ``decode(tables, meta)`` -> (layout, extents) decodes this rank's stored tables
+    (``meta``: rank 0's host-tier table, None on other ranks) and raises ValueError (or KeyError/TypeError) on a
+    malformed image, which joins the vote. Returns rank 0's host-tier metadata (None on other ranks, or when nothing
+    was restored). Every rank restores, or none does; a rejected image is removed now, an adopted one when a newer
+    generation is published."""
+    fixed = bool(arena.chunks)              # a pinned fixed slab: the image's runs must fit it
     found, failure = None, None
     if persist.rank == 0:
         persist.sweep()
     try:
         found = persist.find()
-        if found is not None and sum(found[1]["chunks"]) > arena.cap:
+        if found is not None and (_run_end(found[1]) if fixed else sum(found[1]["chunks"])) > arena.cap:
             raise ValueError("the persisted KV image exceeds this host prefix tier's capacity")
     except (OSError, ValueError, KeyError, TypeError) as error:
         found, failure = None, error
@@ -511,28 +584,28 @@ def restore(persist: Persist, state, gather):
     votes = gather([gen, int(failure is None)])
     if gen < 0 or any(v != votes[0] or not v[1] for v in votes):
         if persist.rank == 0 and any(v != [-1, 1] for v in votes):
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: persisted KV image discarded ({_why(failure)})", flush=True)
+            print(f"[tensorfold] {persist.lane}persisted KV image discarded ({_why(failure)})", flush=True)
             persist.discard()
         return None
     _gen, tables, meta = found
     started = time.perf_counter()
     try:
         pinning, meta = persist.read_rank(gen, arena, tables, meta)   # rank 0 decodes its table beside the reads
-        layout = {int(k): [tuple(r) for r in v] for k, v in tables["layout"].items()}
-        extents = {int(k): (v[0], list(v[1])) for k, v in tables["extents"].items()}
+        layout, extents = decode(tables, meta)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, MemoryError) as error:   # a refused pin too
         failure = error
     votes = gather([gen, int(failure is None)])
     if not all(v[1] for v in votes):
-        arena.chunks.clear()
+        if not fixed:
+            arena.chunks.clear()
         if persist.rank == 0:
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: persisted KV image discarded ({_why(failure)})", flush=True)
+            print(f"[tensorfold] {persist.lane}persisted KV image discarded ({_why(failure)})", flush=True)
             persist.discard()
         return None
-    state.host_layout.update(layout)
-    state.host_extents.update(extents)
+    into[0].update(layout)
+    into[1].update(extents)
     if persist.rank == 0:
-        print(f"[tensorfold] DeepSeek-V4.1 SM70: restored {len(meta['entries'])} persisted host prefix entries "
+        print(f"[tensorfold] {persist.lane}restored {len(meta['entries'])} persisted host prefix entries "
               f"({tables['bytes'] >> 20} MiB/rank, {arena.pinned >> 20} MiB/rank pinned) in "
               f"{time.perf_counter() - started:.1f} s (pinning {pinning:.1f} s of it)", flush=True)
     return meta

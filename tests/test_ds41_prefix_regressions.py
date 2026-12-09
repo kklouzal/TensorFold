@@ -221,9 +221,10 @@ def test_startup_top_up_after_an_image_with_a_large_chunk_stays_powers_of_two_wi
     """An image persisted by a build that grew a larger chunk for a long run leaves a pinned total that is not a
     power of two; the startup top-up continues with powers of two (each at least what is pinned, else the largest
     the room holds) up to exactly the capacity, so no chunk is ever past it."""
+    from tensorfold.cuda import host_arena
     from tensorfold.families.deepseek_v4.cuda import prefix
-    monkeypatch.setattr(prefix, "CHUNK_BYTES", 4 * MIB)
-    arena = prefix.HostArena(64 * MIB, allocate=lambda n: torch.empty(n, dtype=torch.uint8))
+    monkeypatch.setattr(host_arena, "CHUNK_BYTES", 4 * MIB)
+    arena = host_arena.HostArena(64 * MIB, allocate=lambda n: torch.empty(n, dtype=torch.uint8))
     arena.grow(4 * MIB)
     arena.grow(32 * MIB)                                     # the image's chunks: 36 MiB pinned
     from tests.test_deepseek_v41_prefix import _target

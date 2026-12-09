@@ -80,6 +80,12 @@ services:
     ipc: host
     shm_size: 1g
     restart: unless-stopped
+    # Shutdown: the launcher drains requests for --shutdown-drain-s (45) and closes the ranks (15 s); with
+    # --kv-persist-dir it also writes the KV image (30 s + 1.25 x 8 GiB/rank at 100 MiB/s for the default 64 GiB tier:
+    # 132 s) and logs its allowance (docker stop -t 203). Docker's 10 s default would cut even the drain. To keep the
+    # conversations' KV across restarts add `--kv-persist-dir /kv` to the command and a bind of a directory owned by
+    # the server's uid with mode 0700 (one per deployment) at /kv (docs/recipes/gemma-4.md#eight-v100s-tp8etp4).
+    stop_grace_period: 203s
     security_opt:
       - label=disable
     ulimits:

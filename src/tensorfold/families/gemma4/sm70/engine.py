@@ -34,6 +34,7 @@ from .ops import (
     OP_DROP,
     OP_FORWARD,
     OP_GROW,
+    OP_HPERSIST,
     OP_HRESTORE,
     OP_HSPILL,
     OP_LAYERS,
@@ -60,6 +61,7 @@ TRACE = os.environ.get("TF_GEMMA_ROUND_TRACE") == "1"     # diagnostic: per-shap
 # OP_BATCH device draw records: segment, kind, the policy's 9 control words (device_sampling WORDS / TOP_K_WORDS)
 DRAW_KEYED, DRAW_TOP_K = 0, 1
 DRAW_RECORD = 11
+LANE = "Gemma 4 SM70: "         # log prefix (pin_agreed, kv_persist)
 
 
 class Gemma4SM70Engine:
@@ -77,7 +79,8 @@ class Gemma4SM70Engine:
                  prefix_value_halflife: float | None = None,
                  prefix_pin_ttl: float | None = None, prefix_pin_slots: int | None = None,
                  prefix_pin_fraction: float | None = None,
-                 queue_timeout_s: float | None = None, kv_format: str = "fp16") -> None:
+                 queue_timeout_s: float | None = None, kv_format: str = "fp16",
+                 kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None) -> None:
         import torch
 
         from tensorfold.checkpoint_metadata import read_config
@@ -138,15 +141,16 @@ class Gemma4SM70Engine:
         self.host_slab = None
         if self.host_per_rank:                    # rank-agreed, so every rank takes this branch and its all-gather
             def every_rank(ok):
-                every = torch.empty(tp, dtype=torch.int64, device="cuda")
-                self.comm.all_gather(torch.tensor([ok], dtype=torch.int64, device="cuda"), every)
-                return every.tolist()
+                return [row[0] for row in self._gather_ints([ok])]
 
-            self.host_slab = pin_agreed(lambda: torch.empty(self.host_per_rank, dtype=torch.uint8, pin_memory=True),
-                                        every_rank, self.host_per_rank, explicit=explicit,
-                                        requested=prefix_host_bytes, rank=rank, lane="Gemma 4 SM70: ")
-            if self.host_slab is None:
+            slab = pin_agreed(lambda: torch.empty(self.host_per_rank, dtype=torch.uint8, pin_memory=True),
+                              every_rank, self.host_per_rank, explicit=explicit, requested=prefix_host_bytes,
+                              rank=rank, lane=LANE)
+            if slab is None:
                 self.host_per_rank = 0
+            else:                                 # one fixed pinned chunk (cuda.host_arena; kv_persist restores in it)
+                from tensorfold.cuda.host_arena import HostArena
+                self.host_slab = HostArena.of(slab)
         self.host_layout, self.host_extents = {}, {}    # prefix_host entries' snapshots, row extents
         # Slots: the live streams', ``keep_slots`` more for kept prefix chains (idle conversations, resumed in place
         # from VRAM), and the last one pads graph batches. Each slot's rings exist from startup, while a kept chain's
@@ -257,6 +261,11 @@ class Gemma4SM70Engine:
         self.comm.all_gather(mine, every)
         self.budget = max(0, int(every.min()))
         self.token_bytes = self.target.pool.token_bytes() + (self.head.token_bytes() if self.head else 0)
+        # --kv-persist-dir: the host tier's image of the last graceful shutdown, every rank, after the calibration
+        # (its disk reads and checksums run on CPU threads) and before the rank-0 Decoder adopts the restored table.
+        self.kv_restored = self._kv_persist = None
+        if kv_persist_dir is not None:
+            self._kv_persist = self._open_persist(kv_persist_dir, kv_persist_max_bytes, model_dir, drafter)
         self._closed = False
         self.vision = None
         self.decoder = self.scheduler = None
@@ -588,6 +597,9 @@ class Gemma4SM70Engine:
             return self._prefix_op(op, a, b, c)
         if op in (OP_HSPILL, OP_HRESTORE):
             return self._host_op(op, a, b, c, d, ids)
+        if op == OP_HPERSIST:                  # every rank writes its image of generation a (kv_persist)
+            from tensorfold.cuda.kv_persist import persist_rank
+            return persist_rank(self._kv_persist, self.host_slab, a, ids, self._tables, self._gather_ints, LANE)
         if op == OP_DETACH:
             return self._detach(a)
         if op == OP_FORWARD:
@@ -670,8 +682,161 @@ class Gemma4SM70Engine:
                 if self.scheduler is not None:
                     self.scheduler.close()
                     self.scheduler = None
+                    self.before_close()          # the scheduler stopped: persist, then stop the ranks
             finally:
                 self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))
+
+    # ---------------------------------------------------------------------------------------------- KV persistence
+    def _gather_ints(self, values):
+        """One collective (every rank, same order): this rank's ints -> every rank's."""
+        import torch
+        mine = torch.tensor(list(values), dtype=torch.int64, device="cuda")
+        every = torch.empty(self.world * mine.numel(), dtype=torch.int64, device="cuda")
+        self.comm.all_gather(mine, every)
+        return [row.tolist() for row in every.view(self.world, -1)]
+
+    def _open_persist(self, root, max_bytes, model_dir, drafter):
+        """The image directory (``cuda.kv_persist``) and the restore of its newest image (every rank)."""
+        from tensorfold.cuda.kv_persist import Persist, restore
+        if not self.host_per_rank:
+            raise ValueError("--kv-persist-dir requires the host prefix tier (--prefix-host-bytes)")
+        limit = self.host_per_rank if max_bytes is None else min(max_bytes, self.host_per_rank)
+        persist = Persist(root, self._kv_identity(model_dir, drafter), self.rank, self.world, limit, lane=LANE)
+        self.kv_restored = restore(persist, self.host_slab, (self.host_layout, self.host_extents), self._gather_ints,
+                                   self._decode_tables)
+        return persist
+
+    def _kv_identity(self, model_dir, drafter) -> dict:
+        """What a persisted KV image must match (cuda.kv_persist; Persist adds the format and world size): this
+        family, the KV writer format (target.KV_FORMAT), the checkpoint and the drafter's (their files and
+        configurations, and its weight bits: its context K/V come from the target taps through them), --kv-dtype,
+        --prefill-rows (where aligned points lie), the context, and every geometry a stored row, snapshot or logits row
+        depends on. Not --draft-rows, --parallel or the host tier's size (an image's runs must fit the slab:
+        checked)."""
+        from tensorfold.checkpoint_metadata import read_json
+        from tensorfold.cuda.kv_persist import checkpoint_stamp
+        from tensorfold.tensor_file import checkpoint_path
+
+        from .prefix_host import ALIGN
+        from .target import KV_FORMAT
+        target, pool, c, head = self.target, self.target.pool, self.target.c, self.head
+        identity = {"family": "gemma4-sm70", "kv_format": KV_FORMAT,
+                    "checkpoint": checkpoint_stamp(self.w.files, self.w.raw_config),
+                    "kv_dtype": target.kv_format, "prompt_rows": self.prompt_rows, "context": self.context_window,
+                    "alloc": target.alloc, "window": c.window, "sliding_layers": int(pool.ring_k.shape[0]),
+                    "full_layers": pool.full_layers, "head_dim": c.head_dim, "global_head_dim": c.global_head_dim,
+                    "full_row_bytes": pool.row, "token_bytes": self.token_bytes,
+                    "snapshot_bytes": pool.snapshot_bytes(), "vocab": self.vocab, "shard": target.shard,
+                    "block_bytes": BLOCK_BYTES, "align": ALIGN, "drafter": None}
+        if head is not None:
+            root = Path(drafter)
+            identity["drafter"] = {
+                "checkpoint": checkpoint_stamp([checkpoint_path(root, "model.safetensors")],
+                                               read_json(root, "config.json", required=True)),
+                "bits": head.bits, "window": head.window, "sliding_layers": int(head.ring_k.shape[0]),
+                "full_layers": sum(ring is None for ring in head.rings), "head_dim": head.d,
+                "snapshot_bytes": head.snapshot_bytes()}
+        return identity
+
+    def _tables(self, keep):
+        """This rank's host tables of the kept entry and extent ids as the image stores them (JSON):
+        layout {hid: [[[offset, dtype, shape] per region], [[[lo, pos], [lo, pos] or None] per snapshot]]},
+        extents {xid: (first row, [[offset, dtype, shape] per cache])}."""
+        region = lambda r: [r[0], str(r[1]).removeprefix("torch."), list(r[2])]
+        layout = {hid: [[region(r) for r in regions], [[list(t), None if d is None else list(d)] for t, d in snaps]]
+                  for hid, (regions, snaps) in self.host_layout.items() if hid in keep}
+        extents = {xid: (first, [region(r) for r in rows])
+                   for xid, (first, rows) in self.host_extents.items() if xid in keep}
+        return layout, extents
+
+    def _decode_tables(self, tables, meta):
+        """A restored image's rank tables (``_tables``) as ``host_layout``/``host_extents`` hold them, every region
+        checked against this engine before it is adopted (``kv_persist.restore``: a ValueError discards the image on
+        every rank): the dtype and shape a snapshot or row extent of this geometry has, inside one restored run.
+        Rank 0 also checks its host-tier table ``meta`` (``prefix_host.check_table``)."""
+        try:
+            return self._decoded_tables(tables, meta)
+        except (AttributeError, IndexError, KeyError, TypeError) as error:    # a malformed table joins the vote
+            raise ValueError(f"a persisted KV rank table is malformed ({type(error).__name__})") from error
+
+    def _decoded_tables(self, tables, meta):
+        import torch
+
+        from .prefix_host import check_table
+        pool, head, c, alloc = self.target.pool, self.head, self.target.c, self.target.alloc
+        runs = [(first * BLOCK_BYTES, (first + blocks) * BLOCK_BYTES) for first, blocks in tables["runs"]]
+        full = (torch.uint8, pool.full_layers, pool.row) if pool.fmt else (torch.float16, pool.full_layers,
+                                                                             c.global_head_dim)
+        caches = [full] + ([(torch.float16, sum(r is None for r in head.rings), head.d)] if head is not None else [])
+        rings = [(int(pool.ring_k.shape[0]), c.window, c.head_dim)]
+        if head is not None:
+            rings.append((int(head.ring_k.shape[0]), head.window, head.d))
+
+        def region(value, dtype, shape):
+            at, name, got = value
+            if (type(at) is not int or at < 0 or name != str(dtype).removeprefix("torch.") or len(got) != len(shape)
+                    or any(type(n) is not int or n < 0 or want is not None and n != want
+                           for want, n in zip(shape, got))):
+                raise ValueError("a persisted KV region's dtype or shape does not match this engine")
+            size = dtype.itemsize
+            for n in got:
+                size *= n
+            if size and not any(lo <= at and at + size <= hi for lo, hi in runs):
+                raise ValueError("a persisted KV region lies outside the image's runs")
+            return at, dtype, tuple(got)
+
+        def span(pair, window):
+            lo, pos = pair
+            if type(lo) is not int or type(pos) is not int or lo != max(0, pos - window - 1) or not 0 <= pos <= alloc:
+                raise ValueError("a persisted KV snapshot's positions are malformed")
+            return lo, pos
+
+        layout = {}
+        for key, (regions, snaps) in tables["layout"].items():
+            out_regions, out_snaps = [], []
+            if len(regions) != len(rings) * 2 * len(snaps):
+                raise ValueError("a persisted KV entry's regions do not match its snapshots")
+            for j, (target, drafter) in enumerate(snaps):
+                pairs = [span(target, c.window)]
+                if (drafter is None) != (head is None):
+                    raise ValueError("a persisted KV snapshot's drafter state does not match this engine")
+                if head is not None:
+                    pairs.append(span(drafter, head.window))
+                for (layers, _window, d), (lo, pos), k in zip(rings, pairs, range(0, 2 * len(rings), 2)):
+                    for i in (k, k + 1):
+                        out_regions.append(region(regions[j * 2 * len(rings) + i], torch.float16,
+                                                  (layers, pos - lo, d)))
+                out_snaps.append((pairs[0], pairs[1] if head is not None else None))
+            layout[int(key)] = (out_regions, out_snaps)
+        extents = {}
+        for key, (first, rows) in tables["extents"].items():
+            if type(first) is not int or first < 0 or len(rows) != len(caches):
+                raise ValueError("a persisted KV row extent is malformed")
+            decoded = [region(value, dtype, (None, layers, 2, width)) for value, (dtype, layers, width)
+                       in zip(rows, caches)]
+            if len({shape[0] for _at, _dtype, shape in decoded}) != 1 or first + decoded[0][2][0] > alloc:
+                raise ValueError("a persisted KV row extent's rows do not match this engine")
+            extents[int(key)] = (first, decoded)
+        if meta is not None:
+            check_table(meta, tables["runs"], alloc, {hid: len(snaps) for hid, (_r, snaps) in layout.items()},
+                        set(extents))
+        return layout, extents
+
+    def before_close(self) -> bool:
+        """Rank 0, after the scheduler stopped and before the ranks stop: persist the retained prefix KV
+        (``--kv-persist-dir``; cuda.kv_persist). Returns whether an image was published."""
+        persist, decoder = self._kv_persist, self.decoder
+        if persist is None or decoder is None:
+            return False
+        if decoder.broken is not None or self.pipes.broken or not decoder.idle():
+            print(f"[tensorfold] {LANE}KV image not persisted (the decoder is not idle)", flush=True)
+            return False
+        decoder.fence_idle()
+        started = time.perf_counter()
+        published = decoder.persist_prefixes(persist)
+        if published:
+            print(f"[tensorfold] {LANE}KV image persisted in {time.perf_counter() - started:.1f} s", flush=True)
+        return published
 
 
 def draw_record(sampling, vocab: int):
@@ -726,6 +891,7 @@ class Decoder(PrefixOwner):
         if engine.host_per_rank:
             from .prefix_host import HostTier
             self.host_tier = HostTier(self, engine.host_per_rank)
+            self._load_restored(engine)
 
     @property
     def broken(self) -> BaseException | None:
@@ -750,6 +916,18 @@ class Decoder(PrefixOwner):
 
     def live(self) -> int:
         return len(self.streams) + len(self.filling)
+
+    def idle(self) -> bool:
+        """No prompt or decode work remains (the shutdown KV image). The decode batch in flight may still be set: the
+        launched successor of a stream that ended or was cancelled meanwhile (``fence_idle`` collects it)."""
+        return not (self.streams or self.filling or self.split is not None or self.e.part is not None)
+
+    def fence_idle(self) -> None:
+        """Collect an idle decoder's batch in flight (no live stream takes its tokens) and wait for the device."""
+        import torch
+        if self.inflight and self._collect():
+            raise RuntimeError("an idle Gemma 4 SM70 decoder found a live decision in flight")
+        torch.cuda.synchronize()
 
     def usage(self) -> dict:
         """/stats' KV-memory and prefix-cache readings (ints and lists this worker replaces whole)."""
