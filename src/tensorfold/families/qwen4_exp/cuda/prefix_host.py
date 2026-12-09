@@ -40,7 +40,7 @@ device-to-host traffic per spill (~48 MB/rank then), mostly recurrent snapshots.
 Cost model (SC117, Q4 KV, TP8): restoring n tokens copies about 1 KiB/token/rank plus a ~14.6 MB recurrent snapshot
 per point over PCIe (~12 GB/s), about 1.2 ms + 85 ns/token, against ~364 us/token of prefill: any point a request can
 use beyond its best VRAM point by ``MIN_GAIN`` tokens is restored, and so is an exact repeat's end that no VRAM point
-reaches (``prefixes._restore_host``).
+reaches (``prefixes._restore_host``, ``HostPrefixTier.exact_repeat_below_min_gain``).
 """
 
 from __future__ import annotations
@@ -142,6 +142,10 @@ def await_spill(st):
 
 class HostPrefixTier:
     """One rank's pinned host slab and the rank-replicated host entry table."""
+
+    # ``prefixes._restore_host`` restores an exact repeat's end only this tier holds even when it saves fewer than
+    # ``MIN_GAIN`` tokens over the best VRAM point: the end's logits, no prompt row (live F1 on 8xV100 passes with it).
+    exact_repeat_below_min_gain = True
 
     def __init__(self, capacity_bytes: int, *, device, comm=None, block_bytes: int = BLOCK_BYTES, pin: bool = True):
         if type(capacity_bytes) is not int or capacity_bytes < block_bytes:

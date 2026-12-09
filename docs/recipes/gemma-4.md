@@ -139,7 +139,10 @@ agent's next step). A next turn or agent step resumes at whichever its re-render
 the chunk boundary below it (up to 1,023 prompt tokens, plus the previous reply where it is rendered back). A request
 resumed at a chunk boundary computes exactly the chunks a cold prefill would; one resumed at an exact end, a
 reply-start boundary or a reply end may differ from its cold prefill in the last bits (accepted 2026-12-09, as on
-DeepSeek V4.1), and an exact repeat computes no prompt row and replies exactly as the original request did.
+DeepSeek V4.1), and an exact repeat computes no prompt row and replies exactly as the original request did. The
+exception: an exact repeat whose end is only in host RAM, while a VRAM point lies fewer than 64 tokens before it,
+resumes at that point (restoring the end copies the whole conversation's rows from host RAM, measured slower: see
+[concurrent serving](../gemma4-sm70-concurrency.md#prompt-prefix-reuse)).
 With thinking on, Google's template and the -20261119 Harness files render returned reasoning as
 `reasoning + '\n<channel|>'`, never as the model wrote it, so an agent step resumes at the previous step's
 reply-start boundary (or its exact end) and recomputes the previous reply and the tool results. The -20261208 Harness

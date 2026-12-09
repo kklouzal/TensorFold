@@ -247,12 +247,14 @@ def test_an_extension_resumed_in_place_demotes_the_exact_end_it_rewrites(monkeyp
 
 
 @pytest.mark.parametrize("restart", [False, True])
-def test_an_exact_repeat_after_a_host_restored_next_turn_resumes_at_its_end(monkeypatch, restart):
-    """Live L8: turn 1 keeps its reply-start boundary (4 tokens before its end) and its exact end; turn 2 re-renders
-    the reply, sharing turn 1 up to that boundary. Without a restart turn 2 forks the boundary into another slot and
-    the exact repeat of turn 1 resumes at its end. After a restart (the chain only in the host tier) turn 2 restores
-    the boundary from host RAM and resumes it in place, which leaves turn 1's exact end in host RAM only: its exact
-    repeat must still resume at its end (no prompt row, the end's logits), not at the boundary in VRAM."""
+def test_an_exact_repeat_after_a_host_restored_next_turn_resumes_the_vram_boundary(monkeypatch, restart):
+    """Live L8/L17: turn 1 keeps its reply-start boundary (4 tokens before its end) and its exact end; turn 2
+    re-renders the reply, sharing turn 1 up to that boundary. Without a restart turn 2 forks the boundary into another
+    slot and the exact repeat of turn 1 resumes at its end. After a restart (the chain only in the host tier) turn 2
+    restores the boundary from host RAM and resumes it in place, which leaves turn 1's exact end in host RAM only.
+    Gemma's tier makes no exact-end exception to MIN_GAIN (restoring the entry copies the conversation's rows, slower
+    than recomputing them: ``HostTier.exact_repeat_below_min_gain``), so the repeat resumes at the VRAM boundary and
+    recomputes its last 4 rows; Flash Next and DeepSeek V4.1 restore the end (their tests)."""
     from tensorfold.families.gemma4.sm70 import prefix_host
     from tensorfold.families.qwen4_exp.cuda import prefixes
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
@@ -280,8 +282,12 @@ def test_an_exact_repeat_after_a_host_restored_next_turn_resumes_at_its_end(monk
     hits = o.prefix_counters["host_hits"]
     c = stream(turn1)                                # the exact repeat of turn 1
     o.place(c, 2048, True)
-    assert c.cached == 1218 and c.head is LOGITS
-    assert o.prefix_counters["host_hits"] == hits + int(restart)
+    assert o.prefix_counters["host_hits"] == hits
+    if restart:                                      # its end only in host RAM, 3 tokens past the VRAM boundary
+        assert c.cached == 1214 and c.head is None
+        fill(o, c)
+    else:
+        assert c.cached == 1218 and c.head is LOGITS
     finish(o, c)
     assert o.held == ledger(o)
 

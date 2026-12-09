@@ -135,10 +135,15 @@ neither borrows nor keeps. Usage reports the reused tokens as `prompt_tokens_det
   MemAvailable, the smallest rank's choice; `0` disables): points `prefixes` drops are copied (full-cache rows below the
   chain's longest point and every point's snapshot) into one pinned slab per rank allocated at startup, in
   contiguous runs of 2 MiB blocks (least valuable entries evicted first), and restored byte-exactly into a free
-  slot when a prompt extends a host point by at least 64 tokens beyond its best VRAM point, or when the host point
-  is the exact end of the very prompt (an exact repeat) and no VRAM point reaches that end (since 2026-12-09: a
-  next turn restored at the previous prompt's reply-start boundary resumes it in place, leaving that prompt's exact
-  end in host RAM only). Copies are ordered on the device stream; nothing is written to disk (except
+  slot when a prompt extends a host point by at least 64 tokens beyond its best VRAM point. An exact repeat whose
+  end only the host tier holds follows the same rule (a next turn restored at the previous prompt's reply-start
+  boundary resumes it in place, leaving that prompt's exact end in host RAM only): with a VRAM point fewer than 64
+  tokens before its end it resumes there and recomputes those rows. Flash Next and DeepSeek V4.1 restore such an end
+  from host RAM instead; on Gemma the restore copies the chain's full-cache rows (402 MiB/rank for a 29.5K-token
+  conversation), which cost more (2026-12-09, 8xV100 TP8, that conversation's exact repeat after a restart with 8
+  streams decoding: host exact end 0.107 s TTFT and a 69 ms longest decode stall, the VRAM reply-start point with 4
+  rows recomputed 0.061 s and 22 ms, the same reply; short conversations on par). Copies are ordered on the device
+  stream; nothing is written to disk (except
   `--kv-persist-dir`). Every point whose state is at its length (boundaries, reply-start boundaries, reply ends) and
   every exact end is spilled; an exact end serves exact repeats and prompts that continue it.
 

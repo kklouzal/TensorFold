@@ -3,8 +3,9 @@ kept points instead of dropping them, restore them into a free slot on a later h
 
 ``prefixes`` (qwen4_exp) calls ``spill`` with the points of one slot chain it is about to drop (evicted, past
 ``keep``, or rewritten by a resume in place) while that slot's rows are still intact, and ``best``/``restore`` when
-a host point saves more than ``MIN_GAIN`` tokens beyond the best VRAM point, or is an exact repeat's end no VRAM
-point reaches (``prefixes._restore_host``). An entry holds every point's ring
+a host point saves at least ``MIN_GAIN`` tokens beyond the best VRAM point (``prefixes._restore_host``; Gemma 4 makes
+no exception for an exact repeat's end, DeepSeek-V4.1's subclass does: ``exact_repeat_below_min_gain``). An entry holds
+every point's ring
 snapshot and references the slot's full-cache rows below its longest point (target and drafter) as a chain of row
 extents: a spill copies only the rows past those the slab already holds for the slot's current history (an earlier
 spill of the chain, or the entry it was restored from), so a conversation's turns hold each row once. A spill takes
@@ -110,6 +111,14 @@ def _to_slab(slab, offset, tensor):
 
 
 class HostTier:
+    # Whether ``prefixes._restore_host`` restores an exact repeat's end only this tier holds when it saves fewer than
+    # ``MIN_GAIN`` tokens over the best VRAM point. Not on Gemma 4: an entry's restore copies its whole chain's
+    # full-cache rows (about 402 MiB/rank for a 29.5K-token conversation) where the VRAM point recomputes a few rows
+    # in one round. Live 2026-12-09, TP8, that conversation's exact repeat after a restart with 8 streams decoding:
+    # host exact end 0.107 s TTFT and a 69 ms decode stall, the VRAM reply-start point (4 rows) 0.061 s and 22 ms,
+    # the same reply. DeepSeek-V4.1's tier sets it.
+    exact_repeat_below_min_gain = False
+
     def __init__(self, owner, capacity_bytes: int) -> None:
         if capacity_bytes < BLOCK_BYTES:
             raise ValueError("the host prefix tier needs at least one 2 MiB block per rank")

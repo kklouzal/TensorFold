@@ -717,6 +717,26 @@ def test_host_point_beats_an_exact_end_its_prompt_cannot_continue(monkeypatch):
     assert set(o.e.snaps) == o.snap_ids
 
 
+def test_an_exact_repeat_whose_end_only_the_host_holds_restores_it_below_min_gain(monkeypatch):
+    """Live L8/L17: a prompt's exact end in host RAM only (a restart, then its chain resumed in place below its end)
+    and a VRAM point 22 tokens below it: the exact repeat restores the end from host RAM (no prompt row, the end's
+    logits), though it saves less than MIN_GAIN (Gemma 4's tier does not: tests/test_gemma4_sm70_prefix.py)."""
+    from tensorfold.families.gemma4.sm70 import prefix_host
+    monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
+    o = _host_owner()
+    p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [U] + _msg(3, 20) + [A, T]
+    _serve(o, p1)
+    assert sorted(len(k[0]) for k in o.kept) == [301, 602, len(p1) - 1]
+    o.host_tier.spill(list(o.kept), None)                # the chain in host RAM too, then its exact end gone
+    o.kept = [k for k in o.kept if not k[2].get("exact")]
+    o._sweep()
+    hits = o.prefix_counters["host_hits"]
+    cached, s = _serve(o, p1)
+    assert cached == len(p1) and s.chunks == [] and o.prefix_counters["host_hits"] == hits + 1
+    assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
+    assert set(o.e.snaps) == o.snap_ids
+
+
 def test_decoder_usage_splits_reserved_cached_and_free_pool():
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
 
