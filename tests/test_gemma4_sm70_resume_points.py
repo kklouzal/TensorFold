@@ -6,13 +6,13 @@ renders an agent session with the deployed template and the checkpoint's tokeniz
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
 from tensorfold.families.gemma4.sm70 import ops
 from tensorfold.families.gemma4.sm70.engine import Decoder
 from tensorfold.families.gemma4.sm70.prefix import state_at, turn_marks
-
 from tests.test_gemma4_sm70_prefix import LOGITS, SNAP, FakeEngine, Owner, fill, ledger
 
 CH, CLOSE, TURN, EOS, TOOL = 100, 101, 106, 1, 50     # <|channel>, <channel|>, <turn|>, <eos>, <|tool_response>
@@ -22,7 +22,7 @@ THOUGHT = (200, 201)                                   # "thought", "\n"
 class Tokenizer:
     """The control tokens ``turn_marks`` reads; ``thought\\n`` encodes as two ids."""
 
-    ids = {"<|channel>": CH, "<channel|>": CLOSE, "<turn|>": TURN, "<eos>": EOS}
+    ids: ClassVar[dict] = {"<|channel>": CH, "<channel|>": CLOSE, "<turn|>": TURN, "<eos>": EOS}
 
     def token_to_id(self, text):
         return self.ids.get(text)
@@ -145,7 +145,7 @@ def test_replies_that_no_request_renders_back_keep_no_end(case):
 def test_a_yielded_stream_keeps_its_reply_end_for_its_continuation():
     """``Scheduler._yield``: the stream gives up its lane mid-reply (not done; whatever its last token) and its
     continuation (prompt + reply so far, ``publish`` False) resumes at the reply end."""
-    e, o = owner()
+    _e, o = owner()
     prompt, sent = [5] * 1500 + OPEN, [7] * 20 + [CLOSE, 8]       # mid-reply, after its reasoning
     turn(o, stream(prompt, sent, done=False))
     n = len(prompt) + len(sent)
@@ -179,7 +179,7 @@ def test_reply_and_header_points_are_evicted_spilled_and_restored_with_their_cha
 def test_a_header_beyond_the_rings_slack_is_not_kept():
     """The rings hold ``prompt_rows`` rows past the window: a header farther than that from the prompt end has no
     snapshot after the last chunk (never for Gemma's three- and four-token openers; the bound is checked)."""
-    e, o = owner()
+    _e, o = owner()
     o.rerendered = lambda ids: len(ids) - 1500
     s = stream([5] * 3000)
     o.prepare_prompt(s)
@@ -216,7 +216,7 @@ def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(th
 
     tok = load_tokenizer(MODEL)
     template = prepare_chat_template(MODEL, template_file=TEMPLATE)
-    e, o = owner()
+    _e, o = owner()
     o.rerendered, o.reply_rerendered = turn_marks(tok)
     messages = [{"role": "system", "content": "You are terse. " * 200},
                 {"role": "user", "content": "Weather in Paris, then Rome?"}]
