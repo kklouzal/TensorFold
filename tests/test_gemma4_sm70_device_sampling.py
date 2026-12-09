@@ -122,6 +122,7 @@ def test_collect_hands_device_draws_to_their_streams_and_fails_a_bad_row_alone()
     d.done = SimpleNamespace(synchronize=lambda: None)
     d.started = SimpleNamespace(elapsed_time=lambda done: 1.0)
     d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, 2.0, (), {}
+    d.verify_rounds_by_active, d.accepted_by_active = [0] * 5, [[]] + [[0] * n for _ in range(4)]
     group = [stream(0, GEMMA_DEFAULT), stream(1, None), stream(2, GEMMA_DEFAULT)]
     d.streams = {s.sid: s for s in group}
     proposals = torch.tensor([10, 11, 20, 21, 30, 31, 0, 0])            # 2 per segment
@@ -136,6 +137,8 @@ def test_collect_hands_device_draws_to_their_streams_and_fails_a_bad_row_alone()
     assert decided[0] == [10, 99]                   # proposal 10 kept, 99 replaces 11
     assert decided[1] == [20, 21, 22]
     assert decided[2] is None and isinstance(group[2].error, ValueError)
+    # one DFlash round of width 3: stream 0 kept one draft, stream 1 both; the failed stream is not counted
+    assert d.verify_rounds_by_active == [0, 0, 0, 1, 0] and d.accepted_by_active[3] == [0, 1, 1]
 
 
 @pytest.mark.skipif(os.environ.get("TRITON_INTERPRET", "0") != "1", reason="Triton interpreter required")

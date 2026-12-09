@@ -77,6 +77,10 @@ On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`; [flags](docs/fork-reference.md#configuration)). The Gemma 4 and Flash Next restarts are
 CPU-tested only; their V100 restarts and timings are not validated yet.
+Gemma 4 on eight V100s reports DeepSeek-V4.1's capacity and timing readings: per-reply `usage.kv`, the KV pool in
+tokens with `memory_waits` and the lowest free GPU memory after a prompt chunk in `/stats`, the time-to-first-token
+decomposition, and DFlash acceptance by batch width ([API](docs/api.md#statistics),
+[Gemma recipe](docs/recipes/gemma-4.md)); CPU-tested, not yet run on the V100s.
 
 ## Measured performance and tested hardware
 
