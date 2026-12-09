@@ -82,7 +82,7 @@ reached".
 Host-RAM prefix tier (on by default) and its trade-off: `TF_PREFIX_HOST_BYTES` empty uses
 the server default (64 GiB across the 8 ranks, at most a quarter of MemAvailable; a
 default slab that cannot be pinned starts without the tier), `0` turns it off and any
-other value sets it explicitly (never written to disk): prompt points the GPU prefix cache evicts are kept in pinned host RAM
+other value sets it explicitly (written to disk only with `--kv-persist-dir`, below): prompt points the GPU prefix cache evicts are kept in pinned host RAM
 and restored on a hit. Measured (Q4, a 4,883-token greedy prompt evicted by 24 longer
 prompts): the repeat's first token after 0.059-0.075 s from host RAM against 1.82 s
 recomputed with the tier off (0.027-0.032 s while still in GPU memory); replies
@@ -99,7 +99,11 @@ generated token of decoded text, so a full 262,144-token sequence holds about 5.
 even with 64 GiB all 32 sessions can reach the full window at the same time (about 176
 GB) with about 24 GB to spare. A 4,883-token point takes about 36 MB per rank (mostly
 its two recurrent-state snapshots), so 64 GiB holds about 220 such points. `/stats`
-reports `prefix_cache.host` and `host_payload` (with the named fixed obligations).
+reports `prefix_cache.host` and `host_payload` (with the named fixed obligations). Add `--kv-persist-dir /kv` (with
+a bind of a 0700 directory owned by the server's uid at `/kv`, one per deployment) to keep the tier across a graceful
+restart ([recipe](../../docs/recipes/qwen3.8-flash-next.md#serving)); the write needs up to the launcher's logged
+allowance (132 s for the default tier) on top of the drain, so raise `stop_grace_period` to 203s with it. CPU-tested
+only so far.
 
 The ordinary fixed-profile HTTP source path now derives a shared host-payload
 allowance from the existing physical/cgroup guard after fixed obligations.

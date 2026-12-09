@@ -949,6 +949,8 @@ class TensorParallelDecoder:
                 if wire is not None:
                     self._forget(wire)
             return result
+        if kind == "kv_persist":
+            return self.engine.persist_rank_image()
         raise ValueError(f"unknown tensor-parallel scheduler operation {kind!r}")
 
     def _execute(self, body, source=None):
@@ -1248,6 +1250,11 @@ class TensorParallelDecoder:
 
     def drop(self, error=None):
         return self._invoke({"kind": "drop", "error": self._request_error_record(error)}, source=error)
+
+    def persist_kv(self):
+        """Rank 0 at a graceful shutdown (the scheduler drained): every rank writes its part of the host prefix tier's
+        image (``FlashNextEngine.persist_rank_image``); returns rank 0's (published, failure)."""
+        return self._invoke({"kind": "kv_persist"})
 
     def shutdown(self):
         if self.comm.rank != 0:

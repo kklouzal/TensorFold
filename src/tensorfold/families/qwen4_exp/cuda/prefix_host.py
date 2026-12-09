@@ -16,8 +16,16 @@ request and rank-identical byte counts (rows from the page placement; each point
 all-gather), so all ranks hold the same entries in the same blocks.
 The cache key is the ordered token IDs, the request principal (FIFO), and the State ``kv_identity`` (model KV format,
 history/indexer layout, logical context); the process's weights, prefix policy and tokenizer are fixed for its
-lifetime and nothing is persisted. Memory: one pinned slab of ``capacity`` bytes per rank, allocated at startup and
-charged to the host commitment; entries take fixed blocks, so allocation never fails once admitted.
+lifetime. Memory: one pinned slab of ``capacity`` bytes per rank, allocated at startup and charged to the host
+commitment; entries take fixed blocks, so allocation never fails once admitted.
+
+Persistence (``--kv-persist-dir``, ``cuda.kv_persist``): at a graceful shutdown every rank spills its kept points and
+``export``s this tier: the replicated table (entries, row extents, blocks, values; rank 0 writes it, every rank reads
+it back) and the rank's own tables (each point's packed snapshot and each extent's runs as slab regions, with the
+State ``kv_identity`` and owner class they were spilled under), written beside the rank's slab blocks. At the next
+startup ``decode`` checks a restored image against this rank's States (every region where and as this geometry stores
+it) before the restore's last vote, and ``adopt`` installs it: entries, extents, order, values and blocks as they were,
+so a restore from a persisted entry copies the same bytes into a slot as the live tier would have.
 
 On by default (``DEFAULT_BYTES`` across the ranks, at most a quarter of MemAvailable; ``--prefix-host-bytes 0``
 disables; a default slab that cannot be pinned starts without the tier): a repeated or extended prompt restores in
@@ -33,15 +41,25 @@ use beyond its best VRAM point by ``MIN_GAIN`` tokens is restored.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import math
 import time
 
+import numpy as np
 import torch
 
 BLOCK_BYTES = 1 << 21        # fixed allocation unit of the pinned slab
 DEFAULT_BYTES = 64 << 30     # all ranks together when --prefix-host-bytes is unset (capped at MemAvailable / 4)
+# Version of the stored representation of this tier (``--kv-persist-dir``: a persisted image restores only under the
+# same value; the engine's identity, ``FlashNextEngine._kv_identity``, names it). Bump it whenever a change alters what
+# a stored byte or table means without changing the State ``kv_identity`` (which names the KV pair codec, working
+# policy, history layout and logical context): a cache tensor's row layout or codec rows (``_cache_tensors``), the
+# extent run order (``_copy_rows``), the snapshot packing (``_pack``: order and tensor regions), the GatedDeltaNet
+# recurrent/conv state, PLE tail or compact-indexer tail layout a snapshot holds, or the MTP tail. The source
+# revision is deliberately not part of the identity, so deploys keep their images.
+KV_FORMAT = 1
 
 
 def default_bytes() -> int:
@@ -134,6 +152,13 @@ class HostPrefixTier:
         self.counters = {"spills": 0, "spill_bytes": 0, "spill_skipped": 0, "restores": 0, "restore_bytes": 0,
                          "restored_tokens": 0, "evictions": 0, "lookups": 0, "hits": 0, "shared_bytes": 0,
                          "spill_seconds": 0.0}           # coordinator-thread time issuing spills (telemetry)
+
+    @property
+    def arena(self):
+        """The slab as one fixed pinned chunk (``cuda.host_arena.HostArena``: what ``kv_persist`` reads and writes)."""
+        from tensorfold.cuda.host_arena import HostArena
+
+        return HostArena.of(self.slab)
 
     # ------------------------------------------------------------------------------------------------- layout
     def _views(self, blocks, offset, nbytes):
@@ -634,3 +659,381 @@ class HostPrefixTier:
         return {"capacity_bytes_per_rank": self.capacity, "used_bytes_per_rank": (self.blocks - len(self.free))
                 * self.block_bytes, "entries": len(self.entries), "extents": self.extents,
                 "points": sum(len(entry["points"]) for entry in self.entries), **self.counters}
+
+    # ------------------------------------------------------------------------------------------- persistence
+    # (cuda.kv_persist): the replicated table as plain data (``meta``: rank 0 writes it, every rank reads it back) and
+    # this rank's tables (``layout``: entry id -> its kv_identity, owner class, blocks and its points' packed snapshots
+    # and tails; ``extents``: extent id -> (its first row, its kv_identity, owner class, blocks and per-layer runs)),
+    # and back. A rank's own blocks must equal rank 0's table (the ranks' replicated allocations agreed).
+    # Ids: extents 0..X-1 (parents first), entries X.. in the tier's order.
+    def export(self, max_bytes: int):
+        """The entries (most valuable first; ties in the tier's order) whose blocks and not yet chosen extent chains fit
+        ``max_bytes`` per rank: (meta, merged block runs [[first, blocks]], their entry and extent ids, this rank's
+        layout, this rank's extents). Every rank selects the same entries (a pure function of the replicated table)."""
+        if self.block_bytes != BLOCK_BYTES:
+            raise ValueError("a persisted host prefix image needs the tier's standard 2 MiB blocks")
+        chosen, extents, used = set(), {}, 0
+        for entry in sorted(self.entries, key=self._value, reverse=True):
+            new, extent = [], entry["extent"]
+            while extent is not None and id(extent) not in extents:
+                new.append(extent)
+                extent = extent["parent"]
+            cost = (len(entry["blocks"]) + sum(len(x["blocks"]) for x in new)) * self.block_bytes
+            if used + cost > max_bytes:
+                continue
+            used += cost
+            chosen.add(id(entry))
+            extents.update((id(x), x) for x in new)
+        entries = [entry for entry in self.entries if id(entry) in chosen]
+        ordered = sorted(extents.values(), key=lambda x: x["depth"])           # parents first
+        xid = {id(x): i for i, x in enumerate(ordered)}
+        base = len(ordered)
+
+        def ref(extent):
+            return None if extent is None else xid[id(extent)]
+
+        meta = {"clock": self.clock,
+                "extents": [{"xid": xid[id(x)], "parent": ref(x["parent"]), "start": list(x["start"]),
+                             "end": list(x["end"]), "blocks": list(x["blocks"]), "depth": x["depth"], "ids": x["ids"]}
+                            for x in ordered],
+                "entries": [{"hid": base + i, "principal": e["principal"], "blocks": list(e["blocks"]),
+                             "extent": ref(e["extent"]), "rows": e["rows"], "mtp_rows": e["mtp_rows"],
+                             "point_bytes": e["point_bytes"], "used": e["used"], "uses": e["uses"],
+                             "points": [[ids, {}] for ids, _snap, _tail in e["points"]]}
+                            for i, e in enumerate(entries)]}
+        layout = {base + i: {"kv_identity": _plain_out(e["kv_identity"]), "class": _plain_out(e["class"]),
+                             "blocks": list(e["blocks"]), "points": [[_packed_out(snap), None if tail is None else _packed_out(tail)]
+                                        for _ids, snap, tail in e["points"]]}
+                  for i, e in enumerate(entries)}
+        rows = {xid[id(x)]: (x["start"][0], {
+                    "kv_identity": _plain_out(x["kv_identity"]), "class": _plain_out(x["class"]),
+                    "blocks": list(x["blocks"]), "layers": [[ordinal, first, count, list(owners),
+                                [[[list(page) for page in pages], [_region_out(r) for r in regions]]
+                                 for pages, regions in runs], None if pooled is None else _region_out(pooled)]
+                               for ordinal, first, count, owners, runs, pooled in x["layers"]]})
+                for x in ordered}
+        runs: list = []                         # one fixed slab: adjacent blocks merge
+        for block in sorted(b for owner in (*entries, *ordered) for b in owner["blocks"]):
+            if runs and runs[-1][0] + runs[-1][1] == block:
+                runs[-1][1] += 1
+            else:
+                runs.append([block, 1])
+        return meta, runs, [base + i for i in range(len(entries))] + list(range(base)), layout, rows
+
+    @staticmethod
+    def template(st) -> dict:
+        """What this rank's slots store, as ``decode`` checks a restored image against it: each cache layer's (dtype,
+        row shape) per tensor and its pool's, the page and pooling geometry, and the snapshot's recurrent tensors."""
+        layers = {}
+        for ordinal, cache, pool, _rows in HostPrefixTier._layers(st, 1, 1):
+            layers[ordinal] = ([(t.dtype, tuple(t.shape[1:])) for t in HostPrefixTier._cache_tensors(cache)],
+                               (pool.dtype, tuple(pool.shape[1:])))
+        snapshot = {}
+        for name in ("rec", "conv", "ple_tail"):
+            tensor = getattr(st, name, None)
+            if name == "rec" and tensor is not None:
+                tensor = tensor[0]                       # the committed recurrent state (State.snapshot)
+            if isinstance(tensor, torch.Tensor):
+                snapshot[name] = (tensor.dtype, tuple(tensor.shape))
+        return {"layers": layers, "target": len(st.kc), "page_tokens": st.history_placement.page_tokens,
+                "ratio": st.ratio, "world": st.history_placement.world, "snapshot": snapshot}
+
+    def decode(self, meta, layout, extents, states):
+        """A restored image (``export``'s meta, with ``kv_persist``'s compact token ids, and this rank's stored
+        tables) as the tier's own entries and extents ({id: entry}, {id: extent}), checked against this tier and the
+        decoder's ``states`` before anything is adopted: ids, references and blocks consistent (every extent referenced,
+        no block held twice, every block inside the slab), rows within the slots' capacity, every slab region where and
+        as this rank's geometry (``template``) stores it, and each entry's kv_identity one of the States'. Raises
+        ValueError (the restore's vote then discards the image on every rank)."""
+        try:
+            return self._decode(meta, layout, extents, states)
+        except (AttributeError, IndexError, KeyError, TypeError, OverflowError) as error:
+            raise ValueError(f"a persisted host prefix table is malformed ({type(error).__name__})") from error
+
+    def _decode(self, meta, layout, extents, states):
+        identities = []                     # the slots' distinct KV identities (equality, not hashing)
+        for st in states:
+            if all(known != st.kv_identity for known in identities):
+                identities.append(st.kv_identity)
+        template = self.template(states[0])
+        capacity = max(st.limit for st in states)      # the largest resident window a restore may target
+        taken: set = set()
+
+        def ints(*values, top=None):
+            return all(type(v) is int and 0 <= v and (top is None or v <= top) for v in values)
+
+        def blocks_of(value):
+            if type(value) is not list or any(type(b) is not int or not 0 <= b < self.blocks for b in value) \
+                    or len(set(value)) != len(value) or taken.intersection(value):
+                raise ValueError("a persisted host prefix block list is malformed or shared")
+            taken.update(value)
+            return list(value)
+
+        def identity_of(record):
+            kv_identity, owner = _plain_in(record["kv_identity"]), _plain_in(record["class"])
+            same = [known for known in identities if known == kv_identity]
+            if not same:
+                raise ValueError("a persisted host prefix entry's KV identity matches no slot of this decoder")
+            if type(owner) is not tuple or not all(type(v) is int for v in owner):
+                raise ValueError("a persisted host prefix owner class is malformed")
+            return same[0], owner
+
+        clock = meta["clock"]
+        if type(clock) not in (int, float) or not math.isfinite(clock) or clock < 0:
+            raise ValueError("a persisted host prefix clock is malformed")
+        if set(extents) != set(range(len(meta["extents"]))):
+            raise ValueError("a persisted host prefix image's extents differ from its table")
+        built: dict = {}
+        for i, x in enumerate(meta["extents"]):
+            parent, start, end = x["parent"], tuple(x["start"]), tuple(x["end"])
+            if (x["xid"] != i or parent is not None and (type(parent) is not int or not 0 <= parent < i)
+                    or len(start) != 2 or len(end) != 2 or not ints(*start, *end, top=capacity)
+                    or any(a > b for a, b in zip(start, end))
+                    or x["depth"] != (1 if parent is None else built[parent]["depth"] + 1)):
+                raise ValueError("a persisted host prefix extent is malformed")
+            first, rank_table = extents[i]
+            if first != start[0] or rank_table["blocks"] != x["blocks"]:
+                raise ValueError("a persisted host prefix extent differs from its rank table")
+            kv_identity, owner = identity_of(rank_table)
+            blocks = blocks_of(x["blocks"])
+            cursor = [0]
+            layers = [self._decode_layer(layer, start, end, template, cursor) for layer in rank_table["layers"]]
+            ordinals = [layer[0] for layer in layers]
+            if ordinals != sorted(set(ordinals)) or cursor[0] > len(blocks) * self.block_bytes:
+                raise ValueError("a persisted host prefix extent's layers are malformed or exceed its blocks")
+            built[i] = {"parent": None if parent is None else built[parent], "start": start, "end": end,
+                        "blocks": blocks, "layers": layers, "depth": x["depth"], "refs": 0, "users": 0, "alive": True,
+                        "kv_identity": kv_identity, "class": owner, "ids": list(x["ids"])}
+            if parent is not None:
+                built[parent]["refs"] += 1
+        base = len(built)
+        hids = [e["hid"] for e in meta["entries"]]
+        if hids != list(range(base, base + len(hids))) or set(layout) != set(hids):
+            raise ValueError("a persisted host prefix image's entries differ from its table")
+        entries = {}
+        for e in meta["entries"]:
+            hid, principal, extent, rows, mtp_rows = e["hid"], e["principal"], e["extent"], e["rows"], e["mtp_rows"]
+            point_bytes, used, uses = e["point_bytes"], e["used"], e["uses"]
+            if (principal is not None and (type(principal) is not str or not principal)
+                    or extent is not None and (type(extent) is not int or not 0 <= extent < base)
+                    or not ints(rows, mtp_rows, top=capacity) or not ints(uses, point_bytes)
+                    or type(used) not in (int, float) or not math.isfinite(used) or not e["points"]):
+                raise ValueError("a persisted host prefix entry is malformed")
+            blocks = blocks_of(e["blocks"])
+            if point_bytes > len(blocks) * self.block_bytes:
+                raise ValueError("a persisted host prefix entry's points exceed its blocks")
+            rank_table = layout[hid]
+            kv_identity, owner = identity_of(rank_table)
+            if len(rank_table["points"]) != len(e["points"]) or rank_table["blocks"] != e["blocks"]:
+                raise ValueError("a persisted host prefix entry's points differ from its rank table")
+            points, cursor = [], [0]
+            for (ids, extra), (snap, tail) in zip(e["points"], rank_table["points"]):
+                if extra != {} or len(ids) > capacity:
+                    raise ValueError("a persisted host prefix point is malformed")
+                snap = _packed_in(snap, cursor, point_bytes)
+                tail = None if tail is None else _packed_in(tail, cursor, point_bytes)
+                _check_snapshot(snap, rows, mtp_rows, template["snapshot"])
+                points.append((list(ids), snap, tail))
+            chain = None if extent is None else built[extent]
+            entries[hid] = {"principal": principal, "points": points, "blocks": blocks, "extent": chain,
+                            "ready": None, "point_bytes": point_bytes, "rows": rows, "mtp_rows": mtp_rows,
+                            "kv_identity": kv_identity, "class": owner, "used": used, "uses": uses}
+            if chain is not None:
+                chain["refs"] += 1
+            while chain is not None:
+                chain["users"] += 1
+                chain = chain["parent"]
+        if any(not x["refs"] for x in built.values()):
+            raise ValueError("a persisted host prefix extent has no referrer")
+        return entries, built
+
+    @staticmethod
+    def _decode_layer(layer, start, end, template, cursor):
+        """One extent layer of a rank table (``_copy_rows``' (ordinal, first, count, owners, runs, pooled)), checked
+        against ``template``; its regions must follow ``cursor`` (the extent's blocks fill in order)."""
+        ordinal, first, count, owners, runs, pooled = layer
+        tensors, pool = template["layers"][ordinal]
+        page, ratio = template["page_tokens"], template["ratio"]
+        mtp = ordinal == template["target"]
+        if (type(ordinal) is not int or type(first) is not int or type(count) is not int or first != start[mtp]
+                or count != end[mtp] or not first < count):
+            raise ValueError("a persisted host prefix extent layer is malformed")
+        pages = -(-count // page)
+        if len(owners) != pages or any(type(o) is not int or not 0 <= o < template["world"] for o in owners):
+            raise ValueError("a persisted host prefix extent layer's owners are malformed")
+        out, last = [], first // page - 1
+        for run, regions in runs:
+            run = tuple((p, n) for p, n in run)
+            if not run or len(regions) != len(tensors):
+                raise ValueError("a persisted host prefix extent run is malformed")
+            for p, n in run:
+                if type(p) is not int or type(n) is not int or not last < p < pages or not 0 < n <= page:
+                    raise ValueError("a persisted host prefix extent run's pages are malformed")
+                last = p
+            rows = sum(n for _p, n in run)
+            out.append((run, [_region_in(r, cursor, None, dtype, (rows, *shape))
+                              for r, (dtype, shape) in zip(regions, tensors)]))
+        if pooled is not None:
+            pooled = _region_in(pooled, cursor, None, pool[0], (count // ratio - first // ratio, *pool[1]))
+        return ordinal, first, count, tuple(owners), out, pooled
+
+    def adopt(self, meta, entries, extents) -> None:
+        """Install a decoded image (``decode``) into this empty tier: its entries in their order, extents, values,
+        clock and blocks (the rest free, handed out in ascending order)."""
+        if self.entries or self.extents or len(self.free) != self.blocks:
+            raise RuntimeError("a restored host prefix table needs an empty tier")
+        self.entries = [entries[e["hid"]] for e in meta["entries"]]
+        self.extents = len(extents)
+        self.clock = meta["clock"]
+        taken = {b for owner in (*self.entries, *extents.values()) for b in owner["blocks"]}
+        self.free = [b for b in range(self.blocks - 1, -1, -1) if b not in taken]
+
+
+# ------------------------------------------------------------------------------------------------- image codecs
+# JSON forms of the tier's packed points and regions. A region is [offset, bytes, dtype, shape]; a packed node is
+# ["t", region] (a slab tensor), ["d", [[key, node]...]], ["u", [node...]] (tuple), ["l", [node...]] (list) or
+# ["x", plain] (a value held outside the slab); a plain value is ["v", None/bool/int/float/str], ["u"|"l"|"d", ...]
+# as above, ["n", dtype, item] (a NumPy scalar), ["a", dtype, shape, base64] (a NumPy array: the PLE n-gram history)
+# or ["c", dtype, shape, base64] (a CPU tensor). Any other value refuses the export (nothing is published).
+_DTYPES = ("bool", "uint8", "int8", "int16", "int32", "int64", "float16", "bfloat16", "float32", "float64")
+_NUMPY = ("bool", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64", "float16", "float32",
+          "float64")
+_DEPTH = 16                     # nesting a restored node may have (a snapshot nests four levels)
+
+
+def _dtype_name(dtype) -> str:
+    return str(dtype).removeprefix("torch.")
+
+
+def _region_out(region):
+    return [region.offset, region.nbytes, _dtype_name(region.dtype), list(region.shape)]
+
+
+def _region_in(value, cursor, limit, dtype=None, shape=None):
+    """A stored region as a ``_Region``: at ``cursor`` (regions fill their blocks in order, so it advances), of a
+    known dtype (``dtype`` when given) and shape (``shape`` when given), its byte size that of its shape, ending
+    within ``limit`` bytes when given."""
+    at, nbytes, name, got = value
+    if name not in _DTYPES or dtype is not None and name != _dtype_name(dtype):
+        raise ValueError("a persisted host prefix region's dtype does not match this engine")
+    kind = getattr(torch, name)
+    if (type(got) is not list or any(type(n) is not int or n < 0 for n in got)
+            or shape is not None and tuple(got) != tuple(shape)):
+        raise ValueError("a persisted host prefix region's shape does not match this engine")
+    if (type(at) is not int or at != cursor[0] or type(nbytes) is not int
+            or nbytes != math.prod(got) * kind.itemsize or limit is not None and at + nbytes > limit):
+        raise ValueError("a persisted host prefix region lies outside its blocks")
+    cursor[0] += nbytes
+    return _Region(at, nbytes, kind, tuple(got))
+
+
+def _plain_out(value):
+    if value is None or type(value) in (bool, int, str):
+        return ["v", value]
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ValueError("a host prefix value is not a finite number")
+        return ["v", value]
+    if isinstance(value, tuple):
+        return ["u", [_plain_out(v) for v in value]]
+    if isinstance(value, list):
+        return ["l", [_plain_out(v) for v in value]]
+    if isinstance(value, dict):
+        if any(type(k) is not str for k in value):
+            raise ValueError("a host prefix value's dict keys are not strings")
+        return ["d", [[k, _plain_out(v)] for k, v in value.items()]]
+    if isinstance(value, np.generic) and value.dtype.name in _NUMPY:
+        return ["n", value.dtype.name, value.item()]
+    if isinstance(value, np.ndarray) and value.dtype.name in _NUMPY:
+        data = np.ascontiguousarray(value).tobytes()
+        return ["a", value.dtype.name, list(value.shape), base64.b64encode(data).decode("ascii")]
+    if isinstance(value, torch.Tensor) and value.device.type == "cpu" and _dtype_name(value.dtype) in _DTYPES:
+        data = value.detach().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes()
+        return ["c", _dtype_name(value.dtype), list(value.shape), base64.b64encode(data).decode("ascii")]
+    raise ValueError(f"a host prefix value of type {type(value).__name__} cannot be persisted")
+
+
+def _plain_in(node, depth=0):
+    if depth > _DEPTH:
+        raise ValueError("a persisted host prefix value nests too deeply")
+    tag = node[0]
+    if tag == "v":
+        value = node[1]
+        if value is not None and type(value) not in (bool, int, float, str):
+            raise ValueError("a persisted host prefix value is malformed")
+        return value
+    if tag in ("u", "l"):
+        items = [_plain_in(v, depth + 1) for v in node[1]]
+        return tuple(items) if tag == "u" else items
+    if tag == "d":
+        if any(type(k) is not str for k, _v in node[1]):
+            raise ValueError("a persisted host prefix value's keys are malformed")
+        return {k: _plain_in(v, depth + 1) for k, v in node[1]}
+    if tag == "n" and node[1] in _NUMPY and type(node[2]) in (bool, int, float):
+        return np.dtype(node[1]).type(node[2])
+    if tag in ("a", "c") and node[1] in (_NUMPY if tag == "a" else _DTYPES):
+        shape = node[2]
+        if type(shape) is not list or any(type(n) is not int or n < 0 for n in shape):
+            raise ValueError("a persisted host prefix array's shape is malformed")
+        data = base64.b64decode(node[3], validate=True)
+        dtype = np.dtype(node[1]) if tag == "a" else getattr(torch, node[1])
+        if len(data) != math.prod(shape) * dtype.itemsize:
+            raise ValueError("a persisted host prefix array's size does not match its shape")
+        if tag == "a":
+            return np.frombuffer(data, dtype=dtype).reshape(shape).copy()
+        return torch.frombuffer(bytearray(data), dtype=torch.uint8).view(dtype).reshape(shape).clone()
+    raise ValueError("a persisted host prefix value is malformed")
+
+
+def _packed_out(packed):
+    kind, value = packed
+    if kind == "tensor":
+        return ["t", _region_out(value)]
+    if kind == "dict":
+        if any(type(k) is not str for k in value):
+            raise ValueError("a host prefix snapshot's dict keys are not strings")
+        return ["d", [[k, _packed_out(v)] for k, v in value.items()]]
+    if kind in ("tuple", "list"):
+        return ["u" if kind == "tuple" else "l", [_packed_out(v) for v in value]]
+    return ["x", _plain_out(value)]
+
+
+def _packed_in(node, cursor, limit, depth=0):
+    """``_packed_out``'s inverse: ``_pack``'s structure with every region checked (``_region_in``)."""
+    if depth > _DEPTH:
+        raise ValueError("a persisted host prefix snapshot nests too deeply")
+    tag, value = node
+    if tag == "t":
+        return ("tensor", _region_in(value, cursor, limit))
+    if tag == "d":
+        if any(type(k) is not str for k, _v in value):
+            raise ValueError("a persisted host prefix snapshot's keys are malformed")
+        return ("dict", {k: _packed_in(v, cursor, limit, depth + 1) for k, v in value})
+    if tag in ("u", "l"):
+        items = [_packed_in(v, cursor, limit, depth + 1) for v in value]
+        return ("tuple", tuple(items)) if tag == "u" else ("list", items)
+    if tag == "x":
+        return ("value", _plain_in(value))
+    raise ValueError("a persisted host prefix snapshot is malformed")
+
+
+def _check_snapshot(packed, rows, mtp_rows, shapes):
+    """A restored point's (and its prompt end's) committed lengths within its entry's rows, and its recurrent tensors
+    as this rank's States hold them (``shapes``: name -> (dtype, shape))."""
+    kind, snap = packed
+    if kind != "dict":
+        raise ValueError("a persisted host prefix snapshot is not a dictionary")
+    for name, limit in (("pos", rows), ("mtp_len", mtp_rows)):
+        node = snap.get(name)
+        if node is None or node[0] != "value" or type(node[1]) is not int or not 0 <= node[1] <= limit:
+            raise ValueError("a persisted host prefix snapshot's lengths are malformed")
+    for name, (dtype, shape) in shapes.items():
+        node = snap.get(name)
+        if node is not None and (node[0] != "tensor" or node[1].dtype != dtype or node[1].shape != shape):
+            raise ValueError("a persisted host prefix snapshot's recurrent state does not match this engine")
+    end = snap.get("prompt_end")
+    if end is not None:
+        state = end[1].get("state") if end[0] == "dict" else None
+        if state is None:
+            raise ValueError("a persisted host prefix prompt end is malformed")
+        _check_snapshot(state, rows, mtp_rows, shapes)

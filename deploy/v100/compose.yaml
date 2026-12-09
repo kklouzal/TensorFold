@@ -15,7 +15,9 @@ services:
       - "seccomp=${TF_NUMA_SECCOMP:?Set TF_NUMA_SECCOMP to the worker-purpose derived seccomp.json}"
     ipc: host
     restart: unless-stopped
-    stop_grace_period: 160s  # --shutdown-drain-s (45) + 15 s close + 90 s if --kv-persist-dir is added + 10 s margin
+    # drain (45 s) + close (15 s) + margin. With --kv-persist-dir the launcher adds the image write and logs the
+    # total (192 s for the default 8 GiB/rank host tier): raise this to 203s then.
+    stop_grace_period: 160s
     ulimits:
       core: 0
       memlock: -1

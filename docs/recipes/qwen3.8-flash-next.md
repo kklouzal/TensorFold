@@ -376,6 +376,22 @@ ages out. A prompt whose client leaves while it prefills keeps
 the state its passes committed. Stream caches grow within the startup window as memory allows;
 inspect the reported capacity.
 
+On eight V100s (unique TP8 GPU histories with MTP drafting, the production path) the host-RAM prefix tier
+(`--prefix-host-bytes`) can also outlive a restart: `--kv-persist-dir DIR` (off by default) writes it at a graceful
+shutdown, after the drain, every kept state spilled into it first, and restores it after the next startup's warmup,
+before the first request. Each rank writes its own share (its history pages and indexer pools, MTP rows, recurrent,
+convolution and PLE state, compact-indexer and MTP tails, prompt ends) and rank 0 the tier's table, which every rank
+reads back; entries keep their order, values and blocks, so a conversation restored from the image resumes with the
+same bytes as it would have before the restart. The image restores only under the same checkpoint and MTP companion
+files, stored format, KV codec, `--prefill-rows`, history placement (page size, attention degree) and layer geometry,
+and only when each entry's KV identity (logical context, position profile, expert reduction) matches the slots;
+otherwise every rank discards it and the server starts cold. `--kv-persist-max-bytes` bounds the image per rank (the
+most valuable entries first). DIR is created 0700 and must belong to the server's user; one server and one deployment
+per directory (`DIR/.lock`; a mismatched image is deleted). The retention policy's RAM tier, vision and serving
+profiles have no host prefix tier and refuse the flag. Allow the write in the stop timeout: `tools/launch_cuda_tp.py`
+logs its allowance (192 s with the default drain and 8 GiB/rank tier, so `docker stop -t 203`). CPU-tested only: the
+V100 restart and its persist and restore times are not measured yet.
+
 With `--parallel N`, a prompt prefills inside the rounds: each round runs the live replies' windows and the next
 prompt pass (up to 2,048 rows, several prompts packed) in one forward, and each layer's experts once for both. Every
 reply still equals its solo run. The cost is decode speed while prompts fill: a pass of more than ~500 rows reads
