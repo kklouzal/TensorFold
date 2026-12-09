@@ -9,6 +9,13 @@ GitHub has the full notes and the measurements behind them.
   (`TF_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
   the latent path, the default since it shipped, is unchanged. The engine no longer loads the unused per-head
   `kv_b` copies or allocates their key buffers.
+- **Gemma 4 on eight V100s takes three more DeepSeek V4.1 changes; replies are unchanged by construction.** The
+  allocator uses growable segments, so small persistent tensors no longer strand device memory outside the KV
+  budget. A teacher-forced score projects the head and scores its rows 256 at a time (bitwise the same scores), so
+  its logits scratch is 32 MiB per GPU instead of 128 MiB at the default prompt chunk. From 3 decode rows, the dense
+  MLP runs on a second stream beside the router and routed experts. On Gemma 4 26B-A4B TP8 (2026-12-09) the KV budget rose
+  from 22.81 to 22.95 GiB per GPU, startup round calibration ran 3-6% faster from 3 rows (one calibration, not an
+  A B B A), scores and greedy replies matched the previous build exactly, and the worst case kept 1,097 MiB free. Gemma's V100 deployment notes now compact host memory once before each start, as DeepSeek V4.1's do.
 - **Gemma 4 streamed replies split reasoning from the answer, and hide calls, in time proportional to the new
   text.** A round whose new text holds no `<` after a settled read appends it (as DeepSeek V4.1 reads its calls);
   other rounds read the whole reply as before. Every round's reasoning, content and calls are identical

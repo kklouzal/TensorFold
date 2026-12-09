@@ -80,7 +80,9 @@ Layout: sliding attention TP8 (two query heads and one KV head per rank), full a
 per rank with its KV head replicated over four ranks, dense MLP 272/256 rows per rank, routed experts
 ETP4 x EP2 (64 experts per rank, intermediate slice 176). Decode rows all-gather FP32 partials and sum them
 in rank order (from 16 attention rows / 8 FFN rows a rank-ordered FP32 bulk all-reduce, the same bits); prompt
-rows all-reduce. The DFlash companion is split the same way (four query heads, one
+rows all-reduce. From 3 decode rows the dense MLP runs on a second stream beside the router and routed experts
+(parallel branches inside the round graphs, joined before the FFN sum: the same kernels and bits), as DeepSeek V4.1
+runs its shared expert; its speed effect on this lane is not measured yet. The DFlash companion is split the same way (four query heads, one
 KV head, MLP 704 per rank) and borrows the vocabulary-parallel BF16 target head.
 
 Arithmetic (`gemma4-sm70-w4a16-v1`): exact original FP4/E4M3 weights decoded in-kernel, FP16 activations
@@ -124,6 +126,10 @@ Kept conversations live in extra slots (sized at startup so their rings take 1/1
 evicted when a request needs room. A pinned host-RAM tier (on by default: 64 GiB across the eight ranks, at most a quarter of MemAvailable;
 `--prefix-host-bytes BYTES` sets it, `0` disables) keeps evicted points and restores them on a later hit. See
 [concurrent serving](../gemma4-sm70-concurrency.md#prompt-prefix-reuse) for the design and measurements.
+The tier is pinned whole at startup. On a host with proactive compaction off (the
+[DeepSeek V4.1 host settings](../../README.md#required-host-settings-for-deepseek-v41-on-v100) are host-wide), compact
+once just before each start (`sudo sysctl vm.compact_memory=1`): for DeepSeek V4.1's tier on the same host this cut
+the startup pin from 147 s to 28 s. Gemma's own pin time with and without it is not measured.
 
 `--parallel N` (1-32; `auto` means 1) serves up to N requests together through the shared CUDA scheduler
 (`--parallel 8` is the tested setting: one request decodes as fast as with `--parallel 1`, and eight requests
