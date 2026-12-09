@@ -139,3 +139,51 @@ def test_prefill_rows_are_bounded_by_the_native_prompt_kernels(monkeypatch):
         monkeypatch.setenv(PREFILL_ROWS_ENV, str(rows))
         with pytest.raises(ValueError, match="up to 1024"):
             target.prompt_rows()
+
+
+def test_the_first_long_prompt_is_cut_from_the_second_warm_forward(monkeypatch):
+    """Startup's first prompt forward is the process's first, its layers inflated by first-use costs; timed as the
+    Decoder's full-chunk anchor, it cut the first long prompt into one group per layer (live L18, 8x V100: 29 groups).
+    The anchor is timed on a second PROMPT_ROWS forward with a serving chunk's flags, every rank runs both (the same
+    collectives), and the prompt transient is the first forward's (_warm_prompt)."""
+    import torch
+
+    from tensorfold.cuda.geometry import group_target, layer_groups
+
+    class Event:
+        def __init__(self, at):
+            self.at = at
+
+        def elapsed_time(self, other):
+            return other.at - self.at
+
+    def engine(rank):
+        e = object.__new__(E.Gemma4SM70Engine)
+        e.rank, e.prompt_rows, e.head, e.pad, e.layer_marks, e.forwards = rank, 1024, object(), 9, None, []
+
+        def forward(slot, start, rows, flags, ids):
+            first = not e.forwards
+            e.forwards.append((slot, start, rows, flags, len(ids), e.layer_marks is not None))
+            peak[0] = 100 + (512 if first else 4096)            # bytes above the 100 allocated
+            if e.layer_marks is not None:                        # first use: 150 ms a layer; steady: 7 ms
+                e.layer_marks.append((0, [Event((150.0 if first else 7.0) * j) for j in range(L + 1)]))
+        e._forward = forward
+        return e
+
+    peak = [0]
+    for name, fn in (("synchronize", lambda: None), ("reset_peak_memory_stats", lambda: None),
+                     ("max_memory_allocated", lambda: peak[0]), ("memory_allocated", lambda: 100)):
+        monkeypatch.setattr(torch.cuda, name, fn)
+    for rank in (0, 3):
+        e = engine(rank)
+        assert e._warm_prompt() == 512 and e.layer_marks is None
+        assert e.forwards == [(9, 0, 1024, E.F_SCORE | E.F_APPEND, 1025, False),
+                              (9, 0, 1024, E.F_APPEND, 1024, rank == 0)]
+    e = engine(0)
+    e._warm_prompt()
+    assert e.warm_unit_ms == (1024, [7.0] * L)
+    d = decoder([0.0] * L)
+    d.prompt_costs = UnitCosts(*e.warm_unit_ms)                 # Decoder.__init__'s first anchor
+    d.streams = {0: object()}
+    assert d._plan(1024) == [15, L]                             # 210 ms in two groups (target 140 ms)
+    assert layer_groups([150.0] * L, group_target(d.GAP_MS, d.round_ms)) == list(range(1, L + 1))   # the old cut

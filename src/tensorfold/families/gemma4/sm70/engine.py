@@ -202,19 +202,9 @@ class Gemma4SM70Engine:
         for mode in modes:
             for count in buckets(streams):
                 self.shapes[(mode, count)] = Shape(self, mode, count)
-        # Grow every prompt scratch to its admitted maximum (the scoring op sizes the logits scratch: SCORE_ROWS rows),
-        # measuring the transient peak a prompt chunk adds, then every decode scratch at the widest shape.
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-        warm = PROMPT_ROWS
-        self.layer_marks = [] if rank == 0 else None
-        self._forward(self.pad, 0, warm, F_SCORE | (F_APPEND if self.head is not None else 0), [0] * (warm + 1))
-        torch.cuda.synchronize()
-        transient = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
-        if rank == 0:     # the Decoder's first prompt cost anchor (position 0; serving refines it: UnitCosts)
-            (_, events), = self.layer_marks
-            self.warm_unit_ms = (warm, [events[j - 1].elapsed_time(events[j]) for j in range(1, len(events))])
-            self.layer_marks = None
+        # Every prompt scratch at its admitted maximum and the measured prompt transient (_warm_prompt), then every
+        # decode scratch at the widest shape.
+        transient = self._warm_prompt()
         # Prompt tails of at most DECODE_ROWS rows (a prompt's last chunk, or a resumed prompt's suffix) take the
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
@@ -411,6 +401,33 @@ class Gemma4SM70Engine:
                 target, drafter = snaps[k]
                 self.snaps[sid] = ((*target, dev(base), dev(base + 1)),
                                    None if drafter is None else (*drafter, dev(base + 2), dev(base + 3)))
+
+    def _warm_prompt(self) -> int:
+        """Startup, every rank, no control frames: grow every prompt scratch to its admitted maximum (the scoring op
+        sizes the logits scratch: SCORE_ROWS rows) in one PROMPT_ROWS chunk at position 0 on the pad slot, and return
+        the transient peak (bytes) it adds. Rank 0 then times the Decoder's first prompt cost anchor
+        (``warm_unit_ms``: per-layer ms of PROMPT_ROWS rows at position 0; serving refines it, ``UnitCosts``) on a
+        second such chunk with a serving chunk's flags: the first one is the process's first prompt forward, whose
+        layers carry first-use costs (lazy initialisation, allocator growth, library handles), and that sample stays
+        the full-chunk anchor until a serving chunk of comparable rows replaces it, so the first long prompt was cut
+        into one group per layer (live L18, 8x V100). DeepSeek-V4.1 times its sample the same way
+        (``DS41Engine._warm``). The second chunk costs one PROMPT_ROWS forward of startup and leaves the measured
+        transient as it was."""
+        import torch
+        warm, append = self.prompt_rows, F_APPEND if self.head is not None else 0
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        self._forward(self.pad, 0, warm, F_SCORE | append, [0] * (warm + 1))
+        torch.cuda.synchronize()
+        transient = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
+        self.layer_marks = [] if self.rank == 0 else None
+        self._forward(self.pad, 0, warm, append, [0] * warm)
+        if self.rank == 0:
+            torch.cuda.synchronize()
+            (_, events), = self.layer_marks
+            self.warm_unit_ms = (warm, [events[j - 1].elapsed_time(events[j]) for j in range(1, len(events))])
+        self.layer_marks = None
+        return transient
 
     # ---------------------------------------------------------------------------------------------- shared ops
     def _forward(self, slot, start, rows, flags, ids):
