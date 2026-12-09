@@ -34,6 +34,10 @@ CHUNK = 256                 # attention key chunk (native AC)
 # In serving (--parallel 8, DFlash 3 rows, A B B A) the FFN bulk at 6 rows (C2 rounds) lost 1.2% decode, so the FFN
 # threshold sits at 8 rows, where the in-graph margin is 15%.
 BULK_REDUCE_ROWS = {"o_parts": 16, "red_parts": 8}
+# Fewest decode rows whose dense MLP runs on a forked stream beside the router and routed experts (captured, the fork
+# and join become parallel graph branches). DeepSeek-V4.1's shared-expert threshold (SHARED_FORK_MIN, measured there
+# per MoE layer: forked 0.6-1.4% slower at 1-2 rows, 2-7% faster from 3 rows); not yet measured for Gemma 4.
+DENSE_FORK_MIN = 3
 
 
 class AllReduce:
@@ -300,6 +304,8 @@ class Target:
         # fused router: one last-block counter per 2-row tile (zeroed; each tile's last block resets its own), for
         # up to 32 streams x 16-row blocks
         self.router_counter = torch.zeros(256, dtype=torch.int32, device=self.device)
+        # The decode dense MLP's forked branch (``layers``); created here, outside any graph capture.
+        self.dense_stream = torch.cuda.Stream(self.device)
         self.pool = Pool(self, slots)
         # layer -> its index among the sliding (ring) or the full-attention layers (address tables)
         self._layer_index, counts = [], [0, 0]
@@ -358,6 +364,12 @@ class Target:
     def _project(self, x, rows, packed, n, out, ldo, geglu):
         """Decode-row projection: the row-invariant W4 GEMV (exact C1 arithmetic)."""
         self.ext.w4_rows(x, rows, packed.codes, packed.scales, packed.rowmul, n, packed.k, out, ldo, geglu)
+
+    def _dense(self, x, rows, layer, act, out):
+        """Decode rows' dense MLP: GEGLU gate/up into ``act``, then down into ``out`` (row stride 2 x hidden)."""
+        width, D = self.w.dense_width, self.c.hidden
+        self._project(x, rows, layer.gate_up, width, act, width, True)
+        self._project(act, rows, layer.down, D, out, 2 * D, False)
 
     def head_wide(self, x, out, softcap):
         """Wide rows (DFlash proposal blocks beyond one row tile) through this rank's vocabulary shard: cuBLAS FP16 tensor cores on hi/lo-split rows and an exact
@@ -489,6 +501,19 @@ class Target:
                           self.router_root, c.eps, dense_in, expert_in, router_in)
             dense_out, routed_out = red[:, 0], red[:, 1]
             width = self.w.dense_width
+            # Decode rows from DENSE_FORK_MIN: the dense MLP (independent of routing until the FFN sum) runs on
+            # dense_stream, forked here and joined before the cross-rank sum, so the kernels, their inputs and the
+            # sum are the inline path's. Ownership: dense_in was written on the forward's stream before the fork;
+            # the branch alone writes dense_act (target-owned, allocated on the forward's stream) and red's dense
+            # half, which the routed experts never touch (they write the other half); everything that reads or
+            # rewrites them runs after the join, and the next fork waits for the forward's stream.
+            fork = not prompt and rows >= DENSE_FORK_MIN
+            if fork:
+                main, side = torch.cuda.current_stream(), self.dense_stream
+                act = self._buf("dense_act", (rows, width))
+                side.wait_stream(main)
+                with torch.cuda.stream(side):
+                    self._dense(dense_in, rows, layer, act, dense_out)
             # routing (identical on every rank)
             if prompt:
                 torch.mm(router_in, layer.router.float().t(), out=logits_e)
@@ -504,9 +529,8 @@ class Target:
                 dense_out.copy_(self._matmul_prompt(act, layer.down))
                 self._experts_prompt(layer, expert_in, local_sel, weights_sel, routed_out, rows)
             else:
-                act = self._buf("dense_act", (rows, width))
-                self._project(dense_in, rows, layer.gate_up, width, act, width, True)
-                self._project(act, rows, layer.down, D, dense_out, 2 * D, False)
+                if not fork:
+                    self._dense(dense_in, rows, layer, self._buf("dense_act", (rows, width)), dense_out)
                 ew = self.w.expert_width
                 eact = self._buf("expert_act", (rows * c.top_k, ew))
                 eg, ed = layer.experts_gate_up, layer.experts_down
@@ -514,6 +538,8 @@ class Target:
                                      eg.rowmul, ew, D, eact)
                 ext.w4_expert_down(eact, rows, c.top_k, local_sel, weights_sel, ed.codes, ed.scales, ed.rowmul,
                                    D, ew, routed_out, 2 * D)
+            if fork:
+                main.wait_stream(side)
             red_src, red_world = self._reduce(red, "red_parts", prompt)
             following = self.w.layers[i + 1].norms["input"] if i + 1 < len(self.w.layers) else self.w.norm
             tap = None
@@ -533,15 +559,20 @@ class Target:
         """The head over the finished state: (local_logits or None, taps or None), as ``forward``."""
         if state["next"] != len(self.w.layers):
             raise RuntimeError("a Gemma 4 forward ended before its last layer")
-        rows, logits, x = state["rows"], state["logits"], state["x"]
+        rows, logits = state["rows"], state["logits"]
         out = None
         if logits != "none":
-            final = x if logits == "all" else x[rows - 1:]
-            m = final.shape[0]
-            out = self._buf("logits", (m, self.shard))
-            self.ext.bf16_rows(final.contiguous(), m, self.w.head, self.shard, self.c.hidden, out, self.shard,
-                               self.c.softcap)
+            out = self.head(state["x"], 0 if logits == "all" else rows - 1, rows)
         return out, state["taps"]
+
+    def head(self, x, start, stop):
+        """This rank's softcapped vocabulary-shard logits of the final rows ``x[start:stop]``, in the "logits"
+        scratch (valid until the next head). Row-count invariant (bf16_rows), so any row split gives the same bits."""
+        m = stop - start
+        out = self._buf("logits", (m, self.shard))
+        self.ext.bf16_rows(x[start:stop].contiguous(), m, self.w.head, self.shard, self.c.hidden, out, self.shard,
+                           self.c.softcap)
+        return out
 
     def _experts_prompt(self, layer, x16, local, weights, out, rows):
         """Prompt experts: one batch for short chunks, otherwise groups of sixteen.
