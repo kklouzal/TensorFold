@@ -236,8 +236,9 @@ def test_last_chunk_read_moves_no_operation_and_no_token(monkeypatch):
 def test_layer_groups_follow_the_chunk_rows_cost(monkeypatch):
     """Since 2026-12-09 groups are cut by each layer's cost at the chunk's own rows (``layer_costs``). This rig's
     layers take 40 ms whatever the rows (all fixed cost): after a 22-row last chunk, the base revision cut the next
-    64-row chunks one layer a group (40 / 22 ms a row), this Decoder three layers a group, so fewer rounds interleave;
-    every reply is still the serial one."""
+    64-row chunk one layer a group (40 / 22 ms a row), this Decoder three layers a group, as every other 64-row chunk;
+    the 22-row chunk itself (40 ms a layer from its 40- and 64-row samples, not 40 / 64 ms a row) runs in two groups.
+    Fewer rounds interleave overall; every reply is still the serial one."""
     assert traced(monkeypatch) == (111, "860d87c7cad14ebf80b0d1f16f744eb84dbbd374a1b3eb6dcfe02cf6a437658a")
 
 

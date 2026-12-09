@@ -11,9 +11,10 @@ GitHub has the full notes and the measurements behind them.
   its expert weights once per chunk; on the V100s, 25-121-row Gemma chunks measured 0.58-2.15 ms a row against
   0.17-0.27 for 1,024-row chunks), so a full chunk after short ones was split into several times the groups it
   needed, which slowed its prefill. Each layer now keeps its latest cost for each power-of-two row range and the
-  plan interpolates between them. Tails of 16 rows or fewer, which never pause, always run whole. DeepSeek V4.1's
-  leader now sends its new measurements with each round instead of its whole table. Replies are unchanged (grouping
-  changes no kernel). Tested on CPU only: the effect on time to first token and on decode gaps is not measured yet.
+  plan interpolates between them. Gemma's tails of 16 rows or fewer, which never pause, always run whole. DeepSeek
+  V4.1's leader now sends its new measurements with each round instead of its whole table. Replies are unchanged
+  (grouping changes no kernel). Tested on CPU only: the effect on time to first token and on decode gaps is not
+  measured yet.
 - **Gemma 4 on eight V100s no longer holds a decoding stream's tokens behind a finishing prompt's last layer group,
   and reports DeepSeek V4.1's capacity and timing readings.** A prompt's last chunk is now read in the next round,
   after that round's tokens are delivered (DeepSeek V4.1 did this first; it removed ~275 ms gaps there): the GPU runs
