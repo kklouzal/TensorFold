@@ -415,3 +415,42 @@ def test_retained_token_ids_are_compact_and_cut_from_the_prepared_prompt(monkeyp
     compact_only()
     assert any(len(k[0]) == len(p2) + 29 and list(k[0]) == p2 + s.out[:29] for k in o.kept)   # the reply end
     assert _serve(o, p2 + s.out + [U, 9, A, T])[0] >= len(p2) + 29                         # served from it
+
+
+def test_streams_retained_together_never_evict_each_others_unretired_slots():
+    """Port 11 D13 review (2026-12-08): ``Decoder.retain_finished`` keeps the reply ends of every stream that finished
+    in a round after ``finish`` took them out of ``streams``. With the pool full, the first reply end's snapshot room
+    (``_room`` -> ``prefixes.evict``) took the only idle-looking chain: the second stream's, whose slot was not retired
+    yet. It was released and freed, then given that stream's reply end: a kept point over detached pages, resumed
+    later from stale rows. The streams being retained count as busy (``retaining``) until each is retired."""
+    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+    from tests.test_deepseek_v41_prefix import _owner
+
+    o = _owner()
+    o._broken = None
+    streams = []
+    for seed in (1, 2):
+        prompt = [seed] + _msg(seed, 300) + [U] + _msg(seed + 10, 100) + [A, T]
+        s = SimpleNamespace(prompt=list(prompt), count=40, draft=True, sid=seed)
+        o.place(s, o._cap(len(prompt) + 40), True)
+        o.filling.append(s)
+        start = s.pos
+        while start < len(prompt):
+            o.keep_before(s, start)
+            start = chunk_end(s.bounds, start, len(prompt))
+        o.filling.remove(s)
+        o.keep_end(s, _Head())
+        s.out, s.error = _msg(seed + 20, 30), None
+        s.fed = len(prompt) + len(s.out) - 1
+        o.streams[s.sid] = s
+        streams.append(s)
+    o.e.budget = o.held                                  # the pool is full: a reply end's snapshot needs room
+    for s in streams:                                    # ``Decoder.finish``: out of the rounds, slots still held
+        o.streams.pop(s.sid)
+        s.slot = None
+    Decoder.retain_finished(o, streams)
+    assert not o.retaining
+    assert not any(k[1] is st for k in o.kept for st in o.free)
+    assert all(k[1].capacity for k in o.kept)
+    assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes <= o.e.budget
+    assert any(len(k[0]) == len(streams[1].prompt) + 29 for k in o.kept)    # the second reply end, on its own slot

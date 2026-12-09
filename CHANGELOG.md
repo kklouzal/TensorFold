@@ -5,6 +5,11 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Fixed: DeepSeek V4.1 (and Gemma 4 on V100s) could resume a later request from another conversation's freed KV
+  pages.** When two or more requests finished in the same decode round under KV pressure or at the kept-point cap,
+  keeping the first one's reply end could evict the second one's not-yet-retired slot; the second reply end was then
+  kept over released pages and a later request resuming it read stale rows. Requests that finish together are now
+  never evicted for each other until each is retired.
 - **Gemma 4 on eight V100s resumes a conversation's next turn where its re-rendered prompt still matches, not at
   the 1,024-token chunk boundary below it.** Each prompt now also keeps its reply-start boundary (before the
   generation prompt's `<|channel>thought` opener, which the templates do not render back), its exact end resumes

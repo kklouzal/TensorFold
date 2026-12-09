@@ -2134,16 +2134,22 @@ class Decoder(PrefixOwner):
         """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
         keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
         anything else, so a session's next turn finds the reply's prefix. The prefix index then lets go of each
-        request's prompt list (``PrefixIndex.release``: it keeps the compact copy)."""
-        for s in done:
-            if getattr(s, "st", None) is not None and self._broken is None:
-                try:
-                    self.keep_reply(s)
-                    self.retire_slot(s)
-                except BaseException as error:
-                    self.broken = error
-                    raise
-            self.prefix_index.release(s.prompt)
+        request's prompt list (``PrefixIndex.release``: it keeps the compact copy). Slots not retired yet stay busy
+        (``retaining``): the room or the kept-point cap one reply end needs never evicts (releases and frees) another
+        finished stream's slot, which would then keep a reply end over detached pages."""
+        self.retaining = tuple(done)
+        try:
+            for s in done:
+                if getattr(s, "st", None) is not None and self._broken is None:
+                    try:
+                        self.keep_reply(s)
+                        self.retire_slot(s)
+                    except BaseException as error:
+                        self.broken = error
+                        raise
+                self.prefix_index.release(s.prompt)
+        finally:
+            self.retaining = ()
 
     def drop(self, error=None) -> list:
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""
