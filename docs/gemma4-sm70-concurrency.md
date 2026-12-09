@@ -16,7 +16,7 @@ Each scheduler round is pipelined:
    compact packet, proposals and device draws from pinned host copies queued behind the round (since 2026-12-09),
    not with a synchronous copy that also waited for the prompt group launched after it;
 2. launch the next batched decode round at once for every stream that continues. Run-ahead (since 2026-12-09, as
-   DeepSeek V4.1; pending a live A/B): when the round in flight can only continue unchanged, its successor is
+   DeepSeek V4.1): when the round in flight can only continue unchanged, its successor is
    launched *before* step 1's wait, staged on the GPUs from the round's own outputs (`OP_AHEAD`,
    `graphs.Shape.advance`: each row's token by the host's greedy rule or the stream's device draw, the DFlash
    accepted count, the next anchor and positions), so the GPUs do not idle while rank 0 decides, delivers and
@@ -28,7 +28,9 @@ Each scheduler round is pipelined:
    the successor; a difference stops the server (fail closed) instead of a reply leaving its serial chain. A stream
    that ends on an end token (or is stopped or yielded) meanwhile wastes the successor's rows: at most 2 x block - 2
    rows past its reply, inside its reserved capacity and short of the ring margin a kept reply point needs. Replies
-   are unchanged (CPU trace rig: every row the device runs is on its stream's serial chain);
+   are unchanged (CPU trace rig: every row the device runs is on its stream's serial chain; live, 26 probes and 16
+   token digests identical). Measured alone (on 05cfd715, 2+2 sessions): C1 decode +2.2-2.5%, aggregate decode tail
+   +1.6%, no cell regressed;
 3. while it runs, deliver the decided tokens and issue the next prompt chunk. Prompts fill round-robin (each
    waiting prompt's next fixed `--prefill-rows` chunk in turn, default 1,024 rows, a multiple of 256 up to 1,024;
    foreground first). Chunk boundaries are fixed per prompt, so a prompt's arithmetic never
@@ -73,13 +75,20 @@ the proposal) and drafted and `"draft": false` replies are equal. Latency-bound 
 verify rows within one 16-row tile) always draft, as the C1 engine does. Wider batches compare the measured
 cost of a DFlash round and of a serial step at that batch size, scaled by the observed tokens per round, and
 re-probe DFlash every 32 serial rounds. Each group's cost is its own GPU time between CUDA events (since 2026-12-09,
-as DeepSeek V4.1; pending a live A/B): it was the host time from the group's launch to its collection, which also
+as DeepSeek V4.1): it was the host time from the group's launch to its collection, which also
 counted the prompt layer group queued ahead of it during fills. While a prompt fills long (a chunk paused across
 rounds, or more than `--prefill-rows` rows left) and at least two requests are admitted (decoding and filling;
 `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`, 1-32, overrides the two), drafting requests take serial rounds
-that keep the drafter's taps (DeepSeek V4.1's fill bypass, since 2026-12-09; pending a live A/B): the cheaper round
+that keep the drafter's taps (DeepSeek V4.1's fill bypass, since 2026-12-09): the cheaper round
 leaves the prompt's layer groups more of the decode gap. `/stats` `dflash` reports `fill_bypass_width` and
-`bypass_rounds` (`bypass_width` is null: Gemma has no steady bypass). Output does not depend on these choices. Requests with grammar or
+`bypass_rounds` (`bypass_width` is null: Gemma has no steady bypass). Output does not depend on these choices.
+Run-ahead, the GPU-timed costs and the fill bypass together (P2H, 2026-12-09: 8x V100 TP8, `--parallel 32`, image
+of c72119be against c7a029e8, 10-cell greedy matrix C1/8/16/24/32 x 4K/16K, 512 tokens, 2+2 sessions A B B A):
+aggregate decode tail +3.6% (95% interval 1.015-1.057), decode median +2.6% (1.012-1.041), prefill +0.8%
+(1.002-1.015), C1 decode +2.1-2.4%, no cell regressed; with 7 requests decoding, a 16K newcomer's time to first
+token 3.96 -> 3.67 s and the decoding streams' delivery gap p99 137.2 -> 132.3 ms. The screens behind each: the
+fill bypass alone, C2/4/8 16K newcomers decode +2.4%, TTFT 3.92 -> 3.71 s; GPU-timed costs, C8-C32 prefill +3.1%
+(serial rounds chosen more often at 4K C16-C32), C32 16K gap p99 185 -> 155 ms. Requests with grammar or
 penalties take one row per round. Plain serial batches of up to 16 rows
 gather complete vocabulary rows inside their CUDA graph, as the C1 engine did. Other batches exchange
 per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for the requests that need them

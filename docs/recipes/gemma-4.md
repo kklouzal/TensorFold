@@ -207,8 +207,9 @@ what a request can reserve now and the largest request that fits, in tokens) and
 block with DFlash rounds and accepted drafts by batch width ([API](../api.md#statistics),
 [concurrent serving](../gemma4-sm70-concurrency.md#memory)). A prompt's last chunk is read one round later, after the
 decoding streams' tokens are delivered, so they no longer wait for its last layer group; outputs are unchanged.
-Three more DeepSeek V4.1 scheduling changes are in, each CPU-tested with replies unchanged and each pending a live A/B
-on the V100s ([concurrent serving](../gemma4-sm70-concurrency.md#scheduling)): run-ahead decode rounds (the next
+Three more DeepSeek V4.1 scheduling changes are in, replies unchanged; together they measured decode tail +3.6%,
+decode median +2.6% and prefill +0.8% on the 10-cell `--parallel 32` matrix, no cell slower
+([concurrent serving](../gemma4-sm70-concurrency.md#scheduling)): run-ahead decode rounds (the next
 round is staged on the GPUs from the current one's outputs and launched before rank 0 waits, where no host decision
 is needed), drafting streams decoding serially while a prompt fills long with two or more requests admitted
 (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width), and DFlash-versus-serial costs from each

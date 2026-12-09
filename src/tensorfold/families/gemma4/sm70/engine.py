@@ -66,7 +66,8 @@ LANE = "Gemma 4 SM70: "         # log prefix (pin_agreed, kv_persist)
 # many admitted requests (decoding and filling), drafting streams take serial rounds (their taps keep the drafter
 # context) while a prompt chunk is paused across rounds or a prompt has more than ``--prefill-rows`` rows left, so the
 # cheaper serial round leaves the layer groups more of the decode gap. DeepSeek-V4.1 measured its value on DSpark
-# (removing it cost 2.2% matrix prefill, C2/C4 4-8%, TTFT +10%); for Gemma 4 it is pending a live A/B.
+# (removing it cost 2.2% matrix prefill, C2/C4 4-8%, TTFT +10%); Gemma 4 V100 screen (2026-12-09): C2/4/8 16K newcomers
+# decode +2.4%, TTFT 3.92 -> 3.71 s.
 DRAFT_FILL_BYPASS_WIDTH = 2
 DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
 
