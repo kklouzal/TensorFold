@@ -90,6 +90,9 @@ startup cost anchor is now timed on a second warm-up forward: L19 (8x V100 TP8, 
 measurable startup cost (rank-0 load 51.2/51.6 s against 52.1/51.4 s, KV budget unchanged); the first 34K prompt after
 startup ran its first 1,024-row chunk in 2 groups (base 15, L18 29), TTFT 8.27 s against 8.38 s, gap p99 150.6 ms
 against 154.3 ms, replies identical ([concurrent serving](docs/gemma4-sm70-concurrency.md#scheduling)).
+It also takes DeepSeek-V4.1's run-ahead decode rounds, its drafting bypass while a prompt fills
+(`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width) and GPU-timed DFlash/serial costs; replies
+are unchanged (CPU-tested) and the speed effect is pending a live A/B on the V100s.
 
 ## Measured performance and tested hardware
 

@@ -12,8 +12,23 @@ delivery on the request's own thread. The provider's `Decoder` (`engine.py`) imp
 Each scheduler round is pipelined:
 
 1. wait for the batched decode round in flight (one CUDA event wait that releases the GIL, so the requests'
-   own threads detokenize and stream while the GPU runs) and decide each stream's tokens;
-2. launch the next batched decode round at once for every stream that continues;
+   own threads detokenize and stream while the GPU runs) and decide each stream's tokens. Rank 0 reads the round's
+   compact packet, proposals and device draws from pinned host copies queued behind the round (since 2026-12-09),
+   not with a synchronous copy that also waited for the prompt group launched after it;
+2. launch the next batched decode round at once for every stream that continues. Run-ahead (since 2026-12-09, as
+   DeepSeek V4.1; pending a live A/B): when the round in flight can only continue unchanged, its successor is
+   launched *before* step 1's wait, staged on the GPUs from the round's own outputs (`OP_AHEAD`,
+   `graphs.Shape.advance`: each row's token by the host's greedy rule or the stream's device draw, the DFlash
+   accepted count, the next anchor and positions), so the GPUs do not idle while rank 0 decides, delivers and
+   stages. It applies when the same streams decode (none ended, joined or yielded since the launch), each decided on
+   the GPU (greedy, or a device draw: no grammar, penalties, probabilities, forced reply or complete rows), each with
+   more reply tokens left than its rows this round, no plain serial round of up to 16 rows (those gather complete
+   rows), no last prompt chunk finishing, and the drafting mode unchanged. Rank 0 then fills the successor's
+   positions and anchors from its own decision and checks them against the ones staged on the GPUs when it collects
+   the successor; a difference stops the server (fail closed) instead of a reply leaving its serial chain. A stream
+   that ends on an end token (or is stopped or yielded) meanwhile wastes the successor's rows: at most 2 x block - 2
+   rows past its reply, inside its reserved capacity and short of the ring margin a kept reply point needs. Replies
+   are unchanged (CPU trace rig: every row the device runs is on its stream's serial chain);
 3. while it runs, deliver the decided tokens and issue the next prompt chunk. Prompts fill round-robin (each
    waiting prompt's next fixed `--prefill-rows` chunk in turn, default 1,024 rows, a multiple of 256 up to 1,024;
    foreground first). Chunk boundaries are fixed per prompt, so a prompt's arithmetic never
@@ -57,7 +72,14 @@ reply is the serial reply (rejection sampling with a point-mass proposal: accept
 the proposal) and drafted and `"draft": false` replies are equal. Latency-bound batches (padded
 verify rows within one 16-row tile) always draft, as the C1 engine does. Wider batches compare the measured
 cost of a DFlash round and of a serial step at that batch size, scaled by the observed tokens per round, and
-re-probe DFlash every 32 serial rounds. Output does not depend on that choice. Requests with grammar or
+re-probe DFlash every 32 serial rounds. Each group's cost is its own GPU time between CUDA events (since 2026-12-09,
+as DeepSeek V4.1; pending a live A/B): it was the host time from the group's launch to its collection, which also
+counted the prompt layer group queued ahead of it during fills. While a prompt fills long (a chunk paused across
+rounds, or more than `--prefill-rows` rows left) and at least two requests are admitted (decoding and filling;
+`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`, 1-32, overrides the two), drafting requests take serial rounds
+that keep the drafter's taps (DeepSeek V4.1's fill bypass, since 2026-12-09; pending a live A/B): the cheaper round
+leaves the prompt's layer groups more of the decode gap. `/stats` `dflash` reports `fill_bypass_width` and
+`bypass_rounds` (`bypass_width` is null: Gemma has no steady bypass). Output does not depend on these choices. Requests with grammar or
 penalties take one row per round. Plain serial batches of up to 16 rows
 gather complete vocabulary rows inside their CUDA graph, as the C1 engine did. Other batches exchange
 per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for the requests that need them
