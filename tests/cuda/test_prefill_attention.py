@@ -11,7 +11,7 @@ import triton.language as tl
 
 from tensorfold.cuda.kernels.prefill_attention import _ext, _head_offsets, attention, triton_attention
 
-# 27B, Qwen3.6-35B-A3B, Nemotron, GLM-5.3 per-head keys (TF_GLM_LATENT=0), a small group
+# 27B, Qwen3.6-35B-A3B, Nemotron, a 32-head group (one KV head per query head), a small group
 SHAPES = [(24, 4, 256), (16, 2, 256), (32, 2, 128), (32, 32, 256), (12, 4, 128), (12, 4, 64)]
 CHUNKS = [(0, 1), (0, 100), (0, 333), (17, 7), (64, 64), (1000, 129), (4133, 300)]
 

@@ -181,8 +181,6 @@ class GlmEngine:
         cfg = Config.read(model_dir, **({"eos_token_ids": eos_token_ids} if eos_token_ids is not None else {}))
         # Without --context the window stays dense, attending every key without indexer work.
         explicit = context is not None if context_explicit is None else bool(context_explicit)
-        from . import LATENT
-
         # TF_GLM_MTP off: the MTP layer's tensors, caches and buffers are neither loaded nor estimated
         self.mtp_on = mtp_head(drafter is not None, serial_only, cfg.mtp_layers)
         weights_estimate = split_weights(rule, self.world)
@@ -190,7 +188,7 @@ class GlmEngine:
             weights_estimate = without_mtp(weights_estimate, cfg.layers)
         self.capacity_plan = admit(model_dir, context if explicit else cfg.dense_limit, explicit, torch,
                                    lambda text: mla_geometry(text, self.world, MAX_ROWS, minimum_slots=DENSE_CAPACITY,
-                                                             latent=LATENT, mtp=self.mtp_on),
+                                                             mtp=self.mtp_on),
                                    weights_estimate, rank=rank, world=self.world, gather=self._gather_ints,
                                    draft_dir=drafter, draft_weights=lambda d: dflash2_weights(d, self.world),
                                    draft_geometry=lambda text: dflash2_geometry(text, self.world, MAX_ROWS, ring=DRAFT_RING))
@@ -199,7 +197,7 @@ class GlmEngine:
         long_context = self.limit > cfg.dense_limit
         # both ranks must run the same calls: refuse to start when they were given different settings
         prefill_rows = PREFILL_ROWS if prefill_rows is None else int(prefill_rows)
-        mine = [int(drafter is not None), capacity, int(long_context), int(serial_only), int(LATENT),
+        mine = [int(drafter is not None), capacity, int(long_context), int(serial_only),
                 prefill_rows, int(self.mtp_on), int(DRAFT_RING)]
         # other conversations' kept prompts get what the window leaves, at most TF_GLM_CACHE_GIB, the same on both ranks
         plan = self.capacity_plan
@@ -208,7 +206,7 @@ class GlmEngine:
         both = self._gather_ints(mine + [spare >> 20])
         if any(peer[:-1] != both[0][:-1] for peer in both[1:]):
             raise RuntimeError("the ranks were started with different settings (draft model, context, drafts, "
-                               "TF_GLM_LATENT, TF_GLM_MTP, TF_GLM_DRAFT_RING): "
+                               "TF_GLM_MTP, TF_GLM_DRAFT_RING): "
                                f"rank settings {[peer[:-1] for peer in both]}; pull the draft model on every machine "
                                "(or pass --drafter none to both) and give both the same flags")
         self.cache_bytes = min(peer[-1] for peer in both) << 20
