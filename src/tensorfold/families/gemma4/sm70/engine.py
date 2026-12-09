@@ -577,16 +577,19 @@ class Gemma4SM70Engine:
         else:
             checks = compact.index_select(1, index)
         top = checks[:, :, 0].max(0).values           # the rows' maxima (NaN propagates: those rows fail on rank 0)
-        positions = sampler.upload([entries[g][1] + 1 + r for g, _, _ in drawn for r in range(n)])
+        positions = [entries[g][1] + 1 + r for g, _, _ in drawn for r in range(n)]
         keyed = [words for _, kind, words in drawn if kind == DRAW_KEYED]
         split = len(keyed) * n
         tokens = []
+        # Each kind uploads its own positions: a slice at an odd row offset is an 8-byte-aligned pointer, which Triton
+        # keys as another specialization than the warmed 16-byte-aligned one (a compile in a serving round).
         if keyed:
             words = [w for row in keyed for _ in range(n) for w in row]
-            tokens.append(sampler.sample(local[:split], top[:split], positions[:split], sampler.words(words, split)))
+            tokens.append(sampler.sample(local[:split], top[:split], sampler.upload(positions[:split]),
+                                         sampler.words(words, split)))
         if split < local.shape[0]:
             words = [w for _, kind, row in drawn if kind == DRAW_TOP_K for _ in range(n) for w in row]
-            tokens.append(sampler.top_k(local[split:], positions[split:],
+            tokens.append(sampler.top_k(local[split:], sampler.upload(positions[split:]),
                                         sampler.top_k_policy(words, local.shape[0] - split)))
         return (tokens[0] if len(tokens) == 1 else torch.cat(tokens)), checks
 

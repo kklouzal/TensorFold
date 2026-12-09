@@ -21,6 +21,36 @@ VOCAB = 262144
 GEMMA_DEFAULT = Sampling(7, temperature=1.0, top_k=64, top_p=0.95)      # the checkpoint's generation_config
 
 
+def test_host_weight_sum_is_the_order_the_device_top_k_replays():
+    """``device_sampling._pairwise`` replays ``choose_rows``' ``probs.sum(axis=-1)`` as NumPy's pairwise float64
+    add.reduce of at most KMAX terms (below eight: one sequential sum; else eight strided accumulators, then the tail).
+    NumPy is not pinned, so the installed one must still reduce in that order (the interpreter draw tests are not
+    sensitive to the last bit of the sum). Rows mix magnitudes, so a sequential sum differs in most of them."""
+    np = pytest.importorskip("numpy")
+
+    def pairwise(row):
+        n, total = len(row), 0.0
+        if n < 8:
+            for x in row:
+                total += x
+            return total
+        r, whole = list(row[:8]), n - n % 8
+        for i in range(8, whole, 8):
+            for j in range(8):
+                r[j] += row[i + j]
+        total = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]))
+        for i in range(whole, n):
+            total += row[i]
+        return total
+
+    rng = np.random.default_rng(5)
+    for k in range(1, ds.KMAX + 1):
+        values = -np.sort(np.abs(rng.standard_normal((3, k))) * rng.choice([0.01, 1.0, 30.0], (3, 1)), axis=-1)
+        weights = np.exp(values - values[:, :1])
+        total = weights.sum(axis=-1, keepdims=True)
+        assert [pairwise(list(row)) for row in weights] == total[:, 0].tolist()
+
+
 def test_draw_records_route_each_policy():
     assert E.draw_record(GEMMA_DEFAULT, VOCAB) == [E.DRAW_TOP_K, *ds.top_k_words(GEMMA_DEFAULT, VOCAB)]
     keyed = Sampling(7, temperature=0.7, top_k=0, top_p=0.9)

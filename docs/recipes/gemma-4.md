@@ -113,17 +113,19 @@ identical replies and no prefill regression, and 0.5% faster than 4; 4 rows deco
 6 rows 241/217 and 60/52. Greedy and sampled requests draft: every verify row is sampled from the target with the
 request's position-keyed sampler and a proposal is kept only when it equals the sampled token, so a sampled reply
 is exactly the serial (`"draft": false`) reply. Requests with grammar constraints or penalties decode serially.
-Sampled decode rows draw on the GPUs: a positive-temperature request without grammar, penalties, log probabilities
-or a forced reply takes each verify row's keyed draw on the device, each rank on its vocabulary shard
+Sampled decode rows draw on the GPUs: a positive-temperature request without grammar, penalties, log probabilities or
+a forced reply takes each verify row's keyed draw on the device, each rank on its vocabulary shard
 (`tensorfold.cuda.device_sampling`, shared with DeepSeek V4.1). Top-k off uses DeepSeek V4.1's keyed nucleus draw.
 `top_k` 1-128 (the checkpoint default is temperature 1.0, top-p 0.95, top-k 64) all-gathers each rank's top-k score
 keys, takes the exact global top k (equal scores in token order) and replays the host sampler's top-p and min-p
-arithmetic term by term before the same keyed Gumbel draw. These rounds no longer gather complete 262,144-entry FP32
-rows or sample on rank 0's CPU. A larger `top_k`, grammar, penalties, log probabilities and a prompt's first token
-keep the host sampler. A seed gives the same tokens as the host sampler except where the GPU's FP64 `log` (the
-Gumbel noise) or `exp` (top-p weights) differs from the host's in the last bit at a near tie, the contract DeepSeek
-V4.1's device draw already has. CPU tests (Triton interpreter, up to eight simulated ranks) match every draw and
-support with the host sampler; GPU speed and seeded-reply checks are pending.
+arithmetic term by term before the same keyed Gumbel draw. Verify rounds and wider serial rounds no longer gather
+complete 262,144-entry FP32 rows; plain serial rounds of up to 16 rows already gather them inside the graph and draw
+on rank 0's GPU; neither waits for rank 0's CPU sampler. A larger `top_k`, grammar, penalties (including
+`logit_bias`), log probabilities and a prompt's first token keep the host sampler. A seed gives the same tokens as the
+host sampler except where the GPU's FP64 `log` (the Gumbel noise) or `exp` (top-p weights) differs from the host's in
+the last bit at a near tie, the contract DeepSeek V4.1's device draw already has. CPU tests (Triton interpreter, up to
+eight simulated ranks) match every draw and support with the host sampler; GPU speed and seeded-reply checks are
+pending.
 `--no-graphs` selects eager execution.
 
 Prompt-prefix reuse is automatic: a request resumes from the longest kept prompt state its prompt extends (a
