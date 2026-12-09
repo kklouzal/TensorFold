@@ -50,10 +50,10 @@ struct ReduceParams {
   int far[kMaxWorld][kMaxWorld];      // [source][region] destination of that transit region, -1 unused
 };
 
-// bulk_allreduce_kernel / bulk_allreduce_f32_kernel's parameters (layout: small_gather.cu).
+// bulk_allreduce_kernel<F32>'s parameters (layout: small_gather.cu).
 struct BulkParams {
   const float* send;
-  __half* recv;            // FP16 [rows, dims] (FP32 for bulk_allreduce_f32_kernel)
+  __half* recv;            // FP16 [rows, dims] (FP32 for bulk_allreduce_kernel<true>)
   unsigned char* box[kMaxWorld];  // bulk mailbox base of every mapped rank (own included)
   uint32_t* state;
   const volatile int* abort;
@@ -78,7 +78,7 @@ cudaError_t occupancy(Kernel kernel, int* per_sm);
 // One launch on `stream` of a grid (blocks, rows) of kThreads threads; returns cudaGetLastError().
 cudaError_t launch_gather(const Params& p, unsigned blocks, unsigned rows, cudaStream_t stream);
 cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned rows, cudaStream_t stream);
-// f32: bulk_allreduce_f32_kernel (FP32 sums), otherwise bulk_allreduce_kernel (FP16 sums).
+// f32: bulk_allreduce_kernel<true> (FP32 sums), otherwise bulk_allreduce_kernel<false> (FP16 sums).
 cudaError_t launch_bulk(const BulkParams& q, bool f32, unsigned blocks, unsigned rows, cudaStream_t stream);
 
 }  // namespace tensorfold::small_gather

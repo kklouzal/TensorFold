@@ -6,6 +6,8 @@ import torch
 import triton
 import triton.language as tl
 
+from tensorfold.cuda.kernels.attention import _tile, fold_step  # the online-softmax steps, one definition
+
 # off (TF_GLM_LATENT=0): per-head keys and values, 0.3.5's path, for A/B; forward, graphs and weights read it here
 from . import LATENT as ENABLED  # noqa: F401
 
@@ -204,21 +206,6 @@ def latent_write(lat: torch.Tensor, cache: torch.Tensor, pos: torch.Tensor) -> N
 # --------------------------------------------------------------------------------------------- attention ---
 
 @triton.jit
-def _tile(q, kv, m, l, o, valid, SCALE: tl.constexpr):
-    """One key tile for HB heads of one row: kv [KT, 512] is both key and value (the latent)."""
-    scores = tl.dot(q, tl.trans(kv)).to(tl.float32) * SCALE
-    scores = tl.where(valid[None, :], scores, float("-inf"))
-    tile_m = tl.max(scores, 1)
-    active = tile_m != float("-inf")
-    next_m = tl.where(active, tl.maximum(m, tile_m), m)
-    alpha = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-    p = tl.where(valid[None, :] & active[:, None], tl.exp(scores - next_m[:, None]), 0.0)
-    o = o * alpha[:, None] + tl.dot(p.to(tl.bfloat16), kv)
-    l = l * alpha + tl.sum(p, 1)
-    return next_m, l, o
-
-
-@triton.jit
 def _dense_chunks(QA, LC, POS, PO, PM, PL, R, H: tl.constexpr, LW: tl.constexpr, CH: tl.constexpr,
                   SCALE: tl.constexpr, HBT: tl.constexpr, KTT: tl.constexpr):
     """Program (row, head block, chunk): causal attention of HB heads of row r over keys [c CH, (c + 1) CH)."""
@@ -240,7 +227,7 @@ def _dense_chunks(QA, LC, POS, PO, PM, PL, R, H: tl.constexpr, LW: tl.constexpr,
             ki = start + t * KTT + tl.arange(0, KTT)
             ok = ki <= limit
             kv = tl.load(LC + ki[:, None].to(tl.int64) * LW + k[None, :], mask=ok[:, None], other=0).to(tl.bfloat16)
-            m, l, o = _tile(q, kv, m, l, o, ok, SCALE)
+            m, l, o = _tile(q, kv, kv, m, l, o, ok, SCALE)  # the latent is key and value
     base = (c * R + r) * H + hh
     tl.store(PO + base[:, None] * LW + k[None, :], o, mask=hok[:, None])
     tl.store(PM + base, m, mask=hok)
@@ -268,7 +255,7 @@ def _sparse_chunks(QA, LC, TOK, CNT, PO, PM, PL, R, W: tl.constexpr, H: tl.const
             ok = idx < n
             tok = tl.load(TOK + r * W + idx, mask=ok, other=0).to(tl.int64)
             kv = tl.load(LC + tok[:, None] * LW + k[None, :], mask=ok[:, None], other=0).to(tl.bfloat16)
-            m, l, o = _tile(q, kv, m, l, o, ok, SCALE)
+            m, l, o = _tile(q, kv, kv, m, l, o, ok, SCALE)  # the latent is key and value
     base = (c * R + r) * H + hh
     tl.store(PO + base[:, None] * LW + k[None, :], o, mask=hok[:, None])
     tl.store(PM + base, m, mask=hok)
@@ -292,13 +279,7 @@ def _merge(PO, PM, PL, OUT, CNT, R, H: tl.constexpr, LW: tl.constexpr, NCH: tl.c
         cm = tl.load(PM + base)
         cl = tl.load(PL + base)
         co = tl.load(PO + base * LW + k)
-        active = cl > 0.0
-        next_m = tl.where(active, tl.maximum(m, cm), m)
-        a = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-        b = tl.where(active, tl.exp(cm - next_m), 0.0)
-        o = o * a + co * b
-        l = l * a + cl * b
-        m = next_m
+        o, l, m = fold_step(m, l, o, cm, cl, co, ROWS=False)
     tl.store(OUT + (r * H + h) * LW + k, (o / l).to(tl.bfloat16))
 
 

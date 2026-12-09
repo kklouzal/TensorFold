@@ -232,7 +232,7 @@ try:
     import triton
     import triton.language as tl
 
-    from .bf16 import _reduce  # the K slices summed in slice order, as the BF16 matmul
+    from tensorfold.cuda.kernels.slice_sum import slice_sum  # the K slices summed in slice order
 
     @triton.jit
     def _e2m1_pattern(code):
@@ -360,5 +360,5 @@ def matmul(x: torch.Tensor, fp: FP4, *, out: torch.Tensor | None = None, f32: bo
     if sk > 1:
         total = m * fp.n
         # fp32 outputs keep the loop's own sums: one fp32 add a slice, in slice order, no bf16 rounding
-        _reduce[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, F32=f32, num_warps=4)
+        slice_sum[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, F32=f32, num_warps=4)
     return out

@@ -153,51 +153,24 @@ def split_weights(w: Weights, rank: int, world_size: int = 2, *, tiled: bool = F
 
 
 if triton is not None:
+    from tensorfold.cuda.kernels.slice_sum import slice_sum
+
+    from .qmm import slice_dots
+
     @triton.jit
     def _row_qmm(X, XS, W, S, B, OUT, PART, M,
                  N: tl.constexpr, K: tl.constexpr, SK: tl.constexpr,
                  BM: tl.constexpr, BLOCK_N: tl.constexpr):
-        KG: tl.constexpr = K // 64
-        PER: tl.constexpr = KG // SK
-        K8: tl.constexpr = K // 8
         pid_n = tl.program_id(0)
         pid_s = tl.program_id(1)
         rm = tl.arange(0, BM)
         rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        rk = tl.arange(0, 64)
-        rw = tl.arange(0, 8)
-        shifts = tl.arange(0, 8) * 4
-        m_ok = rm < M
-        n_ok = rn < N
-        acc = tl.zeros((BM, BLOCK_N), dtype=tl.float32)
-        for i in range(PER):
-            g = pid_s * PER + i
-            x = tl.load(X + rm[:, None] * K + (g * 64 + rk)[None, :], mask=m_ok[:, None], other=0.0)
-            words = tl.load(W + rn[:, None] * K8 + (g * 8 + rw)[None, :], mask=n_ok[:, None], other=0)
-            q = (words[:, :, None] >> shifts[None, None, :]) & 0xF
-            q = tl.reshape(q, (BLOCK_N, 64)).to(tl.bfloat16)
-            p = tl.dot(x, tl.trans(q))
-            s = tl.load(S + rn * KG + g, mask=n_ok, other=0.0).to(tl.float32)
-            b = tl.load(B + rn * KG + g, mask=n_ok, other=0.0).to(tl.float32)
-            xs = tl.load(XS + rm * KG + g, mask=m_ok, other=0.0)
-            # Match the native CUDA contract explicitly: scale into acc, then add the bias correction.
-            # Compiler-dependent contraction must not change a stored-layout row or TP partial.
-            acc = tl.fma(xs[:, None], b[None, :], tl.fma(p, s[None, :], acc))
+        acc, m_ok, n_ok = slice_dots(X, XS, W, S, B, M, rm, rn, pid_s, N, K, SK, BM, BLOCK_N)
         mask = m_ok[:, None] & n_ok[None, :]
         if SK == 1:
             tl.store(OUT + rm[:, None] * N + rn[None, :], acc, mask=mask)
         else:
             tl.store(PART + (pid_s * M + rm[:, None]) * N + rn[None, :], acc, mask=mask)
-
-
-    @triton.jit
-    def _reduce_slices(PART, OUT, total, SK: tl.constexpr, BLOCK: tl.constexpr):
-        offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-        ok = offs < total
-        acc = tl.load(PART + offs, mask=ok, other=0.0)
-        for s in tl.static_range(1, SK):
-            acc = acc + tl.load(PART + s * total + offs, mask=ok, other=0.0)
-        tl.store(OUT + offs, acc, mask=ok)
 
 
 def row_partial(x: torch.Tensor, q: QLinear, sk: int | None = None,
@@ -241,7 +214,7 @@ def row_partial(x: torch.Tensor, q: QLinear, sk: int | None = None,
         num_warps=4 if bm <= 32 else 8, num_stages=3)
     if sk > 1:
         total = m * q.n
-        _reduce_slices[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, num_warps=4)
+        slice_sum[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, F32=True, num_warps=4)
     return out
 
 

@@ -7,6 +7,7 @@ import triton
 import triton.language as tl
 
 from tensorfold.cuda.geometry import MLA_SELECT_ROWS as SELECT_ROWS  # a prompt chunk's rows scored at once
+from tensorfold.cuda.kernels.attention import _tile, fold_step  # the online-softmax steps, one definition
 
 POOL = 4
 TOPK_POOLS = 512
@@ -217,20 +218,6 @@ def select_tokens(qi: torch.Tensor, wts: torch.Tensor, pk: torch.Tensor, pos: in
 
 
 @triton.jit
-def _gtile(q, k, v, m, l, o, valid, SCALE: tl.constexpr):
-    scores = tl.dot(q, tl.trans(k)).to(tl.float32) * SCALE
-    scores = tl.where(valid[None, :], scores, float("-inf"))
-    tile_m = tl.max(scores, 1)
-    active = tile_m != float("-inf")
-    next_m = tl.where(active, tl.maximum(m, tile_m), m)
-    alpha = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-    p = tl.where(valid[None, :] & active[:, None], tl.exp(scores - next_m[:, None]), 0.0)
-    o = o * alpha[:, None] + tl.dot(p.to(tl.bfloat16), v)
-    l = l * alpha + tl.sum(p, 1)
-    return next_m, l, o
-
-
-@triton.jit
 def _sparse_chunks(Q, KC, VC, TOK, CNT, PO, PM, PL, W: tl.constexpr, H: tl.constexpr, D: tl.constexpr,
                    CH: tl.constexpr, SCALE: tl.constexpr):
     """Attend selected tokens in list order with the query in row 0 of a 16-row tile and the other tile rows idle."""
@@ -251,7 +238,7 @@ def _sparse_chunks(Q, KC, VC, TOK, CNT, PO, PM, PL, W: tl.constexpr, H: tl.const
         tok = tl.load(TOK + r * W + idx, mask=ok, other=0).to(tl.int64)
         kk = tl.load(KC + (tok[:, None] * H + h) * D + d[None, :], mask=ok[:, None], other=0).to(tl.bfloat16)
         vv = tl.load(VC + (tok[:, None] * H + h) * D + d[None, :], mask=ok[:, None], other=0).to(tl.bfloat16)
-        m, l, o = _gtile(q, kk, vv, m, l, o, ok, SCALE)
+        m, l, o = _tile(q, kk, vv, m, l, o, ok, SCALE)
     base = (c * 128 + r) * H + h
     tl.store(PO + base * D + d[None, :] + g[:, None] * 0, o, mask=(g == 0)[:, None])
     tl.store(PM + base + g * 0, m, mask=g == 0)
@@ -275,13 +262,7 @@ def _sparse_merge(PO, PM, PL, OUT, CNT, H: tl.constexpr, D: tl.constexpr, NCH: t
             cm = tl.load(PM + base)
             cl = tl.load(PL + base)
             co = tl.load(PO + base * D + d)
-            active = cl > 0.0
-            next_m = tl.where(active, tl.maximum(m, cm), m)
-            a = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-            b = tl.where(active, tl.exp(cm - next_m), 0.0)
-            o = o * a + co * b
-            l = l * a + cl * b
-            m = next_m
+            o, l, m = fold_step(m, l, o, cm, cl, co, ROWS=False)
     tl.store(OUT + (r * H + h) * D + d, (o / l).to(tl.bfloat16))
 
 

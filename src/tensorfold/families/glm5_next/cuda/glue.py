@@ -8,6 +8,7 @@ import torch
 import triton
 import triton.language as tl
 
+from tensorfold.cuda.kernels.slice_sum import slice_sum
 from tensorfold.cuda.moe import _router  # the shared MoE router kernel (its PDL flag off)
 
 # fixed K split of the mixing dots (a function of the shape only; changing it changes bits for every row alike)
@@ -298,18 +299,6 @@ def _router_part(X, W, PART, M, x_stride, D: tl.constexpr, NE: tl.constexpr, BM:
     tl.store(PART + (s * M + rm[:, None]) * NE + re[None, :], acc, mask=m_ok[:, None] & e_ok[None, :])
 
 
-@triton.jit
-def _router_sum(PART, OUT, total, KS: tl.constexpr, BLOCK: tl.constexpr):
-    """OUT = the KS slice partials added in slice order."""
-
-    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    ok = i < total
-    acc = tl.load(PART + i, mask=ok, other=0.0)
-    for s in tl.static_range(1, KS):
-        acc = acc + tl.load(PART + s * total + i, mask=ok, other=0.0)
-    tl.store(OUT + i, acc, mask=ok)
-
-
 # Router kernel choice is fixed by shape because the sliced and single-pass reductions differ in their last bits.
 ROUTER_KS = 8
 
@@ -328,7 +317,7 @@ def router(x: torch.Tensor, w: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
                                                                  BLOCK_E=32, BK=64, KS=ks, num_warps=4,
                                                                  num_stages=3)
     total = m * ne
-    _router_sum[(triton.cdiv(total, 1024),)](part, out, total, KS=ks, BLOCK=1024, num_warps=4)
+    slice_sum[(triton.cdiv(total, 1024),)](part, out, total, SK=ks, BLOCK=1024, F32=True, num_warps=4)
     return out
 
 

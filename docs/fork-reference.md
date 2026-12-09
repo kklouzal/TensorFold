@@ -2013,11 +2013,11 @@ bitwise extensions justified by the in-graph timings above (C32 is not yet in th
 `tests/cuda/test_sm70_small_gather.py` checks it bitwise against the gathered oracle (5-160 rows,
 eager, in-graph, near generation wrap). A communicator opened with `row_reduce=True, fp32_rows=True` (the
 eight-V100 Gemma 4 provider's) sizes its phase-2 slots for FP32 sums as well (15.6 MiB per GPU at the default
-ceiling) and also serves `NCCL.all_reduce_rows_f32`: a copy of the bulk kernel with the FP32 sums as its output (16-byte
-phase-2 words), bitwise the gathered partials summed rank 0 first. The test checks it at 1-73 rows of 2816 and
-5632 columns with signed zeros, NaN, infinities and subnormals, eager and in-graph. The FP16 bulk, LL all-reduce
-and small-gather kernels compile to the same SASS as before (sm_70, image `4b2661d8`), so Flash Next's collectives
-are unchanged.
+ceiling) and also serves `NCCL.all_reduce_rows_f32`: the bulk kernel's FP32 instance
+(`bulk_allreduce_kernel<true>`), with the FP32 sums as its output (16-byte phase-2 words), bitwise the gathered
+partials summed rank 0 first. The test checks it at 1-73 rows of 2816 and 5632 columns with signed zeros, NaN,
+infinities and subnormals, eager and in-graph. The FP16 bulk, LL all-reduce and small-gather kernels compile to the
+same SASS as before (sm_70, image `4b2661d8`), so Flash Next's collectives are unchanged.
 
 The [2026-11-15 pending-experiment closeout](verification-sc117-optimization-closeout-20261115.md)
 retains the verified runtime: quantized dense and fused-HC prototypes were not adopted, and the

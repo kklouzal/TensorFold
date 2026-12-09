@@ -6,6 +6,8 @@ import torch
 import triton
 import triton.language as tl
 
+from tensorfold.cuda.kernels.attention import _tile, fold_step  # the online-softmax steps, one definition
+
 CHUNK = 512          # keys a chunk, at fixed absolute positions
 
 
@@ -23,20 +25,6 @@ def _kv_write(QKV, KC, VC, META, R, NQKV: tl.constexpr, QD: tl.constexpr, KVD: t
 def kv_write(qkv, k_cache, v_cache, meta, rows: int, *, q_dim: int) -> None:
     kvd = k_cache.shape[1] * k_cache.shape[2]
     _kv_write[(rows,)](qkv, k_cache, v_cache, meta, rows, NQKV=qkv.shape[1], QD=q_dim, KVD=kvd, num_warps=2)
-
-
-@triton.jit
-def _tile(q, k, v, m, den, o, valid, scale: tl.constexpr):
-    scores = tl.dot(q, tl.trans(k)).to(tl.float32) * scale
-    scores = tl.where(valid[None, :], scores, float("-inf"))
-    tile_m = tl.max(scores, 1)
-    active = tile_m != float("-inf")
-    next_m = tl.where(active, tl.maximum(m, tile_m), m)
-    alpha = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-    p = tl.where(valid[None, :] & active[:, None], tl.exp(scores - next_m[:, None]), 0.0)
-    o = o * alpha[:, None] + tl.dot(p.to(tl.bfloat16), v)
-    den = den * alpha + tl.sum(p, 1)
-    return next_m, den, o
 
 
 @triton.jit
@@ -87,13 +75,7 @@ def _merge(PO, PM, PL, META, OUT, XS, H: tl.constexpr, HK: tl.constexpr, D: tl.c
         cm = tl.load(PM + base, mask=hm, other=float("-inf"))
         cl = tl.load(PL + base, mask=hm, other=0.0)
         co = tl.load(PO + base[:, None] * D + d[None, :], mask=hm[:, None], other=0.0)
-        active = cl > 0.0
-        next_m = tl.where(active, tl.maximum(m, cm), m)
-        a = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-        b = tl.where(active, tl.exp(cm - next_m), 0.0)
-        o = o * a[:, None] + co * b[:, None]
-        den = den * a + cl * b
-        m = next_m
+        o, den, m = fold_step(m, den, o, cm, cl, co, ROWS=True)
     out = (o / den[:, None]).to(tl.bfloat16)
     tl.store(OUT + (r * H + head[:, None]) * D + d[None, :], out, mask=hm[:, None])
     og = tl.reshape(out.to(tl.float32), (16, D // 64, 64))

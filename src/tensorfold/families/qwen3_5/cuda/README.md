@@ -13,7 +13,7 @@ produces on this machine. Each CUDA profile has its own serial reference.
 
 | File | Kernel | What it computes | Why the bits do not depend on the row count |
 | --- | --- | --- | --- |
-| `qmm.py` | `_qmm`, `_reduce`, `_group_sums` | the lane matmul on MLX's stored layout: per 64-input group a tensor-core dot of bf16 inputs and integer-valued bf16 weights, then `acc + p * scale + xs * bias`, groups summed in order | rows run as one block of 16, 32, 64 or 128; the K split depends only on the weight's shape (`split_k`), and split slices are added in slice order |
+| `qmm.py` and `tensorfold/cuda/kernels/slice_sum.py` | `_qmm` (its K loop `slice_dots`), `slice_sum`, `_group_sums` | the lane matmul on MLX's stored layout: per 64-input group a tensor-core dot of bf16 inputs and integer-valued bf16 weights, then `acc + p * scale + xs * bias`, groups summed in order | rows run as one block of 16, 32, 64 or 128; the K split depends only on the weight's shape (`split_k`), and split slices are added in slice order |
 | `qmm_fast.py` and `tensorfold/cuda/kernels/qmm.cu` | `qmm_kernel`, `reduce_kernel` | decode matmul on weights packed once at load into tensor-core fragment order | the same group arithmetic and weight-shape K split as `qmm.py` |
 | `glue.py` | `_embed` | a 4-bit embedding row, dequantized | one program per row |
 | | `_add_rmsnorm` | residual add, RMSNorm, and the fp32 group sums the next matmul needs | one program per row |
@@ -25,7 +25,7 @@ produces on this machine. Each CUDA profile has its own serial reference.
 | `distributed.py` | `row_partial`, `gather_rank_partials` | default two-rank decode: column-parallel projections keep whole output rows; row-parallel ones return fp32 partials that both ranks all-gather and add rank 0 then rank 1, rounding once | a fixed summation order instead of NCCL's all-reduce |
 | `b16.cu` | `b16_linear` | a plain fp16/bf16 projection (`x @ W.T + bias`) for the tensors an EXL3 pack stores at 16 bits, one warp per output | each output sums its own row in a fixed order, whatever the row count |
 | `exl3_load.py` | the shared module | `Exl3Linear` for the pack's EXL3 tensors: the rotation, the trellis GEMV of any codebook and width, and the split-K plan the weight's shape decides | the shared module's kernels are row-invariant by construction |
-| `dflash2.py` | `_dconv_kernel`, and `tensorfold/cuda/dflash_prep.py`'s `_prep_kernel` | the DFlash2 draft model with 4-bit projections through the same lane matmul, fused dynamic convolution and norm plus rotary; on two GPUs each rank holds half the heads, MLP and draft vocabulary | drafts only propose; the target verifies every token |
+| `dflash2.py` | `tensorfold/cuda/dflash_prep.py`'s `_dconv_kernel` and `_prep_kernel` | the DFlash2 draft model with 4-bit projections through the same lane matmul, fused dynamic convolution and norm plus rotary; on two GPUs each rank holds half the heads, MLP and draft vocabulary | drafts only propose; the target verifies every token |
 
 ## The rest of the package
 

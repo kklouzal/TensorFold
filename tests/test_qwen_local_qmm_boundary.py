@@ -65,7 +65,7 @@ class Controls(unittest.TestCase):
             "BN": 64,
             "_group_sums": Kernel("sums"),
             "_qmm": Kernel("qmm"),
-            "_reduce": Kernel("reduce"),
+            "slice_sum": Kernel("reduce"),
         }
         tree = ast.parse(SOURCE.read_text())
         functions = [

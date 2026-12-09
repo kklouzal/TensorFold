@@ -8,6 +8,8 @@ import torch
 import triton
 import triton.language as tl
 
+from tensorfold.cuda.kernels.attention import fold_step
+
 CHUNK = 512
 BR = 16
 
@@ -69,13 +71,7 @@ def _merge(PO, PM, PL, OUT, R, H: tl.constexpr, D: tl.constexpr, NCH: tl.constex
         cm = tl.load(PM + base)
         cl = tl.load(PL + base)
         co = tl.load(PO + base * D + d)
-        active = cl > 0.0
-        next_m = tl.where(active, tl.maximum(m, cm), m)
-        a = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-        b = tl.where(active, tl.exp(cm - next_m), 0.0)
-        o = o * a + co * b
-        l = l * a + cl * b
-        m = next_m
+        o, l, m = fold_step(m, l, o, cm, cl, co, ROWS=False)
     tl.store(OUT + (r * H + h) * D + d, (o / l).to(tl.bfloat16))
 
 

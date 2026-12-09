@@ -2,37 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import torch
+
+from tensorfold.cuda.kernels.b16 import B16, make_b16
 
 HAS_TRITON = True
 try:
     import triton
     import triton.language as tl
+
+    from tensorfold.cuda.kernels.slice_sum import slice_sum
 except ModuleNotFoundError:
     HAS_TRITON = False
 
 BN = 64
 BK = 64                     # the K block a program reads a step (the split keeps slices whole blocks)
 GS = 32                     # the MLX group size this module's quantize4 emits
-
-
-@dataclass
-class B16:
-    """A BF16 matrix [n, k] as the checkpoint stores it."""
-
-    weight: torch.Tensor      # [n, k] bf16, contiguous
-    n: int
-    k: int
-
-    def nbytes(self) -> int:
-        return self.weight.numel() * self.weight.element_size()
-
-
-def make_b16(weight: torch.Tensor) -> B16:
-    w = weight.to(torch.bfloat16).contiguous()
-    return B16(w, int(w.shape[0]), int(w.shape[1]))
 
 
 def split_k(n: int, k: int, target: int = 160, bk: int = BK) -> int:
@@ -74,17 +59,6 @@ if HAS_TRITON:
         else:
             tl.store(PART + (pid_s * M + rm[:, None]) * N + rn[None, :], acc, mask=out_mask)
 
-    @triton.jit
-    def _reduce(PART, OUT, total, SK: tl.constexpr, BLOCK: tl.constexpr, F32: tl.constexpr):
-        """The K slices summed in slice order, one fp32 add a slice, in one launch for either output face."""
-
-        offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-        ok = offs < total
-        acc = tl.load(PART + offs, mask=ok, other=0.0)
-        for s in tl.static_range(1, SK):
-            acc = acc + tl.load(PART + s * total + offs, mask=ok, other=0.0)
-        tl.store(OUT + offs, acc if F32 else acc.to(tl.bfloat16), mask=ok)
-
 
 def matmul(x: torch.Tensor, b: B16, *, out: torch.Tensor | None = None, f32: bool = False,
            sk: int | None = None, num_warps: int = 4, num_stages: int = 3,
@@ -111,7 +85,7 @@ def matmul(x: torch.Tensor, b: B16, *, out: torch.Tensor | None = None, f32: boo
                  BLOCK_N=block_n, BK=bk, F32=f32, num_warps=num_warps, num_stages=num_stages)
     if sk > 1:
         total = m * b.n
-        _reduce[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, F32=f32, num_warps=4)
+        slice_sum[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, F32=f32, num_warps=4)
     return out
 
 
