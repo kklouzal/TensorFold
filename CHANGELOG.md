@@ -11,8 +11,7 @@ GitHub has the full notes and the measurements behind them.
   the close. With thinking on, a client that returns the reasoning now re-renders the previous step token for token,
   so on eight V100s the next step resumes after the previous reply instead of recomputing it. Prompts without
   returned reasoning are byte-identical to the -20261119 files. Not deployed yet: Harness pins template fingerprints.
-- **Fixed: DeepSeek V4.1 (and Gemma 4 on V100s) could resume a later request from another conversation's freed KV
-  pages.** When two or more requests finished in the same decode round under KV pressure or at the kept-point cap,
+- **Fixed: DeepSeek V4.1 could resume a later request from another conversation's freed KV pages.** When two or more requests finished in the same decode round under KV pressure or at the kept-point cap,
   keeping the first one's reply end could evict the second one's not-yet-retired slot; the second reply end was then
   kept over released pages and a later request resuming it read stale rows. Requests that finish together are now
   never evicted for each other until each is retired.
