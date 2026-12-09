@@ -153,7 +153,7 @@ def decoder(monkeypatch, engine=None):
     d.draft_fill_bypass_width, d.draft_bypass_rounds = E.fill_bypass_width(), 0
     d.verify_rounds_by_active = [0] * (STREAMS + 1)
     d.accepted_by_active = [[]] + [[0] * BLOCK for _ in range(STREAMS)]
-    d.started, d.done = Event(), Event()
+    d.events = [Event(), Event(), Event()]
     d.keep_before = lambda s, start: d.e.ops.append(("keep_before", s.sid, start))
     d.keep_end = lambda s, logits: d.e.ops.append(("keep_end", s.sid, logits.token))
     return d
@@ -504,6 +504,29 @@ def test_dflash_rounds_and_accepted_drafts_are_counted_by_width(monkeypatch, tmp
                                  "bypass_width": None, "fill_bypass_width": E.DRAFT_FILL_BYPASS_WIDTH,
                                  "bypass_rounds": d.draft_bypass_rounds}
     assert d.draft_bypass_rounds > 0                                  # the scenario's long prompts fill beside replies
+
+
+# ------------------------------------------------------------------------------------------------- mode costs
+
+def test_mode_costs_are_each_group_s_own_device_time(monkeypatch):
+    """DeepSeek-V4.1 RoundCosts (D-ST10): a batch's DFlash and serial groups update their (mode, bucket) costs from
+    their own CUDA events, and round_ms from the batch's first to last event; host time since launch (which would
+    include a prompt group queued ahead) is not used."""
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL
+    d = decoder(monkeypatch)
+    clock = iter(range(0, 10 ** 6, 1000))                           # 1,000 s between host readings
+    monkeypatch.setattr(E, "time", SimpleNamespace(perf_counter=lambda: float(next(clock))))
+    a, b = stream(0, 20, 9), stream(1, 20, 9, drafts=False)
+    for s in (a, b):
+        s.out = [7]
+        d.streams[s.sid] = s
+    d.events = [Event(at=100.0), Event(at=130.0), Event(at=145.0)]
+    d._launch([a, b], {})
+    assert [g[0] for g in d.inflight] == [MODE_ROUND, MODE_SERIAL]
+    d._collect()
+    assert d.costs[(MODE_ROUND, 1)] == pytest.approx(0.9 * 10.0 + 0.1 * 30.0)
+    assert d.costs[(MODE_SERIAL, 1)] == pytest.approx(0.9 * 10.0 + 0.1 * 15.0)
+    assert d.round_ms == pytest.approx(0.8 * 20.0 + 0.2 * 45.0)
 
 
 # ------------------------------------------------------------------------------------------------- fill bypass

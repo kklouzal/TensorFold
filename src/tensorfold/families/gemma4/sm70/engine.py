@@ -918,9 +918,11 @@ class Decoder(PrefixOwner):
             self.verify_rounds_by_active = [0] * (engine.streams + 1)
             self.accepted_by_active = [[]] + [[0] * engine.block for _ in range(engine.streams)]
         import torch
-        # The round's own GPU time, start to done: launch-to-done would include the prompt group queued ahead of it
-        # (the whole gap), which would shrink the next groups.
-        self.started, self.done = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        # A batch's CUDA events: before its first group and after each group (at most two: DFlash and serial). Its
+        # groups' own GPU times update ``costs`` and its start to done ``round_ms``: launch-to-done host time would
+        # include the prompt group queued ahead of it (the whole gap), which would shrink the next groups and skew
+        # the DFlash-versus-serial comparison during and after fills (DeepSeek-V4.1 RoundCosts, D-ST10).
+        self.events = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
         self._init_prefix(engine, engine.points, engine.rerendered, engine.reply_rerendered)
         if engine.host_per_rank:
             from .prefix_host import HostTier
@@ -1279,8 +1281,9 @@ class Decoder(PrefixOwner):
         if serial:
             groups.append((MODE_SERIAL_TAPS if drafting and not groups else MODE_SERIAL, serial))
         self.inflight = []
-        self.started.record()
-        for mode, group in groups:
+        events = self.events
+        events[0].record()
+        for i, (mode, group) in enumerate(groups):
             bucket = next(b for b in buckets(e.streams) if b >= len(group))
             entries, full, drawn = [], [], []
             for g, s in enumerate(group):
@@ -1295,8 +1298,9 @@ class Decoder(PrefixOwner):
             t0 = time.perf_counter()
             out = e.announce(OP_BATCH, mode, bucket, len(entries), len(full),
                              [x for entry in entries for x in entry] + full + [x for r in drawn for x in r])
-            self.inflight.append((mode, bucket, group, entries, full, [r[0] for r in drawn], out, t0))
-        self.done.record()
+            events[i + 1].record()
+            self.inflight.append((mode, bucket, group, entries, full, [r[0] for r in drawn], out, t0,
+                                  (events[i], events[i + 1])))
 
     def _collect(self):
         """Wait (GIL released) for the batch in flight; decide each live stream's tokens: [(stream, chosen | None)]
@@ -1307,15 +1311,16 @@ class Decoder(PrefixOwner):
         from .graphs import MODE_ROUND
         e = self.e
         waited = time.perf_counter()
-        self.done.synchronize()
+        first, last = self.inflight[0][-1][0], self.inflight[-1][-1][1]
+        last.synchronize()
         now = time.perf_counter()
-        if self.inflight:
-            self.round_ms = 0.8 * self.round_ms + 0.2 * self.started.elapsed_time(self.done)
+        self.round_ms = 0.8 * self.round_ms + 0.2 * first.elapsed_time(last)
         decided = []
-        for mode, bucket, group, entries, full, drawn, (compact, proposals, rows, aligned, draws), t0 in self.inflight:
+        for (mode, bucket, group, entries, full, drawn, (compact, proposals, rows, aligned, draws), t0,
+             (started, done)) in self.inflight:
             n = e.block if mode == MODE_ROUND else 1
             key = (mode, bucket)
-            self.costs[key] = 0.9 * self.costs[key] + 0.1 * (now - t0) * 1000
+            self.costs[key] = 0.9 * self.costs[key] + 0.1 * started.elapsed_time(done)
             proposed = proposals.view(bucket, n - 1).tolist() if proposals is not None else None
             if compact is not None:
                 greedy = greedy_tokens(compact.cpu(), compact.shape[1])     # [world, rows, 3] (already complete)
