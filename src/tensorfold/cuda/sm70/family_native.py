@@ -21,26 +21,21 @@ latch a nonzero row status into the State's kv_status word on the device.
 """
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
     from .rotorquant_q4_tables import verify
 
     verify()
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "family_bindings.cpp", root / "family.cu"]
-    identity = hashlib.sha256(prepared.__name__.encode())
     headers = [root / "torch_reduce.cuh", root.parent / "kernels/tensor_contracts.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh", root / "qsa_select512.cuh",
                root / "paged_attention_descriptor.cuh"]
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_sm70_family_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])
+    return load_extension("tf_sm70_family_", sources, headers, seed=prepared.__name__.encode(),
+                          cuda_flags=["-O3", "--fmad=false"])

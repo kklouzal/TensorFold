@@ -145,7 +145,7 @@ GLM's CUDA engine implements transformers' `models/glm5_next/modular_glm5_next.p
 without including that source. Its draft inputs and thinking-off rendering follow the public GLM recipe
 from Mia-AiLab without including recipe code.
 
-GLM EXL3 (`families/glm5_next/cuda/exl3.py`, `exl3.cu`, `exl3_mm.py`), the shared EXL3 module
+GLM EXL3 (`families/glm5_next/cuda/exl3.cu`, `exl3_mm.py`), the shared EXL3 module
 (`src/tensorfold/cuda/exl3/`) and the EXL3 loaders of Qwen3.8-27B and Qwen3.8 Flash Next
 (`families/qwen3_5/cuda/exl3_load.py`, `families/qwen4_exp/cuda/exl3.py`) read
 [ExLlamaV3](https://github.com/turboderp-org/exllamav3)'s EXL3 format: its trellis layout and bitstream, its

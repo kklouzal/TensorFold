@@ -21,15 +21,13 @@ These primitives do not admit a format: the existing ordered descriptor policy
 selects supported model formats independently.
 """
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
     from .rotorquant_q4_tables import verify
 
     verify()
@@ -37,11 +35,8 @@ def extension():
     root = Path(__file__).parent
     sources = [root / "rotorquant_q4_bindings.cpp", root / "rotorquant_q4.cu"]
     headers = [root / "rotorquant_q4_launch.h", root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]
-    identity = hashlib.sha256(prepared.__name__.encode())
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_sm70_rotorquant_q4_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=["-O3", "--fmad=false", "--ftz=false"], extra_cflags=["-O3"])
+    return load_extension("tf_sm70_rotorquant_q4_", sources, headers, seed=prepared.__name__.encode(),
+                          cuda_flags=["-O3", "--fmad=false", "--ftz=false"])
 
 
 def encode(x, codes, scales, *, codec=4, position=None, status=None, error=2, layer=0,

@@ -7,7 +7,6 @@ Original packed GGUF and original down/shared/fold paths remain independent.
 """
 
 from dataclasses import dataclass
-import hashlib
 from pathlib import Path
 
 
@@ -79,9 +78,8 @@ class Prepared:
 def prepare(device):
     """Explicit native preparation; never invoked by the serving dispatcher."""
     import torch
-    from tensorfold.cuda import build
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources
+    from .source_cache import load_extension
 
     device = torch.device(device)
     if device.type != "cuda" or device.index is None:
@@ -96,13 +94,7 @@ def prepare(device):
         sources = [here / "onecat_moe_gu.cpp", here / "onecat_moe_gu.cu"]
         headers = [here / "onecat_dmv13_core.cuh", here / "onecat_dmv13_run.cuh",
                    here.parent / "kernels/tensor_contracts.cuh"]
-        identity = hashlib.sha256()
-        for path in [*sources, *headers]:
-            identity.update(path.read_bytes())
-        staged = stage_sources(sources, headers=headers)
-        module = build.load("tf_onecat_gu_" + identity.hexdigest()[:20], staged,
-                            need=(7, 0), extra_cflags=["-O3"],
-                            extra_cuda_cflags=["-O3", "--fmad=false"])
+        module = load_extension("tf_onecat_gu_", sources, headers, seed=b"", cuda_flags=["-O3", "--fmad=false"])
         module.prepare()
     return Prepared(module, device)
 

@@ -6,6 +6,7 @@ import time
 
 import torch
 
+from tensorfold.engine.draft_acceptance import accepted_prefix
 from tensorfold.engine.exact_sampling import Sampling
 
 from .decode import DecodeResult, DepthPolicy, Engine, absorb, draft
@@ -115,11 +116,7 @@ def auto_decode(e: Engine, drafter, pending: int, count: int, sampling: Sampling
         torch.cuda.synchronize()
         t2 = time.perf_counter()
         sampled = e.sample(logits[:R], [st.pos + 1 + r for r in range(R)], sampling)
-        keep = 1
-        for i, d in enumerate(drafts):
-            if sampled[i] != d or (stop_eos and sampled[i] in w.cfg.eos):
-                break
-            keep += 1
+        keep = len(accepted_prefix(sampled, tokens, R, w.cfg.eos if stop_eos else ()))
         t3 = time.perf_counter()
         commit(w, st, b, R, keep)
         t4 = time.perf_counter()

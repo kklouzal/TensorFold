@@ -16,7 +16,6 @@ workspace. No Float32 result tensor is allocated. Uncaptured, one pending call,
 fixed preparing host thread/current stream; terminal cleanup is never retried.
 """
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 from .prefill_dense import Prepared as _Owner, _plain
@@ -26,10 +25,9 @@ FOUNDATION_MANIFEST_SHA256 = '491f93dab1f592da675221d60552e19f0ed1aa6b4e803f2eac
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     selected = selected_headers()
     if selected is None:
@@ -40,12 +38,9 @@ def extension():
     root = Path(__file__).parent
     sources = [root / 'prefill_dense_simt.cpp', root / 'prefill_dense_simt.cu']
     headers = [root / 'prefill_dense_simt.cuh', root / 'prefill_dense_contracts.cuh']
-    identity = hashlib.sha256(prepared.__name__.encode())
-    identity.update(selected.headers_sha256.encode())
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers)
-    return build.load('tf_sm70_prefill_simt_' + identity.hexdigest()[:20], staged, need=(7, 0),
-        extra_cuda_cflags=['-O3', '--fmad=false', '--ftz=false'], extra_cflags=['-O3'])
+    return load_extension('tf_sm70_prefill_simt_', sources, headers,
+                          seed=prepared.__name__.encode() + selected.headers_sha256.encode(),
+                          cuda_flags=['-O3', '--fmad=false', '--ftz=false'])
 
 
 class Prepared(_Owner):

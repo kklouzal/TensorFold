@@ -26,7 +26,6 @@ current-stream completion.
 """
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 import torch
@@ -36,8 +35,7 @@ E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 MXFP4 operators require a Volta-enabled PyTorch build and SM70 device")
@@ -45,11 +43,7 @@ def extension():
     sources = [here / "mxfp4_ds41.cpp", here / "mxfp4_ds41.cu"]
     headers = [here / "mxfp4_ds41_launch.h"]
     flags = ["-O3"]
-    identity = hashlib.sha256(repr(flags).encode())
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_mxfp4_ds41_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cflags=["-O3"], extra_cuda_cflags=flags)
+    return load_extension("tf_mxfp4_ds41_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
 
 def prepare():

@@ -1,6 +1,10 @@
-"""Native TP4 device token handoff preserves the ordinary MTP protocol."""
+"""TP4 device token handoff preserves the ordinary MTP protocol.
+
+MTP mode: the device handoff against no handoff. Native mode: the native handoff against the ordinary device
+handoff, storage and counters included."""
 
 import copy
+import functools
 import json
 import traceback
 
@@ -10,7 +14,7 @@ import torch
 from greedy_protocol_checks import check_four_rank_protocol
 
 
-def _qualify(rank, world, port, results):
+def _qualify(native, rank, world, port, results):
     from test_flashnext_sm70_bound_graphs import _assert_state
     from test_flashnext_sm70_mtp import _weights_with_stock_mtp_protocol
 
@@ -42,8 +46,11 @@ def _qualify(rank, world, port, results):
                 assert width > 32
                 w.head.weight.zero_()
             w.meta.update(world=world, vocab_offset=rank*width, capture_ready=True, device_greedy_mtp_ready=True)
+            if native:
+                w.meta.update(device_greedy_native_ready=True)
             previous = copy.copy(w)
-            previous.meta = dict(w.meta, device_greedy_mtp_ready=False)
+            off = "device_greedy_native_ready" if native else "device_greedy_mtp_ready"
+            previous.meta = dict(w.meta, **{off: False})
             decoders = [MultiDecoder(weights, slots=1, capacity=64, depth=depth, confidence=0,
                                      prefill_rows=8, kv_dtype="int8", graphs=False, keep=0)
                         for weights in (previous, w)]
@@ -57,6 +64,10 @@ def _qualify(rank, world, port, results):
             reference, actual = decoders
             handoff = actual.graphs.bound.greedy
             assert handoff is not None
+            ordinary_handoff = reference.graphs.bound.greedy
+            if native:
+                assert handoff.native is not None
+                assert ordinary_handoff is not None and ordinary_handoff.native is None
             streams = [Stream([4, 17, 3, 99, 33, 2, 7, 5, 6], 24, stop_eos=False) for _ in range(2)]
             for decoder, stream in zip(decoders, streams):
                 decoder.admit(stream)
@@ -67,6 +78,10 @@ def _qualify(rank, world, port, results):
                 assert a.out == b.out and a.drafts == b.drafts
                 assert a.error is b.error is None and a.done == b.done
                 assert (a.accepted, a.drafted) == (b.accepted, b.drafted)
+                if native:
+                    torch.testing.assert_close(handoff.storage, ordinary_handoff.storage, rtol=0, atol=0)
+                    assert ((handoff.completed, handoff.steps, handoff.readbacks)
+                            == (ordinary_handoff.completed, ordinary_handoff.steps, ordinary_handoff.readbacks))
                 _assert_state(a.st, b.st)
                 assert (a.st.mtp_len, a.st.mtp_drafted) == (b.st.mtp_len, b.st.mtp_drafted)
                 for name in ("k", "v", "ks", "vs"):
@@ -102,7 +117,8 @@ def _qualify(rank, world, port, results):
                 decoder.graphs = None
         peak = torch.cuda.max_memory_reserved(rank)
         assert peak < 2 * 1024**3
-        print(json.dumps({"rank": rank, "scope": "correctness-only native TP4", "peak_reserved": peak,
+        scope = "privatefused-vsC14epiloguecorrectnessonly" if native else "correctness-only native TP4"
+        print(json.dumps({"rank": rank, "scope": scope, "peak_reserved": peak,
                           "cases": receipts}), flush=True)
         comm.ready("device-greedy-qualification-complete", every=1, timeout=60)
         results.put((rank, None))
@@ -116,5 +132,6 @@ def _qualify(rank, world, port, results):
         comm.close(abort=failed)
 
 
-def test_four_rank_device_greedy_mtp_matches_ordinary_captured_protocol():
-    check_four_rank_protocol(_qualify)
+@pytest.mark.parametrize("native", [False, True], ids=["mtp", "native"])
+def test_four_rank_device_greedy_mtp_matches_ordinary_captured_protocol(native):
+    check_four_rank_protocol(functools.partial(_qualify, native))

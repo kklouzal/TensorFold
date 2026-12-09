@@ -1,7 +1,6 @@
 """Bounded NVFP4 software decode on Volta; no native FP4/FP8 matrix instruction."""
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 import torch
@@ -11,16 +10,14 @@ from .nvfp4_layout import EXPERT_ABI, EXPERT_WORDS, PROFILE
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
-    from .source_cache import stage_sources
+    from .source_cache import load_extension
 
     if torch.cuda.get_device_capability() != (7, 0):
         raise RuntimeError("NVFP4 software tile execution requires an actual SM70 device")
     sources = [Path(__file__).with_suffix(suffix) for suffix in (".cpp", ".cu")]
     headers = [Path(__file__).with_name(name) for name in ("nvfp4_layout.cuh", "nvfp4_decode.cuh")]
-    identity = hashlib.sha256(b"".join(path.read_bytes() for path in [*sources, *headers])).hexdigest()
-    module = build.load("tf_sm70_nvfp4_" + identity[:20], stage_sources(sources, headers=headers), need=(7, 0),
-                        extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])
+    flags = ["-O3", "--fmad=false"]
+    module = load_extension("tf_sm70_nvfp4_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
     if (module.numerical_profile != PROFILE or module.expert_abi != EXPERT_ABI
             or module.expert_descriptor_words != EXPERT_WORDS):
         raise RuntimeError("compiled SM70 NVFP4 numerical interface differs from the declared source")

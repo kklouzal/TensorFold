@@ -9,7 +9,7 @@ import threading
 
 import torch
 
-from tensorfold.cleanup import raise_failures
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 
 from tensorfold.tensor_file import byte_range
 
@@ -425,8 +425,7 @@ class ReadAhead:
         def record(error):
             nonlocal prior
             if not errors:
-                prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                         BaseException.__suppress_context__.__get__(error))
+                prior = chain_state(error)
             errors.append(error)
 
         joined = pool is None
@@ -479,9 +478,7 @@ class ReadAhead:
                 record(RuntimeError("read-ahead shutdown did not drain its owned work"))
             if errors:
                 primary = errors[0]
-                BaseException.__cause__.__set__(primary, prior[0])
-                BaseException.__context__.__set__(primary, prior[1])
-                BaseException.__suppress_context__.__set__(primary, prior[2])
+                restore_chain(primary, prior)
                 raise_failures(primary, errors)
         finally:
             with self._condition:
@@ -519,8 +516,7 @@ def in_background(job, futures: list) -> None:
         future = pool.submit(job)
         futures.append(future)
     except BaseException as primary:
-        prior = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-                 BaseException.__suppress_context__.__get__(primary))
+        prior = chain_state(primary)
         errors = []
         try:
             pool.shutdown(cancel_futures=True)
@@ -532,9 +528,7 @@ def in_background(job, futures: list) -> None:
                     future.result()
             except BaseException as cleanup:
                 errors.append(cleanup)
-        BaseException.__cause__.__set__(primary, prior[0])
-        BaseException.__context__.__set__(primary, prior[1])
-        BaseException.__suppress_context__.__set__(primary, prior[2])
+        restore_chain(primary, prior)
         raise_failures(primary, errors)
     else:
         pool.shutdown(wait=False)                    # the thread ends with its one job

@@ -1,24 +1,20 @@
 """Generation-guarded bitwise publication for compact indexer state."""
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "compact_indexer_bindings.cpp", root / "compact_indexer.cu"]
     headers = [root / "torch_reduce.cuh"]
-    digest = hashlib.sha256(prepared.__name__.encode())
-    update_source_digest(digest, [*sources, *headers])
-    return build.load("tf_sm70_compact_indexer_" + digest.hexdigest()[:20], stage_sources(sources, headers=headers), need=(7, 0),
-                      extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])
+    return load_extension("tf_sm70_compact_indexer_", sources, headers, seed=prepared.__name__.encode(),
+                          cuda_flags=["-O3", "--fmad=false"])
 
 
 def publish(source, destination, at, generations, expected, status, layer):

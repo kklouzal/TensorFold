@@ -34,7 +34,6 @@ may pass). The caller retains inputs and outputs until current-stream completion
 from __future__ import annotations
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 import torch
@@ -50,8 +49,7 @@ RESTORE_BYTES = 40 << 20             # FP16 restore chunk of the GEMM band: ever
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 dmv13 dense projections require a Volta-enabled PyTorch build and SM70")
@@ -59,11 +57,7 @@ def extension():
     sources = [here / "ds41_dense.cpp", here / "ds41_dense.cu"]
     headers = [here / "ds41_dense_launch.h", here / "onecat_dmv13_core.cuh"]
     flags = ["-O3"]
-    identity = hashlib.sha256(repr(flags).encode())
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_ds41_dense_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cflags=["-O3"], extra_cuda_cflags=flags)
+    return load_extension("tf_ds41_dense_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
 
 def prepare():

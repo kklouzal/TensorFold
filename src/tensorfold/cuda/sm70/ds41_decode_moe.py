@@ -23,7 +23,6 @@ until current-stream completion.
 """
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 import torch
@@ -49,8 +48,7 @@ SCHEDULE = {
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 decode experts require a Volta-enabled PyTorch build and SM70 device")
@@ -59,11 +57,7 @@ def extension():
     headers = [here / name for name in ("ds41_decode_moe_launch.h", "onecat_ds41_dp4a.cuh", "onecat_ds41_codebooks.cuh",
                                         "ds41_down_fragments.cuh", "ds41_down_fragment_pack.h")]
     flags = ["-O3"]  # onecat_ds41's (upstream's) options: the bit-exact reference is built with them
-    identity = hashlib.sha256(repr(flags).encode())
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers)
-    return build.load("tf_ds41_decode_moe_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cflags=["-O3"], extra_cuda_cflags=flags)
+    return load_extension("tf_ds41_decode_moe_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
 
 def pick(kind, weight_type, rows, schedule=None):

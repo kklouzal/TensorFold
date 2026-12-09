@@ -206,6 +206,7 @@ class Ownership(unittest.TestCase):
         cleanup_module = ModuleType('tensorfold.cleanup')
         cleanup_module.finish, cleanup_module.rollback = cleanup.finish, cleanup.rollback
         cleanup_module.raise_failures = cleanup.raise_failures
+        cleanup_module.chain_state, cleanup_module.restore_chain = cleanup.chain_state, cleanup.restore_chain
         with patch.dict(sys.modules, {'tensorfold.cleanup': cleanup_module}):
             ple = mapped.stdlib_module('exl3_source_ple_owner', 'src/tensorfold/families/qwen4_exp/ple_lifetime.py')
         weight_types = ModuleType('tensorfold.families.qwen4_exp.cuda.weight_types')

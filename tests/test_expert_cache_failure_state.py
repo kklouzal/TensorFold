@@ -104,7 +104,8 @@ def cache_fixture():
                  "_integer": lambda value, name, minimum: value}
     cleanup = {}
     exec(compile((ROOT / "src/tensorfold/cleanup.py").read_text(), "actual_cleanup", "exec"), cleanup)
-    namespace["raise_failures"] = cleanup["raise_failures"]
+    for name in ("raise_failures", "chain_state", "restore_chain"):
+        namespace[name] = cleanup[name]
     cls = maintained_class("src/tensorfold/cuda/expert_cache.py", "HostExpertCache",
                            {"_usable", "lease", "close"}, namespace)
     cache = cls()

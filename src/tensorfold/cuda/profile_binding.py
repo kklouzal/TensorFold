@@ -16,7 +16,7 @@ import threading
 from typing import Any
 import weakref
 
-from tensorfold.cleanup import finish, raise_failures
+from tensorfold.cleanup import chain_state, finish, raise_failures, restore_chain
 from tensorfold.server.errors import CapacityError
 
 
@@ -83,8 +83,7 @@ def _complete_hold(gate_ref, scope_ref, close_lock_ref):
         _release_with_retry(gate, scope_ref, close_lock_ref)
     except BaseException as error:
         primary = error
-        prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                 BaseException.__suppress_context__.__get__(error))
+        prior = chain_state(error)
         raise
     finally:
         if gate is not None:
@@ -92,16 +91,12 @@ def _complete_hold(gate_ref, scope_ref, close_lock_ref):
                 gate._retire_scope()
             except BaseException as cleanup:
                 if primary is not None:
-                    BaseException.__cause__.__set__(primary, prior[0])
-                    BaseException.__context__.__set__(primary, prior[1])
-                    BaseException.__suppress_context__.__set__(primary, prior[2])
+                    restore_chain(primary, prior)
                     raise_failures(primary, [cleanup])
                 raise
             else:
                 if primary is not None:
-                    BaseException.__cause__.__set__(primary, prior[0])
-                    BaseException.__context__.__set__(primary, prior[1])
-                    BaseException.__suppress_context__.__set__(primary, prior[2])
+                    restore_chain(primary, prior)
 
 
 class ProfileLease:
@@ -267,8 +262,7 @@ class ProfileGate:
                 yield lease
         except BaseException as error:
             primary = error
-            prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                     BaseException.__suppress_context__.__get__(error))
+            prior = chain_state(error)
             raise
         finally:
             def unstack():
@@ -280,16 +274,12 @@ class ProfileGate:
                 finish((unstack, self._retire_scope))
             except BaseException as cleanup:
                 if primary is not None:
-                    BaseException.__cause__.__set__(primary, prior[0])
-                    BaseException.__context__.__set__(primary, prior[1])
-                    BaseException.__suppress_context__.__set__(primary, prior[2])
+                    restore_chain(primary, prior)
                     raise_failures(primary, [cleanup])
                 raise
             else:
                 if primary is not None:
-                    BaseException.__cause__.__set__(primary, prior[0])
-                    BaseException.__context__.__set__(primary, prior[1])
-                    BaseException.__suppress_context__.__set__(primary, prior[2])
+                    restore_chain(primary, prior)
 
     def wrap(self, call):
         """Wrap a real bound entrypoint without retaining its App/engine cyclically."""

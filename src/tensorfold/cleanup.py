@@ -24,6 +24,19 @@ def clear_failure_frames(error: BaseException) -> None:
         BaseException.__dict__["__traceback__"].__set__(current, None)
 
 
+def chain_state(error):
+    """(cause, context, suppress_context) read through BaseException's native descriptors."""
+    return (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
+            BaseException.__suppress_context__.__get__(error))
+
+
+def restore_chain(error, state):
+    """Write back a ``chain_state`` snapshot through the native descriptors, in its field order."""
+    BaseException.__cause__.__set__(error, state[0])
+    BaseException.__context__.__set__(error, state[1])
+    BaseException.__suppress_context__.__set__(error, state[2])
+
+
 def error_name(error):
     """Bounded actual class name without invoking exception metaclass hooks."""
     return str.__getitem__(type.__dict__['__name__'].__get__(type(error)), slice(None, 64))
@@ -162,8 +175,7 @@ def rollback(owner, primary, close):
     A failed native retirement is never a successful rollback. Diagnostic
     retention failure preserves the owner in the primary traceback instead.
     """
-    prior = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-             BaseException.__suppress_context__.__get__(primary))
+    prior = chain_state(primary)
     errors = []
     try:
         close()
@@ -182,9 +194,7 @@ def rollback(owner, primary, close):
     if errors:
         errors.extend(root for root in prior[:2] if root is not None and root is not primary)
     else:
-        BaseException.__cause__.__set__(primary, prior[0])
-        BaseException.__context__.__set__(primary, prior[1])
-        BaseException.__suppress_context__.__set__(primary, prior[2])
+        restore_chain(primary, prior)
     raise_failures(primary, errors)
 
 
@@ -202,12 +212,9 @@ def finish(operations):
         except BaseException as error:
             if primary is None:
                 primary = error
-                prior = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-                         BaseException.__suppress_context__.__get__(primary))
+                prior = chain_state(primary)
             else:
                 errors.append(error)
     if primary is not None:
-        BaseException.__cause__.__set__(primary, prior[0])
-        BaseException.__context__.__set__(primary, prior[1])
-        BaseException.__suppress_context__.__set__(primary, prior[2])
+        restore_chain(primary, prior)
     raise_failures(primary, errors)

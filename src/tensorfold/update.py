@@ -231,7 +231,7 @@ def _update_editable(clone: Path, tag: str) -> int:
     """Own a validated release's private ref through immutable commit selection and retirement."""
 
     from uuid import uuid4
-    from tensorfold.cleanup import raise_failures
+    from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 
     base = _git_oid(clone, "HEAD^{commit}")
     if base is None:
@@ -258,8 +258,7 @@ def _update_editable(clone: Path, tag: str) -> int:
                             raise_failures(diagnostic, [RuntimeError(message)])
     except BaseException as error:
         primary = error
-        prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                 BaseException.__suppress_context__.__get__(error))
+        prior = chain_state(error)
         raise
     finally:
         message = None
@@ -268,8 +267,7 @@ def _update_editable(clone: Path, tag: str) -> int:
                 cleanup = _run(["git", "-C", str(clone), "update-ref", "--no-deref", "-d", private, owned_oid])
             except BaseException as error:
                 cleanup_failure, cleanup = error, 1
-                cleanup_prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                                 BaseException.__suppress_context__.__get__(error))
+                cleanup_prior = chain_state(error)
             if cleanup != 0:
                 message = f"temporary updater ref cleanup failed: {private} (Git status {cleanup}); retained for inspection"
         elif claimed is None:
@@ -279,13 +277,9 @@ def _update_editable(clone: Path, tag: str) -> int:
         context = RuntimeError(message) if message is not None else None
         diagnostic = _failure_report(message) if message is not None else None
         if cleanup_failure is not None:
-            BaseException.__cause__.__set__(cleanup_failure, cleanup_prior[0])
-            BaseException.__context__.__set__(cleanup_failure, cleanup_prior[1])
-            BaseException.__suppress_context__.__set__(cleanup_failure, cleanup_prior[2])
+            restore_chain(cleanup_failure, cleanup_prior)
         if primary is not None:
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            restore_chain(primary, prior)
             raise_failures(primary, [error for error in (cleanup_failure, context, diagnostic) if error is not None])
         if cleanup_failure is not None:
             raise_failures(cleanup_failure, [error for error in (context, diagnostic) if error is not None])

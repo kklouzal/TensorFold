@@ -47,14 +47,16 @@ KINDS = {"U32": 4, "BF16": 2, "U8": 1, "F8_E4M3": 1}
 
 def definitions(*names, extra=None):
     source = ast.parse(SOURCE.read_text())
-    required = {*names, "_failure_roots", "_restore_failure_roots", "_cleanup_failed"}
+    required = {*names, "_cleanup_failed"}
     nodes = [node for node in source.body if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in required]
     namespace = {"threading": threading, "weakref": weakref, "contextmanager": contextmanager,
                  "partial": partial, "TableLifetime": LIFE.TableLifetime, "PythonPool": LIFE.PythonPool,
                  "release_files": LIFE.release_files, "ThreadPoolExecutor": ThreadPoolExecutor,
                  "Path": Path, "os": os, "stat": stat, "SIZES": KINDS, "GATHER_THREADS": 2,
                  "PREFETCH_READ": 7, "read_header_stream": HEADER.read_header_stream, "_header": HEADER.read_header,
-                 "FileStreams": CORE.FileStreams, "raise_failures": CLEANUP.raise_failures, "rollback": CLEANUP.rollback}
+                 "FileStreams": CORE.FileStreams, "raise_failures": CLEANUP.raise_failures,
+                 "rollback": CLEANUP.rollback, "chain_state": CLEANUP.chain_state,
+                 "restore_chain": CLEANUP.restore_chain}
     # Fault adapters receive a borrowed descriptor; production always uses
     # actual unbuffered io.FileIO(closefd=False) under the native scope.
     namespace["io"] = SimpleNamespace(FileIO=lambda fd, mode, closefd: (
@@ -303,7 +305,7 @@ class HostTableControl(unittest.TestCase):
         namespace = definitions()
         primary, native, context, cleanup = RuntimeError(), LookupError(), EOFError(), OSError()
         primary.__cause__, primary.__context__ = native, context
-        prior = namespace["_failure_roots"](primary)
+        prior = namespace["chain_state"](primary)
         primary.__cause__ = primary.__context__ = None
         BaseException.__dict__["__dict__"].__get__(primary)["__notes__"] = 123
         with self.assertRaises(RuntimeError) as caught:

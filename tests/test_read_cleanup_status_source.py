@@ -28,14 +28,15 @@ def controls():
     selected = [node for node in ast.parse(direct.read_bytes()).body
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef))
                 and node.name in ('ReadAhead', 'in_background')]
-    scope = dict(threading=threading, torch=NS(_C=NS()), Reader=object, raise_failures=cleanup.raise_failures)
+    scope = dict(threading=threading, torch=NS(_C=NS()), Reader=object, raise_failures=cleanup.raise_failures,
+                 chain_state=cleanup.chain_state, restore_chain=cleanup.restore_chain)
     exec(compile(ast.fix_missing_locations(ast.Module([
         ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), *selected], [])),
         str(direct), 'exec'), scope)
     host = ROOT / 'src/tensorfold/cuda/exl3/host_experts.py'
     selected = [node for node in ast.parse(host.read_bytes()).body
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-                and node.name in ('CompactReadSession', '_finish_reads', '_joint_payloads', '_chain', '_restore_chain')]
+                and node.name in ('CompactReadSession', '_finish_reads', '_joint_payloads')]
     scope.update(contextmanager=contextmanager, nullcontext=nullcontext, _READ_RUN=16 << 20,
                  _PackRanges=lambda pk: NS(pk=pk))
     exec(compile(ast.fix_missing_locations(ast.Module([

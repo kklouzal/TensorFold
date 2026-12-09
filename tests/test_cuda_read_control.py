@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 
 from tensorfold.cuda.capacity import SIZES
-from tensorfold.cleanup import raise_failures
+from tensorfold.cleanup import chain_state, raise_failures, restore_chain
 from tensorfold.tensor_file import MAX_HEADER_BYTES, MAX_DIMENSION, byte_range, read_header, tensor_shape
 from snapshot_fd_transport import substitute_owners
 
@@ -26,7 +26,7 @@ def controls():
     body = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), *selected]
     namespace = {"torch": SimpleNamespace(_C=SimpleNamespace()), "threading": threading,
                  "Reader": object, "byte_range": byte_range, "os": os, "errno": errno, "PIECE": 64 << 20,
-                 "raise_failures": raise_failures}
+                 "raise_failures": raise_failures, "chain_state": chain_state, "restore_chain": restore_chain}
     exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(path), "exec"), namespace)
     return SimpleNamespace(**{name: namespace[name] for name in ("ReadAhead", "Reader", "in_background")})
 

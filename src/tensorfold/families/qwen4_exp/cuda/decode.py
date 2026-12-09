@@ -18,6 +18,7 @@ from tensorfold.cuda.sampling import (
     ShardSampler, TokenMap, _tp_choose, comm_gather, sample_rows, sample_shards,
     valid_scores, validate_policy, validate_rows,
 )
+from tensorfold.engine.draft_acceptance import accepted_prefix
 from tensorfold.engine.exact_sampling import MARGIN, Sampling
 
 from . import CONFIDENCE, DEPTH
@@ -656,11 +657,7 @@ def mtp_decode(e: Engine, pending: int, count: int, sampling: Sampling | None, *
         if window is not None:
             constraint.mask(logits[:R], window, w.meta.get("vocab_offset", 0))
         sampled = e.sample(logits[:R], [st.pos + 1 + r for r in range(R)], sampling, gathered=window is None)
-        keep = 1
-        for i, d in enumerate(drafts):
-            if sampled[i] != d or (stop_eos and sampled[i] in w.cfg.eos):
-                break
-            keep += 1
+        keep = len(accepted_prefix(sampled, tokens, R, w.cfg.eos if stop_eos else ()))
         keep, stop = prefix_limit(token_limit, sampled[:keep], out)
         if not keep:
             st.discard_target_tentative()

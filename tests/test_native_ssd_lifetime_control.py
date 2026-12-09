@@ -36,7 +36,8 @@ def owner():
         n for n in ast.parse(SOURCE.read_text()).body if isinstance(n, ast.ClassDef) and n.name == "TableLifetime"
     )
     namespace = {"threading": threading, "_note": api._note, "_cause": api._cause,
-                 "_failure_roots": api._failure_roots, "_raise_failures": api._raise_failures}
+                 "chain_state": api.chain_state, "restore_chain": api.restore_chain,
+                 "_raise_failures": api._raise_failures}
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
     calls = []
     fds = [7]

@@ -46,6 +46,7 @@ def subject():
     scope = dict(threading=threading, json=__import__('json'), Path=Path, timedelta=timedelta,
                  DEPTH=4, CONFIDENCE=.5, MAX_DEPTH=15, KEEP=8, KEEP_SERIAL=4,
                  finish=helpers.finish, rollback=helpers.rollback, raise_failures=helpers.raise_failures,
+                 chain_state=helpers.chain_state, restore_chain=helpers.restore_chain,
                  __package__='tensorfold.families.qwen4_exp.cuda')
     # Execute the actual shared methods without importing accelerator-facing packages.
     for path, name, alias in (

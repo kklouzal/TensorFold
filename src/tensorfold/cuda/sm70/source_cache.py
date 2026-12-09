@@ -2,7 +2,8 @@
 
 Only owned cache files are published. Installed sources and toolkit headers are
 never changed, and callers retain all architecture/toolchain/ABI validation and
-module naming before invoking the ordinary TensorFold build path.
+their module prefix and identity seed before invoking the ordinary TensorFold
+build path (``load_extension``).
 """
 
 from __future__ import annotations
@@ -23,6 +24,25 @@ def update_source_digest(digest, sources):
     """Append each declared basename, NUL separator and file bytes in order."""
     for source in sources:
         digest.update(source.name.encode() + b"\0" + source.read_bytes())
+
+
+def load_extension(prefix, sources, headers, *, seed, cuda_flags, source_root=None, ldflags=None):
+    """Build an SM70 extension from staged copies of its declared sources and headers.
+
+    The module is ``prefix`` + the first 20 hex characters of sha256(``seed``, then each source and header
+    as ``update_source_digest`` appends them); host flags are -O3. Callers run their admission checks
+    first and their post-load ABI checks after. ``source_root`` reaches ``stage_sources`` only when
+    a caller declares one; ``ldflags`` become ``extra_ldflags`` only when given.
+    """
+    from tensorfold.cuda import build
+
+    identity = hashlib.sha256(seed)
+    update_source_digest(identity, [*sources, *headers])
+    roots = {} if source_root is None else {"source_root": source_root}
+    staged = stage_sources(sources, headers=headers, **roots)
+    links = {} if ldflags is None else {"extra_ldflags": list(ldflags)}
+    return build.load(prefix + identity.hexdigest()[:20], staged, need=(7, 0), extra_cflags=["-O3"],
+                      extra_cuda_cflags=list(cuda_flags), **links)
 
 
 def _directory(path):

@@ -1,7 +1,6 @@
 """Fixed-position WMMA attention candidate for the existing FP16 cache ABI."""
 
 from functools import lru_cache
-import hashlib
 from pathlib import Path
 
 
@@ -36,22 +35,18 @@ def workspace_bytes(rows, heads, head_dim, capacity):
 
 @lru_cache(maxsize=1)
 def extension():
-    from tensorfold.cuda import build
     from .provider import _native
     from .rotorquant_q4_tables import verify
-    from .source_cache import stage_sources, update_source_digest
+    from .source_cache import load_extension
 
     verify()
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "attention_bindings.cpp", root / "attention.cu"]
-    identity = hashlib.sha256(prepared.__name__.encode())
     headers = [root.parent / "kernels/tensor_contracts.cuh", root / "pv_dispatch.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh", root / "packed_kv_decode.cuh"]
-    update_source_digest(identity, [*sources, *headers])
-    staged = stage_sources(sources, headers=headers, source_root=root.parent)
-    return build.load("tf_sm70_attention_" + identity.hexdigest()[:20], staged, need=(7, 0),
-                      extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])
+    return load_extension("tf_sm70_attention_", sources, headers, seed=prepared.__name__.encode(),
+                          cuda_flags=["-O3", "--fmad=false"], source_root=root.parent)
 
 
 class Workspace:

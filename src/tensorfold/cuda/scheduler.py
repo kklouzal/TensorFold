@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from tensorfold.cleanup import finish, raise_failures, rollback
+from tensorfold.cleanup import chain_state, finish, raise_failures, restore_chain, rollback
 from tensorfold.server.errors import CapacityError, RequestError
 from tensorfold.server.request_limits import RequestLimit, optional_limit
 
@@ -1309,8 +1309,7 @@ class Scheduler:
                     self._worker_prepared.set()
             self._run()
         except BaseException as exc:
-            prior = (BaseException.__cause__.__get__(exc), BaseException.__context__.__get__(exc),
-                     BaseException.__suppress_context__.__get__(exc))
+            prior = chain_state(exc)
             errors = []
             # A worker failure must not strand accepted callers in box.get().
             # Closing excludes concurrent producers before queues are drained.
@@ -1365,9 +1364,7 @@ class Scheduler:
                         box.put(("error", exc))  # failed native cleanup keeps the admission owner retained
                 except BaseException as publication:
                     errors.append(publication)
-            BaseException.__cause__.__set__(exc, prior[0])
-            BaseException.__context__.__set__(exc, prior[1])
-            BaseException.__suppress_context__.__set__(exc, prior[2])
+            restore_chain(exc, prior)
             if errors:
                 try:
                     raise_failures(exc, errors)
@@ -1375,9 +1372,7 @@ class Scheduler:
                     self._failure = reported     # every reply was attempted before diagnostic transport
         finally:
             retirement_primary = self._failure if self._request_limit is not None else None
-            prior = (None if retirement_primary is None else (
-                BaseException.__cause__.__get__(retirement_primary), BaseException.__context__.__get__(retirement_primary),
-                BaseException.__suppress_context__.__get__(retirement_primary)))
+            prior = None if retirement_primary is None else chain_state(retirement_primary)
             try:
                 if self._request_limit is not None and self._cleanup_failure is None:
                     with self._state_lock:
@@ -1394,18 +1389,14 @@ class Scheduler:
                 if retirement_primary is None:
                     self._failure = cleanup
                 else:
-                    BaseException.__cause__.__set__(retirement_primary, prior[0])
-                    BaseException.__context__.__set__(retirement_primary, prior[1])
-                    BaseException.__suppress_context__.__set__(retirement_primary, prior[2])
+                    restore_chain(retirement_primary, prior)
                     try:
                         raise_failures(retirement_primary, [cleanup])
                     except BaseException as reported:
                         self._failure = reported   # close publishes this owned asynchronous failure
             else:
                 if retirement_primary is not None:
-                    BaseException.__cause__.__set__(retirement_primary, prior[0])
-                    BaseException.__context__.__set__(retirement_primary, prior[1])
-                    BaseException.__suppress_context__.__set__(retirement_primary, prior[2])
+                    restore_chain(retirement_primary, prior)
             finally:
                 self._worker_done.set()
 
