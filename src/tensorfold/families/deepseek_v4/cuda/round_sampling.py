@@ -42,7 +42,7 @@ def plain(s) -> bool:
 
 def device_sampled(s) -> bool:
     """A positive-temperature stream the decode graph's keyed draw serves (``device_sampling``)."""
-    from .device_sampling import eligible
+    from tensorfold.cuda.device_sampling import eligible
 
     return _unmodified(s) and eligible(s.sampling)
 

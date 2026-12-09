@@ -9,7 +9,7 @@ if not torch.cuda.is_available():
     pytest.skip("CUDA required", allow_module_level=True)
 
 from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.deepseek_v4.cuda import device_sampling as ds
+from tensorfold.cuda import device_sampling as ds
 from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl
 
 
@@ -171,7 +171,7 @@ def test_draw_without_a_cut_equals_the_radix_select_draw():
 
 
 def test_lane_rows_are_the_lanes_verify_rows_positions_and_packet_maxima():
-    from tensorfold.families.deepseek_v4.cuda.device_sampling import lane_rows
+    from tensorfold.cuda.device_sampling import lane_rows
 
     g = torch.Generator(device="cuda").manual_seed(3)
     bucket, width, world = 4, 5, 8

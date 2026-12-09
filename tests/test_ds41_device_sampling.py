@@ -5,7 +5,7 @@ import pytest
 pytest.importorskip("torch")
 
 from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.deepseek_v4.cuda import device_sampling as ds
+from tensorfold.cuda import device_sampling as ds
 
 
 def test_eligibility_and_words():
