@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tensorfold.cuda.kernels.qmm_tiles import capped_row_tile as bucket
+from tensorfold.cuda.kernels.qmm_tiles import capped_row_tile as bucket, k_split_rule
 
 from dataclasses import dataclass
 
@@ -104,15 +104,8 @@ def dequantize(words: torch.Tensor, scales: torch.Tensor, biases: torch.Tensor) 
     return q * s + b
 
 
-def split_k(n: int, k: int, target: int = 160) -> int:
-    """K slices for an (n, k) weight: a function of the shape only (never of the row count)."""
-
-    tiles = -(-n // BN)
-    groups = k // GS
-    sk = 1
-    while sk < 32 and tiles * sk < target and groups % (sk * 2) == 0 and groups // (sk * 2) >= 8:
-        sk *= 2
-    return sk
+# K slices for an (n, k) weight: a function of the shape only (never of the row count)
+split_k = k_split_rule(BN, GS, 32, 160, 8, ("target",))
 
 
 @triton.jit

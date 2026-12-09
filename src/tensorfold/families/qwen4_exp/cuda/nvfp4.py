@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tensorfold.cuda.kernels.qmm_tiles import capped_row_tile as bucket
+from tensorfold.cuda.kernels.qmm_tiles import capped_row_tile as bucket, k_split_rule
 
 from dataclasses import dataclass
 
@@ -208,15 +208,8 @@ def fp4_from_bf16(rows: torch.Tensor) -> FP4:
     return fp4_from_rows(rows.contiguous().view(torch.uint16), scale)
 
 
-def split_k(n: int, k: int, target: int = 160) -> int:
-    """K slices for an (n, k) weight: the shape's alone, a power of two, at least four blocks of 16 a slice."""
-
-    tiles = -(-n // BN)
-    blocks = k // GS
-    sk = 1
-    while sk < 32 and tiles * sk < target and blocks % (sk * 2) == 0 and blocks // (sk * 2) >= 4:
-        sk *= 2
-    return sk
+# K slices for an (n, k) weight: the shape's alone, a power of two, at least four blocks of 16 a slice
+split_k = k_split_rule(BN, GS, 32, 160, 4, ("target",))
 
 
 def gpi_for(per: int, want: int) -> int:

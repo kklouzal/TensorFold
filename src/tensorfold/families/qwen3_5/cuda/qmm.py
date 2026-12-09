@@ -6,6 +6,7 @@ import torch
 import triton
 import triton.language as tl
 
+from tensorfold.cuda.kernels.qmm_tiles import k_split_rule
 from tensorfold.cuda.kernels.slice_sum import slice_sum
 
 BN = 64                   # output columns per program
@@ -22,15 +23,8 @@ def bucket(m: int) -> int:
     return 128
 
 
-def split_k(n: int, k: int) -> int:
-    """K slices for an (n, k) weight: fixed by the shape, never by the row count."""
-
-    tiles = -(-n // BN)
-    groups = k // 64
-    sk = 1
-    while sk < 8 and tiles * sk < 192 and groups % (sk * 2) == 0 and groups // (sk * 2) >= 8:
-        sk *= 2
-    return sk
+# K slices for an (n, k) weight: fixed by the shape, never by the row count
+split_k = k_split_rule(BN, 64, 8, 192, 8)
 
 
 @triton.jit

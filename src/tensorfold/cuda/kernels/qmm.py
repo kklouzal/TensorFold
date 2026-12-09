@@ -12,7 +12,7 @@ import triton.language as tl
 
 from tensorfold.cuda import pdl
 
-from .qmm_tiles import group_tile
+from .qmm_tiles import group_tile, k_split_rule
 
 
 @lru_cache(maxsize=1)
@@ -125,13 +125,8 @@ def unpack(q: Q4, chunk: int = 64) -> tuple[torch.Tensor, torch.Tensor, torch.Te
     return words[:q.n].contiguous(), q.scales[:, :q.n].t().contiguous(), q.biases[:, :q.n].t().contiguous()
 
 
-def split_k(n: int, k: int, gs: int = 64, target: int = 192) -> int:
-    """K slices for an (n, k) weight: a function of the shape only (never of the row count)."""
-
-    tiles, groups, sk = -(-n // 64), k // gs, 1
-    while sk < 8 and tiles * sk < target and groups % (sk * 2) == 0 and groups // (sk * 2) >= 8:
-        sk *= 2
-    return sk
+# K slices for an (n, k) weight with ``unit``-column groups (default 64): a function of the shape only
+split_k = k_split_rule(64, 64, 8, 192, 8, ("unit", "target"))
 
 
 def bucket(m: int) -> int:

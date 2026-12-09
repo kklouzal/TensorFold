@@ -675,12 +675,10 @@ class Gemma4SM70Engine:
 
     # ---------------------------------------------------------------------------------------------- KV persistence
     def _gather_ints(self, values):
-        """One collective (every rank, same order): this rank's ints -> every rank's."""
+        """One collective (every rank, same order): this rank's list of ints -> every rank's."""
         import torch
-        mine = torch.tensor(list(values), dtype=torch.int64, device="cuda")
-        every = torch.empty(self.world * mine.numel(), dtype=torch.int64, device="cuda")
-        self.comm.all_gather(mine, every)
-        return [row.tolist() for row in every.view(self.world, -1)]
+        from tensorfold.cuda.capacity import gather_ints
+        return gather_ints(torch, self.comm.all_gather, values, self.world)
 
     def _open_persist(self, root, max_bytes, model_dir, drafter):
         """The image directory (``cuda.kv_persist``) and the restore of its newest image (every rank)."""
@@ -848,6 +846,7 @@ class Decoder(PrefixOwner):
     and acceptance favour it over serial steps; other requests take one row a round. All decoding streams of a
     mode share one batched forward (graph shape padded to a bucket)."""
 
+    COHORT = "Gemma 4 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     PROBE = 32          # serial rounds of drafting streams before one DFlash round refreshes the acceptance rate
     draft_stats_key = "dflash"      # /stats block of the drafting counters (server.stats; DeepSeek-V4.1: dspark)
     # Target decode gap while a prompt fills (ms): one layer group of the prompt chunk plus one decode round. The
@@ -859,7 +858,7 @@ class Decoder(PrefixOwner):
         self.streams: dict = {}
         self.filling: list = []
         self.next_id = 0
-        self.broken: BaseException | None = None
+        self._broken = None                             # fail closed (``PrefixOwner.broken``)
         self.eos = tuple(engine.eos)
         self.tokens_per_round = float(engine.block)     # DFlash tokens a stream gains per round (EMA)
         self.serial_rounds = 0
@@ -890,27 +889,6 @@ class Decoder(PrefixOwner):
             from .prefix_host import HostTier
             self.host_tier = HostTier(self, engine.host_per_rank)
             self._load_restored(engine)
-
-    @property
-    def broken(self) -> BaseException | None:
-        return self._broken
-
-    @broken.setter
-    def broken(self, error: BaseException | None) -> None:
-        """Fail closed: once an operation fails on the leader the ranks' states may differ, so the first failure
-        retires the whole cohort through the TP supervisor (``cuda.cohort.notify_failure``: every rank ends and the
-        service restarts) instead of leaving a server that refuses every request."""
-        if error is None or getattr(self, "_broken", None) is not None:
-            self._broken = getattr(self, "_broken", None) if error is None else self._broken
-            return
-        self._broken = error
-        print(f"[tensorfold] Gemma 4 SM70 cohort failed: {type(error).__name__}: {error}; retiring every rank",
-              flush=True)
-        from tensorfold.cuda.cohort import notify_failure
-        try:
-            notify_failure()
-        except Exception as failure:          # noqa: BLE001 - the original failure stays the served error
-            print(f"[tensorfold] TP supervisor notification failed: {failure}", flush=True)
 
     def live(self) -> int:
         return len(self.streams) + len(self.filling)
@@ -1009,26 +987,6 @@ class Decoder(PrefixOwner):
                 self.filling.remove(s)
             if getattr(s, "st", None) is not None:
                 s.slot = None
-
-    def retain_finished(self, done) -> None:
-        """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
-        keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
-        anything else, so a session's next turn finds the reply's prefix. The prefix index then lets go of each
-        request's prompt list (``PrefixIndex.release``: it keeps the compact ids). Slots not retired yet stay busy
-        (``retaining``)."""
-        self.retaining = tuple(done)
-        try:
-            for s in done:
-                if getattr(s, "st", None) is not None and self.broken is None:
-                    try:
-                        self.keep_reply(s)
-                        self.retire_slot(s)
-                    except BaseException as error:
-                        self.broken = error
-                        raise
-                self.prefix_index.release(s.prompt)
-        finally:
-            self.retaining = ()
 
     def drop(self, error=None) -> list:
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""

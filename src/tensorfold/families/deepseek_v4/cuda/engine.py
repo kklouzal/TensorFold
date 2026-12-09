@@ -1723,12 +1723,10 @@ class DS41Engine:
         """Requests retire inside the scheduler; nothing to fence for a caller."""
 
     def _gather_ints(self, values):
-        """One collective (every rank, same order): this rank's ints -> every rank's."""
+        """One collective (every rank, same order): this rank's list of ints -> every rank's."""
         import torch
-        mine = torch.tensor(list(values), dtype=torch.int64, device="cuda")
-        every = torch.empty(self.world * mine.numel(), dtype=torch.int64, device="cuda")
-        self.comm.all_gather(mine, every)
-        return [row.tolist() for row in every.view(self.world, -1)]
+        from tensorfold.cuda.capacity import gather_ints
+        return gather_ints(torch, self.comm.all_gather, values, self.world)
 
     def _kv_identity(self) -> dict:
         """What a persisted KV image must match (kv_persist): checkpoint, KV writer format (target.KV_FORMAT), KV
@@ -1851,6 +1849,7 @@ class Decoder(PrefixOwner):
     ``fencing`` (an expert placement waits: ``DS41Engine._expert_maintenance``): the next round is a fence
     (``fence``) instead, and none runs until the placement clears it."""
 
+    COHORT = "DeepSeek-V4.1 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     fencing = False
 
     def __init__(self, engine: DS41Engine):
@@ -1879,24 +1878,6 @@ class Decoder(PrefixOwner):
         self.events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(2)]
         self.flip = 0
         self._init_prefix(engine, engine.points, engine.rerendered)
-
-    @property
-    def broken(self):
-        return self._broken
-
-    @broken.setter
-    def broken(self, error):
-        """Fail closed: after a failed operation the ranks may disagree; the TP supervisor retires the cohort."""
-        if error is None or self._broken is not None:
-            return
-        self._broken = error
-        print(f"[tensorfold] DeepSeek-V4.1 SM70 cohort failed: {type(error).__name__}: {error}; retiring every rank",
-              flush=True)
-        from tensorfold.cuda.cohort import notify_failure
-        try:
-            notify_failure()
-        except Exception as failure:          # noqa: BLE001 - the original failure stays the served error
-            print(f"[tensorfold] TP supervisor notification failed: {failure}", flush=True)
 
     def live(self) -> int:
         return len(self.streams) + len(self.filling)
@@ -2075,27 +2056,6 @@ class Decoder(PrefixOwner):
                 self.filling.remove(s)
             if getattr(s, "st", None) is not None:
                 s.slot = None
-
-    def retain_finished(self, done) -> None:
-        """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
-        keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
-        anything else, so a session's next turn finds the reply's prefix. The prefix index then lets go of each
-        request's prompt list (``PrefixIndex.release``: it keeps the compact copy). Slots not retired yet stay busy
-        (``retaining``): the room or the kept-point cap one reply end needs never evicts (releases and frees) another
-        finished stream's slot, which would then keep a reply end over detached pages."""
-        self.retaining = tuple(done)
-        try:
-            for s in done:
-                if getattr(s, "st", None) is not None and self._broken is None:
-                    try:
-                        self.keep_reply(s)
-                        self.retire_slot(s)
-                    except BaseException as error:
-                        self.broken = error
-                        raise
-                self.prefix_index.release(s.prompt)
-        finally:
-            self.retaining = ()
 
     def drop(self, error=None) -> list:
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""

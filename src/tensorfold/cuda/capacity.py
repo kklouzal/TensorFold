@@ -1069,3 +1069,14 @@ def gather_ints(torch, gather: Callable, values: list[int], world: int = 2) -> l
     receive = torch.empty((world * len(values),), dtype=torch.int64, device="cuda")
     gather(send, receive)
     return receive.view(world, -1).tolist()
+
+
+def all_ranks_agree(torch, comm, value, device) -> bool:
+    """True when ``value`` holds on every rank: one int64 a rank all-gathered on ``device``, then their min (every
+    rank issues the collective). Without a communicator: ``value`` itself."""
+    if comm is None:
+        return bool(value)
+    send = torch.tensor([int(value)], dtype=torch.int64, device=device)
+    receive = torch.empty(comm.world, dtype=torch.int64, device=device)
+    comm.all_gather(send, receive)
+    return bool(receive.min().item())

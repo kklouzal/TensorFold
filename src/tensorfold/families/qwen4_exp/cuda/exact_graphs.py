@@ -17,6 +17,7 @@ import os
 import torch
 
 from tensorfold.cleanup import raise_failures
+from tensorfold.cuda.capacity import all_ranks_agree
 
 from .forward import _kv_begin, _kv_check, compute, gdn_chain, ple_conv_streams, stage, stage_late
 from .mtp import mtp_compute, mtp_stage
@@ -181,13 +182,7 @@ class ExactStateGraphs:
             raise ValueError("unsupported exact graph handoff")
 
     def _agree(self, value):
-        comm = self.dec.w.comm
-        if comm is None:
-            return bool(value)
-        send = torch.tensor([int(value)], dtype=torch.int64, device=self.dec.w.device)
-        result = torch.empty(comm.world, dtype=torch.int64, device=send.device)
-        comm.all_gather(send, result)
-        return bool(result.min().item())
+        return all_ranks_agree(torch, self.dec.w.comm, value, self.dec.w.device)
 
     def _round_ready(self, kind):
         """None when this role's keys capture attention inside the round graph."""

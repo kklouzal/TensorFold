@@ -144,7 +144,8 @@ class Slot:
 
 
 class PrefixOwner:
-    """Mixin for the engine's Decoder (rank 0): slots, the prefix-cache owner surface and the KV ledger."""
+    """Mixin for the engine's Decoder (rank 0): slots, the prefix-cache owner surface, the KV ledger and the
+    fail-closed cohort state (``broken``)."""
 
     # Finished streams whose slots ``retain_finished`` has not retired yet: busy, so the room or the kept-point cap
     # one's reply end needs never evicts (releases and frees) another's slot it still owns.
@@ -527,6 +528,52 @@ class PrefixOwner:
         if all(x is not st for x in self.free):
             self.free.append(st)
         self._release(st)
+
+    def retain_finished(self, done) -> None:
+        """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
+        keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
+        anything else, so a session's next turn finds the reply's prefix. The prefix index then lets go of each
+        request's prompt list (``PrefixIndex.release``: it keeps the compact copy). Slots not retired yet stay busy
+        (``retaining``): the room or the kept-point cap one reply end needs never evicts (releases and frees) another
+        finished stream's slot, which would then keep a reply end over detached pages."""
+        self.retaining = tuple(done)
+        try:
+            for s in done:
+                if getattr(s, "st", None) is not None and self._broken is None:
+                    try:
+                        self.keep_reply(s)
+                        self.retire_slot(s)
+                    except BaseException as error:
+                        self.broken = error
+                        raise
+                self.prefix_index.release(s.prompt)
+        finally:
+            self.retaining = ()
+
+    # ------------------------------------------------------------------------------------------ fail closed
+    # The Decoder's ``__init__`` sets ``_broken = None``; ``COHORT`` names the lane in the failure log line.
+    COHORT = ""
+
+    @property
+    def broken(self) -> BaseException | None:
+        return self._broken
+
+    @broken.setter
+    def broken(self, error: BaseException | None) -> None:
+        """Fail closed: once an operation fails on the leader the ranks' states may differ, so the first failure
+        retires the whole cohort through the TP supervisor (``cuda.cohort.notify_failure``: every rank ends and the
+        service restarts) instead of leaving a server that refuses every request. None and later failures change
+        nothing."""
+        if error is None or self._broken is not None:
+            return
+        self._broken = error
+        print(f"[tensorfold] {self.COHORT} cohort failed: {type(error).__name__}: {error}; retiring every rank",
+              flush=True)
+        from tensorfold.cuda.cohort import notify_failure
+        try:
+            notify_failure()
+        except Exception as failure:          # noqa: BLE001 - the original failure stays the served error
+            print(f"[tensorfold] TP supervisor notification failed: {failure}", flush=True)
 
     # ------------------------------------------------------------------------------------------ capacity readings
     # The owning Decoder sets ``memory_waits`` (admissions refused for KV room) and ``device_free_min`` (None until a

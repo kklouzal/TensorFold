@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 
 from tensorfold.cuda.kernels.b16 import B16, make_b16
+from tensorfold.cuda.kernels.qmm_tiles import k_split_rule
 
 HAS_TRITON = True
 try:
@@ -20,15 +21,8 @@ BK = 64                     # the K block a program reads a step (the split keep
 GS = 32                     # the MLX group size this module's quantize4 emits
 
 
-def split_k(n: int, k: int, target: int = 160, bk: int = BK) -> int:
-    """K slices by the weight's shape alone: a power of two with whole BK blocks a slice."""
-
-    tiles = -(-n // BN)
-    blocks = k // bk
-    sk = 1
-    while sk < 32 and tiles * sk < target and blocks % (sk * 2) == 0 and blocks // (sk * 2) >= 1:
-        sk *= 2
-    return sk
+# K slices by the weight's shape alone: a power of two with whole ``unit`` (default BK) blocks a slice
+split_k = k_split_rule(BN, BK, 32, 160, 1, ("target", "unit"))
 
 
 if HAS_TRITON:
@@ -72,7 +66,7 @@ def matmul(x: torch.Tensor, b: B16, *, out: torch.Tensor | None = None, f32: boo
         raise ValueError(f"b16 matmul: x {tuple(x.shape)} does not match K={b.k}")
     if k % bk:
         raise ValueError(f"b16 matmul: K {k} is not a multiple of the K block {bk}")
-    sk = int(sk) if sk else split_k(b.n, b.k, bk=bk)
+    sk = int(sk) if sk else split_k(b.n, b.k, unit=bk)
     if out is None:
         out = torch.empty((m, b.n), dtype=torch.float32 if f32 else torch.bfloat16, device=x.device)
     elif out.shape != (m, b.n) or not out.is_contiguous() or (out.dtype == torch.float32) != f32:
