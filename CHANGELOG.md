@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on eight V100s takes three more DeepSeek V4.1 changes; replies are unchanged by construction.** The
+  allocator uses growable segments, so small persistent tensors no longer strand device memory outside the KV
+  budget. A teacher-forced score projects the head and scores its rows 256 at a time (bitwise the same scores), so
+  its logits scratch is 32 MiB per GPU instead of 128 MiB at the default prompt chunk. From 3 decode rows, the dense
+  MLP runs on a second stream beside the router and routed experts. Their KV and speed effects on Gemma are not
+  measured yet. Gemma's V100 deployment notes now compact host memory once before each start, as DeepSeek V4.1's do.
 - **Gemma 4 streamed replies split reasoning from the answer, and hide calls, in time proportional to the new
   text.** A round whose new text holds no `<` after a settled read appends it (as DeepSeek V4.1 reads its calls);
   other rounds read the whole reply as before. Every round's reasoning, content and calls are identical

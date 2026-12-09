@@ -4,6 +4,8 @@
 # docs/recipes/gemma-4.md#eight-v100s-tp8etp4 and docs/gemma4-sm70-concurrency.md.
 # Set GEMMA4_MODEL_PATH, GEMMA4_DRAFTER_PATH and GEMMA4_TEMPLATE (a chat template file; Harness uses its own) and
 # build the verified image (deploy/v100/README.md). The first start compiles the Gemma CUDA extension into the cache.
+# The host prefix tier is pinned at startup: run `sudo sysctl vm.compact_memory=1` once just before `up` (proactive
+# compaction is off on this host; deploy/v100/README.md).
 name: tensorfold-v100-gemma4
 
 services:
