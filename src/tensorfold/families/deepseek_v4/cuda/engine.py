@@ -739,13 +739,17 @@ class DS41Engine:
         self._kv_persist = None
         if kv_persist_dir is not None:
             # Before any graph capture: restoring pins arena chunks (no pinned allocation during a capture).
-            from .kv_persist import Persist, restore
+            from tensorfold.cuda.kv_persist import restore
+
+            from .prefix import open_persist
             if not self.host_per_rank or not serve:
                 raise ValueError("--kv-persist-dir requires serving with the host prefix tier (--prefix-host-bytes)")
             limit = self.host_per_rank if kv_persist_max_bytes is None else min(kv_persist_max_bytes, self.host_per_rank)
-            self._kv_persist = self.prefix.persist = Persist(kv_persist_dir, self._kv_identity(), rank, tp, limit)
+            self._kv_persist = self.prefix.persist = open_persist(kv_persist_dir, self._kv_identity(), rank, tp, limit)
             with clock.phase("kv-restore"):
-                self.kv_restored = restore(self._kv_persist, self.prefix, self._gather_ints)
+                self.kv_restored = restore(self._kv_persist, self.host_slab,
+                                           (self.prefix.host_layout, self.prefix.host_extents), self._gather_ints,
+                                           self.prefix.decode_tables)
         refused = False
         if serve and self.host_slab is not None:
             # The rest of the arena, every rank alike, before any graph capture: pinning lazily while serving (inline

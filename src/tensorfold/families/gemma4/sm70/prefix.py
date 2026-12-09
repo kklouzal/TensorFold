@@ -56,7 +56,7 @@ from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex, PromptHash, compact
 from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
 
-from .ops import OP_ATTACH, OP_COPY, OP_DETACH, OP_DROP, OP_GROW, OP_RESTORE, OP_SNAP
+from .ops import OP_ATTACH, OP_COPY, OP_DETACH, OP_DROP, OP_GROW, OP_HPERSIST, OP_RESTORE, OP_SNAP
 
 
 def pins_for(engine) -> Pins:
@@ -530,3 +530,33 @@ class PrefixOwner:
 
     def prefix_usage(self) -> dict:
         return prefixes.usage(self, self.kept, snapshots=len(self.snap_ids))
+
+    # ------------------------------------------------------------------------------------------ persistence
+    def _load_restored(self, engine) -> None:
+        """Startup: adopt ``cuda.kv_persist.restore``'s table (``engine.kv_restored``) into the new host tier."""
+        restored = getattr(engine, "kv_restored", None)
+        if restored is not None:
+            engine.kv_restored = None
+            self.host_tier.load(restored)
+
+    def persist_prefixes(self, persist) -> bool:
+        """Graceful shutdown, rank 0, the owner idle: every kept chain is spilled whole into the host tier, then the
+        tier's entries (whole chains first, most valuable first, up to ``persist.max_bytes`` per rank) are written by
+        every rank (``OP_HPERSIST``) and published (``cuda.kv_persist``). Returns whether an image was published."""
+        tier = self.host_tier
+        if tier is None or self.streams or self.filling:
+            return False
+        prefixes._spill(self, list(self.kept))
+        meta, runs, keep = tier.export(persist.max_bytes)
+        if not meta["entries"]:
+            return False
+        gen = persist.begin(meta)                   # rank 0's table is written beside the ranks' payloads
+        try:
+            if not self.e.announce(OP_HPERSIST, gen, ids=[len(runs), *(v for run in runs for v in run), *keep]):
+                persist.abandon(gen)
+                return False
+            persist.publish(gen)
+        except BaseException:
+            persist.abandon(gen)
+            raise
+        return True
