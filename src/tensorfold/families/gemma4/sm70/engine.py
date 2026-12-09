@@ -93,6 +93,13 @@ class Gemma4SM70Engine:
         self.streams = streams
         self.prompt_rows = PROMPT_ROWS = prompt_rows()     # --prefill-rows (identical environment on every rank)
         torch.cuda.set_device(0)
+        # Growable allocator segments from the first device allocation, as DeepSeek-V4.1 (1fd9a672): with fixed
+        # segments small persistent tensors pin split segments whose free remainder the KV budget's free-memory sample
+        # cannot use (DS41: 51-94 MB per GPU stranded; growable: none, +1.0-1.4% KV, speed unchanged), and this lane's
+        # full-attention caches of many sizes attach and detach at admission (Qwen 3.5's reason for the same setting).
+        # The small-gather/bulk mailboxes and NCCL buffers are outside the PyTorch allocator; the pinned host slab is
+        # host memory.
+        torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
         # The NVLink small all-gather for the per-layer FP32 decode partials is this provider's measured default
         # (6.2 -> 5.0 ms per serial step); every rank sets the same value before the communicator opens.
         os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
