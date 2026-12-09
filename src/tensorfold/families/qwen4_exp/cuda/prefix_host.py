@@ -25,7 +25,10 @@ it back) and the rank's own tables (each point's packed snapshot and each extent
 State ``kv_identity`` and owner class they were spilled under), written beside the rank's slab blocks. At the next
 startup ``decode`` checks a restored image against this rank's States (every region where and as this geometry stores
 it) before the restore's last vote, and ``adopt`` installs it: entries, extents, order, values and blocks as they were,
-so a restore from a persisted entry copies the same bytes into a slot as the live tier would have.
+so a restore from a persisted entry copies the same bytes into a slot as the live tier would have. A State
+``kv_identity``'s coordinate-profile marker is the one part that is not stored (``_portable``): it names the process's
+resident coordinate activation, a fresh nonce every startup that no stored byte depends on; a restored entry and its
+snapshots take the matching slot's own.
 
 On by default (``DEFAULT_BYTES`` across the ranks, at most a quarter of MemAvailable; ``--prefix-host-bytes 0``
 disables; a default slab that cannot be pinned starts without the tier): a repeated or extended prompt restores in
@@ -36,7 +39,8 @@ device-to-host traffic per spill (~48 MB/rank then), mostly recurrent snapshots.
 
 Cost model (SC117, Q4 KV, TP8): restoring n tokens copies about 1 KiB/token/rank plus a ~14.6 MB recurrent snapshot
 per point over PCIe (~12 GB/s), about 1.2 ms + 85 ns/token, against ~364 us/token of prefill: any point a request can
-use beyond its best VRAM point by ``MIN_GAIN`` tokens is restored.
+use beyond its best VRAM point by ``MIN_GAIN`` tokens is restored, and so is an exact repeat's end that no VRAM point
+reaches (``prefixes._restore_host``).
 """
 
 from __future__ import annotations
@@ -60,6 +64,13 @@ DEFAULT_BYTES = 64 << 30     # all ranks together when --prefix-host-bytes is un
 # recurrent/conv state, PLE tail or compact-indexer tail layout a snapshot holds, or the MTP tail. The source
 # revision is deliberately not part of the identity, so deploys keep their images.
 KV_FORMAT = 1
+# The State ``kv_identity`` part naming the resident coordinate activation of a bound position profile
+# (``FlashNextEngine._bind_coordinate_profile``): a namespace hashed from a fresh rank-0 nonce at every startup, so
+# that in-process coordinate frames and retained state never cross activations; not a content certificate. Nothing a
+# slot stores depends on it (State snapshots and compact-indexer tails hold positions, not the identity), and what the
+# activation binds (checkpoint, KV codec, numerics, position profile) is in the rest of the State identity and the
+# engine's image identity. An image therefore stores it as None and a restore binds the slot's current activation.
+_ACTIVATION = "coordinate-profile-v1"
 
 
 def default_bytes() -> int:
@@ -596,6 +607,12 @@ class HostPrefixTier:
         found = index.longest(prompt, points, minimum=1)
         return None if found is None else found[1]
 
+    def ends_with(self, entry, index, token) -> bool:
+        """Whether ``entry``'s point ``index`` keeps its prompt's exact end and ``token`` is that prompt's last token
+        (a prompt of the point's ids and ``token`` is its exact repeat: ``prefixes._resumed``)."""
+        end = entry["points"][index][1][1].get("prompt_end")
+        return end is not None and end[1]["token"] == ("value", token)
+
     def restorable(self, entry, st):
         return (st.kv_identity == entry["kv_identity"] and st.limit >= entry["rows"]
                 and self._owner_class_of(st) == entry["class"])
@@ -701,12 +718,13 @@ class HostPrefixTier:
                              "point_bytes": e["point_bytes"], "used": e["used"], "uses": e["uses"],
                              "points": [[ids, {}] for ids, _snap, _tail in e["points"]]}
                             for i, e in enumerate(entries)]}
-        layout = {base + i: {"kv_identity": _plain_out(e["kv_identity"]), "class": _plain_out(e["class"]),
-                             "blocks": list(e["blocks"]), "points": [[_packed_out(snap), None if tail is None else _packed_out(tail)]
+        layout = {base + i: {"kv_identity": _plain_out(_portable(e["kv_identity"])), "class": _plain_out(e["class"]),
+                             "blocks": list(e["blocks"]),
+                             "points": [[_packed_out(_portable_snapshot(snap)), None if tail is None else _packed_out(tail)]
                                         for _ids, snap, tail in e["points"]]}
                   for i, e in enumerate(entries)}
         rows = {xid[id(x)]: (x["start"][0], {
-                    "kv_identity": _plain_out(x["kv_identity"]), "class": _plain_out(x["class"]),
+                    "kv_identity": _plain_out(_portable(x["kv_identity"])), "class": _plain_out(x["class"]),
                     "blocks": list(x["blocks"]), "layers": [[ordinal, first, count, list(owners),
                                 [[[list(page) for page in pages], [_region_out(r) for r in regions]]
                                  for pages, regions in runs], None if pooled is None else _region_out(pooled)]
@@ -771,7 +789,7 @@ class HostPrefixTier:
 
         def identity_of(record):
             kv_identity, owner = _plain_in(record["kv_identity"]), _plain_in(record["class"])
-            same = [known for known in identities if known == kv_identity]
+            same = [known for known in identities if _portable(known) == _portable(kv_identity)]
             if not same:
                 raise ValueError("a persisted host prefix entry's KV identity matches no slot of this decoder")
             if type(owner) is not tuple or not all(type(v) is int for v in owner):
@@ -832,7 +850,7 @@ class HostPrefixTier:
                     raise ValueError("a persisted host prefix point is malformed")
                 snap = _packed_in(snap, cursor, point_bytes)
                 tail = None if tail is None else _packed_in(tail, cursor, point_bytes)
-                _check_snapshot(snap, rows, mtp_rows, template["snapshot"])
+                _check_snapshot(snap, rows, mtp_rows, template["snapshot"], kv_identity)
                 points.append((list(ids), snap, tail))
             chain = None if extent is None else built[extent]
             entries[hid] = {"principal": principal, "points": points, "blocks": blocks, "extent": chain,
@@ -1017,12 +1035,65 @@ def _packed_in(node, cursor, limit, depth=0):
     raise ValueError("a persisted host prefix snapshot is malformed")
 
 
-def _check_snapshot(packed, rows, mtp_rows, shapes):
-    """A restored point's (and its prompt end's) committed lengths within its entry's rows, and its recurrent tensors
-    as this rank's States hold them (``shapes``: name -> (dtype, shape))."""
+def _portable(identity):
+    """A State ``kv_identity`` as an image stores and compares it: its coordinate activation (``_ACTIVATION``) None."""
+    if type(identity) is not tuple:
+        return identity
+    return tuple((_ACTIVATION, None) if type(part) is tuple and len(part) == 2 and part[0] == _ACTIVATION else part
+                 for part in identity)
+
+
+def _packed_value(node):
+    """The plain value of a packed node holding no slab tensor (``_pack``'s form of a tuple/list/dict of values)."""
+    kind, value = node
+    if kind == "tuple":
+        return tuple(_packed_value(item) for item in value)
+    if kind == "list":
+        return [_packed_value(item) for item in value]
+    if kind == "dict":
+        return {key: _packed_value(item) for key, item in value.items()}
+    if kind != "value":
+        raise ValueError("a host prefix snapshot's KV identity holds a tensor")
+    return value
+
+
+def _packed_plain(value):
+    """``_pack``'s form of a plain value (no tensor): ``_packed_value``'s inverse."""
+    if isinstance(value, tuple):
+        return ("tuple", tuple(_packed_plain(item) for item in value))
+    if isinstance(value, list):
+        return ("list", [_packed_plain(item) for item in value])
+    if isinstance(value, dict):
+        return ("dict", {key: _packed_plain(item) for key, item in value.items()})
+    return ("value", copy.deepcopy(value))
+
+
+def _portable_snapshot(packed):
+    """A packed point snapshot (``_pack``) with its and its prompt end's State ``kv_identity`` portable, for the image;
+    the live snapshot is not changed (the unchanged parts are shared: ``_packed_out`` only reads them)."""
+    kind, snap = packed
+    if kind != "dict":
+        return packed
+    out = dict(snap)
+    if "kv_identity" in snap:
+        out["kv_identity"] = _packed_plain(_portable(_packed_value(snap["kv_identity"])))
+    end = snap.get("prompt_end")
+    if end is not None and end[0] == "dict" and "state" in end[1]:
+        out["prompt_end"] = ("dict", {**end[1], "state": _portable_snapshot(end[1]["state"])})
+    return ("dict", out)
+
+
+def _check_snapshot(packed, rows, mtp_rows, shapes, kv_identity):
+    """A restored point's (and its prompt end's) committed lengths within its entry's rows, its recurrent tensors as
+    this rank's States hold them (``shapes``: name -> (dtype, shape)) and its State ``kv_identity`` its entry's
+    (``kv_identity``: the matching slot's own, which it then holds: ``State.restore`` compares it)."""
     kind, snap = packed
     if kind != "dict":
         raise ValueError("a persisted host prefix snapshot is not a dictionary")
+    node = snap.get("kv_identity")
+    if node is None or _portable(_packed_value(node)) != _portable(kv_identity):
+        raise ValueError("a persisted host prefix snapshot's KV identity differs from its entry's")
+    snap["kv_identity"] = _packed_plain(kv_identity)
     for name, limit in (("pos", rows), ("mtp_len", mtp_rows)):
         node = snap.get(name)
         if node is None or node[0] != "value" or type(node[1]) is not int or not 0 <= node[1] <= limit:
@@ -1036,4 +1107,4 @@ def _check_snapshot(packed, rows, mtp_rows, shapes):
         state = end[1].get("state") if end[0] == "dict" else None
         if state is None:
             raise ValueError("a persisted host prefix prompt end is malformed")
-        _check_snapshot(state, rows, mtp_rows, shapes)
+        _check_snapshot(state, rows, mtp_rows, shapes, kv_identity)

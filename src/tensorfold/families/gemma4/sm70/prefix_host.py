@@ -3,7 +3,8 @@ kept points instead of dropping them, restore them into a free slot on a later h
 
 ``prefixes`` (qwen4_exp) calls ``spill`` with the points of one slot chain it is about to drop (evicted, past
 ``keep``, or rewritten by a resume in place) while that slot's rows are still intact, and ``best``/``restore`` when
-a host point saves more than ``MIN_GAIN`` tokens beyond the best VRAM point. An entry holds every point's ring
+a host point saves more than ``MIN_GAIN`` tokens beyond the best VRAM point, or is an exact repeat's end no VRAM
+point reaches (``prefixes._restore_host``). An entry holds every point's ring
 snapshot and references the slot's full-cache rows below its longest point (target and drafter) as a chain of row
 extents: a spill copies only the rows past those the slab already holds for the slot's current history (an earlier
 spill of the chain, or the entry it was restored from), so a conversation's turns hold each row once. A spill takes
@@ -400,6 +401,12 @@ class HostTier:
 
         found = index.longest(prompt, self._points(principal), accept, minimum=1)
         return None if found is None else found[1]
+
+    def ends_with(self, entry, index, token) -> bool:
+        """Whether ``entry``'s point ``index`` keeps its prompt's exact end and ``token`` is that prompt's last token
+        (a prompt of the point's ids and ``token`` is its exact repeat)."""
+        end = entry["points"][index][1]["prompt_end"]
+        return end is not None and end["token"] == token
 
     def restorable(self, entry, st) -> bool:
         """Every slot can hold any entry (uniform slots). A pure check: ``prefixes`` calls it while scanning the

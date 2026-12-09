@@ -312,6 +312,10 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
         raise ValueError("--prefix-host-bytes must be a nonnegative byte count")
     gemma_tp8 = getattr(family, "model_type", "") in ("gemma4", "gemma4_text", "deepseek_v41") \
         and getattr(args, "tp", 1) == 8
+    if (getattr(args, "prefill_rows", None) is not None and getattr(args, "tp", 1) == 8
+            and getattr(family, "model_type", "") in ("gemma4", "gemma4_text")):
+        from tensorfold.families.gemma4.sm70.target import checked_prompt_rows
+        checked_prompt_rows(args.prefill_rows)
     if host_bytes and not gemma_tp8 and (
             getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
             or history != "gpu" or getattr(args, "vram_experts", None) is not None):

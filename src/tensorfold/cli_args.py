@@ -284,8 +284,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "Larger pieces prefill faster and start replies sooner (SC117 on 8x V100, 2,048 vs "
                             "1,024, measured before layer groups: prefill +10%%, time to first token 10-25%% "
                             "lower, per-reply decode about 5%% slower at 8 or more concurrent requests). "
-                            "Gemma 4 --tp 8: rows of one prompt chunk (a multiple of 256 up to 4,096; default "
-                            "1,024); chunk boundaries and prefix-cache points are its multiples")
+                            "Gemma 4 --tp 8: rows of one prompt chunk (a multiple of 256 up to 1,024, the most its "
+                            "SM70 prompt kernels take; default 1,024); chunk boundaries and prefix-cache points are its multiples")
     speed.add_argument("--vram-experts", type=_vram_experts, default=None, metavar="GIB|auto",
                        help="Flash Next affine 4-bit, EXL3 or NVFP4, or Qwen3.6 MoE CT NVFP4, on CUDA: keep experts in "
                             "system RAM; use this many GiB for a shared GPU expert cache, or auto to use the room left "
@@ -331,7 +331,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "pins it whole at startup in 256 MiB+ power-of-two chunks (a refused pin lowers the size to what is pinned), each rank's share rounded down to whole 2 MiB blocks (startup warns when the agreed size falls short of the share); Gemma 4 and Flash Next round each rank's share down to a power of two (the pinned allocator's granularity: one fixed slab). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
     speed.add_argument("--kv-persist-dir", type=Path, default=None, metavar="DIR",
                        help="Gemma 4, DeepSeek-V4.1 or Flash Next (unique GPU histories, MTP drafting, no retention "
-                            "policy, vision, serving or position profiles) --tp 8 serving: on a graceful shutdown write the host "
+                            "policy, vision or serving profiles) --tp 8 serving: on a graceful shutdown write the host "
                             "prefix tier (every retained conversation prefix, spilled from VRAM first) to DIR and "
                             "restore it at the next startup when the checkpoint (and Gemma's drafter or Flash Next's "
                             "MTP companion), KV format, --kv-dtype and geometry match (Gemma and Flash Next: also "

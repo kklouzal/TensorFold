@@ -178,7 +178,7 @@ restart has been tested on CPU only, not yet on the V100s.
 `--parallel N` (1-32; `auto` means 1) serves up to N requests together through the shared CUDA scheduler
 (`--parallel 8` is the tested setting: one request decodes as fast as with `--parallel 1`, and eight requests
 of up to 200,000 reply tokens fit the KV budget at the full 262,144-token context): prompts prefill in
-fixed 1,024-row chunks (`--prefill-rows N`, a multiple of 256 up to 4,096, changes the chunk), round-robin
+fixed 1,024-row chunks (`--prefill-rows N`, a multiple of 256 up to 1,024, the most the SM70 prompt kernels take, changes the chunk), round-robin
 across waiting prompts, with one batched decode round (all decoding streams, padded to a graph bucket) between
 chunks. While any stream decodes, a chunk runs in layer groups with a decode round between groups, so a
 decoding stream waits for one group (target 160 ms with its round; 175 ms until 2026-12-05) instead of the whole chunk; the prompt's

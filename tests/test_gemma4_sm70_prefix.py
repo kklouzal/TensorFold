@@ -246,6 +246,46 @@ def test_an_extension_resumed_in_place_demotes_the_exact_end_it_rewrites(monkeyp
     assert o.held == ledger(o)
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_an_exact_repeat_after_a_host_restored_next_turn_resumes_at_its_end(monkeypatch, restart):
+    """Live L8: turn 1 keeps its reply-start boundary (4 tokens before its end) and its exact end; turn 2 re-renders
+    the reply, sharing turn 1 up to that boundary. Without a restart turn 2 forks the boundary into another slot and
+    the exact repeat of turn 1 resumes at its end. After a restart (the chain only in the host tier) turn 2 restores
+    the boundary from host RAM and resumes it in place, which leaves turn 1's exact end in host RAM only: its exact
+    repeat must still resume at its end (no prompt row, the end's logits), not at the boundary in VRAM."""
+    from tensorfold.families.gemma4.sm70 import prefix_host
+    from tensorfold.families.qwen4_exp.cuda import prefixes
+    monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
+    e = FakeEngine(budget=10**9, keep_slots=3)
+    o = Owner(e, host=64 << 20)
+    o.rerendered = lambda ids: len(ids) - 4              # the reply-start boundary before the 4-token opener
+    turn1 = list(range(1218))
+    a = stream(turn1)
+    o.place(a, 2048, True)
+    fill(o, a)
+    finish(o, a)
+    assert sorted(len(k[0]) for k in o.kept) == [1024, 1214, 1217]
+    if restart:                                      # a restored image: every chain in the host tier, VRAM empty
+        (slot,) = {id(k[1]): k[1] for k in o.kept}.values()
+        prefixes._spill(o, list(o.kept))
+        o._drop_kept(slot)
+        o.free.append(slot)
+        assert not o.kept and o.host_tier.entries
+    turn2 = turn1[:1214] + [5000 + i for i in range(41)]
+    b = stream(turn2)
+    o.place(b, 2048, True)
+    assert b.cached == 1214 and o.prefix_counters["host_hits"] == int(restart)
+    fill(o, b)
+    finish(o, b)
+    hits = o.prefix_counters["host_hits"]
+    c = stream(turn1)                                # the exact repeat of turn 1
+    o.place(c, 2048, True)
+    assert c.cached == 1218 and c.head is LOGITS
+    assert o.prefix_counters["host_hits"] == hits + int(restart)
+    finish(o, c)
+    assert o.held == ledger(o)
+
+
 def test_host_record_feeds_the_metrics_families():
     from tensorfold.server import metrics
     o = Owner(FakeEngine(budget=10**9), host=64 << 20)

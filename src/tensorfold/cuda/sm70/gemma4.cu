@@ -1153,6 +1153,10 @@ __global__ void expert_prompt_combine(const float* y, const int64_t* dest, const
 #include <algorithm>
 #include <torch/extension.h>
 
+#ifndef G4_MAX_PROMPT_ROWS  // gemma4_native.MAX_PROMPT_ROWS, the one definition (passed by extension())
+#error "G4_MAX_PROMPT_ROWS must be defined by the build"
+#endif
+
 using at::Tensor;
 
 namespace {
@@ -1264,9 +1268,9 @@ void expert_prompt_combine_cuda(const Tensor& y, const Tensor& dest, const Tenso
                 && local.is_contiguous() && rowmul.is_contiguous()
                 && out.stride(1) == 1 && out.stride(0) >= out.size(1),
                 "expert prompt combine requires contiguous inputs and disjoint contiguous output rows");
-    TORCH_CHECK(y.size(0) > 0 && y.size(1) == g4::MAXD && dest.size(0) > 0 && dest.size(0) <= 1024
+    TORCH_CHECK(y.size(0) > 0 && y.size(1) == g4::MAXD && dest.size(0) > 0 && dest.size(0) <= G4_MAX_PROMPT_ROWS
                 && dest.size(1) == 8 && out.size(0) == dest.size(0) && out.size(1) == y.size(1),
-                "expert prompt combine requires 1..1024 rows, 8 slots and hidden width 2816");
+                "expert prompt combine requires 1..", G4_MAX_PROMPT_ROWS, " rows, 8 slots and hidden width 2816");
     TORCH_CHECK(rowmul.size(0) > 0 && rowmul.size(1) == y.size(1),
                 "expert prompt combine requires one multiplier row per original expert");
     // Destination values are owned routing output: -1 or a valid row of y, proved when
