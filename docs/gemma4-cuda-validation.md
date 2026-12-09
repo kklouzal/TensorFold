@@ -301,6 +301,20 @@ The GB10 profile now renders prompts with Google's current Gemma 4 template rath
 
 [`deploy/gb10/gemma4-chat-template-harness-20261119.jinja`](../deploy/gb10/gemma4-chat-template-harness-20261119.jinja) (SHA256 `c59098e2887e6739a3a64aa74fd2dd5e2e98ab3fbf27937a34e0421f2f4fed33`) is the GB10 production template since 2026-11-19, derived from the Google template above. With thinking off, Google's template prompts the empty thought channel (`<|channel>thought\n<channel|>`) only after a user turn; after a tool result gemma then opened a thought channel itself and filled it with stray text, which TensorFold correctly returned as `reasoning_content` (Harness production: 2 of 28 tool continuations in 10 days, and literal empty channels in replies before reasoning was split). The derived template (T1) prompts the same empty channel after a tool result, (T2) re-renders it in current-turn model messages so each tool step's prompt extends the previous prompt plus the model's output, and (T3) renders an OpenAI-form message's text before its tool calls and keeps a turn ending in tool results open (Google's rendered that text after the results and closed the turn, so the next generation started outside a turn). Thinking-on renders and earlier turns are Google's except T3; [the tests](../tests/test_gemma4_chat_template_harness.py) check this against Hugging Face's renderer. Harness pins this fingerprint with the same thinking contract as Google's.
 
+[`-20261208.jinja`](../deploy/gb10/gemma4-chat-template-harness-20261208.jinja) (SHA256 `4577701d…`) and
+[`-20261208-t4.jinja`](../deploy/gb10/gemma4-chat-template-harness-20261208-t4.jinja) (SHA256 `6e40d062…`) add T5 to
+the two files below and above (2026-12-08, not deployed yet): returned reasoning (a current-turn model message's
+`reasoning_content`, where the thought gate renders it) is rendered as the model generated it,
+`<|channel>thought\n` + reasoning + `<channel|>`. Google's template and the -20261119 files add a newline before the
+close; TensorFold returns the text between the channel's opener and its close verbatim, and the model ended every
+closed thought of the 2026-12-08 V100 smoke (AEON 26B-A4B, greedy, 4 of 4, two of them tool steps) without one, so a
+tool step returned with its
+reasoning never re-rendered as generated and the next step could not resume past it. Renders without returned
+reasoning are byte-identical ([the tests](../tests/test_gemma4_chat_template_harness_t5.py): a generated corpus
+against the source file with the reasoning marked, and Hugging Face's renderer). A client that returns reasoning
+stripped of a newline the model wrote now sees it without that newline. Harness pins template fingerprints: deploying
+these files needs its pins updated.
+
 [`-20261119-t4.jinja`](../deploy/gb10/gemma4-chat-template-harness-20261119-t4.jinja) (SHA256 `c9bfe97c…`) adds T4: with thinking on, the generation prompt after a user turn opens the thought channel, as the template already does after a tool result. In a long multi-turn conversation (earlier model turns render without thoughts) this checkpoint opened a channel without the `thought` name, wrote its reply inside and never closed it: an empty answer, or an unbounded channel that degenerated into repetition. GB10, 8 prompt seeds each, raw token ids: that conversation 0/8 well-formed before, 8/8 closed thinking and the correct tool call with T4; a short conversation 8/8 either way (its own first tokens are `<|channel>thought\n`). Thinking-off renders are unchanged.
 
 Serving differences that change prompts, and therefore outputs:

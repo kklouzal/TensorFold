@@ -82,8 +82,10 @@ neither borrows nor keeps. Usage reports the reused tokens as `prompt_tokens_det
   -t4 template, an agent session of two tool steps and a new user turn): thinking off, each agent step resumes past
   the previous step's reply (T2 renders the empty channel back); thinking on, at the previous step's reply-start
   boundary, or its exact end when the client returns the reasoning (returned reasoning renders as
-  `reasoning + '\n<channel|>'` while the server's reasoning text keeps the model's own newline, so the reply end is
-  never shared and is not kept); a new user turn resumes at the first step's reply-start boundary (the turn's
+  `reasoning + '\n<channel|>'` while the server's reasoning text is the model's verbatim, so the reply end is never
+  shared and is not kept); with the -20261208-t4 template (T5: reasoning rendered as generated, detected by a probe
+  render, `prefix.renders_reasoning_verbatim`) a step whose client returns the reasoning resumes past the previous
+  reply, and reply ends with reasoning are kept; a new user turn resumes at the first step's reply-start boundary (the turn's
   channels and returned reasoning are no longer rendered), or, thinking on without returned reasoning, at the last
   step's. A reply that ends its turn (`<turn|>`) is rendered without its channel by the next turn, so its end is not
   kept. Google's 4d7ae498 template renders an OpenAI tool step's text after its results, so its next step shares

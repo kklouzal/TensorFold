@@ -18,12 +18,15 @@ end's (``state_at``). Points:
     or agent step shares this prompt up to there, not to its end. The rings still hold the rows below it when the
     prompt's last chunk ends (ring = window + ``prompt_rows``), so it costs a snapshot, no extra forward;
   * a finished reply's end (``keep_reply``): the state of prompt + reply less its last token, when the next request
-    can render the reply back token for token (``reply_rerendered``): a reply in a thought channel never is (the
-    templates render returned reasoning as ``reasoning + '\\n<channel|>'``, and the server's reasoning keeps the
-    reply's own newline, or drop it), nor one that closed its turn (``<turn|>``: the next turn renders it before its
-    user message, without the harness templates' empty channel). What remains is a tool-call step without thinking
-    (it stops at ``<|tool_response>``): the harness templates render it back after the results, so the agent's next
-    step resumes past it; ``_best`` compares tokens, so a step rendered otherwise resumes at the points above.
+    can render the reply back token for token (``reply_rerendered``): never one that closed its turn (``<turn|>``: the
+    next turn renders it before its user message, without its reasoning or the harness templates' empty channel),
+    and one holding a thought channel only with a template that renders returned reasoning as generated
+    (``renders_reasoning_verbatim``: the -20261208 harness templates, T5; Google's and the -20261119 ones render
+    ``reasoning + '\\n<channel|>'``, while the server returns the text between the channel's opener and its close
+    verbatim, so those never match). A tool-call step (it stops at ``<|tool_response>``) stays in its turn: the
+    harness templates render it back after the results (with its reasoning when the client returns it), so the
+    agent's next step resumes past it; ``_best`` compares tokens, so a step rendered otherwise (reasoning dropped)
+    resumes at the points above.
 
 A request resumes at a kept point's state wherever it is (``_resume_at``). Prompt chunks are aligned to multiples of
 ``prompt_rows`` (``Decoder._fill``: a resume between boundaries first computes up to the next one), so a request
@@ -70,12 +73,28 @@ def state_at(snap) -> int:
 THOUGHT_OPENER = ("<|channel>", "thought\n")    # the generation prompt's thought channel (``turn_marks``)
 
 
-def turn_marks(tokenizer):
+def renders_reasoning_verbatim(template) -> bool:
+    """Whether a chat template (``cuda.chat_template.ChatTemplate``) renders a current-turn tool step's returned
+    reasoning as the model generated it: ``<|channel>thought\\n`` + reasoning + ``<channel|>`` (T5), probed by one
+    render with thinking on."""
+    if template is None:
+        return False
+    tool = {"type": "function", "function": {"name": "probe", "parameters": {"type": "object", "properties": {}}}}
+    messages = [{"role": "user", "content": "q"},
+                {"role": "assistant", "content": "", "reasoning_content": "R1\nR2",
+                 "tool_calls": [{"id": "c", "type": "function", "function": {"name": "probe", "arguments": {}}}]},
+                {"role": "tool", "tool_call_id": "c", "content": "r"}]
+    text = template.render(messages, tools=[tool], enable_thinking=True)
+    return THOUGHT_OPENER[0] + THOUGHT_OPENER[1] + "R1\nR2<channel|>" in text
+
+
+def turn_marks(tokenizer, *, reasoning_verbatim: bool = False):
     """(``rerendered``, ``reply_rerendered``) for Gemma 4's chat format from its tokenizer (the module docstring):
     ``rerendered(ids)`` is where a prompt ending in the generation prompt's thought-channel opener
     (``<|channel>thought\\n``, or the empty channel ``<|channel>thought\\n<channel|>``) starts it, else None;
-    ``reply_rerendered(out)`` is whether a finished reply holds no thought-channel marker and does not end its turn
-    (``<turn|>``, ``<eos>``). (None, None) for a tokenizer without these control tokens."""
+    ``reply_rerendered(out)`` is whether a finished reply does not end its turn (``<turn|>``, ``<eos>``) and holds no
+    thought-channel marker, unless the template renders returned reasoning as generated (``reasoning_verbatim``:
+    ``renders_reasoning_verbatim``). (None, None) for a tokenizer without these control tokens."""
     channel, close = tokenizer.token_to_id(THOUGHT_OPENER[0]), tokenizer.token_to_id("<channel|>")
     turn, eos = tokenizer.token_to_id("<turn|>"), tokenizer.token_to_id("<eos>")
     if None in (channel, close, turn, eos):
@@ -93,7 +112,7 @@ def turn_marks(tokenizer):
         return None
 
     def reply_rerendered(out) -> bool:
-        return out[-1] not in closers and markers.isdisjoint(out)
+        return out[-1] not in closers and (reasoning_verbatim or markers.isdisjoint(out))
 
     return rerendered, reply_rerendered
 

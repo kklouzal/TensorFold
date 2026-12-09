@@ -250,8 +250,9 @@ class Gemma4SM70Engine:
             self.points = resume_points(model_dir, turn=True, template=self.chat_template)
             from tensorfold.token_metadata import load_tokenizer
 
-            from .prefix import turn_marks
-            self.rerendered, self.reply_rerendered = turn_marks(load_tokenizer(model_dir))
+            from .prefix import renders_reasoning_verbatim, turn_marks
+            self.rerendered, self.reply_rerendered = turn_marks(
+                load_tokenizer(model_dir), reasoning_verbatim=renders_reasoning_verbatim(self.chat_template))
             self.decoder = Decoder(self)
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
             self.scheduler = Scheduler(self.decoder, max_streams=streams, queue_timeout_s=queue_timeout_s)

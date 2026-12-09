@@ -19,7 +19,8 @@ from tests.test_gemma4_chat_template import ROOT, gemma_template_model_dir  # no
 jinja2 = pytest.importorskip("jinja2")
 
 TEMPLATES = ["gemma4-chat-template-google-4d7ae498.jinja", "gemma4-chat-template-harness-20261119.jinja",
-             "gemma4-chat-template-harness-20261119-t4.jinja"]
+             "gemma4-chat-template-harness-20261119-t4.jinja", "gemma4-chat-template-harness-20261208.jinja",
+             "gemma4-chat-template-harness-20261208-t4.jinja"]
 TOOLS = [{"type": "function", "function": {
     "name": name, "description": f"{name} tool.",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "n": {"type": "integer"}},

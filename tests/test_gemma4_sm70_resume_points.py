@@ -71,6 +71,8 @@ def test_turn_marks_find_the_thought_opener_and_judge_replies():
     assert REPLY([7, 8, 9, TOOL])                       # a tool-call step without thinking: rendered back
     assert not REPLY([7, 8, TURN]) and not REPLY([7, 8, EOS])       # its turn closed
     assert not REPLY([7, CLOSE, 8, TOOL]) and not REPLY([CH, 7, CLOSE, 8, TOOL])    # reasoning: never verbatim
+    verbatim = turn_marks(Tokenizer(), reasoning_verbatim=True)[1]    # a T5 template renders reasoning back
+    assert verbatim([7, CLOSE, 8, TOOL]) and verbatim([CH, 7, CLOSE, 8, TOOL]) and not verbatim([7, CLOSE, 8, TURN])
     assert turn_marks(SimpleNamespace(token_to_id=lambda text: None)) == (None, None)
 
 
@@ -211,33 +213,39 @@ def test_a_header_beyond_the_rings_slack_is_not_kept():
 # ----------------------------------------------------------------------------------- the deployed template, end to end
 MODEL = Path(os.environ.get("GEMMA4_MODEL_DIR", "/models/hf/hub/models--AEON-7--Gemma-4-26B-A4B-it-Uncensored-NVFP4/"
                                                 "snapshots/90c8601b1a439497bc15d8fba9e52990b45ea0cb"))
-TEMPLATE = Path(__file__).resolve().parents[1] / "deploy" / "gb10" / "gemma4-chat-template-harness-20261119-t4.jinja"
+TEMPLATES = Path(__file__).resolve().parents[1] / "deploy" / "gb10"
 WEATHER = {"type": "function", "function": {
     "name": "get_weather", "description": "Current weather for a city.",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
 
 
 @pytest.mark.skipif(not (MODEL / "tokenizer.json").exists(), reason="Gemma 4 26B-A4B tokenizer not available")
+@pytest.mark.parametrize("name", ["gemma4-chat-template-harness-20261119-t4.jinja",
+                                  "gemma4-chat-template-harness-20261208-t4.jinja"])
 @pytest.mark.parametrize("echo", [False, True], ids=["reasoning-dropped", "reasoning-returned"])
 @pytest.mark.parametrize("thinking", [False, True], ids=["thinking-off", "thinking-on"])
-def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(thinking, echo):
-    """Two tool steps and a new user turn, rendered by the server's template path (harness -t4, the V100 lane's) and
-    encoded by the checkpoint's tokenizer; replies are the tokens of what the model would write (thinking on: its
-    reasoning, closed by ``<channel|>``). Each next request resumes where the template lets it: thinking off, past
-    the previous step's reply (T2 renders the empty channel back); thinking on, at the previous step's reply-start
-    boundary (the reasoning is re-rendered as ``reasoning + '\\n<channel|>'``, which the server's reasoning text,
-    ending in the model's own newline, does not reproduce: the reply end is not kept), or at its exact end when the
-    client returns the reasoning. A new user turn closes the agent turn: its messages are rendered without the empty
-    channels (thinking off) and without returned reasoning, so it resumes at the first step's reply-start boundary;
-    with thinking on and no reasoning returned they render as before, so it resumes at the last step's."""
+def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(thinking, echo, name):
+    """Two tool steps and a new user turn, rendered by the server's template path (harness -t4, the V100 lane's, and
+    its -20261208 T5 variant) and encoded by the checkpoint's tokenizer; replies are the tokens of what the model
+    would write (thinking on: its reasoning, without and then with a final newline, closed by ``<channel|>``), split
+    as the server splits them. Each next request resumes where the template lets it: thinking off, past the previous
+    step's reply (T2 renders the empty channel back); thinking on, at the previous step's reply-start boundary when the
+    client drops the reasoning, and when it returns it at its exact end with the -20261119 template (it renders
+    ``reasoning + '\\n<channel|>'``, which the generated tokens never equal) or past its reply with T5 (as generated).
+    A new user turn closes the agent turn: its messages are rendered without the empty channels (thinking off) and
+    without returned reasoning, so it resumes at the first step's reply-start boundary; with thinking on and no
+    reasoning returned they render as before, so it resumes at the last step's."""
     from tensorfold.cuda.chat_template import prepare_chat_template
+    from tensorfold.families.gemma4.sm70.prefix import renders_reasoning_verbatim
     from tensorfold.server.gemma_values import split_gemma_thinking
     from tensorfold.token_metadata import load_tokenizer
 
     tok = load_tokenizer(MODEL)
-    template = prepare_chat_template(MODEL, template_file=TEMPLATE)
+    template = prepare_chat_template(MODEL, template_file=TEMPLATES / name)
+    verbatim = renders_reasoning_verbatim(template)
+    assert verbatim == ("20261208" in name)
     _e, o = owner()
-    o.rerendered, o.reply_rerendered = turn_marks(tok)
+    o.rerendered, o.reply_rerendered = turn_marks(tok, reasoning_verbatim=verbatim)
     messages = [{"role": "system", "content": "You are terse. " * 200},
                 {"role": "user", "content": "Weather in Paris, then Rome?"}]
     previous = None
@@ -248,14 +256,14 @@ def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(th
         o.place(s, 8192, True)
         if previous is not None:
             p, reply, header = previous
-            if not thinking:
+            if not thinking or echo and verbatim:
                 want = len(p) + len(reply) - 1            # past the previous step's reply
             elif echo:
                 want = len(p)                             # its exact end (the reasoning re-rendered differs)
             else:
                 want = header
             assert s.cached == want, (step, s.cached, want)
-        thought = f"The user asks about {city}.\n<channel|>" if thinking else ""
+        thought = f"The user asks about {city}.{'' if step == 0 else chr(10)}<channel|>" if thinking else ""
         text = (f'<|tool_call>call:get_weather{{city:<|"|>{city}<|"|>}}<tool_call|><|tool_response>' if city
                 else "Sunny in both.<turn|>")
         s.out = tok.encode(thought + text, add_special_tokens=False).ids
@@ -267,10 +275,11 @@ def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(th
         if step == 0:
             first_header = header
         assert any(len(k[0]) == header for k in o.kept)
-        assert any(len(k[0]) == len(prompt) + len(s.out) - 1 for k in o.kept) == (not thinking and city is not None)
+        assert any(len(k[0]) == len(prompt) + len(s.out) - 1 for k in o.kept) == (
+            city is not None and (not thinking or verbatim))
         previous = (prompt, s.out, header)
         reasoning, _answer = split_gemma_thinking(tok.decode(s.out, skip_special_tokens=False), finished=True,
-                                                  opened=thinking)
+                                                  opened=thinking, expect_thinking=thinking, allow_tool_calls=True)
         message = {"role": "assistant", "content": "" if city else "Sunny in both."}
         if echo and reasoning:
             message["reasoning_content"] = reasoning
