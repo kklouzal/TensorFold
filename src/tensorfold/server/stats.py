@@ -137,7 +137,7 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
                                fill_bypass_width=getattr(decoder, "draft_fill_bypass_width", bypass_width))
         if credit is not None:
             credit(draft_stats)
-        result["dspark"] = draft_stats
+        result[getattr(decoder, "draft_stats_key", "dspark")] = draft_stats   # Gemma 4 SM70: dflash
     reuse = getattr(app, "_prompt_reuse", None)
     if reuse is not None:
         result["prompt_reuse"] = reuse.stats()     # chat prompts reused from a /v1/tokenize of the same render

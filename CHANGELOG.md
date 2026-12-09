@@ -5,6 +5,17 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on eight V100s no longer holds a decoding stream's tokens behind a finishing prompt's last layer group,
+  and reports DeepSeek V4.1's capacity and timing readings.** A prompt's last chunk is now read in the next round,
+  after that round's tokens are delivered (DeepSeek V4.1 did this first; it removed ~275 ms gaps there): the GPU runs
+  the same work in the same order, so replies are unchanged. Chunk timings that were still running when the next
+  chunk was planned (every chunk under load) are now kept and read later instead of dropped, so layer groups follow
+  the current prompt cost. Replies carry `usage.kv` and the `fill_wait_s` / `prefill_wall_s` / `first_token_s` /
+  `prefill_device_s` breakdown; `/stats` reports the KV pool in tokens, `memory_waits`,
+  `kv.memory.device_free_min_bytes` and a `dflash` block (rounds and accepted drafts by batch width). `kv.active_bytes`,
+  `usage_ratio` and `free_tokens_estimate` now count snapshots kept on a live request's slot as reserved. DeepSeek
+  V4.1's readings come from the same code and are unchanged. Tested on CPU only: the decode-gap effect on the V100s
+  is not measured yet.
 - **Flash Next on eight V100s keeps its retained conversations across a graceful restart with `--kv-persist-dir DIR`
   (`--kv-persist-max-bytes` bounds it), as Gemma 4 and DeepSeek V4.1 do.** At shutdown every kept prompt point is
   spilled into the host-RAM prefix tier and each GPU writes its share (history rows and indexer pools, MTP rows,

@@ -18,11 +18,19 @@ Each scheduler round is pipelined:
    waiting prompt's next fixed `--prefill-rows` chunk in turn, default 1,024 rows, a multiple of 256 up to 4,096;
    foreground first). Chunk boundaries are fixed per prompt, so a prompt's arithmetic never
    depends on load. Concurrent prompts finish together and their decode batches stay full, and every prompt
-   chunk is followed by one batched decode round.
+   chunk is followed by one batched decode round. A prompt's last chunk is read in the next round, after that
+   round's decided tokens are delivered (since 2026-12-09, as DeepSeek V4.1): reading its logits waits for the
+   chunk, which runs behind the batch just decided, so a decoding stream's tokens no longer wait for the chunk's last
+   layer group as well (two groups and a round). That round then launches its batch with the new stream. It is the
+   batch the earlier read launched: same streams and order, same rows, and the ranks run the same operations in the
+   same order, so no value or token changes (a fake-engine trace of 115 operations over ten requests is identical to
+   the previous code's, `tests/test_gemma4_sm70_rounds.py`). The decode-gap effect is not measured on the V100s yet.
 4. while any stream decodes, a chunk runs in layer groups instead, one group per round, so the decode rounds
    ride inside the prompt pass: a decoding stream waits for one group plus its round instead of the whole chunk
-   (decode stall during prefill). Groups are cut at layer boundaries by the per-layer cost the previous chunk
-   measured (CUDA events, read only once complete) so that a group plus the recent decode round (its own GPU
+   (decode stall during prefill). Groups are cut at layer boundaries by the per-layer cost of the latest measured
+   chunk (CUDA events; each launched chunk's events queue until they complete and are then read, oldest first, never
+   waiting: until 2026-12-09 a chunk still running when the next was planned, every chunk run whole under load, was
+   dropped and the groups kept an older or the startup cost) so that a group plus the recent decode round (its own GPU
    time) is at most about 160 ms (`Decoder.GAP_MS`, 175 ms until 2026-12-05; groups are added until none exceeds it, since a long-context
    full-attention layer is large). Measured with 7 decoding streams: gap p99 180 ms for 30K and 64K prompts
    (budget 200; before: 371 ms at 30K). The chunk's kernels, rows and boundaries do not change, so its arithmetic is bitwise the
@@ -59,6 +67,13 @@ The target then verifies those rows, and the drafter appends every verified row'
 Rows beyond the accepted prefix are rewritten by the next block, which starts inside that range, before any
 read. Serial steps of drafting requests also append their taps. A stream can therefore switch between DFlash
 and serial rounds in any round.
+
+Readings (since 2026-12-09, as DeepSeek V4.1; host bookkeeping only, no added device wait): every reply's
+`tensorfold` block decomposes its time to first token into `fill_wait_s` (admitted to the decoder's first turn to its
+prompt), `prefill_wall_s` (from there to its last chunk's end on the GPU), `first_token_s` and `prefill_device_s`
+(the GPU time of its chunks), read from the same per-layer CUDA events that size the groups, once they completed.
+`/stats` `dflash` counts DFlash rounds by batch width (`verify_rounds_by_active`) and, per width, the streams whose
+first k drafts were accepted (`accepted_by_active`, k = 0 .. rows - 1), the evidence for per-width drafting choices.
 
 ## Prompt-prefix reuse
 
@@ -145,6 +160,15 @@ Total 10,752 B/token/rank FP16, 5,792 Q8, 3,232 Q4. Admission takes bytes from a
 free device memory after loading, warm-up and graph capture, minus the measured prompt-chunk transient and
 1 GiB. A request that does not fit waits (`NoRoom`, held first in line) until a stream finishes. A request
 larger than the whole budget is refused.
+
+The ledger is reported as DeepSeek V4.1's (one shared implementation, `prefix.PrefixOwner.usage`, since 2026-12-09):
+`/stats` `kv` gives it in tokens (`pool_tokens`; `reserved_tokens`: live requests' admitted capacity plus the
+snapshots kept on their slots, which cannot be evicted until they finish; `prefix_cache_tokens`, `free_tokens`,
+`available_tokens`, `max_request_tokens`, `context_tokens`), `totals.memory_waits` counts admissions refused for room,
+and every reply carries `usage.kv`. `active_bytes`, `usage_ratio` and `free_tokens_estimate` now count those pinned
+snapshots as reserved. `kv.memory.device_free_min_bytes` is rank 0's lowest free device memory after any prompt chunk
+since startup (one host query per chunk): the prompt reserve no transient touched, the evidence the 1 GiB margin's
+review needs.
 
 Since 2026-12-08 the caching allocator uses growable (expandable) segments from the first device allocation, as
 DeepSeek V4.1 does, so small persistent tensors no longer strand split segments outside the budget's free-memory

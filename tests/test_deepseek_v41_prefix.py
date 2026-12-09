@@ -200,7 +200,8 @@ class _Engine:
     """The surface PrefixOwner reads, recording announcements and checking the page ledger against them."""
 
     def __init__(self, rows=64, pages=400):
-        self.context, self.prompt_rows, self.streams, self.keep_slots = 4096, rows, 2, 2
+        self.context = self.context_window = 4096
+        self.prompt_rows, self.streams, self.keep_slots = rows, 2, 2
         self.prefix_value_halflife = 120.0
         self.prefix_pin = (30.0, None, 0.25)          # the serving defaults (prefix_pins)
         self.host_per_rank, self.host_slab, self.page_bytes = 0, None, 100
@@ -720,7 +721,7 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
 
     page, per_token = 54_400, 850
-    engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
+    engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576, context_window=1_048_576,
                              slot_bytes=lambda capacity: -(-capacity // 64) * page,
                              graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30,
                              draft_graph_measured_bytes=700 << 20, draft_graph_recapture_bytes=None)
@@ -782,7 +783,7 @@ def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
 
     page, per_token = 54_400, 850
-    engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
+    engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576, context_window=1_048_576,
                              slot_bytes=lambda capacity: -(-capacity // 64) * page,
                              graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30,
                              draft_graph_measured_bytes=700 << 20, draft_graph_recapture_bytes=None)
