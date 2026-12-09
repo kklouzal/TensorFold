@@ -1,6 +1,5 @@
 """Versioned startup placement for the DeepSeek-V4.1 routed expert banks."""
 
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -9,18 +8,14 @@ import stat
 
 def checkpoint_placement_identity(paths, config) -> str:
     """Identify this local checkpoint and configuration without reading its weight payload again."""
-    files = []
-    for path in paths:
-        path = Path(path).resolve(strict=True)
-        stat = path.stat()
-        files.append((str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    return placement_identity(files, config)
+    from tensorfold.cuda.kv_persist import checkpoint_stamp
+    return checkpoint_stamp(paths, config)
 
 
 def placement_identity(files, config) -> str:
     """Name the checkpoint from the supplied ordered local file identities and parsed configuration."""
-    payload = json.dumps([files, config], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return sha256(payload.encode()).hexdigest()
+    from tensorfold.cuda.kv_persist import files_stamp
+    return files_stamp(files, config)
 
 
 def read_placement(path: Path, *, checkpoint: str, layers: int, experts: int, etp: int) -> tuple:

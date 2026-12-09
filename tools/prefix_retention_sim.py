@@ -109,7 +109,7 @@ class Engine:
 
     def __init__(self, halflife, pin_ttl, host_bytes):
         from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW
-        from tensorfold.families.deepseek_v4.cuda.prefix import HostArena
+        from tensorfold.cuda.host_arena import HostArena
         self.context, self.prompt_rows, self.streams, self.keep_slots = CONTEXT, PROMPT_ROWS, STREAMS, KEEP_SLOTS
         self.prefix_value_halflife = halflife
         self.prefix_pin = (pin_ttl, None, 0.25)

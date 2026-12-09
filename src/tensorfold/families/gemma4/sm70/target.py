@@ -130,6 +130,12 @@ class Layout:
 # Full-attention KV formats (--kv-dtype): name -> native format (RotorQuant kernel codec, 0 = FP16) and bytes of one
 # 512-wide K or V row (codes, then one four-byte metadata word per 128 values; gemma4.cu kv_row_bytes).
 KV_FORMATS = {"fp16": 0, "rotorquant8-norm": 8, "rotorquant-iso64-norm4-h64": 11}
+# Version of the stored KV representation (cuda.kv_persist: a persisted host prefix image restores only under the
+# same value; the engine's identity, Gemma4SM70Engine._kv_identity, names it). Bump it whenever a change alters what
+# any stored byte means: the gemma4.cu full-attention codec rows (kv_row_bytes and their encoding), the ring snapshot
+# layout (ring_snapshot), a host extent's row order (engine._host_op), or how the DFlash drafter's context K/V are
+# computed. The source revision is deliberately not part of the identity, so deploys keep their images.
+KV_FORMAT = 1
 
 
 def kv_row_bytes(fmt: int, d: int) -> int:

@@ -227,7 +227,7 @@ def main() -> int:
     import tensorfold.cuda.server  # noqa: F401
     import tensorfold.families.deepseek_v4.cuda.engine  # noqa: F401
     import tensorfold.families.deepseek_v4.serving_v41  # noqa: F401
-    from tensorfold.families.deepseek_v4.cuda import kv_persist
+    from tensorfold.cuda import kv_persist
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
     from tensorfold.families.deepseek_v4.cuda.prefix import PrefixOwner
     from tensorfold.families.deepseek_v4.cuda.target import BLOCK

@@ -144,6 +144,24 @@ The tier is pinned whole at startup. On a host with proactive compaction off (th
 once just before each start (`sudo sysctl vm.compact_memory=1`): for DeepSeek V4.1's tier on the same host this cut
 the startup pin from 147 s to 28 s. Gemma's own pin time with and without it is not measured.
 
+`--kv-persist-dir DIR` (off by default; `--kv-persist-max-bytes BYTES` bounds the image per GPU, default the host
+tier's share) keeps the retained conversations across a graceful restart, as on DeepSeek V4.1 (same image format and
+code, `tensorfold.cuda.kv_persist`): at shutdown every kept chain is spilled into the host tier and each rank writes its
+tier blocks (full-attention rows, FP16 ring snapshots, DFlash drafter rows and snapshots, rank 0's exact-end logits,
+reply ends included) to DIR; the next startup restores them into the host tier before the first request, so a returning
+conversation resumes from host RAM instead of prefilling again. A restored point is a byte copy of the host-tier point,
+so it resumes exactly as it would have before the restart. The image restores only when the checkpoint and drafter
+files (path, inode, size, times) and configurations, `--drafter-bits`, `--kv-dtype`, `--prefill-rows`, `--context`, the
+KV writer format (`sm70/target.KV_FORMAT`) and the cache geometry match; otherwise every rank discards it and starts
+cold. DIR is created 0700 and must be owned by the server user; rank 0 holds `DIR/.lock` while it runs (one server
+per directory), and a rejected image is deleted, so use one directory per deployment, never DeepSeek V4.1's.
+The write takes time at shutdown: the launcher waits drain (45 s) + 15 s + 30 s + 1.25 x the image bound per GPU at
+100 MiB/s (DeepSeek V4.1's measured worst case) and logs it; with the default 64 GiB tier that is 192 s, so stop the
+container with `docker stop -t 203` (`deploy/v100/compose.gemma4.yaml` sets `stop_grace_period: 203s`; Docker's 10 s
+default would cut even the drain). Startup reads the image after the round calibration. Gemma's persist and restore
+times are not measured yet (estimate from DeepSeek V4.1's rate: about 25 s each for a full 8 GiB-per-GPU tier), and the
+restart has been tested on CPU only, not yet on the V100s.
+
 `--parallel N` (1-32; `auto` means 1) serves up to N requests together through the shared CUDA scheduler
 (`--parallel 8` is the tested setting: one request decodes as fast as with `--parallel 1`, and eight requests
 of up to 200,000 reply tokens fit the KV budget at the full 262,144-token context): prompts prefill in

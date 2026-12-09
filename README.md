@@ -73,6 +73,9 @@ For service tuning, see [configuration and flags](docs/fork-reference.md#configu
 [context sizing and RoPE](docs/fork-reference.md#context-rope-and-yarn),
 [KV formats](docs/fork-reference.md#kv-cache-formats), and
 [vision requirements](docs/vision.md).
+On eight V100s, DeepSeek-V4.1 and Gemma 4 keep retained conversation prefix KV across a graceful restart with
+`--kv-persist-dir DIR` (and `--kv-persist-max-bytes`; [flags](docs/fork-reference.md#configuration)). Gemma 4's
+restart is CPU-tested only; its V100 restart and timings are not validated yet.
 
 ## Measured performance and tested hardware
 

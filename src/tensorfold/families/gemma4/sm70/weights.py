@@ -82,6 +82,7 @@ class RankWeights:
     expert_count: int
     expert_width: int
     raw_config: dict
+    files: tuple = ()     # the checkpoint's safetensors files (the persisted KV image's checkpoint identity)
 
     def nbytes(self):
         total = self.embed.numel() * 2
@@ -206,4 +207,4 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda") ->
     shard = c.vocab // world
     torch.cuda.synchronize(dev)
     return RankWeights(c, rank, world, embed, embed[rank * shard:(rank + 1) * shard], norm, layers, d_width,
-                       first, count, ew, raw)
+                       first, count, ew, raw, tuple(files))
