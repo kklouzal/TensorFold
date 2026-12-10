@@ -59,6 +59,7 @@ class Gemma4Engine:
     _clip_sampled_verification_to_room = False
     _tap_features = True
     _dflash_graph = False
+    model_kv_dtype = "bf16"     # /stats model.kv_dtype: the target full-attention KV format
 
     def __init__(self, model_dir: Path, *, drafter: str = "", drafter_bits: int = 16,
                  depth: int | None = None, context: int | None = None,
@@ -67,7 +68,12 @@ class Gemma4Engine:
                  chat_template_file=None, chat_template_name=None,
                  prepare_global_prompt: bool = False, lossless_head: bool = False,
                  spark_global_gqa: bool = False, spark_sampled_q: bool = False, global_trig: bool = False,
-                 global_trig_prompt: bool = True, delta4_head: bool = False, delta4_reuse: int = 16, global_cache: str = "none", global_cache_prompt: bool = False, dflash_graph: bool = False, dflash_head_native_a8: bool = False, dflash_head_w4a16: bool = False, clip_sampled_verification: bool = False, prefix_cache_bytes: int | None = None) -> None:
+                 global_trig_prompt: bool = True, delta4_head: bool = False, delta4_reuse: int = 16, global_cache: str = "none", global_cache_prompt: bool = False, dflash_graph: bool = False, dflash_head_native_a8: bool = False, dflash_head_w4a16: bool = False, clip_sampled_verification: bool = False, prefix_cache_bytes: int | None = None,
+                 kv_dtype: str = "bf16") -> None:
+        from .capacity import check_rotor_options
+        from .state import full_format
+        rotor = full_format(kv_dtype) is not None
+        check_rotor_options(kv_dtype, global_cache=global_cache, global_trig=global_trig)
         if prefix_cache_bytes is not None and (type(prefix_cache_bytes) is not int or not 0 <= prefix_cache_bytes <= sys.maxsize):
             raise ValueError('prefix_cache_bytes must be a nonnegative native integer or None')
         if prefix_cache_bytes:
@@ -150,6 +156,9 @@ class Gemma4Engine:
             # Resolve once during preparation; omitted policy preserves subclass defaults.
             self._clip_sampled_verification_to_room = True
         self._head_kind = kind
+        if rotor and (kind == 'sparkulator' or method != 'compressed-tensors'):
+            raise ValueError(f'--kv-dtype {kv_dtype} serves the compressed-tensors NVFP4 target with DFlash or '
+                             'no companion (Sparkulator reads BF16 full-attention rows)')
         if spark_sampled_q and (kind != 'sparkulator' or method != 'modelopt'):
             raise ValueError('Spark sampled q requires the actual Sparkulator/ModelOpt pair')
         if spark_global_gqa and (kind != 'sparkulator' or method != 'modelopt'):
@@ -200,7 +209,8 @@ class Gemma4Engine:
                                    **({"spark_sampled_q": True} if spark_sampled_q else {}),
                                    **({'dflash_graph': True} if dflash_graph else {}),
                                    **({'dflash_head_native_a8': True} if dflash_head_native_a8 else {}),
-                                   **({'dflash_head_w4a16': True} if dflash_head_w4a16 else {}))
+                                   **({'dflash_head_w4a16': True} if dflash_head_w4a16 else {}),
+                                   **({'kv_dtype': kv_dtype} if rotor else {}))
         self.context_window = self.capacity_plan["context_window"]
         self.max_rows = min(self.max_rows, self.context_window)
         text = raw.get("text_config") or raw
@@ -236,7 +246,9 @@ class Gemma4Engine:
                 **({"prepare_global_prompt": True} if prepare_global_prompt else {}),
                 **({"global_trig": True, "global_trig_prompt": global_trig_prompt} if global_trig else {}),
                 **({"global_cache": global_cache, "global_cache_prompt": global_cache_prompt}
-                   if global_cache != "none" else {}))
+                   if global_cache != "none" else {}),
+                **({"kv_dtype": kv_dtype} if rotor else {}))
+            self.model_kv_dtype = kv_dtype
             self.head = None
             self.vision = None
             longest = 0

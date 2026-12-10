@@ -153,10 +153,11 @@ def check_cuda_prefix_cache_metadata(config, *, flag="--prefix-cache-bytes"):
 
 CUDA_TP8 = True   # --tp 8: the eight-V100 TP8/ETP4 provider (families/gemma4/sm70)
 KV_PERSIST_TP8 = True   # --tp 8: --kv-persist-dir writes and restores the host prefix tier (cuda.kv_persist)
-# --kv-dtype: bf16 is the default (FP16 caches on SM70); the RotorQuant formats quantize the --tp 8 provider's
-# target full-attention caches only (sliding rings, snapshots and the drafter stay FP16; sm70/target.KV_FORMATS);
-# every other Gemma 4 CUDA route refuses kv_dtype.
-CUDA_KV_DTYPES = ("bf16", "rotorquant8-norm", "rotorquant-iso64-norm4-h64")
+# --kv-dtype: bf16 is the default (FP16 caches on SM70). The RotorQuant formats quantize the target's full-attention
+# caches only (sliding rings and the drafter keep their formats): --tp 8 serves rotorquant8-norm and
+# rotorquant-iso64-norm4-h64 (sm70/target.KV_FORMATS), the single-GPU CT NVFP4 MoE serves rotorquant8-norm and
+# rotorquant-iso64-norm4 (cuda/state.FULL_KV_FORMATS); the dense E2B route refuses kv_dtype.
+CUDA_KV_DTYPES = ("bf16", "rotorquant8-norm", "rotorquant-iso64-norm4", "rotorquant-iso64-norm4-h64")
 SM70_OPTIONS = {"context_explicit", "parallel", "draft_rows", "drafter_bits", "eos_token_ids", "chat_template_file",
                 "chat_template_name", "vision", "kv_dtype", "expert_tensor_parallel_size", "graphs", "prefix_host_bytes",
                 "prefix_value_halflife", "prefix_pin_ttl", "prefix_pin_slots", "prefix_pin_fraction",
@@ -173,8 +174,9 @@ def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, co
     from .sm70.target import KV_FORMATS
     kv_format = options.pop("kv_dtype", "fp16")       # absent: the --kv-dtype bf16 default
     if kv_format not in KV_FORMATS:
-        raise ValueError("Gemma4 --tp 8 keeps FP16 KV (SM70 has no BF16 tensor cores) unless --kv-dtype selects a "
-                         "quantized full-attention cache: " + " or ".join(k for k in KV_FORMATS if k != "fp16"))
+        raise ValueError(f"Gemma4 --tp 8 does not serve --kv-dtype {kv_format}: it keeps FP16 KV (SM70 has no BF16 "
+                         "tensor cores) unless --kv-dtype selects a quantized full-attention cache: "
+                         + " or ".join(k for k in KV_FORMATS if k != "fp16"))
     if options.get("expert_tensor_parallel_size", 4) != 4:
         raise ValueError("Gemma4 --tp 8 uses ETP4 x EP2 experts (--expert-tensor-parallel-size 4)")
     from tensorfold.families import quant_method, read_config
@@ -206,7 +208,8 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         raise ValueError("Gemma4 CUDA currently runs on one GPU; use --tp 1 --rank 0")
     allowed = {"context_explicit", "parallel", "draft_rows", "drafter_bits", "vision", "vision_urls",
                "vision_offload", "eos_token_ids", "chat_template_file", "chat_template_name", "lossless_head",
-               "spark_global_gqa", "spark_sampled_q", "delta4_head", "prepare_global_prompt", "dflash_head_w4a16", "clip_sampled_verification", "prefix_cache_bytes"}
+               "spark_global_gqa", "spark_sampled_q", "delta4_head", "prepare_global_prompt", "dflash_head_w4a16", "clip_sampled_verification", "prefix_cache_bytes",
+               "kv_dtype"}
     unsupported = sorted(set(options) - allowed)
     if unsupported:
         raise ValueError("Gemma4 CUDA does not implement: " + ", ".join(unsupported))
@@ -215,6 +218,11 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         raise ValueError("prefix_cache_bytes must be a nonnegative native byte count")
     if options.get("vision_offload"):
         raise ValueError("Gemma4's vision tower stays resident; drop --vision-offload")
+    kv_dtype = options.get("kv_dtype", "bf16")
+    from .cuda.state import FULL_KV_FORMATS
+    if kv_dtype not in FULL_KV_FORMATS:
+        raise ValueError(f"Gemma4 on one GPU serves --kv-dtype {' or '.join(FULL_KV_FORMATS)}, not {kv_dtype} "
+                         "(rotorquant-iso64-norm4-h64 is the --tp 8 V100 format)")
     clip_sampled_verification = options.get('clip_sampled_verification', False)
     if type(clip_sampled_verification) is not bool:
         raise ValueError('clip_sampled_verification must be a bool')
@@ -261,7 +269,11 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         if value:
             check_cuda_modelopt_moe_metadata(raw, flag="--" + option.replace("_", "-"))
             head_options[option] = True
+    if kv_dtype != "bf16":
+        head_options["kv_dtype"] = kv_dtype
     if is_dense_gemma(raw):
+        if kv_dtype != "bf16":
+            raise ValueError(f"--kv-dtype {kv_dtype} quantizes the Gemma 4 MoE target; dense E2B keeps BF16 KV")
         from .cuda.e2b_engine import E2BEngine
         rows = options.get("draft_rows")
         return E2BEngine(Path(model_dir), drafter=drafter, no_drafts=no_drafts,

@@ -73,6 +73,9 @@ For service tuning, see [configuration and flags](docs/fork-reference.md#configu
 [context sizing and RoPE](docs/fork-reference.md#context-rope-and-yarn),
 [KV formats](docs/fork-reference.md#kv-cache-formats), and
 [vision requirements](docs/vision.md).
+Gemma 4 26B-A4B (CT NVFP4) on one GPU accepts `--kv-dtype rotorquant8-norm` or `rotorquant-iso64-norm4` for its
+full-attention KV (Q8 64%, Q4 33% of BF16's bytes; [Gemma recipe](docs/recipes/gemma-4.md#original-aeon-nvfp4-on-cuda));
+CPU-tested and compile-checked only, GB10 quality and performance qualification pending.
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`; [flags](docs/fork-reference.md#configuration)). Gemma 4's restart ran on the V100s

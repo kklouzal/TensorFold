@@ -399,6 +399,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                            "fp32 scale per 128 values (all quantized formats change output; Flash Next CUDA). "
                            "Gemma 4 on eight V100s (--tp 8): bf16 (FP16 caches), rotorquant8-norm or "
                            "rotorquant-iso64-norm4-h64 for its target full-attention caches; its sliding rings stay FP16. "
+                           "Gemma 4 26B-A4B CT NVFP4 on one GPU: bf16, rotorquant8-norm or rotorquant-iso64-norm4 for "
+                           "its target full-attention caches (sliding rings and the DFlash companion stay BF16). "
                            "DeepSeek-V4.1 on eight V100s supports fp8-window+fp4-compressed (the native format, "
                            "also selected by bf16) and rotorquant-iso64-norm4-h64. "
                            "GGUF/SM70 supports fp16, int8, rotorquant-signed128-4, rotorquant-signed64-norm4, "
