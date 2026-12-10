@@ -59,6 +59,8 @@ class Gemma4Engine:
     _clip_sampled_verification_to_room = False
     _tap_features = True
     _dflash_graph = False
+    model_kv_dtype = "bf16"     # /stats model.kv_dtype: the target full-attention KV format
+    supports_teacher_forcing = True   # /v1/tensorfold/score (tools/quality_eval: the lane's perplexity gate)
 
     def __init__(self, model_dir: Path, *, drafter: str = "", drafter_bits: int = 16,
                  depth: int | None = None, context: int | None = None,
@@ -67,7 +69,12 @@ class Gemma4Engine:
                  chat_template_file=None, chat_template_name=None,
                  prepare_global_prompt: bool = False, lossless_head: bool = False,
                  spark_global_gqa: bool = False, spark_sampled_q: bool = False, global_trig: bool = False,
-                 global_trig_prompt: bool = True, delta4_head: bool = False, delta4_reuse: int = 16, global_cache: str = "none", global_cache_prompt: bool = False, dflash_graph: bool = False, dflash_head_native_a8: bool = False, dflash_head_w4a16: bool = False, clip_sampled_verification: bool = False, prefix_cache_bytes: int | None = None) -> None:
+                 global_trig_prompt: bool = True, delta4_head: bool = False, delta4_reuse: int = 16, global_cache: str = "none", global_cache_prompt: bool = False, dflash_graph: bool = False, dflash_head_native_a8: bool = False, dflash_head_w4a16: bool = False, clip_sampled_verification: bool = False, prefix_cache_bytes: int | None = None,
+                 kv_dtype: str = "bf16") -> None:
+        from .capacity import check_rotor_options
+        from .state import full_format
+        rotor = full_format(kv_dtype) is not None
+        check_rotor_options(kv_dtype, global_cache=global_cache, global_trig=global_trig)
         if prefix_cache_bytes is not None and (type(prefix_cache_bytes) is not int or not 0 <= prefix_cache_bytes <= sys.maxsize):
             raise ValueError('prefix_cache_bytes must be a nonnegative native integer or None')
         if prefix_cache_bytes:
@@ -150,6 +157,9 @@ class Gemma4Engine:
             # Resolve once during preparation; omitted policy preserves subclass defaults.
             self._clip_sampled_verification_to_room = True
         self._head_kind = kind
+        if rotor and (kind == 'sparkulator' or method != 'compressed-tensors'):
+            raise ValueError(f'--kv-dtype {kv_dtype} serves the compressed-tensors NVFP4 target with DFlash or '
+                             'no companion (Sparkulator reads BF16 full-attention rows)')
         if spark_sampled_q and (kind != 'sparkulator' or method != 'modelopt'):
             raise ValueError('Spark sampled q requires the actual Sparkulator/ModelOpt pair')
         if spark_global_gqa and (kind != 'sparkulator' or method != 'modelopt'):
@@ -200,7 +210,8 @@ class Gemma4Engine:
                                    **({"spark_sampled_q": True} if spark_sampled_q else {}),
                                    **({'dflash_graph': True} if dflash_graph else {}),
                                    **({'dflash_head_native_a8': True} if dflash_head_native_a8 else {}),
-                                   **({'dflash_head_w4a16': True} if dflash_head_w4a16 else {}))
+                                   **({'dflash_head_w4a16': True} if dflash_head_w4a16 else {}),
+                                   **({'kv_dtype': kv_dtype} if rotor else {}))
         self.context_window = self.capacity_plan["context_window"]
         self.max_rows = min(self.max_rows, self.context_window)
         text = raw.get("text_config") or raw
@@ -236,7 +247,9 @@ class Gemma4Engine:
                 **({"prepare_global_prompt": True} if prepare_global_prompt else {}),
                 **({"global_trig": True, "global_trig_prompt": global_trig_prompt} if global_trig else {}),
                 **({"global_cache": global_cache, "global_cache_prompt": global_cache_prompt}
-                   if global_cache != "none" else {}))
+                   if global_cache != "none" else {}),
+                **({"kv_dtype": kv_dtype} if rotor else {}))
+            self.model_kv_dtype = kv_dtype
             self.head = None
             self.vision = None
             longest = 0
@@ -514,7 +527,8 @@ class Gemma4Engine:
             if self._prefix_archive is not None:
                 self._prefix_archive.clear()
 
-    def _prefill(self, prompt, vision, progress, started, *, cache_prompt=True, _need_logits=True, _input_checkpoint=False):
+    def _prefill(self, prompt, vision, progress, started, *, cache_prompt=True, _need_logits=True, _input_checkpoint=False,
+                 _score=None):
         import torch
         archive = self._prefix_archive
         use_cache = (cache_prompt and archive is not None and archive.metadata_failure is None
@@ -557,6 +571,8 @@ class Gemma4Engine:
                                          trusted_tokens=True, prompt=True)
             if self.head is not None:
                 self._append_head(self._draft, result, ids, prompt=True)
+            if _score is not None:
+                self._score_prompt(_score, prompt, start, end, result.hidden)
             if use_cache:
                 archive.capture(prompt, start, end, result.hidden, vision,
                                 checkpoint_input=_input_checkpoint and end == len(prompt))
@@ -570,6 +586,23 @@ class Gemma4Engine:
         if _need_logits and logits is None:
             raise RuntimeError('Gemma4 prefill produced no next-token logits')
         return state, logits, cached
+
+    def _score_prompt(self, sink, prompt, start, end, hidden):
+        """Teacher forcing: the chunk's row p - 1 scores prompt[p] for every p in (start, end) below len(prompt),
+        from the forward's final hidden rows, projected max_rows at a time (the decode logits' admitted workspace)."""
+        import torch
+        for first in range(start, min(end, len(prompt) - 1), self.max_rows):
+            last = min(end, len(prompt) - 1, first + self.max_rows)
+            lp = torch.log_softmax(self.target.project_logits(hidden[first - start:last - start]).float(), -1)
+            targets = torch.tensor(prompt[first + 1:last + 1], device=lp.device)
+            values = lp.gather(1, targets[:, None])[:, 0].tolist()
+            if sink.top:
+                top_values, top_ids = torch.topk(lp, sink.top)
+                top_values, top_ids = top_values.tolist(), top_ids.tolist()
+            else:
+                top_values = top_ids = [[] for _ in values]
+            positions = list(range(first + 1, last + 1))
+            sink.add_prompt(positions, prompt[first + 1:last + 1], values, top_ids, top_values)
 
     def _publication_record(self, mode, status, requested):
         return {'schema': 'tensorfold.gemma-canonical-publication-v1', 'mode': mode,
@@ -669,9 +702,27 @@ class Gemma4Engine:
                  on_tokens: Callable[[list[int]], bool | None], draft: bool = True,
                  stop_eos: bool = True, *, vision=None, constraint=None,
                  background: bool = False, progress=None, penalties=None, cache_prompt: bool = True,
-                 _cache_publication=None) -> dict[str, Any]:
+                 _cache_publication=None, probabilities=None) -> dict[str, Any]:
         if type(cache_prompt) is not bool:
             raise ValueError("cache_prompt must be a bool")
+        # Teacher forcing (engine.probabilities.TeacherForcing): the reply is the sink's forced tokens, every computed
+        # prompt row and reply row is scored. Without ``reuse`` the prompt is computed cold, unpublished.
+        forced = getattr(probabilities, "forced", None)
+        scorer = None
+        if probabilities is not None:
+            from types import SimpleNamespace
+
+            from tensorfold.cuda.tp_rows import score_token
+            # Positive temperature would take the sampled-verification path, which never reads ``forced``.
+            if (forced is None or constraint is not None or (penalties is not None and penalties.active)
+                    or (sampling is not None and sampling.temperature > 0)):
+                raise ValueError("Gemma4 scores only greedy teacher-forced replies without grammar or penalties")
+            if not getattr(probabilities, "reuse", False):
+                cache_prompt = False
+            holder = SimpleNamespace(probabilities=probabilities)
+
+            def scorer(logits, position, token, origin):
+                score_token(holder, logits, position, token, origin)
         if _cache_publication is not None:
             self._check_publication_intent(_cache_publication)
         import torch
@@ -697,7 +748,8 @@ class Gemma4Engine:
             with self._lane() as stream, torch.cuda.stream(stream), torch.inference_mode():
                 started = time.perf_counter()
                 state, logits, cached = self._prefill(prompt, vision, progress, started, _input_checkpoint=True,
-                                                      **({"cache_prompt": False} if not cache_prompt else {}))
+                                                      **({"cache_prompt": False} if not cache_prompt else {}),
+                                                      **({"_score": probabilities} if scorer is not None else {}))
                 # Grammar masking is in place; immutable prefix logits are never
                 # handed to it, including an exact full-prompt cache hit.
                 logits = logits.clone() if constraint is not None else logits
@@ -705,7 +757,9 @@ class Gemma4Engine:
                     constraint.mask(logits)
                 if history is not None:              # never in place on the immutable prefix entry's logits
                     logits = history.apply(logits, copy=constraint is None)
-                first = sample_rows(logits, [len(prompt)], sampling)[0]
+                first = forced[0] if scorer is not None else sample_rows(logits, [len(prompt)], sampling)[0]
+                if scorer is not None:
+                    scorer(logits, len(prompt) - 1, first, "prompt-end")
                 if constraint is not None:
                     constraint.advance([first])
                 if history is not None:
@@ -775,8 +829,12 @@ class Gemma4Engine:
                         del probabilities
                         packet = None
                     else:
-                        sampled = sample_rows(logits, list(range(position + 1, position + len(inputs) + 1)), sampling)
+                        sampled = (forced[len(out):len(out) + len(inputs)] if scorer is not None else
+                                   sample_rows(logits, list(range(position + 1, position + len(inputs) + 1)), sampling))
                         chosen = _accepted(sampled, inputs, room, eos)
+                        if scorer is not None:
+                            for row, token in enumerate(chosen):
+                                scorer(logits[row:row + 1], position + row, token, (row, len(inputs)))
                     if history is not None:
                         history.extend(chosen)
                     state.rollback(position + len(chosen))

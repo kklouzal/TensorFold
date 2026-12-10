@@ -14,6 +14,19 @@ GRAPH_SPAN = 16      # graphs.Graphs' smallest full-attention grid (chunks); lar
 DFLASH_FULL_CHUNK = 1024
 
 
+# rotor_attention.Rotor's device tables, eight-bit formats only (four-bit centroids are compile-time constants):
+# FP32 CENTROIDS_8 and LIFTING_8.
+ROTOR_TABLE_BYTES = (256 + 255) * 4
+
+
+def check_rotor_options(kv_dtype, *, global_cache="none", global_trig=False):
+    """RotorQuant full attention replaces the BF16 raw rows that derived caches and trig tables rebuild from."""
+    from .state import full_format
+    if full_format(kv_dtype) is not None and (global_cache != "none" or global_trig):
+        raise ValueError(f"--kv-dtype {kv_dtype} stores RotorQuant codes; derived global caches and global trig "
+                         "tables need BF16 raw rows")
+
+
 def check_dflash_graph(enabled, bits, rows, kind):
     if type(enabled) is not bool:
         raise ValueError('dflash_graph must be a bool')
@@ -194,7 +207,7 @@ def archive_retention_charge(model_dir, drafter_dir=None):
 
 
 def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=False,
-          max_rows=16, streams=1, keep=1, drafter_bits=16, prepare_global_prompt=False, lossless_head=False, spark_global_gqa=False, spark_sampled_q=False, global_trig=False, delta4_head=False, global_cache="none", global_cache_prompt=False, dflash_graph=False, dflash_head_native_a8=False, dflash_head_w4a16=False, prefix_cache_bytes=None):
+          max_rows=16, streams=1, keep=1, drafter_bits=16, prepare_global_prompt=False, lossless_head=False, spark_global_gqa=False, spark_sampled_q=False, global_trig=False, delta4_head=False, global_cache="none", global_cache_prompt=False, dflash_graph=False, dflash_head_native_a8=False, dflash_head_w4a16=False, prefix_cache_bytes=None, kv_dtype="bf16"):
     if prefix_cache_bytes is not None and (type(prefix_cache_bytes) is not int or not 0 <= prefix_cache_bytes <= sys.maxsize):
         raise ValueError("prefix_cache_bytes must be native nonnegative bytes within the host size range")
     if prefix_cache_bytes is not None and prefix_cache_bytes > 0:
@@ -210,11 +223,13 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
 
     from .state import (
         GLOBAL_CHUNK,
+        ROTOR_PREPARED,
         SEQUENTIAL_ROWS,
         capacity_bytes,
         check_global_cache,
         companion_rings,
         derived_capacity_bytes,
+        full_format,
         sliding_slots,
         widest_forward,
     )
@@ -222,6 +237,8 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
 
     check_global_cache(global_cache, prompt=global_cache_prompt,
                        prepared_prompt=prepare_global_prompt, trig=global_trig)
+    rotor = full_format(kv_dtype)
+    check_rotor_options(kv_dtype, global_cache=global_cache, global_trig=global_trig)
     check_dflash_graph(dflash_graph, drafter_bits, max_rows, 'dflash' if drafter_dir is not None else None)
     check_dflash_head_a8(dflash_head_native_a8, drafter_bits, max_rows,
                          'dflash' if drafter_dir is not None else None, dflash_graph)
@@ -265,6 +282,9 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
         raise ValueError("lossless_head is a ModelOpt-only investigation candidate")
     if prepare_global_prompt and not (native or modelopt):
         raise ValueError("prepared prompt KV requires CT or ModelOpt arithmetic")
+    if rotor is not None and not native:
+        raise ValueError(f"--kv-dtype {kv_dtype} serves the compressed-tensors NVFP4 checkpoint only "
+                         "(other numerics are not qualified)")
     if native:
         from .nvfp4_weights import CT_PARTS, ct_tensor_contract, validate_headers
         cfg = validate_headers(raw, entries, vision=vision)
@@ -366,6 +386,8 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
         raise ValueError('Spark global GQA requires the actual Sparkulator/ModelOpt pair')
     if spark_global_gqa and (type(context) is not int or not 0 < context <= 131072):
         raise ValueError('Spark global GQA requires an explicit context up to 131072')
+    if kind == "sparkulator" and rotor is not None:
+        raise ValueError("Sparkulator reads BF16 target full-attention rows; use --kv-dtype bf16")
     if kind == "sparkulator":
         from ..sparkulator_metadata import checked_headers
         spark, _ = checked_headers(Path(drafter_dir))
@@ -491,7 +513,7 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
         return scratch
 
     def state_bytes(slots):
-        target = capacity_bytes(cfg,min(slots,cfg.max_position),rows)
+        target = capacity_bytes(cfg,min(slots,cfg.max_position),rows,kv_dtype)
         companion = 0
         if draft is not None:
             companion = sum(companion_rings(draft.layer_types,draft.sliding_window,max_rows,rows,
@@ -506,11 +528,13 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
         # separate and replaces, rather than adds to, the legacy snapshots.
         archive = keep*(live+spark_snapshot) if prefix_cache_bytes is None else prefix_cache_bytes
         retained = streams*(live+spark_live)+archive
-        prepared = (slots * cfg.global_kv_heads * cfg.global_head_dim * 4
+        # Prepared prompt scratch: BF16 K and V rows, or one rotated-basis BF16 row of the RotorQuant groups.
+        prepared = (slots * cfg.global_kv_heads * (cfg.global_head_dim * 4 if rotor is None else ROTOR_PREPARED * 2)
                     if prepare_global_prompt else 0)
+        tables = ROTOR_TABLE_BYTES if rotor is not None and rotor.bits == 8 else 0
         trig = slots * ROTATED * 8 if global_trig else 0
         derived = streams * derived_capacity_bytes(cfg,min(slots,cfg.max_position),global_cache)
-        return retained+streams*workspace(slots)+prepared+trig+derived
+        return retained+streams*workspace(slots)+prepared+trig+derived+tables
 
     if bounds is None and spark is None:
         host_staging = max(host_staging, staging) if delta4_head else staging
@@ -538,6 +562,8 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
     result['prefix_cache_default_bytes'] = keep*(live+spark_snapshot)
     result['prefix_cache_bytes'] = result['prefix_cache_default_bytes'] if prefix_cache_bytes is None else prefix_cache_bytes
     result['logit_bias_workspace'] = bias
+    if rotor is not None:
+        result['kv_dtype'] = kv_dtype
     if head_w4_work is not None:
         result['dflash_head_w4a16'] = {'memory': head_w4_work, 'owning_logits_dtype': 'float32',
                                     'source': 'original-owned-CPU-BF16', 'unqualified_prototype': True}

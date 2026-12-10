@@ -794,3 +794,46 @@ def test_positive_archive_credit_must_fund_core_index_before_runtime(tmp_path, m
     monkeypatch.setattr(torch.cuda, 'set_device', lambda *_: pytest.fail('late cache-credit refusal'))
     with pytest.raises(ValueError, match='empty index metadata'):
         Gemma4Engine(tmp_path, prefix_cache_bytes=1)
+
+
+@pytest.mark.parametrize("with_head", [False, True])
+def test_teacher_forcing_scores_every_prompt_and_forced_row_with_or_without_drafts(monkeypatch, with_head):
+    """/v1/tensorfold/score on one GPU: the forced reply is emitted, prompt row p - 1 scores prompt[p], reply row
+    scores its forced token (drafted or serial, the same values), and a non-reuse request computes its prompt cold."""
+    torch = pytest.importorskip("torch")
+    from tensorfold.engine.exact_sampling import Sampling
+    from tensorfold.engine.probabilities import TeacherForcing
+
+    engine = _engine(monkeypatch, with_head=with_head)
+    prompt, forced = [3, 1, 4, 1, 5, 9, 2, 6], [5, 3, 5, 8, 9, 7, 9, 3, 2, 3, 8, 4]
+    target = engine.target
+
+    def expected(prefix, token):
+        hidden = torch.tensor([[0, sum(prefix)]], dtype=torch.bfloat16)
+        return float(torch.log_softmax(target.project_logits(hidden).float(), -1)[0, token])
+
+    engine.generate(prompt, 2, None, lambda tokens: None, stop_eos=False)   # a cached prompt a cold score ignores
+    rows = []
+    for draft in (False, True):
+        sink = TeacherForcing(2, prompt, forced)
+        emitted = []
+        result = engine.generate(prompt, len(forced), Sampling(seed=0, temperature=0.0), emitted.extend,
+                                 draft=draft, stop_eos=False, probabilities=sink)
+        assert emitted == forced and result["cached"] == 0
+        assert sorted(sink.prompt_rows) == list(range(1, len(prompt)))
+        for pos, row in sink.prompt_rows.items():
+            assert row["id"] == prompt[pos] and row["logprob"] == pytest.approx(expected(prompt[:pos], prompt[pos]))
+            assert len(row["top"]) == 2
+        sequence = prompt + forced
+        assert sorted(sink.rows) == list(range(len(prompt), len(sequence)))
+        for pos, row in sink.rows.items():
+            assert row["id"] == sequence[pos] and row["logprob"] == pytest.approx(expected(sequence[:pos], sequence[pos]))
+        assert sink.where[len(prompt)] == "prompt-end"
+        rows.append((sink.rows, sink.prompt_rows))
+    assert rows[0] == rows[1]
+    assert type(engine).supports_teacher_forcing is True
+    with pytest.raises(ValueError, match="teacher-forced"):
+        engine.generate(prompt, 2, None, lambda tokens: None, probabilities=SimpleNamespace(top=0))
+    with pytest.raises(ValueError, match="greedy teacher-forced"):
+        engine.generate(prompt, len(forced), Sampling(seed=0, temperature=0.7), lambda tokens: None,
+                        probabilities=TeacherForcing(0, prompt, forced))

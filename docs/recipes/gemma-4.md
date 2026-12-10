@@ -56,6 +56,28 @@ tensorfold serve /models/gemma4-nvfp4 --backend cuda --precision checkpoint \
 
 The checkpoint ships Google's launch template, which renders OpenAI tool results as a `<|turn>tool` turn and drops the thought of tool-call turns. `--chat-template` selects Google's current template (`google/gemma-4-26B-A4B-it@4d7ae498`, SHA256 `ae53464b…`). It renders tool results in the trained `<|tool_response>` format and keeps current-turn `reasoning_content` in tool-call turns. [Provenance and prompt differences](../gemma4-cuda-validation.md#chat-template-googles-current-template) list what changes. The server renders this template and its four Harness derivatives in time linear in the message count: for these exact files the two forward scans stop at their first match (identical text, `tests/test_gemma4_chat_template_linear.py`); a 661-message tool session renders in 0.12 s instead of 0.93 s (CPU). For Harness, retain the standard compatibility container entrypoint described above. This template accepts the thinking switch. This profile enables thinking by default with no server-side thinking-token limit (`--thinking-budget 0`). Harness controls thinking and budgets per request; `chat_template_kwargs.enable_thinking=false` disables it for an individual request. EOS and sampling defaults come from its generation metadata. Gemma has no Flash Next n-gram tables to offload. The initial native path uses fixed row-independent FP4 K reductions, the publisher's BF16 router input order with FP32 logits/softmax, single-cast learned RMS norms, BF16 GeGLU activation/product boundaries, and ascending-expert BF16 weighted accumulation. Serial/DFlash equality is scoped to this TensorFold arithmetic; cross-engine bit identity is not claimed.
 
+`--kv-dtype` selects this target's full-attention KV format (its five K=V layers): `bf16` (the default) stores each
+position's raw key row and FP32 reciprocal RMS (1,028 B per KV head); `rotorquant8-norm` (RotorQuant Q8, 660 B) and
+`rotorquant-iso64-norm4` (Q4, 340 B) store five 128-value RotorQuant groups per head: the unit-RMS value row in four
+groups plus the RoPE'd rotary key columns, each packed Lloyd-Max codes with one FP32 scale (the Flash Next codecs).
+At the native 262,144-token context the live full-attention KV is 2.51 GiB (BF16), 1.61 GiB (Q8) or 0.83 GiB (Q4),
+and the default prefix archive (three copies of the live state) shrinks by three times that saving;
+`--prepare-global-prompt` scratch is 0.625 GiB instead of 1.0 GiB. Sliding-window rings and the DFlash companion
+stay BF16. Decode and DFlash verification read the codes inside the attention kernel; prompt chunks with
+`--prepare-global-prompt` decode the prefix once per layer into the scratch (the same decoded bits). The kernels are
+built so every forward split, rollback, prefix-archive restore and graph replay keeps one arithmetic, as with BF16;
+the GPU tests asserting this (`tests/cuda/test_gemma_rotorquant_attention.py`, 131 with the BF16 regression set) pass
+on GB10 (Triton 3.9.0; the prepared path reads its scratch as bytes so both paths get one MMA operand layout). Quantized formats
+change output: the stored keys and values carry the codec's error, and queries fold the learned key-norm weight
+before one BF16 rounding ([kernel contract](../../src/tensorfold/families/gemma4/cuda/rotor_attention.py)).
+Only this compressed-tensors NVFP4 checkpoint accepts RotorQuant here; it is refused with Sparkulator
+(`--spark-*`), ModelOpt or MLX-affine checkpoints, the dense E2B route and `rotorquant-iso64-norm4-h64` (the
+`--tp 8` V100 format). GB10 production runs Q8 since 2026-12-10 (image of f6a55496, production flags, a one-session
+prefix cache `--prefix-cache-bytes 3257925632`): startup estimate 27.49 GiB against BF16's 37.53 GiB with the default
+three-copy archive (cap 40 -> 30 GiB); single-request greedy decode BF16 -> Q8 (one run each): no context 78.5 -> 76.5
+tok/s, 5K tokens 67.8 -> 64.8, 42K 55.7 -> 57.3-58.7, 169K 32.2 -> 37.3; cold 169K prefill 168.5 -> 123.6 s. Model
+quality against BF16 (teacher-forced corpus-v2) and long-context recall are pending; Q4 is unmeasured on GPU.
+
 The GB10 [Compose profile](../../deploy/gb10/compose.gemma4.yaml) preserves the Harness entrypoint, LAN port 8888, model ID `gemma4-26b`, resident vision and BF16 KV without Docker RAM/CPU quotas. Its current defaults are a 16 GiB host reserve, ten compilation/OMP/MKL workers, cpuset `5-9,15-19`, prepared FP8 DFlash, five verification rows, one request lane and the native 262,144-token context. The bits8 selection is scoped to this native CT export's BF16 tied target head. These resource and context settings have explicit `TENSORFOLD_*` parameters in [gemma4.env.example](../../deploy/gb10/gemma4.env.example); set them for the actual host and retain the selected region's limits. The profile mounts the shipped Google template from its own directory read-only and passes it with `--chat-template`; keep the template beside a copied compose file. Copy the environment example to a host-owned file and set the qualified immutable image, complete pinned model/drafter directories, cache and GPU UUID:
 
 ```sh

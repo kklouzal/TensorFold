@@ -9,8 +9,10 @@ from tensorfold.families.gemma4.cuda.nvfp4_weights import CT_PREFIX, ct_tensor_c
 from tensorfold.families.gemma4.cuda.weights import Config
 
 
-def fixture():
+def fixture(**text):
+    """The tiny CT NVFP4 checkpoint; ``text`` overrides text_config fields before the headers are derived."""
     raw = tiny_config()
+    raw["text_config"].update(text)
     del raw["quantization"]
     raw["quantization_config"] = {
         "quant_method": "compressed-tensors", "format": "nvfp4-pack-quantized", "kv_cache_scheme": None,

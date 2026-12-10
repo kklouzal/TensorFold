@@ -5,6 +5,14 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4 on one GPU can store its full-attention KV as RotorQuant Q8 or Q4.** `--kv-dtype rotorquant8-norm` or
+  `rotorquant-iso64-norm4` stores the CT NVFP4 26B-A4B target's five shared K=V layers as five RotorQuant groups per
+  head and position (660 or 340 bytes against BF16's 1,028): the live full-attention KV at 262,144 tokens is 1.61 or
+  0.83 GiB instead of 2.51 GiB, and the default prefix archive (three copies) shrinks with it. Decode and DFlash
+  verification read the codes inside the attention kernel; prompts may decode them once per layer with
+  `--prepare-global-prompt`. Output changes with these formats; BF16 stays the default and unchanged. CPU-tested
+  (format accounting, archive copies, a float64 reference of the layout) and compiled for sm_121 without a GPU
+  (Triton 3.9.0). GB10 (2026-12-10, image of f6a55496, production flags, `--prefix-cache-bytes 3257925632` = one full-context session): GPU tests 131 passed (bit identity across splits, launches, prepared prompts, rollback, graph replay; BF16 regression set unchanged); startup estimate 27.49 GiB (BF16 with the default three-copy archive: 37.53 GiB), so the deployment cap went from 40 to 30 GiB; single-request greedy decode, one run each, BF16 -> Q8: no context 78.5 -> 76.5 tok/s, 5K tokens 67.8 -> 64.8, 42K 55.7 -> 57.3-58.7, 169K 32.2 -> 37.3; cold 169K prefill 168.5 -> 123.6 s. The teacher-forced quality gate against BF16 (tools/quality_eval corpus-v2) and long-context recall are pending. Refused with Sparkulator, ModelOpt/MLX checkpoints and dense E2B.
 - **GB10 Harness bridge reports the pinned Gemma 4 template fingerprint again.** Since the linear-scan rendering
   of the GB10 Gemma templates (render-equivalent `{% break %}` stops keyed by the template's SHA-256), the bridge
   compared the active compilation with the unrewritten file, found them different and withheld

@@ -232,6 +232,7 @@ class E2BEngine(Gemma4Engine):
     """Own one target/draft transaction lane; reuse target-law rejection and API contracts."""
 
     supports_canonical_prefix_archive = False
+    supports_teacher_forcing = False   # its own generate takes no probabilities sink
     graphs = None
     prefill_rows = PREFILL_ROWS
     # Qualification candidate; enable only after an integrated P3 comparison.

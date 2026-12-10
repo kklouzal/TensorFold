@@ -34,7 +34,7 @@ def packed(shape, bits, generator):
     return (ExpertLinear if len(shape) == 3 else Linear)(words, scales, bias, bits=bits, group=64)
 
 
-def target(seed=319):
+def target(seed=319, **options):
     c = config()
     generator = torch.Generator().manual_seed(seed)
 
@@ -60,7 +60,7 @@ def target(seed=319):
             router_scale=norm(), expert_scale=norm(c.experts),
             scalar=torch.tensor([.99], device="cuda", dtype=torch.bfloat16)))
     weights = Gemma4Weights(c, packed((c.vocab, c.hidden), 6, generator), norm(), layers, torch.device("cuda:0"), {})
-    return Gemma4Target(weights)
+    return Gemma4Target(weights, **options)
 
 
 @pytest.mark.parametrize("width", [64, 256, 512, 2816])
