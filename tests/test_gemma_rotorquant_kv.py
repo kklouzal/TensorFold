@@ -171,3 +171,44 @@ def test_admission_refuses_rotorquant_outside_ct_numerics_and_with_derived_table
     affine_headers = {name: {"dtype": value[3], "shape": value[4]} for name, value in where.items()}
     with pytest.raises(ValueError, match="compressed-tensors"):
         _admit(monkeypatch, affine, affine_headers, kv_dtype=Q8)
+
+
+def _target(**options):
+    from types import SimpleNamespace
+
+    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
+    c = config()
+    weights = SimpleNamespace(numerics="ct_nvfp4", config=c, norm=torch.ones(c.hidden),
+                              embed=SimpleNamespace(weight=torch.zeros(4, c.hidden)))
+    return Gemma4Target(weights, **options)
+
+
+@pytest.mark.parametrize("name", [Q8, Q4])
+def test_target_owns_tables_format_tagged_states_and_the_rotated_prompt_scratch(name):
+    target = _target(kv_dtype=name, prepare_global_prompt=True, prompt_context=256)
+    assert target.kv_dtype == name and target._rotor.bits == full_format(name).bits
+    assert (target._rotor.centroids is None) is (name == Q4)
+    assert target._global_prompt_scratch.shape == (256, 2, 640)
+    assert target._global_prompt_scratch.dtype == torch.bfloat16
+    state = target.make_state(256, rows=16)
+    assert state.kv_format == name and state.raw.dtype == torch.uint8
+    with pytest.raises(ValueError, match="admitted scratch context"):
+        target.make_state(128)
+    for other in (State(config(), "cpu", 256, rows=16), State(config(), "cpu", 256, rows=16,
+                                                              kv_format=Q4 if name == Q8 else Q8)):
+        with pytest.raises(ValueError, match="cache policy"):
+            target.forward([1], other)
+        with pytest.raises(ValueError, match="this target's state"):
+            target.forward_staged(torch.ones(1, dtype=torch.int32), other, chunks=1)
+    with pytest.raises(ValueError, match="cache policy"):
+        _target().forward([1], state)
+    bf16 = _target(prepare_global_prompt=True, prompt_context=256)
+    assert bf16.kv_dtype == "bf16" and bf16._rotor is None and len(bf16._global_prompt_scratch) == 2
+    assert bf16.make_state(256).kv_format == "bf16"
+
+
+def test_target_refuses_rotorquant_with_derived_tables():
+    with pytest.raises(ValueError, match="BF16 raw rows"):
+        _target(kv_dtype=Q8, global_trig=True, prompt_context=256)
+    with pytest.raises(ValueError, match="BF16 raw rows"):
+        _target(kv_dtype=Q8, global_cache="k")

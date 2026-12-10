@@ -19,7 +19,7 @@ from tensorfold.cuda.nvfp4 import checkpoint
 from tensorfold.families.qwen3_5.cuda import b16
 
 from . import attention, glue, rotor_attention
-from .state import State, check_global_cache, full_format, sliding_slots
+from .state import ROTOR_PREPARED, State, check_global_cache, full_format, sliding_slots
 from .weights import TAP_LAYERS, Gemma4Weights
 
 
@@ -108,8 +108,6 @@ class Gemma4Target:
         if full_format(kv_dtype) is not None:
             from .capacity import check_rotor_options
             check_rotor_options(kv_dtype, global_cache=global_cache, global_trig=global_trig)
-            if prepare_global_prompt:
-                raise ValueError("prepared RotorQuant prompt scratch is not implemented yet")
             rotor_attention.check_geometry(weights.config)
         self._global_cache_prompt = global_cache_prompt
         if global_cache != "none" and weights.numerics != "ct_nvfp4":
@@ -197,18 +195,23 @@ class Gemma4Target:
         if prepare_global_prompt:
             # Fixed target-owned scratch, shared by ordered global layers and
             # never retained in per-request or prefix snapshots.
-            shape = (prompt_context, c.global_kv_heads, c.global_head_dim)
-            keys = values = None
-            try:
-                keys = torch.empty(shape, dtype=torch.bfloat16, device=self.device)
-                values = torch.empty_like(keys)
-                self._global_prompt_scratch = (keys, values)
-            finally:
+            if self._rotor is not None:
+                # One rotated-basis BF16 row of the five decoded RotorQuant groups per head and position.
+                self._global_prompt_scratch = torch.empty((prompt_context, c.global_kv_heads, ROTOR_PREPARED),
+                                                          dtype=torch.bfloat16, device=self.device)
+            else:
+                shape = (prompt_context, c.global_kv_heads, c.global_head_dim)
                 keys = values = None
+                try:
+                    keys = torch.empty(shape, dtype=torch.bfloat16, device=self.device)
+                    values = torch.empty_like(keys)
+                    self._global_prompt_scratch = (keys, values)
+                finally:
+                    keys = values = None
 
     def make_state(self, context: int, rows: int = 16) -> State:
         """Persistent caches for one sequence whose forwards carry at most ``rows`` rows."""
-        if self._global_prompt_scratch is not None and context != self._global_prompt_scratch[0].shape[0]:
+        if self._global_prompt_scratch is not None and context != self._global_prompt_context():
             raise ValueError("prepared prompt KV state must use the admitted scratch context")
         if self._global_trig is not None and context != self._global_trig.context:
             raise ValueError("global trig state must use the admitted table context")
@@ -216,6 +219,10 @@ class Gemma4Target:
             return State(self.config, self.device, context, min(rows, context),
                          global_cache=self._global_cache, cache_owner=self._global_cache_owner)
         return State(self.config, self.device, context, min(rows, context), kv_format=self.kv_dtype)
+
+    def _global_prompt_context(self) -> int:
+        scratch = self._global_prompt_scratch
+        return (scratch if self._rotor is not None else scratch[0]).shape[0]
 
     def prepare_global_cache(self, state: State) -> None:
         """Rebuild restored raw authority before eager use or captured replay.
@@ -453,7 +460,12 @@ class Gemma4Target:
                 codes, scales = state.raw[index], state.inv[index]
                 q = rotor_attention.prep(q_raw, k_raw, layer.q_norm, layer.k_norm, self._inverse[i], state.pos,
                                          codes, scales, self._rotor, eps=c.eps, round_normalized=mlx)
-                out = rotor_attention.full(q, codes, scales, state.pos, self._rotor, chunks=chunks)
+                if prompt and self._global_prompt_scratch is not None:
+                    out = rotor_attention.full_prepared(q, codes, scales, state.pos, self._rotor, chunks=chunks,
+                                                        length=state.position + rows,
+                                                        scratch=self._global_prompt_scratch)
+                else:
+                    out = rotor_attention.full(q, codes, scales, state.pos, self._rotor, chunks=chunks)
             else:
                 q_raw, k_raw = self._project(normed, (layer.q, layer.k), prompt)
                 raw, inv = state.raw[index], state.inv[index]
