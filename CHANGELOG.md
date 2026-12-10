@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **GB10 Harness bridge reports the pinned Gemma 4 template fingerprint again.** Since the linear-scan rendering
+  of the GB10 Gemma templates (render-equivalent `{% break %}` stops keyed by the template's SHA-256), the bridge
+  compared the active compilation with the unrewritten file, found them different and withheld
+  `chat_template_sha256` from `/v1/tokenize`, so Harness could not match its pin (thinking control and reasoning
+  replay). It now compiles the source the way the server does and reports the file's own SHA-256, as before. Found
+  by the GB10 cutover gate (2026-12-10, c202173f); production stayed on 77c7cf6f.
 - **Gemma 4 on eight V100s verifies fewer DFlash rows at wide batches: decode +3.4%, replies unchanged.** A DFlash
   round over eight or more requests verifies at most 2 rows per request (one draft); narrower rounds keep
   `--draft-rows` (DeepSeek V4.1's per-width drafting depth). A 1-rep screen at `--parallel 32` found 2 rows 4-8%

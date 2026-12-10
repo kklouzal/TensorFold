@@ -272,13 +272,19 @@ def _template_fingerprint(app: Any, *, tools=False) -> tuple[str | None, str | N
 Use the captured source of the selected default/tool route. Reusing its Jinja
 environment preserves compiler settings, filters and globals; structural code
 equality rejects modified executable state. Later checkpoint-file mutation
-cannot replace the source of an already compiled active template.
+cannot replace the source of an already compiled active template. The source
+is compiled the way the server compiled it (``compiled_source``: the SHA-keyed,
+render-equivalent scan stops for the pinned GB10/Google Gemma templates), and
+the fingerprint stays the SHA-256 of the source file's own text, the identity
+Harness pins.
 """
+    from tensorfold.cuda.chat_template import compiled_source
+
     selected = app.template.selected(tools=tools)
     active, source, source_name = selected.template, selected.source.source, selected.source.origin
     from jinja2 import TemplateError
     try:
-        candidate = active.environment.from_string(source)
+        candidate = active.environment.from_string(compiled_source(selected.source))
     except TemplateError:
         return None, None
     if (not _template_function_matches(active.root_render_func, candidate.root_render_func)

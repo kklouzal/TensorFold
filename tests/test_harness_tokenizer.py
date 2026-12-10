@@ -350,6 +350,19 @@ def test_separate_template_file_takes_precedence_and_exact_source_is_hashed(brid
     assert provenance["template_source"] == "chat_template.jinja"
 
 
+
+@pytest.mark.parametrize("name", ["gemma4-chat-template-harness-20261119-t4.jinja",
+                                  "gemma4-chat-template-harness-20261208-t4.jinja"])
+def test_linear_scan_template_reports_its_source_file_fingerprint(bridge, tmp_path, name):
+    # The server compiles the pinned GB10 templates with render-equivalent scan stops (compiled_source); the bridge
+    # must still recognize that compilation as the file's and report the file's own SHA-256, the identity Harness pins.
+    from tensorfold.cuda.chat_template import LINEAR_SCAN_SOURCES
+    source = (Path(__file__).resolve().parents[1] / "deploy" / "gb10" / name).read_text(encoding="utf-8")
+    assert sha256(source) in LINEAR_SCAN_SOURCES
+    app = served_app(tmp_path, "different {{ messages }}", separate_template=source)
+    for tools in (False, True):
+        assert bridge._template_fingerprint(app, tools=tools) == (sha256(source), "chat_template.jinja")
+
 @pytest.mark.parametrize("config", [
     json.dumps({"chat_template": "changed {{ messages }}{% if reasoning_effort == 'low' %} brief{% endif %}"}),
     json.dumps({"chat_template": "{% if"}),
