@@ -11,8 +11,8 @@ GitHub has the full notes and the measurements behind them.
   0.83 GiB instead of 2.51 GiB, and the default prefix archive (three copies) shrinks with it. Decode and DFlash
   verification read the codes inside the attention kernel; prompts may decode them once per layer with
   `--prepare-global-prompt`. Output changes with these formats; BF16 stays the default and unchanged. CPU-tested
-  (format accounting, archive copies, a float64 reference of the layout) and compiled for sm_121; GB10 quality and
-  performance qualification is pending. Refused with Sparkulator, ModelOpt/MLX checkpoints and dense E2B.
+  (format accounting, archive copies, a float64 reference of the layout) and compiled for sm_121 without a GPU
+  (Triton 3.9.0); the GPU tests, GB10 quality and performance qualification are pending. Refused with Sparkulator, ModelOpt/MLX checkpoints and dense E2B.
 - **GB10 Harness bridge reports the pinned Gemma 4 template fingerprint again.** Since the linear-scan rendering
   of the GB10 Gemma templates (render-equivalent `{% break %}` stops keyed by the template's SHA-256), the bridge
   compared the active compilation with the unrewritten file, found them different and withheld
