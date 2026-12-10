@@ -66,7 +66,8 @@ and the default prefix archive (three copies of the live state) shrinks by three
 stay BF16. Decode and DFlash verification read the codes inside the attention kernel; prompt chunks with
 `--prepare-global-prompt` decode the prefix once per layer into the scratch (the same decoded bits). The kernels are
 built so every forward split, rollback, prefix-archive restore and graph replay keeps one arithmetic, as with BF16;
-the GPU tests asserting this (`tests/cuda/test_gemma_rotorquant_attention.py`) have not run yet. Quantized formats
+the GPU tests asserting this (`tests/cuda/test_gemma_rotorquant_attention.py`) passed on GB10 (Triton 3.9.0) except
+the prepared-prompt identity, whose fix (one MMA operand layout for both paths) awaits a GB10 rerun. Quantized formats
 change output: the stored keys and values carry the codec's error, and queries fold the learned key-norm weight
 before one BF16 rounding ([kernel contract](../../src/tensorfold/families/gemma4/cuda/rotor_attention.py)).
 Only this compressed-tensors NVFP4 checkpoint accepts RotorQuant here; it is refused with Sparkulator

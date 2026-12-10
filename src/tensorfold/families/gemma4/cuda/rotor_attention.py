@@ -122,11 +122,21 @@ def _prep(QR, KR, QW, KW, FREQ, POS, QO, CODES, SCALES, CENTROIDS, THRESHOLDS,
 def _tile(CODES, SCALES, CENTROIDS, PK, key, held, hk, g: tl.constexpr, HK: tl.constexpr, BK: tl.constexpr,
           BITS: tl.constexpr, PREPARED: tl.constexpr):
     """Group g of keys ``key`` as stored-basis BF16 [BK, 128]: decoded codes, or the prepared scratch rows that hold
-    the same decoded bits. Rows outside ``held`` load no payload."""
+    the same decoded bits. Rows outside ``held`` load no payload.
+
+    Both sources must reach tl.dot through an eight-bit producer. Triton sizes a dot operand's register layout (MMA
+    kWidth) from the narrowest element type behind it: 4 from the codes' bytes, 2 from a BF16 load. The kWidth fixes
+    which K elements one MMA instruction sums together: a BF16 load of the same decoded bits compiled to kWidth 2
+    (Triton 3.9 TTGIR, sm_121) and failed the prepared == codes-direct identity on GB10. The scratch rows are therefore
+    read as little-endian byte pairs and bitcast, which compiles every variant to kWidth 4.
+    """
     c = tl.arange(0, GROUP)
     slot = key * HK + hk
     if PREPARED:
-        return tl.load(PK + slot[:, None] * _PREPARED + g * GROUP + c[None, :], mask=held[:, None], other=0.0)
+        pairs = tl.load(PK.to(tl.pointer_type(tl.uint8)) + slot[:, None] * (2 * _PREPARED) + 2 * g * GROUP
+                        + tl.arange(0, 2 * GROUP)[None, :], mask=held[:, None], other=0)
+        low, high = tl.split(tl.reshape(pairs, (BK, GROUP, 2)))
+        return (low.to(tl.uint16) | (high.to(tl.uint16) << 8)).to(tl.bfloat16, bitcast=True)
     scale = tl.load(SCALES + slot * _GROUPS + g, mask=held, other=0.0)
     if BITS == 8:
         code = tl.load(CODES + slot[:, None] * (_GROUPS * GROUP) + g * GROUP + c[None, :],

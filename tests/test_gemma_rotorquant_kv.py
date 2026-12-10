@@ -4,6 +4,7 @@ CPU only: the State payloads are ordinary tensors, the copies are format-generic
 header-only. The kernels' numerics are tested on the GPU (tests/cuda/test_gemma_rotorquant_attention.py).
 """
 
+import importlib
 import sys
 from types import ModuleType
 
@@ -122,8 +123,8 @@ def test_state_storage_snapshot_restore_and_archive_rows_are_format_generic(name
 def _admit(monkeypatch, raw, headers, **options):
     # admit's lazy imports load with the real torch first: a module first imported under the stand-in below would
     # keep it after the test (later tests' sampling would see an empty torch).
-    import tensorfold.cuda.sampling  # noqa: F401
-    import tensorfold.cuda.speculative  # noqa: F401
+    for name in ("tensorfold.cuda.sampling", "tensorfold.cuda.speculative"):
+        importlib.import_module(name)
     full_format(Q8)
     metadata = ModuleType("tensorfold.checkpoint_metadata")
     metadata.read_config = lambda directory: raw
