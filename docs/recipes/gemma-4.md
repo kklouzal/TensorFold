@@ -66,14 +66,17 @@ and the default prefix archive (three copies of the live state) shrinks by three
 stay BF16. Decode and DFlash verification read the codes inside the attention kernel; prompt chunks with
 `--prepare-global-prompt` decode the prefix once per layer into the scratch (the same decoded bits). The kernels are
 built so every forward split, rollback, prefix-archive restore and graph replay keeps one arithmetic, as with BF16;
-the GPU tests asserting this (`tests/cuda/test_gemma_rotorquant_attention.py`) passed on GB10 (Triton 3.9.0) except
-the prepared-prompt identity, whose fix (one MMA operand layout for both paths) awaits a GB10 rerun. Quantized formats
+the GPU tests asserting this (`tests/cuda/test_gemma_rotorquant_attention.py`, 131 with the BF16 regression set) pass
+on GB10 (Triton 3.9.0; the prepared path reads its scratch as bytes so both paths get one MMA operand layout). Quantized formats
 change output: the stored keys and values carry the codec's error, and queries fold the learned key-norm weight
 before one BF16 rounding ([kernel contract](../../src/tensorfold/families/gemma4/cuda/rotor_attention.py)).
 Only this compressed-tensors NVFP4 checkpoint accepts RotorQuant here; it is refused with Sparkulator
 (`--spark-*`), ModelOpt or MLX-affine checkpoints, the dense E2B route and `rotorquant-iso64-norm4-h64` (the
-`--tp 8` V100 format). GB10 qualification (model quality against BF16, throughput, long-context recall) is pending:
-no quality or performance result is claimed for these formats yet.
+`--tp 8` V100 format). GB10 production runs Q8 since 2026-12-10 (image of f6a55496, production flags, a one-session
+prefix cache `--prefix-cache-bytes 3257925632`): startup estimate 27.49 GiB against BF16's 37.53 GiB with the default
+three-copy archive (cap 40 -> 30 GiB); single-request greedy decode BF16 -> Q8 (one run each): no context 78.5 -> 76.5
+tok/s, 5K tokens 67.8 -> 64.8, 42K 55.7 -> 57.3-58.7, 169K 32.2 -> 37.3; cold 169K prefill 168.5 -> 123.6 s. Model
+quality against BF16 (teacher-forced corpus-v2) and long-context recall are pending; Q4 is unmeasured on GPU.
 
 The GB10 [Compose profile](../../deploy/gb10/compose.gemma4.yaml) preserves the Harness entrypoint, LAN port 8888, model ID `gemma4-26b`, resident vision and BF16 KV without Docker RAM/CPU quotas. Its current defaults are a 16 GiB host reserve, ten compilation/OMP/MKL workers, cpuset `5-9,15-19`, prepared FP8 DFlash, five verification rows, one request lane and the native 262,144-token context. The bits8 selection is scoped to this native CT export's BF16 tied target head. These resource and context settings have explicit `TENSORFOLD_*` parameters in [gemma4.env.example](../../deploy/gb10/gemma4.env.example); set them for the actual host and retain the selected region's limits. The profile mounts the shipped Google template from its own directory read-only and passes it with `--chat-template`; keep the template beside a copied compose file. Copy the environment example to a host-owned file and set the qualified immutable image, complete pinned model/drafter directories, cache and GPU UUID:
 
