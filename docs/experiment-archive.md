@@ -39,6 +39,11 @@ GitHub. The commits after `f4ce1408` on this branch keep every retired
 tip reachable. Their first parent is the previous archive tip, and each extra
 parent is one independent experiment tip. They add no source changes.
 
+A second retirement on 2026-12-10 removed the topic branches and worktrees of
+the 2026-12-03 to 2026-12-10 campaigns (ETP throughput, dedup, Gemma 4 V100
+port, GB10). Their rows follow the first retirement's rows in the manifest;
+the commits after `b7ea3957` keep their unmerged tips reachable the same way.
+
 [`experiment-archive-manifest.tsv`](experiment-archive-manifest.tsv) maps
 each retired ref name to its exact commit. Its `status` column means:
 
