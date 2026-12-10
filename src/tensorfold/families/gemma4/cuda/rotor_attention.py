@@ -110,7 +110,7 @@ def _prep(QR, KR, QW, KW, FREQ, POS, QO, CODES, SCALES, CENTROIDS, THRESHOLDS,
             tl.static_assert(BITS == 4)
             WB: tl.constexpr = GROUP // 2
             code, scale = rqk.quant_groups_4(x, 8, CODEC)
-        ok = (x == x) & (tl.abs(x) <= _BOUND)
+        ok = tl.abs(x) <= _BOUND        # False for NaN and infinities
         scale = tl.where(tl.sum((~ok).to(tl.int32), 1) != 0, float("nan"), scale)
         slot = pos * HK + j - H
         tl.store(CODES + slot * (_GROUPS * WB) + g * WB + tl.arange(0, WB)[None, :], code, mask=g < _GROUPS)
@@ -197,7 +197,7 @@ def _global(Q, CODES, SCALES, CENTROIDS, PK, POS, PO, PM, PL, OUT, R, SPLITS,
     """attention._global's launch geometry over folded queries: parallel chunk partials (rotated basis) or one
     program folding every chunk in order and writing the natural-basis output."""
     t, hk = tl.program_id(0), tl.program_id(1)
-    r, ok, head, pos, bs, be, earliest, last, lo, hi = _queries(t, hk, R, POS, POS, POS, G, 0, False)
+    r, ok, head, pos, _, _, _, _, _, hi = _queries(t, hk, R, POS, POS, POS, G, 0, False)
     c = tl.arange(0, GROUP)
     qrow = Q + (r[:, None] * H + head[:, None]) * 512 + c[None, :]
     q0 = tl.load(qrow, mask=ok[:, None], other=0.0)
@@ -211,7 +211,7 @@ def _global(Q, CODES, SCALES, CENTROIDS, PK, POS, PO, PM, PL, OUT, R, SPLITS,
         o1 = tl.zeros((16, GROUP), tl.float32)
         o2 = tl.zeros((16, GROUP), tl.float32)
         o3 = tl.zeros((16, GROUP), tl.float32)
-        for chunk in range(0, (hi + CH - 1) // CH):
+        for chunk in range((hi + CH - 1) // CH):
             cm, cl, p0, p1, p2, p3 = _chunk(q0, q1, q2, q3, CODES, SCALES, CENTROIDS, PK, chunk, hk, pos, ok, hi,
                                             HK, CH, BK, BITS, PREPARED)
             m2, l2, o0 = _fold_step(m, l, o0, cm, cl, p0)

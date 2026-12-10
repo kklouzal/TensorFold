@@ -105,7 +105,8 @@ class Gemma4Target:
                  prompt_context: int | None = None, global_trig: bool = False, global_trig_prompt: bool = True, global_cache: str = "none", global_cache_prompt: bool = False, kv_dtype: str = "bf16"):
         check_global_cache(global_cache, prompt=global_cache_prompt,
                            prepared_prompt=prepare_global_prompt, trig=global_trig)
-        if full_format(kv_dtype) is not None:
+        rotor = full_format(kv_dtype) is not None
+        if rotor:
             from .capacity import check_rotor_options
             check_rotor_options(kv_dtype, global_cache=global_cache, global_trig=global_trig)
             rotor_attention.check_geometry(weights.config)
@@ -140,7 +141,7 @@ class Gemma4Target:
             self._project_qkv = self._project_modelopt_qkv
             self._project_gate_up = self._project_b16_pair
         self.device = weights.norm.device
-        if full_format(kv_dtype) is not None:
+        if rotor:
             self.kv_dtype, self._rotor = kv_dtype, rotor_attention.Rotor(kv_dtype, self.device)
         policy = weights.numerics
         if policy == "mlx":
