@@ -120,6 +120,11 @@ def test_state_storage_snapshot_restore_and_archive_rows_are_format_generic(name
 
 
 def _admit(monkeypatch, raw, headers, **options):
+    # admit's lazy imports load with the real torch first: a module first imported under the stand-in below would
+    # keep it after the test (later tests' sampling would see an empty torch).
+    import tensorfold.cuda.sampling  # noqa: F401
+    import tensorfold.cuda.speculative  # noqa: F401
+    full_format(Q8)
     metadata = ModuleType("tensorfold.checkpoint_metadata")
     metadata.read_config = lambda directory: raw
     monkeypatch.setitem(sys.modules, "tensorfold.checkpoint_metadata", metadata)
@@ -152,9 +157,9 @@ def test_admission_charges_the_format_for_live_state_archive_and_prepared_scratc
     assert base["prefix_cache_default_bytes"] == 3 * capacity_bytes(c, 128, rows)
     saved = 128 * (full_row_bytes(c) - full_row_bytes(c, name))   # one full layer in the tiny checkpoint
     scratch = 128 * 2 * (512 * 4 - 640 * 2) if prepared else 0
-    # One live State and three archive copies (keep=3), the prepared scratch, plus the codec tables.
-    assert base["geometry"].needed(128) - plan["geometry"].needed(128) == 4 * saved + scratch \
-        - capacity.ROTOR_TABLE_BYTES
+    # One live State and three archive copies (keep=3), the prepared scratch, plus the eight-bit codec tables.
+    tables = capacity.ROTOR_TABLE_BYTES if name == Q8 else 0
+    assert base["geometry"].needed(128) - plan["geometry"].needed(128) == 4 * saved + scratch - tables
 
 
 def test_admission_refuses_rotorquant_outside_ct_numerics_and_with_derived_tables(monkeypatch):

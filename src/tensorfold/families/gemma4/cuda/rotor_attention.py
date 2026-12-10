@@ -282,15 +282,11 @@ class Rotor:
         fmt = full_format(kv_format)
         if fmt is None:
             raise ValueError("BF16 full attention has no RotorQuant codec")
-        self.kv_format, self.bits, self.codec, self.storage_uid = kv_format, fmt.bits, fmt.codec, fmt.storage_uid
+        self.bits, self.codec = fmt.bits, fmt.codec
         self.centroids = self.thresholds = None
         if fmt.bits == 8:
             self.centroids = torch.tensor(CENTROIDS_8, dtype=torch.float32, device=device)
             self.thresholds = torch.tensor(LIFTING_8, dtype=torch.float32, device=device)
-
-    @property
-    def code_width(self) -> int:
-        return ROTOR_GROUPS * 128 * self.bits // 8
 
 
 def check_geometry(config) -> None:

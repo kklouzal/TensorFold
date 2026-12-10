@@ -713,8 +713,10 @@ class Gemma4Engine:
             from types import SimpleNamespace
 
             from tensorfold.cuda.tp_rows import score_token
-            if forced is None or constraint is not None or (penalties is not None and penalties.active):
-                raise ValueError("Gemma4 scores only teacher-forced replies without grammar or penalties")
+            # Positive temperature would take the sampled-verification path, which never reads ``forced``.
+            if (forced is None or constraint is not None or (penalties is not None and penalties.active)
+                    or (sampling is not None and sampling.temperature > 0)):
+                raise ValueError("Gemma4 scores only greedy teacher-forced replies without grammar or penalties")
             if not getattr(probabilities, "reuse", False):
                 cache_prompt = False
             holder = SimpleNamespace(probabilities=probabilities)

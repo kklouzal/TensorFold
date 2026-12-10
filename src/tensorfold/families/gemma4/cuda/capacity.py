@@ -14,7 +14,8 @@ GRAPH_SPAN = 16      # graphs.Graphs' smallest full-attention grid (chunks); lar
 DFLASH_FULL_CHUNK = 1024
 
 
-# rotor_attention.Rotor's device tables (eight-bit formats): FP32 CENTROIDS_8 and LIFTING_8.
+# rotor_attention.Rotor's device tables, eight-bit formats only (four-bit centroids are compile-time constants):
+# FP32 CENTROIDS_8 and LIFTING_8.
 ROTOR_TABLE_BYTES = (256 + 255) * 4
 
 
@@ -530,7 +531,7 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
         # Prepared prompt scratch: BF16 K and V rows, or one rotated-basis BF16 row of the RotorQuant groups.
         prepared = (slots * cfg.global_kv_heads * (cfg.global_head_dim * 4 if rotor is None else ROTOR_PREPARED * 2)
                     if prepare_global_prompt else 0)
-        tables = 0 if rotor is None else ROTOR_TABLE_BYTES
+        tables = ROTOR_TABLE_BYTES if rotor is not None and rotor.bits == 8 else 0
         trig = slots * ROTATED * 8 if global_trig else 0
         derived = streams * derived_capacity_bytes(cfg,min(slots,cfg.max_position),global_cache)
         return retained+streams*workspace(slots)+prepared+trig+derived+tables

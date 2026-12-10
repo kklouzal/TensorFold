@@ -834,3 +834,6 @@ def test_teacher_forcing_scores_every_prompt_and_forced_row_with_or_without_draf
     assert type(engine).supports_teacher_forcing is True
     with pytest.raises(ValueError, match="teacher-forced"):
         engine.generate(prompt, 2, None, lambda tokens: None, probabilities=SimpleNamespace(top=0))
+    with pytest.raises(ValueError, match="greedy teacher-forced"):
+        engine.generate(prompt, len(forced), Sampling(seed=0, temperature=0.7), lambda tokens: None,
+                        probabilities=TeacherForcing(0, prompt, forced))
