@@ -18,8 +18,8 @@ import triton.language as tl
 from tensorfold.cuda.nvfp4 import checkpoint
 from tensorfold.families.qwen3_5.cuda import b16
 
-from . import attention, glue
-from .state import State, check_global_cache, sliding_slots
+from . import attention, glue, rotor_attention
+from .state import State, check_global_cache, full_format, sliding_slots
 from .weights import TAP_LAYERS, Gemma4Weights
 
 
@@ -98,11 +98,19 @@ class Gemma4Target:
     _global_trig = None
     _global_cache = "none"
     _global_cache_prompt = False
+    _rotor = None           # rotor_attention.Rotor of a RotorQuant full-attention KV format
+    kv_dtype = "bf16"
 
     def __init__(self, weights: Gemma4Weights, *, prepare_global_prompt: bool = False,
-                 prompt_context: int | None = None, global_trig: bool = False, global_trig_prompt: bool = True, global_cache: str = "none", global_cache_prompt: bool = False):
+                 prompt_context: int | None = None, global_trig: bool = False, global_trig_prompt: bool = True, global_cache: str = "none", global_cache_prompt: bool = False, kv_dtype: str = "bf16"):
         check_global_cache(global_cache, prompt=global_cache_prompt,
                            prepared_prompt=prepare_global_prompt, trig=global_trig)
+        if full_format(kv_dtype) is not None:
+            from .capacity import check_rotor_options
+            check_rotor_options(kv_dtype, global_cache=global_cache, global_trig=global_trig)
+            if prepare_global_prompt:
+                raise ValueError("prepared RotorQuant prompt scratch is not implemented yet")
+            rotor_attention.check_geometry(weights.config)
         self._global_cache_prompt = global_cache_prompt
         if global_cache != "none" and weights.numerics != "ct_nvfp4":
             raise ValueError('persistent global cache requires native CT arithmetic')
@@ -134,6 +142,8 @@ class Gemma4Target:
             self._project_qkv = self._project_modelopt_qkv
             self._project_gate_up = self._project_b16_pair
         self.device = weights.norm.device
+        if full_format(kv_dtype) is not None:
+            self.kv_dtype, self._rotor = kv_dtype, rotor_attention.Rotor(kv_dtype, self.device)
         policy = weights.numerics
         if policy == "mlx":
             self._norm, self._geglu, self._route = rms_norm, _geglu_mlx, self._route_mlx
@@ -205,7 +215,7 @@ class Gemma4Target:
         if self._global_cache != "none":
             return State(self.config, self.device, context, min(rows, context),
                          global_cache=self._global_cache, cache_owner=self._global_cache_owner)
-        return State(self.config, self.device, context, min(rows, context))
+        return State(self.config, self.device, context, min(rows, context), kv_format=self.kv_dtype)
 
     def prepare_global_cache(self, state: State) -> None:
         """Rebuild restored raw authority before eager use or captured replay.
@@ -318,7 +328,7 @@ class Gemma4Target:
         state untouched; a failed GPU forward poisons it.
         """
         if (state.config != self.config or torch.device(state.device) != self.device
-                or state.global_cache != self._global_cache):
+                or state.global_cache != self._global_cache or state.kv_format != self.kv_dtype):
             raise ValueError("Gemma4 state belongs to another target/cache policy")
         if not isinstance(tokens, torch.Tensor):
             tokens = torch.tensor(tokens, dtype=torch.int64, device=self.device)
@@ -369,7 +379,7 @@ class Gemma4Target:
         A failed launch poisons the state. Returns (hidden, logits or None, taps).
         """
         if (state.config != self.config or torch.device(state.device) != self.device
-                or state.global_cache != self._global_cache
+                or state.global_cache != self._global_cache or state.kv_format != self.kv_dtype
                 or not isinstance(tokens, torch.Tensor) or tokens.ndim != 1
                 or tokens.dtype not in (torch.int32, torch.int64) or tokens.device != self.device):
             raise ValueError("Gemma4 staged forward needs this target's state and a device-local 1-D token buffer")
@@ -437,6 +447,13 @@ class Gemma4Target:
                                            round_normalized=mlx)
                 out = attention.sliding(q, keys, values, state.pos, block_starts, block_ends,
                                         window=c.window, slots=slots, blocks=bool(longest))
+            elif self._rotor is not None:
+                # RotorQuant full attention (rotor_attention.py): raw/inv hold the coded groups and their scales.
+                q_raw, k_raw = self._project(normed, (layer.q, layer.k), prompt)
+                codes, scales = state.raw[index], state.inv[index]
+                q = rotor_attention.prep(q_raw, k_raw, layer.q_norm, layer.k_norm, self._inverse[i], state.pos,
+                                         codes, scales, self._rotor, eps=c.eps, round_normalized=mlx)
+                out = rotor_attention.full(q, codes, scales, state.pos, self._rotor, chunks=chunks)
             else:
                 q_raw, k_raw = self._project(normed, (layer.q, layer.k), prompt)
                 raw, inv = state.raw[index], state.inv[index]
