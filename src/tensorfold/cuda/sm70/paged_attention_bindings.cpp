@@ -21,9 +21,13 @@ void sm70_paged_rn_pv_cuda(const T&, const T&, const T&, T&, int, int, const T&,
 void sm70_paged_aten_pack_cuda(const T&, const T&, T&, int, const T&);
 void sm70_paged_aten_gather_cuda(const T&, const T&, T&, T&, T&, int, int, const T&);
 void sm70_paged_aten_weight_cuda(const T&, const T&, const T&, const T&, T&, const T&);
+int sm70_paged_local_heads();
 
 namespace {
-constexpr int WORLD = 8, HEADS = 12, DIM = 256;
+// The device translation unit fixes LOCAL (query heads per rank) at compile time; one owner row
+// carries HEADS = 4 * LOCAL heads of its KV-head group.
+constexpr int WORLD = 8, DIM = 256;
+const int LOCAL = sm70_paged_local_heads(), HEADS = 4 * LOCAL;
 using tf_sm70_paged_host::check;
 using tf_sm70_paged_host::controls;
 using tf_sm70_paged_host::selections;
@@ -33,7 +37,7 @@ int rows_of(const T& queries) {
     const auto* properties = at::cuda::getDeviceProperties(queries.get_device());
     TORCH_CHECK(properties->major == 7 && properties->minor == 0, "paged owner attention requires SM70");
     TORCH_CHECK(queries.dim() == 4 && queries.size(0) == WORLD && queries.size(1) <= INT32_MAX
-                && queries.size(2) == 3 && queries.size(3) == DIM, "queries require [8,rows,3,256]");
+                && queries.size(2) == LOCAL && queries.size(3) == DIM, "queries require [8,rows,", LOCAL, ",256]");
     return int(queries.size(1));
 }
 
@@ -41,10 +45,10 @@ void statistics(const T& value, const T& owner, int rows, bool gathered) {
     check(value, owner, at::kFloat, "softmax statistics");
     if (gathered) {
         TORCH_CHECK(value.dim() == 4 && value.size(0) == WORLD && value.size(1) == rows
-                    && value.size(2) == HEADS && value.size(3) == 2, "gathered statistics require [8,rows,12,2]");
+                    && value.size(2) == HEADS && value.size(3) == 2, "gathered statistics require [8,rows,", HEADS, ",2]");
     } else {
         TORCH_CHECK(value.dim() == 3 && value.size(0) == rows && value.size(1) == HEADS && value.size(2) == 2,
-                    "statistics require [rows,12,2]");
+                    "statistics require [rows,", HEADS, ",2]");
     }
 }
 
@@ -112,7 +116,7 @@ void normalized_partial(const T& queries, const T& selected, const T& table, con
     statistics(global, queries, rows, false);
     check(output, queries, at::kFloat, "partial values");
     TORCH_CHECK(output.dim() == 3 && output.size(0) == rows && output.size(1) == HEADS && output.size(2) == DIM,
-                "partial values require [rows,12,256]");
+                "partial values require [rows,", HEADS, ",256]");
     format(key_bits, key_codec);
     format(value_bits, value_codec);
     TORCH_CHECK(key_bits == value_bits && key_codec == value_codec,
@@ -131,13 +135,13 @@ void merge_values(const T& gathered, const T& table, T output, int rank, int pag
     TORCH_CHECK(properties->major == 7 && properties->minor == 0, "paged owner attention requires SM70");
     TORCH_CHECK(gathered.dim() == 4 && gathered.size(0) == WORLD && gathered.size(1) <= INT32_MAX
                 && gathered.size(2) == HEADS && gathered.size(3) == DIM,
-                "gathered partial values require [8,rows,12,256]");
+                "gathered partial values require [8,rows,", HEADS, ",256]");
     TORCH_CHECK(rank >= 0 && rank < WORLD, "local query rank must lie in0..7");
     const int rows = int(gathered.size(1));
     controls(table, gathered, rows, rank / 4 * 4, page_tokens, layer);
     check(output, gathered, at::kHalf, "local attention output");
-    TORCH_CHECK(output.dim() == 3 && output.size(0) == rows && output.size(1) == 3 && output.size(2) == DIM,
-                "local attention output requires [rows,3,256]");
+    TORCH_CHECK(output.dim() == 3 && output.size(0) == rows && output.size(1) == LOCAL && output.size(2) == DIM,
+                "local attention output requires [rows,", LOCAL, ",256]");
     format(value_bits, value_codec);
     distinct(output, gathered);
     distinct(output, table);
@@ -148,17 +152,17 @@ void merge_values(const T& gathered, const T& table, T output, int rank, int pag
 
 namespace {
 void rn_heads(int heads) {
-    TORCH_CHECK(heads == 1 || heads == 4 || heads == 12, "RN heads per block must be explicitly1,4,12");
+    TORCH_CHECK(heads == 1 || heads == 4 || heads == HEADS, "RN heads per block must be explicitly 1, 4 or ", HEADS);
 }
 void rn_probability(const T& probability, const T& owner, int rows) {
     check(probability, owner, at::kHalf, "global Half probabilities");
     TORCH_CHECK(probability.dim() == 3 && probability.size(0) == rows && probability.size(1) == HEADS
-                && probability.size(2) == 2051, "RN Half-P requires exact[rows,12,2051] caller-owned receive storage");
+                && probability.size(2) == 2051, "RN Half-P requires exact[rows,", HEADS, ",2051] caller-owned receive storage");
 }
 void rn_values(const T& output, const T& owner, int rows) {
     check(output, owner, at::kFloat, "RN local values");
     TORCH_CHECK(output.dim() == 3 && output.size(0) == rows && output.size(1) == HEADS && output.size(2) == DIM,
-                "RN local values require[rows,12,256]");
+                "RN local values require[rows,", HEADS, ",256]");
 }
 }
 
@@ -230,7 +234,7 @@ void pack_owner_queries(const T& queries, const T& table, T output, int group, i
     check(output, queries, at::kHalf, "ATen packed query tile");
     writable(output);
     TORCH_CHECK(output.sizes() == at::IntArrayRef({rows, 1, HEADS, DIM}) && !output.requires_grad()
-                && !queries.requires_grad(), "ATen queries require plain[rows,1,12,256] Half storage");
+                && !queries.requires_grad(), "ATen queries require plain[rows,1,", HEADS, ",256] Half storage");
     for (const auto* input : {&queries, &table, &layer}) distinct(output, *input);
     c10::cuda::CUDAGuard guard(queries.device());
     sm70_paged_aten_pack_cuda(queries, table, output, group, layer);
@@ -267,11 +271,11 @@ void weight_owner_normalized(const T& normalized, const T& local_lse, const T& g
     check(normalized, normalized, at::kHalf, "ATen normalized local values");
     TORCH_CHECK(normalized.dim() == 3 && normalized.size(0) > 0 && normalized.size(0) <= 256
                 && normalized.size(1) == HEADS && normalized.size(2) == DIM,
-                "ATen normalized local values require[rows,12,256]");
+                "ATen normalized local values require[rows,", HEADS, ",256]");
     const int rows = int(normalized.size(0));
     controls(table, normalized, rows, group, page_tokens, layer);
     check(local_lse, normalized, at::kFloat, "ATen local LSE");
-    TORCH_CHECK(local_lse.sizes() == at::IntArrayRef({rows, HEADS}), "ATen local LSE requires[rows,12]");
+    TORCH_CHECK(local_lse.sizes() == at::IntArrayRef({rows, HEADS}), "ATen local LSE requires[rows,", HEADS, "]");
     statistics(global, normalized, rows, false);
     rn_values(output, normalized, rows);
     writable(output);
@@ -297,6 +301,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.def("rn_merge_statistics", &rn_merge_statistics);
     module.def("rn_probabilities", &rn_probabilities);
     module.def("rn_partial_values", &rn_partial_values);
+    module.attr("local_heads") = LOCAL;
     module.attr("descriptor_abi") = tf_sm70_paged::ABI_VERSION;
     module.attr("descriptor_words") = int(tf_sm70_paged::WORD_COUNT);
     module.attr("descriptor_schema_id") = tf_sm70_paged::SCHEMA_ID;

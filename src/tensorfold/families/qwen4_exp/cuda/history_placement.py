@@ -233,8 +233,10 @@ def owner_workspace_bytes(text, rows: int, world: int = 8, *, native: bool = Fal
                   + (world + 1) * chunk * 4 * heads * max(dims, 2) * 4 + 4)
     native_bytes = (native_owner_workspace_bytes(rows) if native else
                     {"device_bytes": 0, "host_staging_bytes": 0, "host_metadata_bytes": 0})
-    if native and (heads != 3 or dims != 256):
-        raise ValueError("native owner workspace requires H3/D256")
+    if native:
+        from tensorfold.cuda.sm70.paged_attention import LOCAL_HEADS
+        if heads not in LOCAL_HEADS or dims != 256:
+            raise ValueError("native owner workspace requires H2/H3 D256")
     persistent += native_bytes["device_bytes"]
     prepare = rows * (2 * heads * dims + 8 * dims + 2 * (index_heads + 1) * index_dim) * 32
     pooled = (context + ratio - 1) // ratio

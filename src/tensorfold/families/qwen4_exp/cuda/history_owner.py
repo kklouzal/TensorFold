@@ -643,10 +643,11 @@ class OwnerBuffers:
             raise ValueError("native owner header requires positive integer query heads")
         dim = text.get("head_dim") or text["hidden_size"] // heads
         budget, ratio = text.get("indexer_budget", 2048), text.get("indexer_compress_ratio", 4)
+        from tensorfold.cuda.sm70.paged_attention import LOCAL_HEADS
         if (any(type(value) is not int or value <= 0 for value in (heads, kv_heads, dim, budget, ratio))
-                or heads % world or kv_heads != 2 or (heads // world, dim) != (3, 256)
+                or heads % world or kv_heads != 2 or heads // world not in LOCAL_HEADS or dim != 256
                 or type(idw) is not int or idw != budget + ratio):
-            raise ValueError("native owner header geometry differs from TP8 H3/D256 and its canonical index width")
+            raise ValueError("native owner header geometry differs from TP8 H2/H3 D256 and its canonical index width")
         weights = SimpleNamespace(cfg=SimpleNamespace(heads=heads // world, head_dim=dim),
                                   device=torch.device(device), meta={"rank": rank, "world": world, **({"reference_tile_preparation": reference_preparation}
                                       if reference_preparation is not None else {})}, comm=comm)
@@ -733,8 +734,9 @@ class OwnerBuffers:
         prepared_buckets = self.native_buckets if buckets is None and self.native_buckets else row_buckets(self.rows, buckets)
         if self.native_buckets and self.native_buckets != prepared_buckets:
             raise ValueError("prepared native row catalogue cannot change during serving")
-        if self.heads != 3 or self.head_dim != 256:
-            raise ValueError("native paged owner attention requires local H3/D256")
+        from tensorfold.cuda.sm70.paged_attention import LOCAL_HEADS
+        if self.heads not in LOCAL_HEADS or self.head_dim != 256:
+            raise ValueError("native paged owner attention requires local H2/H3 D256")
         states = None if states is None else tuple(states)
         if pair is None and states:
             pair = states[0].kv_pair
@@ -758,7 +760,7 @@ class OwnerBuffers:
             # The view and its base Tensor retain this same pinned payload.
             # Their Python headers are charged separately from the DMA bytes.
             self.descriptor_host_words = self.descriptors_host.numpy()
-            self.global_stats = torch.empty((self.rows, 12, 2), dtype=torch.float32, device=device)
+            self.global_stats = torch.empty((self.rows, 4 * self.heads, 2), dtype=torch.float32, device=device)
             if self.reference_tiles is not None:
                 self.reference_tiles.bind_global_statistics(self.partial, self.global_stats)
             self.lane_rows = torch.zeros((self.rows,), dtype=torch.int32, device=device)
@@ -777,7 +779,10 @@ class OwnerBuffers:
         if self.queries.is_cuda:
             from tensorfold.cuda.sm70.paged_attention import extension
 
-            extension()  # Compilation/module initialization is outside native_run/capture.
+            extension(self.heads)  # Compilation/module initialization is outside native_run/capture.
+            if self.prefill:
+                from tensorfold.cuda.sm70.prompt_attention import extension as prompt_extension
+                prompt_extension(self.heads)
         if states is not None:
             self.bind_native_states(states)
 
@@ -950,6 +955,7 @@ class OwnerBuffers:
                                 owned_q8_window_dispatch=None):
         """Fix numerical policy before capture/admission; no serving redispatch."""
         from .owner_execution import KERNEL_FAMILY, RN_KERNEL_FAMILY
+        from tensorfold.cuda.sm70.paged_attention import LOCAL_HEADS, rn_heads_choices
         if self._native_family_configured or self.native_states is not None or self._native_pending:
             raise RuntimeError("native numerical family is immutable after startup configuration")
         if (type(owned_q8_window_prepare) is not bool
@@ -958,13 +964,16 @@ class OwnerBuffers:
             raise ValueError('owned Q8 window requires its explicit boolean selection')
         if owned_q8_window_prepare and (owned_q8_window_role not in ('decode', 'mtp', 'prefill')
                 or self.prefill != (owned_q8_window_role == 'prefill')
-                or not 1 <= self.rows <= 256 or self.heads != 3 or self.head_dim != 256
+                or not 1 <= self.rows <= 256 or self.head_dim != 256 or self.heads not in LOCAL_HEADS
                 or family not in (RN_KERNEL_FAMILY, ATEN_KERNEL_FAMILY, FLASH_KERNEL_FAMILY)
                 or self.native_pair is None or self.native_codec is None):
             raise ValueError('owned Q8 window requires its bounded original Q8 decode/MTP/prompt owner')
         if (family not in (KERNEL_FAMILY, RN_KERNEL_FAMILY, ATEN_KERNEL_FAMILY, FLASH_KERNEL_FAMILY)
-                or (family == RN_KERNEL_FAMILY and (type(heads_per_block) is not int or heads_per_block not in (1, 4, 12)))
-                or (family in (KERNEL_FAMILY, ATEN_KERNEL_FAMILY, FLASH_KERNEL_FAMILY) and heads_per_block is not None)):
+                or (family == RN_KERNEL_FAMILY and (self.heads not in LOCAL_HEADS or type(heads_per_block) is not int
+                                                    or heads_per_block not in rn_heads_choices(self.heads)))
+                or (family in (KERNEL_FAMILY, ATEN_KERNEL_FAMILY, FLASH_KERNEL_FAMILY) and heads_per_block is not None)
+                or family in (ATEN_KERNEL_FAMILY, FLASH_KERNEL_FAMILY) and self.heads != 3):
+            # The ATen/Flash owner tiles keep their fixed 12-row head layout (three heads per rank).
             raise ValueError("native numerical family requires its exact prepared head geometry")
         if family == FLASH_KERNEL_FAMILY:
             from tensorfold.cuda.sm70.attention_backends import FlashOwnerTiles
@@ -989,7 +998,7 @@ class OwnerBuffers:
             raise ValueError('ATen panels require their explicit numerical owner family')
         if family == RN_KERNEL_FAMILY:
             from tensorfold.cuda.sm70.paged_attention import rn_probability_bytes
-            if (self.partials.numel() * self.partials.element_size() < rn_probability_bytes(self.rows)
+            if (self.partials.numel() * self.partials.element_size() < rn_probability_bytes(self.rows, self.heads)
                     or torch._C._overlaps(self.partials, self.partial)):
                 raise ValueError("RN Half-P requires its fully paid disjoint PV receive slab")
         if (family in (RN_KERNEL_FAMILY, ATEN_KERNEL_FAMILY, FLASH_KERNEL_FAMILY)
@@ -1018,23 +1027,24 @@ class OwnerBuffers:
         return views
 
     def _native_views(self, rows):
-        q = self.queries.reshape(-1)[:8 * rows * 3 * 256].view(8, rows, 3, 256)
+        local, group = self.heads, 4 * self.heads  # query heads per rank; owner-row heads of a KV-head group
+        q = self.queries.reshape(-1)[:8 * rows * local * 256].view(8, rows, local, 256)
         selection = self.selections.reshape(-1)[:8 * rows * self.selection.shape[1]].view(8, rows, self.selection.shape[1])
-        local_stats = self.partial.reshape(-1)[:rows * 12 * 2].view(rows, 12, 2)
-        all_stats = self.partials.reshape(-1)[:8 * rows * 12 * 2].view(8, rows, 12, 2)
-        local_values = self.partial.reshape(-1)[:rows * 12 * 256].view(rows, 12, 256)
-        all_values = self.partials.reshape(-1)[:8 * rows * 12 * 256].view(8, rows, 12, 256)
+        local_stats = self.partial.reshape(-1)[:rows * group * 2].view(rows, group, 2)
+        all_stats = self.partials.reshape(-1)[:8 * rows * group * 2].view(8, rows, group, 2)
+        local_values = self.partial.reshape(-1)[:rows * group * 256].view(rows, group, 256)
+        all_values = self.partials.reshape(-1)[:8 * rows * group * 256].view(8, rows, group, 256)
         # Final value merge runs after normalized PV has consumed all queries.
         # Reuse that FP16 slab for output without another row-output allocation.
-        out = self.queries.reshape(-1)[:rows * 3 * 256].view(rows, 3, 256)
+        out = self.queries.reshape(-1)[:rows * local * 256].view(rows, local, 256)
         # RN phase ownership: gathered statistics have retired before Half-P
         # writes this RECEIVE slab; every PV read precedes the next gather.
         # Never borrow local_values (the simultaneously live local SEND slab).
         from .owner_execution import RN_KERNEL_FAMILY
         if self.native_kernel_family == RN_KERNEL_FAMILY:
             from tensorfold.cuda.sm70.paged_attention import rn_probability_bytes, RN_MAX_SELECTED
-            required = rn_probability_bytes(rows)
-            probability = self.partials.view(torch.float16).reshape(-1)[:required // 2].view(rows, 12, RN_MAX_SELECTED)
+            required = rn_probability_bytes(rows, local)
+            probability = self.partials.view(torch.float16).reshape(-1)[:required // 2].view(rows, group, RN_MAX_SELECTED)
             return {"probability": probability, "q_all": q, "selected_all": selection, "row_table": self.descriptors[:rows],
                     "local_stats": local_stats, "all_stats": all_stats, "global_stats": self.global_stats[:rows],
                     "local_values": local_values, "all_values": all_values, "out": out}
@@ -1171,8 +1181,8 @@ class OwnerBuffers:
             # for (m, l) and the unnormalized local sum), then the unchanged stats/values collectives.
             from tensorfold.cuda.sm70 import prompt_attention as prompt
 
-            first, count = self._prompt_unnormalized_extent(rows)
-            unnormalized = self.partials.reshape(-1)[first:first + count].view(rows, 12, 256)
+            first, count = self._prompt_unnormalized_extent(rows, self.heads)
+            unnormalized = self.partials.reshape(-1)[first:first + count].view(rows, 4 * self.heads, 256)
             prompt.fused_local(views["q_all"], views["selected_all"], views["row_table"], views["local_stats"],
                                unnormalized, group_start=common["group_start"],
                                page_tokens=self.native_page_tokens, layer=self.native_layer,
@@ -1472,20 +1482,20 @@ class OwnerBuffers:
                 and self.native_codec is not None)
 
     @staticmethod
-    def _prompt_unnormalized_extent(rows):
+    def _prompt_unnormalized_extent(rows, local_heads):
         """FP32 (first element, count) of the unnormalized local sum inside ``partials``.
 
-        It follows the gathered statistics prefix [8, rows, 12, 2], which the
+        It follows the gathered statistics prefix [8, rows, 4 * local, 2], which the
         statistics gather writes while the sum is live, and is consumed by
         ``weight_values`` before the value gather overwrites ``partials``.
         """
-        return 8 * rows * 12 * 2, rows * 12 * 256
+        return 8 * rows * 4 * local_heads * 2, rows * 4 * local_heads * 256
 
     def native_record(self):
         prompt_record = {}
         if self._prompt_attention_selected():
             from tensorfold.cuda.sm70.prompt_attention import FAMILY as PROMPT_FAMILY
-            first, count = self._prompt_unnormalized_extent(self.rows)
+            first, count = self._prompt_unnormalized_extent(self.rows, self.heads)
             prompt_record = {"kernel_family": PROMPT_FAMILY, "merge_family": self.native_kernel_family,
                              "prompt_unnormalized_borrow_offset_bytes": first * 4,
                              "prompt_unnormalized_borrow_bytes": count * 4,
@@ -1505,7 +1515,7 @@ class OwnerBuffers:
                     "rows_per_call": 1, "qualified": False}),
                 "collective_family": self.native_collective,
                 **({"kernel_family": self.native_kernel_family, "rn_heads_per_block": self.native_heads_per_block,
-                    "rn_probability_borrow_bytes": self.rows * 12 * 2051 * 2,
+                    "rn_probability_borrow_bytes": self.rows * 4 * self.heads * 2051 * 2,
                     "rn_probability_additional_device_bytes": 0, "rn_probability_source": "PV receive slab owner.partials"}
                    if self.native_heads_per_block is not None and not prompt_record else {}),
                 **prompt_record,

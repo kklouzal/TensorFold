@@ -52,7 +52,8 @@ def rotor_encode(x, bits, codec):
     return codes.view(x.shape[0], -1), scales.view(x.shape[0], -1)
 
 
-def build(first, degree, generator, kv=(8, 0)):
+def build(first, degree, generator, kv=(8, 0), local_heads=3):
+    """``local_heads`` query heads per rank (Flash Next 3, Qwen4-35B 2): 4 * local_heads heads per KV-head group."""
     device = "cuda"
     capacity = ((first + ROWS + PAGE_TOKENS - 1) // PAGE_TOKENS) * PAGE_TOKENS + PAGE_TOKENS
     pages = capacity // PAGE_TOKENS
@@ -79,9 +80,9 @@ def build(first, degree, generator, kv=(8, 0)):
     peer_order = sorted(range(4), key=lambda peer: next(
         (page for page in range(pages) if 1 ^ (page % degree) == peer), pages + peer))
     merge_word = sum((peer ^ j) << (2 * j) for j, peer in enumerate(peer_order))
-    temperature = torch.linspace(0.5, 4.0, HEADS, device=device)
-    q = torch.randn(WORLD, ROWS, 3, DIM, device=device, generator=generator)
-    q[:4] *= temperature.view(4, 1, 3, 1)
+    temperature = torch.linspace(0.5, 4.0, 4 * local_heads, device=device)
+    q = torch.randn(WORLD, ROWS, local_heads, DIM, device=device, generator=generator)
+    q[:4] *= temperature.view(4, 1, local_heads, 1)
     q = q.half().contiguous()
     selections = torch.zeros(WORLD, ROWS, WIDTH, dtype=torch.int32, device=device)
     sequence = torch.randn(max((first + ROWS) // RATIO, 1), device=device, generator=generator) * 2.0
@@ -108,13 +109,14 @@ def build(first, degree, generator, kv=(8, 0)):
                              c["physical"], pages, row, OWNER, merge_word] for row in range(ROWS)],
                            dtype=torch.int64, device=device) for c in caches]
     return dict(q=q, selections=selections, caches=caches, tables=tables, keep=(position, live, generations),
-                logical=(kc, ks, vc, vs), kv=kv)
+                logical=(kc, ks, vc, vs), kv=kv, heads=4 * local_heads)
 
 
 def exact(data):
     """FP64 group attention [rows,12,256] over the unrounded Q8 values (c + 0.5) * scale / 128."""
     kc, ks, vc, vs = data["logical"]
-    q = data["q"][:4].permute(1, 0, 2, 3).reshape(ROWS, HEADS, DIM).double()
+    heads = data["heads"]
+    q = data["q"][:4].permute(1, 0, 2, 3).reshape(ROWS, heads, DIM).double()
     if data["kv"] != (8, 0):
         # Rotor values in their stored basis: FP32 centroid * scale (exact decode, no FP16 rounding).
         from tensorfold.cuda.sm70 import rotorquant_q4_native as native
@@ -125,7 +127,7 @@ def exact(data):
                                  codec=data["kv"][1]).view(-1, DIM).double()
         dk, dv = decode(kc, ks), decode(vc, vs)
     selection = data["selections"][OWNER]
-    out = torch.zeros(ROWS, HEADS, DIM, dtype=torch.float64, device="cuda")
+    out = torch.zeros(ROWS, heads, DIM, dtype=torch.float64, device="cuda")
     for row in range(ROWS - PADDING):
         n = int(selection[row, WIDTH - 2])
         ids = selection[row, :n].long() if int(selection[row, WIDTH - 1]) else torch.arange(n, device="cuda")
@@ -140,6 +142,7 @@ def exact(data):
 
 def run(data, family):
     bits, codec = data["kv"]
+    HEADS = data["heads"]  # noqa: N806 - this run's owner-row head count
     layer = torch.tensor([LAYER], dtype=torch.int32, device="cuda")
     common = dict(group_start=0, page_tokens=PAGE_TOKENS, layer=layer)
     stats = torch.zeros(WORLD, ROWS, HEADS, 2, device="cuda")
@@ -148,7 +151,7 @@ def run(data, family):
     for rank in range(4):
         if family == "rn":
             rn.rn_local_statistics(data["q"], data["selections"], data["tables"][rank], stats[rank], key_bits=bits,
-                                   key_codec=codec, heads_per_block=12, **common)
+                                   key_codec=codec, heads_per_block=HEADS, **common)
         else:
             tc.fused_local(data["q"], data["selections"], data["tables"][rank], stats[rank], unnormalized[rank],
                            key_bits=bits, key_codec=codec, **common)
@@ -158,7 +161,7 @@ def run(data, family):
         if family == "rn":
             probability = torch.empty(ROWS, HEADS, rn.RN_MAX_SELECTED, dtype=torch.float16, device="cuda")
             rn.rn_probabilities(data["q"], data["selections"], data["tables"][rank], merged, probability, key_bits=bits,
-                                key_codec=codec, heads_per_block=12, **common)
+                                key_codec=codec, heads_per_block=HEADS, **common)
             rn.rn_partial_values(probability, data["selections"], data["tables"][rank], values[rank],
                                  page_tokens=PAGE_TOKENS, layer=layer, value_bits=bits, value_codec=codec)
         else:
@@ -174,11 +177,12 @@ def relative_l2(value, reference):
     return ((value.double() - reference).norm() / reference.norm()).item()
 
 
+@pytest.mark.parametrize("local", [3, 2])
 @pytest.mark.parametrize("degree", [1, 4])
 @pytest.mark.parametrize("first", [0, 1024, 8192], ids=["dense-short", "dense-1k", "sparse-8k"])
-def test_fused_prompt_attention_is_no_less_accurate_than_rn(first, degree):
+def test_fused_prompt_attention_is_no_less_accurate_than_rn(first, degree, local):
     generator = torch.Generator(device="cuda").manual_seed(1234 + first + degree)
-    data = build(first, degree, generator)
+    data = build(first, degree, generator, local_heads=local)
     oracle = exact(data)
     live = slice(0, ROWS - PADDING)
     rn_stats, rn_values, rn_status = run(data, "rn")
@@ -194,11 +198,12 @@ def test_fused_prompt_attention_is_no_less_accurate_than_rn(first, degree):
 
 @pytest.mark.parametrize("kv", ROTOR, ids=lambda kv: f"bits{kv[0]}-codec{kv[1]}")
 @pytest.mark.parametrize("first", [1024, 8192], ids=["dense-1k", "sparse-8k"])
-def test_fused_prompt_attention_rotor_matches_rn_accuracy_class(first, kv):
+@pytest.mark.parametrize("local", [3, 2])
+def test_fused_prompt_attention_rotor_matches_rn_accuracy_class(first, kv, local):
     """RotorQuant tiles: FP16 centroids x per-128 scale in the tensor core (RN rounds centroid x scale once to
     FP16 instead); both round each operand once, so the fused error stays within the RN family's class."""
     generator = torch.Generator(device="cuda").manual_seed(4321 + first + kv[1])
-    data = build(first, 4, generator, kv)
+    data = build(first, 4, generator, kv, local_heads=local)
     oracle = exact(data)
     live = slice(0, ROWS - PADDING)
     rn_stats, rn_values, rn_status = run(data, "rn")

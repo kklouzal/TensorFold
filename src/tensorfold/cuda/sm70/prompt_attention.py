@@ -3,7 +3,7 @@
 Selected by ``history_owner`` for prefill owners of the RN family with ordinary
 Q8 (bits 8, codec 0) or owned RotorQuant caches (``paged_attention.KERNEL_FORMATS``).
 It replaces the per-row RN local statistics/probability/value phases with one
-CTA per query row that shares every compacted local K/V tile across the twelve
+CTA per query row that shares every compacted local K/V tile across the 4 x local
 GQA heads of the KV head. Descriptor/selection/status semantics (shared device
 helpers in ``paged_attention_device.cuh``) and the statistics/value collective
 formats are those of ``paged_attention``:
@@ -30,8 +30,10 @@ FAMILY = "sm70-paged-owner-tc884-q8-exact-code-v1"
 CUDA_FLAGS = ("-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true")
 
 
-@lru_cache(maxsize=1)
-def extension():
+@lru_cache(maxsize=None)
+def extension(local_heads=3):
+    """The module for ``local_heads`` query heads per rank (paged_attention.LOCAL_HEADS); 3 is the original build."""
+    from .paged_attention import _local_heads
     from .provider import _native
     from .source_cache import load_extension
 
@@ -40,8 +42,13 @@ def extension():
     sources = [root / "prompt_attention_bindings.cpp", root / "prompt_attention.cu"]
     headers = [root / "paged_attention_host.cuh", root / "paged_attention_descriptor.cuh", root / "paged_attention_device.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]
-    module = load_extension("tf_sm70_prompt_attention_", sources, headers, seed=prepared.__name__.encode(),
-                            cuda_flags=CUDA_FLAGS, source_root=root.parent)
+    _local_heads(local_heads)
+    variant = () if local_heads == 3 else (f"-DTF_PAGED_LOCAL_HEADS={local_heads}",)
+    module = load_extension("tf_sm70_prompt_attention_" + ("" if local_heads == 3 else f"h{local_heads}_"),
+                            sources, headers, seed=prepared.__name__.encode(),
+                            cuda_flags=CUDA_FLAGS + variant, source_root=root.parent)
+    if getattr(module, "local_heads", None) != local_heads:
+        raise RuntimeError("tensor-core prompt attention module differs from its requested local head count")
     if (getattr(module, "descriptor_abi", None), getattr(module, "descriptor_words", None),
             getattr(module, "descriptor_schema_id", None), getattr(module, "family", None)) != (
                 ABI_VERSION, WORDS, SCHEMA_ID, FAMILY):
@@ -63,12 +70,12 @@ def _controls(group_start, page_tokens, key_bits, key_codec):
 def fused_local(queries, selections, row_table, statistics, unnormalized, *, group_start, page_tokens,
                 layer, key_bits=8, key_codec=0):
     _controls(group_start, page_tokens, key_bits, key_codec)
-    extension().fused_local(queries, selections, row_table, statistics, unnormalized, group_start,
+    extension(queries.shape[2]).fused_local(queries, selections, row_table, statistics, unnormalized, group_start,
                             page_tokens, layer, key_bits, key_codec)
     return statistics, unnormalized
 
 
 def weight_values(unnormalized, local_statistics, global_statistics, row_table, out, *, layer):
     """``local_statistics`` must be this rank's (m, l) as published by ``fused_local``."""
-    extension().weight_values(unnormalized, local_statistics, global_statistics, row_table, out, layer)
+    extension(unnormalized.shape[1] // 4).weight_values(unnormalized, local_statistics, global_statistics, row_table, out, layer)
     return out

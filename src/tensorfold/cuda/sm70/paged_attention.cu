@@ -12,8 +12,16 @@
 
 using T = at::Tensor;
 
+// Local query heads per rank. The four peers of one KV-head group contribute LOCAL heads each, so
+// one owner row carries HEADS = 4 * LOCAL heads (SC117: 3/12; Qwen4-35B: 2/8). Each value is its own
+// extension module (paged_attention.py); the default build is the original 3-head module.
+#ifndef TF_PAGED_LOCAL_HEADS
+#define TF_PAGED_LOCAL_HEADS 3
+#endif
+
 namespace {
-constexpr int HEADS = 12, PAD_HEADS = 16, DIM = 256, TILE = 32, THREADS = 128, WORDS = tf_sm70_paged::WORD_COUNT;
+constexpr int LOCAL = TF_PAGED_LOCAL_HEADS;
+constexpr int HEADS = 4 * LOCAL, PAD_HEADS = 16, DIM = 256, TILE = 32, THREADS = 128, WORDS = tf_sm70_paged::WORD_COUNT;
 namespace wmma = nvcuda::wmma;
 namespace meta = tf_sm70_paged;
 
@@ -37,8 +45,8 @@ __device__ __forceinline__ void load_queries(Storage& storage, const __half* que
         const int head = item / DIM, col = item % DIM;
         __half value = __float2half_rn(0.f);
         if (head < HEADS) {
-            const int peer = group + head / 3, local_head = head % 3;
-            value = queries[((int64_t(peer) * rows + row) * 3 + local_head) * DIM + col];
+            const int peer = group + head / LOCAL, local_head = head % LOCAL;
+            value = queries[((int64_t(peer) * rows + row) * LOCAL + local_head) * DIM + col];
             if (!isfinite(__half2float(value))) {
                 latch(descriptor, 1, layer);
                 value = __float2half_rn(0.f);
@@ -260,7 +268,7 @@ __global__ void merge_values_kernel(const float* gathered, const int64_t* table,
     const int64_t* descriptor = table + int64_t(row) * WORDS;
     if (!col) enabled = active(descriptor, layer);
     __syncthreads();
-    const int64_t destination = (int64_t(row) * 3 + local_head) * DIM + col;
+    const int64_t destination = (int64_t(row) * LOCAL + local_head) * DIM + col;
     if (!enabled) {
         output[destination] = __float2half_rn(0.f);
         return;
@@ -270,7 +278,7 @@ __global__ void merge_values_kernel(const float* gathered, const int64_t* table,
         output[destination] = __float2half_rn(0.f);
         return;
     }
-    const int group = rank / 4 * 4, head = rank % 4 * 3 + local_head;
+    const int group = rank / 4 * 4, head = rank % 4 * LOCAL + local_head;
     float value = gathered[((int64_t(group + peers[0]) * rows + row) * HEADS + head) * DIM + col];
     #pragma unroll
     for (int j = 1; j < 4; ++j)
@@ -506,7 +514,7 @@ __device__ __forceinline__ void rn_load_query(RNStorage<H>& storage, const __hal
     for (int i = 0; i < ITEMS; ++i) {
         const int at = threadIdx.x + i * H * 32;
         const int h = head_base + at / DIM, col = at % DIM;
-        value[i] = queries[((int64_t(group + h / 3) * rows + row) * 3 + h % 3) * DIM + col];
+        value[i] = queries[((int64_t(group + h / LOCAL) * rows + row) * LOCAL + h % LOCAL) * DIM + col];
     }
     #pragma unroll
     for (int i = 0; i < ITEMS; ++i) {
@@ -868,7 +876,7 @@ __global__ void aten_pack_queries_kernel(const __half* input, const int64_t* tab
         const int head = at / DIM, col = at % DIM;
         __half value = __float2half_rn(0.f);
         if (enabled) {
-            value = input[((int64_t(group + head / 3) * rows + row) * 3 + head % 3) * DIM + col];
+            value = input[((int64_t(group + head / LOCAL) * rows + row) * LOCAL + head % LOCAL) * DIM + col];
             if (!isfinite(__half2float(value))) {
                 latch(descriptor, 1, layer);
                 value = __float2half_rn(0.f); // Failed-row scratch; status forbids publication.
@@ -935,7 +943,10 @@ __global__ void aten_weight_values_kernel(const __half* normalized, const float*
     output[at * DIM + col] = value;
 }
 
+static_assert(LOCAL >= 1 && HEADS <= PAD_HEADS, "owner rows pad at most 16 heads");
 }  // namespace
+
+int sm70_paged_local_heads() { return LOCAL; }
 
 void sm70_paged_statistics_cuda(const T& queries, const T& selected, const T& table, T& output,
                                 int group, int page_tokens, const T& layer, int codec, float scale) {
@@ -969,7 +980,7 @@ void sm70_paged_values_cuda(const T& queries, const T& selected, const T& table,
 void sm70_paged_merge_values_cuda(const T& gathered, const T& table, T& output, int rank, const T& layer, int codec) {
     const int rows = int(gathered.size(1));
     if (!rows) return;
-    merge_values_kernel<<<dim3(rows, 3), DIM, 0, at::cuda::getCurrentCUDAStream()>>>(
+    merge_values_kernel<<<dim3(rows, LOCAL), DIM, 0, at::cuda::getCurrentCUDAStream()>>>(
         gathered.data_ptr<float>(), table.data_ptr<int64_t>(), reinterpret_cast<__half*>(output.data_ptr()),
         rows, rank, layer.data_ptr<int>(), codec);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -1010,9 +1021,9 @@ void sm70_paged_rn_qk_cuda(const T& queries, const T& selected, const T& table, 
         else launch_rn_qk<H, false>(queries, selected, table, global, output, group, page_tokens, layer, codec); return; }
     RN_LAUNCH(1)
     RN_LAUNCH(4)
-    RN_LAUNCH(12)
+    RN_LAUNCH(HEADS)
     #undef RN_LAUNCH
-    TORCH_CHECK(false, "RN QK heads per block must be explicitly1,4,12");
+    TORCH_CHECK(false, "RN QK heads per block must be explicitly 1, 4 or all ", HEADS);
 }
 
 void sm70_paged_rn_merge_cuda(const T& gathered, const T& table, T& output, int group, const T& layer) {

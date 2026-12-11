@@ -657,12 +657,14 @@ class FlashNextEngine:
             owner_specification = parse_preparation(manifest.get("preparation"))
             preparation_manifest_sha = self._execution_preload["manifest"]
             if owner_specification is not None:
-                from tensorfold.cuda.sm70.paged_attention import _format
+                from tensorfold.cuda.sm70.paged_attention import LOCAL_HEADS, _format
 
                 dim = text.get("head_dim") or int(text["hidden_size"]) // int(text["num_attention_heads"])
                 if (history_placement is None or tp != 8 or indexer_history != "gpu" or vision and not media_requested
-                        or int(text["num_attention_heads"]) // tp != 3 or dim != 256 or not self.kv_pair.symmetric):
-                    raise ValueError("native owner preparation requires the homogeneous TP8 H3/D256 GPU-history profile")
+                        or int(text["num_attention_heads"]) % tp
+                        or int(text["num_attention_heads"]) // tp not in LOCAL_HEADS
+                        or dim != 256 or not self.kv_pair.symmetric):
+                    raise ValueError("native owner preparation requires the homogeneous TP8 H2/H3 D256 GPU-history profile")
                 from .sm70_kv import kernel_codec
 
                 _format(self.kv_pair.key.bits, kernel_codec(self.kv_pair.key))
@@ -806,7 +808,9 @@ class FlashNextEngine:
             and not self._owned_expert_admin_requested and source_is_gguf and tp == 8
             and history_placement is not None and self.sm70_profile == "reference"
             and int(text["linear_num_key_heads"]) // tp == 2
-            and int(text["linear_num_value_heads"]) // tp == 6
+            # Six value heads per rank (Flash Next, key:value 1:3) or four (Qwen4-35B-A3B, 1:2): both batch geometries
+            # of the native chain (gdn_common.cuh key_heads).
+            and int(text["linear_num_value_heads"]) // tp in (4, 6)
             and int(text["linear_key_head_dim"]) == int(text["linear_value_head_dim"]) == 128
             and int(text["linear_conv_kernel_dim"]) == 4
             and (owner_specification is None or owner_specification["graph_family"] == "uncaptured"))
@@ -893,8 +897,9 @@ class FlashNextEngine:
                 if native_gdn_batch:
                     from tensorfold.cuda.sm70 import gdn_native
 
-                    gdn_native.prepare_batch(torch.device("cuda", torch.cuda.current_device()), 6)
-                    result["gdn_batch"] = {"module": gdn_native.extension().__name__, "heads": 6,
+                    value_heads = int(text["linear_num_value_heads"]) // tp
+                    gdn_native.prepare_batch(torch.device("cuda", torch.cuda.current_device()), value_heads)
+                    result["gdn_batch"] = {"module": gdn_native.extension().__name__, "heads": value_heads,
                                            "operation": "batch_chain"}
                 if gdn_value8_capture:
                     from tensorfold.cuda.sm70 import gdn_value8

@@ -57,9 +57,9 @@ def decoded(codes, scales, codec):
 
 # Kernel codecs: 12 rotorquant8, 8 rotorquant8-norm, 4 rotorquant-signed128-4, 5 rotorquant-signed64-norm4.
 @pytest.mark.parametrize('codec', [12, 8, 1, 2, 3, 4, 5, 11])
-@pytest.mark.parametrize('heads', [1, 4, 12])
+@pytest.mark.parametrize('local_heads,heads', [(3, 1), (3, 4), (3, 12), (2, 1), (2, 4), (2, 8)])
 @torch.no_grad()
-def test_rn_fp32_scale_rotor_matches_fp64_attention_over_decoded_operands(codec, heads):
+def test_rn_fp32_scale_rotor_matches_fp64_attention_over_decoded_operands(codec, local_heads, heads):
     bits = 8 if codec in (8, 12) else 4
     gen = torch.Generator(device='cuda').manual_seed(4108 + codec)
     keys = torch.randn((LOGICAL, 256), device='cuda', generator=gen).half()
@@ -67,28 +67,28 @@ def test_rn_fp32_scale_rotor_matches_fp64_attention_over_decoded_operands(codec,
     shards = [owner_shard(rank, keys, values, codec) for rank in range(PEERS)]
     layer = torch.tensor([3], dtype=torch.int32, device='cuda')
     count = 300
-    query = (torch.randn((8, ROWS, 3, 256), device='cuda', generator=gen) * 4).half()
+    query = (torch.randn((8, ROWS, local_heads, 256), device='cuda', generator=gen) * 4).half()
     selection = torch.zeros((8, ROWS, count + 2), dtype=torch.int32, device='cuda')
     chosen = torch.stack([torch.randperm(LOGICAL - ROWS, device='cuda', generator=gen)[:count].sort().values
                           for _ in range(ROWS)])
     selection[0, :, :count] = chosen.int()
     selection[0, :, -2:] = torch.tensor([count, 1], dtype=torch.int32, device='cuda')
-    receive = torch.zeros((8, ROWS, 12, 256), dtype=torch.float32, device='cuda')
-    all_stats = receive.reshape(-1)[:8 * ROWS * 12 * 2].view(8, ROWS, 12, 2)
+    receive = torch.zeros((8, ROWS, 4 * local_heads, 256), dtype=torch.float32, device='cuda')
+    all_stats = receive.reshape(-1)[:8 * ROWS * 4 * local_heads * 2].view(8, ROWS, 4 * local_heads, 2)
     all_stats[..., 0] = -torch.inf
     all_stats[..., 1] = 0
     common = dict(group_start=0, page_tokens=PAGE, layer=layer)
-    stats = [torch.empty((ROWS, 12, 2), dtype=torch.float32, device='cuda') for _ in range(PEERS)]
+    stats = [torch.empty((ROWS, 4 * local_heads, 2), dtype=torch.float32, device='cuda') for _ in range(PEERS)]
     globals_ = [torch.empty_like(stats[0]) for _ in range(PEERS)]
-    local = [torch.empty((ROWS, 12, 256), dtype=torch.float32, device='cuda') for _ in range(PEERS)]
-    out = [torch.empty((ROWS, 3, 256), dtype=torch.float16, device='cuda') for _ in range(PEERS)]
+    local = [torch.empty((ROWS, 4 * local_heads, 256), dtype=torch.float32, device='cuda') for _ in range(PEERS)]
+    out = [torch.empty((ROWS, local_heads, 256), dtype=torch.float16, device='cuda') for _ in range(PEERS)]
     for rank, shard in enumerate(shards):
         operator.rn_local_statistics(query, selection, shard['table'], stats[rank], key_bits=bits, key_codec=codec,
                                      heads_per_block=heads, **common)
         all_stats[rank].copy_(stats[rank])
     for rank, shard in enumerate(shards):
         operator.rn_merge_statistics(all_stats, shard['table'], globals_[rank], **common)
-    probability = receive.view(torch.float16).reshape(-1)[:ROWS * 12 * 2051].view(ROWS, 12, 2051)
+    probability = receive.view(torch.float16).reshape(-1)[:ROWS * 4 * local_heads * 2051].view(ROWS, 4 * local_heads, 2051)
     for rank, shard in enumerate(shards):
         operator.rn_probabilities(query, selection, shard['table'], globals_[rank], probability, key_bits=bits,
                                   key_codec=codec, heads_per_block=heads, **common)
@@ -116,7 +116,7 @@ def test_rn_fp32_scale_rotor_matches_fp64_attention_over_decoded_operands(codec,
                4: 'signed-iso128', 5: 'signed-iso64-norm', 11: 'iso64-norm-h64'}[codec]
     for row in range(ROWS):
         ids = chosen[row].long()
-        q = query[:PEERS, row].reshape(12, 256).double()
+        q = query[:PEERS, row].reshape(4 * local_heads, 256).double()
         scores = q @ dk[ids].T / 16
         p = torch.softmax(scores, dim=-1)
         rotated = p @ dv[ids]

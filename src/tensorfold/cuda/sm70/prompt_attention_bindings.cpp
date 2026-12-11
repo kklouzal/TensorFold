@@ -10,9 +10,11 @@ using T = at::Tensor;
 
 void sm70_prompt_attention_fused_cuda(const T&, const T&, const T&, T&, T&, int, int, const T&, int);
 void sm70_prompt_attention_weight_cuda(const T&, const T&, const T&, const T&, T&, const T&);
+int sm70_prompt_attention_local_heads();
 
 namespace {
-constexpr int WORLD = 8, HEADS = 12, DIM = 256;
+constexpr int WORLD = 8, DIM = 256;
+const int LOCAL = sm70_prompt_attention_local_heads(), HEADS = 4 * LOCAL;  // fixed by the device translation unit
 using tf_sm70_paged_host::check;
 using tf_sm70_paged_host::controls;
 using tf_sm70_paged_host::selections;
@@ -26,20 +28,20 @@ int rows_of(const T& queries) {
     check(queries, queries, at::kHalf, "gathered queries");
     sm70(queries);
     TORCH_CHECK(queries.dim() == 4 && queries.size(0) == WORLD && queries.size(1) <= 65535
-                && queries.size(2) == 3 && queries.size(3) == DIM, "queries require [8,rows<=65535,3,256]");
+                && queries.size(2) == LOCAL && queries.size(3) == DIM, "queries require [8,rows<=65535,", LOCAL, ",256]");
     return int(queries.size(1));
 }
 
 void statistics(const T& value, const T& owner, int rows) {
     check(value, owner, at::kFloat, "softmax statistics");
     TORCH_CHECK(value.dim() == 3 && value.size(0) == rows && value.size(1) == HEADS && value.size(2) == 2,
-                "statistics require [rows,12,2]");
+                "statistics require [rows,", HEADS, ",2]");
 }
 
 void values(const T& value, const T& owner, int rows, const char* name) {
     check(value, owner, at::kFloat, name);
     TORCH_CHECK(value.dim() == 3 && value.size(0) == rows && value.size(1) == HEADS && value.size(2) == DIM,
-                name, " require [rows,12,256]");
+                name, " require [rows,", HEADS, ",256]");
 }
 
 // Ordinary Q8 (8, 0) and the owned RotorQuant kernel codecs: eight-bit (8, 8/12) and four-bit (4, 1..5/9/10).
@@ -89,6 +91,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.attr("family") = "sm70-paged-owner-tc884-q8-exact-code-v1";
     module.attr("max_selected") = 2051;
     module.attr("log2e_bits") = uint32_t(0x3fb8aa3b);
+    module.attr("local_heads") = LOCAL;
     module.attr("descriptor_abi") = tf_sm70_paged::ABI_VERSION;
     module.attr("descriptor_words") = int(tf_sm70_paged::WORD_COUNT);
     module.attr("descriptor_schema_id") = tf_sm70_paged::SCHEMA_ID;

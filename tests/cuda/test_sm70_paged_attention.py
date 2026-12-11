@@ -20,7 +20,8 @@ def sm70():
         pytest.skip("native paged owner controls require an actual SM70 GPU")
 
 
-def shard(degree, rank, *, rows=2, group=0, sparse=True, key=(8, 0), value=(8, 0)):
+def shard(degree, rank, *, rows=2, group=0, sparse=True, key=(8, 0), value=(8, 0), local=3):
+    """``local`` query heads per rank: one owner row holds the 4 * local heads of its KV-head group."""
     page_tokens, logical = 128, 512
     offsets, physical = [], 0
     for page in range(4):
@@ -57,16 +58,16 @@ def shard(degree, rank, *, rows=2, group=0, sparse=True, key=(8, 0), value=(8, 0
     if not sparse:
         position.fill_(7)
         live.fill_(1)
-    query = torch.zeros((8, rows, 3, 256), dtype=torch.float16, device="cuda")
+    query = torch.zeros((8, rows, local, 256), dtype=torch.float16, device="cuda")
     selection = torch.zeros((8, rows, 12), dtype=torch.int32, device="cuda")
     if sparse:
         selection[0, :, :10] = torch.tensor([-1, 0, 1, 128, 129, 256, 257, 384, 385, 512],
                                             dtype=torch.int32, device="cuda")
         selection[0, :, -2:] = torch.tensor([10, 1], dtype=torch.int32, device="cuda")
-    stats = torch.empty((rows, 12, 2), dtype=torch.float32, device="cuda")
+    stats = torch.empty((rows, 4 * local, 2), dtype=torch.float32, device="cuda")
     global_stats = torch.empty_like(stats)
-    values = torch.empty((rows, 12, 256), dtype=torch.float32, device="cuda")
-    out = torch.empty((rows, 3, 256), dtype=torch.float16, device="cuda")
+    values = torch.empty((rows, 4 * local, 256), dtype=torch.float32, device="cuda")
+    out = torch.empty((rows, local, 256), dtype=torch.float16, device="cuda")
     return NS(k=k, v=v, ks=ks, vs=vs, page_offsets=page_offsets, generations=generations, status=status,
               position=position, live=live, layer=layer, table=descriptor, query=query, selection=selection,
               stats=stats, global_stats=global_stats, values=values, out=out, key=key, value=value, group=group)
@@ -93,13 +94,14 @@ def expected_value(format):
 @pytest.mark.parametrize("key,value", [((8, 0), (8, 0)), ((4, 10), (4, 10)), ((4, 9), (4, 9))])
 @pytest.mark.parametrize("group", [0, 4])
 @pytest.mark.parametrize("sparse", [False, True])
-def test_uniform_global_probability_and_exact_value_merge_across_unique_owners(degree, key, value, group, sparse):
-    states = [shard(degree, rank, group=group, sparse=sparse, key=key, value=value) for rank in range(4)]
-    gathered_stats = torch.zeros((8, 2, 12, 2), dtype=torch.float32, device="cuda")
+@pytest.mark.parametrize("local", [3, 2])
+def test_uniform_global_probability_and_exact_value_merge_across_unique_owners(degree, key, value, group, sparse, local):
+    states = [shard(degree, rank, group=group, sparse=sparse, key=key, value=value, local=local) for rank in range(4)]
+    gathered_stats = torch.zeros((8, 2, 4 * local, 2), dtype=torch.float32, device="cuda")
     gathered_stats[..., 0].fill_(-torch.inf)
     for rank, state in enumerate(states):
         gathered_stats[group + rank].copy_(statistics(state))
-    gathered_values = torch.zeros((8, 2, 12, 256), dtype=torch.float32, device="cuda")
+    gathered_values = torch.zeros((8, 2, 4 * local, 256), dtype=torch.float32, device="cuda")
     for rank, state in enumerate(states):
         operator.merge_statistics(gathered_stats, state.table, state.global_stats,
                                    group_start=group, page_tokens=128, layer=state.layer)
@@ -112,9 +114,9 @@ def test_uniform_global_probability_and_exact_value_merge_across_unique_owners(d
         operator.merge_values(gathered_values, state.table, state.out, rank=group + rank,
                                page_tokens=128, layer=state.layer, value_bits=value[0], value_codec=value[1])
         assert state.status.cpu().tolist() == [0, -2]
-        assert torch.equal(state.out[0], expected.expand(3, 256))
+        assert torch.equal(state.out[0], expected.expand(local, 256))
         if sparse:
-            assert torch.equal(state.out[1], expected.expand(3, 256))
+            assert torch.equal(state.out[1], expected.expand(local, 256))
         else:
             assert torch.equal(state.out[1], torch.zeros_like(state.out[1]))
 

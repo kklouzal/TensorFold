@@ -276,7 +276,7 @@ void owned_q8_prepare(const T& p, const T& axes, const T& qw, const T& kw, const
                 "owned preparation codec");
     const bool rotor = codec != 0, nibbles = rotor && codec != 8 && codec != 12;
     TORCH_CHECK(p.dim() == 2 && p.size(0) >= 1 && p.size(0) <= (WINDOW ? 256 : 1)
-        && qheads == 3 && index_heads > 0 && index_heads <= 256
+        && (qheads == 2 || qheads == 3) && index_heads > 0 && index_heads <= 256
         && index_dim > 0 && index_dim <= 256 && index_dim % 32 == 0
         && p.size(1) == 2 * qheads * 256 + 512 + (index_heads + 1) * index_dim, "owned Q8 projection geometry");
     for (const auto* x : {&q, &iq}) same_half(*x, p);
@@ -329,7 +329,7 @@ void owned_q8_prepare_rows(const T& p, const T& axes, const T& qw, const T& kw, 
     TORCH_CHECK((codec >= 0 && codec <= 5) || codec == 9 || codec == 10 || codec == 11 || codec == 8 || codec == 12,
                 "owned preparation codec");
     TORCH_CHECK(p.dim() == 2 && p.size(0) >= 1 && p.size(0) <= 256
-        && qheads == 3 && index_heads > 0 && index_heads <= 256
+        && (qheads == 2 || qheads == 3) && index_heads > 0 && index_heads <= 256
         && index_dim > 0 && index_dim <= 256 && index_dim % 32 == 0
         && p.size(1) == 2 * qheads * 256 + 512 + (index_heads + 1) * index_dim, "owned Q8 projection geometry");
     for (const auto* x : {&q, &iq}) same_half(*x, p);

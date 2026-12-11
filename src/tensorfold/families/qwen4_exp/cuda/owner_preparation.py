@@ -96,9 +96,11 @@ def parse_preparation(value):
             or (value["graph_family"] != UNCAPTURED) != (value["graph_budget_bytes"] > 0)):
         raise ValueError("native preparation needs its exact family, explicit trial flag and bounded graph allowance")
     rn = value["kernel_family"] == RN_KERNEL_FAMILY
-    if (rn and (type(value.get("rn_heads_per_block")) is not int or value["rn_heads_per_block"] not in (1, 4, 12))
+    # 1, 4 or every owner-row head (12 with three heads per rank, 8 with two); the
+    # model geometry check happens at OwnerBuffers.configure_native_family.
+    if (rn and (type(value.get("rn_heads_per_block")) is not int or value["rn_heads_per_block"] not in (1, 4, 8, 12))
             or not rn and "rn_heads_per_block" in value):
-        raise ValueError("RN numerical preparation requires an explicit1/4/12-head block choice only for that family")
+        raise ValueError("RN numerical preparation requires an explicit1/4/8/12-head block choice only for that family")
     buckets = value.get("row_buckets", {})
     if not isinstance(buckets, dict) or set(buckets).difference(_ROLES):
         raise ValueError("native preparation row buckets must name supported execution roles")
@@ -411,7 +413,8 @@ class OwnerPreparation:
                 arithmetic_source = {}
                 if self.specification["kernel_family"] == RN_KERNEL_FAMILY:
                     from tensorfold.cuda.sm70.paged_attention import rn_preparation_identity
-                    self.rn_numerical_identity = deepcopy(rn_preparation_identity())
+                    self.rn_numerical_identity = deepcopy(rn_preparation_identity(
+                        int(text["num_attention_heads"]) // engine.tp))
                     arithmetic_source["rn_numerical_identity"] = self.rn_numerical_identity
                 if self.specification['kernel_family'] == ATEN_KERNEL_FAMILY:
                     from tensorfold.cuda.sm70.attention_backends import operator_identity

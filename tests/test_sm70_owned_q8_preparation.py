@@ -84,7 +84,7 @@ def test_only_decode_RN_owner_retains_cold_capability_before_adoption(monkeypatc
     from tensorfold.families.qwen4_exp.kv_formats import get_pair
     owner = object.__new__(history.OwnerBuffers)
     owner._empty_resources()
-    owner.prefill, owner.device, owner.rows = prefill, torch.device('cpu'), 1
+    owner.prefill, owner.device, owner.rows, owner.heads = prefill, torch.device('cpu'), 1, 3
     owner.native_pair = get_pair('int8')
     owner.partials = torch.empty((8, 1, 12, 256), dtype=torch.float32)
     owner.partial = torch.empty((1, 12, 256), dtype=torch.float32)
@@ -101,7 +101,7 @@ def test_cold_failure_keeps_configuration_uncommitted_and_original_exception(mon
     from tensorfold.families.qwen4_exp.kv_formats import get_pair
     owner = object.__new__(history.OwnerBuffers)
     owner._empty_resources()
-    owner.prefill, owner.device, owner.rows = False, torch.device('cpu'), 1
+    owner.prefill, owner.device, owner.rows, owner.heads = False, torch.device('cpu'), 1, 3
     owner.native_pair = get_pair('int8')
     owner.partials = torch.empty((8, 1, 12, 256), dtype=torch.float32)
     owner.partial = torch.empty((1, 12, 256), dtype=torch.float32)

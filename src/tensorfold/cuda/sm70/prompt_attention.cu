@@ -1,7 +1,7 @@
 // Tensor-core (mma.sync.m8n8k4) local phases for SM70 unique-history prompt attention.
 //
 // Structural port: one CTA per query row sharing every K/V tile across the
-// twelve GQA heads of its KV head, online softmax over 32-key chunks and the
+// 4 x LOCAL GQA heads of its KV head, online softmax over 32-key chunks and the
 // Volta m8n8k4 fragment mapping follow Strata-V100 prompt_attn_v70_kernel
 // (src/kernels/cuda/qsa_prompt_attn.cu, MIT license, llama.cpp-derived).
 // Everything else (descriptor/selection domain, failure status, unique-page
@@ -39,8 +39,13 @@
 
 using T = at::Tensor;
 
+// Local query heads per rank (see paged_attention.cu): one owner row holds HEADS = 4 * LOCAL <= 16 heads.
+#ifndef TF_PAGED_LOCAL_HEADS
+#define TF_PAGED_LOCAL_HEADS 3
+#endif
+
 namespace {
-constexpr int HEADS = 12, DIM = 256, CH = 32, THREADS = 128, MAX_SELECTED = 2051;
+constexpr int LOCAL = TF_PAGED_LOCAL_HEADS, HEADS = 4 * LOCAL, DIM = 256, CH = 32, THREADS = 128, MAX_SELECTED = 2051;
 constexpr int WORDS = tf_sm70_paged::WORD_COUNT;
 constexpr int QW = DIM + 16;   // halves per query row: 136 words == 8 mod 32 (conflict-free A loads)
 constexpr int KW = DIM + 16;   // bytes per K row: 68 words == 4 mod 32 (conflict-free B loads)
@@ -132,7 +137,7 @@ __device__ __forceinline__ uint32_t pack(float a, float b) {
 }
 
 struct __align__(16) Shared {
-    __half q[16][QW];             // 12 heads + 4 zero rows
+    __half q[16][QW];             // HEADS real heads, then zero rows
     int8_t k[CH][KW];             // row-major key codes
     uint32_t v[CH / 4][DIM];      // value codes, 4 consecutive keys per word; 8-dim halves swizzled by bit 5
     float ks[CH][8];              // K group scale / 128 (0 for masked keys)
@@ -276,13 +281,13 @@ __global__ void __launch_bounds__(THREADS, 2) fused_kernel(const __half* queries
         return;  // CTA-uniform.
     }
 
-    // Queries: twelve heads of this KV head from four peers, plus four zero rows.
+    // Queries: HEADS heads of this KV head from four peers, then zero rows.
     for (int i = t; i < 16 * DIM / 8; i += THREADS) {
         const int head = i / (DIM / 8), part = i % (DIM / 8);
         uint4 value = make_uint4(0, 0, 0, 0);
         if (head < HEADS) {
             value = __ldg(reinterpret_cast<const uint4*>(
-                queries + ((int64_t(group + head / 3) * rows + row) * 3 + head % 3) * DIM) + part);
+                queries + ((int64_t(group + head / LOCAL) * rows + row) * LOCAL + head % LOCAL) * DIM) + part);
             __half* h = reinterpret_cast<__half*>(&value);
             #pragma unroll
             for (int e = 0; e < 8; ++e)
@@ -335,7 +340,7 @@ __global__ void __launch_bounds__(THREADS, 2) fused_kernel(const __half* queries
 
     const int qp = (lane >> 2) & 3, jj = (lane & 3) + 4 * (lane >> 4);
     const int crow = (lane & 1) + 4 * (lane >> 4), ccol = lane & 2;
-    // Softmax ownership: row r = t / 8 (rows 12..15 = warp 3, padding), 4 keys per lane.
+    // Softmax ownership: row r = t / 8 (rows HEADS..15 = warps LOCAL.., padding), 4 keys per lane.
     const int srow = t >> 3, sub = t & 7;
     float m = -CUDART_INF_F, l = 0.f;
     float acc[2][2][8];
@@ -395,7 +400,7 @@ __global__ void __launch_bounds__(THREADS, 2) fused_kernel(const __half* queries
 
         // Softmax: eight lanes per head row; warp 3 holds only padding rows.
         const int live = min(CH, n - first);
-        if (warp < 3) {
+        if (warp < LOCAL) {  // warp w owns head rows 4w..4w+3: the first LOCAL warps hold the real heads
             float x[4];
             #pragma unroll
             for (int j = 0; j < 4; ++j) {
@@ -490,7 +495,7 @@ __global__ void __launch_bounds__(THREADS, 2) fused_kernel(const __half* queries
         }
     }
 
-    if (warp < 3 && !sub) {
+    if (warp < LOCAL && !sub) {
         statistics[(int64_t(row) * HEADS + srow) * 2] = m;
         statistics[(int64_t(row) * HEADS + srow) * 2 + 1] = l;
     }
@@ -546,7 +551,10 @@ __global__ void weight_kernel(const float* unnormalized, const float* local, con
     }
     reinterpret_cast<float4*>(output + at * DIM)[t] = value;
 }
+static_assert(LOCAL >= 1 && HEADS <= 16, "prompt owner rows pad at most 16 heads");
 }  // namespace
+
+int sm70_prompt_attention_local_heads() { return LOCAL; }
 
 void sm70_prompt_attention_fused_cuda(const T& queries, const T& selected, const T& table, T& statistics,
                                       T& unnormalized, int group, int page_tokens, const T& layer, int codec) {

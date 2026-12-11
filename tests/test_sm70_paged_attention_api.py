@@ -44,8 +44,11 @@ def test_four_phases_borrow_outputs_and_keep_global_normalization_between_collec
     calls = []
     native = NS(**{name: (lambda *args, name=name: calls.append((name, args))) for name in
                    ("local_statistics", "merge_statistics", "normalized_partial", "merge_values")})
-    monkeypatch.setattr(operator, "extension", lambda: native)
-    query, selection, descriptor, local, gathered, global_stats, values, all_values, output = [object() for _ in range(9)]
+    acquired = []
+    monkeypatch.setattr(operator, "extension", lambda local_heads=3: acquired.append(local_heads) or native)
+    # Each phase acquires the build for the query heads per rank its tensor geometry carries (here 3).
+    query, gathered, output = NS(shape=(8, 1, 3, 256)), NS(shape=(4, 1, 12, 2)), NS(shape=(1, 3, 256))
+    selection, descriptor, local, global_stats, values, all_values = [object() for _ in range(6)]
     layer = object()
     controls = dict(group_start=4, page_tokens=128, layer=layer)
     assert operator.local_statistics(query, selection, descriptor, local, **controls,
@@ -59,6 +62,7 @@ def test_four_phases_borrow_outputs_and_keep_global_normalization_between_collec
     assert [call[0] for call in calls] == ["local_statistics", "merge_statistics", "normalized_partial", "merge_values"]
     assert calls[2][1][3] is global_stats and calls[3][1][0] is all_values
     assert calls[0][1][6] is layer and calls[3][1][5] is layer
+    assert acquired == [3, 3, 3, 3]
 
 
 def test_provisional_or_unsupported_formats_cannot_enter_pv_or_value_merge(monkeypatch):
@@ -92,12 +96,15 @@ def test_native_source_closure_reuses_the_owned_codec_decoder_and_pins_sm70(monk
                 rn_graph_family=operator.RN_GRAPH_FAMILY, rn_max_selected=operator.RN_MAX_SELECTED,
                 rn_log2e_bits=operator.RN_LOG2E_BITS, rn_algorithm=operator.RN_ALGORITHM,
                 aten_owner_family=attention_backends.OWNER_FAMILY,
-                aten_owner_max_keys=attention_backends.OWNER_MAX_KEYS)
+                aten_owner_max_keys=attention_backends.OWNER_MAX_KEYS, local_heads=3)
     monkeypatch.setattr(build, "load", lambda *args, **kwargs: built.append((args, kwargs)) or module)
     operator.extension.cache_clear()
     try:
         first = operator.extension()
         assert operator.extension() is first and len(built) == 1
+        # Two query heads per rank is a separate module name and define; a build reporting another count is refused.
+        with pytest.raises(RuntimeError, match="local head count"):
+            operator.extension(2)
     finally:
         operator.extension.cache_clear()
     sources, headers, _ = staged[0]
@@ -111,6 +118,8 @@ def test_native_source_closure_reuses_the_owned_codec_decoder_and_pins_sm70(monk
     assert built[0][0][0] == f"tf_sm70_paged_attention_{expected}"
     assert built[0][1]["need"] == (7, 0)
     assert built[0][1]["extra_cuda_cflags"] == list(operator.RN_CUDA_FLAGS)
+    assert built[1][0][0] == f"tf_sm70_paged_attention_h2_{expected}"
+    assert built[1][1]["extra_cuda_cflags"] == [*operator.RN_CUDA_FLAGS, "-DTF_PAGED_LOCAL_HEADS=2"]
 
 
 def test_maintained_native_descriptor_header_matches_its_single_source():

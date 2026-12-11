@@ -27,8 +27,11 @@ RN_CUDA_FLAGS = ("-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--pre
 DESCRIPTOR_WORDS = WORDS
 DESCRIPTOR_BYTES = BYTES
 LAYER_BYTES = 4
-HEADS = 12
+HEADS = 12  # owner-row heads of the original (and widest) 3-local-head build; a byte bound for every build
 DIM = 256
+# Query heads per rank with a compiled module: one owner row holds the 4 * local heads of its KV-head group
+# (SC117 Flash Next 3, Qwen4-35B-A3B 2). Each count is a separate extension; 3 keeps the original module.
+LOCAL_HEADS = (2, 3)
 
 
 def workspace_bytes(rows):
@@ -74,8 +77,16 @@ def _scale(scale):
     return value
 
 
-@lru_cache(maxsize=1)
-def extension():
+def _local_heads(value):
+    if type(value) is not int or value not in LOCAL_HEADS:
+        raise ValueError(f"native owner attention is built for {LOCAL_HEADS} query heads per rank")
+    return value
+
+
+@lru_cache(maxsize=None)
+def extension(local_heads=3):
+    """The module for ``local_heads`` query heads per rank; the default (3) is the original build."""
+    _local_heads(local_heads)
     from .provider import _native
     from .rotorquant_q4_tables import verify
     from .source_cache import load_extension
@@ -86,8 +97,10 @@ def extension():
     sources = [root / "paged_attention_bindings.cpp", root / "paged_attention.cu"]
     headers = [root / name for name in ("paged_attention_host.cuh", "paged_attention_descriptor.cuh", "paged_attention_device.cuh",
                                        "packed_kv_decode.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
-    module = load_extension("tf_sm70_paged_attention_", sources, headers, seed=prepared.__name__.encode(),
-                            cuda_flags=RN_CUDA_FLAGS, source_root=root.parent)
+    variant = () if local_heads == 3 else (f"-DTF_PAGED_LOCAL_HEADS={local_heads}",)
+    module = load_extension("tf_sm70_paged_attention_" + ("" if local_heads == 3 else f"h{local_heads}_"),
+                            sources, headers, seed=prepared.__name__.encode(),
+                            cuda_flags=RN_CUDA_FLAGS + variant, source_root=root.parent)
     if (getattr(module, "descriptor_abi", None), getattr(module, "descriptor_words", None),
             getattr(module, "descriptor_schema_id", None)) != (ABI_VERSION, WORDS, SCHEMA_ID):
         raise RuntimeError("native owner attention descriptor ABI differs from its caller schema")
@@ -100,6 +113,8 @@ def extension():
             getattr(module, "rn_algorithm", None)) != (
                 RN_KERNEL_FAMILY, RN_GRAPH_FAMILY, RN_MAX_SELECTED, RN_LOG2E_BITS, RN_ALGORITHM):
         raise RuntimeError("native RN numerical-family/constant ABI differs from its caller")
+    if getattr(module, "local_heads", None) != local_heads:
+        raise RuntimeError("native owner attention module differs from its requested local head count")
     return module
 
 
@@ -108,14 +123,14 @@ def local_statistics(queries, selections, row_table, out, *, group_start, page_t
     _controls(group_start, page_tokens)
     _format(key_bits, key_codec)
     scale = _scale(scale)
-    extension().local_statistics(queries, selections, row_table, out, group_start, page_tokens,
+    extension(queries.shape[2]).local_statistics(queries, selections, row_table, out, group_start, page_tokens,
                                  layer, key_bits, key_codec, scale)
     return out
 
 
 def merge_statistics(gathered, row_table, out, *, group_start, page_tokens, layer):
     _controls(group_start, page_tokens)
-    extension().merge_statistics(gathered, row_table, out, group_start, page_tokens, layer)
+    extension(gathered.shape[2] // 4).merge_statistics(gathered, row_table, out, group_start, page_tokens, layer)
     return out
 
 
@@ -127,7 +142,7 @@ def normalized_partial(queries, selections, row_table, global_statistics, out, *
     if (key_bits, key_codec) != (value_bits, value_codec):
         raise ValueError("paged attention requires one homogeneous Q8 or compact Q4 key/value profile")
     scale = _scale(scale)
-    extension().normalized_partial(queries, selections, row_table, global_statistics, out,
+    extension(queries.shape[2]).normalized_partial(queries, selections, row_table, global_statistics, out,
                                    group_start, page_tokens, layer, key_bits, key_codec,
                                    value_bits, value_codec, scale)
     return out
@@ -138,19 +153,25 @@ def merge_values(gathered, row_table, out, *, rank, page_tokens, layer, value_bi
         raise ValueError("a local query rank must lie in0..7")
     _controls(rank // 4 * 4, page_tokens)
     _format(value_bits, value_codec)
-    extension().merge_values(gathered, row_table, out, rank, page_tokens, layer, value_bits, value_codec)
+    extension(out.shape[1]).merge_values(gathered, row_table, out, rank, page_tokens, layer, value_bits, value_codec)
     return out
 
 
-def rn_probability_bytes(rows):
+def rn_probability_bytes(rows, local_heads=3):
     if type(rows) is not int or not 0 <= rows <= 2**31 - 1:
         raise ValueError("RN Half-P rows must be a bounded nonnegative integer")
-    return rows * HEADS * RN_MAX_SELECTED * 2
+    return rows * 4 * _local_heads(local_heads) * RN_MAX_SELECTED * 2
+
+
+def rn_heads_choices(local_heads=3):
+    """QK heads-per-block choices: one, four or every owner-row head (4 * local)."""
+    return (1, 4, 4 * _local_heads(local_heads))
 
 
 def _rn_heads(heads):
-    if type(heads) is not int or heads not in (1, 4, 12):
-        raise ValueError("RN heads per block must be explicitly1,4,12")
+    # Any build's choice; the selected module's binding then requires one of its own rn_heads_choices.
+    if type(heads) is not int or heads not in {h for n in LOCAL_HEADS for h in rn_heads_choices(n)}:
+        raise ValueError("RN heads per block must be explicitly 1, 4 or every owner-row head")
 
 
 def rn_local_statistics(queries, selections, row_table, out, *, group_start, page_tokens, layer,
@@ -158,14 +179,14 @@ def rn_local_statistics(queries, selections, row_table, out, *, group_start, pag
     _controls(group_start, page_tokens)
     _format(key_bits, key_codec)
     _rn_heads(heads_per_block)
-    extension().rn_local_statistics(queries, selections, row_table, out, group_start, page_tokens,
+    extension(queries.shape[2]).rn_local_statistics(queries, selections, row_table, out, group_start, page_tokens,
                                      layer, key_bits, key_codec, heads_per_block)
     return out
 
 
 def rn_merge_statistics(gathered, row_table, out, *, group_start, page_tokens, layer):
     _controls(group_start, page_tokens)
-    extension().rn_merge_statistics(gathered, row_table, out, group_start, page_tokens, layer)
+    extension(gathered.shape[2] // 4).rn_merge_statistics(gathered, row_table, out, group_start, page_tokens, layer)
     return out
 
 
@@ -174,7 +195,7 @@ def rn_probabilities(queries, selections, row_table, global_statistics, out, *, 
     _controls(group_start, page_tokens)
     _format(key_bits, key_codec)
     _rn_heads(heads_per_block)
-    extension().rn_probabilities(queries, selections, row_table, global_statistics, out, group_start,
+    extension(queries.shape[2]).rn_probabilities(queries, selections, row_table, global_statistics, out, group_start,
                                  page_tokens, layer, key_bits, key_codec, heads_per_block)
     return out
 
@@ -182,27 +203,27 @@ def rn_probabilities(queries, selections, row_table, global_statistics, out, *, 
 def rn_partial_values(probability, selections, row_table, out, *, page_tokens, layer, value_bits, value_codec):
     _controls(0, page_tokens)
     _format(value_bits, value_codec)
-    extension().rn_partial_values(probability, selections, row_table, out, page_tokens, layer, value_bits, value_codec)
+    extension(probability.shape[1] // 4).rn_partial_values(probability, selections, row_table, out, page_tokens, layer, value_bits, value_codec)
     return out
 
 
-def rn_preparation_identity():
+def rn_preparation_identity(local_heads=3):
     """Startup source policy, not proof of actual PTX/SASS or quality bounds."""
     root = Path(__file__).parent
     sources = (root / "paged_attention.py", root / "paged_attention_bindings.cpp", root / "paged_attention.cu",
                root / "paged_attention_device.cuh", root / "paged_attention_host.cuh")
     return {"kernel_family": RN_KERNEL_FAMILY, "graph_family": RN_GRAPH_FAMILY,
             "algorithm": RN_ALGORITHM, "log2e_bits": RN_LOG2E_BITS, "max_selected": RN_MAX_SELECTED,
-            "max_dense": RN_MAX_SELECTED, "qk_heads_per_block_choices": [1, 4, 12], "pv_columns_per_block": 16,
-            "pv_warps_per_block": 12, "pv_accumulators_per_thread": 16,
-            "requested_cuda_flags": list(RN_CUDA_FLAGS),
+            "max_dense": RN_MAX_SELECTED, "qk_heads_per_block_choices": list(rn_heads_choices(local_heads)),
+            "pv_columns_per_block": 16, "pv_warps_per_block": 4 * local_heads, "pv_accumulators_per_thread": 16,
+            "requested_cuda_flags": list(RN_CUDA_FLAGS) + ([] if local_heads == 3 else [f"-DTF_PAGED_LOCAL_HEADS={local_heads}"]),
             "source_sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources},
             "qualification": "experimental numerical family; bounds/binary/quality/resource/P3 unqualified"}
 
 
 def pack_owner_queries(queries, row_table, out, *, group_start, page_tokens, layer):
     _controls(group_start, page_tokens)
-    extension().pack_owner_queries(queries, row_table, out, group_start, page_tokens, layer)
+    extension(queries.shape[2]).pack_owner_queries(queries, row_table, out, group_start, page_tokens, layer)
     _publish_owner_writes(out)
     return out
 
@@ -215,7 +236,7 @@ def gather_owner_q8(selections, row_table, keys, values, valid, *, first, group_
 def weight_owner_normalized(normalized, local_lse, global_statistics, row_table, out, *,
                             group_start, page_tokens, layer):
     _controls(group_start, page_tokens)
-    extension().weight_owner_normalized(normalized, local_lse, global_statistics, row_table, out,
+    extension(normalized.shape[1] // 4).weight_owner_normalized(normalized, local_lse, global_statistics, row_table, out,
                                         group_start, page_tokens, layer)
     _publish_owner_writes(out)
     return out

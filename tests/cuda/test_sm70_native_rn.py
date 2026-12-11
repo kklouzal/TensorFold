@@ -21,14 +21,14 @@ def exact(actual, expected):
     assert torch.equal(actual.contiguous().view(torch.uint8), expected.contiguous().view(torch.uint8))
 
 
-@pytest.mark.parametrize('heads', [1, 4, 12])
+@pytest.mark.parametrize('local,heads', [(3, 1), (3, 4), (3, 12), (2, 1), (2, 4), (2, 8)])
 @pytest.mark.parametrize('format', [(8, 0), (4, 9), (4, 10)])
 @pytest.mark.parametrize('group', [0, 4])
-def test_uniform_exact_operator_keeps_half_global_p_and_ordered_four_peer_finish(heads, format, group):
-    states = [shard(4, rank, group=group, key=format, value=format) for rank in range(4)]
-    rows = 2
-    receive = torch.zeros((8, rows, 12, 256), dtype=torch.float32, device='cuda')
-    all_stats = receive.reshape(-1)[:8 * rows * 12 * 2].view(8, rows, 12, 2)
+def test_uniform_exact_operator_keeps_half_global_p_and_ordered_four_peer_finish(local, heads, format, group):
+    states = [shard(4, rank, group=group, key=format, value=format, local=local) for rank in range(4)]
+    rows, group_heads = 2, 4 * local
+    receive = torch.zeros((8, rows, group_heads, 256), dtype=torch.float32, device='cuda')
+    all_stats = receive.reshape(-1)[:8 * rows * group_heads * 2].view(8, rows, group_heads, 2)
     all_stats[..., 0] = -torch.inf
     # Original WMMA path remains an independent same-input control here only:
     # its uniform exact fixture is not a tolerance for general NativeRN math.
@@ -61,7 +61,7 @@ def test_uniform_exact_operator_keeps_half_global_p_and_ordered_four_peer_finish
                                      group_start=group, page_tokens=128, layer=state.layer)
         exact(state.global_stats[..., 0], torch.zeros_like(state.global_stats[..., 0]))
         exact(state.global_stats[..., 1], torch.full_like(state.global_stats[..., 1], 8))
-    probability = receive.view(torch.float16).reshape(-1)[:rows * 12 * 2051].view(rows, 12, 2051)
+    probability = receive.view(torch.float16).reshape(-1)[:rows * group_heads * 2051].view(rows, group_heads, 2051)
     for rank, state in enumerate(states):
         operator.rn_probabilities(state.query, state.selection, state.table, state.global_stats, probability,
                                   group_start=group, page_tokens=128, layer=state.layer,
@@ -81,7 +81,7 @@ def test_uniform_exact_operator_keeps_half_global_p_and_ordered_four_peer_finish
         operator.merge_values(receive, state.table, state.out, rank=group, page_tokens=128,
                               layer=state.layer, value_bits=format[0], value_codec=format[1])
         exact(state.out, old[rank].out)
-        exact(state.out, expected_value(format).cuda().view(1, 1, 256).expand(rows, 3, 256))
+        exact(state.out, expected_value(format).cuda().view(1, 1, 256).expand(rows, local, 256))
         assert state.status.cpu().tolist() == [0, -2]
 
 
@@ -183,16 +183,18 @@ ENCLOSURE_CASES = (
 
 # Frozen source/authority identities; self-updating hashes would authenticate an
 # arbitrary changed algorithm instead of the reviewed numerical family.
+# Re-pinned 2026-12-11 after review of the compile-time local-head generalization (TF_PAGED_LOCAL_HEADS:
+# default 3 build SASS-identical to 62599f8f; 2-head variant same arithmetic over 8 group heads).
 # Re-pinned 2026-12-02 after review of python-0.6 (d6060117) against the 4b35d447/e947b995 pins:
 # codec 0/9/10 RN phases keep this oracle's operations, rounding points, tables and MERGE_ORDER
 # peer order (b0ccfce8); paged_attention_device/host.cuh, split out of the pinned sources, joined.
 ENCLOSURE_SOURCES = {
-    'src/tensorfold/cuda/sm70/paged_attention.cu': '9d1c6726e749bd4138a7c18556d6031ab91f50d82af646c0364756ac1c09e73d',
-    'src/tensorfold/cuda/sm70/paged_attention_bindings.cpp': 'dc808dea71757bc0f807152b70665ef1bcb76fd1c2b9d1df709f06ce8ee79595',
-    'src/tensorfold/cuda/sm70/paged_attention.py': 'fe4114fd7c8649c6e26069825da0d821a3840bae8189afa96de86b8149af5a77',
+    'src/tensorfold/cuda/sm70/paged_attention.cu': 'a696ffd0aa089b4619c3ba37f4fdb52175772fa0b1a3c4475566bb9fd1d79e9f',
+    'src/tensorfold/cuda/sm70/paged_attention_bindings.cpp': 'ddd0ed4e87ce4198c90ad9fdd42de5b115c8c15e0995984c681d20ebe65b0240',
+    'src/tensorfold/cuda/sm70/paged_attention.py': '0ec0b706ba8d447ffb258ffd24de0122a90afa3184528d084d0e06943e629412',
     'src/tensorfold/families/qwen4_exp/cuda/owner_execution.py': '0b4cf58a8fdc1e3652768260378e91610f5b25a7a52fe55f813c6dc33b2c6537',
-    'src/tensorfold/families/qwen4_exp/cuda/owner_preparation.py': 'b69c578f8e19a600798e15067143f5f3d06c98eda98be431c400eb0d0207bb4e',
-    'src/tensorfold/families/qwen4_exp/cuda/history_owner.py': '7167c08f5183b9aafeaa28b8310c77c8330f67cda211e654f1f8c5f0e96e6880',
+    'src/tensorfold/families/qwen4_exp/cuda/owner_preparation.py': '06d870d270640ed173c496369242633b7170a4f718a5e5508ae95ce5cb047092',
+    'src/tensorfold/families/qwen4_exp/cuda/history_owner.py': '06670ec987494be8bab5e16aa03046f483ee7889febad2d0ab902cf15f775fc0',
     'src/tensorfold/families/qwen4_exp/cuda/owner_graphs.py': 'f378f20b4feb64667057be90143473f4a718b88cf2271989cad373469037920f',
     'src/tensorfold/families/qwen4_exp/cuda/adaptive_controller.py': 'e1b3124f5123d6e49ad8832d1fc6a1c2598c99cb1c8920747335b9a2f016d761',
     'src/tensorfold/cuda/sm70/packed_kv_decode.cuh': '8e45cf793254f5865135ac048b0028cf4fab5849508b9be8ff89ad8bc50146a5',
