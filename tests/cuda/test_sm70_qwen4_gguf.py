@@ -27,7 +27,7 @@ def test_qwen4_shaped_load_with_embedded_mtp(tmp_path):
         assert weights.nbytes() >= weight_byte_plan(path, (rank, 8))["resident_bytes"]
         checkpoint = GGUFCheckpoint.open(path)
         values = [h % 2 * 8 + h // 2 for h in range(rank * 2, rank * 2 + 2)]
-        gate_rows = [(2 * 8 + 16) * 32 + 16 * 32 + h * 32 + i for h in values for i in range(32)]
+        gate_rows = [(2 * 8 + 16) * 32 + h * 32 + i for h in values for i in range(32)]
         proj = weights.layers[0].gdn.proj.parts[1].weight.cpu().numpy()
         np.testing.assert_array_equal(proj, cpu_rows(checkpoint, path, "blk.0.attn_qkv_gate.weight", gate_rows, slice(None)))
         experts = weights.layers[0].moe.experts
