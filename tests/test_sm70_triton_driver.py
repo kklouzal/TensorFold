@@ -181,7 +181,8 @@ def test_held_fd_backing_probe_releases_its_private_mapping(tmp_path):
     assert path.read_bytes() == original  # The private writable view was never written.
 
 
-def test_profile32_compilation_and_launcher_preparation_share_driver_lock(monkeypatch, tmp_path):
+@pytest.mark.parametrize('geometry', [(2560, 10, 11), (2048, 8, 9)])  # SC117, Qwen4-35B-A3B
+def test_profile32_compilation_and_launcher_preparation_share_driver_lock(monkeypatch, tmp_path, geometry):
     root = tmp_path / 'cache'
     _install32(monkeypatch, root)
     calls = []
@@ -196,19 +197,20 @@ def test_profile32_compilation_and_launcher_preparation_share_driver_lock(monkey
         calls.append((path, geometry))
         return {'launcher': 'mapped'}
     monkeypatch.setattr(triton_driver, '_prepare_fma', prepare)
-    result = triton_driver.prepare_driver(timeout_s=1, fma_geometry=(2560, 10, 11))
-    assert calls == [(root, (2560, 10, 11))]
+    result = triton_driver.prepare_driver(timeout_s=1, fma_geometry=geometry)
+    assert calls == [(root, geometry)]
     assert result['profile'] == triton_driver.PROFILE32
     assert result['fma'] == {'launcher': 'mapped'}
     with triton_driver._cache_lock(root, .1):
         pass
 
 
-@pytest.mark.parametrize('geometry', [None, [2560, 10, 11], (2560, True, 11), (2560, 10, 10), (1280, 10, 11)])
-def test_profile32_requires_actual_sc117_signature_before_driver(monkeypatch, tmp_path, geometry):
+@pytest.mark.parametrize('geometry', [None, [2560, 10, 11], (2560, True, 11), (2560, 10, 10), (1000, 10, 11),
+                                      (0, 8, 9), (2048, 8, 8)])
+def test_profile32_requires_actual_moe_signature_before_driver(monkeypatch, tmp_path, geometry):
     root = tmp_path / 'cache'
     _install32(monkeypatch, root, during=lambda: pytest.fail('driver used before geometry validation'))
-    with pytest.raises(ValueError, match='validated SC117'):
+    with pytest.raises(ValueError, match='actual FP32 MoE FMA geometry'):
         triton_driver.prepare_driver(timeout_s=1, fma_geometry=geometry)
     assert not root.exists()
 

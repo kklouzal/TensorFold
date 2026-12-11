@@ -16,8 +16,8 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_
                                 reason="requires actual SM70 owned experts")
 
 
-def make_bank(*, group=0, dims=256, kinds=(13, 12, 7)):
-    part = ExpertPartition(8, group * 4, 512, 640, 4)
+def make_bank(*, group=0, dims=256, kinds=(13, 12, 7), experts=512, full_width=640, shared_width=80):
+    part = ExpertPartition(8, group * 4, experts, full_width, 4)
     width, local = part.width, part.count
     physical = -(-(16 + width) // FORMATS[kinds[2]][1]) * FORMATS[kinds[2]][1]
     packed = [GGUFPacked(torch.tensor(blocks(kind, n, physical_k, seed=731 + i), device="cuda"),
@@ -28,14 +28,14 @@ def make_bank(*, group=0, dims=256, kinds=(13, 12, 7)):
                   (kinds[2], local * dims, physical, width, 16)])]
     torch.manual_seed(734)
     shared = [GGUFDense(torch.randn(shape, device="cuda", dtype=torch.float16) * .02)
-              for shape in [(80, dims), (80, dims), (dims, 80)]]
-    return GGUFExperts(*packed, shared, count=512, width=width, dims=dims, partition=part)
+              for shape in [(shared_width, dims), (shared_width, dims), (dims, shared_width)]]
+    return GGUFExperts(*packed, shared, count=experts, width=width, dims=dims, partition=part)
 
 
-def inputs(bank, rows, dtype=torch.int64, output_dtype=torch.float32):
+def inputs(bank, rows, dtype=torch.int64, output_dtype=torch.float32, ids=(0, 1, 2, 3, 254, 255, 256, 257, 510, 511, 512)):
     torch.manual_seed(735)
     x = torch.randn((rows, bank.dims), device="cuda", dtype=torch.float16) * .1
-    ids = torch.tensor([0, 1, 2, 3, 254, 255, 256, 257, 510, 511, 512], device="cuda", dtype=dtype)
+    ids = torch.tensor(ids, device="cuda", dtype=dtype)
     picks = ids.repeat(rows, 1)
     local = torch.empty_like(picks, dtype=torch.int64)
     activation = torch.empty((picks.numel(), bank.width), device="cuda", dtype=torch.float16)
@@ -55,9 +55,9 @@ def arithmetic_control(bank, x, picks):
     # No shared local sentinel is passed. Original native validates matching
     # shared width, so this independent control supplies unused zero matrices.
     dummy = [GGUFDense(torch.zeros(shape, dtype=torch.float16, device="cuda"))
-             for shape in [(160, bank.dims), (160, bank.dims), (bank.dims, 160)]]
+             for shape in [(bank.width, bank.dims), (bank.width, bank.dims), (bank.dims, bank.width)]]
     control = GGUFExperts(bank.gate, bank.up, bank.down, dummy,
-                          count=p.count, width=160, dims=bank.dims)
+                          count=p.count, width=bank.width, dims=bank.dims)
     expected = control.forward_exact(x, mapped) if bank.dims == 2560 else control.forward_blocks2w(x, mapped)
     expected.masked_fill_((mapped < 0)[..., None], 0)
     bank._write_shared(x, picks, expected)
@@ -79,6 +79,31 @@ def test_global_bounds_foreign_zero_shared_and_tail_reuse_existing_arithmetic(gr
     data[1].fill_(256 if group == 0 else 255)
     actual.fill_(float("nan"))
     assert torch.count_nonzero(run(bank, data)) == 0
+
+
+@pytest.mark.parametrize("group", [0, 1])
+@pytest.mark.parametrize("rows", [1, 4, 33])
+@pytest.mark.parametrize("kinds", [(14, 14, 14), (13, 13, 14)])
+@pytest.mark.parametrize("output_dtype", [torch.float16, torch.float32])
+def test_qwen4_width128_geometry_reuses_generic_packed_arithmetic(group, rows, kinds, output_dtype):
+    """Qwen4-35B-A3B: 256 experts, FFN 512 (ETP4 width 128), shared 512 (TP8 width 64), top-8, Q6_K/Q5_K banks."""
+    bank = make_bank(group=group, dims=2048, kinds=kinds, experts=256, full_width=512, shared_width=64)
+    assert bank.width == 128
+    data = inputs(bank, rows, output_dtype=output_dtype, ids=(0, 1, 63, 64, 127, 128, 200, 255, 256))
+    actual = run(bank, data)
+    expected = arithmetic_control(bank, data[0], data[1]).to(output_dtype)
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+    assert torch.isfinite(actual).all()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        run(bank, data)
+    # Changed routed IDs per row; the shared slot stays last.
+    data[1][:, :-1].copy_(torch.stack([data[1][row, :-1].roll(row + 1) for row in range(rows)]))
+    data[-1].fill_(float("nan"))
+    graph.replay()
+    torch.cuda.synchronize()
+    assert torch.equal(data[-1].view(torch.uint8),
+                       arithmetic_control(bank, data[0], data[1]).to(output_dtype).view(torch.uint8))
 
 
 @pytest.mark.parametrize("kinds", [(8, 20, 7), (12, 13, 20), (13, 12, 7)])

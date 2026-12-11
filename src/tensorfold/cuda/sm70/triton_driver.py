@@ -273,9 +273,12 @@ def prepare_driver(*, timeout_s, fma_geometry=None):
         raise ValueError('positive finite existing startup timeout required')
     import triton
     selected = _profile(triton)
+    # The prepared launcher is glue._moe_partial at the loaded model's (hidden, top-k, slots); its grid
+    # takes 256-column blocks and the slots are the routed experts plus the shared one.
     if selected is not None and (type(fma_geometry) is not tuple or len(fma_geometry) != 3
-            or any(type(value) is not int for value in fma_geometry) or fma_geometry != (2560, 10, 11)):
-        raise ValueError('Triton3.2 startup requires the validated SC117 FP32 FMA geometry')
+            or any(type(value) is not int or value <= 0 for value in fma_geometry)
+            or fma_geometry[0] % 256 or fma_geometry[2] != fma_geometry[1] + 1):
+        raise ValueError('Triton3.2 startup requires the actual FP32 MoE FMA geometry (hidden % 256, top-k + shared)')
     configured = os.environ.get('TRITON_CACHE_DIR')
     root = _cache_root(triton, selected, configured)
     if selected is not None:

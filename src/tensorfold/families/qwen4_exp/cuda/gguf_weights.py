@@ -557,7 +557,7 @@ class GGUFExperts:
         actual SM70/model/quality/performance qualification block selection.
         """
         part = self.partition
-        if part is None or part.etp != 4 or part.width != 160 or part.world != 8:
+        if part is None or part.etp != 4 or part.world != 8:
             raise ValueError("owned native candidate requires an explicit TP8/ETP4 bank")
         shared = self.owned_shared_result(x)
         return gguf_ops.experts_owned(x, picks, self.gate, self.up, self.down,

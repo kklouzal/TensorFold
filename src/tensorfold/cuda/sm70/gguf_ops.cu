@@ -2052,8 +2052,12 @@ void gguf_experts_owned_impl(const at::Tensor& x, const at::Tensor& picks,
     c10::cuda::CUDAGuard guard(device);
     const auto* prop = at::cuda::getDeviceProperties(x.get_device());
     TORCH_CHECK(prop->major == 7 && prop->minor == 0, "owned expert candidate requires SM70");
-    TORCH_CHECK(width == 160 && global_experts > 0 && global_experts <= std::numeric_limits<int>::max()
-                && first >= 0 && first < global_experts, "owned candidate requires valid ETP4 width160 placement");
+    // Width-specialized grouped, grouped gate/up and supplied-activation kernels are SC117 width160 only;
+    // the ungrouped generic projections take any local width.
+    TORCH_CHECK(width > 0 && width <= std::numeric_limits<int>::max()
+                && (width == 160 || !grouping.defined() && !gate_up_rows && !supplied_activation)
+                && global_experts > 0 && global_experts <= std::numeric_limits<int>::max()
+                && first >= 0 && first < global_experts, "owned candidate requires valid ETP4 placement");
     TORCH_CHECK(picks.scalar_type() == at::kInt || picks.scalar_type() == at::kLong,
                 "owned picks must be int32 or int64");
     operand(picks, picks.scalar_type(), device, "owned picks");

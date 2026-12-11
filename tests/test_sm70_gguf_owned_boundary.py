@@ -9,11 +9,13 @@ from tensorfold.cuda.sm70.gguf_ops import owned_workspace_bytes
 def test_owned_scratch_counts_routes_and_fp16_activations_without_output_double_count():
     assert owned_workspace_bytes(33, 5) == 33 * 5 * (8 + 320)
     assert owned_workspace_bytes(1, 65535) == 65535 * 328
+    # Qwen4-35B-A3B ETP4: 512 / 4 = 128 columns per expert, top-8 + shared.
+    assert owned_workspace_bytes(4, 9, 128) == 4 * 9 * (8 + 256)
 
 
 @pytest.mark.parametrize("rows,slots,width", [(0, 5, 160), (True, 5, 160), (1, 0, 160),
-                                             (1, 65536, 160), (1, 5, 80), (1, 5, 320), (1, 5, 160.0)])
-def test_invalid_or_non_etp4_workspace_refuses(rows, slots, width):
+                                             (1, 65536, 160), (1, 5, 0), (1, 5, True), (1, 5, 160.0)])
+def test_invalid_workspace_refuses(rows, slots, width):
     with pytest.raises(ValueError):
         owned_workspace_bytes(rows, slots, width)
 

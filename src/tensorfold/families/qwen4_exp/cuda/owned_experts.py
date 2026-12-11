@@ -41,7 +41,7 @@ class Plan:
 
     def __post_init__(self):
         p = self.partition
-        if (type(p) is not ExpertPartition or p.world != 8 or p.etp != 4 or p.width != 160
+        if (type(p) is not ExpertPartition or p.world != 8 or p.etp != 4
                 or type(self.mtp) is not bool):
             raise ValueError("owned native preparation requires exact TP8/ETP4 placement and method binding")
         if any(type(v) is not int or v <= 0 for v in (self.hidden, self.slots, self.rows, self.prefill_rows)):
@@ -123,8 +123,8 @@ class Plan:
 
         c = w.cfg
         if (w.meta.get("expert_partition") != self.partition.identity()
-                or c.hidden != self.hidden or c.top_k + 1 != self.slots or c.moe_width != 160
-                or c.shared_width != 80 or (w.mtp is not None) != self.mtp):
+                or c.hidden != self.hidden or c.top_k + 1 != self.slots or c.moe_width != self.partition.width
+                or c.shared_width <= 0 or (w.mtp is not None) != self.mtp):
             raise ValueError("owned preparation differs from actual target/method geometry")
         target_banks = [layer.moe.experts for layer in w.layers]
         banks = list(target_banks)
@@ -133,7 +133,8 @@ class Plan:
         for bank in banks:
             if (type(bank) is not GGUFExperts or bank.partition != self.partition
                     or bank.implementation != "reference" or bank.dims != self.hidden
-                    or any(part.n != 80 for part in bank.shared[:2]) or bank.shared[2].k != 80):
+                    or any(part.n != c.shared_width for part in bank.shared[:2])
+                    or bank.shared[2].k != c.shared_width):
                 raise ValueError("owned preparation requires matching resident target/MTP banks")
         if self._onecat:
             from .onecat_frame_experts import OneCatFrameOwner
@@ -166,7 +167,7 @@ class Plan:
         elif not 0 < rows <= self.rows:
             raise ValueError("owned decode arena differs from its prepared rows")
         b = buffers.moe
-        if (b.act.shape != (rows, self.slots, 160) or b.act.dtype != torch.float16
+        if (b.act.shape != (rows, self.slots, self.partition.width) or b.act.dtype != torch.float16
                 or not b.act.is_contiguous() or b.y.shape != (rows, self.slots, self.hidden)
                 or b.y.dtype not in (torch.float16, torch.float32) or not b.y.is_contiguous()
                 or b.pick.shape != (rows, self.slots) or b.pick.device != b.act.device
@@ -265,12 +266,12 @@ class Arena:
             return out
         if self.grouping is None:
             return _native(bank, x, picks, local=self.local[:rows],
-                           activation=self.activation[:rows].view(-1, 160), out=out)
+                           activation=self.activation[:rows].view(-1, self.plan.partition.width), out=out)
         from tensorfold.cuda.sm70.gguf_ops import grouped_workspace_words
 
         words = grouped_workspace_words(rows * picks.shape[1], self.plan.partition.count)
         return _native(bank, x, picks, local=self.local[:rows],
-                       activation=self.activation[:rows].view(-1, 160), out=out, grouping=self.grouping[:words],
+                       activation=self.activation[:rows].view(-1, self.plan.partition.width), out=out, grouping=self.grouping[:words],
                        _gate_up=self.plan._reference_gate_up)
 
 
@@ -292,7 +293,7 @@ def _native(bank, x, picks, **scratch):
             and shared_ffn.selected(x, *(m.weight for m in shared))):
         return bank.forward_partitioned_native_candidate(x, picks, **scratch)
     part = bank.partition
-    if part is None or part.etp != 4 or part.width != 160 or part.world != 8:
+    if part is None or part.etp != 4 or part.world != 8:
         raise ValueError("owned native candidate requires an explicit TP8/ETP4 bank")
     return gguf_ops.experts_owned(x, picks, bank.gate, bank.up, bank.down, first=part.first, experts=part.experts,
                                   width=bank.width, shared=shared_ffn.run(x, *(m.weight for m in shared)), **scratch)

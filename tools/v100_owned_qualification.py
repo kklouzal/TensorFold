@@ -3844,12 +3844,13 @@ def bound_receipt(engine):
     from tensorfold.families.qwen4_exp.cuda.position_coordinates import _digest
 
     w, plan, decoder = engine.w, engine._owned_expert_plan, engine.multi
+    c = w.cfg
     if (type(plan) is not Plan or w.meta.get("owned_expert_plan") is not plan
             or decoder is None or decoder.w is not w or engine.tp != 8
             or plan.partition.rank != engine.rank or plan.partition != engine.expert_partition
-            or plan.hidden != 2560 or plan.slots != 11 or plan.partition.experts != 512
-            or plan.partition.full_width != 640 or w.cfg.layers != 48 or len(w.layers) != 48):
-        raise ValueError("qualification requires the actual bound SC117 TP8/ETP4 plan")
+            or plan.hidden != c.hidden or plan.slots != c.top_k + 1 or plan.partition.experts != c.experts
+            or plan.partition.width != c.moe_width or len(w.layers) != c.layers):
+        raise ValueError("qualification requires the actual bound TP8/ETP4 plan of the loaded checkpoint")
     if w.device.type != "cuda" or torch.cuda.get_device_capability(w.device) != (7, 0):
         raise ValueError("qualification requires actual SM70 CUDA weights")
     banks = [layer.moe.experts for layer in w.layers]

@@ -374,7 +374,7 @@ def test_bound_projection_checks_actual_plan_policy_resource_and_numerical_owner
     plan = Plan(partition, 2560, 11, 32, 256, False)
     bank = GGUFExperts(NS(n=256 * 160), NS(n=256 * 160), NS(n=256 * 2560),
                       (NS(n=80), NS(n=80), NS(k=80)), count=512, width=160, dims=2560, partition=partition)
-    w = NS(cfg=NS(hidden=2560, top_k=10, moe_width=160, shared_width=80, layers=48),
+    w = NS(cfg=NS(hidden=2560, top_k=10, moe_width=160, shared_width=80, layers=48, experts=512),
            meta={"expert_partition": partition.identity(), "coordinate_profile_identity": "a" * 64},
            layers=[NS(moe=NS(experts=bank)) for _ in range(48)],
            mtp=None, device=torch.device("cuda"))

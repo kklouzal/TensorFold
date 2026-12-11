@@ -101,9 +101,8 @@ def concat32(x, weights, out):
 
 def owned_workspace_bytes(rows, slots, width=160):
     """Only reusable native route/activation scratch; shared Dense scratch is separate."""
-    if (any(type(v) is not int or v <= 0 for v in (rows, slots))
-            or type(width) is not int or width != 160 or rows * slots > 65535):
-        raise ValueError("owned ETP4 scratch requires bounded positive rows/slots and width160")
+    if any(type(v) is not int or v <= 0 for v in (rows, slots, width)) or rows * slots > 65535:
+        raise ValueError("owned ETP4 scratch requires bounded positive rows/slots/width")
     return rows * slots * (8 + 2 * width)
 
 
@@ -140,7 +139,7 @@ def experts_owned(x, picks, gate, up, down, *, first, experts, width, shared, lo
     owned_workspace_bytes(x.shape[0], picks.shape[1], width)
     if any(type(v) is not int for v in (first, experts, width)) or not 0 <= first < experts:
         raise ValueError("owned expert range requires native integer global placement")
-    if grouping is not None and (experts != 512 or x.shape[1] != 2560):
+    if grouping is not None and (experts != 512 or x.shape[1] != 2560 or width != 160):
         raise ValueError("grouped owned down160 requires SC117 hidden/global expert geometry")
     if _gate_up is not None and (type(_gate_up) is not _GroupedGateUp or grouping is None
                                 or experts != 512 or x.shape[1] != 2560):
