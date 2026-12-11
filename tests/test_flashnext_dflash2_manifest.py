@@ -285,7 +285,14 @@ def test_attention_mix_boundary_is_an_explicit_pairing_choice(packet):
         tokenizer=manifest["draft_pairing"]["tokenizer"], context=params["context"],
         kv_identity=params["kv_identity"], target_numerics=params["target_numerics"], boundary=ATTENTION_MIX)
     mixed["draft_pairing"]["features"] = contract["features"]
-    assert preflight_pairing(mixed, **params).contract["features"]["boundary"] == ATTENTION_MIX
+    binding = preflight_pairing(mixed, **params)
+    assert binding.contract["features"]["boundary"] == ATTENTION_MIX
+    # The mix boundary stages no stream rows: its admitted frame extent is the taps alone.
+    sizes = dict(slots=2, context=64, prefill_rows=8, execution_rows=8, keep=2, points=2)
+    c = binding.plan.config
+    assert binding.plan.boundary == ATTENTION_MIX
+    assert binding.plan.resources(**sizes)["feature_frame_bytes"] == 16 * len(c.taps) * c.hidden * 2
+    assert params["draft_plan"].resources(**sizes)["feature_frame_bytes"] > 16 * len(c.taps) * c.hidden * 2
     for boundary in ("unknown", None):
         forged = copy.deepcopy(manifest)
         forged["draft_pairing"]["features"]["boundary"] = boundary

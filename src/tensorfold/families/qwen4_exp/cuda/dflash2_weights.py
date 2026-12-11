@@ -165,6 +165,9 @@ class DFlash2Plan:
     source_stat: tuple | None = None
     config_stat: tuple | None = None
     config_path: Path | None = None
+    # The pairing's declared target feature boundary (bound by bind_pairing);
+    # only the completed-HC boundary stages full stream rows per frame.
+    boundary: str = "completed-block-before-final-hc-output-mixer"
 
     @classmethod
     def read(cls, directory, *, target=None, tp=(0, 8), filename="model.safetensors", block=4, expected_sha256=None):
@@ -199,8 +202,10 @@ class DFlash2Plan:
         # One bounded feature frame per preparation/verification buffer. Cache
         # materialization stages all layers before publishing a ring update.
         rows = max(prefill_rows, execution_rows)
-        feature = (prefill_rows + execution_rows) * ((len(c.taps) + c.hc_streams) * c.hidden * 2
-                                                    + (c.hidden // 256) * c.hc_streams * 4)
+        from .dflash2_features import COMPLETED
+
+        streams = c.hc_streams * c.hidden * 2 + (c.hidden // 256) * c.hc_streams * 4 if self.boundary == COMPLETED else 0
+        feature = (prefill_rows + execution_rows) * (len(c.taps) * c.hidden * 2 + streams)
         # Commit copies the accepted subset of one frame before projection;
         # norm/RoPE temporaries remain bounded by those scheduled rows.
         conditioning = rows * (len(c.taps) * c.hidden * 2 + 24 * (c.hidden + local["kv_heads"] * c.head_dim))

@@ -255,5 +255,5 @@ def bind_pairing(prepared, authority):
         raise ValueError("DFlash2 declared feature/token-ID/numerical contract differs from actual selected inputs")
     authority.verify_unchanged()
     identity = digest({"contents": observed, "pairing": contract})
-    bound_plan = replace(draft_plan, source_sha256=source_hash)
+    bound_plan = replace(draft_plan, source_sha256=source_hash, boundary=declared_boundary(section))
     return PairingBinding(identity, authority, encoded, source_hash, bound_plan)
