@@ -68,6 +68,10 @@ other supported families. CUDA loaders read compatible MLX-affine checkpoint
 files. The [compatibility table](docs/fork-reference.md#supported-models-and-formats)
 records the tested scope of specific combinations.
 
+The Flash Next GGUF SM70 loader also admits Qwen4-35B-A3B GGUFs, including their embedded MTP head
+([recipe](docs/recipes/qwen3.8-flash-next.md#qwen4-35b-a3b-gguf-load-path-v100-bring-up-pending)); CPU planning and
+a one-GPU fixture load pass, full-model V100 serving is not yet run.
+
 For service tuning, see [configuration and flags](docs/fork-reference.md#configuration),
 [expert caching](docs/recipes/ram-experts.md),
 [context sizing and RoPE](docs/fork-reference.md#context-rope-and-yarn),

@@ -45,6 +45,71 @@ def token_id_identity(metadata):
     return digest.hexdigest()
 
 
+def nextn_layers(fields):
+    """Trailing GGUF prediction blocks counted in ``block_count`` but outside the trunk."""
+    blocks, count = fields.get("qwen4exp.block_count"), fields.get("qwen4exp.nextn_predict_layers", 0)
+    if type(count) is not int or type(blocks) is not int or not 0 <= count < blocks:
+        raise ValueError("GGUF qwen4exp.nextn_predict_layers must be a nonnegative count below block_count")
+    return count
+
+
+def embedded_mtp(checkpoint):
+    """Whether a target GGUF carries its own complete single MTP block after the trunk."""
+    fields = checkpoint.metadata
+    if nextn_layers(fields) != 1:
+        return False
+    prefix = f"blk.{fields['qwen4exp.block_count'] - 1}."
+    return ("blk.0." + "hc_attn_norm.weight" in checkpoint.tensors
+            and all(prefix + name in checkpoint.tensors
+                    for name in ("nextn.enorm.weight", "nextn.hnorm.weight", "nextn.eh_proj.weight")))
+
+
+def _previous_prime(value):
+    from .ngram_hash import _is_prime
+
+    candidate = value - 1
+    while candidate > 1 and not _is_prime(candidate):
+        candidate -= 1
+    return candidate
+
+
+def ngram_constants(fields, checkpoint, heads):
+    """Hash-table constants implied by the shipped PLE constants and table shape.
+
+    GGUF carries the per-head prime table sizes and the padded table, not the
+    HF ``ngram_vocab_size_base``/``make_ngram_vocab_size_divisible_by`` that
+    produced them. Every base in (previous prime, first head size] yields the
+    identical consecutive-prime head tables, and every padding divisor with
+    ``ceil(total / d) * d == rows`` yields the identical table. Choose the
+    canonical members (the base with the most trailing decimal zeros and the
+    smallest power-of-two divisor) and validate the complete derivation; the
+    complete multipliers/offsets/sizes are compared again by ``NGram.check``.
+    """
+    from .ngram_hash import head_tables
+
+    sizes = fields.get("qwen4exp.ple.head_vocab_sizes")
+    offsets = fields.get("qwen4exp.ple.head_offsets")
+    if (not isinstance(sizes, tuple) or not isinstance(offsets, tuple) or len(sizes) != heads
+            or len(offsets) != heads or any(type(v) is not int or v <= 1 for v in sizes)
+            or any(type(v) is not int for v in offsets)):
+        raise ValueError("GGUF PLE requires one positive prime size and offset per n-gram head")
+    first, floor = sizes[0], _previous_prime(sizes[0]) + 1
+    base = next(first // 10 ** k * 10 ** k for k in range(len(str(first)), -1, -1)
+                if first // 10 ** k * 10 ** k >= floor)
+    derived_sizes, derived_offsets, total = head_tables(base, heads, 0)
+    if tuple(derived_sizes.tolist()) != sizes or tuple(derived_offsets.tolist()) != offsets:
+        raise ValueError("GGUF PLE head sizes/offsets are not one consecutive-prime n-gram table")
+    table = checkpoint.tensors.get("per_layer_token_embd.weight")
+    if table is None or len(table.shape) != 2:
+        raise ValueError("GGUF PLE layers require their two-dimensional per_layer_token_embd table")
+    rows = table.shape[0]
+    divisor = next((1 << bit for bit in range(rows.bit_length())
+                    if rows % (1 << bit) == 0 and 0 <= rows - total < 1 << bit), None)
+    if divisor is None:
+        raise ValueError("GGUF PLE table rows are not the head total padded to a power-of-two multiple")
+    return base, divisor
+
+
 def _family_checkpoint(checkpoint):
     if checkpoint.metadata.get("general.architecture") != "qwen4exp":
         raise ValueError("this GGUF boundary accepts the qwen4exp Flash Next architecture only")
@@ -90,13 +155,15 @@ def metadata_config_from_checkpoint(checkpoint, entry, *, role="target"):
     layers = positive("block_count")
     if role == "mtp":
         prefix = f"blk.{layers - 1}."
-        if (type(fields.get("qwen4exp.nextn_predict_layers")) is not int
-                or fields["qwen4exp.nextn_predict_layers"] != 1
-                or any(name not in ("token_embd.weight", "output.weight") and not name.startswith(prefix)
-                       for name in checkpoint.tensors)
+        # A companion holds only the prediction core (and optional vocabulary
+        # copies); a target may embed the same core after its own trunk.
+        embedded = embedded_mtp(checkpoint)
+        if (nextn_layers(fields) != 1
+                or not embedded and any(name not in ("token_embd.weight", "output.weight")
+                                        and not name.startswith(prefix) for name in checkpoint.tensors)
                 or not all(prefix + name in checkpoint.tensors for name in (
                     "nextn.enorm.weight", "nextn.hnorm.weight", "nextn.eh_proj.weight"))):
-            raise ValueError("GGUF MTP role requires one physical prediction core without target trunk tensors")
+            raise ValueError("GGUF MTP role requires one physical prediction core, alone or embedded in its target")
         head_dim, rotary = positive("attention.key_length"), positive("rope.dimension_count")
         ratio = fields.get("qwen4exp.attention.compress_ratios")
         if (not isinstance(ratio, tuple) or len(ratio) != layers
@@ -122,12 +189,29 @@ def metadata_config_from_checkpoint(checkpoint, entry, *, role="target"):
                                 "mrope_section": list(sections[:3]), "mrope_interleaved": True},
             "mtp": {"num_hidden_layers": 1, "layer_types": ["full_attention"]},
             "indexer_compress_ratio": 4, "indexer_budget": positive("attention.indexer.top_k"),
-            "gguf_role": "mtp", "gguf_source_block_count": layers,
+            "gguf_role": "mtp", "gguf_source_block_count": layers, "gguf_mtp_embedded": embedded,
             "gguf_source_final_compression_ratio": ratio[-1], "gguf_entrypoint": str(entry),
         }
         return {"model_type": "qwen4_exp", "text_config": text,
                 "quantization_config": {"quant_method": "gguf"}, "gguf_entrypoint": str(entry)}
+    # block_count includes any trailing nextn prediction blocks; the trunk excludes them.
+    blocks = layers
+    layers = blocks - nextn_layers(fields)
     interval = positive("full_attention_interval")
+    kinds = ["full_attention" if (i + 1) % interval == 0 else "linear_attention" for i in range(layers)]
+    recurrent = fields.get("qwen4exp.attention.recurrent_layers")
+    if recurrent is not None and (
+            not isinstance(recurrent, tuple) or len(recurrent) != blocks
+            or any(type(v) is not bool for v in recurrent)
+            or [v for v in recurrent[:layers]] != [k == "linear_attention" for k in kinds]
+            or any(recurrent[layers:])):
+        raise ValueError("GGUF recurrent-layer metadata differs from the declared full-attention interval")
+    declared_ratios = fields.get("qwen4exp.attention.compress_ratios", ())
+    if declared_ratios and (
+            not isinstance(declared_ratios, tuple) or len(declared_ratios) != blocks
+            or any(type(v) is not int or v < 0 for v in declared_ratios)
+            or any((v == 0) != (k == "linear_attention") for v, k in zip(declared_ratios, kinds))):
+        raise ValueError("GGUF compression ratios differ from the declared full-attention layer schedule")
     head_dim = positive("attention.key_length")
     rotary = positive("rope.dimension_count")
     ple_heads = positive("ple.heads_per_ngram")
@@ -142,15 +226,17 @@ def metadata_config_from_checkpoint(checkpoint, entry, *, role="target"):
     if ((ple_eos is None and fields.get("qwen4exp.ple.layers"))
             or (ple_eos is not None and (type(ple_eos) is not int or not 0 <= ple_eos < vocab))):
         raise ValueError("GGUF PLE layers require an explicit segmentation ID within the vocabulary")
+    ngram_base, ngram_divisor = 20_000_000, 128
+    if fields.get("qwen4exp.ple.layers"):
+        ngram_base, ngram_divisor = ngram_constants(fields, checkpoint, ple_heads * (ngram_size - 1))
     sections = tuple(fields.get("qwen4exp.rope.dimension_sections", (11, 11, 10)))[:3]
-    ratios = [v for v in fields.get("qwen4exp.attention.compress_ratios", ()) if v]
+    ratios = [v for v in declared_ratios if v]
     ratio = ratios[0] if ratios else 4
     if any(v != ratio for v in ratios):
         raise ValueError("Flash Next GGUF requires one common sparse-indexer compression ratio")
     text = {
         "model_type": "qwen4_exp_text", "hidden_size": hidden, "vocab_size": vocab,
-        "num_hidden_layers": layers,
-        "layer_types": ["full_attention" if (i + 1) % interval == 0 else "linear_attention" for i in range(layers)],
+        "num_hidden_layers": layers, "layer_types": kinds,
         "num_attention_heads": positive("attention.head_count"),
         "num_key_value_heads": positive("attention.head_count_kv"), "head_dim": head_dim,
         "rms_norm_eps": float(fields["qwen4exp.attention.layer_norm_rms_epsilon"]),
@@ -173,12 +259,13 @@ def metadata_config_from_checkpoint(checkpoint, entry, *, role="target"):
         "indexer_budget": positive("attention.indexer.top_k"), "indexer_compress_ratio": ratio,
         "ple_layer_ids": [i + 1 for i in fields.get("qwen4exp.ple.layers", ())], "ple_embed_dim": ple_dim,
         "ple_conv_kernel_size": positive("ple.conv_kernel"), "ngram_size": ngram_size,
-        "heads_per_ngram": ple_heads, "ngram_vocab_size_base": 20_000_000,
-        "make_ngram_vocab_size_divisible_by": 128, "split_ngram_parts": 1,
+        "heads_per_ngram": ple_heads, "ngram_vocab_size_base": ngram_base,
+        "make_ngram_vocab_size_divisible_by": ngram_divisor, "split_ngram_parts": 1,
         "seed": 1234, "bos_token_id": fields.get("tokenizer.ggml.bos_token_id", eos),
         "eos_token_id": eos, "output_gate_type": "sigmoid", "hidden_act": "silu",
         "dtype": "float16", "mamba_ssm_dtype": "float32", "tie_word_embeddings": False,
         "gguf_architecture": "qwen4exp", "gguf_entrypoint": str(entry),
+        "gguf_nextn_predict_layers": blocks - layers,
         "gguf_ple_eos_token_id": ple_eos,
         "gguf_ple_constants": {"layer_multipliers": list(fields.get("qwen4exp.ple.layer_multipliers", ())),
                                "ngram_heads_offsets": list(fields.get("qwen4exp.ple.head_offsets", ())),

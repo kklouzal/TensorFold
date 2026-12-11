@@ -306,6 +306,11 @@ def _drafter(family: Any, choice: str, *, model_dir: Path | None = None) -> str:
             if is_gguf_source(path):
                 return str(_drafter_metadata_source(choice))
         return str(hub.resolve(choice))
+    embedded = getattr(family.package, "embedded_drafter", None)
+    if embedded is not None and model_dir is not None:
+        found = embedded(model_dir)  # the target's own MTP head precedes any separately pulled drafter
+        if found:
+            return found
     repo = getattr(family.package, "CUDA_DRAFTER", getattr(family.package, "DRAFTER", ""))
     if model_dir is not None:
         select = getattr(family.package, "cuda_drafter", None)

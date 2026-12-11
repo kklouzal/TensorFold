@@ -565,6 +565,38 @@ DSpark uses the existing position-keyed target verifier and shared scheduler.
 Its proposal graphs use the explicit admitted optimized profile; current host
 evidence and numerical qualification limits are recorded in the [V100 note](../v100-flashnext-validation.md).
 
+A GGUF target that embeds its own MTP block (`nextn_predict_layers` 1, as the
+Qwen4-35B-A3B GGUF's `blk.40.nextn.*`) needs no `--drafter`: `auto` and
+`--draft-method mtp` select the target file itself as the MTP source. The
+shared-GGUF MTP import then plans that block from the target's own file with the
+target's embedding and output head, and accepts its K-quant blocks
+(Q4_K matrices are decoded once to FP16; Q4_K expert banks stay packed for the
+reference expert path). `--drafter` with a separate shared-GGUF companion still
+takes precedence when given.
+
+### Qwen4-35B-A3B GGUF (load path; V100 bring-up pending)
+
+The same GGUF SM70 path admits Qwen4-35B-A3B GGUFs (`general.architecture`
+`qwen4exp`, 40 trunk blocks plus one nextn block). Admission derives the trunk
+as `block_count - nextn_predict_layers` and checks `attention.recurrent_layers`
+and `attention.compress_ratios` against the full-attention interval. It reads the
+converter-merged `attn_qkv_gate`, `ssm_beta_alpha` and `hc_*_down_inject`
+tensors as their two row parts, restoring the family's key-major value-head
+order from llama.cpp's tiled order as for Flash Next. The n-gram hash base and
+table padding divisor, which GGUF does not store, are derived from the shipped
+prime head sizes and the table rows (10,000,000 and 512 for this model; Flash
+Next keeps 20,000,000 and 128), and the shipped multipliers, offsets and sizes are
+checked against them. The `qwen4` pre-tokenizer is the `qwen35` split with
+whole-piece vocabulary matches before merges and no Unicode normalization; the
+pinned Qwen4 token inventory binds generation EOS `[248046, 248044]` and presents
+`<think>`, `</think>`, `<tool_call>`, `</tool_call>`, `<tool_response>` and
+`</tool_response>` as protocol literals like Flash Next's inventory. The GGUF's
+own chat template is used. Dense BF16/F32 projections that leave the FP16 range
+after conversion stop the load with the tensor name (this model's largest BF16
+magnitude is 7.9). CPU planning of the actual file at TP8 (with and without
+ETP4) and a one-GPU load of a Qwen4-shaped fixture pass; full-model V100 serving,
+quality, acceptance and performance are unrun.
+
 `--draft-method dflash2 --drafter /path/to/dflash2 --tp 8` selects the implemented
 four-row DFlash2 candidate through this same engine and scheduler. It requires
 the resident GGUF SM70 text profile, GPU history, and

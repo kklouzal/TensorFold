@@ -43,6 +43,23 @@ def has_mtp(model_dir: Path) -> bool:
     return any(".mtp." in name or name.startswith("mtp.") for name in json.loads(index.read_text())["weight_map"])
 
 
+def embedded_drafter(model_dir: str | Path) -> str:
+    """The target GGUF itself when it embeds its own MTP head, else ``""``.
+
+    Selecting the target as its MTP source reuses the shared-GGUF MTP import,
+    which then plans the trailing nextn block from the target's own file.
+    """
+
+    from tensorfold.gguf_file import resolve_gguf
+
+    entry = resolve_gguf(model_dir)
+    if entry is None:
+        return ""
+    from .gguf import embedded_mtp, open_checkpoint
+
+    return str(entry) if embedded_mtp(open_checkpoint(entry)) else ""
+
+
 def check_quantization(config: dict[str, Any]) -> None:
     """Require the CUDA reader's supported MLX affine projection format."""
 
@@ -202,6 +219,8 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
                          "warm MTP capability, or select --draft-method none to disable it")
     if method in ("dspark", "dflash2") and not drafter:
         raise ValueError("DSpark/DFlash2 require their checkpoint directory through --drafter")
+    if depth and not drafter and gguf and method in ("auto", "mtp"):
+        drafter = embedded_drafter(model_dir)
     if depth and not drafter and not has_mtp(Path(model_dir)):
         raise ValueError(f"this checkpoint has no MTP head, which {TITLE}'s CUDA engine drafts with ({MODELS[0]} "
                          "has one): without it every round would decode one token. Serve a checkpoint with the "

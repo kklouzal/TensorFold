@@ -5,6 +5,8 @@ gammas. The runtime splits that projection without changing any target weights.
 The canonical companion's two vocabulary copies are descriptive only: the
 existing target owns embedding and output execution. Explicit older shared-core
 controls retain their recorded zero compression entry under this QSA profile.
+A target GGUF with its own trailing nextn block is its own MTP source: the
+same plan reads that block from the target file, which owns its trunk tensors.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.direct_read import Reader
 
 from tensorfold.gguf_file import resolve_gguf
-from ..gguf import decode_rows, token_id_identity, open_checkpoint
+from ..gguf import decode_rows, embedded_mtp, token_id_identity, open_checkpoint
 from .gguf_weights import (
     ConcatPlan, DECODE_BYTES, ExpertPlan, GGUFDense,
     MATMUL_ROWS, Planner, STAGING_BYTES, materializer,
@@ -26,6 +28,9 @@ from .gguf_weights import (
 from .weight_types import AttnW, HC, LayerW, MoEW, MTPW
 
 POLICY = "tensorfold.mtp-qsa4-2048-v1"
+# Block layouts decoded by the SM70 GGUF kernel (gguf_ops.cu block_layout):
+# dense matrices are decoded once to FP16, packed expert banks per live slot.
+_MATRIX_KINDS = frozenset({0, 1, 7, 8, 12, 13, 14, 18, 20, 21, 22, 23, 30, 42})
 
 
 def model_plan(target, directory, *, tp=(0, 1)):
@@ -34,6 +39,11 @@ def model_plan(target, directory, *, tp=(0, 1)):
     if entry is None:
         raise ValueError("shared GGUF MTP requires a GGUF companion")
     checkpoint = open_checkpoint(entry)
+    # The target's own trailing nextn block: trunk tensors stay owned by the
+    # target planner; token_embd/output are the target's own matrices.
+    embedded = Path(target.meta.get("gguf_entrypoint", "")).resolve() in {p.resolve() for p in checkpoint.paths}
+    if embedded and not embedded_mtp(checkpoint):
+        raise ValueError("the selected target GGUF contains no embedded MTP head")
     c = target.cfg
     rank, world = tp
     full = target.meta.get("full", c)
@@ -122,7 +132,7 @@ def model_plan(target, directory, *, tp=(0, 1)):
 
     def matrix(name, shape, **kwargs):
         source = checkpoint.tensors.get(base + name)
-        if source is None or source.shape != shape or source.ggml_type not in (0, 1, 8, 30):
+        if source is None or source.shape != shape or source.ggml_type not in _MATRIX_KINDS:
             raise ValueError("MTP matrix shape/encoding differs at " + name)
         return planner.matrix(base + name, **kwargs)
 
@@ -133,9 +143,15 @@ def model_plan(target, directory, *, tp=(0, 1)):
         return planner.array(base + name, **kwargs)
 
     def hc(prefix, inject):
-        down = matrix(prefix + "down.weight", (c.low, wide))
-        if inject:
-            down = ConcatPlan((down, matrix(prefix + "inject.weight", (c.streams, wide))))
+        if inject and base + prefix + "down_inject.weight" in checkpoint.tensors:
+            # Converter-merged [down | inject] rows, retained as the same two-part plan.
+            merged = (c.low + c.streams, wide)
+            down = ConcatPlan((matrix(prefix + "down_inject.weight", merged, rows=range(c.low)),
+                               matrix(prefix + "down_inject.weight", merged, rows=range(c.low, c.low + c.streams))))
+        else:
+            down = matrix(prefix + "down.weight", (c.low, wide))
+            if inject:
+                down = ConcatPlan((down, matrix(prefix + "inject.weight", (c.streams, wide))))
         up = matrix(prefix + "up.weight", (wide, c.low))
         return HC(down, up, array(prefix + "norm.weight", (wide,)), inject, down, up)
 
@@ -174,7 +190,9 @@ def model_plan(target, directory, *, tp=(0, 1)):
                   layer, hc("nextn.hc_head_", False))
     # Descriptor validation above does not create a plan for either copy. In
     # particular no materializer or payload reader can reach those source bytes.
-    unused = set(checkpoint.tensors) - planner.used - vocabulary_copies.keys()
+    source_tensors = {name: t for name, t in checkpoint.tensors.items()
+                      if not embedded or name.startswith(base) or name in vocabulary_copies}
+    unused = set(source_tensors) - planner.used - vocabulary_copies.keys()
     if unused:
         raise ValueError("unmapped shared MTP tensors: " + ", ".join(sorted(unused)))
     return result, planner, {"policy": POLICY,
@@ -183,15 +201,16 @@ def model_plan(target, directory, *, tp=(0, 1)):
                              "complete_group_token_budget": 2048,
                              "source_final_compression_ratio": ratios[-1],
                              "source": str(Path(entry).resolve()), "shared_target_embedding_head": True,
+                             "embedded_in_target": embedded,
                              "token_id_identity": vocabulary,
-                             "source_tensor_count": len(checkpoint.tensors),
-                             "source_payload_bytes": sum(t.nbytes for t in checkpoint.tensors.values()),
+                             "source_tensor_count": len(source_tensors),
+                             "source_payload_bytes": sum(t.nbytes for t in source_tensors.values()),
                              "imported_tensor_count": len(planner.used),
                              "imported_source_payload_bytes": sum(checkpoint.tensors[n].nbytes for n in planner.used),
                              "shared_target_tensors": {"embedding": "target.embed", "output": "target.head"},
                              "skipped_source_tensors": {
                                  name: {"shape": list(t.shape), "encoding": t.encoding, "bytes": t.nbytes,
-                                        "runtime": "shared-target-alias"}
+                                        "runtime": "target-own-matrix" if embedded else "shared-target-alias"}
                                  for name, t in vocabulary_copies.items()},
                              "execution_dtype": "float16", "ple": False,
                              "rms_weights": "already-centred-gguf-gamma",

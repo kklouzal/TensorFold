@@ -9,7 +9,7 @@ import numpy as np
 def blocks(kind, rows, width, seed=19):
     rng = np.random.default_rng(seed)
     size, block = {0: (4, 1), 1: (2, 1), 30: (2, 1), 7: (24, 32), 8: (34, 32),
-                   12: (144, 256), 13: (176, 256), 20: (18, 32)}[kind]
+                   12: (144, 256), 13: (176, 256), 14: (210, 256), 20: (18, 32)}[kind]
     if width % block:
         raise ValueError("test tensor width must preserve its original blocks")
     if kind == 0:
@@ -18,6 +18,9 @@ def blocks(kind, rows, width, seed=19):
         values = (rng.normal(size=(rows, width)) * .01).astype("<f4")
         return (values.astype("<f2") if kind == 1 else (values.view("<u4") >> 16).astype("<u2")).view(np.uint8)
     raw = rng.integers(0, 256, size=(rows * width // block, size), dtype=np.uint8)
+    if kind == 14:  # Q6_K stores its FP16 super-block scale last
+        raw[:, 208:] = np.frombuffer(struct.pack("<e", .0001), np.uint8)
+        return raw.reshape(rows, -1)
     raw[:, :2] = np.frombuffer(struct.pack("<e", .001), np.uint8)
     if kind in (7, 12, 13):
         raw[:, 2:4] = np.frombuffer(struct.pack("<e", .0005 if kind != 7 else -.015), np.uint8)
@@ -120,16 +123,25 @@ def write(path, tensors, metadata, *, sparse_tail=None):
     return Path(path)
 
 
-def tiny_model(path, *, linear_heads=(8, 16), linear_head_dim=32, experts=2, layers=2, attention_interval=2, ple_layer=None):
-    """Bounded blocks, with real TP8 width80 and independently packed experts."""
+def tiny_model(path, *, linear_heads=(8, 16), linear_head_dim=32, experts=2, layers=2, attention_interval=2, ple_layer=None,
+               ngram_base=20_000_000, ngram_divisor=128, merged=False, nextn=False, expert_kind=12, mtp_kind=12,
+               indexer_top_k=8):
+    """Bounded blocks, with real TP8 width80 and independently packed experts.
+
+    ``merged`` writes the converter's shared-input concatenations
+    (attn_qkv_gate, ssm_beta_alpha, hc_*_down_inject) as the Qwen4-35B GGUF
+    does; ``nextn`` appends one embedded MTP block (block_count = layers + 1),
+    its matrices in ``mtp_kind`` where the width holds whole blocks.
+    """
     prefix = "qwen4exp."
     nk, nv = linear_heads
     conv = (2 * nk + nv) * linear_head_dim
+    blocks_total = layers + int(nextn)
     fields = {
         "general.architecture": "qwen4exp", "tokenizer.ggml.eos_token_id": 14,
         "tokenizer.ggml.bos_token_id": 13,
         **{prefix + name: item for name, item in {
-            "block_count": layers, "context_length": 256, "embedding_length": 256,
+            "block_count": blocks_total, "context_length": 256, "embedding_length": 256,
             "attention.head_count": 8, "attention.head_count_kv": 2, "attention.key_length": 32,
             "attention.layer_norm_rms_epsilon": 1e-6, "rope.dimension_count": 8,
             "rope.dimension_sections": (1, 1, 2, 0), "rope.freq_base": 10000.0,
@@ -139,19 +151,27 @@ def tiny_model(path, *, linear_heads=(8, 16), linear_head_dim=32, experts=2, lay
             "ssm.time_step_rank": nv, "ssm.inner_size": nv * linear_head_dim, "full_attention_interval": attention_interval,
             "hyper_connection.count": 4, "hyper_connection.low_rank": 32,
             "attention.indexer.head_count": 2, "attention.indexer.key_length": 32,
-            "attention.indexer.top_k": 8, "attention.compress_ratios": tuple(4 if (i + 1) % attention_interval == 0 else 0 for i in range(layers)),
+            "attention.indexer.top_k": indexer_top_k,
+            "attention.compress_ratios": tuple(4 if (i + 1) % attention_interval == 0 or i >= layers else 0
+                                               for i in range(blocks_total)),
             "ple.layers": (), "ple.ngram_size": 3, "ple.heads_per_ngram": 8,
             "ple.conv_kernel": 4, "ple.eos_token_id": 13, "embedding_length_per_layer_input": 32,
         }.items()},
     }
+    if nextn:
+        fields[prefix + "nextn_predict_layers"] = 1
+        fields[prefix + "attention.value_length"] = 32
+        fields["tokenizer.ggml.tokens"] = tuple(f"<t{i}>" for i in range(32))  # the shared token-ID space
+        fields[prefix + "attention.recurrent_layers"] = tuple(
+            i < layers and (i + 1) % attention_interval != 0 for i in range(blocks_total))
     ngram = None
     if ple_layer is not None:
         from tensorfold.families.qwen4_exp.cuda.ngram import NGram
 
         if type(ple_layer) is not int or not 0 <= ple_layer < layers:
             raise ValueError("fixture PLE layer is outside its block inventory")
-        ngram = NGram(vocab=32, ngram_size=3, heads_per_ngram=8, vocab_base=20_000_000,
-                      divisor=128, seed=1234, eos=13, embed_dim=512, ple_index=0)
+        ngram = NGram(vocab=32, ngram_size=3, heads_per_ngram=8, vocab_base=ngram_base,
+                      divisor=ngram_divisor, seed=1234, eos=13, embed_dim=512, ple_index=0)
         fields.update({"qwen4exp.ple.layers": (ple_layer,),
                        "qwen4exp.ple.layer_multipliers": tuple(map(int, ngram.multipliers)),
                        "qwen4exp.ple.head_offsets": tuple(map(int, ngram.head_offsets)),
@@ -165,12 +185,35 @@ def tiny_model(path, *, linear_heads=(8, 16), linear_head_dim=32, experts=2, lay
             data = np.full(shape, constant, "<f4").view(np.uint8).reshape(rows, -1)
         tensors.append((name, shape, kind, data))
 
-    def hc(base, inject=True):
-        add(base + "down.weight", (32, 1024))
+    def hc(base, inject=True, kind=8):
+        if inject and merged:
+            add(base + "down_inject.weight", (36, 1024), kind)
+        else:
+            add(base + "down.weight", (32, 1024), kind)
         add(base + "up.weight", (1024, 32))
         add(base + "norm.weight", (1024,), 0, 1)
-        if inject:
+        if inject and not merged:
             add(base + "inject.weight", (4, 1024), 0)
+
+    def attention(base, kind=8):
+        add(base + "attn_q.weight", (512, 256), kind)
+        add(base + "attn_k.weight", (64, 256), kind)
+        add(base + "attn_v.weight", (64, 256), kind)
+        add(base + "attn_output.weight", (256, 256), kind)
+        add(base + "indexer.q_proj.weight", (64, 256), 30)
+        add(base + "indexer.k_proj.weight", (32, 256), 30)
+        for name in ("attn_q_norm", "attn_k_norm", "indexer.q_norm", "indexer.k_norm"):
+            add(base + name + ".weight", (32,), 0, 1)
+
+    def moe(base, kind, down_kind=7, dense=8):
+        add(base + "ffn_gate_exps.weight", (experts, 640, 256), kind)
+        add(base + "ffn_up_exps.weight", (experts, 640, 256), kind)
+        add(base + "ffn_down_exps.weight", (experts, 256, 640), down_kind)
+        add(base + "ffn_gate_shexp.weight", (640, 256), dense)
+        add(base + "ffn_up_shexp.weight", (640, 256), dense)
+        add(base + "ffn_down_shexp.weight", (256, 640))
+        add(base + "ffn_gate_inp.weight", (experts, 256), 0)
+        add(base + "ffn_gate_inp_shexp.weight", (256,), 0)
 
     add("token_embd.weight", (32, 256))
     add("output.weight", (32, 256))
@@ -179,14 +222,7 @@ def tiny_model(path, *, linear_heads=(8, 16), linear_head_dim=32, experts=2, lay
         base = f"blk.{layer}."
         hc(base + "hc_attn_")
         hc(base + "hc_ffn_")
-        add(base + "ffn_gate_exps.weight", (experts, 640, 256), 12)
-        add(base + "ffn_up_exps.weight", (experts, 640, 256), 12)
-        add(base + "ffn_down_exps.weight", (experts, 256, 640), 7)
-        add(base + "ffn_gate_shexp.weight", (640, 256))
-        add(base + "ffn_up_shexp.weight", (640, 256))
-        add(base + "ffn_down_shexp.weight", (256, 640))
-        add(base + "ffn_gate_inp.weight", (experts, 256), 0)
-        add(base + "ffn_gate_inp_shexp.weight", (256,), 0)
+        moe(base, expert_kind)
         if layer == ple_layer:
             add(base + "ple_key.weight", (1024, 512))
             add(base + "ple_value.weight", (256, 512))
@@ -194,24 +230,32 @@ def tiny_model(path, *, linear_heads=(8, 16), linear_head_dim=32, experts=2, lay
                 add(base + name + ".weight", (256,), 0, 1)
             add(base + "ple_conv1d.weight", (1024, 4), 0, 0)
         if (layer + 1) % attention_interval:
-            add(base + "attn_qkv.weight", (conv, 256))
-            add(base + "attn_gate.weight", (nv * linear_head_dim, 256))
-            add(base + "ssm_alpha.weight", (nv, 256), 0)
-            add(base + "ssm_beta.weight", (nv, 256), 0)
+            if merged:
+                add(base + "attn_qkv_gate.weight", (conv + nv * linear_head_dim, 256))
+                add(base + "ssm_beta_alpha.weight", (2 * nv, 256), 0)
+            else:
+                add(base + "attn_qkv.weight", (conv, 256))
+                add(base + "attn_gate.weight", (nv * linear_head_dim, 256))
+                add(base + "ssm_alpha.weight", (nv, 256), 0)
+                add(base + "ssm_beta.weight", (nv, 256), 0)
             add(base + "ssm_a", (nv,), 0, -1)
             add(base + "ssm_dt.bias", (nv,), 0)
             add(base + "ssm_norm.weight", (linear_head_dim,), 0, 1)
             add(base + "ssm_conv1d.weight", (conv, 4), 0)
             add(base + "ssm_out.weight", (256, nv * linear_head_dim))
         else:
-            add(base + "attn_q.weight", (512, 256))
-            add(base + "attn_k.weight", (64, 256))
-            add(base + "attn_v.weight", (64, 256))
-            add(base + "attn_output.weight", (256, 256))
-            add(base + "indexer.q_proj.weight", (64, 256), 30)
-            add(base + "indexer.k_proj.weight", (32, 256), 30)
-            for name in ("attn_q_norm", "attn_k_norm", "indexer.q_norm", "indexer.k_norm"):
-                add(base + name + ".weight", (32,), 0, 1)
+            attention(base)
+    if nextn:
+        # One embedded prediction block after the trunk, as the Qwen4-35B GGUF's blk.40.
+        base = f"blk.{layers}."
+        hc(base + "hc_attn_", kind=mtp_kind)
+        hc(base + "hc_ffn_", kind=mtp_kind)
+        attention(base, mtp_kind)
+        moe(base, mtp_kind, down_kind=8, dense=mtp_kind)
+        add(base + "nextn.eh_proj.weight", (256, 512), mtp_kind)
+        add(base + "nextn.enorm.weight", (256,), 0, 1)
+        add(base + "nextn.hnorm.weight", (1024,), 0, 1)
+        hc(base + "nextn.hc_head_", False, kind=mtp_kind)
     return write(path, tensors, fields,
                  **({"sparse_tail": ("per_layer_token_embd.weight", (ngram.rows, ngram.dims), 20)}
                     if ngram is not None else {}))

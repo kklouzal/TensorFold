@@ -713,6 +713,24 @@ class Planner:
         return result
 
 
+def hc_down(planner, base, inject, low, streams):
+    """HC low-rank down rows, then the stream injection rows when present.
+
+    Converter-merged ``down_inject`` stores exactly that row concatenation;
+    retain the same two-part plan as the separate tensors.
+    """
+    merged = base + "down_inject.weight"
+    if inject and merged in planner.checkpoint.tensors:
+        if planner.checkpoint.tensors[merged].shape[0] != low + streams:
+            raise ValueError(f"{merged}: merged HC rows differ from the declared low rank plus streams")
+        return ConcatPlan((planner.matrix(merged, rows=range(low)),
+                           planner.matrix(merged, rows=range(low, low + streams))))
+    down = planner.matrix(base + "down.weight")
+    if inject:
+        down = ConcatPlan((down, planner.matrix(base + "inject.weight")))
+    return down
+
+
 def _pipeline_inventory(full):
     """Explicit whole-checkpoint tensor-name ownership, independent of materialization.
 
@@ -815,9 +833,7 @@ def model_plan(path, tp=None, *, rope=None, eos_token_ids=None, mtp=False, draft
     planner = Planner(checkpoint)
 
     def hc(base, inject=True):
-        down = planner.matrix(base + "down.weight")
-        if inject:
-            down = ConcatPlan((down, planner.matrix(base + "inject.weight")))
+        down = hc_down(planner, base, inject, full.low, full.streams)
         up = planner.matrix(base + "up.weight")
         return HC(down, up, planner.array(base + "norm.weight"), inject, down, up)
 
@@ -848,10 +864,23 @@ def model_plan(path, tp=None, *, rope=None, eos_token_ids=None, mtp=False, draft
         qrows = list(range(rank * cfg.nk * full.dk, (rank + 1) * cfg.nk * full.dk))
         vrows = [h * full.dv + i for h in values for i in range(full.dv)]
         channels = qrows + [full.nk * full.dk + i for i in qrows] + [2 * full.nk * full.dk + i for i in vrows]
-        proj = ConcatPlan((planner.matrix(base + "attn_qkv.weight", rows=channels),
-                           planner.matrix(base + "attn_gate.weight", rows=vrows),
-                           planner.matrix(base + "ssm_beta.weight", rows=values),
-                           planner.matrix(base + "ssm_alpha.weight", rows=values)))
+        if base + "attn_qkv_gate.weight" in checkpoint.tensors:
+            # Converter-merged shared-input weights are row concatenations
+            # [qkv | gate] and [beta | alpha], each part in its usual GGML order.
+            conv = 2 * full.nk * full.dk + full.nv * full.dv
+            if (checkpoint.tensors[base + "attn_qkv_gate.weight"].shape != (conv + full.nv * full.dv, full.hidden)
+                    or checkpoint.tensors.get(base + "ssm_beta_alpha.weight") is None
+                    or checkpoint.tensors[base + "ssm_beta_alpha.weight"].shape != (2 * full.nv, full.hidden)):
+                raise ValueError(f"{base}: merged GDN projections differ from the declared recurrent geometry")
+            proj = ConcatPlan((planner.matrix(base + "attn_qkv_gate.weight", rows=channels),
+                               planner.matrix(base + "attn_qkv_gate.weight", rows=[conv + i for i in vrows]),
+                               planner.matrix(base + "ssm_beta_alpha.weight", rows=values),
+                               planner.matrix(base + "ssm_beta_alpha.weight", rows=[full.nv + i for i in values])))
+        else:
+            proj = ConcatPlan((planner.matrix(base + "attn_qkv.weight", rows=channels),
+                               planner.matrix(base + "attn_gate.weight", rows=vrows),
+                               planner.matrix(base + "ssm_beta.weight", rows=values),
+                               planner.matrix(base + "ssm_alpha.weight", rows=values)))
         return GDNW(proj, planner.array(base + "ssm_conv1d.weight", channels, dtype="float16"),
                     None,
                     planner.array(base + "ssm_dt.bias", values),
@@ -928,6 +957,11 @@ def model_plan(path, tp=None, *, rope=None, eos_token_ids=None, mtp=False, draft
         if planner.used != expected_owned:
             raise ValueError("pipeline stage plans do not exactly cover their declared coefficient ownership")
         complement = set(ownership) - expected_owned
+    if raw["text_config"]["gguf_nextn_predict_layers"]:
+        # Trailing nextn blocks belong to the embedded MTP planner, which
+        # validates their complete inventory whenever that head is attached.
+        trailing = tuple(f"blk.{index}." for index in range(full.layers, full.layers + raw["text_config"]["gguf_nextn_predict_layers"]))
+        complement |= {name for name in checkpoint.tensors if name.startswith(trailing)}
     unused = set(checkpoint.tensors) - planner.used - complement
     if unused:
         raise ValueError("unmapped GGUF Flash Next tensors: " + ", ".join(sorted(unused)))
@@ -1081,14 +1115,22 @@ def _packed(plan, reader, device, *, _onecat_owner=None):
 def _dense(plan, reader, device):
     result = torch.empty((plan.n, plan.k), dtype=torch.float16, device=device)
     max_rows = max(1, min(STAGING_BYTES // plan.source.row_bytes, DECODE_BYTES // (2 * plan.k)))
-    destination = 0
+    destination, finite = 0, None
     for first, count in plan.row_ranges:
         for start in range(first, first + count, max_rows):
             rows = min(max_rows, first + count - start)
             part = MatrixPlan(plan.source, ((start, rows),), plan.columns, True)
             packed = _packed(part, reader, device)
             result[destination:destination + rows].copy_(packed.decode())
+            # FP16 conversion rounds out-of-range BF16/F32 sources to infinity.
+            # Check the published rows after the decode temporary is released;
+            # one device flag defers the host synchronization to the matrix end.
+            chunk = torch.isfinite(result[destination:destination + rows]).all()
+            finite = chunk if finite is None else finite & chunk
             destination += rows
+    if finite is not None and not bool(finite):
+        raise ValueError(f"{plan.source.name}: GGUF projection is not finite after FP16 conversion; "
+                         "its source values exceed the FP16 execution range or are nonfinite")
     return GGUFDense(result)
 
 
@@ -1223,7 +1265,8 @@ def load_gguf(path, device="cuda", *, tp=None, mtp=False, rope=None, eos_token_i
     if _pipeline_stage is not None and (mtp or mtp_model_dir is not None or draft_vocab is not None or _draft_ids is not None):
         raise ValueError("partial pipeline imports require owner lookup/features before any method attachment")
     if mtp and mtp_model_dir is None:
-        raise ValueError("this target GGUF contains no MTP head; select --no-drafts until a matching draft is loaded")
+        raise ValueError("GGUF MTP requires its prediction head source: a shared-GGUF companion or this target's "
+                         "own embedded head; select --no-drafts otherwise")
     if kwargs.get("vram_experts") is not None or kwargs.get("expert_loader") is not None:
         raise ValueError("GGUF routed banks use their own admitted resident shards; external expert pools are unsupported")
     if position_profile is not None:
