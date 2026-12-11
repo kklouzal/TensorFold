@@ -150,8 +150,9 @@ Qwen4-35B-A3B (122 sites; `lora_a` matches at its 81 BF16 sites with relative er
 model's forward with the edit matches the same model with explicitly edited weights (prompt and decode, logits
 within 6.2e-5 against an edit effect of 0.03) and its captured decode replays bit-identically to eager. A full-model
 smoke on eight V100s (TP8, reference profile, `--no-drafts`) answers the three refusal-probe prompts as
-llama.cpp's LoRA at scale 1.8 does; the teacher-forced comparison with that LoRA and the decode cost there are
-**pending**; the kernel alone
+llama.cpp's LoRA at scale 1.8 does. Teacher-forced on the same 2787 positions, the fused edit against llama.cpp's
+LoRA 1.8 gives KL 0.0179 / top-1 96.4% (llama.cpp LoRA `-fa` on/off noise 0.0158 / 96.1%; the edit itself moves
+the distribution by KL 0.21). Its decode cost at TP8 is **pending** (no controlled A/B); the kernel alone
 costs about 2.6 us per site in a captured graph on a V100 (82 sites: 0.22 ms per decode step at 1-8 rows).
 
 ### NVFP4 checkpoints
@@ -648,7 +649,9 @@ ETP4) and a one-GPU load of a Qwen4-shaped fixture pass. On eight V100s
 (2026-12-10, image `tensorfold-v100:deepseek-w4-exp-prod-c202173f` with the
 branch source mounted) the AD-Q5-Quality GGUF served TP8 with the reference
 profile, `--no-drafts` and 32K context: ready in 165 s, coherent greedy output on
-a 10-prompt smoke. Teacher-forced quality against llama.cpp is unrun.
+a 10-prompt smoke. Teacher-forced against llama.cpp (greedy continuations of 10 prompts, 2787
+positions) this reference profile gives KL 0.0170 / top-1 96.3% against llama.cpp's own `-fa` on/off
+noise of 0.0165 / 96.7% (owned-path rows in the table below).
 
 The owned ETP4 expert path is generic in the local expert width: the
 ungrouped native gate/up/down projections serve Qwen4's 256 experts at ETP4

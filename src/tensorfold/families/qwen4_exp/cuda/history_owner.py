@@ -954,8 +954,9 @@ class OwnerBuffers:
                                 owned_q8_window_prepare=False, owned_q8_window_role=None,
                                 owned_q8_window_dispatch=None):
         """Fix numerical policy before capture/admission; no serving redispatch."""
-        from .owner_execution import KERNEL_FAMILY, RN_KERNEL_FAMILY
         from tensorfold.cuda.sm70.paged_attention import LOCAL_HEADS, rn_heads_choices
+
+        from .owner_execution import KERNEL_FAMILY, RN_KERNEL_FAMILY
         if self._native_family_configured or self.native_states is not None or self._native_pending:
             raise RuntimeError("native numerical family is immutable after startup configuration")
         if (type(owned_q8_window_prepare) is not bool

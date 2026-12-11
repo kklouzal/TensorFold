@@ -183,6 +183,8 @@ ENCLOSURE_CASES = (
 
 # Frozen source/authority identities; self-updating hashes would authenticate an
 # arbitrary changed algorithm instead of the reviewed numerical family.
+# Re-pinned 2026-12-11 (D13 review 2): paged_attention.py functools.cache spelling and history_owner.py
+# local import order only (ruff UP033/I001; no behaviour change).
 # Re-pinned 2026-12-11 after review of the compile-time local-head generalization (TF_PAGED_LOCAL_HEADS:
 # default 3 build SASS-identical to 62599f8f; 2-head variant same arithmetic over 8 group heads).
 # Re-pinned 2026-12-02 after review of python-0.6 (d6060117) against the 4b35d447/e947b995 pins:
@@ -191,10 +193,10 @@ ENCLOSURE_CASES = (
 ENCLOSURE_SOURCES = {
     'src/tensorfold/cuda/sm70/paged_attention.cu': 'a696ffd0aa089b4619c3ba37f4fdb52175772fa0b1a3c4475566bb9fd1d79e9f',
     'src/tensorfold/cuda/sm70/paged_attention_bindings.cpp': 'ddd0ed4e87ce4198c90ad9fdd42de5b115c8c15e0995984c681d20ebe65b0240',
-    'src/tensorfold/cuda/sm70/paged_attention.py': '0ec0b706ba8d447ffb258ffd24de0122a90afa3184528d084d0e06943e629412',
+    'src/tensorfold/cuda/sm70/paged_attention.py': '9cf03374161294196543380e153950c944e94bf52c7ad7b3d9cf6cf87f7f0684',
     'src/tensorfold/families/qwen4_exp/cuda/owner_execution.py': '0b4cf58a8fdc1e3652768260378e91610f5b25a7a52fe55f813c6dc33b2c6537',
     'src/tensorfold/families/qwen4_exp/cuda/owner_preparation.py': '06d870d270640ed173c496369242633b7170a4f718a5e5508ae95ce5cb047092',
-    'src/tensorfold/families/qwen4_exp/cuda/history_owner.py': '06670ec987494be8bab5e16aa03046f483ee7889febad2d0ab902cf15f775fc0',
+    'src/tensorfold/families/qwen4_exp/cuda/history_owner.py': '890b841ae064a98979a081d3076d87000ef621af594adc5d7485d38820a9dc16',
     'src/tensorfold/families/qwen4_exp/cuda/owner_graphs.py': 'f378f20b4feb64667057be90143473f4a718b88cf2271989cad373469037920f',
     'src/tensorfold/families/qwen4_exp/cuda/adaptive_controller.py': 'e1b3124f5123d6e49ad8832d1fc6a1c2598c99cb1c8920747335b9a2f016d761',
     'src/tensorfold/cuda/sm70/packed_kv_decode.cuh': '8e45cf793254f5865135ac048b0028cf4fab5849508b9be8ff89ad8bc50146a5',
