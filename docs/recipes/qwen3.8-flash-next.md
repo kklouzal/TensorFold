@@ -723,6 +723,12 @@ route (both bitwise). Drafted greedy text equals the serial text (52.8 tok/s) on
 10 of 10 prompts. SC117's IQ3_S on the same image and host decodes one stream at
 101 tok/s. The HC writeback capture is the native family's own writeback kernel
 and is not a separate preparation.
+The native 257 x 2048 router logits apply in both SM70 profiles, including
+`reference`, without a packet selection: for SC117's 513 x 2560 router they are
+bitwise the cuBLAS reference, for Qwen4 they are a deterministic FP32 serial
+summation (each row independent of how many rows share the call) that differs
+from cuBLAS's split-K order. That is accepted as Qwen4's reference arithmetic
+because it is not less accurate (teacher-forced KL above).
 
 `--draft-method dflash2 --drafter /path/to/dflash2 --tp 8` selects the implemented
 four-row DFlash2 candidate through this same engine and scheduler. It requires
