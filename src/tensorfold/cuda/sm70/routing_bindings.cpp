@@ -46,15 +46,18 @@ void route_experts(const at::Tensor& logits, at::Tensor picks, at::Tensor weight
 }
 
 void router_logits(const at::Tensor& x, const at::Tensor& weight, at::Tensor output) {
+    // Flash Next 513 x 2560 or Qwen4-35B-A3B 257 x 2048 (experts + shared gate).
+    const bool qwen4 = weight.dim() == 2 && weight.size(0) == 257;
+    const int64_t outputs = qwen4 ? 257 : 513, dims = qwen4 ? 2048 : 2560;
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2
                 && x.size(0) >= 1 && x.size(0) <= 256
-                && x.size(1) == 2560 && x.stride(1) == 1 && x.stride(0) >= 2560,
-                "SM70 serial router requires 1..256 channel-contiguous FP16 rows of2560");
+                && x.size(1) == dims && x.stride(1) == 1 && x.stride(0) >= dims,
+                "SM70 serial router requires 1..256 channel-contiguous FP16 rows of 2560 (513 outputs) or 2048 (257)");
     TORCH_CHECK(weight.device() == x.device() && weight.scalar_type() == at::kFloat
-                && weight.sizes() == at::IntArrayRef({513, 2560}) && weight.is_contiguous(),
-                "SM70 serial router requires contiguous FP32 weights513x2560");
+                && weight.sizes() == at::IntArrayRef({outputs, dims}) && weight.is_contiguous(),
+                "SM70 serial router requires contiguous FP32 weights 513x2560 or 257x2048");
     TORCH_CHECK(output.device() == x.device() && output.scalar_type() == at::kFloat
-                && output.sizes() == at::IntArrayRef({x.size(0), 513}) && output.is_contiguous(),
+                && output.sizes() == at::IntArrayRef({x.size(0), outputs}) && output.is_contiguous(),
                 "SM70 serial router output requires contiguous matching FP32 rows");
     const auto* prop = at::cuda::getDeviceProperties(x.get_device());
     TORCH_CHECK(prop->major == 7 && prop->minor == 0, "SM70 serial router requires Volta");

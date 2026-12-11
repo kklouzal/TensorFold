@@ -147,8 +147,11 @@ namespace {
 // run (inputs double-buffered in shared memory). Every row's operation sequence
 // is the serial one and does not depend on the call's row count or the CTA shape.
 // Calls of at most LOGIT_FEW_ROWS rows use 4 outputs/CTA (more CTAs in flight); larger calls 8.
-constexpr int LOGIT_OUTPUTS = 513, LOGIT_FEW_ROWS = 20;
-template <int NR, int LOGIT_EXPERTS>
+// Geometries: Flash Next 513 outputs x K 2560 (five tiles; the qualified cuBLAS-identical arithmetic) and
+// Qwen4-35B-A3B 257 x 2048 (four tiles; the same per-row serial order, which differs from cuBLAS's split-K
+// GEMV at that shape but keeps every row independent of the call's row count).
+constexpr int LOGIT_FEW_ROWS = 20;
+template <int NR, int LOGIT_EXPERTS, int LOGIT_OUTPUTS = 513, int TILES = 5>
 __global__ void __launch_bounds__(LOGIT_EXPERTS * 16) serial_logits(const __half* x, const float* weight, float* output,
                                                                int64_t input_stride, int first_row) {
     constexpr int LOGIT_THREADS = LOGIT_EXPERTS * 16, XS = 512 / LOGIT_THREADS;  // input values per thread, row and tile
@@ -158,7 +161,7 @@ __global__ void __launch_bounds__(LOGIT_EXPERTS * 16) serial_logits(const __half
     const int expert = blockIdx.x * LOGIT_EXPERTS + group;
     const bool active = expert < LOGIT_OUTPUTS;
     const int first = first_row + blockIdx.y * NR;
-    const float* row_weight = weight + int64_t(active ? expert : 0) * 2560 + lane;
+    const float* row_weight = weight + int64_t(active ? expert : 0) * (TILES * 512) + lane;
     float total[NR], w[32], next_w[32];
     __half next_x[NR][XS];
     #pragma unroll
@@ -187,9 +190,9 @@ __global__ void __launch_bounds__(LOGIT_EXPERTS * 16) serial_logits(const __half
     stage(0);
     __syncthreads();
     #pragma unroll 1
-    for (int tile = 0; tile < 5; ++tile) {
+    for (int tile = 0; tile < TILES; ++tile) {
         const int buffer = tile & 1;
-        if (tile < 4) load((tile + 1) * 512);
+        if (tile < TILES - 1) load((tile + 1) * 512);
         float value[NR];
         #pragma unroll
         for (int r = 0; r < NR; ++r) value[r] = 0.0f;
@@ -201,7 +204,7 @@ __global__ void __launch_bounds__(LOGIT_EXPERTS * 16) serial_logits(const __half
         #pragma unroll
         for (int r = 0; r < NR; ++r) total[r] = __fadd_rn(total[r], value[r]);
         // input[buffer ^ 1] was last read by the previous tile, before the barrier that ended it.
-        if (tile < 4) stage(buffer ^ 1);
+        if (tile < TILES - 1) stage(buffer ^ 1);
         __syncthreads();
     }
     #pragma unroll
@@ -219,25 +222,28 @@ __global__ void __launch_bounds__(LOGIT_EXPERTS * 16) serial_logits(const __half
     }
 }
 
-template <int NR>
+template <int NR, int OUTPUTS, int TILES>
 void launch_logits(const __half* x, const float* weight, float* output, int64_t stride, int first, int groups,
                    bool few, cudaStream_t stream) {
-    if (few) serial_logits<NR, 4><<<dim3((LOGIT_OUTPUTS + 3) / 4, groups), 64, 0, stream>>>(x, weight, output, stride, first);
-    else serial_logits<NR, 8><<<dim3((LOGIT_OUTPUTS + 7) / 8, groups), 128, 0, stream>>>(x, weight, output, stride, first);
+    if (few) serial_logits<NR, 4, OUTPUTS, TILES><<<dim3((OUTPUTS + 3) / 4, groups), 64, 0, stream>>>(
+        x, weight, output, stride, first);
+    else serial_logits<NR, 8, OUTPUTS, TILES><<<dim3((OUTPUTS + 7) / 8, groups), 128, 0, stream>>>(
+        x, weight, output, stride, first);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+template <int OUTPUTS, int TILES>
 void launch_rows(const __half* x, const float* weight, float* output, int64_t stride, int first, int rows,
                  int groups, bool few, cudaStream_t stream) {
     switch (rows) {
-        case 1: return launch_logits<1>(x, weight, output, stride, first, groups, few, stream);
-        case 2: return launch_logits<2>(x, weight, output, stride, first, groups, few, stream);
-        case 3: return launch_logits<3>(x, weight, output, stride, first, groups, few, stream);
-        case 4: return launch_logits<4>(x, weight, output, stride, first, groups, few, stream);
-        case 5: return launch_logits<5>(x, weight, output, stride, first, groups, few, stream);
-        case 6: return launch_logits<6>(x, weight, output, stride, first, groups, few, stream);
-        case 7: return launch_logits<7>(x, weight, output, stride, first, groups, few, stream);
-        default: return launch_logits<8>(x, weight, output, stride, first, groups, few, stream);
+        case 1: return launch_logits<1, OUTPUTS, TILES>(x, weight, output, stride, first, groups, few, stream);
+        case 2: return launch_logits<2, OUTPUTS, TILES>(x, weight, output, stride, first, groups, few, stream);
+        case 3: return launch_logits<3, OUTPUTS, TILES>(x, weight, output, stride, first, groups, few, stream);
+        case 4: return launch_logits<4, OUTPUTS, TILES>(x, weight, output, stride, first, groups, few, stream);
+        case 5: return launch_logits<5, OUTPUTS, TILES>(x, weight, output, stride, first, groups, few, stream);
+        case 6: return launch_logits<6, OUTPUTS, TILES>(x, weight, output, stride, first, groups, few, stream);
+        case 7: return launch_logits<7, OUTPUTS, TILES>(x, weight, output, stride, first, groups, few, stream);
+        default: return launch_logits<8, OUTPUTS, TILES>(x, weight, output, stride, first, groups, few, stream);
     }
 }
 }  // namespace
@@ -250,8 +256,9 @@ void routing_logits_cuda(const at::Tensor& x, const at::Tensor& weight, at::Tens
     // Up to eight rows: one launch; more: groups of eight, then one launch for the remainder.
     const int full = rows > 8 ? rows / 8 : 0, rest = rows - 8 * full;
     const bool few = rows <= LOGIT_FEW_ROWS;
-    if (full) launch_rows(input, weight.data_ptr<float>(), output.data_ptr<float>(), x.stride(0), 0, 8, full, few, stream);
-    if (rest) launch_rows(input, weight.data_ptr<float>(), output.data_ptr<float>(), x.stride(0), 8 * full, rest, 1,
-                          few, stream);
+    const auto launch = weight.size(0) == 257 ? launch_rows<257, 4> : launch_rows<513, 5>;
+    if (full) launch(input, weight.data_ptr<float>(), output.data_ptr<float>(), x.stride(0), 0, 8, full, few, stream);
+    if (rest) launch(input, weight.data_ptr<float>(), output.data_ptr<float>(), x.stride(0), 8 * full, rest, 1,
+                     few, stream);
 }
 

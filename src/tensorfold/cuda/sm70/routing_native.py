@@ -5,18 +5,24 @@ from pathlib import Path
 # Selected by default: the native serial logits are bitwise the per-row FP32 GEMV reference at 1..256
 # rows (tests/cuda/test_sm70_router_rows.py) and faster at every measured row count (V100, 48 layers in one
 # graph: 1/5/16 rows 9.8/17.2/30.4 us vs 17.3/60.0/194 us per layer). The per-row reference remains the
-# fallback for other devices, geometries and layouts.
+# fallback for other devices, geometries and layouts. Qwen4-35B-A3B's 257 x 2048 router uses the same serial
+# per-row order (four K512 tiles); there cuBLAS's per-row GEMV is split-K, so the two differ in FP32 rounding
+# order (a numerical change qualified by teacher-forced KL, not bitwise), while every row stays independent of
+# the call's row count.
 _NATIVE_LOGITS = True
+_GEOMETRIES = ((513, 2560), (257, 2048))
 
 
 def supports_logits(x, weight, out):
     import torch
 
     if (not _NATIVE_LOGITS or not x.is_cuda or x.dtype != torch.float16 or x.ndim != 2
-            or not 0 < x.shape[0] <= 256 or x.shape[1] != 2560 or x.stride(1) != 1 or x.stride(0) < 2560
-            or weight.dtype != torch.float32 or weight.device != x.device or weight.shape != (513, 2560)
+            or tuple(weight.shape) not in _GEOMETRIES
+            or not 0 < x.shape[0] <= 256 or x.shape[1] != weight.shape[1] or x.stride(1) != 1
+            or x.stride(0) < weight.shape[1]
+            or weight.dtype != torch.float32 or weight.device != x.device
             or not weight.is_contiguous() or weight.data_ptr() % 512
-            or out.dtype != torch.float32 or out.device != x.device or out.shape != (x.shape[0], 513)
+            or out.dtype != torch.float32 or out.device != x.device or out.shape != (x.shape[0], weight.shape[0])
             or not out.is_contiguous()):
         return False
     if torch.cuda.get_device_capability(x.device) != (7, 0):
