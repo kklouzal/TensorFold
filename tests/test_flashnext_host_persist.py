@@ -173,7 +173,7 @@ def _engine(tmp_path, cohort, rank, *, seed=0, persist=True, max_bytes=None, kv=
     e = object.__new__(FlashNextEngine)
     e.rank, e.tp, e.model_dir, e.mtp_model_dir = rank, cohort.world, model, mtp_dir if mtp else None
     e.kv_pair, e.prefill_rows, e.multi, e._abort_comm = NS(identity=kv), prefill_rows, multi, False
-    e.w, e.sm70_profile, e._owner_preparation = NS(cfg=NS(execution_dtype="float16")), sm70_profile, None
+    e.w, e.sm70_profile, e._owner_preparation = NS(cfg=NS(execution_dtype="float16"), edit=None), sm70_profile, None
     e._sm70_weight_manifest_identity = None             # a GGUF source (an SM70 NVFP4 source: its manifest's digest)
     e.tp_decoder = NS(failure=None, persist_kv=lambda: e.persist_rank_image())
     e._kv_persist = e._open_persist(tmp_path / "kv", max_bytes, gather) if persist else None
@@ -645,6 +645,9 @@ def test_identity_names_what_the_stored_bytes_depend_on(tmp_path):
     assert e._kv_identity()["numerics"]["owner_preparation"]["native_family"]["policy"] == "p"
     e._sm70_weight_manifest_identity = "f" * 64           # NVFP4: the manifest names the linear/expert kernel families
     assert e._kv_identity()["numerics"]["family_manifest"] == "f" * 64
+    assert "residual_edit" not in identity["numerics"]    # no edit: images written before the flag keep their identity
+    e.w.edit = NS(identity={"direction_sha256": "d" * 64, "scale": 1.8})   # --abliteration-lora: other residual bytes
+    assert e._kv_identity()["numerics"]["residual_edit"] == {"direction_sha256": "d" * 64, "scale": 1.8}
     json.dumps(identity, allow_nan=False)                 # stored as JSON
     e.mtp_model_dir = None
     assert e._kv_identity()["mtp"] is None

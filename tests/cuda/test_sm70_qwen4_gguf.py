@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 import torch
-
 from gguf_fixture import tiny_model, write
+
 from tensorfold.families.qwen4_exp.cuda.gguf_weights import load_gguf, weight_byte_plan
 from tensorfold.families.qwen4_exp.gguf import decode_rows
 from tensorfold.gguf_file import GGUFCheckpoint

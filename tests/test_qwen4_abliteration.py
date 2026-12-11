@@ -52,7 +52,12 @@ def _direction(seed=5):
     return (u / np.linalg.norm(u)).astype(np.float32)
 
 
-def _adapter(path, weights, u, *, sites=SITES, arch="qwen4exp", rank=1, alpha=1.0, b_for=None, a_for=None):
+def _f16(array):
+    return np.ascontiguousarray(array, dtype="<f2").view(np.uint8).reshape(-1)
+
+
+def _adapter(path, weights, u, *, sites=SITES, arch="qwen4exp", rank=1, alpha=1.0, b_for=None, a_for=None,
+             b_half=False):
     """A llama.cpp-layout abliteration adapter (NumPy order shapes; GGUF stores them reversed)."""
     tensors = []
     for site in sites:
@@ -72,7 +77,8 @@ def _adapter(path, weights, u, *, sites=SITES, arch="qwen4exp", rank=1, alpha=1.
             bb = np.concatenate([bb, np.zeros_like(bb)], axis=-1)
         if a_for is not None:
             a = a_for(site, a)
-        tensors += [(site + ".lora_a", a.shape, 0, _f32(a)), (site + ".lora_b", bb.shape, 0, _f32(bb))]
+        b_tensor = (site + ".lora_b", bb.shape, 1, _f16(bb)) if b_half else (site + ".lora_b", bb.shape, 0, _f32(bb))
+        tensors += [(site + ".lora_a", a.shape, 0, _f32(a)), b_tensor]
     return write(path, tensors, {"general.architecture": arch, "general.type": "adapter", "adapter.type": "lora",
                                  "adapter.lora_alpha": alpha})
 
@@ -111,6 +117,7 @@ def test_writers_exclude_the_mtp_block(model):
     ("extra_mtp", "extra"),
     ("wrong_arch", "architecture"),
     ("wrong_a", "not -\\(u\\^T W\\)"),
+    ("half_b", "lora_b must be F32"),
 ])
 def test_refuses_adapters_the_fused_form_does_not_equal(model, tmp_path, case, match):
     weights, target, u = model
@@ -122,6 +129,7 @@ def test_refuses_adapters_the_fused_form_does_not_equal(model, tmp_path, case, m
         "missing": {"sites": [s for s in SITES if s != "blk.0.ple_value.weight"]},
         "extra_mtp": {"sites": SITES + ["blk.2.attn_output.weight"]},
         "wrong_arch": {"arch": "qwen35"},
+        "half_b": {"b_half": True},
         "wrong_a": {"a_for": lambda site, a: a * (1 + 3 * A_TOLERANCE) if site == "blk.0.ssm_out.weight" else a},
     }[case]
     with pytest.raises(ValueError, match=match):
@@ -188,8 +196,8 @@ def test_real_uncensored_adapter_is_admitted_for_the_q5_target():
 
 def test_engine_factory_admits_before_the_engine_and_refuses_a_lone_scale(model, tmp_path, monkeypatch):
     import tensorfold.families.qwen4_exp as family
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
     import tensorfold.families.qwen4_exp.cuda.serving_profiles as profiles
+    from tensorfold.families.qwen4_exp.cuda import engine
 
     weights, target, u = model
     adapter = _adapter(tmp_path / "a.gguf", weights, u)

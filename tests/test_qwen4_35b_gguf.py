@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
 from gguf_fixture import tiny_model, write
+
 from tensorfold.families.qwen4_exp import gguf_assets
 from tensorfold.families.qwen4_exp.gguf import metadata_config, ngram_constants
 from tensorfold.gguf_file import GGUFCheckpoint

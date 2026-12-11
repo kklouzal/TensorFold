@@ -69,8 +69,10 @@ files. The [compatibility table](docs/fork-reference.md#supported-models-and-for
 records the tested scope of specific combinations.
 
 The Flash Next GGUF SM70 loader also admits Qwen4-35B-A3B GGUFs, including their embedded MTP head
-([recipe](docs/recipes/qwen3.8-flash-next.md#qwen4-35b-a3b-gguf-load-path-v100-bring-up-pending)); CPU planning and
-a one-GPU fixture load pass, full-model V100 serving is not yet run.
+([recipe](docs/recipes/qwen3.8-flash-next.md#qwen4-35b-a3b-gguf-v100-bring-up-smoke-only)); CPU planning and
+a one-GPU fixture load pass; on eight V100s (image `tensorfold-v100:deepseek-w4-exp-prod-c202173f` with this source
+mounted) the AD-Q5-Quality GGUF served TP8, reference profile, `--no-drafts`, 32K context, with coherent greedy
+output (a 10-prompt smoke, 2026-12-10). Quality against llama.cpp, MTP drafting and performance are pending.
 
 For service tuning, see [configuration and flags](docs/fork-reference.md#configuration),
 [expert caching](docs/recipes/ram-experts.md),
@@ -82,8 +84,9 @@ full-attention KV (Q8 64%, Q4 33% of BF16's bytes; [Gemma recipe](docs/recipes/g
 GB10 GPU tests pass (131, Triton 3.9.0); GB10 serves Q8 since 2026-12-10: startup estimate 27.5 GiB instead of 37.5 (with a one-session prefix cache), decode -2.5% short to +16% at 169K tokens, cold 169K prefill -27%; the teacher-forced quality gate against BF16 is pending.
 Flash Next GGUF targets accept a llama.cpp rank-1 abliteration LoRA as one fused residual projection
 (`--abliteration-lora`, `--abliteration-scale`; validated against the target at startup, [recipe](docs/recipes/qwen3.8-flash-next.md#abliteration-adapters-fused-projection));
-tested on synthetic models on one V100 and by admitting AtomicChat's Uncensored adapter for Qwen4-35B-A3B; the
-full-model check against llama.cpp is pending.
+tested on synthetic models on one V100, and with AtomicChat's Uncensored adapter at scale 1.8 on Qwen4-35B-A3B
+(TP8 on eight V100s, the smoke above: the three refusal-probe prompts are answered as with llama.cpp's LoRA); the
+teacher-forced comparison with llama.cpp's LoRA and the decode cost are pending.
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`; [flags](docs/fork-reference.md#configuration)). Gemma 4's restart ran on the V100s

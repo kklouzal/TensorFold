@@ -126,14 +126,15 @@ tensorfold serve /path/to/model.gguf --backend cuda \
 Since P = I - s u u^T is linear and the same for every writer, each writer's output is projected once in place,
 before the hyper-connection write-back: every main decoder layer's attention or DeltaNet output, its MoE output
 (every routed slot and the shared expert; under tensor parallelism each rank's FP32 partial before the reduction),
-each n-gram layer's value projection, and the token embedding rows (the trunk's and the MTP head's lookups; a
-DSpark draft model's borrowed lookups stay unedited). The MTP layer's own writers are not sites. The projection is
+each n-gram layer's value projection, and the token embedding rows (the trunk's and the MTP head's lookups;
+DSpark's and DFlash2's borrowed lookups of the target table stay unedited: those draft models were trained on the
+unedited table, and their proposals only affect acceptance, since the edited trunk verifies every token). The MTP layer's own writers are not sites. The projection is
 one small CUDA kernel per site (FP32 dot product, one rounding to the stored dtype, rows independent, graph
 capturable); without the flag nothing is launched. s is S x `adapter.lora_alpha` / rank (S alone when the alpha is
 0 or absent), as llama.cpp scales adapters.
 
 Startup refuses any adapter the fused form would not reproduce: it must be a GGUF LoRA adapter for the target's
-architecture; every site rank 1 with F32/F16/BF16 values; the sites exactly the target's residual writers
+architecture; every site rank 1, `lora_a` F32/F16/BF16 and `lora_b` F32; the sites exactly the target's residual writers
 (`token_embd`, and per main layer `ssm_out` or `attn_output`, `ffn_down_exps`, `ffn_down_shexp`, plus `ple_value`
 on n-gram layers); every `lora_b` the same unit vector within 1e-6; and, where the target stores the site
 unquantized, `lora_a` within 2% relative error of -(u^T W) (in operator norm the fused edit then departs from the
@@ -148,7 +149,9 @@ Qwen4-35B-A3B (122 sites; `lora_a` matches at its 81 BF16 sites with relative er
 `blk.1.ple_value`, and 0 elsewhere; 41 quantized sites unchecked; 1.5 s on the CPU). On one V100 a tiny synthetic
 model's forward with the edit matches the same model with explicitly edited weights (prompt and decode, logits
 within 6.2e-5 against an edit effect of 0.03) and its captured decode replays bit-identically to eager. A full-model
-comparison with llama.cpp's LoRA at scale 1.8 and the decode cost on eight V100s are **pending**; the kernel alone
+smoke on eight V100s (TP8, reference profile, `--no-drafts`) answers the three refusal-probe prompts as
+llama.cpp's LoRA at scale 1.8 does; the teacher-forced comparison with that LoRA and the decode cost there are
+**pending**; the kernel alone
 costs about 2.6 us per site in a captured graph on a V100 (82 sites: 0.22 ms per decode step at 1-8 rows).
 
 ### NVFP4 checkpoints
@@ -614,7 +617,7 @@ target's embedding and output head, and accepts its K-quant blocks
 reference expert path). `--drafter` with a separate shared-GGUF companion still
 takes precedence when given.
 
-### Qwen4-35B-A3B GGUF (load path; V100 bring-up pending)
+### Qwen4-35B-A3B GGUF (V100 bring-up smoke only)
 
 The same GGUF SM70 path admits Qwen4-35B-A3B GGUFs (`general.architecture`
 `qwen4exp`, 40 trunk blocks plus one nextn block). Admission derives the trunk
@@ -630,12 +633,19 @@ checked against them. The `qwen4` pre-tokenizer is the `qwen35` split with
 whole-piece vocabulary matches before merges and no Unicode normalization; the
 pinned Qwen4 token inventory binds generation EOS `[248046, 248044]` and presents
 `<think>`, `</think>`, `<tool_call>`, `</tool_call>`, `<tool_response>` and
-`</tool_response>` as protocol literals like Flash Next's inventory. The GGUF's
+`</tool_response>` as protocol literals like Flash Next's inventory (the GGUF marks
+them CONTROL). As for Flash Next, those spellings in request text (user content,
+tool results) then encode as the protocol tokens; Qwen4's reference tokenizer
+encodes them as plain text there. The GGUF's
 own chat template is used. Dense BF16/F32 projections that leave the FP16 range
 after conversion stop the load with the tensor name (this model's largest BF16
 magnitude is 7.9). CPU planning of the actual file at TP8 (with and without
-ETP4) and a one-GPU load of a Qwen4-shaped fixture pass; full-model V100 serving,
-quality, acceptance and performance are unrun.
+ETP4) and a one-GPU load of a Qwen4-shaped fixture pass. On eight V100s
+(2026-12-10, image `tensorfold-v100:deepseek-w4-exp-prod-c202173f` with the
+branch source mounted) the AD-Q5-Quality GGUF served TP8 with the reference
+profile, `--no-drafts` and 32K context: ready in 165 s, coherent greedy output on
+a 10-prompt smoke. Teacher-forced quality against llama.cpp, MTP acceptance and
+performance are unrun.
 
 `--draft-method dflash2 --drafter /path/to/dflash2 --tp 8` selects the implemented
 four-row DFlash2 candidate through this same engine and scheduler. It requires

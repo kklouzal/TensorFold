@@ -12,7 +12,8 @@ main decoder layer's attention or DeltaNet output, its MoE output (routed expert
 That fused form equals the adapter only for this structure, so admission is fail-closed (``admit``):
 
 * the adapter is a GGUF ``general.type`` adapter, ``adapter.type`` lora, with the target's ``general.architecture``;
-* every tensor is a ``<site>.lora_a``/``<site>.lora_b`` pair of F32, F16 or BF16 values, rank 1 at every site;
+* every tensor is a ``<site>.lora_a``/``<site>.lora_b`` pair, rank 1 at every site: lora_a F32, F16 or BF16 values,
+  lora_b F32 (``B_TOLERANCE`` is float32 rounding; an F16/BF16 unit vector's own rounding exceeds it);
 * the site set is exactly the target's residual writers (``residual_writers``): token_embd, and per main decoder
   layer (MTP layers excluded) its mixer output (ssm_out or attn_output), ffn_down_exps and ffn_down_shexp, plus
   ple_value on n-gram layers; no other site, none missing;
@@ -172,6 +173,8 @@ def admit(adapter_path, target_path, user_scale: float) -> ResidualEdit:
             raise ValueError(f"{path.name}: tensor {name} is not a lora_a/lora_b site tensor")
         if tensor.ggml_type not in _UNQUANTIZED:
             raise ValueError(f"{name}: adapter tensors must be F32, F16 or BF16")
+        if role == "lora_b" and tensor.ggml_type != 0:
+            raise ValueError(f"{name}: lora_b must be F32; the edit direction is checked at float32 rounding")
         pairs.setdefault(site, {})[role] = tensor
     writers = residual_writers(target)
     missing, extra = sorted(set(writers) - set(pairs)), sorted(set(pairs) - set(writers))
