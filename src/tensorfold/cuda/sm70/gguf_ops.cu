@@ -175,8 +175,8 @@ struct PackedView {
 
 template <int Kind = -1>
 __device__ __forceinline__ float coefficient(PackedView bank, int64_t row, int column) {
-    constexpr int fixed_block = Kind == 12 || Kind == 13 ? 256 : Kind == 7 ? 32 : 0;
-    constexpr int fixed_bytes = Kind == 12 ? 144 : Kind == 13 ? 176 : Kind == 7 ? 24 : 0;
+    constexpr int fixed_block = Kind == 12 || Kind == 13 || Kind == 14 ? 256 : Kind == 7 ? 32 : 0;
+    constexpr int fixed_bytes = Kind == 12 ? 144 : Kind == 13 ? 176 : Kind == 14 ? 210 : Kind == 7 ? 24 : 0;
     const int block = fixed_block ? fixed_block : bank.block;
     const int bytes = fixed_bytes ? fixed_bytes : bank.bytes;
     const int col = column + bank.offset;
@@ -404,6 +404,17 @@ void run_experts(const at::Tensor& x, const at::Tensor& picks, PackedView gate, 
     else if (gate.kind == 13 && up.kind == 13)
         expert_gate_up<Index, 13, 13><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
             dims, width, slots, experts, act);
+    // Q6_K banks (Qwen4-35B-A3B routed experts, with some Q5_K): the generic decoder with the kind folded at
+    // compile time; same per-coefficient FP16 boundary and lane order, so bitwise the generic kernel's result.
+    else if (gate.kind == 14 && up.kind == 14)
+        expert_gate_up<Index, 14, 14><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
+            dims, width, slots, experts, act);
+    else if (gate.kind == 14 && up.kind == 13)
+        expert_gate_up<Index, 14, 13><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
+            dims, width, slots, experts, act);
+    else if (gate.kind == 13 && up.kind == 14)
+        expert_gate_up<Index, 13, 14><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
+            dims, width, slots, experts, act);
     else
         expert_gate_up<Index, -1, -1><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
             dims, width, slots, experts, act);
@@ -419,6 +430,20 @@ void run_experts(const at::Tensor& x, const at::Tensor& picks, PackedView gate, 
                 dims, width, experts, output.data_ptr());
         else
             expert_down<Index, false, 7><<<down_grid, EXPERT_WARPS * 32, 0, stream>>>(act, ids, down, sd,
+                dims, width, experts, output.data_ptr());
+    } else if (down.kind == 14 || down.kind == 13) {  // compile-time kind, bitwise the generic kernel's result
+        const bool f32 = output.scalar_type() == at::kFloat;
+        if (down.kind == 14 && f32)
+            expert_down<Index, true, 14><<<down_grid, EXPERT_WARPS * 32, 0, stream>>>(act, ids, down, sd,
+                dims, width, experts, output.data_ptr());
+        else if (down.kind == 14)
+            expert_down<Index, false, 14><<<down_grid, EXPERT_WARPS * 32, 0, stream>>>(act, ids, down, sd,
+                dims, width, experts, output.data_ptr());
+        else if (f32)
+            expert_down<Index, true, 13><<<down_grid, EXPERT_WARPS * 32, 0, stream>>>(act, ids, down, sd,
+                dims, width, experts, output.data_ptr());
+        else
+            expert_down<Index, false, 13><<<down_grid, EXPERT_WARPS * 32, 0, stream>>>(act, ids, down, sd,
                 dims, width, experts, output.data_ptr());
     } else {
         if (output.scalar_type() == at::kFloat)
