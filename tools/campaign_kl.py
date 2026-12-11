@@ -393,7 +393,7 @@ def with_app(serve_args: list[str], port: int, work) -> None:
             argv += [flag, value]
     done = []
 
-    def hooked(app, host, port, server=None):
+    def hooked(app, host, port, server=None, **_serve_options):   # e.g. drain_s: nothing is served
         work(app)
         done.append(True)
 
