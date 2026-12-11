@@ -72,7 +72,6 @@ class FlashRequest:
                 'native_manifest': self.native_manifest, 'native_manifest_sha256': self.native_manifest_sha256}
 
 
-
 def _native_family_geometry(text, specification):
     """HC4 geometry served by the runtime-parameterized native family and prepared M32 kernels (their bindings
     check streams x 256-wide residual groups and 32-wide low-rank groups). Row sampling, gathered readback and
@@ -84,6 +83,7 @@ def _native_family_geometry(text, specification):
         return True
     return (hidden % 256 == 0 and low % 32 == 0 and all(specification.get(name) is None
             for name in ('row_sampling_scratch', 'gathered_readback', 'coordinate_staging')))
+
 
 def _dense_backend(value):
     """Cold explicit dispatch; HC has its own finite manifest/role contract."""

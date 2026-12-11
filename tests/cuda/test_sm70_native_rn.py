@@ -183,6 +183,8 @@ ENCLOSURE_CASES = (
 
 # Frozen source/authority identities; self-updating hashes would authenticate an
 # arbitrary changed algorithm instead of the reviewed numerical family.
+# Re-pinned 2026-12-11 (merge of 37b1d7de): owner_preparation.py native-family geometry gate admits HC4 D2048
+# (D2560 branch unchanged); oracle unaffected.
 # Re-pinned 2026-12-11 (D13 review 2): paged_attention.py functools.cache spelling and history_owner.py
 # local import order only (ruff UP033/I001; no behaviour change).
 # Re-pinned 2026-12-11 after review of the compile-time local-head generalization (TF_PAGED_LOCAL_HEADS:
@@ -195,7 +197,7 @@ ENCLOSURE_SOURCES = {
     'src/tensorfold/cuda/sm70/paged_attention_bindings.cpp': 'ddd0ed4e87ce4198c90ad9fdd42de5b115c8c15e0995984c681d20ebe65b0240',
     'src/tensorfold/cuda/sm70/paged_attention.py': '9cf03374161294196543380e153950c944e94bf52c7ad7b3d9cf6cf87f7f0684',
     'src/tensorfold/families/qwen4_exp/cuda/owner_execution.py': '0b4cf58a8fdc1e3652768260378e91610f5b25a7a52fe55f813c6dc33b2c6537',
-    'src/tensorfold/families/qwen4_exp/cuda/owner_preparation.py': '06d870d270640ed173c496369242633b7170a4f718a5e5508ae95ce5cb047092',
+    'src/tensorfold/families/qwen4_exp/cuda/owner_preparation.py': '27823b3dd8827ac8c7dd009cedd9b2520594958458027fa8fbc60b1808a0d2bc',
     'src/tensorfold/families/qwen4_exp/cuda/history_owner.py': '890b841ae064a98979a081d3076d87000ef621af594adc5d7485d38820a9dc16',
     'src/tensorfold/families/qwen4_exp/cuda/owner_graphs.py': 'f378f20b4feb64667057be90143473f4a718b88cf2271989cad373469037920f',
     'src/tensorfold/families/qwen4_exp/cuda/adaptive_controller.py': 'e1b3124f5123d6e49ad8832d1fc6a1c2598c99cb1c8920747335b9a2f016d761',
