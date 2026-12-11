@@ -27,6 +27,8 @@ def test_commitment_and_execution_envelope_cap_before_proposal_draw(name, argume
     assert MethodGeometry("dflash2", 3).cap_proposals(3, **arguments) == 0, name
 
 
-def test_no_claim_that_larger_proposal_count_changes_the_fixed_operator():
-    with pytest.raises(ValueError, match="at most three"):
-        MethodGeometry("dflash2", 4)
+def test_block_rows_follow_the_startup_proposal_depth():
+    with pytest.raises(ValueError, match="at least one proposal"):
+        MethodGeometry("dflash2", 0)
+    for depth in (1, 3, 7):
+        assert MethodGeometry("dflash2", depth).receipt()["draft_compute_block_rows"] == depth + 1

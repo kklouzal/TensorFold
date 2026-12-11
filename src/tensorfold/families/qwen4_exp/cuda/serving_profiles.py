@@ -170,8 +170,9 @@ def _artifact(entry, base, *, verify_content):
 def resolve_profile_positions(model_dir, options):
     """Resolve the structural recipe without model/device allocation or quality claims.
 
-    MTP lookahead excludes the already pending anchor; DFlash's fixed four-row
-    compute block requires three additional rows even at a zero proposal limit.
+    MTP lookahead excludes the already pending anchor; DFlash's fixed compute
+    block of depth + 1 rows requires depth additional rows even at a zero
+    proposal limit.
     Physical cache guards do not enlarge either positional domain. Only the
     supported unique-history deployment binds new roles. Replicated layouts and
     DSpark retain their existing source/CLI policy without a new positional claim.

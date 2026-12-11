@@ -69,15 +69,20 @@ def tp_sum(partial, comm):
     return result.half()
 
 
-def window_mask(query_positions, context_positions, *, window):
+def window_mask(query_positions, context_positions, *, window, causal=False):
     # SGLang converts HF's window including current row to window_left=window-1.
-    # The complete block is non-causal; the window bound applies to its past.
+    # The window bound applies to the past. A non-causal block attends to all
+    # its rows; a causal one (the checkpoint's is_causal, SGLang's DECODER
+    # attention) to its rows up to and including the query's own.
     past = context_positions[None] >= query_positions[:, None] - (window - 1)
-    block = torch.ones((len(query_positions), len(query_positions)), dtype=torch.bool, device=query_positions.device)
+    rows = len(query_positions)
+    block = torch.ones((rows, rows), dtype=torch.bool, device=query_positions.device)
+    if causal:
+        block = block.tril()
     return torch.cat((past, block), -1)
 
 
-def attention(q, k, v, past_k, past_v, positions, past_positions, *, window):
+def attention(q, k, v, past_k, past_v, positions, past_positions, *, window, causal=False):
     if q.ndim != 3 or k.shape != v.shape or past_k.shape != past_v.shape:
         raise ValueError("DFlash2 attention requires [rows,heads,dim] KV pairs")
     heads, kv_heads, dim = q.shape[1], k.shape[1], q.shape[2]
@@ -85,7 +90,7 @@ def attention(q, k, v, past_k, past_v, positions, past_positions, *, window):
     values = torch.cat((past_v, v), 0).float()
     queries = q.float().reshape(len(q), kv_heads, heads // kv_heads, dim)
     scores = torch.einsum("qkgd,tkd->kgqt", queries, keys) * (dim ** -0.5)
-    allowed = window_mask(positions, past_positions, window=window)
+    allowed = window_mask(positions, past_positions, window=window, causal=causal)
     scores.masked_fill_(~allowed[None, None], -float("inf"))
     probs = torch.softmax(scores, -1)
     return torch.einsum("kgqt,tkd->qkgd", probs, values).reshape(len(q), heads * dim).half()

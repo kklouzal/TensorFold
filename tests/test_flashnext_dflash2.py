@@ -111,11 +111,11 @@ def test_real_independent_header_matches_exact_tp8_payload_and_replicated_codebo
     assert c.block == 4 and c.source_block == 8 and c.taps == (5, 15, 25, 35, 45)
 
 
-@pytest.mark.parametrize("mutation", ["causal", "width3", "full-layer", "bad-tap", "theta-bool", "kv-shard", "v-scale"])
+@pytest.mark.parametrize("mutation", ["fope", "width3", "full-layer", "bad-tap", "theta-bool", "kv-shard", "v-scale"])
 def test_unsupported_manifests_fail_before_weight_allocation(mutation):
     raw = initial_config()
-    if mutation == "causal":
-        raw["is_causal"] = True
+    if mutation == "fope":
+        raw["rope_parameters"] = {"rope_type": "default", "rope_theta": 10000000, "use_fope": True}
     elif mutation == "width3":
         raw["dflash_config"]["conv_kernel_size"] = 3
     elif mutation == "full-layer":
@@ -316,6 +316,71 @@ def test_noncausal_block_mask_has_exact_2048_style_left_boundary_and_keeps_absol
     x = torch.ones(4, 1, 4, dtype=torch.float16)
     assert torch.equal(ops.rope(x, torch.zeros(4, dtype=torch.long), 10000), x)
     assert not torch.equal(ops.rope(x, torch.arange(2048, 2052), 10000), ops.rope(x, torch.arange(4), 10000))
+
+
+def test_causal_block_mask_and_declared_checkpoint_causality():
+    positions = torch.arange(10, 14)
+    past = torch.arange(2, 10)
+    actual = ops.window_mask(positions, past, window=8, causal=True)
+    expected = [[key >= query - 7 for key in range(2, 10)] + [col <= row for col in range(4)]
+                for row, query in enumerate(range(10, 14))]
+    assert actual.tolist() == expected
+    raw = initial_config()
+    assert DFlash2Config.from_dict(raw).causal is False
+    raw["is_causal"] = True
+    assert DFlash2Config.from_dict(raw).causal is True
+    raw["is_causal"] = 1
+    with pytest.raises(ValueError, match="boolean"):
+        DFlash2Config.from_dict(raw)
+    # Causal attention: a row never reads a later block row, so a shorter block
+    # gives the same leading rows.
+    q, k, v = (torch.randn(4, 2, 8, generator=torch.Generator().manual_seed(i)).half() for i in range(3))
+    past_k = past_v = torch.zeros(0, 1, 8, dtype=torch.float16)
+    full = ops.attention(q, k[:, :1], v[:, :1], past_k, past_v, positions, past[:0], window=8, causal=True)
+    short = ops.attention(q[:2], k[:2, :1], v[:2, :1], past_k, past_v, positions[:2], past[:0], window=8, causal=True)
+    assert torch.equal(full[:2], short)
+
+
+def test_block_follows_depth_up_to_the_training_block_and_neutral_rope_keys():
+    raw = initial_config()
+    source = raw["dflash_config"]["block_size"]
+    assert DFlash2Config.from_dict(raw, block=2).block == 2
+    assert DFlash2Config.from_dict(raw, block=source).block == source
+    for block in (1, source + 1):
+        with pytest.raises(ValueError):
+            DFlash2Config.from_dict(raw, block=block)
+    raw["rope_parameters"] = {"rope_type": "default", "rope_theta": 10000000, "partial_rotary_factor": 1.0,
+                              "use_fope": False}
+    DFlash2Config.from_dict(raw)
+    raw["rope_parameters"]["partial_rotary_factor"] = .5
+    with pytest.raises(ValueError, match="rotary"):
+        DFlash2Config.from_dict(raw)
+
+
+def test_undeclared_target_depth_is_bound_by_the_actual_target():
+    raw = initial_config()
+    raw["num_target_layers"] = None
+    raw["dflash_config"]["num_target_layers"] = None
+    c = DFlash2Config.from_dict(raw)
+    assert c.target_layers is None
+    c.check_target(SimpleNamespace(hidden=c.hidden, vocab=c.vocab, layers=c.taps[-1] + 1, streams=4))
+    with pytest.raises(ValueError, match="depth"):
+        c.check_target(SimpleNamespace(hidden=c.hidden, vocab=c.vocab, layers=c.taps[-1], streams=4))
+
+
+def test_fewer_kv_heads_than_ranks_replicate_the_query_group_head():
+    raw = initial_config()
+    raw.update(num_attention_heads=16, num_key_value_heads=2)
+    c = DFlash2Config.from_dict(raw)
+    assert [c.partition(rank, 8) for rank in (0, 3, 4, 7)] == [
+        {"heads": 2, "kv_heads": 1, "kv_head": head, "intermediate": c.intermediate // 8} for head in (0, 0, 1, 1)]
+    plans = {row.name: row for row in plan_weights(c, {name: {"shape": list(shape), "dtype": "BF16"}
+                                                      for name, shape in tensor_shapes(c).items()}, tp=(5, 8))}
+    assert plans["layers.0.self_attn.k_proj.weight"].rows == (c.head_dim, 2 * c.head_dim)
+    assert plans["layers.0.self_attn.q_proj.weight"].rows == (5 * 2 * c.head_dim, 6 * 2 * c.head_dim)
+    raw.update(num_attention_heads=24, num_key_value_heads=3)
+    with pytest.raises(ValueError, match="KV"):
+        DFlash2Config.from_dict(raw).partition(0, 8)
 
 
 def lattice_fixture():
@@ -578,6 +643,43 @@ def test_completed_hc_capture_applies_eight_rank_pending_partials_without_mutati
     assert np.array_equal(features.reshape_as(torch.from_numpy(expected)).numpy(), expected)
     separate = torch.cat([run([row], True)[1] for row in range(3)])
     assert torch.equal(features, separate)
+
+
+def test_attention_mix_boundary_reads_the_following_block_readout_only():
+    from tensorfold.families.qwen4_exp.cuda import forward
+    from tensorfold.families.qwen4_exp.cuda.dflash2_features import ATTENTION_MIX
+
+    c = replace(DFlash2Config.from_dict(initial_config()), hidden=8)
+    frame = FeatureFrame(c, 4, "cpu", boundary=ATTENTION_MIX)
+    assert frame.completed.numel() == 0
+    capture = frame.begin([(None, 0, 1), (None, 2, 4)], None)
+    for layer in range(48):
+        capture.completed_layer(layer, None, None)  # not this frame's boundary: no effect
+        capture.attention_mix(layer, torch.full((4, 8), float(layer), dtype=torch.float16))
+    features = capture.finish().reshape(4, len(c.taps), 8)
+    for tap, layer in enumerate(c.taps):
+        assert torch.equal(features[[0, 2, 3], tap], torch.full((3, 8), float(layer + 1), dtype=torch.float16))
+
+    # forward._pre_moe hands the capture the attention read-out before the attention block runs.
+    seen = []
+
+    def hc_block(hc, b, *_args, **_kwargs):
+        b.mixed.fill_(hc)
+
+    def attn(_layer, _w, _segs, b, *_args, **_kwargs):
+        b.mixed.fill_(-1)
+        return 0, None
+
+    tap = SimpleNamespace(attention_mix=lambda index, mixed: seen.append((index, mixed[0, 0].item())))
+    b = SimpleNamespace(mixed=torch.zeros(2, 8), h=None, inj_a=torch.zeros(2, 4), inj_m=None, dflash2_capture=tap)
+    w = SimpleNamespace(cfg=SimpleNamespace(eps=1e-6, streams=4, low=4))
+    layer = SimpleNamespace(index=20, ple=None, attn_hc=7.0, mlp_hc=9.0, linear=False)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(forward, "hc_block", hc_block)
+        patch.setattr(forward, "attn_block", attn)
+        forward._pre_moe(layer, w, [], b, 2, None)
+        forward._pre_moe(layer, w, [], b, 2, None, mtp=True)
+    assert seen == [(20, 7.0)]
 
 
 @pytest.mark.skipif(not os.environ.get("TENSORFOLD_DFLASH2_ARTIFACT"), reason="optional exact large artifact was not supplied")

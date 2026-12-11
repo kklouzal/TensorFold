@@ -4767,9 +4767,9 @@ def worker(argv):
         if selected.execution_rows is not None:
             # Keep this experiment explicit: resolve no model-dependent draft
             # defaults and pay its complete envelope before engine construction.
-            if (args.draft_method != "mtp" or args.no_drafts or type(args.mtp_drafts) is not int
+            if (args.draft_method not in ("mtp", "dflash2") or args.no_drafts or type(args.mtp_drafts) is not int
                     or args.mtp_drafts < 0 or str(args.parallel).lower() == "auto"):
-                raise ValueError("private execution rows require explicit MTP depth and parallel count")
+                raise ValueError("private execution rows require explicit MTP or DFlash2 depth and parallel count")
             slots = cli._parallel(args.parallel)
             each = args.mtp_drafts + 1
             if not each <= selected.execution_rows <= min(65535, slots * each):

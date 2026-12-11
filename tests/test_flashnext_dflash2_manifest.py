@@ -265,3 +265,29 @@ def test_runtime_consumes_pairing_plan_and_preserves_runtime_local_snapshot_scop
     assert runtime.record(state)["snapshot_scope"] == "current-runtime-numerical-profile-rank"
     runtime.close_state(state)
     runtime.close()
+
+
+def test_mask_row_outside_the_tokenizer_and_declared_feature_boundary():
+    vocabulary = {"token" + str(i): i for i in range(6)}
+    tokenizer = Tokenizer(models.WordLevel(vocabulary, unk_token="token0"))
+    # A padded model-vocabulary row that no text encodes to is admitted (Qwen4's 248077).
+    assert tokenizer_contract(tokenizer, vocab_size=8, mask_id=7)["mask_token"] is None
+    assert tokenizer_contract(tokenizer, vocab_size=8, mask_id=5)["mask_token"] == "token5"
+
+
+def test_attention_mix_boundary_is_an_explicit_pairing_choice(packet):
+    from tensorfold.families.qwen4_exp.cuda.dflash2_features import ATTENTION_MIX, COMPLETED
+
+    manifest, params = packet
+    assert manifest["draft_pairing"]["features"]["boundary"] == COMPLETED
+    mixed = copy.deepcopy(manifest)
+    contract = pairing_contract(params["draft_plan"].config, target_config=params["target_config"],
+        tokenizer=manifest["draft_pairing"]["tokenizer"], context=params["context"],
+        kv_identity=params["kv_identity"], target_numerics=params["target_numerics"], boundary=ATTENTION_MIX)
+    mixed["draft_pairing"]["features"] = contract["features"]
+    assert preflight_pairing(mixed, **params).contract["features"]["boundary"] == ATTENTION_MIX
+    for boundary in ("unknown", None):
+        forged = copy.deepcopy(manifest)
+        forged["draft_pairing"]["features"]["boundary"] = boundary
+        with pytest.raises(ValueError, match="boundary"):
+            preflight_pairing(forged, **params)

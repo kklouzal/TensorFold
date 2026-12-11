@@ -376,9 +376,9 @@ class FlashNextEngine:
         self.dflash2_model_dir = Path(dflash2_model_dir) if dflash2_model_dir is not None else None
         if dflash2_model_dir is not None and (mtp_model_dir is not None or dspark_model_dir is not None
                 or not source_is_gguf or tp != 8 or not adaptive_sessions or indexer_history != "gpu"
-                or vision and not media_requested or execution_profile_manifest is None or int(depth) > 3):
+                or vision and not media_requested or execution_profile_manifest is None or int(depth) < 1):
             raise ValueError("DFlash2 requires one exact pairing manifest, TP8 text-only adaptive GGUF GPU "
-                             "histories, no other draft owner, and at most three proposals")
+                             "histories, no other draft owner, and a positive proposal depth (its block is depth + 1 rows)")
         if dflash2_model_dir is not None and draft_vocab not in (None, "default"):
             raise ValueError("DFlash2 uses the manifest-bound full target vocabulary; MTP draft_vocab does not apply")
         supported_tp = (1, 2, 4, 8) if sm70 else (1, 2)
@@ -482,7 +482,7 @@ class FlashNextEngine:
                 # A selected manifest commits its declared rows; default/0 uses
                 # those rows, never a fitted or silently shortened allowance.
                 max_len, context_explicit = self.position_profile.target.max_rows, True
-            lookahead = 3 if position_method == "dflash2" else int(depth)
+            lookahead = int(depth)
             self.position_method_binding = self.position_profile.validate_method(
                 position_method, self.kv_pair.identity, lookahead)
             self._position_prepared = prepare_position_vectors(self.position_profile, mtp_active=position_method == "mtp")
@@ -604,7 +604,7 @@ class FlashNextEngine:
         if self.dflash2_model_dir is not None:
             from .dflash2_weights import DFlash2Plan
 
-            dflash_plan = DFlash2Plan.read(self.dflash2_model_dir, tp=(rank, tp), block=4)
+            dflash_plan = DFlash2Plan.read(self.dflash2_model_dir, tp=(rank, tp), block=int(depth) + 1)
             if graphs:
                 print("[tensorfold] CUDA graphs off: DFlash2 target feature capture runs eagerly", flush=True)
             graphs = False

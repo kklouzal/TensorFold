@@ -1,8 +1,10 @@
 """Validated DFlash2 family contract, independent of publisher or file names.
 
-The first serving profile is FP16 TP8, a four-token non-causal block and the
-checkpoint's physically bounded sliding window. Other dimensions are derived
-from the supplied manifest; unsupported operators fail before device loading.
+The serving profile is FP16 TP8, a fixed block of ``proposals + 1`` rows (at
+most the checkpoint's training block), the checkpoint's declared intra-block
+causality and its physically bounded sliding window. Other dimensions are
+derived from the supplied manifest; unsupported operators fail before device
+loading.
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ class DFlash2Config:
     kv_heads: int
     head_dim: int
     intermediate: int
-    target_layers: int
+    target_layers: int | None
     taps: tuple[int, ...]
     mask: int
     selector_rank: int
@@ -38,6 +40,7 @@ class DFlash2Config:
     theta: float
     source_block: int
     block: int = 4
+    causal: bool = False
     group_size: int = 16
     conv_taps: int = 2
     hc_streams: int = 4
@@ -51,11 +54,14 @@ class DFlash2Config:
         extra = raw.get("dflash_config")
         if not isinstance(extra, dict):
             raise ValueError("DFlash2 dflash_config is required")
-        if block != 4:
-            raise ValueError("only the four-row DFlash2 serving block is implemented")
-        for key, expected in (("attention_bias", False), ("is_causal", False), ("hidden_act", "silu")):
+        if type(block) is not int or block < 2:
+            raise ValueError("a DFlash2 serving block has at least the anchor and one proposal row")
+        for key, expected in (("attention_bias", False), ("hidden_act", "silu")):
             if raw.get(key, expected) != expected:
                 raise ValueError(f"DFlash2 operator {key} is unsupported")
+        causal = raw.get("is_causal", False)
+        if type(causal) is not bool:
+            raise ValueError("DFlash2 is_causal must be a boolean")
         if raw.get("use_sliding_window") is not True:
             raise ValueError("DFlash2 requires physically bounded sliding-window attention")
         if raw.get("partial_rotary_factor", 1.0) != 1.0 or raw.get("rope_is_neox_style", True) is not True:
@@ -63,19 +69,28 @@ class DFlash2Config:
         rope = raw.get("rope_parameters", raw.get("rope_scaling")) or {}
         if rope.get("rope_type", "default") != "default":
             raise ValueError("DFlash2 RoPE scaling needs a separately implemented profile")
-        if set(rope) - {"rope_type", "rope_theta"}:
+        # Explicit neutral spellings (full-width rotation, no FoPE) are the
+        # implemented operator; any other extended rotary key is refused.
+        if (set(rope) - {"rope_type", "rope_theta", "partial_rotary_factor", "use_fope"}
+                or rope.get("partial_rotary_factor", 1.0) != 1.0 or rope.get("use_fope", False) is not False):
             raise ValueError("DFlash2 extended/partial rotary operators need a separately implemented profile")
         if extra.get("attention_value_scale") is not None or extra.get("attention_sink_bias", False):
             raise ValueError("DFlash2 value scaling/attention sinks are not implemented")
         fields = {"hidden": "hidden_size", "vocab": "vocab_size", "layers": "num_hidden_layers",
                   "heads": "num_attention_heads", "kv_heads": "num_key_value_heads", "head_dim": "head_dim",
-                  "intermediate": "intermediate_size", "target_layers": "num_target_layers",
+                  "intermediate": "intermediate_size",
                   "window": "sliding_window", "context": "max_position_embeddings"}
         values = {key: count(raw.get(source), source) for key, source in fields.items()}
+        # An undeclared target depth (null) is bound by check_target against the
+        # actual target; a declared one must match it there as well.
+        declared = raw.get("num_target_layers", extra.get("num_target_layers"))
+        values["target_layers"] = None if declared is None else count(declared, "num_target_layers")
         if raw.get("layer_types") != ["sliding_attention"] * values["layers"]:
             raise ValueError("DFlash2 every declared draft layer must have its bounded window")
         taps = extra.get("target_layer_ids")
-        if (not isinstance(taps, list) or not taps or any(type(i) is not int or not 0 <= i < values["target_layers"] for i in taps)
+        bound = values["target_layers"]
+        if (not isinstance(taps, list) or not taps
+                or any(type(i) is not int or not 0 <= i or bound is not None and i >= bound for i in taps)
                 or taps != sorted(set(taps))):
             raise ValueError("DFlash2 completed target taps must be ordered unique valid block IDs")
         mask = count(extra.get("mask_token_id"), "mask token", 0)
@@ -101,7 +116,7 @@ class DFlash2Config:
         source_block = count(extra.get("block_size"), "training block")
         if source_block < block:
             raise ValueError("DFlash2 fixed execution block exceeds the source checkpoint block")
-        return cls(**values, taps=tuple(taps), mask=mask,
+        return cls(**values, taps=tuple(taps), mask=mask, causal=causal,
                    selector_rank=count(extra.get("selector_rank"), "selector rank"),
                    top_k=top_k,
                    source_block=source_block, block=block,
@@ -118,18 +133,30 @@ class DFlash2Config:
         return cls.from_dict(read_metadata_json(checkpoint_path(directory, "config.json")), block=block)
 
     def partition(self, rank, world):
+        """Rank-local heads. Fewer KV heads than ranks replicate each KV head on
+        the ranks whose query heads read it (``kv_head``: its global index)."""
         if (type(rank) is not int or type(world) is not int or world < 1 or not 0 <= rank < world
-                or any(n % world for n in (self.heads, self.kv_heads, self.intermediate, self.vocab))):
-            raise ValueError("DFlash2 TP must divide actual Q/KV heads and intermediate width")
-        return {"heads": self.heads // world, "kv_heads": self.kv_heads // world,
+                or any(n % world for n in (self.heads, self.intermediate, self.vocab))):
+            raise ValueError("DFlash2 TP must divide actual Q heads, intermediate width and vocabulary")
+        heads = self.heads // world
+        if self.kv_heads % world == 0:
+            return {"heads": heads, "kv_heads": self.kv_heads // world, "kv_head": rank * (self.kv_heads // world),
+                    "intermediate": self.intermediate // world}
+        group = self.heads // self.kv_heads
+        if world % self.kv_heads or group % heads:
+            raise ValueError("DFlash2 TP must divide KV heads or keep each rank's query heads in one KV group")
+        return {"heads": heads, "kv_heads": 1, "kv_head": rank * heads // group,
                 "intermediate": self.intermediate // world}
 
     def check_target(self, target):
         cfg = target.meta.get("full", target.cfg) if hasattr(target, "meta") else target
         for key, actual in (("hidden", self.hidden), ("vocab", self.vocab), ("layers", self.target_layers),
                             ("streams", self.hc_streams)):
-            if getattr(cfg, key, None) != actual:
+            if actual is not None and getattr(cfg, key, None) != actual:
                 raise ValueError("DFlash2 target feature/embedding contract differs: " + key)
+        layers = getattr(cfg, "layers", None)
+        if type(layers) is not int or self.taps[-1] >= layers:
+            raise ValueError("DFlash2 completed target taps exceed the actual target depth")
 
     def state_bytes(self, *, tp=8, context=None):
         local = self.partition(0, tp)

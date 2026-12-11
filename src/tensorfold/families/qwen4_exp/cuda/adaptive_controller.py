@@ -280,7 +280,7 @@ class AdaptiveController:
         if (type(identity["context_tokens"]) is not int or identity["context_tokens"] < 1
                 or type(identity["resident_sessions"]) is not int or identity["resident_sessions"] != self.slots
                 or identity["history_layout"] not in ("unique", "replicated")
-                or identity["method"] not in ("none", "mtp", "dspark", "dflash")):
+                or identity["method"] not in ("none", "mtp", "dspark", "dflash", "dflash2")):
             raise ValueError("execution-profile identity differs from the allocated context/method contract")
         evidence = {} if evidence is None else evidence
         if not isinstance(evidence, dict) or len(evidence) > 3 * MAX_PROFILES:

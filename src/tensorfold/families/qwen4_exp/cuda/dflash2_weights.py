@@ -134,7 +134,7 @@ def plan_weights(config, header, *, tp=(0, 8)):
             rows = rank * width, (rank + 1) * width
         elif name.endswith(("self_attn.k_proj.weight", "self_attn.v_proj.weight")):
             width = local["kv_heads"] * config.head_dim
-            rows = rank * width, (rank + 1) * width
+            rows = local["kv_head"] * config.head_dim, local["kv_head"] * config.head_dim + width
         elif name.endswith("self_attn.o_proj.weight"):
             width = local["heads"] * config.head_dim
             columns = rank * width, (rank + 1) * width

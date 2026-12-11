@@ -708,6 +708,9 @@ def _pre_moe(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int,
             hc_block(layer.attn_hc, b, R, c.eps, c.streams, c.low, 2, inj[:R], b.inj_a, h, y=a, wts=wts)
         else:
             hc_block(layer.attn_hc, b, R, c.eps, c.streams, c.low, mode, inj[:R], b.inj_a, h, branch=a)
+    tap = None if mtp else getattr(b, "dflash2_capture", None)
+    if tap is not None:
+        tap.attention_mix(layer.index, b.mixed)
     if layer.linear:
         mode, branch = gdn_block(layer, w, segs, b, R, cuts, edit)
     else:
@@ -984,6 +987,7 @@ def compute(w: Weights, segs: Sequence[Seg], b: Buffers, *, logits: bool = True,
     graph_taps = runtime is not None and getattr(b, "dspark_graph", False)
     capture = (runtime.begin_graph(b, R) if graph_taps else runtime.begin(segs, b)) if runtime is not None else None
     dflash_capture = dflash2.begin(segs, b) if dflash2 is not None else None
+    b.dflash2_capture = dflash_capture
     g3_owner = getattr(b,'g3_prefill_owner',None) if b.prefill else None
     g3_frame = None
     if g3_owner is not None:
@@ -1056,6 +1060,7 @@ def compute(w: Weights, segs: Sequence[Seg], b: Buffers, *, logits: bool = True,
                 raise_failures(primary, [cleanup])
         raise
     finally:
+        b.dflash2_capture = None
         if g3_frame is not None:
             b.g3_target_frame = None  # MTP absorb reuses pbuf after this target phase.
 
@@ -1181,6 +1186,7 @@ def compute_mixed(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequence
         if dflash2 is not None:
             d_capture = dflash2.begin(dsegs, db)
             p_capture = dflash2.begin(psegs, pb)
+            db.dflash2_capture, pb.dflash2_capture = d_capture, p_capture
 
         archive = getattr(w, "meta", {}).get("indexer_history") == "ram"
         if archive:
@@ -1232,6 +1238,8 @@ def compute_mixed(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequence
                 from tensorfold.cleanup import raise_failures
                 raise_failures(primary, failures)
         raise
+    finally:
+        db.dflash2_capture = pb.dflash2_capture = None
 
 
 def merges(w: Weights) -> bool:

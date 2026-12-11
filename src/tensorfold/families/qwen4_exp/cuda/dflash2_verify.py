@@ -72,7 +72,7 @@ def verify_batch(weights, logits, segments, packets, samplings, rooms, ends, *, 
         if (type(begin) is not int or type(end) is not int or begin != previous
                 or end <= begin or end > logits.shape[0] or not isinstance(packet, ChainPacket)
                 or packet.first_position != state.pos + 1 or end - begin > len(packet.tokens) + 1
-                or len(packet.tokens) > 3
+                or len(packet.tokens) >= state.dflash2.config.block
                 or type(room) is not int or room < 1):
             raise ValueError("DFlash2 verification lost its frozen positions, rows or output allowance")
         previous = end

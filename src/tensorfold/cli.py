@@ -709,7 +709,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             companion_configs=companions)
         pair = get_pair(getattr(args, "kv_dtype", "bf16"), getattr(args, "kv_key_dtype", None),
                         getattr(args, "kv_value_dtype", None))
-        positions.validate_method(method, pair.identity, 3 if method == "dflash2" else depth)
+        positions.validate_method(method, pair.identity, depth)
         prepare_position_vectors(positions, mtp_active=method == "mtp")
         context_limit = positions.target.max_rows
     elif rope_hook is not None:

@@ -159,8 +159,8 @@ class ExecutionObservations:
         except BaseException as observation:
             raise_failures(primary, [observation])
 
-    def dflash_proposals(self, counts):
-        self._add("dflash_fixed_block_rows_submitted", 4 * sum(count > 0 for count in counts))
+    def dflash_proposals(self, counts, block):
+        self._add("dflash_fixed_block_rows_submitted", block * sum(count > 0 for count in counts))
         self._add("dflash_proposals_drawn", sum(counts))
 
     def dflash_conditioning(self, rows, *, prefill, zero_proposal_rows=0):

@@ -37,8 +37,8 @@ class MethodGeometry:
             raise ValueError("Flash Next execution supports none, stock MTP, DSpark or DFlash2")
         if self.method == "none" and self.maximum_proposals:
             raise ValueError("the none method cannot allocate proposals")
-        if self.method == "dflash2" and self.maximum_proposals > 3:
-            raise ValueError("the initial four-row DFlash2 block permits at most three proposals")
+        if self.method == "dflash2" and self.maximum_proposals < 1:
+            raise ValueError("a DFlash2 block of depth + 1 rows needs at least one proposal")
 
     @property
     def target_tail_rows(self) -> int:
@@ -83,7 +83,7 @@ class MethodGeometry:
                 "sampling": "position-keyed target sample matching",
                 "commit": "accepted conditional prefix including pending anchor"}
         if self.method == "dflash2":
-            receipt.update(draft_compute_block_rows=4,
+            receipt.update(draft_compute_block_rows=self.maximum_proposals + 1,
                            sampling="standard rejection with actual conditional selector q",
                            draft_cache="bounded-fp16-swa-separate-from-target-kv")
         return receipt

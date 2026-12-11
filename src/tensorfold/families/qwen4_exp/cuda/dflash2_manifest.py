@@ -51,7 +51,12 @@ def tokenizer_contract(tokenizer, *, vocab_size, mask_id):
                    for token, index in vocabulary.items())):
         raise ValueError("DFlash2 actual tokenizer IDs do not fit its declared target vocabulary")
     piece = tokenizer.id_to_token(mask_id)
-    if not isinstance(piece, str) or vocabulary.get(piece) != mask_id:
+    # The mask is either a tokenizer token or a model-vocabulary row no text can
+    # encode to (Qwen4's 248077: padded embedding row, absent from the tokenizer).
+    if piece is None:
+        if mask_id in vocabulary.values():
+            raise ValueError("DFlash2 mask ID aliases an encodable tokenizer token")
+    elif not isinstance(piece, str) or vocabulary.get(piece) != mask_id:
         raise ValueError("DFlash2 mask ID is not the declared target tokenizer token")
     # Sparse mapping retains explicit gaps/aliases without allocating one entry
     # per potentially padded model-vocabulary row.
@@ -60,8 +65,22 @@ def tokenizer_contract(tokenizer, *, vocab_size, mask_id):
             "token_ids_sha256": digest({"model_vocab_size": vocab_size, "token_to_id": mapping})}
 
 
-def pairing_contract(config, *, target_config, tokenizer, context, kv_identity, target_numerics, tp=8):
+def declared_boundary(section):
+    """The administrator-declared target feature boundary (the checkpoint does not state it)."""
+    from .dflash2_features import BOUNDARIES
+
+    features = section.get("features") if isinstance(section, dict) else None
+    boundary = features.get("boundary") if isinstance(features, dict) else None
+    if boundary not in BOUNDARIES:
+        raise ValueError("DFlash2 draft_pairing must declare an implemented target feature boundary")
+    return boundary
+
+
+def pairing_contract(config, *, target_config, tokenizer, context, kv_identity, target_numerics, tp=8,
+                     boundary="completed-block-before-final-hc-output-mixer"):
     """The exact implemented semantic contract; no publisher-name dispatch."""
+    from .dflash2_features import COMPLETED
+
     if tp != 8:
         raise ValueError("the initial DFlash2 pairing requires fixed TP8")
     if not isinstance(kv_identity, str) or not kv_identity:
@@ -84,10 +103,12 @@ def pairing_contract(config, *, target_config, tokenizer, context, kv_identity, 
     canonical_runtime_json(target_numerics)
     return {"method": "dflash2", "tokenizer": tokenizer,
             "features": {"completed_layers": list(config.taps), "hc_streams": config.hc_streams,
-                         "reduction": "mean", "order": "declared-tap-order", "width": len(config.taps) * config.hidden,
-                         "boundary": "completed-block-before-final-hc-output-mixer"},
+                         "reduction": "mean" if boundary == COMPLETED else "target-hc-attention-readout",
+                         "order": "declared-tap-order", "width": len(config.taps) * config.hidden,
+                         "boundary": boundary},
             "runtime": {"tp": tp, "draft_weight_dtype": "float16", "draft_kv_dtype": "float16",
-                        "block_rows": 4, "context_tokens": context, "physical_window_rows": min(context, config.window),
+                        "block_rows": config.block, "intra_block": "causal" if config.causal else "non-causal",
+                        "context_tokens": context, "physical_window_rows": min(context, config.window),
                         "window_policy": "accepted-prefix-fp16-ring", "draft_rope_theta": config.theta,
                         "target_kv_identity": kv_identity, "k_norm": "per-head-rms", "v_scale": None},
             "selector": {"rank": config.selector_rank, "top_k": config.top_k,
@@ -177,7 +198,8 @@ def prepare_pairing_inputs(manifest, *, files, target_config, draft_plan, contex
     declared = {key: value for key, value in section.items() if key not in role_keys}
     # Reject cheap semantic mismatches before streaming large model payloads.
     preliminary = pairing_contract(draft_plan.config, target_config=target_config, tokenizer=section["tokenizer"],
-        context=context, kv_identity=kv_identity, target_numerics=target_numerics, tp=draft_plan.tp[1])
+        context=context, kv_identity=kv_identity, target_numerics=target_numerics, tp=draft_plan.tp[1],
+        boundary=declared_boundary(section))
     if canonical_runtime_json(declared, max_bytes=16 << 20) != canonical_runtime_json(preliminary, max_bytes=16 << 20):
         raise ValueError("DFlash2 declared feature/token-ID/numerical contract differs from the selected profile")
     return PreparedPairing(canonical_runtime_json(manifest, max_bytes=16 << 20), tuple(sorted(files.items())),
@@ -226,7 +248,8 @@ def bind_pairing(prepared, authority):
     token_contract = tokenizer_contract(tokenizer, vocab_size=draft_plan.config.vocab, mask_id=draft_plan.config.mask)
     contract = pairing_contract(draft_plan.config, target_config=target_config, tokenizer=token_contract,
                                context=prepared.context, kv_identity=prepared.kv_identity,
-                               target_numerics=json.loads(prepared.numerics_json), tp=draft_plan.tp[1])
+                               target_numerics=json.loads(prepared.numerics_json), tp=draft_plan.tp[1],
+                               boundary=declared_boundary(section))
     encoded = canonical_runtime_json(contract, max_bytes=16 << 20)
     if canonical_runtime_json(declared, max_bytes=16 << 20) != encoded:
         raise ValueError("DFlash2 declared feature/token-ID/numerical contract differs from actual selected inputs")

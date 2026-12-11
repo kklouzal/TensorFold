@@ -323,9 +323,9 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         engine_options[key] = Path(drafter)
         if kind == "dflash2":
             if (tp != 8 or history != "gpu" or execution_manifest is None
-                    or bool(options.get("vision", False)) and media_manifest is None or expert_ranks != 1 or depth > 3):
+                    or bool(options.get("vision", False)) and media_manifest is None or expert_ranks != 1 or depth < 1):
                 raise ValueError("DFlash2 requires fixed TP8 text-only resident GGUF GPU histories, "
-                                 "an execution-profile manifest with exact draft_pairing, and at most three proposals")
+                                 "an execution-profile manifest with exact draft_pairing, and a positive proposal depth")
     elif method in ("dspark", "dflash2"):
         raise ValueError("DSpark/DFlash2 require their checkpoint directory through --drafter")
     adapter = options.get("abliteration_lora")

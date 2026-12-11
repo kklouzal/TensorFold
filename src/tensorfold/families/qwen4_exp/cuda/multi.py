@@ -2868,7 +2868,8 @@ class MultiDecoder:
         if len(chains) != len(fresh):
             raise RuntimeError("DFlash2 returned a different frozen proposal batch")
         if self.controller is not None:
-            self.controller.work_observations.dflash_proposals([len(chain.tokens) for chain in chains])
+            self.controller.work_observations.dflash_proposals([len(chain.tokens) for chain in chains],
+                                                               self.depth + 1)
         return selected, packets
 
     def _commit_dflash(self, accepted, *, prefill=False, zero_proposal_rows=0):

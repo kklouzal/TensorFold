@@ -12,7 +12,7 @@ import uuid
 import weakref
 
 import torch
-from .dflash2_features import FeatureFrame
+from .dflash2_features import ATTENTION_MIX, COMPLETED, FeatureFrame
 from .dflash2_provider import DFlash2Provider, bind_target
 from .dflash2_weights import load_shard
 
@@ -142,6 +142,7 @@ class DFlash2Runtime:
 
     def __init__(self, target=None, plan=None, *, context=None, embedding=None, head=None, profile_identity=None, pairing=None):
         self.target = self.plan = self.context = self.weights = self.provider = self.position_role = None
+        self.boundary = COMPLETED
         self._loading_tensors = {}
         self.closed = False
         self._states, self._frames = [], []
@@ -175,6 +176,10 @@ class DFlash2Runtime:
             pairing.verify_unchanged()
             profile_identity = pairing.identity if profile_identity is None else profile_identity
         binding = bind_target(plan.config, target, plan.tp)
+        boundary = COMPLETED if pairing is None else pairing.contract["features"]["boundary"]
+        if boundary == ATTENTION_MIX and plan.config.taps[-1] + 1 >= len(getattr(target, "layers", ())):
+            raise ValueError("DFlash2 attention-mix taps need a following target block")
+        self.boundary = boundary
         self.target, self.plan, self.context = target, plan, context
         self.position_role = role
         if profile_identity is not None:
@@ -206,7 +211,8 @@ class DFlash2Runtime:
         if getattr(buffers, "dflash2_features", None) is not None:
             raise ValueError("DFlash2 feature buffers are prepared once")
         buffers.dflash2_features = FeatureFrame(self.config, buffers.rows, self.target.device,
-                                                target_dtype=getattr(getattr(buffers, "h", None), "dtype", torch.float16))
+                                                target_dtype=getattr(getattr(buffers, "h", None), "dtype", torch.float16),
+                                                boundary=self.boundary)
         self._frames.append(weakref.ref(buffers.dflash2_features))
         return buffers.dflash2_features
 
@@ -443,7 +449,7 @@ class DFlash2Runtime:
             if first_positions[index] != state.end + 1:
                 raise ValueError("DFlash2 proposal RNG/output position differs from the pending anchor")
             if type(requested) is not int or not 0 <= requested < self.config.block:
-                raise ValueError("DFlash2 requested proposals must be zero through three")
+                raise ValueError("DFlash2 requested proposals must be zero through block - 1")
             if requested and state.end + self.config.block <= state.context:
                 live.append(index)
         if live:

@@ -148,7 +148,7 @@ class DFlash2Provider:
                 lo, hi = index * c.block, (index + 1) * c.block
                 past, past_positions = state.layer(layer)
                 pieces.append(ops.attention(q[lo:hi], k[lo:hi], v[lo:hi], past[0], past[1],
-                                            positions[lo:hi], past_positions, window=c.window))
+                                            positions[lo:hi], past_positions, window=c.window, causal=c.causal))
             attention = torch.cat(pieces)
             attention = ops.tp_sum(ops.linear(attention, weights[a + "o_proj.weight"], fp32=True), self.comm)
             attention = ops.grouped_conv(attention, coeff, weights[conv + "base_kernel"], side=1,
@@ -201,7 +201,7 @@ class DFlash2Provider:
         for state, anchor, count, position in zip(states, anchors, proposal_counts, first_positions):
             state.check()
             if type(count) is not int or not 1 <= count < c.block:
-                raise ValueError("DFlash2 chooses one/two/three proposals before a complete block-four draw")
+                raise ValueError("DFlash2 chooses 1 to block-1 proposals before a complete fixed-block draw")
             if (state.end + c.block > min(c.context, state.context) or type(anchor) is not int or not 0 <= anchor < c.vocab
                     or position != state.end + 1):
                 raise ValueError("DFlash2 anchor/frontier/fixed block exceeds its supported absolute positions")
