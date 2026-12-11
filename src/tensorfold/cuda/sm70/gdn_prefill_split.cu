@@ -1,5 +1,6 @@
 // Prefill form of gdn.cu's chain_kernel for SM70: the same contract, inputs and outputs, split into three kernels
-// so a chunk's recurrence is not confined to one 1024-thread block per value head (6 blocks per TP8 rank).
+// so a chunk's recurrence is not confined to one 1024-thread block per value head (6 blocks per Flash Next TP8 rank).
+// Head counts are runtime arguments (value head hv reads key head hv / (nv / nk)); gdn_common.cuh's key_heads admits them.
 //
 //   front : per (row, head slot) block of 128 threads, the depthwise conv + SiLU (one fp16 rounding), the q/k
 //           L2 norms and the decay/beta gates. Writes normalized k (fp32) and v (fp16), g and beta into the
@@ -188,8 +189,8 @@ void sm70_gdn_split_chain_cuda(const at::Tensor& P, const at::Tensor& cs, const 
         at::Tensor& k_save, at::Tensor& v_save, at::Tensor& g_save, at::Tensor& b_save,
         const std::optional<at::Tensor>& keep_rows, bool negative_decay) {
     auto stream = at::cuda::getCurrentCUDAStream();
-    const int nv = (int)decay_parameter.numel(), nk = nv / 3, n = (int)rows;
-    TORCH_CHECK(nv == 6 || nv == 12 || nv == 24 || nv == 48, "gdn split: 48, 24, 12 or 6 value heads");
+    const int nv = (int)decay_parameter.numel(), nk = key_heads(nv), n = (int)rows;
+    TORCH_CHECK(nk > 0, "gdn split: unsupported value-head count ", nv);
     // The replay saves (validated rows-capable by the binding) double as the recurrence's inputs; normalized q
     // takes a stream-ordered workspace from the caching allocator.
     at::Tensor q_ws = at::empty({std::max<int64_t>(rows, 1), nk, DK}, P.options().dtype(at::kFloat));

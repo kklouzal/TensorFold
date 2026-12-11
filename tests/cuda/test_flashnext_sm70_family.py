@@ -75,10 +75,15 @@ def test_half_qsa_pool_block_crossing_prefill_chunks():
     assert torch.count_nonzero(pooled[2:]) == 0
 
 
+# Per-rank (key, value) heads: Flash Next TP8 (three value heads a key head) and Qwen4-35B at TP8/4/2/1 (two).
+QWEN4_HEADS = [(2, 4), (4, 8), (8, 16), (16, 32)]
+
+
+@pytest.mark.parametrize("nk,nv", [(2, 6), *QWEN4_HEADS])
 @pytest.mark.parametrize("kept", [1, 2, 4])
-def test_full_gdn_conv_norm_gates_and_replay_are_chunk_invariant(kept):
+def test_full_gdn_conv_norm_gates_and_replay_are_chunk_invariant(kept, nk, nv):
     torch.manual_seed(113)
-    nk, nv, dk, dv, rows = 2, 6, 128, 128, 4
+    dk, dv, rows = 128, 128, 4
     channels, width = gdn.widths(nk, nv)
     p = torch.randn((rows, width), device="cuda", dtype=torch.float16) * 0.2
     conv = torch.randn((3, channels), device="cuda", dtype=torch.float16) * 0.2
@@ -121,7 +126,7 @@ def test_full_gdn_conv_norm_gates_and_replay_are_chunk_invariant(kept):
     reference = initial.cpu().double()
     for row in range(rows):
         for head in range(nv):
-            key = scratch.k[row, head // 3].cpu().double()
+            key = scratch.k[row, head // (nv // nk)].cpu().double()
             reference[head] *= float(scratch.g[row, head])
             residual = (scratch.v[row, head].cpu().double() - reference[head] @ key) * float(scratch.b[row, head])
             reference[head] += residual[:, None] * key[None]
@@ -155,11 +160,12 @@ def test_half_ple_conv_history_is_chunk_equivalent():
     torch.testing.assert_close(torch.cat(normalized), nrow, rtol=0, atol=0)
 
 
-def _small_weights(include_ple=False, *, hidden=256, lowrank=32, head_dim=128):
+def _small_weights(include_ple=False, *, hidden=256, lowrank=32, head_dim=128, gdn_heads=(2, 6)):
     from tensorfold.families.qwen4_exp.cuda.weight_types import AttnW, Config, GDNW, HC, LayerW, MoEW, PLEW, Weights
 
     torch.manual_seed(183)
-    dims, streams, low, vocab, nk, nv, heads, hk, hd = hidden, 4, lowrank, 512, 2, 6, 3, 1, head_dim
+    dims, streams, low, vocab, heads, hk, hd = hidden, 4, lowrank, 512, 3, 1, head_dim
+    nk, nv = gdn_heads
     config = Config(dims, 2, ["linear", "attention"], vocab, 1e-6, heads, hk, hd, 1e7, 64,
                     nk, nv, 128, 128, 4, 3, 2, 80, 80, streams, low, 4, 128, 8, 4,
                     [], 512, 4, 3, 8, 64, 16, 1, 42, 0, (0,), 32, 4,
@@ -306,11 +312,12 @@ def test_half_prefill_cut_snapshot_can_resume_with_ple_and_gdn():
     np.testing.assert_array_equal(resumed.ple_history, source.ple_history)
 
 
-def test_native_gdn_large_prompt_and_multiple_kept_prefixes_match_unsplit_chain():
+@pytest.mark.parametrize("gdn_heads", [(2, 6), (2, 4), (16, 32)])
+def test_native_gdn_large_prompt_and_multiple_kept_prefixes_match_unsplit_chain(gdn_heads):
     from tensorfold.families.qwen4_exp.cuda.forward import Cut, _prefill_chain
     from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
 
-    w = _small_weights()
+    w = _small_weights(gdn_heads=gdn_heads)
     c, rows = w.cfg, 2049
     state = State(w, rows + 1, 2, "fp16")
     buf = Buffers(w, rows, rows + 1, prefill=True)
@@ -336,11 +343,12 @@ def test_native_gdn_large_prompt_and_multiple_kept_prefixes_match_unsplit_chain(
         torch.testing.assert_close(cut.conv[0], buf.proj[0, cut.row - 3:cut.row, :c.conv_dim], atol=0, rtol=0)
 
 
-def test_half_existing_compute_keeps_multiple_request_states_independent():
+@pytest.mark.parametrize("gdn_heads", [(2, 6), (2, 4)])
+def test_half_existing_compute_keeps_multiple_request_states_independent(gdn_heads):
     from tensorfold.families.qwen4_exp.cuda.forward import commit, compute, forward, stage
     from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
 
-    w = _small_weights(True)
+    w = _small_weights(True, gdn_heads=gdn_heads)
     left, right = State(w, 16, 8, "fp16"), State(w, 16, 8, "fp16")
     buf = Buffers(w, 8, 16)
     for state, prefix in ((left, [13]), (right, [8, 19, 4])):

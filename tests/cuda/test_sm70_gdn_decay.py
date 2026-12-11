@@ -4,15 +4,16 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tensorfold.cuda.sm70.gdn_native import KEY_HEADS
 from tensorfold.families.qwen4_exp.cuda import gdn  # noqa: E402 - optional backend guard precedes CUDA imports
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="direct stored decay requires actual SM70 execution")
 
 
-@pytest.mark.parametrize("nv", (6, 12, 24, 48))
+@pytest.mark.parametrize("nv", (6, 12, 24, 48, 4, 8, 16, 32))
 def test_direct_decay_matches_exact_log_zero_control_in_capture_and_every_replay_prefix(nv):
-    rows, nk = 3, nv // 3
+    rows, nk = 3, KEY_HEADS[nv]
     channels, width = gdn.widths(nk, nv)
     torch.manual_seed(903 + nv)
     projection = torch.randn(rows, width, device="cuda", dtype=torch.float16) * .1

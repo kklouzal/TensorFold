@@ -5,6 +5,10 @@ from pathlib import Path
 
 SPLIT_MIN_ROWS = 64  # prompt-chunk sized GDN chains; see chain()
 
+# Per-rank value heads -> key heads the native kernels serve (gdn_common.cuh's key_heads): Flash Next 16/48 (three
+# value heads a key head) and Qwen4-35B 16/32 (two), whole layer or TP2/TP4/TP8 share. Value-head counts are disjoint.
+KEY_HEADS = {48: 16, 24: 8, 12: 4, 6: 2, 32: 16, 16: 8, 8: 4, 4: 2}
+
 
 @lru_cache(maxsize=1)
 def extension():

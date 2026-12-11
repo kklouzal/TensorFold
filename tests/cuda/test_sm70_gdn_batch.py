@@ -86,7 +86,7 @@ def exact(actual, expected):
 
 
 def setup(nv, pattern, *, width=3, static_type=RoundTables, slots=24):
-    nk, layers = nv//3, 2
+    nk, layers = gdn_native.KEY_HEADS[nv], 2
     channels, pw = widths(nk, nv)
     gen = torch.Generator(device='cuda').manual_seed(725+nv)
     def half(shape):
@@ -200,6 +200,23 @@ def test_other_existing_head_variants_keep_original_program(pair, nv, direct):
     gdn_native.batch_chain(b.proj[0, :table.rows], weight, decay, bias, norm, 1e-6,
                            table, 0, b.gout[:table.rows], b.gxs[:table.rows], negative_decay=direct)
     compare(table, b, 0, expected)
+
+
+@pytest.mark.parametrize('nv', [4, 8, 16, 32])
+@pytest.mark.parametrize('direct', [False, True])
+def test_qwen4_head_variants_match_the_scalar_chain(pair, nv, direct):
+    # The frozen incumbent has no two-value-heads-a-key-head program; the batch body is the scalar chain's
+    # (chain_body), so its oracle is the current scalar chain, itself gated against the Torch reference.
+    _, new = pair
+    new.prepare_batch(nv)
+    static, states, b, weight, norm, bias, log, neg = setup(nv, 'masked')
+    for count in (2, 24):
+        table = frame(static, states, b, count)
+        decay = neg if direct else log
+        expected = oracle(new, table, b, 0, weight, norm, bias, decay, direct)
+        gdn_native.batch_chain(b.proj[0, :table.rows], weight, decay, bias, norm, 1e-6,
+                               table, 0, b.gout[:table.rows], b.gxs[:table.rows], negative_decay=direct)
+        compare(table, b, 0, expected)
 
 
 def test_current_stream_replay_reads_changed_owners_parity_and_mask(pair):
