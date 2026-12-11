@@ -8,7 +8,7 @@ Compilation is not numerical qualification;
 the Torch owner implementation remains the independent execution reference.
 """
 
-from functools import lru_cache
+from functools import cache
 import hashlib
 import math
 from pathlib import Path
@@ -83,7 +83,7 @@ def _local_heads(value):
     return value
 
 
-@lru_cache(maxsize=None)
+@cache
 def extension(local_heads=3):
     """The module for ``local_heads`` query heads per rank; the default (3) is the original build."""
     _local_heads(local_heads)

@@ -21,7 +21,7 @@ their local sums stay in the stored basis (merge_values inverse-rotates). The ca
 descriptor-addressed tensor through stream completion, as for the RN family.
 """
 
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 from .paged_attention_descriptor import ABI_VERSION, SCHEMA_ID, WORDS
@@ -30,7 +30,7 @@ FAMILY = "sm70-paged-owner-tc884-q8-exact-code-v1"
 CUDA_FLAGS = ("-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true")
 
 
-@lru_cache(maxsize=None)
+@cache
 def extension(local_heads=3):
     """The module for ``local_heads`` query heads per rank (paged_attention.LOCAL_HEADS); 3 is the original build."""
     from .paged_attention import _local_heads

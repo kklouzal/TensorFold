@@ -142,7 +142,7 @@ def exact(data):
 
 def run(data, family):
     bits, codec = data["kv"]
-    HEADS = data["heads"]  # noqa: N806 - this run's owner-row head count
+    HEADS = data["heads"]  # this run's owner-row head count
     layer = torch.tensor([LAYER], dtype=torch.int32, device="cuda")
     common = dict(group_start=0, page_tokens=PAGE_TOKENS, layer=layer)
     stats = torch.zeros(WORLD, ROWS, HEADS, 2, device="cuda")
