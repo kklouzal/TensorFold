@@ -183,6 +183,9 @@ ENCLOSURE_CASES = (
 
 # Frozen source/authority identities; self-updating hashes would authenticate an
 # arbitrary changed algorithm instead of the reviewed numerical family.
+# Re-pinned 2026-12-11 (Qwen4 drafters): adaptive_controller.py admits the dflash2 method identity and a
+# fixed per-request-count proposal cap (--mtp-drafts-by-requests); owner_preparation.py's owner-numerics
+# method gate admits DFlash2 (same target operators). No RN/attention arithmetic change; oracle unaffected.
 # Re-pinned 2026-12-11 (merge of 37b1d7de): owner_preparation.py native-family geometry gate admits HC4 D2048
 # (D2560 branch unchanged); oracle unaffected.
 # Re-pinned 2026-12-11 (D13 review 2): paged_attention.py functools.cache spelling and history_owner.py
@@ -197,10 +200,10 @@ ENCLOSURE_SOURCES = {
     'src/tensorfold/cuda/sm70/paged_attention_bindings.cpp': 'ddd0ed4e87ce4198c90ad9fdd42de5b115c8c15e0995984c681d20ebe65b0240',
     'src/tensorfold/cuda/sm70/paged_attention.py': '9cf03374161294196543380e153950c944e94bf52c7ad7b3d9cf6cf87f7f0684',
     'src/tensorfold/families/qwen4_exp/cuda/owner_execution.py': '0b4cf58a8fdc1e3652768260378e91610f5b25a7a52fe55f813c6dc33b2c6537',
-    'src/tensorfold/families/qwen4_exp/cuda/owner_preparation.py': '27823b3dd8827ac8c7dd009cedd9b2520594958458027fa8fbc60b1808a0d2bc',
+    'src/tensorfold/families/qwen4_exp/cuda/owner_preparation.py': '890ae0601919e228d6e3ad47ac86cc934aa15f00d5b1944e5bab3d9c84e875a4',
     'src/tensorfold/families/qwen4_exp/cuda/history_owner.py': '890b841ae064a98979a081d3076d87000ef621af594adc5d7485d38820a9dc16',
     'src/tensorfold/families/qwen4_exp/cuda/owner_graphs.py': 'f378f20b4feb64667057be90143473f4a718b88cf2271989cad373469037920f',
-    'src/tensorfold/families/qwen4_exp/cuda/adaptive_controller.py': 'e1b3124f5123d6e49ad8832d1fc6a1c2598c99cb1c8920747335b9a2f016d761',
+    'src/tensorfold/families/qwen4_exp/cuda/adaptive_controller.py': '00a0de93e2db8ab7549980e266ccd1f8a7dc9f23af68464ae4b398297e09fb2b',
     'src/tensorfold/cuda/sm70/packed_kv_decode.cuh': '8e45cf793254f5865135ac048b0028cf4fab5849508b9be8ff89ad8bc50146a5',
     'src/tensorfold/cuda/sm70/paged_attention_descriptor.cuh': 'a0d1a7ed3c33fe6d88b955e49211978f153baa2fcfba8021d97f9cdcbbd3f361',
     'src/tensorfold/cuda/sm70/paged_attention_descriptor.py': '19f1d6a061a5bed3c5615fcd41fa1618cf9e38fbc5b8eb8f3225a7830b485896',

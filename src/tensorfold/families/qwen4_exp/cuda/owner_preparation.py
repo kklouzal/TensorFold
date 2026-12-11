@@ -386,8 +386,10 @@ class OwnerPreparation:
 
                 if (self.numerical_selection is not None or self.specification.get('row_sampling_scratch') is not None) and (
                         getattr(engine, 'position_profile', None) is None
-                        or getattr(getattr(engine, 'method_geometry', None), 'method', None) not in ('none', 'mtp')):
-                    raise ValueError('new owner numerics require the bound NONE/MTP coordinate region')
+                        or getattr(getattr(engine, 'method_geometry', None), 'method', None) not in ('none', 'mtp', 'dflash2')):
+                    # DFlash2 verifies through the same target operators and coordinates;
+                    # its draft keeps its own positions/numerics (draft_pairing).
+                    raise ValueError('new owner numerics require the bound NONE/MTP/DFlash2 coordinate region')
                 if self.specification.get('native_gdn_capture', False) and not getattr(
                         engine, '_native_gdn_capture_enabled', False):
                     raise ValueError('native GDN capture requires the fixed private exact graph region')
