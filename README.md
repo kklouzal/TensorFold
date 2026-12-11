@@ -69,12 +69,16 @@ files. The [compatibility table](docs/fork-reference.md#supported-models-and-for
 records the tested scope of specific combinations.
 
 The Flash Next GGUF SM70 loader also admits Qwen4-35B-A3B GGUFs, including their embedded MTP head
-([recipe](docs/recipes/qwen3.8-flash-next.md#qwen4-35b-a3b-gguf-v100-bring-up-smoke-only)); CPU planning and
+([recipe](docs/recipes/qwen3.8-flash-next.md#qwen4-35b-a3b-gguf-v100-private-owned-path)); CPU planning and
 a one-GPU fixture load pass; on eight V100s (image `tensorfold-v100:deepseek-w4-exp-prod-c202173f` with this source
 mounted) the AD-Q5-Quality GGUF served TP8, reference profile, `--no-drafts`, 32K context, with coherent greedy
-output (a 10-prompt smoke, 2026-12-10). Through the private owned-routed parent (owned ETP4 experts, whole-round CUDA
-graphs, MTP depth 3, 200 W cap) single-stream greedy decode is 13.9 tok/s with MTP acceptance 0.71 (5.8 tok/s on the
-reference profile); attention still runs the eager owner reference. Quality against llama.cpp is pending.
+output (a 10-prompt smoke, 2026-12-10). Through the private owned-routed parent (owned ETP4 experts, native
+owner attention built for two query heads per rank, RotorQuant Q8 KV window, whole-round CUDA graphs from the
+tracked `qwen4-35b-tp8etp4-mtp3-p24` preparation packet, MTP depth 3, 200 W cap, 2026-12-11) greedy decode is
+43.8 tok/s for one stream (MTP acceptance 0.69; 13.9 with eager attention), 135 tok/s in total for 8 streams and
+201 tok/s for 24 streams. Teacher-forced against llama.cpp, `rotorquant8-norm` KV gives KL 0.0179 / top-1 96.2%
+(llama.cpp's own `-fa` on/off noise 0.0165 / 96.7%, TensorFold FP16 KV 0.0170 / 96.3%); the Q4 RotorQuant format
+gives 0.0304 / 95.3% and is not qualified for this model.
 
 For service tuning, see [configuration and flags](docs/fork-reference.md#configuration),
 [expert caching](docs/recipes/ram-experts.md),

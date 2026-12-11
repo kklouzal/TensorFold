@@ -617,7 +617,7 @@ target's embedding and output head, and accepts its K-quant blocks
 reference expert path). `--drafter` with a separate shared-GGUF companion still
 takes precedence when given.
 
-### Qwen4-35B-A3B GGUF (V100 bring-up smoke only)
+### Qwen4-35B-A3B GGUF (V100 private owned path)
 
 The same GGUF SM70 path admits Qwen4-35B-A3B GGUFs (`general.architecture`
 `qwen4exp`, 40 trunk blocks plus one nextn block). Admission derives the trunk
@@ -659,12 +659,54 @@ and MTP graphs capture (8 + 8 keys, about 1.0 GB, 7.4 s). On eight V100s at the
 thinking off, one stream) decode rose from 5.8 tok/s (reference experts, eager)
 to 13.9 tok/s, with MTP acceptance 0.71 per draft. Drafted greedy text equals
 the `proposal_limit 0` serial text on 10 of 10 prompts (9.96 tok/s serial).
-Attention still runs the eager Torch owner reference between graph pieces: the
-native owner attention family and round capture are SC117's four peers of three
-local heads (Qwen4 has two) and need an owned Q8/Planar4 KV window, so they are
-not available for this model yet. At `--parallel 8` (execution rows 32) eight
-concurrent streams make 12.1 tok/s in total, and their greedy replies differ
-from the single-stream ones as the concurrent batching contract allows.
+The native owner attention family (RN statistics/probabilities/partial values,
+tensor-core prompt attention) is compiled per query-head count per rank:
+`TF_PAGED_LOCAL_HEADS` 3 (SC117, the unchanged default module: cuobjdump SASS
+identical) or 2 (Qwen4, a separate `_h2_` module), with RN heads per block 1, 4
+or 8 for Qwen4. With an owned RotorQuant Q8 KV window (`--kv-dtype
+rotorquant8-norm` or `rotorquant8`) whole rounds, attention included, replay as
+CUDA graphs, and the native GDN capture region serves four value heads per rank.
+The tracked preparation packet
+`deploy/v100/execution-profiles/qwen4-35b-tp8etp4-mtp3-p24.preparation.json`
+(RN, 8 heads per block, owned Q8 window grid-v1, native GDN capture,
+observed-demand keys `tools/v100_execution_manifest.py catalogue(24, 3)`: 146
+keys, 9.9 GB of graphs) becomes a startup manifest with
+`tools/v100_execution_manifest.py manifest --target GGUF --drafter GGUF
+--preparation PACKET --out MANIFEST` (the target GGUF is its own MTP drafter) and
+is passed as `--execution-profile-manifest`. Measured on eight V100s at the 200 W
+cap (2026-12-11, image `tensorfold-v100:deepseek-w4-exp-prod-c202173f` with the
+branch source, owned parent `--execution-rows 96`, `--parallel 24`, 32K,
+`rotorquant8-norm`, MTP depth 3, greedy, thinking off, 256 tokens):
+
+| Workload | Before (eager attention, FP16 KV) | Native attention + RotorQuant8-norm |
+| --- | --- | --- |
+| One stream, 10 prompts, decode tok/s | 13.9 | 43.8 (MTP acceptance 0.69) |
+| 8 concurrent streams, total tok/s | 12.1 | 134.9 |
+| 24 concurrent streams, total tok/s | not run | 201-202 |
+
+Without exact keys for every participant count, ragged multi-stream rounds ran
+eagerly (about 1.2 s each; 8 streams 41 tok/s), hence the observed-demand key
+set. Drafted greedy text equals the `proposal_limit 0` serial text (20.4 tok/s)
+on 10 of 10 prompts, and repeated runs are identical. Teacher-forced against
+llama.cpp (the KL harness of the FP16 comparison above, 2787 positions, reply
+rows scored serially through the owned parent):
+
+| TensorFold configuration vs llama.cpp `-fa` on | KL mean | top-1 agreement |
+| --- | --- | --- |
+| llama.cpp's own `-fa` on vs off (noise floor) | 0.0165 | 96.7% |
+| reference profile, FP16 KV | 0.0170 | 96.3% |
+| owned experts, Torch attention, FP16 KV | 0.0181 | 96.6% |
+| owned, native attention, `rotorquant8-norm` | 0.0179 | 96.2% |
+| owned, native attention, `rotorquant8` | 0.0185 | 96.3% |
+| owned, native attention, `rotorquant-iso64-norm4-h64` (Q4) | 0.0304 | 95.3% |
+
+Q8 RotorQuant adds no loss beyond the FP16 owned path within that noise;
+`rotorquant8-norm` is the more accurate Q8 variant. The Q4 format roughly
+doubles the divergence and is not qualified for this model. At 8 concurrent
+streams greedy replies differ from the single-stream ones, as the concurrent
+batching contract allows. SC117's IQ3_S on the same image and host decodes one
+stream at 101 tok/s, so Qwen4 still lacks SC117's hidden-2560-only preparations
+(native family, prepared linears, HC writeback capture, grouped expert kernels).
 
 `--draft-method dflash2 --drafter /path/to/dflash2 --tp 8` selects the implemented
 four-row DFlash2 candidate through this same engine and scheduler. It requires
