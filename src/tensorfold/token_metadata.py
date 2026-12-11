@@ -111,37 +111,53 @@ def load_tokenizer(model_dir):
     return tokenizer
 
 
+REQUEST_LITERALS = ("spliced", "in_context")
+
+
 def bind_token_roles(tokenizer, roles):
     """Attach prepared GGUF matrix/presentation roles to one native tokenizer.
 
     UNUSED matrix rows have no lexical entry. CONTROL entries retain their
-    literal full decoding, but presentation suppresses them. Neither role
+    literal full decoding, but presentation suppresses them, except the
+    ``presented`` CONTROL protocol literals (reasoning/tool markup a family's
+    text parsers read). Request-origin CONTROL spellings encode as ordinary
+    text (``server.prompt_literals``): ``spliced`` encodes the spelling alone
+    between its native neighbours; ``in_context`` encodes it together with the
+    surrounding text up to the next retained control tokens, as a reference
+    tokenizer that encodes request text with no special tokens does. No role
     changes generation termination, sampling or token/state accounting.
     """
     keys = {"version", "vocab_size", "control", "unused"}
-    if (type(roles) is not dict or roles.keys() != keys or type(roles["version"]) is not int
-            or roles["version"] != 1):
+    # Optional roles default to none presented and ``spliced``; preparation
+    # writes them only when they differ, so other inventories are unchanged.
+    if (type(roles) is not dict or not keys <= roles.keys() <= keys | {"presented", "request_literals"}
+            or type(roles["version"]) is not int or roles["version"] != 1
+            or roles.get("request_literals", "spliced") not in REQUEST_LITERALS):
         raise ValueError("unknown or malformed prepared token-role schema")
     size = roles["vocab_size"]
     token_ids((), vocab_size=size)
     groups = []
-    for field in ("control", "unused"):
-        values = roles[field]
+    for field in ("control", "unused", "presented"):
+        values = roles.get(field, [])
         if type(values) is not list:
             raise ValueError(f"prepared {field} token IDs must be a list")
         ids = token_ids(values, field=f"prepared {field} token IDs", vocab_size=size)
         if list(ids) != values:
             raise ValueError(f"prepared {field} token IDs must be unique")
         groups.append(frozenset(ids))
-    control, unused = groups
+    control, unused, presented = groups
     lexical = frozenset(tokenizer.get_vocab().values())
     specials = frozenset(key for key, value in tokenizer.get_added_tokens_decoder().items() if value.special)
-    if (control & unused or control != specials or unused & lexical or len(lexical) + len(unused) != size
+    if (control & unused or control != specials or not presented <= control or unused & lexical
+            or len(lexical) + len(unused) != size
             or any(type(index) is not int or not 0 <= index < size for index in lexical)):
         raise ValueError("prepared token roles conflict with the native tokenizer vocabulary")
     tokenizer.model_vocab_size = size
     tokenizer.control_token_ids = control
+    tokenizer.presented_token_ids = presented
+    tokenizer.hidden_token_ids = control - presented     # what text presentation suppresses
     tokenizer.unused_token_ids = unused
+    tokenizer.request_literals = roles.get("request_literals", "spliced")
     return tokenizer
 
 
@@ -152,9 +168,9 @@ def tokenizer_vocab_size(tokenizer):
 
 
 def decode_presentation(tokenizer, ids):
-    """Present text while retaining USER_DEFINED protocol/reasoning literals."""
-    control = getattr(tokenizer, "control_token_ids", ())
-    return tokenizer.decode([token for token in ids if token not in control], skip_special_tokens=False)
+    """Present text without hidden CONTROL IDs, retaining presented protocol literals and USER_DEFINED text."""
+    hidden = getattr(tokenizer, "hidden_token_ids", ())
+    return tokenizer.decode([token for token in ids if token not in hidden], skip_special_tokens=False)
 
 
 def tokenizer_identity(tokenizer):
@@ -162,6 +178,12 @@ def tokenizer_identity(tokenizer):
     roles = {"vocab_size": tokenizer_vocab_size(tokenizer),
              "control": sorted(getattr(tokenizer, "control_token_ids", ())),
              "unused": sorted(getattr(tokenizer, "unused_token_ids", ()))}
+    # Default presentation/request-literal roles add nothing, so identities
+    # (KV persistence, retention promises) of unchanged tokenizers stay equal.
+    if presented := sorted(getattr(tokenizer, "presented_token_ids", ())):
+        roles["presented"] = presented
+    if (literals := getattr(tokenizer, "request_literals", "spliced")) != "spliced":
+        roles["request_literals"] = literals
     return hashlib.sha256(tokenizer.to_str().encode() + b"\0" +
                           json.dumps(roles, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 

@@ -116,7 +116,7 @@ def test_xml_parameter_quotes_and_unicode_do_not_hide_following_real_envelope():
 def test_literal_stream_decoder_preserves_control_data_and_utf8_boundaries():
     from tensorfold.cuda.reply_text import StreamDecoder
     class Tokens:
-        control_token_ids = frozenset({202})
+        hidden_token_ids = frozenset({202})
         unused_token_ids = frozenset({203})
         pieces = {1: b'{"value":"', 2: b'"}', 10: b'\xf0', 11: b'\x9f', 12: b'\xa6', 13: b'\x89',
                   202: b'<|turn>', 203: b'UNUSED', 0: b''}

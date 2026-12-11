@@ -104,12 +104,14 @@ class SegmentEncoder:
         return self._encode(text, ids_credit=ids_credit, cache_credit=cache_credit, compact=compact)
 
     def encode_origin(self, text, controls, replacements, content_bounds, *, ids_credit=None, cache_credit=None,
-                      compact: bool = False):
+                      compact: bool = False, context=None):
+        """``context``: the codec's in-context re-encoding (``LiteralEncoder.contextual``) of request-origin
+        reserved tokens, given every reserved token's output index and text extent, instead of ``replacements``."""
         return self._encode(text, frozenset(controls), replacements, content_bounds,
-                            ids_credit=ids_credit, cache_credit=cache_credit, compact=compact)
+                            ids_credit=ids_credit, cache_credit=cache_credit, compact=compact, context=context)
 
     def _encode(self, text, controls=None, replacements=None, content_bounds=None, *, ids_credit=None,
-                cache_credit=None, compact=False):
+                cache_credit=None, compact=False, context=None):
         origin = text if controls is not None else None
         if cache_credit is not None:
             # OriginText -> base str can copy: reserve before that conversion too.
@@ -174,6 +176,7 @@ class SegmentEncoder:
             ids_credit(held_ids + previous_native + output_count + maximum_slice,
                        entries=entries, positions=held_positions + 4)
         out = array("i") if compact else []     # the same appends and extends either way
+        hits = [] if context is not None else None
         base = 0
         for segment in segments:
             ids = known.get(segment)
@@ -190,7 +193,11 @@ class SegmentEncoder:
                     if start == end and not automatic:
                         raise PromptEncodingError("reserved input token has no source origin")
                     out.extend(entry.ids[at:index])
-                    if start != end and any(origin._mask[base + start:base + end]):
+                    request = start != end and any(origin._mask[base + start:base + end])
+                    if hits is not None:
+                        hits.append((len(out), base + start, base + end, request))
+                        out.append(token)
+                    elif request:
                         out.extend(replacements[token])
                     else:
                         out.append(token)
@@ -213,6 +220,11 @@ class SegmentEncoder:
                 self.cache.clear()
                 self.held = 0
                 raise
+        if hits and any(hit[3] for hit in hits):
+            def credit(count, runs, positions):
+                ids_credit(held_ids + previous_native + output_count + maximum_slice + count,
+                           entries=entries + runs, positions=held_positions + 4 + positions)
+            return context(origin, out, hits, credit=None if ids_credit is None else credit, compact=compact)
         return out
 
 

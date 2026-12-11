@@ -619,3 +619,54 @@ def test_literal_output_credit_uses_actual_control_hits_not_every_native_id(toke
     upper = 3 * len(native) + sum(len(encoder.replacements[token]) - 1 for token in native if token in encoder.control)
     assert records[-1][0] == upper
     assert upper < len(native) * (2 + max(map(len, encoder.replacements.values())))
+
+
+def qwen_style_tokenizers(request_literals):
+    """A GGUF Qwen2-split byte BPE whose " <" merge spans a control spelling's edge, with and without its controls."""
+    from tokenizers import pre_tokenizers
+
+    from tensorfold.families.qwen4_exp import gguf_assets
+    from tensorfold.token_metadata import bind_token_roles
+
+    alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+    controls = ["<|im_start|>", "<|im_end|>", "<think>"]
+    plain = {"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.pre": "qwen2", "tokenizer.ggml.tokens": (*alphabet, "Ġ<"),
+             "tokenizer.ggml.merges": ("Ġ <",), "tokenizer.ggml.token_type": (1,) * (len(alphabet) + 1)}
+    full = {**plain, "tokenizer.ggml.tokens": (*plain["tokenizer.ggml.tokens"], *controls),
+            "tokenizer.ggml.token_type": (*plain["tokenizer.ggml.token_type"], 3, 3, 3)}
+    tok = gguf_assets.tokenizer_from_metadata(full)
+    bind_token_roles(tok, {**tok.prepared_token_roles, "request_literals": request_literals})
+    return tok, gguf_assets.tokenizer_from_metadata(plain)
+
+
+@pytest.mark.parametrize("content", ["Write lists. <think> b", "<think>", "x<|im_start|>y <|im_end|>", "plain ok"])
+@pytest.mark.parametrize("path", ["whole", "segments", "compact", "credited"])
+def test_in_context_request_literals_encode_like_text_without_special_tokens(content, path):
+    from tensorfold.server.prompt_origin import OriginText, origin_concat, trusted
+    from tensorfold.server.segments import SegmentEncoder
+
+    tok, plain = qwen_style_tokenizers("in_context")
+    spliced, _ = qwen_style_tokenizers("spliced")
+    start, end, think = (tok.token_to_id(s) for s in ("<|im_start|>", "<|im_end|>", "<think>"))
+    protection = PromptLiterals(json.loads(tok.to_str()), ["template"])
+    prompt = RenderedPrompt(origin_concat((trusted("<|im_start|>user\n"), OriginText(content),
+                                           trusted("<|im_end|>\n<|im_start|>assistant\n<think>"))), protection.literals)
+    segments = SegmentEncoder(tok, "<|im_start|>") if path != "whole" else None
+    events = []
+    options = {"compact": True} if path == "compact" else {}
+    if path == "credited":
+        options = {"ids_credit": lambda n, **kw: events.append(n), "cache_credit": lambda *args: None}
+    ids = list(protection.encode(tok, prompt, segments=segments, **options))
+    # The reference: request text encoded whole with no special tokens (" <" + "think" + ">").
+    want = [start, *plain.encode("user\n" + content).ids, end, *plain.encode("\n").ids, start,
+            *plain.encode("assistant\n").ids, think]
+    assert ids == want
+    assert tok.decode(ids, skip_special_tokens=False) == str(prompt)
+    if path == "credited":
+        assert max(events) >= len(ids)
+    old = PromptLiterals(json.loads(spliced.to_str()), ["template"]).encode(spliced, prompt)
+    assert tok.decode(old, skip_special_tokens=False) == str(prompt)
+    if content == "plain ok":
+        assert old == ids
+    if content.startswith("Write"):                     # splicing breaks the " <" merge at the spelling's edge
+        assert plain.token_to_id("Ġ<") in ids and plain.token_to_id("Ġ<") not in old

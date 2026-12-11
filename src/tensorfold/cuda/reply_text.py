@@ -24,7 +24,7 @@ class StreamDecoder:
         # Structured output is data: only its actual stop IDs are framing.
         # Keep the same incremental UTF8 decoder, without presentation cleanup.
         self.skip = (frozenset(skip) if literal else
-                     frozenset(skip) | getattr(tok, "control_token_ids", frozenset())
+                     frozenset(skip) | getattr(tok, "hidden_token_ids", frozenset())
                      | getattr(tok, "unused_token_ids", frozenset()))
         self.ids: list[int] = []
         self.text = ""
@@ -72,7 +72,7 @@ class StopStrings:
 
     def __init__(self, strings: tuple[str, ...], tok, skip: tuple[int, ...] = ()):
         self.strings, self.tok = strings, tok
-        self.skip = (frozenset(skip) | getattr(tok, "control_token_ids", frozenset())
+        self.skip = (frozenset(skip) | getattr(tok, "hidden_token_ids", frozenset())
                      | getattr(tok, "unused_token_ids", frozenset()))
         # Keep the longest stop string's UTF-8 length in tokens and eight tokens of surrounding context.
         self.tail = max((len(s.encode()) for s in strings), default=0) + 8

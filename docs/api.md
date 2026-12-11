@@ -78,6 +78,10 @@ In chat requests, literal control-token spellings in message content, tool
 arguments/results and replayed reasoning remain ordinary model text. The same
 protected prompt IDs are used for generation and counting; no U+200B is inserted
 into the logical text. Native template framing retains its control-token role.
+Such a spelling is encoded on its own between its neighbours' IDs, except where
+the model's reference tokenizer encodes request text with special tokens
+disallowed (Qwen4-35B-A3B): there the text between the surrounding template
+control tokens is encoded together, as the reference does.
 The raw completions and raw tokenization interfaces above deliberately retain
 their native prompt-syntax contract.
 
