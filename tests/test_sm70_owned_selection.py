@@ -17,7 +17,8 @@ def buffers(rows=3):
 def test_prepared_raw_writes_publish_two_original_mutations_per_output(inference):
     with torch.inference_mode(inference):
         buf, calls = buffers(), []
-        def raw(logits, picks, weights):
+        def raw(logits, picks, weights, experts):
+            assert experts == 512
             calls.append((logits, picks, weights))
             picks.numpy().fill(1)
             weights.numpy().fill(.5)
@@ -119,7 +120,8 @@ def test_inference_outputs_outside_mode_decline_then_preserve_reference_refusal(
 
 def test_normal_output_versions_inside_inference_mode_match_original_copy():
     candidate, reference = buffers(), buffers()
-    def raw(logits, picks, weights):
+    def raw(logits, picks, weights, experts):
+        assert experts == 512
         picks.numpy().fill(1)
         weights.numpy().fill(.5)
     prepared = routing_native.PreparedMoESelection(NS(route=raw), 'cpu').bind(candidate)
@@ -130,3 +132,19 @@ def test_normal_output_versions_inside_inference_mode_match_original_copy():
         assert prepared.run(candidate.logits, candidate, 10, 512) is True
     assert (candidate.pick._version - before[0], candidate.wts._version - before[1]) == (
         reference.pick._version - expected_before[0], reference.wts._version - expected_before[1])
+
+
+def test_qwen4_256_top8_geometry_binds_and_passes_its_expert_count():
+    buf, calls = NS(rows=4, act=torch.empty((), dtype=torch.float16), logits=torch.randn(4, 257),
+                    pick=torch.empty(4, 9, dtype=torch.int32), wts=torch.empty(4, 9)), []
+    def raw(logits, picks, weights, experts):
+        calls.append(experts)
+        picks.numpy().fill(1)
+        weights.numpy().fill(.5)
+    owned = routing_native.PreparedMoESelection(NS(route=raw), 'cpu').bind(buf)
+    assert not owned.run(buf.logits, buf, 10, 512)       # another model's geometry declines
+    assert owned.run(buf.logits[:2], buf, 8, 256) and calls == [256]
+    mixed = NS(rows=4, act=buf.act, logits=torch.randn(4, 257), pick=torch.empty(4, 11, dtype=torch.int32),
+               wts=torch.empty(4, 11))
+    with pytest.raises(ValueError, match='256/top-8'):
+        routing_native.PreparedMoESelection(NS(route=raw), 'cpu').bind(mixed)

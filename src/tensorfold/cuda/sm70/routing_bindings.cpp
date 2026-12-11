@@ -4,15 +4,16 @@
 #include <c10/cuda/CUDAGuard.h>
 #include "../kernels/tensor_contracts.cuh"
 
-void routing_select_cuda(const at::Tensor&, at::Tensor&);
-void routing_route_cuda(const at::Tensor&, at::Tensor&, at::Tensor&);
+void routing_select_cuda(const at::Tensor&, at::Tensor&, int);
+void routing_route_cuda(const at::Tensor&, at::Tensor&, at::Tensor&, int);
 void routing_logits_cuda(const at::Tensor&, const at::Tensor&, at::Tensor&);
 void routing_prepare_route_cuda();
 
-void select_experts(const at::Tensor& logits, at::Tensor indices) {
+void select_experts(const at::Tensor& logits, at::Tensor indices, int64_t experts) {
+    TORCH_CHECK(experts == 512 || experts == 256, "SM70 router selects among 256 or 512 experts");
     TORCH_CHECK(logits.is_cuda() && logits.scalar_type() == at::kFloat && logits.dim() == 2
-                && logits.size(1) >= 512 && logits.stride(1) == 1 && logits.stride(0) >= logits.size(1),
-                "SM70 router requires FP32 CUDA rows with 512 contiguous expert columns");
+                && logits.size(1) >= experts && logits.stride(1) == 1 && logits.stride(0) >= logits.size(1),
+                "SM70 router requires FP32 CUDA rows with contiguous expert columns");
     TORCH_CHECK(indices.is_cuda() && indices.device() == logits.device()
                 && indices.scalar_type() == at::kLong && indices.is_contiguous() && indices.dim() == 2
                 && indices.size(0) == logits.size(0) && indices.size(1) > 0 && indices.size(1) <= 32,
@@ -21,12 +22,13 @@ void select_experts(const at::Tensor& logits, at::Tensor indices) {
     TORCH_CHECK(prop->major == 7 && prop->minor == 0, "SM70 router requires Volta");
     tensorfold::check_disjoint(indices, {&logits}, "router indices must not overlap logits");
     c10::cuda::CUDAGuard guard(logits.device());
-    routing_select_cuda(logits, indices);
+    routing_select_cuda(logits, indices, int(experts));
 }
 
-void route_experts(const at::Tensor& logits, at::Tensor picks, at::Tensor weights) {
+void route_experts(const at::Tensor& logits, at::Tensor picks, at::Tensor weights, int64_t experts) {
+    TORCH_CHECK(experts == 512 || experts == 256, "SM70 router selects among 256 or 512 experts");
     TORCH_CHECK(logits.is_cuda() && logits.scalar_type() == at::kFloat && logits.dim() == 2
-                && logits.size(1) >= 513 && logits.stride(1) == 1 && logits.stride(0) >= logits.size(1),
+                && logits.size(1) >= experts + 1 && logits.stride(1) == 1 && logits.stride(0) >= logits.size(1),
                 "SM70 router requires FP32 CUDA rows with contiguous expert/shared columns");
     TORCH_CHECK(picks.is_cuda() && picks.device() == logits.device() && picks.scalar_type() == at::kInt
                 && picks.is_contiguous() && picks.dim() == 2 && picks.size(0) == logits.size(0)
@@ -40,7 +42,7 @@ void route_experts(const at::Tensor& logits, at::Tensor picks, at::Tensor weight
     tensorfold::check_disjoint(picks, {&logits, &weights}, "router picks must not overlap operands");
     tensorfold::check_disjoint(weights, {&logits}, "router weights must not overlap logits");
     c10::cuda::CUDAGuard guard(logits.device());
-    routing_route_cuda(logits, picks, weights);
+    routing_route_cuda(logits, picks, weights, int(experts));
 }
 
 void router_logits(const at::Tensor& x, const at::Tensor& weight, at::Tensor output) {
@@ -64,6 +66,6 @@ void router_logits(const at::Tensor& x, const at::Tensor& weight, at::Tensor out
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.def("prepare_route", &routing_prepare_route_cuda, "Resolve routing function residency before physical admission");
     module.def("logits", &router_logits, "1..256 FP16 decode rows with the serial FP32 GEMV arithmetic");
-    module.def("route", &route_experts, "Stable selection and Torch-rounded FP16 routing weights");
-    module.def("select", &select_experts, "Stable integer-key top-k selection for 512 SM70 experts");
+    module.def("route", &route_experts, "Stable selection and Torch-rounded FP16 routing weights (256 or 512 experts)");
+    module.def("select", &select_experts, "Stable integer-key top-k selection for 256 or 512 SM70 experts");
 }

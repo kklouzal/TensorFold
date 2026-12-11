@@ -8,19 +8,19 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available()
     or torch.cuda.get_device_capability() != (7, 0), reason="requires native SM70")
 
 
-def reference(logits, count):
-    indices = logits[:, :512].argsort(dim=-1, descending=True, stable=True)[:, :count]
-    selected = logits[:, :512].gather(1, indices)
+def reference(logits, count, experts=512):
+    indices = logits[:, :experts].argsort(dim=-1, descending=True, stable=True)[:, :count]
+    selected = logits[:, :experts].gather(1, indices)
     weights = selected.softmax(-1).half().float()
-    shared = logits[:, 512].half().float().sigmoid().half().float()
-    picks = torch.cat((indices.int(), torch.full((logits.shape[0], 1), 512, device=logits.device, dtype=torch.int32)), dim=1)
+    shared = logits[:, experts].half().float().sigmoid().half().float()
+    picks = torch.cat((indices.int(), torch.full((logits.shape[0], 1), experts, device=logits.device, dtype=torch.int32)), dim=1)
     return picks, torch.cat((weights, shared[:, None]), dim=1)
 
 
-def check(logits, count):
-    expected_picks, expected_weights = reference(logits, count)
+def check(logits, count, experts=512):
+    expected_picks, expected_weights = reference(logits, count, experts)
     picks, weights = torch.empty_like(expected_picks), torch.empty_like(expected_weights)
-    route(logits, picks, weights)
+    route(logits, picks, weights, experts)
     torch.testing.assert_close(picks, expected_picks, atol=0, rtol=0)
     torch.testing.assert_close(weights.view(torch.int32), expected_weights.view(torch.int32), atol=0, rtol=0)
     return picks, weights
@@ -137,3 +137,28 @@ def test_indices_and_fused_weights_preserve_signed_nan_payload_radix_order(count
     expected = logits[:, :512].argsort(dim=-1, descending=True, stable=True)[:, :count]
     torch.testing.assert_close(indices(logits, count), expected, atol=0, rtol=0)
     check(logits, count)
+
+
+@pytest.mark.parametrize("count", [1, 8, 10, 32])
+@pytest.mark.parametrize("rows", [0, 1, 4, 33, 129])
+def test_qwen4_256_expert_route_matches_independent_torch(rows, count):
+    """Qwen4-35B-A3B: 256 routed experts + shared column 256, top-8 (two items per thread)."""
+    generator = torch.Generator(device="cuda").manual_seed(2311 + rows + count)
+    logits = torch.randn((rows, 257), generator=generator, device="cuda")
+    if rows > 1:
+        logits[0, 2:8] = 1.
+        logits[0, 40:200:3] = torch.inf
+        logits[1, :256:2] = -0.
+        logits[1, 1:256:2] = 0.
+    if rows > 32:
+        logits[2, 5] = torch.nan
+        logits[3].fill_(-torch.inf)
+        logits[4, :256] = torch.randint(-2, 3, (256,), device="cuda", generator=generator).float()
+        for row, bits in zip((5, 6, 7), (0x7fc00001, 0x7f800001, -4194303)):
+            logits[row, 0].view(torch.int32).fill_(bits)
+            logits[row, 256].view(torch.int32).fill_(bits)
+        logits[64:96] *= 20
+    check(logits, count, 256)
+    padded = torch.full((rows, 263), torch.nan, device="cuda")
+    padded[:, :257] = logits
+    check(padded, count, 256)

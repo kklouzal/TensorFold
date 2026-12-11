@@ -17,13 +17,16 @@ __device__ __forceinline__ uint32_t selection_key(float value) {
     return (bits & 0x80000000u) ? ~bits : bits ^ 0x80000000u;
 }
 
-__global__ void select512(const float* logits, int64_t stride, int64_t* indices, int count) {
-    using Sort = cub::BlockRadixSort<uint32_t, 128, 4, uint32_t>;
+// EXPERTS = 128 x ITEMS (Flash Next 512, Qwen4-35B-A3B 256): one 128-thread CTA per row. Torch's stable
+// argsort of 256 or 512 FP32 values takes the same radixSortKVInPlace path, so one body serves both.
+template <int ITEMS>
+__device__ __forceinline__ void select_body(const float* logits, int64_t stride, int64_t* indices, int count) {
+    using Sort = cub::BlockRadixSort<uint32_t, 128, ITEMS, uint32_t>;
     __shared__ typename Sort::TempStorage storage;
-    uint32_t keys[4], ids[4];
+    uint32_t keys[ITEMS], ids[ITEMS];
     #pragma unroll
-    for (int item = 0; item < 4; ++item) {
-        const uint32_t index = threadIdx.x * 4 + item;
+    for (int item = 0; item < ITEMS; ++item) {
+        const uint32_t index = threadIdx.x * ITEMS + item;
         const float value = logits[int64_t(blockIdx.x) * stride + index];
         keys[item] = selection_key(value);
         ids[item] = index;
@@ -32,31 +35,41 @@ __global__ void select512(const float* logits, int64_t stride, int64_t* indices,
     // Retaining IDs as values avoids sorting another 32 tie-break bits.
     Sort(storage).SortDescending(keys, ids);
     #pragma unroll
-    for (int item = 0; item < 4; ++item) {
-        const int slot = threadIdx.x * 4 + item;
+    for (int item = 0; item < ITEMS; ++item) {
+        const int slot = threadIdx.x * ITEMS + item;
         if (slot < count)
             indices[int64_t(blockIdx.x) * count + slot] = ids[item];
     }
 }
 
-__global__ void route512(const float* logits, int64_t stride, int* picks,
-                         float* weights, int count, int warp_width) {
-    using Sort = cub::BlockRadixSort<uint32_t, 128, 4, uint32_t>;
+__global__ void select512(const float* logits, int64_t stride, int64_t* indices, int count) {
+    select_body<4>(logits, stride, indices, count);
+}
+
+__global__ void select256(const float* logits, int64_t stride, int64_t* indices, int count) {
+    select_body<2>(logits, stride, indices, count);
+}
+
+template <int ITEMS>
+__device__ __forceinline__ void route_body(const float* logits, int64_t stride, int* picks,
+                                           float* weights, int count, int warp_width) {
+    constexpr int EXPERTS = 128 * ITEMS;
+    using Sort = cub::BlockRadixSort<uint32_t, 128, ITEMS, uint32_t>;
     __shared__ typename Sort::TempStorage storage;
     __shared__ float selected[32];
-    uint32_t keys[4], ids[4];
+    uint32_t keys[ITEMS], ids[ITEMS];
     const int row = blockIdx.x, slots = count + 1;
     #pragma unroll
-    for (int item = 0; item < 4; ++item) {
-        const uint32_t index = threadIdx.x * 4 + item;
+    for (int item = 0; item < ITEMS; ++item) {
+        const uint32_t index = threadIdx.x * ITEMS + item;
         const float value = logits[int64_t(row) * stride + index];
         keys[item] = selection_key(value);
         ids[item] = index;
     }
     Sort(storage).SortDescending(keys, ids);
     #pragma unroll
-    for (int item = 0; item < 4; ++item) {
-        const int slot = threadIdx.x * 4 + item;
+    for (int item = 0; item < ITEMS; ++item) {
+        const int slot = threadIdx.x * ITEMS + item;
         if (slot < count) {
             picks[int64_t(row) * slots + slot] = ids[item];
             selected[slot] = logits[int64_t(row) * stride + ids[item]];
@@ -83,32 +96,43 @@ __global__ void route512(const float* logits, int64_t stride, int* picks,
             weights[int64_t(row) * slots + lane] = __half2float(__float2half_rn(numerator / sum));
     }
     if (threadIdx.x == 0) {
-        const float shared = __half2float(__float2half_rn(logits[int64_t(row) * stride + 512]));
+        const float shared = __half2float(__float2half_rn(logits[int64_t(row) * stride + EXPERTS]));
         const float gate = 1.0f / (1.0f + expf(-shared));
-        picks[int64_t(row) * slots + count] = 512;
+        picks[int64_t(row) * slots + count] = EXPERTS;
         weights[int64_t(row) * slots + count] = __half2float(__float2half_rn(gate));
     }
+}
+
+__global__ void route512(const float* logits, int64_t stride, int* picks,
+                         float* weights, int count, int warp_width) {
+    route_body<4>(logits, stride, picks, weights, count, warp_width);
+}
+
+__global__ void route256(const float* logits, int64_t stride, int* picks,
+                         float* weights, int count, int warp_width) {
+    route_body<2>(logits, stride, picks, weights, count, warp_width);
 }
 }  // namespace
 
 void routing_prepare_route_cuda() {
     cudaFuncAttributes attributes;
     C10_CUDA_CHECK(cudaFuncGetAttributes(&attributes, route512));
+    C10_CUDA_CHECK(cudaFuncGetAttributes(&attributes, route256));
 }
 
-void routing_select_cuda(const at::Tensor& logits, at::Tensor& indices) {
+void routing_select_cuda(const at::Tensor& logits, at::Tensor& indices, int experts) {
     if (!logits.size(0)) return;
-    select512<<<logits.size(0), 128, 0, at::cuda::getCurrentCUDAStream()>>>(
+    (experts == 256 ? select256 : select512)<<<logits.size(0), 128, 0, at::cuda::getCurrentCUDAStream()>>>(
         logits.data_ptr<float>(), logits.stride(0), indices.data_ptr<int64_t>(), indices.size(1));
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void routing_route_cuda(const at::Tensor& logits, at::Tensor& picks, at::Tensor& weights) {
+void routing_route_cuda(const at::Tensor& logits, at::Tensor& picks, at::Tensor& weights, int experts) {
     if (!logits.size(0)) return;
     const int count = picks.size(1) - 1;
     int width = 1;
     while (width < count) width *= 2;
-    route512<<<logits.size(0), 128, 0, at::cuda::getCurrentCUDAStream()>>>(
+    (experts == 256 ? route256 : route512)<<<logits.size(0), 128, 0, at::cuda::getCurrentCUDAStream()>>>(
         logits.data_ptr<float>(), logits.stride(0), picks.data_ptr<int>(), weights.data_ptr<float>(), count, width);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }

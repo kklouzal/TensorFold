@@ -43,17 +43,21 @@ def extension():
                           cuda_flags=["-O3", "--fmad=false"])
 
 
-def indices(logits, count):
+# (experts, top-k) served by the owned resident selection: Flash Next and Qwen4-35B-A3B.
+OWNED_GEOMETRIES = ((512, 10), (256, 8))
+
+
+def indices(logits, count, experts=512):
     import torch
 
     result = torch.empty((logits.shape[0], count), dtype=torch.int64, device=logits.device)
-    extension().select(logits, result)
+    extension().select(logits, result, experts)
     return result
 
 
-def route(logits, picks, weights):
-    """Write selected int32 IDs and FP16-rounded FP32 expert/shared weights."""
-    extension().route(logits, picks, weights)
+def route(logits, picks, weights, experts=512):
+    """Write selected int32 IDs and FP16-rounded FP32 expert/shared weights (256 or 512 experts)."""
+    extension().route(logits, picks, weights, experts)
 
 
 class PreparedMoESelection:
@@ -66,13 +70,16 @@ class PreparedMoESelection:
         import torch
         tensors = buffers.logits, buffers.pick, buffers.wts
         rows = buffers.rows
+        geometry = (tensors[0].shape[-1] - 1, tensors[1].shape[-1] - 1) if all(
+            type(t) is torch.Tensor and t.ndim == 2 for t in tensors[:2]) else None
         if (type(rows) is not int or not 1 <= rows <= 256 or buffers.act.dtype != torch.float16
+                or geometry not in OWNED_GEOMETRIES
                 or any(type(t) is not torch.Tensor or t.device != self.device or not t.is_contiguous()
                        or t.requires_grad or t.is_conj() or t.is_neg() for t in tensors)
-                or tensors[0].dtype != torch.float32 or tensors[0].shape != (rows, 513)
-                or tensors[1].dtype != torch.int32 or tensors[1].shape != (rows, 11)
-                or tensors[2].dtype != torch.float32 or tensors[2].shape != (rows, 11)):
-            raise ValueError('owned selection requires static Half/512/top10 buffers with 1..256 rows')
+                or tensors[0].dtype != torch.float32 or tensors[0].shape != (rows, geometry[0] + 1)
+                or tensors[1].dtype != torch.int32 or tensors[1].shape != (rows, geometry[1] + 1)
+                or tensors[2].dtype != torch.float32 or tensors[2].shape != tensors[1].shape):
+            raise ValueError('owned selection requires static Half 512/top-10 or 256/top-8 buffers with 1..256 rows')
         spans = [(t.data_ptr(), t.data_ptr() + t.numel() * t.element_size()) for t in tensors]
         if any(a < d and c < b for index, (a, b) in enumerate(spans) for c, d in spans[index + 1:]):
             raise ValueError('owned selection buffers must be disjoint')
@@ -83,6 +90,7 @@ class _OwnedMoESelection:
     def __init__(self, prepared, tensors):
         self.prepared, self.owners = prepared, tensors
         self.rows = tensors[0].shape[0]
+        self.experts, self.top_k = tensors[0].shape[1] - 1, tensors[1].shape[1] - 1
         self.pointers = tuple(t.data_ptr() for t in tensors)
         # The Torch reference writes each output in two separate view operations.
         # Inference tensors have no version counter; other owners increment twice.
@@ -93,14 +101,14 @@ class _OwnedMoESelection:
         import torch
         source, picks, weights = self.owners
         if (self.inference_outputs and not torch.is_inference_mode_enabled()
-                or type(top_k) is not int or top_k != 10 or type(experts) is not int or experts != 512
+                or type(top_k) is not int or top_k != self.top_k or type(experts) is not int or experts != self.experts
                 or buffers.logits is not source or buffers.pick is not picks or buffers.wts is not weights
                 or type(logits) is not torch.Tensor or logits.dtype != torch.float32 or logits.ndim != 2
-                or not 1 <= logits.shape[0] <= self.rows or logits.shape[1] != 513
+                or not 1 <= logits.shape[0] <= self.rows or logits.shape[1] != self.experts + 1
                 or logits.device != self.prepared.device or not logits.is_contiguous()
                 or logits.requires_grad or logits.is_conj() or logits.is_neg()
                 or logits.data_ptr() != self.pointers[0]
-                or source.data_ptr() != self.pointers[0] or source.shape != (self.rows, 513)
+                or source.data_ptr() != self.pointers[0] or source.shape != (self.rows, self.experts + 1)
                 or source.dtype != torch.float32 or source.device != self.prepared.device
                 or not source.is_contiguous() or source.requires_grad or source.is_conj() or source.is_neg()
                 or picks.data_ptr() != self.pointers[1] or weights.data_ptr() != self.pointers[2]
@@ -108,10 +116,10 @@ class _OwnedMoESelection:
                 or picks.dtype != torch.int32 or weights.dtype != torch.float32
                 or picks.device != self.prepared.device or weights.device != self.prepared.device
                 or picks.is_conj() or picks.is_neg() or weights.is_conj() or weights.is_neg()
-                or picks.shape != (self.rows, 11) or weights.shape != picks.shape
+                or picks.shape != (self.rows, self.top_k + 1) or weights.shape != picks.shape
                 or not picks.is_contiguous() or not weights.is_contiguous()):
             return False
-        self.prepared.route(logits, picks[:logits.shape[0]], weights[:logits.shape[0]])
+        self.prepared.route(logits, picks[:logits.shape[0]], weights[:logits.shape[0]], self.experts)
         if self.mutations:
             torch.autograd.graph.increment_version(self.mutations)
         return True

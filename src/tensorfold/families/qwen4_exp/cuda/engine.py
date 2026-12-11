@@ -825,8 +825,8 @@ class FlashNextEngine:
         self._gdn_value8_capture_enabled = gdn_value8_capture
         native_gdn_batch = native_gdn_batch_region and (int(depth) == 0 or native_gdn_capture)
         moe_selection_eligible = (self._owned_expert_requested and not managed and source_is_gguf and tp == 8
-            and self.sm70_profile == "reference" and int(text["num_experts"]) == 512
-            and int(text["num_experts_per_tok"]) == 10
+            and self.sm70_profile == "reference"
+            and (int(text["num_experts"]), int(text["num_experts_per_tok"])) in ((512, 10), (256, 8))
             and (owner_specification is None or owner_specification["graph_family"] == "uncaptured"))
         if sm70 and gather is not None:
             # RAM placement adds collectives before final capacity agreement.
@@ -913,7 +913,8 @@ class FlashNextEngine:
                     from tensorfold.cuda.sm70.routing_native import prepare_owned_selection
 
                     moe_selection_prepared = prepare_owned_selection(torch.device("cuda", torch.cuda.current_device()))
-                    result["moe_selection"] = {"module": moe_selection_prepared.module.__name__, "operation": "route512"}
+                    result["moe_selection"] = {"module": moe_selection_prepared.module.__name__,
+                                               "operation": f"route{int(text['num_experts'])}"}
                 if self._onecat_owner is not None:
                     result["onecat_gu"] = self._onecat_owner.prepare_native()
                 return result

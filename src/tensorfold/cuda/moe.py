@@ -195,7 +195,7 @@ def select_rows(logits: torch.Tensor, buf: MoEBuffers, top_k: int, experts: int)
                 return
         # The native route is bitwise the Torch reference below (tests/cuda/test_sm70_routing*.py), so it serves
         # both SM70 execution profiles; other devices keep the reference.
-        if (logits.is_cuda and experts == 512 and top_k <= 32
+        if (logits.is_cuda and experts in (256, 512) and top_k <= 32
                 and torch.cuda.get_device_capability(logits.device) == (7, 0)):
             from tensorfold.cuda.sm70.routing_native import indices as stable_indices, route as stable_route
 
@@ -203,9 +203,9 @@ def select_rows(logits: torch.Tensor, buf: MoEBuffers, top_k: int, experts: int)
             if (picks.shape[1] == top_k + 1 and rounded.shape == picks.shape
                     and picks.dtype == torch.int32 and rounded.dtype == torch.float32
                     and picks.is_contiguous() and rounded.is_contiguous()):
-                stable_route(logits, picks, rounded)
+                stable_route(logits, picks, rounded, experts)
                 return
-            indices = stable_indices(logits, top_k)
+            indices = stable_indices(logits, top_k, experts)
         else:
             indices = None
         return _torch_select_rows(logits, buf, top_k, experts, indices=indices)

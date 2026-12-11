@@ -125,3 +125,26 @@ def test_seed113_exposes_old_batched_weight_bin_and_canonical_router_matches_ser
     assert torch.equal(canonical.view(torch.int32), expected.view(torch.int32))
     assert torch.equal(canonical_routes.pick, serial_routes.pick)
     assert torch.equal(canonical_routes.wts.view(torch.int32), serial_routes.wts.view(torch.int32))
+
+
+@pytest.mark.parametrize("rows,count", [(1, 8), (4, 8), (33, 32)])
+def test_qwen4_256_expert_indices_match_stable_sort(rows, count):
+    generator = torch.Generator(device="cuda").manual_seed(29 + rows)
+    logits = torch.randint(-3, 4, (rows, 260), device="cuda", generator=generator).float()
+    logits[0, 10:14] = float("nan")
+    logits[0, 20] = -0.0
+    expected = logits[:, :256].argsort(dim=-1, descending=True, stable=True)[:, :count]
+    assert torch.equal(indices(logits, count, 256), expected)
+
+
+@pytest.mark.parametrize("rows", [1, 4, 96])
+def test_qwen4_select_rows_native_route_matches_torch_reference(rows):
+    logits = torch.randn(rows, 257, device="cuda", generator=torch.Generator(device="cuda").manual_seed(rows))
+    shape = lambda: SimpleNamespace(act=torch.empty((), device="cuda", dtype=torch.float16),
+        pick=torch.empty((rows, 9), device="cuda", dtype=torch.int32),
+        wts=torch.empty((rows, 9), device="cuda", dtype=torch.float32))
+    reference, candidate = shape(), shape()
+    moe._torch_select_rows(logits, reference, 8, 256)
+    moe.select_rows(logits, candidate, 8, 256)
+    assert torch.equal(candidate.pick, reference.pick)
+    assert torch.equal(candidate.wts.view(torch.int32), reference.wts.view(torch.int32))
