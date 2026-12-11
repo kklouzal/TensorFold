@@ -61,6 +61,24 @@ def _pure(env, text: str) -> bool:
                 or any(node.name in _IMPURE_FILTERS for node in tree.find_all(nodes.Filter)))
 
 
+def _generation_extension():
+    """Hugging Face's ``{% generation %}...{% endgeneration %}`` block (transformers' AssistantTracker): it marks the
+    assistant span for ``return_assistant_tokens_mask`` and renders its body unchanged. Serving never asks for that
+    mask, so the block is the body (Qwen4-35B-A3B's template uses it)."""
+    import jinja2.ext
+    from jinja2 import nodes
+
+    class Generation(jinja2.ext.Extension):
+        tags = frozenset({"generation"})
+
+        def parse(self, parser):
+            lineno = next(parser.stream).lineno
+            body = parser.parse_statements(("name:endgeneration",), drop_needle=True)
+            return nodes.Scope(body, lineno=lineno)
+
+    return Generation
+
+
 def compiled_source(source: TemplateSource) -> str:
     """The Jinja text compiled for ``source``: its own text, with the proven scan stops for the sources above."""
     text = source.source
@@ -91,7 +109,7 @@ class ChatTemplate:
             raise jinja2.exceptions.TemplateError(message)
 
         env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
-                                            extensions=[jinja2.ext.loopcontrols])
+                                            extensions=[jinja2.ext.loopcontrols, _generation_extension()])
         env.filters["tojson"] = tojson
         env.globals["raise_exception"] = raise_exception
         env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
