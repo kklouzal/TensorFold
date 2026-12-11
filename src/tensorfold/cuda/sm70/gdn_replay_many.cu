@@ -73,11 +73,9 @@ void replay_many(at::Tensor rec, int64_t parity, const at::Tensor& saved, int64_
         kernel<<<grid, 1024, 0, stream>>>(rec.data_ptr<float>(), layers, (uint64_t)parity,
                                           saved.data_ptr<int64_t>(), (int)rows);
     };
-    if (nv == 48) args(replay_many_kernel<16, 48>);
-    else if (nv == 24) args(replay_many_kernel<8, 24>);
-    else if (nv == 12) args(replay_many_kernel<4, 12>);
-    else if (nv == 6) args(replay_many_kernel<2, 6>);
-    else TORCH_CHECK(false, "replay_many: 48, 24, 12 or 6 value heads");
+    TORCH_CHECK(nv > 0 && nv <= 48 && with_heads((int)nv, [&](auto nk_, auto nv_) {
+        args(replay_many_kernel<decltype(nk_)::value, decltype(nv_)::value>);
+    }), "replay_many: unsupported value-head count ", nv);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

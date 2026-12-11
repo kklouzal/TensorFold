@@ -109,10 +109,13 @@ class RoundTables:
             begin = value.data_ptr()
             spans.append((begin, begin + value.numel()*value.element_size(), writable))
             return value
+        from tensorfold.cuda.sm70.gdn_native import KEY_HEADS
+
         nv = b.gout.shape[1] // 128
-        nk, channels = nv // 3, (2 * (nv // 3) + nv) * 128
-        if nv not in (6, 12, 24, 48):
+        if nv not in KEY_HEADS:
             raise ValueError("native GDN registration head geometry")
+        nk = KEY_HEADS[nv]
+        channels = (2 * nk + nv) * 128
         projection_width = channels + nv*128 + 2*nv
         padded = getattr(b, 'padded_linears', None)
         if padded is not None and getattr(padded, 'owned_panels', False):

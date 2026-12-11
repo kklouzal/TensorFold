@@ -35,8 +35,12 @@ def _table(state, rows):
     if (cached is not None and cached[0] is rec and len(cached[1]) == len(scratch)
             and all(a is b for a, b in zip(cached[1], scratch)) and rows <= cached[3]):
         return cached[2]
+    from .gdn_native import KEY_HEADS
+
     layers, nv = rec.shape[1], rec.shape[2]
-    nk = nv // 3
+    nk = KEY_HEADS.get(nv)
+    if nk is None:
+        return None
     capacity = None
     pointers = []
     for sc in scratch:

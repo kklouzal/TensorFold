@@ -11,6 +11,13 @@ static void check(const at::Tensor& x, at::ScalarType t, const char* name) {
     TORCH_CHECK(x.is_cuda() && x.is_contiguous() && x.scalar_type() == t, name, ": expected a contiguous CUDA tensor");
 }
 
+// The BF16 kernels serve only Flash Next's 16/48 layer and its TP2 share (three value heads a key head); every other
+// geometry (e.g. Qwen4-35B's two value heads a key head) is refused, never read with the wrong key-head mapping.
+static void heads_check(int64_t nv, const at::Tensor& keys) {
+    TORCH_CHECK(nv == 48 || nv == 24, "BF16 GDN serves 16/48 or 8/24 key/value heads, not ", nv, " value heads");
+    TORCH_CHECK(keys.dim() == 3 && keys.size(1) * 3 == nv && keys.size(2) == 128, "BF16 GDN saved key geometry");
+}
+
 void chain(const at::Tensor& P, const at::Tensor& cs, const at::Tensor& cw, const at::Tensor& state_in,
            const at::Tensor& a_log, const at::Tensor& dt_bias, const at::Tensor& norm_w, double eps, int64_t rows,
            at::Tensor out, at::Tensor xs, at::Tensor state_out, at::Tensor k_save, at::Tensor v_save,
@@ -25,7 +32,7 @@ void chain(const at::Tensor& P, const at::Tensor& cs, const at::Tensor& cw, cons
     check(out, at::kBFloat16, "out");
     check(xs, at::kFloat, "group sums");
     const int64_t nv = a_log.numel(), nk = nv / 3;
-    TORCH_CHECK(nv == 48 || nv == 24, "48 or 24 value heads");
+    heads_check(nv, k_save);
     TORCH_CHECK(P.size(0) >= rows && P.size(1) == 2 * nk * 128 + 2 * nv * 128 + 2 * nv, "P width");
     TORCH_CHECK(state_in.numel() == nv * 128 * 128, "state must be [nv, 128, 128]");
     c10::cuda::CUDAGuard guard(P.device());
@@ -37,6 +44,8 @@ void replay(const at::Tensor& state_in, const at::Tensor& k_save, const at::Tens
             const at::Tensor& b_save, int64_t rows, at::Tensor state_out) {
     check(state_in, at::kFloat, "state");
     check(state_out, at::kFloat, "state out");
+    TORCH_CHECK(g_save.dim() == 2, "BF16 GDN saved gate geometry");
+    heads_check(g_save.size(1), k_save);
     c10::cuda::CUDAGuard guard(state_in.device());
     gdn_replay_cuda(state_in, k_save, v_save, g_save, b_save, rows, state_out);
 }

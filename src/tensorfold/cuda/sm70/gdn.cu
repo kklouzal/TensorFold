@@ -1,4 +1,5 @@
-// Flash Next's Gated DeltaNet on SM70 (FP16 storage, FP32 state): one block of 1024 threads per value head, a chain of R rows.
+// Flash Next's and Qwen4-35B's Gated DeltaNet on SM70 (FP16 storage, FP32 state): one block of 1024 threads per value
+// head, a chain of R rows.
 //
 // Per row: the depthwise conv over [conv state; projection rows] (4 taps, fp32) with SiLU (one fp16
 // rounding), fp32 L2 norms of q and k (eps inside the sum, q times DK^-0.5),
@@ -20,7 +21,8 @@
 
 namespace {
 
-// NK key heads and NV value heads: the whole layer (16, 48) or one tensor-parallel rank's share (8, 24)
+// NK key heads and NV value heads, value head hv reading key head hv / (NV / NK): every geometry of gdn_common.cuh's
+// with_heads (Flash Next's 16/48 or Qwen4-35B's 16/32 layer, or a tensor-parallel rank's share of either).
 
 // chain_kernel/batch_chain_kernel block size: launch bounds and both launches use it (chain_body's static checks).
 constexpr int CHAIN_THREADS = 1024;
@@ -243,11 +245,9 @@ void sm70_gdn_chain_cuda(const at::Tensor& P, const at::Tensor& cs, const at::Te
     };
     auto dispatch = [&](auto negative) {
         constexpr bool direct = decltype(negative)::value;
-        if (nv == 48) launch(chain_kernel<16, 48, direct>, 48);
-        else if (nv == 24) launch(chain_kernel<8, 24, direct>, 24);
-        else if (nv == 12) launch(chain_kernel<4, 12, direct>, 12);
-        else if (nv == 6) launch(chain_kernel<2, 6, direct>, 6);
-        else TORCH_CHECK(false, "gdn chain: 48, 24, 12 or 6 value heads");
+        TORCH_CHECK(with_heads(nv, [&](auto nk_, auto nv_) {
+            launch(chain_kernel<decltype(nk_)::value, decltype(nv_)::value, direct>, decltype(nv_)::value);
+        }), "gdn chain: unsupported value-head count ", nv);
     };
     if (negative_decay) dispatch(std::true_type{});
     else dispatch(std::false_type{});
@@ -267,11 +267,9 @@ void sm70_gdn_batch_chain_cuda(const at::Tensor& P, const at::Tensor& cw,
     };
     auto dispatch = [&](auto negative) {
         constexpr bool direct = decltype(negative)::value;
-        if (nv == 48) launch(batch_chain_kernel<16, 48, direct>);
-        else if (nv == 24) launch(batch_chain_kernel<8, 24, direct>);
-        else if (nv == 12) launch(batch_chain_kernel<4, 12, direct>);
-        else if (nv == 6) launch(batch_chain_kernel<2, 6, direct>);
-        else TORCH_CHECK(false, "gdn batch: unsupported value heads");
+        TORCH_CHECK(with_heads(nv, [&](auto nk_, auto nv_) {
+            launch(batch_chain_kernel<decltype(nk_)::value, decltype(nv_)::value, direct>);
+        }), "gdn batch: unsupported value-head count ", nv);
     };
     if (negative_decay) dispatch(std::true_type{}); else dispatch(std::false_type{});
     C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -283,33 +281,24 @@ void sm70_gdn_prepare_batch_cuda(int64_t nv) {
         C10_CUDA_CHECK(cudaFuncGetAttributes(&attributes, positive));
         C10_CUDA_CHECK(cudaFuncGetAttributes(&attributes, negative));
     };
-    if (nv == 6) prepare(batch_chain_kernel<2, 6, false>, batch_chain_kernel<2, 6, true>);
-    else if (nv == 12) prepare(batch_chain_kernel<4, 12, false>, batch_chain_kernel<4, 12, true>);
-    else if (nv == 24) prepare(batch_chain_kernel<8, 24, false>, batch_chain_kernel<8, 24, true>);
-    else if (nv == 48) prepare(batch_chain_kernel<16, 48, false>, batch_chain_kernel<16, 48, true>);
-    else TORCH_CHECK(false, "GDN batch preparation head geometry");
+    TORCH_CHECK(nv > 0 && nv <= 48 && with_heads((int)nv, [&](auto nk_, auto nv_) {
+        constexpr int K = decltype(nk_)::value, V = decltype(nv_)::value;
+        prepare(batch_chain_kernel<K, V, false>, batch_chain_kernel<K, V, true>);
+    }), "GDN batch preparation head geometry");
 }
 
 void sm70_gdn_replay_cuda(const at::Tensor& state_in, const at::Tensor& k_save, const at::Tensor& v_save,
                      const at::Tensor& g_save, const at::Tensor& b_save, int64_t rows, at::Tensor& state_out) {
     auto stream = at::cuda::getCurrentCUDAStream();
     const int nv = (int)g_save.size(1);
-    if (nv == 48)
-        replay_kernel<16, 48><<<48, 1024, 0, stream>>>(
+    TORCH_CHECK(with_heads(nv, [&](auto nk_, auto nv_) {
+        constexpr int K = decltype(nk_)::value, V = decltype(nv_)::value;
+        replay_kernel<K, V><<<V, 1024, 0, stream>>>(
             ptr<float>(state_in), ptr<float>(k_save), ptr<__half>(v_save), ptr<float>(g_save),
             ptr<float>(b_save), (int)rows, ptr<float>(state_out));
-    else if (nv == 24)
-        replay_kernel<8, 24><<<24, 1024, 0, stream>>>(
-            ptr<float>(state_in), ptr<float>(k_save), ptr<__half>(v_save), ptr<float>(g_save),
-            ptr<float>(b_save), (int)rows, ptr<float>(state_out));
-    else if (nv == 12)
-        replay_kernel<4, 12><<<12, 1024, 0, stream>>>(
-            ptr<float>(state_in), ptr<float>(k_save), ptr<__half>(v_save), ptr<float>(g_save),
-            ptr<float>(b_save), (int)rows, ptr<float>(state_out));
-    else if (nv == 6)
-        replay_kernel<2, 6><<<6, 1024, 0, stream>>>(
-            ptr<float>(state_in), ptr<float>(k_save), ptr<__half>(v_save), ptr<float>(g_save),
-            ptr<float>(b_save), (int)rows, ptr<float>(state_out));
-    else TORCH_CHECK(false, "gdn replay: 48, 24, 12 or 6 value heads");
+    }), "gdn replay: unsupported value-head count ", nv);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
+
+// gdn_common.cuh's key-head count for a supported value-head count (0 otherwise), for the bindings' geometry checks.
+int64_t sm70_gdn_key_heads(int64_t nv) { return nv > 0 && nv <= 48 ? key_heads((int)nv) : 0; }

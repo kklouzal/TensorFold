@@ -20,6 +20,7 @@ void sm70_gdn_split_chain_cuda(const at::Tensor&, const at::Tensor&, const at::T
                                at::Tensor&, const std::optional<at::Tensor>&, bool);
 
 void sm70_gdn_prepare_batch_cuda(int64_t);
+int64_t sm70_gdn_key_heads(int64_t);
 void sm70_gdn_batch_chain_cuda(const at::Tensor&, const at::Tensor&, const at::Tensor&, const at::Tensor&,
         const at::Tensor&, double, const at::Tensor&, const at::Tensor&, at::Tensor&, at::Tensor&, bool);
 
@@ -33,8 +34,9 @@ void state_check(const at::Tensor& state, const at::Device& device) {
     check(state, at::kFloat, device, "recurrent state");
     TORCH_CHECK(state.dim() == 3 && state.size(1) == 128 && state.size(2) == 128,
                 "recurrent state must be FP32 [NV,128,128]");
-    TORCH_CHECK(state.size(0) == 6 || state.size(0) == 12 || state.size(0) == 24 || state.size(0) == 48,
-                "GDN requires 2/6, 4/12, 8/24 or 16/48 key/value heads");
+    TORCH_CHECK(sm70_gdn_key_heads(state.size(0)) > 0,
+                "GDN requires 2/6, 4/12, 8/24 or 16/48 (Flash Next) or 2/4, 4/8, 8/16 or 16/32 (Qwen4-35B) "
+                "key/value heads, not ", state.size(0), " value heads");
     const auto* prop = at::cuda::getDeviceProperties(state.get_device());
     TORCH_CHECK(prop->major == 7 && prop->minor == 0, "the FP16 GDN provider requires SM70");
 }
@@ -45,7 +47,7 @@ void saved_check(const at::Tensor& key, const at::Tensor& value, const at::Tenso
     check(value, at::kHalf, device, "saved values");
     check(decay, at::kFloat, device, "saved decay");
     check(beta, at::kFloat, device, "saved beta");
-    TORCH_CHECK(key.dim() == 3 && key.size(0) >= rows && key.size(1) == nv / 3 && key.size(2) == 128,
+    TORCH_CHECK(key.dim() == 3 && key.size(0) >= rows && key.size(1) == sm70_gdn_key_heads(nv) && key.size(2) == 128,
                 "saved key geometry");
     TORCH_CHECK(value.dim() == 3 && value.size(0) >= rows && value.size(1) == nv && value.size(2) == 128,
                 "saved value geometry");
@@ -68,7 +70,7 @@ void chain_checks(const at::Tensor& projection, const at::Tensor& conv, const at
     TORCH_CHECK(std::isfinite(eps) && eps > 0 && std::isfinite(float(eps)) && float(eps) > 0,
                 "GDN epsilon must be positive finite FP32");
     const auto device = projection.device();
-    const int64_t nv = initial.size(0), nk = nv / 3, channels = 2 * nk * 128 + nv * 128;
+    const int64_t nv = initial.size(0), nk = sm70_gdn_key_heads(nv), channels = 2 * nk * 128 + nv * 128;
     for (const auto* input : std::initializer_list<const at::Tensor*>{&projection, &conv, &weight, &norm, &output})
         check(*input, at::kHalf, device, "half GDN operand");
     for (const auto* input : std::initializer_list<const at::Tensor*>{&log, &bias, &sums})
@@ -148,8 +150,8 @@ void batch_chain(const at::Tensor& projection, const at::Tensor& weight,
     check(sums, at::kFloat, device, "batch sums");
     const auto* prop = at::cuda::getDeviceProperties(projection.get_device());
     TORCH_CHECK(prop->major == 7 && prop->minor == 0, "native GDN batch requires SM70");
-    const int64_t nv = decay.numel(), nk = nv / 3;
-    TORCH_CHECK(decay.dim() == 1 && (nv == 6 || nv == 12 || nv == 24 || nv == 48), "batch GDN head geometry");
+    const int64_t nv = decay.numel(), nk = sm70_gdn_key_heads(nv);
+    TORCH_CHECK(decay.dim() == 1 && nk > 0, "batch GDN head geometry");
     const int64_t channels = (2 * nk + nv) * 128;
     TORCH_CHECK(projection.dim() == 2 && projection.size(0) > 0
         && projection.size(0) <= std::numeric_limits<int>::max()
