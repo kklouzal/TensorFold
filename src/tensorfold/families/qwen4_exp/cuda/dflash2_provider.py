@@ -153,7 +153,9 @@ class DFlash2Provider:
             attention = ops.tp_sum(ops.linear(attention, weights[a + "o_proj.weight"], fp32=True), self.comm)
             attention = ops.grouped_conv(attention, coeff, weights[conv + "base_kernel"], side=1,
                                          block=c.block, group_size=c.group_size)
-            hidden = (residual.float() + attention.float()).half()
+            # The residual stream stays FP32: the BF16-trained Qwen4-35B draft's
+            # stream exceeds the FP16 range (65504) within its five layers.
+            hidden = residual.float() + attention.float()
             residual = hidden
             normalized = ops.norm(hidden, weights[p + "post_attention_layernorm.weight"], c.eps)
             conv = p + "mlp_conv."
@@ -161,7 +163,7 @@ class DFlash2Provider:
             value = ops.mlp(value, weights[p + "mlp.gate_proj.weight"], weights[p + "mlp.up_proj.weight"],
                             weights[p + "mlp.down_proj.weight"], self.comm)
             value = ops.grouped_conv(value, coeff, weights[conv + "base_kernel"], side=1, block=c.block, group_size=c.group_size)
-            hidden = (residual.float() + value.float()).half()
+            hidden = residual + value.float()
         return ops.norm(hidden, weights["norm.weight"], c.eps).reshape(len(states), c.block, c.hidden)
 
     def candidates(self, hidden):
