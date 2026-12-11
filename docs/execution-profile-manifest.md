@@ -30,7 +30,7 @@ to a passed verdict. HTTP callers cannot supply new evidence through booleans.
 No eligible V100 profile or synthetic qualification packet ships by default.
 The repository tracks `preparation` packets for the measured SC117 V100
 configurations and for Qwen4-35B-A3B (`qwen4-35b-tp8etp4-mtp3-p24`, two query
-heads per rank, `rn_heads_per_block` 8, no hidden-2560 preparations) in
+heads per rank, `rn_heads_per_block` 8, native family and prepared M32 linears) in
 `deploy/v100/execution-profiles/` (`trial: true`), and a generator
 that adds a checkpoint's artifact inventory (`tools/v100_execution_manifest.py`);
 it selects preparation only and carries no profile table or evidence receipt.

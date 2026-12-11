@@ -739,9 +739,11 @@
  "graph_budget_bytes": 0,
  "graph_family": "uncaptured",
  "kernel_family": "sm70-paged-owner-rn-ex2-p2051-v1",
+ "native_family": "owned-native-family-v1",
  "native_gdn_capture": true,
  "owned_q8_window_dispatch": "grid-v1",
  "owned_q8_window_prepare": true,
+ "prepared_linears": "owned-prepared-m32-v1",
  "rn_heads_per_block": 8,
  "row_buckets": {},
  "trial": true

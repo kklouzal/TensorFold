@@ -23,15 +23,18 @@ def test_tracked_packet_is_the_rule_catalogue_and_loads_as_preparation(lanes, co
     assert len(policy["keys"]) == count
 
 
-def test_tracked_qwen4_packet_is_the_depth3_rule_catalogue_with_eight_head_rn_blocks():
+def test_tracked_qwen4_packet_is_the_depth3_rule_catalogue_with_eight_head_rn_blocks_and_native_family():
     from tensorfold.families.qwen4_exp.cuda.exact_graph_policy import DEMAND_POLICY, parse_policy
     from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
 
     packet = json.loads((PACKETS / "qwen4-35b-tp8etp4-mtp3-p24.preparation.json").read_text(encoding="utf-8"))
     assert parse_preparation(packet) is not None
-    # Qwen4-35B-A3B: 4 peers x 2 local heads per KV-head group; no hidden-2560 SC117-only preparations.
+    # Qwen4-35B-A3B: 4 peers x 2 local heads per KV-head group; the runtime-parameterized native family and
+    # prepared M32 linears; the HC writeback capture is the native family's own writeback, so it is not separate.
     assert packet["rn_heads_per_block"] == 8
-    assert not {"native_family", "prepared_linears", "native_hc_writeback_capture"} & set(packet)
+    assert packet["native_family"] == "owned-native-family-v1"
+    assert packet["prepared_linears"] == "owned-prepared-m32-v1"
+    assert "native_hc_writeback_capture" not in packet
     policy = packet["exact_graph_policy"]
     assert policy["policy"] == DEMAND_POLICY
     assert policy["keys"] == catalogue(24, 3) == parse_policy(policy)["keys"]

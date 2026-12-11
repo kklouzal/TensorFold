@@ -76,7 +76,9 @@ output (a 10-prompt smoke, 2026-12-10). Through the private owned-routed parent 
 owner attention built for two query heads per rank, RotorQuant Q8 KV window, whole-round CUDA graphs from the
 tracked `qwen4-35b-tp8etp4-mtp3-p24` preparation packet, MTP depth 3, 200 W cap, 2026-12-11) greedy decode is
 43.8 tok/s for one stream (MTP acceptance 0.69; 13.9 with eager attention), 135 tok/s in total for 8 streams and
-201 tok/s for 24 streams. Teacher-forced against llama.cpp, `rotorquant8-norm` KV gives KL 0.0179 / top-1 96.2%
+201 tok/s for 24 streams; with SC117's native family, prepared M32 linears, Q6_K/Q5_K expert kernels and native
+256-expert routing/router logits added to that packet, 108.5 tok/s, 248 and 308 tok/s (drafted == serial greedy
+10/10; KL vs llama.cpp 0.0178 / top-1 96.5%). Teacher-forced against llama.cpp, `rotorquant8-norm` KV gives KL 0.0179 / top-1 96.2%
 (llama.cpp's own `-fa` on/off noise 0.0165 / 96.7%, TensorFold FP16 KV 0.0170 / 96.3%); the Q4 RotorQuant format
 gives 0.0304 / 95.3% and is not qualified for this model.
 
