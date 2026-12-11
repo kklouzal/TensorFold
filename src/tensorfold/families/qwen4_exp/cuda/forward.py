@@ -82,14 +82,22 @@ def _mm(x: torch.Tensor, q: qmm.Q4, xs: torch.Tensor, out: torch.Tensor, b: Buff
     return mm(x, q, xs, out=out, part=b.part, f32=f32, **kw)
 
 
-def _embed(w: Weights, ids: torch.Tensor, copies: int, out: torch.Tensor) -> torch.Tensor:
+def _embed(w: Weights, ids: torch.Tensor, copies: int, out: torch.Tensor, *, edit: bool = True) -> torch.Tensor:
+    """Token rows (``copies`` copies each); a residual edit (``Weights.edit``) projects them unless ``edit`` is False
+    (a separate draft model borrowing the table)."""
     if len(w.embed) == 1:     # an unquantized embedding: an EXL3 pack's, or an NVFP4 checkpoint's BF16 table
         if hasattr(w.embed[0], "lookup"):
-            return w.embed[0].lookup(ids, copies=copies, out=out)
-        from .exl3_mm import embed
+            out = w.embed[0].lookup(ids, copies=copies, out=out)
+        else:
+            from .exl3_mm import embed
 
-        return embed(ids, w.embed[0], w.cfg.hidden, copies, out)
-    return glue.embed(ids, *w.embed, w.cfg.hidden, copies=copies, out=out)
+            out = embed(ids, w.embed[0], w.cfg.hidden, copies, out)
+    else:
+        out = glue.embed(ids, *w.embed, w.cfg.hidden, copies=copies, out=out)
+    residual = getattr(w, "edit", None) if edit else None
+    if residual is not None:
+        residual(out.view(-1, w.cfg.hidden))
+    return out
 
 
 def _hc_writeback(b, h, hout, pss, streams, mode, branch=None, inject=None, y=None, wts=None):
@@ -211,7 +219,8 @@ class Cut:
     conv: torch.Tensor | None = None         # [linear layers, taps, channels]
 
 
-def gdn_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int, cuts: Sequence[Cut] = ()) -> None:
+def gdn_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int, cuts: Sequence[Cut] = (),
+              edit=None):
     c = w.cfg
     g = layer.gdn
     li = segs[0][0].lin_index[layer.index]
@@ -222,7 +231,7 @@ def gdn_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int
             at.setdefault(cut.at, []).append(cut)
         for st, a0, a1 in segs:
             _prefill_chain(g, st, li, b, a0, a1, c, at.get(a0, ()))
-        return _out_proj(w, b, b.gout[:R], g.out, b.gxs[:R], R)
+        return _out_proj(w, b, b.gout[:R], g.out, b.gxs[:R], R, edit)
     _mm(b.mixed[:R], g.proj, b.xs_mixed[:R], b.proj[li, :R], b)
     operands = getattr(b, 'gdn_capture_operands', None)
     value8 = getattr(b, 'gdn_value8_capture', None)
@@ -245,7 +254,7 @@ def gdn_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int
         b.split(("gdn_chain", layer, R))
     else:
         gdn_chain(layer, w, segs, b, R)
-    return _out_proj(w, b, b.gout[:R], g.out, b.gxs[:R], R)
+    return _out_proj(w, b, b.gout[:R], g.out, b.gxs[:R], R, edit)
 
 
 def gdn_chain(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int) -> None:
@@ -323,20 +332,30 @@ def _prefill_chain(g, st: State, li: int, b: Buffers, a0: int, a1: int, c, cuts:
     shift_windows(st.conv[li:li + 1], b.proj[0:1, a0:a1], n, c.conv_dim, family=getattr(b, "native_family", None))
 
 
-def _out_proj(w: Weights, b: Buffers, x: torch.Tensor, q: qmm.Q4, xs: torch.Tensor, R: int):
-    """A block's output projection: (1, bf16 branch) on one GPU; (3, gathered fp32 partials) across ranks."""
+def _out_proj(w: Weights, b: Buffers, x: torch.Tensor, q: qmm.Q4, xs: torch.Tensor, R: int, edit=None):
+    """A block's output projection: (1, bf16 branch) on one GPU; (3, gathered fp32 partials) across ranks.
+    ``edit`` (a residual edit or None) projects the branch, rank partials or K slices before they are summed."""
 
     if getattr(q, "kernel", "qmm") in ("gguf", "sm70_dense") and w.comm is not None:
         _mm(x, q, xs, b.part_branch[:R], b)
+        if edit is not None:
+            edit(b.part_branch[:R])
         return 3, _gather(w, b, b.part_branch, b.g_branch, R)
     if not isinstance(q, qmm.Q4):      # an NVFP4 checkpoint's BF16 face, or an EXL3 pack (one GPU): the bf16 branch
-        return 1, _mm(x, q, xs, b.branch[:R], b)
+        got = _mm(x, q, xs, b.branch[:R], b)
+        if edit is not None:
+            edit(got)
+        return 1, got
     if w.comm is None:
         got = _mm(x, q, xs, b.branch[:R], b, reduce=False)
+        if edit is not None:
+            edit(got)
         if got.dim() == 3:
             return 4, got            # K slices: the write-back sums them in order (the bits of reduce, then round)
         return 1, got
     _mm(x, q, xs, b.part_branch[:R], b)
+    if edit is not None:
+        edit(b.part_branch[:R])
     return 3, _gather(w, b, b.part_branch, b.g_branch, R)
 
 
@@ -350,7 +369,7 @@ def _caches(layer: LayerW, st: State, mtp: bool) -> tuple:
 
 
 def attn_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int, mtp: bool,
-               context: int | None = None):
+               context: int | None = None, edit=None):
     """Attention over each stream's own caches; ``context`` bounds the launches (a graph's bucket)."""
 
     c = w.cfg
@@ -383,12 +402,12 @@ def attn_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: in
         else:
             o = attention_layer(layer, w, segs, b, R, mtp=mtp)
         _family(b).attn_gate(o, b.pa[:R], b.gated[:R], b.xs_gated[:R], q_heads=c.heads, head_dim=c.head_dim)
-        return _out_proj(w, b, b.gated[:R], a.o, b.xs_gated[:R], R)
+        return _out_proj(w, b, b.gated[:R], a.o, b.xs_gated[:R], R, edit)
     step = None if b.prefill or b.h.dtype == torch.float16 else getattr(b, "attn_step", None)
     if step is not None:
         o = attn_multi.layer(layer, w, b, step, scale)
         _family(b).attn_gate(o[:R], b.pa[:R], b.gated[:R], b.xs_gated[:R], q_heads=c.heads, head_dim=c.head_dim)
-        return _out_proj(w, b, b.gated[:R], a.o, b.xs_gated[:R], R)
+        return _out_proj(w, b, b.gated[:R], a.o, b.xs_gated[:R], R, edit)
     for st, a0, a1 in segs:
         cache, ikc, pooled, pos, host_pos = _caches(layer, st, mtp)
         history = {}
@@ -465,10 +484,10 @@ def attn_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: in
             b.attn_o[a0:a1].copy_(o[:a1 - a0])
     o = b.attn_o if b.prefill or len(segs) > 1 else o
     _family(b).attn_gate(o[:R], b.pa[:R], b.gated[:R], b.xs_gated[:R], q_heads=c.heads, head_dim=c.head_dim)
-    return _out_proj(w, b, b.gated[:R], a.o, b.xs_gated[:R], R)
+    return _out_proj(w, b, b.gated[:R], a.o, b.xs_gated[:R], R, edit)
 
 
-def ple_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int) -> None:
+def ple_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int, edit=None) -> None:
     """h += the n-gram embedding branch, each stream through its own conv tail (rows staged by ``stage``)."""
 
     c = w.cfg
@@ -496,6 +515,8 @@ def ple_block(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int
                        scale=getattr(p.table, "weight_scale", 1.0))
         _mm(b.ple_emb[:R], p.key, b.xs_ple[:R], b.ple_keys[:R], b)
         _mm(b.ple_emb[:R], p.value, b.xs_ple[:R], b.ple_vals[:R], b)
+    if edit is not None:                              # the value projection is a residual writer
+        edit(b.ple_vals[:R])
     _family(b).ple_gate(b.ple_keys[:R], b.ple_vals[:R], b.h[:R], p.norm_key, p.norm_query, b.ple_gated[:R],
                   b.ple_pss[:R], c.eps, c.streams, valid_rows=getattr(b, "graph_rows", None),
                   independent_rows=not b.prefill)
@@ -542,7 +563,21 @@ def stage_ple_rows(p, b: Buffers, ids: np.ndarray, at: int = 0) -> None:
     b.ple_b[rows].copy_(b.ple_hb[rows].view(torch.bfloat16), non_blocking=True)
 
 
-def moe_block(layer: LayerW, w: Weights, b: Buffers, R: int) -> tuple:
+def _moe_pending(w: Weights, b: Buffers, y: torch.Tensor, wts: torch.Tensor, R: int, edit) -> tuple:
+    """The MoE's pending write-back from its slots: (2, slots, weights) on one GPU, (3, gathered fp32 partials, None)
+    across ranks. ``edit`` projects every slot, or this rank's partial before the reduction."""
+
+    if w.comm is None:
+        if edit is not None:
+            edit(y)
+        return 2, y, wts
+    _family(b).moe_partial(y, wts, b.part_moe, R)
+    if edit is not None:
+        edit(b.part_moe[:R])
+    return 3, _gather(w, b, b.part_moe, b.g_moe, R), None
+
+
+def moe_block(layer: LayerW, w: Weights, b: Buffers, R: int, edit=None) -> tuple:
     """Routed experts + the shared expert. Returns the pending write-back: (2, slots y, weights) on one GPU, (3, gathered fp32 partials, None) across ranks."""
 
     m = layer.moe
@@ -560,29 +595,28 @@ def moe_block(layer: LayerW, w: Weights, b: Buffers, R: int) -> tuple:
             if b.prefill:
                 execute = getattr(m.experts, "forward_prefill", execute)
             execute(b.mixed[:R], buf.pick[:R], out=buf.y[:R])
-        if w.comm is None:
-            return 2, buf.y[:R], buf.wts[:R]
-        _family(b).moe_partial(buf.y[:R], buf.wts[:R], b.part_moe, R)
-        return 3, _gather(w, b, b.part_moe, b.g_moe, R), None
+        return _moe_pending(w, b, buf.y[:R], buf.wts[:R], R, edit)
     if getattr(m.experts, "kernel", "qmm") == "expert_parallel":
         buf = b.moe
         moe_mod.router(b.mixed[:R], m.router, buf.logits[:R])
         moe_mod.select_rows(buf.logits[:R], buf, w.cfg.top_k, w.cfg.experts)
         m.experts.session.run(m.experts, b.mixed[:R], buf.pick[:R], buf.y[:R], prefill=buf.plan.prefill)
+        if edit is not None:
+            edit(buf.y[:R])
         return 2, buf.y[:R], buf.wts[:R]
     if getattr(m.experts, "kernel", "qmm") == "nvfp4":      # an NVFP4 checkpoint: the FP4 experts
         buf = b.moe
         nvfp4_moe.moe(b.mixed[:R], b.xs_mixed[:R], m.router, m.experts, buf, _MoECfg(w.cfg))
     elif w.x3 is not None:                              # an EXL3 pack: each expert at its own width, one GPU
-        return _exl3_moe(m, w, b, R)
+        mode, y, wts = _exl3_moe(m, w, b, R)
+        if edit is not None:
+            edit(y)
+        return mode, y, wts
     elif isinstance(m.experts, CachedExperts):
         buf = _cached_moe(b.mixed[:R], m, b.moe, w.cfg.top_k, w.cfg.experts)
     else:
         buf = moe_mod.moe(b.mixed[:R], m.router, m.experts, b.moe, w.cfg.top_k, w.cfg.experts)
-    if w.comm is None:
-        return 2, buf.y[:R], buf.wts[:R]
-    _family(b).moe_partial(buf.y[:R], buf.wts[:R], b.part_moe, R)
-    return 3, _gather(w, b, b.part_moe, b.g_moe, R), None
+    return _moe_pending(w, b, buf.y[:R], buf.wts[:R], R, edit)
 
 
 def _cached_moe(x: torch.Tensor, m, buf, top_k: int, experts: int):
@@ -656,6 +690,7 @@ def _pre_moe(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int,
 
     c = w.cfg
     h = b.h
+    edit = None if mtp else getattr(w, "edit", None)     # the MTP head's own layer is no edit site
     if layer.ple is not None:
         if b.split is not None:                      # a captured forward: the late n-gram rows go between pieces
             b.split(("ple_stage", layer))
@@ -664,7 +699,7 @@ def _pre_moe(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int,
         if pending is not None:
             _writeback(h, b, R, c, pending)
             pending = None
-        ple_block(layer, w, segs, b, R)
+        ple_block(layer, w, segs, b, R, edit)
     if pending is None:
         hc_block(layer.attn_hc, b, R, c.eps, c.streams, c.low, 0, None, b.inj_a, h)
     else:
@@ -674,9 +709,9 @@ def _pre_moe(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R: int,
         else:
             hc_block(layer.attn_hc, b, R, c.eps, c.streams, c.low, mode, inj[:R], b.inj_a, h, branch=a)
     if layer.linear:
-        mode, branch = gdn_block(layer, w, segs, b, R, cuts)
+        mode, branch = gdn_block(layer, w, segs, b, R, cuts, edit)
     else:
-        mode, branch = attn_block(layer, w, segs, b, R, mtp, context)
+        mode, branch = attn_block(layer, w, segs, b, R, mtp, context, edit)
     hc_block(layer.mlp_hc, b, R, c.eps, c.streams, c.low, mode, b.inj_a[:R], b.inj_m, h, branch=branch)
 
 
@@ -685,7 +720,7 @@ def layer_forward(layer: LayerW, w: Weights, segs: Sequence[Seg], b: Buffers, R:
     """One decoder layer on b.h[:R]; ``pending`` = the previous MoE's (mode, branch, weights, inject) or None. Returns the new pending write-back."""
 
     _pre_moe(layer, w, segs, b, R, pending, mtp=mtp, context=context, cuts=cuts)
-    moe_mode, a, wts = moe_block(layer, w, b, R)
+    moe_mode, a, wts = moe_block(layer, w, b, R, None if mtp else getattr(w, "edit", None))
     return (moe_mode, a, wts, b.inj_m)
 
 
@@ -1168,7 +1203,7 @@ def compute_mixed(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequence
             _pre_moe(layer, w, dsegs, db, Rd, dp)
             _pre_moe(layer, w, psegs, pb, Rp, pp, cuts=cuts)
             pb.mixed[Rp:Rp + Rd].copy_(db.mixed[:Rd])
-            mode, y, wts = moe_block(layer, w, pb, Rp + Rd)
+            mode, y, wts = moe_block(layer, w, pb, Rp + Rd, getattr(w, "edit", None))
             dp, pp = (mode, y[Rp:], wts[Rp:], db.inj_m), (mode, y[:Rp], wts[:Rp], pb.inj_m)
             if d_capture is not None:
                 d_capture.completed_layer(layer.index, w, dp)
@@ -1260,6 +1295,7 @@ def compute_merged(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequenc
     _embed(w, db.ids[:Rd], c.streams, pb.h[Rp:R])
     copied_ple = False
     pending = None
+    edit = getattr(w, "edit", None)
     for layer in w.layers:
         h = pb.h
         if layer.ple is not None:
@@ -1269,7 +1305,7 @@ def compute_merged(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequenc
             if pending is not None:
                 _writeback(h, pb, R, c, pending)
                 pending = None
-            _merged_ple(layer, w, psegs, dsegs, db, pb, Rp, R)
+            _merged_ple(layer, w, psegs, dsegs, db, pb, Rp, R, edit)
         if pending is None:
             hc_block(layer.attn_hc, pb, R, c.eps, c.streams, c.low, 0, None, pb.inj_a, h)
         else:
@@ -1291,7 +1327,7 @@ def compute_merged(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequenc
             gdn_chain(layer, w, dsegs, db, Rd)
             pb.gout[Rp:R].copy_(db.gout[:Rd])
             pb.gxs[Rp:R].copy_(db.gxs[:Rd])
-            mode, branch = _out_proj(w, pb, pb.gout[:R], g.out, pb.gxs[:R], R)
+            mode, branch = _out_proj(w, pb, pb.gout[:R], g.out, pb.gxs[:R], R, edit)
         else:
             a = layer.attn
             _mm(pb.mixed[:R], a.proj, pb.xs_mixed[:R], pb.pa[:R], pb)
@@ -1302,9 +1338,9 @@ def compute_merged(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequenc
             pb.attn_o[Rp:R].copy_(attention_layer(layer, w, dsegs, db, Rd)[:Rd])
             _family(pb).attn_gate(pb.attn_o[:R], pb.pa[:R], pb.gated[:R], pb.xs_gated[:R], q_heads=c.heads,
                                   head_dim=c.head_dim)
-            mode, branch = _out_proj(w, pb, pb.gated[:R], a.o, pb.xs_gated[:R], R)
+            mode, branch = _out_proj(w, pb, pb.gated[:R], a.o, pb.xs_gated[:R], R, edit)
         hc_block(layer.mlp_hc, pb, R, c.eps, c.streams, c.low, mode, pb.inj_a[:R], pb.inj_m, h, branch=branch)
-        moe_mode, a, wts = moe_block(layer, w, pb, R)
+        moe_mode, a, wts = moe_block(layer, w, pb, R, edit)
         pending = (moe_mode, a, wts, pb.inj_m)
     # The last write-back on every row; then the window's rows leave for the decode buffers before the prompt's
     # head re-indexes pb.pss.
@@ -1353,7 +1389,8 @@ def prompt_layers(w: Weights, segs: Sequence[Seg], b: Buffers, pending, l0: int,
     return pending
 
 
-def _merged_ple(layer: LayerW, w: Weights, psegs, dsegs, db: Buffers, pb: Buffers, Rp: int, R: int) -> None:
+def _merged_ple(layer: LayerW, w: Weights, psegs, dsegs, db: Buffers, pb: Buffers, Rp: int, R: int,
+                edit=None) -> None:
     """``ple_block`` on all merged rows; the window's conv tails write their n-gram rows to ``db`` (``commit``)."""
 
     c, p = w.cfg, layer.ple
@@ -1368,6 +1405,8 @@ def _merged_ple(layer: LayerW, w: Weights, psegs, dsegs, db: Buffers, pb: Buffer
                        scale=getattr(p.table, "weight_scale", 1.0))
     _mm(pb.ple_emb[:R], p.key, pb.xs_ple[:R], pb.ple_keys[:R], pb)
     _mm(pb.ple_emb[:R], p.value, pb.xs_ple[:R], pb.ple_vals[:R], pb)
+    if edit is not None:
+        edit(pb.ple_vals[:R])
     _family(pb).ple_gate(pb.ple_keys[:R], pb.ple_vals[:R], pb.h[:R], p.norm_key, p.norm_query, pb.ple_gated[:R],
                          pb.ple_pss[:R], c.eps, c.streams, valid_rows=None, independent_rows=False)
     ple_conv_streams(layer, w, psegs, pb)

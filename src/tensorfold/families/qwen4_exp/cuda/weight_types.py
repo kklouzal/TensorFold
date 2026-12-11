@@ -246,6 +246,7 @@ class Weights:
     dflash2: Any = None      # bounded-window DFlash2 owner; target storage is borrowed
     positions: Any = None    # explicit immutable positional binding; None preserves the existing platform policy
     draft_filter: torch.Tensor | None = None  # bool exclusions over the actual target head's local vocabulary shard
+    edit: Any = None         # a bound residual edit (``residual_edit.DeviceEdit``, --abliteration-lora); None: off
 
     @property
     def device(self) -> torch.device:
@@ -281,7 +282,7 @@ class Weights:
                     add(tensor)
 
         for part in (self.embed, self.layers, self.mixer, self.head, self.mtp, self.draft_head, self.draft_ids,
-                     self.draft_filter, self.dspark, self.dflash2):
+                     self.draft_filter, self.dspark, self.dflash2, getattr(self.edit, "direction", None)):
             add(part)
         return sum(seen.values()) + (self.x3.nbytes() if self.x3 is not None else 0)
 

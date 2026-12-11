@@ -10,6 +10,7 @@ from .kv_formats import DTYPES
 CUDA_DRAFT_METHODS = ("auto", "none", "mtp", "dspark", "dflash2")
 CUDA_PLE_ON_SSD = True          # shared native/host readers can serve PLE n-gram rows from disk
 CUDA_ADAPTIVE_SESSIONS = True  # GGUF provider resolves auto; modern CUDA retains its existing one-stream default.
+CUDA_ABLITERATION = True        # --abliteration-lora: a rank-1 refusal-direction LoRA as one fused projection
 CUDA_KV_DTYPES = DTYPES          # the KV cache dtypes the CUDA engine can allocate (``--kv-dtype``)
 
 MODEL_TYPES = ("qwen4_exp", "qwen3_8_flash_next")   # the second: the name newer exports (Mia-AiLab's NVFP4) carry
@@ -327,6 +328,16 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
                                  "an execution-profile manifest with exact draft_pairing, and at most three proposals")
     elif method in ("dspark", "dflash2"):
         raise ValueError("DSpark/DFlash2 require their checkpoint directory through --drafter")
+    adapter = options.get("abliteration_lora")
+    if adapter is not None:
+        if not gguf:
+            raise ValueError("--abliteration-lora edits a GGUF target; this checkpoint is not GGUF")
+        from .abliteration import admit
+
+        # CPU admission before the engine allocates anything on the GPU.
+        engine_options["residual_edit"] = admit(adapter, resolve_gguf(model_dir), options.get("abliteration_scale", 1.0))
+    elif options.get("abliteration_scale") is not None:
+        raise ValueError("--abliteration-scale requires --abliteration-lora")
     validate_service_options(model_dir, engine_options)
     if "draft_vocab" in options:
         engine_options["draft_vocab"] = options["draft_vocab"]

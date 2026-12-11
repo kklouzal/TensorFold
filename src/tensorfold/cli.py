@@ -464,6 +464,10 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         options["mtp_drafts"] = int(args.mtp_drafts)
     if args.ple_on_ssd:
         options["ple_on_ssd"] = True
+    if getattr(args, "abliteration_lora", None) is not None:
+        options["abliteration_lora"] = args.abliteration_lora
+    if getattr(args, "abliteration_scale", None) is not None:
+        options["abliteration_scale"] = args.abliteration_scale
     if getattr(args, "vram_experts", None) is not None:
         options["vram_experts"] = args.vram_experts
     if getattr(args, "mtp_confidence", None) is not None:
@@ -636,6 +640,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     family = families.detect(config_dir)
     if args.ple_on_ssd and not getattr(family.package, "CUDA_PLE_ON_SSD", False):
         raise ValueError(f"--ple-on-ssd: {family.title} has no n-gram (PLE) tables to read from SSD")
+    if ((getattr(args, "abliteration_lora", None) is not None or getattr(args, "abliteration_scale", None) is not None)
+            and not getattr(family.package, "CUDA_ABLITERATION", False)):
+        raise ValueError(f"--abliteration-lora: {family.title} has no fused abliteration edit")
     _check_backend(args.backend, family)
     if qualification is not None and getattr(family.package, "__name__", "") != "tensorfold.families.qwen4_exp":
         raise ValueError("private owned qualification requires Flash Next CUDA")
