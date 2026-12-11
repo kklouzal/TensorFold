@@ -170,7 +170,9 @@ def configure(text, *, tp, torch, record_graph_inputs=None):
         if not compatible:
             raise ValueError("optimized SM70 profile requires the qualified TP8 Flash Next geometry and pinned Volta foundation")
     family_ops._NATIVE_FAMILY = family_ops._NATIVE_ATTENTION = enabled
-    padded_linears._ENABLED = enabled  # routing_native keeps its bitwise-reference native logits in both
+    # routing_native keeps its native serial logits in both profiles: bitwise the per-row reference at Flash Next's
+    # 513 x 2560; at Qwen4-35B-A3B's 257 x 2048 the same serial order, a KL-qualified change from cuBLAS split-K.
+    padded_linears._ENABLED = enabled
     gguf_weights.GGUFExperts.implementation = "packed_exact" if enabled else "reference"
     gguf_weights.GGUFConcat.implementation = "native32" if enabled else "reference"
     gguf_prefill.WORKSPACE_BUDGET_BYTES = (1 << 30) if enabled else None

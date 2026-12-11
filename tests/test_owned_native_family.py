@@ -149,3 +149,35 @@ def test_qualification_receipt_distinguishes_capability_from_invocation():
     engine.multi.mbuf.native_family = None
     with pytest.raises(ValueError, match='role did not adopt'):
         _native_family_receipt(engine)
+
+
+@pytest.mark.parametrize('geometry,staging,admitted', [
+    ({'hidden_size': 2560}, False, True),                                  # SC117 (default HC4, low rank 320)
+    ({'hidden_size': 2048, 'hc_lowrank': 256}, False, True),                  # Qwen4-35B-A3B
+    ({'hidden_size': 2560, 'hc_count': 2}, False, False),
+    ({'hidden_size': 2048, 'hc_lowrank': 256, 'hc_count': 8}, False, False),
+    ({'hidden_size': 2112, 'hc_lowrank': 256}, False, False),                 # not 256-wide residual groups
+    ({'hidden_size': 2048, 'hc_lowrank': 200}, False, False),                 # not 32-wide low-rank groups
+    ({'hidden_size': 2048, 'hc_lowrank': 256}, True, False),                  # coordinate staging stays D2560 only
+    ({'hidden_size': 2560}, True, True),
+])
+def test_native_family_geometry_admits_hc4_d2560_and_d2048_and_refuses_others_before_native(
+        monkeypatch, geometry, staging, admitted):
+    from tensorfold.cuda.sm70 import foundation_headers
+    from tensorfold.families.qwen4_exp.cuda.compact_indexer import HOST_COORDINATE_POLICY
+
+    def reached():   # the gate passed: the next step is the native foundation
+        raise ValueError('reached native foundation')
+    extra = {'coordinate_staging': HOST_COORDINATE_POLICY} if staging else {}
+    owner = preparation.OwnerPreparation(specification(native_family=owned_family.POLICY, **extra),
+        role_rows={'decode': 120, 'mtp': 120, 'prefill': 256}, manifest_sha256='a' * 64)
+    monkeypatch.setattr(foundation_headers, 'selected_identity', reached)
+    monkeypatch.setattr(execution_identity, '_retire_store', lambda *a, **k: None)
+    owner._phase = lambda engine, name, operation, **kwargs: operation()
+    engine = NS(comm=None, tp=8, position_profile=object(), method_geometry=NS(method='mtp'),
+                _owned_expert_requested=True, _owned_expert_admin_requested=False,
+                sm70_profile='reference', expert_partition=NS(etp=4))
+    text = dict(num_attention_heads=24, num_key_value_heads=2, head_dim=256, **geometry)
+    with pytest.raises(ValueError, match='reached native foundation' if admitted else 'private TP8/ETP4'):
+        owner.prepare(engine, text, NS(identity='q8'), page_tokens=128, device='cpu')
+    assert owner.before is None and owner.native_family is None and owner.workspaces == {}
