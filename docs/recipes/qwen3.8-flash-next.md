@@ -111,6 +111,46 @@ particular host. Validate retrieval/quality, short prompts, MTP against serial d
 memory and throughput before enabling the extension in a deployed service. Caches belong to one loaded
 RoPE policy and must not be reused across policy changes.
 
+### Abliteration adapters (fused projection)
+
+An abliteration edit removes a direction u from everything written into the residual stream. A llama.cpp LoRA
+adapter can carry it as rank-1 pairs (`lora_b` = u, `lora_a` = -(u^T W) at every writer W; `token_embd` one scalar
+per token), for example AtomicChat's Uncensored adapter for Qwen4-35B-A3B served at scale 1.8. TensorFold applies
+such an adapter without a runtime LoRA and without requantizing weights:
+
+```bash
+tensorfold serve /path/to/model.gguf --backend cuda \
+  --abliteration-lora /path/to/Uncensored-LoRA.gguf --abliteration-scale 1.8
+```
+
+Since P = I - s u u^T is linear and the same for every writer, each writer's output is projected once in place,
+before the hyper-connection write-back: every main decoder layer's attention or DeltaNet output, its MoE output
+(every routed slot and the shared expert; under tensor parallelism each rank's FP32 partial before the reduction),
+each n-gram layer's value projection, and the token embedding rows (the trunk's and the MTP head's lookups; a
+DSpark draft model's borrowed lookups stay unedited). The MTP layer's own writers are not sites. The projection is
+one small CUDA kernel per site (FP32 dot product, one rounding to the stored dtype, rows independent, graph
+capturable); without the flag nothing is launched. s is S x `adapter.lora_alpha` / rank (S alone when the alpha is
+0 or absent), as llama.cpp scales adapters.
+
+Startup refuses any adapter the fused form would not reproduce: it must be a GGUF LoRA adapter for the target's
+architecture; every site rank 1 with F32/F16/BF16 values; the sites exactly the target's residual writers
+(`token_embd`, and per main layer `ssm_out` or `attn_output`, `ffn_down_exps`, `ffn_down_shexp`, plus `ple_value`
+on n-gram layers); every `lora_b` the same unit vector within 1e-6; and, where the target stores the site
+unquantized, `lora_a` within 2% relative error of -(u^T W) (in operator norm the fused edit then departs from the
+adapter's by at most 2% of the adapter's own edit there). Quantized target sites cannot be compared with `lora_a`,
+which was computed from the unquantized original; there the projection applies to the quantized weight's output, a
+difference of s u u^T (W - W_q) x from the adapter (the quantization error along u only). The loaded layers are
+checked against the adapter's sites again before the edit is bound. A persisted KV image (`--kv-persist-dir`)
+records the edit's direction and scale and is discarded when they differ.
+
+Checked so far (2026-12-10): the AtomicChat Uncensored adapter is admitted for the AD-Q5-Quality GGUF of
+Qwen4-35B-A3B (122 sites; `lora_a` matches at its 81 BF16 sites with relative error at most 9.75e-3, at
+`blk.1.ple_value`, and 0 elsewhere; 41 quantized sites unchecked; 1.5 s on the CPU). On one V100 a tiny synthetic
+model's forward with the edit matches the same model with explicitly edited weights (prompt and decode, logits
+within 6.2e-5 against an edit effect of 0.03) and its captured decode replays bit-identically to eager. A full-model
+comparison with llama.cpp's LoRA at scale 1.8 and the decode cost on eight V100s are **pending**; the kernel alone
+costs about 2.6 us per site in a captured graph on a V100 (82 sites: 0.22 ms per decode step at 1-8 rows).
+
 ### NVFP4 checkpoints
 
 RAM-backed routed experts also accept ModelOpt NVFP4 exports:

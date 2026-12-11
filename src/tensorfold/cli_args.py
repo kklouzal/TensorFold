@@ -200,6 +200,14 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                                  "vocabulary, merges and added tokens must equal the checkpoint's (only text handling "
                                  "such as the pre-tokenizer may differ), e.g. the base model's when a fine-tune ships "
                                  "an altered one; one rank, not with --vision")
+    generation.add_argument("--abliteration-lora", type=Path, default=None, metavar="GGUF",
+                            help="Flash Next GGUF on CUDA: apply a llama.cpp rank-1 abliteration LoRA (one unit lora_b "
+                                 "direction u at every residual writer, lora_a = -(u^T W)) as one fused projection "
+                                 "y - s u (u . y) of each writer output and token embedding row; the adapter is "
+                                 "validated against the target at startup and anything else is refused")
+    generation.add_argument("--abliteration-scale", type=float, default=None, metavar="S",
+                            help="with --abliteration-lora: the adapter scale, as llama.cpp's --lora-scaled (the "
+                                 "projection uses S * lora_alpha / rank; default 1)")
     generation.add_argument("--temperature", type=float, default=None,
                             help="0 decodes greedily (default: the model's generation_config.json, else 0)")
     generation.add_argument("--top-p", type=float, default=None,

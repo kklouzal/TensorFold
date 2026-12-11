@@ -362,7 +362,7 @@ def prepare(w, plan, *, prefill_rows):
         from .forward import _embed
 
         out = torch.empty((ids.numel(), plan.config.hidden), dtype=torch.float16, device=w.device)
-        return _embed(w, ids, 1, out)
+        return _embed(w, ids, 1, out, edit=False)      # the draft model reads the unedited table
 
     def head(hidden, shard):
         if w.head.n != shard.width:
