@@ -133,6 +133,50 @@ def test_streams_stop_matching_and_probabilities_apply_prepared_presentation_onl
     assert stop_prefix_limit(stops, [2, *hidden], [], [*hidden, 3, 2]) == (len(hidden) + 1, True)
 
 
+def presented_tokenizer(**roles):
+    """role_metadata with <think> CONTROL and bound as a presented protocol literal (as the Qwen4 binding does)."""
+    from tensorfold.token_metadata import bind_token_roles
+
+    tok = gguf_assets.tokenizer_from_metadata({**role_metadata(), "tokenizer.ggml.token_type": (1, 1, 1, 1, 3, 3, 5)})
+    assert "presented" not in tok.prepared_token_roles and "request_literals" not in tok.prepared_token_roles
+    return bind_token_roles(tok, {**tok.prepared_token_roles, "presented": [5], **roles})
+
+
+def test_presented_control_literals_stay_in_reply_text_streams_stops_and_logprobs():
+    from tensorfold.cuda.reply_text import StopStrings, StreamDecoder
+    from tensorfold.server.probabilities import TokenBytes
+
+    tok = presented_tokenizer()
+    assert tok.control_token_ids == frozenset({4, 5}) and tok.hidden_token_ids == frozenset({4})
+    assert tok.encode("hi<think>", add_special_tokens=False).ids == [2, 5]
+    ids = [2, 4, 5, 6, 3]
+    stream = StreamDecoder(tok)
+    for token in ids:
+        stream.add([token])
+    assert stream.final() == decode_presentation(tok, ids) == "hi<think>!"
+    assert StopStrings(("<think>",), tok).hit(ids) and not StopStrings(("<|end|>",), tok).hit(ids)
+    decoder = TokenBytes(tok)
+    assert decoder.token(5) == {"token": "<think>", "bytes": list(b"<think>")}
+    assert decoder.token(4) == {"token": "", "bytes": None}
+
+
+def test_default_optional_roles_keep_the_tokenizer_identity():
+    from tensorfold.token_metadata import bind_token_roles
+
+    tok = gguf_assets.tokenizer_from_metadata(role_metadata())
+    identity = tokenizer_identity(tok)
+    bind_token_roles(tok, {**tok.prepared_token_roles, "presented": [], "request_literals": "spliced"})
+    assert tokenizer_identity(tok) == identity
+    assert tokenizer_identity(presented_tokenizer()) != tokenizer_identity(presented_tokenizer(request_literals="in_context"))
+
+
+@pytest.mark.parametrize("change", [{"presented": [6]}, {"presented": [2]}, {"presented": [5, 5]}, {"presented": "5"},
+                                    {"request_literals": "context"}, {"request_literals": None}, {"version": 2}])
+def test_presentation_and_request_literal_roles_are_validated(change):
+    with pytest.raises(ValueError):
+        presented_tokenizer(**change)
+
+
 def test_qwen35_pipeline_requires_bound_or_explicit_normalization():
     from tokenizers import pre_tokenizers
 

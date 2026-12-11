@@ -271,10 +271,20 @@ def _without_prepend(value):
 
 
 class LiteralEncoder:
-    """One authoritative reserved-ID set; no synthetic IDs or tokenizer mutation."""
+    """One authoritative reserved-ID set; no synthetic IDs or tokenizer mutation.
+
+    A request-origin reserved spelling encodes as ordinary text. The bound
+    ``request_literals`` role (``token_metadata.bind_token_roles``) selects
+    how: ``spliced`` (default) replaces its ID with the spelling's own ordinary
+    IDs; ``in_context`` re-encodes the whole native text run between the
+    retained control tokens around it as if the reserved spellings in it were
+    not added tokens, as a reference tokenizer that encodes request text with
+    special tokens disallowed (tiktoken ``allow_special=False``) does.
+    """
     def __init__(self, tokenizer, literals, *, ids_credit=None):
         from tokenizers import Tokenizer
 
+        in_context = getattr(tokenizer, "request_literals", "spliced") == "in_context"
         if ids_credit is None:
             data = json.loads(tokenizer.to_str())
         else:
@@ -295,6 +305,12 @@ class LiteralEncoder:
                                    if t["id"] in control and (t.get("lstrip") or t.get("rstrip")))
         self._unstripped = None
         self._strip_lock = threading.Lock()
+        self.literals = tuple(literals)
+        self.replacements = {}
+        self.lexical = None
+        if in_context:
+            self.lexical = self._in_context_tokenizer(data, control)
+            return
         lexical = copy.deepcopy(data)
         lexical["added_tokens"] = [t for t in lexical.get("added_tokens", []) if t["id"] not in control]
         model = lexical["model"]
@@ -330,7 +346,66 @@ class LiteralEncoder:
             if tokenizer.decode(list(ids), skip_special_tokens=False) != spelling:
                 raise PromptEncodingError("ordinary literal tokenization does not preserve its text")
             self.replacements[token_id] = ids
-        self.literals = tuple(literals)
+
+    def _in_context_tokenizer(self, data, control):
+        """The native tokenizer without the reserved IDs: no added token, vocabulary entry or merge of theirs.
+
+        Every other section (normalizer, pre-tokenizer, model options) is the
+        native one, so a run without reserved spellings encodes identically.
+        """
+        from tokenizers import Tokenizer
+
+        if self._strip_ids:
+            raise PromptEncodingError("in-context request literals require control tokens without strip flags")
+        model = data["model"]
+        if model.get("type") != "BPE":
+            raise PromptEncodingError("in-context request literals require a BPE vocabulary")
+        blocked = {piece for piece, index in model["vocab"].items() if index in control}
+        data["added_tokens"] = [t for t in data.get("added_tokens", []) if t["id"] not in control]
+        model["vocab"] = {piece: index for piece, index in model["vocab"].items() if index not in control}
+        merges = []
+        for pair in model.get("merges", []):
+            left, right = pair.split(" ") if isinstance(pair, str) else pair
+            if not blocked.intersection((left, right, left + right)):
+                merges.append(pair)
+        model["merges"] = merges
+        lexical = Tokenizer.from_str(json.dumps(data))
+        lexical.no_padding()
+        lexical.no_truncation()
+        return lexical
+
+    def contextual(self, text, ids, hits, *, credit=None, compact=False):
+        """``ids`` with each run holding a request-origin reserved token re-encoded in context.
+
+        ``hits`` lists every reserved token of ``ids`` in order as (index in
+        ids, native start, native end, request-origin). A run spans the text
+        between the retained reserved tokens around request-origin ones; the
+        native IDs between them encode exactly that text.
+        """
+        raw = str.__str__(text)
+        runs, first, start, held = [], 0, 0, False
+        for index, begin, end, request in hits:
+            if request:
+                held = True
+                continue
+            if held:
+                runs.append((first, index, start, begin))
+            held, first, start = False, index + 1, end
+        if held:
+            runs.append((first, len(ids), start, len(raw)))
+        encoded = [self.lexical.encode(raw[begin:end], add_special_tokens=False) for _, _, begin, end in runs]
+        if credit is not None:
+            # Pay the new mapped output and the run encodings before any getter.
+            added = sum(map(len, encoded))
+            credit(len(ids) + added, len(encoded), 4 * added)
+        out = array("i") if compact else []
+        at = 0
+        for (first, last, _, _), value in zip(runs, encoded):
+            out.extend(ids[at:first])
+            out.extend(value.ids)
+            at = last
+        out.extend(ids[at:])
+        return out
 
     def content_bounds(self, text, native_ids, *, ids_credit=None, credit_base=0, positions_base=0, entries_base=0):
         """Native content offsets, excluding AddedToken strip-only whitespace.
@@ -395,6 +470,8 @@ class LiteralEncoder:
                 options["cache_credit"] = cache_credit
             if compact:
                 options["compact"] = True
+            if self.lexical is not None:
+                options["context"] = self.contextual
             return segments.encode_origin(text, self.control, self.replacements, self.content_bounds, **options)
         encoded = self.tokenizer.encode(str.__str__(text), add_special_tokens=False)
         budget = 0
@@ -407,13 +484,14 @@ class LiteralEncoder:
             # Only actual control hits can expand; reserve one bulk mapped-output
             # upper before any append, preserving native normalization and IDs.
             mapped = len(native_ids) + sum(len(self.replacements[token]) - 1
-                                          for token in native_ids if token in self.control)
+                                          for token in native_ids if token in self.replacements)
             budget += mapped
             ids_credit(budget, entries=1, positions=4 * len(encoded))
         content = (self.content_bounds(text, native_ids) if ids_credit is None else
                    self.content_bounds(text, native_ids, ids_credit=ids_credit, credit_base=budget,
                                        positions_base=4 * len(encoded), entries_base=1))
         out = array("i") if compact else []
+        hits = None if self.lexical is None else []
         for index, token_id in enumerate(native_ids):
             if token_id not in self.control:
                 out.append(token_id)
@@ -424,12 +502,20 @@ class LiteralEncoder:
                 start, end = content(token_id, start, end)
             if not 0 <= start <= end <= len(text):
                 raise PromptEncodingError("tokenizer offsets exceed native rendered text")
-            if token_id in self.control and start == end and not automatic:
+            if start == end and not automatic:
                 raise PromptEncodingError("reserved input token has no source origin")
-            if token_id in self.control and start != end and any(text._mask[start:end]):
+            request = start != end and any(text._mask[start:end])
+            if hits is not None:
+                hits.append((index, start, end, request))
+                out.append(token_id)
+            elif request:
                 out.extend(self.replacements[token_id])
             else:
                 out.append(token_id)
+        if hits and any(hit[3] for hit in hits):
+            def credit(count, entries, positions):
+                ids_credit(budget + count, entries=1 + entries, positions=4 * len(encoded) + positions)
+            return self.contextual(text, out, hits, credit=None if ids_credit is None else credit, compact=compact)
         return out
 
 

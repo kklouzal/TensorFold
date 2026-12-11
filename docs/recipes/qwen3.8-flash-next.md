@@ -631,13 +631,17 @@ prime head sizes and the table rows (10,000,000 and 512 for this model; Flash
 Next keeps 20,000,000 and 128), and the shipped multipliers, offsets and sizes are
 checked against them. The `qwen4` pre-tokenizer is the `qwen35` split with
 whole-piece vocabulary matches before merges and no Unicode normalization; the
-pinned Qwen4 token inventory binds generation EOS `[248046, 248044]` and presents
-`<think>`, `</think>`, `<tool_call>`, `</tool_call>`, `<tool_response>` and
-`</tool_response>` as protocol literals like Flash Next's inventory (the GGUF marks
-them CONTROL). As for Flash Next, those spellings in request text (user content,
-tool results) then encode as the protocol tokens; Qwen4's reference tokenizer
-encodes them as plain text there. The GGUF's
-own chat template is used. Dense BF16/F32 projections that leave the FP16 range
+pinned Qwen4 token inventory binds generation EOS `[248046, 248044]`. Like
+Qwen4's reference tokenizer, the GGUF marks `<think>`, `</think>`, `<tool_call>`,
+`</tool_call>`, `<tool_response>` and `</tool_response>` CONTROL (Flash Next's
+marks them USER_DEFINED); the binding keeps these six in presented reply text,
+where the reasoning and tool-call parsers read them, while the other CONTROL
+tokens stay hidden. Request text (user content, tool results, tool arguments,
+replayed reasoning) that spells any control token encodes as ordinary text
+tokenized together with its neighbours, as the reference encodes each data
+segment with special tokens disallowed (`lists. <think>` gives ` <`, `think`,
+`>`); template scaffolding keeps the control IDs. Flash Next keeps encoding such
+spellings on their own. The GGUF's own chat template is used. Dense BF16/F32 projections that leave the FP16 range
 after conversion stop the load with the tensor name (this model's largest BF16
 magnitude is 7.9). CPU planning of the actual file at TP8 (with and without
 ETP4) and a one-GPU load of a Qwen4-shaped fixture pass. On eight V100s

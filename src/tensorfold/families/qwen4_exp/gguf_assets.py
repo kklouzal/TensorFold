@@ -19,7 +19,7 @@ from tensorfold.cleanup import rollback
 
 from tensorfold.gguf_file import resolve_gguf
 from .gguf import metadata_config, open_checkpoint
-from .frontend_metadata import generation_defaults, normalization, presentation_literals, semantic_source
+from .frontend_metadata import generation_defaults, normalization, presented_controls, request_literals, semantic_source
 
 
 def _versions(paths):
@@ -75,11 +75,9 @@ def tokenizer_from_metadata(metadata):
     if (type(types) not in (list, tuple) or len(types) != len(tokens)
             or any(type(kind) is not int or kind not in range(1, 7) for kind in types)):
         raise ValueError("GGUF token-type inventory differs from vocabulary or contains unknown types")
-    literals = presentation_literals(metadata)
-    if literals:
-        if any(types[tokens.index(text)] != 3 for text in literals):
-            raise ValueError("bound GGUF presentation literals must be declared CONTROL tokens")
-        types = tuple(4 if kind == 3 and token in literals else kind for token, kind in zip(tokens, types))
+    presented = sorted(tokens.index(text) for text in presented_controls(metadata))
+    if any(types[index] != 3 for index in presented):
+        raise ValueError("bound GGUF presented literals must be declared CONTROL tokens")
     # UNUSED is a matrix role, never an input literal. Missing decoder IDs
     # produce zero visible bytes in the native ByteLevel decoder, including
     # when skip_special_tokens=False; lexical IDs are never renumbered.
@@ -123,6 +121,10 @@ def tokenizer_from_metadata(metadata):
     roles = {"version": 1, "vocab_size": len(tokens),
              "control": [i for i, kind in enumerate(types) if kind == 3],
              "unused": [i for i, kind in enumerate(types) if kind == 5]}
+    if presented:
+        roles["presented"] = presented
+    if (literals := request_literals(metadata)) != "spliced":
+        roles["request_literals"] = literals
     bind_token_roles(tokenizer, roles)
     tokenizer.prepared_token_roles = roles
     tokenizer.frontend_semantic_source = source
@@ -139,7 +141,7 @@ def prepare(entrypoint: str | Path) -> Path:
     # not used until a fresh read is bound to all of these source versions.
     paths = checkpoint.paths
     versions = _versions(paths)
-    identity = hashlib.sha256(b"tensorfold-gguf-assets-v4\0" + repr(versions).encode())
+    identity = hashlib.sha256(b"tensorfold-gguf-assets-v5\0" + repr(versions).encode())
     root = Path(os.environ.get("TF_GGUF_ASSETS_DIR", Path.home() / ".cache/tensorfold/gguf"))
     directory = root / identity.hexdigest()
     ready = {"entrypoint": str(source), "identity": identity.hexdigest(),

@@ -112,7 +112,7 @@ def test_native_gemma_framing_only_callbacks_never_leak_or_slice_reasoning(tmp_p
               563: ' is', 10980: ' asking', 101: '<channel|>', 200: '{"ok":true}', 106: '<eos>',
               201: 'The character ` starts code.', 202: 'The answer.'}
     class Tok:
-        control_token_ids = unused_token_ids = frozenset()
+        hidden_token_ids = unused_token_ids = frozenset()
         def decode(self, ids, **kwargs):
             return ''.join(pieces[int(t)] for t in ids)
         def token_to_id(self, text):

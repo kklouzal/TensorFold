@@ -41,13 +41,14 @@ class TokenBytes:
         self.decode = dict(zip(map(chr, chars + list(range(256, 256 + len(missing)))), present + missing))
         self.tokenizer = tokenizer
         self.added = tokenizer.get_added_tokens_decoder()
-        self.control = getattr(tokenizer, "control_token_ids", ())
+        self.hidden = getattr(tokenizer, "hidden_token_ids", ())
+        self.presented = getattr(tokenizer, "presented_token_ids", ())
         self.unused = getattr(tokenizer, "unused_token_ids", ())
         self.cache = {}
 
     def token(self, token_id):
         if token_id not in self.cache:
-            if token_id in self.control:
+            if token_id in self.hidden:
                 value = {"token": "", "bytes": None}
             elif token_id in self.unused:
                 value = {"token": "", "bytes": []}
@@ -57,7 +58,9 @@ class TokenBytes:
                 added = self.added.get(token_id)
                 raw = b"".join(bytes([self.decode[c]]) if c in self.decode else c.encode("utf-8") for c in piece)
                 value = {"token": raw.decode("utf-8", errors="replace"),
-                         "bytes": None if added is not None and added.special else list(raw)}
+                         # Presented CONTROL protocol literals are reply text, as USER_DEFINED tokens are.
+                         "bytes": (None if added is not None and added.special and token_id not in self.presented
+                                   else list(raw))}
             self.cache[token_id] = value
         return self.cache[token_id]
 
