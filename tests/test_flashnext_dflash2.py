@@ -297,14 +297,14 @@ def test_two_tap_convolution_matches_independent_loop_and_resets_each_block():
     base[:, 0].fill_(.5)
     base[:, 1].fill_(.25)
     actual = ops.grouped_conv(x, coeff, base, side=0, block=4, group_size=16)
-    expected = np.empty((rows, width), dtype=np.float16)
+    expected = np.empty((rows, width), dtype=np.float32)   # FP32 out: it feeds the FP32 residual stream
     for row in range(rows):
         for column in range(width):
             result = float(x[row, column]) * (.5 + float(coeff[row, 0, column // 16]))
             if row % 4:
                 result += float(x[row - 1, column]) * (.25 + float(coeff[row, 1, column // 16]))
             expected[row, column] = result
-    assert np.array_equal(actual.numpy(), expected)
+    assert actual.dtype == torch.float32 and np.array_equal(actual.numpy(), expected)
 
 
 def test_noncausal_block_mask_has_exact_2048_style_left_boundary_and_keeps_absolute_positions():

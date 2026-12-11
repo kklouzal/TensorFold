@@ -38,7 +38,7 @@ def rope(x, positions, theta):
 
 
 def grouped_conv(x, coefficients, base, *, side, block, group_size):
-    """Two block-local taps. The previous row never crosses a block boundary."""
+    """Two block-local taps, FP32 out. The previous row never crosses a block boundary."""
     rows, hidden = x.shape
     groups = hidden // group_size
     if rows % block or coefficients.shape != (rows, 2, groups) or base.shape != (2, 2, hidden):
@@ -48,25 +48,29 @@ def grouped_conv(x, coefficients, base, *, side, block, group_size):
     previous = torch.zeros_like(blocks)
     previous[1:].copy_(blocks[:-1])
     previous.view(-1, block, groups, group_size)[:, 0].zero_()
-    return (kernels[:, 0] * blocks + kernels[:, 1] * previous).flatten(1).half()
+    return (kernels[:, 0] * blocks + kernels[:, 1] * previous).flatten(1)
 
 
 def conv_prepare(x, projection, base, config):
     coeff = linear(x, projection).reshape(len(x), 2, 2, config.hidden // config.group_size)
-    return grouped_conv(x, coeff[:, 0], base, side=0, block=config.block, group_size=config.group_size), coeff[:, 1]
+    # The input-side conv feeds FP16 linears; the output-side conv (side 1) and
+    # the TP sums stay FP32 into the FP32 residual stream (the Qwen4-35B draft's
+    # branch outputs exceed the FP16 range).
+    value = grouped_conv(x, coeff[:, 0], base, side=0, block=config.block, group_size=config.group_size)
+    return value.half(), coeff[:, 1]
 
 
 def tp_sum(partial, comm):
-    """FP32 partial sums in logical-rank order, one exchange for the batch."""
+    """FP32 partial sums in logical-rank order, one exchange for the batch; FP32 out."""
     if comm is None:
-        return partial.half()
+        return partial.float()
     partial = partial.contiguous()
     joined = torch.empty((comm.world, *partial.shape), dtype=torch.float32, device=partial.device)
     comm.all_gather(partial, joined.flatten())
     result = joined[0].clone()
     for rank in range(1, comm.world):
         result.add_(joined[rank])
-    return result.half()
+    return result
 
 
 def window_mask(query_positions, context_positions, *, window, causal=False):
