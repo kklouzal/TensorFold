@@ -644,8 +644,27 @@ ETP4) and a one-GPU load of a Qwen4-shaped fixture pass. On eight V100s
 (2026-12-10, image `tensorfold-v100:deepseek-w4-exp-prod-c202173f` with the
 branch source mounted) the AD-Q5-Quality GGUF served TP8 with the reference
 profile, `--no-drafts` and 32K context: ready in 165 s, coherent greedy output on
-a 10-prompt smoke. Teacher-forced quality against llama.cpp, MTP acceptance and
-performance are unrun.
+a 10-prompt smoke. Teacher-forced quality against llama.cpp is unrun.
+
+The owned ETP4 expert path is generic in the local expert width: the
+ungrouped native gate/up/down projections serve Qwen4's 256 experts at ETP4
+width 128 (shared expert TP8 width 64, top-8, Q6_K/Q5_K banks), and the Triton
+3.2 FP32 MoE launcher is prepared at the loaded (hidden, top-k, top-k + 1)
+geometry. The grouped, grouped gate/up, supplied-activation and 1Cat kernels
+stay SC117 width-160 only. Through the private owned-routed parent
+`tools/v100_owned_qualification.py --execution-rows 16` (TP8, ETP4, MTP depth up
+to 3 from the embedded head, `--parallel 4`, 32K, FP16 KV) the whole-round verify
+and MTP graphs capture (8 + 8 keys, about 1.0 GB, 7.4 s). On eight V100s at the
+200 W cap (2026-12-11, same image, branch source, 10 prompts, 256 greedy tokens,
+thinking off, one stream) decode rose from 5.8 tok/s (reference experts, eager)
+to 13.9 tok/s, with MTP acceptance 0.71 per draft. Drafted greedy text equals
+the `proposal_limit 0` serial text on 10 of 10 prompts (9.96 tok/s serial).
+Attention still runs the eager Torch owner reference between graph pieces: the
+native owner attention family and round capture are SC117's four peers of three
+local heads (Qwen4 has two) and need an owned Q8/Planar4 KV window, so they are
+not available for this model yet. At `--parallel 8` (execution rows 32) eight
+concurrent streams make 12.1 tok/s in total, and their greedy replies differ
+from the single-stream ones as the concurrent batching contract allows.
 
 `--draft-method dflash2 --drafter /path/to/dflash2 --tp 8` selects the implemented
 four-row DFlash2 candidate through this same engine and scheduler. It requires

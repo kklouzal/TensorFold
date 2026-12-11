@@ -72,7 +72,9 @@ The Flash Next GGUF SM70 loader also admits Qwen4-35B-A3B GGUFs, including their
 ([recipe](docs/recipes/qwen3.8-flash-next.md#qwen4-35b-a3b-gguf-v100-bring-up-smoke-only)); CPU planning and
 a one-GPU fixture load pass; on eight V100s (image `tensorfold-v100:deepseek-w4-exp-prod-c202173f` with this source
 mounted) the AD-Q5-Quality GGUF served TP8, reference profile, `--no-drafts`, 32K context, with coherent greedy
-output (a 10-prompt smoke, 2026-12-10). Quality against llama.cpp, MTP drafting and performance are pending.
+output (a 10-prompt smoke, 2026-12-10). Through the private owned-routed parent (owned ETP4 experts, whole-round CUDA
+graphs, MTP depth 3, 200 W cap) single-stream greedy decode is 13.9 tok/s with MTP acceptance 0.71 (5.8 tok/s on the
+reference profile); attention still runs the eager owner reference. Quality against llama.cpp is pending.
 
 For service tuning, see [configuration and flags](docs/fork-reference.md#configuration),
 [expert caching](docs/recipes/ram-experts.md),
