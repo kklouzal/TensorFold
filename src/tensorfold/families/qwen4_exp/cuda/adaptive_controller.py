@@ -78,12 +78,22 @@ def _overlaps(left, right):
 
 
 class AdaptiveController:
-    def __init__(self, *, slots: int, row_budget: int, proposal_limit: int, prefill_tokens: int):
+    def __init__(self, *, slots: int, row_budget: int, proposal_limit: int, prefill_tokens: int,
+                 proposal_schedule: tuple[int, ...] | None = None):
         self.maximum = {"row_budget": row_budget, "proposal_limit": proposal_limit,
                         "prefill_tokens": prefill_tokens, "session_ceiling": slots}
         self.slots = slots
         if type(slots) is not int or slots < 1:
             raise ValueError("resident slots must be a positive integer")
+        # Fixed startup depth by active-request count (entry n-1 for n requests;
+        # the last entry covers more). Each plan takes the smaller of it and the
+        # configured/profile limit, on the leader only, so every rank applies
+        # the same frozen value.
+        if proposal_schedule is not None and (
+                not isinstance(proposal_schedule, tuple) or not 1 <= len(proposal_schedule) <= slots
+                or any(type(d) is not int or not 0 <= d <= proposal_limit for d in proposal_schedule)):
+            raise ValueError("the draft schedule lists 1 to slots depths, each within the allocated proposal limit")
+        self.proposal_schedule = proposal_schedule
         self._validate(self.maximum)
         self._lock = threading.Lock()
         self.configured = dict(self.maximum)
@@ -258,6 +268,9 @@ class AdaptiveController:
         if self.last_served is not None:
             after = next((index for index, sid in enumerate(order) if sid > self.last_served), len(order))
             order = order[after:] + order[:after]
+        if self.proposal_schedule is not None and order:
+            scheduled = self.proposal_schedule[min(len(order), len(self.proposal_schedule)) - 1]
+            values["proposal_limit"] = min(values["proposal_limit"], scheduled)
         return {"epoch": self.epoch + 1, **values, "order": order,
                 "profile_id": profile_id, **family}
 

@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 
-def catalogue(lanes: int, depth: int) -> list[list]:
+def catalogue(lanes: int, depth: int, schedule: tuple[int, ...] | None = None) -> list[list]:
     """Verify and MTP keys (role, total rows, participants) of the selected catalogue.
 
     One participant: every row count 1..depth+1. p = 2..lanes: MTP proposal keys
@@ -31,14 +31,22 @@ def catalogue(lanes: int, depth: int) -> list[list]:
     verify (3p, p), (ceil(3.5p), p), (4p, p) and MTP refresh (3p, p), which batched
     frames pad to (docs/observed-graph-demand.md#intermediate-row-keys). Keys above
     the full width do not exist; sorted as the loader's policy parser sorts them.
+    A --mtp-drafts-by-requests schedule adds, for each p = 2..lanes drafting d < depth
+    proposals, its full-width verify and MTP refresh keys (p * (d + 1), p).
     """
     if type(lanes) is not int or type(depth) is not int or lanes < 1 or depth < 1:
         raise ValueError("lanes and depth must be positive integers")
+    if schedule is not None and (not 1 <= len(schedule) <= lanes
+                                 or any(type(d) is not int or not 0 <= d <= depth for d in schedule)):
+        raise ValueError("the schedule lists 1 to lanes depths, each 0 through depth")
     width = depth + 1
     keys = {(role, rows, 1) for rows in range(1, width + 1) for role in ("verify", "mtp")}
     for p in range(2, lanes + 1):
         keys |= {("mtp", p, p), ("verify", width * p, p), ("mtp", width * p, p), ("mtp", 3 * p, p)}
         keys |= {("verify", rows, p) for rows in (3 * p, math.ceil(3.5 * p), 4 * p)}
+        scheduled = depth if schedule is None else schedule[min(p, len(schedule)) - 1]
+        if 1 <= scheduled < depth:
+            keys |= {("verify", (scheduled + 1) * p, p), ("mtp", (scheduled + 1) * p, p)}
     return [list(key) for key in sorted(key for key in keys if key[1] <= width * key[2])]
 
 
@@ -122,6 +130,7 @@ def main(argv=None) -> int:
     keys = sub.add_parser("catalogue", help="print the selected exact-graph key catalogue as JSON")
     keys.add_argument("--lanes", type=int, default=24)
     keys.add_argument("--depth", type=int, default=4)
+    keys.add_argument("--schedule", default=None, help="--mtp-drafts-by-requests value, e.g. 3,1")
     make = sub.add_parser("manifest", help="write a complete execution-profile manifest")
     make.add_argument("--target", type=Path, required=True, help="first target GGUF shard (or its directory)")
     make.add_argument("--drafter", type=Path, help="MTP drafter GGUF directory or file")
@@ -136,7 +145,8 @@ def main(argv=None) -> int:
     make.add_argument("--execution-rows", type=int, help="owned-routed parent --execution-rows, if used")
     args = parser.parse_args(argv)
     if args.command == "catalogue":
-        json.dump(catalogue(args.lanes, args.depth), sys.stdout, separators=(",", ":"))
+        schedule = None if args.schedule is None else tuple(int(d) for d in args.schedule.split(","))
+        json.dump(catalogue(args.lanes, args.depth, schedule), sys.stdout, separators=(",", ":"))
         sys.stdout.write("\n")
         return 0
     preparation = None if args.preparation is None else json.loads(args.preparation.read_text(encoding="utf-8"))

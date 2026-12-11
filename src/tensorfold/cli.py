@@ -20,6 +20,7 @@ from tensorfold.serve_options import (
     prepare_service_options as _prepare_service_options,
     drafter_metadata_source as _drafter_metadata_source,
     name_priority as _name_priority,
+    parse_draft_schedule,
     served_name,
     vision_options as _vision_options,
 )
@@ -462,6 +463,8 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
     options.update(_vision_options(args))
     if args.mtp_drafts is not None:
         options["mtp_drafts"] = int(args.mtp_drafts)
+    if getattr(args, "mtp_drafts_by_requests", None) is not None:
+        options["mtp_drafts_by_requests"] = parse_draft_schedule(args.mtp_drafts_by_requests)
     if args.ple_on_ssd:
         options["ple_on_ssd"] = True
     if getattr(args, "abliteration_lora", None) is not None:

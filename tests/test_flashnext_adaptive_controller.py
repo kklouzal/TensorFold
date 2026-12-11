@@ -786,3 +786,14 @@ def test_synthetic_warmup_is_cleared_from_every_serving_measurement_plane():
     assert not any(reading["work_observations"]["totals"].values())
     assert control.configured == settings and control.epoch == epoch
     assert reading["work_observations"]["indexer_geometry"]["target_caches"] == 12
+
+
+def test_fixed_draft_schedule_caps_each_plan_by_its_active_request_count():
+    c = AdaptiveController(slots=4, row_budget=16, proposal_limit=3, prefill_tokens=2048, proposal_schedule=(3, 2, 1))
+    assert [c.freeze(list(range(n)))["proposal_limit"] for n in (1, 2, 3, 4)] == [3, 2, 1, 1]
+    c.request(proposal_limit=2)   # a configured/profile limit below the schedule still binds
+    assert c.freeze([0])["proposal_limit"] == 2
+    assert c.freeze([])["proposal_limit"] == 2
+    for bad in ((), (4,), (1, 1, 1, 1, 1), [1]):
+        with pytest.raises(ValueError, match="schedule"):
+            AdaptiveController(slots=4, row_budget=16, proposal_limit=3, prefill_tokens=2048, proposal_schedule=bad)

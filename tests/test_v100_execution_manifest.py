@@ -50,3 +50,12 @@ def test_catalogue_rule_keys_fit_depth_plus_one_rows_per_participant():
     assert all(rows <= 5 * count for _role, rows, count in catalogue(32, 4))
     with pytest.raises(ValueError):
         catalogue(0, 4)
+
+
+def test_draft_schedule_adds_full_width_keys_for_each_shallower_count():
+    base = {tuple(key) for key in catalogue(6, 3)}
+    scheduled = {tuple(key) for key in catalogue(6, 3, (3, 3, 1))}
+    assert scheduled - base == {(role, 2 * p, p) for p in (3, 4, 5, 6) for role in ("verify", "mtp")}
+    assert {tuple(key) for key in catalogue(6, 3, (3,))} == base
+    with pytest.raises(ValueError, match="schedule"):
+        catalogue(6, 3, (4,))

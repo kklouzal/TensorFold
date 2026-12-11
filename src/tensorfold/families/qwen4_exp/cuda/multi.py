@@ -105,7 +105,7 @@ class MultiDecoder:
                  logical_context: int | None = None, hc_graphs: bool = False, graph_memory_live=None,
                  native_gdn_batch: bool = False, native_gdn_capture: bool = False, exact_graph_policy=None,
                  gdn_value8_prepared=None, graph_project_budget=None, graph_headroom_live=None,
-                 slot_limits=None) -> None:
+                 slot_limits=None, draft_schedule=None) -> None:
         if w.comm is not None and w.meta.get("execution_provider") != "sm70":
             raise ValueError("concurrent tensor-parallel Flash Next requires the SM70 execution provider")
         if type(hc_graphs) is not bool:
@@ -180,11 +180,13 @@ class MultiDecoder:
         if self.input_preparation_context is not None:
             self.input_preparation_context.bind_decoder(self)
         self._execution_plan = None
+        if draft_schedule is not None and w.meta.get("execution_provider") != "sm70":
+            raise ValueError("a per-request-count draft schedule requires the SM70 execution controller")
         if w.meta.get("execution_provider") == "sm70":
             from .adaptive_controller import AdaptiveController
 
             self.controller = AdaptiveController(slots=slots, row_budget=rows, proposal_limit=depth,
-                                                 prefill_tokens=prefill_rows)
+                                                 prefill_tokens=prefill_rows, proposal_schedule=draft_schedule)
             self.controller.work_observations.configure_indexer(
                 ratio=w.cfg.index_ratio, budget=w.cfg.index_budget, heads=w.cfg.index_heads,
                 target_caches=sum(not layer.linear for layer in w.layers))

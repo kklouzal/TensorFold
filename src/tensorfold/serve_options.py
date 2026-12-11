@@ -71,6 +71,15 @@ def check_numbers(args: argparse.Namespace) -> None:
             raise ValueError(f"{flag} must be greater than 0")
 
 
+def parse_draft_schedule(text) -> tuple[int, ...]:
+    """--mtp-drafts-by-requests "d1,d2,...": the most proposals with 1, 2, ... active requests."""
+    parts = str(text).split(",")
+    if not 1 <= len(parts) <= 256 or not all(part.strip().isdigit() for part in parts):
+        raise ValueError("--mtp-drafts-by-requests lists 1 to 256 nonnegative depths, comma-separated "
+                         f"(the depth with 1, 2, ... active requests), not {text!r}")
+    return tuple(int(part) for part in parts)
+
+
 def prepare_service_options(args: argparse.Namespace) -> None:
     """Freeze explicit cross-field policies before authentication/model owners."""
     from tensorfold.families.qwen4_exp.cuda.retention_policy import parse_retention_policy
@@ -509,6 +518,12 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
         if bad:
             raise ValueError(f"--name-priority names {', '.join(bad)}, not --name or an --alias "
                              f"({', '.join(sorted(ids))})")
+    if getattr(args, "mtp_drafts_by_requests", None) is not None:
+        engine = getattr(family.package, "cuda_engine", None)
+        if engine is None or "mtp_drafts_by_requests" not in inspect.signature(engine).parameters:
+            raise ValueError(f"--mtp-drafts-by-requests sets a concurrent CUDA engine's per-request-count depth; "
+                             f"{family.title} on CUDA has no such schedule")
+        parse_draft_schedule(args.mtp_drafts_by_requests)
     confidence = getattr(args, "mtp_confidence", None)
     if confidence is not None:
         engine = getattr(family.package, "cuda_engine", None)

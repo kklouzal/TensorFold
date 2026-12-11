@@ -271,6 +271,10 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "under 70%% confidence. Nemotron MTP: 3, stopping under 20%% confidence. 0 with auto: "
                             "disable startup drafting. Explicit --draft-method mtp requires positive maximum depth; "
                             "runtime proposal_limit 0 retains an already enabled MTP method")
+    speed.add_argument("--mtp-drafts-by-requests", default=None, metavar="D1,D2,...",
+                       help="Flash Next / Qwen4 SM70 concurrent service: the most proposals per round when 1, 2, ... "
+                            "requests are active (the last entry covers more), each at most --mtp-drafts, e.g. 3,1. "
+                            "Its graph keys must be in the execution-profile packet")
     speed.add_argument("--mtp-confidence", type=float, default=None,
                        help="on CUDA, stop an MTP chain before a later draft under this probability "
                             "(Flash Next default 0.70; Nemotron default 0.20)")

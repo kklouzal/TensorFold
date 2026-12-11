@@ -154,7 +154,7 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
                 vram_experts: float | str | None = None, kv_key_dtype: str | None = None,
                 kv_value_dtype: str | None = None,
                 expert_ranks: int = 1, expert_shards=None,
-                vram_experts_pin: str = "off",
+                vram_experts_pin: str = "off", mtp_drafts_by_requests: tuple[int, ...] | None = None,
                 **options: Any):
     """Verify MTP on one or two CUDA GPUs; start rank 1 first for ``tp=2``, with any ``CUDA_KV_DTYPES`` KV storage."""
 
@@ -254,6 +254,13 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
                       "vision": bool(options.get("vision", False)),
                       "vision_urls": bool(options.get("vision_urls", False)), "yarn_factor": yarn_factor,
                       "vram_experts": vram_experts}
+    if mtp_drafts_by_requests is not None:
+        schedule = tuple(mtp_drafts_by_requests)
+        if (not sm70 or automatic or streams < 2 or not 1 <= len(schedule) <= streams
+                or any(type(d) is not int or not 0 <= d <= depth for d in schedule)):
+            raise ValueError(f"--mtp-drafts-by-requests needs the SM70 concurrent engine with a numeric --parallel: "
+                             f"at most --parallel ({parallel}) depths, each 0 through --mtp-drafts ({depth})")
+        engine_options["draft_schedule"] = schedule
     if etp is not None:
         engine_options["expert_tensor_parallel_size"] = etp
     if family_manifest is not None:
