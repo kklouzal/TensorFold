@@ -345,8 +345,10 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "DeepSeek-V4.1) and logs it; docker stop -t must exceed that (305 with the default drain and "
                             "a 16 GiB/rank tier; 203 with Gemma 4's or Flash Next's default 8 GiB/rank tier)")
     speed.add_argument("--kv-persist-max-bytes", type=int, default=None, metavar="BYTES",
-                       help="With --kv-persist-dir: at most BYTES per rank written (whole conversations first, most "
-                            "valuable first; default: the host prefix tier's capacity)")
+                       help="With --kv-persist-dir: at most BYTES per rank written (DeepSeek-V4.1: whole "
+                            "conversations first, then most recently used first; Gemma 4: whole conversations first, "
+                            "then most valuable first; Flash Next: most valuable first; default: the host prefix "
+                            "tier's capacity)")
     speed.add_argument("--execution-profile-manifest", type=Path, default=None, metavar="PATH",
                        help="Flash Next GGUF GPU-history SM70: load measured execution profiles only after their "
                             "checkpoint, codec, runtime, kernel and hardware identities match this deployment")

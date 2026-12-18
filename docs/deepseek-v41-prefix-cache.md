@@ -273,13 +273,19 @@ lookup of the pin set. Rank 0 decides; pins are never announced or persisted. Th
 
 - The index stores only existing snapshot points: no new point kinds, snapshot formats or resume positions. A point
   served after the index is the point the token comparison it replaced would have served.
-- DSpark ring reset, chunk splits, persistence identity and the persisted entry format are unchanged. The index is
-  never persisted; a restored host entry's longest point starts with a fresh node. The restore keys every restored
+- DSpark ring reset, chunk splits and persistence identity are unchanged. The persisted entry adds one optional
+  field, `last_use_ms` (its longest point's last use, wall-clock milliseconds; images without it still restore, and
+  earlier builds ignore it). The index is never persisted; a restored host entry's longest point starts with a fresh
+  node, and until it is used again `export` reads the recorded last use instead (clamped to the restore time; entries
+  of images without the field tie at the restore and order by value). The restore keys every restored
   point at startup (`PrefixIndex.prime`: each entry's longest point hashed once, its shorter points keyed from that
   chain after a token comparison), so the first admission's lookup hashes only its own prompt (production had
   measured ~1 s of lookup and a 2.7 s TTFT for a 37-token prompt after restoring 59 points of up to ~700K tokens). The persisted `value` field now
   records the entry's node value at export (0 marks a stale entry), read back only as that stale mark.
-- Rank 0 decides; values use its monotonic clock and are never announced, so ranks stay replicated.
+- Rank 0 decides; values use its monotonic clock and are never announced, so ranks stay replicated. The shutdown
+  image's selection is rank 0's too (`HostTier.export`; `OP_HPERSIST` carries the kept ids to every rank). When
+  `--kv-persist-max-bytes` is below the tier, DeepSeek-V4.1 keeps whole chains first, then live before stale, each most
+  recently used first (ties by value; kered59's production choice, PR #86); Gemma 4 keeps whole chains by value.
 
 ## Not in scope
 

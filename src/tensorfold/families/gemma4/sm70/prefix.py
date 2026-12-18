@@ -658,7 +658,8 @@ class PrefixOwner:
 
     def persist_prefixes(self, persist) -> bool:
         """Graceful shutdown, rank 0, the owner idle: every kept chain is spilled whole into the host tier, then the
-        tier's entries (whole chains first, most valuable first, up to ``persist.max_bytes`` per rank) are written by
+        tier's entries (``HostTier.export``'s order up to ``persist.max_bytes`` per rank: whole chains first, then by
+        value, or most recently used first on DeepSeek-V4.1) are written by
         every rank (``OP_HPERSIST``) and published (``cuda.kv_persist``). Returns whether an image was published."""
         tier = self.host_tier
         if tier is None or self.streams or self.filling:

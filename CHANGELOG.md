@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1: a bounded KV image keeps the most recently used conversations.** With `--kv-persist-max-bytes`
+  below the host tier, the shutdown image keeps whole chains first, then live before stale, each most recently used
+  first (the longest point's last use; a preamble other conversations share does not count), instead of the most
+  valuable. Each entry records `last_use_ms`, so the order survives restarts; images without it still restore (their
+  entries order by value until used), and earlier builds ignore it. A malformed value discards the image before the
+  restore vote. Gemma 4 and Flash Next keep their order. From kered59's DeepSeek production (PR #86).
 - **Image time limits cover URL fetching only; DeepSeek-V4.1 bounds decode work by source pixels.** The 30 s
   request limit counted decode time, so a conversation whose history held enough images for the server's CPU at
   that moment was refused, and kept being refused on every later turn. Fetching image URLs keeps its 10 s per image
