@@ -7,11 +7,16 @@ import base64
 import dataclasses
 import io
 import time
+from types import SimpleNamespace
 
 import pytest
-
 from tensorfold.vision import images
-from tensorfold.vision.images import ImageInputError, ImageSource, iter_images, load_images
+from tensorfold.vision.images import (
+    ImageInputError,
+    ImageSource,
+    iter_images,
+    load_images,
+)
 
 Image = pytest.importorskip("PIL.Image")
 
@@ -48,7 +53,7 @@ def test_caller_work_between_images_is_not_charged():
 
 def test_inline_decode_time_is_not_charged(monkeypatch):
     clock = Clock()
-    monkeypatch.setattr(images.time, "monotonic", clock)
+    monkeypatch.setattr(images, "time", SimpleNamespace(monotonic=clock))     # this module's clock only
     decode = images._decode
 
     def slow_decode(*args, **kwargs):
@@ -61,7 +66,7 @@ def test_inline_decode_time_is_not_charged(monkeypatch):
 
 def test_url_fetch_time_is_summed_over_the_request(monkeypatch):
     clock = Clock()
-    monkeypatch.setattr(images.time, "monotonic", clock)
+    monkeypatch.setattr(images, "time", SimpleNamespace(monotonic=clock))
     deadlines = []
 
     def fetch(url, *, max_bytes, deadline, max_redirects, max_url_chars):

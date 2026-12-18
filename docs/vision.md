@@ -107,8 +107,8 @@ For DeepSeek-V4.1 CUDA, Pillow downsizes inputs above 16 Mi pixels or 8,192 pixe
 Source images may contain up to 64 Mi pixels to bound a single decode. The server decodes images
 one at a time and retains the smaller of RGB input and packed vision patches. The history is bounded
 by the shared context budget, and a request's decode work by 1 Gi source pixels across its history (checked from
-each image's header before it is decoded; about 32 s of decoding at worst on the 8x V100 host's CPU, far less for
-photos).
+each image's header before it is decoded; about 39 s of decoding at the worst measured rate, 8,192 x 8,192 lossless
+WebP on the 8x V100 host's CPU, far less for photos).
 
 The count includes **all images in the submitted message history**, including images from earlier turns
 and tool results, in tool messages or sent as user image parts. Reading images one at a time can therefore

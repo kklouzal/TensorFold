@@ -298,9 +298,10 @@ def iter_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIM
 
     ``total_timeout_seconds`` bounds the time spent fetching image URLs (a slow or stalling remote source), summed
     over the request's URL images. Inline data URLs and decoding are bounded by the byte and pixel limits
-    (``max_total_source_pixels`` where a frontend admits history by context instead of by count), not by time: a deadline over decode work refused a conversation once its history held enough images for the server's
-    CPU at that moment, and it kept refusing every later turn of that conversation (its history only grows). The
-    caller's work between yields (the frontend's preprocessing) is never charged to this iterator either."""
+    (``max_total_source_pixels`` where a frontend admits history by context instead of by count), not by time: a
+    deadline over decode work refused a conversation once its history held enough images for the server's CPU at
+    that moment, and it kept refusing every later turn of that conversation (its history only grows). The caller's
+    work between yields (the frontend's preprocessing) is never charged to this iterator either."""
     if not isinstance(sources, (list, tuple)) or (limits.max_images is not None and len(sources) > limits.max_images):
         raise _count_error(limits)
     total_bytes, total_pixels, source_pixels = 0, 0, 0

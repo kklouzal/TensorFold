@@ -10,7 +10,8 @@ GitHub has the full notes and the measurements behind them.
   that moment was refused, and kept being refused on every later turn. Fetching image URLs keeps its 10 s per image
   and 30 s per request; decoding is bounded by the byte and pixel limits. DeepSeek-V4.1, which admits image history
   by context instead of by count, now bounds a request's decode work by 1 Gi source pixels across its images (about
-  32 s at worst on the 8x V100 host's CPU), checked from each image's header before it is decoded. The time-limit
+  39 s at the worst measured rate, 8,192 x 8,192 lossless WebP, on the 8x V100 host's CPU), checked from each
+  image's header before it is decoded. The time-limit
   change is from kered59's DeepSeek production (PR #86); video and audio still count decode time.
 - **DeepSeek-V4.1 reads the upstream llama.cpp `deepseek41` GGUF layout** (ggml-org/llama.cpp#31086), such as the
   AtomicChat Flash 1214 GSQ-RCO builds: the Engram table inside the backbone, its hash constants from metadata, the
