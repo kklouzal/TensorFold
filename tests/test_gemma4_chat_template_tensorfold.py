@@ -86,7 +86,8 @@ def _schema(rng, depth=0, in_items=False):
             item.setdefault("properties", {})
         schema["items"] = item
     if kind == "object":
-        names = rng.sample(["path", "query", "Limit", "mode", "x_y", "items2", "aBc", "value"], rng.randint(int(depth == 0), 3))
+        names = rng.sample(["path", "query", "Limit", "mode", "x_y", "items2", "aBc", "value"],
+                           rng.randint(int(depth == 0), 3))
         schema["properties"] = {name: _schema(rng, depth + 1) for name in names}
         if schema["properties"] and rng.random() < 0.6:
             schema["required"] = rng.sample(names, rng.randint(1, len(names)))
@@ -122,7 +123,8 @@ def test_declarations_equal_googles_where_googles_are_correct():
     ours, google = env.from_string(_path(NAME).read_text()), env.from_string(_path(GOOGLE).read_text())
     rng = random.Random("t6")
     for case in range(500):
-        params = {"type": "object", "properties": {k: _schema(rng, 1) for k in rng.sample(["a", "b", "c", "d"], rng.randint(0, 4))}}
+        names = rng.sample(["a", "b", "c", "d"], rng.randint(0, 4))
+        params = {"type": "object", "properties": {k: _schema(rng, 1) for k in names}}
         if params["properties"] and rng.random() < 0.7:
             params["required"] = rng.sample(list(params["properties"]), 1)
         tools = [{"type": "function", "function": {"name": f"f{case}", "description": "tool", "parameters": params}}]
@@ -139,49 +141,63 @@ def _one(params, description="d"):
 
 
 S = '<|"|>'
+
+
+def _declared(parameters):
+    """``_one``'s declaration (tool f, description d) with these parameters; '"' stands for Gemma's string quote."""
+    return ('declaration:f{description:"d",parameters:' + parameters + "}").replace('"', S)
+
+
 DECLARED = {   # what Google's renderer wrote wrongly, and what this file writes
     "anyOf with null (pydantic Optional)": (
         {"type": "object", "properties": {"n": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}}},
-        f"declaration:f{{description:{S}d{S},parameters:{{properties:{{n:{{nullable:true,type:{S}INTEGER{S}}}}},type:{S}OBJECT{S}}}}}"),
+        '{properties:{n:{nullable:true,type:"INTEGER"}},type:"OBJECT"}'),
     "oneOf of two types": (
         {"type": "object", "properties": {"v": {"oneOf": [{"type": "string"}, {"type": "integer"}]}}},
-        f"declaration:f{{description:{S}d{S},parameters:{{properties:{{v:{{anyOf:[{{type:{S}STRING{S}}},{{type:{S}INTEGER{S}}}]}}}},type:{S}OBJECT{S}}}}}"),
+        '{properties:{v:{anyOf:[{type:"STRING"},{type:"INTEGER"}]}},type:"OBJECT"}'),
     "type list": (
         {"type": "object", "properties": {"q": {"type": ["string", "null"]}}, "required": ["q"]},
-        f"declaration:f{{description:{S}d{S},parameters:{{properties:{{q:{{nullable:true,type:{S}STRING{S}}}}},required:[{S}q{S}],type:{S}OBJECT{S}}}}}"),
+        '{properties:{q:{nullable:true,type:"STRING"}},required:["q"],type:"OBJECT"}'),
     "$ref into $defs": (
-        {"type": "object", "$defs": {"P": {"type": "object", "properties": {"age": {"type": "integer"}}, "required": ["age"]}},
+        {"type": "object",
+         "$defs": {"P": {"type": "object", "properties": {"age": {"type": "integer"}}, "required": ["age"]}},
          "properties": {"p": {"$ref": "#/$defs/P", "description": "who"}}},
-        f"declaration:f{{description:{S}d{S},parameters:{{properties:{{p:{{description:{S}who{S},properties:{{age:{{type:{S}INTEGER{S}}}}},required:[{S}age{S}],type:{S}OBJECT{S}}}}},type:{S}OBJECT{S}}}}}"),
+        ('{properties:{p:{description:"who",properties:{age:{type:"INTEGER"}},required:["age"],type:"OBJECT"}},'
+         'type:"OBJECT"}')),
     "recursive $ref (cut at the repeat)": (
-        {"type": "object", "definitions": {"N": {"type": "object", "properties": {"kids": {"type": "array", "items": {"$ref": "#/definitions/N"}}}}},
+        {"type": "object",
+         "definitions": {"N": {"type": "object",
+                               "properties": {"kids": {"type": "array", "items": {"$ref": "#/definitions/N"}}}}},
          "properties": {"root": {"$ref": "#/definitions/N"}}},
-        f"declaration:f{{description:{S}d{S},parameters:{{properties:{{root:{{properties:{{kids:{{items:{{type:{S}OBJECT{S}}},type:{S}ARRAY{S}}}}},type:{S}OBJECT{S}}}}},type:{S}OBJECT{S}}}}}"),
+        '{properties:{root:{properties:{kids:{items:{type:"OBJECT"},type:"ARRAY"}},type:"OBJECT"}},type:"OBJECT"}'),
     "allOf wrapping a $ref enum": (
         {"type": "object", "$defs": {"M": {"type": "string", "enum": ["fast", "slow"]}},
          "properties": {"m": {"allOf": [{"$ref": "#/$defs/M"}], "description": "speed"}}},
-        f"declaration:f{{description:{S}d{S},parameters:{{properties:{{m:{{description:{S}speed{S},enum:[{S}fast{S},{S}slow{S}],type:{S}STRING{S}}}}},type:{S}OBJECT{S}}}}}"),
+        '{properties:{m:{description:"speed",enum:["fast","slow"],type:"STRING"}},type:"OBJECT"}'),
     "const, integer enum, default, format, bounds, pattern": (
-        {"type": "object", "properties": {"k": {"const": "x"}, "n": {"type": "integer", "enum": [1, 2], "default": 1, "minimum": 1, "maximum": 2},
-                                          "d": {"type": "string", "format": "date", "pattern": "^[0-9-]+$", "minLength": 10, "maxLength": 10},
-                                          "l": {"type": "array", "items": {"type": "number"}, "minItems": 1, "maxItems": 3}}},
-        (f"declaration:f{{description:{S}d{S},parameters:{{properties:{{d:{{format:{S}date{S},maxLength:10,"
-         f"minLength:10,pattern:{S}^[0-9-]+${S},type:{S}STRING{S}}},"
-         f"k:{{enum:[{S}x{S}],type:{S}STRING{S}}},l:{{items:{{type:{S}NUMBER{S}}},maxItems:3,minItems:1,type:{S}ARRAY{S}}},"
-         f"n:{{default:1,enum:[1,2],maximum:2,minimum:1,type:{S}INTEGER{S}}}}},type:{S}OBJECT{S}}}}}")),
+        {"type": "object", "properties": {
+            "k": {"const": "x"},
+            "n": {"type": "integer", "enum": [1, 2], "default": 1, "minimum": 1, "maximum": 2},
+            "d": {"type": "string", "format": "date", "pattern": "^[0-9-]+$", "minLength": 10, "maxLength": 10},
+            "l": {"type": "array", "items": {"type": "number"}, "minItems": 1, "maxItems": 3}}},
+        ('{properties:{d:{format:"date",maxLength:10,minLength:10,pattern:"^[0-9-]+$",type:"STRING"},'
+         'k:{enum:["x"],type:"STRING"},l:{items:{type:"NUMBER"},maxItems:3,minItems:1,type:"ARRAY"},'
+         'n:{default:1,enum:[1,2],maximum:2,minimum:1,type:"INTEGER"}},type:"OBJECT"}')),
     "free-form object values": (
         {"type": "object", "properties": {"labels": {"type": "object", "additionalProperties": {"type": "string"}}}},
-        f"declaration:f{{description:{S}d{S},parameters:{{properties:{{labels:{{additionalProperties:{{type:{S}STRING{S}}},type:{S}OBJECT{S}}}}},type:{S}OBJECT{S}}}}}"),
+        '{properties:{labels:{additionalProperties:{type:"STRING"},type:"OBJECT"}},type:"OBJECT"}'),
     "no root type, strict root keys": (
-        {"properties": {"x": {"type": "string", "title": "X"}}, "required": ["x"], "additionalProperties": False, "title": "Args"},
-        f"declaration:f{{description:{S}d{S},parameters:{{properties:{{x:{{type:{S}STRING{S}}}}},required:[{S}x{S}],type:{S}OBJECT{S}}}}}"),
+        {"properties": {"x": {"type": "string", "title": "X"}}, "required": ["x"], "additionalProperties": False,
+         "title": "Args"},
+        '{properties:{x:{type:"STRING"}},required:["x"],type:"OBJECT"}'),
 }
 
 
 @pytest.mark.parametrize("case", sorted(DECLARED))
 def test_declarations_google_wrote_wrongly(case):
     params, expected = DECLARED[case]
-    assert _declarations(_env().from_string(_path(NAME).read_text()), _one(params)) == "<|tool>" + expected + "<tool|>"
+    rendered = _declarations(_env().from_string(_path(NAME).read_text()), _one(params))
+    assert rendered == "<|tool>" + _declared(expected) + "<tool|>"
 
 
 def test_absent_tool_description_and_parameters_are_omitted():
@@ -236,7 +252,8 @@ def test_each_step_extends_the_previous_render_and_reply(model_dir, thinking):
             messages.append(message)
             if calls:
                 for call in message["tool_calls"]:
-                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": rng.choice(["2 C", "{\"t\": 1}", ""])})
+                    messages.append({"role": "tool", "tool_call_id": call["id"],
+                                     "content": rng.choice(["2 C", "{\"t\": 1}", ""])})
             else:
                 messages.append({"role": "user", "content": rng.choice(["More.", "And then?"])})
                 if thinking:
@@ -322,3 +339,20 @@ def test_gemma_prose_before_calls_stays_verbatim():
     # prose after the calls cannot re-render where it was written: the joined, stripped text as before
     assert parse_tool_calls_from_content("A.\n" + call + "\nB.", tools, verbatim_prose=True)[0] == "A.\n\nB."
     assert parse_tool_calls_from_content("A.\n" + call + "\n", tools, verbatim_prose=True)[0] == "A.\n"
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+@pytest.mark.parametrize("stream", [False, True])
+def test_cuda_reply_keeps_the_text_before_its_call_as_written(tmp_path, stream, parallel):
+    """The served reply's content is the text the model wrote before its call, whitespace included, streamed or not
+    (``verbatim_prose``): the template renders it back before the call, as generated (T7)."""
+    from tensorfold.cuda.chat_template import ChatTemplate
+    from tests.test_gemma4_chat_template import WEATHER, _app, _post, _tool_turn
+
+    call = '<|tool_call>call:get_weather{city:<|"|>Paris<|"|>}<tool_call|>'
+    result = _app(tmp_path, "Paris too.\n" + call)
+    result.template = ChatTemplate(tmp_path, template_file=_path(NAME))
+    reasoning, content, calls, finish = _post(result, {"messages": _tool_turn(), "tools": [WEATHER], "stream": stream,
+                                                       "max_tokens": 200, "parallel_tool_calls": parallel})
+    assert (reasoning, content, finish) == ("", "Paris too.\n", "tool_calls")
+    assert [(name, json.loads(arguments)) for name, arguments in calls] == [("get_weather", {"city": "Paris"})]
