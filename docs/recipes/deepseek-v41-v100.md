@@ -1023,6 +1023,15 @@ not pursued.
 - Model directory: the base `config.json` plus `quantization_config: {"quant_method": "gguf"}`,
   `gguf_file` (first backbone shard) and `engram_file`, with `tokenizer.json`, `tokenizer_config.json` and
   `chat_template.jinja` copied (not symlinked) into the directory. Paths outside the model root are refused.
+- Upstream llama.cpp layout (`deepseek41`, ggml-org/llama.cpp#31086), as the AtomicChat
+  DeepSeek-V4.1-Flash-1214 GSQ-RCO GGUF builds ship it (7 shards; the first holds metadata only): the Engram table is
+  one of the backbone's own tensors and the hash constants are metadata, so `engram_file` names one of the backbone's
+  own shards (any). Only IQ4_NL Engram tables are read; the `Engram-Q2_K`/`Engram-Q3_K` builds are refused at
+  startup. Shards that repeat a non-split metadata key must agree on its value. The build's vision router bias equals
+  the 1017 one, so `vision_bias_file` stays the same. Loader checks: CPU tests against synthetic fixtures of both
+  layouts, and the real 1214 IQ2_XXS headers (Engram constants identical to the 1017 ISTA tensors). It serves in the
+  collaborator's DeepSeek production on eight V100s ([PR #86](https://github.com/kklouzal/TensorFold/pull/86)); not
+  run on this repository's V100 host.
 
 ## Decoder indexing
 

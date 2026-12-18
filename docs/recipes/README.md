@@ -12,7 +12,7 @@ Each family page describes its supported checkpoint, kernels and operating limit
 | Gemma 4 31B | [Dense NVFP4-AWQ development record, not serving-qualified](gemma-4-31b.md) |
 | Gemma 4 E2B | [Historical CUDA BF16/DFlash2 correctness baseline, retained rollback](gemma-4-e2b.md) |
 | Gemma 4 E4B | [Historical mixed NVFP4/BF16 deployment, retained rollback](gemma-4-e4b.md) |
-| DeepSeek-V4.1-Flash | [Eight V100s, TP8/ETP4 x EP2, GGUF + host-RAM Engram](deepseek-v41-v100.md) |
+| DeepSeek-V4.1-Flash | [Eight V100s, TP8/ETP4 x EP2, GGUF (ISTA or upstream llama.cpp layout) + host-RAM Engram](deepseek-v41-v100.md) |
 | Qwen3.6-35B-A3B | [One-GPU CUDA](qwen3.6-moe.md) |
 
 ## Capability floor

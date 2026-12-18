@@ -5,6 +5,11 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 reads the upstream llama.cpp `deepseek41` GGUF layout** (ggml-org/llama.cpp#31086), such as the
+  AtomicChat Flash 1214 GSQ-RCO builds: the Engram table inside the backbone, its hash constants from metadata, the
+  folded F32 Engram gate (bit-identical to the BF16 q x k product) and 2-D `attn_output_a`. `engram_file` then names
+  one of the backbone's own shards; only IQ4_NL Engram tables are read. Contributed by kered59 (in their DeepSeek
+  production on eight V100s); checked here on CPU fixtures and the real 1214 headers.
 - **Gemma 4: a new chat template, `deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`, for both lanes**
   (live-checked on 8x V100; not yet run on GB10). Tool declarations now spell out what Google's renderer wrote as an
   empty type: `$ref`/`$defs`, `allOf`, `anyOf`/`oneOf` (a null member becomes `nullable`), JSON type lists, `const`,
