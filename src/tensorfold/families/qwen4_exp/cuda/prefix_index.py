@@ -228,6 +228,12 @@ class PrefixIndex:
         self._keys[id(tokens)] = (tokens, key, _view(tokens))
         return key
 
+    def cached_key(self, tokens) -> tuple | None:
+        """``key``'s cached result for ``tokens`` (by identity), or None: no hashing and no cache write, so a reading
+        on another thread (/stats) never mutates the index the scheduler thread owns."""
+        held = self._keys.get(id(tokens))
+        return held[1] if held is not None and held[0] is tokens else None
+
     def share(self, ids, source) -> None:
         """Key ``ids`` from ``source``'s hashed chain, no token comparison: the caller guarantees ``ids`` equals
         ``source[:len(ids)]`` or extends ``source`` (a kept point cut from a request's prompt, a reply end: prompt +

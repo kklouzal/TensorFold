@@ -59,11 +59,13 @@ Snapshots live in pool pages, so the KV ledger (pages) bounds them with the slot
 from __future__ import annotations
 
 from bisect import bisect_right
+from itertools import chain
 
 import torch
 
 from tensorfold.cuda import kv_persist
 from tensorfold.cuda.host_arena import HostArena, capturing
+from tensorfold.families.deepseek_v4 import RETAIN, RETAIN_TOKENS
 from tensorfold.families.gemma4.sm70 import prefix as _gemma
 from tensorfold.families.gemma4.sm70 import prefix_host as _gemma_host
 from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_HPERSIST, OP_HRESTORE, OP_HSPILL,
@@ -272,7 +274,9 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.next_snap = 0
         self._extent = 0
         self._counted = None
-        self.host_tier = HostTier(self, engine.host_per_rank) if engine.host_per_rank else None
+        self.host_tier = (HostTier(self, engine.host_per_rank,
+                                   retain=getattr(engine, "prefix_host_retain", (RETAIN, RETAIN_TOKENS)))
+                          if engine.host_per_rank else None)
         self._load_restored(engine)
 
     def _cap(self, rows: int) -> int:
@@ -329,15 +333,36 @@ class HostTier(_gemma_host.HostTier):
 
     A bounded persisted image (``--kv-persist-max-bytes`` below the tier) keeps the most recently used conversations
     (``export_recent_first``): kered59's production choice (PR #86), where a returning user matters more than a long
-    idle session's past reuse."""
+    idle session's past reuse.
+
+    Idle retention (``--prefix-host-retain SECONDS``; 0, the default, turns it off and leaves every decision above
+    as it is). kered59's production (ow-ai-01, several concurrent 100K-1M-token agent sessions, PR #86): an idle
+    conversation lost its only host copy after 5-20 minutes, its value (tokens x decayed recency) outbid by busier
+    chains' spills. With retention on, an entry is retained (``_retained``) while it is whole (``_partial`` false),
+    not stale, not superseded, its longest point at least ``retain_tokens`` long (``--prefix-host-retain-tokens``)
+    and used within the window (``_last_use``: the index's last use of that point, the one recency the tier's
+    values and the persisted image's order read; it survives a restart through the image's ``last_use_ms``). An
+    entry is superseded while another entry of its principal holds its longest point as a prefix of a longer one,
+    or of an equal one spilled later (a higher ``hid``): of a conversation's copies only the newest whole one is
+    retained (``_superseder``; at a restart recomputed for the whole restored table). A spill's victims: partial
+    entries, then unretained unpinned ones by value, then retained ones least recently used first
+    (``retain_evictions``), then pinned ones. Only a spill that would itself be retained (``_incoming_retained``:
+    whole, as long and as recently used, held by no entry) reaches past the unretained entries; any other spill that finds no room
+    there is skipped (``retain_skipped``). Rank 0's clock decides (``prefix_index.clock``, as pins); nothing is
+    announced."""
 
     exact_repeat_below_min_gain = True
     export_recent_first = True
 
-    def __init__(self, owner, capacity_bytes: int) -> None:
+    def __init__(self, owner, capacity_bytes: int, *, retain=(RETAIN, RETAIN_TOKENS)) -> None:
         super().__init__(owner, capacity_bytes)
         self._whole = True
         self._incoming = 0.0                         # the spilling entry's value (``_place``)
+        self.retain, self.retain_tokens = retain     # idle retention (the class docstring); 0 s: off
+        self._incoming_retained = False              # the spilling entry would be retained (``_place``)
+        self._held_back = False                      # this spill's ``_place`` spared retained entries
+        self.retain_evictions = 0                    # victims that were retained entries
+        self.retain_skipped = 0                      # spills skipped because retained entries were spared
 
     def _run(self, k: int) -> int | None:
         """The first block of the lowest run of ``k`` free blocks within one chunk, or None."""
@@ -363,7 +388,30 @@ class HostTier(_gemma_host.HostTier):
         claimed = {id(item[0]) for item in partial}
         rest = [item for item in order if id(item[0]) not in claimed and (
             self._whole or not item[1] and item[2] < self._incoming)]
+        if self.retain > 0:
+            now = self._now()
+            kept = [item for item in rest if not item[1] and self._retained(item[0], now)]
+            if kept:
+                # Idle retention (the class docstring): retained entries after every unretained unpinned one, least
+                # recently used first. A spill that would not itself be retained stops before them, and so before
+                # the pinned entries after them too (a victim order is never skipped over).
+                retained = {id(item[0]) for item in kept}
+                kept.sort(key=lambda item: self._last_use(item[0]))
+                loose = [item for item in rest if not item[1] and id(item[0]) not in retained]
+                if not self._incoming_retained:
+                    start = self._evict(k, partial + loose)
+                    self._held_back |= start is None
+                    return start
+                pinned = [item for item in rest if item[1]]
+                return self._evict(k, chain(partial + loose, self._counted(kept), pinned))
         return self._evict(k, partial + rest)
+
+    def _counted(self, kept):
+        """``kept`` (retained victims) as ``_evict`` takes them, lazily: each counted in ``retain_evictions`` as it is
+        evicted (``_evict`` stops at the first that makes room)."""
+        for item in kept:
+            self.retain_evictions += 1
+            yield item
 
     def spill(self, points, principal) -> None:
         """Gemma's spill, its entry marked whole or partial (the class docstring)."""
@@ -375,16 +423,35 @@ class HostTier(_gemma_host.HostTier):
                       if k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top))
         self._whole = not above
         self._incoming = len(top) * self.owner.prefix_index.weight(top, host=True)   # the new entry's ``_value``
+        if self.retain > 0:
+            # What the new entry's ``_retained`` will read: its longest point is the longest servable one.
+            servable = [k[0] for k in points if self._servable(k)]
+            longest = max(servable, key=len) if servable else None
+            self._incoming_retained = (longest is not None and self._whole
+                                       and self._retains(longest, self._use_of(longest), self._now())
+                                       and self._superseder(principal, self.next_id, longest) is None)
         last = self.entries[-1] if self.entries else None
+        skipped = self.counters["spill_skipped"]
         try:
             super().spill(points, principal)
         finally:
             whole, self._whole = self._whole, True
+            held_back, self._held_back, self._incoming_retained = self._held_back, False, False
+        if held_back and self.counters["spill_skipped"] > skipped:
+            self.retain_skipped += 1
         # (by identity: a spill that evicted entries leaves their count unchanged, and its entry was left unmarked,
         # so a partial entry counted as whole)
         if self.entries and self.entries[-1] is not last:
-            self.entries[-1]["whole"] = whole
-            self.entries[-1]["above"] = (st, above)
+            entry = self.entries[-1]
+            entry["whole"] = whole
+            entry["above"] = (st, above)
+            if self.retain > 0:                      # the newest copy supersedes the older ones it holds
+                top = self._top(entry)
+                for x in self.entries:
+                    if x is not entry and not x.get("superseded") and self._holds(
+                            entry, top, x["principal"], x["hid"], self._top(x)):
+                        x["superseded"] = entry
+                entry["superseded"] = self._superseder_of(entry)
 
     def _partial(self, entry) -> bool:
         """Whether VRAM still holds the chain end of ``entry``: a partial spill whose longer VRAM points (by identity,
@@ -395,16 +462,87 @@ class HostTier(_gemma_host.HostTier):
         st, above = entry["above"]
         return any(k[1] is st and any(k[0] is ids for ids in above) for k in self.owner.kept)
 
+    # ---- idle retention (the class docstring)
+    def _now(self) -> float:
+        return self.owner.prefix_index.clock()
+
+    @staticmethod
+    def _top(entry):
+        return max((ids for ids, _meta in entry["points"]), key=len)
+
+    def _retains(self, top, last: float, now: float) -> bool:
+        """Whether a whole, live, unsuperseded entry with longest point ``top`` last used at ``last`` is retained."""
+        return self.retain > 0 and len(top) >= self.retain_tokens and now - last < self.retain
+
+    def _retained(self, entry, now: float, *, peek: bool = False) -> bool:
+        """Whether idle retention protects ``entry`` (``peek``: a reading on another thread, ``_last_use``)."""
+        return (self.retain > 0 and not entry["stale"] and not entry.get("superseded") and not self._partial(entry)
+                and self._retains(self._top(entry), self._last_use(entry, peek=peek), now))
+
+    @staticmethod
+    def _holds(entry, top, principal, hid, other) -> bool:
+        """Whether ``entry`` (its longest point ``top``) holds ``other``, the longest point of entry ``hid`` of
+        ``principal``, as a prefix of a longer point, or of an equal one spilled later (a higher ``hid``: ids are
+        allocated in spill order, and the persisted image keeps them). Never both ways, so of equal copies exactly the
+        newest is unsuperseded. A three-token filter before the full compare (array slices: a 1M-token chain compares
+        in a few milliseconds)."""
+        if principal != entry["principal"]:
+            return False
+        m, n = len(other), len(top)
+        if m > n or m == n and hid > entry["hid"] or not m:
+            return False
+        if other[0] != top[0] or other[m - 1] != top[m - 1] or other[m // 2] != top[m // 2]:
+            return False
+        return top[:m] == other
+
+    def _superseder(self, principal, hid, other, skip=None):
+        """An entry but ``skip`` that holds ``other`` (``_holds``), or None."""
+        return next((e for e in self.entries
+                     if e is not skip and self._holds(e, self._top(e), principal, hid, other)), None)
+
+    def _superseder_of(self, x):
+        """What ``x["superseded"]`` records: an entry holding ``x``'s longest point, or None."""
+        return self._superseder(x["principal"], x["hid"], self._top(x), x)
+
+    def _drop(self, entry) -> None:
+        super()._drop(entry)
+        if self.retain > 0:                          # what ``entry`` superseded may be its conversation's newest now
+            for x in self.entries:
+                if x.get("superseded") is entry:
+                    x["superseded"] = self._superseder_of(x)
+
     def record(self) -> dict:
         out = super().record()
         out["pinned_bytes_per_rank"] = self.arena.pinned
+        if self.retain > 0:
+            # Read on the /stats thread: a snapshot of the entry list, no index writes (``peek``); extents shared by
+            # retained chains count once.
+            now, seen, blocks = self._now(), set(), 0
+            held = [(x, self._last_use(x, peek=True)) for x in list(self.entries)
+                    if self._retained(x, now, peek=True)]
+            for x, _last in held:
+                blocks += x["blocks"]
+                extent = x["extent"]
+                while extent is not None and id(extent) not in seen:
+                    seen.add(id(extent))
+                    blocks += extent["blocks"]
+                    extent = extent["parent"]
+            out.update(retain_seconds=self.retain, retain_tokens=self.retain_tokens, retained=len(held),
+                       retained_bytes_per_rank=blocks * BLOCK_BYTES,
+                       retained_tokens=sum(len(self._top(x)) for x, _last in held),
+                       retain_evictions=self.retain_evictions, retain_skipped=self.retain_skipped,
+                       retained_oldest_idle_s=round(max((now - last for _x, last in held), default=0.0), 1))
         return out
 
     def load(self, meta) -> None:
-        """The base tier's restore; every restored entry is whole (nothing is in VRAM now)."""
+        """The base tier's restore; every restored entry is whole (nothing is in VRAM now). With idle retention, the
+        restored table's superseded copies are found anew (a function of the table alone: no load order decides)."""
         super().load(meta)
         for entry in self.entries:
             entry["whole"] = True
+        if self.retain > 0:
+            for entry in self.entries:
+                entry["superseded"] = self._superseder_of(entry)
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         return extent_bytes(self.owner.e.layout, first, rows)

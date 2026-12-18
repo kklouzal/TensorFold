@@ -522,17 +522,23 @@ class HostTier:
 
     # ------------------------------------------------------------------------------------------ persistence
     # (cuda.kv_persist): rank 0's table as plain data, and back
-    def _last_use(self, entry) -> float:
+    def _last_use(self, entry, *, peek: bool = False) -> float:
         """When the conversation of ``entry`` was last used (the index clock): its longest point's last use, not a
         shorter point's (a shared preamble is used by other conversations too) nor the time it was copied here (the
         shutdown spill copies every VRAM chain at once). An entry restored at startup and unused since keeps the last
         use its image recorded (``load``). -inf without a node (every kept point has one, ``prefixes.remember``, and
-        ``prefixes._tidy`` keeps host points' nodes): unknown, the oldest."""
-        index = self.owner.prefix_index
-        node = index.nodes.get(index.key(max((ids for ids, _meta in entry["points"]), key=len)))
-        last = -math.inf if node is None else node.last
+        ``prefixes._tidy`` keeps host points' nodes): unknown, the oldest. ``peek``: a reading on another thread
+        (/stats) hashes nothing and writes no key cache (``PrefixIndex.cached_key``; an uncached key reads as -inf)."""
+        last = self._use_of(max((ids for ids, _meta in entry["points"]), key=len), peek=peek)
         restored = entry.get("restored_use")
         return restored[1] if restored is not None and last <= restored[0] else last
+
+    def _use_of(self, ids, *, peek: bool = False) -> float:
+        """The index's last use of the point ``ids``, -inf without a node (``_last_use``)."""
+        index = self.owner.prefix_index
+        key = index.cached_key(ids) if peek else index.key(ids)
+        node = None if key is None else index.nodes.get(key)
+        return -math.inf if node is None else node.last
 
     def _export_order(self, entry) -> tuple:
         """``export``'s sort key, highest first: whole before partial; then by value, or (``export_recent_first``)

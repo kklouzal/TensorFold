@@ -256,6 +256,40 @@ chooses a victim (a pin becomes host-only after it was made). Expired pins drop 
 lookup of the pin set. Rank 0 decides; pins are never announced or persisted. The clock is injectable (`Pins.clock`). CPU tests:
 `tests/test_prefix_pins.py`. GPU effect (hit rate of returning sessions under churn, override counts) is unmeasured.
 
+## Idle retention of host-tier conversations (`--prefix-host-retain`)
+
+DeepSeek-V4.1 `--tp 8` with the host tier only; off by default (`--prefix-host-retain 0`), and off it changes no
+decision, order or `/stats` key. kered59's production (ow-ai-01, several concurrent 100K-1M-token agent sessions,
+2026-12-02/03; PR #86): an idle 540K-token conversation lost its only host copy after 12-15 idle minutes, twice
+(`prompt=539678 cached=0`, `prompt=548744 cached=0`), because a host entry's value (tokens x decayed recency) is
+outbid by busier chains' spills. kered59's production stack on ow-ai-01 (PR #86) runs retention; no measurement of
+its effect came with it, and none was made in this repository (the V100s here serve Gemma 4): CPU-tested only.
+
+An entry is retained (`HostTier._retained`) while all of these hold:
+
+- it is whole (its chain end is not still in VRAM) and not stale;
+- it is not superseded: no other entry of the same principal holds its longest point as a prefix of a longer point,
+  or of an equal one spilled later (a higher entry id; ids are allocated in spill order and the image keeps them), so
+  of a conversation's copies exactly the newest whole one is retained, also after a restart (the restored table's
+  copies are compared anew; no load order decides); when the copy that superseded an entry is evicted, the entry is
+  compared again;
+- its longest point has at least `--prefix-host-retain-tokens` tokens (default 25000: shorter conversations
+  re-prefill in seconds);
+- its conversation was used within the last `--prefix-host-retain` seconds: the prefix index's last use of the
+  entry's longest point, the same recency the host values and the bounded image's order read. A conversation that
+  keeps resuming from VRAM through the point refreshes it (`PrefixIndex.hit`); a copy spilled long after its last use
+  is idle from that use, not from the spill. The image records it (`last_use_ms`), so a restart keeps each
+  conversation's idle time; images without it count as used at the restore.
+
+A spill's victims are, in order: partial entries; unretained unpinned entries by value; retained entries, least
+recently used first (`retain_evictions`); pinned entries. Only a spill that would itself be retained (whole, long
+enough, recently used, held by no other entry) reaches past the unretained entries; any other spill stops before the
+retained ones (and so before the pinned ones after them) and is skipped when that leaves no room (`retain_skipped`).
+Rank 0 decides with its index clock; nothing is announced, and nothing new is persisted. The bounded image's order
+(`--kv-persist-max-bytes`) is unchanged: retained conversations are used within the window, so they already rank
+among the most recently used; only shorter recent conversations and superseded copies (whose rows the newest copy
+mostly shares) can rank with them. CPU tests: `tests/test_ds41_host_retain.py`.
+
 ## Instrumentation (`/stats` `prefix_cache`)
 
 | Field | Meaning |
@@ -268,6 +302,10 @@ lookup of the pin set. Rank 0 decides; pins are never announced or persisted. Th
 | `evicted_extended_by_age`, `evicted_extended_max_age_s` | Those extensions by the eviction's age at the admission: `le_1m`, `le_10m`, `le_1h`, `gt_1h` (counts), and the largest age in seconds |
 | `index_collisions` | Hash-matched candidates whose tokens differed (skipped) |
 | `session_pins`, `pin_expired`, `pin_overrides`, `pinned_slots`, `pinned_bytes` | Session pins made or refreshed, expired, evictions forced onto a pinned victim, slots pinned now and their chains' ledger bytes |
+| `host.retain_seconds`, `host.retain_tokens` | With `--prefix-host-retain` above 0 only: the window and the shortest retained conversation |
+| `host.retained`, `host.retained_tokens`, `host.retained_bytes_per_rank` | Entries retained now, their longest points' tokens and their bytes per rank (snapshot blocks plus referenced row extents, each shared extent once; every rank holds the same) |
+| `host.retained_oldest_idle_s` | Seconds since the least recently used retained conversation was used |
+| `host.retain_evictions`, `host.retain_skipped` | Retained entries evicted by a spill that would itself be retained; spills skipped because retained entries were spared |
 
 ## Exactness invariants
 

@@ -89,7 +89,9 @@ with thinking off, new user turns extend the previous prompt
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`, below which DeepSeek-V4.1 keeps the most recently used conversations and Gemma 4
-the most valuable; [flags](docs/fork-reference.md#configuration)). Gemma 4's restart ran on the V100s
+the most valuable; [flags](docs/fork-reference.md#configuration)). DeepSeek-V4.1 can also keep idle long
+conversations in its host tier for a window (`--prefix-host-retain SECONDS`, off by default; from kered59's
+production, CPU-tested here, not measured on the V100s). Gemma 4's restart ran on the V100s
 (2026-12-09, image of d1f4d294: 4 conversations, replies identical to a no-restart reference, 402 MiB/rank restored
 in 1.6 s). Flash Next's first V100 restart discarded every image (a per-startup identity nonce, fixed since); its
 restart and timings are not validated yet.
