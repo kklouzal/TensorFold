@@ -26,7 +26,8 @@ from tensorfold.server.messages import validate_modalities
 from tensorfold.server.probabilities import TokenBytes, probability_options
 from tensorfold.server.request_ids import new_request_id
 from tensorfold.server.request_options import (
-    PENALTY_FIELDS, drop_penalties, fixed_thinking, heard_effort, parse_numbers, thinking_fields, thinking_budget,
+    PENALTY_FIELDS, drop_penalties, effort_aliases, fixed_thinking, heard_effort, parse_numbers, thinking_fields,
+    thinking_budget,
 )
 from tensorfold.server.request_limits import RequestLimit, optional_limit
 from tensorfold.server.segments import SegmentEncoder, UnsupportedSegmentOpener
@@ -1380,7 +1381,8 @@ class App:
             from tensorfold.server.http import requested_model
 
             route = self.template.selected(tools=tools)
-            capabilities = {**self._tokenizer_capabilities, "reasoning_efforts": sorted(route.efforts)}
+            capabilities = {**self._tokenizer_capabilities, "reasoning_efforts": sorted(route.efforts),
+                            "reasoning_effort_aliases": effort_aliases(route.efforts)}
             if self.reasoning_effort is not None:
                 effort = heard_effort(None, self.reasoning_effort, route.efforts)
                 if effort in route.efforts:

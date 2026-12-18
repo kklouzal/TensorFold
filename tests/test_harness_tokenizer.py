@@ -302,6 +302,8 @@ def test_metadata_identifies_the_active_template_and_canonical_efforts(bridge, t
         "structured_output": importlib.util.find_spec("xgrammar") is not None,
         "vision": False, "video": False,
         "reasoning_efforts": ["low", "medium", "xhigh"],
+        # the other canonical efforts render as these named levels (nearest, ties upward)
+        "reasoning_effort_aliases": {"max": "xhigh", "high": "xhigh", "minimal": "low"},
         "default_reasoning_effort": "xhigh",            # the template's nearest named level, ties upward
         "thinking_control": {"keyword": "enable_thinking", "on_value": True, "off_value": False, "top_level": False},
         "default_thinking": False,
@@ -339,6 +341,21 @@ def test_metadata_identifies_the_active_template_and_canonical_efforts(bridge, t
 def test_default_effort_is_omitted_when_unset_or_not_named_by_the_template(bridge, tmp_path, template, effort, efforts):
     capabilities, _, _ = bridge.capability_metadata(served_app(tmp_path, template, reasoning_effort=effort))
     assert capabilities["reasoning_efforts"] == efforts
+
+
+@pytest.mark.parametrize("levels, aliases", [
+    ((), {}),                                                           # names none: every effort renders as sent
+    (("low",), {"max": "low", "high": "low", "medium": "low", "minimal": "low"}),  # xhigh stays xhigh: no alias
+    (("low", "high", "max"), {"medium": "high", "minimal": "low"}),     # GLM-5.3: xhigh renders unnamed
+])
+def test_effort_aliases_are_what_coercion_renders(bridge, tmp_path, levels, aliases):
+    from tensorfold.server.request_options import coerce_effort
+
+    template = TEMPLATE + "".join(f"{{% if reasoning_effort == '{level}' %}} {level}{{% endif %}}" for level in levels)
+    capabilities, _, _ = bridge.capability_metadata(served_app(tmp_path, template))
+    assert capabilities["reasoning_efforts"] == sorted(levels)
+    assert capabilities["reasoning_effort_aliases"] == aliases
+    assert all(coerce_effort(effort, frozenset(levels)) == level for effort, level in aliases.items())
     assert "default_reasoning_effort" not in capabilities
 
 

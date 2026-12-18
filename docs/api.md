@@ -64,6 +64,12 @@ route. The encoder still drops older reasoning for plain thinking requests
 and keeps it for requests that advertise tools. The fingerprint identifies
 the captured renderer source.
 
+`reasoning_efforts` lists the efforts the active renderer names. `reasoning_effort_aliases` maps
+each other canonical effort a request may send to the named level it renders as (the nearest,
+ties going higher: Qwen3.8's `high` and `max` render as `xhigh`, `minimal` as `low`), so clients
+can offer only named levels and still accept older spellings. An effort that reaches the renderer
+unnamed (such as `xhigh` for a template that names `low`, `high` and `max`) has no alias.
+
 Late system-message discovery checks distinct prior-user, assistant, late-system
 and following-user markers in rendered order. A template that hoists system text
 into an opening header, drops/duplicates a marker or explicitly rejects the

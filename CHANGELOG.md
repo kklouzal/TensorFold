@@ -21,6 +21,9 @@ GitHub has the full notes and the measurements behind them.
   2 thinking modes): a `$ref` argument that the old template made the model send as a string is now an object; prefix
   breaks within a turn 2 -> 0, with thinking off at new user messages 4 -> 0; all other task checks and long-history
   answers unchanged.
+- **`/v1/tokenize` capabilities advertise `reasoning_effort_aliases`:** each canonical effort the renderer does not
+  name, with the named level it renders as (Qwen3.8: `high`/`max` -> `xhigh`, `minimal` -> `low`), on both the CUDA
+  server and the GB10 Harness bridge. Harness no longer keeps its own per-template alias table.
 - **Chat templates render faster.** Every template literal used to be rebuilt as a trusted origin string on each
   evaluation; each is now built once per compiled template. Gemma 4's -20261208-t4 template renders 25 agent tools in
   6.7 ms instead of 9.4 ms (a 62-message tool session: 15.0 instead of 20.0 ms); all templates benefit.
