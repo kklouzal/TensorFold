@@ -401,8 +401,10 @@ def read_mmproj(path: str | Path, rank: int = 0, world: int = 1) -> dict[str, An
 
 
 def read_bias_vl(path: str | Path) -> tuple[np.ndarray, str]:
-    """exp_probs_b_vl.f32 (40 x 384 little-endian F32) -> (table, sha256). The backbone GGUF of this lane carries
-    no ``blk.N.exp_probs_b_vl.bias`` (checked 2026-11-21 on ds41-uncensored-gsq-rco), so the file is required.
+    """exp_probs_b_vl.f32 (40 x 384 little-endian F32) -> (table, sha256). The ISTA-layout backbone carries no
+    ``blk.N.exp_probs_b_vl.bias`` (checked 2026-11-21 on ds41-uncensored-gsq-rco), so the file is required. Upstream
+    llama.cpp layout backbones carry ``blk.N.exp_probs_b_vl`` (not read): in the AtomicChat 1214 IQ2_XXS build
+    (e16033bb) all 40 rows equal BIAS_VL_SHA256's table (checked 2026-12-18), so the same file serves it.
     The caller logs whether the digest equals BIAS_VL_SHA256 (the upstream checkpoint's)."""
     raw = Path(path).read_bytes()
     if len(raw) != BIAS_LAYERS * BIAS_EXPERTS * 4:

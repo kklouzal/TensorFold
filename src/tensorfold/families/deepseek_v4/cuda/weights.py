@@ -10,6 +10,15 @@ Names follow the ISTA-branch GGUF layout the 1Cat adapter (gguf_adapters/deepsee
 was qualified on; the uncensored AtomicChat backbone uses it unchanged. The Engram table is the llama.cpp file
 (one ``per_layer_token_embd.weight``), split by the backbone's per-layer bucket sums (the friend's patch 221).
 
+The upstream llama.cpp ``deepseek41`` layout (ggml-org/llama.cpp#31086, merged as 74bca395) is read too, as the
+AtomicChat Flash 1214 GSQ-RCO builds ship it: the Engram table is a tensor of the backbone, the hash constants are
+metadata (``deepseek41.ple.*``, ``deepseek41.engram.token_map``), ``engram_wkv`` is ``engram_kv``,
+``engram_q``/``engram_k`` are folded into the F32 ``engram_gate`` = q * k (exact), and ``attn_output_a`` is 2-D (the
+same row bytes: rows are the product of the leading dimensions). ``Shards.upstream`` tells them apart; the ISTA path
+is unchanged. Only one consistent shard set is read (``GGUFCheckpoint`` refuses shards that repeat a non-split
+metadata key with another value, such as a separately converted Engram shard's ``general.name``), and only an IQ4_NL
+table (the 1214 ``Engram-Q2_K``/``Engram-Q3_K`` builds are refused).
+
 Projections are decoded once to FP16 on the GPU (the upstream "original dense storage" restore that its prefill
 GEMMs use). Routed experts keep their original IQ1_M/IQ2_XXS/IQ2_XS bytes.
 Each down row retains the complete 256-column blocks covering its assigned slice and its in-block offset.
@@ -36,6 +45,38 @@ WORLD = TP
 EXPERT_TYPES = (16, 17, 29)              # IQ2_XXS, IQ2_XS, IQ1_M
 IQ4_NL = 20
 ENGRAM_TABLE = "per_layer_token_embd.weight"
+ENGRAM_CONSTANTS = ("engram_token_map.weight", "engram_primes.weight", "engram_offsets.weight",
+                    "engram_multipliers.weight")
+
+
+def upstream_engram_constants(metadata) -> dict:
+    """The ISTA layout's four Engram constant tensors (NumPy, torch-order shapes) from upstream llama.cpp metadata:
+    ``ple.head_vocab_sizes`` are the per-head bucket counts (engram_primes, layer-major), ``ple.head_offsets`` their
+    absolute row offsets into the one table (engram_offsets holds the per-layer local ones), ``ple.layer_multipliers``
+    the hash multipliers and ``engram.token_map`` the compressed-vocabulary map (the inverse of ISTA's
+    convert_ds41_upstream.py convert_metadata)."""
+    A = "deepseek41."
+    get = lambda k: metadata.get(A + k)
+    layers, ngram, heads = get("ple.layers"), get("ple.ngram_size"), get("ple.heads_per_ngram")
+    sizes, offsets = get("ple.head_vocab_sizes"), get("ple.head_offsets")
+    multipliers, token_map = get("ple.layer_multipliers"), get("engram.token_map")
+    if any(v is None for v in (layers, ngram, heads, sizes, offsets, multipliers, token_map)):
+        raise ValueError("upstream DeepSeek-V4.1 GGUF lacks the deepseek41.ple.* / engram.token_map Engram metadata")
+    n, cols = len(layers), (int(ngram) - 1) * int(heads)
+    primes = np.asarray(sizes, dtype=np.int64)
+    absolute = np.asarray(offsets, dtype=np.int64)
+    mult = np.asarray(multipliers, dtype=np.int64)
+    if primes.size != n * cols or absolute.size != n * cols or mult.size != n * int(ngram):
+        raise ValueError(f"Engram metadata does not match {n} layers x {cols} heads")
+    if (absolute != np.concatenate(([0], np.cumsum(primes)[:-1]))).any():
+        raise ValueError("Engram head offsets are not the running sums of the head vocabulary sizes")
+    if (mult <= 0).any() or not (mult % 2).all():
+        raise ValueError("Engram multipliers must be odd and positive")
+    primes, absolute = primes.reshape(n, cols), absolute.reshape(n, cols)
+    return {"engram_token_map.weight": np.asarray(token_map, dtype=np.int32),
+            "engram_primes.weight": primes,
+            "engram_offsets.weight": absolute - absolute[:, :1],
+            "engram_multipliers.weight": mult.reshape(n, int(ngram))}
 
 
 def checked_etp(degree: int | None) -> int:
@@ -197,6 +238,21 @@ class Shards:
         opener = self._open_inventory if self._files is not None else None
         self.ck = GGUFCheckpoint.open(entry, opener=opener)
         self.tensors = dict(self.ck.tensors)
+        self.constants = {}
+        self.upstream = ENGRAM_TABLE in self.tensors and "deepseek41.ple.layers" in self.ck.metadata
+        if self.upstream:
+            # upstream llama.cpp layout: the table is the backbone's own tensor; ``engram`` (config engram_file) must
+            # then name a shard of this backbone
+            if Path(engram).resolve(strict=True) not in {Path(q).resolve(strict=True) for q in self.ck.paths}:
+                raise ValueError("this backbone carries the Engram table; config engram_file must name one of its "
+                                 "own shards")
+            if any(name in self.tensors for name in ENGRAM_CONSTANTS):
+                raise ValueError("upstream DeepSeek-V4.1 GGUF with ISTA Engram constant tensors")
+            self.engram = self.tensors.pop(ENGRAM_TABLE)
+            self.constants = upstream_engram_constants(self.ck.metadata)
+            if self.engram.ggml_type != IQ4_NL or self.engram.shape[-1] != 256:
+                raise ValueError("the Engram table must be IQ4_NL rows of 256 values")
+            return
         if ENGRAM_TABLE in self.tensors:
             raise ValueError("this backbone carries the Engram table as a shard; pass the backbone only")
         # the llama.cpp file is shard 6 of ISTA's 6-shard set (its split metadata counts that set's tensors), read
@@ -266,8 +322,9 @@ class Shards:
         inventory order: the checkpoint's file identity (expert placement/balance state and the persisted KV image's
         ``checkpoint``). Bound files are stamped through their parsed descriptors; unbound ones by path."""
         if self._files is None:
+            extra = () if self.upstream else (self.engram.path,)
             return tuple((str(path.resolve(strict=True)), *self._stamp(os.stat(path)))
-                         for path in (*self.ck.paths, self.engram.path))
+                         for path in (*self.ck.paths, *extra))
         self.verify_placement_files()
         return tuple((resolved, *stamp) for _, resolved, stamp in self._files.values())
 
@@ -281,6 +338,17 @@ class Shards:
                     found = np.memmap(stream, dtype=np.uint8, mode="r")
             self._maps[path] = found
         return found
+
+    def constant(self, name: str) -> np.ndarray:
+        """An Engram constant (ISTA: a backbone tensor; upstream: derived from metadata) as a NumPy array; the ISTA
+        one is a view of the map, so callers copy what they keep."""
+        if name in self.constants:
+            return self.constants[name]
+        t, data = self.raw(name)
+        kind = {26: np.int32, 27: np.int64}.get(t.ggml_type)
+        if kind is None:
+            raise ValueError(f"{name}: expected an integer tensor")
+        return np.frombuffer(data, dtype=kind).reshape(t.shape)
 
     def raw(self, name: str) -> tuple[PackedTensor, np.ndarray]:
         t = self.tensors[name]
@@ -354,12 +422,8 @@ class Loader:
             _check_finite(name, value)
         return value.to(dtype).contiguous()
 
-    def integers(self, name, dtype):
-        t, data = self.s.raw(name)
-        kind = {26: np.int32, 27: np.int64}.get(t.ggml_type)
-        if kind is None:
-            raise ValueError(f"{name}: expected an integer tensor")
-        return self.torch.from_numpy(np.frombuffer(data, dtype=kind).copy()).reshape(t.shape).to(self.device)
+    def integers(self, name):
+        return self.torch.from_numpy(self.s.constant(name).copy()).to(self.device)
 
     def dense(self, name, rows=None, cols=None, dtype=None):
         """FP16 (or ``dtype``) [rows, cols] of a 2-D projection; ``rows``/``cols`` select a (start, count) slice."""
@@ -625,7 +689,9 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
         ly.wq_b = group(L.column_planes(p + "attn_q_b.weight"))
         groups = g.o_groups // TP
         t = shards.tensors[p + "attn_output_a.weight"]
-        if t.shape != (g.o_groups, g.o_lora, g.heads * g.head_dim // g.o_groups):
+        width = g.heads * g.head_dim // g.o_groups
+        if t.shape != (g.o_groups, g.o_lora, width) and not (
+                shards.upstream and t.shape == (g.o_groups * g.o_lora, width)):  # upstream: the same bytes in 2-D
             raise ValueError(f"{p}attn_output_a: unexpected shape {t.shape}")
         if groups != 1:
             raise ValueError("TP8 holds exactly one output group per rank")
@@ -675,9 +741,16 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
             for part in ("fn", "base", "scale"):
                 ly.hc[f"{branch}_{part}"] = L.floating(p + f"hc_{branch}_{part}.weight", f32)
         if i in g.engram_layers:
-            ly.engram_wkv = group(L.column_planes(p + "engram_wkv.weight"))
-            ly.engram_q = L.floating(p + "engram_q.weight", f32)
-            ly.engram_k = L.floating(p + "engram_k.weight", f32)
+            if shards.upstream:
+                # engram_gate = q * k in F32 (exact product of the BF16 pair); the gate kernel multiplies q by k in
+                # FP32 again, and gate * 1.0 is the same value
+                ly.engram_wkv = group(L.column_planes(p + "engram_kv.weight"))
+                ly.engram_q = L.floating(p + "engram_gate.weight", f32)
+                ly.engram_k = torch.ones_like(ly.engram_q)
+            else:
+                ly.engram_wkv = group(L.column_planes(p + "engram_wkv.weight"))
+                ly.engram_q = L.floating(p + "engram_q.weight", f32)
+                ly.engram_k = L.floating(p + "engram_k.weight", f32)
         out.append(ly)
         torch.cuda.empty_cache()
     vocab = g.vocab // TP
@@ -687,10 +760,10 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
                    expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
                    embed_first=L.t * vocab, head=head, dense_scratch=scratch,
                    norm=L.floating("output_norm.weight", f32),
-                   engram_token_map=L.integers("engram_token_map.weight", torch.int32),
-                   engram_primes=L.integers("engram_primes.weight", torch.int64),
-                   engram_offsets=L.integers("engram_offsets.weight", torch.int64),
-                   engram_multipliers=L.integers("engram_multipliers.weight", torch.int64))
+                   engram_token_map=L.integers("engram_token_map.weight"),
+                   engram_primes=L.integers("engram_primes.weight"),
+                   engram_offsets=L.integers("engram_offsets.weight"),
+                   engram_multipliers=L.integers("engram_multipliers.weight"))
 
 
 def _embedding_shard(shards: Shards, first: int, count: int, device):
@@ -704,8 +777,7 @@ def _embedding_shard(shards: Shards, first: int, count: int, device):
 
 def engram_split(shards: Shards, geometry: Geometry) -> tuple[int, int]:
     """Rows of the two per-layer tables in the concatenated llama.cpp file (the backbone's bucket sums)."""
-    t, data = shards.raw("engram_primes.weight")
-    primes = np.frombuffer(data, dtype=np.int64).reshape(t.shape)
+    primes = shards.constant("engram_primes.weight")
     rows = tuple(int(x) for x in primes.sum(axis=1))
     if geometry.engram_rows and rows != tuple(geometry.engram_rows):
         raise ValueError(f"Engram buckets {rows} differ from config engram_num_embeddings {geometry.engram_rows}")
