@@ -1,12 +1,22 @@
 """DeepSeek-V4.1 upstream llama.cpp ``deepseek41`` GGUF layout (Flash 1214 GSQ-RCO builds) read as the ISTA layout:
 the same Engram constants, table rows, split and gate, from synthetic fixtures of both layouts."""
 
+import os
+
 import numpy as np
 import pytest
 import torch
 from gguf_fixture import write
-
-from tensorfold.families.deepseek_v4.cuda.weights import ENGRAM_TABLE, IQ4_NL, Geometry, Loader, Shards, engram_split
+from tensorfold.families.deepseek_v4.cuda.weights import (
+    ENGRAM_TABLE,
+    IQ4_NL,
+    Geometry,
+    Loader,
+    Shards,
+    engram_split,
+    upstream_engram_constants,
+)
+from tensorfold.gguf_file import GGUFCheckpoint
 
 H, COLS, VOCAB = 64, 24, 50
 RNG = np.random.default_rng(7)
@@ -49,7 +59,7 @@ def ista(tmp_path):
     return backbone, engram
 
 
-def upstream(tmp_path, name="up"):
+def upstream(tmp_path, name="up", table_type=IQ4_NL):
     flat = PRIMES.reshape(-1)
     meta = {"general.architecture": "deepseek41", "deepseek41.ple.layers": [1, 14], "deepseek41.ple.ngram_size": 4,
             "deepseek41.ple.heads_per_ngram": 8, "deepseek41.ple.head_vocab_sizes": [int(v) for v in flat],
@@ -57,13 +67,14 @@ def upstream(tmp_path, name="up"):
             "deepseek41.ple.layer_multipliers": [int(v) for v in MULT.reshape(-1)],
             "deepseek41.engram.token_map": [int(v) for v in TOKEN_MAP]}
     gate = widen(Q) * widen(K)
-    # as the 1214 builds ship: the first shard holds the metadata only
+    # as the 1214 builds ship: the first shard holds the metadata and no tensors, the others split keys only
     head, first, second = (tmp_path / f"{name}-0000{i}-of-00003.gguf" for i in (1, 2, 3))
     split = {"split.count": 3, "split.tensors.count": 3}
     write(head, [], {**meta, **split, "split.no": 0})
     write(first, [("blk.1.engram_gate.weight", (4, H), 0, u8(gate)),
-                  ("blk.1.engram_kv.weight", (32, H), 0, u8(WKV))], {**meta, **split, "split.no": 1})
-    write(second, [(ENGRAM_TABLE, (sum(ROWS), 256), IQ4_NL, TABLE)], {**meta, **split, "split.no": 2})
+                  ("blk.1.engram_kv.weight", (32, H), 0, u8(WKV))], {**split, "split.no": 1})
+    # Q4_K rows have IQ4_NL's 144 bytes per 256 values: the same bytes, refused by type
+    write(second, [(ENGRAM_TABLE, (sum(ROWS), 256), table_type, TABLE)], {**split, "split.no": 2})
     return head, second
 
 
@@ -77,8 +88,8 @@ def test_upstream_constants_table_and_split_match_ista(tmp_path):
         la, lb = (Loader(s, 0, "cpu", None) for s in (a, b))
         for name, dtype in (("engram_token_map.weight", torch.int32), ("engram_primes.weight", torch.int64),
                             ("engram_offsets.weight", torch.int64), ("engram_multipliers.weight", torch.int64)):
-            x, y = la.integers(name, dtype), lb.integers(name, dtype)
-            assert x.dtype == y.dtype and x.shape == y.shape and torch.equal(x, y), name
+            x, y = la.integers(name), lb.integers(name)
+            assert x.dtype == y.dtype == dtype and x.shape == y.shape and torch.equal(x, y), name
         assert engram_split(a, geometry) == engram_split(b, geometry) == ROWS
         ta, tb = a.engram, b.engram
         assert (ta.rows, ta.row_bytes, ta.ggml_type) == (tb.rows, tb.row_bytes, tb.ggml_type)
@@ -104,7 +115,6 @@ def test_upstream_bound_identity_and_engram_file_rules(tmp_path):
     try:
         assert bound.placement_files() == unbound.placement_files()
         fd = bound.duplicate_file(bound.engram.path)       # the Engram mapping's descriptor (startup.map_engram)
-        import os
         try:
             assert os.pread(fd, 144, bound.engram.offset) == TABLE[:144].tobytes()
         finally:
@@ -115,13 +125,13 @@ def test_upstream_bound_identity_and_engram_file_rules(tmp_path):
     _, engram = ista(tmp_path)
     with pytest.raises(ValueError, match="engram_file must name one of its own shards"):
         Shards(first, engram)
+    other, _ = upstream(tmp_path, "q4k", table_type=12)
+    with pytest.raises(ValueError, match="must be IQ4_NL"):
+        Shards(other, other)
 
 
 def test_upstream_metadata_is_checked(tmp_path):
-    from tensorfold.families.deepseek_v4.cuda.weights import upstream_engram_constants
-
     first, _ = upstream(tmp_path)
-    from tensorfold.gguf_file import GGUFCheckpoint
     meta = dict(GGUFCheckpoint.open(first).metadata)
     good = upstream_engram_constants(meta)
     assert good["engram_offsets.weight"][:, 0].tolist() == [0, 0]

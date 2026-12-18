@@ -15,9 +15,9 @@ AtomicChat Flash 1214 GSQ-RCO builds ship it: the Engram table is a tensor of th
 metadata (``deepseek41.ple.*``, ``deepseek41.engram.token_map``), ``engram_wkv`` is ``engram_kv``,
 ``engram_q``/``engram_k`` are folded into the F32 ``engram_gate`` = q * k (exact), and ``attn_output_a`` is 2-D (the
 same row bytes: rows are the product of the leading dimensions). ``Shards.upstream`` tells them apart; the ISTA path
-is unchanged. Only one consistent shard set is read (``GGUFCheckpoint`` refuses shards that disagree about any
-non-split metadata, such as a separately converted Engram shard's ``general.name``), and only an IQ4_NL table (the
-1214 ``Engram-Q2_K``/``Engram-Q3_K`` builds are refused).
+is unchanged. Only one consistent shard set is read (``GGUFCheckpoint`` refuses shards that repeat a non-split
+metadata key with another value, such as a separately converted Engram shard's ``general.name``), and only an IQ4_NL
+table (the 1214 ``Engram-Q2_K``/``Engram-Q3_K`` builds are refused).
 
 Projections are decoded once to FP16 on the GPU (the upstream "original dense storage" restore that its prefill
 GEMMs use). Routed experts keep their original IQ1_M/IQ2_XXS/IQ2_XS bytes.
@@ -242,9 +242,8 @@ class Shards:
         self.upstream = ENGRAM_TABLE in self.tensors and "deepseek41.ple.layers" in self.ck.metadata
         if self.upstream:
             # upstream llama.cpp layout: the table is the backbone's own tensor; ``engram`` (config engram_file) must
-            # then name a shard of this backbone, or be None
-            if engram is not None and Path(engram).resolve(strict=True) not in {
-                    Path(q).resolve(strict=True) for q in self.ck.paths}:
+            # then name a shard of this backbone
+            if Path(engram).resolve(strict=True) not in {Path(q).resolve(strict=True) for q in self.ck.paths}:
                 raise ValueError("this backbone carries the Engram table; config engram_file must name one of its "
                                  "own shards")
             if any(name in self.tensors for name in ENGRAM_CONSTANTS):
@@ -341,7 +340,8 @@ class Shards:
         return found
 
     def constant(self, name: str) -> np.ndarray:
-        """An Engram constant (ISTA: a backbone tensor; upstream: derived from metadata) as a NumPy array."""
+        """An Engram constant (ISTA: a backbone tensor; upstream: derived from metadata) as a NumPy array; the ISTA
+        one is a view of the map, so callers copy what they keep."""
         if name in self.constants:
             return self.constants[name]
         t, data = self.raw(name)
@@ -422,18 +422,8 @@ class Loader:
             _check_finite(name, value)
         return value.to(dtype).contiguous()
 
-    def integers(self, name, dtype):
-        if name in self.s.constants:
-            value = self.s.constants[name]
-            want = {self.torch.int32: np.int32, self.torch.int64: np.int64}[dtype]
-            if value.dtype != want:
-                raise ValueError(f"{name}: expected {np.dtype(want).name}")
-            return self.torch.from_numpy(value.copy()).to(self.device)
-        t, data = self.s.raw(name)
-        kind = {26: np.int32, 27: np.int64}.get(t.ggml_type)
-        if kind is None:
-            raise ValueError(f"{name}: expected an integer tensor")
-        return self.torch.from_numpy(np.frombuffer(data, dtype=kind).copy()).reshape(t.shape).to(self.device)
+    def integers(self, name):
+        return self.torch.from_numpy(self.s.constant(name).copy()).to(self.device)
 
     def dense(self, name, rows=None, cols=None, dtype=None):
         """FP16 (or ``dtype``) [rows, cols] of a 2-D projection; ``rows``/``cols`` select a (start, count) slice."""
@@ -770,10 +760,10 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
                    expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
                    embed_first=L.t * vocab, head=head, dense_scratch=scratch,
                    norm=L.floating("output_norm.weight", f32),
-                   engram_token_map=L.integers("engram_token_map.weight", torch.int32),
-                   engram_primes=L.integers("engram_primes.weight", torch.int64),
-                   engram_offsets=L.integers("engram_offsets.weight", torch.int64),
-                   engram_multipliers=L.integers("engram_multipliers.weight", torch.int64))
+                   engram_token_map=L.integers("engram_token_map.weight"),
+                   engram_primes=L.integers("engram_primes.weight"),
+                   engram_offsets=L.integers("engram_offsets.weight"),
+                   engram_multipliers=L.integers("engram_multipliers.weight"))
 
 
 def _embedding_shard(shards: Shards, first: int, count: int, device):

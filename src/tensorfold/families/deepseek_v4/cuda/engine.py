@@ -430,7 +430,8 @@ class DS41Engine:
         engram_file = raw.get("engram_file")
         if not entry or not engram_file:
             raise ValueError("the DeepSeek-V4.1 model directory's config.json must name gguf_file (the backbone's "
-                             "first shard) and engram_file (the llama.cpp Engram GGUF)")
+                             "first shard) and engram_file (the llama.cpp Engram GGUF, or one of the backbone's own "
+                             "shards when it carries the Engram table)")
         resolve = lambda p: Path(p) if Path(p).is_absolute() else model_dir / p
         bind_files = startup is not None
         shards = W.Shards(resolve(entry), resolve(engram_file), bind_files=bind_files)
