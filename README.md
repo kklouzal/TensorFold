@@ -65,7 +65,8 @@ NUMA balancing has no work to do. The effect on serving latency was not measured
 The [recipe index](docs/recipes/README.md) lists checkpoint examples, drafting
 support, and device limits for DeepSeek, Gemma, Qwen, Nemotron, GLM, and the
 other supported families. CUDA loaders read compatible MLX-affine checkpoint
-files. The [compatibility table](docs/fork-reference.md#supported-models-and-formats)
+files. DeepSeek-V4.1-Flash GGUF loads in the ISTA layout (1017) or the upstream
+llama.cpp `deepseek41` layout (Flash 1214 builds). The [compatibility table](docs/fork-reference.md#supported-models-and-formats)
 records the tested scope of specific combinations.
 
 For service tuning, see [configuration and flags](docs/fork-reference.md#configuration),
