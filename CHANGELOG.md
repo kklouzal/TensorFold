@@ -9,8 +9,9 @@ GitHub has the full notes and the measurements behind them.
   Tool declarations now spell out what Google's renderer wrote as an empty type: `$ref`/`$defs`, `allOf`,
   `anyOf`/`oneOf` (a null member becomes `nullable`), JSON type lists, `const`, enums of any type, `default`, `format`,
   `pattern`, numeric and length bounds, and free-form object values (no more fake property named
-  `additionalProperties`); a schema without a root type keeps balanced braces. Every schema Google's renderer wrote
-  correctly renders byte-identically (500 generated schemas). Model text renders as written (no trim), and the server's
+  `additionalProperties`); a schema without a root type keeps balanced braces. Over 500 generated schemas inside the
+  subset Google's renderer wrote correctly the declarations are byte-identical to its own; empty descriptions and
+  keys outside Gemini's subset (such as `title` inside `items`) are no longer written. Model text renders as written (no trim), and the server's
   non-streamed Gemma replies keep the text before their calls verbatim, as streaming already did, so an agent step's
   prompt repeats the previous reply exactly. With thinking off, every earlier model turn keeps the empty thought
   channel it was generated after, so a new user message extends the previous prompt instead of re-rendering the

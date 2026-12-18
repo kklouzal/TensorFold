@@ -76,6 +76,13 @@ For service tuning, see [configuration and flags](docs/fork-reference.md#configu
 Gemma 4 26B-A4B (CT NVFP4) on one GPU accepts `--kv-dtype rotorquant8-norm` or `rotorquant-iso64-norm4` for its
 full-attention KV (Q8 64%, Q4 33% of BF16's bytes; [Gemma recipe](docs/recipes/gemma-4.md#original-aeon-nvfp4-on-cuda));
 GB10 GPU tests pass (131, Triton 3.9.0); GB10 serves Q8 since 2026-12-10: startup estimate 27.5 GiB instead of 37.5 (with a one-session prefix cache), decode -2.5% short to +16% at 169K tokens, cold 169K prefill -27%; the teacher-forced quality gate against BF16 is pending.
+Gemma 4's recommended chat template for both lanes is
+[`gemma4-chat-template-tensorfold-20261218.jinja`](deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja)
+(`--chat-template`): tool declarations spell out JSON Schema (`$ref`, `anyOf`, type lists, enums of any type, bounds)
+where Google's renderer wrote empty types, and prompts re-render replies as the model wrote them, so agent steps and,
+with thinking off, new user turns extend the previous prompt
+([what it changes](docs/gemma4-cuda-validation.md#chat-template-tensorfold-20261218)). CPU-tested; live-checked on
+8x V100 with greedy agent scenarios; not yet run on GB10 or deployed.
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`; [flags](docs/fork-reference.md#configuration)). Gemma 4's restart ran on the V100s

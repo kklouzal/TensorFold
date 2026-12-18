@@ -341,8 +341,11 @@ Verification status: `tests/test_gemma4_chat_template.py` pins the shipped bytes
   of `anyOf`/`oneOf` or of a type list into `nullable:true` (one remaining member is the schema itself, several are
   `anyOf:[...]`), writes `const` as a one-value enum, infers a missing type from `properties`, `items` or a string
   enum, writes every key of Gemini's schema subset in alphabetical order (as Google's does), and omits an absent tool
-  description. For schemas Google's renderer wrote correctly the declarations are byte-identical (500 generated
-  schemas, `tests/test_gemma4_chat_template_tensorfold.py`).
+  description. Over 500 generated schemas inside the subset Google's renderer wrote correctly (types, descriptions,
+  string enums, `nullable`, `items`, nested objects, `required`) the declarations are byte-identical
+  (`tests/test_gemma4_chat_template_tensorfold.py`); empty descriptions (Google's wrote `description:""` for a tool
+  and inside `items`) and keys outside Gemini's subset (Google's wrote any key inside `items`, such as `title`) are
+  omitted.
 - T7, model text verbatim: Google's template trims a model message's text, so a reply that wrote `text\n` before its
   `<|tool_call>` re-rendered without the newline and the next agent step's prompt left the reply there. The CUDA server
   also returns a non-streamed Gemma reply's text before its calls verbatim now (`verbatim_prose`; streaming already
