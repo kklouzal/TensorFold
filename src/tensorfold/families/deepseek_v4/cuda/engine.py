@@ -248,7 +248,8 @@ class DS41Engine:
                  prefix_host_bytes: int | None = None,
                  prefix_value_halflife: float | None = None,
                  prefix_pin_ttl: float | None = None, prefix_pin_slots: int | None = None,
-                 prefix_pin_fraction: float | None = None, vision: bool = False, vision_urls: bool = False,
+                 prefix_pin_fraction: float | None = None, prefix_host_retain: float | None = None,
+                 prefix_host_retain_tokens: int | None = None, vision: bool = False, vision_urls: bool = False,
                  vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", expert_tensor_parallel_size: int | None = None,
                  expert_placement: Path | None = None, expert_balance_state: Path | None = None,
@@ -257,6 +258,7 @@ class DS41Engine:
                  kv_full_windows: str | None = None,
                  draft_root: Path | None = None, dspark_fixed_depth: int | None = None,
                  kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None,
+                 prefix_host_shared: bool = False,
                  **_options) -> None:
         from .. import ROTOR_KV_DTYPE, check_cuda_dspark_depth
 
@@ -264,6 +266,8 @@ class DS41Engine:
         self.prefix_value_halflife = checked_halflife(prefix_value_halflife)     # prefix retention (rank 0 decides)
         from tensorfold.families.qwen4_exp.cuda.prefix_pins import checked_pins
         self.prefix_pin = checked_pins(prefix_pin_ttl, prefix_pin_slots, prefix_pin_fraction)   # session pins
+        from tensorfold.families.gemma4.sm70.prefix_host import checked_retain
+        self.prefix_host_retain = checked_retain(prefix_host_retain, prefix_host_retain_tokens)  # (seconds, tokens)
         expert_balance_live = serve and not no_expert_balance
         if kv_full_windows is not None and (not serve or kv_full_windows != "auto" and (
                 type(kv_full_windows) is not int or kv_full_windows < 1)):
@@ -309,7 +313,7 @@ class DS41Engine:
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes, draft_depths=draft_depths,
-                       draft_bypass_width=draft_bypass_width)
+                       draft_bypass_width=draft_bypass_width, prefix_host_shared=bool(prefix_host_shared))
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -328,7 +332,8 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, draft_depths, draft_bypass_width, startup):
+                    kv_persist_dir, kv_persist_max_bytes, draft_depths, draft_bypass_width, startup,
+                    prefix_host_shared=False):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -622,8 +627,12 @@ class DS41Engine:
             self._barrier()
         # The host tier's capacity (Gemma 4 SM70 sizing, on by default); a serving engine pins all of it at startup,
         # after the KV pool and any persisted image's restore (the host-pin phase below).
+        # --prefix-host-shared: one copy of the tier mapped by every rank (prefix.HostArena.shared); the requested
+        # bytes are then that copy's size.
+        self.host_shared = bool(prefix_host_shared)
         slab = HostSlab(self.comm, tp, prefix_host_bytes,
-                        required_per_rank=2 << 30 if experiment else None)
+                        required_per_rank=2 << 30 if experiment else None,
+                        shared=(rank, self._gather_ints) if self.host_shared else None)
         # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
@@ -718,7 +727,7 @@ class DS41Engine:
         self.image_features = None          # every rank: the next F_IMAGE step's image rows [n, 5120] FP16
         self.units = self.target.units      # pause points of a prompt forward (attention, experts per layer)
         from .prefix import SlotState
-        self.prefix = SlotState(self.target)
+        self.prefix = SlotState(self.target, rank=rank, shared=self.host_shared)
         if funding is not None:
             pool = self.target.pool
             if (pool.cache.nbytes != pages * page_bytes
@@ -757,7 +766,8 @@ class DS41Engine:
             if not self.host_per_rank or not serve:
                 raise ValueError("--kv-persist-dir requires serving with the host prefix tier (--prefix-host-bytes)")
             limit = self.host_per_rank if kv_persist_max_bytes is None else min(kv_persist_max_bytes, self.host_per_rank)
-            self._kv_persist = self.prefix.persist = Persist(kv_persist_dir, self._kv_identity(), rank, tp, limit)
+            self._kv_persist = self.prefix.persist = Persist(kv_persist_dir, self._kv_identity(), rank, tp, limit,
+                                                             shared=self.host_shared)
             with clock.phase("kv-restore"):
                 self.kv_restored = restore(self._kv_persist, self.prefix, self._gather_ints)
         refused = False
@@ -773,7 +783,8 @@ class DS41Engine:
         if rank == 0:
             pinned = ("off" if self.host_slab is None else "not pinned: not serving" if not serve else
                       f"{len(self.host_slab.chunks)} chunks pinned at startup")
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier {self.host_per_rank >> 20} MiB/rank ({pinned})",
+            unit = "MiB, one copy shared by every rank" if self.host_shared else "MiB/rank"
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier {self.host_per_rank >> 20} {unit} ({pinned})",
                   flush=True)
             if refused:
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: WARNING: pinning a host prefix chunk failed on a rank; the "
@@ -2137,16 +2148,23 @@ class Decoder(PrefixOwner):
         """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
         keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
         anything else, so a session's next turn finds the reply's prefix. The prefix index then lets go of each
-        request's prompt list (``PrefixIndex.release``: it keeps the compact copy)."""
-        for s in done:
-            if getattr(s, "st", None) is not None and self._broken is None:
-                try:
-                    self.keep_reply(s)
-                    self.retire_slot(s)
-                except BaseException as error:
-                    self.broken = error
-                    raise
-            self.prefix_index.release(s.prompt)
+        request's prompt list (``PrefixIndex.release``: it keeps the compact copy). Slots not retired yet stay busy
+        (``retaining``): the room or the kept-point cap one reply end needs never evicts (releases and frees) another
+        finished stream's slot, which would then keep a reply end over detached pages (upstream fee961ee; production
+        2026-12-13: "a slot's history changed within one admission generation")."""
+        self.retaining = tuple(done)
+        try:
+            for s in done:
+                if getattr(s, "st", None) is not None and self._broken is None:
+                    try:
+                        self.keep_reply(s)
+                        self.retire_slot(s)
+                    except BaseException as error:
+                        self.broken = error
+                        raise
+                self.prefix_index.release(s.prompt)
+        finally:
+            self.retaining = ()
 
     def drop(self, error=None) -> list:
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""

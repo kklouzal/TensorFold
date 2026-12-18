@@ -771,14 +771,13 @@ def test_a_rank_write_failure_publishes_nothing(monkeypatch, tmp_path):
     assert not any(root.iterdir())
 
 
-def test_the_size_bound_keeps_whole_valuable_chains_first(monkeypatch, tmp_path):
+def test_the_size_bound_keeps_whole_recent_chains_first(monkeypatch, tmp_path):
     rig = _Rig(monkeypatch)
     for i in range(3):
         rig.spill(rig.chain(640, i, base=1000 * i))
     per = rig.tier.entries[0]["blocks"] + rig.tier.entries[0]["extent"]["blocks"]
     meta, runs, keep = rig.tier.export(per * 2 * MIB)
-    assert len(meta["entries"]) == 1 and meta["entries"][0]["hid"] == max(
-        rig.tier.entries, key=rig.tier._value)["hid"]
+    assert len(meta["entries"]) == 1 and meta["entries"][0]["hid"] == rig.tier.entries[-1]["hid"]
     assert sum(b for _, b in runs) == per and len(keep) == 2
 
 
@@ -900,3 +899,72 @@ def test_arena_chunks_pinned_in_inference_mode_accept_later_copies():
             chunk = torch.empty(4096, dtype=torch.uint8)
     assert not chunk.is_inference()
     chunk[:16].copy_(torch.arange(16, dtype=torch.uint8))
+
+
+def _clocked(rig, monkeypatch, start=1000.0):
+    now = [start]
+    rig.owner.prefix_index.clock = lambda: now[0]
+    return now
+
+
+def test_the_size_bound_keeps_the_most_recently_used_conversations(monkeypatch):
+    """Both chains are still in VRAM at shutdown: the one started first but used last is kept, whatever their order in
+    ``kept`` and although the shutdown spill stamps both at the same time."""
+    rig = _Rig(monkeypatch)
+    now = _clocked(rig, monkeypatch)
+    first = rig.chain(640, 1, base=1000)
+    rig.chain(640, 2, base=9000)
+    for ids, slot, _snap, _tail in rig.owner.kept:
+        now[0] += 10
+        rig.owner.prefix_index.kept(ids)
+    now[0] += 100
+    rig.owner.prefix_index.kept(max((k[0] for k in rig.owner.kept if k[1] is first), key=len))     # used again
+    now[0] += 5
+    from tensorfold.families.qwen4_exp.cuda import prefixes
+    prefixes._spill(rig.owner, list(rig.owner.kept))
+    per = max(e["blocks"] + e["extent"]["blocks"] for e in rig.tier.entries)
+    meta, runs, _keep = rig.tier.export(per * 2 * MIB)
+    assert len(meta["entries"]) == 1 and meta["entries"][0]["points"][0][0][0] == 1000
+    assert sum(b for _, b in runs) <= per
+
+
+def test_a_shared_preamble_used_by_others_does_not_make_a_conversation_recent(monkeypatch):
+    rig = _Rig(monkeypatch)
+    now = _clocked(rig, monkeypatch)
+    for base in (1000, 9000):
+        rig.spill(rig.chain(640, base, base=base))
+        for ids, _m in rig.tier.entries[-1]["points"]:
+            rig.owner.prefix_index.kept(ids)
+        now[0] += 10
+    old = next(e for e in rig.tier.entries if e["points"][0][0][0] == 1000)
+    rig.owner.prefix_index.kept(min((ids for ids, _m in old["points"]), key=len))
+    per = max(e["blocks"] + e["extent"]["blocks"] for e in rig.tier.entries)
+    assert rig.tier.export(per * 2 * MIB)[0]["entries"][0]["points"][0][0][0] == 9000
+
+
+def test_last_use_survives_a_restart_and_images_without_it_load(monkeypatch, tmp_path):
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    root = tmp_path / "kv"
+    rig, _wants = _write_image(monkeypatch, root)
+    meta, state = _restore(monkeypatch, root)
+    wall = prefix.time.time()
+    for age, entry in zip((50.0, 9000.0, 400.0), meta["entries"]):
+        entry["last_use_ms"] = round(1000 * (wall - age))
+    want = [e["hid"] for e in sorted(meta["entries"], key=lambda e: -e["last_use_ms"])]
+    again = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
+                 tables=(state.host_layout, state.host_extents))
+    out = again.tier.export(1 << 40)[0]["entries"]
+    assert [e["hid"] for e in out] == want
+    assert abs(next(e for e in out if e["hid"] == want[-1])["last_use_ms"] / 1000 - (wall - 9000)) < 5
+    oldest = next(e for e in again.tier.entries if e["hid"] == want[-1])            # used after the restart
+    again.owner.prefix_index.clock = lambda: prefix.time.monotonic() + 60
+    again.owner.prefix_index.kept(max((ids for ids, _m in oldest["points"]), key=len))
+    assert again.tier.export(1 << 40)[0]["entries"][0]["hid"] == want[-1]
+
+    meta, state = _restore(monkeypatch, root)
+    for entry in meta["entries"]:
+        entry.pop("last_use_ms")
+    legacy = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
+                  tables=(state.host_layout, state.host_extents))
+    assert len(legacy.tier.export(1 << 40)[0]["entries"]) == 3

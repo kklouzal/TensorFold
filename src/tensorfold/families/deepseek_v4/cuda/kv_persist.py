@@ -295,10 +295,15 @@ def _comparable(identity):
 class Persist:
     """One rank's view of the image directory (every rank holds the same ``identity``)."""
 
-    def __init__(self, root, identity: dict, rank: int, world: int, max_bytes: int) -> None:
+    def __init__(self, root, identity: dict, rank: int, world: int, max_bytes: int, *, shared: bool = False) -> None:
         self.root = open_root(root)
         self.rank, self.world, self.max_bytes = rank, world, max_bytes
-        self.identity = json.loads(json.dumps(dict(identity, format=FORMAT, world=self.world)))
+        # ``shared`` (the one-copy host tier, ``prefix.HostArena.shared``): rank 0 writes and reads the payload
+        # once (``max_bytes`` bounds the whole image); the other ranks keep only their tables. Such an image
+        # carries ``host_shared`` in its identity, so neither kind is read as the other.
+        self.shared = shared
+        self.identity = json.loads(json.dumps(dict(identity, format=FORMAT, world=self.world,
+                                                   **({"host_shared": True} if shared else {}))))
         self._table = None                  # rank 0, from begin to publish/abandon: (thread, future) writing meta
 
     # ---- shutdown (rank 0 drives; every rank writes its part)
@@ -334,7 +339,7 @@ class Persist:
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
         tmp = self.root / f"gen-{gen}.tmp"
-        pieces = list(_pieces(runs, BLOCK_BYTES))
+        pieces = list(_pieces(runs, BLOCK_BYTES)) if not self.shared or self.rank == 0 else []
         views = [arena[lo:lo + n].numpy() for _at, lo, n in pieces]
 
         def put(i, bounce):
@@ -344,14 +349,16 @@ class Persist:
             _pwrite(fd, memoryview(bounce)[:n], at)
             return digest
 
-        fd = os.open(tmp / f"rank-{self.rank}.bin", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            _direct(fd)
-            digests = _transfer(put, len(pieces))
-            os.fsync(fd)
-            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)     # buffered (no O_DIRECT): durable, so dropped
-        finally:
-            os.close(fd)
+        digests = []
+        if not self.shared or self.rank == 0:
+            fd = os.open(tmp / f"rank-{self.rank}.bin", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                _direct(fd)
+                digests = _transfer(put, len(pieces))
+                os.fsync(fd)
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)     # buffered (no O_DIRECT): durable, so dropped
+            finally:
+                os.close(fd)
         chunks = [t.numel() for _, t in arena.chunks]
         last = max(((first + blocks) * BLOCK_BYTES for first, blocks in runs), default=0)
         while chunks and sum(chunks[:-1]) >= last:
@@ -431,6 +438,16 @@ class Persist:
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
         chunks, single = tables["chunks"], tables["identity"]["format"] == 1   # format 1: one payload digest
+        if self.shared:
+            # The one-copy tier: every rank maps the image's chunks first (collectives, whatever fails), then rank
+            # 0 alone reads the payload into the shared pages.
+            started = time.perf_counter()
+            failure = arena.map_chunks(chunks)
+            mapping = time.perf_counter() - started
+            if failure is not None:
+                raise failure
+            if self.rank != 0:
+                return mapping, None
         pieces = list(_pieces(tables["runs"], BLOCK_BYTES))
         ends = [sum(chunks[:j + 1]) for j in range(len(chunks))]
         by_chunk = [[] for _ in chunks]                 # the pieces inside each chunk (an arena view never spans two)
@@ -443,7 +460,7 @@ class Persist:
         if single != isinstance(want, str) or not single and len(want) != len(pieces):
             raise ValueError("a persisted KV rank file's checksums do not match its runs")
         views: list = [None] * len(pieces)
-        pinning, result = 0.0, None
+        pinning, result = (mapping if self.shared else 0.0), None
 
         def get(i, bounce):
             at, _lo, n = pieces[i]
@@ -455,9 +472,10 @@ class Persist:
         def feed(submit):
             nonlocal pinning, result
             for j, size in enumerate(chunks):
-                started = time.perf_counter()
-                arena.grow(size)
-                pinning += time.perf_counter() - started
+                if not self.shared:
+                    started = time.perf_counter()
+                    arena.grow(size)
+                    pinning += time.perf_counter() - started
                 for i in by_chunk[j]:
                     _at, lo, n = pieces[i]
                     views[i] = arena[lo:lo + n].numpy()
@@ -524,7 +542,7 @@ def restore(persist: Persist, state, gather):
         failure = error
     votes = gather([gen, int(failure is None)])
     if not all(v[1] for v in votes):
-        arena.chunks.clear()
+        arena.clear()
         if persist.rank == 0:
             print(f"[tensorfold] DeepSeek-V4.1 SM70: persisted KV image discarded ({_why(failure)})", flush=True)
             persist.discard()

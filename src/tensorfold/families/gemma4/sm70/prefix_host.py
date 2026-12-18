@@ -18,8 +18,26 @@ ends, is stale: evicted before any other entry. Otherwise entries holding no pin
 first, each group in order of value: their longest point's tokens x its ``prefix_index`` node host weight (the VRAM
 cache's decayed reuse count x a host recency factor with the longer ``HOST_HALFLIFE``).
 
+Idle retention (``--prefix-host-retain SECONDS``, DeepSeek-V4.1; 0, the default, turns it off). Production
+(ow-ai-01, several concurrent 100K-1M-token agent sessions): idle conversations lost their only host copy after 5-20
+minutes because an entry's value is tokens x decayed recency and busier chains' spills displaced it. With retention
+on, an entry is retained while it is its conversation's newest copy (no later entry of the same principal extends its
+longest point: ``superseded``), whole (``_partial`` false), not stale, at least ``retain_tokens`` long
+(``--prefix-host-retain-tokens``, default 25000), and touched (spilled or restored) within the window. Victims come
+from unretained, unpinned entries first by value; then retained unpinned entries, least recently touched first
+(``retain_evictions``); then pinned ones (a pin override). Only a spill that would itself be retained (DeepSeek's
+``_place``) may displace a retained entry; a shorter one is skipped instead. Rank 0's clock (the owner's
+``prefix_index.clock``) decides, like pins; nothing is announced.
+
 Rank 0 owns the entry table and decides; every rank executes the same copies (``OP_HSPILL``/``OP_HRESTORE``) and
 derives identical slab offsets from identical tensor shapes. Nothing is persisted.
+
+Stale rows: a spill whose longest point disagrees with the host chain its slot's rows are recorded to equal (``held``)
+means a kept point or that record is stale: a point left on a slot another request then reused (e649695a's
+``Decoder.retain_finished`` freed a slot whose reply end it kept next; fixed upstream in fee961ee). Nothing tells
+which one is stale, so the spill is dropped (``stale_spills``) and the slot spills nothing more until its next
+admission (``_stale``): no rows are ever stored under tokens they do not hold, and the cohort keeps serving (this
+check used to fail it: production 2026-12-13, "a slot's history changed within one admission generation").
 """
 
 from __future__ import annotations
@@ -30,6 +48,19 @@ from .ops import OP_HRESTORE, OP_HSPILL
 
 MAX_CHAIN = 4                # row extents a restore reads at most (``_base`` merges longer chains)
 ALIGN = 256                  # byte alignment of an exact end's logits inside its entry
+RETAIN = 0.0                 # seconds: default --prefix-host-retain (0: off)
+RETAIN_TOKENS = 25000        # default --prefix-host-retain-tokens: shorter conversations re-prefill in seconds
+
+
+def checked_retain(seconds, tokens=None) -> tuple[float, int]:
+    """(``--prefix-host-retain`` seconds, ``--prefix-host-retain-tokens``), defaults filled; 0 seconds: off."""
+    seconds = RETAIN if seconds is None else seconds
+    tokens = RETAIN_TOKENS if tokens is None else tokens
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds < float("inf"):
+        raise ValueError("--prefix-host-retain must be a nonnegative finite number of seconds (0: off)")
+    if type(tokens) is not int or tokens < 1:
+        raise ValueError("--prefix-host-retain-tokens must be a positive integer")
+    return float(seconds), tokens
 
 
 def _to_slab(slab, offset, tensor):
@@ -53,7 +84,11 @@ class HostTier:
         self.next_id = 0                             # entry and extent ids share one space (the ranks' layouts)
         self._gone: list[int] = []                   # freed ids the ranks drop with the next spill
         self.counters = dict.fromkeys(("spills", "spill_skipped", "spill_bytes", "shared_bytes", "restores",
-                                       "restore_bytes", "evictions"), 0)
+                                       "restore_bytes", "evictions", "stale_spills"), 0)
+        self.retain, self.retain_tokens = 0.0, RETAIN_TOKENS   # idle retention (the module docstring); 0 s: off
+        self.retain_evictions = 0                    # evictions that had to take a retained entry
+        self.retain_skipped = 0                      # spills too short to displace a retained entry, skipped
+        self._retained_now: set[int] = set()         # ids of the entries ``_order`` found retained
 
     @property
     def capacity_bytes(self) -> int:
@@ -101,6 +136,8 @@ class HostTier:
         for entry, pinned, _value in order:
             self._drop(entry)
             self.counters["evictions"] += 1
+            if id(entry) in self._retained_now:
+                self.retain_evictions += 1
             if pinned:
                 self.owner.prefix_pins.overrides += 1
             start = self._run(k)
@@ -116,7 +153,16 @@ class HostTier:
         expire meanwhile, or leave the host cap as entries go), so one ordering serves a spill's every eviction."""
         free = self._unpinned(entries)
         unpinned = {id(x) for x in free}
-        order = sorted(((x, False, self._value(x)) for x in free), key=lambda item: item[2])
+        if self.retain > 0:              # retained conversations after every other unpinned entry, idlest first
+            now = self._now()
+            kept = [x for x in free if self._retained(x, now)]
+            self._retained_now = {id(x) for x in kept}
+            loose = [x for x in free if id(x) not in self._retained_now]
+            order = sorted(((x, False, self._value(x)) for x in loose), key=lambda item: item[2])
+            order += [(x, False, self._value(x)) for x in sorted(kept, key=lambda x: x["touched"])]
+        else:
+            self._retained_now = set()
+            order = sorted(((x, False, self._value(x)) for x in free), key=lambda item: item[2])
         return order + sorted(((x, True, self._value(x)) for x in entries if id(x) not in unpinned),
                               key=lambda item: item[2])
 
@@ -127,6 +173,41 @@ class HostTier:
             return 0.0
         ids = max((point[0] for point in entry["points"]), key=len)
         return len(ids) * self.owner.prefix_index.weight(ids, host=True)
+
+    # ------------------------------------------------------------------------------------------ idle retention
+    def _partial(self, entry) -> bool:
+        """Whether VRAM still holds ``entry``'s chain end (DeepSeek's tier tracks it; here: never)."""
+        return False
+
+    def _now(self) -> float:
+        return self.owner.prefix_index.clock()
+
+    def _retained(self, entry, now) -> bool:
+        """Whether idle retention protects ``entry`` (the module docstring)."""
+        touched = entry.get("touched")
+        return (self.retain > 0 and touched is not None and now - touched < self.retain
+                and not entry["stale"] and not entry.get("superseded")
+                and entry.get("rows", 0) >= self.retain_tokens and not self._partial(entry))
+
+    def _supersede(self, entry) -> None:
+        """Mark the entries ``entry``'s longest point extends (same principal) superseded: a conversation's older
+        copies are never retained (their rows stay shared through the newest copy's extents). A cheap three-token
+        filter before the full compare (array slices: a 1M-token chain compares in a few milliseconds)."""
+        if not entry["points"]:
+            return
+        top = max((ids for ids, _meta in entry["points"]), key=len)
+        n = len(top)
+        for x in self.entries:
+            if x is entry or x.get("superseded") or x["principal"] != entry["principal"] or not x["points"]:
+                continue
+            other = max((ids for ids, _meta in x["points"]), key=len)
+            m = len(other)
+            if m > n or not m:
+                continue
+            if other[0] != top[0] or other[m - 1] != top[m - 1] or other[m // 2] != top[m // 2]:
+                continue
+            if top[:m] == other:
+                x["superseded"] = True
 
     def _unpinned(self, entries) -> list:
         """``entries`` holding no pinned point (``prefix_pins``; stale entries hold none)."""
@@ -171,7 +252,8 @@ class HostTier:
         if stamp is None:
             return None
         tier, extent, rows, generation = stamp
-        if tier is not self or generation != st.slot_generation or not extent["alive"]:
+        if (tier is not self or generation != st.slot_generation or not extent["alive"]
+                or getattr(st, "host_untrusted", None) == generation):
             return None
         return extent, rows, rows
 
@@ -187,18 +269,33 @@ class HostTier:
             extent = extent["parent"]                   # it holds nothing below the rows that stay
         st.host_rows = None if extent is None else (self, extent, rows, st.slot_generation)
 
+    def _stale(self, st, ids) -> bool:
+        """Whether a spill of ``st``'s point ``ids`` is dropped as stale (the module docstring): the slot is untrusted
+        in this admission generation, or ``ids`` disagree with the host chain ``held`` records its rows equal. The
+        latter makes the slot untrusted until its next admission (``begin_sequence_generation``) and forgets that
+        record. Counted in ``stale_spills``."""
+        generation = st.slot_generation
+        if getattr(st, "host_untrusted", None) != generation:
+            held = self.held(st)
+            if held is None:
+                return False
+            extent, have, _ = held
+            common = min(len(extent["ids"]), len(ids), have)
+            if extent["ids"][:common] == ids[:common]:
+                return False
+            st.host_untrusted, st.host_rows = generation, None
+        self.counters["stale_spills"] += 1
+        return True
+
     def _base(self, st, ids, rows):
         """What a spill of ``st``'s rows below ``rows`` builds on: (extent or None, first row it copies), or
         (extent, None) when that extent's chain already holds them. An extent mostly past what this spill can use
         is not built on (its needed part is copied again), so shared rows never pin more unusable rows than they
-        save."""
+        save. ``ids`` agree with the chain (``_stale`` dropped any spill that does not)."""
         held = self.held(st)
         if held is None:
             return None, 0
         extent, have, _ = held
-        common = min(len(extent["ids"]), len(ids), have)
-        if extent["ids"][:common] != ids[:common]:
-            raise RuntimeError("a slot's history changed within one admission generation: its host rows are stale")
         if rows <= have:
             while extent["parent"] is not None and extent["first"] >= rows:
                 extent = extent["parent"]
@@ -255,6 +352,8 @@ class HostTier:
                 heads.append((metas[-1][1]["prompt_end"], end["head"]))
         rows = min(rows, st.capacity)
         ids = max((meta[0] for meta in metas), key=len)
+        if self._stale(st, ids):
+            return
         base, first = self._base(st, ids, rows)
         # One run of blocks: the new extent's rows (every rank) from its first block, then the snapshots (every
         # rank) and rank 0's exact-end logits after them (the tier's capacity bounds them too).
@@ -299,7 +398,9 @@ class HostTier:
             st.host_rows = (self, extent, rows, st.slot_generation)
         self.entries.append({"hid": hid, "points": metas, "rows": rows, "start": start + xk, "blocks": k,
                              "extent": extent, "stale": False,
-                             "principal": principal})
+                             "principal": principal, "touched": self._now(), "superseded": False})
+        if self.retain > 0:
+            self._supersede(self.entries[-1])
         self.counters["spills"] += 1
         self.counters["spill_bytes"] += x_bytes + need
         self.counters["shared_bytes"] += self._rows_bytes(0, rows) - x_bytes
@@ -383,6 +484,7 @@ class HostTier:
             entry["stale"] = True
         else:
             entry["stale"] = False
+        entry["touched"] = self._now()               # a restored conversation is active again (idle retention)
         ids, meta = entry["points"][index]
         self.counters["restores"] += 1
         self.counters["restore_bytes"] += self._rows_bytes(0, entry["rows"]) + len(sids) * o.snap_bytes
@@ -399,6 +501,22 @@ class HostTier:
 
     def record(self) -> dict:
         """The /stats ``prefix_cache.host`` record (keys as Flash Next's tier, read by server.metrics)."""
-        return {"capacity_bytes_per_rank": self.capacity_bytes, "used_bytes_per_rank": sum(self.taken) * BLOCK_BYTES,
-                "entries": len(self.entries), "extents": self.extents,
-                "points": sum(len(entry["points"]) for entry in self.entries), **dict(self.counters)}
+        out = {"capacity_bytes_per_rank": self.capacity_bytes, "used_bytes_per_rank": sum(self.taken) * BLOCK_BYTES,
+               "entries": len(self.entries), "extents": self.extents,
+               "points": sum(len(entry["points"]) for entry in self.entries), **dict(self.counters)}
+        if self.retain > 0:
+            # (read on the /stats thread: a snapshot of the entry list; extents shared by retained chains count once)
+            now, seen, blocks = self._now(), set(), 0
+            held = [x for x in list(self.entries) if self._retained(x, now)]
+            for x in held:
+                blocks += x["blocks"]
+                extent = x["extent"]
+                while extent is not None and id(extent) not in seen:
+                    seen.add(id(extent))
+                    blocks += extent["blocks"]
+                    extent = extent["parent"]
+            out.update(retain_seconds=self.retain, retain_tokens=self.retain_tokens, retained=len(held),
+                       retained_bytes_per_rank=blocks * BLOCK_BYTES, retained_tokens=sum(x["rows"] for x in held),
+                       retain_evictions=self.retain_evictions, retain_skipped=self.retain_skipped,
+                       retained_oldest_idle_s=round(max((now - x["touched"] for x in held), default=0.0), 1))
+        return out

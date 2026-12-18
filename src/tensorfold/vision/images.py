@@ -283,27 +283,37 @@ def load_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIM
 
 def iter_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIMITS, allow_urls: bool = False
                 ) -> Iterator[ImageInput]:
-    """Decode one image at a time under the request's upload and decode limits."""
+    """Decode one image at a time under the request's upload and decode limits.
+
+    ``total_timeout_seconds`` bounds the time spent fetching image URLs (a slow or stalling remote source), summed
+    over the request's URL images. Inline data URLs and decoding are bounded by the byte and pixel limits, not by
+    time: a deadline over decode work refused a conversation once its history held enough images for the server's
+    CPU at that moment, and it kept refusing every later turn of that conversation (its history only grows). The
+    caller's work between yields (the frontend's preprocessing) is never charged to this iterator either."""
     if not isinstance(sources, (list, tuple)) or (limits.max_images is not None and len(sources) > limits.max_images):
         raise _count_error(limits)
     total_bytes, total_pixels = 0, 0
-    deadline = time.monotonic() + limits.total_timeout_seconds
+    fetch_left = limits.total_timeout_seconds          # seconds of URL fetching left for this request
     for source in sources:
         _check_source(source, limits, allow_urls)
         remaining = min(limits.max_encoded_bytes, limits.max_total_encoded_bytes - total_bytes)
-        if remaining <= 0 or time.monotonic() >= deadline:
-            raise ImageInputError("image request exceeds the total byte or time limit")
+        if remaining <= 0:
+            raise ImageInputError("image request exceeds the total encoded byte limit")
         if source.url.startswith("data:"):
             data = _data_bytes(source.url, remaining)
         else:
-            data, _ = fetch_image(source.url, max_bytes=remaining,
-                                  deadline=min(deadline, time.monotonic() + limits.timeout_seconds),
-                                  max_redirects=limits.max_redirects, max_url_chars=limits.max_url_chars)
+            if fetch_left <= 0:
+                raise ImageInputError("image request exceeds the total time limit for fetching image URLs")
+            started = time.monotonic()
+            try:
+                data, _ = fetch_image(source.url, max_bytes=remaining,
+                                      deadline=started + min(fetch_left, limits.timeout_seconds),
+                                      max_redirects=limits.max_redirects, max_url_chars=limits.max_url_chars)
+            finally:
+                fetch_left -= time.monotonic() - started
         total_bytes += len(data)
         remaining_pixels = None if limits.max_total_pixels is None else limits.max_total_pixels - total_pixels
         decoded = _decode(data, source.detail, limits, remaining_pixels)
-        if time.monotonic() >= deadline:
-            raise ImageInputError("image request exceeds the total time limit")
         total_pixels += decoded.width * decoded.height
         yield decoded
         del decoded

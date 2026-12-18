@@ -323,12 +323,27 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="Gemma 4 or DeepSeek-V4.1 --tp 8: pinned chains' KV pages and snapshots stay within this "
                             "share of the KV budget, and host-only pins' host-tier bytes within this share of the "
                             "host tier per rank; past either the least valuable pin is dropped (default 0.25)")
+    speed.add_argument("--prefix-host-retain", type=float, default=None, metavar="SECONDS",
+                       help="DeepSeek-V4.1 --tp 8 with the host prefix tier: each conversation's newest whole host "
+                            "copy (--prefix-host-retain-tokens or longer) is evicted only after every unretained "
+                            "entry while it was spilled or restored within SECONDS; when the tier is full of retained "
+                            "conversations the least recently used one goes, and only a spill that is itself long "
+                            "enough to be retained displaces one (default 0: off)")
+    speed.add_argument("--prefix-host-retain-tokens", type=int, default=None, metavar="TOKENS",
+                       help="DeepSeek-V4.1 --tp 8: shortest conversation --prefix-host-retain keeps (default 25000)")
     speed.add_argument("--prefix-host-bytes", type=int, default=None, metavar="BYTES",
                        help="Flash Next concurrent SM70 unique TP8 GPU histories, or Gemma 4 on eight V100s (--tp 8): "
                             "pinned host RAM (all ranks together) "
                             "that keeps prompt points the GPU prefix cache evicts, restored on a hit instead of "
                             "prefilled again; written to disk only with --kv-persist-dir (DeepSeek-V4.1); DeepSeek-V4.1 "
                             "pins it whole at startup in 256 MiB+ power-of-two chunks (a refused pin lowers the size to what is pinned), each rank's share rounded down to whole 2 MiB blocks (startup warns when the agreed size falls short of the share); Gemma 4 and Flash Next round each rank's share down to a power of two (the pinned allocator's granularity: one fixed slab). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
+    speed.add_argument("--prefix-host-shared", action="store_true",
+                       help="DeepSeek-V4.1 --tp 8: keep ONE copy of the host prefix tier, mapped by all eight ranks, "
+                            "instead of one identical copy per rank. --prefix-host-bytes is then the size of that "
+                            "one copy (the same bytes hold eight times the conversations) and "
+                            "--kv-persist-max-bytes bounds the whole persisted image. Rank 0 writes the copy; each "
+                            "spill and restore ends with one extra collective. An image persisted without this "
+                            "option is not restored with it, and the reverse (default: off)")
     speed.add_argument("--kv-persist-dir", type=Path, default=None, metavar="DIR",
                        help="DeepSeek-V4.1 --tp 8 serving: on a graceful shutdown write the host prefix tier (every "
                             "retained conversation prefix, spilled from VRAM first) to DIR and restore it at the next "
@@ -339,7 +354,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "logs it; docker stop -t must exceed that (305 with the default drain and a 16 GiB/rank tier)")
     speed.add_argument("--kv-persist-max-bytes", type=int, default=None, metavar="BYTES",
                        help="With --kv-persist-dir: at most BYTES per rank written (whole conversations first, most "
-                            "valuable first; default: the host prefix tier's capacity)")
+                            "recently used first; default: the host prefix tier's capacity)")
     speed.add_argument("--execution-profile-manifest", type=Path, default=None, metavar="PATH",
                        help="Flash Next GGUF GPU-history SM70: load measured execution profiles only after their "
                             "checkpoint, codec, runtime, kernel and hardware identities match this deployment")

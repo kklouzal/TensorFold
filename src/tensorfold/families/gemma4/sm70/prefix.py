@@ -61,6 +61,10 @@ class Slot:
 class PrefixOwner:
     """Mixin for the engine's Decoder (rank 0): slots, the prefix-cache owner surface and the KV ledger."""
 
+    # Finished streams whose slots ``retain_finished`` has not retired yet: busy, so the room or the kept-point cap
+    # one's reply end needs never evicts (releases and frees) another's slot it still owns.
+    retaining: tuple = ()
+
     def _init_prefix(self, engine, points) -> None:
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
@@ -82,7 +86,7 @@ class PrefixOwner:
 
     # ------------------------------------------------------------------------------------------ owner surface
     def _busy(self) -> set[int]:
-        return {id(s.st) for s in (*self.streams.values(), *self.filling) if s.st is not None}
+        return {id(s.st) for s in (*self.streams.values(), *self.filling, *self.retaining) if s.st is not None}
 
     def _cap(self, rows: int) -> int:
         from .target import CHUNK
@@ -154,8 +158,11 @@ class PrefixOwner:
 
     # ------------------------------------------------------------------------------------------ snapshots
     def _snapshot(self, st: Slot, pos: int) -> int | None:
-        """Snapshot ``st``'s rings at ``pos`` (charged to the ledger), or None without room."""
-        if not self._room(self.snap_bytes, st):
+        """Snapshot ``st``'s rings at ``pos`` (charged to the ledger), or None without room or when ``st`` holds no
+        pages: a released slot (its rows gone, the slot free) keeps no point. (Only a slot released while its stream
+        still held it gets here: e649695a's DeepSeek ``retain_finished`` kept a reply end on a slot the previous
+        reply end's room had freed, and the next request to take that slot rewrote it under the kept point.)"""
+        if not st.capacity or not self._room(self.snap_bytes, st):
             return None
         sid, self.next_snap = self.next_snap, self.next_snap + 1
         self.e.announce(OP_SNAP, st.index, pos, sid)

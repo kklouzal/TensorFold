@@ -103,7 +103,10 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
         # ranks; unset: at most DEFAULT_HOST_BYTES, lowered by the ranks to a quarter of MemAvailable).
         try:
             total, bound = _option(tail, "--prefix-host-bytes"), _option(tail, "--kv-persist-max-bytes")
-            per_rank = (DEFAULT_HOST_BYTES if total is None else int(total)) // len(devices)
+            # --prefix-host-shared: one copy of the tier, written by rank 0 alone (its size is not divided). The
+            # per-rank rate is kept for it (measured with all ranks writing at once, so one rank is faster).
+            shared = "--prefix-host-shared" in tail
+            per_rank = (DEFAULT_HOST_BYTES if total is None else int(total)) // (1 if shared else len(devices))
             per_rank = per_rank if bound is None else min(per_rank, int(bound))
         except ValueError:
             parser.error("--prefix-host-bytes and --kv-persist-max-bytes take byte counts")

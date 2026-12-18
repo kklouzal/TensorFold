@@ -60,6 +60,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 
+import time
 import torch
 
 from tensorfold.families.gemma4.sm70 import prefix as _gemma
@@ -195,12 +196,15 @@ class HostSlab:
     capacity itself need not be a power of two (Gemma 4 SM70 and Flash Next pin one fixed slab: they round down to
     one)."""
 
-    def __init__(self, comm, tp: int, requested: int | None, *, required_per_rank=None) -> None:
+    def __init__(self, comm, tp: int, requested: int | None, *, required_per_rank=None, shared=None) -> None:
         from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes
         if requested is not None and (type(requested) is not int or requested < 0):
             raise ValueError("prefix_host_bytes must be a nonnegative byte count")
         total = requested if requested is not None else default_bytes()
-        self.requested_per_rank = total // tp
+        # ``shared`` (rank, gather): every rank maps ONE copy of the tier (``HostArena``), so the requested bytes
+        # are that copy's size, not eight shares of it.
+        self.shared = shared
+        self.requested_per_rank = total if shared is not None else total // tp
         mine = torch.tensor([self.requested_per_rank // BLOCK_BYTES * BLOCK_BYTES], dtype=torch.int64, device="cuda")
         agreed = torch.empty(tp, dtype=torch.int64, device="cuda")
         comm.all_gather(mine, agreed)
@@ -215,7 +219,7 @@ class HostSlab:
         return short if short >= BLOCK_BYTES else 0
 
     def finish(self):
-        return (self.per_rank, HostArena(self.per_rank)) if self.per_rank else (0, None)
+        return (self.per_rank, HostArena(self.per_rank, shared=self.shared)) if self.per_rank else (0, None)
 
 
 CHUNK_BYTES = 256 << 20      # the arena's smallest pinned chunk per rank (a power of two of 2 MiB blocks)
@@ -232,6 +236,28 @@ def _capturing() -> bool:
     return torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
 
 
+def _map_shared(fd: int, nbytes: int):
+    """``nbytes`` of the shared memory object ``fd`` as a uint8 tensor mapped read/write into this process and
+    page-locked for its device (``cudaHostRegister``: the device copies to and from it are asynchronous, as with
+    ``_pin``'s allocation). Every rank maps the same pages, so the tier's bytes exist once."""
+    import mmap
+
+    view = mmap.mmap(fd, nbytes)                     # MAP_SHARED, PROT_READ | PROT_WRITE
+    with torch.inference_mode(False):
+        tensor = torch.frombuffer(view, dtype=torch.uint8)
+    if torch.cuda.is_available():
+        status = torch.cuda.cudart().cudaHostRegister(tensor.data_ptr(), nbytes, 0)
+        if int(status):
+            raise RuntimeError(f"cudaHostRegister refused a {nbytes >> 20} MiB shared host prefix chunk "
+                               f"(CUDA error {int(status)})")
+    return tensor
+
+
+def _unmap_shared(tensor) -> None:
+    if torch.cuda.is_available():
+        torch.cuda.cudart().cudaHostUnregister(tensor.data_ptr())
+
+
 class HostArena:
     """One rank's host prefix memory, pinned in chunks up to ``cap`` bytes (the tier's capacity) at startup.
 
@@ -245,12 +271,17 @@ class HostArena:
     process ends. Serving never pins: growing inline on the scheduler thread (the former ``OP_HGROW``) froze all
     serving for 2.5-44 s on one 1 GiB/rank chunk pinned by 8 V100 ranks at once."""
 
-    def __init__(self, cap: int, *, allocate=None) -> None:
+    def __init__(self, cap: int, *, allocate=None, shared=None) -> None:
         if cap % BLOCK_BYTES:
             raise ValueError("the host prefix arena capacity must be whole 2 MiB blocks")
         self.cap = cap
         self.chunks: list = []                       # [(start byte, pinned uint8 tensor)]
         self._allocate = _pin if allocate is None else allocate
+        # (rank, gather) of the one-copy tier: rank 0 creates each chunk as an anonymous shared memory object
+        # (memfd: no name to leak or collide) and every other rank maps the same pages through rank 0's
+        # /proc/<pid>/fd entry (one process tree, one user). Only rank 0 writes the tier (``SlotState``).
+        self.shared = shared
+        self._fds: list[int] = []                    # rank 0: the chunks' objects, open while the process lives
 
     @classmethod
     def of(cls, tensor):
@@ -299,10 +330,63 @@ class HostArena:
             raise RuntimeError("the host prefix arena cannot pin memory during a CUDA graph capture")
         if nbytes % BLOCK_BYTES or nbytes <= 0 or self.pinned + nbytes > self.cap:
             raise ValueError(f"invalid host prefix arena growth by {nbytes} B")
+        if self.shared is not None:
+            failure = self.map_chunks([nbytes])
+            if failure is not None:
+                raise failure
+            return
         self.chunks.append((self.pinned, self._allocate(nbytes)))
 
+    def map_chunks(self, sizes) -> BaseException | None:
+        """The one-copy tier, every rank alike and in the same order: one more chunk per size. Each chunk is one
+        collective (rank 0's process id and descriptor of the chunk's object) that every rank enters whatever
+        failed here before, so no rank is left waiting; returns this rank's first failure (a RuntimeError: a
+        refused creation, mapping or page-lock) or None. A rank that failed maps nothing further; the caller's
+        vote then releases every rank's chunks (``drop_last`` / ``clear``)."""
+        import os
+
+        rank, gather = self.shared
+        failure = None
+        for nbytes in sizes:
+            fd = -1
+            if rank == 0 and failure is None:
+                try:
+                    fd = os.memfd_create("tensorfold-ds41-host-prefix")
+                    os.ftruncate(fd, nbytes)
+                    os.posix_fallocate(fd, 0, nbytes)        # the pages exist now: no SIGBUS on a later touch
+                    self._fds.append(fd)
+                except OSError as error:
+                    if fd >= 0:
+                        os.close(fd)
+                    fd, failure = -1, RuntimeError(f"creating a shared host prefix chunk failed: {error}")
+            pid, owner_fd = gather([os.getpid(), fd])[0]
+            if failure is not None:
+                continue
+            opened = -1
+            try:
+                if owner_fd < 0:
+                    raise RuntimeError("rank 0 could not create a shared host prefix chunk")
+                if rank != 0:
+                    opened = fd = os.open(f"/proc/{pid}/fd/{owner_fd}", os.O_RDWR)
+                    if os.fstat(fd).st_size != nbytes:
+                        raise RuntimeError("a shared host prefix chunk has the wrong size")
+                self.chunks.append((self.pinned, _map_shared(fd, nbytes)))
+            except (OSError, RuntimeError, MemoryError, ValueError) as error:
+                failure = error if isinstance(error, (RuntimeError, MemoryError)) else RuntimeError(
+                    f"mapping a shared host prefix chunk failed: {error}")
+            finally:
+                if opened >= 0:
+                    os.close(opened)                         # the mapping keeps the pages
+        return failure
+
     def drop_last(self) -> None:
-        self.chunks.pop()
+        _base, tensor = self.chunks.pop()
+        if self.shared is not None:
+            _unmap_shared(tensor)
+
+    def clear(self) -> None:
+        while self.chunks:
+            self.drop_last()
 
     def lower_cap(self) -> None:
         """A refused pin: the capacity becomes what is pinned (for the rest of the process)."""
@@ -343,6 +427,8 @@ class PrefixOwner(_gemma.PrefixOwner):
         self._extent = 0
         self._counted = None
         self.host_tier = HostTier(self, engine.host_per_rank) if engine.host_per_rank else None
+        if self.host_tier is not None:                  # idle retention (gemma4 sm70 prefix_host)
+            self.host_tier.retain, self.host_tier.retain_tokens = getattr(engine, "prefix_host_retain", (0.0, 25000))
         restored = getattr(engine, "kv_restored", None)    # kv_persist.restore's table (startup)
         if restored is not None:
             engine.kv_restored = None
@@ -537,6 +623,7 @@ class HostTier(_gemma_host.HostTier):
         super().__init__(owner, capacity_bytes)
         self._whole = True
         self._incoming = 0.0                         # the spilling entry's value (``_place``)
+        self._incoming_tokens = 0                    # the spilling entry's longest point (idle retention)
 
     @property
     def arena(self):
@@ -564,9 +651,18 @@ class HostTier(_gemma_host.HostTier):
         order = self._order(self._evictable(self.entries))
         partial = [item for item in order if self._partial(item[0])]
         claimed = {id(item[0]) for item in partial}
+        # Idle retention: a retained entry (``_order`` puts it after every unretained unpinned one) never loses to a
+        # partial spill, nor to a whole spill shorter than ``retain_tokens`` (a short chat re-prefills in seconds):
+        # only another retainable conversation displaces it, the least recently used first.
+        retained = self._retained_now
+        may_displace = self._whole and self._incoming_tokens >= self.retain_tokens
         rest = [item for item in order if id(item[0]) not in claimed and (
-            self._whole or not item[1] and item[2] < self._incoming)]
-        return self._evict(k, partial + rest)
+            self._whole or not item[1] and item[2] < self._incoming)
+            and (id(item[0]) not in retained or may_displace)]
+        start = self._evict(k, partial + rest)
+        if start is None and retained and not may_displace:
+            self.retain_skipped += 1
+        return start
 
     def spill(self, points, principal) -> None:
         """Gemma's spill, its entry marked whole or partial (the class docstring)."""
@@ -578,6 +674,7 @@ class HostTier(_gemma_host.HostTier):
                       if k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top))
         self._whole = not above
         self._incoming = len(top) * self.owner.prefix_index.weight(top, host=True)   # the new entry's ``_value``
+        self._incoming_tokens = len(top)
         last = self.entries[-1] if self.entries else None
         try:
             super().spill(points, principal)
@@ -604,12 +701,29 @@ class HostTier(_gemma_host.HostTier):
         return out
 
     # ---- shutdown persistence (kv_persist): rank 0's table as plain data, and back
+    def _last_use(self, entry) -> float:
+        """When the conversation of ``entry`` was last used (the index clock): its longest point's last use, not the
+        time it was copied here (the shutdown spill copies every VRAM chain at once) nor a shorter point's (a shared
+        preamble is used by other conversations too). An entry restored at startup and unused since keeps the last use
+        its image recorded (``load``)."""
+        if not entry["points"]:
+            return entry.get("touched", 0.0)
+        index = self.owner.prefix_index
+        node = index.nodes.get(index.key(max((ids for ids, _meta in entry["points"]), key=len)))
+        last = entry.get("touched", 0.0) if node is None else node.last
+        restored = entry.get("restored_use")
+        return restored[1] if restored is not None and last <= restored[0] else last
+
     def export(self, max_bytes: int):
-        """The entries (whole before partial, most valuable first) whose blocks and extent chains fit ``max_bytes``
-        per rank, as (metadata, merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits
-        are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
+        """The entries whose blocks and extent chains fit ``max_bytes`` per rank, as (metadata, merged block runs
+        [[first, blocks]], their entry and extent ids): whole before partial, retained conversations first, then live
+        ones before superseded or stale copies, each class most recently used first (``_last_use``; ties by value).
+        Exact ends' logits are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
         chosen, extents, used = [], {}, 0
-        for entry in sorted(self.entries, key=lambda x: (not self._partial(x), self._value(x)), reverse=True):
+        now, wall = self._now(), time.time()
+        for entry in sorted(self.entries, key=lambda x: (not self._partial(x), self._retained(x, now),
+                                                         not (x["stale"] or x.get("superseded")),
+                                                         self._last_use(x), self._value(x)), reverse=True):
             new, extent = [], entry["extent"]
             while extent is not None and extent["xid"] not in extents:
                 new.append(extent)
@@ -637,6 +751,7 @@ class HostTier(_gemma_host.HostTier):
                 "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
                              "extent": None if e["extent"] is None else e["extent"]["xid"],
                              "value": self._value(e), "principal": e["principal"], "whole": not self._partial(e),
+                             "last_use_ms": round(1000 * (wall - now + self._last_use(e))),   # wall clock: survives a restart
                              "points": [[ids, {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
                                                      "prompt_end": end_of(m)}] for ids, m in e["points"]]}
                             for e in chosen]}
@@ -656,6 +771,7 @@ class HostTier(_gemma_host.HostTier):
         if self.entries or self.extents or any(self.taken):
             raise RuntimeError("a restored host prefix table needs an empty tier")
         extents = {}
+        now, wall = self._now(), time.time()
         for x in meta["extents"]:
             parent = None if x["parent"] is None else extents[x["parent"]]
             extents[x["xid"]] = {"xid": x["xid"], "parent": parent, "first": x["first"], "end": x["end"],
@@ -682,18 +798,26 @@ class HostTier(_gemma_host.HostTier):
                 extent["refs"] += 1
             self.entries.append({"hid": e["hid"], "points": points, "rows": e["rows"], "start": e["start"],
                                  "blocks": e["blocks"], "extent": extent, "stale": not e["value"],
-                                 "principal": e["principal"], "whole": True})   # (nothing is in VRAM now)
+                                 "principal": e["principal"], "whole": True,    # (nothing is in VRAM now)
+                                 "touched": self._now(), "superseded": False})  # retention restarts at startup
             self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
             if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
                 index = self.owner.prefix_index
                 index.prime([ids for ids, _meta in points])     # keyed now: the first lookup hashes nothing
-                index.kept(max((ids for ids, _meta in points), key=len))
+                longest = max((ids for ids, _meta in points), key=len)
+                index.kept(longest)
+                if e.get("last_use_ms") is not None:    # absent in images of earlier builds
+                    self.entries[-1]["restored_use"] = (index.node(longest).last,
+                                                        now - max(0.0, wall - e["last_use_ms"] / 1000))
         for x in extents.values():
             if not x["refs"]:
                 raise ValueError("a restored host prefix extent has no referrer")
             self.taken[x["start"]:x["start"] + x["blocks"]] = bytes([1]) * x["blocks"]
         self.extents = len(extents)
         self.next_id = meta["next_id"]
+        if self.retain > 0:
+            for entry in sorted(self.entries, key=lambda x: x["rows"]):      # older copies of a restored chain
+                self._supersede(entry)
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         return extent_bytes(self.owner.e.layout, first, rows)
@@ -727,8 +851,13 @@ class SlotState:
     """One rank's prefix copies over ``target`` (its pool pages, rings, C2 partials, Engram history) and the host
     tier's pinned ``slab``. Snapshot ``sid`` occupies pool pages owned under the key ("snap", sid)."""
 
-    def __init__(self, target, slab=None, *, gather=None, persist=None) -> None:
+    def __init__(self, target, slab=None, *, gather=None, persist=None, rank: int = 0, shared: bool = False) -> None:
         self.target, self.pool, self.slab = target, target.pool, slab
+        # ``shared``: the slab is one copy every rank maps (``HostArena.shared``). The rows and snapshots are the
+        # same bytes on every rank (rank-replicated state; measured on a serving tier), so rank 0 alone writes
+        # them and every rank reads them. Its writes and the other ranks' reads run on different devices'
+        # streams, so ``_settle`` ends each spill and restore with one collective.
+        self.rank, self.shared = rank, shared
         self.gather = gather            # one collective: this rank's int list -> every rank's (hpin, OP_HPERSIST)
         self.persist = persist          # kv_persist.Persist (OP_HPERSIST), or None
         ring_bytes = sum(ring.nbytes // ring.shape[0] for ring in self.pool.rings)
@@ -884,6 +1013,20 @@ class SlotState:
         self.slab[at:at + size].view(tensor.shape).copy_(tensor, non_blocking=True)
         return at + size
 
+    @property
+    def _writes(self) -> bool:
+        """Whether this rank copies a spill's bytes into the slab (the one-copy tier: rank 0 only)."""
+        return not self.shared or self.rank == 0
+
+    def _settle(self) -> None:
+        """The one-copy tier, after a spill's or a restore's copies were issued: one collective every rank reads
+        on the host. A rank's part in it runs on its stream after its own copies, and no rank's completes before
+        every rank's part ran, so when it returns rank 0's device-to-host copies of a spill are in the shared
+        pages (a later restore on any rank reads them) and every rank's host-to-device copies of a restore are
+        done (a later spill that reuses those blocks cannot overwrite them first)."""
+        if self.shared:
+            self.gather([0])
+
     def hspill(self, hid: int, slot: int, end: int, block: int, ids) -> None:
         """Host entry ``hid`` <- slot: its KV rows [first, end) as extent xid at slab block xblock (xid -1: none) and
         the snapshots ``sids`` from slab block ``block``; ids: n, sids, xid, first, xblock, ids freed meanwhile."""
@@ -896,17 +1039,23 @@ class SlotState:
             at, offsets = xblock * BLOCK_BYTES, []
             for view, per, lo, hi in self._segments(first, end):
                 offsets.append(at)
-                if hi > lo:
+                if hi > lo and self._writes:
                     pages, rows = self._where(slot, per, lo, hi)
                     at = self._put(at, view[pages, rows])
+                elif hi > lo:
+                    at += (hi - lo) * view.shape[2]          # rank 0 wrote these bytes of the one copy
             if at > block * BLOCK_BYTES:
                 raise RuntimeError("a host prefix extent overran its blocks")
             self.host_extents[xid] = (first, offsets)
         at, regions = block * BLOCK_BYTES, []
         for sid in sids:
             regions.append((at, self.snaps[sid]))
-            at = self._put(at, self.pool.cache[self._index(self.pool.owned[("snap", sid)])].reshape(-1))
+            if self._writes:
+                at = self._put(at, self.pool.cache[self._index(self.pool.owned[("snap", sid)])].reshape(-1))
+            else:
+                at += self.snap_bytes
         self.host_layout[hid] = regions
+        self._settle()
 
     def hrestore(self, hid: int, slot: int, copies: int, pairs: int, ids) -> None:
         """Host entry ``hid`` -> slot: ids holds ``pairs`` (entry snapshot index, new snapshot id) pairs, then
@@ -929,3 +1078,4 @@ class SlotState:
             data = self.slab[at:at + self.snap_bytes].to(device, non_blocking=True)
             self.pool.cache[self._index(pages)] = data.view(self.pages, -1)
             self.snaps[sid] = pos
+        self._settle()

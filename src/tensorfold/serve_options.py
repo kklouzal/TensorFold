@@ -330,6 +330,20 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
         if not gemma_tp8:
             raise ValueError("--prefix-pin-ttl/--prefix-pin-slots/--prefix-pin-fraction require Gemma 4 or "
                              "DeepSeek-V4.1 on eight V100s (--tp 8)")
+    retain = getattr(args, "prefix_host_retain", None)
+    retain_tokens = getattr(args, "prefix_host_retain_tokens", None)
+    if retain is not None or retain_tokens is not None:
+        from tensorfold.families.gemma4.sm70.prefix_host import checked_retain
+        checked_retain(retain, retain_tokens)
+        if not (gemma_tp8 and getattr(family, "model_type", "") == "deepseek_v41"):
+            raise ValueError("--prefix-host-retain/--prefix-host-retain-tokens require DeepSeek-V4.1 on eight V100s "
+                             "(--tp 8)")
+        if retain and host_bytes == 0:
+            raise ValueError("--prefix-host-retain needs the host prefix tier (--prefix-host-bytes is 0)")
+    if getattr(args, "prefix_host_shared", False) and (
+            getattr(family, "model_type", "") != "deepseek_v41" or getattr(args, "tp", 1) != 8 or host_bytes == 0):
+        raise ValueError("--prefix-host-shared requires DeepSeek-V4.1 on eight V100s (--tp 8) with the host prefix "
+                         "tier")
     persist_dir, persist_bytes = getattr(args, "kv_persist_dir", None), getattr(args, "kv_persist_max_bytes", None)
     if persist_bytes is not None and (persist_dir is None or type(persist_bytes) is not int
                                       or not 0 < persist_bytes <= sys.maxsize):
