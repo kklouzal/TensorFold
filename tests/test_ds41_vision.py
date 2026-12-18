@@ -458,8 +458,8 @@ def test_deepseek_ingest_resizes_and_charges_the_retained_pixels(format):
     exif = image.getexif()
     exif[274] = 6
     image.save(data, format=format, exif=exif)
-    decoded = _decode(data.getvalue(), "auto", limits, 1536)
-    assert (decoded.width, decoded.height, len(decoded.pixels)) == (24, 64, 4608)
+    decoded, source = _decode(data.getvalue(), "auto", limits, 1536)
+    assert (decoded.width, decoded.height, len(decoded.pixels), source) == (24, 64, 4608, 128 * 48)
     with pytest.raises(ImageInputError, match="full message history"):
         _decode(data.getvalue(), "auto", limits, 1535)
     with pytest.raises(ImageInputError, match="decoded pixel limit"):

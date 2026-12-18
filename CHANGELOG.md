@@ -11,6 +11,14 @@ GitHub has the full notes and the measurements behind them.
   valuable. Each entry records `last_use_ms`, so the order survives restarts; images without it still restore (their
   entries order by value until used), and earlier builds ignore it. A malformed value discards the image before the
   restore vote. Gemma 4 and Flash Next keep their order. From kered59's DeepSeek production (PR #86).
+- **Image time limits cover URL fetching only; DeepSeek-V4.1 bounds decode work by source pixels.** The 30 s
+  request limit counted decode time, so a conversation whose history held enough images for the server's CPU at
+  that moment was refused, and kept being refused on every later turn. Fetching image URLs keeps its 10 s per image
+  and 30 s per request; decoding is bounded by the byte and pixel limits. DeepSeek-V4.1, which admits image history
+  by context instead of by count, now bounds a request's decode work by 1 Gi source pixels across its images (about
+  39 s at the worst measured rate, 8,192 x 8,192 lossless WebP, on the 8x V100 host's CPU), checked from each
+  image's header before it is decoded. The time-limit
+  change is from kered59's DeepSeek production (PR #86); video and audio still count decode time.
 - **DeepSeek-V4.1 reads the upstream llama.cpp `deepseek41` GGUF layout** (ggml-org/llama.cpp#31086), such as the
   AtomicChat Flash 1214 GSQ-RCO builds: the Engram table inside the backbone, its hash constants from metadata, the
   folded F32 Engram gate (bit-identical to the BF16 q x k product) and 2-D `attn_output_a`. `engram_file` then names

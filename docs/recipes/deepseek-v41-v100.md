@@ -1757,7 +1757,12 @@ messages and tool results. The model directory's `config.json` names the mmproj 
   Pillow automatically downsizes still images that exceed 8,192 pixels on either side or 16 Mi pixels in area.
   The source may contain up to 64 Mi pixels. The server decodes one image at a time and retains the
   smaller of its oriented RGB input and final vision patches. A separate aggregate decoded-pixel cap
-  does not limit the history.
+  does not limit the history. A request's decode work is bounded by 1 Gi source pixels across its history
+  (before resizing, read from each image's header before it is decoded): about 39 s at the worst measured 36 ns per
+  pixel (an 8,192 x 8,192 lossless WebP; a highly compressible PNG of that size 30 ns, lossy WebP 33 ns), Pillow
+  decode and resize on the V100 host's CPU (2026-12-18); a 4,032 x 3,024 JPEG takes 0.16 s. Twenty solid 8,192 x
+  8,192 PNGs are refused after 16, at 32 s. Fetching image URLs is limited to 30 s per request; decoding is not
+  timed.
   This keeps the model's 1,024-token maximum per image. For large requests, the frontend retains decoded
   pixels when they occupy fewer bytes than the padded patches and materializes that frame when it is encoded.
 - Tower. The mmproj ViT (32 x 1024) and 3 x 3 aligner split their projection outputs across eight ranks. Gathers
