@@ -789,14 +789,15 @@ def test_a_rank_write_failure_publishes_nothing(monkeypatch, tmp_path):
     assert not _listing(root)
 
 
-def test_the_size_bound_keeps_whole_valuable_chains_first(monkeypatch, tmp_path):
+def test_the_size_bound_keeps_whole_recent_chains_first(monkeypatch, tmp_path):
     rig = _Rig(monkeypatch)
+    now = _clocked(rig)
     for i in range(3):
-        rig.spill(rig.chain(640, i, base=1000 * i))
+        now[0] += 10
+        rig.spill(_remembered(rig, rig.chain(640, i, base=1000 * i)))
     per = rig.tier.entries[0]["blocks"] + rig.tier.entries[0]["extent"]["blocks"]
     meta, runs, keep = rig.tier.export(per * 2 * MIB)
-    assert len(meta["entries"]) == 1 and meta["entries"][0]["hid"] == max(
-        rig.tier.entries, key=rig.tier._value)["hid"]
+    assert len(meta["entries"]) == 1 and meta["entries"][0]["hid"] == rig.tier.entries[-1]["hid"]
     assert sum(b for _, b in runs) == per and len(keep) == 2
 
 
@@ -918,3 +919,144 @@ def test_arena_chunks_pinned_in_inference_mode_accept_later_copies():
             chunk = torch.empty(4096, dtype=torch.uint8)
     assert not chunk.is_inference()
     chunk[:16].copy_(torch.arange(16, dtype=torch.uint8))
+
+
+def _clocked(rig, start=1000.0):
+    """The owner's index clock, advanced by hand (``now[0]``)."""
+    now = [start]
+    rig.owner.prefix_index.clock = lambda: now[0]
+    return now
+
+
+def _remembered(rig, slot):
+    """Key ``slot``'s kept points in the owner's index, as ``prefixes.remember`` does for every kept point."""
+    for ids, st, _snap, _tail in rig.owner.kept:
+        if st is slot:
+            rig.owner.prefix_index.kept(ids)
+    return slot
+
+
+def _cost(entry):
+    return entry["blocks"] + (entry["extent"]["blocks"] if entry["extent"] is not None else 0)
+
+
+def test_the_size_bound_keeps_the_most_recently_used_conversations(monkeypatch):
+    """Both chains are still in VRAM at shutdown: the one started first but used last is kept, whatever their order in
+    ``kept`` and although the shutdown spill copies both at the same time."""
+    rig = _Rig(monkeypatch)
+    now = _clocked(rig)
+    first = rig.chain(640, 1, base=1000)
+    rig.chain(640, 2, base=9000)
+    for ids, _slot, _snap, _tail in rig.owner.kept:
+        now[0] += 10
+        rig.owner.prefix_index.kept(ids)
+    now[0] += 100
+    rig.owner.prefix_index.kept(max((k[0] for k in rig.owner.kept if k[1] is first), key=len))     # used again
+    now[0] += 5
+    from tensorfold.families.qwen4_exp.cuda import prefixes
+    prefixes._spill(rig.owner, list(rig.owner.kept))
+    per = max(_cost(e) for e in rig.tier.entries)
+    meta, runs, _keep = rig.tier.export(per * 2 * MIB)
+    assert len(meta["entries"]) == 1 and meta["entries"][0]["points"][0][0][0] == 1000
+    assert sum(b for _, b in runs) <= per
+
+
+def test_a_shared_preamble_used_by_others_does_not_make_a_conversation_recent(monkeypatch):
+    rig = _Rig(monkeypatch)
+    now = _clocked(rig)
+    for base in (1000, 9000):
+        rig.spill(_remembered(rig, rig.chain(640, base, base=base)))
+        now[0] += 10
+    old = next(e for e in rig.tier.entries if e["points"][0][0][0] == 1000)
+    rig.owner.prefix_index.kept(min((ids for ids, _m in old["points"]), key=len))
+    per = max(_cost(e) for e in rig.tier.entries)
+    assert rig.tier.export(per * 2 * MIB)[0]["entries"][0]["points"][0][0][0] == 9000
+
+
+def test_recency_outranks_value_on_deepseek_and_value_rules_on_gemma(monkeypatch):
+    """An older conversation worth more (longer, reused) against a newer, shorter one, under a bound for one: DeepSeek
+    keeps the newer one; the base tier's order (Gemma 4) keeps the more valuable one."""
+    from tensorfold.families.deepseek_v4.cuda import prefix
+    from tensorfold.families.gemma4.sm70 import prefix_host
+
+    assert prefix.HostTier.export_recent_first and not prefix_host.HostTier.export_recent_first
+    rig = _Rig(monkeypatch)
+    now = _clocked(rig)
+    rig.spill(_remembered(rig, rig.chain(1200, 1, base=1000)))
+    old = rig.tier.entries[-1]
+    longest = max((ids for ids, _m in old["points"]), key=len)
+    for _ in range(3):
+        now[0] += 1
+        rig.owner.prefix_index.hit(longest)
+    now[0] += 60
+    rig.spill(_remembered(rig, rig.chain(320, 2, base=90000)))
+    new = rig.tier.entries[-1]
+    assert rig.tier._value(old) > rig.tier._value(new) and rig.tier._last_use(new) > rig.tier._last_use(old)
+    bound = max(_cost(old), _cost(new)) * 2 * MIB
+    assert [e["hid"] for e in rig.tier.export(bound)[0]["entries"]] == [new["hid"]]
+    monkeypatch.setattr(rig.tier, "export_recent_first", False)
+    assert [e["hid"] for e in rig.tier.export(bound)[0]["entries"]] == [old["hid"]]
+
+
+def test_last_use_survives_a_restart_and_images_without_it_order_by_value(monkeypatch, tmp_path):
+    from tensorfold.families.gemma4.sm70 import prefix_host
+
+    root = tmp_path / "kv"
+    _rig, _wants = _write_image(monkeypatch, root)
+    meta, state = _restore(monkeypatch, root)
+    wall = prefix_host.time.time()
+    for age, entry in zip((50.0, 9000.0, 400.0), meta["entries"]):
+        entry["last_use_ms"] = round(1000 * (wall - age))
+    want = [e["hid"] for e in sorted(meta["entries"], key=lambda e: -e["last_use_ms"])]
+    again = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
+                 tables=(state.host_layout, state.host_extents))
+    out = again.tier.export(1 << 40)[0]["entries"]
+    assert [e["hid"] for e in out] == want
+    assert abs(next(e for e in out if e["hid"] == want[-1])["last_use_ms"] / 1000 - (wall - 9000)) < 5
+    oldest = next(e for e in again.tier.entries if e["hid"] == want[-1])            # used after the restart
+    clock = again.owner.prefix_index.clock
+    again.owner.prefix_index.clock = lambda: clock() + 60
+    again.owner.prefix_index.kept(max((ids for ids, _m in oldest["points"]), key=len))
+    assert again.tier.export(1 << 40)[0]["entries"][0]["hid"] == want[-1]
+
+    # an image of an earlier build: no last uses, so its entries tie at the restore and order by value (not by the
+    # order the restore kept them in, which would put the least valuable first)
+    meta, state = _restore(monkeypatch, root)
+    for entry in meta["entries"]:
+        entry.pop("last_use_ms", None)
+    legacy = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
+                  tables=(state.host_layout, state.host_extents))
+    out = legacy.tier.export(1 << 40)[0]["entries"]
+    assert len(out) == 3 and [e["hid"] for e in out] == [
+        e["hid"] for e in sorted(legacy.tier.entries, key=legacy.tier._value, reverse=True)]
+
+
+@pytest.mark.parametrize("bad", [-1, 1.5, "1", None, True])
+def test_a_malformed_last_use_discards_the_image_before_the_vote(monkeypatch, tmp_path, bad):
+    from tensorfold.families.deepseek_v4.cuda import prefix
+    from tensorfold.families.gemma4.sm70 import prefix_host
+
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    meta, _state = _restore(monkeypatch, root)
+    meta["entries"][0]["last_use_ms"] = bad
+    with pytest.raises(ValueError, match="malformed"):
+        prefix.SlotState.decode_tables({"layout": {}, "extents": {}}, meta)
+    with pytest.raises(ValueError, match="malformed"):
+        prefix_host.check_last_use(meta)
+    del meta["entries"][0]["last_use_ms"]
+    prefix_host.check_last_use(meta)                                                  # absent: an earlier build's
+
+
+def test_a_stale_entry_never_outranks_a_live_one_however_recent(monkeypatch):
+    rig = _Rig(monkeypatch)
+    now = _clocked(rig)
+    rig.spill(_remembered(rig, rig.chain(640, 1, base=1000)))
+    live = rig.tier.entries[-1]
+    now[0] += 100
+    rig.spill(_remembered(rig, rig.chain(640, 2, base=9000)))
+    stale = rig.tier.entries[-1]
+    stale["stale"] = True                                   # a copy a restore found unusable (``_value`` 0)
+    assert rig.tier._last_use(stale) > rig.tier._last_use(live)
+    bound = max(_cost(live), _cost(stale)) * 2 * MIB
+    assert [e["hid"] for e in rig.tier.export(bound)[0]["entries"]] == [live["hid"]]

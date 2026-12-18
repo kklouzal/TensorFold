@@ -31,6 +31,9 @@ one and shares both.
 
 from __future__ import annotations
 
+import math
+import time
+
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 from tensorfold.families.qwen4_exp.cuda.prefix_index import compact
 
@@ -40,6 +43,17 @@ from .prefix import state_at
 MAX_CHAIN = 4                # row extents a restore reads at most (``_base`` merges longer chains)
 ALIGN = 256                  # byte alignment of an exact end's logits inside its entry
 HEAD_DTYPES = ("float16", "bfloat16", "float32")    # an exact end's stored logits (a restored table names one)
+
+
+def check_last_use(meta) -> None:
+    """Raise ValueError unless every entry of a restored table (``HostTier.export``'s form) records its
+    ``last_use_ms`` as a non-negative int (wall-clock milliseconds) or not at all (images of earlier builds)."""
+    try:
+        if any("last_use_ms" in e and (type(e["last_use_ms"]) is not int or e["last_use_ms"] < 0)
+               for e in meta["entries"]):
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("the persisted host prefix table is malformed") from error
 
 
 def check_table(meta, runs, rows_limit: int, snaps: dict, extents: set) -> None:
@@ -100,6 +114,7 @@ def check_table(meta, runs, rows_limit: int, snaps: dict, extents: set) -> None:
             raise ValueError
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError("the persisted host prefix table is malformed") from error
+    check_last_use(meta)
 
 
 def _to_slab(slab, offset, tensor):
@@ -118,6 +133,9 @@ class HostTier:
     # host exact end 0.107 s TTFT and a 69 ms decode stall, the VRAM reply-start point (4 rows) 0.061 s and 22 ms,
     # the same reply. DeepSeek-V4.1's tier sets it.
     exact_repeat_below_min_gain = False
+    # How ``export`` orders entries when the image bound (``--kv-persist-max-bytes``) cannot hold them all: by value
+    # (here), or most recently used first (``_last_use``; DeepSeek-V4.1's tier sets it).
+    export_recent_first = False
 
     def __init__(self, owner, capacity_bytes: int) -> None:
         if capacity_bytes < BLOCK_BYTES:
@@ -504,12 +522,33 @@ class HostTier:
 
     # ------------------------------------------------------------------------------------------ persistence
     # (cuda.kv_persist): rank 0's table as plain data, and back
+    def _last_use(self, entry) -> float:
+        """When the conversation of ``entry`` was last used (the index clock): its longest point's last use, not a
+        shorter point's (a shared preamble is used by other conversations too) nor the time it was copied here (the
+        shutdown spill copies every VRAM chain at once). An entry restored at startup and unused since keeps the last
+        use its image recorded (``load``). -inf without a node (every kept point has one, ``prefixes.remember``, and
+        ``prefixes._tidy`` keeps host points' nodes): unknown, the oldest."""
+        index = self.owner.prefix_index
+        node = index.nodes.get(index.key(max((ids for ids, _meta in entry["points"]), key=len)))
+        last = -math.inf if node is None else node.last
+        restored = entry.get("restored_use")
+        return restored[1] if restored is not None and last <= restored[0] else last
+
+    def _export_order(self, entry) -> tuple:
+        """``export``'s sort key, highest first: whole before partial; then by value, or (``export_recent_first``)
+        live before stale, each most recently used first with ties by value."""
+        if self.export_recent_first:
+            return not self._partial(entry), not entry["stale"], self._last_use(entry), self._value(entry)
+        return not self._partial(entry), self._value(entry)
+
     def export(self, max_bytes: int):
-        """The entries (whole before partial, most valuable first) whose blocks and extent chains fit ``max_bytes``
-        per rank, as (metadata, merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits
-        are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
+        """The entries (``_export_order``) whose blocks and extent chains fit ``max_bytes`` per rank, as (metadata,
+        merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits are recorded as arena
+        offsets (they live in the entries' blocks on rank 0); each entry's last use as wall-clock milliseconds
+        (``last_use_ms``), so it survives a restart."""
         chosen, extents, used = [], {}, 0
-        for entry in sorted(self.entries, key=lambda x: (not self._partial(x), self._value(x)), reverse=True):
+        now, wall = self.owner.prefix_index.clock(), time.time()
+        for entry in sorted(self.entries, key=self._export_order, reverse=True):
             new, extent = [], entry["extent"]
             while extent is not None and extent["xid"] not in extents:
                 new.append(extent)
@@ -520,6 +559,10 @@ class HostTier:
             used += cost
             chosen.append(entry)
             extents.update((x["xid"], x) for x in new)
+
+        def last_use_of(entry):
+            last = self._last_use(entry)        # wall clock in the image: it survives a restart (none when unknown)
+            return {"last_use_ms": max(0, round(1000 * (wall - now + last)))} if math.isfinite(last) else {}
 
         def end_of(meta):
             end = meta["prompt_end"]
@@ -537,6 +580,7 @@ class HostTier:
                 "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
                              "extent": None if e["extent"] is None else e["extent"]["xid"],
                              "value": self._value(e), "principal": e["principal"], "whole": not self._partial(e),
+                             **last_use_of(e),
                              "points": [[ids, {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
                                                      "prompt_end": end_of(m)}] for ids, m in e["points"]]}
                             for e in chosen]}
@@ -559,6 +603,8 @@ class HostTier:
         if self.entries or self.extents or any(self.taken):
             raise RuntimeError("a restored host prefix table needs an empty tier")
         extents = {}
+        index = self.owner.prefix_index
+        now, wall, used = index.clock(), time.time(), []
         for x in meta["extents"]:
             parent = None if x["parent"] is None else extents[x["parent"]]
             extents[x["xid"]] = {"xid": x["xid"], "parent": parent, "first": x["first"], "end": x["end"],
@@ -593,12 +639,19 @@ class HostTier:
                                  "principal": e["principal"]})
             self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
             if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
-                index = self.owner.prefix_index
                 index.prime([ids for ids, _meta in points])     # keyed now: the first lookup hashes nothing
-                index.kept(max((ids for ids, _meta in points), key=len))
+                longest = max((ids for ids, _meta in points), key=len)
+                index.kept(longest)
+                age = 0.0 if "last_use_ms" not in e else max(0.0, wall - e["last_use_ms"] / 1000)
+                used.append((self.entries[-1], longest, now - age))
         for x in extents.values():
             if not x["refs"]:
                 raise ValueError("a restored host prefix extent has no referrer")
             self.taken[x["start"]:x["start"] + x["blocks"]] = bytes([1]) * x["blocks"]
         self.extents = len(extents)
         self.next_id = meta["next_id"]
+        # Until it is used again, an entry's last use is the one its image recorded (wall clock, clamped to now), read
+        # against its node's state after every entry is kept (two restored copies of one chain share a node). Images
+        # of earlier builds record none: their entries tie at the restore and order by value.
+        for entry, longest, last in used:
+            entry["restored_use"] = (index.node(longest).last, last)

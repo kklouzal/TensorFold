@@ -325,9 +325,14 @@ class HostTier(_gemma_host.HostTier):
 
     Unlike Gemma 4's, it restores an exact repeat's end only it holds even below ``MIN_GAIN``
     (``prefixes._restore_host``): live 2026-12-09 on 8xV100, an exact repeat after a restart took 0.054 s from host
-    RAM (cold: 0.761 s)."""
+    RAM (cold: 0.761 s).
+
+    A bounded persisted image (``--kv-persist-max-bytes`` below the tier) keeps the most recently used conversations
+    (``export_recent_first``): kered59's production choice (PR #86), where a returning user matters more than a long
+    idle session's past reuse."""
 
     exact_repeat_below_min_gain = True
+    export_recent_first = True
 
     def __init__(self, owner, capacity_bytes: int) -> None:
         super().__init__(owner, capacity_bytes)
@@ -539,7 +544,9 @@ class SlotState:
     @staticmethod
     def decode_tables(tables, meta):
         """A restored image's rank tables (``tables``' layout and extents) as ``host_layout``/``host_extents`` hold
-        them (``kv_persist.restore``)."""
+        them (``kv_persist.restore``); rank 0's ``meta`` must record valid last uses (before the restore's vote)."""
+        if meta is not None:
+            _gemma_host.check_last_use(meta)
         return ({int(k): [tuple(r) for r in v] for k, v in tables["layout"].items()},
                 {int(k): (v[0], list(v[1])) for k, v in tables["extents"].items()})
 

@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1: a bounded KV image keeps the most recently used conversations.** With `--kv-persist-max-bytes`
+  below the host tier, the shutdown image keeps whole chains first, then live before stale, each most recently used
+  first (the longest point's last use; a preamble other conversations share does not count), instead of the most
+  valuable. Each entry records `last_use_ms`, so the order survives restarts; images without it still restore (their
+  entries order by value until used), and earlier builds ignore it. A malformed value discards the image before the
+  restore vote. Gemma 4 and Flash Next keep their order. From kered59's DeepSeek production (PR #86).
 - **DeepSeek-V4.1 reads the upstream llama.cpp `deepseek41` GGUF layout** (ggml-org/llama.cpp#31086), such as the
   AtomicChat Flash 1214 GSQ-RCO builds: the Engram table inside the backbone, its hash constants from metadata, the
   folded F32 Engram gate (bit-identical to the BF16 q x k product) and 2-D `attn_output_a`. `engram_file` then names

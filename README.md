@@ -87,7 +87,8 @@ with thinking off, new user turns extend the previous prompt
 8x V100 with greedy agent scenarios; serving on the V100 production server since 2026-12-18 (`aa78474d`); not yet run on GB10.
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
-`--kv-persist-max-bytes`; [flags](docs/fork-reference.md#configuration)). Gemma 4's restart ran on the V100s
+`--kv-persist-max-bytes`, below which DeepSeek-V4.1 keeps the most recently used conversations and Gemma 4
+the most valuable; [flags](docs/fork-reference.md#configuration)). Gemma 4's restart ran on the V100s
 (2026-12-09, image of d1f4d294: 4 conversations, replies identical to a no-restart reference, 402 MiB/rank restored
 in 1.6 s). Flash Next's first V100 restart discarded every image (a per-startup identity nonce, fixed since); its
 restart and timings are not validated yet.
