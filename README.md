@@ -82,7 +82,7 @@ Gemma 4's recommended chat template for both lanes is
 where Google's renderer wrote empty types, and prompts re-render replies as the model wrote them, so agent steps and,
 with thinking off, new user turns extend the previous prompt
 ([what it changes](docs/gemma4-cuda-validation.md#chat-template-tensorfold-20261218)). CPU-tested; live-checked on
-8x V100 with greedy agent scenarios; not yet run on GB10 or deployed.
+8x V100 with greedy agent scenarios; serving on the V100 production server since 2026-12-18 (`aa78474d`); not yet run on GB10.
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`; [flags](docs/fork-reference.md#configuration)). Gemma 4's restart ran on the V100s

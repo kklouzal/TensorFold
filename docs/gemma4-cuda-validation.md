@@ -383,8 +383,16 @@ thinking on, `/v1/completions` withholds the reasoning of a prompt-opened channe
 and the returned-reasoning path is checked render-only): against -20261208-t4, a `$ref` argument the model sent as a
 string is now an object (both modes); prefix breaks within a turn 2 -> 0; thinking-off prefix breaks at new user
 messages 4 -> 0; every other task check, a 40-turn chat and a 12-step tool history answered the same (rerun on the
-final file: identical checks). Not yet run: the
-GB10 lane, and a served-request check of `verbatim_prose` (it needs a deployment of this source).
+final file: identical checks).
+
+Deployed 2026-12-18 22:09Z on the V100 production server (python-0.6 `aa78474d`, image
+`tensorfold-v100:deepseek-w4-exp-prod-aa78474d`, flags as before apart from `--chat-template`; 56 persisted prefix
+entries restored). Served checks through the chat API (greedy), against the previous deployment (`c202173f`, -t4):
+`/v1/tokenize` advertises this file's SHA256 and `reasoning_effort_aliases: {}`; a non-streamed reply's text before
+its call now equals the streamed text (`...available.\n\n`; before: stripped); an agent step's cached prompt tokens
+rose from 104 of 163 to 136 of 164 with thinking off and from 105 of 245 to 219 of 246 with thinking on (the reply is
+now reused, not only the previous prompt); with thinking off a new user turn reuses the whole previous prompt (22 of
+22; before 18 of 22). Not yet run: the GB10 lane.
 
 ## Integration candidate, 2026-10-19
 
