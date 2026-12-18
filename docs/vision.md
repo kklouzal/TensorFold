@@ -63,6 +63,8 @@ Tool results (`role: "tool"`) take `image_url` parts the same way, as agents sen
 template renders them inside the tool response.
 Remote image URLs are off by default, so a server other machines can reach never fetches URLs on a client's behalf.
 Start the server with `--vision-urls` to accept public HTTPS URLs on port 443 that serve `image/jpeg`, `image/png` or `image/webp`; plain HTTP, other ports, private, loopback, link-local and metadata addresses, file URLs and redirects to any of them are still refused.
+Fetching a request's image URLs may take 10 s per image and 30 s in total; decoding is not timed (a time limit
+refused growing conversations whenever the server's CPU was busy), it is bounded by the byte and pixel limits.
 For a local image, send a data URL as above.
 `stream: true` uses the usual text completion stream.
 Image output is not generated.
@@ -104,7 +106,9 @@ Image preprocessing still applies the checkpoint's per-image geometry.
 For DeepSeek-V4.1 CUDA, Pillow downsizes inputs above 16 Mi pixels or 8,192 pixels per side.
 Source images may contain up to 64 Mi pixels to bound a single decode. The server decodes images
 one at a time and retains the smaller of RGB input and packed vision patches. The history is bounded
-by the shared context budget.
+by the shared context budget, and a request's decode work by 1 Gi source pixels across its history (checked from
+each image's header before it is decoded; about 32 s of decoding at worst on the 8x V100 host's CPU, far less for
+photos).
 
 The count includes **all images in the submitted message history**, including images from earlier turns
 and tool results, in tool messages or sent as user image parts. Reading images one at a time can therefore

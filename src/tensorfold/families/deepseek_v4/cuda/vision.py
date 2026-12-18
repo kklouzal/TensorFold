@@ -244,7 +244,11 @@ class Frontend:
 
     videos = False
     audio = False
-    image_limits = ImageLimits(max_images=None, max_total_pixels=None, max_source_pixels=64 * 1024 * 1024)
+    # History is admitted by context, not by image count; the request's decode work is bounded by its source pixels
+    # (1 Gi: about 32 s of Pillow decode and resize at the worst measured 30 ns per pixel, a compressible 8,192 x
+    # 8,192 PNG on the V100 host's CPU, 2026-12-18; ordinary photos decode several times faster per pixel).
+    image_limits = ImageLimits(max_images=None, max_total_pixels=None, max_source_pixels=64 * 1024 * 1024,
+                               max_total_source_pixels=1 << 30)
 
     def __init__(self, *, context_window: int, allow_urls: bool = False) -> None:
         self.allow_urls = bool(allow_urls)

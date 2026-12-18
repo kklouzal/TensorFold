@@ -5,6 +5,13 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Image time limits cover URL fetching only; DeepSeek-V4.1 bounds decode work by source pixels.** The 30 s
+  request limit counted decode time, so a conversation whose history held enough images for the server's CPU at
+  that moment was refused, and kept being refused on every later turn. Fetching image URLs keeps its 10 s per image
+  and 30 s per request; decoding is bounded by the byte and pixel limits. DeepSeek-V4.1, which admits image history
+  by context instead of by count, now bounds a request's decode work by 1 Gi source pixels across its images (about
+  32 s at worst on the 8x V100 host's CPU), checked from each image's header before it is decoded. The time-limit
+  change is from kered59's DeepSeek production (PR #86); video and audio still count decode time.
 - **Gemma 4: a new chat template, `deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`, for both lanes**
   (live-checked on 8x V100; not yet run on GB10). Tool declarations now spell out what Google's renderer wrote as an
   empty type: `$ref`/`$defs`, `allOf`, `anyOf`/`oneOf` (a null member becomes `nullable`), JSON type lists, `const`,

@@ -31,17 +31,21 @@ class ImageLimits:
     max_pixels: int = 16 * 1024 * 1024
     max_total_pixels: int | None = 32 * 1024 * 1024
     timeout_seconds: float = 10.0
-    total_timeout_seconds: float = 30.0
+    total_timeout_seconds: float = 30.0      # seconds of URL fetching per request (decode work is bounded by pixels)
     max_redirects: int = 3
     max_url_chars: int = 4096
     max_visual_tokens: int = 4096        # the tokens a request's images share (CUDA Qwen: --vision-image-tokens)
 
     max_source_pixels: int | None = None  # opt in to resizing before retaining decoded RGB
+    # the request's decode work: source pixels (before any resize) summed over its images, checked from each image's
+    # header before it is decoded; None leaves decode work to the count and decoded-pixel limits
+    max_total_source_pixels: int | None = None
 
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
             value = getattr(self, name)
-            if value is None and name in {"max_images", "max_source_pixels", "max_total_pixels"}:
+            if value is None and name in {"max_images", "max_source_pixels", "max_total_pixels",
+                                          "max_total_source_pixels"}:
                 continue
             if (not isinstance(value, (int, float)) or isinstance(value, bool)
                     or not math.isfinite(value) or value < 0 or (name != "max_redirects" and value == 0)):
@@ -228,7 +232,9 @@ def _data_bytes(url: str, max_bytes: int) -> bytes:
     return data
 
 
-def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int | None) -> ImageInput:
+def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int | None,
+            remaining_source_pixels: int | None = None) -> tuple[ImageInput, int]:
+    """(decoded image, its source pixel count), refused before decoding past the request's remaining budgets."""
     image, image_ops = _pillow()
     try:
         with warnings.catch_warnings():
@@ -240,6 +246,11 @@ def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int
                     raise ImageInputError("image dimensions must be positive")
                 if limits.max_source_pixels is not None and pixels > limits.max_source_pixels:
                     raise ImageInputError("image dimensions exceed the decoded pixel limit at source resolution")
+                if remaining_source_pixels is not None and pixels > remaining_source_pixels:
+                    raise ImageInputError(
+                        f"the request's images exceed {limits.max_total_source_pixels:,} source pixels across the "
+                        "full message history, including prior turns; remove older image content or send smaller "
+                        "images")
                 resize = max(width, height) > limits.max_dimension or pixels > limits.max_pixels
                 if resize:
                     if limits.max_source_pixels is None:
@@ -268,7 +279,7 @@ def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int
                     rgb = oriented.convert("RGB")
                 if resize:
                     rgb = rgb.resize(target, image.Resampling.LANCZOS)
-                return ImageInput(rgb.width, rgb.height, rgb.tobytes(), detail)
+                return ImageInput(rgb.width, rgb.height, rgb.tobytes(), detail), pixels
     except ImageInputError:
         raise
     except (OSError, ValueError, SyntaxError, image.DecompressionBombWarning, image.DecompressionBombError):
@@ -283,27 +294,40 @@ def load_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIM
 
 def iter_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIMITS, allow_urls: bool = False
                 ) -> Iterator[ImageInput]:
-    """Decode one image at a time under the request's upload and decode limits."""
+    """Decode one image at a time under the request's upload and decode limits.
+
+    ``total_timeout_seconds`` bounds the time spent fetching image URLs (a slow or stalling remote source), summed
+    over the request's URL images. Inline data URLs and decoding are bounded by the byte and pixel limits
+    (``max_total_source_pixels`` where a frontend admits history by context instead of by count), not by time: a deadline over decode work refused a conversation once its history held enough images for the server's
+    CPU at that moment, and it kept refusing every later turn of that conversation (its history only grows). The
+    caller's work between yields (the frontend's preprocessing) is never charged to this iterator either."""
     if not isinstance(sources, (list, tuple)) or (limits.max_images is not None and len(sources) > limits.max_images):
         raise _count_error(limits)
-    total_bytes, total_pixels = 0, 0
-    deadline = time.monotonic() + limits.total_timeout_seconds
+    total_bytes, total_pixels, source_pixels = 0, 0, 0
+    fetch_left = limits.total_timeout_seconds          # seconds of URL fetching left for this request
     for source in sources:
         _check_source(source, limits, allow_urls)
         remaining = min(limits.max_encoded_bytes, limits.max_total_encoded_bytes - total_bytes)
-        if remaining <= 0 or time.monotonic() >= deadline:
-            raise ImageInputError("image request exceeds the total byte or time limit")
+        if remaining <= 0:
+            raise ImageInputError("image request exceeds the total encoded byte limit")
         if source.url.startswith("data:"):
             data = _data_bytes(source.url, remaining)
         else:
-            data, _ = fetch_image(source.url, max_bytes=remaining,
-                                  deadline=min(deadline, time.monotonic() + limits.timeout_seconds),
-                                  max_redirects=limits.max_redirects, max_url_chars=limits.max_url_chars)
+            if fetch_left <= 0:
+                raise ImageInputError("image request exceeds the total time limit for fetching image URLs")
+            started = time.monotonic()
+            try:
+                data, _ = fetch_image(source.url, max_bytes=remaining,
+                                      deadline=started + min(fetch_left, limits.timeout_seconds),
+                                      max_redirects=limits.max_redirects, max_url_chars=limits.max_url_chars)
+            finally:
+                fetch_left -= time.monotonic() - started
         total_bytes += len(data)
         remaining_pixels = None if limits.max_total_pixels is None else limits.max_total_pixels - total_pixels
-        decoded = _decode(data, source.detail, limits, remaining_pixels)
-        if time.monotonic() >= deadline:
-            raise ImageInputError("image request exceeds the total time limit")
+        remaining_source = (None if limits.max_total_source_pixels is None
+                            else limits.max_total_source_pixels - source_pixels)
+        decoded, pixels = _decode(data, source.detail, limits, remaining_pixels, remaining_source)
+        source_pixels += pixels
         total_pixels += decoded.width * decoded.height
         yield decoded
         del decoded
