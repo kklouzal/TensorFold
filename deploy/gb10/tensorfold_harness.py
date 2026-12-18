@@ -210,6 +210,8 @@ No model name or pinned template hash establishes support. Actual captured
 text/tool render routes must agree before a control/replay fact is advertised.
 The evidence describes rendering, not whether a model obeys its prompt.
 """
+    from tensorfold.server.request_options import effort_aliases, heard_effort
+
     common, evidence, fingerprints = _capability_discovery(app) if discovery is None else discovery
     efforts = app.template.selected(tools=tools).efforts
     capabilities: dict[str, Any] = {
@@ -219,6 +221,7 @@ The evidence describes rendering, not whether a model obeys its prompt.
         "vision": app.vision is not None,
         "video": bool(getattr(app.vision, "videos", False)),
         "reasoning_efforts": sorted(efforts),
+        "reasoning_effort_aliases": effort_aliases(efforts),
     }
     capabilities.update(common)
     if "thinking_control" in common:
@@ -226,7 +229,6 @@ The evidence describes rendering, not whether a model obeys its prompt.
     if bool(getattr(app.vision, "audio", False)):
         capabilities["audio"] = True
     if app.reasoning_effort is not None:
-        from tensorfold.server.request_options import heard_effort
         # Resolution can return a name the template lacks (xhigh, none, or any
         # name when it names no levels); only a level it names is canonical.
         heard = heard_effort(None, app.reasoning_effort, efforts)

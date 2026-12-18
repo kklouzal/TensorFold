@@ -26,7 +26,8 @@ from tensorfold.server.messages import validate_modalities
 from tensorfold.server.probabilities import TokenBytes, probability_options
 from tensorfold.server.request_ids import new_request_id
 from tensorfold.server.request_options import (
-    PENALTY_FIELDS, drop_penalties, fixed_thinking, heard_effort, parse_numbers, thinking_fields, thinking_budget,
+    PENALTY_FIELDS, drop_penalties, effort_aliases, fixed_thinking, heard_effort, parse_numbers, thinking_fields,
+    thinking_budget,
 )
 from tensorfold.server.request_limits import RequestLimit, optional_limit
 from tensorfold.server.segments import SegmentEncoder, UnsupportedSegmentOpener
@@ -1380,7 +1381,8 @@ class App:
             from tensorfold.server.http import requested_model
 
             route = self.template.selected(tools=tools)
-            capabilities = {**self._tokenizer_capabilities, "reasoning_efforts": sorted(route.efforts)}
+            capabilities = {**self._tokenizer_capabilities, "reasoning_efforts": sorted(route.efforts),
+                            "reasoning_effort_aliases": effort_aliases(route.efforts)}
             if self.reasoning_effort is not None:
                 effort = heard_effort(None, self.reasoning_effort, route.efforts)
                 if effort in route.efforts:
@@ -2197,9 +2199,16 @@ class App:
                             raw_answer = answer_raw[0]
                         else:
                             raw_answer = split_thinking(text, finished=True, markers=markers)[1] if split_reasoning else text
-                        parse = (family_calls.parse if family_calls is not None else
-                                 parse_tool_calls_from_content if gemma else parse_tool_calls)
-                        content, calls = parse(raw_answer, tools, max_calls=policy.max_calls, finished=normal_tool_end())
+                        if family_calls is not None:
+                            content, calls = family_calls.parse(raw_answer, tools, max_calls=policy.max_calls,
+                                                                finished=normal_tool_end())
+                        elif gemma:
+                            content, calls = parse_tool_calls_from_content(
+                                raw_answer, tools, max_calls=policy.max_calls, finished=normal_tool_end(),
+                                verbatim_prose=True)
+                        else:
+                            content, calls = parse_tool_calls(raw_answer, tools, max_calls=policy.max_calls,
+                                                              finished=normal_tool_end())
                         calls_complete = tool_calls_complete(raw_answer, tools, finished=normal_tool_end())
                         shown = policy.content(content)
                         # a one-call request whose only call could not be parsed shows its markup rather than an empty reply

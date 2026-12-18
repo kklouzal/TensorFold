@@ -129,6 +129,16 @@ def coerce_effort(effort: str | None, levels: frozenset[str] = frozenset()) -> s
     return nearest_named_effort(effort, levels)
 
 
+def effort_aliases(levels: frozenset[str]) -> dict[str, str]:
+    """Each canonical effort the template does not name that a request may still send, with the named level it renders
+    (``coerce_effort``): advertised as ``capabilities.reasoning_effort_aliases`` beside ``reasoning_efforts``, so a
+    client offers only named levels yet keeps accepting the others' spellings. Efforts that render unnamed (xhigh on a
+    template without it, any effort on one that names none) have no alias."""
+
+    return {effort: heard for effort in _EFFORT_ORDER
+            if effort not in levels and (heard := coerce_effort(effort, levels)) in levels}
+
+
 def heard_effort(explicit: str | None, default: str | None, levels: frozenset[str]) -> str | None:
     """A request's effort when it set one, otherwise the server default, both in the template's names."""
 

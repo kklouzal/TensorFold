@@ -371,8 +371,11 @@ def tool_calls_complete(text: str, tools, *, finished: bool = True) -> bool:
 def parse_tool_calls_from_content(
     text: str,
     tools: list[dict[str, Any]],
-    *, max_calls: int | None = None, finished: bool = True,
+    *, max_calls: int | None = None, finished: bool = True, verbatim_prose: bool = False,
 ) -> tuple[str, list[dict[str, Any]] | None]:
+    """(content, calls) of a finished reply. ``verbatim_prose`` (Gemma): a reply whose only prose precedes its calls
+    keeps that prose exactly as written, whitespace included, as streaming already delivers it; the Gemma template
+    renders it back before the calls, so the next agent step's prompt repeats the reply's tokens."""
     if not tools:
         return text, None
     known = {tool_spec_name(tool).lower(): tool_spec_name(tool) for tool in tools}
@@ -409,6 +412,8 @@ def parse_tool_calls_from_content(
             if max_calls is None or len(calls) < max_calls:
                 calls.append(_openai_tool_call(*one, known))
     residue_parts.append(text[cursor:])
+    if verbatim_prose and calls and not "".join(residue_parts[1:]).strip():
+        return residue_parts[0], calls
     content = "".join(residue_parts).strip()
     return content, calls or None
 

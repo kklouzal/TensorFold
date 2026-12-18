@@ -221,20 +221,22 @@ WEATHER = {"type": "function", "function": {
 
 @pytest.mark.skipif(not (MODEL / "tokenizer.json").exists(), reason="Gemma 4 26B-A4B tokenizer not available")
 @pytest.mark.parametrize("name", ["gemma4-chat-template-harness-20261119-t4.jinja",
-                                  "gemma4-chat-template-harness-20261208-t4.jinja"])
+                                  "gemma4-chat-template-harness-20261208-t4.jinja",
+                                  "gemma4-chat-template-tensorfold-20261218.jinja"])
 @pytest.mark.parametrize("echo", [False, True], ids=["reasoning-dropped", "reasoning-returned"])
 @pytest.mark.parametrize("thinking", [False, True], ids=["thinking-off", "thinking-on"])
 def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(thinking, echo, name):
-    """Two tool steps and a new user turn, rendered by the server's template path (harness -t4, the V100 lane's, and
-    its -20261208 T5 variant) and encoded by the checkpoint's tokenizer; replies are the tokens of what the model
-    would write (thinking on: its reasoning, without and then with a final newline, closed by ``<channel|>``), split
-    as the server splits them. Each next request resumes where the template lets it: thinking off, past the previous
-    step's reply (T2 renders the empty channel back); thinking on, at the previous step's reply-start boundary when the
-    client drops the reasoning, and when it returns it at its exact end with the -20261119 template (it renders
-    ``reasoning + '\\n<channel|>'``, which the generated tokens never equal) or past its reply with T5 (as generated).
-    A new user turn closes the agent turn: its messages are rendered without the empty channels (thinking off) and
-    without returned reasoning, so it resumes at the first step's reply-start boundary; with thinking on and no
-    reasoning returned they render as before, so it resumes at the last step's."""
+    """Two tool steps and a new user turn, rendered by the server's template path (harness -t4, its -20261208 T5 variant
+    and -tensorfold-20261218) and encoded by the checkpoint's tokenizer; replies are the tokens of what the model would
+    write (thinking on: its reasoning, without and then with a final newline, closed by ``<channel|>``), split as the
+    server splits them. Each next request resumes where the template lets it: thinking off, past the previous step's
+    reply (T2 renders the empty channel back); thinking on, at the previous step's reply-start boundary when the client
+    drops the reasoning, and when it returns it at its exact end with the -20261119 template (it renders ``reasoning +
+    '\\n<channel|>'``, which the generated tokens never equal) or past its reply with T5 (as generated). A new user turn
+    closes the agent turn: its messages are rendered without the empty channels (thinking off) and without returned
+    reasoning, so it resumes at the first step's reply-start boundary; with thinking on and no reasoning returned they
+    render as before, so it resumes at the last step's. -tensorfold-20261218 renders the empty channels in every turn
+    (T8): with thinking off the new turn resumes at the last prompt's exact end."""
     from tensorfold.cuda.chat_template import prepare_chat_template
     from tensorfold.families.gemma4.sm70.prefix import renders_reasoning_verbatim
     from tensorfold.server.gemma_values import split_gemma_thinking
@@ -243,7 +245,7 @@ def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(th
     tok = load_tokenizer(MODEL)
     template = prepare_chat_template(MODEL, template_file=TEMPLATES / name)
     verbatim = renders_reasoning_verbatim(template)
-    assert verbatim == ("20261208" in name)
+    assert verbatim == ("20261119" not in name)
     _e, o = owner()
     o.rerendered, o.reply_rerendered = turn_marks(tok, reasoning_verbatim=verbatim)
     messages = [{"role": "system", "content": "You are terse. " * 200},
@@ -292,5 +294,8 @@ def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(th
     final = stream(template.encode(tok, template.render(messages, tools=[WEATHER], enable_thinking=thinking)))
     o.prepare_prompt(final)
     o.place(final, 8192, True)
-    assert final.cached == (header if thinking and not echo else first_header)
+    if not thinking and "tensorfold" in name:
+        assert final.cached == len(prompt)
+    else:
+        assert final.cached == (header if thinking and not echo else first_header)
     assert o.held == ledger(o)

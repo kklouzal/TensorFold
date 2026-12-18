@@ -15,11 +15,14 @@ end's (``state_at``). Points:
     channel opener (``<|channel>thought\\n``, or the empty channel ``<|channel>thought\\n<channel|>`` without thinking)
     also keeps the point before it. The deployed templates render an earlier model message without that opener
     (reasoning dropped, and the harness templates' empty channel only after the last user message), so a next turn
-    or agent step shares this prompt up to there, not to its end. The rings still hold the rows below it when the
-    prompt's last chunk ends (ring = window + ``prompt_rows``), so it costs a snapshot, no extra forward;
+    or agent step shares this prompt up to there, not to its end (-tensorfold-20261218 keeps the empty channel in
+    every turn with thinking off: a next turn then shares the whole prompt and resumes at its exact end). The rings
+    still hold the rows below it when the prompt's last chunk ends (ring = window + ``prompt_rows``), so it costs a snapshot, no extra forward;
   * a finished reply's end (``keep_reply``): the state of prompt + reply less its last token, when the next request
     can render the reply back token for token (``reply_rerendered``): never one that closed its turn (``<turn|>``: the
-    next turn renders it before its user message, without its reasoning or the harness templates' empty channel),
+    next turn renders it before its user message, without its reasoning or the harness templates' empty channel;
+    -tensorfold-20261218 renders a thinking-off one back as generated, but such a point is not kept: the next turn
+    resumes at the prompt's exact end and recomputes only that reply),
     and one holding a thought channel only with a template that renders returned reasoning as generated
     (``renders_reasoning_verbatim``: the -20261208 harness templates, T5; Google's and the -20261119 ones render
     ``reasoning + '\\n<channel|>'``, while the server returns the text between the channel's opener and its close

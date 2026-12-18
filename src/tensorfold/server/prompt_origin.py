@@ -7,6 +7,7 @@ whether a token is trusted template syntax.
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
 from string import Formatter
@@ -630,7 +631,10 @@ def origin_environment(environment):
     env = environment.overlay()
     env.code_generator_class = OriginCodeGenerator
     env.concat = origin_concat
-    env._prompt_trusted = trusted
+    # Generated code passes only the compiled templates' own literals (visit_Const, constant output groups): a key
+    # set bounded by their source, and OriginText is immutable, so each literal is built once per environment
+    # rather than on every evaluation (a schema renderer evaluates dozens per tool parameter).
+    env._prompt_trusted = functools.lru_cache(maxsize=None)(trusted)
     env._prompt_piece = scalar_piece
     env.filters = dict(environment.filters)
     native_join = env.filters["join"]
