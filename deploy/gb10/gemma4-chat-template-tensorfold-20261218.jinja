@@ -26,8 +26,10 @@
       its close verbatim (the model rarely ends it with a newline), so an agent step that returns the reasoning
       re-renders the previous step's tokens and resumes past its reply. Renders without returned reasoning are
       unchanged. (files -20261208, 2026-12-08)
-  T6  Tool declarations: one recursive JSON Schema renderer (format_schema below). For every schema the source wrote
-      correctly the declaration is byte-identical; it now also writes $ref/$defs, allOf, anyOf/oneOf, type lists,
+  T6  Tool declarations: one recursive JSON Schema renderer (format_schema below). Declarations of the schemas the
+      source wrote correctly are unchanged (scalars, string enums, objects, arrays of objects or scalars; the source
+      also wrote empty descriptions and keys outside the subset inside items, which this drops); it now also writes
+      $ref/$defs (expansion bounded per render), allOf, anyOf/oneOf, type lists,
       const, enums of any type, default, format, pattern, minimum/maximum and length/item bounds, and free-form
       object values (additionalProperties), infers a missing type, keeps braces balanced without a root type and
       omits an absent tool description. The source wrote `type:""` for $ref/anyOf/allOf/const (the model then sent a
@@ -42,42 +44,90 @@
 #}
 {#- T6: one recursive renderer for JSON Schema in Gemma's declaration syntax (Gemini's OpenAPI subset, keys in
     alphabetical order as Google's template writes them). It first normalizes what that subset cannot spell:
-    $ref (into $defs/definitions, cycles cut at the repeat), allOf (merged), anyOf/oneOf and type lists (a null member
-    becomes nullable; one remaining member is the schema itself, several are anyOf), const (a one-value enum), a
+    $ref (#/$defs/NAME or #/definitions/NAME of the root, expanded at each use up to 128 Ki characters per render,
+    cycles cut at the repeat; the rest render their kind), allOf (merged: properties and required unite),
+    anyOf/oneOf and type lists (a null member becomes nullable; one remaining member is the schema itself, several
+    are anyOf), const (a one-value enum), a
     missing type (inferred from properties, items or a string enum). It then writes every key the subset has. -#}
 {%- macro format_schema(s, defs, chain, root=false) -%}
     {%- if s is not mapping -%}
         {{- '{}' -}}
-    {%- elif s.get('$ref') is string -%}
-        {%- set target = defs.get(s['$ref'].split('/') | last) -%}
+    {%- elif '$ref' in s and s['$ref'] is string -%}
+        {#- a local pointer into the root's $defs or definitions; its siblings apply too (allOf) -#}
+        {%- set ref = s['$ref'] -%}
+        {%- set group = '$defs' if ref.startswith('#/$defs/') else (
+            'definitions' if ref.startswith('#/definitions/') else '') -%}
+        {%- set table = defs.root[group] if group and group in defs.root and defs.root[group] is mapping else {} -%}
+        {%- set target = table.get(ref[group | length + 3:]) -%}
         {%- set rest = dict(s, **{'$ref': none}) -%}
-        {%- if target is mapping and s['$ref'] not in chain -%}
-            {{- format_schema(dict(target, **rest), defs, chain + [s['$ref']], root) -}}
+        {%- set parts = rest['allOf'] | list if (
+            'allOf' in rest and rest['allOf'] is sequence and rest['allOf'] is not mapping) else [] -%}
+        {%- if target is mapping and ref not in chain and defs.left > 0 -%}
+            {#- defs.left bounds the work of all expansions in one render (a definition expands at every use: a
+                small schema could expand exponentially): each costs its characters (nested ones count once) + 256 -#}
+            {%- set before = defs.left -%}
+            {%- set expanded = format_schema(dict(rest, allOf=[target] + parts), defs, chain + [ref], root) -%}
+            {%- set defs.left = [defs.left, before - 256 - expanded | length] | min -%}
+            {{- expanded -}}
         {%- else -%}
-            {#- unknown or recursive reference: its kind only -#}
-            {{- format_schema(dict(rest, type=(target.get('type') if target is mapping and target.get('type') is string else 'object')), defs, chain, root) -}}
+            {#- unknown, recursive or over the bound: its kind only -#}
+            {%- set kind = rest['type'] if 'type' in rest and rest['type'] is string else (
+                target['type'] if target is mapping and 'type' in target and target['type'] is string else 'object') -%}
+            {{- format_schema(dict(rest, type=kind), defs, chain, root) -}}
         {%- endif -%}
-    {%- elif s.get('allOf') is sequence and s.get('allOf') | length > 0 -%}
-        {%- set merged = namespace(s=dict(s, allOf=none)) -%}
-        {%- for part in s['allOf'] | reverse -%}
-            {%- if part is mapping -%}
-                {%- set merged.s = dict(part, **merged.s) -%}
+    {%- elif 'allOf' in s and s['allOf'] is sequence and s['allOf'] is not mapping and s['allOf'] | length > 0 -%}
+        {#- merged: the schema's own keys win, then earlier parts; properties and required unite. A part holding a
+            $ref (or its own allOf) is merged in the next round, through the $ref branch -#}
+        {%- set m = namespace(s={}, properties={}, required=[], pending=[]) -%}
+        {%- for part in (s['allOf'] | reverse | list) + [dict(s, allOf=none)] -%}
+            {%- if part is not mapping -%}
+            {%- elif '$ref' in part and part['$ref'] is string -%}
+                {%- set m.pending = [part] + m.pending -%}
+            {%- else -%}
+                {%- if 'allOf' in part and part['allOf'] is sequence and part['allOf'] is not mapping -%}
+                    {%- set m.pending = (part['allOf'] | list) + m.pending -%}
+                {%- endif -%}
+                {%- set m.s = dict(m.s, **part) -%}
+                {%- if 'properties' in part and part['properties'] is mapping -%}
+                    {%- set m.properties = dict(m.properties, **part['properties']) -%}
+                {%- endif -%}
+                {%- if 'required' in part and part['required'] is sequence and part['required'] is not string -%}
+                    {%- set m.required = (part['required'] | list) + m.required -%}
+                {%- endif -%}
             {%- endif -%}
         {%- endfor -%}
-        {{- format_schema(merged.s, defs, chain, root) -}}
-    {%- elif s.get('anyOf') is sequence or s.get('oneOf') is sequence -%}
-        {%- set members = s.get('anyOf') if s.get('anyOf') is sequence else s.get('oneOf') -%}
+        {%- set merged = dict(m.s, allOf=none) -%}
+        {%- if m.properties -%}
+            {%- set merged = dict(merged, properties=m.properties) -%}
+        {%- endif -%}
+        {%- if m.required -%}
+            {%- set merged = dict(merged, required=m.required | unique | list) -%}
+        {%- endif -%}
+        {%- if m.pending and m.pending[0] is mapping and '$ref' in m.pending[0] and m.pending[0]['$ref'] is string -%}
+            {%- set first = m.pending[0] -%}
+            {%- set merged = dict(merged, allOf=[dict(first, **{'$ref': none})] + m.pending[1:]) -%}
+            {{- format_schema(dict(merged, **{'$ref': first['$ref']}), defs, chain, root) -}}
+        {%- elif m.pending -%}
+            {{- format_schema(dict(merged, allOf=m.pending), defs, chain, root) -}}
+        {%- else -%}
+            {{- format_schema(merged, defs, chain, root) -}}
+        {%- endif -%}
+    {%- elif ('anyOf' in s and s['anyOf'] is sequence) or ('oneOf' in s and s['oneOf'] is sequence) -%}
+        {%- set members = s['anyOf'] if 'anyOf' in s and s['anyOf'] is sequence else s['oneOf'] -%}
+        {%- set members = members | select('mapping') | list -%}
         {%- set rest = dict(s, anyOf=none, oneOf=none) -%}
         {%- set others = members | rejectattr('type', 'equalto', 'null') | list -%}
-        {%- set nullable = (members | selectattr('type', 'equalto', 'null') | list | length > 0) or rest.get('nullable') -%}
+        {%- set nullable = (members | selectattr('type', 'equalto', 'null') | list | length > 0)
+            or rest.get('nullable') -%}
         {%- if others | length == 1 -%}
+            {%- set nullable = nullable or others[0].get('nullable') -%}
             {{- format_schema(dict(others[0], **dict(rest, nullable=nullable)), defs, chain, root) -}}
         {%- else -%}
             {{- format_schema(dict(rest, nullable=nullable, tf_any_of=others), defs, chain, root) -}}
         {%- endif -%}
-    {%- elif s.get('type') is sequence and s.get('type') is not string -%}
+    {%- elif 'type' in s and s['type'] is sequence and s['type'] is not string -%}
         {%- set others = s['type'] | reject('equalto', 'null') | list -%}
-        {%- set nullable = 'null' in s['type'] or s.get('nullable') -%}
+        {%- set nullable = 'null' in s['type'] or ('nullable' in s and s['nullable']) -%}
         {%- if others | length == 1 -%}
             {{- format_schema(dict(s, type=others[0], nullable=nullable), defs, chain, root) -}}
         {%- else -%}
@@ -90,69 +140,87 @@
     {%- elif 'const' in s and s['const'] is not none -%}
         {{- format_schema(dict(s, const=none, enum=[s['const']]), defs, chain, root) -}}
     {%- else -%}
-        {%- set t = s['type'] if s.get('type') is string else (
-            'object' if s.get('properties') is mapping else (
-            'array' if s.get('items') is mapping else (
-            'string' if s.get('enum') is sequence and s['enum'] | length > 0 and s['enum'] | reject('string') | list | length == 0
+        {%- set t = s['type'] if 'type' in s and s['type'] is string else (
+            'object' if 'properties' in s and s['properties'] is mapping else (
+            'array' if 'items' in s and s['items'] is mapping else (
+            'string' if 'enum' in s and s['enum'] is sequence and s['enum'] | length > 0
+                and s['enum'] | reject('string') | list | length == 0
             else none))) -%}
-        {%- set f = namespace(p=[]) -%}
-        {%- if s.get('additionalProperties') is mapping and s['additionalProperties'] -%}
-            {%- set f.p = f.p + ['additionalProperties:' + format_schema(s['additionalProperties'], defs, chain)] -%}
+        {#- sep: no comma before the first field (an if block shares the macro's scope; a for loop would not) -#}
+        {{- '{' -}}
+        {%- set sep = '' -%}
+        {%- if 'additionalProperties' in s and s['additionalProperties'] is mapping and s['additionalProperties'] -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'additionalProperties:' -}}
+            {{- format_schema(s['additionalProperties'], defs, chain) -}}
         {%- endif -%}
-        {%- if s.get('tf_any_of') -%}
-            {%- set each = namespace(p=[]) -%}
+        {%- if 'tf_any_of' in s and s['tf_any_of'] -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'anyOf:[' -}}
             {%- for member in s['tf_any_of'] -%}
-                {%- set each.p = each.p + [format_schema(member, defs, chain)] -%}
+                {{- ',' if not loop.first -}}{{- format_schema(member, defs, chain) -}}
             {%- endfor -%}
-            {%- set f.p = f.p + ['anyOf:[' + each.p | join(',') + ']'] -%}
+            {{- ']' -}}
         {%- endif -%}
-        {%- if s.get('default') is not none -%}
-            {%- set f.p = f.p + ['default:' + format_argument(s['default'])] -%}
+        {%- if 'default' in s and s['default'] is not none -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'default:' -}}{{- format_argument(s['default']) -}}
         {%- endif -%}
-        {%- if s.get('description') is string and s['description'] -%}
-            {%- set f.p = f.p + ['description:<|"|>' + s['description'] + '<|"|>'] -%}
+        {%- if 'description' in s and s['description'] is string and s['description'] -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'description:<|"|>' -}}{{- s['description'] -}}{{- '<|"|>' -}}
         {%- endif -%}
-        {%- if s.get('enum') is sequence and s['enum'] is not string and s['enum'] | length > 0 -%}
-            {%- set f.p = f.p + ['enum:' + format_argument(s['enum'])] -%}
+        {%- if 'enum' in s and s['enum'] is sequence and s['enum'] is not string and s['enum'] | length > 0 -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'enum:' -}}{{- format_argument(s['enum']) -}}
         {%- endif -%}
-        {%- if s.get('format') is string and s['format'] -%}
-            {%- set f.p = f.p + ['format:<|"|>' + s['format'] + '<|"|>'] -%}
+        {%- if 'format' in s and s['format'] is string and s['format'] -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'format:<|"|>' -}}{{- s['format'] -}}{{- '<|"|>' -}}
         {%- endif -%}
-        {%- if s.get('items') is mapping and s['items'] -%}
-            {%- set f.p = f.p + ['items:' + format_schema(s['items'], defs, chain)] -%}
+        {%- if 'items' in s and s['items'] is mapping and s['items'] -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'items:' -}}{{- format_schema(s['items'], defs, chain) -}}
         {%- endif -%}
-        {%- for key in ['maximum', 'maxItems', 'maxLength', 'minimum', 'minItems', 'minLength'] -%}
-            {%- if s.get(key) is number and s[key] is not boolean -%}
-                {%- set f.p = f.p + [key + ':' + s[key] | string] -%}
-            {%- endif -%}
-        {%- endfor -%}
-        {%- if s.get('nullable') -%}
-            {%- set f.p = f.p + ['nullable:true'] -%}
+        {%- if 'maximum' in s and s['maximum'] is number and s['maximum'] is not boolean -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'maximum:' -}}{{- s['maximum'] | string -}}
         {%- endif -%}
-        {%- if s.get('pattern') is string and s['pattern'] -%}
-            {%- set f.p = f.p + ['pattern:<|"|>' + s['pattern'] + '<|"|>'] -%}
+        {%- if 'maxItems' in s and s['maxItems'] is number and s['maxItems'] is not boolean -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'maxItems:' -}}{{- s['maxItems'] | string -}}
         {%- endif -%}
-        {%- if s.get('properties') is mapping and (s['properties'] or not root) -%}
-            {%- set each = namespace(p=[]) -%}
+        {%- if 'maxLength' in s and s['maxLength'] is number and s['maxLength'] is not boolean -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'maxLength:' -}}{{- s['maxLength'] | string -}}
+        {%- endif -%}
+        {%- if 'minimum' in s and s['minimum'] is number and s['minimum'] is not boolean -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'minimum:' -}}{{- s['minimum'] | string -}}
+        {%- endif -%}
+        {%- if 'minItems' in s and s['minItems'] is number and s['minItems'] is not boolean -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'minItems:' -}}{{- s['minItems'] | string -}}
+        {%- endif -%}
+        {%- if 'minLength' in s and s['minLength'] is number and s['minLength'] is not boolean -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'minLength:' -}}{{- s['minLength'] | string -}}
+        {%- endif -%}
+        {%- if 'nullable' in s and s['nullable'] -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'nullable:true' -}}
+        {%- endif -%}
+        {%- if 'pattern' in s and s['pattern'] is string and s['pattern'] -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'pattern:<|"|>' -}}{{- s['pattern'] -}}{{- '<|"|>' -}}
+        {%- endif -%}
+        {%- if 'properties' in s and s['properties'] is mapping and (s['properties'] or not root) -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'properties:{' -}}
             {%- for key, value in s['properties'] | dictsort -%}
-                {%- set each.p = each.p + [key + ':' + format_schema(value, defs, chain)] -%}
+                {{- ',' if not loop.first -}}{{- key -}}{{- ':' -}}{{- format_schema(value, defs, chain) -}}
             {%- endfor -%}
-            {%- set f.p = f.p + ['properties:{' + each.p | join(',') + '}'] -%}
+            {{- '}' -}}
         {%- endif -%}
-        {%- if s.get('required') is sequence and s['required'] is not string and s['required'] | length > 0 -%}
-            {%- set each = namespace(p=[]) -%}
+        {%- if 'required' in s and s['required'] is sequence and s['required'] is not string
+            and s['required'] | length > 0 -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'required:[' -}}
             {%- for item in s['required'] -%}
-                {%- set each.p = each.p + ['<|"|>' + item + '<|"|>'] -%}
+                {{- ',' if not loop.first -}}{{- '<|"|>' -}}{{- item -}}{{- '<|"|>' -}}
             {%- endfor -%}
-            {%- set f.p = f.p + ['required:[' + each.p | join(',') + ']'] -%}
+            {{- ']' -}}
         {%- endif -%}
         {%- if t -%}
-            {%- set f.p = f.p + ['type:<|"|>' + t | upper + '<|"|>'] -%}
+            {{- sep -}}{%- set sep = ',' -%}{{- 'type:<|"|>' -}}{{- t | upper -}}{{- '<|"|>' -}}
         {%- endif -%}
-        {{- '{' + f.p | join(',') + '}' -}}
+        {{- '}' -}}
     {%- endif -%}
 {%- endmacro -%}
-{%- macro format_function_declaration(tool_data) -%}
+{%- macro format_function_declaration(tool_data, defs) -%}
     {%- set function = tool_data['function'] -%}
     {%- set params = function['parameters'] -%}
     {%- set f = namespace(p=[]) -%}
@@ -160,7 +228,7 @@
         {%- set f.p = f.p + ['description:<|"|>' + function['description'] + '<|"|>'] -%}
     {%- endif -%}
     {%- if params is mapping and params -%}
-        {%- set defs = dict(params.get('definitions') or {}, **(params.get('$defs') or {})) -%}
+        {%- set defs.root = params -%}
         {%- set f.p = f.p + ['parameters:' + format_schema(params, defs, [], true)] -%}
     {%- endif -%}
     {%- if 'response' in function -%}
@@ -261,9 +329,11 @@
         {%- set loop_messages = messages[1:] -%}
     {%- endif -%}
     {%- if tools -%}
+        {#- defs: the declaration's root schema (its $defs/definitions) and the render's expansion budget -#}
+        {%- set defs = namespace(root=none, left=131072) -%}
         {%- for tool in tools %}
             {{- '<|tool>' -}}
-            {{- format_function_declaration(tool) | trim -}}
+            {{- format_function_declaration(tool, defs) | trim -}}
             {{- '<tool|>' -}}
         {%- endfor %}
         {%- set ns.prev_message_type = 'tool' -%}

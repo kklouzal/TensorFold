@@ -186,6 +186,20 @@ DECLARED = {   # what Google's renderer wrote wrongly, and what this file writes
     "free-form object values": (
         {"type": "object", "properties": {"labels": {"type": "object", "additionalProperties": {"type": "string"}}}},
         '{properties:{labels:{additionalProperties:{type:"STRING"},type:"OBJECT"}},type:"OBJECT"}'),
+    "allOf of two objects (properties and required unite)": (
+        {"type": "object", "properties": {"a": {"allOf": [
+            {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]},
+            {"properties": {"y": {"type": "integer"}}, "required": ["y"]}]}}},
+        ('{properties:{a:{properties:{x:{type:"STRING"},y:{type:"INTEGER"}},required:["x","y"],type:"OBJECT"}},'
+         'type:"OBJECT"}')),
+    "a $ref to a $ref, each pointer in its own table": (
+        {"type": "object", "definitions": {"A": {"type": "string"}},
+         "$defs": {"A": {"$ref": "#/$defs/B"}, "B": {"type": "integer"}},
+         "properties": {"d": {"$ref": "#/$defs/A"}, "e": {"$ref": "#/definitions/A"}, "u": {"$ref": "#/$defs/A/x"}}},
+        '{properties:{d:{type:"INTEGER"},e:{type:"STRING"},u:{type:"OBJECT"}},type:"OBJECT"}'),
+    "anyOf with a boolean schema member": (
+        {"type": "object", "properties": {"a": {"anyOf": [True, {"type": "string", "nullable": True}]}}},
+        '{properties:{a:{nullable:true,type:"STRING"}},type:"OBJECT"}'),
     "no root type, strict root keys": (
         {"properties": {"x": {"type": "string", "title": "X"}}, "required": ["x"], "additionalProperties": False,
          "title": "Args"},
@@ -198,6 +212,20 @@ def test_declarations_google_wrote_wrongly(case):
     params, expected = DECLARED[case]
     rendered = _declarations(_env().from_string(_path(NAME).read_text()), _one(params))
     assert rendered == "<|tool>" + _declared(expected) + "<tool|>"
+
+
+def test_reference_expansion_is_bounded_per_render():
+    """A definition expands at every use: a few hundred bytes of chained definitions (2^20 uses here) would expand
+    exponentially. Each expansion costs its characters + 256 of a 128 Ki budget per render: later uses render their
+    kind, and the declarations stay under the budget."""
+    ours = _env().from_string(_path(NAME).read_text())
+    defs = {f"D{i}": {"type": "object", "properties": {"l": {"$ref": f"#/$defs/D{i + 1}"},
+                                                       "r": {"$ref": f"#/$defs/D{i + 1}"}}} for i in range(20)}
+    defs["D20"] = {"type": "string"}
+    params = {"type": "object", "$defs": defs, "properties": {"root": {"$ref": "#/$defs/D0"}}}
+    text = _declarations(ours, _one(params) * 3)
+    assert len(text) < 131072
+    assert text.endswith("<|tool>" + _declared('{properties:{root:{type:"OBJECT"}},type:"OBJECT"}') + "<tool|>")
 
 
 def test_absent_tool_description_and_parameters_are_omitted():

@@ -331,13 +331,18 @@ Verification status: `tests/test_gemma4_chat_template.py` pins the shipped bytes
 ## Chat template: tensorfold-20261218
 
 [`deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`](../deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja)
-(SHA256 `dd9f3f930311e18d22494ba923599fef04066e2426904773ceef3c6f8c73a9d9`) is the -20261208-t4 file (T1-T5) with four more changes (its header lists them):
+(SHA256 `53d20f4dc498f213651adef960c881291bb3627240dbc4310b108ee261f691fa`) is the -20261208-t4 file (T1-T5) with four more changes (its header lists them):
 
 - T6, tool declarations: one recursive JSON Schema renderer. Google's renderer wrote `type:""` for `$ref`, `allOf`,
   `anyOf`/`oneOf` and `const`, Python list text for JSON type lists, dropped enums of non-string types, `default`,
   `format`, `pattern` and bounds, rendered a free-form object's `additionalProperties` as a property of that name, and
   left braces unbalanced (and a trailing comma) for parameters without a root `type`. The new renderer resolves
-  `$ref` into `$defs`/`definitions` (a recursive reference is cut at its repeat), merges `allOf`, turns a null member
+  `#/$defs/NAME` and `#/definitions/NAME` of the declaration's root (a reference to a reference too; a recursive one is
+  cut at its repeat, any other pointer renders its kind). A definition expands at each use, so a few hundred bytes of
+  chained definitions could expand exponentially (a 2 KB payload rendered 4.4 M characters in 14-20 s, on the HTTP
+  thread): expansions share a budget of 131,072 characters per render (each costs its length + 256, nested ones
+  once), past which a reference renders its kind; the worst adverse case measured renders in 0.33 s. `allOf` parts
+  merge (the schema's own keys win, then earlier parts; `properties` and `required` unite), turns a null member
   of `anyOf`/`oneOf` or of a type list into `nullable:true` (one remaining member is the schema itself, several are
   `anyOf:[...]`), writes `const` as a one-value enum, infers a missing type from `properties`, `items` or a string
   enum, writes every key of Gemini's schema subset in alphabetical order (as Google's does), and omits an absent tool
@@ -357,6 +362,16 @@ Verification status: `tests/test_gemma4_chat_template.py` pins the shipped bytes
 - T9: the two forward scans stop at their first match in the file itself (`{% break %}`), so rendering is linear without
   the server's SHA-keyed rewrite.
 
+Render time (CPU, production image, mean of 30-40 renders; server with the trusted-literal memo below): 25 flat agent
+tools (2-6 string/integer/enum/array arguments) render in 7.8 ms with one message and 15.4 ms in a 62-message tool
+session (-20261208-t4: 6.7 and 15.0 ms); 40 tools of 8 nested arguments (anyOf/null, objects, arrays) in 53 ms
+(-t4: 41 ms). The extra time reads the keys the old renderer ignored (about 0.5 ms of the flat set). Rendering
+evaluates every template literal as a new trusted origin string; `prompt_origin.origin_environment` now builds each
+once per environment (the literals of its compiled templates: a bounded key set, immutable values), which takes
+-t4 itself from 9.4/20.0 ms to 6.7/15.0 ms on the flat set and this template from 13.9/24.2 to 7.8/15.4 ms. Tried and
+not kept: one macro call per schema list instead of per schema (no change), and gating the rarely used keys behind
+one membership filter (slower).
+
 Verification status: `tests/test_gemma4_chat_template_tensorfold.py` (CPU) pins the bytes, compares declarations with
 Google's renderer over generated schemas and spells out the cases above, checks the prefix contract over generated
 agent sessions (every step's render extends the previous render + the reply as the model wrote it, spelled by the
@@ -367,7 +382,8 @@ Face's `render_jinja_template`. Live check (2026-12-18, 8x V100 production c2021
 thinking on, `/v1/completions` withholds the reasoning of a prompt-opened channel, so generations replay without it
 and the returned-reasoning path is checked render-only): against -20261208-t4, a `$ref` argument the model sent as a
 string is now an object (both modes); prefix breaks within a turn 2 -> 0; thinking-off prefix breaks at new user
-messages 4 -> 0; every other task check, a 40-turn chat and a 12-step tool history answered the same. Not yet run: the
+messages 4 -> 0; every other task check, a 40-turn chat and a 12-step tool history answered the same (rerun on the
+final file: identical checks). Not yet run: the
 GB10 lane, and a served-request check of `verbatim_prose` (it needs a deployment of this source).
 
 ## Integration candidate, 2026-10-19
