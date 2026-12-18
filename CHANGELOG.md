@@ -5,6 +5,19 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Gemma 4: a new chat template, `deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`, for both lanes.**
+  Tool declarations now spell out what Google's renderer wrote as an empty type: `$ref`/`$defs`, `allOf`,
+  `anyOf`/`oneOf` (a null member becomes `nullable`), JSON type lists, `const`, enums of any type, `default`, `format`,
+  `pattern`, numeric and length bounds, and free-form object values (no more fake property named
+  `additionalProperties`); a schema without a root type keeps balanced braces. Every schema Google's renderer wrote
+  correctly renders byte-identically (500 generated schemas). Model text renders as written (no trim), and the server's
+  non-streamed Gemma replies keep the text before their calls verbatim, as streaming already did, so an agent step's
+  prompt repeats the previous reply exactly. With thinking off, every earlier model turn keeps the empty thought
+  channel it was generated after, so a new user message extends the previous prompt instead of re-rendering the
+  previous turn. Scans stop at their first match in the file itself (linear, no server rewrite). Live check on
+  8x V100 (greedy, production c202173f, 8 agent scenarios x 2 thinking modes): a `$ref` argument that the old template
+  made the model send as a string is now an object; prefix breaks within a turn 2 -> 0, with thinking off at new user
+  messages 4 -> 0; all other task checks and long-history answers unchanged.
 - **Gemma 4 on one GPU can store its full-attention KV as RotorQuant Q8 or Q4.** `--kv-dtype rotorquant8-norm` or
   `rotorquant-iso64-norm4` stores the CT NVFP4 26B-A4B target's five shared K=V layers as five RotorQuant groups per
   head and position (660 or 340 bytes against BF16's 1,028): the live full-attention KV at 262,144 tokens is 1.61 or

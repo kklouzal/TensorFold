@@ -328,6 +328,45 @@ Two server changes keep replies correct with this template. When the rendered pr
 
 Verification status: `tests/test_gemma4_chat_template.py` pins the shipped bytes and the profile's selection. It compares the server's renders with Hugging Face's `render_jinja_template` for ten conversation/thinking cases, asserts the trained tool formats, and checks the CUDA server's parsing of prompt-opened channels and strict `null` calls with a scripted engine. Live GB10 HTTP check (2026-10-18, production flags plus `--chat-template`, source 63415861 lineage, greedy): a thinking-off tool call returned `get_weather{city: Paris, unit: celsius}` and, after the `role: "tool"` result, the answer from it; with thinking on the call carried 83 reasoning tokens, the follow-up rendered the preserved thought before the call and a `<|tool_response>` block (no `<|turn>tool`), reused the 92-token prompt prefix and answered with separated reasoning; a strict call rendered `unit: null`; a plain thinking-on reply kept reasoning and content apart. This is a functional check, not a quality benchmark.
 
+## Chat template: tensorfold-20261218
+
+[`deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`](../deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja)
+(SHA256 `dd9f3f930311e18d22494ba923599fef04066e2426904773ceef3c6f8c73a9d9`) is the -20261208-t4 file (T1-T5) with four more changes (its header lists them):
+
+- T6, tool declarations: one recursive JSON Schema renderer. Google's renderer wrote `type:""` for `$ref`, `allOf`,
+  `anyOf`/`oneOf` and `const`, Python list text for JSON type lists, dropped enums of non-string types, `default`,
+  `format`, `pattern` and bounds, rendered a free-form object's `additionalProperties` as a property of that name, and
+  left braces unbalanced (and a trailing comma) for parameters without a root `type`. The new renderer resolves
+  `$ref` into `$defs`/`definitions` (a recursive reference is cut at its repeat), merges `allOf`, turns a null member
+  of `anyOf`/`oneOf` or of a type list into `nullable:true` (one remaining member is the schema itself, several are
+  `anyOf:[...]`), writes `const` as a one-value enum, infers a missing type from `properties`, `items` or a string
+  enum, writes every key of Gemini's schema subset in alphabetical order (as Google's does), and omits an absent tool
+  description. For schemas Google's renderer wrote correctly the declarations are byte-identical (500 generated
+  schemas, `tests/test_gemma4_chat_template_tensorfold.py`).
+- T7, model text verbatim: Google's template trims a model message's text, so a reply that wrote `text\n` before its
+  `<|tool_call>` re-rendered without the newline and the next agent step's prompt left the reply there. The CUDA server
+  also returns a non-streamed Gemma reply's text before its calls verbatim now (`verbatim_prose`; streaming already
+  did); text after calls still joins the text before them, stripped, as before.
+- T8, thinking off: the empty thought channel that T2 renders in the current turn is rendered in every turn, as the
+  model generated each reply after it. A new user message now extends the previous prompt instead of re-rendering the
+  previous turn from its first model message (thinking on is unchanged: earlier turns' thoughts drop, as Google's
+  template contract has it, so a new user turn re-renders the previous turn).
+- T9: the two forward scans stop at their first match in the file itself (`{% break %}`), so rendering is linear without
+  the server's SHA-keyed rewrite.
+
+Verification status: `tests/test_gemma4_chat_template_tensorfold.py` (CPU) pins the bytes, compares declarations with
+Google's renderer over generated schemas and spells out the cases above, checks the prefix contract over generated
+agent sessions (every step's render extends the previous render + the reply as the model wrote it, spelled by the
+server's Gemma value writer; with thinking off also across user turns), compares the thinking-off render with the T5
+file's once empty channels are removed, the scan stops against the full scans, and the server render against Hugging
+Face's `render_jinja_template`. Live check (2026-12-18, 8x V100 production c202173f, greedy through raw
+`/v1/completions` with prompts rendered by the server's own renderer; 8 agent scenarios x thinking on/off; for
+thinking on, `/v1/completions` withholds the reasoning of a prompt-opened channel, so generations replay without it
+and the returned-reasoning path is checked render-only): against -20261208-t4, a `$ref` argument the model sent as a
+string is now an object (both modes); prefix breaks within a turn 2 -> 0; thinking-off prefix breaks at new user
+messages 4 -> 0; every other task check, a 40-turn chat and a 12-step tool history answered the same. Not yet run: the
+GB10 lane, and a served-request check of `verbatim_prose` (it needs a deployment of this source).
+
 ## Integration candidate, 2026-10-19
 
 The current source combines persistent Gemma KV, sliding/global attention and prompt/glue changes, shared device-planned native A4 experts, shared FP8 proposal requantization, and target-forward CUDA graphs. Text decode and verification replay on the lane's persistent state; prefill and visual-block forwards stay eager. Startup captures each width's smallest attention grid only. A larger grid captures on its first request, so first-use capture time remains part of that request's latency. Graph outputs and the private pool remain live with the engine and are included in admission.

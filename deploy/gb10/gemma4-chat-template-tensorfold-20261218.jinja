@@ -1,0 +1,467 @@
+{#
+  Template: Google Gemma 4 Canonical Chat Template
+  Author: Google Gemma Engineering Team
+  Published: 2026-07-09
+  Context: Fixed tool-calling loops, turn closures, and thinking content-ordering.
+
+  Derived 2026-11-19 from google/gemma-4-26B-A4B-it@4d7ae498 (gemma4-chat-template-google-4d7ae498.jinja). Changes:
+  T1  Thinking off, generation after a tool result: the empty thought channel the model is prompted with after a
+      user turn is prompted here too. Without it gemma opens a thought channel itself in that position and often
+      fills it with stray text (served as reasoning_content although thinking is off).
+  T2  Thinking off, current-turn model messages with no reasoning to render: the same empty thought channel is
+      rendered where it was prompted, so a later step re-renders exactly what the model saw (and generated after)
+      and the turn's prefix stays stable from one tool step to the next.
+  T3  OpenAI form (results in role:tool messages): a model message's text is rendered before its tool calls, where
+      the model wrote it, and a turn whose last message is a tool result stays open for the generation. The source
+      rendered that text after the results and closed the turn, so the generation started outside any turn. The
+      Gemma-native form (tool_responses on the assistant message, text being the answer after them) is unchanged.
+  T4  Thinking on, generation after a user turn: the thought channel is opened in the prompt (as Google's template
+      already does after a tool result). Earlier model turns render without thoughts; after many of them this
+      checkpoint opened a channel without the `thought` name, wrote its reply inside and never closed it (no answer,
+      or an unbounded channel that degenerated into repetition). Its own first tokens when well-formed are exactly
+      `<|channel>thought\n`. (file -t4, 2026-11-19)
+  T5  Returned reasoning (an earlier model message's `reasoning`/`reasoning_content`, where the thought gate renders
+      it) is rendered as the model generated it: `<|channel>thought\n` + reasoning + `<channel|>`, without the
+      newline Google's template adds before the close. TensorFold returns the text between the channel's opener and
+      its close verbatim (the model rarely ends it with a newline), so an agent step that returns the reasoning
+      re-renders the previous step's tokens and resumes past its reply. Renders without returned reasoning are
+      unchanged. (files -20261208, 2026-12-08)
+  T6  Tool declarations: one recursive JSON Schema renderer (format_schema below). For every schema the source wrote
+      correctly the declaration is byte-identical; it now also writes $ref/$defs, allOf, anyOf/oneOf, type lists,
+      const, enums of any type, default, format, pattern, minimum/maximum and length/item bounds, and free-form
+      object values (additionalProperties), infers a missing type, keeps braces balanced without a root type and
+      omits an absent tool description. The source wrote `type:""` for $ref/anyOf/allOf/const (the model then sent a
+      nested object as a string), Python list text for type lists, and a property named additionalProperties.
+  T7  Model text is rendered verbatim (the source trimmed it): text the model wrote before its calls, including the
+      newline before `<|tool_call>`, re-renders as generated, so the next agent step's prompt repeats the reply.
+  T8  Thinking off: the empty thought channel of T2 is rendered in every turn, not only the current one, so a new
+      user message no longer re-renders the previous turn differently from what the model generated (its prompt
+      extends the previous one).
+  T9  The forward scans stop at their first match ({% break %}): rendering is linear in the message count.
+  (file -tensorfold-20261218, 2026-12-18)
+#}
+{#- T6: one recursive renderer for JSON Schema in Gemma's declaration syntax (Gemini's OpenAPI subset, keys in
+    alphabetical order as Google's template writes them). It first normalizes what that subset cannot spell:
+    $ref (into $defs/definitions, cycles cut at the repeat), allOf (merged), anyOf/oneOf and type lists (a null member
+    becomes nullable; one remaining member is the schema itself, several are anyOf), const (a one-value enum), a
+    missing type (inferred from properties, items or a string enum). It then writes every key the subset has. -#}
+{%- macro format_schema(s, defs, chain, root=false) -%}
+    {%- if s is not mapping -%}
+        {{- '{}' -}}
+    {%- elif s.get('$ref') is string -%}
+        {%- set target = defs.get(s['$ref'].split('/') | last) -%}
+        {%- set rest = dict(s, **{'$ref': none}) -%}
+        {%- if target is mapping and s['$ref'] not in chain -%}
+            {{- format_schema(dict(target, **rest), defs, chain + [s['$ref']], root) -}}
+        {%- else -%}
+            {#- unknown or recursive reference: its kind only -#}
+            {{- format_schema(dict(rest, type=(target.get('type') if target is mapping and target.get('type') is string else 'object')), defs, chain, root) -}}
+        {%- endif -%}
+    {%- elif s.get('allOf') is sequence and s.get('allOf') | length > 0 -%}
+        {%- set merged = namespace(s=dict(s, allOf=none)) -%}
+        {%- for part in s['allOf'] | reverse -%}
+            {%- if part is mapping -%}
+                {%- set merged.s = dict(part, **merged.s) -%}
+            {%- endif -%}
+        {%- endfor -%}
+        {{- format_schema(merged.s, defs, chain, root) -}}
+    {%- elif s.get('anyOf') is sequence or s.get('oneOf') is sequence -%}
+        {%- set members = s.get('anyOf') if s.get('anyOf') is sequence else s.get('oneOf') -%}
+        {%- set rest = dict(s, anyOf=none, oneOf=none) -%}
+        {%- set others = members | rejectattr('type', 'equalto', 'null') | list -%}
+        {%- set nullable = (members | selectattr('type', 'equalto', 'null') | list | length > 0) or rest.get('nullable') -%}
+        {%- if others | length == 1 -%}
+            {{- format_schema(dict(others[0], **dict(rest, nullable=nullable)), defs, chain, root) -}}
+        {%- else -%}
+            {{- format_schema(dict(rest, nullable=nullable, tf_any_of=others), defs, chain, root) -}}
+        {%- endif -%}
+    {%- elif s.get('type') is sequence and s.get('type') is not string -%}
+        {%- set others = s['type'] | reject('equalto', 'null') | list -%}
+        {%- set nullable = 'null' in s['type'] or s.get('nullable') -%}
+        {%- if others | length == 1 -%}
+            {{- format_schema(dict(s, type=others[0], nullable=nullable), defs, chain, root) -}}
+        {%- else -%}
+            {%- set each = namespace(l=[]) -%}
+            {%- for t in others -%}
+                {%- set each.l = each.l + [{'type': t}] -%}
+            {%- endfor -%}
+            {{- format_schema(dict(s, type=none, nullable=nullable, tf_any_of=each.l), defs, chain, root) -}}
+        {%- endif -%}
+    {%- elif 'const' in s and s['const'] is not none -%}
+        {{- format_schema(dict(s, const=none, enum=[s['const']]), defs, chain, root) -}}
+    {%- else -%}
+        {%- set t = s['type'] if s.get('type') is string else (
+            'object' if s.get('properties') is mapping else (
+            'array' if s.get('items') is mapping else (
+            'string' if s.get('enum') is sequence and s['enum'] | length > 0 and s['enum'] | reject('string') | list | length == 0
+            else none))) -%}
+        {%- set f = namespace(p=[]) -%}
+        {%- if s.get('additionalProperties') is mapping and s['additionalProperties'] -%}
+            {%- set f.p = f.p + ['additionalProperties:' + format_schema(s['additionalProperties'], defs, chain)] -%}
+        {%- endif -%}
+        {%- if s.get('tf_any_of') -%}
+            {%- set each = namespace(p=[]) -%}
+            {%- for member in s['tf_any_of'] -%}
+                {%- set each.p = each.p + [format_schema(member, defs, chain)] -%}
+            {%- endfor -%}
+            {%- set f.p = f.p + ['anyOf:[' + each.p | join(',') + ']'] -%}
+        {%- endif -%}
+        {%- if s.get('default') is not none -%}
+            {%- set f.p = f.p + ['default:' + format_argument(s['default'])] -%}
+        {%- endif -%}
+        {%- if s.get('description') is string and s['description'] -%}
+            {%- set f.p = f.p + ['description:<|"|>' + s['description'] + '<|"|>'] -%}
+        {%- endif -%}
+        {%- if s.get('enum') is sequence and s['enum'] is not string and s['enum'] | length > 0 -%}
+            {%- set f.p = f.p + ['enum:' + format_argument(s['enum'])] -%}
+        {%- endif -%}
+        {%- if s.get('format') is string and s['format'] -%}
+            {%- set f.p = f.p + ['format:<|"|>' + s['format'] + '<|"|>'] -%}
+        {%- endif -%}
+        {%- if s.get('items') is mapping and s['items'] -%}
+            {%- set f.p = f.p + ['items:' + format_schema(s['items'], defs, chain)] -%}
+        {%- endif -%}
+        {%- for key in ['maximum', 'maxItems', 'maxLength', 'minimum', 'minItems', 'minLength'] -%}
+            {%- if s.get(key) is number and s[key] is not boolean -%}
+                {%- set f.p = f.p + [key + ':' + s[key] | string] -%}
+            {%- endif -%}
+        {%- endfor -%}
+        {%- if s.get('nullable') -%}
+            {%- set f.p = f.p + ['nullable:true'] -%}
+        {%- endif -%}
+        {%- if s.get('pattern') is string and s['pattern'] -%}
+            {%- set f.p = f.p + ['pattern:<|"|>' + s['pattern'] + '<|"|>'] -%}
+        {%- endif -%}
+        {%- if s.get('properties') is mapping and (s['properties'] or not root) -%}
+            {%- set each = namespace(p=[]) -%}
+            {%- for key, value in s['properties'] | dictsort -%}
+                {%- set each.p = each.p + [key + ':' + format_schema(value, defs, chain)] -%}
+            {%- endfor -%}
+            {%- set f.p = f.p + ['properties:{' + each.p | join(',') + '}'] -%}
+        {%- endif -%}
+        {%- if s.get('required') is sequence and s['required'] is not string and s['required'] | length > 0 -%}
+            {%- set each = namespace(p=[]) -%}
+            {%- for item in s['required'] -%}
+                {%- set each.p = each.p + ['<|"|>' + item + '<|"|>'] -%}
+            {%- endfor -%}
+            {%- set f.p = f.p + ['required:[' + each.p | join(',') + ']'] -%}
+        {%- endif -%}
+        {%- if t -%}
+            {%- set f.p = f.p + ['type:<|"|>' + t | upper + '<|"|>'] -%}
+        {%- endif -%}
+        {{- '{' + f.p | join(',') + '}' -}}
+    {%- endif -%}
+{%- endmacro -%}
+{%- macro format_function_declaration(tool_data) -%}
+    {%- set function = tool_data['function'] -%}
+    {%- set params = function['parameters'] -%}
+    {%- set f = namespace(p=[]) -%}
+    {%- if function['description'] is string and function['description'] -%}
+        {%- set f.p = f.p + ['description:<|"|>' + function['description'] + '<|"|>'] -%}
+    {%- endif -%}
+    {%- if params is mapping and params -%}
+        {%- set defs = dict(params.get('definitions') or {}, **(params.get('$defs') or {})) -%}
+        {%- set f.p = f.p + ['parameters:' + format_schema(params, defs, [], true)] -%}
+    {%- endif -%}
+    {%- if 'response' in function -%}
+        {%- set response_declaration = function['response'] -%}
+        {%- set r = namespace(p=[]) -%}
+        {%- if response_declaration['description'] -%}
+            {%- set r.p = r.p + ['description:<|"|>' + response_declaration['description'] + '<|"|>'] -%}
+        {%- endif -%}
+        {%- if response_declaration['type'] | upper == 'OBJECT' -%}
+            {%- set r.p = r.p + ['type:<|"|>OBJECT<|"|>'] -%}
+        {%- endif -%}
+        {%- set f.p = f.p + ['response:{' + r.p | join(',') + '}'] -%}
+    {%- endif -%}
+    {{- 'declaration:' + function['name'] + '{' + f.p | join(',') + '}' -}}
+{%- endmacro -%}
+{%- macro format_argument(argument, escape_keys=True) -%}
+    {%- if argument is none -%}
+        {{- 'null' -}}
+    {%- elif argument is string -%}
+        {{- '<|"|>' + argument + '<|"|>' -}}
+    {%- elif argument is boolean -%}
+        {{- 'true' if argument else 'false' -}}
+    {%- elif argument is mapping -%}
+        {{- '{' -}}
+        {%- set ns = namespace(found_first=false) -%}
+        {%- for key, value in argument | dictsort -%}
+            {%- if ns.found_first %},{% endif -%}
+            {%- set ns.found_first = true -%}
+            {%- if escape_keys -%}
+                {{- '<|"|>' + key + '<|"|>' -}}
+            {%- else -%}
+                {{- key -}}
+            {%- endif -%}
+            :{{- format_argument(value, escape_keys=escape_keys) -}}
+        {%- endfor -%}
+        {{- '}' -}}
+    {%- elif argument is sequence -%}
+        {{- '[' -}}
+        {%- for item in argument -%}
+            {{- format_argument(item, escape_keys=escape_keys) -}}
+            {%- if not loop.last %},{% endif -%}
+        {%- endfor -%}
+        {{- ']' -}}
+    {%- else -%}
+        {{- argument -}}
+    {%- endif -%}
+{%- endmacro -%}
+{%- macro strip_thinking(text) -%}
+    {%- set ns = namespace(result='') -%}
+    {%- for part in text.split('<channel|>') -%}
+        {%- if '<|channel>' in part -%}
+            {%- set ns.result = ns.result + part.split('<|channel>')[0] -%}
+        {%- else -%}
+            {%- set ns.result = ns.result + part -%}
+        {%- endif -%}
+    {%- endfor -%}
+    {#- T7: verbatim, as generated (no trim) -#}
+    {{- ns.result -}}
+{%- endmacro -%}
+
+{%- macro format_tool_response_block(tool_name, response) -%}
+    {{- '<|tool_response>' -}}
+    {%- if response is mapping -%}
+        {{- 'response:' + tool_name + '{' -}}
+        {%- for key, value in response | dictsort -%}
+            {{- key -}}:{{- format_argument(value, escape_keys=False) -}}
+            {%- if not loop.last %},{% endif -%}
+        {%- endfor -%}
+        {{- '}' -}}
+    {%- else -%}
+        {{- 'response:' + tool_name + '{value:' + format_argument(response, escape_keys=False) + '}' -}}
+    {%- endif -%}
+    {{- '<tool_response|>' -}}
+{%- endmacro -%}
+
+{#- ===== SETUP ===== -#}
+{%- set ns = namespace(prev_message_type=None, prev_non_tool_role=None, results_open=false) -%}
+{%- set loop_messages = messages -%}
+{%- set enable_thinking = enable_thinking | default(false) -%}
+{%- set preserve_thinking = preserve_thinking | default(false) -%}
+{{- bos_token -}}
+{#- Handle System/Tool Definitions Block -#}
+{%- if enable_thinking or tools or (messages and messages[0]['role'] in ['system', 'developer']) -%}
+    {{- '<|turn>system\n' -}}
+    {#- Inject Thinking token at the very top of the FIRST system turn -#}
+    {%- if enable_thinking -%}
+        {{- '<|think|>\n' -}}
+        {%- set ns.prev_message_type = 'think' -%}
+    {%- endif -%}
+    {%- if messages and messages[0]['role'] in ['system', 'developer'] -%}
+        {%- if messages[0]['content'] is string -%}
+            {{- messages[0]['content'] | trim -}}
+        {%- elif messages[0]['content'] is sequence -%}
+            {%- for item in messages[0]['content'] -%}
+                {{- item['text'] | trim + ' '-}}
+            {%- endfor -%}
+        {%- endif -%}
+        {%- set loop_messages = messages[1:] -%}
+    {%- endif -%}
+    {%- if tools -%}
+        {%- for tool in tools %}
+            {{- '<|tool>' -}}
+            {{- format_function_declaration(tool) | trim -}}
+            {{- '<tool|>' -}}
+        {%- endfor %}
+        {%- set ns.prev_message_type = 'tool' -%}
+    {%- endif -%}
+    {{- '<turn|>\n' -}}
+{%- endif %}
+
+{#- Pre-scan: find last user message index for reasoning guard -#}
+{%- set ns_turn = namespace(last_user_idx=-1) -%}
+{%- for i in range(loop_messages | length) -%}
+    {%- if loop_messages[i]['role'] == 'user' -%}
+        {%- set ns_turn.last_user_idx = i -%}
+    {%- endif -%}
+{%- endfor -%}
+
+{#- Loop through messages -#}
+{%- for message in loop_messages -%}
+    {%- if message['role'] != 'tool' -%}
+    {%- set ns.prev_message_type = None -%}
+    {%- set role = 'model' if message['role'] == 'assistant' else message['role'] -%}
+    {#- Detect continuation using tracked state — O(1) instead of O(n) backward scan -#}
+    {%- set continue_same_model_turn = (role == 'model' and ns.prev_non_tool_role == 'assistant') -%}
+    {%- if not continue_same_model_turn -%}
+        {{- '<|turn>' + role + '\n' }}
+
+    {%- endif -%}
+
+    {#- Render reasoning/reasoning_content as thinking channel -#}
+    {%- set thinking_text = message.get('reasoning') or message.get('reasoning_content') -%}
+    {%- set thinking_gate = (loop.index0 > ns_turn.last_user_idx) or (preserve_thinking and message.get('tool_calls')) -%}
+    {%- if thinking_text and thinking_gate -%}
+        {#- T5: as generated (the text between the opener and the close, verbatim) -#}
+        {{- '<|channel>thought\n' + thinking_text + '<channel|>' -}}
+    {%- elif role == 'model' and not enable_thinking -%}
+        {#- T2/T8: the empty thought channel this message was generated after (every turn) -#}
+        {{- '<|channel>thought\n<channel|>' -}}
+    {%- endif -%}
+
+            {%- set captured_content -%}
+            {%- if message.get('content') is string -%}
+                {%- if role == 'model' -%}
+                    {{- strip_thinking(message['content']) -}}
+                {%- else -%}
+                    {{- message['content'] | trim -}}
+                {%- endif -%}
+            {%- elif message.get('content') is sequence -%}
+                {%- for item in message['content'] -%}
+                    {%- if item.get('type') == 'text' -%}
+                        {%- if role == 'model' -%}
+                            {{- strip_thinking(item['text']) -}}
+                        {%- else -%}
+                            {{- item['text'] | trim -}}
+                        {%- endif -%}
+                    {%- elif item.get('type') in ['image', 'image_url'] -%}
+                        {{- '<|image|>' -}}
+                    {%- elif item.get('type') in ['audio', 'input_audio'] -%}
+                        {{- '<|audio|>' -}}
+                    {%- elif item.get('type') == 'video' -%}
+                        {{- '<|video|>' -}}
+                    {%- endif -%}
+                {%- endfor -%}
+            {%- endif -%}
+            {%- endset -%}
+            {%- set has_content = captured_content | trim | length > 0 -%}
+            {#- T3: in the OpenAI form the text precedes the calls it was written with -#}
+            {%- set native_results = message.get('tool_responses') -%}
+            {%- if not native_results -%}
+                {{- captured_content -}}
+            {%- endif -%}
+
+            {%- if message.get('tool_calls') -%}
+                {%- for tool_call in message.get('tool_calls') -%}
+                    {%- set function = tool_call['function'] -%}
+                    {{- '<|tool_call>call:' + function['name'] + '{' -}}
+                    {%- if function['arguments'] is mapping -%}
+                        {%- set ns_args = namespace(found_first=false) -%}
+                        {%- for key, value in function['arguments'] | dictsort -%}
+                            {%- if ns_args.found_first %},{% endif -%}
+                            {%- set ns_args.found_first = true -%}
+                            {{- key -}}:{{- format_argument(value, escape_keys=False) -}}
+                        {%- endfor -%}
+                    {%- elif function['arguments'] is none -%}
+                    {%- else -%}
+                        {{- raise_exception(
+                            "chat_template: tool_calls[].function.arguments must be a "
+                            "JSON object (mapping), not a string. Deserialize arguments "
+                            "before passing to the template."
+                        ) -}}
+                    {%- endif -%}
+                    {{- '}<tool_call|>' -}}
+                {%- endfor -%}
+                {%- set ns.prev_message_type = 'tool_call' -%}
+            {%- endif -%}
+
+            {%- set ns_tr_out = namespace(flag=false) -%}
+            {%- if message.get('tool_responses') -%}
+                {#- Legacy: tool_responses embedded on the assistant message (Google/Gemma native) -#}
+                {%- for tool_response in message.get('tool_responses') -%}
+                    {{- format_tool_response_block(tool_response['name'] | default('unknown', true), tool_response['response']) -}}
+                    {%- set ns_tr_out.flag = true -%}
+                    {%- set ns.prev_message_type = 'tool_response' -%}
+                {%- endfor -%}
+            {%- elif message.get('tool_calls') -%}
+                {#- OpenAI Chat Completions: forward-scan consecutive role:tool messages -#}
+                {%- set ns_tool_scan = namespace(stopped=false) -%}
+                {%- for k in range(loop.index0 + 1, loop_messages | length) -%}
+                    {%- if ns_tool_scan.stopped -%}
+                    {%- elif loop_messages[k]['role'] != 'tool' -%}
+                        {%- set ns_tool_scan.stopped = true -%}{%- break -%}
+                    {%- else -%}
+                        {%- set follow = loop_messages[k] -%}
+                        {#- Resolve tool_call_id to function name -#}
+                        {%- set ns_tname = namespace(name=follow.get('name') or 'unknown') -%}
+                        {%- for tc in message.get('tool_calls') -%}
+                            {%- if tc.get('id') == follow.get('tool_call_id') -%}
+                                {%- set ns_tname.name = tc['function']['name'] -%}
+                            {%- endif -%}
+                        {%- endfor -%}
+                        {#- Handle content as string or content-parts array -#}
+                        {%- set tool_body = follow.get('content') -%}
+                        {%- if tool_body is string -%}
+                            {{- format_tool_response_block(ns_tname.name, tool_body) -}}
+                        {%- elif tool_body is sequence and tool_body is not string -%}
+                            {%- set ns_txt = namespace(s='') -%}
+                            {%- for part in tool_body -%}
+                                {%- if part.get('type') == 'text' -%}
+                                    {%- set ns_txt.s = ns_txt.s + (part.get('text') | default('')) -%}
+                                {%- endif -%}
+                            {%- endfor -%}
+                            {{- format_tool_response_block(ns_tname.name, ns_txt.s) -}}
+                            {%- for part in tool_body -%}
+                                {%- if part.get('type') in ['image', 'image_url'] -%}
+                                    {{- '<|image|>' -}}
+                                {%- elif part.get('type') in ['audio', 'input_audio'] -%}
+                                    {{- '<|audio|>' -}}
+                                {%- elif part.get('type') == 'video' -%}
+                                    {{- '<|video|>' -}}
+                                {%- endif -%}
+                            {%- endfor -%}
+                        {%- else -%}
+                            {{- format_tool_response_block(ns_tname.name, tool_body) -}}
+                        {%- endif -%}
+                        {%- set ns_tr_out.flag = true -%}
+                        {%- set ns.prev_message_type = 'tool_response' -%}
+                    {%- endif -%}
+                {%- endfor -%}
+            {%- endif -%}
+
+            {%- if native_results -%}
+                {{- captured_content -}}
+            {%- endif -%}
+
+        {#- Forward-scan: find next non-tool message role for continuation detection -#}
+        {%- set next_nt = namespace(role=None, found=false) -%}
+        {%- for j in range(loop.index0 + 1, loop_messages | length) -%}
+            {%- if not next_nt.found -%}
+                {%- if loop_messages[j]['role'] != 'tool' -%}
+                    {%- set next_nt.role = loop_messages[j]['role'] -%}
+                    {%- set next_nt.found = true -%}{%- break -%}
+                {%- endif -%}
+            {%- endif -%}
+        {%- endfor -%}
+
+        {%- set continues_into_next = (
+            role == 'model'
+            and next_nt.role == 'assistant'
+            and (not message.get('tool_calls') or ns_tr_out.flag)
+        ) -%}
+
+        {%- set ns.results_open = false -%}
+        {%- if ns.prev_message_type == 'tool_call' and not ns_tr_out.flag -%}
+            {{- '<|tool_response>' -}}
+        {%- elif continues_into_next -%}
+        {#- T3: results then nothing: the generation continues this turn (native form: only without an answer) -#}
+        {%- elif not (ns_tr_out.flag and not next_nt.found and (not native_results or not has_content)) -%}
+            {{- '<turn|>\n' -}}
+        {%- else -%}
+            {%- set ns.results_open = true -%}
+        {%- endif -%}
+
+    {#- Track previous non-tool role for next iteration (avoids O(n) backward scan) -#}
+    {%- set ns.prev_non_tool_role = message['role'] -%}
+    {%- endif -%}
+{%- endfor -%}
+
+{%- if add_generation_prompt -%}
+    {%- if ns.prev_message_type != 'tool_response' and ns.prev_message_type != 'tool_call' -%}
+        {{- '<|turn>model\n' -}}
+        {%- if not enable_thinking -%}
+            {{- '<|channel>thought\n<channel|>' -}}
+        {%- else -%}
+            {#- T4 -#}
+            {{- '<|channel>thought\n' -}}
+        {%- endif -%}
+    {%- elif ns.prev_message_type == 'tool_response' and enable_thinking -%}
+        {{- '<|channel>thought\n' -}}
+    {%- elif ns.prev_message_type == 'tool_response' and ns.results_open -%}
+        {#- T1 (only into a turn the results left open) -#}
+        {{- '<|channel>thought\n<channel|>' -}}
+    {%- endif -%}
+{%- endif -%}
