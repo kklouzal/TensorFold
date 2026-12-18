@@ -347,9 +347,9 @@ class HostTier(_gemma_host.HostTier):
     retained (``_superseder``; at a restart recomputed for the whole restored table). A spill's victims: partial
     entries, then unretained unpinned ones by value, then retained ones least recently used first
     (``retain_evictions``), then pinned ones. Only a spill that would itself be retained (``_incoming_retained``:
-    whole, as long and as recently used, held by no entry) reaches past the unretained entries; any other spill that finds no room
-    there is skipped (``retain_skipped``). Rank 0's clock decides (``prefix_index.clock``, as pins); nothing is
-    announced."""
+    whole, long enough, used within the window, held by no entry) reaches past the unretained entries; any other
+    spill that finds no room there is skipped (``retain_skipped``). Rank 0's clock decides (``prefix_index.clock``,
+    as pins); nothing is announced."""
 
     exact_repeat_below_min_gain = True
     export_recent_first = True
