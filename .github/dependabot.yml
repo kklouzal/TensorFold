@@ -1,0 +1,23 @@
+# Dependabot version updates. Security alerts and security-update PRs are repository settings
+# (Settings > Advanced Security), not part of this file.
+#
+# Scope: the package's PEP 621 dependencies in pyproject.toml. The deploy/*/requirements-*.lock files are
+# hash-pinned, audited foundation inputs (their bytes are recorded in source/media build receipts) and use a .lock
+# extension, which Dependabot's pip ecosystem does not parse (it reads *.txt and pyproject.toml); refresh them
+# through the foundation procedures in deploy/v100 and deploy/gb10, not Dependabot PRs. The digest-pinned CUDA base
+# images are left out for the same reason, and because CUDA 13 drops the V100 (SM70) target.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
