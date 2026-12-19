@@ -1818,7 +1818,8 @@ class Decoder(PrefixOwner):
                         sampled = sample_rows(masked, list(range(start + 1, start + len(inputs) + 1)), s.sampling)
                     else:
                         sampled = sample_rows(self._shape(s, logits), [start + 1], s.sampling)
-                    if logits is None and s.constraint is not None and mode == MODE_ROUND:
+                    if logits is None and s.constraint is not None and len(inputs) > 1:
+                        # a device-decided chain (any DFlash depth) of an idle grammar: cut where it constrains
                         inputs, sampled = self._idle_rows(s, inputs, sampled)
                     chosen = _accepted(sampled, inputs, room, self._ends(s)) if mode == MODE_ROUND else sampled[:1]
                     if s.probabilities is not None:
