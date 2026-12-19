@@ -110,7 +110,7 @@ def draft_rows(block: int, widths) -> dict[int, int]:
 # rejected, from a prior of 2 kept to 1 rejected (2/3, production's measured conditional acceptance on 2026-12-19),
 # each round's counts weighted 1 and earlier ones decayed by ACCEPT_DECAY (about the last 10 rounds).
 ACCEPT_PRIOR = (2.0, 1.0)
-ACCEPT_DECAY = 0.9
+ACCEPT_DECAY = float(os.environ.get("TENSORFOLD_GEMMA_EXPERIMENT_ACCEPT_DECAY", "0.9"))   # screening knob
 SHORT_MIN_ROWS = 4                  # buckets of at least this many verify rows adapt their depth, from 3 rows up
 
 
