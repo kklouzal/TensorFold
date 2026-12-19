@@ -196,7 +196,7 @@ def decoder(monkeypatch, engine=None):
     d.streams, d.filling, d.next_id, d._broken, d.eos = {}, [], 0, None, ()
     d.tokens_per_round, d.serial_rounds, d.trace = {n: float(n) for n in set(d.e.round_rows.values())}, 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
-    d.depth_keys = {}
+    d.depth_keys, d.decide_ms = {}, 0.0
     d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
     d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
@@ -987,5 +987,11 @@ def test_adaptive_depth_chooses_among_every_shallower_depth(monkeypatch):
     assert d._depth([rated(0.5)], 1) == depth_mode(3)
     # a 0.75: 2.73/8 = 0.342 at 4 rows beats 2.31/7 = 0.330 and 3.05/9 = 0.339
     assert d._depth([rated(0.75)], 1) == depth_mode(4)
+    # a 0.8: 3.36/9 = 0.374 at 5 rows beats 2.95/8 = 0.369 at 4; a run-ahead at 4 rows keeps 4 rows while the gain
+    # does not pay the host decision switching would expose (3.36/9.5 = 0.354)
+    assert d._depth([rated(0.8)], 1) == depth_mode(5)
+    d.decide_ms = 0.5
+    assert d._depth([rated(0.8)], 1, current=depth_mode(4)) == depth_mode(4)
+    assert d._depth([rated(0.8)], 1, current=depth_mode(5)) == depth_mode(5)
     assert [verify_rows({1: 6}, m, 1) for m in (MODE_ROUND, depth_mode(3), MODE_SERIAL)] == [6, 3, 1]
     assert drafts(depth_mode(3)) and drafts(MODE_ROUND) and not drafts(MODE_SERIAL)

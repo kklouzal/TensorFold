@@ -1173,6 +1173,7 @@ class Decoder(PrefixOwner):
         self.split = None                               # (stream, chunk, remaining layer stops) of a paused chunk
         self.finishing = None                           # (stream, chunk, result) of a last chunk launched to its end
         self.round_ms = max(engine.costs.values())      # GPU time of a recent decode round (EMA; CUDA events)
+        self.decide_ms = 0.0                            # host time deciding a collected round (EMA, ``_collect``)
         self.prompt_costs = UnitCosts(*engine.warm_unit_ms)     # per-layer prompt chunk ms by rows (two anchors)
         self.timing = None                              # (rows, marks, stream) of the chunk being launched
         self.timed = []                                 # launched chunks' marks not read yet, oldest first
@@ -1639,19 +1640,19 @@ class Decoder(PrefixOwner):
                     for s in (*self.streams.values(), *self.filling))
         return width >= limit
 
-    def _mode(self, drafting, commit=True):
+    def _mode(self, drafting, commit=True, current=None):
         """The mode of the ``drafting`` streams' round: serial rounds (taps kept) during a long fill
         (``_fill_bypass``); otherwise a DFlash round of the depth ``_depth`` picks, always for latency-bound batches
         (padded rows within one tile: the C1 policy), and for wider batches when the measured tokens per ms beat
         serial steps at this batch size (periodic probe). ``commit``: count the choice (a launch makes it; a run-ahead
-        check only asks)."""
+        check only asks; ``current``: the mode of the batch in flight, which a run-ahead would keep)."""
         from .graphs import MODE_SERIAL_TAPS, buckets, verify_rows
         from .target import DECODE_ROWS
         if self._fill_bypass():
             self.draft_bypass_rounds += commit
             return MODE_SERIAL_TAPS
         bucket = next(b for b in buckets(self.e.streams) if b >= len(drafting))
-        mode = self._depth(drafting, bucket)
+        mode = self._depth(drafting, bucket, current)
         if bucket * self.e.round_rows[bucket] <= DECODE_ROWS:
             return mode
         n = verify_rows(self.e.round_rows, mode, bucket)
@@ -1663,11 +1664,13 @@ class Decoder(PrefixOwner):
         self.serial_rounds += commit
         return MODE_SERIAL_TAPS
 
-    def _depth(self, drafting, bucket):
+    def _depth(self, drafting, bucket, current=None):
         """MODE_ROUND, or a shallower round MODE_DEPTH + r where the bucket has them, whichever expects the most
         tokens per measured ms (the deeper on a tie): each stream's tokens a round of n verify rows are
         1 + a + ... + a^(n-1) with a its drafts' acceptance (``_accepted_rate``), and the shapes' costs are the
-        GPU-timed round costs (``costs``, calibrated at startup)."""
+        GPU-timed round costs (``costs``, calibrated at startup). With ``current`` (a run-ahead check: the batch in
+        flight would continue at that depth) every other depth also pays the host decision a run-ahead hides
+        (``decide_ms``): switching depth ends the run-ahead."""
         from .graphs import MODE_ROUND, depth_mode
         n = self.e.round_rows[bucket]
         if (depth_mode(n - 1), bucket) not in self.costs:
@@ -1678,7 +1681,10 @@ class Decoder(PrefixOwner):
         for rows in range(1, n + 1):
             tokens = [t + a ** (rows - 1) for t, a in zip(tokens, rates)]
             key = (MODE_ROUND if rows == n else depth_mode(rows), bucket)
-            if key in self.costs and (value := sum(tokens) / self.costs[key]) >= best:
+            if key not in self.costs:
+                continue
+            cost = self.costs[key] + (self.decide_ms if current is not None and key[0] != current else 0.0)
+            if (value := sum(tokens) / cost) >= best:
                 best, mode = value, key[0]
         return mode
 
@@ -1776,7 +1782,7 @@ class Decoder(PrefixOwner):
                                                  for s in group):
                 return False
         drafting = [s for s in members if s.drafts]
-        return not drafting or self._mode(drafting, commit=False) == batch[0][0]
+        return not drafting or self._mode(drafting, commit=False, current=batch[0][0]) == batch[0][0]
 
     def _launch_ahead(self):
         """Launch the run-ahead successor of the batch in flight (``_can_run_ahead``) or return None: each group
@@ -1933,6 +1939,8 @@ class Decoder(PrefixOwner):
                           f"{self.tokens_per_round.get(n if drafts(mode) else e.round_rows.get(bucket), 0.0):.2f}",
                           flush=True)
         self.inflight = []
+        # the host decision a round without run-ahead leaves the GPU idle for (``_depth``)
+        self.decide_ms = 0.8 * self.decide_ms + 0.2 * (time.perf_counter() - now) * 1000
         return decided
 
     @staticmethod
