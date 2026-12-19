@@ -4,7 +4,7 @@ A shape (mode, B) owns a Layout of B segments (one per stream, padded with the p
 inputs and its outputs. Serial: one row per stream (its last token); serial-taps also appends the row's taps
 to the drafter (drafting requests that take a serial round).
 Round: the drafter proposes n - 1 rows per stream (n: the bucket's verify rows, engine ``round_rows``, at most
-block; greedy, all-gathered argmax), the target verifies
+block, or one fewer in a short round: ``verify_rows``; greedy, all-gathered argmax), the target verifies
 [anchor, proposals] and the drafter appends every verified row's taps (positions a later block rewrites before
 reading them). Both leave no pending state, so a stream may switch modes between rounds. Outputs: per verify
 row the all-gathered shard maxima (value, global index, NaN/+inf flag) [world, rows, 3]; the proposals; and
@@ -31,6 +31,8 @@ from tensorfold.cuda.tp_rows import compact_packet
 from .target import Layout
 
 MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS = 1, 2, 3     # TAPS: serial steps that keep the drafter context
+MODE_SHORT = 4          # a DFlash round of one verify row fewer than the bucket's ``round_rows`` (adaptive depth)
+ROUNDS = (MODE_ROUND, MODE_SHORT)
 BUCKETS = (1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 28, 32)
 
 
@@ -43,6 +45,14 @@ def gathers_all(mode: int, count: int) -> bool:
     """Plain serial shapes of one row tile (the sampled/grammar/penalty path) gather every row's complete vocabulary
     inside the graph, as the C1 engine did: no eager collective after the replay, and no compact packet."""
     return mode == MODE_SERIAL and count <= 16
+
+
+def verify_rows(round_rows, mode: int, count: int) -> int:
+    """Verify rows a stream of shape (mode, count): the bucket's DFlash rows (``round_rows``), one fewer for
+    MODE_SHORT, one for serial shapes."""
+    if mode == MODE_ROUND:
+        return round_rows[count]
+    return round_rows[count] - 1 if mode == MODE_SHORT else 1
 
 
 def successor(compact: torch.Tensor, proposals, k: int, n: int, drawn=None, vocab: int = 0):
@@ -73,13 +83,13 @@ class Shape:
     def __init__(self, engine, mode: int, count: int):
         t = engine.target
         self.e, self.mode, self.count = engine, mode, count
-        self.n = engine.round_rows[count] if mode == MODE_ROUND else 1
+        self.n = verify_rows(engine.round_rows, mode, count)
         heads = (2, engine.head.heads) if engine.head is not None else (2,)
         self.lay = Layout(t.device, self.n, count, heads)
         rows = self.lay.rows
         self.ids_host = np.zeros(rows, dtype=np.int32)
         self.ids = torch.zeros(rows, dtype=torch.int64, device=t.device)
-        if mode == MODE_ROUND:
+        if mode in ROUNDS:
             self.ids_host.fill(engine.head.mask_id)
             self.verify = torch.zeros(rows, dtype=torch.int64, device=t.device)
             index = torch.arange(rows, device=t.device)
@@ -125,7 +135,7 @@ class Shape:
     def body(self):
         t, head = self.e.target, self.e.head
         self.ids.copy_(self.lay.ids32)          # staged int32 ids -> the embedding's int64 (captured)
-        if self.mode != MODE_ROUND:
+        if self.mode not in ROUNDS:
             append = self.mode == MODE_SERIAL_TAPS
             local, taps = t.forward(self.ids, self.lay, prompt=False, logits="all", taps=append)
             if append:

@@ -101,6 +101,13 @@ def draft_rows(block: int, widths) -> dict[int, int]:
     return {w: int(parts[min(w, len(parts)) - 1]) for w in widths}
 
 
+# Adaptive DFlash depth (``Decoder._depth``): a stream's draft acceptance as decayed counts of drafts kept and
+# rejected, from a prior of 2 kept to 1 rejected (2/3, production's measured conditional acceptance on 2026-12-19),
+# each round's counts weighted 1 and earlier ones decayed by ACCEPT_DECAY (about the last 10 rounds).
+ACCEPT_PRIOR = (2.0, 1.0)
+ACCEPT_DECAY = 0.9
+
+
 def fill_bypass_width() -> int:
     """The fill bypass width: DRAFT_FILL_BYPASS_WIDTH, or its experiment override (1 to MAX_STREAMS; a width above
     ``--parallel`` never bypasses), read once at startup."""
@@ -137,7 +144,7 @@ class Gemma4SM70Engine:
         from tensorfold.token_metadata import resolve_eos
 
         from . import weights as W
-        from .graphs import MODE_ROUND, MODE_SERIAL, MODE_SERIAL_TAPS, Shape, buckets
+        from .graphs import MODE_ROUND, MODE_SERIAL, MODE_SERIAL_TAPS, MODE_SHORT, Shape, buckets
         from .target import CHUNK, DECODE_ROWS, Target, prompt_rows
 
         if tp != W.WORLD or not 0 <= rank < tp:
@@ -284,6 +291,11 @@ class Gemma4SM70Engine:
         for mode in modes:
             for count in buckets(streams):
                 self.shapes[(mode, count)] = Shape(self, mode, count)
+        # Short rounds (adaptive depth, ``Decoder._depth``): buckets of at least 3 verify rows also hold one row fewer
+        for count in buckets(streams) if self.head is not None else ():
+            if self.round_rows[count] >= 3:
+                self.shapes[(MODE_SHORT, count)] = Shape(self, MODE_SHORT, count)
+        modes = sorted({mode for mode, _ in self.shapes})
         # Every prompt scratch at its admitted maximum and the measured prompt transient (_warm_prompt), then every
         # decode scratch at its largest shape.
         transient = self._warm_prompt()
@@ -297,8 +309,10 @@ class Gemma4SM70Engine:
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
                       [0] * (DECODE_ROWS + 1))
         for mode in modes:      # the widest bucket, and the most rows (per-width DFlash rows: maybe a narrower one)
-            most = max((self.shapes[(mode, b)] for b in buckets(streams)), key=lambda sh: sh.lay.rows)
-            for shape in {id(sh): sh for sh in (self.shapes[(mode, streams)], most)}.values():
+            mine = [sh for (m, _), sh in self.shapes.items() if m == mode]
+            widest = max(mine, key=lambda sh: sh.count)
+            most = max(mine, key=lambda sh: sh.lay.rows)
+            for shape in {id(sh): sh for sh in (widest, most)}.values():
                 shape.stage([self.pad] * shape.count, [0] * shape.count, [0] * shape.count)
                 shape.run()
         self.graphs = graphs
@@ -1131,7 +1145,8 @@ class Decoder(PrefixOwner):
         self._broken = None                             # fail closed (``PrefixOwner.broken``)
         self.eos = tuple(engine.eos)
         # DFlash tokens a stream gains per round (EMA), by verify rows (``round_rows``): fewer rows accept less
-        self.tokens_per_round = {n: float(n) for n in set(engine.round_rows.values())}
+        self.tokens_per_round = {n - short: float(n - short) for n in set(engine.round_rows.values())
+                                 for short in (0, 1) if n - short >= 2}
         self.serial_rounds = 0
         self.costs = dict(engine.costs)                 # measured ms per (mode, bucket), EMA
         self.trace = {}
@@ -1242,6 +1257,7 @@ class Decoder(PrefixOwner):
         # proposals some path can take and masks each kept row along its path (``_verify_rows``), the serial masked
         # sampler's choice at every row.
         s.drafts = bool(s.draft and e.head is not None and s.history is None)
+        s.acceptance = ACCEPT_PRIOR                 # (drafts kept, drafts rejected), decayed: ``_accepted_rate``
         s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
         s.draw = None
         if s.full and not s.greedy and s.history is None and s.probabilities is None:
@@ -1605,37 +1621,62 @@ class Decoder(PrefixOwner):
                     for s in (*self.streams.values(), *self.filling))
         return width >= limit
 
-    def _mode(self, count, commit=True):
-        """Serial rounds (taps kept) during a long fill (``_fill_bypass``); otherwise DFlash for latency-bound
-        batches (padded rows within one tile: the C1 policy), and wider batches draft when the measured tokens per
-        ms beat serial steps at this batch size (periodic probe). ``commit``: count the choice (a launch makes it;
-        a run-ahead check only asks)."""
-        from .graphs import MODE_ROUND, MODE_SERIAL_TAPS, buckets
+    def _mode(self, drafting, commit=True):
+        """The mode of the ``drafting`` streams' round: serial rounds (taps kept) during a long fill
+        (``_fill_bypass``); otherwise a DFlash round of the depth ``_depth`` picks, always for latency-bound batches
+        (padded rows within one tile: the C1 policy), and for wider batches when the measured tokens per ms beat
+        serial steps at this batch size (periodic probe). ``commit``: count the choice (a launch makes it; a run-ahead
+        check only asks)."""
+        from .graphs import MODE_SERIAL_TAPS, buckets, verify_rows
         from .target import DECODE_ROWS
         if self._fill_bypass():
             self.draft_bypass_rounds += commit
             return MODE_SERIAL_TAPS
-        bucket = next(b for b in buckets(self.e.streams) if b >= count)
-        n = self.e.round_rows[bucket]
-        if bucket * n <= DECODE_ROWS:
-            return MODE_ROUND
-        round_ms, serial_ms = self.costs[(MODE_ROUND, bucket)], self.costs[(MODE_SERIAL_TAPS, bucket)]
+        bucket = next(b for b in buckets(self.e.streams) if b >= len(drafting))
+        mode = self._depth(drafting, bucket)
+        if bucket * self.e.round_rows[bucket] <= DECODE_ROWS:
+            return mode
+        n = verify_rows(self.e.round_rows, mode, bucket)
+        round_ms, serial_ms = self.costs[(mode, bucket)], self.costs[(MODE_SERIAL_TAPS, bucket)]
         if self.tokens_per_round[n] * serial_ms >= round_ms or self.serial_rounds >= self.PROBE:
             if commit:
                 self.serial_rounds = 0
-            return MODE_ROUND
+            return mode
         self.serial_rounds += commit
         return MODE_SERIAL_TAPS
 
+    def _depth(self, drafting, bucket):
+        """MODE_ROUND, or MODE_SHORT (one verify row fewer) where the bucket has short rounds and their expected
+        tokens per measured ms are higher: each stream's tokens a round of n verify rows are 1 + a + ... + a^(n-1)
+        with a its drafts' acceptance (``_accepted_rate``; DFlash's conditional acceptance barely falls with depth),
+        and the shapes' costs are the GPU-timed round costs (``costs``, calibrated at startup)."""
+        from .graphs import MODE_ROUND, MODE_SHORT
+        short = (MODE_SHORT, bucket)
+        if short not in self.costs:
+            return MODE_ROUND
+        n = self.e.round_rows[bucket]
+        rates = [self._accepted_rate(s) for s in drafting]
+        deep = sum(sum(a ** k for k in range(n)) for a in rates) / self.costs[(MODE_ROUND, bucket)]
+        shallow = sum(sum(a ** k for k in range(n - 1)) for a in rates) / self.costs[short]
+        return MODE_ROUND if deep >= shallow else MODE_SHORT
+
+    @staticmethod
+    def _accepted_rate(s):
+        """A drafting stream's recent conditional draft acceptance: its drafts kept over kept plus rejected (decayed
+        counts: ``ACCEPT_DECAY`` per round from the ``ACCEPT_PRIOR`` counts at admission)."""
+        kept, missed = s.acceptance
+        return kept / (kept + missed)
+
     def _launch(self, live, pending):
         """Launch the next batch: one forward per mode group; ``pending`` holds decided, undelivered tokens."""
-        from .graphs import MODE_ROUND, MODE_SERIAL, MODE_SERIAL_TAPS, buckets
+        from .graphs import ROUNDS, MODE_SERIAL, MODE_SERIAL_TAPS, buckets
         e = self.e
         drafting = [s for s in live if s.drafts]
         serial = [s for s in live if not s.drafts]
         groups = []
-        if drafting and self._mode(len(drafting)) == MODE_ROUND:
-            groups.append((MODE_ROUND, drafting))
+        mode = self._mode(drafting) if drafting else None
+        if mode in ROUNDS:
+            groups.append((mode, drafting))
         elif drafting:
             serial = drafting + serial              # one forward; their taps keep the drafter context
         if serial:
@@ -1700,19 +1741,19 @@ class Decoder(PrefixOwner):
         with more reply tokens left than its rows this round (no count-based end), no group of a shape that gathers
         complete rows, and the drafting streams' mode unchanged (``_mode``, uncommitted). The rows of a stream that
         ends on an end token anyway lie inside its admitted capacity: prompt + count + block rows."""
-        from .graphs import MODE_ROUND, gathers_all
+        from .graphs import gathers_all, verify_rows
         batch = self.inflight
         members = [s for record in batch for s in record[2]]
         current = [s for s in self.streams.values() if not s.done]
         if len(current) != len(members) or {id(s) for s in current} != {id(s) for s in members}:
             return False
         for mode, bucket, group, *_ in batch:
-            n = self.e.round_rows[bucket] if mode == MODE_ROUND else 1
+            n = verify_rows(self.e.round_rows, mode, bucket)
             if gathers_all(mode, bucket) or any((s.full and s.draw is None) or s.constraint is not None
                                                  or s.count - len(s.out) <= n
                                                  for s in group):
                 return False
-        drafting = sum(s.drafts for s in members)
+        drafting = [s for s in members if s.drafts]
         return not drafting or self._mode(drafting, commit=False) == batch[0][0]
 
     def _launch_ahead(self):
@@ -1722,7 +1763,7 @@ class Decoder(PrefixOwner):
         if not self.RUN_AHEAD or not self._can_run_ahead():
             return None
         e = self.e
-        drafting = sum(s.drafts for record in self.inflight for s in record[2])
+        drafting = [s for record in self.inflight for s in record[2] if s.drafts]
         if drafting:
             self._mode(drafting)                        # the launch's own mode choice (its probe count)
         batch = []
@@ -1757,7 +1798,7 @@ class Decoder(PrefixOwner):
         from tensorfold.cuda.sampling import sample_rows
         from tensorfold.cuda.tp_rows import greedy_tokens, score_token
 
-        from .graphs import MODE_ROUND
+        from .graphs import ROUNDS, verify_rows
         e = self.e
         waited = time.perf_counter()
         first, last = self.inflight[0][8][0], self.inflight[-1][8][1]
@@ -1767,7 +1808,7 @@ class Decoder(PrefixOwner):
         decided = []
         for (mode, bucket, group, entries, full, drawn, (compact, proposals, rows, aligned, draws, staged), t0,
              (started, done), marks) in self.inflight:
-            n = e.round_rows[bucket] if mode == MODE_ROUND else 1
+            n = verify_rows(e.round_rows, mode, bucket)
             key = (mode, bucket)
             self.costs[key] = 0.9 * self.costs[key] + 0.1 * started.elapsed_time(done)
             proposed = proposals.view(bucket, n - 1).tolist() if proposals is not None else None
@@ -1786,7 +1827,7 @@ class Decoder(PrefixOwner):
                 drawrow = {g: i for i, g in enumerate(drawn)}
             gained = drafted = 0
             histogram = None
-            if mode == MODE_ROUND:                             # every member drafts (``_launch``)
+            if mode in ROUNDS:                                 # every member drafts (``_launch``)
                 self.verify_rounds_by_active[len(group)] += 1
                 histogram = self.accepted_by_active[len(group)]
             for g, s in enumerate(group):
@@ -1813,7 +1854,7 @@ class Decoder(PrefixOwner):
                         if any(error is not None for _, error in greedy[g * n:(g + 1) * n]):
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
                         sampled = [token for token, _ in greedy[g * n:(g + 1) * n]]
-                    elif mode == MODE_ROUND:
+                    elif mode in ROUNDS:
                         inputs, masked = self._verify_rows(s, inputs, logits)
                         sampled = sample_rows(masked, list(range(start + 1, start + len(inputs) + 1)), s.sampling)
                     else:
@@ -1821,7 +1862,7 @@ class Decoder(PrefixOwner):
                     if logits is None and s.constraint is not None and len(inputs) > 1:
                         # a device-decided chain (any DFlash depth) of an idle grammar: cut where it constrains
                         inputs, sampled = self._idle_rows(s, inputs, sampled)
-                    chosen = _accepted(sampled, inputs, room, self._ends(s)) if mode == MODE_ROUND else sampled[:1]
+                    chosen = _accepted(sampled, inputs, room, self._ends(s)) if mode in ROUNDS else sampled[:1]
                     if s.probabilities is not None:
                         for row in range(len(chosen)):
                             score_token(s, logits[row:row + 1], start + row, chosen[row], (row, n))
@@ -1841,6 +1882,11 @@ class Decoder(PrefixOwner):
                     while kept < min(len(chosen), len(inputs) - 1) and chosen[kept] == inputs[kept + 1]:
                         kept += 1
                     histogram[kept] += 1
+                    # a draft is rejected where a chosen token differs from it (not where room, an end or the
+                    # grammar cut the chain)
+                    missed = kept < min(len(chosen), len(inputs) - 1)
+                    held, lost = s.acceptance
+                    s.acceptance = (ACCEPT_DECAY * held + kept, ACCEPT_DECAY * lost + missed)
                 decided.append((s, chosen))
             if drafted:
                 self.tokens_per_round[n] = 0.8 * self.tokens_per_round[n] + 0.2 * (gained / drafted)
