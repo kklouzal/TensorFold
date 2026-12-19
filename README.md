@@ -109,7 +109,8 @@ FP16-operand, FP32-accumulated projections, about 146 MiB per rank; image KV key
 cache, host tier and `--kv-persist-dir`; text-only identities unchanged). CPU-tested and live-checked on the
 V100 production server since 2026-12-19 (`fab3d03f`): KV budget 20.42 GiB/rank, still 14 streams of 262,144 tokens;
 a 2,520-patch frame encodes in 71.4 ms; synthetic chart, shape and text images are answered as the FP32 CPU reference
-answers them. Decode stall under image prefill, video and image-prefix restarts are not yet measured. The serving image needs the torchvision/PyAV media layer
+answers them. Decode stall under image prefill, video and image-prefix restarts are not yet measured. The serving
+image needs the torchvision/PyAV media layer
 ([recipe](docs/recipes/gemma-4.md#eight-v100s-tp8etp4), [details](docs/gemma4-sm70-concurrency.md)).
 Gemma 4 on eight V100s reports DeepSeek-V4.1's capacity and timing readings: per-reply `usage.kv`, the KV pool in
 tokens with `memory_waits` and the lowest free GPU memory after a prompt chunk in `/stats`, the time-to-first-token
