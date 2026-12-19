@@ -831,9 +831,12 @@ class Gemma4SM70Engine:
         collecting that round), replayed, and drawn for ``drawn`` (the same records) at the device positions.
         Returns ``_batch``'s values (no complete rows) and the staged (starts, anchors), which rank 0 checks against
         its own decision when it collects this round."""
+        from .graphs import looks_up
         shape = self.shapes[(mode, count)]
         last = self.last.get((mode, count))
-        if shape.gather_all or last is None or last[0] != k:
+        # a lookup round's rows are host-staged and its split layout's attention entries are parts (Shape.advance
+        # moves one entry a segment): a run-ahead never continues one (``Decoder._can_run_ahead``)
+        if shape.gather_all or looks_up(mode) or last is None or last[0] != k:
             raise RuntimeError("a Gemma 4 SM70 run-ahead round needs the previous round of the same rows")
         _, compact, proposals, draws = last
         if TRACE:

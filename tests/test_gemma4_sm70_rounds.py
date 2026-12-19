@@ -950,6 +950,11 @@ def test_an_ahead_without_its_previous_round_is_refused():
     engine.last[(MODE_ROUND, 2)] = (1, None, None, None)                # another stream count
     with pytest.raises(RuntimeError, match="previous round of the same rows"):
         engine._run(OP_AHEAD, MODE_ROUND, 2, 2, 0, [])
+    from tensorfold.families.gemma4.sm70.graphs import lookup_mode
+    engine.shapes[(lookup_mode(8), 2)] = SimpleNamespace(gather_all=False)   # host-staged rows, split attention
+    engine.last[(lookup_mode(8), 2)] = (2, None, None, None)
+    with pytest.raises(RuntimeError, match="previous round of the same rows"):
+        engine._run(OP_AHEAD, lookup_mode(8), 2, 2, 0, [])
 
 
 def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypatch):
