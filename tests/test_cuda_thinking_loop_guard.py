@@ -124,20 +124,30 @@ def test_the_guard_and_a_budget_close_once_whichever_comes_first(tmp_path):
     assert status == 200 and body["tensorfold"]["thinking_loop"]["rule"] == "single" and len(engine.prompts) == 2
 
 
+def test_a_stop_string_that_ends_the_reply_inside_the_forced_close_is_not_reported_as_a_close(tmp_path, capsys):
+    engine = LoopEngine(width=4, thought="the " * 2000)        # no newline: the close's newline is the first one
+    app = guarded(tmp_path, engine, flag=True)
+    status, body = ask(app, max_tokens=4000, stop=["\n"])
+    ids = body["tensorfold"]["token_ids"]
+    assert status == 200 and len(engine.prompts) == 1 and ids[-1] == 10 and END not in ids
+    assert "thinking_loop" not in body["tensorfold"] and stats.snapshot(app)["thinking_loop_guard"]["closed"] == 0
+    assert "thinking loop guard" not in capsys.readouterr().out
+
+
 def test_stats_and_metrics_count_closes_by_rule(tmp_path):
     app = guarded(tmp_path, LoopEngine(), flag=False)
     idle = stats.snapshot(app)["thinking_loop_guard"]
-    assert idle == {"enabled": False, "closed": 0, "by_rule": {"single": 0, "pair": 0, "triple": 0, "block": 0}}
+    assert idle == {"enabled": False, "closed": 0, "by_rule": {"single": 0, "pair": 0, "triple": 0}}
     for _ in range(2):
         assert ask(app, max_tokens=4000, thinking_loop_guard=True)[0] == 200
     assert ask(app, max_tokens=4000)[0] == 200                # off by the launch default: not counted
     app.thinking_loop_guard = True
     section = stats.snapshot(app)["thinking_loop_guard"]
-    assert section == {"enabled": True, "closed": 2, "by_rule": {"single": 2, "pair": 0, "triple": 0, "block": 0}}
+    assert section == {"enabled": True, "closed": 2, "by_rule": {"single": 2, "pair": 0, "triple": 0}}
     text = metrics.render(app)
     assert "tensorfold:thinking_loop_guard_enabled 1\n" in text
     assert 'tensorfold:thinking_loop_closes_total{rule="single"} 2\n' in text
-    assert 'tensorfold:thinking_loop_closes_total{rule="block"} 0\n' in text
+    assert 'tensorfold:thinking_loop_closes_total{rule="triple"} 0\n' in text
 
 
 @pytest.mark.parametrize("flag, want", [([], False), (["--thinking-loop-guard"], True)])

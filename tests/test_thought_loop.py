@@ -64,26 +64,35 @@ def test_two_short_lines_fire_pair_and_three_fire_triple():
     assert first_fire(text) == (len(text) - 1, "triple")
 
 
-def lines_as_tokens(*lines):
-    """A detector whose tokens are whole lines: units as long as the block rule's span (a block of three or more
-    units repeated three times meets the triple rule as soon as the block rule, or sooner)."""
-    vocab = {4000 + i: line for i, line in enumerate(dict.fromkeys(lines))}
-
-    def text(ids, **kwargs):
-        return "".join(vocab[int(t)] for t in ids)
-    return ThoughtLoop(text, NewlineTokens(text)), {line: token for token, line in vocab.items()}
+def block(lines, tag):
+    """``lines`` distinct lines of one block, each one unit (under 64 characters; ``tag`` keeps blocks apart)."""
+    return "".join(f"{tag} step {i}: weigh option {i} for the plan\n" for i in range(lines))
 
 
-def test_a_long_block_fires_at_its_third_copy_not_its_second():
-    a = " ".join(f"alpha{i}" for i in range(120)) + "\n"              # ~840 characters each, distinct
+def test_a_long_looped_block_fires_triple_at_its_third_copy_up_to_the_window_limit():
+    lead = "\n".join(filler(40)) + "\n"
+    for lines in (3, 300, (DEFAULT.window - 3) // 2):           # 510 lines: the longest block the window catches
+        copy = block(lines, "blk")
+        third_unit = len(lead) + 2 * len(copy) + sum(len(line) + 1 for line in copy.split("\n")[:3]) - 1
+        assert first_fire(lead + copy * 2) is None                          # a redraft repeats a block once
+        assert first_fire(lead + copy * 3) == (third_unit, "triple")        # its third copy's third line
+    too_long = block((DEFAULT.window - 3) // 2 + 1, "big")
+    assert first_fire(lead + too_long * 5) is None                         # copies farther apart than the window
+
+
+def test_a_block_repeated_farther_apart_than_the_window_is_not_cut():
+    copy = block(300, "blk")
+
+    def spaced(gap):                                                    # copies with distinct filler between them
+        return "".join(copy + "\n".join(filler(gap, start=gap * n)) + "\n" for n in range(5))
+    assert first_fire(spaced(250)) is None                              # copy starts 550 units apart
+    assert first_fire(spaced(100))[1] == "triple"                       # 400 apart: three copies in 1,024 units
+
+
+def test_the_same_block_in_64_token_chunks_fires_once_its_chunks_repeat():
+    a = " ".join(f"alpha{i}" for i in range(120)) + "\n"              # ~840 characters each, distinct, no newline
     b = " ".join(f"beta{i}" for i in range(120)) + "\n"
-    loop, ids = lines_as_tokens(a, b)
-    rules = [loop.feed(ids[line]) for line in (a, b) * 3]
-    assert rules == [None] * 5 + ["block"]                             # two copies are a redraft; three a loop
-    one = " ".join(f"gamma{i}" for i in range(260)) + "\n"             # one unit over 1,500 characters
-    loop, ids = lines_as_tokens(one)
-    assert [loop.feed(ids[one]) for _ in range(3)] == [None, None, "block"]
-    assert first_fire((a + b) * 2) is None                             # the same text in 64-token chunks: no rule yet
+    assert first_fire((a + b) * 2) is None
     assert first_fire((a + b) * 3)[1] == "triple"                      # its third copy repeats every chunk triple
 
 
@@ -105,8 +114,8 @@ def test_repeats_spread_wider_than_the_window_never_fire_but_dense_ones_do():
             lines.append("Actually the user wants a warm reply here.")
             lines += filler(gap, start=copy * gap)
         return "\n".join(lines) + "\n"
-    assert first_fire(spaced(200)) is None              # at most 3 copies inside any 512 units
-    assert first_fire(spaced(100))[1] == "single"       # 5 copies inside 512 units
+    assert first_fire(spaced(300)) is None              # at most 4 copies inside any 1,024 units
+    assert first_fire(spaced(200))[1] == "single"       # 5 copies inside 1,024 units
 
 
 def test_a_loop_without_newlines_is_chunked_and_caught():
@@ -152,14 +161,15 @@ def test_cost_is_bounded_per_token():
     for token in tokens:
         loop.feed(token)
     assert time.perf_counter() - started < 1.0 and loop.rule is None
-    # a line repeated thousands of times with every rule off: still linear (the occurrence bound)
-    off = LoopGuardConfig(single_repeats=10**9, pair_repeats=10**9, triple_repeats=10**9, block_chars=10**9)
+    # a line repeated thousands of times with every rule off: still linear (a full window, three keys a unit)
+    off = LoopGuardConfig(single_repeats=10**9, pair_repeats=10**9, triple_repeats=10**9)
     started = time.perf_counter()
     assert first_fire("Actually, 'hello there friend' Final.\n" * 20_000, config=off) is None
     assert time.perf_counter() - started < 3.0
 
 
-@pytest.mark.parametrize("field", ["chunk_tokens", "window", "min_chars", "block_repeats", "max_occurrences"])
+@pytest.mark.parametrize("field", ["chunk_tokens", "window", "min_chars", "single_repeats", "pair_repeats",
+                                   "triple_repeats"])
 @pytest.mark.parametrize("value", [0, -1, 1.5, True])
 def test_config_refuses_nonpositive_or_non_integer_thresholds(field, value):
     with pytest.raises(ValueError):
@@ -272,4 +282,4 @@ def test_the_answer_after_a_closed_thought_is_never_watched():
 
 
 def test_rules_are_named_for_telemetry():
-    assert RULES == ("single", "pair", "triple", "block")
+    assert RULES == ("single", "pair", "triple")

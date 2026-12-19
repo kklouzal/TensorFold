@@ -7,11 +7,11 @@ GitHub has the full notes and the measurements behind them.
 
 - **Thinking loop guard (`--thinking-loop-guard`, request `thinking_loop_guard`).** Off by default. While a CUDA
   chat reply is inside its thought, the server reads the thought a line (or 64 tokens) at a time and, once it repeats
-  itself inside a 512-line window (one line 5 times, two lines 4 times, three lines 3 times, or a 1,500-character
-  block 3 times), closes the thought exactly as a thinking budget does, so the reply goes on to its answer. A reply
-  it cut carries `tensorfold.thinking_loop` (`closed`, `rule`, `at`); the server logs one line per close; `/stats`
-  `thinking_loop_guard` and Prometheus `thinking_loop_guard_enabled` and `thinking_loop_closes_total{rule}` count
-  them. For Gemma 4 26B-A4B, which can loop in its thought for 100K tokens or more; thresholds calibrated offline on
+  itself inside a 1,024-line window (one line 5 times, two lines 4 times or three lines 3 times: a looped block of
+  up to 510 lines closes at its third copy), closes the thought exactly as a thinking budget does, so the reply goes
+  on to its answer. A reply it cut carries `tensorfold.thinking_loop` (`closed`, `rule`, `at`); the server logs one
+  line per close; `/stats` `thinking_loop_guard` and Prometheus `thinking_loop_guard_enabled` and
+  `thinking_loop_closes_total{rule}` count them. For Gemma 4 26B-A4B, which can loop in its thought for 100K tokens or more; thresholds calibrated offline on
   recorded Gemma 4 roleplay thoughts only (no ordinary thought cut, every recorded loop caught). CPU-tested; coding
   and maths calibration and GPU runs pending.
 - **DeepSeek-V4.1: one-copy host prefix tier (`--prefix-host-shared`).** Off by default. All eight ranks map ONE

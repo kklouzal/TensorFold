@@ -6,21 +6,20 @@ whitespace collapsed); units that normalize to nothing are skipped. Only the las
 repeat densely, while a long legitimate thought repeats lines far apart. The detector fires when, inside the window,
 
 * one unit of at least ``min_chars`` normalized characters has been seen ``single_repeats`` times (rule ``single``),
-* two consecutive units (together at least ``min_chars``) ``pair_repeats`` times (``pair``),
-* three consecutive units (together at least ``min_chars``) ``triple_repeats`` times (``triple``), or
-* a run of consecutive units of at least ``block_chars`` normalized characters matches an earlier run that was
-  itself a repeat, ``block_repeats`` repeats in all (``block``: a redraft that repeats a long block once is
-  ordinary; three identical copies are a loop).
+* two consecutive units (together at least ``min_chars``) ``pair_repeats`` times (``pair``), or
+* three consecutive units (together at least ``min_chars``) ``triple_repeats`` times (``triple``).
 
-The block rule extends matches backward: a unit's run against an earlier occurrence ``j`` of the same text is the
-previous unit's run against ``j - 1`` plus this unit's length, over the last ``max_occurrences`` occurrences only
-(the bound keeps the cost per unit constant: a loop repeating one line thousands of times is not quadratic).
+A looped block of three or more units meets ``triple`` on its third copy, as soon as its first three units come
+round again, provided the window still holds the first copy's first three units: blocks up to
+``(window - 3) // 2`` units (510 with the default 1,024-unit window, about 5-6K tokens of typical reasoning text) are
+caught, while counting only inside that recent window keeps lines repeated far apart in a very long thought (100K
+tokens) from adding up. A key counts while its first unit is inside the window.
 
 Cost: O(1) amortized per token (one cached newline lookup and an append); each completed unit is decoded once,
-normalized in time linear in its text, and updates a bounded number of table entries. Memory is bounded by the
-window. Hashes are Python's (per-process salt): nothing is kept beyond a reply.
+normalized in time linear in its text, and updates at most three table entries. Memory is bounded by the window.
+Hashes are Python's (per-process salt): nothing is kept beyond a reply.
 
-The defaults were calibrated offline on Gemma 4 roleplay thoughts only (docs/api.md, "Thinking loop guard").
+The thresholds were calibrated offline on Gemma 4 roleplay thoughts only (docs/api.md, "Thinking loop guard").
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
 
-RULES = ("single", "pair", "triple", "block")
+RULES = ("single", "pair", "triple")
 
 _MARKER = re.compile(r"^\s*(?:[-*•>]+|\d+[.)])\s*")
 _NON_WORD = re.compile(r"[^\w\s]")
@@ -41,14 +40,11 @@ class LoopGuardConfig:
     """The detector's thresholds (module docstring)."""
 
     chunk_tokens: int = 64
-    window: int = 512
+    window: int = 1024      # three copies of a looped block must fit: blocks up to 510 units are caught
     min_chars: int = 20
     single_repeats: int = 5
     pair_repeats: int = 4
     triple_repeats: int = 3
-    block_chars: int = 1500
-    block_repeats: int = 2
-    max_occurrences: int = 64
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -82,11 +78,11 @@ class NewlineTokens:
 
 
 class _Unit:
-    __slots__ = ("copies", "hash", "keys", "length")
+    __slots__ = ("hash", "keys", "length")
 
-    def __init__(self, digest: int, length: int, keys: list, copies: int) -> None:
+    def __init__(self, digest: int, length: int, keys: list) -> None:
         # keys: the 1-, 2- and 3-unit window keys counted when this unit arrived (None: too short to count)
-        self.hash, self.length, self.keys, self.copies = digest, length, keys, copies
+        self.hash, self.length, self.keys = digest, length, keys
 
 
 class ThoughtLoop:
@@ -102,9 +98,6 @@ class ThoughtLoop:
         self._carry = ""                 # its text before them: what followed a newline token's last newline
         self._units: deque[_Unit] = deque()
         self._counts: dict = {}          # window key -> occurrences inside the window
-        self._occurrences: dict[int, deque[int]] = {}   # unit hash -> its latest indexes inside the window
-        self._runs: dict[int, int] = {}  # the last unit's run lengths, by the earlier index it matched
-        self._index = 0                  # nonempty units seen
         self.rule: str | None = None
 
     def feed(self, token: int) -> str | None:
@@ -136,11 +129,9 @@ class ThoughtLoop:
         config, units = self.config, self._units
         if len(units) == config.window:
             self._expire()
-        index, digest, length = self._index, hash(text), len(text)
-        self._index += 1
+        digest, length = hash(text), len(text)
         keys: list = [None, None, None]
-        fired = None
-        span, key = length, None
+        span, key = length, digest       # the 1-unit key is the hash; longer keys are tuples of hashes
         for k, repeats in enumerate((config.single_repeats, config.pair_repeats, config.triple_repeats)):
             if k:
                 if len(units) < k:
@@ -149,55 +140,27 @@ class ThoughtLoop:
                 span += earlier.length
                 key = (earlier.hash, *key) if k > 1 else (earlier.hash, digest)
             if span >= config.min_chars:
-                counted = digest if k == 0 else key
-                count = self._counts.get(counted, 0) + 1
-                self._counts[counted] = count
-                keys[k] = counted
-                if count >= repeats and fired is None:
-                    fired = RULES[k]
-        runs: dict[int, int] = {}
-        copies = 1
-        seen = self._occurrences.get(digest)
-        if seen:
-            first = index - len(units)              # the index of units[0]
-            previous = self._runs
-            for j in seen:
-                run = previous.get(j - 1, 0) + length
-                runs[j] = run
-                if run >= config.block_chars:
-                    copies = max(copies, units[j - first].copies + 1)
-            seen.append(index)
-        else:
-            self._occurrences[digest] = deque((index,), maxlen=config.max_occurrences)
-        self._runs = runs
-        units.append(_Unit(digest, length, keys, copies))
-        if fired is None and copies > config.block_repeats:
-            fired = RULES[3]
-        self.rule = fired
-        return fired is not None
+                count = self._counts[key] = self._counts.get(key, 0) + 1
+                keys[k] = key
+                if count >= repeats and self.rule is None:
+                    self.rule = RULES[k]
+        units.append(_Unit(digest, length, keys))
+        return self.rule is not None
 
     def _expire(self) -> None:
-        """Drop the oldest unit and the window keys that start at it."""
+        """Drop the oldest unit and the window keys that start at it (its 1-unit key, the next unit's 2-unit key and
+        the one after's 3-unit key)."""
 
         units = self._units
-        index = self._index - len(units)
         gone = units.popleft()
         for k, unit in enumerate((gone, *(units[i] for i in range(min(2, len(units)))))):
-            self._uncount(unit.keys[k])
-        seen = self._occurrences.get(gone.hash)
-        if seen and seen[0] == index:
-            seen.popleft()
-            if not seen:
-                del self._occurrences[gone.hash]
-
-    def _uncount(self, key) -> None:
-        if key is None:
-            return
-        count = self._counts[key] - 1
-        if count:
-            self._counts[key] = count
-        else:
-            del self._counts[key]
+            key = unit.keys[k]
+            if key is not None:
+                count = self._counts[key] - 1
+                if count:
+                    self._counts[key] = count
+                else:
+                    del self._counts[key]
 
 
 __all__ = ["DEFAULT", "RULES", "LoopGuardConfig", "NewlineTokens", "ThoughtLoop", "normalize"]

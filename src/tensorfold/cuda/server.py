@@ -2141,10 +2141,15 @@ class App:
                                 rule = budget.loop_rule if budget is not None else None
                                 if rule is not None:    # the guard's close, not the count's (ThinkBudget.cut)
                                     loop_closed[0] = {"closed": True, "rule": rule, "at": index}
-                                    metrics.of(self).thinking_loop_closed(rule)
-                                    print(thinking_loop_note(request_id, index, rule), flush=True)
                             stats = request.stats = generate_gated(generate, prompt, max_tokens, gates, on_tokens,
                                                                     on_think_close=forced)
+                            # counted and logged once the engine has returned: no IO or lock inside its round
+                            if loop_closed[0] is not None and loop_closed[0]["at"] >= len(out):
+                                loop_closed[0] = None      # a stop string ended the reply before the forced close
+                            if loop_closed[0] is not None:
+                                metrics.of(self).thinking_loop_closed(loop_closed[0]["rule"])
+                                print(thinking_loop_note(request_id, loop_closed[0]["at"], loop_closed[0]["rule"]),
+                                      flush=True)
                         finally:
                             serving[0] = None
                     except BaseException as generation_error:
