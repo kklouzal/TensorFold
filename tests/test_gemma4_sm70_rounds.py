@@ -196,6 +196,7 @@ def decoder(monkeypatch, engine=None):
     d.streams, d.filling, d.next_id, d._broken, d.eos = {}, [], 0, None, ()
     d.tokens_per_round, d.serial_rounds, d.trace = {n: float(n) for n in set(d.e.round_rows.values())}, 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
+    d.depth_keys = {}
     d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
     d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
@@ -575,8 +576,10 @@ def test_mode_costs_are_each_group_s_own_device_time(monkeypatch):
     """DeepSeek-V4.1 RoundCosts (D-ST10): a batch's DFlash and serial groups update their (mode, bucket) costs from
     their own CUDA events, and round_ms from the batch's first to last event; host time since launch (which would
     include a prompt group queued ahead) is not used."""
-    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL, depth_mode
     d = decoder(monkeypatch)
+    d.costs[(depth_mode(2), 1)] = d.costs[(depth_mode(2), 2)] = 8.0  # shallower depths of buckets 1 and 2
+    d.depth_keys = {b: [(MODE_ROUND, b), (depth_mode(2), b)] for b in (1, 2)}
     clock = iter(range(0, 10 ** 6, 1000))                           # 1,000 s between host readings
     monkeypatch.setattr(E, "time", SimpleNamespace(perf_counter=lambda: float(next(clock))))
     a, b = stream(0, 20, 9), stream(1, 20, 9, drafts=False)
@@ -589,6 +592,8 @@ def test_mode_costs_are_each_group_s_own_device_time(monkeypatch):
     d._collect()
     assert d.costs[(MODE_ROUND, 1)] == pytest.approx(0.9 * 10.0 + 0.1 * 30.0)
     assert d.costs[(MODE_SERIAL, 1)] == pytest.approx(0.9 * 10.0 + 0.1 * 15.0)
+    # the untimed shallower depth of bucket 1 scales with the timed full depth; bucket 2's does not move
+    assert d.costs[(depth_mode(2), 1)] == pytest.approx(8.0 * 12.0 / 10.0) and d.costs[(depth_mode(2), 2)] == 8.0
     assert d.round_ms == pytest.approx(0.8 * 20.0 + 0.2 * 45.0)
 
 

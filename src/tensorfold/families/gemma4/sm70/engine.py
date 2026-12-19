@@ -1160,6 +1160,13 @@ class Decoder(PrefixOwner):
         self.tokens_per_round = {n: float(n) for n in range(2, max(engine.round_rows.values(), default=1) + 1)}
         self.serial_rounds = 0
         self.costs = dict(engine.costs)                 # measured ms per (mode, bucket), EMA
+        # buckets of several DFlash depths: their (mode, bucket) keys (``_collect`` scales them together)
+        from .graphs import drafts
+        depth_keys = {}
+        for mode, bucket in self.costs:
+            if drafts(mode):
+                depth_keys.setdefault(bucket, []).append((mode, bucket))
+        self.depth_keys = {b: keys for b, keys in depth_keys.items() if len(keys) > 1}
         self.trace = {}
         engine.marks = [0.0, 0.0, 0.0]
         self.inflight = []                              # launched groups whose tokens are not decided yet
@@ -1825,7 +1832,14 @@ class Decoder(PrefixOwner):
              (started, done), marks) in self.inflight:
             n = verify_rows(e.round_rows, mode, bucket)
             key = (mode, bucket)
-            self.costs[key] = 0.9 * self.costs[key] + 0.1 * started.elapsed_time(done)
+            measured = self.costs[key]
+            self.costs[key] = 0.9 * measured + 0.1 * started.elapsed_time(done)
+            if drafts(mode):
+                # The bucket's other DFlash depths, not timed while not taken, scale with this one: their costs keep
+                # their measured ratios as the context grows, so a stale (cheaper) depth is not chosen for it.
+                for other in self.depth_keys.get(bucket, ()):
+                    if other != key:
+                        self.costs[other] *= self.costs[key] / measured
             proposed = proposals.view(bucket, n - 1).tolist() if proposals is not None else None
             if staged is not None:                      # a run-ahead round: the device's (start, anchor) per stream
                 staged = list(zip(*(t.tolist() for t in staged)))
