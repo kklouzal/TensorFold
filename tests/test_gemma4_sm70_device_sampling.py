@@ -93,7 +93,7 @@ class Recorder:
 def test_launch_frame_carries_host_rows_and_device_records_in_draw_order():
     d = object.__new__(E.Decoder)
     d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
-    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0}
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.e, d.inflight = Recorder(), []
     d.events, d.flip = [[SimpleNamespace(record=lambda: None)] * 3] * 2, 0
     d._mode = lambda count: MODE_ROUND
@@ -124,7 +124,7 @@ def test_collect_hands_device_draws_to_their_streams_and_fails_a_bad_row_alone()
     n, bucket = 3, 4
     d = object.__new__(E.Decoder)
     d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
-    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0}
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3)
     d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, {n: 2.0}, (), {}
     d.verify_rounds_by_active, d.accepted_by_active = [0] * 5, [[]] + [[0] * n for _ in range(4)]
@@ -222,7 +222,7 @@ def test_collect_verifies_a_grammar_stream_on_its_masked_path(monkeypatch):
     n, bucket, width = 3, 1, 16
     d = object.__new__(E.Decoder)
     d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
-    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0}
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3)
     d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, {n: 2.0}, (), {}
     d.verify_rounds_by_active, d.accepted_by_active = [0] * 2, [[], [0] * n]
@@ -277,7 +277,7 @@ def test_an_idle_grammar_stream_is_decided_on_the_device_until_its_grammar_const
     n, bucket = 3, 1
     d = object.__new__(E.Decoder)
     d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
-    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0}
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3, streams=1)
     d.streams, d.inflight = {0: idle}, [(MODE_ROUND, bucket, [idle], [(0, 12, 5)], [], [0], None)]
     d._mode = lambda drafting, commit=True: MODE_ROUND

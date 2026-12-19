@@ -1227,7 +1227,8 @@ class Decoder(PrefixOwner):
         self.verify_rounds_by_active = self.accepted_by_active = None
         self.draft_fill_bypass_width = fill_bypass_width()     # /stats ``dflash``: the width and the rounds it bypassed
         self.draft_bypass_rounds = 0
-        self.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0}   # /stats ``dflash``: lookup stream-rounds, tokens
+        # /stats ``dflash``: lookup stream-rounds, their tokens, and run-ahead rounds ended to take one
+        self.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
         if engine.head is not None:
             self.verify_rounds_by_active = [0] * (engine.streams + 1)
             from .graphs import buckets
@@ -1719,7 +1720,8 @@ class Decoder(PrefixOwner):
         other depth also pays the host decision a run-ahead hides (``decide_ms``): switching depth ends the
         run-ahead. A lookup round of r rows (where the bucket has them and every stream's rows fit its capacity)
         expects 1 + c + ... + c^L tokens a stream, c its copy acceptance and L its staged proposals (at most r - 1),
-        and is taken only when strictly better in total and no slower for any stream: a stream without a copy run
+        and is taken only when strictly better in total and no slower for any stream (in a run-ahead check, from the
+        proposals the round in flight leaves: ``_copy_tokens``): a stream without a copy run
         sharing the round with one keeps its DFlash pace (each stream's expected tokens per ms at least those of the
         chosen DFlash depth)."""
         from .graphs import MODE_ROUND, depth_mode, lookup_mode
@@ -1728,11 +1730,14 @@ class Decoder(PrefixOwner):
         rates = [self._accepted_rate(s) for s in drafting]
         best, mode, pace = -1.0, MODE_ROUND, []
         tokens = [0.0] * len(rates)
+        ahead = [0.0] * len(rates)
         for rows in range(1, n + 1):
             tokens = [t + a ** (rows - 1) for t, a in zip(tokens, rates)]
             key = (MODE_ROUND if rows == n else depth_mode(rows), bucket)
             if key not in self.costs:
                 continue
+            if key[0] == current:
+                ahead = tokens
             cost = self.costs[key] + (switch if key[0] != current else 0.0)
             if (value := sum(tokens) / cost) >= best:
                 best, mode, pace = value, key[0], [t / cost for t in tokens]
@@ -1741,7 +1746,7 @@ class Decoder(PrefixOwner):
             if key not in self.costs or not all(self._fits(s, rows) for s in drafting):
                 continue
             cost = self.costs[key] + switch
-            copied = [self._copy_tokens(s, rows) / cost for s in drafting]
+            copied = [self._copy_tokens(s, rows, used) / cost for s, used in zip(drafting, ahead)]
             if sum(copied) > best and all(c >= p for c, p in zip(copied, pace)):
                 best, mode = sum(copied), key[0]
         return mode
@@ -1753,11 +1758,13 @@ class Decoder(PrefixOwner):
         return start is not None and start + rows <= len(s.prompt) + s.count + self.e.block
 
     @staticmethod
-    def _copy_tokens(s, rows) -> float:
-        """A stream's expected tokens from a lookup round of ``rows`` rows: 1 + c + ... + c^L (``_depth``)."""
+    def _copy_tokens(s, rows, used=0.0) -> float:
+        """A stream's expected tokens from a lookup round of ``rows`` rows: 1 + c + ... + c^L (``_depth``), L its
+        staged proposals. In a run-ahead check the proposal is the round in flight's: the next round's continues it
+        after the ``used`` tokens that round is expected to take, so L counts only the proposals left after them."""
         kept, missed = s.copied
         c = kept / (kept + missed)
-        return sum(c ** k for k in range(min(rows - 1, len(s.proposal[1])) + 1))
+        return sum(c ** k for k in range(min(rows - 1, max(0, round(len(s.proposal[1]) - used))) + 1))
 
     def _propose(self, s, extra) -> None:
         """The stream's copy proposal at its next round (``s.proposal``: (anchor position, tokens)), unless it holds
@@ -1883,7 +1890,11 @@ class Decoder(PrefixOwner):
                     for s in group):
                 return False
         drafting = [s for s in members if s.drafts]
-        return not drafting or self._mode(drafting, commit=False, current=batch[0][0]) == batch[0][0]
+        if not drafting:
+            return True
+        mode = self._mode(drafting, commit=False, current=batch[0][0])
+        self.draft_counts["lookup_breaks"] += looks_up(mode)     # run-ahead ended for a lookup round
+        return mode == batch[0][0]
 
     def _launch_ahead(self):
         """Launch the run-ahead successor of the batch in flight (``_can_run_ahead``) or return None: each group

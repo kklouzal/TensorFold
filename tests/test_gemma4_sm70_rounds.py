@@ -205,7 +205,7 @@ def decoder(monkeypatch, engine=None):
     d.tokens_per_round, d.serial_rounds, d.trace = {n: float(n) for n in set(d.e.round_rows.values())}, 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
     d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
-    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0}
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
     d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
@@ -576,7 +576,8 @@ def test_dflash_rounds_and_accepted_drafts_are_counted_by_width(monkeypatch, tmp
     assert reading["dflash"] == {"verify_rounds_by_active": {str(w): rounds[w] for w in range(1, STREAMS + 1)},
                                  "accepted_by_active": {str(w): accepted[w] for w in range(1, STREAMS + 1)},
                                  "bypass_width": None, "fill_bypass_width": E.DRAFT_FILL_BYPASS_WIDTH,
-                                 "bypass_rounds": d.draft_bypass_rounds, "lookup_rounds": 0, "lookup_tokens": 0}
+                                 "bypass_rounds": d.draft_bypass_rounds,
+                                 "lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     assert d.draft_bypass_rounds > 0                                  # the scenario's long prompts fill beside replies
 
 
@@ -1084,6 +1085,10 @@ def test_lookup_round_wins_only_when_no_stream_is_slower(monkeypatch):
     assert d._depth([copying(0.9, 7), copying(0.9, 7)], 2) == lookup_mode(8)
     # one stream without proposals would get 1/12 = 0.083/ms < 0.175: the total (0.558 > 0.35) does not decide
     assert d._depth([copying(0.9, 7), copying(0.9, 0)], 2) == MODE_ROUND
+    # three proposals: 3.44 per 12 ms (0.287/ms) wins a host-staged round; a run-ahead check counts only the one the
+    # DFlash round in flight leaves (3 - 1.75 expected tokens): 1.9/12 = 0.158 < 0.175 keeps the run-ahead
+    assert d._depth([copying(0.9, 3), copying(0.9, 3)], 2) == lookup_mode(8)
+    assert d._depth([copying(0.9, 3), copying(0.9, 3)], 2, current=MODE_ROUND) == MODE_ROUND
     # rows past the stream's capacity (prompt + count + block) rule the lookup round out
     tight = copying(0.9, 7)
     tight.count = 10 + 8 - 8 - d.e.block - 1
