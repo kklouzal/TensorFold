@@ -133,8 +133,12 @@ most 3, and rounds of 1 or 2 requests `--draft-rows` (default 6 since 2026-12-19
 shallower at wider batches; `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS` overrides the rows by batch width. Rounds of 4 or
 more verify rows adapt their depth (2026-12-19): each round takes those rows or any fewer down to 3, whichever the drafting
 requests' recent draft acceptance and the round costs (calibrated, scaled by GPU-timed rounds) expect to yield more
-tokens per ms; a run-ahead keeps its depth unless switching pays the host decision it would expose. D11b (default 6
-against 4, 2026-12-19): confirmation pending, no qualified result yet. D11 (8x V100 TP8
+tokens per ms; a run-ahead keeps its depth unless switching pays the host decision it would expose. D11b (default 6 against 4, 2026-12-19, 8x V100 TP8 at 200 W, `--parallel 32`, prod flags, image of 2659afe1
+against f9611a98, sampled defaults, 512 tokens): C1 (6 cases x 2 seeds, two sessions against three) +3.3%/+3.2%, C2
++5.3%/+5.3%, C3 1.000/0.998, C4 +0.5%/+0.5% (A B B A), all replies identical; greedy matrix C1 4K 1.002
+(0.999-1.004), 16K 0.997 (0.980-1.014); KV 20.41 -> 20.37 GiB per rank, startup unchanged (47-48 s). Without the
+scaled costs and the hysteresis the matrix C1 4K cell regressed 1.8%. Per-position acceptance at static 8 rows (C1)
+is flat or rising with depth (code about 0.83 at every position). D11 (8x V100 TP8
 at 200 W, `--parallel 32`, prod flags, image of 470ec7bf with `--draft-rows 4` against ad9c5306 at 3 rows, sampled
 defaults, 512 tokens, A B B A): C1 (6 cases x 2 seeds) decode +4.2%/+4.1%, C2 +6.9%/+6.9%, but C4 -0.5% and C6 -2.8%,
 so buckets of 3 to 6 requests keep 3 static rows; all replies identical; KV 20.42 -> 20.35 GiB per rank. The

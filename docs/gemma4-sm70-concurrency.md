@@ -104,11 +104,14 @@ that could run ahead (`_can_run_ahead`) keeps its depth unless another one still
 round without run-ahead exposes (`decide_ms`, an EMA of the decode collection's host time). `--draft-rows` is the deepest
 round (with the default 6, buckets of 1 or 2 requests choose 3 to 6 rows, buckets of 3 to 6 keep 3 and buckets of 8
 or more keep 2; with `--draft-rows 3` no bucket adapts). D11 (2026-12-19, sampled, A B B A against 3 rows everywhere):
-adaptive 3/4 rows decoded C1 +4.2% and C2 +6.9% but C4 -0.5% and C6 -2.8% (the expected-token model overrates the
-fourth row there, whose drafts are accepted less often than the earlier ones), and adaptive 2/3 at C1 0.997; static 6
-and 8 rows at C1 lifted code and math 11-23% but cost story 21-30%. D11b (2026-12-19, default 6 rows with the
-scaled depth costs and the switching hysteresis against `--draft-rows 4`): confirmation run pending; its results are
-not recorded here yet.
+adaptive 3/4 rows decoded C1 +4.2% and C2 +6.9% but C4 -0.5% and C6 -2.8% (still C4 -1.3% and C6 -1.9% with the
+scaled costs and the hysteresis below), and adaptive 2/3 at C1 0.997; static 6
+and 8 rows at C1 lifted code and math 11-23% but cost story 21-30%. D11b (default 6 against 4, 2026-12-19, 8x V100 TP8 at 200 W, `--parallel 32`, prod flags, image of 2659afe1
+against f9611a98, sampled defaults, 512 tokens): C1 (6 cases x 2 seeds, two sessions against three) +3.3%/+3.2%, C2
++5.3%/+5.3%, C3 1.000/0.998, C4 +0.5%/+0.5% (A B B A), all replies identical; greedy matrix C1 4K 1.002
+(0.999-1.004), 16K 0.997 (0.980-1.014); KV 20.41 -> 20.37 GiB per rank, startup unchanged (47-48 s). Without the
+scaled costs and the hysteresis the matrix C1 4K cell regressed 1.8%. Per-position acceptance at static 8 rows (C1)
+is flat or rising with depth (code about 0.83 at every position).
 G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table against 3 rows at every width, 10-cell
 greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
 (1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;
