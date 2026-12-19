@@ -252,8 +252,41 @@ round's own GPU time. DFlash rounds of eight or more requests verify at most 2 r
 streams fit; the Compose default) and `rotorquant-iso64-norm4-h64` Q4 (3,232 B/token). Sliding-window rings stay
 FP16. Q8 measured no NLL loss beyond noise and is 0-16% slower than FP16 (most at 64K); see
 [concurrent serving](../gemma4-sm70-concurrency.md#memory).
+`--vision` accepts images and videos (`image_url`/`video_url` data URLs; `--vision-urls` is refused, as on the
+single-GPU lane) with the Gemma processor's standard preprocessing: an image is at most 280 soft tokens (2,520
+16-pixel patches), a video frame 70, a request at most 4 images across its history unless `--vision-max-images` /
+`--vision-image-tokens` raise it, and 2 videos. The serving image needs torchvision (and PyAV for video); the
+production image `af4d1e10` has neither, so build the media layer of
+[`deploy/v100/Dockerfile.media`](../../deploy/v100/Dockerfile.media) first. Startup refuses `--vision` with
+`--prefill-rows` below 280 (an image block is attended in one prompt chunk).
+
+```sh
+python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/gemma4-nvfp4 --backend cuda --precision checkpoint \
+  --drafter /models/gemma4-dflash --drafter-bits 8 --draft-rows 3 --parallel 32 --context 262144 \
+  --kv-dtype rotorquant8-norm --name gemma4-26b-a4b --thinking --thinking-budget 0 --vision \
+  --chat-template deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja --host 0.0.0.0 --port 8000
+```
+
+The vision tower is split over the eight ranks like the text attention (two of its 16 heads and 538 of its 4,304
+MLP rows per rank, FP32 all-reduce of the output and down projections; 146 MiB per rank instead of 1.15 GB on one
+GPU). Its projections take FP16 operands with FP32 accumulation on the tensor cores (SM70 has no BF16 tensor
+cores); norms, rotary positions, softmax attention, pooling and the residual stay FP32. On the CPU against an FP32
+reference the FP16-operand tower differs by 0.3-0.6% (relative L2, minimum row cosine 0.9989) where the
+checkpoint's own BF16 arithmetic differs by 6-8% (cosine 0.93); the load refuses a tower weight FP16 cannot hold
+(overflow, or a rounding error above 2^-25; the checkpoint's BF16 weights convert within it). Frames are encoded between decode rounds, grouped to the round time while other
+streams decode, and only for the prompt chunk about to run; the soft tokens replace the placeholder rows in that
+chunk, and sliding layers let a visual row see its whole image (HF Gemma 4's bidirectional vision-group mask;
+full-attention layers stay causal). A chunk never ends inside an image. The prefix cache, host tier and
+`--kv-persist-dir` key an image's tokens by a SHA-256 digest of its preprocessed pixels and grid, so a later turn
+or an identical request resumes past the image, a different image never reuses its KV, and text-only prefixes keep
+their identities (persisted KV of a text-only deployment still restores). DFlash drafts after a media prompt as
+after text. Prompt-scoring (`echo` with log-probabilities of the prompt) is refused for media prompts. Status: the
+tower, masks, identity and scheduling are CPU-tested (TP tower equal to the resident tower; sliding rule equal to
+HF's masks; kernel SASS of the existing attention variants unchanged); no V100 run yet (KV budget, encode time,
+reply quality and decode stall pending).
+
 Refused on this provider:
-`--vision`, `--parallel` above 32, `--kv-key-dtype`/`--kv-value-dtype`, and the GB10-only options
+`--parallel` above 32, `--kv-key-dtype`/`--kv-value-dtype`, and the GB10-only options
 `--delta4-head`, `--prepare-global-prompt`, `--dflash-head-w4a16`, `--clip-sampled-verification`,
 `--lossless-head`, `--prefix-cache-bytes` (the GB10 archive; this provider's cache is automatic),
 `--spark-global-gqa` and `--spark-sampled-q`. See [the README results](../fork-reference.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)

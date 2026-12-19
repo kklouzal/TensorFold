@@ -28,7 +28,7 @@ void qkv_prep_cuda(const Tensor&, int64_t, int64_t, int64_t, int64_t, const Tens
                    int64_t, double, int64_t);
 void attn_cuda(const Tensor&, int64_t, int64_t, const Tensor&, const Tensor&, const c10::optional<Tensor>&,
                const Tensor&, int64_t, bool, int64_t, int64_t, int64_t, double, int64_t, int64_t, Tensor&, Tensor&,
-               Tensor&, Tensor&, int64_t);
+               Tensor&, Tensor&, int64_t, const c10::optional<Tensor>&);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.attr("profile") = "gemma4-sm70-w4a16-v1";

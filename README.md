@@ -104,6 +104,11 @@ not measured on the V100s; `tools/ds41_kv_image_to_shared.py` converts a per-ran
 ran on the V100s (2026-12-09, image of d1f4d294: 4 conversations, replies identical to a no-restart reference, 402 MiB/rank restored
 in 1.6 s). Flash Next's first V100 restart discarded every image (a per-startup identity nonce, fixed since); its
 restart and timings are not validated yet.
+Gemma 4 26B-A4B on eight V100s accepts images and videos with `--vision` (tower split over the eight ranks with
+FP16-operand, FP32-accumulated projections, about 146 MiB per rank; image KV keyed by pixel digests in the prefix
+cache, host tier and `--kv-persist-dir`; text-only identities unchanged). CPU-tested only: no V100 run yet (KV budget,
+encode time, replies and decode stall pending), and the serving image needs the torchvision/PyAV media layer
+([recipe](docs/recipes/gemma-4.md#eight-v100s-tp8etp4), [details](docs/gemma4-sm70-concurrency.md)).
 Gemma 4 on eight V100s reports DeepSeek-V4.1's capacity and timing readings: per-reply `usage.kv`, the KV pool in
 tokens with `memory_waits` and the lowest free GPU memory after a prompt chunk in `/stats`, the time-to-first-token
 decomposition, and DFlash acceptance by batch width ([API](docs/api.md#statistics),

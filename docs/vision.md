@@ -7,7 +7,9 @@ This adapter takes no audio and generates no images. Qwen3.8 Flash Next supports
 [Flash Next image recipe](recipes/flash-next-vision.md), including offline reconstruction of an EXL3 vision sidecar.
 The eight-V100 Flash Next media profile (`--media-profile-manifest`) is described in
 [the SM70 vision component](sm70-vision.md). Gemma 4 (image, video and, on E2B/E4B, audio input) and DeepSeek-V4.1
-CUDA images use their own frontends; see their [recipes](recipes/README.md).
+CUDA images use their own frontends; see their [recipes](recipes/README.md). Gemma 4 26B-A4B on eight V100s
+(`--tp 8 --vision`, CPU-tested, no V100 run yet) is described in the
+[Gemma recipe](recipes/gemma-4.md#eight-v100s-tp8etp4).
 
 ## Start a server
 

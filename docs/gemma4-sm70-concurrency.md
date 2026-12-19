@@ -257,6 +257,44 @@ tok/s change): C1 4K -2.5/-4.6%, 16K -5.6/-3.2%, 64K -16.1/-9.4%; C4 4K -3.0/-0.
 [-0.0063, +0.0145]; decode d -0.0015, CI95 [-0.0092, +0.0053] (no measured loss beyond noise; the format is an
 accepted lossy contract). Prefix reuse under Q8 replies identically to a cold Q8 prefill (188 exact repeats).
 
+## Image and video input (`--vision`, 2026-12-19, CPU-tested; no V100 run yet)
+
+Source: `families/gemma4/sm70/vision.py` (tower, identity, chunk rules), `engine.py` (`OP_TOWER`, `F_VISION`,
+`Decoder._encode`), `target.py` (`visual` rows), `gemma4.cu` (`attn_split` `BLK`).
+
+- Tower: each rank holds its share of the checkpoint's 27-layer SigLIP-style tower (2 of 16 heads, 538 of 4,304
+  MLP rows; output and down projections all-reduce in FP32 through the target's `AllReduce`) and the whole
+  projector: 152,756,928 bytes per rank (FP16 matrices, FP32 norms and a position table cut to the 840 rows the
+  processor's largest grid uses) against 1.15 GB for a resident BF16 tower on one GPU. Placement candidates: a
+  resident tower on one rank (1.15 GB of that rank's KV budget, which sets every rank's budget: about 0.8 of a
+  262,144-token Q8 stream, and the other ranks idle while it encodes) was rejected; the split costs about 0.13 GiB
+  per rank (0.1 stream) plus the encode transient, which the startup warm-up measures on the largest grid and adds
+  to the prompt transient. Projections use FP16 operands with FP32 accumulation (`torch.mm(..., out_dtype=float32)`);
+  BF16 operands have no SM70 tensor-core path. CPU study (`oracle_tower.py`, 4 synthetic images, 2,160-2,457
+  patches) against the FP32 tower: FP16 operands 0.28-0.62% relative L2 (minimum row cosine 0.9989-0.9999), the
+  checkpoint's BF16 arithmetic 6.0-8.1% (0.929-0.941); the eight-rank split emulated on the CPU 0.30-0.65%, ranks
+  identical; the largest projection operand was 128.9.
+- Scheduling: rank 0 broadcasts a frame's patches and every rank runs `OP_TOWER` between decode rounds. Frames
+  are encoded only for the prompt chunk about to run; while other streams decode, a round encodes whole frames up to
+  the round-time target (`group_target`, at least one frame), so a 2,520-patch image is one indivisible tower call
+  (its time is the warm-up's `patch-frame ms`; the decode-stall budget, p99 200 ms, is unmeasured for it). The
+  features (FP32, 280 x 2,816 per image) live until their chunk's forward, so a stream holds at most one chunk's
+  features. Cancelling a stream frees its encoded frames on every rank.
+- Prompt: a chunk never ends inside an image or video-frame block (the chunk end moves back to the block start;
+  `--prefill-rows` of at least 280 is required). The chunk's forward takes the prompt arithmetic, writes the soft
+  tokens over the placeholder rows' embeddings (HF: `masked_scatter` of the projected features; the placeholders'
+  token embedding is not used), and on sliding layers lets a visual row see keys up to its block's last row (HF
+  Gemma 4: sliding = window AND (causal OR same vision group); full attention stays causal). The test compares this
+  rule with transformers 5.22.2's mask functions. The existing `attn_split` instantiations' SASS is unchanged
+  (the `BLK` variant is separate: 96/78 registers, no spills).
+- Identity: the prompt the prefix cache, host tier and `--kv-persist-dir` see carries, at each media row, a word of
+  a SHA-256 digest of the frame's preprocessed pixels, grid and soft-token count (`prefix_ids`, values above the
+  vocabulary) instead of the placeholder; text rows keep their token ids, so text-only identities are unchanged and
+  a text deployment's persisted KV restores under `--vision`. History and replies use the real token ids. Stops
+  inside a media block resume at its start.
+- Refused: prompt scoring of media prompts, `--vision-urls`, adjacent media blocks without text between them, a
+  frame larger than the processor's grid.
+
 ## Numerical contracts
 
 - Decode forwards use the C1 arithmetic for any number of rows by default. The W4/BF16/INT8 GEMVs and router run row

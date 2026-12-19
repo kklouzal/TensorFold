@@ -105,6 +105,9 @@ See [image input](vision.md) for data URLs, public image URLs, limits and cache 
 The dense Gemma 4 E2B/E4B CUDA frontend adds native image/video and audio input
 with `--vision`; see the [E2B baseline](recipes/gemma-4-e2b.md) and
 [E4B candidate scope](recipes/gemma-4-e4b.md).
+Gemma 4 26B-A4B accepts embedded images and videos with `--vision` on GB10 and on eight V100s (`--tp 8`,
+CPU-tested, no V100 run yet); both refuse `--vision-urls`, and the V100 lane refuses prompt scoring of media
+prompts ([recipe](recipes/gemma-4.md#eight-v100s-tp8etp4)).
 Audio uses user content parts shaped as
 `{"type":"input_audio","input_audio":{"data":"BASE64","format":"wav"}}`
 (or `"mp3"`). The same nested part is accepted in Responses input messages when

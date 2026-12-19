@@ -882,15 +882,20 @@ __device__ __forceinline__ void kv_stage16(const uint8_t* rows, int g, half* stg
 }
 
 // RING: the slot's caches are rings with per-row positions (ptab); else linear (slot row = position).
+// BLK (rings only): qhi[forward row] is the row's last visible key position (>= its own; a visual block's rows see
+// the whole block: Gemma 4's bidirectional sliding attention inside an image), the window stays relative to the
+// row's own position. Without BLK (qhi unused) the kernel is the causal one.
 // FMT (linear D = 512 caches only): K/V rows are quantized (kv_row_bytes); each warp dequantizes the 16 keys x 128
 // values its next MMAs read into its own FP16 staging tile. q is in the codec's rotated basis, and so is the output.
-template <int D, int AC, bool RING, int FMT = 0>
+template <int D, int AC, bool RING, int FMT = 0, bool BLK = false>
 __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, int H, const int64_t* __restrict__ ktab,
         const int64_t* __restrict__ vtab, const int64_t* __restrict__ ptab, Segs sg, int S, int window,
-        int noncausal, float scale, int chunks, float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int Rpad) {
+        int noncausal, const int* __restrict__ qhi, float scale, int chunks, float* __restrict__ po,
+        float* __restrict__ pm, float* __restrict__ pl, int Rpad) {
     using SM = AttnSmem<D, AC, FMT>;
     constexpr int QLD = SM::QLD, PLD = SM::PLD, SLD = SM::SLD;
     static_assert(FMT == 0 || (D == 512 && !RING), "quantized KV: linear 512-wide caches");
+    static_assert(!BLK || RING, "visual blocks: sliding rings");
     extern __shared__ __align__(32) unsigned char smem[];
     half* qs = reinterpret_cast<half*>(smem);
     float* ss = reinterpret_cast<float*>(qs + 16 * QLD);
@@ -898,6 +903,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     float* os = reinterpret_cast<float*>(ps + 16 * PLD);
     float* table = reinterpret_cast<float*>(reinterpret_cast<half*>(os + 16 * D) + 4 * 16 * SLD);
     __shared__ int qpos[16];
+    __shared__ int qtop[BLK ? 16 : 1];
     __shared__ float row_m[16], row_l[16], row_a[16];
     const int split = blockIdx.x, tile = blockIdx.y, t = threadIdx.x, warp = t >> 5;
     half* stg = reinterpret_cast<half*>(os + 16 * D) + warp * 16 * SLD;           // FMT only: this warp's tile
@@ -928,6 +934,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     if (t < 16) {
         const int r = r0 + t;
         qpos[t] = r < R ? base + (noncausal ? (R - 1) / H : r / H) : -1;
+        if constexpr (BLK) qtop[t] = r < R ? qhi[sg.row0[seg] + r / H] : -1;
         row_m[t] = -INFINITY;
         row_l[t] = 0.f;
     }
@@ -943,7 +950,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     __syncthreads();
     int qmax = -1, qmin = 0x7fffffff;
     for (int r = 0; r < 16; ++r)
-        if (qpos[r] >= 0) { qmax = max(qmax, qpos[r]); qmin = min(qmin, qpos[r]); }
+        if (qpos[r] >= 0) { qmax = max(qmax, BLK ? qtop[BLK ? r : 0] : qpos[r]); qmin = min(qmin, qpos[r]); }
     const int row = t >> 3, sub = t & 7;   // softmax: 8 threads per query row
     constexpr int COLS = D / 4, FR = COLS / 16;
     bool processed = false;
@@ -1003,7 +1010,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                 bool v = false;
                 if (key < S && qp >= 0) {
                     const int kp = RING ? key_pos[key] : key;
-                    v = kp >= 0 && kp <= qp && (window == 0 || kp > qp - window);
+                    v = kp >= 0 && kp <= (BLK ? qtop[BLK ? row : 0] : qp) && (window == 0 || kp > qp - window);
                 }
                 const float s = v ? ss[row * AC + i] * scale : -INFINITY;
                 ss[row * AC + i] = s;
@@ -1447,38 +1454,47 @@ g4::Segs segs(const Tensor& seg) {
     return g4::Segs{b, b + s, b + 2 * s, b + 3 * s, b + 4 * s, b + 5 * s};
 }
 
-template <int D, int AC, bool RING, int FMT = 0>
+template <int D, int AC, bool RING, int FMT = 0, bool BLK = false>
 void attn_launch(const Tensor& q, int64_t H, const Tensor& ktab, const Tensor& vtab,
                  const c10::optional<Tensor>& ptab, const g4::Segs& sg, int64_t tiles, int64_t S, int64_t window,
-                 int64_t noncausal, double scale, int64_t chunks, int64_t splits, Tensor& po, Tensor& pm, Tensor& pl) {
+                 int64_t noncausal, const int* qhi, double scale, int64_t chunks, int64_t splits, Tensor& po,
+                 Tensor& pm, Tensor& pl) {
     static bool configured = false;
     const size_t bytes = g4::AttnSmem<D, AC, FMT>::bytes;
     if (!configured) {
-        C10_CUDA_CHECK(cudaFuncSetAttribute(g4::attn_split<D, AC, RING, FMT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)bytes));
+        C10_CUDA_CHECK(cudaFuncSetAttribute(g4::attn_split<D, AC, RING, FMT, BLK>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)bytes));
         configured = true;
     }
     const dim3 grid(splits, tiles);
-    g4::attn_split<D, AC, RING, FMT><<<grid, 128, bytes, stream()>>>(cptr<half>(q), (int)H, cptr<int64_t>(ktab),
+    g4::attn_split<D, AC, RING, FMT, BLK><<<grid, 128, bytes, stream()>>>(cptr<half>(q), (int)H, cptr<int64_t>(ktab),
         cptr<int64_t>(vtab), ptab.has_value() ? cptr<int64_t>(*ptab) : nullptr, sg, (int)S, (int)window,
-        (int)noncausal, (float)scale, (int)chunks, ptr<float>(po), ptr<float>(pm), ptr<float>(pl), (int)(tiles * 16));
+        (int)noncausal, qhi, (float)scale, (int)chunks, ptr<float>(po), ptr<float>(pm), ptr<float>(pl), (int)(tiles * 16));
 }
 }  // namespace
 
 // seg: int32 [6, >= max(segments, tiles)] (see segs). small: every segment has rows x H <= 16 (64-key chunks).
+// qhi: int32 [forward rows], each row's last visible key position (attn_split BLK): 256-wide rings, causal rows only.
 void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const Tensor& vtab,
                const c10::optional<Tensor>& ptab, const Tensor& seg, int64_t tiles, bool small, int64_t S,
                int64_t window, int64_t noncausal, double scale, int64_t chunks, int64_t splits, Tensor& po, Tensor& pm,
-               Tensor& pl, Tensor& out, int64_t fmt) {
+               Tensor& pl, Tensor& out, int64_t fmt, const c10::optional<Tensor>& qhi) {
     const g4::Segs sg = segs(seg);
     const bool ring = ptab.has_value();
     TORCH_CHECK(fmt == 0 || ((fmt == 8 || fmt == 11) && D == 512 && !ring),
                 "quantized KV (format 8 or 11) is for linear 512-wide caches");
 #define G4_ATT(DD) (small ? (ring ? attn_launch<DD, 64, true> : attn_launch<DD, 64, false>) \
                           : (ring ? attn_launch<DD, 256, true> : attn_launch<DD, 256, false>)) \
-        (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, scale, chunks, splits, po, pm, pl)
+        (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, nullptr, scale, chunks, splits, po, pm, pl)
 #define G4_ATTQ(F) (small ? attn_launch<512, 64, false, F> : attn_launch<512, 256, false, F>) \
-        (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, scale, chunks, splits, po, pm, pl)
-    if (fmt == 8) G4_ATTQ(8);
+        (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, nullptr, scale, chunks, splits, po, pm, pl)
+    if (qhi.has_value()) {
+        TORCH_CHECK(ring && D == 256 && noncausal == 0 && fmt == 0, "visual blocks: causal 256-wide ring attention");
+        TORCH_CHECK(qhi->is_cuda() && qhi->scalar_type() == at::kInt && qhi->is_contiguous() && qhi->dim() == 1,
+                    "qhi must be a contiguous CUDA int32 row table");
+        const int* b = cptr<int>(*qhi);
+        (small ? attn_launch<256, 64, true, 0, true> : attn_launch<256, 256, true, 0, true>)
+            (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, b, scale, chunks, splits, po, pm, pl);
+    } else if (fmt == 8) G4_ATTQ(8);
     else if (fmt == 11) G4_ATTQ(11);
     else if (D == 128) G4_ATT(128);
     else if (D == 256) G4_ATT(256);
