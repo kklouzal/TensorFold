@@ -94,6 +94,11 @@ requests verify at most 2 rows per request, narrower ones `--draft-rows`
 (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."`: the rows of a bucket of 1, 2, ... requests, the last for every
 wider one, each 2 to `--draft-rows`). A bucket of 8 at 2 rows fills one 16-row tile, so it always drafts; the
 measured tokens per round are kept per row count. Capacity, drafter rings and snapshots stay sized by `--draft-rows`.
+Adaptive depth (since 2026-12-19): a bucket of 3 or more verify rows also has a short round of one row fewer (its own
+captured graph shape, `MODE_SHORT`); each round `Decoder._depth` takes the depth with more expected tokens per
+GPU-timed ms, summing each drafting request's 1 + a + ... + a^(n-1) with a its recent draft acceptance (kept over kept
+plus rejected drafts, decayed 0.9 per round from a prior of 2 kept to 1 rejected). `--draft-rows` is the deepest
+round (with the default 3, buckets of up to 6 requests choose 2 or 3 rows; buckets of 8 or more keep 2).
 G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table against 3 rows at every width, 10-cell
 greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
 (1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;

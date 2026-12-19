@@ -130,7 +130,9 @@ decode tail +3.6%, decode median +2.6%, prefill +0.8%, C1 decode +2.1-2.4%, no c
 3.96 -> 3.67 s and decode gap p99 137 -> 132 ms with 7 requests decoding; replies identical.
 DFlash rounds of eight or more requests verify at most 2 rows per request (one draft; narrower rounds keep
 `--draft-rows`), as DeepSeek-V4.1 drafts shallower at wider batches; `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS`
-overrides the rows by batch width. G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table
+overrides the rows by batch width. Rounds of 3 or more verify rows adapt their depth (2026-12-19): each round takes
+those rows or one fewer, whichever the drafting requests' recent draft acceptance and the GPU-timed round costs
+expect to yield more tokens per ms (its V100 decision measurement is pending). G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table
 against 3 rows at every width, 10-cell greedy matrix, 2+2 sessions A B B A): decode +3.4% (1.007-1.062), decode
 tail +2.8%, decode median +2.7%, prefill unchanged (0.998), C32 16K decode +6.5%, C1 unchanged, no cell regressed;
 replies identical. Grammar requests (`response_format`, strict tools) draft too (2026-12-19): each kept verify row is

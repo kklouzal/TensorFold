@@ -1123,7 +1123,8 @@ class Decoder(PrefixOwner):
     fixed boundaries, so a prompt's numerics never depend on load), or while streams decode one layer group of it, and
     one batched round over every decoding stream (decode interleaves by scheduling: one round between chunks or
     layer groups). Requests without penalties (greedy, sampled or grammar) draft with DFlash (the bucket's
-    ``round_rows`` verify rows a stream) when the measured round costs and acceptance favour it over serial steps;
+    ``round_rows`` verify rows a stream, or one fewer in a short round: ``_depth``) when the measured round costs and
+    acceptance favour it over serial steps;
     other requests take one row a round. All decoding streams of a mode share one batched forward (graph shape padded
     to a bucket)."""
 
@@ -1902,7 +1903,8 @@ class Decoder(PrefixOwner):
                     f = [round(v / k[0], 3) for v in k[1:]]
                     print(f"[trace] {key}: {k[0]} rounds, launch-to-done {f[0]} decide {f[1]} | send {f[2]} stage "
                           f"{f[3]} replay-call {f[4]} until-wait {f[5]} wait {f[6]} ms, DFlash tokens/round "
-                          f"{self.tokens_per_round.get(e.round_rows.get(bucket), 0.0):.2f}", flush=True)
+                          f"{self.tokens_per_round.get(n if mode in ROUNDS else e.round_rows.get(bucket), 0.0):.2f}",
+                          flush=True)
         self.inflight = []
         return decided
 
