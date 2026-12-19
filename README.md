@@ -128,7 +128,7 @@ It also takes DeepSeek-V4.1's run-ahead decode rounds, its drafting bypass while
 (2026-12-09, 8x V100 TP8, `--parallel 32`, image of c72119be against c7a029e8, 10-cell greedy matrix, 2+2 sessions):
 decode tail +3.6%, decode median +2.6%, prefill +0.8%, C1 decode +2.1-2.4%, no cell regressed; a 16K newcomer's TTFT
 3.96 -> 3.67 s and decode gap p99 137 -> 132 ms with 7 requests decoding; replies identical.
-DFlash rounds of eight or more requests verify at most 2 rows per request (one draft), rounds of 3 to 7 requests at
+DFlash rounds of seven or more requests (buckets of 8 and up) verify at most 2 rows per request (one draft), rounds of 3 to 6 requests (buckets of 3, 4 and 6) at
 most 3, and rounds of 1 or 2 requests `--draft-rows` (default 6 since 2026-12-19, previously 4, originally 3), as DeepSeek-V4.1 drafts
 shallower at wider batches; `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS` overrides the rows by batch width. Rounds of 4 or
 more verify rows adapt their depth (2026-12-19): each round takes those rows or any fewer down to 3, whichever the drafting

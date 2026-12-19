@@ -134,7 +134,7 @@ no close verified yet); GB10 has not run it.
 at 3 rows and `--parallel 8`, 4K, two repeats, greedy/sampled per-request decode at C1 and C8 measured 283/251 and
 80/64 tok/s with INT8 against 277/243 and 79/66 with BF16;
 `--draft-rows` 2-16 (default 6 since 2026-12-19: rounds of 1 or 2 requests choose 3 to 6 verify rows per round from
-recent draft acceptance and GPU-timed costs, rounds of 3-7 requests verify 3 and wider ones 2; the static-rows history
+recent draft acceptance and GPU-timed costs, rounds of 3-6 requests verify 3 and wider ones 2; the static-rows history
 below predates adaptive depth); greedy DFlash replies equal serial replies bitwise for 2-8 rows (wider
 verify blocks use 256-key attention chunks). On the C1 greedy serving matrix (4K-64K prompts, `--context 66048`)
 scored with the server session as the unit, `--draft-rows 3` decoded 3.8% faster in aggregate than 5 with

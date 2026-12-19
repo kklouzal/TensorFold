@@ -90,7 +90,7 @@ token 3.96 -> 3.67 s and the decoding streams' delivery gap p99 137.2 -> 132.3 m
 fill bypass alone, C2/4/8 16K newcomers decode +2.4%, TTFT 3.92 -> 3.71 s; GPU-timed costs, C8-C32 prefill +3.1%
 (serial rounds chosen more often at 4K C16-C32), C32 16K gap p99 185 -> 155 ms. A DFlash round's verify rows
 depend on its batch bucket (since 2026-12-09, as DeepSeek V4.1's per-width DSpark depth): buckets of 8 or more
-requests verify at most 2 rows per request, buckets of 3 to 7 at most 3 (since 2026-12-19), narrower ones
+requests verify at most 2 rows per request, buckets of 3 to 6 at most 3 (since 2026-12-19), narrower ones
 `--draft-rows` (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."`: the rows of a bucket of 1, 2, ... requests, the last for every
 wider one, each 2 to `--draft-rows`). A bucket of 8 at 2 rows fills one 16-row tile, so it always drafts; the
 measured tokens per round are kept per row count. Capacity, drafter rings and snapshots stay sized by `--draft-rows`.
