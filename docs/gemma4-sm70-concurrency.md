@@ -97,12 +97,18 @@ measured tokens per round are kept per row count. Capacity, drafter rings and sn
 Adaptive depth (since 2026-12-19): a bucket of 4 or more verify rows also has shallower rounds of every depth from 3 rows
 (each its own captured graph shape, `MODE_DEPTH + r`); each round `Decoder._depth` takes the depth with the most
 expected tokens per GPU-timed ms (the deeper on a tie), summing each drafting request's 1 + a + ... + a^(n-1) with a its recent draft acceptance (kept over kept
-plus rejected drafts, decayed 0.9 per round from a prior of 2 kept to 1 rejected). `--draft-rows` is the deepest
+plus rejected drafts, decayed 0.9 per round from a prior of 2 kept to 1 rejected). A bucket's depth costs are its
+startup calibration (position 0) scaled together by whichever depth its rounds time, so an untaken depth does not stay
+at its cheaper calibrated cost as the context grows, while the depths' cost ratios stay the calibrated ones. A batch
+that could run ahead (`_can_run_ahead`) keeps its depth unless another one still wins after paying the host decision a
+round without run-ahead exposes (`decide_ms`, an EMA of the decode collection's host time). `--draft-rows` is the deepest
 round (with the default 6, buckets of 1 or 2 requests choose 3 to 6 rows, buckets of 3 to 6 keep 3 and buckets of 8
 or more keep 2; with `--draft-rows 3` no bucket adapts). D11 (2026-12-19, sampled, A B B A against 3 rows everywhere):
 adaptive 3/4 rows decoded C1 +4.2% and C2 +6.9% but C4 -0.5% and C6 -2.8% (the expected-token model overrates the
 fourth row there, whose drafts are accepted less often than the earlier ones), and adaptive 2/3 at C1 0.997; static 6
-and 8 rows at C1 lifted code and math 11-23% but cost story 21-30%.
+and 8 rows at C1 lifted code and math 11-23% but cost story 21-30%. D11b (2026-12-19, default 6 rows with the
+scaled depth costs and the switching hysteresis against `--draft-rows 4`): confirmation run pending; its results are
+not recorded here yet.
 G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table against 3 rows at every width, 10-cell
 greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
 (1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;

@@ -993,5 +993,10 @@ def test_adaptive_depth_chooses_among_every_shallower_depth(monkeypatch):
     d.decide_ms = 0.5
     assert d._depth([rated(0.8)], 1, current=depth_mode(4)) == depth_mode(4)
     assert d._depth([rated(0.8)], 1, current=depth_mode(5)) == depth_mode(5)
+    # every draft kept and costs proportional to rows: every depth ties at 0.5 tokens per ms, and the deepest wins
+    d.decide_ms = 0.0
+    d.costs.update({(MODE_ROUND, 1): 12.0, (depth_mode(3), 1): 6.0, (depth_mode(4), 1): 8.0,
+                    (depth_mode(5), 1): 10.0})
+    assert d._depth([rated(1.0)], 1) == MODE_ROUND
     assert [verify_rows({1: 6}, m, 1) for m in (MODE_ROUND, depth_mode(3), MODE_SERIAL)] == [6, 3, 1]
     assert drafts(depth_mode(3)) and drafts(MODE_ROUND) and not drafts(MODE_SERIAL)
