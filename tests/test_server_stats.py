@@ -25,7 +25,7 @@ from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 from tensorfold.families.qwen4_exp.cuda.prefix_pins import OFF as PINS_OFF
 
 SECTIONS = {"object", "schema_version", "time", "server", "model", "limits", "load", "kv", "prefix_cache", "totals", "capacity_plan",
-            "prompt_reuse"}
+            "prompt_reuse", "thinking_loop_guard"}
 LOAD = {"requests_in_flight", "requests_running", "requests_waiting", "lanes", "held_for_memory",
         "http_connections_in_use", "draining", "stream_tokens"}
 TOTALS = {"requests", "finished", "cancelled", "failed", "prompt_tokens", "cached_prompt_tokens", "generated_tokens",

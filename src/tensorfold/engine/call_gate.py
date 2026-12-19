@@ -155,15 +155,25 @@ class CallGate:
 
 
 class ThinkBudget:
-    """The lane engine's thinking budget: the ``budget``-th token of a reply still thinking becomes ``close``."""
+    """The lane engine's thinking budget and thinking loop guard: the ``budget``-th token of a reply still thinking
+    becomes ``close`` (``budget`` <= 0: no count limit), and so does the first token after ``loop`` (a
+    ``thought_loop.ThoughtLoop``, or None) finds the thought repeating itself.
 
-    def __init__(self, budget: int, close: Sequence[int], think_end: int, *, stop_ids=(), decode=None) -> None:
+    ``loop`` reads committed tokens only (``observe``), and only while the thought is open: from the start when there
+    is no ``intent`` or the intent knows no thought openers (the reply starts inside its think block, as the budget
+    assumes), else once the intent has seen the reply (or prompt) open its thought. ``cut`` stays free of side
+    effects on it: a cut can lose to another gate's earlier cut or to the reply's cap."""
+
+    def __init__(self, budget: int, close: Sequence[int], think_end: int, *, stop_ids=(), decode=None,
+                 loop=None) -> None:
         self.budget, self.close, self.think_end = int(budget), [int(t) for t in close], int(think_end)
         self.count, self.open = 0, True
         self.stop_ids = frozenset(stop_ids)
         self.decode, self.intent, self._confirmed_stop = decode, None, None
         self.think_closer = decode([self.think_end], skip_special_tokens=False) if decode is not None else None
         self._written = []
+        self.loop = loop
+        self.loop_rule: str | None = None    # the rule ``loop`` fired by: the next cut closes the thought
 
     def cut(self, tokens: Sequence[int]) -> tuple[int, list[int]] | None:
         """(index in the next committed ``tokens`` the close replaces, the close), as ``CallGate.cut``."""
@@ -179,7 +189,7 @@ class ThinkBudget:
                     or self.intent is None and self._closed(int(token), tokens[:i])):
                 self._confirmed_stop = self.count + i
                 return None
-            if self.count + i + 1 >= self.budget:
+            if self.loop_rule is not None or 0 < self.budget <= self.count + i + 1:
                 return i, list(self.close)
         return None
 
@@ -198,8 +208,12 @@ class ThinkBudget:
                           or self.intent is None and self._closed(int(token))):
             self.open = False
             self._written.clear()
-        elif self.open and self.decode is not None:
-            self._written.append(int(token))
+        elif self.open:
+            if self.decode is not None:
+                self._written.append(int(token))
+            if self.loop is not None and self.loop_rule is None and (
+                    self.intent is None or not self.intent.think_starts or self.intent.opened_thought):
+                self.loop_rule = self.loop.feed(int(token))
 
 
 def generate_gated(generate: Callable[[list[int], int, Callable[[list[int]], bool]], Any], prompt: Sequence[int],

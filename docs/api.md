@@ -159,6 +159,7 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `stop` | Stop at a string or any string in a list; omit the matched text from the response | All families |
 | `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | All families |
 | `thinking_budget` | Token-count limit inside reasoning; omitted/null inherits the launch default, explicit `0` is unlimited | All families |
+| `thinking_loop_guard` | `true`/`false`: close the reasoning block when it starts repeating itself ([thinking loop guard](#thinking-loop-guard)); omitted/null inherits `--thinking-loop-guard` (off by default); anything else is HTTP 400 | CUDA chat with thinking on |
 | `priority` | `background` yields to foreground requests | All families |
 | `service_tier` | `flex` is `priority: "background"` when the request sends no `priority`; other tiers change nothing | All families |
 | `return_progress` | With `stream`, llama.cpp's `prompt_progress` frames while the prompt prefills (see Responses) | CUDA Flash Next `--parallel`, Gemma 4 |
@@ -605,6 +606,48 @@ as any request; before, they prefilled the whole prompt and reply again without 
 Negative thinking budgets select unlimited reasoning. The new installed
 CUDA/API gates remain pending.
 
+### Thinking loop guard
+
+A model can loop inside its thought, writing the same lines again and again ("Actually, '...' Final. Actually,
+'...'") for tens of thousands of tokens without reaching an answer. `--thinking-loop-guard` (off by default), or a
+chat request's `thinking_loop_guard: true`, watches the thought's text while the reply is inside it and, once the
+text repeats itself, closes the thought exactly as a thinking budget does: the next token becomes a newline, the
+closing think marker and (without structured output) a blank line, and the reply goes on to its answer. A request's
+`false` turns the guard off for that reply under a launch flag that enables it. The guard watches only the thought:
+from the start of a reply whose prompt opened it (Gemma's channel left open by the template, Qwen-style templates
+that open `<think>`), else from the reply's own thought opener (Gemma's `<|channel>`; counting starts with the engine
+round after the one that wrote it), until the thought closes; a reply that answers without opening a thought is never cut. It applies
+to chat requests with thinking on (CUDA server, every family it serves) and combines with `thinking_budget`:
+whichever comes first closes the thought, once.
+
+The thought is read a unit at a time: a line shorter than 64 tokens is one unit; a longer line (text without a
+newline) is cut into chunks of 8 to 64 tokens at content-defined anchors (the rightmost smallest hash of 4-token
+windows among every 32 positions), so text that repeats itself without line breaks makes chunks that repeat with its
+own period. Each unit is compared after normalization (lower case, a leading list marker dropped, punctuation as
+spaces, whitespace collapsed); only the last 1,024 nonempty units count, so lines repeated far apart in a long
+legitimate thought (100K tokens) do not add up. The guard closes the thought when, inside that window, one unit of
+at least 20 normalized characters has appeared 5 times (rule `single`), two consecutive units (together at least 20
+characters) 4 times (`pair`), or three consecutive units 3 times (`triple`). A looped block of three or more lines
+therefore closes at its third copy (a redraft that repeats a block once is not cut), as soon as its first three
+lines come round again, for blocks of up to 510 units (the window must still hold the first copy's start: about 5-6K
+tokens of typical reasoning text); longer blocks, or copies farther apart, are not caught. A loop without newlines
+is caught within a few periods: in the synthetic tests, every period from 1 to 120 tokens closes within
+8 x max(period, 16) + 128 tokens of the loop's start (about 0.6 of that at worst), and single periods of up to 8,000
+tokens closed at their third copy. The cost is constant per token (each completed unit is decoded once) and its
+memory is bounded by the window. The thresholds were calibrated offline on recorded Gemma 4 26B-A4B roleplay
+thoughts. Replayed through the shipped detector (with a word-piece stand-in for the tokenizer), none of 121 ordinary
+thoughts would have been cut and all 53 looping ones were caught, every one by `single` (median after about 9,400
+characters, roughly 2,300 tokens; at most about 21,000 characters); only 3 lines of those ordinary thoughts were 64
+tokens or longer, so long paragraphs are barely represented. Synthetic loops were caught too: a 30-line block at its
+third copy (`triple`), a repeated word, and an unbroken 17-token sentence after six copies (`single`). Coding and
+mathematics thoughts have not been calibrated, and the guard has not yet been run on a GPU server.
+
+A reply whose thought the guard closed carries `thinking_loop` in its `tensorfold` object: `{"closed": true, "rule":
+RULE, "at": INDEX}`, where `INDEX` is the reply token index of the closing think marker it put in (absent on every
+other reply), so a client can act on repeated loops (for example, compact the conversation after several looping
+turns). The server logs one line per close (`thinking loop guard: REQUEST_ID ...`), and `/stats`'
+`thinking_loop_guard` and `/metrics`' `thinking_loop_closes_total{rule}` count them.
+
 ## Context and errors
 
 Every reply carries an `x-request-id` header. A request's own `X-Client-Request-Id` (OpenAI's client header), else
@@ -714,7 +757,8 @@ On CUDA the object carries `stats_version` (3), `request_id` (the reply's `x-req
 from the moment its request line was read: `prepare_s` (to a prepared prompt: template, tokens and images), `queue_s`
 (waiting for a lane or the engine's turn, held for memory included, and under `--max-pending-requests` for admission;
 waiting only), `ttft_s` (to the first generated token written to a stream, or handed on for a whole reply) and
-`decode_tps` (the tokens after the first over `decode_s`; the `done` line's `tok/s` is the same figure).
+`decode_tps` (the tokens after the first over `decode_s`; the `done` line's `tok/s` is the same figure). A reply
+whose thought the [thinking loop guard](#thinking-loop-guard) closed adds `thinking_loop` (`closed`, `rule`, `at`).
 
 Engines that run requests through the CUDA lane scheduler also report `admit_s` (the scheduler's admission work:
 prefix lookup and cache restores, held attempts included; not part of `queue_s`) and, for a streamed or whole reply,
@@ -831,6 +875,8 @@ Times are seconds, sizes bytes.
 | `gc.frozen_objects` | Objects in the permanent generation: each serving rank collects once and freezes what survives at the end of startup (weights, graphs, a restored prefix tier), so later collections never walk them |
 | `gc.recent_p99_seconds`, `gc.recent_samples` | p99 over the last 1,024 collections (null before the first), and how many that is |
 | `gc.by_generation` | `{"0","1","2"}`: each generation's `collections`, `seconds_total` and `max_seconds` |
+| `thinking_loop_guard.enabled` | Whether replies guard their thoughts against repetition loops by default (`--thinking-loop-guard`; a request can override it) |
+| `thinking_loop_guard.closed`, `.by_rule` | Thoughts the [thinking loop guard](#thinking-loop-guard) closed since start, and by rule (`{single, pair, triple}`), counted whether the launch flag or a request enabled it |
 
 On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from Flash Next's
 concurrent engine (`--parallel N`), DeepSeek-V4.1 and Gemma 4 on eight V100s, whose `lanes.memory_wait` counts queued requests blocked on KV
@@ -957,7 +1003,8 @@ labelled `version`, `backend`, `instance`, `source_revision`, `model`, `kv_dtype
 known). Where the engine counts them: the gauges `lanes{phase}` (`decode`, `prefill`, `memory_wait`), `lanes_max`,
 `requests_held_for_memory`, `kv_memory_budget_bytes`, `kv_memory_held_bytes`, `kv_memory_active_bytes`,
 `prefix_cache_entries`, `prefix_cache_capacity` and `prefix_cache_tokens`, and the counters `memory_waits_total` and
-`memory_stops_total`. On the CUDA server, Python garbage collection (`/stats` `gc`): the counters `gc_collections_total{generation}` and `gc_pause_seconds_total{generation}`, and the gauges `gc_pause_max_seconds{generation}` and `gc_pause_recent_p99_seconds`. `client_disconnections_total` (requests the client walked away from, not drain-deadline aborts) and `preemptions_total`
+`memory_stops_total`. The gauge `thinking_loop_guard_enabled` (1 under `--thinking-loop-guard`) and the counter
+`thinking_loop_closes_total{rule}` (thoughts the [thinking loop guard](#thinking-loop-guard) closed, by rule). On the CUDA server, Python garbage collection (`/stats` `gc`): the counters `gc_collections_total{generation}` and `gc_pause_seconds_total{generation}`, and the gauges `gc_pause_max_seconds{generation}` and `gc_pause_recent_p99_seconds`. `client_disconnections_total` (requests the client walked away from, not drain-deadline aborts) and `preemptions_total`
 (background work that gave up a lane to a later request) are published where the server counts those events, and
 never at a fabricated zero.
 
@@ -981,7 +1028,7 @@ completion does (on DeepSeek-V4.1 see [Reproducibility](#reproducibility-on-deep
   `reasoning.summary` is accepted, but no summary is written.
 - `text.format` takes `json_schema` or `json_object` through the structured-output path, with drafts.
 - `stream`, `store` (default true) and `metadata` (up to 16 string pairs). The chat extensions `draft`,
-  `thinking_budget`, `stop`, `ignore_eos`, `chat_template_kwargs` and `priority` pass through.
+  `thinking_budget`, `thinking_loop_guard`, `stop`, `ignore_eos`, `chat_template_kwargs` and `priority` pass through.
 
 `POST /v1/responses/input_tokens` takes the same request and answers OpenAI's `{"object": "response.input_tokens",
 "input_tokens": N}`: the tokens of the prompt that request would run (template, tools, reasoning and images included),

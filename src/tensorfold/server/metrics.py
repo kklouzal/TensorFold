@@ -17,6 +17,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
+from tensorfold.engine.thought_loop import RULES as THINKING_LOOP_RULES
+
 PREFIX = "tensorfold:"
 # Every histogram's upper edges, seconds: a request near a million tokens prefills for minutes. +Inf is added rendered.
 BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 2400.0, 4800.0)
@@ -69,6 +71,7 @@ class StatsReading:
     prefill_s: float
     decode_s: float
     outcomes: dict[str, int]
+    thinking_loop_closes: dict[str, int]
     live_requests: int
     live_tokens: int
 
@@ -92,6 +95,7 @@ class Metrics:
         self.decode_s = 0.0
         self.outcomes = dict.fromkeys(OUTCOMES, 0)
         self.disconnects = 0                          # aborts whose client left (not a drain deadline's)
+        self.thinking_loop_closes = dict.fromkeys(THINKING_LOOP_RULES, 0)   # thoughts the loop guard closed, by rule
         (self.latency, self.ttft, self.decode, self.queue, self.prefill, self.tpot,
          self.prepare) = (Histogram() for _ in HISTOGRAMS)
         self.http_requests: dict[tuple[str, int], int] = {}
@@ -147,6 +151,12 @@ class Metrics:
         if disconnected:
             self.disconnects += 1
 
+    def thinking_loop_closed(self, rule: str) -> None:
+        """Count one thought the thinking loop guard closed, by the rule that found its loop."""
+
+        with self.lock:
+            self.thinking_loop_closes[rule] += 1
+
     def reading(self) -> "Metrics":
         """A copy of every counter, with ``live_requests``/``live_tokens`` (the requests in flight and the tokens
         their replies hold so far), for one scrape; the caller holds ``lock``."""
@@ -154,6 +164,7 @@ class Metrics:
         other = copy.copy(self)
         other.lock = None
         other.outcomes = dict(self.outcomes)
+        other.thinking_loop_closes = dict(self.thinking_loop_closes)
         for name in HISTOGRAMS:
             setattr(other, name, getattr(self, name).copy())
         other.http_requests, other.http_replies = dict(self.http_requests), dict(self.http_replies)
@@ -169,6 +180,7 @@ class Metrics:
                             generation=self.generation, drafted=self.drafted, accepted=self.accepted,
                             rounds=self.rounds, queue_s=self.queue_s, prefill_s=self.prefill_s,
                             decode_s=self.decode_s, outcomes=dict(self.outcomes),
+                            thinking_loop_closes=dict(self.thinking_loop_closes),
                             live_requests=len(self.live), live_tokens=sum(len(request.out) for request in self.live))
 
 
@@ -410,6 +422,13 @@ def render(app: Any, *, server: Any = None) -> str:
                                  ("memory_stops_total", "memory_stops", "Streams stopped because memory ran out.")):
         if totals[key] is not None:
             _family(lines, name, "counter", help_text, [f"{PREFIX}{name} {totals[key]}"])
+    guard = snap["thinking_loop_guard"]
+    _family(lines, "thinking_loop_guard_enabled", "gauge",
+            "1 when replies guard their thoughts against repetition loops by default (--thinking-loop-guard).",
+            [f"{PREFIX}thinking_loop_guard_enabled {int(guard['enabled'])}"])
+    _family(lines, "thinking_loop_closes_total", "counter",
+            "Thoughts the thinking loop guard closed (a request may enable it), by the rule that found the loop.",
+            [f'{PREFIX}thinking_loop_closes_total{{rule="{rule}"}} {count}' for rule, count in guard["by_rule"].items()])
     pauses = snap.get("gc")
     if pauses is not None:
         generations = sorted(pauses["by_generation"].items())

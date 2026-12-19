@@ -86,6 +86,12 @@ where Google's renderer wrote empty types, and prompts re-render replies as the 
 with thinking off, new user turns extend the previous prompt
 ([what it changes](docs/gemma4-cuda-validation.md#chat-template-tensorfold-20261218)). CPU-tested; live-checked on
 8x V100 with greedy agent scenarios; serving on the V100 production server since 2026-12-18 (`aa78474d`); not yet run on GB10.
+`--thinking-loop-guard` (off by default; a request's `thinking_loop_guard` overrides it) closes a CUDA chat reply's
+thought once its text repeats itself, as a thinking budget closes it, so a model looping in its reasoning (Gemma 4
+26B-A4B can loop for 100K tokens or more) goes on to its answer; the reply reports the close in
+`tensorfold.thinking_loop`, and `/stats` and `/metrics` count closes by rule
+([thinking loop guard](docs/api.md#thinking-loop-guard)). Thresholds calibrated offline on recorded Gemma 4 roleplay
+thoughts only (CPU-tested; coding/maths calibration and GPU runs pending).
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`, below which DeepSeek-V4.1 keeps the most recently used conversations and Gemma 4

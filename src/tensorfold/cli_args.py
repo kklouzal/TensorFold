@@ -228,6 +228,10 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                                  "rule. xhigh stays xhigh, so GLM-5.3 renders it as Max")
     generation.add_argument("--thinking-budget", type=int, default=0,
                             help="most thinking tokens before the server closes the think block (0: no limit)")
+    generation.add_argument("--thinking-loop-guard", action="store_true",
+                            help="close a reply's think block when its text starts repeating itself (a thought "
+                                 "loop), as a thinking budget closes it; a request's thinking_loop_guard overrides "
+                                 "this (default: off)")
 
     speed = serve.add_argument_group("drafting and caches")
     speed.add_argument("--no-drafts", action="store_true",

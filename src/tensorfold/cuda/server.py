@@ -27,17 +27,18 @@ from tensorfold.server.probabilities import TokenBytes, probability_options
 from tensorfold.server.request_ids import new_request_id
 from tensorfold.server.request_options import (
     PENALTY_FIELDS, drop_penalties, effort_aliases, fixed_thinking, heard_effort, parse_numbers, thinking_fields,
-    thinking_budget,
+    thinking_budget, thinking_loop_guard,
 )
 from tensorfold.server.request_limits import RequestLimit, optional_limit
 from tensorfold.server.segments import SegmentEncoder, UnsupportedSegmentOpener
 from tensorfold.server.stats import token_sha
 from tensorfold.server.stopping import matched_stop, stop_options
-from tensorfold.server import failure_capture
-from tensorfold.server.thinking_notes import ended_thinking, ended_thinking_note, unanswered
+from tensorfold.server import failure_capture, metrics
+from tensorfold.server.thinking_notes import ended_thinking, ended_thinking_note, thinking_loop_note, unanswered
 from tensorfold.server.token_routes import flag, token_ids
 from tensorfold.server.tool_policy import ToolCallPolicy, visible_tool_prose
 from tensorfold.engine.call_gate import CallGate, ThinkBudget, call_format, generate_gated
+from tensorfold.engine.thought_loop import NewlineTokens, ThoughtLoop
 from tensorfold.engine.tool_draft import ToolCallStreamer
 from tensorfold.server.tools import (
     active_tool_specs, normalize_qwen_tool_markup, parse_tool_calls_from_content, tool_choice_requires_call, tool_calls_complete, tool_spec_name,
@@ -71,6 +72,7 @@ class PreparedRequest:
     vision: Any = None
     grammar: Any = None     # (spec, compiled grammar) of the request's response_format or strict tools, or None
     think_budget: int = 0   # reply tokens before the server closes a think block the reply leaves open (0: no limit)
+    thinking_loop_guard: bool = False   # close the think block when its text starts repeating (engine.thought_loop)
     calls: Any = None       # strict tools' call grammar and reader (server.strict_tools.Plan), or None
     thought_open: bool = False   # the Gemma prompt ends inside the thought channel it opened: the reply begins in it
     penalties: Any = None   # active presence/frequency/repetition penalties (engine.penalties.Penalties), or None
@@ -558,6 +560,7 @@ class App:
     def __init__(self, engine, model_dir: Path, served: str, *, default_thinking: bool = False,
                  sampling: dict[str, Any] | None = None, max_tokens: int = 4096,
                  context_window: int | None = None, reasoning_effort: str | None = None, thinking_budget: int = 0,
+                 thinking_loop_guard: bool = False,
                  aliases: tuple[str, ...] | list[str] = (), vision_max_images: int | None = None,
                  vision_image_tokens: int | None = None,
                  background_ids: tuple[str, ...] | frozenset[str] = (),
@@ -636,6 +639,7 @@ class App:
         if fixed is not None:
             self.default_thinking = fixed
         self.reasoning_effort, self.thinking_budget = reasoning_effort, int(thinking_budget)
+        self.thinking_loop_guard = bool(thinking_loop_guard)     # --thinking-loop-guard: a request's default
         # Checkpoint and launch defaults arrive together from the CLI.
         self.sampling = {"temperature": getattr(self.template, "default_temperature", 0.0),
                          "top_k": 0, "top_p": 1.0, **(sampling or {})}
@@ -1049,6 +1053,8 @@ class App:
         budget = parse_numbers({"thinking_budget": body.get("thinking_budget")})["thinking_budget"]
         penalties = self.penalties_for(body)
         budget = thinking_budget(budget, getattr(self, "thinking_budget", 0)) if chat and thinking else 0
+        loop_guard = thinking_loop_guard(body.get("thinking_loop_guard"), getattr(self, "thinking_loop_guard", False))
+        loop_guard = loop_guard and chat and thinking
         spec = grammar.request_spec(body)
         if for_generation and (spec is not None or tools and strict_tools.wanted(tools)):
             reason = self._retained_constraint_refusal()
@@ -1141,6 +1147,7 @@ class App:
                                            self.sampling_for(body, for_generation=for_generation),
                                            ignore_eos=ignore_eos, stop=stop,
                                            vision=rendered.vision, grammar=compiled, think_budget=budget, calls=calls,
+                                           thinking_loop_guard=loop_guard,
                                            thought_open=thought_open, penalties=penalties, _media_release=retire,
                                            _metadata_failed=getattr(self.engine, "cache_metadata_failed", None),
                                            _metadata_retire=getattr(self.vision, "retire_cache_metadata", None),
@@ -1210,6 +1217,7 @@ class App:
         # sampling is resolved here, so a malformed control is refused before a stream opens
         return PreparedRequest(prompt, max_tokens, tools, thinking, self.sampling_for(body, for_generation=for_generation),
                                ignore_eos=ignore_eos, stop=stop, grammar=compiled, think_budget=budget, calls=calls,
+                               thinking_loop_guard=loop_guard,
                                thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical,
                                conversation=conversation, prompt_ids=prompt_ids)
 
@@ -1710,6 +1718,7 @@ class App:
             if gemma and prepared.grammar is None and (chat or prepared.thought_open):
                 grammar_state[0] = answer_boundary()
             forced_close = [None]  # at most one explicit budget event in this logical reply
+            loop_closed = [None]   # the thinking loop guard's close of this reply's thought, once it closes it
             answer_stream = (StreamDecoder(self.tok, ends, literal=prepared.grammar is not None)
                              if not (gemma and split_reasoning) and (prepared.grammar is not None or gemma) else None)
             answer_fed = [0]
@@ -1924,7 +1933,7 @@ class App:
                 options["probabilities"] = probabilities
             if takes_stop_eos:
                 options["stop_eos"] = not prepared.ignore_eos
-            shaped = prepared.grammar is not None or prepared.think_budget > 0
+            shaped = prepared.grammar is not None or prepared.think_budget > 0 or prepared.thinking_loop_guard
             think_end = self.tok.token_to_id(markers[1]) if chat and thinking and shaped else None
             budget = self._think_budget(prepared, think_end)
             if gemma and grammar_state[0] is not None:
@@ -2129,8 +2138,18 @@ class App:
                                 if forced_close[0] is not None:
                                     raise RuntimeError("a logical reply cannot force its thinking close twice")
                                 forced_close[0] = index
+                                rule = budget.loop_rule if budget is not None else None
+                                if rule is not None:    # the guard's close, not the count's (ThinkBudget.cut)
+                                    loop_closed[0] = {"closed": True, "rule": rule, "at": index}
                             stats = request.stats = generate_gated(generate, prompt, max_tokens, gates, on_tokens,
                                                                     on_think_close=forced)
+                            # counted and logged once the engine has returned: no IO or lock inside its round
+                            if loop_closed[0] is not None and loop_closed[0]["at"] >= len(out):
+                                loop_closed[0] = None      # a stop string ended the reply before the forced close
+                            if loop_closed[0] is not None:
+                                metrics.of(self).thinking_loop_closed(loop_closed[0]["rule"])
+                                print(thinking_loop_note(request_id, loop_closed[0]["at"], loop_closed[0]["rule"]),
+                                      flush=True)
                         finally:
                             serving[0] = None
                     except BaseException as generation_error:
@@ -2315,7 +2334,7 @@ class App:
                     "frontend_settlement_s": max(0.0, time.perf_counter() - settlement_started),
                     "request_wall_s": max(0.0, time.perf_counter() - arrived)}
             stats = {"stats_version": STATS_VERSION, "request_id": request_id, **(request.stats or {}),
-                     "token_sha": token_sha(out)}
+                     "token_sha": token_sha(out), **({"thinking_loop": loop_closed[0]} if loop_closed[0] else {})}
             warning = unanswered(finish, chat and thinking, content, calls,
                                  can_disable=self._fixed_thinking(tools) is not True)
             if warning:
@@ -2436,15 +2455,25 @@ class App:
             return self.__dict__.setdefault("turns", Turns())
 
     def _think_budget(self, prepared: PreparedRequest, think_end: int | None) -> ThinkBudget | None:
-        """Build the forced thought close, omitting trailing newlines under a grammar."""
+        """Build the forced thought close (the budget's and the loop guard's), omitting trailing newlines under a
+        grammar."""
 
-        if prepared.think_budget <= 0 or think_end is None:
+        if think_end is None or (prepared.think_budget <= 0 and not prepared.thinking_loop_guard):
             return None
         close = [*self.tok.encode("\n", add_special_tokens=False).ids, think_end]
         if prepared.grammar is None:
             close += self.tok.encode("\n\n", add_special_tokens=False).ids
+        loop = None
+        if prepared.thinking_loop_guard:
+            with _MADE:    # one newline table per App tokenizer, shared by its replies (thought_loop.NewlineTokens)
+                newline = self.__dict__.get("_newline_tokens")
+                if newline is None:
+                    tok = self.tok
+                    newline = self._newline_tokens = NewlineTokens(
+                        lambda ids: tok.decode(ids, skip_special_tokens=True))
+            loop = ThoughtLoop(newline.decode, newline)
         return ThinkBudget(prepared.think_budget, close, think_end, stop_ids=self.engine.eos,
-                           decode=self.tok.decode)
+                           decode=self.tok.decode, loop=loop)
 
     def _call_gate(self, prompt: list[int], tools: list[dict[str, Any]], *, thinking: bool = False) -> CallGate:
         """The gate a required tool call needs, from this template's call markup and the rendered prompt."""

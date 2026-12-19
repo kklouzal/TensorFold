@@ -91,6 +91,16 @@ def thinking_budget(explicit: int | None, default: int = 0) -> int:
     return value
 
 
+def thinking_loop_guard(explicit: Any, default: bool = False) -> bool:
+    """A request's ``thinking_loop_guard``: absent/null inherit the launch flag (--thinking-loop-guard); a boolean
+    overrides it for this reply."""
+    if explicit is None:
+        return bool(default)
+    if type(explicit) is not bool:
+        raise RequestError("thinking_loop_guard must be a boolean or null")
+    return explicit
+
+
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 

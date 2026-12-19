@@ -282,8 +282,9 @@ window. It accounts for stream count and retained caches where concurrency is en
 
 Two-rank Flash Next, Nemotron and GLM requests finish on both ranks after a client disconnects, keeping the
 collective sequence aligned. `--name` sets the served model ID and `--alias` adds IDs it also answers to. `--thinking`,
-`--reasoning-effort` and `--thinking-budget` set the defaults a request's `chat_template_kwargs.enable_thinking`,
-`reasoning_effort` and `thinking_budget` override.
+`--reasoning-effort`, `--thinking-budget` and `--thinking-loop-guard` set the defaults a request's
+`chat_template_kwargs.enable_thinking`, `reasoning_effort`, `thinking_budget` and `thinking_loop_guard` override
+([thinking loop guard](../api.md#thinking-loop-guard)).
 
 ### Cache memory
 
