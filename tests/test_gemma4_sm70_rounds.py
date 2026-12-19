@@ -132,7 +132,9 @@ class FakeEngine:
         if op == OP_BATCH:
             mode, bucket, count = a, b, c
             entries = [tuple(ids[3 * i:3 * i + 3]) for i in range(count)]
-            return self._round(mode, bucket, entries, ids[3 * count + d:])
+            rest = ids[3 * count + d:]                  # coupled-proposal records (count first), then draw records
+            self.noise = rest[1:1 + 5 * rest[0]]
+            return self._round(mode, bucket, entries, rest[1 + 5 * rest[0]:])
         if op == OP_AHEAD:
             mode, bucket, k = a, b, c
             n = self.round_rows[bucket] if mode == MODE_ROUND else 1
@@ -300,9 +302,18 @@ def test_last_chunk_read_moves_no_operation_and_no_token(monkeypatch):
             assert s.out == serial(s)[:7]
         else:
             assert s.out == serial(s), s.sid
-    trace = repr((d.e.ops, [s.out for s in everyone])).encode()
+    trace = repr(([base_frame(op) for op in d.e.ops], [s.out for s in everyone])).encode()
     assert (len(d.e.ops), hashlib.sha256(trace).hexdigest()) == (
         BASE_OPS, BASE_DIGEST)
+
+
+def base_frame(op):
+    """An operation as the base revision sent it: OP_BATCH frames without the later coupled-proposal records (their
+    count word and 5 words each after the full-row segments)."""
+    if op[0] != OP_BATCH:
+        return op
+    ids, at = op[5], 3 * op[3] + op[4]
+    return (*op[:5], ids[:at] + ids[at + 1 + 5 * ids[at]:])
 
 
 BASE_OPS, BASE_DIGEST = 115, "8f214143fb774d575ef192f399826db6cd24cb6b8ef856c38993857e96614050"

@@ -710,7 +710,7 @@ class Gemma4SM70Engine:
         out = recv.permute(1, 0, 2).reshape(n, -1)
         return out.clone() if out.data_ptr() == recv.data_ptr() else out
 
-    def _batch(self, mode, count, entries, full, drawn=()):
+    def _batch(self, mode, count, entries, full, drawn=(), noise=()):
         """One decode round over ``entries`` [(slot, start, anchor)] padded to the ``count`` shape. Returns the
         device compact maxima, proposals, the gathered complete rows of the ``full`` segments (or None), whether
         those rows are indexed by segment (every segment gathered) rather than by position in ``full``, and the
@@ -724,7 +724,7 @@ class Gemma4SM70Engine:
         anchors = [e[2] for e in entries] + [0] * pad
         if TRACE:
             self.marks = [time.perf_counter()]
-        shape.stage(slots, starts, anchors)
+        shape.stage(slots, starts, anchors, noise)
         if TRACE:
             self.marks.append(time.perf_counter())
         compact, proposals = shape.run()
@@ -852,13 +852,17 @@ class Gemma4SM70Engine:
             return self._layers(a)
         if op == OP_TOWER:
             return self._tower(a, b, c, d, ids)
-        if op == OP_BATCH:                    # ids: entries (3 each), d full-row segments, device draw records
+        if op == OP_BATCH:  # ids: entries (3 each), d full-row segments, k + k noise records (5 each), draw records
             n = 3 * c
             entries = [tuple(ids[i:i + 3]) for i in range(0, n, 3)]
-            records = ids[n + d:]
+            k, at = ids[n + d], n + d + 1
+            pair = lambda lo, hi: (lo & 0xFFFFFFFF) | (hi << 32)          # two int32 words -> one signed64
+            noise = [(ids[i], pair(ids[i + 1], ids[i + 2]), pair(ids[i + 3], ids[i + 4]))
+                     for i in range(at, at + 5 * k, 5)]
+            records = ids[at + 5 * k:]
             drawn = [(records[i], records[i + 1], list(records[i + 2:i + DRAW_RECORD]))
                      for i in range(0, len(records), DRAW_RECORD)]
-            return self._batch(a, b, entries, list(ids[n:n + d]), drawn)
+            return self._batch(a, b, entries, list(ids[n:n + d]), drawn, noise)
         if op == OP_AHEAD:                    # ids: device draw records
             return self._ahead(a, b, c, [(ids[i], ids[i + 1], list(ids[i + 2:i + DRAW_RECORD]))
                                          for i in range(0, len(ids), DRAW_RECORD)])
@@ -1650,9 +1654,11 @@ class Decoder(PrefixOwner):
                 last = extra[-1] if extra else s.out[-1]
                 entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, last))
             full, drawn = self._records(group)
+            noise = self._noise(group) if mode == MODE_ROUND else []
             t0 = time.perf_counter()
             out = e.announce(OP_BATCH, mode, bucket, len(entries), len(full),
-                             [x for entry in entries for x in entry] + full + [x for r in drawn for x in r])
+                             [x for entry in entries for x in entry] + full + [len(noise)]
+                             + [x for r in noise for x in r] + [x for r in drawn for x in r])
             self.inflight.append((mode, bucket, group, entries, full, [r[0] for r in drawn], self._landing(out), t0,
                                   (events[i], events[i + 1]), list(e.marks)))
             events[i + 1].record()
@@ -1669,6 +1675,15 @@ class Decoder(PrefixOwner):
                 full.append(g)
         drawn.sort(key=lambda record: record[1])
         return full, drawn
+
+    @staticmethod
+    def _noise(group):
+        """A round's coupled-proposal records [segment, seed (2 words), inverse temperature FP64 bits (2 words)] of its
+        sampled streams (greedy and forced streams keep argmax proposals; ``coupled``)."""
+        from tensorfold.cuda.device_sampling import _bits, _split
+        return [[g, *_split(int(s.sampling.seed)), *_split(_bits(1.0 / max(float(s.sampling.temperature), 1e-6)))]
+                for g, s in enumerate(group)
+                if s.forced is None and s.sampling is not None and s.sampling.temperature > 0]
 
     def _events(self):
         events = self.events[self.flip]

@@ -3,6 +3,7 @@ positions each draw uses, and how rank 0 hands the drawn tokens to their streams
 sampler runs under the Triton interpreter (TRITON_INTERPRET=1), the rest without it."""
 
 import os
+import struct
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,7 +77,7 @@ class Recorder:
     """Rank 0's engine for ``_launch``: every frame goes through the followers' parser (``_run``)."""
 
     def __init__(self):
-        self.streams, self.block, self.batches = 8, 3, []
+        self.streams, self.block, self.batches, self.noise = 8, 3, [], []
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
         assert op == OP_BATCH
@@ -84,8 +85,9 @@ class Recorder:
 
     marks = [0.0] * 3
 
-    def _batch(self, mode, count, entries, full, drawn=()):
+    def _batch(self, mode, count, entries, full, drawn=(), noise=()):
         self.batches.append((mode, count, entries, full, drawn))
+        self.noise.append(noise)
         return None, None, None, False, None
 
 
@@ -107,6 +109,10 @@ def test_launch_frame_carries_host_rows_and_device_records_in_draw_order():
                                      (0, E.DRAW_TOP_K, ds.top_k_words(GEMMA_DEFAULT, VOCAB))]
     assert serial_full == [0] and serial_drawn == []
     assert [g[5] for g in d.inflight] == [[2, 0], []]
+    # coupled proposals: every sampled segment of the round (greedy segment 1 keeps argmax), as signed64 seed and
+    # FP64 inverse temperature bits; serial groups carry none
+    inverse = lambda t: struct.unpack("<q", struct.pack("<d", 1.0 / t))[0]
+    assert d.e.noise == [[(0, 7, inverse(1.0)), (2, 9, inverse(0.5)), (3, 1, inverse(1.0))], []]
 
 
 def checks_packet(rows, bad=()):

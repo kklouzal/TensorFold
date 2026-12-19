@@ -4,7 +4,7 @@ A shape (mode, B) owns a Layout of B segments (one per stream, padded with the p
 inputs and its outputs. Serial: one row per stream (its last token); serial-taps also appends the row's taps
 to the drafter (drafting requests that take a serial round).
 Round: the drafter proposes n - 1 rows per stream (n: the bucket's verify rows, engine ``round_rows``, at most
-block; greedy, all-gathered argmax), the target verifies
+block; all-gathered argmax, or for sampled streams the coupled keyed maximum: ``coupled``), the target verifies
 [anchor, proposals] and the drafter appends every verified row's taps (positions a later block rewrites before
 reading them). Both leave no pending state, so a stream may switch modes between rounds. Outputs: per verify
 row the all-gathered shard maxima (value, global index, NaN/+inf flag) [world, rows, 3]; the proposals; and
@@ -28,6 +28,7 @@ import torch
 
 from tensorfold.cuda.tp_rows import compact_packet
 
+from . import coupled
 from .target import Layout
 
 MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS = 1, 2, 3     # TAPS: serial steps that keep the drafter context
@@ -86,6 +87,13 @@ class Shape:
             self.proposal_rows = index[index % self.n != 0].contiguous()
             m = count * (self.n - 1)
             self.prop_arange = torch.arange(m, device=t.device)
+            # Coupled proposals (``coupled``): per proposal row, the stream's keyed seed and FP64 inverse temperature
+            # bits (zero: greedy/padding, the plain maximum), staged with the layout before each host-staged replay
+            # and kept by a run-ahead round (same streams).
+            self.cut = coupled.log_ratio() if coupled.enabled() else None
+            if self.cut is not None:
+                self.noise_host = np.zeros((2, m), dtype=np.int64)
+                self.noise = torch.zeros((2, m), dtype=torch.int64, device=t.device)
         # Plain serial shapes of one row tile (the sampled/grammar/penalty path) also gather every row's complete
         # vocabulary inside the graph, as the C1 engine did: no eager collective after the replay.
         self.gather_all = gathers_all(mode, count)
@@ -94,10 +102,19 @@ class Shape:
         self.out = None
         self.local = None
 
-    def stage(self, slots, positions, anchors):
+    def stage(self, slots, positions, anchors, noise=()):
+        """Host-staged round: the segments' slots, anchor positions and tokens, and ``noise`` [(segment, keyed seed,
+        inverse temperature FP64 bits)] of the sampled segments of a round (coupled proposals)."""
         self.ids_host[0::self.n] = anchors
         self.lay.stage(slots, positions, self.ids_host)
         self.lay.upload()
+        if self.mode == MODE_ROUND and self.cut is not None:
+            k, h = self.n - 1, self.noise_host
+            h.fill(0)
+            for g, seed, inverse in noise:
+                h[0, g * k:(g + 1) * k] = seed
+                h[1, g * k:(g + 1) * k] = inverse
+            self.noise.copy_(torch.from_numpy(h), non_blocking=True)   # pageable: staged before return
 
     def advance(self, k, compact, proposals, drawn=None, vocab=0):
         """Stage, on the device, this shape's round after its last one over the same ``k`` streams (``successor``
@@ -139,8 +156,13 @@ class Shape:
             return self._compact(local), None
         drafted = head.logits(self.ids, self.lay)
         m = drafted.shape[0]
-        values, index = drafted.max(dim=-1)
-        packed = torch.stack([values, (index + t.rank * t.shard).float()], -1).contiguous()
+        if self.cut is None:
+            values, index = drafted.max(dim=-1)
+            packed = torch.stack([values, (index + t.rank * t.shard).float()], -1).contiguous()
+        else:   # proposal j of a segment keys its noise at its own verify row's position (the target's row j draw)
+            positions = self.lay.row_pos.index_select(0, self.proposal_rows).long()
+            packed = coupled.coupled_packet(drafted, self.noise[0], self.noise[1].view(torch.float64), positions,
+                                            t.rank * t.shard, self.cut)
         recv = torch.empty((t.world, m, 2), dtype=torch.float32, device=t.device)
         t.comm.all_gather(packed, recv)
         best = recv[:, :, 0].argmax(dim=0)          # first (lowest) rank among equal maxima
