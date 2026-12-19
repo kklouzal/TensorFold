@@ -344,17 +344,25 @@ def render(app: Any, *, server: Any = None) -> str:
                      for tier in ("resume", "fork", "host")])
         host = prefix.get("host")
         if host is not None:
+            # DeepSeek-V4.1 --prefix-host-shared: one copy every rank maps (``shared``), its bytes keyed without
+            # ``_per_rank``; the same series names, their help naming the scope, and prefix_host_shared 1.
+            shared = bool(host.get("shared"))
+            suffix, scope = ("", "(one copy every rank maps)") if shared else ("_per_rank", "per rank")
             for name, key, kind, help_text in (
-                    ("prefix_host_capacity_bytes", "capacity_bytes_per_rank", "gauge", "Host prefix tier capacity bytes per rank."),
-                    ("prefix_host_used_bytes", "used_bytes_per_rank", "gauge", "Host prefix tier bytes in use per rank."),
+                    ("prefix_host_capacity_bytes", f"capacity_bytes{suffix}", "gauge", f"Host prefix tier capacity bytes {scope}."),
+                    ("prefix_host_used_bytes", f"used_bytes{suffix}", "gauge", f"Host prefix tier bytes in use {scope}."),
                     ("prefix_host_entries", "entries", "gauge", "Spilled slot chains in the host prefix tier."),
                     ("prefix_host_spills_total", "spills", "counter", "Kept points copied to host RAM instead of dropped."),
                     ("prefix_host_restores_total", "restores", "counter", "Host prefix points restored into a slot."),
                     ("prefix_host_evictions_total", "evictions", "counter", "Host prefix entries evicted by value.")):
                 _family(lines, name, kind, help_text, [f"{PREFIX}{name} {host[key]}"])
-            if "pinned_bytes_per_rank" in host:          # tiers pinned in chunks at startup (DeepSeek-V4.1)
-                _family(lines, "prefix_host_pinned_bytes", "gauge", "Host prefix tier bytes pinned per rank.",
-                        [f"{PREFIX}prefix_host_pinned_bytes {host['pinned_bytes_per_rank']}"])
+            if f"pinned_bytes{suffix}" in host:          # tiers pinned in chunks at startup (DeepSeek-V4.1)
+                _family(lines, "prefix_host_pinned_bytes", "gauge", f"Host prefix tier bytes pinned {scope}.",
+                        [f"{PREFIX}prefix_host_pinned_bytes {host[f'pinned_bytes{suffix}']}"])
+            if shared:
+                _family(lines, "prefix_host_shared", "gauge",
+                        "1: the host prefix tier is one copy every rank maps (--prefix-host-shared).",
+                        [f"{PREFIX}prefix_host_shared 1"])
         for name, key, help_text in (
                 ("prefix_cache_blocks", "chunks", "Retained cache chunks, not a count of conversations."),
                 ("prefix_cache_indexed_tokens", "indexed_tokens", "Tokens indexed by cache metadata; not proof of reusable state."),

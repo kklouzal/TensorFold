@@ -5,6 +5,17 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1: one-copy host prefix tier (`--prefix-host-shared`).** Off by default. All eight ranks map ONE
+  copy of the host prefix tier (a memfd rank 0 creates; each rank page-locks its mapping) instead of one identical
+  pinned copy per rank, so the same host RAM holds eight times the conversations: `--prefix-host-bytes` is that
+  copy's size and `--kv-persist-max-bytes` bounds rank 0's one payload. Rank 0 writes each spill; each spill and
+  restore ends with one extra collective. Persisted images carry `host_shared` in their identity, so an image of the
+  other mode is discarded, never misread; `tools/ds41_kv_image_to_shared.py DIR` converts a per-rank image under the
+  directory lock, refusing unless every rank's payload equals rank 0's where every rank reads, and publishes it
+  atomically. A refused pin or discarded image releases every rank's chunks (no descriptor, mapping or page lock
+  left; a refused unregistration is reported). `/stats` `prefix_cache.host` adds `shared: true` with its byte keys
+  without `_per_rank`; Prometheus adds `prefix_host_shared 1`. From kered59's DeepSeek production (PR #86, with
+  review fixes); CPU-tested here, its speed not measured on the V100s.
 - **DeepSeek-V4.1: idle retention of host-tier conversations (`--prefix-host-retain SECONDS`,
   `--prefix-host-retain-tokens TOKENS`).** Off by default. A conversation's newest whole host copy of at least TOKENS
   (default 25000) used within the window is evicted only after every unretained entry, the least recently used first,
