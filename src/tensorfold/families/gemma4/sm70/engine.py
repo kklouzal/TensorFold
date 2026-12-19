@@ -79,11 +79,15 @@ DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WID
 
 
 # Verify rows by batch width (DeepSeek-V4.1's per-width DSpark depth, ``depth_for``): a DFlash round over a bucket of at
-# least WIDE_DRAFT_BUCKET streams verifies at most WIDE_DRAFT_ROWS rows per stream (one draft); narrower buckets verify
-# --draft-rows. Gemma 4 V100 screen (2026-12-09, --parallel 32, one session per arm against two at 3 rows): 2 rows
-# decoded 4-8% faster at 16K from C8 to C32 (C1 -10%), 4 rows lost from C8 up; a bucket of 8 at 2 rows is one 16-row
-# tile, which always drafts.
+# least WIDE_DRAFT_BUCKET streams verifies at most WIDE_DRAFT_ROWS rows per stream (one draft), a bucket of at least
+# MID_DRAFT_BUCKET at most MID_DRAFT_ROWS, and narrower buckets --draft-rows (default 4: these buckets choose 3 or 4 rows
+# per round, ``Decoder._depth``). Gemma 4 V100 screen (2026-12-09, --parallel 32, one session per arm against two at 3
+# rows): 2 rows decoded 4-8% faster at 16K from C8 to C32 (C1 -10%), 4 rows lost from C8 up; a bucket of 8 at 2 rows is
+# one 16-row tile, which always drafts. D11 (2026-12-19, sampled, A B B A against 3 rows everywhere): adaptive 3/4 rows
+# decoded C1 +4.2% and C2 +6.9% but C4 -0.5% and C6 -2.8%, so buckets of 3 to 6 keep 3 rows.
 WIDE_DRAFT_BUCKET, WIDE_DRAFT_ROWS = 8, 2
+MID_DRAFT_BUCKET, MID_DRAFT_ROWS = 3, 3
+DEFAULT_DRAFT_ROWS = 4
 DRAFT_ROWS_ENV = "TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS"
 
 
@@ -93,7 +97,8 @@ def draft_rows(block: int, widths) -> dict[int, int]:
     entry for every wider bucket), each 2..block. Read once at startup."""
     value = os.environ.get(DRAFT_ROWS_ENV)
     if value is None:
-        return {w: block if w < WIDE_DRAFT_BUCKET else min(block, WIDE_DRAFT_ROWS) for w in widths}
+        return {w: block if w < MID_DRAFT_BUCKET else min(block, MID_DRAFT_ROWS if w < WIDE_DRAFT_BUCKET
+                                                         else WIDE_DRAFT_ROWS) for w in widths}
     parts = value.split(",")
     if not 1 <= len(parts) <= MAX_STREAMS or any(part not in map(str, range(2, block + 1)) for part in parts):
         raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to {MAX_STREAMS} row counts from 2 to --draft-rows {block}, "
@@ -106,6 +111,7 @@ def draft_rows(block: int, widths) -> dict[int, int]:
 # each round's counts weighted 1 and earlier ones decayed by ACCEPT_DECAY (about the last 10 rounds).
 ACCEPT_PRIOR = (2.0, 1.0)
 ACCEPT_DECAY = 0.9
+SHORT_MIN_ROWS = 4
 
 
 def fill_bypass_width() -> int:
@@ -258,7 +264,7 @@ class Gemma4SM70Engine:
         self.block = 1
         if drafter and not no_drafts:
             from .dflash import DFlash
-            block = 3 if depth is None else depth + 1
+            block = DEFAULT_DRAFT_ROWS if depth is None else depth + 1
             self.head = DFlash(drafter, self.target, context=self.context_window, block=block, bits=drafter_bits,
                                slots=slots)
             self.block = block
@@ -291,9 +297,10 @@ class Gemma4SM70Engine:
         for mode in modes:
             for count in buckets(streams):
                 self.shapes[(mode, count)] = Shape(self, mode, count)
-        # Short rounds (adaptive depth, ``Decoder._depth``): buckets of at least 3 verify rows also hold one row fewer
+        # Short rounds (adaptive depth, ``Decoder._depth``): buckets of at least SHORT_MIN_ROWS verify rows also hold
+        # one row fewer (D11: adaptive 2/3 rows at C1 measured 0.997 against static 3, so 3-row buckets stay static)
         for count in buckets(streams) if self.head is not None else ():
-            if self.round_rows[count] >= 3:
+            if self.round_rows[count] >= SHORT_MIN_ROWS:
                 self.shapes[(MODE_SHORT, count)] = Shape(self, MODE_SHORT, count)
         modes = sorted({mode for mode, _ in self.shapes})
         # Every prompt scratch at its admitted maximum and the measured prompt transient (_warm_prompt), then every

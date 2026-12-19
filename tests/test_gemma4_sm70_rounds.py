@@ -86,7 +86,7 @@ class FakeEngine:
 
     prompt_rows, layer_count, block, streams, vocab, context_window = 64, L, BLOCK, STREAMS, 1000, 4096
     eos = ()
-    round_rows = E.draft_rows(BLOCK, buckets(STREAMS))     # the bucket of 8 verifies 2 rows, narrower ones BLOCK
+    round_rows = E.draft_rows(BLOCK, buckets(STREAMS))     # the bucket of 8 verifies 2 rows, narrower ones BLOCK (3)
 
     def __init__(self):
         self.head = object()
@@ -669,7 +669,8 @@ def test_the_fill_bypass_width_override(monkeypatch):
 def test_draft_rows_by_bucket_width_and_their_override(monkeypatch):
     monkeypatch.delenv(E.DRAFT_ROWS_ENV, raising=False)
     widths = buckets(32)
-    assert E.draft_rows(5, widths) == {w: 5 if w < 8 else 2 for w in widths}
+    assert E.draft_rows(5, widths) == {w: 5 if w < 3 else 3 if w < 8 else 2 for w in widths}
+    assert E.draft_rows(3, widths) == {w: 3 if w < 8 else 2 for w in widths}
     assert E.draft_rows(2, widths) == dict.fromkeys(widths, 2)
     monkeypatch.setenv(E.DRAFT_ROWS_ENV, "5,4,3")                    # the last entry for every wider bucket
     assert E.draft_rows(5, widths) == {w: {1: 5, 2: 4}.get(w, 3) for w in widths}
