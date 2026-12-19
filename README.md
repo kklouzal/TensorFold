@@ -140,7 +140,9 @@ first row the grammar constrains ([concurrent serving](docs/gemma4-sm70-concurre
 image of 8d015f9e against fab3d03f, C1, 512 tokens, 6 cases x 2 seeds, sampled defaults): a strict-tool code request
 decoded 188/190 -> 284/299 tok/s (+51%/+57%), the five requests without grammar unchanged (1.000), all 12 replies
 identical; greedy drafted and undrafted strict-tool replies identical in 6 of 6 (tool call, prose, code, thinking on
-and off).
+and off). D1b idle-grammar device decisions (2026-12-19, same setup, image of 76d555a4 against 8d015f9e): the
+strict-tool request (thinking on) decoded +6.1%/+5.8%, the five requests without grammar unchanged (0.986-1.001), all 12
+replies identical; greedy strict-tool identity 6 of 6.
 
 ## Measured performance and tested hardware
 
