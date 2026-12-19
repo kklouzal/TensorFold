@@ -91,6 +91,7 @@ class Shape:
             # bits (zero: greedy/padding, the plain maximum), staged with the layout before each host-staged replay
             # and kept by a run-ahead round (same streams).
             self.cut = coupled.log_ratio() if coupled.enabled() else None
+            self.sharpen = float(__import__("os").environ.get("TENSORFOLD_GEMMA_EXPERIMENT_COUPLED_SHARPEN", "1"))
             if self.cut is not None:
                 self.noise_host = np.zeros((2, m), dtype=np.int64)
                 self.noise = torch.zeros((2, m), dtype=torch.int64, device=t.device)
@@ -161,8 +162,8 @@ class Shape:
             packed = torch.stack([values, (index + t.rank * t.shard).float()], -1).contiguous()
         else:   # proposal j of a segment keys its noise at its own verify row's position (the target's row j draw)
             positions = self.lay.row_pos.index_select(0, self.proposal_rows).long()
-            packed = coupled.coupled_packet(drafted, self.noise[0], self.noise[1].view(torch.float64), positions,
-                                            t.rank * t.shard, self.cut)
+            packed = coupled.coupled_packet(drafted, self.noise[0], self.noise[1].view(torch.float64) * self.sharpen,
+                                            positions, t.rank * t.shard, self.cut)
         recv = torch.empty((t.world, m, 2), dtype=torch.float32, device=t.device)
         t.comm.all_gather(packed, recv)
         best = recv[:, :, 0].argmax(dim=0)          # first (lowest) rank among equal maxima
