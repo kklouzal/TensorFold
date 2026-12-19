@@ -620,23 +620,27 @@ round after the one that wrote it), until the thought closes; a reply that answe
 to chat requests with thinking on (CUDA server, every family it serves) and combines with `thinking_budget`:
 whichever comes first closes the thought, once.
 
-The thought is read a unit at a time: a line, or 64 tokens without a newline. Each unit is compared after
-normalization (lower case, a leading list marker dropped, punctuation as spaces, whitespace collapsed); only the last
-1,024 nonempty units count, so lines repeated far apart in a long legitimate thought (100K tokens) do not add up. The
-guard closes the thought when, inside that window, one unit of at least 20 normalized characters has appeared 5 times
-(rule `single`), two consecutive units (together at least 20 characters) 4 times (`pair`), or three consecutive units
-3 times (`triple`). A looped block of three or more lines therefore closes at its third copy (a redraft that repeats
-a block once is not cut), as soon as its first three lines come round again, for blocks of up to 510 units (the
-window must still hold the first copy's start: about 5-6K tokens of typical reasoning text); longer blocks, or copies
-farther apart, are not caught. A loop with no newlines is caught once its 64-token chunks line up again, which takes
-up to 64 repetitions of the looping text. The cost is constant per token (each completed unit is decoded once) and
-its memory is bounded by the window. The thresholds were calibrated offline on recorded Gemma 4 26B-A4B roleplay
+The thought is read a unit at a time: a line shorter than 64 tokens is one unit; a longer line (text without a
+newline) is cut into chunks of 8 to 64 tokens at content-defined anchors (the rightmost smallest hash of 4-token
+windows among every 32 positions), so text that repeats itself without line breaks makes chunks that repeat with its
+own period. Each unit is compared after normalization (lower case, a leading list marker dropped, punctuation as
+spaces, whitespace collapsed); only the last 1,024 nonempty units count, so lines repeated far apart in a long
+legitimate thought (100K tokens) do not add up. The guard closes the thought when, inside that window, one unit of
+at least 20 normalized characters has appeared 5 times (rule `single`), two consecutive units (together at least 20
+characters) 4 times (`pair`), or three consecutive units 3 times (`triple`). A looped block of three or more lines
+therefore closes at its third copy (a redraft that repeats a block once is not cut), as soon as its first three
+lines come round again, for blocks of up to 510 units (the window must still hold the first copy's start: about 5-6K
+tokens of typical reasoning text); longer blocks, or copies farther apart, are not caught. A loop without newlines
+is caught within a few periods: in the synthetic tests, every period from 1 to 120 tokens closes within
+8 x max(period, 16) + 128 tokens of the loop's start (about 0.6 of that at worst), and single periods of up to 8,000
+tokens closed at their third copy. The cost is constant per token (each completed unit is decoded once) and its
+memory is bounded by the window. The thresholds were calibrated offline on recorded Gemma 4 26B-A4B roleplay
 thoughts. Replayed through the shipped detector (with a word-piece stand-in for the tokenizer), none of 121 ordinary
 thoughts would have been cut and all 53 looping ones were caught, every one by `single` (median after about 9,400
-characters, roughly 2,300 tokens; at most about 21,000 characters); synthetic loops were caught too: a 30-line block
-at its third copy (`triple`), a repeated word (`single`), and an unbroken 17-token sentence once its chunks lined up
-again (`triple`, after about 2,400 tokens). Coding and mathematics thoughts have not been calibrated, and the guard
-has not yet been run on a GPU server.
+characters, roughly 2,300 tokens; at most about 21,000 characters); only 3 lines of those ordinary thoughts were 64
+tokens or longer, so long paragraphs are barely represented. Synthetic loops were caught too: a 30-line block at its
+third copy (`triple`), a repeated word, and an unbroken 17-token sentence after six copies (`single`). Coding and
+mathematics thoughts have not been calibrated, and the guard has not yet been run on a GPU server.
 
 A reply whose thought the guard closed carries `thinking_loop` in its `tensorfold` object: `{"closed": true, "rule":
 RULE, "at": INDEX}`, where `INDEX` is the reply token index of the closing think marker it put in (absent on every

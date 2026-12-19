@@ -1,4 +1,5 @@
 """The thinking loop guard's detector and its gate (ThinkBudget with a loop), on synthetic text only."""
+import random
 import time
 
 import pytest
@@ -89,11 +90,46 @@ def test_a_block_repeated_farther_apart_than_the_window_is_not_cut():
     assert first_fire(spaced(100))[1] == "triple"                       # 400 apart: three copies in 1,024 units
 
 
-def test_the_same_block_in_64_token_chunks_fires_once_its_chunks_repeat():
-    a = " ".join(f"alpha{i}" for i in range(120)) + "\n"              # ~840 characters each, distinct, no newline
+def test_a_block_of_long_lines_fires_at_its_third_copy():
+    a = " ".join(f"alpha{i}" for i in range(120)) + "\n"              # ~840 one-character tokens each: cut at anchors
     b = " ".join(f"beta{i}" for i in range(120)) + "\n"
     assert first_fire((a + b) * 2) is None
     assert first_fire((a + b) * 3)[1] == "triple"                      # its third copy repeats every chunk triple
+
+
+def word_text(ids, **kwargs):
+    """A toy tokenizer: every id is its own word."""
+    return "".join(f"w{int(t)} " for t in ids)
+
+
+def word_fire(tokens):
+    """(the index of the token the detector fired at, its rule) over word tokens, or None."""
+    loop = ThoughtLoop(word_text, NewlineTokens(word_text))
+    for index, token in enumerate(tokens):
+        if loop.feed(token) is not None:
+            return index, loop.rule
+    return None
+
+
+def test_unbroken_text_looping_with_any_period_up_to_120_tokens_is_caught_within_a_few_periods():
+    # Anchors depend only on the ids around them, so a loop's chunks repeat with its own period wherever it starts in
+    # a line: after a ramp (a window of anchors inside the loop, at most one capped chunk) it needs five copies of a
+    # chunk of max(p, min_chunk_tokens) tokens or less (single) or about three periods (pair/triple). The bound
+    # below has a margin of about 1.7x over the worst case measured (seeds 0-3, vocabularies of 2 to 5,000 ids).
+    for p in range(1, 121):
+        for seed in range(2):
+            rng = random.Random(p * 1009 + seed)
+            period = [rng.randrange(2 if seed else 5000) for _ in range(p)]
+            prefix = [5000 + rng.randrange(5000) for _ in range(rng.choice((0, 37, 64, 333)))]   # unbroken, no loop
+            found = word_fire(prefix + period * (2000 // p + 10))
+            assert found is not None and found[0] >= len(prefix), (p, seed, found)
+            assert found[0] - len(prefix) + 1 <= 8 * max(p, 16) + 128, (p, seed, found)
+
+
+def test_unbroken_text_that_never_repeats_is_never_cut():
+    for seed, vocab in ((1, 50_000), (2, 50)):              # a small vocabulary: k-grams recur, the text does not loop
+        rng = random.Random(seed)
+        assert word_fire([rng.randrange(vocab) for _ in range(20_000)]) is None
 
 
 def test_varied_thought_with_occasional_repeats_is_not_cut():
@@ -121,9 +157,10 @@ def test_repeats_spread_wider_than_the_window_never_fire_but_dense_ones_do():
 def test_a_loop_without_newlines_is_chunked_and_caught():
     sentence = "I should answer warmly but keep it short and in character, then check the word count again, "
     lead = "\n".join(filler(40)) + "\n"
-    found = first_fire(lead + sentence * 60)
-    assert found is not None and found[0] < len(lead) + len(sentence) * 60
-    assert first_fire(lead + "the " * 1000)[1] == "single"           # one word, one chunk after another
+    found = first_fire(lead + sentence * 60)                         # one character a token: a 92-token period
+    assert found is not None and len(lead) <= found[0] < len(lead) + 8 * len(sentence) + 128
+    found = first_fire(lead + "the " * 1000)                          # 8-token chunks: "the the "
+    assert found is not None and len(lead) <= found[0] < len(lead) + 8 * 16 + 128
 
 
 def test_a_newline_token_carrying_text_starts_the_next_unit():
@@ -161,6 +198,13 @@ def test_cost_is_bounded_per_token():
     for token in tokens:
         loop.feed(token)
     assert time.perf_counter() - started < 1.0 and loop.rule is None
+    rng = random.Random(3)                               # 100K tokens without a newline: anchored chunks, same bound
+    unbroken = [rng.randrange(50_000) for _ in range(100_000)]
+    loop = ThoughtLoop(word_text, NewlineTokens(word_text))
+    started = time.perf_counter()
+    for token in unbroken:
+        loop.feed(token)
+    assert time.perf_counter() - started < 1.0 and loop.rule is None and len(loop._ids) < 64
     # a line repeated thousands of times with every rule off: still linear (a full window, three keys a unit)
     off = LoopGuardConfig(single_repeats=10**9, pair_repeats=10**9, triple_repeats=10**9)
     started = time.perf_counter()
@@ -168,12 +212,19 @@ def test_cost_is_bounded_per_token():
     assert time.perf_counter() - started < 3.0
 
 
-@pytest.mark.parametrize("field", ["chunk_tokens", "window", "min_chars", "single_repeats", "pair_repeats",
-                                   "triple_repeats"])
+@pytest.mark.parametrize("field", ["chunk_tokens", "min_chunk_tokens", "anchor_tokens", "anchor_window", "window",
+                                   "min_chars", "single_repeats", "pair_repeats", "triple_repeats"])
 @pytest.mark.parametrize("value", [0, -1, 1.5, True])
 def test_config_refuses_nonpositive_or_non_integer_thresholds(field, value):
     with pytest.raises(ValueError):
         LoopGuardConfig(**{field: value})
+
+
+def test_config_keeps_an_anchor_window_inside_every_chunk_span():
+    assert LoopGuardConfig(anchor_window=57).anchor_window == 57          # 64 - 8 + 1: every chunk still ends at one
+    for wrong in ({"anchor_window": 58}, {"chunk_tokens": 16, "min_chunk_tokens": 17}, {"anchor_tokens": 65}):
+        with pytest.raises(ValueError):
+            LoopGuardConfig(**wrong)
 
 
 # --- the gate: ThinkBudget carrying a detector --------------------------------------------------------------------

@@ -1,9 +1,11 @@
 """The thinking loop guard's detector: whether a reply's thought has started repeating itself.
 
-The thought's text is read a unit at a time: a line, or ``chunk_tokens`` tokens without a newline (so a loop with
-no newlines still repeats whole units). Each unit is normalized (lower case, no list marker, punctuation as spaces,
-whitespace collapsed); units that normalize to nothing are skipped. Only the last ``window`` units count: loops
-repeat densely, while a long legitimate thought repeats lines far apart. The detector fires when, inside the window,
+The thought's text is read a unit at a time. A line shorter than ``chunk_tokens`` tokens is one unit. A longer line
+(text with no newline, such as a paragraph looping on itself) is cut into chunks at content-defined anchors, so a loop
+without newlines still repeats whole units, with its own period (below). Each unit is normalized (lower case, no list
+marker, punctuation as spaces, whitespace collapsed); units that normalize to nothing are skipped. Only the last
+``window`` units count: loops repeat densely, while a long legitimate thought repeats lines far apart. The detector
+fires when, inside the window,
 
 * one unit of at least ``min_chars`` normalized characters has been seen ``single_repeats`` times (rule ``single``),
 * two consecutive units (together at least ``min_chars``) ``pair_repeats`` times (``pair``), or
@@ -15,9 +17,22 @@ round again, provided the window still holds the first copy's first three units:
 caught, while counting only inside that recent window keeps lines repeated far apart in a very long thought (100K
 tokens) from adding up. A key counts while its first unit is inside the window.
 
-Cost: O(1) amortized per token (one cached newline lookup and an append); each completed unit is decoded once,
-normalized in time linear in its text, and updates at most three table entries. Memory is bounded by the window.
-Hashes are Python's (per-process salt): nothing is kept beyond a reply.
+Anchors (winnowing): each position of a long line has the hash of the ``anchor_tokens`` token ids ending there; of
+every ``anchor_window`` consecutive positions, the rightmost one with the smallest hash is an anchor, and a cut falls
+after it. A chunk is cut at the first anchor at least ``min_chunk_tokens`` tokens after its start; every
+``anchor_window`` positions hold an anchor, and the configuration keeps that window within the span from
+``min_chunk_tokens`` to ``chunk_tokens``, so every chunk ends at an anchor by ``chunk_tokens`` tokens. Anchors
+depend only on the token ids around them, so text repeating with a period of ``p`` tokens has anchors repeating with
+period ``p``, and its chunks repeat with it: one chunk per period (of distinct k-grams) when ``min_chunk_tokens <= p
+<= anchor_window``, the fewest whole periods of at least ``min_chunk_tokens`` tokens when ``p`` is shorter (so even a
+one-token loop makes units that count), and, when ``p`` is longer, a few chunks a period that settle into repeating
+every period (tests/test_thought_loop.py checks every period up to 120 tokens). Token-id k-gram hashes are integer
+tuple hashes, which are not salted: the same ids always cut the same way.
+
+Cost: O(1) amortized per token (one cached newline lookup and an append; on a long line, one k-gram hash and a
+monotonic-deque step); each completed unit is decoded once, normalized in time linear in its text, and updates at
+most three table entries. Memory is bounded by the window, plus fewer than ``chunk_tokens`` pending tokens. Unit
+hashes are Python's string hashes (per-process salt): nothing is kept beyond a reply.
 
 The thresholds were calibrated offline on Gemma 4 roleplay thoughts only (docs/api.md, "Thinking loop guard").
 """
@@ -39,7 +54,10 @@ _NON_WORD = re.compile(r"[^\w\s]")
 class LoopGuardConfig:
     """The detector's thresholds (module docstring)."""
 
-    chunk_tokens: int = 64
+    chunk_tokens: int = 64          # the longest unit; a longer line is cut at anchors
+    min_chunk_tokens: int = 8       # the shortest chunk of a long line (a one-token loop still makes 20-character units)
+    anchor_tokens: int = 4          # the token k-gram an anchor's hash covers
+    anchor_window: int = 32         # every anchor_window positions hold an anchor (the rightmost smallest hash)
     window: int = 1024      # three copies of a looped block must fit: blocks up to 510 units are caught
     min_chars: int = 20
     single_repeats: int = 5
@@ -51,6 +69,11 @@ class LoopGuardConfig:
             value = getattr(self, field.name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"LoopGuardConfig.{field.name} must be a positive integer")
+        # an anchor in every anchor_window positions must fall from min_chunk_tokens to chunk_tokens after a chunk's
+        # start, so every chunk of a long line ends at an anchor and stays within chunk_tokens (ThoughtLoop._cut)
+        if self.anchor_window > self.chunk_tokens - self.min_chunk_tokens + 1 or self.anchor_tokens > self.chunk_tokens:
+            raise ValueError("LoopGuardConfig needs anchor_window <= chunk_tokens - min_chunk_tokens + 1 and "
+                             "anchor_tokens <= chunk_tokens")
 
 
 DEFAULT = LoopGuardConfig()
@@ -94,8 +117,14 @@ class ThoughtLoop:
                  config: LoopGuardConfig = DEFAULT) -> None:
         self.config = config
         self._decode, self._newline = decode, newline
-        self._ids: list[int] = []        # the open unit's ids (at most chunk_tokens)
+        self._ids: list[int] = []        # the open unit's ids: the current line's from position _start on
         self._carry = ""                 # its text before them: what followed a newline token's last newline
+        self._start = 0                  # the line position of _ids[0]
+        self._long = False               # the line reached chunk_tokens: it is cut at anchors
+        self._gram: deque[int] = deque(maxlen=config.anchor_tokens)    # the long line's last ids
+        self._minima: deque[tuple[int, int]] = deque()   # (hash, position): increasing hashes, the front the window's
+        self._anchors: deque[int] = deque()              # announced cut positions (after an anchor) not yet used
+        self._announced = 0              # the last cut position announced on this line
         self._units: deque[_Unit] = deque()
         self._counts: dict = {}          # window key -> occurrences inside the window
         self.rule: str | None = None
@@ -104,21 +133,65 @@ class ThoughtLoop:
         if self.rule is not None:
             return self.rule
         token = int(token)
-        if self._newline(token):
+        if self._newline(token):         # the line's rest (shorter than chunk_tokens) is its last unit
             parts = (self._carry + self._decode([*self._ids, token])).split("\n")
-            self._ids.clear()
             self._carry = parts.pop()
             for part in parts:
                 if self._unit(part):
                     break
+            self._ids.clear()
+            self._start, self._long, self._announced = 0, False, 0
+            self._gram.clear()
+            self._minima.clear()
+            self._anchors.clear()
             return self.rule
         self._ids.append(token)
-        if len(self._ids) >= self.config.chunk_tokens:
-            text = self._carry + self._decode(self._ids)
-            self._ids.clear()
-            self._carry = ""
-            self._unit(text)
+        if self._long:
+            self._anchor(self._start + len(self._ids) - 1, token)
+            self._cut()
+        elif len(self._ids) >= self.config.chunk_tokens:   # an ordinary line stays whole; this one is cut at anchors
+            self._long = True
+            for position, earlier in enumerate(self._ids):
+                self._anchor(position, earlier)
+            self._cut()
         return self.rule
+
+    def _anchor(self, position: int, token: int) -> None:
+        """Take the long line's token at ``position``: winnowing over its k-gram hashes announces each new anchor (the
+        rightmost smallest hash of the last ``anchor_window`` positions) as a cut after it."""
+
+        gram, minima = self._gram, self._minima
+        gram.append(token)
+        if len(gram) < gram.maxlen:
+            return
+        digest = hash(tuple(gram))       # an int tuple's hash: not salted
+        while minima and minima[-1][0] >= digest:      # ties: the rightmost position wins
+            minima.pop()
+        minima.append((digest, position))
+        if minima[0][1] <= position - self.config.anchor_window:
+            minima.popleft()
+        cut = minima[0][1] + 1
+        if cut > self._announced:
+            self._announced = cut
+            self._anchors.append(cut)
+
+    def _cut(self) -> None:
+        """Emit the long line's chunks decided so far: each ends at the first anchor at least ``min_chunk_tokens``
+        after its start. Anchors are announced in position order, so the first one announced past that minimum is
+        the first one there; one always comes by ``chunk_tokens`` (``LoopGuardConfig``), so the open unit stays
+        shorter than ``chunk_tokens``."""
+
+        anchors, shortest = self._anchors, self.config.min_chunk_tokens
+        while self.rule is None:
+            while anchors and anchors[0] - self._start < shortest:
+                anchors.popleft()
+            if not anchors:
+                return
+            cut = anchors.popleft()
+            text = self._carry + self._decode(self._ids[:cut - self._start])
+            del self._ids[:cut - self._start]
+            self._carry, self._start = "", cut
+            self._unit(text)
 
     def _unit(self, text: str) -> bool:
         """Add one completed unit; True when a rule fired."""
