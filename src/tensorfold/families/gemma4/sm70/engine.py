@@ -370,8 +370,9 @@ class Gemma4SM70Engine:
                 print(f"[tensorfold] Gemma 4 SM70: vision tower TP{tp}, {self.vision.nbytes() / 2**20:.0f} MiB per "
                       f"rank (FP16 GEMM operands, FP32 residual/attention/features); {patches}-patch frame "
                       f"{ms:.1f} ms; transient peak {self.tower_peak >> 20} MiB", flush=True)
-            curve = ", ".join(f"{'?SRT'[m]}{b}: {ms:.1f}" for (m, b), ms in sorted(self.costs.items()))
-            print(f"[tensorfold] round ms by shape (calibration, position 0): {curve}", flush=True)
+            curve = ", ".join(f"{'?SRTH'[m]}{b}: {ms:.1f}" for (m, b), ms in sorted(self.costs.items()))
+            print(f"[tensorfold] round ms by shape (calibration, position 0; S serial, R DFlash, T serial with taps, "
+                  f"H DFlash one row shorter): {curve}", flush=True)
             if self.round_rows:
                 rows = ", ".join(f"{b}: {n}" for b, n in sorted(self.round_rows.items()))
                 print(f"[tensorfold] Gemma 4 SM70: DFlash verify rows by bucket {rows}", flush=True)
