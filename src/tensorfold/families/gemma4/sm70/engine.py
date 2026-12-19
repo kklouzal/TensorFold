@@ -405,8 +405,11 @@ class Gemma4SM70Engine:
                 print(f"[tensorfold] Gemma 4 SM70: vision tower TP{tp}, {self.vision.nbytes() / 2**20:.0f} MiB per "
                       f"rank (FP16 GEMM operands, FP32 residual/attention/features); {patches}-patch frame "
                       f"{ms:.1f} ms; transient peak {self.tower_peak >> 20} MiB", flush=True)
-            curve = ", ".join(f"{'?SRT'[m]}{b}" if m < MODE_DEPTH else f"{'L' if looks_up(m) else 'R'}{b}/{self.shapes[(m, b)].n}"
-                              + f": {ms:.1f}" for (m, b), ms in sorted(self.costs.items()))
+            def label(m, b):
+                if m < MODE_DEPTH:
+                    return f"{'?SRT'[m]}{b}"
+                return f"{'L' if looks_up(m) else 'R'}{b}/{self.shapes[(m, b)].n}"
+            curve = ", ".join(f"{label(m, b)}: {ms:.1f}" for (m, b), ms in sorted(self.costs.items()))
             print(f"[tensorfold] round ms by shape (calibration, position 0; S serial, R DFlash, T serial with taps, "
                   f"Rb/r DFlash of r rows, Lb/r lookup of r rows): {curve}", flush=True)
             if self.round_rows:
@@ -1866,9 +1869,9 @@ class Decoder(PrefixOwner):
             return False
         for mode, bucket, group, *_ in batch:
             n = verify_rows(self.e.round_rows, mode, bucket)
-            if gathers_all(mode, bucket) or looks_up(mode) or any((s.full and s.draw is None) or s.constraint is not None
-                                                 or s.count - len(s.out) <= n
-                                                 for s in group):
+            if gathers_all(mode, bucket) or looks_up(mode) or any(
+                    (s.full and s.draw is None) or s.constraint is not None or s.count - len(s.out) <= n
+                    for s in group):
                 return False
         drafting = [s for s in members if s.drafts]
         return not drafting or self._mode(drafting, commit=False, current=batch[0][0]) == batch[0][0]
