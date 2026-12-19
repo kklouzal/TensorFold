@@ -1671,7 +1671,7 @@ class Decoder(PrefixOwner):
 
     def _launch(self, live, pending):
         """Launch the next batch: one forward per mode group; ``pending`` holds decided, undelivered tokens."""
-        from .graphs import ROUNDS, MODE_SERIAL, MODE_SERIAL_TAPS, buckets
+        from .graphs import MODE_SERIAL, MODE_SERIAL_TAPS, ROUNDS, buckets
         e = self.e
         drafting = [s for s in live if s.drafts]
         serial = [s for s in live if not s.drafts]
