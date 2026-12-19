@@ -1069,3 +1069,22 @@ def test_copy_proposals_of_a_media_prompt_hold_only_its_own_tokens():
     d = object.__new__(E.Decoder)
     d._propose(s, [5])
     assert s.proposal == (len(own) + 4, [image, image, image, 9, 1, 2, 3, 4, 5])
+
+
+def test_lookup_round_wins_only_when_no_stream_is_slower(monkeypatch):
+    """A lookup round needs more expected tokens per ms in total and at least each stream's DFlash pace: a stream
+    without a copy run sharing the round with one keeps its DFlash round."""
+    from tensorfold.families.gemma4.sm70.graphs import lookup_mode
+    d = decoder(monkeypatch)
+    monkeypatch.setattr(d.e, "round_rows", {2: 3})
+    d.costs.update({(MODE_ROUND, 2): 10.0, (lookup_mode(8), 2): 12.0})
+    copying = lambda c, n: SimpleNamespace(acceptance=(0.5, 0.5), copied=(c, 1.0 - c), proposal=(10, [7] * n),
+                                           prompt=[0] * 8, count=100)
+    # DFlash: 1.75 tokens each per 10 ms (0.175/ms); copy at 0.9 with 7 proposals: 5.70 per 12 ms (0.475/ms) each
+    assert d._depth([copying(0.9, 7), copying(0.9, 7)], 2) == lookup_mode(8)
+    # one stream without proposals would get 1/12 = 0.083/ms < 0.175: the total (0.558 > 0.35) does not decide
+    assert d._depth([copying(0.9, 7), copying(0.9, 0)], 2) == MODE_ROUND
+    # rows past the stream's capacity (prompt + count + block) rule the lookup round out
+    tight = copying(0.9, 7)
+    tight.count = 10 + 8 - 8 - d.e.block - 1
+    assert d._depth([copying(0.9, 7), tight], 2) == MODE_ROUND

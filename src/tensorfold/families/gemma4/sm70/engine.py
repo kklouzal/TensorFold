@@ -1716,12 +1716,14 @@ class Decoder(PrefixOwner):
         other depth also pays the host decision a run-ahead hides (``decide_ms``): switching depth ends the
         run-ahead. A lookup round of r rows (where the bucket has them and every stream's rows fit its capacity)
         expects 1 + c + ... + c^L tokens a stream, c its copy acceptance and L its staged proposals (at most r - 1),
-        and is taken only when strictly better."""
+        and is taken only when strictly better in total and no slower for any stream: a stream without a copy run
+        sharing the round with one keeps its DFlash pace (each stream's expected tokens per ms at least those of the
+        chosen DFlash depth)."""
         from .graphs import MODE_ROUND, depth_mode, lookup_mode
         n = self.e.round_rows[bucket]
         switch = self.decide_ms if current is not None else 0.0
         rates = [self._accepted_rate(s) for s in drafting]
-        best, mode = -1.0, MODE_ROUND
+        best, mode, pace = -1.0, MODE_ROUND, []
         tokens = [0.0] * len(rates)
         for rows in range(1, n + 1):
             tokens = [t + a ** (rows - 1) for t, a in zip(tokens, rates)]
@@ -1730,13 +1732,15 @@ class Decoder(PrefixOwner):
                 continue
             cost = self.costs[key] + (switch if key[0] != current else 0.0)
             if (value := sum(tokens) / cost) >= best:
-                best, mode = value, key[0]
+                best, mode, pace = value, key[0], [t / cost for t in tokens]
         for rows in LOOKUP_ROWS:
             key = (lookup_mode(rows), bucket)
             if key not in self.costs or not all(self._fits(s, rows) for s in drafting):
                 continue
-            if (value := sum(self._copy_tokens(s, rows) for s in drafting) / (self.costs[key] + switch)) > best:
-                best, mode = value, key[0]
+            cost = self.costs[key] + switch
+            copied = [self._copy_tokens(s, rows) / cost for s in drafting]
+            if sum(copied) > best and all(c >= p for c, p in zip(copied, pace)):
+                best, mode = sum(copied), key[0]
         return mode
 
     def _fits(self, s, rows) -> bool:
