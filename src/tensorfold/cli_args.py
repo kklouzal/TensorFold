@@ -338,6 +338,16 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "that keeps prompt points the GPU prefix cache evicts, restored on a hit instead of "
                             "prefilled again; written to disk only with --kv-persist-dir (--tp 8); DeepSeek-V4.1 "
                             "pins it whole at startup in 256 MiB+ power-of-two chunks (a refused pin lowers the size to what is pinned), each rank's share rounded down to whole 2 MiB blocks (startup warns when the agreed size falls short of the share); Gemma 4 and Flash Next round each rank's share down to a power of two (the pinned allocator's granularity: one fixed slab). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
+    speed.add_argument("--prefix-host-shared", action="store_true",
+                       help="DeepSeek-V4.1 --tp 8 serving with the host prefix tier: keep ONE copy of the tier that "
+                            "all eight ranks map (a shared memory object rank 0 creates) instead of one identical "
+                            "pinned copy per rank, so the same host RAM holds eight times the conversations. "
+                            "--prefix-host-bytes is then that one copy's size and --kv-persist-max-bytes bounds the "
+                            "whole persisted image (rank 0 writes it alone). Rank 0 writes every spill; each spill "
+                            "and restore ends with one extra collective. Its speed is unmeasured on this project's "
+                            "V100s (production evidence: kered59's, PR #86). A persisted image written in the other "
+                            "mode is discarded at startup (tools/ds41_kv_image_to_shared.py converts a per-rank image "
+                            "first). Default: off")
     speed.add_argument("--kv-persist-dir", type=Path, default=None, metavar="DIR",
                        help="Gemma 4, DeepSeek-V4.1 or Flash Next (unique GPU histories, MTP drafting, no retention "
                             "policy, vision or serving profiles) --tp 8 serving: on a graceful shutdown write the host "
@@ -354,7 +364,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "DeepSeek-V4.1) and logs it; docker stop -t must exceed that (305 with the default drain and "
                             "a 16 GiB/rank tier; 203 with Gemma 4's or Flash Next's default 8 GiB/rank tier)")
     speed.add_argument("--kv-persist-max-bytes", type=int, default=None, metavar="BYTES",
-                       help="With --kv-persist-dir: at most BYTES per rank written (DeepSeek-V4.1: whole "
+                       help="With --kv-persist-dir: at most BYTES per rank written (with --prefix-host-shared: "
+                            "BYTES in all, rank 0's one payload; DeepSeek-V4.1: whole "
                             "conversations first, then most recently used first; Gemma 4: whole conversations first, "
                             "then most valuable first; Flash Next: most valuable first; default: the host prefix "
                             "tier's capacity)")

@@ -54,6 +54,12 @@ tokens), which as lists made every full garbage collection walk ~200M pointers (
 Ranks: rank 0's owner decides and announces the Gemma ``ops`` codes; every rank runs ``SlotState`` on its own
 tensors in announcement order (identical shapes and page ids, so snapshot ids and slab offsets are rank-replicated).
 Snapshots live in pool pages, so the KV ledger (pages) bounds them with the slots' caches.
+
+One-copy host tier (``--prefix-host-shared``, off by default; kered59's production, PR #86): the slab is ONE arena
+every rank maps (``HostArena(shared=...)``) instead of one identical copy per rank, so the same host RAM holds eight
+times the rows. A spill's rows and snapshots are the same bytes on every rank (rank-replicated state), so rank 0 alone
+writes them and every rank reads them; ``SlotState._settle`` ends each spill and restore with one collective. Its
+speed is unmeasured on this project's V100s (docs/deepseek-v41-prefix-cache.md).
 """
 
 from __future__ import annotations
@@ -95,9 +101,11 @@ def comparable(identity):
     return identity
 
 
-def open_persist(root, identity: dict, rank: int, world: int, max_bytes: int) -> kv_persist.Persist:
-    """This lane's view of the image directory (its log prefix and ``comparable``)."""
-    return kv_persist.Persist(root, identity, rank, world, max_bytes, lane=LANE, comparable=comparable)
+def open_persist(root, identity: dict, rank: int, world: int, max_bytes: int, *,
+                 shared: bool = False) -> kv_persist.Persist:
+    """This lane's view of the image directory (its log prefix and ``comparable``); ``shared``: the one-copy tier's
+    image (``kv_persist``: rank 0 alone holds the payload)."""
+    return kv_persist.Persist(root, identity, rank, world, max_bytes, lane=LANE, comparable=comparable, shared=shared)
 
 
 def snapshot_bytes(ring_bytes: int, c2_sources: int) -> int:
@@ -215,14 +223,16 @@ class HostSlab:
     collective (``requested_per_rank``: the share before rounding and agreement). Nothing is pinned here: ``finish``
     -> (capacity, ``HostArena``), which startup pins whole (``SlotState.hpin``) in power-of-two chunks, so the
     capacity itself need not be a power of two (Gemma 4 SM70 and Flash Next pin one fixed slab: they round down to
-    one)."""
+    one). ``shared`` = (rank, gather): the one-copy tier (``HostArena``), whose ONE copy every rank maps, so the
+    requested bytes are that copy's size (``per_rank`` and ``requested_per_rank`` then name it), not eight shares."""
 
-    def __init__(self, comm, tp: int, requested: int | None, *, required_per_rank=None) -> None:
+    def __init__(self, comm, tp: int, requested: int | None, *, required_per_rank=None, shared=None) -> None:
         from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes
         if requested is not None and (type(requested) is not int or requested < 0):
             raise ValueError("prefix_host_bytes must be a nonnegative byte count")
         total = requested if requested is not None else default_bytes()
-        self.requested_per_rank = total // tp
+        self.shared = shared
+        self.requested_per_rank = total if shared is not None else total // tp
         mine = torch.tensor([self.requested_per_rank // BLOCK_BYTES * BLOCK_BYTES], dtype=torch.int64, device="cuda")
         agreed = torch.empty(tp, dtype=torch.int64, device="cuda")
         comm.all_gather(mine, agreed)
@@ -237,7 +247,7 @@ class HostSlab:
         return short if short >= BLOCK_BYTES else 0
 
     def finish(self):
-        return (self.per_rank, HostArena(self.per_rank)) if self.per_rank else (0, None)
+        return (self.per_rank, HostArena(self.per_rank, shared=self.shared)) if self.per_rank else (0, None)
 
 
 # ---------------------------------------------------------------------------------------------- rank 0: the owner
@@ -512,6 +522,8 @@ class HostTier(_gemma_host.HostTier):
                     x["superseded"] = self._superseder_of(x)
 
     def record(self) -> dict:
+        """The base record, plus the pinned bytes and idle-retention readings. The one-copy tier (``shared``: true)
+        names its bytes without ``_per_rank``: one copy every rank maps, held once on the host."""
         out = super().record()
         out["pinned_bytes_per_rank"] = self.arena.pinned
         if self.retain > 0:
@@ -532,6 +544,9 @@ class HostTier(_gemma_host.HostTier):
                        retained_tokens=sum(len(self._top(x)) for x, _last in held),
                        retain_evictions=self.retain_evictions, retain_skipped=self.retain_skipped,
                        retained_oldest_idle_s=round(max((now - last for _x, last in held), default=0.0), 1))
+        if self.arena.shared is not None:
+            out = {k.removesuffix("_per_rank"): v for k, v in out.items()}
+            out["shared"] = True
         return out
 
     def load(self, meta) -> None:
@@ -553,8 +568,12 @@ class SlotState:
     """One rank's prefix copies over ``target`` (its pool pages, rings, C2 partials, Engram history) and the host
     tier's pinned ``slab``. Snapshot ``sid`` occupies pool pages owned under the key ("snap", sid)."""
 
-    def __init__(self, target, slab=None, *, gather=None, persist=None) -> None:
+    def __init__(self, target, slab=None, *, gather=None, persist=None, rank: int = 0, shared: bool = False) -> None:
         self.target, self.pool, self.slab = target, target.pool, slab
+        # ``shared``: the slab is the one copy every rank maps (``HostArena(shared=...)``). A spill's rows and
+        # snapshots are the same bytes on every rank (rank-replicated state), so rank 0 alone writes them (``_writes``)
+        # and every rank reads them; ``_settle`` orders rank 0's writes and the other ranks' reads across devices.
+        self.rank, self.shared = rank, shared
         self.gather = gather            # one collective: this rank's int list -> every rank's (hpin, OP_HPERSIST)
         self.persist = persist          # kv_persist.Persist (OP_HPERSIST), or None
         ring_bytes = sum(ring.nbytes // ring.shape[0] for ring in self.pool.rings)
@@ -710,6 +729,20 @@ class SlotState:
         self.slab[at:at + size].view(tensor.shape).copy_(tensor, non_blocking=True)
         return at + size
 
+    @property
+    def _writes(self) -> bool:
+        """Whether this rank copies a spill's bytes into the slab (the one-copy tier: rank 0 alone)."""
+        return not self.shared or self.rank == 0
+
+    def _settle(self) -> None:
+        """The one-copy tier, after a spill's or a restore's copies were issued: one collective every rank reads on
+        the host. A rank's part runs on its stream after its own copies, and no rank's completes before every rank's
+        part ran, so when it returns rank 0's device-to-host copies of a spill are in the shared pages (a later
+        restore on any rank reads them) and every rank's host-to-device copies of a restore are done (a later spill
+        that reuses those blocks cannot overwrite them first). The per-rank tier issues nothing."""
+        if self.shared:
+            self.gather([0])
+
     def hspill(self, hid: int, slot: int, end: int, block: int, ids) -> None:
         """Host entry ``hid`` <- slot: its KV rows [first, end) as extent xid at slab block xblock (xid -1: none) and
         the snapshots ``sids`` from slab block ``block``; ids: n, sids, xid, first, xblock, ids freed meanwhile."""
@@ -722,17 +755,23 @@ class SlotState:
             at, offsets = xblock * BLOCK_BYTES, []
             for view, per, lo, hi in self._segments(first, end):
                 offsets.append(at)
-                if hi > lo:
+                if hi > lo and self._writes:
                     pages, rows = self._where(slot, per, lo, hi)
                     at = self._put(at, view[pages, rows])
+                elif hi > lo:
+                    at += (hi - lo) * view.shape[2]          # rank 0 writes these bytes of the one copy
             if at > block * BLOCK_BYTES:
                 raise RuntimeError("a host prefix extent overran its blocks")
             self.host_extents[xid] = (first, offsets)
         at, regions = block * BLOCK_BYTES, []
         for sid in sids:
             regions.append((at, self.snaps[sid]))
-            at = self._put(at, self.pool.cache[self._index(self.pool.owned[("snap", sid)])].reshape(-1))
+            if self._writes:
+                at = self._put(at, self.pool.cache[self._index(self.pool.owned[("snap", sid)])].reshape(-1))
+            else:
+                at += self.snap_bytes
         self.host_layout[hid] = regions
+        self._settle()
 
     def hrestore(self, hid: int, slot: int, copies: int, pairs: int, ids) -> None:
         """Host entry ``hid`` -> slot: ids holds ``pairs`` (entry snapshot index, new snapshot id) pairs, then
@@ -755,3 +794,4 @@ class SlotState:
             data = self.slab[at:at + self.snap_bytes].to(device, non_blocking=True)
             self.pool.cache[self._index(pages)] = data.view(self.pages, -1)
             self.snaps[sid] = pos
+        self._settle()

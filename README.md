@@ -91,8 +91,10 @@ path) keep retained conversation prefix KV across a graceful restart with `--kv-
 `--kv-persist-max-bytes`, below which DeepSeek-V4.1 keeps the most recently used conversations and Gemma 4
 the most valuable; [flags](docs/fork-reference.md#configuration)). DeepSeek-V4.1 can also keep idle long
 conversations in its host tier for a window (`--prefix-host-retain SECONDS`, off by default; from kered59's
-production, CPU-tested here, not measured on the V100s). Gemma 4's restart ran on the V100s
-(2026-12-09, image of d1f4d294: 4 conversations, replies identical to a no-restart reference, 402 MiB/rank restored
+production, CPU-tested here, not measured on the V100s), and hold that tier as one copy all eight ranks map instead
+of eight identical copies (`--prefix-host-shared`, off by default; from kered59's production, CPU-tested here, speed
+not measured on the V100s; `tools/ds41_kv_image_to_shared.py` converts a per-rank KV image). Gemma 4's restart
+ran on the V100s (2026-12-09, image of d1f4d294: 4 conversations, replies identical to a no-restart reference, 402 MiB/rank restored
 in 1.6 s). Flash Next's first V100 restart discarded every image (a per-startup identity nonce, fixed since); its
 restart and timings are not validated yet.
 Gemma 4 on eight V100s reports DeepSeek-V4.1's capacity and timing readings: per-reply `usage.kv`, the KV pool in

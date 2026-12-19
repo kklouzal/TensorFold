@@ -343,6 +343,10 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
                              "(--tp 8)")
         if seconds and host_bytes == 0:
             raise ValueError("--prefix-host-retain needs the host prefix tier (--prefix-host-bytes is 0)")
+    if getattr(args, "prefix_host_shared", False) and (
+            getattr(family, "model_type", "") != "deepseek_v41" or getattr(args, "tp", 1) != 8 or host_bytes == 0):
+        raise ValueError("--prefix-host-shared requires DeepSeek-V4.1 on eight V100s (--tp 8) with the host prefix "
+                         "tier")
     persist_dir, persist_bytes = getattr(args, "kv_persist_dir", None), getattr(args, "kv_persist_max_bytes", None)
     if persist_bytes is not None and (persist_dir is None or type(persist_bytes) is not int
                                       or not 0 < persist_bytes <= sys.maxsize):

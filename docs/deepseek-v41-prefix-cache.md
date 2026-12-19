@@ -290,6 +290,54 @@ Rank 0 decides with its index clock; nothing is announced, and nothing new is pe
 among the most recently used; only shorter recent conversations and superseded copies (whose rows the newest copy
 mostly shares) can rank with them. CPU tests: `tests/test_ds41_host_retain.py`.
 
+## One-copy host tier (`--prefix-host-shared`)
+
+DeepSeek-V4.1 `--tp 8` serving with the host tier only; off by default, and off it changes no decision, collective,
+image or `/stats` key. kered59's production (PR #86) runs it with a 48 GiB tier; **its speed is unmeasured on this
+project's V100s** (they serve Gemma 4), so no throughput, latency or stall figure is claimed here: CPU-tested only.
+
+What changes:
+
+- **Memory.** The per-rank tier keeps eight identical copies (every rank pins its own arena; a spill's rows and
+  snapshots are the same bytes on every rank). With the flag the arena is ONE copy every rank maps
+  (`cuda.host_arena.HostArena(shared=...)`): rank 0 creates each startup chunk as an anonymous shared memory object
+  (memfd, its pages allocated at once), every rank maps it (the others through rank 0's `/proc/<pid>/fd` entry: one
+  process tree, one user) and page-locks its mapping (`cudaHostRegister`). Each chunk is two collectives (rank 0's
+  descriptor, then every rank's outcome); a failure on any rank releases the chunk on every rank, and no descriptor
+  outlives the step (the mappings keep the pages). `--prefix-host-bytes` is then that one copy's size (the default is
+  the same total: 64 GiB, at most a quarter of MemAvailable), so the same host RAM holds eight times the rows.
+- **Spill and restore.** Rank 0 alone copies a spill into the shared pages; every rank restores from them
+  (`SlotState._writes`). Each spill and each restore ends with one extra collective (`SlotState._settle`): rank 0's
+  device-to-host copies are in host memory before any rank reads them, and every rank's host-to-device reads finish
+  before a later spill can reuse their blocks. Its cost per spill/restore (one small all-gather and a host wait on
+  each rank) is the unmeasured part. NUMA: the one copy is placed by rank 0's memory policy (one node), so the other
+  ranks' reads cross the interconnect where the per-rank tier read node-local copies.
+- **Persistence (`--kv-persist-dir`).** Rank 0 writes one payload (`rank-0.bin`), every rank its tables;
+  `--kv-persist-max-bytes` bounds that one payload. The image identity carries `host_shared`, so a one-copy image is
+  never read as a per-rank one nor the reverse: a startup in the other mode discards it (logged with the reason, and
+  deleted as any image that does not match). Convert a per-rank image before the first startup with the flag:
+
+  ```
+  python tools/ds41_kv_image_to_shared.py DIR
+  ```
+
+  The converter takes `DIR/.lock` as a server does (it refuses while a server holds it), checks the newest image
+  (manifest, every rank table's checksum, identity, the same chunks/runs/regions on every rank) and compares every
+  rank's payload with rank 0's over the bytes every rank reads (snapshot regions and extent row segments; rank 0's
+  exact-end logits are its own), refusing on any difference; rank 0's pieces are checksum-verified on the way. It
+  publishes the result as the next generation the way a shutdown does (hard-linked payload, new tables, `MANIFEST`,
+  fsync, rename, then the per-rank generation is removed), so an interruption leaves the old image or the new one.
+  There is no reverse converter.
+- **Releases.** A chunk the startup pin vote refuses (`drop_last`) and every chunk of a discarded persisted image
+  (`clear`) are unlocked and unmapped on every rank; a refused unregistration is reported, never ignored.
+
+`/stats` `prefix_cache.host` then reports `shared: true` and its bytes without `_per_rank` (`capacity_bytes`,
+`used_bytes`, `pinned_bytes`, `retained_bytes`: one copy, held once on the host); Prometheus keeps the series names,
+says "(one copy every rank maps)" in their help and adds `prefix_host_shared 1`. Idle retention
+(`--prefix-host-retain`) and session pins work unchanged (their bytes are of the one copy). The launcher
+(`tools/launch_cuda_tp.py`) allows the shutdown write of the whole bound on rank 0 at the measured per-rank rate (a
+lone writer's rate is unmeasured). CPU tests: `tests/test_ds41_host_shared.py`.
+
 ## Instrumentation (`/stats` `prefix_cache`)
 
 | Field | Meaning |
@@ -306,6 +354,7 @@ mostly shares) can rank with them. CPU tests: `tests/test_ds41_host_retain.py`.
 | `host.retained`, `host.retained_tokens`, `host.retained_bytes_per_rank` | Entries retained now, their longest points' tokens and their bytes per rank (snapshot blocks plus referenced row extents, each shared extent once; every rank holds the same) |
 | `host.retained_oldest_idle_s` | Seconds since the least recently used retained conversation was used |
 | `host.retain_evictions`, `host.retain_skipped` | Retained entries evicted by a spill that would itself be retained; spills skipped because retained entries were spared |
+| `host.shared` | With `--prefix-host-shared` only: `true`; the host byte keys then drop `_per_rank` (`capacity_bytes`, `used_bytes`, `pinned_bytes`, `retained_bytes`: the one copy every rank maps) |
 
 ## Exactness invariants
 

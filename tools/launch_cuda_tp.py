@@ -101,15 +101,18 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
     if _option(tail, "--kv-persist-dir") is not None:
         # The image's bound per rank: --kv-persist-max-bytes, at most the tier's share (--prefix-host-bytes over the
         # ranks; unset: at most DEFAULT_HOST_BYTES, lowered by the ranks to a quarter of MemAvailable).
+        # --prefix-host-shared: one copy of the tier, written by rank 0 alone (its size is not divided); the per-rank
+        # rate is kept for it (measured with every rank writing at once; a lone writer's rate is unmeasured here).
+        shared = "--prefix-host-shared" in tail
         try:
             total, bound = _option(tail, "--prefix-host-bytes"), _option(tail, "--kv-persist-max-bytes")
-            per_rank = (DEFAULT_HOST_BYTES if total is None else int(total)) // len(devices)
+            per_rank = (DEFAULT_HOST_BYTES if total is None else int(total)) // (1 if shared else len(devices))
             per_rank = per_rank if bound is None else min(per_rank, int(bound))
         except ValueError:
             parser.error("--prefix-host-bytes and --kv-persist-max-bytes take byte counts")
         persist = persist_allowance(max(0, per_rank))
-        image = (f" + KV persist {persist:.0f} s ({per_rank / 2**30:.1f} GiB/rank at {PERSIST_RATE >> 20} MiB/s "
-                 f"x {PERSIST_FACTOR} + {PERSIST_FIXED:.0f} s)")
+        image = (f" + KV persist {persist:.0f} s ({per_rank / 2**30:.1f} GiB{' on rank 0' if shared else '/rank'} "
+                 f"at {PERSIST_RATE >> 20} MiB/s x {PERSIST_FACTOR} + {PERSIST_FIXED:.0f} s)")
     grace = max(_retirement_grace, drain + CLOSE_MARGIN + persist)
     print(f"[tensorfold] launcher: shutdown grace {grace:.0f} s (drain {drain:.0f} s + close {CLOSE_MARGIN:.0f} s"
           f"{image}); a container stop timeout must exceed it (docker stop -t {math.ceil(grace) + 10})", flush=True)

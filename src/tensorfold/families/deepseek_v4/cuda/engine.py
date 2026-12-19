@@ -244,7 +244,7 @@ class DS41Engine:
                  kv_full_windows: str | None = None,
                  draft_root: Path | None = None, dspark_fixed_depth: int | None = None,
                  kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None,
-                 **_options) -> None:
+                 prefix_host_shared: bool = False, **_options) -> None:
         from .. import ROTOR_KV_DTYPE, check_cuda_dspark_depth
 
         from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
@@ -253,6 +253,10 @@ class DS41Engine:
         self.prefix_pin = checked_pins(prefix_pin_ttl, prefix_pin_slots, prefix_pin_fraction)   # session pins
         from .. import checked_retain
         self.prefix_host_retain = checked_retain(prefix_host_retain, prefix_host_retain_tokens)  # (seconds, tokens)
+        if type(prefix_host_shared) is not bool or prefix_host_shared and (tp != 8 or not serve
+                                                                           or prefix_host_bytes == 0):
+            raise ValueError("--prefix-host-shared requires DeepSeek-V4.1 serving on eight V100s (--tp 8) with the "
+                             "host prefix tier")
         expert_balance_live = serve and not no_expert_balance
         if kv_full_windows is not None and (not serve or kv_full_windows != "auto" and (
                 type(kv_full_windows) is not int or kv_full_windows < 1)):
@@ -298,7 +302,7 @@ class DS41Engine:
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes, draft_depths=draft_depths,
-                       draft_bypass_width=draft_bypass_width)
+                       draft_bypass_width=draft_bypass_width, prefix_host_shared=prefix_host_shared)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -317,7 +321,8 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, draft_depths, draft_bypass_width, startup):
+                    kv_persist_dir, kv_persist_max_bytes, draft_depths, draft_bypass_width, prefix_host_shared,
+                    startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -611,9 +616,11 @@ class DS41Engine:
         with clock.phase("barrier"):
             self._barrier()
         # The host tier's capacity (Gemma 4 SM70 sizing, on by default); a serving engine pins all of it at startup,
-        # after the KV pool and any persisted image's restore (the host-pin phase below).
+        # after the KV pool and any persisted image's restore (the host-pin phase below). --prefix-host-shared: one
+        # copy of the tier every rank maps (host_arena.HostArena(shared=...)); the requested bytes are that copy's.
         slab = HostSlab(self.comm, tp, prefix_host_bytes,
-                        required_per_rank=2 << 30 if experiment else None)
+                        required_per_rank=2 << 30 if experiment else None,
+                        shared=(rank, self._gather_ints) if prefix_host_shared else None)
         # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
@@ -708,7 +715,7 @@ class DS41Engine:
         self.image_features = None          # every rank: the next F_IMAGE step's image rows [n, 5120] FP16
         self.units = self.target.units      # pause points of a prompt forward (attention, experts per layer)
         from .prefix import SlotState
-        self.prefix = SlotState(self.target)
+        self.prefix = SlotState(self.target, rank=rank, shared=prefix_host_shared)
         if funding is not None:
             pool = self.target.pool
             if (pool.cache.nbytes != pages * page_bytes
@@ -737,6 +744,8 @@ class DS41Engine:
         self.draft_graph_recapture_bytes = None     # a live expert placement's recapture (``_capture_draft_graphs``)
         self._warm()
         self.host_per_rank, self.host_slab = slab.finish()
+        if prefix_host_shared and not self.host_per_rank:
+            raise ValueError("--prefix-host-shared needs the host prefix tier (its default size is 0 here)")
         self.prefix.slab = self.host_slab
         self.prefix.gather = self._gather_ints
         self.kv_restored = None
@@ -749,7 +758,8 @@ class DS41Engine:
             if not self.host_per_rank or not serve:
                 raise ValueError("--kv-persist-dir requires serving with the host prefix tier (--prefix-host-bytes)")
             limit = self.host_per_rank if kv_persist_max_bytes is None else min(kv_persist_max_bytes, self.host_per_rank)
-            self._kv_persist = self.prefix.persist = open_persist(kv_persist_dir, self._kv_identity(), rank, tp, limit)
+            self._kv_persist = self.prefix.persist = open_persist(kv_persist_dir, self._kv_identity(), rank, tp, limit,
+                                                                  shared=prefix_host_shared)
             with clock.phase("kv-restore"):
                 self.kv_restored = restore(self._kv_persist, self.host_slab,
                                            (self.prefix.host_layout, self.prefix.host_extents), self._gather_ints,
@@ -767,16 +777,17 @@ class DS41Engine:
         if rank == 0:
             pinned = ("off" if self.host_slab is None else "not pinned: not serving" if not serve else
                       f"{len(self.host_slab.chunks)} chunks pinned at startup")
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier {self.host_per_rank >> 20} MiB/rank ({pinned})",
+            per = " (one copy every rank maps)" if prefix_host_shared else "/rank"
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier {self.host_per_rank >> 20} MiB{per} ({pinned})",
                   flush=True)
             if refused:
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: WARNING: pinning a host prefix chunk failed on a rank; the "
-                      f"host prefix tier is {self.host_per_rank >> 20} MiB/rank of the "
-                      f"{slab.per_rank >> 20} MiB/rank requested", flush=True)
+                      f"host prefix tier is {self.host_per_rank >> 20} MiB{per} of the "
+                      f"{slab.per_rank >> 20} MiB{per} requested", flush=True)
             if slab.shortfall():
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: WARNING: the host prefix tier's agreed size is "
-                      f"{slab.per_rank >> 20} MiB/rank, {slab.shortfall() >> 20} MiB/rank below the requested "
-                      f"{slab.requested_per_rank >> 20} MiB/rank (the smallest rank's share)", flush=True)
+                      f"{slab.per_rank >> 20} MiB{per}, {slab.shortfall() >> 20} MiB{per} below the requested "
+                      f"{slab.requested_per_rank >> 20} MiB{per} (the smallest rank's share)", flush=True)
         # Decode forwards replay startup CUDA graphs (every rank, same order, no control frames; never lazily).
         # The Engram lookup trace (rank 0) reads ids on the host every forward, so tracing keeps the eager decode;
         # every rank decides from the same environment (all ranks capture, or none).

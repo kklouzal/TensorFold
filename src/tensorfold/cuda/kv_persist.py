@@ -54,6 +54,14 @@ entries. Disk: while a shutdown persist writes, the directory holds the restored
 A rejected image is deleted, whichever lane wrote it: use one directory per deployment. The lock file sits outside
 every ``gen-*`` directory, so images written before it existed restore unchanged.
 
+One-copy images (``Persist(shared=True)``, DeepSeek-V4.1 ``--prefix-host-shared``: every rank maps one copy of the
+tier, ``host_arena.HostArena(shared=...)``): rank 0 alone writes and reads the payload (``rank-0.bin``; ``max_bytes``
+bounds that one payload), every other rank writes only its tables (``bytes`` 0, no digests, no ``rank-R.bin``). The
+identity then carries ``host_shared``, so a one-copy image is never read as a per-rank one nor the reverse (either is
+rejected, and deleted, at a startup in the other mode; ``tools/ds41_kv_image_to_shared.py`` converts a per-rank
+image explicitly). At the restore every rank maps the image's chunks alike (collectives; the restore's first vote
+also agrees the chunk list), and rank 0 reads the payload into them.
+
 Security: ``DIR`` is created 0700 and must be owned by this effective user with no group/other permissions (else
 startup fails); files are created 0600. Token ids are written to ``meta.json`` and ``ids.bin`` only, never logged.
 """
@@ -332,14 +340,17 @@ class Persist:
     lines; ``comparable`` (the lane's, or None: the identity as stored) maps a stored identity to the form compared
     with the current one (a lane's migration of images written by an earlier build); ``replicated``: every rank reads
     the host-tier table (``meta.json``, ``ids.bin``), for a lane whose ranks each hold that table (Flash Next SM70),
-    not rank 0 alone. Rank 0 holds the directory's lock from here on."""
+    not rank 0 alone; ``shared``: a one-copy image (the module docstring), whose identity carries ``host_shared``.
+    Rank 0 holds the directory's lock from here on."""
 
     def __init__(self, root, identity: dict, rank: int, world: int, max_bytes: int, *, lane: str,
-                 comparable=None, replicated: bool = False) -> None:
+                 comparable=None, replicated: bool = False, shared: bool = False) -> None:
         self.root = open_root(root)
         self.rank, self.world, self.max_bytes, self.replicated = rank, world, max_bytes, replicated
+        self.shared = shared
         self.lane, self._comparable = lane, comparable or (lambda stored: stored)
-        self.identity = json.loads(json.dumps(dict(identity, format=FORMAT, world=self.world)))
+        self.identity = json.loads(json.dumps(dict(identity, format=FORMAT, world=self.world,
+                                                   **({"host_shared": True} if shared else {}))))
         self._table = None                  # rank 0, from begin to publish/abandon: (thread, future) writing meta
         self._lock = _lock(self.root) if rank == 0 else None
 
@@ -370,13 +381,18 @@ class Persist:
         pool.shutdown()
         return future.result()
 
+    @property
+    def payload(self) -> bool:
+        """Whether this rank writes and reads a payload (a one-copy image: rank 0 alone)."""
+        return not self.shared or self.rank == 0
+
     def write_rank(self, gen: int, arena, runs, layout: dict, extents: dict) -> None:
         """This rank's blocks ``runs`` ([[first block, blocks]]) of ``arena`` and its tables, fsynced. WORKERS threads
-        hash and write the pieces (``_pieces``)."""
+        hash and write the pieces (``_pieces``); a rank without a payload (``payload``) writes its tables only."""
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
         tmp = self.root / f"gen-{gen}.tmp"
-        pieces = list(_pieces(runs, BLOCK_BYTES))
+        pieces = list(_pieces(runs, BLOCK_BYTES)) if self.payload else []
         views = [arena[lo:lo + n].numpy() for _at, lo, n in pieces]
 
         def put(i, bounce):
@@ -386,14 +402,16 @@ class Persist:
             _pwrite(fd, memoryview(bounce)[:n], at)
             return digest
 
-        fd = os.open(tmp / f"rank-{self.rank}.bin", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            _direct(fd)
-            digests = _transfer(put, len(pieces))
-            os.fsync(fd)
-            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)     # buffered (no O_DIRECT): durable, so dropped
-        finally:
-            os.close(fd)
+        digests = []
+        if self.payload:
+            fd = os.open(tmp / f"rank-{self.rank}.bin", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                _direct(fd)
+                digests = _transfer(put, len(pieces))
+                os.fsync(fd)
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)     # buffered (no O_DIRECT): durable, so dropped
+            finally:
+                os.close(fd)
         chunks = [t.numel() for _, t in arena.chunks]
         last = max(((first + blocks) * BLOCK_BYTES for first, blocks in runs), default=0)
         while chunks and sum(chunks[:-1]) >= last:
@@ -448,7 +466,14 @@ class Persist:
         gen = gens[-1]
         where = self.root / f"gen-{gen}"
         manifest = _read_json(where / MANIFEST, limit=1 << 20)
-        if self._comparable(manifest.get("identity")) != self.identity or manifest.get("gen") != gen:
+        stored = self._comparable(manifest.get("identity"))
+        if stored != self.identity or manifest.get("gen") != gen:
+            if (isinstance(stored, dict) and bool(stored.get("host_shared")) != self.shared
+                    and {k: v for k, v in stored.items() if k != "host_shared"}
+                    == {k: v for k, v in self.identity.items() if k != "host_shared"}):
+                raise ValueError("the persisted KV image was written with --prefix-host-shared" if stored.get(
+                    "host_shared") else "the persisted KV image was written without --prefix-host-shared (convert "
+                    "it with tools/ds41_kv_image_to_shared.py before the first startup with it)")
             raise ValueError("the persisted KV image was written by a different model, KV format or layout")
         files = manifest["files"]
         tables = _read_json(where / f"rank-{self.rank}.json", files[f"rank-{self.rank}.json"])
@@ -470,13 +495,16 @@ class Persist:
         (``tables['chunks']``; this thread pins chunk i + 1 while WORKERS threads read and hash the pieces of the
         chunks already pinned, in the image's order, every rank alike); a pinned one (a fixed slab) takes the blocks
         where its own chunks hold them. ``beside()``, when given, runs on this thread once every piece is submitted
-        (while the last ones read). Returns (seconds spent pinning, ``beside()``'s result or None)."""
+        (while the last ones read). A rank without a payload (``payload``: a one-copy image's other ranks) maps the
+        chunks alike and reads nothing. Returns (seconds spent pinning, ``beside()``'s result or None)."""
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
         fixed = bool(arena.chunks)
         single = tables["identity"]["format"] == 1          # format 1: one payload digest
         chunks = [t.numel() for _, t in arena.chunks] if fixed else tables["chunks"]
-        pieces = list(_pieces(tables["runs"], BLOCK_BYTES))
+        if not self.payload and (tables["bytes"] != 0 or tables["sha256"] != []):
+            raise ValueError("a one-copy KV image's rank file other than rank 0's holds a payload")
+        pieces = list(_pieces(tables["runs"], BLOCK_BYTES)) if self.payload else []
         ends = [sum(chunks[:j + 1]) for j in range(len(chunks))]
         by_chunk = [[] for _ in chunks]                 # the pieces inside each chunk (an arena view never spans two)
         for i, (_at, lo, n) in enumerate(pieces):
@@ -511,6 +539,9 @@ class Persist:
             if beside is not None:
                 result = beside()
 
+        if not self.payload:                        # every chunk mapped as rank 0 maps it (collectives)
+            _transfer(get, 0, feed)
+            return pinning, result
         fd = os.open(self.root / f"gen-{gen}" / f"rank-{self.rank}.bin", os.O_RDONLY | os.O_NOFOLLOW)
         try:
             if os.fstat(fd).st_size != tables["bytes"] or sum(n for _at, _lo, n in pieces) != tables["bytes"]:
@@ -573,7 +604,9 @@ def restore(persist: Persist, arena, into, gather, decode):
     (``meta``: rank 0's host-tier table; None on other ranks unless ``persist.replicated``) and raises ValueError (or
     KeyError/TypeError) on a malformed image, which joins the vote. Returns that host-tier metadata (None on other
     ranks unless replicated, or when nothing was restored). Every rank restores, or none does; a rejected image is
-    removed now, an adopted one when a newer generation is published."""
+    removed now (a chunked arena's chunks released: ``HostArena.clear``), an adopted one when a newer generation is
+    published. A one-copy image (``persist.shared``) is restored only when every rank's tables name the same chunks
+    (the first vote compares them): every rank maps each chunk in one collective step."""
     fixed = bool(arena.chunks)              # a pinned fixed slab: the image's runs must fit it
     found, failure = None, None
     if persist.rank == 0:
@@ -585,10 +618,16 @@ def restore(persist: Persist, arena, into, gather, decode):
     except (OSError, ValueError, KeyError, TypeError) as error:
         found, failure = None, error
     gen = -1 if found is None else found[0]
-    votes = gather([gen, int(failure is None)])
+    agree = []
+    if persist.shared:                      # the chunk list, as one int: equal on every rank, or no restore
+        chunks = json.dumps(found[1]["chunks"] if found is not None else None).encode()
+        agree = [int.from_bytes(hashlib.sha256(chunks).digest()[:7], "little")]
+    votes = gather([gen, int(failure is None), *agree])
     if gen < 0 or any(v != votes[0] or not v[1] for v in votes):
-        if persist.rank == 0 and any(v != [-1, 1] for v in votes):
-            print(f"[tensorfold] {persist.lane}persisted KV image discarded ({_why(failure)})", flush=True)
+        if persist.rank == 0 and any(v[:2] != [-1, 1] for v in votes):
+            why = ("the ranks' tables name different arena chunks" if failure is None and gen >= 0
+                   and all(v[:2] == votes[0][:2] and v[1] for v in votes) else _why(failure))
+            print(f"[tensorfold] {persist.lane}persisted KV image discarded ({why})", flush=True)
             persist.discard()
         return None
     _gen, tables, meta = found
@@ -601,7 +640,7 @@ def restore(persist: Persist, arena, into, gather, decode):
     votes = gather([gen, int(failure is None)])
     if not all(v[1] for v in votes):
         if not fixed:
-            arena.chunks.clear()
+            arena.clear()                   # (a one-copy tier's page locks too)
         if persist.rank == 0:
             print(f"[tensorfold] {persist.lane}persisted KV image discarded ({_why(failure)})", flush=True)
             persist.discard()
@@ -609,7 +648,8 @@ def restore(persist: Persist, arena, into, gather, decode):
     into[0].update(layout)
     into[1].update(extents)
     if persist.rank == 0:
+        per = ", one copy every rank maps" if persist.shared else "/rank"
         print(f"[tensorfold] {persist.lane}restored {len(meta['entries'])} persisted host prefix entries "
-              f"({tables['bytes'] >> 20} MiB/rank, {arena.pinned >> 20} MiB/rank pinned) in "
+              f"({tables['bytes'] >> 20} MiB{per}, {arena.pinned >> 20} MiB{per} pinned) in "
               f"{time.perf_counter() - started:.1f} s (pinning {pinning:.1f} s of it)", flush=True)
     return meta
