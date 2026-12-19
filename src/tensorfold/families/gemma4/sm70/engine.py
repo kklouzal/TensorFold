@@ -1326,7 +1326,7 @@ class Decoder(PrefixOwner):
         s.drafts = bool(s.draft and e.head is not None and s.history is None)
         s.acceptance = ACCEPT_PRIOR                 # (drafts kept, drafts rejected), decayed: ``_accepted_rate``
         # copy proposals (lookup rounds): the context, made at the first proposal; acceptance as (kept, rejected)
-        s.lookup, s.copied, s.proposal, s.staged = None, LOOKUP_PRIOR, (None, []), []
+        s.lookup, s.copied, s.proposal, s.staged, s.anchor = None, LOOKUP_PRIOR, (None, []), [], None
         s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
         s.draw = None
         if s.full and not s.greedy and s.history is None and s.probabilities is None:
@@ -1401,7 +1401,7 @@ class Decoder(PrefixOwner):
                 finishing, self.finishing = self.finishing, None
                 before = self.inflight
                 ahead = self._launch_ahead() if before and finishing is None else None
-                decided = self._collect() if before else []
+                decided = self._collect(ahead is not None) if before else []
                 if ahead is not None:
                     self.inflight = self._followed(before, ahead, decided)
                 ending = {id(s) for s, chosen in decided if chosen is None or self._ends_after(s, chosen)}
@@ -1724,7 +1724,8 @@ class Decoder(PrefixOwner):
         run-ahead. A lookup round of r rows (where the bucket has them and every stream's rows fit its capacity)
         expects 1 + c + ... + c^L tokens a stream, c its copy acceptance and L its staged proposals (at most r - 1),
         and is taken only when strictly better in total and no slower for any stream (in a run-ahead check, from the
-        proposals the round in flight leaves: ``_copy_tokens``): a stream without a copy run
+        proposals the round in flight leaves; host-staged, from the proposals at the round's anchor, or full ones
+        where they are not made yet): a stream without a copy run
         sharing the round with one keeps its DFlash pace (each stream's expected tokens per ms at least those of the
         chosen DFlash depth)."""
         from .graphs import MODE_ROUND, depth_mode, lookup_mode
@@ -1744,30 +1745,39 @@ class Decoder(PrefixOwner):
             cost = self.costs[key] + (switch if key[0] != current else 0.0)
             if (value := sum(tokens) / cost) >= best:
                 best, mode, pace = value, key[0], [t / cost for t in tokens]
+        if not any((lookup_mode(rows), bucket) in self.costs for rows in LOOKUP_ROWS):
+            return mode
+        if current is None:
+            # host-staged: the round's anchor (``_launch``); a proposal made at an earlier anchor counts as full, and
+            # ``_launch`` makes it current and decides again when a lookup round wins with it
+            starts = [s.anchor for s in drafting]
+            lengths = [len(s.proposal[1]) if s.proposal[0] == s.anchor else max(LOOKUP_ROWS) for s in drafting]
+        else:
+            # run-ahead check: the proposal is the round in flight's, continued after its expected tokens
+            starts = [s.proposal[0] for s in drafting]
+            lengths = [max(0, round(len(s.proposal[1]) - used)) for s, used in zip(drafting, ahead)]
         for rows in LOOKUP_ROWS:
             key = (lookup_mode(rows), bucket)
-            if key not in self.costs or not all(self._fits(s, rows) for s in drafting):
+            if key not in self.costs or not all(self._fits(s, start, rows) for s, start in zip(drafting, starts)):
                 continue
             cost = self.costs[key] + switch
-            copied = [self._copy_tokens(s, rows, used) / cost for s, used in zip(drafting, ahead)]
+            copied = [self._copy_tokens(s, rows, length) / cost for s, length in zip(drafting, lengths)]
             if sum(copied) > best and all(c >= p for c, p in zip(copied, pace)):
                 best, mode = sum(copied), key[0]
         return mode
 
-    def _fits(self, s, rows) -> bool:
-        """A lookup round of ``rows`` rows from the anchor of the stream's proposal (``_propose``) writes inside its
-        admitted capacity (prompt + count + block positions)."""
-        start = s.proposal[0]
+    def _fits(self, s, start, rows) -> bool:
+        """A lookup round of ``rows`` rows from anchor position ``start`` writes inside the stream's admitted
+        capacity (prompt + count + block positions)."""
         return start is not None and start + rows <= len(s.prompt) + s.count + self.e.block
 
     @staticmethod
-    def _copy_tokens(s, rows, used=0.0) -> float:
-        """A stream's expected tokens from a lookup round of ``rows`` rows: 1 + c + ... + c^L (``_depth``), L its
-        staged proposals. In a run-ahead check the proposal is the round in flight's: the next round's continues it
-        after the ``used`` tokens that round is expected to take, so L counts only the proposals left after them."""
+    def _copy_tokens(s, rows, length) -> float:
+        """A stream's expected tokens from a lookup round of ``rows`` rows with ``length`` proposals:
+        1 + c + ... + c^L, L = min(rows - 1, length) (``_depth``)."""
         kept, missed = s.copied
         c = kept / (kept + missed)
-        return sum(c ** k for k in range(min(rows - 1, max(0, round(len(s.proposal[1]) - used))) + 1))
+        return sum(c ** k for k in range(min(rows - 1, length) + 1))
 
     def _propose(self, s, extra) -> None:
         """The stream's copy proposal at its next round (``s.proposal``: (anchor position, tokens)), unless it holds
@@ -1803,9 +1813,16 @@ class Decoder(PrefixOwner):
         drafting = [s for s in live if s.drafts]
         serial = [s for s in live if not s.drafts]
         groups = []
-        if drafting and next(b for b in buckets(e.streams) if b >= len(drafting)) in self.lookup_buckets:
-            for s in drafting:          # copy proposals where the bucket has lookup rounds (mostly made at collection)
-                self._propose(s, pending.get(id(s), ()))
+        copying = bool(drafting) and next(b for b in buckets(e.streams) if b >= len(drafting)) in self.lookup_buckets
+        if copying:
+            # Copy proposals where the bucket has lookup rounds: those at this round's anchors are made behind the
+            # launch (below) or at a run-ahead collection; one an earlier anchor made counts as full in the choice,
+            # so only a lookup round that wins with them pays for current proposals before the launch.
+            for s in drafting:
+                s.anchor = len(s.prompt) + len(s.out) + len(pending.get(id(s), ())) - 1
+            if any(s.proposal[0] != s.anchor for s in drafting) and looks_up(self._mode(drafting, commit=False)):
+                for s in drafting:
+                    self._propose(s, pending.get(id(s), ()))
         mode = self._mode(drafting) if drafting else None
         if mode is not None and verifies(mode):
             groups.append((mode, drafting))
@@ -1837,6 +1854,9 @@ class Decoder(PrefixOwner):
             self.inflight.append((mode, bucket, group, entries, full, [r[0] for r in drawn], self._landing(out), t0,
                                   (events[i], events[i + 1]), list(e.marks)))
             events[i + 1].record()
+        if copying:                     # behind the launch: the proposals at its anchors (copy acceptance, next choice)
+            for s in drafting:
+                self._propose(s, pending.get(id(s), ()))
 
     @staticmethod
     def _records(group):
@@ -1935,9 +1955,10 @@ class Decoder(PrefixOwner):
                     record[3][g] = (slot, start + len(c), c[-1])
         return ahead
 
-    def _collect(self):
+    def _collect(self, ahead=False):
         """Wait (GIL released) for the batch in flight; decide each live stream's tokens: [(stream, chosen | None)]
-        (None: the request failed alone, its error set)."""
+        (None: the request failed alone, its error set). ``ahead``: its run-ahead successor is launched, so the copy
+        proposals at the successor's anchors are made here (a host-staged next round makes them behind its launch)."""
         from tensorfold.cuda.sampling import sample_rows
         from tensorfold.cuda.tp_rows import greedy_tokens, score_token
 
@@ -2030,8 +2051,9 @@ class Decoder(PrefixOwner):
                     self.draft_counts["lookup_tokens"] += len(chosen)
                 if s.drafts and bucket in self.lookup_buckets:
                     # Copy acceptance, whatever round this was (run-ahead DFlash rounds included): the copy proposal
-                    # at this round's anchor (made when the last round was collected) against the tokens it chose
-                    # (censored where the chain ended first); then the proposal at the next anchor.
+                    # at this round's anchor (made behind its launch, or when the round before it was collected)
+                    # against the tokens it chose (censored where the chain ended first); with a run-ahead
+                    # successor launched, then the proposal at its anchor.
                     if s.proposal[0] == start and s.proposal[1]:
                         proposal, kept = s.proposal[1], 0
                         compared = min(len(proposal), len(chosen))
@@ -2039,7 +2061,8 @@ class Decoder(PrefixOwner):
                             kept += 1
                         held, lost = s.copied
                         s.copied = (ACCEPT_DECAY * held + kept, ACCEPT_DECAY * lost + (kept < compared))
-                    self._propose(s, chosen)
+                    if ahead:
+                        self._propose(s, chosen)
                 if histogram is not None:
                     gained += len(chosen)
                     drafted += 1

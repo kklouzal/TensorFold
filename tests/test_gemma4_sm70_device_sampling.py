@@ -64,7 +64,7 @@ def stream(sid, sampling, *, constraint=None, history=None, probabilities=None, 
     s = SimpleNamespace(sid=sid, sampling=sampling, constraint=constraint, history=history, probabilities=probabilities,
                         forced=forced, out=list(out), prompt=list(range(10)), slot=sid, done=False, count=100,
                         stop_eos=False, drafts=True, counted=lambda n: None, acceptance=E.ACCEPT_PRIOR,
-                        lookup=None, copied=E.LOOKUP_PRIOR, proposal=(None, []), staged=[])
+                        lookup=None, copied=E.LOOKUP_PRIOR, proposal=(None, []), staged=[], anchor=None)
     s.greedy = s.sampling is None or s.sampling.temperature <= 0 or s.forced is not None
     s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
     s.draw = None
