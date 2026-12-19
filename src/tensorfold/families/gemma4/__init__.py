@@ -166,8 +166,6 @@ SM70_OPTIONS = {"context_explicit", "parallel", "draft_rows", "drafter_bits", "e
 
 def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, context, **options):
     """Eight-V100 TP8/ETP4 provider for the AEON CT NVFP4 26B-A4B checkpoint (families/gemma4/sm70)."""
-    if options.get("vision"):
-        raise ValueError("Gemma4 --tp 8 (SM70) does not serve image/video input yet; drop --vision")
     unsupported = sorted(set(options) - SM70_OPTIONS)
     if unsupported:
         raise ValueError("Gemma4 on eight V100s (--tp 8) does not implement: " + ", ".join(unsupported))
@@ -187,7 +185,7 @@ def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, co
     return Gemma4SM70Engine(Path(model_dir), rank=rank, tp=8, master=master, master_port=master_port,
                             context=context, drafter="" if no_drafts else drafter, no_drafts=no_drafts,
                             depth=None if rows is None else rows - 1, streams=options.get("parallel", 1),
-                            kv_format=kv_format,
+                            kv_format=kv_format, vision=bool(options.get("vision")),
                             **{k: options[k] for k in ("context_explicit", "drafter_bits", "eos_token_ids", "graphs",
                                                        "chat_template_file", "chat_template_name",
                                                        "prefix_host_bytes", "prefix_value_halflife",

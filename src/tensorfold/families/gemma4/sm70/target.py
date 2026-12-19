@@ -339,10 +339,11 @@ class Target:
         return t[:n].view(shape)
 
     def _attention(self, q, lay, heads, d, ktab, vtab, ptab, slots, window, out, *, noncausal=False, scale=1.0,
-                   fmt=0):
+                   fmt=0, qhi=None):
         """Per-segment split-key attention. ``slots``: keys a segment's chunks may span (its ring, or the linear
         extent). Splits follow the one-stream rule (160 blocks over a segment's tiles), so a segment's arithmetic
-        does not depend on the other segments of the launch."""
+        does not depend on the other segments of the launch. ``qhi``: device int32 [rows], each row's last visible
+        key position (sliding rings: a visual block's rows see their whole block), or None (causal)."""
         small = lay.small[heads]
         tiles = lay.tiles[heads]
         chunks = -(-slots // (64 if small else CHUNK))    # the native kernel's keys per chunk for this tile count
@@ -351,7 +352,7 @@ class Target:
         pm = self._buf("attn_pm", (splits, tiles * 16))
         pl = self._buf("attn_pl", (splits, tiles * 16))
         self.ext.attn(q, heads, d, ktab, vtab, ptab, lay.seg(heads), tiles, small, slots, window,
-                      1 if noncausal else 0, scale, chunks, splits, po, pm, pl, out, fmt)
+                      1 if noncausal else 0, scale, chunks, splits, po, pm, pl, out, fmt, qhi)
 
     def _reduce(self, part, name, prompt):
         """Cross-rank sum source for a tail kernel: (tensor, world). Decode rows take the rank-ordered FP32 bulk
@@ -417,7 +418,7 @@ class Target:
     # ------------------------------------------------------------------------------------------ forward
     @torch.inference_mode()
     def forward(self, ids: torch.Tensor, lay: Layout, *, prompt: bool, logits: str = "all", taps: bool = False,
-                embeddings: torch.Tensor | None = None):
+                embeddings: torch.Tensor | None = None, visual=None):
         """Rows ``ids`` at the layout's slots/positions (uploaded by the caller). logits: 'all' | 'last' | 'none'
         (this rank's vocab shard, softcapped).
 
@@ -427,13 +428,19 @@ class Target:
         Full-attention decode chunks span the largest slot capacity (later keys are never visited), so one CUDA
         graph per layout shape serves every position. Returns (local_logits [n, shard] or None, taps
         [rows, 6, hidden] FP32 or None), views of target-owned scratch valid until the next forward."""
-        state = self.begin(ids, lay, prompt=prompt, logits=logits, taps=taps, embeddings=embeddings)
+        state = self.begin(ids, lay, prompt=prompt, logits=logits, taps=taps, embeddings=embeddings, visual=visual)
         self.layers(state, len(self.w.layers))
         return self.end(state)
 
     @torch.inference_mode()
-    def begin(self, ids, lay, *, prompt: bool, logits: str = "all", taps: bool = False, embeddings=None) -> dict:
+    def begin(self, ids, lay, *, prompt: bool, logits: str = "all", taps: bool = False, embeddings=None,
+              visual=None) -> dict:
         """Embed the rows: the state ``layers`` advances and ``end`` finishes (``forward`` = all three).
+
+        ``visual`` (prompt forwards only): (rows int64 [n], features FP32 [n, hidden], qhi int32 [rows]) on the
+        device: the soft-token rows take the vision features in place of their (scaled) embeddings, unscaled as in
+        HF Gemma 4, and the sliding layers attend with ``qhi`` (``_attention``; every visual block lies wholly in
+        this forward). Full-attention layers stay causal (HF ``create_masks_for_vision_model``).
 
         A prompt forward may be advanced in several ``layers`` calls with decode forwards (graph replays) between
         them: its residual stream and taps live in prompt-only scratch ("prompt_h", "prompt_taps"), which no decode
@@ -449,12 +456,18 @@ class Target:
             ext.embed(ids.to(torch.int64).contiguous(), rows, self.w.embed, D, self.embed_scale, h)
         else:
             h.copy_(embeddings)
+        qhi = None
+        if visual is not None:
+            if not prompt:
+                raise ValueError("Gemma 4 visual rows take the prompt arithmetic")
+            at, features, qhi = visual
+            h.index_copy_(0, at, features)
         xdt = torch.float16 if prompt else torch.float32
         x = self._buf("x", (rows, D), xdt)
         ext.rms(h, rows, self.w.layers[0].norms["input"], D, c.eps, 1.0, x)
         tap_out = self._buf("prompt_taps" if prompt else "taps", (rows, len(self.tap_layers), D)) if taps else None
         return {"lay": lay, "rows": rows, "prompt": prompt, "logits": logits, "h": h, "x": x, "taps": tap_out,
-                "xdt": xdt, "next": 0}
+                "xdt": xdt, "next": 0, "qhi": qhi}
 
     @torch.inference_mode()
     def layers(self, state: dict, stop: int, marks=None) -> None:
@@ -503,7 +516,8 @@ class Target:
             ext.qkv_prep(proj, rows, 2, d, 1 if layer.sliding else 0, n["q"], n["k"], inv, lay.row_pos, lay.row_slot,
                          q, kt, vt, pt, ring, c.eps, fmt)
             att = self._buf("att", (rows, 2 * d), xdt)
-            self._attention(q, lay, 2, d, kt, vt, pt, slots, window, att, fmt=fmt)
+            self._attention(q, lay, 2, d, kt, vt, pt, slots, window, att, fmt=fmt,
+                            qhi=state["qhi"] if layer.sliding else None)
             if prompt:
                 self._matmul_prompt(att, layer.o, o_red)
             else:

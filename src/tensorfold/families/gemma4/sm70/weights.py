@@ -83,6 +83,7 @@ class RankWeights:
     expert_width: int
     raw_config: dict
     files: tuple = ()     # the checkpoint's safetensors files (the persisted KV image's checkpoint identity)
+    vision: Any = None    # --vision: (this rank's tower tensors, FP16 projector) (vision.load_tower), else None
 
     def nbytes(self):
         total = self.embed.numel() * 2
@@ -101,7 +102,7 @@ def _check_scales(tensor, name):
     return raw
 
 
-def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda") -> RankWeights:
+def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *, vision: bool = False) -> RankWeights:
     import torch
 
     from tensorfold.checkpoint_metadata import read_config, read_json
@@ -121,7 +122,7 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda") ->
         shard = SafeTensors([file], reader=reader.reader)
         reader.where.update(shard.where)
     headers = {name: {"dtype": v[3], "shape": v[4]} for name, v in reader.where.items()}
-    c = validate_headers(raw, headers, vision=False)
+    c = validate_headers(raw, headers, vision=vision)
     if (c.hidden, c.heads, c.kv_heads, c.global_kv_heads, c.head_dim, c.global_head_dim, c.experts, c.top_k,
             c.moe_width) != (2816, 16, 8, 2, 256, 512, 128, 8, 704):
         raise ValueError("Gemma 4 SM70 TP8 layout is prepared for the 26B-A4B geometry")
@@ -203,8 +204,13 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda") ->
                             cpu(p + "router.proj.weight").to(dev).contiguous(), norms))
     embed = cpu(CT_PREFIX + "embed_tokens.weight").to(dev).contiguous()
     norm = cpu(CT_PREFIX + "norm.weight").to(dev).contiguous()
+    tower = None
+    if vision:
+        from ..cuda.vision import processor_geometry
+        from .vision import load_tower
+        tower = load_tower(cpu, raw, processor_geometry(root), rank, world, dev)
     reader.close()
     shard = c.vocab // world
     torch.cuda.synchronize(dev)
     return RankWeights(c, rank, world, embed, embed[rank * shard:(rank + 1) * shard], norm, layers, d_width,
-                       first, count, ew, raw, tuple(files))
+                       first, count, ew, raw, tuple(files), tower)

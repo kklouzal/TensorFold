@@ -859,6 +859,9 @@ class GemmaCudaVision:
     # as Chat; no URL/file-id or audio capability is implied by this declaration.
     responses_video = True
     preserve_video_timestamps = GemmaVisionProcessor.preserve_video_timestamps
+    # True: ``_tower`` receives frames without padding rows (its caller strips them) and attends without a mask, so
+    # SDPA may select a mask-free kernel. This resident tower keeps its masked call for every (padded) frame.
+    unpadded_attention = False
 
     def __init__(self, raw: dict, weights: Mapping[str, Any], projector: Any,
                  frontend: GemmaVisionProcessor | None = None):
@@ -930,39 +933,58 @@ class GemmaCudaVision:
 
     def _features(self, frame: VisionFrame):
         import torch
-        from torch.nn import functional as F
 
-        w, c = self.weights, self.config
         # Copy request arrays: Torch must never borrow immutable NumPy storage.
         pixels = torch.tensor(frame.pixels, dtype=torch.float32, device=self.device)[None]
         positions = torch.tensor(frame.positions, dtype=torch.int64, device=self.device)[None]
+        return self._tower(pixels, positions)
+
+    # Projection and cross-shard sum hooks of ``_tower``. This resident tower applies each checkpoint matrix
+    # whole (F.linear in the weights' dtype) and has no shards; the eight-V100 provider's tensor-parallel tower
+    # (families/gemma4/sm70/vision.py) supplies its own operand precision and its ranks' FP32 sum.
+    def _linear(self, x, weight):
+        from torch.nn import functional as F
+
+        return F.linear(x, weight)
+
+    def _reduce(self, partial):
+        return partial
+
+    def _tower(self, pixels, positions):
+        """Tower + projector of one frame: ``pixels`` [1, patches, 3 * patch**2] FP32 and ``positions``
+        [1, patches, 2] int64 ((-1, -1) padding) on the tower's device. Heads are this tower's own (all of them, or
+        a rank's shard: the q/k/v widths decide); row-parallel o/down partials pass through ``_reduce``."""
+        from torch.nn import functional as F
+
+        w, c = self.weights, self.config
         padding = (positions == -1).all(-1)
         xy = positions.clamp_min(0)
-        hidden = F.linear((2 * (pixels - 0.5)).to(self.dtype), w["patch_embedder.input_proj.weight"])
+        hidden = self._linear((2 * (pixels - 0.5)).to(self.dtype), w["patch_embedder.input_proj.weight"])
         table = w["patch_embedder.position_embedding_table"]
         positional = F.embedding(xy[..., 0], table[0]) + F.embedding(xy[..., 1], table[1])
         hidden = hidden + positional.masked_fill(padding[..., None], 0)
-        mask = (~padding)[:, None, None, :]
-        eps, heads, dim = c["rms_norm_eps"], c["num_attention_heads"], c["head_dim"]
+        mask = None if self.unpadded_attention else (~padding)[:, None, None, :]
+        eps, dim = c["rms_norm_eps"], c["head_dim"]
         for layer in range(c["num_hidden_layers"]):
             b = f"encoder.layers.{layer}."
             normalized = _norm(hidden, w[b + "input_layernorm.weight"], eps)
             projected = []
             for name in ("q", "k", "v"):
-                values = F.linear(normalized, w[b + f"self_attn.{name}_proj.linear.weight"])
-                values = values.reshape(1, -1, heads, dim)
+                values = self._linear(normalized, w[b + f"self_attn.{name}_proj.linear.weight"])
+                values = values.reshape(1, values.shape[1], -1, dim)
                 values = _norm(values, w.get(b + f"self_attn.{name}_norm.weight"), eps)
                 if name != "v":
                     values = _rope(values, positions, self.inverse)
                 projected.append(values.transpose(1, 2))
             attention = F.scaled_dot_product_attention(*projected, attn_mask=mask, dropout_p=0.0, scale=1.0)
-            attention = attention.transpose(1, 2).reshape_as(hidden)
-            attention = F.linear(attention, w[b + "self_attn.o_proj.linear.weight"])
+            rows = attention.shape[2]
+            attention = attention.transpose(1, 2).reshape(1, rows, -1)
+            attention = self._reduce(self._linear(attention, w[b + "self_attn.o_proj.linear.weight"]))
             hidden = hidden + _norm(attention, w[b + "post_attention_layernorm.weight"], eps)
             normalized = _norm(hidden, w[b + "pre_feedforward_layernorm.weight"], eps)
-            gate = F.gelu(F.linear(normalized, w[b + "mlp.gate_proj.linear.weight"]), approximate="tanh")
-            up = F.linear(normalized, w[b + "mlp.up_proj.linear.weight"])
-            mlp = F.linear(gate * up, w[b + "mlp.down_proj.linear.weight"])
+            gate = F.gelu(self._linear(normalized, w[b + "mlp.gate_proj.linear.weight"]), approximate="tanh")
+            up = self._linear(normalized, w[b + "mlp.up_proj.linear.weight"])
+            mlp = self._reduce(self._linear(gate * up, w[b + "mlp.down_proj.linear.weight"]))
             hidden = hidden + _norm(mlp, w[b + "post_feedforward_layernorm.weight"], eps)
         return self.projector(_norm(self._pool(hidden, positions, padding), None, eps))
 

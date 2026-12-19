@@ -42,11 +42,17 @@ from .ops import (
     OP_RESTORE,
     OP_SNAP,
     OP_STOP,
+    OP_TOWER,
+    T_ENCODE,
+    T_FREE,
 )
 from .prefix import PrefixOwner
 from .prefix_host import BLOCK_BYTES, _to_slab
 
 F_LOGITS_LAST, F_APPEND, F_SCORE = 2, 4, 16
+# OP_FORWARD: the chunk holds whole visual blocks; the payload's ids are followed by (tower handle, chunk row) pairs
+# whose features replace those rows (``_forward``), and its rows >= the vocabulary are their prompt-cache ids.
+F_VISION = 32
 STOP_SHIFT = 8                  # OP_FORWARD flags >> STOP_SHIFT: the layer a split prompt forward pauses at (0: all)
 # Most rows one teacher-forced head + score block takes (Decoder scored chunks; near-equal blocks of a chunk): bounds
 # the persistent vocabulary-shard logits scratch (128 KiB per row) and the scoring temporaries to this many rows
@@ -122,7 +128,8 @@ class Gemma4SM70Engine:
                  prefix_pin_ttl: float | None = None, prefix_pin_slots: int | None = None,
                  prefix_pin_fraction: float | None = None,
                  queue_timeout_s: float | None = None, kv_format: str = "fp16",
-                 kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None) -> None:
+                 kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None,
+                 vision: bool = False) -> None:
         import torch
 
         from tensorfold.checkpoint_metadata import read_config
@@ -144,6 +151,17 @@ class Gemma4SM70Engine:
         self.rank, self.world = rank, tp
         self.streams = streams
         self.prompt_rows = PROMPT_ROWS = prompt_rows()     # --prefill-rows (identical environment on every rank)
+        frontend = None
+        if vision:
+            # Image/video input: the CPU processor (rank 0's server frontend; it needs the media stack, so a missing
+            # TorchVision fails here, before any collective) and every visual block within one prompt chunk.
+            from ..cuda.vision import GemmaVisionProcessor, processor_geometry
+            from .vision import longest_block
+            if PROMPT_ROWS < longest_block(processor_geometry(model_dir)):
+                raise ValueError(f"Gemma 4 SM70 --vision needs --prefill-rows of at least "
+                                 f"{longest_block(processor_geometry(model_dir))} (one visual block per prompt chunk)")
+            if rank == 0:
+                frontend = GemmaVisionProcessor.from_directory(model_dir)
         torch.cuda.set_device(0)
         # Growable allocator segments from the first device allocation, as DeepSeek-V4.1 (1fd9a672): with fixed
         # segments small persistent tensors pin split segments whose free remainder the KV budget's free-memory sample
@@ -157,7 +175,7 @@ class Gemma4SM70Engine:
         os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
         # row_reduce/fp32_rows: the bulk mailbox of the decode rows' FP32 all-reduce (Target._reduce)
         self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port, row_reduce=True, fp32_rows=True)
-        self.w = W.load(model_dir, rank)
+        self.w = W.load(model_dir, rank, vision=bool(vision))
         self.snaps = {}                           # prefix snapshot id -> (target rings, drafter rings) on this rank
         # Host prefix tier (prefix_host.py, on by default; --prefix-host-bytes 0 disables): one pinned slab per rank,
         # allocated before the KV budget and the HTTP host pool are measured; host entry id -> its tensors' slab
@@ -213,6 +231,21 @@ class Gemma4SM70Engine:
         self.pad = slots - 1
         self.target = Target(self.w, self.comm, context=self.context_window, slots=slots, kv_format=kv_format,
                              prompt_rows=PROMPT_ROWS)
+        # --vision: this rank's TP8 part of the tower (vision.py: heads/intermediate rows sharded, FP16 operands, FP32
+        # all-reduce through the target's prompt collective), loaded before the KV budget is measured, so the budget
+        # pays for it. Every rank encodes each frame in step (``_tower``) and holds the same features.
+        self.vision = None
+        self.tower_spans = {}                 # tower handle -> one frame's features (every rank) until its chunk
+        self.next_handle = 0                  # rank 0
+        self._pixels = None                   # rank 0: the frame ``_tower`` broadcasts next
+        if vision:
+            from ..cuda.vision import processor_geometry
+            from . import vision as V
+            tensors, projector = self.w.vision
+            self.w.vision = None
+            self.vision = V.TPGemmaVision(raw, tensors, projector, rank=rank, world=tp,
+                                          reduce=self.target.all_reduce, frontend=frontend,
+                                          geometry=processor_geometry(model_dir))
         self.vocab = self.w.config.vocab
         self.head = None
         self.block = 1
@@ -254,6 +287,11 @@ class Gemma4SM70Engine:
         # Every prompt scratch at its admitted maximum and the measured prompt transient (_warm_prompt), then every
         # decode scratch at its largest shape.
         transient = self._warm_prompt()
+        if self.vision is not None:
+            # A frame encodes between prompt forwards; up to two streams' next chunks of features (a foreground and
+            # a background fill) stay resident through a prompt forward (``Decoder._encode``).
+            features = 2 * PROMPT_ROWS * self.vision.hidden_size * 4
+            transient = max(transient, self._warm_tower()) + features
         # Prompt tails of at most DECODE_ROWS rows (a prompt's last chunk, or a resumed prompt's suffix) take the
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
@@ -306,7 +344,6 @@ class Gemma4SM70Engine:
         if kv_persist_dir is not None:
             self._kv_persist = self._open_persist(kv_persist_dir, kv_persist_max_bytes, model_dir, drafter)
         self._closed = False
-        self.vision = None
         self.decoder = self.scheduler = None
         if rank == 0:
             fits = self.budget // self.slot_bytes(self.target.alloc)
@@ -314,6 +351,11 @@ class Gemma4SM70Engine:
                   f"({self.token_bytes} B/token, full-attention KV {kv_format}, + FP16 rings): {fits} streams of "
                   f"{self.context_window} tokens fit at once; longer admissions wait for memory; {self.keep_slots} "
                   "slots keep idle conversations", flush=True)
+            if self.vision is not None:
+                patches, ms = self.tower_ms
+                print(f"[tensorfold] Gemma 4 SM70: vision tower TP{tp}, {self.vision.nbytes() / 2**20:.0f} MiB per "
+                      f"rank (FP16 GEMM operands, FP32 residual/attention/features); {patches}-patch frame "
+                      f"{ms:.1f} ms; transient peak {self.tower_peak >> 20} MiB", flush=True)
             curve = ", ".join(f"{'?SRT'[m]}{b}: {ms:.1f}" for (m, b), ms in sorted(self.costs.items()))
             print(f"[tensorfold] round ms by shape (calibration, position 0): {curve}", flush=True)
             if self.round_rows:
@@ -482,6 +524,85 @@ class Gemma4SM70Engine:
         self.layer_marks = None
         return transient
 
+    def _warm_tower(self) -> int:
+        """Startup, every rank, no control frames: encode the largest frame the processor makes (its image patch
+        bound on a pooling-aligned grid; attention is quadratic in patches, so no frame costs more) twice through the
+        serving operation, and return its transient peak (bytes beyond the memory allocated before it). Rank 0 times
+        the second encode (the first carries first-use costs): ``tower_ms`` = (patches, ms), the Decoder's per-frame
+        cost model (scaled by patches)."""
+        import numpy as np
+        import torch
+
+        from .vision import widest_grid
+        k = self.vision.config["pooling_kernel_size"]
+        width, height = widest_grid(self.vision.geometry)
+        pixels = np.zeros((width * height, 3 * self.vision.config["patch_size"] ** 2), dtype=np.float32)
+        torch.cuda.synchronize()
+        before = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        for warm in range(2):
+            if self.rank == 0:
+                self._pixels = torch.from_numpy(pixels)
+            if warm:
+                start.record()
+            self._tower(T_ENCODE, -1, width, height)
+            if warm:
+                end.record()
+            features = self.tower_spans.pop(-1)
+            torch.cuda.synchronize()
+            if tuple(features.shape) != (width * height // k ** 2, self.vision.hidden_size) or \
+                    not bool(torch.isfinite(features).all()):
+                raise RuntimeError("Gemma 4 vision tower warm-up produced invalid features")
+            del features
+        self.tower_peak = torch.cuda.max_memory_allocated() - before
+        self.tower_ms = (width * height, start.elapsed_time(end))
+        return self.tower_peak
+
+    def _tower(self, kind, handle, width=0, height=0, ids=()):
+        """One vision tower operation (every rank, same order: the tower's all-reduces pair up). T_ENCODE: frame
+        ``handle`` of a ``width`` x ``height`` patch grid; rank 0's FP32 patches (``_pixels``, valid rows in grid
+        order) are broadcast from GPU 0, and every rank keeps the same features in ``tower_spans`` until the prompt
+        chunk holding the frame's block consumes them (``_forward``). T_FREE: drop the handles ``ids`` (a request
+        that left before its chunk)."""
+        import torch
+        if kind == T_ENCODE:
+            if self.vision is None or handle in self.tower_spans:
+                raise RuntimeError(f"Gemma 4 vision encode {handle} is not admissible")
+            shape = (width * height, 3 * self.vision.config["patch_size"] ** 2)
+            if self.rank == 0:
+                pixels, self._pixels = self._pixels, None
+                if pixels is None or tuple(pixels.shape) != shape or pixels.dtype != torch.float32:
+                    raise RuntimeError("Gemma 4 vision encode without its frame's patches")
+                patches = pixels.to(self.target.device, non_blocking=True)
+            else:
+                patches = torch.empty(shape, dtype=torch.float32, device=self.target.device)
+            self.comm.broadcast(patches, 0)
+            self.tower_spans[handle] = self.vision.encode(patches, width, height)
+        elif kind == T_FREE:
+            for h in ids:
+                self.tower_spans.pop(h, None)
+        else:
+            raise RuntimeError(f"unknown Gemma 4 SM70 vision tower operation {kind}")
+
+    # rank 0: tower operations for the Decoder (handles are rank 0's)
+    def tower_encode(self, frame) -> int:
+        import torch
+
+        from .vision import check_frame
+        n, width, height = check_frame(frame, self.vision.rows)
+        handle, self.next_handle = self.next_handle, self.next_handle + 1
+        if handle >= (1 << 31) - 1:                # handles travel in the int32 OP_FORWARD payload
+            raise OverflowError("Gemma 4 vision exhausted tower handles")
+        # a pinned copy (frames stay immutable): ``_tower``'s upload is then stream-ordered without a host wait
+        self._pixels = torch.tensor(frame.pixels[:n], dtype=torch.float32).pin_memory()
+        self.announce(OP_TOWER, T_ENCODE, handle, width, height)
+        return handle
+
+    def tower_free(self, handles) -> None:
+        if handles:
+            self.announce(OP_TOWER, T_FREE, ids=list(handles))
+
     # ---------------------------------------------------------------------------------------------- shared ops
     def _forward(self, slot, start, rows, flags, ids):
         """One stream's prompt chunk at ``start``; returns its gathered last-row logits, scores or None. A prompt
@@ -490,10 +611,13 @@ class Gemma4SM70Engine:
         from .target import DECODE_ROWS, Layout
         if self.part is not None:
             raise RuntimeError("a Gemma 4 prompt forward began while another one is paused")
-        score = None
+        score = visual = None
+        if flags & F_VISION:
+            ids, visual = self._visual(start, rows, ids, rows + (1 if flags & F_SCORE else 0))
         if flags & F_SCORE:                 # payload carries one extra id: the token after the last row
             ids, score = ids[:rows], ids[1:rows + 1]
-        prompt = rows > DECODE_ROWS          # <= 16-row tails keep the decode arithmetic
+        # <= 16-row tails keep the decode arithmetic; visual rows (bidirectional blocks) take the prompt's
+        prompt = rows > DECODE_ROWS or visual is not None
         heads = (2, self.head.heads) if self.head is not None else (2,)
         lay = Layout(self.target.device, rows, 1, heads)
         lay.stage([slot], [start], ids)
@@ -501,10 +625,40 @@ class Gemma4SM70Engine:
         tokens = lay.ids32.long()
         mode = "last" if flags & F_LOGITS_LAST and score is None else "none"     # scored: the head runs in _score
         append = bool(flags & F_APPEND) and self.head is not None
-        state = self.target.begin(tokens, lay, prompt=prompt, logits=mode, taps=append)
+        state = self.target.begin(tokens, lay, prompt=prompt, logits=mode, taps=append, visual=visual)
         self.part = (state, lay, flags, score, append)
         stop = flags >> STOP_SHIFT
         return self._layers(stop if prompt and 0 < stop < self.layer_count else self.layer_count)
+
+    def _visual(self, start, rows, payload, count):
+        """An F_VISION chunk's payload -> (its ``count`` ids with every visual row's prompt-cache id replaced by the
+        image token (the row's embedding is replaced anyway), the target's ``visual`` triple). The (handle, row)
+        pairs after the ids name whole frames: their features (taken from ``tower_spans``) fill rows [row, row +
+        soft tokens), whose sliding attention sees up to the block's last row (qhi); exactly the rows whose ids are
+        >= the vocabulary must be covered."""
+        import torch
+        ids, pairs = payload[:count], payload[count:]
+        if not pairs or len(pairs) % 2:
+            raise RuntimeError("a Gemma 4 visual chunk without whole (handle, row) pairs")
+        top = list(range(start, start + rows))
+        parts, covered = [], []
+        for k in range(0, len(pairs), 2):
+            features = self.tower_spans.pop(pairs[k])
+            row, n = pairs[k + 1], features.shape[0]
+            if not 0 <= row <= rows - n or (covered and row < covered[-1]):
+                raise RuntimeError("a Gemma 4 visual block lies outside its chunk")
+            covered.extend(range(row, row + n))
+            top[row:row + n] = [start + row + n - 1] * n
+            parts.append(features)
+        marked = [r for r in range(rows) if ids[r] >= self.vocab]
+        if covered != marked:
+            raise RuntimeError("Gemma 4 visual rows differ from the chunk's media cache ids")
+        token = self.vision.image_token
+        ids = [token if v >= self.vocab else v for v in ids]
+        device = self.target.device
+        at = torch.tensor(covered, dtype=torch.int64).to(device, non_blocking=True)
+        qhi = torch.tensor(top, dtype=torch.int32).to(device, non_blocking=True)
+        return ids, (at, torch.cat(parts) if len(parts) > 1 else parts[0], qhi)
 
     def _layers(self, stop):
         """Advance the paused prompt forward to layer ``stop``; at the last layer finish it (``_forward``'s result)."""
@@ -696,6 +850,8 @@ class Gemma4SM70Engine:
             return self._forward(a, b, c, d, ids)
         if op == OP_LAYERS:
             return self._layers(a)
+        if op == OP_TOWER:
+            return self._tower(a, b, c, d, ids)
         if op == OP_BATCH:                    # ids: entries (3 each), d full-row segments, device draw records
             n = 3 * c
             entries = [tuple(ids[i:i + 3]) for i in range(0, n, 3)]
@@ -740,7 +896,11 @@ class Gemma4SM70Engine:
         if self.rank != 0:
             raise RuntimeError("only rank 0 generates")
         if vision is not None:
-            raise ValueError("Gemma 4 SM70 does not serve image/video input yet")
+            from ..cuda.vision import PreparedGemmaVision
+            if self.vision is None:
+                raise ValueError("image/video input requires the server started with --vision")
+            if type(vision) is not PreparedGemmaVision or tuple(prompt[:len(vision.token_ids)]) != vision.token_ids:
+                raise ValueError("Gemma 4 image/video prompts must start with the vision frontend's prepared prompt")
         values = vocabulary_ids(prompt, self.vocab, prompt_ids)
         if values is None:
             raise ValueError("Gemma 4 needs a nonempty list of in-vocabulary prompt token IDs")
@@ -759,7 +919,7 @@ class Gemma4SM70Engine:
         # far) resumes the kept prefix and drafts as any request, but keeps no prompt point of its own (``publish``).
         # The Stream holds the prompt as one tuple (submit copies a list), which no garbage collection walks.
         prompt = prompt if type(prompt) is tuple else tuple(prompt)
-        return self.scheduler.submit(prompt, max_tokens, sampling, draft, on_tokens, stop_eos=stop_eos,
+        return self.scheduler.submit(prompt, max_tokens, sampling, draft, on_tokens, stop_eos=stop_eos, vision=vision,
                                      constraint=constraint, probabilities=probabilities, progress=progress,
                                      prompt_values=values, publish=bool(cache_prompt), **options)
 
@@ -1045,7 +1205,11 @@ class Decoder(PrefixOwner):
         self._check()
         e = self.e
         if s.vision is not None:
-            raise ValueError("Gemma 4 SM70 does not serve image/video input yet")
+            if hasattr(s.probabilities, "add_prompt"):
+                raise ValueError("Gemma 4 SM70 scores text prompts only")
+            if getattr(s, "token_ids", None) is None:      # prepare_prompt keys it on the submitting thread
+                self._media_key(s)
+            s.encoded = {}                  # frame index -> tower handle, until the chunk holding its block runs
         if len(s.prompt) + s.count > e.context_window:
             raise ValueError(f"prompt and reply exceed the {e.context_window}-token admitted context")
         capacity = self._cap(len(s.prompt) + s.count + e.block)
@@ -1053,9 +1217,10 @@ class Decoder(PrefixOwner):
         if need > e.budget:
             raise ValueError(f"a {len(s.prompt)}-token prompt with {s.count} reply tokens needs {need >> 20} MiB of "
                              f"KV per GPU; {e.budget >> 20} MiB is available")
-        # Prompt reuse: drafting-eligible requests without media; a teacher-forcing sink only when it asks to borrow
-        # (it scores the rows it computes). Sampling does not change prompt state (positive temperature reuses).
-        reuse = bool(s.draft)                   # media was refused above
+        # Prompt reuse: drafting-eligible requests, media included (their blocks' content-derived ids key the cache:
+        # ``_media_key``); a teacher-forcing sink only when it asks to borrow (it scores the rows it computes).
+        # Sampling does not change prompt state (positive temperature reuses).
+        reuse = bool(s.draft)
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
             reuse = False
         try:
@@ -1067,7 +1232,8 @@ class Decoder(PrefixOwner):
             self.broken = error
             raise
         s.sid, self.next_id = self.next_id, self.next_id + 1
-        s.history = History(s.penalties, s.prompt) if s.penalties is not None and s.penalties.active else None
+        s.history = (History(s.penalties, s.prompt if s.vision is None else s.token_ids)
+                     if s.penalties is not None and s.penalties.active else None)
         s.forced = getattr(s.probabilities, "forced", None)
         s.greedy = s.sampling is None or s.sampling.temperature <= 0 or s.forced is not None
         # Sampled requests draft too: every verify row is sampled from the target with the request's position-keyed
@@ -1093,6 +1259,7 @@ class Decoder(PrefixOwner):
                 self.finishing = None              # its last chunk ran on every rank; its result is not read
             if s in self.filling:
                 out.append(s)
+                self._release_tower(s)
         # Fallible cohort operations precede retirement. On failure drop() still finds every cancelled request.
         for s in out:
             self.filling.remove(s)
@@ -1200,6 +1367,22 @@ class Decoder(PrefixOwner):
         # else the server is doing): a resume between two (an exact end, a reply-start boundary or a reply end) first
         # computes up to the next, so the chunks after it and their kept boundaries are a cold prefill's.
         stop = min(n, (start // e.prompt_rows + 1) * e.prompt_rows)
+        pairs = []
+        if s.vision is not None and s.head is None:
+            # Every visual block lies wholly in one chunk (bidirectional sliding attention inside it): the boundary
+            # moves before a block it would cut, or past it when the chunk starts on it; a function of the prompt
+            # and ``start`` only, so cold and resumed prefills cut the same chunks. The chunk's frames are encoded
+            # first, in groups between decode rounds.
+            from .vision import chunk_end
+            stop = chunk_end(start, stop, s.vision.blocks)
+            t0 = time.perf_counter()
+            ready = self._encode(s, start, stop)
+            s.prefill_s += time.perf_counter() - t0
+            if not ready:
+                return []
+            for i, (begin, end) in enumerate(s.vision.blocks):
+                if start <= begin < stop:
+                    pairs += [s.encoded.pop(i), begin - start]
         last = stop == n
         # Every prompt row feeds the drafter (a kept point serves later drafting requests too).
         flags = (F_LOGITS_LAST if last else 0) | (F_APPEND if e.head is not None else 0)
@@ -1221,12 +1404,92 @@ class Decoder(PrefixOwner):
             after = prompt[stop] if not last else (s.forced[0] if s.forced is not None else 0)
             out = e.announce(OP_FORWARD, s.slot, start, stop - start, flags | F_SCORE, [*prompt[start:stop], after])
         else:                                      # a list, as the followers' (the prompt is a tuple)
-            out = e.announce(OP_FORWARD, s.slot, start, stop - start, flags, list(prompt[start:stop]))
+            out = e.announce(OP_FORWARD, s.slot, start, stop - start, flags | (F_VISION if pairs else 0),
+                             [*prompt[start:stop], *pairs])
         s.prefill_s += time.perf_counter() - t0
         if plan[0] < e.layer_count:
             self.split = (s, (start, stop, last, sink, True), plan[1:])
             return []
         return self._launched(s, (start, stop, last, sink, True), out)
+
+    def _encode(self, s, start: int, stop: int) -> bool:
+        """Encode the frames of the visual blocks in prompt chunk [start, stop) of ``s`` (every rank its tower part:
+        ``tower_encode``) that are not encoded yet. While streams decode, one group of frames a round whose predicted
+        cost (the warm frame's ms scaled by patches) stays within the decode gap less a round, as prompt layer groups
+        are cut, and the chunk waits for the next round; a frame is never split. Returns whether the chunk may run.
+        Features stay only from their encode to their chunk (``s.encoded``), so a stream holds at most one chunk's."""
+        from .vision import frame_grid
+        e = self.e
+        todo = [i for i, (begin, _end) in enumerate(s.vision.blocks) if start <= begin < stop and i not in s.encoded]
+        if not todo:
+            return True
+        patches, ms = e.tower_ms
+        target = group_target(self.GAP_MS, self.round_ms) if self.streams else float("inf")
+        spent = 0.0
+        for i in todo:
+            frame = s.vision.frames[i]
+            cost = ms * frame_grid(frame)[0] / patches
+            if spent and spent + cost > target:
+                return False
+            s.encoded[i] = e.tower_encode(frame)
+            spent += cost
+        return not self.streams
+
+    def _release_tower(self, s) -> None:
+        """Drop the features an unfinished media request still holds (every rank)."""
+        handles = list(getattr(s, "encoded", {}).values())
+        if handles:
+            s.encoded = {}
+            self.e.tower_free(handles)
+
+    def prepare_prompt(self, s, values=None):
+        """``PrefixOwner.prepare_prompt``; a media prompt is first re-keyed (``_media_key``), then hashed, its message
+        points and reply-start boundary found from its own tokens (the markers are text, outside visual blocks)."""
+        if s.vision is None:
+            return super().prepare_prompt(s, values)
+        import numpy as np
+
+        from tensorfold.families.qwen4_exp.cuda.prefix_index import PromptHash
+        self._media_key(s)
+        s.prompt_hash = PromptHash(s.prompt, np.asarray(s.prompt, dtype=np.int64))
+        tokens = np.asarray(s.token_ids, dtype=np.int64)
+        s.message_points = self.points(tokens) if self.points is not None else []
+        s.header_point = self.rerendered(tokens) if self.rerendered is not None else None
+        return None
+
+    def _media_key(self, s) -> None:
+        """A media request's prompt as the prefix cache keys it and the prompt forwards carry it: every visual block's
+        positions hold its frame's content-derived ids >= the vocabulary (``vision.prefix_ids``), so a kept point
+        covers its media's pixels, not just their placeholder count. ``s.token_ids``: the prompt's own token ids
+        (penalties history). Validates the prepared media against the prompt and the tower's bounds."""
+        from ..cuda.vision import media_blocks
+        from .vision import check_frame, prefix_ids
+        e, prepared = self.e, s.vision
+        if e.vision is None:
+            raise ValueError("image/video input requires the server started with --vision")
+        tokens = tuple(s.prompt)
+        n = len(prepared.token_ids)
+        if tokens[:n] != prepared.token_ids or media_blocks(
+                tokens, e.vision.image_token, e.vision.video_token,
+                [(f.kind, f.soft_tokens) for f in prepared.frames]) != prepared.blocks:
+            raise ValueError("Gemma 4 prepared media does not belong to this prompt")
+        # HF Gemma 4 makes one bidirectional group of adjacent visual tokens; the processor always separates frames
+        # by text (begin/end-of-image markers), which the per-block masks here rely on
+        if any(a[1] == b[0] for a, b in zip(prepared.blocks, prepared.blocks[1:])):
+            raise ValueError("Gemma 4 visual blocks must be separated by text")
+        for frame in prepared.frames:
+            check_frame(frame, e.vision.rows)
+        s.token_ids = tokens
+        s.prompt = prefix_ids(prepared, e.vocab) + tokens[n:]
+
+    def _stops(self, s) -> list[int]:
+        """``PrefixOwner._stops``; for a media prompt a boundary inside a visual block moves to the block's start
+        (no state is kept inside a block; the chunk before the block ends there: ``_fill``)."""
+        stops = super()._stops(s)
+        if s.vision is None:
+            return stops
+        from .vision import block_start
+        return sorted({b for b in (block_start(p, s.vision.blocks) for p in stops) if b > s.cached})
 
     def _launched(self, s, chunk, out) -> list:
         """Chunk ``chunk`` of ``s`` was launched to its end: its marks queue for ``_absorb``; a last chunk's result
