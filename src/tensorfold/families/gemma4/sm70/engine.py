@@ -119,7 +119,7 @@ MIN_DEPTH_ROWS = 3                  # the shallowest adaptive depth: buckets of 
 # most recent earlier occurrence in the prompt and reply). A stream's copy acceptance is learned from every round
 # it takes (decayed counts like ``acceptance``, from LOOKUP_PRIOR): its launch-time proposal against the tokens the
 # round chose, so a copy run is found while DFlash rounds decode it.
-LOOKUP_ROWS = (8, 16)
+LOOKUP_ROWS = (8,)
 LOOKUP_MATCH = 5
 LOOKUP_PRIOR = (1.0, 1.0)
 
