@@ -7,7 +7,7 @@ copy proposals the host staged (prompt lookup), verified like a round's with eve
 Round: the drafter proposes n - 1 rows per stream (n: the bucket's verify rows, engine ``round_rows``, at most
 block, or fewer in a shallower round: ``verify_rows``; greedy, all-gathered argmax), the target verifies
 [anchor, proposals] and the drafter appends every verified row's taps (positions a later block rewrites before
-reading them). Both leave no pending state, so a stream may switch modes between rounds. Outputs: per verify
+reading them). None leaves pending state, so a stream may switch modes between rounds. Outputs: per verify
 row the all-gathered shard maxima (value, global index, NaN/+inf flag) [world, rows, 3]; the proposals; and
 the local logit shard for requests that need complete rows (gathered after the replay).
 

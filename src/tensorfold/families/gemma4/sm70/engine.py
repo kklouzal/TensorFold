@@ -1198,14 +1198,14 @@ class Decoder(PrefixOwner):
         self.tokens_per_round = {n: float(n) for n in range(2, max(engine.round_rows.values(), default=1) + 1)}
         self.serial_rounds = 0
         self.costs = dict(engine.costs)                 # measured ms per (mode, bucket), EMA
-        # buckets of several DFlash depths: their (mode, bucket) keys (``_collect`` scales them together)
-        from .graphs import drafts
+        # buckets of several verifying rounds (DFlash depths, lookup rounds): their (mode, bucket) keys (``_collect``
+        # scales them together)
+        from .graphs import looks_up, verifies
         depth_keys = {}
         for mode, bucket in self.costs:
-            if drafts(mode):
+            if verifies(mode):
                 depth_keys.setdefault(bucket, []).append((mode, bucket))
         self.depth_keys = {b: keys for b, keys in depth_keys.items() if len(keys) > 1}
-        from .graphs import looks_up
         self.lookup_buckets = frozenset(bucket for mode, bucket in self.costs if looks_up(mode))   # lookup rounds
         self.trace = {}
         engine.marks = [0.0, 0.0, 0.0]
@@ -1711,8 +1711,8 @@ class Decoder(PrefixOwner):
         """MODE_ROUND, or a shallower round MODE_DEPTH + r where the bucket has them, whichever expects the most
         tokens per measured ms (the deeper on a tie): each stream's tokens a round of n verify rows are
         1 + a + ... + a^(n-1) with a its drafts' acceptance (``_accepted_rate``), and the shapes' costs are the
-        round costs (``costs``: calibrated at startup, the bucket's depths scaled together by its GPU-timed rounds,
-        ``_collect``). With ``current`` (a run-ahead check: the batch in flight would continue at that depth) every
+        round costs (``costs``: calibrated at startup, the bucket's depths and lookup rounds scaled together by its
+        GPU-timed rounds, ``_collect``). With ``current`` (a run-ahead check: the batch in flight would continue at that depth) every
         other depth also pays the host decision a run-ahead hides (``decide_ms``): switching depth ends the
         run-ahead. A lookup round of r rows (where the bucket has them and every stream's rows fit its capacity)
         expects 1 + c + ... + c^L tokens a stream, c its copy acceptance and L its staged proposals (at most r - 1),
@@ -1760,7 +1760,9 @@ class Decoder(PrefixOwner):
         if s.proposal[0] == anchor:
             return
         if s.lookup is None:
-            s.lookup = CopyLookup(s.prompt, LOOKUP_MATCH)
+            # a media prompt's own tokens (``_media_key``): its visual blocks' cache ids >= the vocabulary are no
+            # embeddable proposals; the placeholder token is, and has the same length
+            s.lookup = CopyLookup(s.prompt if s.vision is None else s.token_ids, LOOKUP_MATCH)
         known = s.lookup.n - len(s.prompt)
         if known < len(s.out):
             s.lookup.extend(s.out[known:])
@@ -1932,10 +1934,10 @@ class Decoder(PrefixOwner):
             key = (mode, bucket)
             measured = self.costs[key]
             self.costs[key] = 0.9 * measured + 0.1 * started.elapsed_time(done)
-            if drafts(mode):
-                # The bucket's other DFlash depths, not timed while not taken, scale with this one, so a stale
-                # (cheaper) depth is not chosen as the context grows. The depths' cost ratios therefore stay those of
-                # the startup calibration (position 0); timed rounds move only their common scale.
+            if verifies(mode):
+                # The bucket's other DFlash depths and lookup rounds, not timed while not taken, scale with this one,
+                # so a stale (cheaper) shape is not chosen as the context grows. Their cost ratios therefore stay those
+                # of the startup calibration (position 0); timed rounds move only their common scale.
                 for other in self.depth_keys.get(bucket, ()):
                     if other != key:
                         self.costs[other] *= self.costs[key] / measured
@@ -2002,7 +2004,7 @@ class Decoder(PrefixOwner):
                     s.error, s.done, s.finished = error, True, time.perf_counter()
                     decided.append((s, None))
                     continue
-                s.counted(n)
+                s.counted(1 + len(s.staged) if looks_up(mode) else n)     # a lookup round's padding is no draft
                 if looks_up(mode):
                     self.draft_counts["lookup_tokens"] += len(chosen)
                 if s.drafts and bucket in self.lookup_buckets:

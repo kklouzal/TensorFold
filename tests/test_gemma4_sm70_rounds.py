@@ -1036,8 +1036,7 @@ def test_lookup_rounds_verify_copy_proposals_and_keep_the_serial_reply(monkeypat
     monkeypatch.setattr(module, "target", lambda pos, token: (token * 7 + 3) % 61)   # no position: a cycle
     d = decoder(monkeypatch)
     for rows in E.LOOKUP_ROWS:
-        if rows <= 16:
-            d.costs[(lookup_mode(rows), 1)] = 12.0
+        d.costs[(lookup_mode(rows), 1)] = 12.0
     d.lookup_buckets = frozenset({1})
     cycle = [5]
     for _ in range(60):
@@ -1058,3 +1057,15 @@ def test_lookup_rounds_verify_copy_proposals_and_keep_the_serial_reply(monkeypat
     assert s.out == serial(s)
     on_chain(d, [s])
     assert all(len(entry) == 3 for _, _, entries in d.e.ran for entry in entries)
+
+
+def test_copy_proposals_of_a_media_prompt_hold_only_its_own_tokens():
+    """A media prompt's visual block carries cache ids >= the vocabulary (``_media_key``), which no decode row can
+    embed: a reply repeating the text before the block is proposed the block's placeholder tokens instead."""
+    vocab, image = 100, 7
+    own = [1, 2, 3, 4, 5, image, image, image, 9]
+    s = SimpleNamespace(prompt=own[:5] + [vocab + 11, vocab + 12, vocab + 13] + own[8:], token_ids=tuple(own),
+                        vision=object(), out=[1, 2, 3, 4], lookup=None, proposal=(None, []))
+    d = object.__new__(E.Decoder)
+    d._propose(s, [5])
+    assert s.proposal == (len(own) + 4, [image, image, image, 9, 1, 2, 3, 4, 5])
