@@ -85,13 +85,13 @@ Gemma 4's recommended chat template for both lanes is
 where Google's renderer wrote empty types, and prompts re-render replies as the model wrote them, so agent steps and,
 with thinking off, new user turns extend the previous prompt
 ([what it changes](docs/gemma4-cuda-validation.md#chat-template-tensorfold-20261218)). CPU-tested; live-checked on
-8x V100 with greedy agent scenarios; serving on the V100 production server since 2026-12-18 (now `af4d1e10`); not yet run on GB10.
+8x V100 with greedy agent scenarios; serving on the V100 production server since 2026-12-18 (now `fab3d03f`); not yet run on GB10.
 `--thinking-loop-guard` (off by default; a request's `thinking_loop_guard` overrides it) closes a CUDA chat reply's
 thought once its text repeats itself, as a thinking budget closes it, so a model looping in its reasoning (Gemma 4
 26B-A4B can loop for 100K tokens or more) goes on to its answer; the reply reports the close in
 `tensorfold.thinking_loop`, and `/stats` and `/metrics` count closes by rule
 ([thinking loop guard](docs/api.md#thinking-loop-guard)). Thresholds calibrated offline on recorded Gemma 4 roleplay
-thoughts only (CPU-tested; enabled on the V100 production server since 2026-12-19 (`af4d1e10`) for live trial, no loop
+thoughts only (CPU-tested; enabled on the V100 production server since 2026-12-19 (now `fab3d03f`) for live trial, no loop
 close observed or verified on GPU yet; coding/maths calibration pending).
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
@@ -106,8 +106,10 @@ in 1.6 s). Flash Next's first V100 restart discarded every image (a per-startup 
 restart and timings are not validated yet.
 Gemma 4 26B-A4B on eight V100s accepts images and videos with `--vision` (tower split over the eight ranks with
 FP16-operand, FP32-accumulated projections, about 146 MiB per rank; image KV keyed by pixel digests in the prefix
-cache, host tier and `--kv-persist-dir`; text-only identities unchanged). CPU-tested only: no V100 run yet (KV budget,
-encode time, replies and decode stall pending), and the serving image needs the torchvision/PyAV media layer
+cache, host tier and `--kv-persist-dir`; text-only identities unchanged). CPU-tested and live-checked on the
+V100 production server since 2026-12-19 (`fab3d03f`): KV budget 20.42 GiB/rank, still 14 streams of 262,144 tokens;
+a 2,520-patch frame encodes in 71.4 ms; synthetic chart, shape and text images are answered as the FP32 CPU reference
+answers them. Decode stall under image prefill, video and image-prefix restarts are not yet measured. The serving image needs the torchvision/PyAV media layer
 ([recipe](docs/recipes/gemma-4.md#eight-v100s-tp8etp4), [details](docs/gemma4-sm70-concurrency.md)).
 Gemma 4 on eight V100s reports DeepSeek-V4.1's capacity and timing readings: per-reply `usage.kv`, the KV pool in
 tokens with `memory_waits` and the lowest free GPU memory after a prompt chunk in `/stats`, the time-to-first-token

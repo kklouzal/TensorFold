@@ -257,7 +257,7 @@ tok/s change): C1 4K -2.5/-4.6%, 16K -5.6/-3.2%, 64K -16.1/-9.4%; C4 4K -3.0/-0.
 [-0.0063, +0.0145]; decode d -0.0015, CI95 [-0.0092, +0.0053] (no measured loss beyond noise; the format is an
 accepted lossy contract). Prefix reuse under Q8 replies identically to a cold Q8 prefill (188 exact repeats).
 
-## Image and video input (`--vision`, 2026-12-19, CPU-tested; no V100 run yet)
+## Image and video input (`--vision`, 2026-12-19, CPU-tested; live on the V100 production server)
 
 Source: `families/gemma4/sm70/vision.py` (tower, identity, chunk rules), `engine.py` (`OP_TOWER`, `F_VISION`,
 `Decoder._encode`), `target.py` (`visual` rows), `gemma4.cu` (`attn_split` `BLK`).
