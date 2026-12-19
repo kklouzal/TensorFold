@@ -101,7 +101,8 @@ C8 16K newcomer TTFT 3.68 s both, gap p99 131.7 -> 130.5 ms; replies identical. 
 against 3 everywhere, 16K C8-C32 decode +4-8%, C1 -10%; 4 rows lost from C8 up. Requests with penalties take one
 row per round. A grammar request (since 2026-12-19) drafts: the grammar keeps the proposals some path can take
 (`Constraint.window`) and each kept row is sampled under its path's mask (`Decoder._verify_rows`, as DeepSeek
-V4.1's `decide_sampled`). Plain serial batches of up to 16 rows
+V4.1's `decide_sampled`); measured (D1, 2026-12-19, C1 sampled): strict-tool code request +51-57% decode, other
+requests unchanged, replies identical. Plain serial batches of up to 16 rows
 gather complete vocabulary rows inside their CUDA graph, as the C1 engine did. Other batches exchange
 per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for the requests that need them
 (grammar, penalty and scored requests, `top_k` above 128). Other sampled requests draw on the device after the round
