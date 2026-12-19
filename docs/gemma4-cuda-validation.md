@@ -400,6 +400,16 @@ entries restored). The deployment smoke test (greedy short/thinking/tool/long-co
 sampled reply, concurrent requests) gave the same replies as on `aa78474d`, apart from the random tool-call ids;
 `/stats` gained `thinking_loop_guard` (enabled, no closes). The guard's close has not yet been observed on GPU.
 
+Redeployed 2026-12-19 07:08Z (python-0.6 `fab3d03f`, image `tensorfold-v100:deepseek-w4-exp-prod-fab3d03f-vision`:
+the application wheel on `tensorfold-v100:deepseek-w4-b6c3cbac-media`; the `af4d1e10` flags plus `--vision`; 32
+persisted prefix entries restored). KV budget 20.42 GiB/rank (14 streams of 262,144 tokens, as before); vision tower
+146 MiB/rank, 2,520-patch frame 71.4 ms, transient peak 104 MiB. The text smoke test gave the same replies as on
+`af4d1e10` apart from the random tool-call ids. Image smoke (synthetic, thinking on, sampled): bar chart "Thursday has
+the tallest bar, and its value is 9.", both shape images listed correctly, the text image read as "TENSORFOLD
+202 / seven blue apples", which the FP32 CPU reference also answers (the last digit is dropped by the model, not
+the port). The first deploy of `5581964d` refused `--vision` at startup (`vision_urls`/`vision_offload` option
+keys, fixed in #98) and rolled back automatically.
+
 ## Integration candidate, 2026-10-19
 
 The current source combines persistent Gemma KV, sliding/global attention and prompt/glue changes, shared device-planned native A4 experts, shared FP8 proposal requantization, and target-forward CUDA graphs. Text decode and verification replay on the lane's persistent state; prefill and visual-block forwards stay eager. Startup captures each width's smallest attention grid only. A larger grid captures on its first request, so first-use capture time remains part of that request's latency. Graph outputs and the private pool remain live with the engine and are included in admission.

@@ -126,7 +126,7 @@ arguments after `--`; it reaches every rank's `serve`, and rank 0's server appli
 a thinking budget would; it is off by default, a request's `thinking_loop_guard` overrides it, and a reply it cut
 reports `tensorfold.thinking_loop` ([API](../api.md#thinking-loop-guard)). Its thresholds were calibrated offline
 on recorded roleplay thoughts of this model (no ordinary thought cut, every recorded loop caught); coding and
-mathematics thoughts are not calibrated. The V100 production server runs it since 2026-12-19 (`af4d1e10`, live trial;
+mathematics thoughts are not calibrated. The V100 production server runs it since 2026-12-19 (now `fab3d03f`, live trial;
 no close verified yet); GB10 has not run it.
 
 `TF_SMALL_GATHER_BYTES=262144` selects the NVLink small all-gather for the per-layer FP32 partial exchanges
@@ -255,9 +255,10 @@ FP16. Q8 measured no NLL loss beyond noise and is 0-16% slower than FP16 (most a
 `--vision` accepts images and videos (`image_url`/`video_url` data URLs; `--vision-urls` is refused, as on the
 single-GPU lane) with the Gemma processor's standard preprocessing: an image is at most 280 soft tokens (2,520
 16-pixel patches), a video frame 70, a request at most 4 images across its history unless `--vision-max-images` /
-`--vision-image-tokens` raise it, and 2 videos. The serving image needs torchvision (and PyAV for video); the
-production image `af4d1e10` has neither, so build the media layer of
-[`deploy/v100/Dockerfile.media`](../../deploy/v100/Dockerfile.media) first. Startup refuses `--vision` with
+`--vision-image-tokens` raise it, and 2 videos. The serving image needs torchvision (and PyAV for video): build the
+media layer of [`deploy/v100/Dockerfile.media`](../../deploy/v100/Dockerfile.media) on the source SDK first (the production image
+`fab3d03f` is the application wheel on `b6c3cbac` plus that layer, built from the current producer files: media
+build receipts from older producer files are refused). Startup refuses `--vision` with
 `--prefill-rows` below 280 (an image block is attended in one prompt chunk).
 
 ```sh
@@ -282,8 +283,11 @@ or an identical request resumes past the image, a different image never reuses i
 their identities (persisted KV of a text-only deployment still restores). DFlash drafts after a media prompt as
 after text. Prompt-scoring (`echo` with log-probabilities of the prompt) is refused for media prompts. Status: the
 tower, masks, identity and scheduling are CPU-tested (TP tower equal to the resident tower; sliding rule equal to
-HF's masks; kernel SASS of the existing attention variants unchanged); no V100 run yet (KV budget, encode time,
-reply quality and decode stall pending).
+HF's masks; kernel SASS of the existing attention variants unchanged) and live-checked on the V100 production
+server since 2026-12-19 (`fab3d03f`): KV budget 20.42 GiB/rank, still 14 streams of 262,144 tokens; a 2,520-patch
+frame encodes in 71.4 ms; synthetic chart, shape and text images are answered as the FP32 CPU reference answers
+them. Decode stall under image prefill, video, cancel mid-encode and an image-prefix `--kv-persist-dir` restart are
+not yet measured.
 
 Refused on this provider:
 `--parallel` above 32, `--kv-key-dtype`/`--kv-value-dtype`, and the GB10-only options
