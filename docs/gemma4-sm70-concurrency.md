@@ -112,6 +112,28 @@ against f9611a98, sampled defaults, 512 tokens): C1 (6 cases x 2 seeds, two sess
 (0.999-1.004), 16K 0.997 (0.980-1.014); KV 20.41 -> 20.37 GiB per rank, startup unchanged (47-48 s). Without the
 scaled costs and the hysteresis the matrix C1 4K cell regressed 1.8%. Per-position acceptance at static 8 rows (C1)
 is flat or rising with depth (code about 0.83 at every position).
+Lookup rounds (prompt lookup, since 2026-12-19): buckets whose rounds fit one 16-row tile (1 request: 8 or 16 rows, 2
+requests: 8) also hold lookup shapes (`MODE_LOOKUP + r`, `LOOKUP_ROWS`): each request's anchor and r - 1 host-staged
+copy proposals (`lookup.CopyLookup`: the tokens after the most recent earlier occurrence of its last 5 tokens in its
+prompt and reply; media prompts use their token ids), verified like a DFlash round (device draws, grammar rows, the
+drafter taps appended) with no drafter proposals. A request's copy acceptance c (decayed kept/rejected counts, prior 1:1)
+is learned at every collected round, DFlash and run-ahead ones included, from the proposal at that round's anchor; a
+lookup round expects 1 + c + ... + c^L tokens a request (L its staged proposals) and `Decoder._depth` takes it only when
+it beats every DFlash depth in total and leaves every request of the round at least its DFlash pace (a copy request
+beside a story one otherwise doubled its own speed and slowed the pair 2-5%). Lookup costs scale with the bucket's timed
+DFlash rounds. A run-ahead never continues a lookup round, and a run-ahead check counts only the proposals the round in
+flight leaves after its expected tokens. A 16-row segment attends in two 8-row parts of one tile each (`Layout`
+`split`): the unsplit tiling (256-key chunks) differed from serial scores by up to 1e-3 and changed a screened reply,
+while a single-GPU check of the native kernel (D512 linear and D256 ring caches) gives the split rows bitwise equal to
+16 serial rows. D4 (8x V100 TP8 at 200 W, `--parallel 32`, prod flags, image of 0601fcae against 5e93500d, A B B A,
+sampled defaults, 512 tokens): C1 over 8 cases x 2 seeds (the 6 above, a class rename that outputs a 9,000-character
+module, a review quoting it) geomean 1.106/1.107, the rename 428 -> 982 tok/s (x2.29), the other 7 cases 0.984-1.011;
+C2 1.002; two concurrent renames 635 -> 1050 tok/s, a rename beside a story 1.00 (before the pace rule 0.976-0.982);
+greedy matrix C1 and C8 at 4K/16K no established change; all replies identical. 16 rows against 8 only: the rename
+x2.24 against x1.75. The final 097e9d69 measured C1 geomean 1.105/1.109 against three prod sessions (the rename x2.27/
+x2.32), greedy matrix C1 4K 0.998 and 16K 1.010, and the strict tool case 0.988/0.977 (six traced seeds 0.994: about
+25 us more host decision a round, exposed where no run-ahead hides it); KV 20.37 -> 20.35 GiB per rank, startup
+unchanged (46-48 s).
 G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table against 3 rows at every width, 10-cell
 greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
 (1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;
@@ -150,7 +172,9 @@ Readings (since 2026-12-09, as DeepSeek V4.1; host bookkeeping only, no added de
 prompt), `prefill_wall_s` (from there to its last chunk's end on the GPU), `first_token_s` and `prefill_device_s`
 (the GPU time of its chunks), read from the same per-layer CUDA events that size the groups, once they completed.
 `/stats` `dflash` counts DFlash rounds by batch width (`verify_rounds_by_active`) and, per width, the streams whose
-first k drafts were accepted (`accepted_by_active`, k = 0 .. rows - 1), the evidence for per-width drafting choices.
+first k drafts were accepted (`accepted_by_active`, k = 0 .. rows - 1), the evidence for per-width drafting choices;
+`lookup_rounds` and `lookup_tokens` count the requests' lookup rounds and the tokens they decided, `lookup_breaks` the
+run-ahead rounds ended to take a lookup round.
 
 ## Prompt-prefix reuse
 

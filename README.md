@@ -138,7 +138,18 @@ against f9611a98, sampled defaults, 512 tokens): C1 (6 cases x 2 seeds, two sess
 +5.3%/+5.3%, C3 1.000/0.998, C4 +0.5%/+0.5% (A B B A), all replies identical; greedy matrix C1 4K 1.002
 (0.999-1.004), 16K 0.997 (0.980-1.014); KV 20.41 -> 20.37 GiB per rank, startup unchanged (47-48 s). Without the
 scaled costs and the hysteresis the matrix C1 4K cell regressed 1.8%. Per-position acceptance at static 8 rows (C1)
-is flat or rising with depth (code about 0.83 at every position). D11 (8x V100 TP8
+is flat or rising with depth (code about 0.83 at every position). Rounds of 1 or 2 requests also take lookup rounds
+(prompt lookup, 2026-12-19): 8 or 16 verify rows (8 at 2 requests) of copy proposals, the tokens that followed the
+most recent earlier occurrence of the request's last 5 tokens in its prompt and reply, chosen only when they expect
+more tokens per ms than every DFlash depth and slow no request of the round; a 16-row round attends in 8-row parts, so
+replies stay bitwise the serial ones. D4 (8x V100 TP8 at 200 W, `--parallel 32`, prod flags, image of 0601fcae against
+5e93500d, A B B A, sampled defaults, 512 tokens): C1 (the 6 cases plus a class rename that outputs a 9,000-character
+module and a review quoting it, 2 seeds) geomean 1.106/1.107, the rename 428 -> 982 tok/s (x2.29), the other 7 cases
+0.984-1.011; C2 1.002; two concurrent renames 635 -> 1050 tok/s, a rename beside a story 1.00; greedy matrix C1 and C8
+at 4K/16K no established change; all replies identical. The final 097e9d69 (run-ahead checks count only the proposals
+the round in flight leaves) measured C1 geomean 1.105/1.109 against three prod sessions, greedy matrix C1 4K 0.998 and
+16K 1.010, and a strict tool case 0.977-0.994 (about 25 us more host time a round where no run-ahead hides it); KV
+20.37 -> 20.35 GiB per rank, startup unchanged. D11 (8x V100 TP8
 at 200 W, `--parallel 32`, prod flags, image of 470ec7bf with `--draft-rows 4` against ad9c5306 at 3 rows, sampled
 defaults, 512 tokens, A B B A): C1 (6 cases x 2 seeds) decode +4.2%/+4.1%, C2 +6.9%/+6.9%, but C4 -0.5% and C6 -2.8%,
 so buckets of 3 to 6 requests keep 3 static rows; all replies identical; KV 20.42 -> 20.35 GiB per rank. The
