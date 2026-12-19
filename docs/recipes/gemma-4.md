@@ -126,7 +126,8 @@ arguments after `--`; it reaches every rank's `serve`, and rank 0's server appli
 a thinking budget would; it is off by default, a request's `thinking_loop_guard` overrides it, and a reply it cut
 reports `tensorfold.thinking_loop` ([API](../api.md#thinking-loop-guard)). Its thresholds were calibrated offline
 on recorded roleplay thoughts of this model (no ordinary thought cut, every recorded loop caught); coding and
-mathematics thoughts are not calibrated, and neither lane has run it yet.
+mathematics thoughts are not calibrated. The V100 production server runs it since 2026-12-19 (`af4d1e10`, live trial;
+no close verified yet); GB10 has not run it.
 
 `TF_SMALL_GATHER_BYTES=262144` selects the NVLink small all-gather for the per-layer FP32 partial exchanges
 (measured 6.2 -> 5.0 ms per serial decode step); the provider sets it by default, so the prefix is optional. `--drafter-bits` is `8` (private per-row INT8 W8A16 copies, the default since 2026-11-19) or `16` (original BF16 companion);

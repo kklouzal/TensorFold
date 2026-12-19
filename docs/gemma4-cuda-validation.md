@@ -394,6 +394,12 @@ rose from 104 of 163 to 136 of 164 with thinking off and from 105 of 245 to 219 
 now reused, not only the previous prompt); with thinking off a new user turn reuses the whole previous prompt (22 of
 22; before 18 of 22). Not yet run: the GB10 lane.
 
+Redeployed 2026-12-19 04:42Z on the V100 production server (python-0.6 `af4d1e10`, image
+`tensorfold-v100:deepseek-w4-exp-prod-af4d1e10`, the `aa78474d` flags plus `--thinking-loop-guard`; 32 persisted prefix
+entries restored). The deployment smoke test (greedy short/thinking/tool/long-conversation/streamed replies, a seeded
+sampled reply, concurrent requests) gave the same replies as on `aa78474d`, apart from the random tool-call ids;
+`/stats` gained `thinking_loop_guard` (enabled, no closes). The guard's close has not yet been observed on GPU.
+
 ## Integration candidate, 2026-10-19
 
 The current source combines persistent Gemma KV, sliding/global attention and prompt/glue changes, shared device-planned native A4 experts, shared FP8 proposal requantization, and target-forward CUDA graphs. Text decode and verification replay on the lane's persistent state; prefill and visual-block forwards stay eager. Startup captures each width's smallest attention grid only. A larger grid captures on its first request, so first-use capture time remains part of that request's latency. Graph outputs and the private pool remain live with the engine and are included in admission.
