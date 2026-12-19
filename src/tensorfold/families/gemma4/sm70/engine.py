@@ -80,14 +80,14 @@ DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WID
 
 # Verify rows by batch width (DeepSeek-V4.1's per-width DSpark depth, ``depth_for``): a DFlash round over a bucket of at
 # least WIDE_DRAFT_BUCKET streams verifies at most WIDE_DRAFT_ROWS rows per stream (one draft), a bucket of at least
-# MID_DRAFT_BUCKET at most MID_DRAFT_ROWS, and narrower buckets --draft-rows (default 4: these buckets choose 3 or 4 rows
+# MID_DRAFT_BUCKET at most MID_DRAFT_ROWS, and narrower buckets --draft-rows (default 6: these buckets choose 3 to 6 rows
 # per round, ``Decoder._depth``). Gemma 4 V100 screen (2026-12-09, --parallel 32, one session per arm against two at 3
 # rows): 2 rows decoded 4-8% faster at 16K from C8 to C32 (C1 -10%), 4 rows lost from C8 up; a bucket of 8 at 2 rows is
 # one 16-row tile, which always drafts. D11 (2026-12-19, sampled, A B B A against 3 rows everywhere): adaptive 3/4 rows
 # decoded C1 +4.2% and C2 +6.9% but C4 -0.5% and C6 -2.8%, so buckets of 3 to 6 keep 3 rows.
 WIDE_DRAFT_BUCKET, WIDE_DRAFT_ROWS = 8, 2
 MID_DRAFT_BUCKET, MID_DRAFT_ROWS = 3, 3
-DEFAULT_DRAFT_ROWS = 4
+DEFAULT_DRAFT_ROWS = 6                  # D11b screen (2026-12-19, C1/C2 against 4): 5 1.030/1.032, 6 1.031/1.049, 7 1.025/1.041, 8 1.026/1.028
 DRAFT_ROWS_ENV = "TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS"
 
 

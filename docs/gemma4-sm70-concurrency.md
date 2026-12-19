@@ -94,11 +94,11 @@ requests verify at most 2 rows per request, buckets of 3 to 7 at most 3 (since 2
 `--draft-rows` (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."`: the rows of a bucket of 1, 2, ... requests, the last for every
 wider one, each 2 to `--draft-rows`). A bucket of 8 at 2 rows fills one 16-row tile, so it always drafts; the
 measured tokens per round are kept per row count. Capacity, drafter rings and snapshots stay sized by `--draft-rows`.
-Adaptive depth (since 2026-12-19): a bucket of 4 or more verify rows also has a short round of one row fewer (its own
-captured graph shape, `MODE_SHORT`); each round `Decoder._depth` takes the depth with more expected tokens per
-GPU-timed ms, summing each drafting request's 1 + a + ... + a^(n-1) with a its recent draft acceptance (kept over kept
+Adaptive depth (since 2026-12-19): a bucket of 4 or more verify rows also has shallower rounds of every depth from 3 rows
+(each its own captured graph shape, `MODE_DEPTH + r`); each round `Decoder._depth` takes the depth with the most
+expected tokens per GPU-timed ms (the deeper on a tie), summing each drafting request's 1 + a + ... + a^(n-1) with a its recent draft acceptance (kept over kept
 plus rejected drafts, decayed 0.9 per round from a prior of 2 kept to 1 rejected). `--draft-rows` is the deepest
-round (with the default 4, buckets of 1 or 2 requests choose 3 or 4 rows, buckets of 3 to 6 keep 3 and buckets of 8
+round (with the default 6, buckets of 1 or 2 requests choose 3 to 6 rows, buckets of 3 to 6 keep 3 and buckets of 8
 or more keep 2; with `--draft-rows 3` no bucket adapts). D11 (2026-12-19, sampled, A B B A against 3 rows everywhere):
 adaptive 3/4 rows decoded C1 +4.2% and C2 +6.9% but C4 -0.5% and C6 -2.8% (the expected-token model overrates the
 fourth row there, whose drafts are accepted less often than the earlier ones), and adaptive 2/3 at C1 0.997; static 6

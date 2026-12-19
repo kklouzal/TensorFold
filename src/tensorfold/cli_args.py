@@ -259,7 +259,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "Gemma E4B native assistant/EAGLE3 require BF16 (16). The target verifies every draft")
     speed.add_argument("--draft-rows", type=int, default=None,
                        help="maximum target tokens verified per draft block. CUDA Gemma4 MoE DFlash: 2-128 "
-                            "(default 16; eight V100s with --tp 8: 2-16, default 4: 1-2 streams choose 3 or 4 per round, 3-7 streams 3, 8+ streams 2), restricted to 2-16 with --lossless-head; Gemma4 E2B DFlash2: 2-8 (default 8); "
+                            "(default 16; eight V100s with --tp 8: 2-16, default 6: 1-2 streams choose 3 to 6 per round, 3-7 streams 3, 8+ streams 2), restricted to 2-16 with --lossless-head; Gemma4 E2B DFlash2: 2-8 (default 8); "
                             "E4B native assistant: 2-8 (default 7), EAGLE3: 2-4 (default 4); "
                             "CUDA Qwen MoE NVFP4: default is the draft model's block size")
     speed.add_argument("--mtp-drafts", type=int, default=None,
