@@ -133,7 +133,13 @@ DFlash rounds of eight or more requests verify at most 2 rows per request (one d
 overrides the rows by batch width. G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table
 against 3 rows at every width, 10-cell greedy matrix, 2+2 sessions A B B A): decode +3.4% (1.007-1.062), decode
 tail +2.8%, decode median +2.7%, prefill unchanged (0.998), C32 16K decode +6.5%, C1 unchanged, no cell regressed;
-replies identical.
+replies identical. Grammar requests (`response_format`, strict tools) draft too (2026-12-19): each kept verify row is
+sampled under its grammar path's mask, the serial masked sampler's choice
+([concurrent serving](docs/gemma4-sm70-concurrency.md)). D1 (2026-12-19, 8x V100 TP8 at 200 W, `--parallel 32`,
+image of 8d015f9e against fab3d03f, C1, 512 tokens, 6 cases x 2 seeds, sampled defaults): a strict-tool code request
+decoded 188/190 -> 284/299 tok/s (+51%/+57%), the five requests without grammar unchanged (1.000), all 12 replies
+identical; greedy drafted and undrafted strict-tool replies identical in 6 of 6 (tool call, prose, code, thinking on
+and off).
 
 ## Measured performance and tested hardware
 

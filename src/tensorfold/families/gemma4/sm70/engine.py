@@ -1107,7 +1107,7 @@ class Decoder(PrefixOwner):
     A round runs at most one prompt chunk (the next foreground filling request's next prompt_rows rows, round-robin;
     fixed boundaries, so a prompt's numerics never depend on load), or while streams decode one layer group of it, and
     one batched round over every decoding stream (decode interleaves by scheduling: one round between chunks or
-    layer groups). Requests without grammar/penalties (greedy or sampled) draft with DFlash (the bucket's
+    layer groups). Requests without penalties (greedy, sampled or grammar) draft with DFlash (the bucket's
     ``round_rows`` verify rows a stream) when the measured round costs and acceptance favour it over serial steps;
     other requests take one row a round. All decoding streams of a mode share one batched forward (graph shape padded
     to a bucket)."""
@@ -1238,8 +1238,10 @@ class Decoder(PrefixOwner):
         s.greedy = s.sampling is None or s.sampling.temperature <= 0 or s.forced is not None
         # Sampled requests draft too: every verify row is sampled from the target with the request's position-keyed
         # sampler and a proposal survives only if it equals that token (accepted_prefix), so the reply is the serial
-        # sampler's reply.
-        s.drafts = bool(s.draft and e.head is not None and s.constraint is None and s.history is None)
+        # sampler's reply. Grammar requests draft as well (DeepSeek-V4.1 decide_sampled): the grammar keeps the
+        # proposals some path can take and masks each kept row along its path (``_verify_rows``), the serial masked
+        # sampler's choice at every row.
+        s.drafts = bool(s.draft and e.head is not None and s.history is None)
         s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
         s.draw = None
         if s.full and not s.greedy and s.constraint is None and s.history is None and s.probabilities is None:
@@ -1807,7 +1809,8 @@ class Decoder(PrefixOwner):
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
                         sampled = [token for token, _ in greedy[g * n:(g + 1) * n]]
                     elif mode == MODE_ROUND:
-                        sampled = sample_rows(logits, list(range(start + 1, start + n + 1)), s.sampling)
+                        inputs, masked = self._verify_rows(s, inputs, logits)
+                        sampled = sample_rows(masked, list(range(start + 1, start + len(inputs) + 1)), s.sampling)
                     else:
                         sampled = sample_rows(self._shape(s, logits), [start + 1], s.sampling)
                     chosen = _accepted(sampled, inputs, room, self._ends(s)) if mode == MODE_ROUND else sampled[:1]
@@ -1827,7 +1830,7 @@ class Decoder(PrefixOwner):
                     gained += len(chosen)
                     drafted += 1
                     kept = 0                                    # leading drafts this round accepted
-                    while kept < min(len(chosen), n - 1) and chosen[kept] == inputs[kept + 1]:
+                    while kept < min(len(chosen), len(inputs) - 1) and chosen[kept] == inputs[kept + 1]:
                         kept += 1
                     histogram[kept] += 1
                 decided.append((s, chosen))
@@ -1847,6 +1850,20 @@ class Decoder(PrefixOwner):
                           f"{self.tokens_per_round.get(e.round_rows.get(bucket), 0.0):.2f}", flush=True)
         self.inflight = []
         return decided
+
+    @staticmethod
+    def _verify_rows(s, inputs, logits):
+        """A drafting stream's verify chain and its rows to sample: without a grammar, ``inputs`` (anchor, proposals)
+        and their complete rows. With one, the leading proposals a grammar path can take (a chain loses only a suffix)
+        and their rows, each constrained row masked along its path (a copy: ``logits`` stay the target's scores for
+        ``score_token``); the first proposal it cannot keep is resampled from its parent's masked row."""
+        if s.constraint is None:
+            return inputs, logits
+        window = s.constraint.window(inputs, list(range(-1, len(inputs) - 1)))
+        rows = logits[:len(window.tokens)]
+        if window.rows:
+            rows = s.constraint.mask(rows.clone(), window)
+        return window.tokens, rows
 
     @staticmethod
     def _shape(s, logits):

@@ -178,3 +178,59 @@ def test_draws_use_each_segments_rows_and_positions(monkeypatch):
     # a run-ahead round's draws take the segments' starts as a device tensor: the same positions, the same draws
     again, _, _ = engine._draw(shape, compact, drawn, torch.tensor([e[1] for e in entries]))
     assert again.tolist() == want
+
+
+class ChainGrammar:
+    """A reply grammar over a verify chain: keeps the anchor and the first proposal (the second is no path's token)
+    and constrains row 1 to ``allowed`` (``Constraint.window``/``mask`` contract)."""
+
+    def __init__(self, allowed):
+        self.allowed, self.windows, self.advanced = allowed, [], []
+
+    def window(self, tokens, parents):
+        self.windows.append((list(tokens), list(parents)))
+        return SimpleNamespace(tokens=list(tokens[:2]), parents=[-1, 0], rows=[1])
+
+    def mask(self, logits, window):
+        keep = logits[1, self.allowed].clone()
+        logits[1].fill_(float("-inf"))
+        logits[1, self.allowed] = keep
+        return logits
+
+    def advance(self, tokens):
+        self.advanced.extend(tokens)
+
+
+def test_collect_verifies_a_grammar_stream_on_its_masked_path(monkeypatch):
+    """A grammar stream drafts: its chain is cut where the grammar loses it, each kept row is sampled under its
+    path's mask (the serial masked choice), and the complete rows themselves stay the target's scores."""
+    from tensorfold.cuda import sampling
+
+    def greedy_rows(logits, positions, policy):         # the host sampler's greedy rule, on CPU rows
+        assert policy is None and len(positions) == logits.shape[0] and positions[0] == 13
+        return logits.argmax(-1).tolist()
+
+    monkeypatch.setattr(sampling, "sample_rows", greedy_rows)
+    n, bucket, width = 3, 1, 16
+    d = object.__new__(E.Decoder)
+    d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3)
+    d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, {n: 2.0}, (), {}
+    d.verify_rounds_by_active, d.accepted_by_active = [0] * 2, [[], [0] * n]
+    grammar = ChainGrammar(allowed=7)
+    s = stream(0, None, constraint=grammar)
+    assert s.full and s.draw is None                    # complete rows reach the host
+    d.streams = {0: s}
+    rows = torch.zeros((n, width))
+    rows[0, 10] = 5.0                                   # row 0 picks proposal 10
+    rows[1, 3], rows[1, 7] = 9.0, 1.0                   # unmasked row 1 would pick 3; the grammar allows only 7
+    rows[2, 12] = 9.0                                   # beyond the kept chain: never read
+    before = rows.clone()
+    proposals = torch.tensor([10, 11])
+    event = SimpleNamespace(synchronize=lambda: None, elapsed_time=lambda done: 1.0)
+    d.inflight = [(MODE_ROUND, bucket, [s], [(0, 12, 5)], [0], [], (None, proposals, rows, True, None, None), 0.0,
+                   (event, event), [0.0] * 3)]
+    decided = d._collect()
+    assert decided == [(s, [10, 7])]
+    assert grammar.windows == [([5, 10, 11], [-1, 0, 1])] and grammar.advanced == [10, 7]
+    assert torch.equal(rows, before)                    # masked on a copy
+    assert d.accepted_by_active[1] == [0, 1, 0]         # one leading draft kept
