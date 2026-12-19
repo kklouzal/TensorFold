@@ -940,7 +940,8 @@ def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypat
     """With short rounds (one verify row fewer) the decoder picks the depth whose expected tokens per measured ms
     are higher from each stream's draft acceptance, learns that acceptance from its rounds (switching depth as it
     does), and every reply and every row the device ran stays on the serial chain."""
-    from tensorfold.families.gemma4.sm70.graphs import MODE_SHORT
+    from tensorfold.families.gemma4.sm70.graphs import depth_mode
+    MODE_SHORT = depth_mode(2)                                       # the rig's 3-row buckets, one row fewer
     d = decoder(monkeypatch)
     for b in buckets(STREAMS):
         if d.e.round_rows[b] >= 3:
@@ -965,3 +966,21 @@ def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypat
     assert 0.6 < kept / (kept + missed) < 0.9
     assert s.out == serial(s)
     on_chain(d, [s])
+
+
+def test_adaptive_depth_chooses_among_every_shallower_depth(monkeypatch):
+    """A bucket of several shallower depths takes the one of most expected tokens per ms (the deeper on a tie)."""
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL, depth_mode, drafts
+    d = decoder(monkeypatch)
+    monkeypatch.setattr(d.e, "round_rows", {1: 6})
+    d.costs.update({(MODE_ROUND, 1): 10.0, (depth_mode(3), 1): 7.0, (depth_mode(4), 1): 8.0,
+                    (depth_mode(5), 1): 9.0})
+    rated = lambda a: SimpleNamespace(acceptance=(a, 1.0 - a))
+    # a 0.9: 1 + .9 + ... expects 4.69 tokens at 6 rows (0.469/ms) against 3.44/8 and 4.10/9: the deepest
+    assert d._depth([rated(0.9)], 1) == MODE_ROUND
+    # a 0.5: 1.75/7 = 0.250/ms at 3 rows beats 1.875/8, 1.94/9 and 1.97/10
+    assert d._depth([rated(0.5)], 1) == depth_mode(3)
+    # a 0.75: 2.73/8 = 0.342 at 4 rows beats 2.31/7 = 0.330 and 3.05/9 = 0.339
+    assert d._depth([rated(0.75)], 1) == depth_mode(4)
+    assert [verify_rows({1: 6}, m, 1) for m in (MODE_ROUND, depth_mode(3), MODE_SERIAL)] == [6, 3, 1]
+    assert drafts(depth_mode(3)) and drafts(MODE_ROUND) and not drafts(MODE_SERIAL)

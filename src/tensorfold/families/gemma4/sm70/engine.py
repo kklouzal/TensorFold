@@ -111,7 +111,7 @@ def draft_rows(block: int, widths) -> dict[int, int]:
 # each round's counts weighted 1 and earlier ones decayed by ACCEPT_DECAY (about the last 10 rounds).
 ACCEPT_PRIOR = (2.0, 1.0)
 ACCEPT_DECAY = 0.9
-SHORT_MIN_ROWS = 4
+SHORT_MIN_ROWS = 4                  # buckets of at least this many verify rows adapt their depth, from 3 rows up
 
 
 def fill_bypass_width() -> int:
@@ -150,7 +150,7 @@ class Gemma4SM70Engine:
         from tensorfold.token_metadata import resolve_eos
 
         from . import weights as W
-        from .graphs import MODE_ROUND, MODE_SERIAL, MODE_SERIAL_TAPS, MODE_SHORT, Shape, buckets
+        from .graphs import MODE_DEPTH, MODE_ROUND, MODE_SERIAL, MODE_SERIAL_TAPS, Shape, buckets, depth_mode
         from .target import CHUNK, DECODE_ROWS, Target, prompt_rows
 
         if tp != W.WORLD or not 0 <= rank < tp:
@@ -297,11 +297,13 @@ class Gemma4SM70Engine:
         for mode in modes:
             for count in buckets(streams):
                 self.shapes[(mode, count)] = Shape(self, mode, count)
-        # Short rounds (adaptive depth, ``Decoder._depth``): buckets of at least SHORT_MIN_ROWS verify rows also hold
-        # one row fewer (D11: adaptive 2/3 rows at C1 measured 0.997 against static 3, so 3-row buckets stay static)
+        # Shallower rounds (adaptive depth, ``Decoder._depth``): buckets of at least SHORT_MIN_ROWS verify rows also
+        # hold every depth from 3 rows up (D11: adaptive 2/3 rows at C1 measured 0.997 against static 3, so 3-row
+        # buckets stay static)
         for count in buckets(streams) if self.head is not None else ():
             if self.round_rows[count] >= SHORT_MIN_ROWS:
-                self.shapes[(MODE_SHORT, count)] = Shape(self, MODE_SHORT, count)
+                for rows in range(3, self.round_rows[count]):
+                    self.shapes[(depth_mode(rows), count)] = Shape(self, depth_mode(rows), count)
         modes = sorted({mode for mode, _ in self.shapes})
         # Every prompt scratch at its admitted maximum and the measured prompt transient (_warm_prompt), then every
         # decode scratch at its largest shape.
@@ -377,9 +379,10 @@ class Gemma4SM70Engine:
                 print(f"[tensorfold] Gemma 4 SM70: vision tower TP{tp}, {self.vision.nbytes() / 2**20:.0f} MiB per "
                       f"rank (FP16 GEMM operands, FP32 residual/attention/features); {patches}-patch frame "
                       f"{ms:.1f} ms; transient peak {self.tower_peak >> 20} MiB", flush=True)
-            curve = ", ".join(f"{'?SRTH'[m]}{b}: {ms:.1f}" for (m, b), ms in sorted(self.costs.items()))
+            curve = ", ".join(f"{'?SRT'[m]}{b}: {ms:.1f}" if m < MODE_DEPTH else f"R{b}/{m - MODE_DEPTH}: {ms:.1f}"
+                              for (m, b), ms in sorted(self.costs.items()))
             print(f"[tensorfold] round ms by shape (calibration, position 0; S serial, R DFlash, T serial with taps, "
-                  f"H DFlash one row shorter): {curve}", flush=True)
+                  f"Rb/r DFlash of r rows): {curve}", flush=True)
             if self.round_rows:
                 rows = ", ".join(f"{b}: {n}" for b, n in sorted(self.round_rows.items()))
                 print(f"[tensorfold] Gemma 4 SM70: DFlash verify rows by bucket {rows}", flush=True)
@@ -1154,8 +1157,7 @@ class Decoder(PrefixOwner):
         self._broken = None                             # fail closed (``PrefixOwner.broken``)
         self.eos = tuple(engine.eos)
         # DFlash tokens a stream gains per round (EMA), by verify rows (``round_rows``): fewer rows accept less
-        self.tokens_per_round = {n - short: float(n - short) for n in set(engine.round_rows.values())
-                                 for short in (0, 1) if n - short >= 2}
+        self.tokens_per_round = {n: float(n) for n in range(2, max(engine.round_rows.values(), default=1) + 1)}
         self.serial_rounds = 0
         self.costs = dict(engine.costs)                 # measured ms per (mode, bucket), EMA
         self.trace = {}
@@ -1655,19 +1657,23 @@ class Decoder(PrefixOwner):
         return MODE_SERIAL_TAPS
 
     def _depth(self, drafting, bucket):
-        """MODE_ROUND, or MODE_SHORT (one verify row fewer) where the bucket has short rounds and their expected
-        tokens per measured ms are higher: each stream's tokens a round of n verify rows are 1 + a + ... + a^(n-1)
-        with a its drafts' acceptance (``_accepted_rate``; DFlash's conditional acceptance barely falls with depth),
-        and the shapes' costs are the GPU-timed round costs (``costs``, calibrated at startup)."""
-        from .graphs import MODE_ROUND, MODE_SHORT
-        short = (MODE_SHORT, bucket)
-        if short not in self.costs:
-            return MODE_ROUND
+        """MODE_ROUND, or a shallower round MODE_DEPTH + r where the bucket has them, whichever expects the most
+        tokens per measured ms (the deeper on a tie): each stream's tokens a round of n verify rows are
+        1 + a + ... + a^(n-1) with a its drafts' acceptance (``_accepted_rate``), and the shapes' costs are the
+        GPU-timed round costs (``costs``, calibrated at startup)."""
+        from .graphs import MODE_ROUND, depth_mode
         n = self.e.round_rows[bucket]
+        if (depth_mode(n - 1), bucket) not in self.costs:
+            return MODE_ROUND
         rates = [self._accepted_rate(s) for s in drafting]
-        deep = sum(sum(a ** k for k in range(n)) for a in rates) / self.costs[(MODE_ROUND, bucket)]
-        shallow = sum(sum(a ** k for k in range(n - 1)) for a in rates) / self.costs[short]
-        return MODE_ROUND if deep >= shallow else MODE_SHORT
+        best, mode = -1.0, MODE_ROUND
+        tokens = [0.0] * len(rates)
+        for rows in range(1, n + 1):
+            tokens = [t + a ** (rows - 1) for t, a in zip(tokens, rates)]
+            key = (MODE_ROUND if rows == n else depth_mode(rows), bucket)
+            if key in self.costs and (value := sum(tokens) / self.costs[key]) >= best:
+                best, mode = value, key[0]
+        return mode
 
     @staticmethod
     def _accepted_rate(s):
@@ -1678,13 +1684,13 @@ class Decoder(PrefixOwner):
 
     def _launch(self, live, pending):
         """Launch the next batch: one forward per mode group; ``pending`` holds decided, undelivered tokens."""
-        from .graphs import MODE_SERIAL, MODE_SERIAL_TAPS, ROUNDS, buckets
+        from .graphs import MODE_SERIAL, MODE_SERIAL_TAPS, buckets, drafts
         e = self.e
         drafting = [s for s in live if s.drafts]
         serial = [s for s in live if not s.drafts]
         groups = []
         mode = self._mode(drafting) if drafting else None
-        if mode in ROUNDS:
+        if mode is not None and drafts(mode):
             groups.append((mode, drafting))
         elif drafting:
             serial = drafting + serial              # one forward; their taps keep the drafter context
@@ -1807,7 +1813,7 @@ class Decoder(PrefixOwner):
         from tensorfold.cuda.sampling import sample_rows
         from tensorfold.cuda.tp_rows import greedy_tokens, score_token
 
-        from .graphs import ROUNDS, verify_rows
+        from .graphs import drafts, verify_rows
         e = self.e
         waited = time.perf_counter()
         first, last = self.inflight[0][8][0], self.inflight[-1][8][1]
@@ -1836,7 +1842,7 @@ class Decoder(PrefixOwner):
                 drawrow = {g: i for i, g in enumerate(drawn)}
             gained = drafted = 0
             histogram = None
-            if mode in ROUNDS:                                 # every member drafts (``_launch``)
+            if drafts(mode):                                   # every member drafts (``_launch``)
                 self.verify_rounds_by_active[len(group)] += 1
                 histogram = self.accepted_by_active[len(group)]
             for g, s in enumerate(group):
@@ -1863,7 +1869,7 @@ class Decoder(PrefixOwner):
                         if any(error is not None for _, error in greedy[g * n:(g + 1) * n]):
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
                         sampled = [token for token, _ in greedy[g * n:(g + 1) * n]]
-                    elif mode in ROUNDS:
+                    elif drafts(mode):
                         inputs, masked = self._verify_rows(s, inputs, logits)
                         sampled = sample_rows(masked, list(range(start + 1, start + len(inputs) + 1)), s.sampling)
                     else:
@@ -1871,7 +1877,7 @@ class Decoder(PrefixOwner):
                     if logits is None and s.constraint is not None and len(inputs) > 1:
                         # a device-decided chain (any DFlash depth) of an idle grammar: cut where it constrains
                         inputs, sampled = self._idle_rows(s, inputs, sampled)
-                    chosen = _accepted(sampled, inputs, room, self._ends(s)) if mode in ROUNDS else sampled[:1]
+                    chosen = _accepted(sampled, inputs, room, self._ends(s)) if drafts(mode) else sampled[:1]
                     if s.probabilities is not None:
                         for row in range(len(chosen)):
                             score_token(s, logits[row:row + 1], start + row, chosen[row], (row, n))
@@ -1910,7 +1916,7 @@ class Decoder(PrefixOwner):
                     f = [round(v / k[0], 3) for v in k[1:]]
                     print(f"[trace] {key}: {k[0]} rounds, launch-to-done {f[0]} decide {f[1]} | send {f[2]} stage "
                           f"{f[3]} replay-call {f[4]} until-wait {f[5]} wait {f[6]} ms, DFlash tokens/round "
-                          f"{self.tokens_per_round.get(n if mode in ROUNDS else e.round_rows.get(bucket), 0.0):.2f}",
+                          f"{self.tokens_per_round.get(n if drafts(mode) else e.round_rows.get(bucket), 0.0):.2f}",
                           flush=True)
         self.inflight = []
         return decided
