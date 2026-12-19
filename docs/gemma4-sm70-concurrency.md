@@ -102,10 +102,14 @@ against 3 everywhere, 16K C8-C32 decode +4-8%, C1 -10%; 4 rows lost from C8 up. 
 row per round. A grammar request (since 2026-12-19) drafts: the grammar keeps the proposals some path can take
 (`Constraint.window`) and each kept row is sampled under its path's mask (`Decoder._verify_rows`, as DeepSeek
 V4.1's `decide_sampled`); measured (D1, 2026-12-19, C1 sampled): strict-tool code request +51-57% decode, other
-requests unchanged, replies identical. Plain serial batches of up to 16 rows
+requests unchanged, replies identical. While a grammar request's grammar is idle at a round's launch (thinking,
+before a close or tool opener activates it: `Constraint.idle`), its rows are unconstrained, so it is decided on the
+device like a request without one (its draw, or the compact greedy choice); a chain stops at the first row the grammar
+then constrains (`Decoder._idle_rows`), whose token needs the mask. Grammar requests never run ahead. Plain serial
+batches of up to 16 rows
 gather complete vocabulary rows inside their CUDA graph, as the C1 engine did. Other batches exchange
 per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for the requests that need them
-(grammar, penalty and scored requests, `top_k` above 128). Other sampled requests draw on the device after the round
+(requests whose grammar is active, penalty and scored requests, `top_k` above 128). Other sampled requests draw on the device after the round
 (`Gemma4SM70Engine._draw`, `tensorfold.cuda.device_sampling`): every rank keeps its shard and takes the same
 all-gathers; top-k off uses the keyed nucleus draw (exact fixed-point masses, a radix-selected top-p boundary), and
 `top_k` 1-128 merges the ranks' top-k score keys into the exact global top k, then one program per row repeats the

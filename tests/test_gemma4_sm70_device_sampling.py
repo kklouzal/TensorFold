@@ -67,7 +67,7 @@ def stream(sid, sampling, *, constraint=None, history=None, probabilities=None, 
     s.greedy = s.sampling is None or s.sampling.temperature <= 0 or s.forced is not None
     s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
     s.draw = None
-    if s.full and not s.greedy and s.constraint is None and s.history is None and s.probabilities is None:
+    if s.full and not s.greedy and s.history is None and s.probabilities is None:
         s.draw = E.draw_record(s.sampling, VOCAB)
     return s
 
@@ -200,6 +200,9 @@ class ChainGrammar:
     def advance(self, tokens):
         self.advanced.extend(tokens)
 
+    def idle(self):
+        return False
+
 
 def test_collect_verifies_a_grammar_stream_on_its_masked_path(monkeypatch):
     """A grammar stream drafts: its chain is cut where the grammar loses it, each kept row is sampled under its
@@ -218,7 +221,7 @@ def test_collect_verifies_a_grammar_stream_on_its_masked_path(monkeypatch):
     d.verify_rounds_by_active, d.accepted_by_active = [0] * 2, [[], [0] * n]
     grammar = ChainGrammar(allowed=7)
     s = stream(0, None, constraint=grammar)
-    assert s.full and s.draw is None                    # complete rows reach the host
+    assert s.full and s.draw is None and E.Decoder._records([s]) == ([0], [])   # complete rows reach the host
     d.streams = {0: s}
     rows = torch.zeros((n, width))
     rows[0, 10] = 5.0                                   # row 0 picks proposal 10
@@ -234,3 +237,51 @@ def test_collect_verifies_a_grammar_stream_on_its_masked_path(monkeypatch):
     assert grammar.windows == [([5, 10, 11], [-1, 0, 1])] and grammar.advanced == [10, 7]
     assert torch.equal(rows, before)                    # masked on a copy
     assert d.accepted_by_active[1] == [0, 1, 0]         # one leading draft kept
+
+
+class IdleGrammar:
+    """A grammar not yet constraining (thinking): idle; a chain reaching it constrains its rows from ``first`` on."""
+
+    def __init__(self, idle=True, first=None):
+        self.is_idle, self.first, self.windows = idle, first, []
+
+    def idle(self):
+        return self.is_idle
+
+    def window(self, tokens, parents):
+        self.windows.append((list(tokens), list(parents)))
+        rows = [] if self.first is None else list(range(self.first, len(tokens)))
+        return SimpleNamespace(tokens=list(tokens), parents=list(parents), rows=rows)
+
+    def advance(self, tokens):
+        pass
+
+
+def test_an_idle_grammar_stream_is_decided_on_the_device_until_its_grammar_constrains():
+    """While a stream's grammar is idle its rows are unconstrained: it draws on the device (sampled) or takes the
+    compact greedy choice like a stream without a grammar; an active grammar takes complete rows. No grammar stream
+    runs ahead (a chosen token may activate it). A device-decided chain stops at the first row the grammar then
+    constrains: that row's token needed the mask."""
+    idle = stream(0, GEMMA_DEFAULT, constraint=IdleGrammar())
+    active = stream(1, GEMMA_DEFAULT, constraint=IdleGrammar(False))
+    greedy_idle, greedy_active = stream(2, None, constraint=IdleGrammar()), stream(3, None, constraint=IdleGrammar(False))
+    assert E.Decoder._records([idle, active, greedy_idle, greedy_active]) == (
+        [1, 3], [[0, E.DRAW_TOP_K, *ds.top_k_words(GEMMA_DEFAULT, VOCAB)]])
+    n, bucket = 3, 1
+    d = object.__new__(E.Decoder)
+    d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3, streams=1)
+    d.streams, d.inflight = {0: idle}, [(MODE_ROUND, bucket, [idle], [(0, 12, 5)], [], [0], None)]
+    d._mode = lambda drafting, commit=True: MODE_ROUND
+    assert not d._can_run_ahead()
+    d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, {n: 2.0}, (), {}
+    d.verify_rounds_by_active, d.accepted_by_active = [0] * 2, [[], [0] * n]
+    event = SimpleNamespace(synchronize=lambda: None, elapsed_time=lambda done: 1.0)
+    compact = torch.zeros((1, n, 3))
+    compact[0, :, 0] = 1.0
+    for first, want in ((None, [10, 11, 99]), (2, [10, 11]), (1, [10])):
+        idle.constraint = IdleGrammar(first=first)
+        draws = (torch.tensor([10, 11, 99]), checks_packet(3))
+        d.inflight = [(MODE_ROUND, bucket, [idle], [(0, 12, 5)], [], [0],
+                       (compact, torch.tensor([10, 11]), None, False, draws, None), 0.0, (event, event), [0.0] * 3)]
+        assert d._collect() == [(idle, want)]                  # proposals 10, 11 accepted up to the stop
+        assert idle.constraint.windows == [([5, 10, 11], [-1, 0, 1])]
