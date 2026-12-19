@@ -353,3 +353,21 @@ def test_media_admission_refuses_scoring_and_requires_the_tower():
     t = Stream(tuple(s.token_ids), 4, vision=s.vision)
     with pytest.raises(ValueError, match="--vision"):
         d.prepare_prompt(t)
+
+
+def test_serve_vision_options_reach_the_sm70_engine_and_set_sub_options_are_refused(monkeypatch, tmp_path):
+    import argparse
+
+    from tensorfold import families, serve_options
+    from tensorfold.families import gemma4
+
+    made = {}
+    monkeypatch.setattr(families, "read_config", lambda _: {})
+    monkeypatch.setattr(families, "quant_method", lambda _: "compressed-tensors")
+    monkeypatch.setattr(E, "Gemma4SM70Engine", lambda *a, **k: made.update(k) or "engine")
+    base = {"drafter": "", "rank": 0, "master": "", "master_port": 1, "no_drafts": True, "context": None}
+    vision = serve_options.vision_options(argparse.Namespace(vision=True, vision_urls=False, vision_offload=False))
+    assert gemma4._sm70_engine(tmp_path, **base, **vision) == "engine" and made["vision"] is True
+    for flag, message in (("vision_urls", "--vision-urls"), ("vision_offload", "--vision-offload")):
+        with pytest.raises(ValueError, match=message):
+            gemma4._sm70_engine(tmp_path, **base, **{**vision, flag: True})

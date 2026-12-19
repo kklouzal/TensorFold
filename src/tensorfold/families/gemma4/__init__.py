@@ -159,7 +159,7 @@ KV_PERSIST_TP8 = True   # --tp 8: --kv-persist-dir writes and restores the host 
 # rotorquant-iso64-norm4 (cuda/state.FULL_KV_FORMATS); the dense E2B route refuses kv_dtype.
 CUDA_KV_DTYPES = ("bf16", "rotorquant8-norm", "rotorquant-iso64-norm4", "rotorquant-iso64-norm4-h64")
 SM70_OPTIONS = {"context_explicit", "parallel", "draft_rows", "drafter_bits", "eos_token_ids", "chat_template_file",
-                "chat_template_name", "vision", "kv_dtype", "expert_tensor_parallel_size", "graphs", "prefix_host_bytes",
+                "chat_template_name", "vision", "vision_urls", "vision_offload", "kv_dtype", "expert_tensor_parallel_size", "graphs", "prefix_host_bytes",
                 "prefix_value_halflife", "prefix_pin_ttl", "prefix_pin_slots", "prefix_pin_fraction",
                 "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes"}
 
@@ -169,6 +169,11 @@ def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, co
     unsupported = sorted(set(options) - SM70_OPTIONS)
     if unsupported:
         raise ValueError("Gemma4 on eight V100s (--tp 8) does not implement: " + ", ".join(unsupported))
+    # serve_options.vision_options always passes vision_urls/vision_offload with --vision; refuse them only when set.
+    if options.pop("vision_urls", False):
+        raise ValueError("Gemma4 --tp 8 accepts image/video data URLs only; drop --vision-urls")
+    if options.pop("vision_offload", False):
+        raise ValueError("Gemma4 --tp 8 keeps its vision tower resident; drop --vision-offload")
     from .sm70.target import KV_FORMATS
     kv_format = options.pop("kv_dtype", "fp16")       # absent: the --kv-dtype bf16 default
     if kv_format not in KV_FORMATS:
