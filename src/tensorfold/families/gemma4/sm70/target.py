@@ -36,7 +36,7 @@ BULK_REDUCE_ROWS = {"o_parts": 16, "red_parts": 8}
 # Fewest decode rows whose dense MLP runs on a forked stream beside the router and routed experts (captured, the fork
 # and join become parallel graph branches). DeepSeek-V4.1's shared-expert threshold (SHARED_FORK_MIN, measured there
 # per MoE layer: forked 0.6-1.4% slower at 1-2 rows, 2-7% faster from 3 rows); not yet measured for Gemma 4.
-DENSE_FORK_MIN = 3
+DENSE_FORK_MIN = int(__import__('os').environ.get('TENSORFOLD_GEMMA_EXPERIMENT_DENSE_FORK_MIN', '3'))  # SCREEN ONLY
 
 
 class AllReduce:
