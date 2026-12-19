@@ -115,7 +115,7 @@ weights on cuBLAS tensor cores. Bit identity with GB10 is not claimed.
 
 ```sh
 TF_SMALL_GATHER_BYTES=262144 python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/gemma4-nvfp4 --backend cuda \
-  --precision checkpoint --drafter /models/gemma4-dflash --drafter-bits 8 --draft-rows 3 \
+  --precision checkpoint --drafter /models/gemma4-dflash --drafter-bits 8 \
   --parallel 8 --context 262144 --name gemma4-26b-a4b --thinking --thinking-budget 0 \
   --chat-template deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja --host 0.0.0.0 --port 8000
 ```
@@ -133,7 +133,9 @@ no close verified yet); GB10 has not run it.
 (measured 6.2 -> 5.0 ms per serial decode step); the provider sets it by default, so the prefix is optional. `--drafter-bits` is `8` (private per-row INT8 W8A16 copies, the default since 2026-11-19) or `16` (original BF16 companion);
 at 3 rows and `--parallel 8`, 4K, two repeats, greedy/sampled per-request decode at C1 and C8 measured 283/251 and
 80/64 tok/s with INT8 against 277/243 and 79/66 with BF16;
-`--draft-rows` 2-16 (default 3); greedy DFlash replies equal serial replies bitwise for 2-8 rows (wider
+`--draft-rows` 2-16 (default 4 since 2026-12-19: rounds of 1 or 2 requests choose 3 or 4 verify rows per round from
+recent draft acceptance and GPU-timed costs, rounds of 3-7 requests verify 3 and wider ones 2; the static-rows history
+below predates adaptive depth); greedy DFlash replies equal serial replies bitwise for 2-8 rows (wider
 verify blocks use 256-key attention chunks). On the C1 greedy serving matrix (4K-64K prompts, `--context 66048`)
 scored with the server session as the unit, `--draft-rows 3` decoded 3.8% faster in aggregate than 5 with
 identical replies and no prefill regression, and 0.5% faster than 4; 4 rows decoded 3.3% faster than 5 but one
@@ -265,7 +267,7 @@ build receipts from older producer files are refused). Startup refuses `--vision
 
 ```sh
 python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/gemma4-nvfp4 --backend cuda --precision checkpoint \
-  --drafter /models/gemma4-dflash --drafter-bits 8 --draft-rows 3 --parallel 32 --context 262144 \
+  --drafter /models/gemma4-dflash --drafter-bits 8 --parallel 32 --context 262144 \
   --kv-dtype rotorquant8-norm --name gemma4-26b-a4b --thinking --thinking-budget 0 --vision \
   --chat-template deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja --host 0.0.0.0 --port 8000
 ```

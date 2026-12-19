@@ -11,7 +11,7 @@ import torch
 from tensorfold.cuda.geometry import UnitCosts, group_target, layer_groups
 from tensorfold.cuda.streams import Stream
 from tensorfold.families.gemma4.sm70 import engine as E
-from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets, successor
+from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets, successor, verify_rows
 from tensorfold.families.gemma4.sm70.ops import OP_AHEAD, OP_BATCH, OP_FORWARD, OP_LAYERS
 
 L = 6
@@ -86,7 +86,7 @@ class FakeEngine:
 
     prompt_rows, layer_count, block, streams, vocab, context_window = 64, L, BLOCK, STREAMS, 1000, 4096
     eos = ()
-    round_rows = E.draft_rows(BLOCK, buckets(STREAMS))     # the bucket of 8 verifies 2 rows, narrower ones BLOCK
+    round_rows = E.draft_rows(BLOCK, buckets(STREAMS))     # the bucket of 8 verifies 2 rows, narrower ones BLOCK (3)
 
     def __init__(self):
         self.head = object()
@@ -135,7 +135,7 @@ class FakeEngine:
             return self._round(mode, bucket, entries, ids[3 * count + d:])
         if op == OP_AHEAD:
             mode, bucket, k = a, b, c
-            n = self.round_rows[bucket] if mode == MODE_ROUND else 1
+            n = verify_rows(self.round_rows, mode, bucket)
             count, entries, packet, proposals, draws = self.last[(mode, bucket)]
             assert count == k
             counts, anchors = successor(packet.tensor, None if proposals is None else proposals.tensor, k, n,
@@ -151,7 +151,7 @@ class FakeEngine:
         """A batch over ``entries`` as the device runs it: verify rows' tokens (the drafter proposes the target's
         token except at positions divisible by 5), and the device draws of the segments in ``records`` (the target's
         token too; their packet rows hold token 1, which a successor reading them instead of the draws would take)."""
-        n = self.round_rows[bucket] if mode == MODE_ROUND else 1
+        n = verify_rows(self.round_rows, mode, bucket)
         self.ran.append((mode, bucket, entries))
         drawn = [records[i] for i in range(0, len(records), E.DRAW_RECORD)]
         rows, proposals, draw_rows = [], [], {}
@@ -215,7 +215,7 @@ def stream(sid, n, count, *, drafts=True, emit=None, head=None, stop_eos=False):
     s.sid = s.slot = sid
     s.st, s.pos = SimpleNamespace(capacity=0), 0
     s.head, s.keep_end, s.forced, s.constraint, s.history = head, True, None, None, None
-    s.drafts, s.full, s.draw, s.greedy = drafts, False, None, True
+    s.drafts, s.full, s.draw, s.greedy, s.acceptance = drafts, False, None, True, E.ACCEPT_PRIOR
     return s
 
 
@@ -669,7 +669,8 @@ def test_the_fill_bypass_width_override(monkeypatch):
 def test_draft_rows_by_bucket_width_and_their_override(monkeypatch):
     monkeypatch.delenv(E.DRAFT_ROWS_ENV, raising=False)
     widths = buckets(32)
-    assert E.draft_rows(5, widths) == {w: 5 if w < 8 else 2 for w in widths}
+    assert E.draft_rows(5, widths) == {w: 5 if w < 3 else 3 if w < 8 else 2 for w in widths}
+    assert E.draft_rows(3, widths) == {w: 3 if w < 8 else 2 for w in widths}
     assert E.draft_rows(2, widths) == dict.fromkeys(widths, 2)
     monkeypatch.setenv(E.DRAFT_ROWS_ENV, "5,4,3")                    # the last entry for every wider bucket
     assert E.draft_rows(5, widths) == {w: {1: 5, 2: 4}.get(w, 3) for w in widths}
@@ -933,3 +934,34 @@ def test_an_ahead_without_its_previous_round_is_refused():
     engine.last[(MODE_ROUND, 2)] = (1, None, None, None)                # another stream count
     with pytest.raises(RuntimeError, match="previous round of the same rows"):
         engine._run(OP_AHEAD, MODE_ROUND, 2, 2, 0, [])
+
+
+def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypatch):
+    """With short rounds (one verify row fewer) the decoder picks the depth whose expected tokens per measured ms
+    are higher from each stream's draft acceptance, learns that acceptance from its rounds (switching depth as it
+    does), and every reply and every row the device ran stays on the serial chain."""
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SHORT
+    d = decoder(monkeypatch)
+    for b in buckets(STREAMS):
+        if d.e.round_rows[b] >= 3:
+            d.costs[(MODE_SHORT, b)] = 10.0
+    sure, unsure = stream(0, 20, 0), stream(1, 20, 0)
+    sure.acceptance, unsure.acceptance = (9.0, 1.0), (1.0, 9.0)
+    # equal costs: three rows always expect more tokens; a cheaper short round wins once acceptance is low
+    assert d._depth([unsure], 1) == MODE_ROUND
+    d.costs[(MODE_SHORT, 1)] = 8.0
+    assert d._depth([sure], 1) == MODE_ROUND and d._depth([unsure], 1) == MODE_SHORT
+    assert d._depth([sure, unsure], 2) == MODE_ROUND                 # bucket 2 costs equal
+    # the rig's drafter proposes the target's token except at positions divisible by 5: acceptance about 3/4
+    d.costs[(MODE_SHORT, 1)] = 7.5                                   # 2.21/10 vs 1.75/7.5: three rows
+    s = stream(2, 20, 60)
+    s.acceptance = (1.0, 9.0)                                        # starts short, learns, deepens
+    d.filling.append(s)
+    while d.live():
+        d.finish(d.round())
+    modes = modes_of(d, 2)
+    assert modes[0] == MODE_SHORT and modes[-1] == MODE_ROUND and set(modes) == {MODE_SHORT, MODE_ROUND}
+    kept, missed = s.acceptance
+    assert 0.6 < kept / (kept + missed) < 0.9
+    assert s.out == serial(s)
+    on_chain(d, [s])

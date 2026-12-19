@@ -63,7 +63,7 @@ def test_draw_records_route_each_policy():
 def stream(sid, sampling, *, constraint=None, history=None, probabilities=None, forced=None, out=(5,)):
     s = SimpleNamespace(sid=sid, sampling=sampling, constraint=constraint, history=history, probabilities=probabilities,
                         forced=forced, out=list(out), prompt=list(range(10)), slot=sid, done=False, count=100,
-                        stop_eos=False, drafts=True, counted=lambda n: None)
+                        stop_eos=False, drafts=True, counted=lambda n: None, acceptance=E.ACCEPT_PRIOR)
     s.greedy = s.sampling is None or s.sampling.temperature <= 0 or s.forced is not None
     s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
     s.draw = None

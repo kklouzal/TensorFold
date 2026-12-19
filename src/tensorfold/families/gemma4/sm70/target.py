@@ -35,7 +35,10 @@ CHUNK = 256                 # attention key chunk (native AC)
 BULK_REDUCE_ROWS = {"o_parts": 16, "red_parts": 8}
 # Fewest decode rows whose dense MLP runs on a forked stream beside the router and routed experts (captured, the fork
 # and join become parallel graph branches). DeepSeek-V4.1's shared-expert threshold (SHARED_FORK_MIN, measured there
-# per MoE layer: forked 0.6-1.4% slower at 1-2 rows, 2-7% faster from 3 rows); not yet measured for Gemma 4.
+# per MoE layer: forked 0.6-1.4% slower at 1-2 rows, 2-7% faster from 3 rows). Gemma 4 (2026-12-19, 8x V100 TP8,
+# calibration round ms by shape and C1 sampled decode, threshold 3 vs never vs 1): never forking was slower on every
+# shape of 3+ rows (3 rows 5.8 -> 6.1, 32 rows 19.2 -> 19.9, DFlash C1 6.9 -> 7.0, C32 36.6 -> 37.8 ms; C1 decode
+# -1.6%); forking from 1 row left the 1-2 row shapes and C1 decode unchanged (0.999), so 3 stays.
 DENSE_FORK_MIN = 3
 
 
