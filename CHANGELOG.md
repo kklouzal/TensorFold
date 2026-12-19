@@ -5,6 +5,14 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1: idle retention of host-tier conversations (`--prefix-host-retain SECONDS`,
+  `--prefix-host-retain-tokens TOKENS`).** Off by default. A conversation's newest whole host copy of at least TOKENS
+  (default 25000) used within the window is evicted only after every unretained entry, the least recently used first,
+  and only a spill that would itself be retained displaces one. Use is the prefix index's last use of the copy's
+  longest point, kept across a `--kv-persist-dir` restart; of a conversation's equal copies exactly the newest is
+  retained, also after a restart. `/stats` `prefix_cache.host` adds `retain*`/`retained*` readings while it is on.
+  From kered59's DeepSeek production (PR #86: idle 540K-token conversations had lost their only host copy after
+  12-15 minutes); CPU-tested here, not measured on the V100s.
 - **DeepSeek-V4.1: a bounded KV image keeps the most recently used conversations.** With `--kv-persist-max-bytes`
   below the host tier, the shutdown image keeps whole chains first, then live before stale, each most recently used
   first (the longest point's last use; a preamble other conversations share does not count), instead of the most

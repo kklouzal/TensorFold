@@ -17,6 +17,19 @@ ROTOR_KV_DTYPE = "rotorquant-iso64-norm4-h64"
 NATIVE_KV_DTYPE = "fp8-window+fp4-compressed"
 CUDA_KV_DTYPES = (NATIVE_KV_DTYPE, "bf16", ROTOR_KV_DTYPE)
 QUANT_METHODS = ("gguf",)
+RETAIN = 0.0                 # seconds: default --prefix-host-retain (0: off; ``cuda.prefix.HostTier``'s idle retention)
+RETAIN_TOKENS = 25000        # default --prefix-host-retain-tokens: shorter conversations re-prefill in seconds
+
+
+def checked_retain(seconds, tokens=None) -> tuple[float, int]:
+    """(``--prefix-host-retain`` seconds, ``--prefix-host-retain-tokens``), defaults filled in; 0 seconds: off."""
+    seconds = RETAIN if seconds is None else seconds
+    tokens = RETAIN_TOKENS if tokens is None else tokens
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds < float("inf"):
+        raise ValueError("--prefix-host-retain must be a nonnegative finite number of seconds (0: off)")
+    if type(tokens) is not int or tokens < 1:
+        raise ValueError("--prefix-host-retain-tokens must be a positive integer")
+    return float(seconds), tokens
 
 
 def check(model_dir: str | Path) -> None:

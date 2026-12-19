@@ -234,7 +234,8 @@ class DS41Engine:
                  prefix_host_bytes: int | None = None,
                  prefix_value_halflife: float | None = None,
                  prefix_pin_ttl: float | None = None, prefix_pin_slots: int | None = None,
-                 prefix_pin_fraction: float | None = None, vision: bool = False, vision_urls: bool = False,
+                 prefix_pin_fraction: float | None = None, prefix_host_retain: float | None = None,
+                 prefix_host_retain_tokens: int | None = None, vision: bool = False, vision_urls: bool = False,
                  vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", expert_tensor_parallel_size: int | None = None,
                  expert_placement: Path | None = None, expert_balance_state: Path | None = None,
@@ -250,6 +251,8 @@ class DS41Engine:
         self.prefix_value_halflife = checked_halflife(prefix_value_halflife)     # prefix retention (rank 0 decides)
         from tensorfold.families.qwen4_exp.cuda.prefix_pins import checked_pins
         self.prefix_pin = checked_pins(prefix_pin_ttl, prefix_pin_slots, prefix_pin_fraction)   # session pins
+        from .. import checked_retain
+        self.prefix_host_retain = checked_retain(prefix_host_retain, prefix_host_retain_tokens)  # (seconds, tokens)
         expert_balance_live = serve and not no_expert_balance
         if kv_full_windows is not None and (not serve or kv_full_windows != "auto" and (
                 type(kv_full_windows) is not int or kv_full_windows < 1)):
