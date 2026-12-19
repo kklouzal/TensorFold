@@ -113,6 +113,10 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
                    "preemptions": metrics.preemptions(app),
                    "memory_waits": memory.get("memory_waits"), "memory_stops": memory.get("memory_stops")},
     }
+    closes = reading.thinking_loop_closes
+    # requests may enable the guard when the launch default leaves it off: its counts are kept either way
+    result["thinking_loop_guard"] = {"enabled": bool(getattr(app, "thinking_loop_guard", False)),
+                                     "closed": sum(closes.values()), "by_rule": dict(closes)}
     pauses = getattr(app, "gc_pauses", None)
     if pauses is not None:
         result["gc"] = pauses.record()             # rank 0's Python collections (``gc_pauses``)

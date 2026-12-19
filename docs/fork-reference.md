@@ -430,6 +430,7 @@ sequence, and generation rejects prompts that exceed the served context.
 | `--thinking`, `--no-thinking` | Thinking enabled by default when the template supports it. |
 | `--reasoning-effort low\|medium\|high\|xhigh` | Template default when unset; unnamed levels map to the nearest named level, ties upward. |
 | `--thinking-budget N` | `0`: no limit. Positive budgets close the reasoning block at the limit; the container Harness requires the CLI value 0. |
+| `--thinking-loop-guard` | Off by default. CUDA chat replies with thinking on close their reasoning block once its text repeats itself (a thought loop), as a budget closes it; a request's `thinking_loop_guard` overrides it ([API](api.md#thinking-loop-guard)). Calibrated offline on Gemma 4 roleplay thoughts only; not yet run on a GPU server. |
 | `--no-update-check` | Off by default; `TENSORFOLD_NO_UPDATE_CHECK=1` also disables the startup check for this fork's published releases. |
 
 Caps bound owner counts, not arbitrary total payload bytes. Generated token buffers remain bounded by each accepted prompt/reply/context contract; a trusted internal RPC callback may allocate its own payload. Canceled callers retain admission until their owned engine work retires. Choose limits from measured demand and memory, rather than assuming the example values are defaults.

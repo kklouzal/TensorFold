@@ -545,6 +545,7 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
             context_window=context if context is not None else args.context,
             reasoning_effort=args.reasoning_effort,
             thinking_budget=int(args.thinking_budget),
+            thinking_loop_guard=bool(args.thinking_loop_guard),
             vision_max_images=vision_max_images,
             **({"vision_image_tokens": vision_image_tokens} if vision_image_tokens is not None else {}),
             aliases=list(args.alias),

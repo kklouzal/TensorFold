@@ -1,5 +1,6 @@
-"""The server's thinking notes: thinking is on at startup, a reply that ran out of tokens while thinking, and a reply
-that ended at an end token while its think block was still open (a model failure; ``failure_capture`` records it)."""
+"""The server's thinking notes: thinking is on at startup, a reply that ran out of tokens while thinking, a reply
+that ended at an end token while its think block was still open (a model failure; ``failure_capture`` records it), and
+a thought the thinking loop guard closed."""
 
 from __future__ import annotations
 
@@ -64,4 +65,12 @@ def ended_thinking_note(request_id: str, prompt: int, reply: int, token: int, te
             f"block, so it has no answer: prompt={prompt} reply={reply} tokens")
 
 
-__all__ = ["ended_thinking", "ended_thinking_note", "startup", "unanswered"]
+def thinking_loop_note(request_id: str, at: int, rule: str) -> str:
+    """The line for a thought the thinking loop guard closed: the request, the reply index of the close it put in
+    and the rule that found the loop (``engine.thought_loop.RULES``)."""
+
+    return (f"[tensorfold] thinking loop guard: {request_id} repeated itself in its thought (rule {rule}); "
+            f"closed the thought at reply token {at}")
+
+
+__all__ = ["ended_thinking", "ended_thinking_note", "startup", "thinking_loop_note", "unanswered"]

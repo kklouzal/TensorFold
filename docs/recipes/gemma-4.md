@@ -120,6 +120,14 @@ TF_SMALL_GATHER_BYTES=262144 python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6
   --chat-template deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja --host 0.0.0.0 --port 8000
 ```
 
+Gemma 4 26B-A4B sometimes loops inside its thought for 100K tokens or more ("Actually, '...' Final. Actually,
+'...'"). Add `--thinking-loop-guard` to either lane's command (GB10's `tensorfold serve` above or this launcher's
+arguments after `--`; it reaches every rank's `serve`, and rank 0's server applies it) to close a looping thought as
+a thinking budget would; it is off by default, a request's `thinking_loop_guard` overrides it, and a reply it cut
+reports `tensorfold.thinking_loop` ([API](../api.md#thinking-loop-guard)). Its thresholds were calibrated offline
+on recorded roleplay thoughts of this model (no ordinary thought cut, every recorded loop caught); coding and
+mathematics thoughts are not calibrated, and neither lane has run it yet.
+
 `TF_SMALL_GATHER_BYTES=262144` selects the NVLink small all-gather for the per-layer FP32 partial exchanges
 (measured 6.2 -> 5.0 ms per serial decode step); the provider sets it by default, so the prefix is optional. `--drafter-bits` is `8` (private per-row INT8 W8A16 copies, the default since 2026-11-19) or `16` (original BF16 companion);
 at 3 rows and `--parallel 8`, 4K, two repeats, greedy/sampled per-request decode at C1 and C8 measured 283/251 and
