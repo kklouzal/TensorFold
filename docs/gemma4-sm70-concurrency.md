@@ -66,7 +66,7 @@ Each scheduler round is pipelined:
    groups). A paused chunk continues before any other prompt; a request that leaves mid-chunk drops it on every
    rank (its rows at or past the chunk start are rewritten before any read).
 
-Requests without grammar or penalties draft with DFlash, greedy and sampled alike. Every verify row is sampled
+Requests without penalties draft with DFlash, greedy and sampled alike. Every verify row is sampled
 from the target distribution by the request's own position-keyed sampler (`tensorfold.cuda.sampling.sample_rows`)
 and a proposal survives only when it equals the token sampled at its row (`engine.draft_acceptance.accepted_prefix`).
 Each emitted token is therefore exactly the token a serial step would have sampled at that position, so a sampled
@@ -98,8 +98,10 @@ G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table agai
 greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
 (1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;
 C8 16K newcomer TTFT 3.68 s both, gap p99 131.7 -> 130.5 ms; replies identical. The 1-rep screen behind it: 2 rows
-against 3 everywhere, 16K C8-C32 decode +4-8%, C1 -10%; 4 rows lost from C8 up. Requests with grammar or
-penalties take one row per round. Plain serial batches of up to 16 rows
+against 3 everywhere, 16K C8-C32 decode +4-8%, C1 -10%; 4 rows lost from C8 up. Requests with penalties take one
+row per round. A grammar request (since 2026-12-19) drafts: the grammar keeps the proposals some path can take
+(`Constraint.window`) and each kept row is sampled under its path's mask (`Decoder._verify_rows`, as DeepSeek
+V4.1's `decide_sampled`). Plain serial batches of up to 16 rows
 gather complete vocabulary rows inside their CUDA graph, as the C1 engine did. Other batches exchange
 per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for the requests that need them
 (grammar, penalty and scored requests, `top_k` above 128). Other sampled requests draw on the device after the round

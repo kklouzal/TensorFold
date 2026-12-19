@@ -133,7 +133,9 @@ DFlash rounds of eight or more requests verify at most 2 rows per request (one d
 overrides the rows by batch width. G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table
 against 3 rows at every width, 10-cell greedy matrix, 2+2 sessions A B B A): decode +3.4% (1.007-1.062), decode
 tail +2.8%, decode median +2.7%, prefill unchanged (0.998), C32 16K decode +6.5%, C1 unchanged, no cell regressed;
-replies identical.
+replies identical. Grammar requests (`response_format`, strict tools) draft too (2026-12-19): each kept verify row is
+sampled under its grammar path's mask, the serial masked sampler's choice
+([concurrent serving](docs/gemma4-sm70-concurrency.md)); CPU-tested, not yet run on the V100s.
 
 ## Measured performance and tested hardware
 

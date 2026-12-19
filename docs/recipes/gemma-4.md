@@ -143,7 +143,9 @@ identical replies and no prefill regression, and 0.5% faster than 4; 4 rows deco
 2 rows 261/234 and 82/66, 3 rows 284/252 and 80/67, 4 rows 283/244 and 76/64, 5 rows 269/241 and 67/57,
 6 rows 241/217 and 60/52. Greedy and sampled requests draft: every verify row is sampled from the target with the
 request's position-keyed sampler and a proposal is kept only when it equals the sampled token, so a sampled reply
-is exactly the serial (`"draft": false`) reply. Requests with grammar constraints or penalties decode serially.
+is exactly the serial (`"draft": false`) reply. Requests with grammar constraints (`response_format`, strict
+tools) draft too: the grammar keeps the proposals some path can take and each kept row is sampled under its path's
+mask, the serial masked sampler's choice. Requests with penalties decode serially.
 Sampled decode rows draw on the GPUs: a positive-temperature request without grammar, penalties, log probabilities or
 a forced reply takes each verify row's keyed draw on the device, each rank on its vocabulary shard
 (`tensorfold.cuda.device_sampling`, shared with DeepSeek V4.1). Top-k off uses DeepSeek V4.1's keyed nucleus draw.
