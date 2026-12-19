@@ -3,7 +3,8 @@ earlier occurrence of a stream's last ``match`` tokens in its prompt and reply s
 
 The context lives in one growing int32 array, searched with vectorized comparisons (no per-token n-gram index), so
 a 100K-token prompt costs one array copy at the first proposal and tens of microseconds per proposal after it.
-Proposals only choose which rows a round verifies: the target decides every token, so they never change a reply.
+Proposals only choose which rows a round verifies: the target decides every token, and a lookup round's rows score
+bitwise as serial steps do (``engine`` LOOKUP_ROWS), so proposals never change a reply.
 """
 
 from __future__ import annotations

@@ -113,7 +113,7 @@ class Shape:
         self.e, self.mode, self.count = engine, mode, count
         self.n = verify_rows(engine.round_rows, mode, count)
         heads = (2, engine.head.heads) if engine.head is not None else (2,)
-        self.lay = Layout(t.device, self.n, count, heads)
+        self.lay = Layout(t.device, self.n, count, heads, split=looks_up(mode))   # lookup: one-tile attention parts
         rows = self.lay.rows
         self.ids_host = np.zeros(rows, dtype=np.int32)
         self.ids = torch.zeros(rows, dtype=torch.int64, device=t.device)

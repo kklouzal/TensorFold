@@ -1088,3 +1088,25 @@ def test_lookup_round_wins_only_when_no_stream_is_slower(monkeypatch):
     tight = copying(0.9, 7)
     tight.count = 10 + 8 - 8 - d.e.block - 1
     assert d._depth([copying(0.9, 7), tight], 2) == MODE_ROUND
+
+
+def test_split_layout_attends_in_one_tile_parts():
+    """A split layout of 16 rows a segment (two heads) attends as two 8-row parts of one tile each, at the segment's
+    slot and consecutive positions; unsplit and narrow layouts keep one entry a segment."""
+    import torch
+
+    from tensorfold.families.gemma4.sm70.target import Layout
+    lay = Layout(torch.device("cpu"), 16, 2, (2, 4), split=True)
+    lay.stage([5, 9], [100, 300], [0] * 32)
+    lay.upload()
+    assert lay.parts == {2: 2, 4: 4} and lay.small == {2: True, 4: True} and lay.tiles == {2: 4, 4: 8}
+    seg = lay.seg(2)
+    assert seg[0, :4].tolist() == [5, 5, 9, 9] and seg[1, :4].tolist() == [100, 108, 300, 308]
+    assert seg[2, :4].tolist() == [8] * 4 and seg[3, :4].tolist() == [0, 8, 16, 24]
+    assert seg[4, :4].tolist() == [0, 1, 2, 3] and seg[5, :4].tolist() == [0] * 4
+    assert lay.seg(4)[1, :8].tolist() == [100, 104, 108, 112, 300, 304, 308, 312]
+    assert lay.row_pos.tolist()[:3] == [100, 101, 102] and lay.row_slot.tolist()[16] == 9
+    whole = Layout(torch.device("cpu"), 16, 1, (2,))
+    assert whole.parts == {2: 1} and not whole.small[2] and whole.tiles == {2: 2}
+    narrow = Layout(torch.device("cpu"), 6, 3, (2,), split=True)
+    assert narrow.parts == {2: 1} and narrow.small[2] and narrow.tiles == {2: 3}

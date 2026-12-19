@@ -116,9 +116,12 @@ ACCEPT_DECAY = 0.9
 MIN_DEPTH_ROWS = 3                  # the shallowest adaptive depth: buckets of more verify rows adapt from it up
 # Lookup rounds (prompt lookup decoding, ``Decoder._depth``): buckets whose rows fit one 16-row tile also verify
 # LOOKUP_ROWS rows of host-staged copy proposals (``lookup.CopyLookup``: what followed the last LOOKUP_MATCH tokens'
-# most recent earlier occurrence in the prompt and reply). A stream's copy acceptance is learned from every round
-# it takes (decayed counts like ``acceptance``, from LOOKUP_PRIOR): its launch-time proposal against the tokens the
-# round chose, so a copy run is found while DFlash rounds decode it.
+# most recent earlier occurrence in the prompt and reply). A stream's copy acceptance is learned at every round
+# collected, DFlash and run-ahead rounds included (decayed counts like ``acceptance``, from LOOKUP_PRIOR): the
+# proposal at the round's anchor against the tokens the round chose, so a copy run is found while DFlash rounds
+# decode it. A 16-row round attends in two 8-row parts (``target.Layout`` split): its rows' scores are bitwise a
+# serial step's (the unsplit 16-row tiling, 256-key chunks, differed by up to 1e-3 and changed a reply); it decoded a
+# copy-heavy reply 1.28x faster than 8-row rounds alone (2026-12-19).
 LOOKUP_ROWS = (8, 16)
 LOOKUP_MATCH = 5
 LOOKUP_PRIOR = (1.0, 1.0)
