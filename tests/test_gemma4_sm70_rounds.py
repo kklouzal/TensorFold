@@ -196,6 +196,7 @@ def decoder(monkeypatch, engine=None):
     d.streams, d.filling, d.next_id, d._broken, d.eos = {}, [], 0, None, ()
     d.tokens_per_round, d.serial_rounds, d.trace = {n: float(n) for n in set(d.e.round_rows.values())}, 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
+    d.depth_keys, d.decide_ms = {}, 0.0
     d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
     d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
@@ -575,8 +576,10 @@ def test_mode_costs_are_each_group_s_own_device_time(monkeypatch):
     """DeepSeek-V4.1 RoundCosts (D-ST10): a batch's DFlash and serial groups update their (mode, bucket) costs from
     their own CUDA events, and round_ms from the batch's first to last event; host time since launch (which would
     include a prompt group queued ahead) is not used."""
-    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL, depth_mode
     d = decoder(monkeypatch)
+    d.costs[(depth_mode(2), 1)] = d.costs[(depth_mode(2), 2)] = 8.0  # shallower depths of buckets 1 and 2
+    d.depth_keys = {b: [(MODE_ROUND, b), (depth_mode(2), b)] for b in (1, 2)}
     clock = iter(range(0, 10 ** 6, 1000))                           # 1,000 s between host readings
     monkeypatch.setattr(E, "time", SimpleNamespace(perf_counter=lambda: float(next(clock))))
     a, b = stream(0, 20, 9), stream(1, 20, 9, drafts=False)
@@ -589,6 +592,8 @@ def test_mode_costs_are_each_group_s_own_device_time(monkeypatch):
     d._collect()
     assert d.costs[(MODE_ROUND, 1)] == pytest.approx(0.9 * 10.0 + 0.1 * 30.0)
     assert d.costs[(MODE_SERIAL, 1)] == pytest.approx(0.9 * 10.0 + 0.1 * 15.0)
+    # the untimed shallower depth of bucket 1 scales with the timed full depth; bucket 2's does not move
+    assert d.costs[(depth_mode(2), 1)] == pytest.approx(8.0 * 12.0 / 10.0) and d.costs[(depth_mode(2), 2)] == 8.0
     assert d.round_ms == pytest.approx(0.8 * 20.0 + 0.2 * 45.0)
 
 
@@ -940,7 +945,8 @@ def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypat
     """With short rounds (one verify row fewer) the decoder picks the depth whose expected tokens per measured ms
     are higher from each stream's draft acceptance, learns that acceptance from its rounds (switching depth as it
     does), and every reply and every row the device ran stays on the serial chain."""
-    from tensorfold.families.gemma4.sm70.graphs import MODE_SHORT
+    from tensorfold.families.gemma4.sm70.graphs import depth_mode
+    MODE_SHORT = depth_mode(2)                                       # the rig's 3-row buckets, one row fewer
     d = decoder(monkeypatch)
     for b in buckets(STREAMS):
         if d.e.round_rows[b] >= 3:
@@ -965,3 +971,32 @@ def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypat
     assert 0.6 < kept / (kept + missed) < 0.9
     assert s.out == serial(s)
     on_chain(d, [s])
+
+
+def test_adaptive_depth_chooses_among_every_shallower_depth(monkeypatch):
+    """A bucket of several shallower depths takes the one of most expected tokens per ms (the deeper on a tie)."""
+    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL, depth_mode, drafts
+    d = decoder(monkeypatch)
+    monkeypatch.setattr(d.e, "round_rows", {1: 6})
+    d.costs.update({(MODE_ROUND, 1): 10.0, (depth_mode(3), 1): 7.0, (depth_mode(4), 1): 8.0,
+                    (depth_mode(5), 1): 9.0})
+    rated = lambda a: SimpleNamespace(acceptance=(a, 1.0 - a))
+    # a 0.9: 1 + .9 + ... expects 4.69 tokens at 6 rows (0.469/ms) against 3.44/8 and 4.10/9: the deepest
+    assert d._depth([rated(0.9)], 1) == MODE_ROUND
+    # a 0.5: 1.75/7 = 0.250/ms at 3 rows beats 1.875/8, 1.94/9 and 1.97/10
+    assert d._depth([rated(0.5)], 1) == depth_mode(3)
+    # a 0.75: 2.73/8 = 0.342 at 4 rows beats 2.31/7 = 0.330 and 3.05/9 = 0.339
+    assert d._depth([rated(0.75)], 1) == depth_mode(4)
+    # a 0.8: 3.36/9 = 0.374 at 5 rows beats 2.95/8 = 0.369 at 4; a run-ahead at 4 rows keeps 4 rows while the gain
+    # does not pay the host decision switching would expose (3.36/9.5 = 0.354)
+    assert d._depth([rated(0.8)], 1) == depth_mode(5)
+    d.decide_ms = 0.5
+    assert d._depth([rated(0.8)], 1, current=depth_mode(4)) == depth_mode(4)
+    assert d._depth([rated(0.8)], 1, current=depth_mode(5)) == depth_mode(5)
+    # every draft kept and costs proportional to rows: every depth ties at 0.5 tokens per ms, and the deepest wins
+    d.decide_ms = 0.0
+    d.costs.update({(MODE_ROUND, 1): 12.0, (depth_mode(3), 1): 6.0, (depth_mode(4), 1): 8.0,
+                    (depth_mode(5), 1): 10.0})
+    assert d._depth([rated(1.0)], 1) == MODE_ROUND
+    assert [verify_rows({1: 6}, m, 1) for m in (MODE_ROUND, depth_mode(3), MODE_SERIAL)] == [6, 3, 1]
+    assert drafts(depth_mode(3)) and drafts(MODE_ROUND) and not drafts(MODE_SERIAL)
