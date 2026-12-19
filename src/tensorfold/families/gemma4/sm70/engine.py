@@ -1244,7 +1244,8 @@ class Decoder(PrefixOwner):
         s.drafts = bool(s.draft and e.head is not None and s.history is None)
         s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
         s.draw = None
-        if s.full and not s.greedy and s.constraint is None and s.history is None and s.probabilities is None:
+        if s.full and not s.greedy and s.history is None and s.probabilities is None:
+            # a grammar stream draws on the device only while its grammar is idle (``_records``)
             s.draw = draw_record(s.sampling, e.vocab)
         self.filling.append(s)
 
@@ -1660,12 +1661,15 @@ class Decoder(PrefixOwner):
     @staticmethod
     def _records(group):
         """A group's segments that need complete rows, and its device draw records (keyed draws first, then top-k:
-        ``_draw``)."""
+        ``_draw``). A grammar stream whose grammar is idle (its next row unconstrained: thinking, before the answer
+        starts) is decided on the device like a stream without one, by its draw or the compact greedy packet;
+        ``_idle_rows`` stops its chain at the first row the grammar then constrains."""
         full, drawn = [], []
         for g, s in enumerate(group):
-            if s.draw is not None:
+            idle = s.constraint is not None and s.constraint.idle()
+            if s.draw is not None and (s.constraint is None or idle):
                 drawn.append([g, *s.draw])
-            elif s.full:
+            elif s.full and not (idle and s.greedy and s.history is None and s.probabilities is None):
                 full.append(g)
         drawn.sort(key=lambda record: record[1])
         return full, drawn
@@ -1704,7 +1708,8 @@ class Decoder(PrefixOwner):
             return False
         for mode, bucket, group, *_ in batch:
             n = self.e.round_rows[bucket] if mode == MODE_ROUND else 1
-            if gathers_all(mode, bucket) or any((s.full and s.draw is None) or s.count - len(s.out) <= n
+            if gathers_all(mode, bucket) or any((s.full and s.draw is None) or s.constraint is not None
+                                                 or s.count - len(s.out) <= n
                                                  for s in group):
                 return False
         drafting = sum(s.drafts for s in members)
@@ -1813,6 +1818,8 @@ class Decoder(PrefixOwner):
                         sampled = sample_rows(masked, list(range(start + 1, start + len(inputs) + 1)), s.sampling)
                     else:
                         sampled = sample_rows(self._shape(s, logits), [start + 1], s.sampling)
+                    if logits is None and s.constraint is not None and mode == MODE_ROUND:
+                        inputs, sampled = self._idle_rows(s, inputs, sampled)
                     chosen = _accepted(sampled, inputs, room, self._ends(s)) if mode == MODE_ROUND else sampled[:1]
                     if s.probabilities is not None:
                         for row in range(len(chosen)):
@@ -1850,6 +1857,16 @@ class Decoder(PrefixOwner):
                           f"{self.tokens_per_round.get(e.round_rows.get(bucket), 0.0):.2f}", flush=True)
         self.inflight = []
         return decided
+
+    @staticmethod
+    def _idle_rows(s, inputs, sampled):
+        """A grammar stream's chain decided on the device while its grammar was idle (``_records``): its unmasked
+        rows are the serial masked sampler's choices up to the first row the grammar constrains (a proposed think end
+        or answer start reaches it), whose token needed the mask: the chain stops there (and where the grammar keeps
+        no later proposal)."""
+        window = s.constraint.window(inputs, list(range(-1, len(inputs) - 1)))
+        stop = min(window.rows, default=len(window.tokens))
+        return inputs[:stop], sampled[:stop]
 
     @staticmethod
     def _verify_rows(s, inputs, logits):
