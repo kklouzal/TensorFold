@@ -8,10 +8,12 @@ target agree on the distribution they pick the same token, where an argmax propo
 probability of the drafter's top token. Verification is unchanged (a proposal survives only the target's own keyed
 draw), so replies are the serial sampler's whatever the drafter proposes; coupling changes acceptance only.
 
-Rows with a zero inverse temperature (greedy streams, padding) keep the plain maximum. ``LOG_RATIO`` (<= 0) keeps
-only the scores within that many nats (at the request's temperature) of this rank's row maximum: the drafter's tail,
-which the target's top-k/top-p support almost never holds, then cannot be proposed. Per rank: the (score, lowest
-global index) packet the round graph all-gathers, as for argmax proposals. Graph-capturable (no host reads).
+Rows with a zero inverse temperature (greedy streams, padding) keep the plain maximum. The score is not centered:
+every rank's packet holds ``value * inverse_temperature + noise`` on one scale, so the all-gathered maximum is the
+whole row's. ``LOG_RATIO`` (<= 0) drops the tokens more than that many nats (at the request's temperature) below this
+rank's row maximum, hence at least that far below the row's: the drafter's tail, which the target's top-k/top-p
+support almost never holds, then cannot be proposed. Per rank: the (score, lowest global index) packet the round graph
+all-gathers, as for argmax proposals. Graph-capturable (no host reads).
 """
 
 from __future__ import annotations
@@ -70,9 +72,9 @@ def _coupled_rows(logits, stride, seeds, inverse, positions, packet, first, cut,
         value = tl.load(row + i, valid, float("-inf"))
         x = _mix64(key ^ (i + first).to(tl.uint64))
         u = (x >> 12).to(tl.float64) * (2.0 ** -52) + (2.0 ** -53)
-        scaled = (value.to(tl.float64) - top) * inv
-        noisy = (scaled - tldevice.log(-tldevice.log(u))).to(tl.float32)
-        noisy = tl.where(valid & (scaled >= cut), noisy, float("-inf"))
+        wide = value.to(tl.float64)
+        noisy = (wide * inv - tldevice.log(-tldevice.log(u))).to(tl.float32)  # uncentered: ranks compare it
+        noisy = tl.where(valid & ((wide - top) * inv >= cut), noisy, float("-inf"))
         score = tl.where(inv > 0, noisy, value)
         m = tl.max(score, 0)
         at = tl.min(tl.where(score == m, i, 2147483647), 0)
