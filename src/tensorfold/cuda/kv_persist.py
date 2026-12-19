@@ -86,6 +86,8 @@ from pathlib import Path
 
 import numpy as np
 
+from tensorfold.cleanup import raise_failures
+
 if array("i").itemsize != 4:
     raise ImportError("kv_persist stores token ids as C int, which must be 32 bits here")
 
@@ -500,21 +502,41 @@ class Persist:
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
         fixed = bool(arena.chunks)
+        # A one-copy tier maps each chunk in collective steps (``HostArena(shared=...)``): every rank takes every
+        # chunk's step whatever it refused (its own image part, or a chunk), so no rank is left waiting in one; the
+        # restore's last vote then discards the image on every rank.
+        collective = self.shared and not fixed
         single = tables["identity"]["format"] == 1          # format 1: one payload digest
         chunks = [t.numel() for _, t in arena.chunks] if fixed else tables["chunks"]
-        if not self.payload and (tables["bytes"] != 0 or tables["sha256"] != []):
-            raise ValueError("a one-copy KV image's rank file other than rank 0's holds a payload")
-        pieces = list(_pieces(tables["runs"], BLOCK_BYTES)) if self.payload else []
-        ends = [sum(chunks[:j + 1]) for j in range(len(chunks))]
-        by_chunk = [[] for _ in chunks]                 # the pieces inside each chunk (an arena view never spans two)
-        for i, (_at, lo, n) in enumerate(pieces):
-            j = next((j for j, end in enumerate(ends) if lo < end), None)
-            if j is None or lo + n > ends[j]:
-                raise ValueError("a persisted KV run lies outside the image's arena chunks")
-            by_chunk[j].append(i)
-        want = tables["sha256"]
-        if single != isinstance(want, str) or not single and len(want) != len(pieces):
-            raise ValueError("a persisted KV rank file's checksums do not match its runs")
+        pieces, by_chunk, want, fd, refused = [], [[] for _ in chunks], None, -1, None
+        try:
+            if not self.payload and (tables["bytes"] != 0 or tables["sha256"] != []):
+                raise ValueError("a one-copy KV image's rank file other than rank 0's holds a payload")
+            pieces = list(_pieces(tables["runs"], BLOCK_BYTES)) if self.payload else []
+            ends = [sum(chunks[:j + 1]) for j in range(len(chunks))]
+            for i, (_at, lo, n) in enumerate(pieces):   # the pieces inside each chunk (a view never spans two)
+                j = next((j for j, end in enumerate(ends) if lo < end), None)
+                if j is None or lo + n > ends[j]:
+                    raise ValueError("a persisted KV run lies outside the image's arena chunks")
+                by_chunk[j].append(i)
+            want = tables["sha256"]
+            if single != isinstance(want, str) or not single and len(want) != len(pieces):
+                raise ValueError("a persisted KV rank file's checksums do not match its runs")
+            if self.payload:
+                fd = os.open(self.root / f"gen-{gen}" / f"rank-{self.rank}.bin", os.O_RDONLY | os.O_NOFOLLOW)
+                if os.fstat(fd).st_size != tables["bytes"] or sum(n for _at, _lo, n in pieces) != tables["bytes"]:
+                    raise ValueError("a persisted KV rank payload has the wrong size")
+                _direct(fd)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError as cleanup:
+                    raise_failures(error, [cleanup])
+                fd = -1
+            if not collective:
+                raise
+            refused, pieces, by_chunk = error, [], [[] for _ in chunks]
         views: list = [None] * len(pieces)
         pinning, result = 0.0, None
 
@@ -527,29 +549,37 @@ class Persist:
 
         def feed(submit):
             nonlocal pinning, result
+            unmapped = []                           # a one-copy tier's refused chunks (``collective``)
             for j, size in enumerate(chunks):
                 if not fixed:
                     started = time.perf_counter()
-                    arena.grow(size)
+                    try:
+                        arena.grow(size)
+                    except Exception as error:
+                        if not collective:
+                            raise
+                        unmapped.append(error)      # the later chunks' steps are still taken, reading nothing
                     pinning += time.perf_counter() - started
+                if unmapped:
+                    continue
                 for i in by_chunk[j]:
                     _at, lo, n = pieces[i]
                     views[i] = arena[lo:lo + n].numpy()
                     submit(i)
-            if beside is not None:
+            if unmapped:
+                raise_failures(refused or unmapped[0], unmapped if refused else unmapped[1:])
+            if beside is not None and refused is None:
                 result = beside()
 
-        if not self.payload:                        # every chunk mapped as rank 0 maps it (collectives)
-            _transfer(get, 0, feed)
-            return pinning, result
-        fd = os.open(self.root / f"gen-{gen}" / f"rank-{self.rank}.bin", os.O_RDONLY | os.O_NOFOLLOW)
         try:
-            if os.fstat(fd).st_size != tables["bytes"] or sum(n for _at, _lo, n in pieces) != tables["bytes"]:
-                raise ValueError("a persisted KV rank payload has the wrong size")
-            _direct(fd)
             got = _transfer(get, len(pieces), feed)
         finally:
-            os.close(fd)
+            if fd >= 0:
+                os.close(fd)
+        if refused is not None:
+            raise refused
+        if not self.payload:                        # every chunk mapped as rank 0 maps it (collectives)
+            return pinning, result
         if single:                                  # format 1 (read once, then rewritten): the stream as written
             digest = hashlib.sha256()
             for view in views:

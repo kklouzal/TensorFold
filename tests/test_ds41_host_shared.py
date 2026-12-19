@@ -709,3 +709,42 @@ def test_the_launcher_allows_the_one_copy_image_written_by_rank_0_alone(monkeypa
     shared = capsys.readouterr().out
     assert "2.0 GiB/rank" in per_rank and "16.0 GiB on rank 0" in shared
     assert f"KV persist {launch.persist_allowance(16 << 30):.0f} s" in shared
+
+
+@pytest.mark.parametrize("refusing", [0, 1])
+def test_a_rank_refusing_its_image_before_mapping_still_takes_every_chunk_collective(monkeypatch, tmp_path, refusing):
+    """A rank that refuses its part of a one-copy image before the chunks are mapped (rank 0: a payload of the wrong
+    size; rank 1: a table naming a payload it cannot hold) still maps every chunk with the others, so the restore's
+    collectives stay in step: every rank discards the image and releases its chunks, and no rank waits."""
+    root = tmp_path / "kv"
+    _rig, identity = _write(monkeypatch, root, shared=True)
+    where = root / "gen-1"
+    if refusing == 0:
+        payload = where / "rank-0.bin"
+        payload.write_bytes(payload.read_bytes()[:-4096])
+    else:
+        table = json.loads((where / "rank-1.json").read_text())
+        table["bytes"] = 4096
+        data = json.dumps(table, separators=(",", ":")).encode()
+        (where / "rank-1.json").write_bytes(data)
+        manifest = json.loads((where / "MANIFEST").read_text())
+        manifest["files"]["rank-1.json"] = hashlib.sha256(data).hexdigest()
+        (where / "MANIFEST").write_text(json.dumps(manifest))
+    del _rig
+    stub = _cuda(monkeypatch)
+    restored = _restore_both(root, identity)
+    assert [meta for meta, _s in restored] == [None, None] and "register" in stub.calls
+    assert all(not state.slab.chunks for _m, state in restored) and not stub.registered
+    assert not where.exists()
+
+
+def test_a_chunk_refused_during_a_restore_discards_the_image_on_every_rank(monkeypatch, tmp_path):
+    """Rank 1 cannot page-lock the image's chunk: every rank refuses it alike, discards the image and releases."""
+    root = tmp_path / "kv"
+    _rig, identity = _write(monkeypatch, root, shared=True)
+    del _rig
+    stub = _cuda(monkeypatch, refuse=lambda name: name == "register" and threading.current_thread().name == "rank1")
+    restored = _restore_both(root, identity)
+    assert [meta for meta, _s in restored] == [None, None]
+    assert all(not state.slab.chunks for _m, state in restored) and not stub.registered
+    assert not (root / "gen-1").exists()
