@@ -114,6 +114,14 @@ def draft_rows(block: int, widths) -> dict[int, int]:
 ACCEPT_PRIOR = (2.0, 1.0)
 ACCEPT_DECAY = 0.9
 MIN_DEPTH_ROWS = 3                  # the shallowest adaptive depth: buckets of more verify rows adapt from it up
+# Lookup rounds (prompt lookup decoding, ``Decoder._depth``): buckets whose rows fit one 16-row tile also verify
+# LOOKUP_ROWS rows of host-staged copy proposals (``lookup.CopyLookup``: what followed the last LOOKUP_MATCH tokens'
+# most recent earlier occurrence in the prompt and reply). A stream's copy acceptance is learned from every round
+# it takes (decayed counts like ``acceptance``, from LOOKUP_PRIOR): its launch-time proposal against the tokens the
+# round chose, so a copy run is found while DFlash rounds decode it.
+LOOKUP_ROWS = (8, 16)
+LOOKUP_MATCH = 5
+LOOKUP_PRIOR = (1.0, 1.0)
 
 
 def fill_bypass_width() -> int:
@@ -152,7 +160,17 @@ class Gemma4SM70Engine:
         from tensorfold.token_metadata import resolve_eos
 
         from . import weights as W
-        from .graphs import MODE_DEPTH, MODE_ROUND, MODE_SERIAL, MODE_SERIAL_TAPS, Shape, buckets, depth_mode
+        from .graphs import (
+            MODE_DEPTH,
+            MODE_ROUND,
+            MODE_SERIAL,
+            MODE_SERIAL_TAPS,
+            Shape,
+            buckets,
+            depth_mode,
+            looks_up,
+            lookup_mode,
+        )
         from .target import CHUNK, DECODE_ROWS, Target, prompt_rows
 
         if tp != W.WORLD or not 0 <= rank < tp:
@@ -305,6 +323,11 @@ class Gemma4SM70Engine:
         for count in buckets(streams) if self.head is not None else ():
             for rows in range(MIN_DEPTH_ROWS, self.round_rows[count]):
                 self.shapes[(depth_mode(rows), count)] = Shape(self, depth_mode(rows), count)
+        # Lookup rounds (``Decoder._depth``): buckets whose lookup rows fit one tile
+        for count in buckets(streams) if self.head is not None else ():
+            for rows in LOOKUP_ROWS:
+                if count * rows <= DECODE_ROWS:
+                    self.shapes[(lookup_mode(rows), count)] = Shape(self, lookup_mode(rows), count)
         modes = sorted({mode for mode, _ in self.shapes})
         # Every prompt scratch at its admitted maximum and the measured prompt transient (_warm_prompt), then every
         # decode scratch at its largest shape.
@@ -336,7 +359,9 @@ class Gemma4SM70Engine:
         # Calibrated round costs (ms) per shape: the leader's prior for choosing DFlash or serial rounds.
         self.costs = {}
         for key, shape in self.shapes.items():
-            shape.stage([self.pad] * shape.count, [0] * shape.count, [0] * shape.count)
+            # lookup rows: distinct tokens (copied text routes to many experts, not one token's)
+            rows = [list(range(1000, 1000 + shape.n - 1))] * shape.count if looks_up(key[0]) else None
+            shape.stage([self.pad] * shape.count, [0] * shape.count, [0] * shape.count, rows)
             shape.run()
             torch.cuda.synchronize()
             t0 = time.perf_counter()
@@ -380,10 +405,10 @@ class Gemma4SM70Engine:
                 print(f"[tensorfold] Gemma 4 SM70: vision tower TP{tp}, {self.vision.nbytes() / 2**20:.0f} MiB per "
                       f"rank (FP16 GEMM operands, FP32 residual/attention/features); {patches}-patch frame "
                       f"{ms:.1f} ms; transient peak {self.tower_peak >> 20} MiB", flush=True)
-            curve = ", ".join(f"{'?SRT'[m]}{b}: {ms:.1f}" if m < MODE_DEPTH else f"R{b}/{m - MODE_DEPTH}: {ms:.1f}"
-                              for (m, b), ms in sorted(self.costs.items()))
+            curve = ", ".join(f"{'?SRT'[m]}{b}" if m < MODE_DEPTH else f"{'L' if looks_up(m) else 'R'}{b}/{self.shapes[(m, b)].n}"
+                              + f": {ms:.1f}" for (m, b), ms in sorted(self.costs.items()))
             print(f"[tensorfold] round ms by shape (calibration, position 0; S serial, R DFlash, T serial with taps, "
-                  f"Rb/r DFlash of r rows): {curve}", flush=True)
+                  f"Rb/r DFlash of r rows, Lb/r lookup of r rows): {curve}", flush=True)
             if self.round_rows:
                 rows = ", ".join(f"{b}: {n}" for b, n in sorted(self.round_rows.items()))
                 print(f"[tensorfold] Gemma 4 SM70: DFlash verify rows by bucket {rows}", flush=True)
@@ -736,12 +761,13 @@ class Gemma4SM70Engine:
         out = recv.permute(1, 0, 2).reshape(n, -1)
         return out.clone() if out.data_ptr() == recv.data_ptr() else out
 
-    def _batch(self, mode, count, entries, full, drawn=()):
+    def _batch(self, mode, count, entries, full, drawn=(), proposals=None):
         """One decode round over ``entries`` [(slot, start, anchor)] padded to the ``count`` shape. Returns the
         device compact maxima, proposals, the gathered complete rows of the ``full`` segments (or None), whether
         those rows are indexed by segment (every segment gathered) rather than by position in ``full``, and the
-        device draws of the ``drawn`` segments (``_draw``; None without any). The round becomes the shape's last
-        (``self.last``: a run-ahead successor's source)."""
+        device draws of the ``drawn`` segments (``_draw``; None without any). ``proposals`` (a lookup round): each
+        entry's ``n - 1`` copy rows. The round becomes the shape's last (``self.last``: a run-ahead successor's
+        source)."""
         import torch
         shape = self.shapes[(mode, count)]
         pad = count - len(entries)
@@ -750,7 +776,9 @@ class Gemma4SM70Engine:
         anchors = [e[2] for e in entries] + [0] * pad
         if TRACE:
             self.marks = [time.perf_counter()]
-        shape.stage(slots, starts, anchors)
+        if proposals is not None:
+            proposals = list(proposals) + [[0] * (shape.n - 1)] * pad
+        shape.stage(slots, starts, anchors, proposals)
         if TRACE:
             self.marks.append(time.perf_counter())
         compact, proposals = shape.run()
@@ -878,13 +906,19 @@ class Gemma4SM70Engine:
             return self._layers(a)
         if op == OP_TOWER:
             return self._tower(a, b, c, d, ids)
-        if op == OP_BATCH:                    # ids: entries (3 each), d full-row segments, device draw records
+        if op == OP_BATCH:  # ids: entries (3 each), d full-row segments, lookup rows (n - 1 each), device draw records
+            from .graphs import looks_up, verify_rows
             n = 3 * c
             entries = [tuple(ids[i:i + 3]) for i in range(0, n, 3)]
             records = ids[n + d:]
+            proposals = None
+            if looks_up(a):
+                k = verify_rows(self.round_rows, a, b) - 1
+                proposals = [list(records[i * k:(i + 1) * k]) for i in range(c)]
+                records = records[c * k:]
             drawn = [(records[i], records[i + 1], list(records[i + 2:i + DRAW_RECORD]))
                      for i in range(0, len(records), DRAW_RECORD)]
-            return self._batch(a, b, entries, list(ids[n:n + d]), drawn)
+            return self._batch(a, b, entries, list(ids[n:n + d]), drawn, proposals)
         if op == OP_AHEAD:                    # ids: device draw records
             return self._ahead(a, b, c, [(ids[i], ids[i + 1], list(ids[i + 2:i + DRAW_RECORD]))
                                          for i in range(0, len(ids), DRAW_RECORD)])
@@ -1168,6 +1202,8 @@ class Decoder(PrefixOwner):
             if drafts(mode):
                 depth_keys.setdefault(bucket, []).append((mode, bucket))
         self.depth_keys = {b: keys for b, keys in depth_keys.items() if len(keys) > 1}
+        from .graphs import looks_up
+        self.lookup_buckets = frozenset(bucket for mode, bucket in self.costs if looks_up(mode))   # lookup rounds
         self.trace = {}
         engine.marks = [0.0, 0.0, 0.0]
         self.inflight = []                              # launched groups whose tokens are not decided yet
@@ -1185,6 +1221,7 @@ class Decoder(PrefixOwner):
         self.verify_rounds_by_active = self.accepted_by_active = None
         self.draft_fill_bypass_width = fill_bypass_width()     # /stats ``dflash``: the width and the rounds it bypassed
         self.draft_bypass_rounds = 0
+        self.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0}   # /stats ``dflash``: lookup stream-rounds, tokens
         if engine.head is not None:
             self.verify_rounds_by_active = [0] * (engine.streams + 1)
             from .graphs import buckets
@@ -1278,6 +1315,8 @@ class Decoder(PrefixOwner):
         # sampler's choice at every row.
         s.drafts = bool(s.draft and e.head is not None and s.history is None)
         s.acceptance = ACCEPT_PRIOR                 # (drafts kept, drafts rejected), decayed: ``_accepted_rate``
+        # copy proposals (lookup rounds): the context, made at the first proposal; acceptance as (kept, rejected)
+        s.lookup, s.copied, s.proposal, s.staged = None, LOOKUP_PRIOR, (None, []), []
         s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
         s.draw = None
         if s.full and not s.greedy and s.history is None and s.probabilities is None:
@@ -1647,14 +1686,14 @@ class Decoder(PrefixOwner):
         (padded rows within one tile: the C1 policy), and for wider batches when the measured tokens per ms beat
         serial steps at this batch size (periodic probe). ``commit``: count the choice (a launch makes it; a run-ahead
         check only asks; ``current``: the mode of the batch in flight, which a run-ahead would keep)."""
-        from .graphs import MODE_SERIAL_TAPS, buckets, verify_rows
+        from .graphs import MODE_SERIAL_TAPS, buckets, looks_up, verify_rows
         from .target import DECODE_ROWS
         if self._fill_bypass():
             self.draft_bypass_rounds += commit
             return MODE_SERIAL_TAPS
         bucket = next(b for b in buckets(self.e.streams) if b >= len(drafting))
         mode = self._depth(drafting, bucket, current)
-        if bucket * self.e.round_rows[bucket] <= DECODE_ROWS:
+        if bucket * self.e.round_rows[bucket] <= DECODE_ROWS or looks_up(mode):
             return mode
         n = verify_rows(self.e.round_rows, mode, bucket)
         round_ms, serial_ms = self.costs[(mode, bucket)], self.costs[(MODE_SERIAL_TAPS, bucket)]
@@ -1672,11 +1711,12 @@ class Decoder(PrefixOwner):
         round costs (``costs``: calibrated at startup, the bucket's depths scaled together by its GPU-timed rounds,
         ``_collect``). With ``current`` (a run-ahead check: the batch in flight would continue at that depth) every
         other depth also pays the host decision a run-ahead hides (``decide_ms``): switching depth ends the
-        run-ahead."""
-        from .graphs import MODE_ROUND, depth_mode
+        run-ahead. A lookup round of r rows (where the bucket has them and every stream's rows fit its capacity)
+        expects 1 + c + ... + c^L tokens a stream, c its copy acceptance and L its staged proposals (at most r - 1),
+        and is taken only when strictly better."""
+        from .graphs import MODE_ROUND, depth_mode, lookup_mode
         n = self.e.round_rows[bucket]
-        if (depth_mode(n - 1), bucket) not in self.costs:
-            return MODE_ROUND
+        switch = self.decide_ms if current is not None else 0.0
         rates = [self._accepted_rate(s) for s in drafting]
         best, mode = -1.0, MODE_ROUND
         tokens = [0.0] * len(rates)
@@ -1685,10 +1725,47 @@ class Decoder(PrefixOwner):
             key = (MODE_ROUND if rows == n else depth_mode(rows), bucket)
             if key not in self.costs:
                 continue
-            cost = self.costs[key] + (self.decide_ms if current is not None and key[0] != current else 0.0)
+            cost = self.costs[key] + (switch if key[0] != current else 0.0)
             if (value := sum(tokens) / cost) >= best:
                 best, mode = value, key[0]
+        for rows in LOOKUP_ROWS:
+            key = (lookup_mode(rows), bucket)
+            if key not in self.costs or not all(self._fits(s, rows) for s in drafting):
+                continue
+            if (value := sum(self._copy_tokens(s, rows) for s in drafting) / (self.costs[key] + switch)) > best:
+                best, mode = value, key[0]
         return mode
+
+    def _fits(self, s, rows) -> bool:
+        """A lookup round of ``rows`` rows from the anchor of the stream's proposal (``_propose``) writes inside its
+        admitted capacity (prompt + count + block positions)."""
+        start = s.proposal[0]
+        return start is not None and start + rows <= len(s.prompt) + s.count + self.e.block
+
+    @staticmethod
+    def _copy_tokens(s, rows) -> float:
+        """A stream's expected tokens from a lookup round of ``rows`` rows: 1 + c + ... + c^L (``_depth``)."""
+        kept, missed = s.copied
+        c = kept / (kept + missed)
+        return sum(c ** k for k in range(min(rows - 1, len(s.proposal[1])) + 1))
+
+    def _propose(self, s, extra) -> None:
+        """The stream's copy proposal at its next round (``s.proposal``: (anchor position, tokens)), unless it holds
+        it already: its context made current with its decided reply and ``extra`` (decided, undelivered) tokens."""
+        from .lookup import CopyLookup
+        anchor = len(s.prompt) + len(s.out) + len(extra) - 1
+        if s.proposal[0] == anchor:
+            return
+        if s.lookup is None:
+            s.lookup = CopyLookup(s.prompt, LOOKUP_MATCH)
+        known = s.lookup.n - len(s.prompt)
+        if known < len(s.out):
+            s.lookup.extend(s.out[known:])
+            known = len(s.out)
+        extra = list(extra)
+        if known - len(s.out) < len(extra):
+            s.lookup.extend(extra[known - len(s.out):])
+        s.proposal = (anchor, s.lookup.propose(max(LOOKUP_ROWS)))
 
     @staticmethod
     def _accepted_rate(s):
@@ -1699,13 +1776,16 @@ class Decoder(PrefixOwner):
 
     def _launch(self, live, pending):
         """Launch the next batch: one forward per mode group; ``pending`` holds decided, undelivered tokens."""
-        from .graphs import MODE_SERIAL, MODE_SERIAL_TAPS, buckets, drafts
+        from .graphs import MODE_SERIAL, MODE_SERIAL_TAPS, buckets, looks_up, verifies, verify_rows
         e = self.e
         drafting = [s for s in live if s.drafts]
         serial = [s for s in live if not s.drafts]
         groups = []
+        if drafting and next(b for b in buckets(e.streams) if b >= len(drafting)) in self.lookup_buckets:
+            for s in drafting:          # copy proposals where the bucket has lookup rounds (mostly made at collection)
+                self._propose(s, pending.get(id(s), ()))
         mode = self._mode(drafting) if drafting else None
-        if mode is not None and drafts(mode):
+        if mode is not None and verifies(mode):
             groups.append((mode, drafting))
         elif drafting:
             serial = drafting + serial              # one forward; their taps keep the drafter context
@@ -1722,9 +1802,16 @@ class Decoder(PrefixOwner):
                 last = extra[-1] if extra else s.out[-1]
                 entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, last))
             full, drawn = self._records(group)
+            rows = []
+            if looks_up(mode):                          # each stream's staged proposals, padded with its anchor
+                k = verify_rows(e.round_rows, mode, bucket) - 1
+                for s, entry in zip(group, entries):
+                    s.staged = s.proposal[1][:k]
+                    rows += s.staged + [entry[2]] * (k - len(s.staged))
+                self.draft_counts["lookup_rounds"] += len(group)
             t0 = time.perf_counter()
             out = e.announce(OP_BATCH, mode, bucket, len(entries), len(full),
-                             [x for entry in entries for x in entry] + full + [x for r in drawn for x in r])
+                             [x for entry in entries for x in entry] + full + rows + [x for r in drawn for x in r])
             self.inflight.append((mode, bucket, group, entries, full, [r[0] for r in drawn], self._landing(out), t0,
                                   (events[i], events[i + 1]), list(e.marks)))
             events[i + 1].record()
@@ -1771,7 +1858,7 @@ class Decoder(PrefixOwner):
         with more reply tokens left than its rows this round (no count-based end), no group of a shape that gathers
         complete rows, and the drafting streams' mode unchanged (``_mode``, uncommitted). The rows of a stream that
         ends on an end token anyway lie inside its admitted capacity: prompt + count + block rows."""
-        from .graphs import gathers_all, verify_rows
+        from .graphs import gathers_all, looks_up, verify_rows
         batch = self.inflight
         members = [s for record in batch for s in record[2]]
         current = [s for s in self.streams.values() if not s.done]
@@ -1779,7 +1866,7 @@ class Decoder(PrefixOwner):
             return False
         for mode, bucket, group, *_ in batch:
             n = verify_rows(self.e.round_rows, mode, bucket)
-            if gathers_all(mode, bucket) or any((s.full and s.draw is None) or s.constraint is not None
+            if gathers_all(mode, bucket) or looks_up(mode) or any((s.full and s.draw is None) or s.constraint is not None
                                                  or s.count - len(s.out) <= n
                                                  for s in group):
                 return False
@@ -1828,7 +1915,7 @@ class Decoder(PrefixOwner):
         from tensorfold.cuda.sampling import sample_rows
         from tensorfold.cuda.tp_rows import greedy_tokens, score_token
 
-        from .graphs import drafts, verify_rows
+        from .graphs import drafts, looks_up, verifies, verify_rows
         e = self.e
         waited = time.perf_counter()
         first, last = self.inflight[0][8][0], self.inflight[-1][8][1]
@@ -1876,7 +1963,7 @@ class Decoder(PrefixOwner):
                     raise RuntimeError("a Gemma 4 SM70 run-ahead round diverged from the host's decision "
                                        f"(stream {s.sid}: host {entries[g]}, device {staged[g]})")
                 start, anchor = entries[g][1], entries[g][2]
-                inputs = [anchor] + (proposed[g] if proposed is not None else [])
+                inputs = [anchor] + (proposed[g] if proposed is not None else s.staged if looks_up(mode) else [])
                 emitted = len(s.out)                    # the launch-time pending tokens were delivered since
                 room = s.count - emitted
                 try:
@@ -1892,7 +1979,7 @@ class Decoder(PrefixOwner):
                         if any(error is not None for _, error in greedy[g * n:(g + 1) * n]):
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
                         sampled = [token for token, _ in greedy[g * n:(g + 1) * n]]
-                    elif drafts(mode):
+                    elif verifies(mode):
                         inputs, masked = self._verify_rows(s, inputs, logits)
                         sampled = sample_rows(masked, list(range(start + 1, start + len(inputs) + 1)), s.sampling)
                     else:
@@ -1900,7 +1987,7 @@ class Decoder(PrefixOwner):
                     if logits is None and s.constraint is not None and len(inputs) > 1:
                         # a device-decided chain (any DFlash depth) of an idle grammar: cut where it constrains
                         inputs, sampled = self._idle_rows(s, inputs, sampled)
-                    chosen = _accepted(sampled, inputs, room, self._ends(s)) if drafts(mode) else sampled[:1]
+                    chosen = _accepted(sampled, inputs, room, self._ends(s)) if verifies(mode) else sampled[:1]
                     if s.probabilities is not None:
                         for row in range(len(chosen)):
                             score_token(s, logits[row:row + 1], start + row, chosen[row], (row, n))
@@ -1913,6 +2000,20 @@ class Decoder(PrefixOwner):
                     decided.append((s, None))
                     continue
                 s.counted(n)
+                if looks_up(mode):
+                    self.draft_counts["lookup_tokens"] += len(chosen)
+                if s.drafts and bucket in self.lookup_buckets:
+                    # Copy acceptance, whatever round this was (run-ahead DFlash rounds included): the copy proposal
+                    # at this round's anchor (made when the last round was collected) against the tokens it chose
+                    # (censored where the chain ended first); then the proposal at the next anchor.
+                    if s.proposal[0] == start and s.proposal[1]:
+                        proposal, kept = s.proposal[1], 0
+                        compared = min(len(proposal), len(chosen))
+                        while kept < compared and proposal[kept] == chosen[kept]:
+                            kept += 1
+                        held, lost = s.copied
+                        s.copied = (ACCEPT_DECAY * held + kept, ACCEPT_DECAY * lost + (kept < compared))
+                    self._propose(s, chosen)
                 if histogram is not None:
                     gained += len(chosen)
                     drafted += 1

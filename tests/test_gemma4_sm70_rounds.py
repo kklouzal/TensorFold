@@ -130,9 +130,14 @@ class FakeEngine:
             self.paused = None
             return out
         if op == OP_BATCH:
+            from tensorfold.families.gemma4.sm70.graphs import looks_up
             mode, bucket, count = a, b, c
             entries = [tuple(ids[3 * i:3 * i + 3]) for i in range(count)]
-            return self._round(mode, bucket, entries, ids[3 * count + d:])
+            rest, staged = list(ids[3 * count + d:]), None
+            if looks_up(mode):                                          # lookup rows: n - 1 per entry
+                k = verify_rows(self.round_rows, mode, bucket) - 1
+                staged, rest = [rest[i * k:(i + 1) * k] for i in range(count)], rest[count * k:]
+            return self._round(mode, bucket, entries, rest, staged)
         if op == OP_AHEAD:
             mode, bucket, k = a, b, c
             n = verify_rows(self.round_rows, mode, bucket)
@@ -147,10 +152,11 @@ class FakeEngine:
             return (*out, (torch.tensor([e[1] for e in entries]), anchors))
         return None
 
-    def _round(self, mode, bucket, entries, records):
+    def _round(self, mode, bucket, entries, records, staged=None):
         """A batch over ``entries`` as the device runs it: verify rows' tokens (the drafter proposes the target's
-        token except at positions divisible by 5), and the device draws of the segments in ``records`` (the target's
-        token too; their packet rows hold token 1, which a successor reading them instead of the draws would take)."""
+        token except at positions divisible by 5; a lookup round verifies the ``staged`` rows instead), and the device
+        draws of the segments in ``records`` (the target's token too; their packet rows hold token 1, which a
+        successor reading them instead of the draws would take)."""
         n = verify_rows(self.round_rows, mode, bucket)
         self.ran.append((mode, bucket, entries))
         drawn = [records[i] for i in range(0, len(records), E.DRAW_RECORD)]
@@ -160,6 +166,8 @@ class FakeEngine:
             for r in range(n - 1):
                 good = target(pos + r, inputs[-1])
                 inputs.append(good if (pos + r) % 5 else good + 1)
+            if staged is not None:
+                inputs = [last] + staged[g]
             mine = [(target(pos + r, token), "nan" if (slot, pos + r) in self.bad else None)
                     for r, token in enumerate(inputs)]
             if g in drawn:
@@ -174,7 +182,7 @@ class FakeEngine:
             got = [row for g in drawn for row in draw_rows[g]]
             draws = (torch.tensor([t for t, _ in got]), Packet(got),
                      torch.tensor([g * n + r for g in drawn for r in range(n)]))
-        proposals = Proposals(proposals) if n > 1 else None
+        proposals = Proposals(proposals) if n > 1 and staged is None else None
         self.last[(mode, bucket)] = (len(entries), entries, packet, proposals, draws)
         return packet, proposals, None, True, draws
 
@@ -196,7 +204,8 @@ def decoder(monkeypatch, engine=None):
     d.streams, d.filling, d.next_id, d._broken, d.eos = {}, [], 0, None, ()
     d.tokens_per_round, d.serial_rounds, d.trace = {n: float(n) for n in set(d.e.round_rows.values())}, 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
-    d.depth_keys, d.decide_ms = {}, 0.0
+    d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0}
     d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
     d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
@@ -217,6 +226,7 @@ def stream(sid, n, count, *, drafts=True, emit=None, head=None, stop_eos=False):
     s.st, s.pos = SimpleNamespace(capacity=0), 0
     s.head, s.keep_end, s.forced, s.constraint, s.history = head, True, None, None, None
     s.drafts, s.full, s.draw, s.greedy, s.acceptance = drafts, False, None, True, E.ACCEPT_PRIOR
+    s.lookup, s.copied, s.proposal, s.staged = None, E.LOOKUP_PRIOR, (None, []), []
     return s
 
 
@@ -566,7 +576,7 @@ def test_dflash_rounds_and_accepted_drafts_are_counted_by_width(monkeypatch, tmp
     assert reading["dflash"] == {"verify_rounds_by_active": {str(w): rounds[w] for w in range(1, STREAMS + 1)},
                                  "accepted_by_active": {str(w): accepted[w] for w in range(1, STREAMS + 1)},
                                  "bypass_width": None, "fill_bypass_width": E.DRAFT_FILL_BYPASS_WIDTH,
-                                 "bypass_rounds": d.draft_bypass_rounds}
+                                 "bypass_rounds": d.draft_bypass_rounds, "lookup_rounds": 0, "lookup_tokens": 0}
     assert d.draft_bypass_rounds > 0                                  # the scenario's long prompts fill beside replies
 
 
@@ -1000,3 +1010,51 @@ def test_adaptive_depth_chooses_among_every_shallower_depth(monkeypatch):
     assert d._depth([rated(1.0)], 1) == MODE_ROUND
     assert [verify_rows({1: 6}, m, 1) for m in (MODE_ROUND, depth_mode(3), MODE_SERIAL)] == [6, 3, 1]
     assert drafts(depth_mode(3)) and drafts(MODE_ROUND) and not drafts(MODE_SERIAL)
+
+
+def test_copy_lookup_proposes_what_followed_the_last_match():
+    from tensorfold.families.gemma4.sm70.lookup import CopyLookup
+    ix = CopyLookup([1, 2, 3, 4, 5, 6, 7, 2, 3], match=2)
+    assert ix.propose(3) == [4, 5, 6]                                # after the earlier (2, 3)
+    ix.extend([4, 9, 2, 3])
+    assert ix.propose(4) == [4, 9, 2, 3]                             # the most recent earlier occurrence
+    assert ix.propose(0) == [] and CopyLookup([1, 2, 3], match=2).propose(4) == []
+    run = CopyLookup([5] * 4, match=3)
+    assert run.propose(5) == [5]                                     # what followed, up to the context's end
+    ix.extend(list(range(100, 300)))                                 # growth keeps the context
+    assert ix.n == 13 + 200 and ix.propose(2) == []
+
+
+def test_lookup_rounds_verify_copy_proposals_and_keep_the_serial_reply(monkeypatch):
+    """A reply that repeats its prompt: the copy acceptance learned from DFlash rounds makes lookup rounds win
+    (their rows fit the stream's capacity), each verifies the staged copy rows, and the reply and every row the
+    device ran stay on the serial chain."""
+    import sys
+
+    from tensorfold.families.gemma4.sm70.graphs import looks_up, lookup_mode
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "target", lambda pos, token: (token * 7 + 3) % 61)   # no position: a cycle
+    d = decoder(monkeypatch)
+    for rows in E.LOOKUP_ROWS:
+        if rows <= 16:
+            d.costs[(lookup_mode(rows), 1)] = 12.0
+    d.lookup_buckets = frozenset({1})
+    cycle = [5]
+    for _ in range(60):
+        cycle.append(module.target(0, cycle[-1]))
+    s = Stream(cycle * 3, 90, None)
+    s.sid = s.slot = 0
+    s.st, s.pos = SimpleNamespace(capacity=0), 0
+    s.head, s.keep_end, s.forced, s.constraint, s.history = None, True, None, None, None
+    s.drafts, s.full, s.draw, s.greedy, s.acceptance = True, False, None, True, E.ACCEPT_PRIOR
+    s.lookup, s.copied, s.proposal, s.staged = None, E.LOOKUP_PRIOR, (None, []), []
+    d.filling.append(s)
+    while d.live():
+        d.finish(d.round())
+    modes = modes_of(d, 0)
+    assert any(looks_up(m) for m in modes) and d.draft_counts["lookup_rounds"] > 0
+    kept, missed = s.copied
+    assert kept / (kept + missed) > 0.9                              # the copy proposals were the chain
+    assert s.out == serial(s)
+    on_chain(d, [s])
+    assert all(len(entry) == 3 for _, _, entries in d.e.ran for entry in entries)

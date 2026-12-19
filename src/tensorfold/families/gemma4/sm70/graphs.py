@@ -2,7 +2,8 @@
 
 A shape (mode, B) owns a Layout of B segments (one per stream, padded with the pad slot), its staged token
 inputs and its outputs. Serial: one row per stream (its last token); serial-taps also appends the row's taps
-to the drafter (drafting requests that take a serial round).
+to the drafter (drafting requests that take a serial round). Lookup: n rows per stream, its anchor and n - 1
+copy proposals the host staged (prompt lookup), verified like a round's with every row's taps appended.
 Round: the drafter proposes n - 1 rows per stream (n: the bucket's verify rows, engine ``round_rows``, at most
 block, or fewer in a shallower round: ``verify_rows``; greedy, all-gathered argmax), the target verifies
 [anchor, proposals] and the drafter appends every verified row's taps (positions a later block rewrites before
@@ -32,6 +33,7 @@ from .target import Layout
 
 MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS = 1, 2, 3     # TAPS: serial steps that keep the drafter context
 MODE_DEPTH = 16         # MODE_DEPTH + r: a DFlash round of r verify rows, fewer than the bucket's ``round_rows``
+MODE_LOOKUP = 48        # MODE_LOOKUP + r: r verify rows of host-staged copy proposals (prompt lookup), taps kept
 BUCKETS = (1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 28, 32)
 
 
@@ -48,7 +50,22 @@ def gathers_all(mode: int, count: int) -> bool:
 
 def drafts(mode: int) -> bool:
     """A DFlash round (the bucket's full depth, MODE_ROUND, or a shallower MODE_DEPTH + r), not a serial step."""
-    return mode == MODE_ROUND or mode > MODE_DEPTH
+    return mode == MODE_ROUND or MODE_DEPTH < mode < MODE_LOOKUP
+
+
+def looks_up(mode: int) -> bool:
+    """A lookup round: the anchor and host-staged copy proposals verified (no drafter proposals; taps kept)."""
+    return mode > MODE_LOOKUP
+
+
+def verifies(mode: int) -> bool:
+    """A round that verifies proposals (DFlash or lookup): its reply takes the accepted prefix, not one row."""
+    return drafts(mode) or looks_up(mode)
+
+
+def lookup_mode(rows: int) -> int:
+    """The mode of a lookup round of ``rows`` verify rows (the anchor and ``rows - 1`` copy proposals)."""
+    return MODE_LOOKUP + rows
 
 
 def depth_mode(rows: int) -> int:
@@ -58,9 +75,11 @@ def depth_mode(rows: int) -> int:
 
 def verify_rows(round_rows, mode: int, count: int) -> int:
     """Verify rows a stream of shape (mode, count): the bucket's DFlash rows (``round_rows``), r for a shallower
-    round MODE_DEPTH + r, one for serial shapes."""
+    round MODE_DEPTH + r or a lookup round MODE_LOOKUP + r, one for serial shapes."""
     if mode == MODE_ROUND:
         return round_rows[count]
+    if looks_up(mode):
+        return mode - MODE_LOOKUP
     return mode - MODE_DEPTH if mode > MODE_DEPTH else 1
 
 
@@ -113,8 +132,12 @@ class Shape:
         self.out = None
         self.local = None
 
-    def stage(self, slots, positions, anchors):
+    def stage(self, slots, positions, anchors, proposals=None):
+        """``proposals`` (a lookup round): each segment's ``n - 1`` rows after its anchor."""
         self.ids_host[0::self.n] = anchors
+        if proposals is not None:
+            for g, rows in enumerate(proposals):
+                self.ids_host[g * self.n + 1:(g + 1) * self.n] = rows
         self.lay.stage(slots, positions, self.ids_host)
         self.lay.upload()
 
@@ -145,7 +168,7 @@ class Shape:
         t, head = self.e.target, self.e.head
         self.ids.copy_(self.lay.ids32)          # staged int32 ids -> the embedding's int64 (captured)
         if not drafts(self.mode):
-            append = self.mode == MODE_SERIAL_TAPS
+            append = self.mode == MODE_SERIAL_TAPS or looks_up(self.mode)
             local, taps = t.forward(self.ids, self.lay, prompt=False, logits="all", taps=append)
             if append:
                 head.append(taps, self.lay)
