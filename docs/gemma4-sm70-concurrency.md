@@ -158,6 +158,7 @@ strict tool case +4.0%/+4.0%, C2 +3.1-3.5%, greedy matrix decode median +3.0% (1
 (1.025-1.031; C8 16K tail a gain, no cell regressed), prefill 0.992 (0.975-1.010, no established change), greedy
 trajectories identical (draft acceptance moves only within noise: the drafter's arithmetic changed, the target's
 did not), all sampled replies identical; KV 20.35 -> 20.38 GiB per rank, startup unchanged (47-49 s).
+Merge and GEMV trims (image of 050a60bc against 1e80e2aa, same setup, A B B A): `attn_merge` folds only the splits that hold keys (a decode row's linear cache leaves most of them empty; bitwise), `merge_draw` selects by rank counts, `row_packet` reads float4 rows, and the drafter's INT8 GEMV (`i8_rows`) converts bytes with an exact bit trick in 128-thread blocks (bitwise). C1 geomean +4.1%/+3.9% (every case +1.6% or more), the strict tool case +4.3%/+3.8%, C2 +3.3%, greedy matrix decode median +3.5% (1.034-1.037) and tail +3.7% (1.033-1.040), ms/round at C1 7.41 -> 7.00 (4K) and 8.11 -> 7.53 (16K), no cell regressed, prefill 0.995 (0.985-1.005, no established change), greedy trajectories and all sampled replies identical; KV 20.38 GiB per rank and startup (47-49 s) unchanged.
 G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table against 3 rows at every width, 10-cell
 greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
 (1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;
