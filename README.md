@@ -152,7 +152,11 @@ the round in flight leaves) measured C1 geomean 1.105/1.109 against three prod s
 makes copy proposals behind the launch and trims the GPU work between rounds (392 -> 286 us between graph replays at
 C1: one-kernel run-ahead staging, device draws reading views, a lane-parallel top-k keep): C1 geomean 1.115/1.121
 against 5e93500d (the strict tool case 1.001/1.004, six seeds 1.002/1.000), C2 +1.4%/+1.2%, greedy matrix C1 and C8
-no established change, all replies identical; KV 20.37 -> 20.35 GiB per rank, startup unchanged. D11 (8x V100 TP8
+no established change, all replies identical; KV 20.37 -> 20.35 GiB per rank, startup unchanged. Native SM70
+top-k draws and fused drafter/round glue (2026-12-20, same setup, A B B A; [details](docs/gemma4-sm70-concurrency.md#scheduling)):
+image of fcb77a5e against 36a9fa4e C1 +2.2%/+1.7%, strict tool +1.9%/+1.4%, C2 +1.3-1.7%; image of dcc9f1e0 against
+fcb77a5e C1 +3.3%/+3.6%, strict tool +4.0%, C2 +3.1-3.5%, greedy matrix decode median +3.0% and tail +2.8%, prefill
+no established change (0.992, 0.975-1.010); all replies identical, KV 20.35 -> 20.38 GiB per rank. D11 (8x V100 TP8
 at 200 W, `--parallel 32`, prod flags, image of 470ec7bf with `--draft-rows 4` against ad9c5306 at 3 rows, sampled
 defaults, 512 tokens, A B B A): C1 (6 cases x 2 seeds) decode +4.2%/+4.1%, C2 +6.9%/+6.9%, but C4 -0.5% and C6 -2.8%,
 so buckets of 3 to 6 requests keep 3 static rows; all replies identical; KV 20.42 -> 20.35 GiB per rank. The

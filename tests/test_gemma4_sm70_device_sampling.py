@@ -1,31 +1,28 @@
 """Gemma 4 SM70 device sampling: which streams draw on the device, the OP_BATCH frame every rank parses, the rows and
 positions each draw uses, and how rank 0 hands the drawn tokens to their streams. CPU; the draw against the host
-sampler runs under the Triton interpreter (TRITON_INTERPRET=1), the rest without it."""
+sampler runs on the GPU (tests/cuda/test_gemma4_sm70_draws_cuda.py)."""
 
-import os
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import device_sampling as ds  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.gemma4.sm70 import engine as E  # noqa: E402
-from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND  # noqa: E402
-from tensorfold.families.gemma4.sm70.ops import OP_BATCH  # noqa: E402
+from tensorfold.cuda import device_sampling as ds
+from tensorfold.engine.exact_sampling import Sampling
+from tensorfold.families.gemma4.sm70 import engine as E
+from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND
+from tensorfold.families.gemma4.sm70.ops import OP_BATCH
 
 VOCAB = 262144
 GEMMA_DEFAULT = Sampling(7, temperature=1.0, top_k=64, top_p=0.95)      # the checkpoint's generation_config
 
 
 def test_host_weight_sum_is_the_order_the_device_top_k_replays():
-    """``device_sampling._top_k_keep`` replays ``choose_rows``' ``probs.sum(axis=-1)`` as NumPy's pairwise float64
-    add.reduce of at most KMAX terms (below eight: one sequential sum; else eight strided accumulators, then the tail).
-    NumPy is not pinned, so the installed one must still reduce in that order (the interpreter draw tests are not
-    sensitive to the last bit of the sum). Rows mix magnitudes, so a sequential sum differs in most of them."""
+    """The native top-k draw (``sm70/topk_draw.cu``, merge_draw) replays ``choose_rows``' ``probs.sum(axis=-1)`` as
+    NumPy's pairwise float64 add.reduce of at most KMAX terms (below eight: one sequential sum; else eight strided
+    accumulators, then the tail). NumPy is not pinned, so the installed one must still reduce in that order (the GPU
+    draw tests are not sensitive to the last bit of the sum). Rows mix magnitudes, so a sequential sum differs in most of them."""
     np = pytest.importorskip("numpy")
 
     def pairwise(row):
@@ -146,43 +143,6 @@ def test_collect_hands_device_draws_to_their_streams_and_fails_a_bad_row_alone()
     assert decided[2] is None and isinstance(group[2].error, ValueError)
     # one DFlash round of width 3: stream 0 kept one draft, stream 1 both; the failed stream is not counted
     assert d.verify_rounds_by_active == [0, 0, 0, 1, 0] and d.accepted_by_active[3] == [0, 1, 1]
-
-
-@pytest.mark.skipif(os.environ.get("TRITON_INTERPRET", "0") != "1", reason="Triton interpreter required")
-def test_draws_use_each_segments_rows_and_positions(monkeypatch):
-    """``_draw`` on rank 0 of one simulated rank (complete rows): mixed keyed and top-k segments of a DFlash shape
-    against the host sampler on the same rows and positions."""
-    sys.path.insert(0, str(Path(__file__).parent / "cuda" / "deepseek_v41"))
-    from v41_interpreter import install
-    install()
-    from tensorfold.cuda import sampling as host
-    from tensorfold.cuda.tp_rows import compact_packet
-
-    n, bucket, vocab = 3, 4, 256
-    g = torch.Generator().manual_seed(3)
-    local = (torch.randn((bucket * n, vocab), generator=g) * 2).contiguous()
-    engine = object.__new__(E.Gemma4SM70Engine)
-    engine.vocab, engine.rank = vocab, 0
-    engine.sampler = ds.DeviceSampler(None, rank=0, world=1, shard=vocab, device="cpu")
-    shape = SimpleNamespace(n=n, gather_all=False, local=local)
-    compact = compact_packet(local, 0)[None]
-    keyed = Sampling(5, temperature=0.5, top_k=0, top_p=0.9)
-    policies = {0: GEMMA_DEFAULT, 2: keyed, 3: Sampling(6, temperature=1.3, top_k=3, top_p=0.5)}
-    entries = [(g, 40 + 9 * g, 1) for g in range(bucket)]
-    drawn = sorted(([g, *E.draw_record(s, vocab)] for g, s in policies.items()), key=lambda r: r[1])
-    drawn = [(r[0], r[1], r[2:]) for r in drawn]
-    tokens, checks, index = engine._draw(shape, compact, drawn, [e[1] for e in entries])
-    check = host.validate_policy
-    monkeypatch.setattr(host, "validate_rows", lambda logits, positions, sampling: check(positions, sampling))
-    want = []
-    for g, _, _ in drawn:
-        want += host.sample_rows(local[g * n:(g + 1) * n], [entries[g][1] + 1 + r for r in range(n)], policies[g])
-    assert tokens.tolist() == want
-    assert checks.shape == (1, len(drawn) * n, 3)
-    assert index.tolist() == [g * n + r for g, _, _ in drawn for r in range(n)]
-    # a run-ahead round's draws take the segments' starts as a device tensor: the same positions, the same draws
-    again, _, _ = engine._draw(shape, compact, drawn, torch.tensor([e[1] for e in entries]))
-    assert again.tolist() == want
 
 
 class ChainGrammar:
