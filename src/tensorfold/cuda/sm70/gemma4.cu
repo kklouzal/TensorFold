@@ -72,7 +72,48 @@ __device__ __forceinline__ float sub_sum(float v) {
     return v;
 }
 
-template <int MAXM, int P, int L>
+// One 16-value group g of P rows: acc[p][m] += scale * dot(x[m, 16g:16g+16], E2M1 codes); weights(p, w, s) gives
+// row p's codes and scale byte.
+template <int MAXM, int P, class Weights>
+__device__ __forceinline__ void w4_group(const float* __restrict__ x, int64_t ldx, int M, int g, Weights weights,
+        float (&acc)[P][MAXM]) {
+    float f[P][16], sc[P];
+#pragma unroll
+    for (int p = 0; p < P; ++p) {
+        uint2 w;
+        uint8_t s;
+        weights(p, w, s);
+        sc[p] = scale_e4m3(s);
+        decode8(w.x, f[p]);
+        decode8(w.y, f[p] + 8);
+    }
+#pragma unroll
+    for (int m = 0; m < MAXM; ++m) {
+        if (MAXM == 5 || m < M) {
+            const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + g * 16);
+            float4 a[4];
+#pragma unroll
+            for (int q = 0; q < 4; ++q) a[q] = __ldg(xp + q);
+#pragma unroll
+            for (int p = 0; p < P; ++p) {
+                float d = 0.f;
+#pragma unroll
+                for (int q = 0; q < 4; ++q) {
+                    d = fmaf(a[q].x, f[p][4 * q], d);
+                    d = fmaf(a[q].y, f[p][4 * q + 1], d);
+                    d = fmaf(a[q].z, f[p][4 * q + 2], d);
+                    d = fmaf(a[q].w, f[p][4 * q + 3], d);
+                }
+                acc[p][m] = fmaf(d, sc[p], acc[p][m]);
+            }
+        }
+    }
+}
+
+// U > 1 issues the weight loads of U consecutive groups of a lane before the first is used: one memory latency
+// per U groups for launches too small to hide it with other warps. Groups still accumulate in ascending order with
+// the same arithmetic, so every U gives the same bits.
+template <int MAXM, int P, int L, int U>
 __device__ __forceinline__ void w4_dot(const float* __restrict__ x, int64_t ldx, int M,
         const uint8_t* const (&codes)[P], const uint8_t* const (&scales)[P], int groups, int sl,
         float (&acc)[P][MAXM]) {
@@ -80,34 +121,32 @@ __device__ __forceinline__ void w4_dot(const float* __restrict__ x, int64_t ldx,
     for (int p = 0; p < P; ++p)
 #pragma unroll
         for (int m = 0; m < MAXM; ++m) acc[p][m] = 0.f;
-    for (int g = sl; g < groups; g += L) {
-        float f[P][16], sc[P];
+    if constexpr (U == 1) {
+        for (int g = sl; g < groups; g += L)
+            w4_group<MAXM, P>(x, ldx, M, g, [&](int p, uint2& w, uint8_t& s) {
+                w = __ldg(reinterpret_cast<const uint2*>(codes[p]) + g);
+                s = __ldg(scales[p] + g);
+            }, acc);
+    } else {
+        for (int g0 = sl; g0 < groups; g0 += U * L) {
+            uint2 wb[U][P];
+            uint8_t sb[U][P];
 #pragma unroll
-        for (int p = 0; p < P; ++p) {
-            const uint2 w = __ldg(reinterpret_cast<const uint2*>(codes[p]) + g);
-            sc[p] = scale_e4m3(__ldg(scales[p] + g));
-            decode8(w.x, f[p]);
-            decode8(w.y, f[p] + 8);
-        }
+            for (int u = 0; u < U; ++u)
+                if (u == 0 || g0 + u * L < groups) {
 #pragma unroll
-        for (int m = 0; m < MAXM; ++m) {
-            if (MAXM == 5 || m < M) {
-                const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + g * 16);
-                float4 a[4];
-#pragma unroll
-                for (int q = 0; q < 4; ++q) a[q] = __ldg(xp + q);
-#pragma unroll
-                for (int p = 0; p < P; ++p) {
-                    float d = 0.f;
-#pragma unroll
-                    for (int q = 0; q < 4; ++q) {
-                        d = fmaf(a[q].x, f[p][4 * q], d);
-                        d = fmaf(a[q].y, f[p][4 * q + 1], d);
-                        d = fmaf(a[q].z, f[p][4 * q + 2], d);
-                        d = fmaf(a[q].w, f[p][4 * q + 3], d);
+                    for (int p = 0; p < P; ++p) {
+                        wb[u][p] = __ldg(reinterpret_cast<const uint2*>(codes[p]) + g0 + u * L);
+                        sb[u][p] = __ldg(scales[p] + g0 + u * L);
                     }
-                    acc[p][m] = fmaf(d, sc[p], acc[p][m]);
                 }
+#pragma unroll
+            for (int u = 0; u < U; ++u) {
+                if (u > 0 && g0 + u * L >= groups) break;
+                w4_group<MAXM, P>(x, ldx, M, g0 + u * L, [&](int p, uint2& w, uint8_t& s) {
+                    w = wb[u][p];
+                    s = sb[u][p];
+                }, acc);
             }
         }
     }
@@ -116,7 +155,7 @@ __device__ __forceinline__ void w4_dot(const float* __restrict__ x, int64_t ldx,
 // out[m, n] = rowmul[n] * sum_g scale[n,g] * dot(x[m, 16g:16g+16], E2M1[n, 16g:16g+16]), m < M <= MAXM.
 // GEGLU: output n reads gate row n and up row n + N and writes gelu_tanh(gate) * up.
 // A subgroup owns R outputs (P = R or 2R physical rows).
-template <int MAXM, bool GEGLU, int R, int L>
+template <int MAXM, bool GEGLU, int R, int L, int U>
 __global__ void __launch_bounds__(256) w4_rows(const float* __restrict__ x, int64_t ldx, int M,
         const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales, const float* __restrict__ rowmul,
         int N, int K, float* __restrict__ out, int64_t ldo) {
@@ -138,7 +177,7 @@ __global__ void __launch_bounds__(256) w4_rows(const float* __restrict__ x, int6
         sr[p] = scales + (int64_t)n * groups;
     }
     float acc[P][MAXM];
-    w4_dot<MAXM, P, L>(x, ldx, M, cr, sr, groups, sl, acc);
+    w4_dot<MAXM, P, L, U>(x, ldx, M, cr, sr, groups, sl, acc);
 #pragma unroll
     for (int r = 0; r < R; ++r) {
         const int n = n0 + r;
@@ -160,7 +199,7 @@ __global__ void __launch_bounds__(256) w4_rows(const float* __restrict__ x, int6
 
 // Expert gate/up GEGLU over (row, slot) pairs: act[p, j] for local expert local[p] (>= 0), zeros skipped.
 // Weights are stacked per local expert: codes [E, 2W, K/2], scales [E, 2W, K/16], rowmul [E, 2W].
-template <int R>
+template <int R, int U>
 __global__ void __launch_bounds__(256) w4_expert_gateup(const float* __restrict__ x, int64_t ldx, int slots,
         const int* __restrict__ local, const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales,
         const float* __restrict__ rowmul, int W, int K, float* __restrict__ act) {
@@ -181,7 +220,7 @@ __global__ void __launch_bounds__(256) w4_expert_gateup(const float* __restrict_
         sr[p] = scales + row * groups;
     }
     float acc[2 * R][1];
-    w4_dot<1, 2 * R, 32>(x + (pair / slots) * ldx, ldx, 1, cr, sr, groups, lane, acc);
+    w4_dot<1, 2 * R, 32, U>(x + (pair / slots) * ldx, ldx, 1, cr, sr, groups, lane, acc);
 #pragma unroll
     for (int r = 0; r < R; ++r) {
         const int j = j0 + r;
@@ -212,7 +251,7 @@ __global__ void __launch_bounds__(256) w4_expert_down(const float* __restrict__ 
         const uint8_t* cr[1] = {codes + row * (W >> 1)};
         const uint8_t* sr[1] = {scales + row * groups};
         float acc[1][1];
-        w4_dot<1, 1, 16>(act + (int64_t)pair * W, W, 1, cr, sr, groups, sl, acc);
+        w4_dot<1, 1, 16, 1>(act + (int64_t)pair * W, W, 1, cr, sr, groups, sl, acc);
         total = fmaf(__ldg(weight + pair), sub_sum<16>(acc[0][0]) * __ldg(rowmul + row), total);
     }
     if (sl == 0 && out_n < N) out[m * ldo + out_n] = total;
@@ -1437,6 +1476,14 @@ int w4_tile(int64_t M, bool geglu) {
     return M % 5 == 0 ? 5 : 6;
 }
 
+// Batched weight loads (w4_dot U = 2) for one-row tiles over K >= 2048 in grids of at most W4_BATCH_BLOCKS blocks:
+// too few warps to hide a load latency per group (V100, cold weights cycled past L2, 2026-12-20, bitwise equal):
+// qkv N1024 K2816 1 row 8.42 -> 7.15 us, 2 rows 9.40 -> 8.56, N1536 1 row 10.62 -> 10.24, dense GEGLU N264 1-3
+// rows 0.80-0.95x, expert gate/up 1 row 0.97x. Larger grids (N1536 2-3 rows, 192 blocks: 1.04-1.10x) and K 512
+// (one group per lane: 1.15x) lose.
+constexpr int64_t W4_BATCH_BLOCKS = 176;
+bool w4_batch(int64_t K, int64_t blocks) { return K >= 2048 && blocks <= W4_BATCH_BLOCKS; }
+
 template <bool GEGLU, int R, int L>
 void w4_rows_launch(const Tensor& x, int64_t M, const Tensor& codes, const Tensor& scales, const Tensor& rowmul,
                     int64_t N, int64_t K, Tensor& out, int64_t ldo, int T) {
@@ -1444,18 +1491,21 @@ void w4_rows_launch(const Tensor& x, int64_t M, const Tensor& codes, const Tenso
     const int64_t per_block = g4::WARPS * (32 / L) * R;
     const dim3 grid((N + per_block - 1) / per_block, (M + T - 1) / T);
     const int64_t ldx = x.stride(0);
-#define G4_ROWS(MM) g4::w4_rows<MM, GEGLU, R, L><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
+#define G4_ROWS(MM, U) g4::w4_rows<MM, GEGLU, R, L, U><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
         cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)N, (int)K, ptr<float>(out), ldo)
-    // Only the tiles w4_rows_cuda selects are instantiated: GEGLU 1 or 3 rows, plain 1, 5 (whole tiles) or 6.
-    if constexpr (GEGLU) {
-        if (T == 1) G4_ROWS(1);
-        else G4_ROWS(3);
-    } else {
-        switch (T) {
-            case 1: G4_ROWS(1); break;
-            case 5: G4_ROWS(5); break;
-            default: G4_ROWS(6); break;
+    // Only the tiles w4_rows_cuda selects are instantiated: GEGLU 1 or 3 rows, plain 1, 5 (whole tiles) or 6;
+    // batched loads only for full-warp one-row tiles.
+    if (T == 1) {
+        if constexpr (L == 32) {
+            if (w4_batch(K, (int64_t)grid.x * grid.y)) { G4_ROWS(1, 2); return; }
         }
+        G4_ROWS(1, 1);
+    } else if constexpr (GEGLU) {
+        G4_ROWS(3, 1);
+    } else if (T == 5) {
+        G4_ROWS(5, 1);
+    } else {
+        G4_ROWS(6, 1);
     }
 #undef G4_ROWS
 }
@@ -1496,8 +1546,11 @@ void w4_expert_gateup_cuda(const Tensor& x, int64_t pairs, int64_t slots, const 
     // One output (gate + up row) per warp: twice the blocks of two, 1.07-1.7x faster at 1..40 rows (measured).
     constexpr int R = 1;
     const dim3 grid((W + g4::WARPS * R - 1) / (g4::WARPS * R), pairs);
-    g4::w4_expert_gateup<R><<<grid, 256, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)slots, cptr<int>(local),
-        cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)W, (int)K, ptr<float>(act));
+#define G4_GATEUP(U) g4::w4_expert_gateup<R, U><<<grid, 256, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)slots, \
+        cptr<int>(local), cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)W, (int)K, ptr<float>(act))
+    if (w4_batch(K, (int64_t)grid.x * grid.y)) G4_GATEUP(2);
+    else G4_GATEUP(1);
+#undef G4_GATEUP
 }
 
 void w4_expert_down_cuda(const Tensor& act, int64_t M, int64_t slots, const Tensor& local, const Tensor& weight,
