@@ -173,7 +173,7 @@ class Shape:
         self.lay.upload()
 
     def advance(self, k, compact, proposals, drawn=None, vocab=0):
-        """Stage, on the device, this shape's round after its last one over the same ``k`` streams (``successor``
+        """Stage, on the device, this shape's round after its last one over the same ``k`` streams (``_advance``
         of that round's outputs ``compact``/``proposals``/``drawn``): each segment's positions move on by its
         accepted count and its anchor row takes the decided token; slots, row counts, mask rows and padding stay
         as the last ``stage`` left them. Stream-ordered behind the last round and before the next replay, which

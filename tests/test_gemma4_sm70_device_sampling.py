@@ -22,7 +22,7 @@ GEMMA_DEFAULT = Sampling(7, temperature=1.0, top_k=64, top_p=0.95)      # the ch
 
 
 def test_host_weight_sum_is_the_order_the_device_top_k_replays():
-    """``device_sampling._pairwise`` replays ``choose_rows``' ``probs.sum(axis=-1)`` as NumPy's pairwise float64
+    """``device_sampling._top_k_keep`` replays ``choose_rows``' ``probs.sum(axis=-1)`` as NumPy's pairwise float64
     add.reduce of at most KMAX terms (below eight: one sequential sum; else eight strided accumulators, then the tail).
     NumPy is not pinned, so the installed one must still reduce in that order (the interpreter draw tests are not
     sensitive to the last bit of the sum). Rows mix magnitudes, so a sequential sum differs in most of them."""
