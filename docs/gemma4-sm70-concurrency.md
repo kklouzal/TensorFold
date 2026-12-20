@@ -152,7 +152,8 @@ setup plus the greedy matrix C1/C8 at 4K/16K): the DFlash drafter's rank sum, re
 (`residual_rms`) and its SiLU product in one (`silu_mul`); the target's and drafter's per-shard maxima in one kernel
 each (`row_packet`) and the drafter's verify ids in one (`draft_verify`); `qkv_prep` stores K and V in separate
 blocks; linear-cache attention stops at the first chunk past every query; draw policies upload once per distinct
-words and run-ahead positions read the device starts. C1 geomean +3.3%/+3.6% (every case +1.7% or more), the
+words and run-ahead positions read the device starts. C1 geomean +3.3%/+3.6% (the code edit 0.991/1.017, its rounds mostly lookup rounds; every other case +2.5% or
+more), the
 strict tool case +4.0%/+4.0%, C2 +3.1-3.5%, greedy matrix decode median +3.0% (1.020-1.041) and tail +2.8%
 (1.025-1.031; C8 16K tail a gain, no cell regressed), prefill 0.992 (0.975-1.010, no established change), greedy
 trajectories identical (draft acceptance moves only within noise: the drafter's arithmetic changed, the target's
