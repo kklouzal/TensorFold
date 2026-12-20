@@ -190,10 +190,18 @@ def main():
             part[:, 4::44] = float("-inf")                 # inf + -inf = NaN in some columns
         return part
 
-    f32_shapes = 0
+    f32_shapes = ll32_shapes = 0
     for dims in (2816, 5632):
         for rows in (1, 2, 5, 16, 40, 72, 73):
             part = special(torch.empty(rows, dims, device=device), rows, dims + rows)
+            # the low-latency all-reduce into an FP32 output: the same sums (every rank admits the same shapes)
+            ll = torch.full((rows, dims), 7.0, device=device)
+            if comm.all_reduce_rows_ll(part, ll):
+                ll32_shapes += 1
+                if not same(ll, oracle32(part)):
+                    report["errors"].append(f"LL f32 all-reduce {rows}x{dims}")
+            elif small.reduce_lines(rows, dims, True):
+                report["errors"].append(f"LL f32 {rows}x{dims} refused")
             got = torch.full((rows, dims), 7.0, device=device)
             if not comm.all_reduce_rows_f32(part, got):
                 if wide and small.bulk_chunk_rows(rows, dims, True):
@@ -203,6 +211,7 @@ def main():
             if not same(got, oracle32(part)):
                 report["errors"].append(f"bulk f32 all-reduce {rows}x{dims}")
     report["f32_shapes"] = f32_shapes
+    report["ll32_shapes"] = ll32_shapes
     part = torch.randn(5, 2560, device=device)
     got = torch.empty(5, 2560, dtype=torch.float16, device=device)
     want, mixed = oracle(part), torch.empty(world * 1001, dtype=torch.float16, device=device)
@@ -216,12 +225,16 @@ def main():
     f32_part = special(torch.empty(40, 5632, device=device), 40, 1)
     f32_got = torch.empty_like(f32_part)
     f32_want = oracle32(f32_part)
+    ll_part = special(torch.empty(6, 5632, device=device), 6, 2)
+    ll_got = torch.empty_like(ll_part)
+    ll_want = oracle32(ll_part)
 
     def reduce_body():
         for _ in range(3):
             comm.all_reduce_rows(part, got)
             comm.all_gather(filler, mixed)
             comm.all_reduce_rows(wide_part, wide_got)  # bulk where TF_SMALL_ALLREDUCE_BYTES admits 64 rows
+            comm.all_reduce_rows_ll(ll_part, ll_got)
             if wide:
                 comm.all_reduce_rows_f32(f32_part, f32_got)
 
@@ -235,7 +248,9 @@ def main():
         got.zero_()
         wide_got.zero_()
         f32_got.zero_()
+        ll_got.zero_()
         graph.replay()
+        bad += (ll_got.view(torch.int32) != ll_want.view(torch.int32)).any().to(torch.int64)
         bad += (got.view(torch.int16) != want.view(torch.int16)).any().to(torch.int64)
         bad += (wide_got.view(torch.int16) != wide_want.view(torch.int16)).any().to(torch.int64)
         if wide:

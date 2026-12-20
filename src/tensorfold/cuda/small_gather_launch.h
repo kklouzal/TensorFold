@@ -41,7 +41,8 @@ struct Params {
 struct ReduceParams {
   Params base;
   const float* send;
-  __half* recv;
+  void* recv;                    // FP16 [rows, dims] sums, or FP32 when f32
+  bool f32;                      // phase-2 lines carry two FP32 sums (L lines) instead of four FP16 (L / 2)
   int rows, dims, slice;
   long long lines;               // L
   int neighbours_max;            // nb: transit regions per slot

@@ -185,17 +185,18 @@ __global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
 }
 
 
-// Row all-reduce of FP32 partials [rows, dims] into FP16 sums, on the same mailboxes and generation
+// Row all-reduce of FP32 partials [rows, dims] into FP16 (or, with f32, FP32) sums, on the same mailboxes and generation
 // sequence as the gather (each call is one generation; the reuse-ordering argument above holds: every
 // rank receives every other rank's phase-2 lines, so each destination has started the call).
 // Phase 1 (reduce-scatter): rank s sends columns [j * slice, (j + 1) * slice) of every row to their
 // owner j; a non-neighbour owner is reached through relay via[i % kSplit][j], which holds the line in
 // its transit region and forwards it. The owner sums the world partials in rank order 0..world-1 (the
 // exact FP32 sequence the gathered consumer used), rounds once to FP16 and (phase 2) publishes four
-// sums per line to every rank, relayed as in the gather. Slot (parity, source) of a mailbox holds:
+// sums per line to every rank, relayed as in the gather; with f32 it publishes the two FP32 sums of each
+// phase-1 line unrounded (bitwise the gathered consumer's sums). Slot (parity, source) of a mailbox holds:
 //   [0, L)                    phase-1 lines from `source` for this mailbox's own slice
 //   [L + o * L, L + (o+1)*L)  transit lines from `source` to its o-th non-neighbour (relays only)
-//   [(1 + nb) * L, + L / 2)   phase-2 lines of `source`'s summed slice
+//   [(1 + nb) * L, + L / 2)   phase-2 lines of `source`'s summed slice (+ L with f32)
 // with L = rows * slice / 2. Rows (blockIdx.y): 0 sender, 1 transit relay, 2 reducer, then one row per
 // phase-2 source (NVLink sources first): each waits only on earlier rows elsewhere (header argument).
 // ReduceParams (small_gather_launch.h) carries the routes above.
@@ -286,6 +287,17 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
           if (source == 0) { a = x; b = y; } else { a = a + x; b = b + y; }  // rank order, as the consumer
         }
       }
+      if (q.f32) {  // phase-2 line i: the two FP32 sums (warp-uniform branch: the shuffle below is skipped whole)
+        if (live && !aborted) {
+          const uint4 line = make_uint4(__float_as_uint(a), generation, __float_as_uint(b), generation);
+          const long long slot = (parity_base + p.rank) * p.capacity + phase2;
+          for (uint32_t mask = p.direct; mask; mask &= mask - 1)
+            store_line(p.mailbox[__ffs(mask) - 1] + slot + i, line);
+          const long long r = i / per_row, c = p.rank * q.slice + (i % per_row) * 2;
+          *reinterpret_cast<float2*>(static_cast<float*>(q.recv) + r * q.dims + c) = make_float2(a, b);
+        }
+        continue;
+      }
       const __half2 pair = __floats2half2_rn(a, b);
       const uint32_t word = *reinterpret_cast<const uint32_t*>(&pair);
       const uint32_t next = __shfl_down_sync(0xffffffffu, word, 1);
@@ -296,21 +308,27 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
         for (uint32_t mask = p.direct; mask; mask &= mask - 1)
           store_line(p.mailbox[__ffs(mask) - 1] + slot + h, line);
         const long long r = i / per_row, c = p.rank * q.slice + (i % per_row) * 2;
-        *reinterpret_cast<uint2*>(q.recv + r * q.dims + c) = make_uint2(word, next);
+        *reinterpret_cast<uint2*>(static_cast<__half*>(q.recv) + r * q.dims + c) = make_uint2(word, next);
       }
     }
   } else {  // phase-2 receiver of one source's summed slice
     const int source = p.order[role - 2];  // order[1..] are the other ranks, NVLink sources first
     const long long slot = (parity_base + source) * p.capacity + phase2;
-    for (long long h = first; h < half_lines && !aborted; h += stride) {
+    const long long phase2_lines = q.f32 ? L : half_lines;
+    for (long long h = first; h < phase2_lines && !aborted; h += stride) {
       uint4* local = p.mailbox[p.rank] + slot + h;
       uint4 value;
       if (!wait_line(local, generation, p.abort, value, p.rank, source)) { aborted = true; break; }
       for (uint32_t out = p.forward[h % kSplit][source]; out; out &= out - 1)
         store_line(p.mailbox[__ffs(out) - 1] + slot + h, value);
       store_line(local, make_uint4(0u, 0u, 0u, 0u));
-      const long long r = (2 * h) / per_row, c = source * q.slice + ((2 * h) % per_row) * 2;
-      *reinterpret_cast<uint2*>(q.recv + r * q.dims + c) = make_uint2(value.x, value.z);
+      if (q.f32) {  // line h: phase-1 line h's two FP32 sums
+        const long long r = h / per_row, c = source * q.slice + (h % per_row) * 2;
+        *reinterpret_cast<uint2*>(static_cast<float*>(q.recv) + r * q.dims + c) = make_uint2(value.x, value.z);
+      } else {
+        const long long r = (2 * h) / per_row, c = source * q.slice + ((2 * h) % per_row) * 2;
+        *reinterpret_cast<uint2*>(static_cast<__half*>(q.recv) + r * q.dims + c) = make_uint2(value.x, value.z);
+      }
     }
   }
   if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
