@@ -311,8 +311,11 @@ __global__ void __launch_bounds__(256) bf16_rows(const float* __restrict__ x, in
 
 // ---------------------------------------------------------------------------------------------- INT8 GEMV
 // out[m, n] = scale[n] * dot(x[m], q[n]) with symmetric per-row INT8 q (private W8A16 proposal copies). K % 16 == 0.
+// 128-thread blocks: faster than 256 over the drafter shapes in sum (one shape, N704 M3, 0.4 us slower), bitwise equal.
+constexpr int I8_WARPS = 4;
+
 template <int MAXM, int R, bool EXACT_FIVE>
-__global__ void __launch_bounds__(256) i8_rows(const float* __restrict__ x, int64_t ldx, int M,
+__global__ void __launch_bounds__(32 * I8_WARPS) i8_rows(const float* __restrict__ x, int64_t ldx, int M,
         const int8_t* __restrict__ w, const float* __restrict__ scale, int N, int K, float* __restrict__ out,
         int64_t ldo, float softcap) {
     static_assert(!EXACT_FIVE || MAXM == 5, "exact-five requires its five-row tile");
@@ -320,7 +323,7 @@ __global__ void __launch_bounds__(256) i8_rows(const float* __restrict__ x, int6
     x += m0 * ldx;
     out += m0 * ldo;
     M -= m0;
-    const int n0 = (blockIdx.x * WARPS + (threadIdx.x >> 5)) * R, lane = threadIdx.x & 31;
+    const int n0 = (blockIdx.x * I8_WARPS + (threadIdx.x >> 5)) * R, lane = threadIdx.x & 31;
     if (n0 >= N) return;
     const uint4* rows[R];
 #pragma unroll
@@ -337,7 +340,12 @@ __global__ void __launch_bounds__(256) i8_rows(const float* __restrict__ x, int6
             const uint4 v = __ldg(rows[r] + c);
             const uint32_t words[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
-            for (int q = 0; q < 16; ++q) f[r][q] = (float)(int8_t)(words[q >> 2] >> (8 * (q & 3)));
+            for (int q = 0; q < 16; ++q) {
+                // (float)(int8_t)byte without the quarter-rate integer conversion: the byte biased by 128 becomes
+                // the low mantissa byte of 2^23, and 2^23 + 128 is subtracted (exact: the same value)
+                const uint32_t biased = words[q >> 2] ^ 0x80808080u;
+                f[r][q] = __int_as_float(__byte_perm(biased, 0x4B000000u, 0x7540u | (q & 3))) - 8388736.0f;
+            }
         }
 #pragma unroll
         for (int m = 0; m < MAXM; ++m) {
@@ -1514,10 +1522,11 @@ void i8_launch(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale,
                int64_t ldo, double softcap) {
     if (M <= 0) return;
     const int T = i8_tile(M, N, K, R);
-    const dim3 grid((N + g4::WARPS * R - 1) / (g4::WARPS * R), (M + T - 1) / T);
+    constexpr int BN = g4::I8_WARPS * R;
+    const dim3 grid((N + BN - 1) / BN, (M + T - 1) / T);
     const int64_t ldx = x.stride(0);
-#define G4_I8(MM, EXACT) g4::i8_rows<MM, R, EXACT><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, cptr<int8_t>(w), \
-        cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
+#define G4_I8(MM, EXACT) g4::i8_rows<MM, R, EXACT><<<grid, 32 * g4::I8_WARPS, 0, stream()>>>(cptr<float>(x), ldx, \
+        (int)M, cptr<int8_t>(w), cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
     switch (T) {
         case 1: G4_I8(1, false); break;
         case 3: G4_I8(3, false); break;
