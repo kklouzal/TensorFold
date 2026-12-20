@@ -1497,9 +1497,10 @@ void bf16_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int6
 // (5 on five rows). Other matrices at 2..12 rows take 4 outputs in one-row tiles: more blocks on these small
 // matrices (V100, cold weights cycled past L2, 2026-12-20, drafter shapes, every variant bitwise equal): N1280 K2816
 // 4 rows 16.4 -> 9.6 us, 6 rows 22.3 -> 12.2; N1408 4 rows 18.7 -> 12.7; N768 5 rows 11.8 -> 10.1; fc N352 K14080
-// 10 rows 50.0 -> 31.2; the sum over the six shapes is lower at every row count from 2 to 16. The narrow fc keeps
-// 2 outputs at 2..4 rows (17.7 against 21.3 us), and one row takes 2 outputs (N1408 9.2 -> 8.2). Past 12 rows: 2
-// outputs in 3-row tiles below N 1024, else 4 outputs in 6-row tiles (one-row tiles at K <= 512).
+// 10 rows 50.0 -> 31.2; the sum over the six shapes is lower at every row count from 2 to 12. The narrow fc keeps
+// 2 outputs at 2..4 rows (17.7 against 21.3 us), and one row takes 2 outputs (N1408 9.2 -> 8.2). Past 12 rows the
+// previous tiles stay (one-row tiles lost on N1408 at 16 rows, 35.7 -> 41.5 us): 2 outputs in 3-row tiles below
+// N 1024, else 4 outputs in 6-row tiles (one-row tiles at K <= 512).
 void i8_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
                   int64_t ldo, double softcap) {
 #define G4_I8(R, T) i8_launch<R, T>(x, M, w, scale, N, K, out, ldo, softcap)
