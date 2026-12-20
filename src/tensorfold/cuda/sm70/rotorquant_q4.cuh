@@ -56,14 +56,26 @@ __device__ __forceinline__ bool valid_metadata(float word) {
     return isfinite(scale) && scale >= 0.0f;
 }
 
+// One quaternion stage over the 4 * LOW consecutive values of col's block. Blocks of at most 32 values lie within
+// one warp (col % 32 is the lane: col == threadIdx.x, every lane present) and exchange by shuffle, with no barrier and
+// no shared-memory use; wider blocks go through shared memory between two barriers. Same operands either way.
 template<int LOW, bool INVERSE>
 __device__ __forceinline__ float quaternion(float value, int col, float* shared) {
-    shared[col] = value;
-    __syncthreads();
+    constexpr bool in_warp = 4 * LOW <= 32;
     const int low = col % LOW, base = col / (4 * LOW) * (4 * LOW);
     const int component = col / LOW % 4;
-    const float a = shared[base + low], b = shared[base + LOW + low];
-    const float c = shared[base + 2 * LOW + low], d = shared[base + 3 * LOW + low];
+    float a, b, c, d;
+    if constexpr (in_warp) {
+        a = __shfl_sync(0xffffffffu, value, base + low);  // source lane = argument mod 32
+        b = __shfl_sync(0xffffffffu, value, base + LOW + low);
+        c = __shfl_sync(0xffffffffu, value, base + 2 * LOW + low);
+        d = __shfl_sync(0xffffffffu, value, base + 3 * LOW + low);
+    } else {
+        shared[col] = value;
+        __syncthreads();
+        a = shared[base + low]; b = shared[base + LOW + low];
+        c = shared[base + 2 * LOW + low]; d = shared[base + 3 * LOW + low];
+    }
     float result;
     if constexpr (INVERSE) {
         if (component == 0) result = __fadd_rn(__fadd_rn(__fadd_rn(a, b), c), d);
@@ -76,7 +88,7 @@ __device__ __forceinline__ float quaternion(float value, int col, float* shared)
         else if (component == 2) result = __fsub_rn(__fadd_rn(__fadd_rn(a, b), c), d);
         else result = __fadd_rn(__fadd_rn(__fsub_rn(a, b), c), d);
     }
-    __syncthreads();  // No producer may overwrite a value another component still reads.
+    if constexpr (!in_warp) __syncthreads();  // No producer may overwrite a value another component still reads.
     return __fmul_rn(result, 0.5f);
 }
 
@@ -106,6 +118,8 @@ __device__ __forceinline__ float rotate_component(float value, int col, float* s
     if constexpr (CODEC == 11) return rotate_component<3, INVERSE>(value, col, shared);       // Iso64 basis
     // All CTA threads participate, col==threadIdx.x, blockDim.x is a multiple
     // of128 and shared has blockDim.x floats. There are no per-value barriers.
+    // Stages within a warp use shuffles and leave `shared` and the barriers to the others: a caller may not rely on
+    // a rotation to synchronize its own shared data.
     if constexpr (CODEC == 1 || CODEC == 9) {
         shared[col] = value;
         __syncthreads();
@@ -172,41 +186,44 @@ __device__ __forceinline__ float inverse_component(float value, int col, float* 
     return rotate_component<4, true>(value, col, shared);
 }
 
-template<bool MAXIMUM>
-__device__ __forceinline__ float reduce_group(float value, int col, float* shared) {
+// Tree reduction over each GROUP (128 or 64) consecutive threads' values, every CTA thread calling: in tree order,
+// value[j] op= value[j + d] for j < d, d = GROUP/2 .. 1, then every thread of the group gets value[0]. The levels at
+// d >= 32 pair whole warps through shared memory (read once by the group's first warp); the levels below 32 run in
+// that warp with __shfl_down_sync, which reads the same partner value[j + d]: the same operations on the same operands
+// as the barrier-per-level tree, with three barriers instead of log2(GROUP) + 2. Entry and exit barriers as before
+// (the caller's writes before and reuse of `shared` after stay ordered).
+template<int GROUP, bool MAXIMUM>
+__device__ __forceinline__ float reduce_tree(float value, int col, float* shared) {
+    static_assert(GROUP == 128 || GROUP == 64, "128- or 64-value groups");
     shared[col] = value;
     __syncthreads();
-    const int lane = col % 128, base = col / 128 * 128;
-    #pragma unroll
-    for (int distance = 64; distance; distance /= 2) {
-        if (lane < distance) {
-            if constexpr (MAXIMUM) shared[col] = fmaxf(shared[col], shared[col + distance]);
-            else shared[col] = __fadd_rn(shared[col], shared[col + distance]);
-        }
-        __syncthreads();
+    const int lane = col % GROUP, base = col / GROUP * GROUP;
+    if (lane < 32) {
+        const auto op = [](float x, float y) { return MAXIMUM ? fmaxf(x, y) : __fadd_rn(x, y); };
+        float v;
+        if constexpr (GROUP == 128)
+            v = op(op(shared[base + lane], shared[base + lane + 64]), op(shared[base + lane + 32], shared[base + lane + 96]));
+        else
+            v = op(shared[base + lane], shared[base + lane + 32]);
+        #pragma unroll
+        for (int distance = 16; distance; distance /= 2) v = op(v, __shfl_down_sync(0xffffffffu, v, distance));
+        if (lane == 0) shared[base] = v;  // after the warp's last shuffle, so after every read above
     }
+    __syncthreads();
     const float result = shared[base];
     __syncthreads();
     return result;
 }
 
+template<bool MAXIMUM>
+__device__ __forceinline__ float reduce_group(float value, int col, float* shared) {
+    return reduce_tree<128, MAXIMUM>(value, col, shared);
+}
+
 // Same tree within each 64-value half group (codec 11 normalizes and corrects every half on its own).
 template<bool MAXIMUM>
 __device__ __forceinline__ float reduce_half_group(float value, int col, float* shared) {
-    shared[col] = value;
-    __syncthreads();
-    const int lane = col % 64, base = col / 64 * 64;
-    #pragma unroll
-    for (int distance = 32; distance; distance /= 2) {
-        if (lane < distance) {
-            if constexpr (MAXIMUM) shared[col] = fmaxf(shared[col], shared[col + distance]);
-            else shared[col] = __fadd_rn(shared[col], shared[col + distance]);
-        }
-        __syncthreads();
-    }
-    const float result = shared[base];
-    __syncthreads();
-    return result;
+    return reduce_tree<64, MAXIMUM>(value, col, shared);
 }
 
 // Codec 11 metadata: the FP16 corrected scales of values 0..63 (low half) and 64..127 (high half) of a group.
