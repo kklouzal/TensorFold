@@ -40,8 +40,10 @@ CHUNK = 256                 # attention key chunk (native AC)
 # 38.7/48.4/52.4/57.8 vs 13.3/13.8/14.0/15.4/25.0/36.6/42.4/48.6 vs 27.3/31.0/27.0/30.3/34.7/39.3/40.1/40.8; FFN
 # 1/2/4/8/12/14 rows 7.8/13.3/22.4/38.8/48.5/52.3 vs 11.7/12.3/15.3/25.0/36.6/42.5 vs 17.8/22.5/30.1/34.7/39.3/37.6.
 # Attention takes LL from 4 rows (a tie on the exchange; the tail then reads one row of sums instead of 8 partials).
-LL_REDUCE_ROWS = {"o_parts": 4, "red_parts": 2}
-BULK_REDUCE_ROWS = {"o_parts": 26, "red_parts": 13}
+# The DFlash drafter's [rows, 2816] attention and MLP partials (dflash_o, dflash_down: at most DECODE_ROWS rows on
+# this path) take the attention thresholds.
+LL_REDUCE_ROWS = {"o_parts": 4, "red_parts": 2, "dflash_o": 4, "dflash_down": 4}
+BULK_REDUCE_ROWS = {"o_parts": 26, "red_parts": 13, "dflash_o": 26, "dflash_down": 26}
 # Fewest decode rows whose dense MLP runs on a forked stream beside the router and routed experts (captured, the fork
 # and join become parallel graph branches). DeepSeek-V4.1's shared-expert threshold (SHARED_FORK_MIN, measured there
 # per MoE layer: forked 0.6-1.4% slower at 1-2 rows, 2-7% faster from 3 rows). Gemma 4 (2026-12-19, 8x V100 TP8,
