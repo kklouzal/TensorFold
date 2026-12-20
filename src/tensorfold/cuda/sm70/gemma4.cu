@@ -1097,7 +1097,6 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
         row_m[t] = -INFINITY;
         row_l[t] = 0.f;
     }
-    for (int i = t; i < 16 * D; i += 128) os[i] = 0.f;
     if constexpr (FMT != 0)
         for (int i = t; i < SM::TABLE; i += 128) table[i] = tf_rq4::selected_centroid<FMT == 8 ? 8 : 3>(i);
     for (int i = t; i < 16 * (D / 8); i += 128) {
@@ -1128,6 +1127,9 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
             if constexpr (RING) chunk_pos[i] = kp;  // the softmax's mask reads them here (the barrier below orders it)
         }
         if (!__syncthreads_or(ok)) continue;
+        // The first processed chunk starts the output from zero (its alpha is 0): no rescale, no accumulator load,
+        // and os needs no zeroing (that chunk's stores cover all 16 x D values; only processed blocks store po).
+        const bool first = !processed;
         processed = true;
         const half* kc = kcs;
         const half* vc = vcs;
@@ -1209,12 +1211,17 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
             }
         }
         __syncthreads();
-        for (int i = t; i < 16 * D; i += 128) os[i] *= row_a[i / D];
-        __syncthreads();
+        if (!first) {
+            for (int i = t; i < 16 * D; i += 128) os[i] *= row_a[i / D];
+            __syncthreads();
+        }
         {
             wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[FR];
 #pragma unroll
-            for (int f = 0; f < FR; ++f) wmma::load_matrix_sync(acc[f], os + warp * COLS + f * 16, D, wmma::mem_row_major);
+            for (int f = 0; f < FR; ++f) {
+                if (first) wmma::fill_fragment(acc[f], 0.f);
+                else wmma::load_matrix_sync(acc[f], os + warp * COLS + f * 16, D, wmma::mem_row_major);
+            }
             constexpr int PB = FMT != 0 && !PIPE ? 1 : 4;     // key tiles a batch (AC: 64 or 256)
             for (int kb0 = 0; kb0 < AC; kb0 += 16 * PB) {
               [[maybe_unused]] KvRaw<FMT == 0 ? 8 : FMT> raw[PB];
