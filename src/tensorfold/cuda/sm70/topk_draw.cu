@@ -14,7 +14,8 @@
 // all-gathered rank sets hold every row's global top k (in rank order, so positions ascend with ids again).
 //
 // merge_draw (every rank, the same all-gathered sets): one block per row places the world * K keys by counting the
-// keys above each (descending), keeps the first KMAX as the candidates, and repeats exact_sampling.choose_rows term by term on its k:
+// keys above each (descending), keeps the first KMAX as the candidates, and repeats exact_sampling.choose_rows term
+// by term on its k:
 // FP64 scaled = (score - first) / temperature (temperature floored at 1e-6 by the policy words), the top_p prefix
 // count(cumsum(w / total) < top_p) + 1 with w = exp(scaled) and total NumPy's float64 add.reduce of k <= 128 terms
 // (below eight terms one sequential sum, else eight strided accumulators combined as

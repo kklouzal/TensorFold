@@ -23,7 +23,7 @@ namespace g4 {
 
 using namespace nvcuda;
 
-constexpr int WARPS = 8;  // 256-thread blocks for the GEMV family
+constexpr int WARPS = 8;  // 256-thread blocks for the GEMV family (i8_rows: I8_WARPS)
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -1672,7 +1672,7 @@ void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const 
     else TORCH_CHECK(false, "attention head width must be 128, 256 or 512");
 #undef G4_ATTQ
 #undef G4_ATT
-    TORCH_CHECK(D % 128 == 0, "attention merge: head width a multiple of 128");
+    // D is 128, 256 or 512 past the dispatch above: the merge's D / 128 groups are whole.
     const size_t bytes = splits * (sizeof(float) + sizeof(int));
     const int Rpad = (int)(tiles * 16);
 #define G4_MERGE(T, F) g4::attn_merge<T, F><<<dim3(Rpad, D / 128), 128, bytes, stream()>>>(cptr<float>(po), cptr<float>(pm), \
