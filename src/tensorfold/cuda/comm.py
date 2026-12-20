@@ -551,9 +551,9 @@ class NCCL:
         """``all_reduce_rows``' low-latency row all-reduce with the size policy left to the caller (no row
         thresholds): the same sums (rank 0 first, FP32) and contract, rounded once to FP16 into an FP16 recv or
         stored unrounded into an FP32 recv (bitwise ``all_reduce_rows_f32``'s sums; phase-2 lines then carry two
-        sums instead of four, so the mailbox admits half the rows). Returns False (nothing submitted) when the small
-        collectives are off or the mailbox does not admit the shape; every rank must select it for the same
-        shapes."""
+        sums instead of four, so a slot needs L / 2 more lines and admits somewhat fewer rows). Returns False (nothing
+        submitted) when the small collectives are off or the mailbox does not admit the shape; every rank must select
+        it for the same shapes and output dtype."""
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("all_reduce_rows_ll: communicator admission is closed")

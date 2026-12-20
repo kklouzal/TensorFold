@@ -27,12 +27,12 @@ DECODE_ROWS = 16
 PROMPT_ROWS = 1024          # default rows of one prompt forward (`serve --prefill-rows`; sliding ring = window + rows)
 CHUNK = 256                 # attention key chunk (native AC)
 # Decode rows from which each cross-rank sum takes the rank-ordered FP32 bulk all-reduce (NCCL.all_reduce_rows_f32;
-# bitwise the tails' rank-order sum of the gathered partials) instead of the all-gather (small gather up to 256 KiB
-# per rank, else NCCL). In-graph per call on 8x V100-SXM2 (gather vs bulk, us): attention [rows, 2816] 8/12/16/24/40
-# rows 24.7/32.1/40.9/52.5/73.1 vs 31.2/35.1/34.9/39.4/46.1; FFN [rows, 5632] 4/5/6/8/24/40 rows
+# bitwise the tails' rank-order sum of the gathered partials). Against the all-gather alone (small gather up to
+# 256 KiB per rank, else NCCL), in-graph per call on 8x V100-SXM2 (gather vs bulk, us): attention [rows, 2816]
+# 8/12/16/24/40 rows 24.7/32.1/40.9/52.5/73.1 vs 31.2/35.1/34.9/39.4/46.1; FFN [rows, 5632] 4/5/6/8/24/40 rows
 # 23.5/28.0/32.2/40.9/75.8/105.7 vs 30.3/27.6/30.9/34.9/50.4/63.4 (the tail also reads one partial instead of 8).
-# In serving (--parallel 8, DFlash 3 rows, A B B A) the FFN bulk at 6 rows (C2 rounds) lost 1.2% decode, so the FFN
-# threshold sits at 8 rows, where the in-graph margin is 15%.
+# In serving (--parallel 8, DFlash 3 rows, A B B A) the FFN bulk at 6 rows (C2 rounds) lost 1.2% decode, so the
+# bulk thresholds were 16 / 8 rows until the low-latency tier below took the rows under 26 / 13.
 # From LL_REDUCE_ROWS rows below BULK_REDUCE_ROWS the sums take the low-latency FP32 row all-reduce instead
 # (NCCL.all_reduce_rows_ll into an FP32 output: the same rank-order sums through the small-gather mailboxes, about a
 # third of the gather's NVLink bytes). In-graph per call on 8x V100-SXM2 (2026-12-20, gather / LL / bulk, us, every
@@ -388,14 +388,19 @@ class Target:
         if prompt:
             self.all_reduce(part)
             return part, 1
-        rows, low = part.shape[0], LL_REDUCE_ROWS[name]
-        # The warm-up's widest shapes may all take an all-reduce: reserve the gather's largest shape below the
-        # threshold on every decode call, so no narrower captured shape grows (reallocates) it.
-        self._buf(name, (self.world, low - 1) + tuple(part.shape[1:]))
+        rows, low, high = part.shape[0], LL_REDUCE_ROWS[name], BULK_REDUCE_ROWS[name]
+        # The warm-up's widest shapes may all take an all-reduce: reserve the gather's largest shape below `high` on
+        # every decode call, so no captured shape grows (reallocates) it. That is below `low` unless the mailbox
+        # refuses the LL tier's widest shape (LL admission shrinks as rows grow, so it then refuses an upper run of
+        # the tier, e.g. at TF_SMALL_GATHER_BYTES=131072). Bulk refusals likewise run from some row count up, so they
+        # include the warm-up's widest shape, which sizes the gather itself.
+        small = getattr(self.comm, "small_gather", None)
+        ll_all = small is not None and small.reduce_lines(high - 1, part.numel() // rows, True) > 0
+        self._buf(name, (self.world, low - 1 if ll_all else high - 1) + tuple(part.shape[1:]))
         if rows >= low:
             total = self._buf(name + "_sum", tuple(part.shape))
             send, recv = part.view(rows, -1), total.view(rows, -1)
-            if (self.comm.all_reduce_rows_f32(send, recv) if rows >= BULK_REDUCE_ROWS[name]
+            if (self.comm.all_reduce_rows_f32(send, recv) if rows >= high
                     else self.comm.all_reduce_rows_ll(send, recv)):
                 return total, 1
         parts = self._buf(name, (self.world,) + tuple(part.shape))

@@ -440,6 +440,8 @@ Evidence in the claude-perf ledger section "Gemma 4 V100 parity (g4p)"; one serv
   hence 8. Calibrated rounds (DFlash 3 rows) R4 13.1 -> 12.2, R6 16.7 -> 15.3, R8 20.0 -> 18.5 ms. Per-request 4K
   decode at `--parallel 8`, B A A B means: greedy C4 128.0 -> 133.4, C8 78.0 -> 84.1; sampled C4 108.1 -> 114.3,
   C8 65.3 -> 68.8 tok/s; C1/C2 keep the gather path (unchanged within 0.3%).
+  Since 2026-12-20 the low-latency FP32 row all-reduce takes attention sums of 4-25 rows and FFN sums of 2-12
+  rows (`LL_REDUCE_ROWS`), and the bulk thresholds moved to 26 / 13 rows; serving A/B pending.
 - Eight and twelve concurrent thinking-on requests with `max_tokens` 200,000 at `--parallel 8`: all 200; eight
   ran at once, the rest queued.
 - Robustness: three queued requests at `--parallel 1`, client disconnects during a 30K-token prefill and during

@@ -185,8 +185,8 @@ __global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
 }
 
 
-// Row all-reduce of FP32 partials [rows, dims] into FP16 (or, with f32, FP32) sums, on the same mailboxes and generation
-// sequence as the gather (each call is one generation; the reuse-ordering argument above holds: every
+// Row all-reduce of FP32 partials [rows, dims] into FP16 (or, with f32, FP32) sums, on the same mailboxes and
+// generation sequence as the gather (each call is one generation; the reuse-ordering argument above holds: every
 // rank receives every other rank's phase-2 lines, so each destination has started the call).
 // Phase 1 (reduce-scatter): rank s sends columns [j * slice, (j + 1) * slice) of every row to their
 // owner j; a non-neighbour owner is reached through relay via[i % kSplit][j], which holds the line in
@@ -196,7 +196,7 @@ __global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
 // phase-1 line unrounded (bitwise the gathered consumer's sums). Slot (parity, source) of a mailbox holds:
 //   [0, L)                    phase-1 lines from `source` for this mailbox's own slice
 //   [L + o * L, L + (o+1)*L)  transit lines from `source` to its o-th non-neighbour (relays only)
-//   [(1 + nb) * L, + L / 2)   phase-2 lines of `source`'s summed slice (+ L with f32)
+//   [(1 + nb) * L, + L / 2)   phase-2 lines of `source`'s summed slice ([(1 + nb) * L, + L) with f32)
 // with L = rows * slice / 2. Rows (blockIdx.y): 0 sender, 1 transit relay, 2 reducer, then one row per
 // phase-2 source (NVLink sources first): each waits only on earlier rows elsewhere (header argument).
 // ReduceParams (small_gather_launch.h) carries the routes above.
