@@ -209,16 +209,16 @@ class DFlash:
 
     def _residual(self, part, name, x, w):
         """x += the cross-rank sum of a row-parallel partial; -> norm(x, w) (or None without ``w``). Up to
-        DECODE_ROWS rows all-gather the partials (small-collective path) and the fused kernel sums them in rank
-        order; more rows all-reduce."""
+        DECODE_ROWS rows take the target's decode reduction (``Target._reduce``: the low-latency FP32 all-reduce
+        from LL_REDUCE_ROWS[name] rows, else all-gathered partials the fused kernel sums in rank order; bitwise the
+        same sums); more rows all-reduce."""
         rows = part.shape[0]
         if rows > DECODE_ROWS:
             self.t.all_reduce(part)
             parts, world, stride = part, 1, 0
         else:
-            parts = self.t._buf(name, (self.t.world,) + tuple(part.shape))
-            self.t.comm.all_gather(part, parts)
-            world, stride = self.t.world, parts.stride(0)
+            parts, world = self.t._reduce(part, name, False)
+            stride = parts.stride(0) if world > 1 else 0
         out = None if w is None else torch.empty_like(x)
         self.ext.residual_rms(parts, rows, world, stride, x, w, self.cfg.eps, out)
         return out

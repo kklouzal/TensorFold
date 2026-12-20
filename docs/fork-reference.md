@@ -1659,10 +1659,12 @@ The two per-layer cross-rank sums of decode rows (attention output [rows, 2816],
 rank-ordered FP32 bulk all-reduce from 16 attention rows and 8 FFN rows instead of the all-gather of every rank's
 FP32 partials: the same rank-0-first FP32 adds the tail kernels performed on the gathered partials, so the sums are
 bitwise unchanged per row (signed zeros, NaN, infinities and subnormals included; the tails then read one summed
-input). Fewer rows keep the gather, which measured faster there. Per-request decode at `--parallel 8`, INT8 DFlash 3
-rows, 4K prompts (B A A B on python-0.6 `11b01918`, image `4b2661d8`): greedy C1 / C2 / C4 / C8 294.0 / 199.6 /
-128.0 / 78.0 -> 294.3 / 199.0 / 133.4 / 84.1 tok/s, sampled 252.9 / 173.8 / 108.1 / 65.3 -> 253.3 / 173.8 /
-114.3 / 68.8; prefill unchanged; greedy and seeded sampled replies identical (23/23).
+input). Fewer rows kept the gather, which measured faster there (since 2026-12-20 the low-latency FP32 row
+all-reduce takes attention 4-25 and FFN 2-12 rows, and the bulk thresholds are 26 / 13 rows: C1 sampled
++4.0%, C2 +3.5-5.3%, prefill unchanged, details in docs/gemma4-sm70-concurrency.md). Per-request decode at `--parallel 8`, INT8 DFlash 3 rows, 4K prompts (B A A B on python-0.6
+`11b01918`, image `4b2661d8`): greedy C1 / C2 / C4 / C8 294.0 / 199.6 / 128.0 / 78.0 -> 294.3 / 199.0 / 133.4 /
+84.1 tok/s, sampled 252.9 / 173.8 / 108.1 / 65.3 -> 253.3 / 173.8 / 114.3 / 68.8; prefill unchanged; greedy and
+seeded sampled replies identical (23/23).
 
 #### Gemma 4 26B-A4B AEON NVFP4 on eight V100s (2026-11-15)
 

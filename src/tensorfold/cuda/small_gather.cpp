@@ -165,23 +165,27 @@ class SmallGather {
     reduce_connected_ = true;
   }
 
-  // Lines one slot needs for a [rows, dims] all-reduce (0 when the shape is outside this communicator).
-  long long reduce_lines(int64_t rows, int64_t dims) const {
+  // Lines one slot needs for a [rows, dims] all-reduce with FP16 (or, f32, FP32) sums (0 when the shape is
+  // outside this communicator).
+  long long reduce_lines(int64_t rows, int64_t dims, bool f32) const {
     if (!reduce_connected_ || rows <= 0 || dims <= 0 || dims % (4 * world_) != 0) return 0;
     const long long lines = rows * (dims / world_) / 2;
-    const long long need = (1 + regions_) * lines + lines / 2;
+    const long long need = (1 + regions_) * lines + (f32 ? lines : lines / 2);
     return need <= capacity_lines_ ? need : 0;
   }
 
-  // send: FP32 [rows, dims] partials; recv: FP16 [rows, dims] rank-ordered sums. Caller checked reduce_lines.
-  void allreduce(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value) {
-    TORCH_CHECK(connected_ && !released_ && reduce_lines(rows, dims) > 0, "small all-reduce shape is not admitted");
+  // send: FP32 [rows, dims] partials; recv: FP16 (f32: FP32) [rows, dims] rank-ordered sums. Caller checked
+  // reduce_lines.
+  void allreduce(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value, bool f32) {
+    TORCH_CHECK(connected_ && !released_ && reduce_lines(rows, dims, f32) > 0,
+                "small all-reduce shape is not admitted");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
     const auto capture = join_stream(stream);
     ReduceParams q{};
     fill_base_params(q.base);
     q.send = reinterpret_cast<const float*>(send);
-    q.recv = reinterpret_cast<__half*>(recv);
+    q.recv = reinterpret_cast<void*>(recv);
+    q.f32 = f32;
     q.rows = int(rows);
     q.dims = int(dims);
     q.slice = int(dims / world_);
@@ -432,8 +436,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("connect", &SmallGather::connect)
       .def("gather", &SmallGather::gather)
       .def("connect_reduce", &SmallGather::connect_reduce)
-      .def("reduce_lines", &SmallGather::reduce_lines)
-      .def("allreduce", &SmallGather::allreduce)
+      .def("reduce_lines", &SmallGather::reduce_lines, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
+      .def("allreduce", &SmallGather::allreduce, py::arg("send"), py::arg("recv"), py::arg("rows"), py::arg("dims"),
+           py::arg("stream"), py::arg("f32") = false)
       .def("open_bulk", &SmallGather::open_bulk, py::arg("bytes"), py::arg("wide") = false)
       .def("connect_bulk", &SmallGather::connect_bulk)
       .def("bulk_chunk_rows", &SmallGather::bulk_chunk_rows, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)

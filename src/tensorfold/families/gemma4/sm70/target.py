@@ -6,8 +6,9 @@ number of streams, use the native W4A16 GEMVs with FP32 activations; prompt forw
 use exact FP16 dequantized weights on cuBLAS tensor cores (FP32 accumulation and output) with
 FP16 activations. Both share the norm, RoPE/KV, routing and attention kernels. The residual stream is FP32.
 Two cross-rank reductions per layer (attention output, [dense | routed] FFN partials): decode rows all-gather
-the FP32 partials and the tail kernels sum them in rank order, or (from BULK_REDUCE_ROWS rows) take the bitwise-equal
-rank-ordered FP32 bulk all-reduce; prompt rows use an FP32 NCCL all-reduce.
+the FP32 partials and the tail kernels sum them in rank order, or (from LL_REDUCE_ROWS rows) take the bitwise-equal
+rank-ordered FP32 low-latency all-reduce, or (from BULK_REDUCE_ROWS rows) the bulk one; prompt rows use an FP32 NCCL
+all-reduce.
 """
 
 from __future__ import annotations
@@ -26,13 +27,23 @@ DECODE_ROWS = 16
 PROMPT_ROWS = 1024          # default rows of one prompt forward (`serve --prefill-rows`; sliding ring = window + rows)
 CHUNK = 256                 # attention key chunk (native AC)
 # Decode rows from which each cross-rank sum takes the rank-ordered FP32 bulk all-reduce (NCCL.all_reduce_rows_f32;
-# bitwise the tails' rank-order sum of the gathered partials) instead of the all-gather (small gather up to 256 KiB
-# per rank, else NCCL). In-graph per call on 8x V100-SXM2 (gather vs bulk, us): attention [rows, 2816] 8/12/16/24/40
-# rows 24.7/32.1/40.9/52.5/73.1 vs 31.2/35.1/34.9/39.4/46.1; FFN [rows, 5632] 4/5/6/8/24/40 rows
+# bitwise the tails' rank-order sum of the gathered partials). Against the all-gather alone (small gather up to
+# 256 KiB per rank, else NCCL), in-graph per call on 8x V100-SXM2 (gather vs bulk, us): attention [rows, 2816]
+# 8/12/16/24/40 rows 24.7/32.1/40.9/52.5/73.1 vs 31.2/35.1/34.9/39.4/46.1; FFN [rows, 5632] 4/5/6/8/24/40 rows
 # 23.5/28.0/32.2/40.9/75.8/105.7 vs 30.3/27.6/30.9/34.9/50.4/63.4 (the tail also reads one partial instead of 8).
-# In serving (--parallel 8, DFlash 3 rows, A B B A) the FFN bulk at 6 rows (C2 rounds) lost 1.2% decode, so the FFN
-# threshold sits at 8 rows, where the in-graph margin is 15%.
-BULK_REDUCE_ROWS = {"o_parts": 16, "red_parts": 8}
+# In serving (--parallel 8, DFlash 3 rows, A B B A) the FFN bulk at 6 rows (C2 rounds) lost 1.2% decode, so the
+# bulk thresholds were 16 / 8 rows until the low-latency tier below took the rows under 26 / 13.
+# From LL_REDUCE_ROWS rows below BULK_REDUCE_ROWS the sums take the low-latency FP32 row all-reduce instead
+# (NCCL.all_reduce_rows_ll into an FP32 output: the same rank-order sums through the small-gather mailboxes, about a
+# third of the gather's NVLink bytes). In-graph per call on 8x V100-SXM2 (2026-12-20, gather / LL / bulk, us, every
+# LL and bulk sum bitwise the gathered rank-order sum): attention 3/4/5/8/16/24/28/32 rows 11.0/13.6/16.6/22.5/
+# 38.7/48.4/52.4/57.8 vs 13.3/13.8/14.0/15.4/25.0/36.6/42.4/48.6 vs 27.3/31.0/27.0/30.3/34.7/39.3/40.1/40.8; FFN
+# 1/2/4/8/12/14 rows 7.8/13.3/22.4/38.8/48.5/52.3 vs 11.7/12.3/15.3/25.0/36.6/42.5 vs 17.8/22.5/30.1/34.7/39.3/37.6.
+# Attention takes LL from 4 rows (a tie on the exchange; the tail then reads one row of sums instead of 8 partials).
+# The DFlash drafter's [rows, 2816] attention and MLP partials (dflash_o, dflash_down: at most DECODE_ROWS rows on
+# this path) take the attention thresholds.
+LL_REDUCE_ROWS = {"o_parts": 4, "red_parts": 2, "dflash_o": 4, "dflash_down": 4}
+BULK_REDUCE_ROWS = {"o_parts": 26, "red_parts": 13, "dflash_o": 26, "dflash_down": 26}
 # Fewest decode rows whose dense MLP runs on a forked stream beside the router and routed experts (captured, the fork
 # and join become parallel graph branches). DeepSeek-V4.1's shared-expert threshold (SHARED_FORK_MIN, measured there
 # per MoE layer: forked 0.6-1.4% slower at 1-2 rows, 2-7% faster from 3 rows). Gemma 4 (2026-12-19, 8x V100 TP8,
@@ -372,20 +383,27 @@ class Target:
                       1 if noncausal else 0, scale, chunks, splits, po, pm, pl, out, fmt, qhi)
 
     def _reduce(self, part, name, prompt):
-        """Cross-rank sum source for a tail kernel: (tensor, world). Decode rows take the rank-ordered FP32 bulk
-        all-reduce from BULK_REDUCE_ROWS[name] where the communicator admits the shape, else all-gather the FP32
-        partials (small-collective path when configured) for the tail to sum in rank order (bitwise the same
-        sums); prompt rows all-reduce."""
+        """Cross-rank sum source for a tail kernel: (tensor, world). Decode rows take the rank-ordered FP32
+        low-latency all-reduce from LL_REDUCE_ROWS[name] and the bulk one from BULK_REDUCE_ROWS[name] where the
+        communicator admits the shape, else all-gather the FP32 partials (small-collective path when configured)
+        for the tail to sum in rank order (bitwise the same sums); prompt rows all-reduce."""
         if prompt:
             self.all_reduce(part)
             return part, 1
-        rows, limit = part.shape[0], BULK_REDUCE_ROWS[name]
-        # The warm-up's widest shapes may all take the bulk path: reserve the gather's largest shape below the
-        # threshold on every decode call, so no narrower captured shape grows (reallocates) it.
-        self._buf(name, (self.world, limit - 1) + tuple(part.shape[1:]))
-        if rows >= limit:
+        rows, low, high = part.shape[0], LL_REDUCE_ROWS[name], BULK_REDUCE_ROWS[name]
+        # The warm-up's widest shapes may all take an all-reduce: reserve the gather's largest shape below `high` on
+        # every decode call, so no captured shape grows (reallocates) it. That is below `low` unless the mailbox
+        # refuses the LL tier's widest shape (LL admission shrinks as rows grow, so it then refuses an upper run of
+        # the tier, e.g. at TF_SMALL_GATHER_BYTES=131072). Bulk refusals likewise run from some row count up, so they
+        # include the warm-up's widest shape, which sizes the gather itself.
+        small = getattr(self.comm, "small_gather", None)
+        ll_all = small is not None and small.reduce_lines(high - 1, part.numel() // rows, True) > 0
+        self._buf(name, (self.world, low - 1 if ll_all else high - 1) + tuple(part.shape[1:]))
+        if rows >= low:
             total = self._buf(name + "_sum", tuple(part.shape))
-            if self.comm.all_reduce_rows_f32(part.view(rows, -1), total.view(rows, -1)):
+            send, recv = part.view(rows, -1), total.view(rows, -1)
+            if (self.comm.all_reduce_rows_f32(send, recv) if rows >= high
+                    else self.comm.all_reduce_rows_ll(send, recv)):
                 return total, 1
         parts = self._buf(name, (self.world,) + tuple(part.shape))
         self.comm.all_gather(part, parts)

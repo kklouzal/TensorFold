@@ -87,3 +87,6 @@ def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide):
     expected = 0 if not wide else sum(rows * dims <= 160 * 2560 for dims in (2816, 5632)
                                       for rows in (1, 2, 5, 16, 40, 72, 73) if dims % (8 * world) == 0)
     assert all(report["f32_shapes"] == expected for report in reports)
+    # FP32 LL sums (the worker flags any shape reduce_lines admits but the call refuses): at least 1/2/5 rows of
+    # either width fit the 256 KiB mailbox
+    assert all(report["ll32_shapes"] >= 6 for report in reports)
