@@ -1274,8 +1274,9 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
 template <typename OT, int FMT = 0>
 __global__ void __launch_bounds__(128) attn_merge(const float* __restrict__ po, const float* __restrict__ pm,
         const float* __restrict__ pl, int splits, int Rpad, int D, int H, Segs sg, OT* __restrict__ out) {
-    extern __shared__ float wts[];          // [splits] weights of the live splits, then [splits] their split ids
+    extern __shared__ float wts[];          // [splits] weights of the live splits, [splits] their split ids, [splits] l
     int* ids = reinterpret_cast<int*>(wts + splits);
+    float* ls = wts + 2 * splits;
     __shared__ float red[4];
     __shared__ int counts[4], live;
     __shared__ float rot[FMT ? 128 : 1];
@@ -1294,7 +1295,8 @@ __global__ void __launch_bounds__(128) attn_merge(const float* __restrict__ po, 
     M = fmaxf(fmaxf(red[0], red[1]), fmaxf(red[2], red[3]));
     for (int s0 = 0; s0 < splits; s0 += 128) {
         const int s = s0 + t;
-        const float w = s < splits && pl[(int64_t)s * Rpad + r] > 0.f ? expf(pm[(int64_t)s * Rpad + r] - M) : 0.f;
+        const float l = s < splits ? pl[(int64_t)s * Rpad + r] : 0.f;
+        const float w = l > 0.f ? expf(pm[(int64_t)s * Rpad + r] - M) : 0.f;
         const unsigned on = __ballot_sync(0xffffffffu, w != 0.f);
         if (lane == 0) counts[warp] = __popc(on);
         __syncthreads();
@@ -1303,14 +1305,17 @@ __global__ void __launch_bounds__(128) attn_merge(const float* __restrict__ po, 
         if (w != 0.f) {
             wts[at] = w;
             ids[at] = s;
+            ls[at] = l;
         }
         __syncthreads();
         if (t == 0) live += counts[0] + counts[1] + counts[2] + counts[3];
         __syncthreads();
     }
     const int n = live;
-    float L = 0.f;                          // split order, every thread the same
-    for (int i = 0; i < n; ++i) L = fmaf(wts[i], pl[(int64_t)ids[i] * Rpad + r], L);
+    // Split order, every thread the same. The l values come from shared memory: read from global memory here, each
+    // FMA waited on its own load (one L2 latency per live split: ~60 us at 160 live splits, V100).
+    float L = 0.f;
+    for (int i = 0; i < n; ++i) L = fmaf(wts[i], ls[i], L);
     const float inv = 1.f / L;
     const int d = blockIdx.y * 128 + t;
     float acc = 0.f;
@@ -1739,7 +1744,7 @@ void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const 
 #undef G4_ATTQ
 #undef G4_ATT
     // D is 128, 256 or 512 past the dispatch above: the merge's D / 128 groups are whole.
-    const size_t bytes = splits * (sizeof(float) + sizeof(int));
+    const size_t bytes = splits * (2 * sizeof(float) + sizeof(int));
     const int Rpad = (int)(tiles * 16);
 #define G4_MERGE(T, F) g4::attn_merge<T, F><<<dim3(Rpad, D / 128), 128, bytes, stream()>>>(cptr<float>(po), cptr<float>(pm), \
         cptr<float>(pl), (int)splits, Rpad, (int)D, (int)H, sg, ptr<T>(out))
