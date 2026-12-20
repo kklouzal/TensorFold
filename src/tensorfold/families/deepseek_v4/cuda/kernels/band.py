@@ -31,9 +31,16 @@ us per call, tests/cuda/deepseek_v41/ds41_band_bench.py, gpuq/runs/dec-band2r):
     windowed kernels through M32: M17 25.1 vs 33.0, M24 29.5 vs 37.8, M32 36.3 vs 48.5 us.
 """
 
+import os
+
 import torch
 
 from .triton_utils import jit, tl, triton
+
+# EXPERIMENT (speed-only, changes outputs): TENSORFOLD_DS41_EXPERIMENT_BALANCED_ROUTES=1 remaps each row's picks so
+# that the first half land in EP group 0 and the second half in group 1 (contiguous placement only: expert id
+# e -> e % (E/2) + (E/2) * (k >= K/2)); measures the cost of per-round EP-group imbalance. Never for serving.
+BALANCED_ROUTES = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_BALANCED_ROUTES") == "1"
 
 GATE_ROWS = 12
 HC_ROWS = 32
@@ -42,7 +49,7 @@ HC_ROWS = 32
 @jit
 def _route_local(logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
                  E: tl.constexpr, K: tl.constexpr, SCALE: tl.constexpr, BLOCK: tl.constexpr,
-                 PHASE_STRIDE: tl.constexpr, SCRATCH_SLOT: tl.constexpr):
+                 PHASE_STRIDE: tl.constexpr, SCRATCH_SLOT: tl.constexpr, BALANCED: tl.constexpr = False):
     t = tl.program_id(0)
     e = tl.arange(0, BLOCK)
     valid = e < E
@@ -69,6 +76,8 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
     values = tl.where(k < K, tl.sqrt(soft), 0.0)
     total = tl.sum(tl.where(k < K, values, 0.0), 0)
     out = values / (total + 1e-20) * SCALE
+    if BALANCED:
+        chosen = tl.where(k < K, chosen % (E // 2) + (E // 2) * (k >= K // 2).to(tl.int32), chosen)
     if expert_counts is not None:
         sample = tl.load(expert_sample)
         if (sample == 1) | (sample == 2):
@@ -106,7 +115,7 @@ def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=Non
             logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
             E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
             PHASE_STRIDE=0 if expert_counts is None else expert_counts.stride(0), SCRATCH_SLOT=scratch_slot,
-            num_warps=4,
+            BALANCED=BALANCED_ROUTES and expert_to_local is None, num_warps=4,
         )
     return local, weights
 
