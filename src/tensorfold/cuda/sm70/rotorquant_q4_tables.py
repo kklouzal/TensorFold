@@ -39,9 +39,11 @@ static __device__ __constant__ uint32_t compact_cos_bits[64] = {{{_bits(compact.
 static __device__ __constant__ uint32_t compact_sin_bits[64] = {{{_bits(compact.SIN)}}};
 // {ref.descriptor(8, "signed-iso128").codec_id}
 // {ref.descriptor(8, "signed-iso128-norm8").codec_id}
-// Eight-bit centroids and binary-lifting boundaries: level L's 2^L cells at [2^L - 1, 2^(L + 1) - 1).
-static __device__ __constant__ uint32_t centroid8_bits[256] = {{{_bits(ref.CENTROIDS_8)}}};
-static __device__ __constant__ uint32_t lifting8_bits[255] = {{{_bits(_lifting8())}}};
+// Eight-bit centroids and binary-lifting boundaries: level L's 2^L cells at [2^L - 1, 2^(L + 1) - 1). Global
+// (read-only, cached) rather than __constant__ memory: every reader indexes them by lane (table builds) or by data
+// (codes, search cells), and the constant cache serializes a warp's distinct addresses.
+static __device__ const uint32_t centroid8_bits[256] = {{{_bits(ref.CENTROIDS_8)}}};
+static __device__ const uint32_t lifting8_bits[255] = {{{_bits(_lifting8())}}};
 // {compact.descriptor(compact.ISO_CODEC).codec_id}
 static __device__ __constant__ uint32_t compact_qw_bits[32] = {{{_bits(compact.QW)}}};
 static __device__ __constant__ uint32_t compact_qx_bits[32] = {{{_bits(compact.QX)}}};
