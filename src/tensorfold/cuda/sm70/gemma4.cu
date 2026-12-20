@@ -1322,11 +1322,11 @@ namespace {
 // rows one thread walks), so the tile is a pure speed choice, bitwise row-count invariant. Tiles measured on V100 at
 // the Gemma 4 26B rank shapes (single GPU, 1..40 rows, build-cache/g4p/rows kb sweep 2026-11-19): 8- and 16-row
 // tiles lose to 5/6-row tiles from 6 rows on (register pressure, fewer blocks); GEGLU gate/up prefers one row per
-// tile up to 16 rows (2x faster at 2..16 rows), the router two.
+// tile up to 16 rows (2x faster at 2..16 rows), the router two. Few-row plain calls take one-row tiles instead (see
+// w4_rows_cuda).
 int w4_tile(int64_t M, bool geglu) {
     if (geglu) return M <= 16 ? 1 : 3;
     if (M <= 1) return 1;
-    if (M <= 4) return 4;
     return M % 5 == 0 ? 5 : 6;
 }
 
@@ -1339,12 +1339,16 @@ void w4_rows_launch(const Tensor& x, int64_t M, const Tensor& codes, const Tenso
     const int64_t ldx = x.stride(0);
 #define G4_ROWS(MM) g4::w4_rows<MM, GEGLU, R, L><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
         cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)N, (int)K, ptr<float>(out), ldo)
-    switch (T) {
-        case 1: G4_ROWS(1); break;
-        case 3: G4_ROWS(3); break;
-        case 4: G4_ROWS(4); break;
-        case 5: G4_ROWS(5); break;
-        default: G4_ROWS(6); break;
+    // Only the tiles w4_rows_cuda selects are instantiated: GEGLU 1 or 3 rows, plain 1, 5 (whole tiles) or 6.
+    if constexpr (GEGLU) {
+        if (T == 1) G4_ROWS(1);
+        else G4_ROWS(3);
+    } else {
+        switch (T) {
+            case 1: G4_ROWS(1); break;
+            case 5: G4_ROWS(5); break;
+            default: G4_ROWS(6); break;
+        }
     }
 #undef G4_ROWS
 }
@@ -1471,23 +1475,14 @@ void bf16_launch(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int64_t
 #undef G4_BF
 }
 
-template <int R>
+template <int R, int T>
 void i8_launch(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
-               int64_t ldo, double softcap, int T) {
+               int64_t ldo, double softcap) {
     if (M <= 0) return;
     constexpr int BN = g4::I8_WARPS * R;
     const dim3 grid((N + BN - 1) / BN, (M + T - 1) / T);
-    const int64_t ldx = x.stride(0);
-#define G4_I8(MM) g4::i8_rows<MM, R><<<grid, 32 * g4::I8_WARPS, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
-        cptr<int8_t>(w), cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
-    switch (T) {
-        case 1: G4_I8(1); break;
-        case 3: G4_I8(3); break;
-        case 4: G4_I8(4); break;
-        case 5: G4_I8(5); break;
-        default: G4_I8(6); break;
-    }
-#undef G4_I8
+    g4::i8_rows<T, R><<<grid, 32 * g4::I8_WARPS, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)M, cptr<int8_t>(w),
+        cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap);
 }
 }  // namespace
 
@@ -1507,11 +1502,17 @@ void bf16_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int6
 // outputs in 3-row tiles below N 1024, else 4 outputs in 6-row tiles (one-row tiles at K <= 512).
 void i8_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
                   int64_t ldo, double softcap) {
-    if (N >= 16384) i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap, M <= 1 ? 1 : M == 5 ? 5 : 4);
-    else if (M <= 1 || (M <= 4 && N < 512)) i8_launch<2>(x, M, w, scale, N, K, out, ldo, softcap, 1);
-    else if (M <= 12) i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap, 1);
-    else if (N < 1024) i8_launch<2>(x, M, w, scale, N, K, out, ldo, softcap, 3);
-    else i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap, K <= 512 ? 1 : 6);
+#define G4_I8(R, T) i8_launch<R, T>(x, M, w, scale, N, K, out, ldo, softcap)
+    if (N >= 16384) {
+        if (M <= 1) G4_I8(4, 1);
+        else if (M == 5) G4_I8(4, 5);
+        else G4_I8(4, 4);
+    } else if (M <= 1 || (M <= 4 && N < 512)) G4_I8(2, 1);
+    else if (M <= 12) G4_I8(4, 1);
+    else if (N < 1024) G4_I8(2, 3);
+    else if (K <= 512) G4_I8(4, 1);
+    else G4_I8(4, 6);
+#undef G4_I8
 }
 
 // Router: two-row tiles beyond one row (measured 1.0-1.6x faster than 4..16-row tiles at 3..40 rows).

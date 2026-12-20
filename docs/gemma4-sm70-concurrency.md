@@ -374,8 +374,8 @@ Source: `families/gemma4/sm70/vision.py` (tower, identity, chunk rules), `engine
 ## Numerical contracts
 
 - Decode forwards use the C1 arithmetic for any number of rows by default. The W4/BF16/INT8 GEMVs and router run row
-  tiles chosen by row count (1 to 6 rows; 16 for wide BF16 heads), with per-row arithmetic independent of the row count
-  and the tile. Each stream's attention is its own segment, with its own KV slot, the C1
+  tiles and outputs per warp chosen by row count and matrix shape (1 to 6 rows; 8 or 16 for BF16), with per-row
+  arithmetic independent of the row count, the tile and the outputs per warp. Each stream's attention is its own segment, with its own KV slot, the C1
   chunk size and the C1 split rule. Per-stream results are therefore bitwise equal to the same stream alone.
   Batches beyond one row tile are compute-bound on CUDA cores (FP32 GEMVs at about 2 TFLOP/s).
 - A tensor-core decode path for wide batches (formerly `TF_GEMMA_WIDE_ROWS=N`) was evaluated and removed on

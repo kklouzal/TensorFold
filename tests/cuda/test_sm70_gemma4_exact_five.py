@@ -1,4 +1,4 @@
-"""Exact-five tiles against unchanged row-count controls and router lifecycle.
+"""Four- to six-row calls (exact-five tiles included) against a six-row control, and router lifecycle.
 
 The existing Gemma kernel suite supplies independent FP64 numerical oracles;
 these checks target the declared row-count invariance and newly selected layouts.
@@ -29,7 +29,7 @@ def _inputs(width):
 
 def _check_rows(call, x, outputs, stride):
     reference = torch.empty(6, outputs, device="cuda")
-    call(x, 6, reference, outputs)  # unchanged MAXM8 path
+    call(x, 6, reference, outputs)  # six-row control
     before = x.clone()
     for rows in (4, 5, 6):
         guarded = torch.full((rows + 2, stride), 123.0, device="cuda")
@@ -47,7 +47,7 @@ def _check_rows(call, x, outputs, stride):
     (2816, 272, False), (2816, 256, False),
     (256, 2816, True), (272, 2816, True),
     (1025, 512, False), (17, 256, False), (257, 2816, True),
-    # Valid layouts deliberately left on their original MAXM8 dispatch at M5.
+    # Valid layouts that take no five-row tile at M5.
     (513, 512, False), (1024, 512, True), (17, 256, True),
 ])
 def test_w4_exact_five_row_count_and_stride(outputs, inputs, geglu):
