@@ -33,6 +33,11 @@ CHUNK = 256                 # attention key chunk (native AC)
 # In serving (--parallel 8, DFlash 3 rows, A B B A) the FFN bulk at 6 rows (C2 rounds) lost 1.2% decode, so the FFN
 # threshold sits at 8 rows, where the in-graph margin is 15%.
 BULK_REDUCE_ROWS = {"o_parts": 16, "red_parts": 8}
+# Attention blocks a segment's splits target, by prompt (True) or decode rows (False). Decode: 64 (2026-12-20, V100,
+# attn + merge microbenchmark of 1-16 verify rows over a 262,144-row linear cache, splits swept 8-320: 1 tile at 16K
+# keys 92 us at 64 against 112 at 160, 2 tiles 132 against 149, equal within 1 us up to 3K keys; rings are bounded by
+# their 32 chunks). Prompt chunks keep 160 (a 1,024-row chunk takes 2 splits; 64 would leave it 1).
+ATTN_BLOCKS = {False: 64, True: 160}
 # Fewest decode rows whose dense MLP runs on a forked stream beside the router and routed experts (captured, the fork
 # and join become parallel graph branches). DeepSeek-V4.1's shared-expert threshold (SHARED_FORK_MIN, measured there
 # per MoE layer: forked 0.6-1.4% slower at 1-2 rows, 2-7% faster from 3 rows). Gemma 4 (2026-12-19, 8x V100 TP8,
@@ -356,15 +361,16 @@ class Target:
         return t[:n].view(shape)
 
     def _attention(self, q, lay, heads, d, ktab, vtab, ptab, slots, window, out, *, noncausal=False, scale=1.0,
-                   fmt=0, qhi=None):
+                   fmt=0, qhi=None, prompt=False):
         """Per-segment split-key attention. ``slots``: keys a segment's chunks may span (its ring, or the linear
-        extent). Splits follow the one-stream rule (160 blocks over a segment's tiles), so a segment's arithmetic
-        does not depend on the other segments of the launch. ``qhi``: device int32 [rows], each row's last visible
-        key position (sliding rings: a visual block's rows see their whole block), or None (causal)."""
+        extent). Splits follow the one-stream rule (ATTN_BLOCKS[prompt] blocks over a segment's tiles), so a
+        segment's arithmetic does not depend on the other segments of the launch. ``qhi``: device int32 [rows], each
+        row's last visible key position (sliding rings: a visual block's rows see their whole block), or None
+        (causal)."""
         small = lay.small[heads]
         tiles = lay.tiles[heads]
         chunks = -(-slots // (64 if small else CHUNK))    # the native kernel's keys per chunk for this tile count
-        splits = max(1, min(chunks, -(-160 // (tiles // (lay.count * lay.parts[heads])))))
+        splits = max(1, min(chunks, -(-ATTN_BLOCKS[prompt] // (tiles // (lay.count * lay.parts[heads])))))
         po = self._buf("attn_po", (splits, tiles * 16, d))
         pm = self._buf("attn_pm", (splits, tiles * 16))
         pl = self._buf("attn_pl", (splits, tiles * 16))
@@ -534,7 +540,7 @@ class Target:
                          q, kt, vt, pt, ring, c.eps, fmt)
             att = self._buf("att", (rows, 2 * d), xdt)
             self._attention(q, lay, 2, d, kt, vt, pt, slots, window, att, fmt=fmt,
-                            qhi=state["qhi"] if layer.sliding else None)
+                            qhi=state["qhi"] if layer.sliding else None, prompt=prompt)
             if prompt:
                 self._matmul_prompt(att, layer.o, o_red)
             else:
