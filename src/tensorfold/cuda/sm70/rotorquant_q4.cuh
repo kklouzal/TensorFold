@@ -56,14 +56,26 @@ __device__ __forceinline__ bool valid_metadata(float word) {
     return isfinite(scale) && scale >= 0.0f;
 }
 
+// One quaternion stage over the 4 * LOW consecutive values of col's block. Blocks of at most 32 values lie within
+// one warp (col % 32 is the lane: col == threadIdx.x, every lane present) and exchange by shuffle, with no barrier and
+// no shared-memory use; wider blocks go through shared memory between two barriers. Same operands either way.
 template<int LOW, bool INVERSE>
 __device__ __forceinline__ float quaternion(float value, int col, float* shared) {
-    shared[col] = value;
-    __syncthreads();
+    constexpr bool in_warp = 4 * LOW <= 32;
     const int low = col % LOW, base = col / (4 * LOW) * (4 * LOW);
     const int component = col / LOW % 4;
-    const float a = shared[base + low], b = shared[base + LOW + low];
-    const float c = shared[base + 2 * LOW + low], d = shared[base + 3 * LOW + low];
+    float a, b, c, d;
+    if constexpr (in_warp) {
+        a = __shfl_sync(0xffffffffu, value, base + low);  // source lane = argument mod 32
+        b = __shfl_sync(0xffffffffu, value, base + LOW + low);
+        c = __shfl_sync(0xffffffffu, value, base + 2 * LOW + low);
+        d = __shfl_sync(0xffffffffu, value, base + 3 * LOW + low);
+    } else {
+        shared[col] = value;
+        __syncthreads();
+        a = shared[base + low]; b = shared[base + LOW + low];
+        c = shared[base + 2 * LOW + low]; d = shared[base + 3 * LOW + low];
+    }
     float result;
     if constexpr (INVERSE) {
         if (component == 0) result = __fadd_rn(__fadd_rn(__fadd_rn(a, b), c), d);
@@ -76,7 +88,7 @@ __device__ __forceinline__ float quaternion(float value, int col, float* shared)
         else if (component == 2) result = __fsub_rn(__fadd_rn(__fadd_rn(a, b), c), d);
         else result = __fadd_rn(__fadd_rn(__fsub_rn(a, b), c), d);
     }
-    __syncthreads();  // No producer may overwrite a value another component still reads.
+    if constexpr (!in_warp) __syncthreads();  // No producer may overwrite a value another component still reads.
     return __fmul_rn(result, 0.5f);
 }
 
@@ -106,6 +118,8 @@ __device__ __forceinline__ float rotate_component(float value, int col, float* s
     if constexpr (CODEC == 11) return rotate_component<3, INVERSE>(value, col, shared);       // Iso64 basis
     // All CTA threads participate, col==threadIdx.x, blockDim.x is a multiple
     // of128 and shared has blockDim.x floats. There are no per-value barriers.
+    // Stages within a warp use shuffles and leave `shared` and the barriers to the others: a caller may not rely on
+    // a rotation to synchronize its own shared data.
     if constexpr (CODEC == 1 || CODEC == 9) {
         shared[col] = value;
         __syncthreads();
@@ -172,38 +186,30 @@ __device__ __forceinline__ float inverse_component(float value, int col, float* 
     return rotate_component<4, true>(value, col, shared);
 }
 
-template<bool MAXIMUM>
+// Tree reduction over each GROUP consecutive values (128: a codec group; 64: codec 11 normalizes and corrects every
+// half group on its own), every CTA thread calling: in tree order, value[j] op= value[j + d] for j < d,
+// d = GROUP/2 .. 1, then every thread of the group gets value[0]. The levels at d >= 32 pair whole warps through
+// shared memory (read once by the group's first warp: col % 32 is the lane, every lane present); the levels below 32
+// run in that warp with __shfl_down_sync, which reads the same partner value[j + d]. Entry and exit barriers keep the
+// caller's writes before and reuse of `shared` after ordered.
+template<int GROUP, bool MAXIMUM>
 __device__ __forceinline__ float reduce_group(float value, int col, float* shared) {
+    static_assert(GROUP == 128 || GROUP == 64, "128- or 64-value groups");
     shared[col] = value;
     __syncthreads();
-    const int lane = col % 128, base = col / 128 * 128;
-    #pragma unroll
-    for (int distance = 64; distance; distance /= 2) {
-        if (lane < distance) {
-            if constexpr (MAXIMUM) shared[col] = fmaxf(shared[col], shared[col + distance]);
-            else shared[col] = __fadd_rn(shared[col], shared[col + distance]);
-        }
-        __syncthreads();
+    const int lane = col % GROUP, base = col / GROUP * GROUP;
+    if (lane < 32) {
+        const auto op = [](float x, float y) { return MAXIMUM ? fmaxf(x, y) : __fadd_rn(x, y); };
+        float v;
+        if constexpr (GROUP == 128)
+            v = op(op(shared[base + lane], shared[base + lane + 64]), op(shared[base + lane + 32], shared[base + lane + 96]));
+        else
+            v = op(shared[base + lane], shared[base + lane + 32]);
+        #pragma unroll
+        for (int distance = 16; distance; distance /= 2) v = op(v, __shfl_down_sync(0xffffffffu, v, distance));
+        if (lane == 0) shared[base] = v;  // after the warp's last shuffle, so after every read above
     }
-    const float result = shared[base];
     __syncthreads();
-    return result;
-}
-
-// Same tree within each 64-value half group (codec 11 normalizes and corrects every half on its own).
-template<bool MAXIMUM>
-__device__ __forceinline__ float reduce_half_group(float value, int col, float* shared) {
-    shared[col] = value;
-    __syncthreads();
-    const int lane = col % 64, base = col / 64 * 64;
-    #pragma unroll
-    for (int distance = 32; distance; distance /= 2) {
-        if (lane < distance) {
-            if constexpr (MAXIMUM) shared[col] = fmaxf(shared[col], shared[col + distance]);
-            else shared[col] = __fadd_rn(shared[col], shared[col + distance]);
-        }
-        __syncthreads();
-    }
     const float result = shared[base];
     __syncthreads();
     return result;
@@ -252,7 +258,7 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
     const bool bad_source = any(!isfinite(value), col);
     if (bad_source) value = 0.0f;
     if constexpr (CODEC == 9 || CODEC == 10) {
-        const float energy = reduce_group<false>(__fmul_rn(value, value), col, shared);
+        const float energy = reduce_group<128, false>(__fmul_rn(value, value), col, shared);
         const float norm = __fsqrt_rn(energy);
         const float unit = norm > 1e-10f ? __fmul_rn(value, __fdiv_rn(1.0f, norm)) : 0.0f;
         const float rotated = rotate_component<CODEC, false>(unit, col, shared);
@@ -264,7 +270,7 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
             if (candidate < distance) { distance = candidate; code = i; }
         }
         const float selected = selected_centroid<CODEC>(code);
-        const float reconstruction = __fsqrt_rn(reduce_group<false>(__fmul_rn(selected, selected), col, shared));
+        const float reconstruction = __fsqrt_rn(reduce_group<128, false>(__fmul_rn(selected, selected), col, shared));
         const float corrected = reconstruction > 1e-10f ? __fdiv_rn(norm, reconstruction) : norm;
         const __half half_scale = __float2half_rn(corrected);
         const float scale = __half2float(half_scale);
@@ -275,15 +281,15 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
         return {errors ? 7 : code, errors ? 0.0f : __uint_as_float(__half_as_ushort(half_scale)), errors};
     }
     if constexpr (CODEC == 11) {
-        const float maximum = reduce_half_group<true>(fabsf(value), col, shared);
+        const float maximum = reduce_group<64, true>(fabsf(value), col, shared);
         const float scaled = __fdiv_rn(value, maximum > 0.0f ? maximum : 1.0f);
-        const float energy = reduce_half_group<false>(__fmul_rn(scaled, scaled), col, shared);
+        const float energy = reduce_group<64, false>(__fmul_rn(scaled, scaled), col, shared);
         const float norm = __fsqrt_rn(__fmul_rn(energy, 0.015625f));
         const float unit = __fdiv_rn(scaled, norm > 0.0f ? norm : 1.0f);
         const float rotated = rotate_component<CODEC, false>(unit, col, shared);
         int code = index(rotated);
         const float center = centroid(code);
-        const float coded_energy = reduce_half_group<false>(__fmul_rn(center, center), col, shared);
+        const float coded_energy = reduce_group<64, false>(__fmul_rn(center, center), col, shared);
         const float corrected = __fmul_rn(__fmul_rn(maximum, norm), __fsqrt_rn(__fdiv_rn(64.0f, coded_energy)));
         const float scale = __half2float(__float2half_rn(corrected));
         const float reconstruction = __fmul_rn(center, scale);
@@ -294,9 +300,9 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
         const int errors = (bad_source ? source_error : 0) | (bad_working ? 8 : 0);
         return {errors ? 7 : code, errors ? 0.0f : scale, errors};
     }
-    const float maximum = reduce_group<true>(fabsf(value), col, shared);
+    const float maximum = reduce_group<128, true>(fabsf(value), col, shared);
     const float scaled = __fdiv_rn(value, maximum > 0.0f ? maximum : 1.0f);
-    const float energy = reduce_group<false>(__fmul_rn(scaled, scaled), col, shared);
+    const float energy = reduce_group<128, false>(__fmul_rn(scaled, scaled), col, shared);
     const float norm = __fsqrt_rn(__fmul_rn(energy, 0.0078125f));
     const float unit = __fdiv_rn(scaled, norm > 0.0f ? norm : 1.0f);
     float scale = __fmul_rn(maximum, norm);
@@ -306,7 +312,7 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
     else code = index(rotated);
     if constexpr (CODEC == 3 || CODEC == 5 || CODEC == 8) {
         const float center = selected_centroid<CODEC>(code);
-        const float coded_energy = reduce_group<false>(__fmul_rn(center, center), col, shared);
+        const float coded_energy = reduce_group<128, false>(__fmul_rn(center, center), col, shared);
         scale = __fmul_rn(scale, __fsqrt_rn(__fdiv_rn(128.0f, coded_energy)));
     }
     const float reconstruction = __fmul_rn(selected_centroid<CODEC>(code), scale);
