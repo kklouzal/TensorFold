@@ -376,50 +376,16 @@ def _value(key):
 
 
 @jit
-def _weight(row, i, first, temperature):
-    """Candidate i's unnormalized weight ``exp((score - first) / temperature)`` (choose_rows' ``exp(scaled)``)."""
-    return tldevice.exp((_value(tl.load(row + i)) - first) / temperature)
-
-
-@jit
-def _pairwise(row, n, first, temperature):
-    """NumPy's float64 add.reduce of the n <= 128 weights (``pairwise_sum``: below eight terms one sequential sum,
-    else eight strided accumulators combined as ((r0+r1)+(r2+r3))+((r4+r5)+(r6+r7)), then the tail in order). The
-    first weight is exp(0) = 1 and none is negative, so the reduction's signed-zero start changes nothing."""
-    total = (first - first) * 0.0
-    if n < 8:
-        for i in range(0, n):
-            total += _weight(row, i, first, temperature)
-    else:
-        r0 = _weight(row, 0, first, temperature)
-        r1 = _weight(row, 1, first, temperature)
-        r2 = _weight(row, 2, first, temperature)
-        r3 = _weight(row, 3, first, temperature)
-        r4 = _weight(row, 4, first, temperature)
-        r5 = _weight(row, 5, first, temperature)
-        r6 = _weight(row, 6, first, temperature)
-        r7 = _weight(row, 7, first, temperature)
-        whole = n - n % 8
-        for i in range(8, whole, 8):
-            r0 += _weight(row, i, first, temperature)
-            r1 += _weight(row, i + 1, first, temperature)
-            r2 += _weight(row, i + 2, first, temperature)
-            r3 += _weight(row, i + 3, first, temperature)
-            r4 += _weight(row, i + 4, first, temperature)
-            r5 += _weight(row, i + 5, first, temperature)
-            r6 += _weight(row, i + 6, first, temperature)
-            r7 += _weight(row, i + 7, first, temperature)
-        total = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
-        for i in range(whole, n):
-            total += _weight(row, i, first, temperature)
-    return total
-
-
-@jit
-def _top_k_keep(candidates, policy, keep, KP: tl.constexpr):
+def _top_k_keep(candidates, policy, keep, scratch, KP: tl.constexpr):
     """Per row: how many leading candidates (score desc, id asc) the host keeps: the top k, cut by top_p (when
-    0 < top_p < 1: ``count(cumsum(weight / total) < top_p) + 1``, the cumulative sum in order) and by min_p (the
-    prefix with ``scaled >= scaled[0] + min_log``)."""
+    0 < top_p < 1: ``count(cumsum(weight / total) < top_p) + 1``) and by min_p (the prefix with ``scaled >=
+    scaled[0] + min_log``). The weights ``exp((score - first) / temperature)`` (choose_rows' ``exp(scaled)``) and
+    ``weight / total`` are computed lane-parallel, then the sums replay the host's order from ``scratch`` (FP64
+    [rows, 2, KP]), unrolled so every load issues ahead of the dependent adds: ``total`` is NumPy's float64
+    add.reduce of the k <= 128 weights (``pairwise_sum``: below eight terms one sequential sum, else eight strided
+    accumulators combined as ((r0+r1)+(r2+r3))+((r4+r5)+(r6+r7)), then the tail in order; the first weight is
+    exp(0) = 1 and none is negative, so the reduction's signed-zero start changes nothing) and the cumulative sum is
+    sequential. Adding a masked lane's +0.0 to a non-negative sum leaves it unchanged."""
     b = tl.program_id(0)
     row = candidates + b * KP
     k = tl.load(policy + b * 5 + 4)
@@ -433,12 +399,43 @@ def _top_k_keep(candidates, policy, keep, KP: tl.constexpr):
     floor = (first - first) / temperature + min_log
     kept = tl.minimum(tl.sum((valid & (scaled >= floor)).to(tl.int64), 0), k)
     if (top_p > 0.0) & (top_p < 1.0):
-        total = _pairwise(row, k, first, temperature)
+        weights = scratch + b * 2 * KP
+        weight = tl.where(valid, tldevice.exp(scaled), 0.0)
+        tl.store(weights + lane, weight)
+        tl.debug_barrier()
+        whole = k - k % 8
+        r0 = tl.load(weights + 0)
+        r1 = tl.load(weights + 1)
+        r2 = tl.load(weights + 2)
+        r3 = tl.load(weights + 3)
+        r4 = tl.load(weights + 4)
+        r5 = tl.load(weights + 5)
+        r6 = tl.load(weights + 6)
+        r7 = tl.load(weights + 7)
+        if k < 8:                       # one sequential sum (lanes at or past k hold +0.0)
+            total = ((((((r0 + r1) + r2) + r3) + r4) + r5) + r6) + r7
+        else:
+            for i in tl.static_range(8, KP, 8):
+                inside = i < whole
+                r0 += tl.load(weights + i, inside, 0.0)
+                r1 += tl.load(weights + i + 1, inside, 0.0)
+                r2 += tl.load(weights + i + 2, inside, 0.0)
+                r3 += tl.load(weights + i + 3, inside, 0.0)
+                r4 += tl.load(weights + i + 4, inside, 0.0)
+                r5 += tl.load(weights + i + 5, inside, 0.0)
+                r6 += tl.load(weights + i + 6, inside, 0.0)
+                r7 += tl.load(weights + i + 7, inside, 0.0)
+            total = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
+            for i in tl.static_range(8, KP):        # the tail: whole <= i < k (at most seven terms)
+                total += tl.load(weights + i, (i >= whole) & (i < k), 0.0)
+        shares = weights + KP
+        tl.store(shares + lane, weight / total)
+        tl.debug_barrier()
         reach = total * 0.0
         below = k * 0
-        for i in range(0, k):
-            reach += _weight(row, i, first, temperature) / total
-            below += (reach < top_p).to(tl.int64)
+        for i in tl.static_range(0, KP):
+            reach += tl.load(shares + i, i < k, 0.0)
+            below += ((i < k) & (reach < top_p)).to(tl.int64)
         kept = tl.minimum(kept, below + 1)
     tl.store(keep + b, kept)
 
@@ -585,7 +582,8 @@ class DeviceSampler:
         candidates = torch.empty((rows, KMAX), dtype=torch.int64, device=local.device)
         candidates[:, :width] = torch.topk(pooled, width, dim=-1).values
         keep = torch.empty(rows, dtype=torch.int64, device=local.device)
-        _top_k_keep[(rows,)](candidates, words, keep, KP=KMAX, num_warps=1, enable_fp_fusion=False)
+        scratch = torch.empty((rows, 2, KMAX), dtype=torch.float64, device=local.device)
+        _top_k_keep[(rows,)](candidates, words, keep, scratch, KP=KMAX, num_warps=4, enable_fp_fusion=False)
         return candidates, keep
 
     def top_k(self, local, positions, policy: TopK):

@@ -1,6 +1,8 @@
 """Gemma 4 SM70 Decoder rounds against a recording fake engine (no GPU): the last prompt chunk's result read in the
 next round, the chunk-timing queue, the TTFT decomposition, the capacity readings, the drafting counters, the fill
-bypass, the mode costs and run-ahead rounds (the fake stages them with the engine's own ``graphs.successor``)."""
+bypass, the mode costs and run-ahead rounds (the fake stages them with ``successor``, its model of the device
+decision ``graphs._advance`` makes, which tests/test_gemma4_sm70_advance_interpret.py checks against the same host
+acceptance)."""
 
 import hashlib
 from types import SimpleNamespace
@@ -11,12 +13,35 @@ import torch
 from tensorfold.cuda.geometry import UnitCosts, group_target, layer_groups
 from tensorfold.cuda.streams import Stream
 from tensorfold.families.gemma4.sm70 import engine as E
-from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets, successor, verify_rows
+from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets, verify_rows
 from tensorfold.families.gemma4.sm70.ops import OP_AHEAD, OP_BATCH, OP_FORWARD, OP_LAYERS
 
 L = 6
 BLOCK = 3
 STREAMS = 8
+
+
+def successor(compact, proposals, k: int, n: int, drawn=None, vocab: int = 0):
+    """The device decision of a round's first ``k`` segments of ``n`` verify rows (``graphs._advance``): (int64 [k]
+    tokens each accepts, int64 [k] the next anchor). A row's token is the compact packet's greedy choice (the first
+    rank holding the row maximum, its column) or, for the rows of ``drawn`` = (int64 row index, int64 tokens), its
+    device draw; a draw outside [0, vocab) becomes token 0. Accepted: one plus the leading proposals equal to their
+    rows' tokens."""
+    rows = k * n
+    best = compact[:, :rows]
+    choice = best[:, :, 0].argmax(0)
+    tokens = best[:, :, 1].gather(0, choice[None])[0].long()
+    if drawn is not None:
+        index, drawn_tokens = drawn
+        valid = (drawn_tokens >= 0) & (drawn_tokens < vocab)
+        tokens.index_copy_(0, index, torch.where(valid, drawn_tokens, torch.zeros_like(drawn_tokens)))
+    tokens = tokens.view(k, n)
+    if n > 1:
+        match = (tokens[:, :n - 1] == proposals.reshape(-1, n - 1)[:k]).long()
+        counts = 1 + match.cumprod(1).sum(1)
+    else:
+        counts = torch.ones(k, dtype=torch.int64, device=tokens.device)
+    return counts, tokens.gather(1, (counts - 1)[:, None])[:, 0]
 
 
 def target(pos, token):
@@ -878,7 +903,7 @@ def test_what_does_not_run_ahead(monkeypatch):
 
 
 def test_successor_is_the_host_acceptance():
-    """``graphs.successor`` against ``accepted_prefix`` (no room or end cut) over every 3-row verify of a small
+    """The fake's ``successor`` against ``accepted_prefix`` (no room or end cut) over every 3-row verify of a small
     alphabet, with the greedy rule over two ranks' packets and device draws replacing some rows."""
     import itertools
 
@@ -906,39 +931,6 @@ def test_successor_is_the_host_acceptance():
     assert anchors[1].item() == accepted_prefix([0, 0, 0], [9, 0, 0], 99, ())[-1] == 0
     single, last = successor(compact[:, :4], None, 4, 1)
     assert single.tolist() == [1] * 4 and last.tolist() == tokens[:4].tolist()
-
-
-@pytest.mark.parametrize("n,heads", [(BLOCK, (2, 4)), (1, (2,))])
-def test_advance_stages_the_host_s_next_round(n, heads):
-    """``Shape.advance`` writes the device tables the host's ``stage`` would write for the next round (positions
-    moved on by each segment's accepted count, the decided anchor), the rest untouched."""
-    from tensorfold.families.gemma4.sm70.graphs import Shape
-    from tensorfold.families.gemma4.sm70.target import Layout
-    count, k = 4, 3
-    slots, starts = [5, 2, 9, 0], [40, 17, 300, 0]
-    mask = 77
-
-    def staged(positions, anchors):
-        lay = Layout("cpu", n, count, heads)
-        ids = [mask] * (n * count)
-        ids[0::n] = anchors
-        lay.stage(slots, positions, ids)
-        lay.upload()
-        return lay
-    shape = object.__new__(Shape)
-    shape.n, shape.count = n, count
-    shape.lay = staged(starts, [11, 12, 13, 0])
-    tokens = [[21, 22, 23], [31, 32, 33], [41, 42, 43]][:k]
-    proposals = [[21, 22], [31, 99], [98, 42]] if n > 1 else None
-    compact = torch.zeros((1, count * n, 3))
-    compact[0, :k * n, 0] = 1.0
-    compact[0, :k * n, 1] = torch.tensor([t for row in tokens for t in row[:n]], dtype=torch.float32)
-    flat = None if proposals is None else torch.tensor([p for row in proposals for p in row] + [0] * (n - 1))
-    new, anchors = shape.advance(k, compact, flat)
-    counts = [3, 2, 1] if n > 1 else [1, 1, 1]
-    want = [a + c for a, c in zip(starts[:k], counts)]
-    assert new.tolist() == want and anchors.tolist() == [tokens[g][counts[g] - 1] for g in range(k)]
-    assert torch.equal(shape.lay.dev, staged(want + starts[k:], anchors.tolist() + [0]).dev)
 
 
 def test_an_ahead_without_its_previous_round_is_refused():

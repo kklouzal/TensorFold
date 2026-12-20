@@ -28,8 +28,9 @@ import numpy as np
 import torch
 
 from tensorfold.cuda.tp_rows import compact_packet
+from tensorfold.cuda.triton_launch import jit, tl
 
-from .target import Layout
+from .target import DECODE_ROWS, Layout
 
 MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS = 1, 2, 3     # TAPS: serial steps that keep the drafter context
 MODE_DEPTH = 16         # MODE_DEPTH + r: a DFlash round of r verify rows, fewer than the bucket's ``round_rows``
@@ -83,28 +84,56 @@ def verify_rows(round_rows, mode: int, count: int) -> int:
     return mode - MODE_DEPTH if mode > MODE_DEPTH else 1
 
 
-def successor(compact: torch.Tensor, proposals, k: int, n: int, drawn=None, vocab: int = 0):
-    """The device decision of a round's first ``k`` segments of ``n`` verify rows: (int64 [k] tokens each accepts,
-    int64 [k] the next anchor). A row's token is the compact packet's greedy choice (``tp_rows.greedy_tokens``'
-    rule: the first rank holding the row maximum, its column) or, for the rows of ``drawn`` = (int64 row index,
-    int64 tokens), its device draw; a draw outside [0, vocab) (only a row whose NaN/+inf/no-finite check fails it on
-    rank 0, so its stream ends) becomes token 0, which a run-ahead row may embed. Accepted: one plus the leading
-    proposals equal to their rows' tokens (``draft_acceptance.accepted_prefix`` without the room and end cuts)."""
-    rows = k * n
-    best = compact[:, :rows]
-    choice = best[:, :, 0].argmax(0)                     # first (lowest) rank among equal maxima
-    tokens = best[:, :, 1].gather(0, choice[None])[0].long()
-    if drawn is not None:
-        index, drawn_tokens = drawn
-        valid = (drawn_tokens >= 0) & (drawn_tokens < vocab)
-        tokens.index_copy_(0, index, torch.where(valid, drawn_tokens, torch.zeros_like(drawn_tokens)))
-    tokens = tokens.view(k, n)
-    if n > 1:
-        match = (tokens[:, :n - 1] == proposals.reshape(-1, n - 1)[:k]).long()
-        counts = 1 + match.cumprod(1).sum(1)
-    else:
-        counts = torch.ones(k, dtype=torch.int64, device=tokens.device)
-    return counts, tokens.gather(1, (counts - 1)[:, None])[:, 0]
+@jit(do_not_specialize=["compact", "proposals", "index", "drawn", "scratch", "seg_a", "seg_b", "row_pos", "ids32",
+                        "starts", "anchors", "k", "n", "m", "vocab", "RANK_STRIDE"])
+def _advance(compact, proposals, index, drawn, scratch, seg_a, seg_b, row_pos, ids32, starts, anchors, k, n, m,
+             vocab, RANK_STRIDE, WORLD: tl.constexpr, KP: tl.constexpr, NP: tl.constexpr, MP: tl.constexpr,
+             SEGS: tl.constexpr):
+    """``Shape.advance`` in one program: the first ``k`` segments of ``n`` verify rows. A row's token is the
+    compact packet's greedy choice (``tp_rows.greedy_tokens``' rule, torch's argmax over the ranks: the first
+    maximum, NaN above every number) or, for the ``m`` rows ``index`` names, its device draw ``drawn``; a draw
+    outside [0, vocab) (only a row whose NaN/+inf/no-finite check fails it on rank 0, so its stream ends) becomes
+    token 0, which a run-ahead row may embed. Accepted: one plus the leading proposals equal to their rows' tokens
+    (``draft_acceptance.accepted_prefix`` without the room and end cuts). Each segment's start moves on by its
+    accepted count (int64 ``starts``; the int32 attention entries of the SEGS head counts and the rows' positions),
+    its anchor (int64 ``anchors``) is its last accepted token and its anchor row's id. One specialization per
+    (world, draws or none, head counts): KP and NP are the largest bucket and DECODE_ROWS (a DFlash block's limit)
+    and no argument is specialized, so no shape or round compiles another (``Gemma4SM70Engine._warm_sampling``)."""
+    g = tl.arange(0, KP)[:, None]
+    j = tl.arange(0, NP)[None, :]
+    valid = (g < k) & (j < n)
+    row = g * n + j
+    value = tl.load(compact + row * 3, valid, 0.0)
+    column = tl.load(compact + row * 3 + 1, valid, 0.0)
+    for r in tl.static_range(1, WORLD):
+        v = tl.load(compact + r * RANK_STRIDE + row * 3, valid, 0.0)
+        better = (v > value) | ((v != v) & (value == value))       # noqa: PLR0124 -- NaN tests
+        value = tl.where(better, v, value)
+        column = tl.where(better, tl.load(compact + r * RANK_STRIDE + row * 3 + 1, valid, 0.0), column)
+    tokens = column.to(tl.int64)
+    if MP > 0:
+        tl.store(scratch + row, tokens, valid)
+        tl.debug_barrier()
+        i = tl.arange(0, MP)
+        drawing = i < m
+        token = tl.load(drawn + i, drawing, 0)
+        tl.store(scratch + tl.load(index + i, drawing, 0), tl.where((token >= 0) & (token < vocab), token, 0), drawing)
+        tl.debug_barrier()
+        tokens = tl.load(scratch + row, valid, 0)
+    proposal = tl.load(proposals + g * (n - 1) + j, valid & (j < n - 1), 0)
+    first = tl.min(tl.where((tokens != proposal) & (j < n - 1), j, n - 1), 1)           # accepted - 1
+    anchor = tl.sum(tl.where(j == first[:, None], tokens, 0), 1)
+    segment = tl.arange(0, KP)
+    live = segment < k
+    start = tl.load(seg_a + segment, live, 0).to(tl.int64) + 1 + first
+    tl.debug_barrier()                  # every replica read the old starts before any writes them
+    tl.store(starts + segment, start, live)
+    tl.store(anchors + segment, anchor, live)
+    tl.store(seg_a + segment, start.to(tl.int32), live)
+    if SEGS == 2:
+        tl.store(seg_b + segment, start.to(tl.int32), live)
+    tl.store(row_pos + row, (start[:, None] + j).to(tl.int32), valid)
+    tl.store(ids32 + segment * n, anchor.to(tl.int32), live)
 
 
 class Shape:
@@ -129,6 +158,8 @@ class Shape:
         self.gather_all = gathers_all(mode, count)
         self.full_rows = None
         self.graph = None
+        self.scratch = torch.empty(rows, dtype=torch.int64, device=t.device)    # ``advance``: the rows' tokens
+        self.row_index = torch.arange(rows, dtype=torch.int64, device=t.device)   # drawn row prefixes (engine)
         self.out = None
         self.local = None
 
@@ -148,13 +179,16 @@ class Shape:
         as the last ``stage`` left them. Stream-ordered behind the last round and before the next replay, which
         overwrites its outputs. -> (int64 [k] new segment starts, int64 [k] anchors)."""
         n, lay = self.n, self.lay
-        counts, anchors = successor(compact, proposals, k, n, drawn, vocab)
-        starts = lay.seg(lay.heads[0])[1, :k].long() + counts
-        rows = k * n
-        lay.row_pos[:rows].copy_((starts[:, None] + torch.arange(n, device=starts.device)).reshape(-1))
-        for H in lay.heads:
-            lay.seg(H)[1, :k].copy_(starts)
-        lay.ids32[0:rows:n].copy_(anchors)
+        dev = compact.device
+        starts = torch.empty(k, dtype=torch.int64, device=dev)
+        anchors = torch.empty(k, dtype=torch.int64, device=dev)
+        index, tokens = drawn if drawn is not None else (starts, starts)        # not read without draws
+        segs = [lay.seg(H)[1] for H in dict.fromkeys(lay.heads)]
+        _advance[(1,)](compact, proposals if proposals is not None else starts, index, tokens, self.scratch,
+                       segs[0], segs[-1], lay.row_pos, lay.ids32, starts, anchors, k, n,
+                       0 if drawn is None else index.numel(), vocab, compact.stride(0), WORLD=compact.shape[0],
+                       KP=BUCKETS[-1], NP=DECODE_ROWS, MP=0 if drawn is None else BUCKETS[-1] * DECODE_ROWS,
+                       SEGS=len(segs), num_warps=4)
         return starts, anchors
 
     def _compact(self, local):

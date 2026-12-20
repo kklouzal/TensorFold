@@ -807,11 +807,14 @@ class Gemma4SM70Engine:
 
     def _warm_sampling(self):
         """One row of every device draw on zeros: the sharded draw with and without a top-p cut and the top-k draw
-        on every rank (the same collectives), and the same on rank 0's complete-row sampler."""
+        on every rank (the same collectives), and the same on rank 0's complete-row sampler; then the run-ahead
+        staging kernel's variants."""
         import torch
 
         from tensorfold.cuda.device_sampling import row_words, top_k_words
         from tensorfold.engine.exact_sampling import Sampling
+
+        from .graphs import looks_up
         nucleus = [Sampling(0, temperature=1.0, top_k=0, top_p=top_p) for top_p in (1.0, 0.5)]
         top_k = Sampling(0, temperature=1.0, top_k=1, top_p=0.5)
         for sampler in (self.sampler, self.full_sampler):
@@ -823,6 +826,16 @@ class Gemma4SM70Engine:
             for policy in nucleus:
                 sampler.sample(local, top, positions, sampler.words(row_words(policy), 1))
             sampler.top_k(local, positions, sampler.top_k_policy(top_k_words(top_k, self.vocab), 1))
+        # the run-ahead staging kernel (``Shape.advance``: one variant with device draws, one without; serving
+        # restages a shape's tables before its first run-ahead round)
+        shape = next((sh for (mode, _), sh in self.shapes.items() if not sh.gather_all and not looks_up(mode)), None)
+        if shape is not None:
+            dev = self.target.device
+            compact = torch.zeros((self.target.world, shape.lay.rows, 3), dtype=torch.float32, device=dev)
+            proposals = torch.zeros(shape.count * (shape.n - 1), dtype=torch.int64, device=dev) if shape.n > 1 else None
+            index = torch.arange(shape.lay.rows, dtype=torch.int64, device=dev)
+            for drawn in (None, (index, torch.zeros_like(index))):
+                shape.advance(shape.count, compact, proposals, drawn, self.vocab)
         torch.cuda.synchronize()
 
     def _ahead(self, mode, count, k, drawn):
@@ -868,12 +881,16 @@ class Gemma4SM70Engine:
                 return None
         else:
             sampler, rows = self.sampler, shape.local
-        index = sampler.upload([g * n + r for g, _, _ in drawn for r in range(n)])
-        local = rows.index_select(0, index)
-        if shape.gather_all:
-            checks = compact_packet(local, 0)[None]
+        m = len(drawn) * n
+        if [g for g, _, _ in drawn] == list(range(len(drawn))):     # a prefix of the segments: views, no upload
+            index, local = shape.row_index[:m], rows[:m]
+            checks = None if shape.gather_all else compact if m == compact.shape[1] else compact[:, :m].contiguous()
         else:
-            checks = compact.index_select(1, index)
+            index = sampler.upload([g * n + r for g, _, _ in drawn for r in range(n)])
+            local = rows.index_select(0, index)
+            checks = None if shape.gather_all else compact.index_select(1, index)
+        if checks is None:
+            checks = compact_packet(local, 0)[None]
         top = checks[:, :, 0].max(0).values           # the rows' maxima (NaN propagates: those rows fail on rank 0)
         keyed = [words for _, kind, words in drawn if kind == DRAW_KEYED]
         split = len(keyed) * n
@@ -1815,15 +1832,17 @@ class Decoder(PrefixOwner):
         groups = []
         copying = bool(drafting) and next(b for b in buckets(e.streams) if b >= len(drafting)) in self.lookup_buckets
         if copying:
-            # Copy proposals where the bucket has lookup rounds: those at this round's anchors are made behind the
-            # launch (below) or at a run-ahead collection; one an earlier anchor made counts as full in the choice,
-            # so only a lookup round that wins with them pays for current proposals before the launch.
             for s in drafting:
                 s.anchor = len(s.prompt) + len(s.out) + len(pending.get(id(s), ())) - 1
-            if any(s.proposal[0] != s.anchor for s in drafting) and looks_up(self._mode(drafting, commit=False)):
-                for s in drafting:
-                    self._propose(s, pending.get(id(s), ()))
         mode = self._mode(drafting) if drafting else None
+        if copying and looks_up(mode) and any(s.proposal[0] != s.anchor for s in drafting):
+            # Copy proposals where the bucket has lookup rounds: those at this round's anchors are made behind the
+            # launch (below) or at a run-ahead collection; one an earlier anchor made counts as full in the choice,
+            # so only a lookup round that wins with them pays for current proposals before the launch (a lookup
+            # choice commits nothing: ``_mode``).
+            for s in drafting:
+                self._propose(s, pending.get(id(s), ()))
+            mode = self._mode(drafting)
         if mode is not None and verifies(mode):
             groups.append((mode, drafting))
         elif drafting:
@@ -1888,10 +1907,10 @@ class Decoder(PrefixOwner):
         overwrites its outputs). Complete rows stay on the device for the host sampler."""
         compact, proposals, rows, aligned, draws, *ahead = out
         host = lambda t: None if t is None else t.to("cpu", non_blocking=True)
-        if draws is not None:
-            draws = (host(draws[0]), host(draws[1]))
-        return (host(compact), host(proposals), rows, aligned, draws,
-                tuple(map(host, ahead[0])) if ahead else None)
+        landed = host(compact)
+        if draws is not None:           # checks that are the whole compact packet (``_draw``) land once
+            draws = (host(draws[0]), landed if draws[1] is compact else host(draws[1]))
+        return (landed, host(proposals), rows, aligned, draws, tuple(map(host, ahead[0])) if ahead else None)
 
     def _can_run_ahead(self) -> bool:
         """The batch in flight continues unchanged one more round whatever tokens it decides: the same streams are
