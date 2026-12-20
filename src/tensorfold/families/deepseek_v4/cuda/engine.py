@@ -269,7 +269,7 @@ class DS41Engine:
             check_cuda_dspark_depth(None, dspark_fixed_depth)
         if (draft_root is None and dspark_fixed_depth is not None
                 or draft_root is not None and not full_windows_auto):
-            raise ValueError("DeepSeek DSpark requires an FT bundle and --kv-full-windows")
+            raise ValueError("DeepSeek DSpark requires a draft (FT bundle or DSpark GGUF) and --kv-full-windows")
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE

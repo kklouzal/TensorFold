@@ -30,7 +30,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int,
             or weights.markov_embed.shape != (dw.VOCAB, dw.MARKOV_RANK)
             or any(tensor.device != target.device or tensor.dtype != torch.bfloat16
                    for tensor in (weights.markov_head, weights.markov_embed))):
-        raise ValueError("DSpark weights must match the loaded 1017 target and this rank's head")
+        raise ValueError("DSpark weights must match the loaded V4.1 target and this rank's head")
     head = DSparkHead(weights, slots=engine.slots, comm=engine.coll, device=target.device,
                      vocab_first=vocab_first, target_embed=target.embed, window_rope=target.window_rope)
     spec = Speculation(target)

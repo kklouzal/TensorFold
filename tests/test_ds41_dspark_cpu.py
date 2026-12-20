@@ -113,6 +113,53 @@ def test_mxfp4_decode_table():
             assert got[r, 2 * j] == mx.E2M1[b & 15] / 8 and got[r, 2 * j + 1] == mx.E2M1[b >> 4] / 8
 
 
+def test_mxfp4_from_gguf_inverts_llama_cpp_block_repack():
+    """llama.cpp ``repack_mxfp4_blocks``: per 32-element group one scale byte, then byte j = element j (low nibble)
+    | element j + 16 (high); this lane keeps byte k = element 2k | element 2k + 1."""
+    gen = torch.Generator().manual_seed(7)
+    rows, groups = 5, 3
+    elements = torch.randint(0, 16, (rows, groups, 32), generator=gen, dtype=torch.uint8)
+    scales = torch.randint(0, 256, (rows, groups), generator=gen, dtype=torch.uint8)
+    lane = (elements[..., 0::2] | (elements[..., 1::2] << 4)).flatten(-2)
+    blocks = torch.cat((scales[..., None], elements[..., :16] | (elements[..., 16:] << 4)), dim=-1)
+    codes, got_scales = dw.mxfp4_from_gguf(blocks)
+    assert torch.equal(codes, lane) and torch.equal(got_scales, scales)
+    assert torch.equal(mx.decode(codes, got_scales, torch.float64), mx.decode(lane, scales, torch.float64))
+
+
+def _dflash_metadata():
+    a = "dflash."
+    return {"general.architecture": "dflash", a + "block_count": 3, a + "embedding_length": 5120,
+            a + "feed_forward_length": 2304, a + "expert_feed_forward_length": 2304, a + "attention.head_count": 64,
+            a + "attention.head_count_kv": 1, a + "attention.key_length": 512, a + "attention.value_length": 512,
+            a + "attention.q_lora_rank": 1280, a + "attention.sliding_window": 128,
+            a + "attention.output_group_count": 8, a + "attention.output_lora_rank": 1024,
+            a + "attention.compress_ratios": (0, 0, 0), a + "rope.dimension_count": 64, a + "expert_count": 128,
+            a + "expert_used_count": 3, a + "expert_shared_count": 1, a + "expert_weights_norm": True,
+            a + "expert_gating_func": 4, a + "hyper_connection.count": 4,
+            a + "hyper_connection.sinkhorn_iterations": 20, a + "hyper_connection.single_pass": True,
+            a + "block_size": 5, a + "target_layers": (37, 38, 39), a + "has_confidence_head": True,
+            a + "expert_weights_scale": 1.5, a + "rope.freq_base": 10000.0,
+            a + "attention.layer_norm_rms_epsilon": 9.999999682655225e-21,
+            a + "hyper_connection.epsilon": 9.999999974752427e-07, a + "swiglu_clamp_exp": (10.0,) * 3,
+            a + "swiglu_clamp_shexp": (10.0,) * 3, "tokenizer.ggml.tokens": ("",) * 129280}
+
+
+@pytest.mark.parametrize("key, value", [(None, None), ("dflash.target_layers", (36, 37, 38)),
+                                        ("dflash.block_size", 4), ("dflash.expert_gating_func", 2),
+                                        ("dflash.hyper_connection.single_pass", 1),
+                                        ("dflash.rope.freq_base", 50000.0), ("tokenizer.ggml.mask_token_id", 2)])
+def test_dspark_gguf_metadata_admits_only_the_v41_head(key, value):
+    metadata = _dflash_metadata()
+    if key is None:
+        dw.check_gguf_metadata(metadata)
+        dw.check_gguf_metadata(metadata | {"tokenizer.ggml.mask_token_id": dw.NOISE})
+        return
+    metadata[key] = value
+    with pytest.raises(ValueError, match="differs from the admitted V4.1 DSpark head"):
+        dw.check_gguf_metadata(metadata)
+
+
 def test_layout_partitions_every_rank():
     seen_experts = {}
     for rank in range(8):

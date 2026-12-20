@@ -18,7 +18,7 @@ def test_ft_layout_matches_target_vocabulary_owner_and_trained_taps():
         assert layout.rows(target.vocab) == slice(rank * 16160, (rank + 1) * 16160)
         assert layout.etp == 4 and len(layout.experts) == 64 and len(layout.expert_rows) == 576
     for invalid in (replace(target, dspark_layers=(36, 37, 38)), replace(target, layers=39)):
-        with pytest.raises(ValueError, match="complete 1017 target"):
+        with pytest.raises(ValueError, match="complete V4.1 target"):
             draft.ft_layout(invalid, rank=0, world=8, vocab_first=0)
     with pytest.raises(ValueError, match="vocabulary ownership"):
         draft.ft_layout(target, rank=1, world=8, vocab_first=0)
