@@ -1,11 +1,10 @@
-"""Keyed device sampling (``tensorfold.cuda.device_sampling``) against the host samplers, on CPU under the Triton
-interpreter, with vocabulary shards on simulated ranks (threads in lockstep at each all-gather).
+"""Keyed device sampling (``tensorfold.cuda.device_sampling``, top_k off) against the host sampler, on CPU under the
+Triton interpreter, with vocabulary shards on simulated ranks (threads in lockstep at each all-gather). The native
+top-k draw is checked on the GPU (tests/cuda/test_device_top_k_cuda.py).
 
 Under the interpreter the device's exp/log are NumPy's, so the device draw must equal the host draw token for token;
-compiled GPU runs differ from the host only in libdevice's last-ulp exp/log (module docstring). The host oracles are
-the serving host paths themselves: ``sample_rows`` (top_k on: candidates plus exact tie repair, then
-``choose_rows``) and ``nucleus_rows`` (top_k off), with their CUDA-device check lifted, plus ``proposal_row`` (the
-target sampler's filtered, normalized distribution) for the top-k support.
+compiled GPU runs differ from the host only in libdevice's last-ulp exp/log (module docstring). The host oracle is
+the serving host path itself, ``nucleus_rows`` (through ``sample_rows``), with its CUDA-device check lifted.
 
 Run: TRITON_INTERPRET=1 CUDA_VISIBLE_DEVICES= pytest tests/test_device_sampling_interpret.py
 """
@@ -32,7 +31,6 @@ install()
 from tensorfold.cuda import device_sampling as ds  # noqa: E402
 from tensorfold.cuda import sampling as host  # noqa: E402
 from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.engine.rejection import ProbabilityRow, proposal_row  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -91,24 +89,6 @@ def on_ranks(world, vocab, work):
     return out
 
 
-def top_k_device(logits, positions, samplings, world):
-    """-> (tokens, candidates [rows, KMAX] keys, keep) of rank 0; every rank's tokens and support agree."""
-    rows, vocab = logits.shape
-    words = [w for s in samplings for w in ds.top_k_words(s, vocab)]
-
-    def work(sampler, rank, shard):
-        local = logits[:, rank * shard:(rank + 1) * shard].contiguous()
-        policy = sampler.top_k_policy(words, rows)
-        candidates, keep = sampler.top_k_support(local, policy)
-        tokens = sampler.top_k(local, torch.tensor(positions), policy)
-        width = max(min(s.top_k, vocab) for s in samplings)
-        return tokens, candidates[:, :width].clone(), keep
-    out = on_ranks(world, vocab, work)
-    for tokens, candidates, keep in out[1:]:
-        assert torch.equal(tokens, out[0][0]) and torch.equal(candidates, out[0][1]) and torch.equal(keep, out[0][2])
-    return out[0]
-
-
 def nucleus_device(logits, positions, samplings, world):
     rows, vocab = logits.shape
     words = [w for s in samplings for w in ds.row_words(s)]
@@ -121,13 +101,6 @@ def nucleus_device(logits, positions, samplings, world):
     for tokens in out[1:]:
         assert torch.equal(tokens, out[0])
     return out[0].tolist()
-
-
-def decoded(candidates):
-    """Candidate keys -> (FP32 scores, global ids), as the kernels decode them."""
-    high = candidates >> 32
-    bits = torch.where(high >= 0, high, high ^ 0x7FFFFFFF).to(torch.int32)
-    return bits.view(torch.float32), 0xFFFFFFFF - (candidates & 0xFFFFFFFF)
 
 
 def rows_with_edges(rows, vocab, seed, scale=3.0):
@@ -143,62 +116,6 @@ def rows_with_edges(rows, vocab, seed, scale=3.0):
     x[6] = x[6] + 1.0e4                                         # a large common offset
     x[7, :vocab - 3] = float("-inf")                            # fewer finite scores than k
     return x
-
-
-TOP_K_POLICIES = [
-    Sampling(11, temperature=1.0, top_k=64, top_p=0.95),        # Gemma 4's generation_config defaults
-    Sampling(12, temperature=1.0, top_k=1, top_p=1.0),
-    Sampling(13, temperature=0.6, top_k=7, top_p=0.5, min_p=0.05),
-    Sampling(14, temperature=1.7, top_k=8, top_p=0.9999),
-    Sampling(15, temperature=1.0, top_k=9, top_p=1e-9),         # the cut keeps one token
-    Sampling(16, temperature=1.0, top_k=16, top_p=0.0),         # top_p 0: no cut (the host's 0 < top_p < 1)
-    Sampling(17, temperature=1e-9, top_k=40, top_p=0.9),        # below the 1e-6 temperature floor
-    Sampling(18, temperature=100.0, top_k=100, top_p=0.95, min_p=0.5),
-    Sampling(19, temperature=0.8, top_k=128, top_p=0.7, min_p=1.0),
-    Sampling(2 ** 63 + 17, temperature=1.3, top_k=33, top_p=0.95),
-]
-
-
-@pytest.mark.parametrize("world", [1, 4, 8])
-@pytest.mark.parametrize("policy", TOP_K_POLICIES, ids=lambda s: f"k{s.top_k}-t{s.temperature}-p{s.top_p}-m{s.min_p}")
-def test_top_k_draws_and_supports_equal_the_host(policy, world):
-    rows, vocab = 8, 8 * 24                                    # shard 24 (< k for most policies), 3 shards of 64
-    logits = rows_with_edges(rows, vocab, policy.seed % 1000)
-    positions = [1000 + 7 * r for r in range(rows)]
-    tokens, candidates, keep = top_k_device(logits, positions, [policy] * rows, world)
-    k = min(policy.top_k, vocab)
-    values, ids = decoded(candidates)
-    for r in range(rows):
-        row = logits[r].numpy()
-        order = np.lexsort((np.arange(vocab), -row))[:k]
-        assert ids[r, :k].tolist() == order.tolist()            # exact top-k: (score desc, id asc)
-        assert (values[r, :k].numpy() == row[order]).all()
-        want = proposal_row(row, np.arange(vocab), policy)        # the host's filtered, normalized distribution
-        kept = ids[r, :int(keep[r])].numpy()
-        scaled = (row[order].astype(np.float64) - float(row[order[0]])) / max(policy.temperature, 1e-6)
-        weights = np.exp(scaled)
-        weights /= weights.sum()
-        assert ProbabilityRow(kept, weights[:len(kept)]) == want
-        assert tokens[r].item() == host.sample_rows(logits[r:r + 1], [positions[r]], policy)[0]
-
-
-def test_top_k_many_positions_and_mixed_policies_follow_their_rows():
-    rows, vocab = 48, 8 * 40
-    logits = rows_with_edges(rows, vocab, 5, scale=1.5)
-    policies = [TOP_K_POLICIES[r % len(TOP_K_POLICIES)] for r in range(rows)]
-    positions = [3 + 101 * r for r in range(rows)]
-    tokens, _, _ = top_k_device(logits, positions, policies, 8)
-    assert tokens.tolist() == [host.sample_rows(logits[r:r + 1], [positions[r]], policies[r])[0]
-                               for r in range(rows)]
-
-
-def test_top_k_larger_than_the_vocabulary_is_the_whole_row():
-    logits = rows_with_edges(8, 8 * 12, 9)
-    policy = Sampling(4, temperature=1.0, top_k=500, top_p=0.95)     # eligible: min(500, 96) <= KMAX
-    assert ds.top_k_eligible(policy, 96) and not ds.top_k_eligible(policy, 4096)
-    positions = list(range(8))
-    tokens, _, _ = top_k_device(logits, positions, [policy] * 8, 8)
-    assert tokens.tolist() == [host.sample_rows(logits[r:r + 1], [r], policy)[0] for r in range(8)]
 
 
 NUCLEUS_POLICIES = [   # temperatures with an exact reciprocal: CPU torch divides, CUDA multiplies by 1 / T
@@ -230,9 +147,8 @@ def chi_square_p(observed, expected):
     return 1.0 - math.exp(a * math.log(x) - x - math.lgamma(a)) * total
 
 
-@pytest.mark.parametrize("policy", [Sampling(31, temperature=0.8, top_k=10, top_p=0.9),
-                                    Sampling(32, temperature=1.0, top_k=0, top_p=0.9)], ids=["top_k", "keyed"])
-def test_draw_frequencies_match_the_host_distribution(policy):
+def test_draw_frequencies_match_the_host_distribution():
+    policy = Sampling(32, temperature=1.0, top_k=0, top_p=0.9)
     """Draws over 2,000 positions of one row (4 shards): device and host frequencies against the host's exact
     filtered probabilities (chi-square, cells with expected count >= 5 pooled)."""
     vocab, draws = 4 * 16, 2000
@@ -240,14 +156,9 @@ def test_draw_frequencies_match_the_host_distribution(policy):
     row = (torch.randn(vocab, generator=g) * 1.2).float()
     logits = row.expand(draws, vocab).contiguous()
     positions = list(range(5, 5 + draws))
-    if policy.top_k:
-        device_tokens = top_k_device(logits, positions, [policy] * draws, 4)[0].tolist()
-        law = proposal_row(row.numpy(), np.arange(vocab), policy)
-        ids, probs = law.ids.tolist(), (law.probs / law.probs.sum()).tolist()
-    else:
-        device_tokens = nucleus_device(logits, positions, [policy] * draws, 4)
-        support = host.nucleus_rows(row[None], [0], policy, _effective=True)[0]
-        ids, probs = support.ids.tolist(), (support.probs / support.probs.sum()).tolist()
+    device_tokens = nucleus_device(logits, positions, [policy] * draws, 4)
+    support = host.nucleus_rows(row[None], [0], policy, _effective=True)[0]
+    ids, probs = support.ids.tolist(), (support.probs / support.probs.sum()).tolist()
     host_tokens = [host.sample_rows(row[None], [p], policy)[0] for p in positions]
     assert device_tokens == host_tokens
     assert set(device_tokens) <= set(ids)

@@ -23,17 +23,19 @@ desc, id asc) order, FP64 ``(score - first) / max(temperature, 1e-6)`` (a true d
 the prefix of ``count(cumsum(p) < top_p) + 1`` terms, ``p = exp(scaled) / sum(exp(scaled))`` in NumPy's order (the
 sum is NumPy's pairwise float64 add.reduce, which for at most 128 terms is one block of eight sequential
 accumulators; the cumulative sum is sequential), then the min-p prefix ``scaled >= 0 + ln(min_p)`` and the same keyed
-Gumbel argmax. Here each rank keys its shard's scores as distinct int64 ``(monotone FP32 score, ~id)``, so a top-k
-over keys is the exact (score desc, id asc) order including ties; every rank's top min(k, shard) keys are
-all-gathered and the global top k is taken from them (a global top-k element is in its rank's top k). One program
-per row then replays the host arithmetic on those k candidates, term by term in the host's order.
+Gumbel argmax. Here each rank keys its shard's scores as distinct int64 ``(monotone FP32 score, ~id)``, so the
+key order is the exact (score desc, id asc) order including ties; every rank's top min(k, shard) keys (an exact radix
+select, ``tensorfold.cuda.sm70.topk_draw_native``) are all-gathered and the global top k is taken from them (a global
+top-k element is in its rank's top k). One block per row then replays the host arithmetic on those k candidates,
+term by term in the host's order. The top-k draw is native CUDA for SM70 devices only (its one consumer, Gemma 4 on
+V100s); it is checked against the host on the GPU (tests/cuda/test_device_top_k_cuda.py).
 
 Equality with the host: supports, scaled scores and fixed-point masses are bit-identical. Two transcendental
 results come from the device's FP64 libdevice instead of the host's NumPy/libm: the Gumbel ``log`` (both families: a
 last-ulp difference can only reorder two noisy scores equal to within one ulp) and, for top_k rows with a top_p cut,
 the ``exp`` of the normalized weights (a last-ulp difference can only move the cut when a cumulative weight is within
-a few ulps of top_p). Under the Triton CPU interpreter both are NumPy's, and the device draw equals the host draw
-token for token.
+a few ulps of top_p). Under the Triton CPU interpreter (top_k off only) both are NumPy's, and the device draw
+equals the host draw token for token.
 
 No host synchronization: the result stays on the device. Rows whose inverse temperature word is zero are not sampled
 by ``sample`` (their token comes from the greedy packet).
@@ -356,108 +358,6 @@ def _merge(every, tokens, WORLD: tl.constexpr, PW: tl.constexpr):
 
 
 @jit
-def _keys(local, keys, FIRST_ID: tl.constexpr, V: tl.constexpr, BLOCK: tl.constexpr):
-    """Each score's top-k key ``monotone(score) * 2**32 + 0xFFFFFFFF - id`` (int64): descending keys are (score desc,
-    id asc), -0.0 keyed as 0.0 (FP32 compares them equal), every key distinct."""
-    pid, b = tl.program_id(0), tl.program_id(1)
-    v = pid * BLOCK + tl.arange(0, BLOCK)
-    valid = v < V
-    bits = (tl.load(local + b * V + v, valid, 0.0) + 0.0).to(tl.int32, bitcast=True)
-    monotone = tl.where(bits >= 0, bits, bits ^ 2147483647).to(tl.int64)
-    tl.store(keys + b * V + v, monotone * 4294967296 + (4294967295 - (v + FIRST_ID).to(tl.int64)), valid)
-
-
-@jit
-def _value(key):
-    """A top-k candidate key's FP32 score, widened to FP64 (the key's high word is the score's monotone int32)."""
-    high = key >> 32
-    bits = tl.where(high >= 0, high, high ^ 2147483647)
-    return bits.to(tl.int32).to(tl.float32, bitcast=True).to(tl.float64)
-
-
-@jit
-def _top_k_keep(candidates, policy, keep, scratch, KP: tl.constexpr):
-    """Per row: how many leading candidates (score desc, id asc) the host keeps: the top k, cut by top_p (when
-    0 < top_p < 1: ``count(cumsum(weight / total) < top_p) + 1``) and by min_p (the prefix with ``scaled >=
-    scaled[0] + min_log``). The weights ``exp((score - first) / temperature)`` (choose_rows' ``exp(scaled)``) and
-    ``weight / total`` are computed lane-parallel, then the sums replay the host's order from ``scratch`` (FP64
-    [rows, 2, KP]), unrolled so every load issues ahead of the dependent adds: ``total`` is NumPy's float64
-    add.reduce of the k <= 128 weights (``pairwise_sum``: below eight terms one sequential sum, else eight strided
-    accumulators combined as ((r0+r1)+(r2+r3))+((r4+r5)+(r6+r7)), then the tail in order; the first weight is
-    exp(0) = 1 and none is negative, so the reduction's signed-zero start changes nothing) and the cumulative sum is
-    sequential. Adding a masked lane's +0.0 to a non-negative sum leaves it unchanged."""
-    b = tl.program_id(0)
-    row = candidates + b * KP
-    k = tl.load(policy + b * 5 + 4)
-    temperature = tl.load(policy + b * 5 + 1).to(tl.float64, bitcast=True)
-    top_p = tl.load(policy + b * 5 + 2).to(tl.float64, bitcast=True)
-    min_log = tl.load(policy + b * 5 + 3).to(tl.float64, bitcast=True)
-    first = _value(tl.load(row))
-    lane = tl.arange(0, KP)
-    valid = lane < k
-    scaled = (_value(tl.load(row + lane, valid, 0)) - first) / temperature
-    floor = (first - first) / temperature + min_log
-    kept = tl.minimum(tl.sum((valid & (scaled >= floor)).to(tl.int64), 0), k)
-    if (top_p > 0.0) & (top_p < 1.0):
-        weights = scratch + b * 2 * KP
-        weight = tl.where(valid, tldevice.exp(scaled), 0.0)
-        tl.store(weights + lane, weight)
-        tl.debug_barrier()
-        whole = k - k % 8
-        r0 = tl.load(weights + 0)
-        r1 = tl.load(weights + 1)
-        r2 = tl.load(weights + 2)
-        r3 = tl.load(weights + 3)
-        r4 = tl.load(weights + 4)
-        r5 = tl.load(weights + 5)
-        r6 = tl.load(weights + 6)
-        r7 = tl.load(weights + 7)
-        if k < 8:                       # one sequential sum (lanes at or past k hold +0.0)
-            total = ((((((r0 + r1) + r2) + r3) + r4) + r5) + r6) + r7
-        else:
-            for i in tl.static_range(8, KP, 8):
-                inside = i < whole
-                r0 += tl.load(weights + i, inside, 0.0)
-                r1 += tl.load(weights + i + 1, inside, 0.0)
-                r2 += tl.load(weights + i + 2, inside, 0.0)
-                r3 += tl.load(weights + i + 3, inside, 0.0)
-                r4 += tl.load(weights + i + 4, inside, 0.0)
-                r5 += tl.load(weights + i + 5, inside, 0.0)
-                r6 += tl.load(weights + i + 6, inside, 0.0)
-                r7 += tl.load(weights + i + 7, inside, 0.0)
-            total = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
-            for i in tl.static_range(8, KP):        # the tail: whole <= i < k (at most seven terms)
-                total += tl.load(weights + i, (i >= whole) & (i < k), 0.0)
-        shares = weights + KP
-        tl.store(shares + lane, weight / total)
-        tl.debug_barrier()
-        reach = total * 0.0
-        below = k * 0
-        for i in tl.static_range(0, KP):
-            reach += tl.load(shares + i, i < k, 0.0)
-            below += ((i < k) & (reach < top_p)).to(tl.int64)
-        kept = tl.minimum(kept, below + 1)
-    tl.store(keep + b, kept)
-
-
-@jit
-def _top_k_draw(candidates, keep, policy, positions, tokens, KP: tl.constexpr):
-    """Per row: the first maximum of ``scaled - log(-log(uniform))`` over the kept candidates."""
-    b = tl.program_id(0)
-    lane = tl.arange(0, KP)
-    kept = lane < tl.load(keep + b)
-    key = tl.load(candidates + b * KP + lane, kept, 0)
-    temperature = tl.load(policy + b * 5 + 1).to(tl.float64, bitcast=True)
-    first = _value(tl.load(candidates + b * KP))
-    scaled = (_value(key) - first) / temperature
-    ids = 4294967295 - (key & 4294967295)
-    u = _uniform(tl.load(policy + b * 5), tl.load(positions + b), ids.to(tl.uint64))
-    score = tl.where(kept, scaled - tldevice.log(-tldevice.log(u)), float("-inf"))
-    best = tl.min(tl.where(score == tl.max(score, 0), lane, KP), 0)
-    tl.store(tokens + b, tl.sum(tl.where(lane == best, ids, 0), 0))
-
-
-@jit
 def _lane_rows(staged, lanes, compact, positions, top, index, ROWS, RANK_STRIDE, WIDTH: tl.constexpr,
                WORLD: tl.constexpr, BLOCK: tl.constexpr):
     b = tl.arange(0, BLOCK)
@@ -564,34 +464,27 @@ class DeviceSampler:
             raise ValueError("device top-k sampling needs k at most the vocabulary")
         return TopK(self.upload(values).view(rows, 5), max(values[4::5]))
 
-    def top_k_support(self, local, policy: TopK):
-        """The rows' candidates and kept counts: (int64 keys [rows, KMAX], the top k in (score desc, id asc)
-        order from the first column, identical on every rank; int64 [rows] how many lead the host's support).
-        Columns at or past a row's k are not written."""
+    def top_k(self, local, positions, policy: TopK):
+        """local FP32 [rows, shard] (contiguous, on an SM70 device); positions int64 [rows] (the drawn token's
+        position); ``policy`` (``top_k_policy``, the same words on every rank: every rank takes the same all-gather).
+        -> (tokens int64 [rows]; candidates int64 keys [rows, KMAX], the row's top k in (score desc, id asc) order
+        from the first column; keep int64 [rows], how many of them lead the host's support), identical on every
+        rank. Native kernels (``tensorfold.cuda.sm70.topk_draw_native``): each rank's top min(width, shard) keys,
+        one all-gather, then one block per row merges them and replays ``choose_rows``."""
+        from tensorfold.cuda.sm70.topk_draw_native import extension
+
         rows, width = local.shape
         if width != self.shard or not local.is_contiguous() or local.dtype != torch.float32:
             raise ValueError("device sampling needs this rank's contiguous FP32 vocabulary shard rows")
         words = policy.rows
         if words.shape != (rows, 5) or not words.is_contiguous() or words.dtype != torch.int64:
             raise ValueError("device top-k sampling needs one contiguous int64 policy row per sampled row")
-        keys = torch.empty((rows, width), dtype=torch.int64, device=local.device)
-        _keys[(self.blocks, rows)](local, keys, FIRST_ID=self.rank * width, V=width, BLOCK=BLOCK, num_warps=8)
-        mine = torch.topk(keys, min(policy.width, width), dim=-1, sorted=False).values
-        pooled = self._gather(mine.contiguous()).permute(1, 0, 2).reshape(rows, -1)
-        width = min(policy.width, pooled.shape[1])
-        candidates = torch.empty((rows, KMAX), dtype=torch.int64, device=local.device)
-        candidates[:, :width] = torch.topk(pooled, width, dim=-1).values
-        keep = torch.empty(rows, dtype=torch.int64, device=local.device)
-        scratch = torch.empty((rows, 2, KMAX), dtype=torch.float64, device=local.device)
-        _top_k_keep[(rows,)](candidates, words, keep, scratch, KP=KMAX, num_warps=4, enable_fp_fusion=False)
-        return candidates, keep
-
-    def top_k(self, local, positions, policy: TopK):
-        """local FP32 [rows, shard] (contiguous); positions int64 [rows] (the drawn token's position); ``policy``
-        (``top_k_policy``, the same words on every rank: every rank takes the same all-gather). -> int64 [rows]
-        tokens, identical on every rank."""
-        candidates, keep = self.top_k_support(local, policy)
-        tokens = torch.empty(local.shape[0], dtype=torch.int64, device=local.device)
-        _top_k_draw[(local.shape[0],)](candidates, keep, policy.rows, positions.contiguous(), tokens, KP=KMAX,
-                                       num_warps=4, enable_fp_fusion=False)
-        return tokens
+        native = extension()
+        dev = local.device
+        mine = torch.empty((rows, min(policy.width, width)), dtype=torch.int64, device=dev)
+        native.rank_top(local, self.rank * width, mine)
+        tokens = torch.empty(rows, dtype=torch.int64, device=dev)
+        candidates = torch.empty((rows, KMAX), dtype=torch.int64, device=dev)
+        keep = torch.empty(rows, dtype=torch.int64, device=dev)
+        native.merge_draw(self._gather(mine), words, positions.contiguous(), tokens, candidates, keep)
+        return tokens, candidates, keep

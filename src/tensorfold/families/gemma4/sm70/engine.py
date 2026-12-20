@@ -911,7 +911,7 @@ class Gemma4SM70Engine:
         if split < local.shape[0]:
             words = [w for _, kind, row in drawn if kind == DRAW_TOP_K for _ in range(n) for w in row]
             tokens.append(sampler.top_k(local[split:], positions(DRAW_TOP_K),
-                                        sampler.top_k_policy(words, local.shape[0] - split)))
+                                        sampler.top_k_policy(words, local.shape[0] - split))[0])
         return (tokens[0] if len(tokens) == 1 else torch.cat(tokens)), checks, index
 
     def _run(self, op, a, b, c, d, ids):
