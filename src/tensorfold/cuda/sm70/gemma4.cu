@@ -957,17 +957,48 @@ struct AttnSmem {
 
 // 16 consecutive quantized cache rows (from `rows`), group g (values 128 g .. 128 g + 127) -> FP16 stg[key][col]
 // (row stride SLD), value = FP16(centroid * scale) in the stored (rotated) basis. One warp, every lane calls.
-template <int FMT, int D, int SLD>
-__device__ __forceinline__ void kv_stage16(const uint8_t* rows, int g, half* stg, const float* table, int lane) {
+// kv_load16 issues the lane's global loads (raw codes and scales), kv_put16 converts and stores them: callers load
+// several tiles before converting the first, so their global loads are in flight together.
+template <int FMT>
+struct KvRaw {
+    static constexpr int N = FMT == 8 ? 4 : 2;
+    uint4 c[N];
+    float sc[N];
+};
+
+template <int FMT, int D>
+__device__ __forceinline__ KvRaw<FMT> kv_load16(const uint8_t* rows, int g, int lane) {
     constexpr int RB = kv_row_bytes<FMT>(D), CB = kv_code_bytes<FMT>(D);
+    KvRaw<FMT> raw;
     if constexpr (FMT == 8) {
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int idx = lane + 32 * j, key = idx >> 3, part = idx & 7;
             const uint8_t* r = rows + (int64_t)key * RB;
-            const uint4 c = *reinterpret_cast<const uint4*>(r + g * 128 + part * 16);
-            const float sc = reinterpret_cast<const float*>(r + CB)[g];
-            const uint32_t w[4] = {c.x, c.y, c.z, c.w};
+            raw.c[j] = *reinterpret_cast<const uint4*>(r + g * 128 + part * 16);
+            raw.sc[j] = reinterpret_cast<const float*>(r + CB)[g];
+        }
+    } else {
+        static_assert(FMT == 11, "quantized KV formats: 8, 11");
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int idx = lane + 32 * j, key = idx >> 2, part = idx & 3;   // part: 32 values, 64-value half part / 2
+            const uint8_t* r = rows + (int64_t)key * RB;
+            raw.c[j] = *reinterpret_cast<const uint4*>(r + g * 64 + part * 16);
+            raw.sc[j] = tf_rq4::half_group_scale(reinterpret_cast<const float*>(r + CB)[g], part >> 1);
+        }
+    }
+    return raw;
+}
+
+template <int FMT, int SLD>
+__device__ __forceinline__ void kv_put16(const KvRaw<FMT>& raw, half* stg, const float* table, int lane) {
+    if constexpr (FMT == 8) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int idx = lane + 32 * j, key = idx >> 3, part = idx & 7;
+            const float sc = raw.sc[j];
+            const uint32_t w[4] = {raw.c[j].x, raw.c[j].y, raw.c[j].z, raw.c[j].w};
             __align__(16) half2 h[8];
 #pragma unroll
             for (int b = 0; b < 4; ++b) {
@@ -979,14 +1010,11 @@ __device__ __forceinline__ void kv_stage16(const uint8_t* rows, int g, half* stg
             dst[1] = reinterpret_cast<const uint4*>(h)[1];
         }
     } else {
-        static_assert(FMT == 11, "quantized KV formats: 8, 11");
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
-            const int idx = lane + 32 * j, key = idx >> 2, part = idx & 3;   // part: 32 values, 64-value half part / 2
-            const uint8_t* r = rows + (int64_t)key * RB;
-            const uint4 c = *reinterpret_cast<const uint4*>(r + g * 64 + part * 16);
-            const float sc = tf_rq4::half_group_scale(reinterpret_cast<const float*>(r + CB)[g], part >> 1);
-            const uint32_t w[4] = {c.x, c.y, c.z, c.w};
+            const int idx = lane + 32 * j, key = idx >> 2, part = idx & 3;
+            const float sc = raw.sc[j];
+            const uint32_t w[4] = {raw.c[j].x, raw.c[j].y, raw.c[j].z, raw.c[j].w};
             __align__(16) half2 h[16];
 #pragma unroll
             for (int b = 0; b < 16; ++b) {
@@ -1024,6 +1052,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     __shared__ int qpos[16];
     __shared__ int qtop[BLK ? 16 : 1];
     __shared__ float row_m[16], row_l[16], row_a[16];
+    __shared__ int chunk_pos[RING ? AC : 1];        // rings: the chunk's key positions
     const int split = blockIdx.x, tile = blockIdx.y, t = threadIdx.x, warp = t >> 5;
     half* stg = reinterpret_cast<half*>(os + 16 * D) + warp * 16 * SLD;           // FMT only: this warp's tile
     const int p0 = tile * 16;                       // padded partial rows
@@ -1080,10 +1109,12 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
         bool ok = false;
         for (int i = t; i < AC; i += 128) {
             const int key = k0 + i;
+            int kp = -1;                            // past the cache: never visible
             if (key < S) {
-                const int kp = RING ? key_pos[key] : key;
+                kp = RING ? key_pos[key] : key;
                 ok |= kp >= 0 && kp <= qmax && (window == 0 || kp > qmin - window);
             }
+            if constexpr (RING) chunk_pos[i] = kp;  // the softmax's mask reads them here (the barrier below orders it)
         }
         if (!__syncthreads_or(ok)) continue;
         processed = true;
@@ -1095,8 +1126,12 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
             wmma::fill_fragment(acc, 0.f);
             if constexpr (FMT != 0) {
                 const uint8_t* kb = reinterpret_cast<const uint8_t*>(kc) + (int64_t)(k0 + kt * 16) * kv_row_bytes<FMT>(D);
+                KvRaw<FMT> raw[D / 128];
+#pragma unroll
+                for (int g = 0; g < D / 128; ++g) raw[g] = kv_load16<FMT, D>(kb, g, t & 31);
+#pragma unroll
                 for (int g = 0; g < D / 128; ++g) {
-                    kv_stage16<FMT, D, SLD>(kb, g, stg, table, t & 31);
+                    kv_put16<FMT, SLD>(raw[g], stg, table, t & 31);
                     __syncwarp();
 #pragma unroll
                     for (int d = 0; d < 128; d += 16) {
@@ -1110,7 +1145,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                 }
             } else {
                 const half* kb = kc + (int64_t)(k0 + kt * 16) * D;
-#pragma unroll 4
+#pragma unroll (D <= 256 ? D / 16 : 8)
                 for (int d = 0; d < D; d += 16) {
                     wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> a;
                     wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::col_major> b;
@@ -1129,7 +1164,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                 const int key = k0 + i;
                 bool v = false;
                 if (key < S && qp >= 0) {
-                    const int kp = RING ? key_pos[key] : key;
+                    const int kp = RING ? chunk_pos[i] : key;
                     v = kp >= 0 && kp <= (BLK ? qtop[BLK ? row : 0] : qp) && (window == 0 || kp > qp - window);
                 }
                 const float s = v ? ss[row * AC + i] * scale : -INFINITY;
@@ -1166,12 +1201,21 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
             wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[FR];
 #pragma unroll
             for (int f = 0; f < FR; ++f) wmma::load_matrix_sync(acc[f], os + warp * COLS + f * 16, D, wmma::mem_row_major);
-            for (int kk = 0; kk < AC; kk += 16) {
+            for (int kb0 = 0; kb0 < AC; kb0 += 64) {           // 4 key tiles a batch (AC: 64 or 256)
+              [[maybe_unused]] KvRaw<FMT == 0 ? 8 : FMT> raw[4];
+              if constexpr (FMT != 0) {           // this warp's COLS = 128 output values are group `warp`
+#pragma unroll
+                  for (int u = 0; u < 4; ++u)
+                      raw[u] = kv_load16<FMT, D>(reinterpret_cast<const uint8_t*>(vc) + (int64_t)(k0 + kb0 + 16 * u) *
+                                                 kv_row_bytes<FMT>(D), warp, t & 31);
+              }
+#pragma unroll
+              for (int u = 0; u < 4; ++u) {
+                const int kk = kb0 + 16 * u;
                 wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> a;
                 wmma::load_matrix_sync(a, ps + kk, PLD);
-                if constexpr (FMT != 0) {       // this warp's COLS = 128 output values are group `warp`
-                    kv_stage16<FMT, D, SLD>(reinterpret_cast<const uint8_t*>(vc) + (int64_t)(k0 + kk) * kv_row_bytes<FMT>(D),
-                                            warp, stg, table, t & 31);
+                if constexpr (FMT != 0) {
+                    kv_put16<FMT, SLD>(raw[u], stg, table, t & 31);
                     __syncwarp();
 #pragma unroll
                     for (int f = 0; f < FR; ++f) {
@@ -1189,6 +1233,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                         wmma::mma_sync(acc[f], a, b, acc[f]);
                     }
                 }
+              }
             }
 #pragma unroll
             for (int f = 0; f < FR; ++f) wmma::store_matrix_sync(os + warp * COLS + f * 16, acc[f], D, wmma::mem_row_major);
