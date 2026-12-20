@@ -441,7 +441,18 @@ Evidence in the claude-perf ledger section "Gemma 4 V100 parity (g4p)"; one serv
   decode at `--parallel 8`, B A A B means: greedy C4 128.0 -> 133.4, C8 78.0 -> 84.1; sampled C4 108.1 -> 114.3,
   C8 65.3 -> 68.8 tok/s; C1/C2 keep the gather path (unchanged within 0.3%).
   Since 2026-12-20 the low-latency FP32 row all-reduce takes attention sums of 4-25 rows and FFN sums of 2-12
-  rows (`LL_REDUCE_ROWS`), and the bulk thresholds moved to 26 / 13 rows; serving A/B pending.
+  rows (`LL_REDUCE_ROWS`; the DFlash drafter's [rows, 2816] residual partials take the attention thresholds), and
+  the bulk thresholds moved to 26 / 13 rows. In-graph per call (8 ranks, gather / LL / bulk, us, LL and bulk bitwise
+  the gathered rank-order sum): attention 4/8/16/24 rows 13.6/22.5/38.7/48.4 vs 13.8/15.4/25.0/36.6 vs
+  31.0/30.3/34.7/39.3, FFN 2/4/8/12 rows 13.3/22.4/38.8/48.5 vs 12.3/15.3/25.0/36.6 vs 22.5/30.1/34.7/39.3. Serving
+  (8x V100 TP8, 200 W, prod flags, A B B A; image of 46a3dbe0 against the 8ba04ff8 codec image): C1 sampled geomean
+  +4.0%/+3.9%, strict tool +5.1%/+5.0%, C2 +3.5-5.3%, greedy matrix ms/round C1 6.40 -> 6.27 (4K) and 6.67 -> 6.53
+  (16K), C8 16.53 -> 16.45 and 18.50 -> 18.44, decode tail +2.6% (1.020-1.032), verdict superior, prefill 0.999
+  (0.989-1.009). The drafter's residual sums (image of 4a21d377 against 46a3dbe0): C8 ms/round 16.52 -> 16.30 (4K)
+  and 18.65 -> 18.36 (16K), C1 sampled +0.2-0.5%, strict tool +0.4-0.8%, C2 +0.6-0.9%, decode tail +0.5%
+  (1.003-1.007), verdict superior, prefill 1.001 (0.976-1.026). Greedy trajectories and all sampled replies
+  identical in both. GPU suites: tests/cuda/test_sm70_small_gather.py (FP32 LL bitwise eager and in a captured
+  graph) and the collective tests pass.
 - Eight and twelve concurrent thinking-on requests with `max_tokens` 200,000 at `--parallel 8`: all 200; eight
   ran at once, the rest queued.
 - Robustness: three queued requests at `--parallel 1`, client disconnects during a 30K-token prefill and during
