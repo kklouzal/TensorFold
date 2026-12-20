@@ -964,8 +964,8 @@ struct AttnSmem {
 
 // 16 consecutive quantized cache rows (from `rows`), group g (values 128 g .. 128 g + 127) -> FP16 stg[key][col]
 // (row stride SLD), value = FP16(centroid * scale) in the stored (rotated) basis. One warp, every lane calls.
-// kv_load16 issues the lane's global loads (raw codes and scales), kv_put16 converts and stores them: callers load
-// several tiles before converting the first, so their global loads are in flight together.
+// kv_load16 issues the lane's global loads (raw codes and scales), kv_put16 converts and stores them: attn_split PIPE
+// loads several tiles before converting the first, so their global loads are in flight together.
 template <int FMT>
 struct KvRaw {
     static constexpr int N = FMT == 8 ? 4 : 2;
@@ -1042,7 +1042,7 @@ __device__ __forceinline__ void kv_put16(const KvRaw<FMT>& raw, half* stg, const
 // FMT (linear D = 512 caches only): K/V rows are quantized (kv_row_bytes); each warp dequantizes the 16 keys x 128
 // values its next MMAs read into its own FP16 staging tile. q is in the codec's rotated basis, and so is the output.
 // PIPE (FMT only): a warp issues all D / 128 groups' K loads of a key tile, and four key tiles' V loads, before
-// converting the first; without it each group/tile loads then converts (fewer registers: 128 against 255). Same
+// converting the first; without it each group/tile loads then converts (fewer registers: 151-153 against 255). Same
 // conversions and MMAs in the same order either way (bitwise equal); attn_cuda selects by launch shape.
 template <int D, int AC, bool RING, int FMT = 0, bool BLK = false, bool PIPE = true>
 __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, int H, const int64_t* __restrict__ ktab,
@@ -1053,6 +1053,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     constexpr int QLD = SM::QLD, PLD = SM::PLD, SLD = SM::SLD;
     static_assert(FMT == 0 || (D == 512 && !RING), "quantized KV: linear 512-wide caches");
     static_assert(!BLK || RING, "visual blocks: sliding rings");
+    static_assert(AC % 64 == 0, "P.V loads whole four-tile batches of the chunk's rows");
     extern __shared__ __align__(32) unsigned char smem[];
     half* qs = reinterpret_cast<half*>(smem);
     float* ss = reinterpret_cast<float*>(qs + 16 * QLD);
@@ -1715,8 +1716,10 @@ void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const 
         (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, nullptr, scale, chunks, splits, po, pm, pl)
     // Quantized caches: one-tile launches (one decode stream's rows) load group by group, every other launch (several
     // streams' tiles, prompt chunks) with PIPE. In production (V100 TP8, nsys 2026-12-20) the one-tile kernel took
-    // 41.3 us without PIPE and 57.9 us with it, while PIPE made several-stream decode rounds 2.2% (4K) and 8.6% (16K)
-    // shorter at 8 streams and prefill 3.6% faster.
+    // 41.3 us without PIPE and 57.9 us with it (151-153 against 255 registers). This selection against the kernels
+    // without pipelined loads (image of 61539546, A B B A, greedy matrix ms/round): C8 17.23 -> 17.02 (4K) and
+    // 21.04 -> 19.70 (16K), C1 6.61 -> 6.56 (4K) and 7.16 -> 7.03 (16K); prefill (1.029, 0.987-1.073) and two-stream
+    // decode (0.991-0.996, 2 prompts) uncertain.
 #define G4_ATTQ(F) (small ? (tiles > 1 ? attn_launch<512, 64, false, F> : attn_launch<512, 64, false, F, false, false>) \
                           : attn_launch<512, 256, false, F>) \
         (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, nullptr, scale, chunks, splits, po, pm, pl)
