@@ -136,7 +136,9 @@ at 3 rows and `--parallel 8`, 4K, two repeats, greedy/sampled per-request decode
 `--draft-rows` 2-16 (default 6 since 2026-12-19: rounds of 1 or 2 requests choose 3 to 6 verify rows per round from
 recent draft acceptance and GPU-timed costs, rounds of 3-6 requests verify 3 and wider ones 2; the static-rows history
 below predates adaptive depth); greedy DFlash replies equal serial replies bitwise for 2-8 rows (wider
-verify blocks use 256-key attention chunks). On the C1 greedy serving matrix (4K-64K prompts, `--context 66048`)
+verify blocks use 256-key attention chunks). Rounds of 1 or 2 requests also take lookup rounds of 8 or 16 rows when a
+reply copies its prompt or itself (prompt lookup, no flag; 16-row rounds attend in 8-row parts, so their replies stay
+bitwise the serial ones): a reply that rewrites a 9,000-character module decoded 2.29x faster at C1 (README D4). On the C1 greedy serving matrix (4K-64K prompts, `--context 66048`)
 scored with the server session as the unit, `--draft-rows 3` decoded 3.8% faster in aggregate than 5 with
 identical replies and no prefill regression, and 0.5% faster than 4; 4 rows decoded 3.3% faster than 5 but one
 4K prefill cell scored 1.3% slower, and 2 rows were slower (see the

@@ -67,20 +67,28 @@ class Layout:
     ``pos .. pos + rows - 1`` of KV slot ``slot``. Device int32 tables (one buffer, one host-to-device copy):
     row_pos/row_slot per row, the rows' token ids, and per attention head count H the native ``seg`` table
     [6, width] (segment slot, pos, rows, first row; tile segment, tile first local row). A tile is 16 attention
-    rows of one segment. Graph layouts keep their shape and restage slots/positions/ids before each replay."""
+    rows of one segment. Graph layouts keep their shape and restage slots/positions/ids before each replay.
 
-    def __init__(self, device, rows_per_segment, segments: int, heads=(2,)):
+    ``split`` (causal decode rows only): a segment of more than 16 attention rows for H heads attends as consecutive
+    parts of 16 // H rows each (``parts``), so every part takes the one-tile kernel (64-key chunks, the splits of one
+    tile) of serial and DFlash decode rows: each row's scores are the same arithmetic whatever its round's depth.
+    A split layout's attention entries are its parts (positions restaged by ``stage``; ``Shape.advance`` never
+    moves one)."""
+
+    def __init__(self, device, rows_per_segment, segments: int, heads=(2,), split=False):
         import numpy as np
         self.n, self.count = int(rows_per_segment), int(segments)
         self.rows = rows = self.n * self.count
         self.heads = tuple(heads)
-        self.tiles, self.small, self._seg = {}, {}, {}
-        width = {}
+        self.tiles, self.small, self.parts, self._seg, self._part_offsets = {}, {}, {}, {}, {}
+        width, size = {}, {}
         for H in self.heads:
-            per = -(-(self.n * H) // 16)
-            self.tiles[H] = per * self.count
-            self.small[H] = self.n * H <= 16
-            width[H] = max(self.count, self.tiles[H])
+            size[H] = min(self.n, 16 // H) if split and self.n * H > 16 else self.n   # rows of one attention part
+            self.parts[H] = -(-self.n // size[H])
+            per = -(-(size[H] * H) // 16)
+            self.tiles[H] = per * self.parts[H] * self.count
+            self.small[H] = size[H] * H <= 16
+            width[H] = max(self.parts[H] * self.count, self.tiles[H])
         total = 3 * rows + sum(6 * width[H] for H in self.heads)
         self.host = np.zeros(total, dtype=np.int32)
         self.dev = torch.zeros(total, dtype=torch.int32, device=device)
@@ -93,13 +101,17 @@ class Layout:
             w = width[H]
             self._seg[H] = (at, w)
             view = self.host[at:at + 6 * w].reshape(6, w)
-            per = -(-(self.n * H) // 16)
+            a, parts = size[H], self.parts[H]
+            per = -(-(a * H) // 16)
             for g in range(self.count):
-                view[2, g] = self.n
-                view[3, g] = g * self.n
-                for t in range(per):
-                    view[4, g * per + t] = g
-                    view[5, g * per + t] = 16 * t
+                for j in range(parts):
+                    e = g * parts + j
+                    view[2, e] = min(a, self.n - j * a)
+                    view[3, e] = g * self.n + j * a
+                    for t in range(per):
+                        view[4, e * per + t] = e
+                        view[5, e * per + t] = 16 * t
+            self._part_offsets[H] = np.tile(np.arange(parts, dtype=np.int32) * a, self.count)
             at += 6 * w
         self.slots = [0] * self.count
         self.positions = [0] * self.count
@@ -121,8 +133,10 @@ class Layout:
             h[2 * rows:3 * rows] = ids
         for H in self.heads:
             at, w = self._seg[H]
-            h[at:at + self.count] = slot
-            h[at + w:at + w + self.count] = pos
+            parts = self.parts[H]
+            e = parts * self.count
+            h[at:at + e] = np.repeat(slot, parts)
+            h[at + w:at + w + e] = np.repeat(pos, parts) + self._part_offsets[H]
 
     def upload(self):
         """Pageable source: the copy is staged before return, so the host buffer is reusable at once."""
@@ -350,7 +364,7 @@ class Target:
         small = lay.small[heads]
         tiles = lay.tiles[heads]
         chunks = -(-slots // (64 if small else CHUNK))    # the native kernel's keys per chunk for this tile count
-        splits = max(1, min(chunks, -(-160 // (tiles // lay.count))))
+        splits = max(1, min(chunks, -(-160 // (tiles // (lay.count * lay.parts[heads])))))
         po = self._buf("attn_po", (splits, tiles * 16, d))
         pm = self._buf("attn_pm", (splits, tiles * 16))
         pl = self._buf("attn_pl", (splits, tiles * 16))

@@ -1,6 +1,8 @@
 """Gemma 4 SM70 Decoder rounds against a recording fake engine (no GPU): the last prompt chunk's result read in the
 next round, the chunk-timing queue, the TTFT decomposition, the capacity readings, the drafting counters, the fill
-bypass, the mode costs and run-ahead rounds (the fake stages them with the engine's own ``graphs.successor``)."""
+bypass, the mode costs and run-ahead rounds (the fake stages them with ``successor``, its model of the device
+decision ``graphs._advance`` makes, which tests/test_gemma4_sm70_advance_interpret.py checks against the same host
+acceptance)."""
 
 import hashlib
 from types import SimpleNamespace
@@ -11,12 +13,35 @@ import torch
 from tensorfold.cuda.geometry import UnitCosts, group_target, layer_groups
 from tensorfold.cuda.streams import Stream
 from tensorfold.families.gemma4.sm70 import engine as E
-from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets, successor, verify_rows
+from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets, verify_rows
 from tensorfold.families.gemma4.sm70.ops import OP_AHEAD, OP_BATCH, OP_FORWARD, OP_LAYERS
 
 L = 6
 BLOCK = 3
 STREAMS = 8
+
+
+def successor(compact, proposals, k: int, n: int, drawn=None, vocab: int = 0):
+    """The device decision of a round's first ``k`` segments of ``n`` verify rows (``graphs._advance``): (int64 [k]
+    tokens each accepts, int64 [k] the next anchor). A row's token is the compact packet's greedy choice (the first
+    rank holding the row maximum, its column) or, for the rows of ``drawn`` = (int64 row index, int64 tokens), its
+    device draw; a draw outside [0, vocab) becomes token 0. Accepted: one plus the leading proposals equal to their
+    rows' tokens."""
+    rows = k * n
+    best = compact[:, :rows]
+    choice = best[:, :, 0].argmax(0)
+    tokens = best[:, :, 1].gather(0, choice[None])[0].long()
+    if drawn is not None:
+        index, drawn_tokens = drawn
+        valid = (drawn_tokens >= 0) & (drawn_tokens < vocab)
+        tokens.index_copy_(0, index, torch.where(valid, drawn_tokens, torch.zeros_like(drawn_tokens)))
+    tokens = tokens.view(k, n)
+    if n > 1:
+        match = (tokens[:, :n - 1] == proposals.reshape(-1, n - 1)[:k]).long()
+        counts = 1 + match.cumprod(1).sum(1)
+    else:
+        counts = torch.ones(k, dtype=torch.int64, device=tokens.device)
+    return counts, tokens.gather(1, (counts - 1)[:, None])[:, 0]
 
 
 def target(pos, token):
@@ -130,9 +155,14 @@ class FakeEngine:
             self.paused = None
             return out
         if op == OP_BATCH:
+            from tensorfold.families.gemma4.sm70.graphs import looks_up
             mode, bucket, count = a, b, c
             entries = [tuple(ids[3 * i:3 * i + 3]) for i in range(count)]
-            return self._round(mode, bucket, entries, ids[3 * count + d:])
+            rest, staged = list(ids[3 * count + d:]), None
+            if looks_up(mode):                                          # lookup rows: n - 1 per entry
+                k = verify_rows(self.round_rows, mode, bucket) - 1
+                staged, rest = [rest[i * k:(i + 1) * k] for i in range(count)], rest[count * k:]
+            return self._round(mode, bucket, entries, rest, staged)
         if op == OP_AHEAD:
             mode, bucket, k = a, b, c
             n = verify_rows(self.round_rows, mode, bucket)
@@ -147,10 +177,11 @@ class FakeEngine:
             return (*out, (torch.tensor([e[1] for e in entries]), anchors))
         return None
 
-    def _round(self, mode, bucket, entries, records):
+    def _round(self, mode, bucket, entries, records, staged=None):
         """A batch over ``entries`` as the device runs it: verify rows' tokens (the drafter proposes the target's
-        token except at positions divisible by 5), and the device draws of the segments in ``records`` (the target's
-        token too; their packet rows hold token 1, which a successor reading them instead of the draws would take)."""
+        token except at positions divisible by 5; a lookup round verifies the ``staged`` rows instead), and the device
+        draws of the segments in ``records`` (the target's token too; their packet rows hold token 1, which a
+        successor reading them instead of the draws would take)."""
         n = verify_rows(self.round_rows, mode, bucket)
         self.ran.append((mode, bucket, entries))
         drawn = [records[i] for i in range(0, len(records), E.DRAW_RECORD)]
@@ -160,6 +191,8 @@ class FakeEngine:
             for r in range(n - 1):
                 good = target(pos + r, inputs[-1])
                 inputs.append(good if (pos + r) % 5 else good + 1)
+            if staged is not None:
+                inputs = [last] + staged[g]
             mine = [(target(pos + r, token), "nan" if (slot, pos + r) in self.bad else None)
                     for r, token in enumerate(inputs)]
             if g in drawn:
@@ -174,7 +207,7 @@ class FakeEngine:
             got = [row for g in drawn for row in draw_rows[g]]
             draws = (torch.tensor([t for t, _ in got]), Packet(got),
                      torch.tensor([g * n + r for g in drawn for r in range(n)]))
-        proposals = Proposals(proposals) if n > 1 else None
+        proposals = Proposals(proposals) if n > 1 and staged is None else None
         self.last[(mode, bucket)] = (len(entries), entries, packet, proposals, draws)
         return packet, proposals, None, True, draws
 
@@ -196,7 +229,8 @@ def decoder(monkeypatch, engine=None):
     d.streams, d.filling, d.next_id, d._broken, d.eos = {}, [], 0, None, ()
     d.tokens_per_round, d.serial_rounds, d.trace = {n: float(n) for n in set(d.e.round_rows.values())}, 0, {}
     d.costs = {(m, b): 10.0 for m in (1, 2, 3) for b in buckets(STREAMS)}
-    d.depth_keys, d.decide_ms = {}, 0.0
+    d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.inflight, d.split, d.finishing, d.round_ms = [], None, None, 20.0
     d.prompt_costs = UnitCosts(64, [40.0] * L)
     d.timing, d.timed, d.measuring = None, [], None          # measuring: the base revision's name (trace digest)
@@ -217,6 +251,7 @@ def stream(sid, n, count, *, drafts=True, emit=None, head=None, stop_eos=False):
     s.st, s.pos = SimpleNamespace(capacity=0), 0
     s.head, s.keep_end, s.forced, s.constraint, s.history = head, True, None, None, None
     s.drafts, s.full, s.draw, s.greedy, s.acceptance = drafts, False, None, True, E.ACCEPT_PRIOR
+    s.lookup, s.copied, s.proposal, s.staged, s.anchor = None, E.LOOKUP_PRIOR, (None, []), [], None
     return s
 
 
@@ -566,7 +601,8 @@ def test_dflash_rounds_and_accepted_drafts_are_counted_by_width(monkeypatch, tmp
     assert reading["dflash"] == {"verify_rounds_by_active": {str(w): rounds[w] for w in range(1, STREAMS + 1)},
                                  "accepted_by_active": {str(w): accepted[w] for w in range(1, STREAMS + 1)},
                                  "bypass_width": None, "fill_bypass_width": E.DRAFT_FILL_BYPASS_WIDTH,
-                                 "bypass_rounds": d.draft_bypass_rounds}
+                                 "bypass_rounds": d.draft_bypass_rounds,
+                                 "lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     assert d.draft_bypass_rounds > 0                                  # the scenario's long prompts fill beside replies
 
 
@@ -867,7 +903,7 @@ def test_what_does_not_run_ahead(monkeypatch):
 
 
 def test_successor_is_the_host_acceptance():
-    """``graphs.successor`` against ``accepted_prefix`` (no room or end cut) over every 3-row verify of a small
+    """The fake's ``successor`` against ``accepted_prefix`` (no room or end cut) over every 3-row verify of a small
     alphabet, with the greedy rule over two ranks' packets and device draws replacing some rows."""
     import itertools
 
@@ -897,39 +933,6 @@ def test_successor_is_the_host_acceptance():
     assert single.tolist() == [1] * 4 and last.tolist() == tokens[:4].tolist()
 
 
-@pytest.mark.parametrize("n,heads", [(BLOCK, (2, 4)), (1, (2,))])
-def test_advance_stages_the_host_s_next_round(n, heads):
-    """``Shape.advance`` writes the device tables the host's ``stage`` would write for the next round (positions
-    moved on by each segment's accepted count, the decided anchor), the rest untouched."""
-    from tensorfold.families.gemma4.sm70.graphs import Shape
-    from tensorfold.families.gemma4.sm70.target import Layout
-    count, k = 4, 3
-    slots, starts = [5, 2, 9, 0], [40, 17, 300, 0]
-    mask = 77
-
-    def staged(positions, anchors):
-        lay = Layout("cpu", n, count, heads)
-        ids = [mask] * (n * count)
-        ids[0::n] = anchors
-        lay.stage(slots, positions, ids)
-        lay.upload()
-        return lay
-    shape = object.__new__(Shape)
-    shape.n, shape.count = n, count
-    shape.lay = staged(starts, [11, 12, 13, 0])
-    tokens = [[21, 22, 23], [31, 32, 33], [41, 42, 43]][:k]
-    proposals = [[21, 22], [31, 99], [98, 42]] if n > 1 else None
-    compact = torch.zeros((1, count * n, 3))
-    compact[0, :k * n, 0] = 1.0
-    compact[0, :k * n, 1] = torch.tensor([t for row in tokens for t in row[:n]], dtype=torch.float32)
-    flat = None if proposals is None else torch.tensor([p for row in proposals for p in row] + [0] * (n - 1))
-    new, anchors = shape.advance(k, compact, flat)
-    counts = [3, 2, 1] if n > 1 else [1, 1, 1]
-    want = [a + c for a, c in zip(starts[:k], counts)]
-    assert new.tolist() == want and anchors.tolist() == [tokens[g][counts[g] - 1] for g in range(k)]
-    assert torch.equal(shape.lay.dev, staged(want + starts[k:], anchors.tolist() + [0]).dev)
-
-
 def test_an_ahead_without_its_previous_round_is_refused():
     engine = object.__new__(E.Gemma4SM70Engine)
     engine.shapes = {(MODE_ROUND, 2): SimpleNamespace(gather_all=False)}
@@ -939,6 +942,11 @@ def test_an_ahead_without_its_previous_round_is_refused():
     engine.last[(MODE_ROUND, 2)] = (1, None, None, None)                # another stream count
     with pytest.raises(RuntimeError, match="previous round of the same rows"):
         engine._run(OP_AHEAD, MODE_ROUND, 2, 2, 0, [])
+    from tensorfold.families.gemma4.sm70.graphs import lookup_mode
+    engine.shapes[(lookup_mode(8), 2)] = SimpleNamespace(gather_all=False)   # host-staged rows, split attention
+    engine.last[(lookup_mode(8), 2)] = (2, None, None, None)
+    with pytest.raises(RuntimeError, match="previous round of the same rows"):
+        engine._run(OP_AHEAD, lookup_mode(8), 2, 2, 0, [])
 
 
 def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypatch):
@@ -1000,3 +1008,111 @@ def test_adaptive_depth_chooses_among_every_shallower_depth(monkeypatch):
     assert d._depth([rated(1.0)], 1) == MODE_ROUND
     assert [verify_rows({1: 6}, m, 1) for m in (MODE_ROUND, depth_mode(3), MODE_SERIAL)] == [6, 3, 1]
     assert drafts(depth_mode(3)) and drafts(MODE_ROUND) and not drafts(MODE_SERIAL)
+
+
+def test_copy_lookup_proposes_what_followed_the_last_match():
+    from tensorfold.families.gemma4.sm70.lookup import CopyLookup
+    ix = CopyLookup([1, 2, 3, 4, 5, 6, 7, 2, 3], match=2)
+    assert ix.propose(3) == [4, 5, 6]                                # after the earlier (2, 3)
+    ix.extend([4, 9, 2, 3])
+    assert ix.propose(4) == [4, 9, 2, 3]                             # the most recent earlier occurrence
+    assert ix.propose(0) == [] and CopyLookup([1, 2, 3], match=2).propose(4) == []
+    run = CopyLookup([5] * 4, match=3)
+    assert run.propose(5) == [5]                                     # what followed, up to the context's end
+    ix.extend(list(range(100, 300)))                                 # growth keeps the context
+    assert ix.n == 13 + 200 and ix.propose(2) == []
+
+
+def test_lookup_rounds_verify_copy_proposals_and_keep_the_serial_reply(monkeypatch):
+    """A reply that repeats its prompt: the copy acceptance learned from DFlash rounds makes lookup rounds win
+    (their rows fit the stream's capacity), each verifies the staged copy rows, and the reply and every row the
+    device ran stay on the serial chain."""
+    import sys
+
+    from tensorfold.families.gemma4.sm70.graphs import looks_up, lookup_mode
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "target", lambda pos, token: (token * 7 + 3) % 61)   # no position: a cycle
+    d = decoder(monkeypatch)
+    for rows in E.LOOKUP_ROWS:
+        d.costs[(lookup_mode(rows), 1)] = 12.0
+    d.lookup_buckets = frozenset({1})
+    cycle = [5]
+    for _ in range(60):
+        cycle.append(module.target(0, cycle[-1]))
+    s = Stream(cycle * 3, 90, None)
+    s.sid = s.slot = 0
+    s.st, s.pos = SimpleNamespace(capacity=0), 0
+    s.head, s.keep_end, s.forced, s.constraint, s.history = None, True, None, None, None
+    s.drafts, s.full, s.draw, s.greedy, s.acceptance = True, False, None, True, E.ACCEPT_PRIOR
+    s.lookup, s.copied, s.proposal, s.staged, s.anchor = None, E.LOOKUP_PRIOR, (None, []), [], None
+    d.filling.append(s)
+    while d.live():
+        d.finish(d.round())
+    modes = modes_of(d, 0)
+    assert any(looks_up(m) for m in modes) and d.draft_counts["lookup_rounds"] > 0
+    kept, missed = s.copied
+    assert kept / (kept + missed) > 0.9                              # the copy proposals were the chain
+    assert s.out == serial(s)
+    on_chain(d, [s])
+    assert all(len(entry) == 3 for _, _, entries in d.e.ran for entry in entries)
+
+
+def test_copy_proposals_of_a_media_prompt_hold_only_its_own_tokens():
+    """A media prompt's visual block carries cache ids >= the vocabulary (``_media_key``), which no decode row can
+    embed: a reply repeating the text before the block is proposed the block's placeholder tokens instead."""
+    vocab, image = 100, 7
+    own = [1, 2, 3, 4, 5, image, image, image, 9]
+    s = SimpleNamespace(prompt=own[:5] + [vocab + 11, vocab + 12, vocab + 13] + own[8:], token_ids=tuple(own),
+                        vision=object(), out=[1, 2, 3, 4], lookup=None, proposal=(None, []))
+    d = object.__new__(E.Decoder)
+    d._propose(s, [5])
+    assert s.proposal == (len(own) + 4, [image, image, image, 9, 1, 2, 3, 4, 5])
+
+
+def test_lookup_round_wins_only_when_no_stream_is_slower(monkeypatch):
+    """A lookup round needs more expected tokens per ms in total and at least each stream's DFlash pace: a stream
+    without a copy run sharing the round with one keeps its DFlash round."""
+    from tensorfold.families.gemma4.sm70.graphs import lookup_mode
+    d = decoder(monkeypatch)
+    monkeypatch.setattr(d.e, "round_rows", {2: 3})
+    d.costs.update({(MODE_ROUND, 2): 10.0, (lookup_mode(8), 2): 12.0})
+    copying = lambda c, n: SimpleNamespace(acceptance=(0.5, 0.5), copied=(c, 1.0 - c), proposal=(10, [7] * n),
+                                           prompt=[0] * 8, count=100, anchor=10)
+    # DFlash: 1.75 tokens each per 10 ms (0.175/ms); copy at 0.9 with 7 proposals: 5.70 per 12 ms (0.475/ms) each
+    assert d._depth([copying(0.9, 7), copying(0.9, 7)], 2) == lookup_mode(8)
+    # one stream without proposals would get 1/12 = 0.083/ms < 0.175: the total (0.558 > 0.35) does not decide
+    assert d._depth([copying(0.9, 7), copying(0.9, 0)], 2) == MODE_ROUND
+    # three proposals: 3.44 per 12 ms (0.287/ms) wins a host-staged round; a run-ahead check counts only the one the
+    # DFlash round in flight leaves (3 - 1.75 expected tokens): 1.9/12 = 0.158 < 0.175 keeps the run-ahead
+    assert d._depth([copying(0.9, 3), copying(0.9, 3)], 2) == lookup_mode(8)
+    assert d._depth([copying(0.9, 3), copying(0.9, 3)], 2, current=MODE_ROUND) == MODE_ROUND
+    # a proposal made at an earlier anchor counts as full (``_launch`` then makes it current and decides again)
+    stale = copying(0.9, 0)
+    stale.anchor = 12
+    assert d._depth([copying(0.9, 7), stale], 2) == lookup_mode(8)
+    # rows past the stream's capacity (prompt + count + block) rule the lookup round out
+    tight = copying(0.9, 7)
+    tight.count = 10 + 8 - 8 - d.e.block - 1
+    assert d._depth([copying(0.9, 7), tight], 2) == MODE_ROUND
+
+
+def test_split_layout_attends_in_one_tile_parts():
+    """A split layout of 16 rows a segment (two heads) attends as two 8-row parts of one tile each, at the segment's
+    slot and consecutive positions; unsplit and narrow layouts keep one entry a segment."""
+    import torch
+
+    from tensorfold.families.gemma4.sm70.target import Layout
+    lay = Layout(torch.device("cpu"), 16, 2, (2, 4), split=True)
+    lay.stage([5, 9], [100, 300], [0] * 32)
+    lay.upload()
+    assert lay.parts == {2: 2, 4: 4} and lay.small == {2: True, 4: True} and lay.tiles == {2: 4, 4: 8}
+    seg = lay.seg(2)
+    assert seg[0, :4].tolist() == [5, 5, 9, 9] and seg[1, :4].tolist() == [100, 108, 300, 308]
+    assert seg[2, :4].tolist() == [8] * 4 and seg[3, :4].tolist() == [0, 8, 16, 24]
+    assert seg[4, :4].tolist() == [0, 1, 2, 3] and seg[5, :4].tolist() == [0] * 4
+    assert lay.seg(4)[1, :8].tolist() == [100, 104, 108, 112, 300, 304, 308, 312]
+    assert lay.row_pos.tolist()[:3] == [100, 101, 102] and lay.row_slot.tolist()[16] == 9
+    whole = Layout(torch.device("cpu"), 16, 1, (2,))
+    assert whole.parts == {2: 1} and not whole.small[2] and whole.tiles == {2: 2}
+    narrow = Layout(torch.device("cpu"), 6, 3, (2,), split=True)
+    assert narrow.parts == {2: 1} and narrow.small[2] and narrow.tiles == {2: 3}

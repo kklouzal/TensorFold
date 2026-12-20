@@ -22,7 +22,7 @@ GEMMA_DEFAULT = Sampling(7, temperature=1.0, top_k=64, top_p=0.95)      # the ch
 
 
 def test_host_weight_sum_is_the_order_the_device_top_k_replays():
-    """``device_sampling._pairwise`` replays ``choose_rows``' ``probs.sum(axis=-1)`` as NumPy's pairwise float64
+    """``device_sampling._top_k_keep`` replays ``choose_rows``' ``probs.sum(axis=-1)`` as NumPy's pairwise float64
     add.reduce of at most KMAX terms (below eight: one sequential sum; else eight strided accumulators, then the tail).
     NumPy is not pinned, so the installed one must still reduce in that order (the interpreter draw tests are not
     sensitive to the last bit of the sum). Rows mix magnitudes, so a sequential sum differs in most of them."""
@@ -63,7 +63,8 @@ def test_draw_records_route_each_policy():
 def stream(sid, sampling, *, constraint=None, history=None, probabilities=None, forced=None, out=(5,)):
     s = SimpleNamespace(sid=sid, sampling=sampling, constraint=constraint, history=history, probabilities=probabilities,
                         forced=forced, out=list(out), prompt=list(range(10)), slot=sid, done=False, count=100,
-                        stop_eos=False, drafts=True, counted=lambda n: None, acceptance=E.ACCEPT_PRIOR)
+                        stop_eos=False, drafts=True, counted=lambda n: None, acceptance=E.ACCEPT_PRIOR,
+                        lookup=None, copied=E.LOOKUP_PRIOR, proposal=(None, []), staged=[], anchor=None)
     s.greedy = s.sampling is None or s.sampling.temperature <= 0 or s.forced is not None
     s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
     s.draw = None
@@ -84,14 +85,15 @@ class Recorder:
 
     marks = [0.0] * 3
 
-    def _batch(self, mode, count, entries, full, drawn=()):
+    def _batch(self, mode, count, entries, full, drawn=(), proposals=None):
         self.batches.append((mode, count, entries, full, drawn))
         return None, None, None, False, None
 
 
 def test_launch_frame_carries_host_rows_and_device_records_in_draw_order():
     d = object.__new__(E.Decoder)
-    d.depth_keys, d.decide_ms = {}, 0.0
+    d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.e, d.inflight = Recorder(), []
     d.events, d.flip = [[SimpleNamespace(record=lambda: None)] * 3] * 2, 0
     d._mode = lambda count: MODE_ROUND
@@ -121,7 +123,8 @@ def checks_packet(rows, bad=()):
 def test_collect_hands_device_draws_to_their_streams_and_fails_a_bad_row_alone():
     n, bucket = 3, 4
     d = object.__new__(E.Decoder)
-    d.depth_keys, d.decide_ms = {}, 0.0
+    d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3)
     d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, {n: 2.0}, (), {}
     d.verify_rounds_by_active, d.accepted_by_active = [0] * 5, [[]] + [[0] * n for _ in range(4)]
@@ -218,7 +221,8 @@ def test_collect_verifies_a_grammar_stream_on_its_masked_path(monkeypatch):
     monkeypatch.setattr(sampling, "sample_rows", greedy_rows)
     n, bucket, width = 3, 1, 16
     d = object.__new__(E.Decoder)
-    d.depth_keys, d.decide_ms = {}, 0.0
+    d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3)
     d.round_ms, d.costs, d.tokens_per_round, d.eos, d.trace = 1.0, {(MODE_ROUND, bucket): 1.0}, {n: 2.0}, (), {}
     d.verify_rounds_by_active, d.accepted_by_active = [0] * 2, [[], [0] * n]
@@ -272,7 +276,8 @@ def test_an_idle_grammar_stream_is_decided_on_the_device_until_its_grammar_const
         [1, 3], [[0, E.DRAW_TOP_K, *ds.top_k_words(GEMMA_DEFAULT, VOCAB)]])
     n, bucket = 3, 1
     d = object.__new__(E.Decoder)
-    d.depth_keys, d.decide_ms = {}, 0.0
+    d.depth_keys, d.decide_ms, d.lookup_buckets = {}, 0.0, frozenset()
+    d.draft_counts = {"lookup_rounds": 0, "lookup_tokens": 0, "lookup_breaks": 0}
     d.e = SimpleNamespace(block=n, round_rows={bucket: n}, marks=[0.0] * 3, streams=1)
     d.streams, d.inflight = {0: idle}, [(MODE_ROUND, bucket, [idle], [(0, 12, 5)], [], [0], None)]
     d._mode = lambda drafting, commit=True: MODE_ROUND
