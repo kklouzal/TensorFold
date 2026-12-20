@@ -1031,6 +1031,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     __shared__ int qpos[16];
     __shared__ int qtop[BLK ? 16 : 1];
     __shared__ float row_m[16], row_l[16], row_a[16];
+    __shared__ int kpos[RING ? AC : 1];             // ring: the current chunk's key positions
     const int split = blockIdx.x, tile = blockIdx.y, t = threadIdx.x, warp = t >> 5;
     half* stg = reinterpret_cast<half*>(os + 16 * D) + warp * 16 * SLD;           // FMT only: this warp's tile
     const int p0 = tile * 16;                       // padded partial rows
@@ -1064,6 +1065,8 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
         row_m[t] = -INFINITY;
         row_l[t] = 0.f;
     }
+    if constexpr (RING)     // the first chunk's key positions load with q (one latency instead of two)
+        for (int i = t; i < AC; i += 128) kpos[i] = split < chunks && split * AC + i < S ? kps[split * AC + i] : -1;
     for (int i = t; i < 16 * D; i += 128) os[i] = 0.f;
     if constexpr (FMT != 0)
         for (int i = t; i < SM::TABLE; i += 128) table[i] = tf_rq4::selected_centroid<FMT == 8 ? 8 : 3>(i);
@@ -1087,8 +1090,10 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
         bool ok = false;
         for (int i = t; i < AC; i += 128) {
             const int key = k0 + i;
+            if constexpr (RING)     // kept in shared memory for the softmax; the first chunk's came with q
+                if (c != split) kpos[i] = key < S ? key_pos[key] : -1;
             if (key < S) {
-                const int kp = RING ? key_pos[key] : key;
+                const int kp = RING ? kpos[i] : key;
                 ok |= kp >= 0 && kp <= qmax && (window == 0 || kp > qmin - window);
             }
         }
@@ -1136,7 +1141,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                 const int key = k0 + i;
                 bool v = false;
                 if (key < S && qp >= 0) {
-                    const int kp = RING ? key_pos[key] : key;
+                    const int kp = RING ? kpos[i] : key;
                     v = kp >= 0 && kp <= (BLK ? qtop[BLK ? row : 0] : qp) && (window == 0 || kp > qp - window);
                 }
                 const float s = v ? ss[row * AC + i] * scale : -INFINITY;
