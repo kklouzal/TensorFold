@@ -314,11 +314,10 @@ __global__ void __launch_bounds__(256) bf16_rows(const float* __restrict__ x, in
 // 128-thread blocks: faster than 256 over the drafter shapes in sum (one shape, N704 M3, 0.4 us slower), bitwise equal.
 constexpr int I8_WARPS = 4;
 
-template <int MAXM, int R, bool EXACT_FIVE>
+template <int MAXM, int R>
 __global__ void __launch_bounds__(32 * I8_WARPS) i8_rows(const float* __restrict__ x, int64_t ldx, int M,
         const int8_t* __restrict__ w, const float* __restrict__ scale, int N, int K, float* __restrict__ out,
         int64_t ldo, float softcap) {
-    static_assert(!EXACT_FIVE || MAXM == 5, "exact-five requires its five-row tile");
     const int m0 = blockIdx.y * MAXM;     // row tile
     x += m0 * ldx;
     out += m0 * ldo;
@@ -349,7 +348,7 @@ __global__ void __launch_bounds__(32 * I8_WARPS) i8_rows(const float* __restrict
         }
 #pragma unroll
         for (int m = 0; m < MAXM; ++m) {
-            if (EXACT_FIVE || m < M) {
+            if (m < M) {
                 const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + c * 16);
                 float4 a[4];
 #pragma unroll
@@ -371,7 +370,7 @@ __global__ void __launch_bounds__(32 * I8_WARPS) i8_rows(const float* __restrict
     for (int r = 0; r < R; ++r) {
 #pragma unroll
         for (int m = 0; m < MAXM; ++m) {
-            if (EXACT_FIVE || m < M) {
+            if (m < M) {
                 float v = warp_sum(acc[r][m]);
                 if (lane == 0 && n0 + r < N) {
                     v *= __ldg(scale + n0 + r);
@@ -1333,10 +1332,9 @@ int w4_tile(int64_t M, bool geglu) {
 
 template <bool GEGLU, int R, int L>
 void w4_rows_launch(const Tensor& x, int64_t M, const Tensor& codes, const Tensor& scales, const Tensor& rowmul,
-                    int64_t N, int64_t K, Tensor& out, int64_t ldo) {
+                    int64_t N, int64_t K, Tensor& out, int64_t ldo, int T) {
     if (M <= 0) return;                   // an empty call writes nothing (a zero-height grid is a launch error)
     const int64_t per_block = g4::WARPS * (32 / L) * R;
-    const int T = w4_tile(M, GEGLU);
     const dim3 grid((N + per_block - 1) / per_block, (M + T - 1) / T);
     const int64_t ldx = x.stride(0);
 #define G4_ROWS(MM) g4::w4_rows<MM, GEGLU, R, L><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
@@ -1357,18 +1355,28 @@ void w4_rows_launch(const Tensor& x, int64_t M, const Tensor& codes, const Tenso
 // 1.25x faster) and narrow GEGLU 2 pairs from 32 rows (measured). Outputs per subgroup never change an output's
 // arithmetic (each output's group stride and reduction depend on L only), so every choice is bitwise row-count
 // invariant.
+// Few-row plain calls take 2 outputs per subgroup in one-row tiles (2-7 rows when K >= 2048, else 2-6), and
+// half-warp plain calls one-row tiles up to 16 rows: more warps on small matrices that otherwise leave most SMs
+// idle (V100, cold weights cycled past L2, 2026-12-20, every variant bitwise equal): qkv N1024 K2816 3 rows
+// 16.7 -> 10.6 us, 6 rows 26.1 -> 15.1, N1536 3 rows 17.1 -> 13.3; o_proj N2816 K512 2 rows 6.4 -> 4.9; dense
+// down K256 5 rows 6.9 -> 5.1, 16 rows 14.1 -> 11.9. From 8 rows (7 below K 2048) the default tiles were as fast,
+// and so was the whole 5-row tile on N >= 1536 (16.7 us against 18.3).
 void w4_rows_cuda(const Tensor& x, int64_t M, const Tensor& codes, const Tensor& scales, const Tensor& rowmul,
                   int64_t N, int64_t K, Tensor& out, int64_t ldo, bool geglu) {
     const bool half_warp = K / 16 <= 16;
     const bool wide = N >= 1024;
+    const int T = w4_tile(M, geglu);
     if (geglu) {
-        if (half_warp) w4_rows_launch<true, 1, 16>(x, M, codes, scales, rowmul, N, K, out, ldo);
-        else if (wide || M >= 32) w4_rows_launch<true, 2, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
-        else w4_rows_launch<true, 1, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
+        if (half_warp) w4_rows_launch<true, 1, 16>(x, M, codes, scales, rowmul, N, K, out, ldo, T);
+        else if (wide || M >= 32) w4_rows_launch<true, 2, 32>(x, M, codes, scales, rowmul, N, K, out, ldo, T);
+        else w4_rows_launch<true, 1, 32>(x, M, codes, scales, rowmul, N, K, out, ldo, T);
+    } else if (half_warp) {
+        w4_rows_launch<false, 2, 16>(x, M, codes, scales, rowmul, N, K, out, ldo, M <= 16 ? 1 : T);
+    } else if (M >= 2 && M <= (K >= 2048 ? 7 : 6) && !(M == 5 && N >= 1536)) {
+        w4_rows_launch<false, 2, 32>(x, M, codes, scales, rowmul, N, K, out, ldo, 1);
     } else {
-        if (half_warp) w4_rows_launch<false, 2, 16>(x, M, codes, scales, rowmul, N, K, out, ldo);
-        else if (wide && M > 1) w4_rows_launch<false, 4, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
-        else w4_rows_launch<false, 2, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
+        if (wide && M > 1) w4_rows_launch<false, 4, 32>(x, M, codes, scales, rowmul, N, K, out, ldo, T);
+        else w4_rows_launch<false, 2, 32>(x, M, codes, scales, rowmul, N, K, out, ldo, T);
     }
 }
 
@@ -1433,11 +1441,13 @@ void expert_prompt_combine_cuda(const Tensor& y, const Tensor& dest, const Tenso
 }
 
 namespace {
-// Row tiles as for w4_rows (see w4_tile). BF16 head: 4-row tiles from 6 to 16 rows, 5 on whole 5-row tiles, else
-// the 16-row tile (32 rows: 16 measured fastest).
+// Row tiles as for w4_rows (see w4_tile). BF16 head: 4-row tiles from 7 to 16 rows, 5 on whole 5-row tiles, else
+// the 16-row tile (32 rows: 16 measured fastest). Six rows take one 8-row tile, one pass over the 184 MB weights
+// instead of two (470.5 -> 441.6 us, V100 2026-12-20; seven and eight rows were slower in one tile).
 int bf16_tile(int64_t M) {
     if (M <= 1) return 1;
     if (M <= 4) return 4;
+    if (M == 6) return 8;
     if (M % 5 == 0) return 5;
     return M <= 16 ? 4 : 16;
 }
@@ -1455,44 +1465,27 @@ void bf16_launch(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int64_t
         case 1: G4_BF(1); break;
         case 4: G4_BF(4); break;
         case 5: G4_BF(5); break;
+        case 8: G4_BF(8); break;
         default: G4_BF(16); break;
     }
 #undef G4_BF
 }
 
-// DFlash INT8 rows (private proposal copies, at most 16 rows): the vocabulary head takes 4-row tiles beyond five
-// rows; narrow (R = 2) and short-K (o_proj) matrices one row per tile (two-row tiles of three for narrow ones past
-// eight rows); the MLP matrices 6-row tiles beyond five rows.
-int i8_tile(int64_t M, int64_t N, int64_t K, int R) {
-    if (M <= 1) return 1;
-    if (N >= 16384) return M == 5 ? 5 : 4;
-    if (R == 2) return M <= 8 ? 1 : 3;
-    if (K <= 512) return 1;
-    if (M <= 4) return 4;
-    return M == 5 ? 5 : 6;
-}
-
 template <int R>
 void i8_launch(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
-               int64_t ldo, double softcap) {
+               int64_t ldo, double softcap, int T) {
     if (M <= 0) return;
-    const int T = i8_tile(M, N, K, R);
     constexpr int BN = g4::I8_WARPS * R;
     const dim3 grid((N + BN - 1) / BN, (M + T - 1) / T);
     const int64_t ldx = x.stride(0);
-#define G4_I8(MM, EXACT) g4::i8_rows<MM, R, EXACT><<<grid, 32 * g4::I8_WARPS, 0, stream()>>>(cptr<float>(x), ldx, \
-        (int)M, cptr<int8_t>(w), cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
+#define G4_I8(MM) g4::i8_rows<MM, R><<<grid, 32 * g4::I8_WARPS, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
+        cptr<int8_t>(w), cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
     switch (T) {
-        case 1: G4_I8(1, false); break;
-        case 3: G4_I8(3, false); break;
-        case 4: G4_I8(4, false); break;
-        case 5:
-            // The two measured wide projection shapes favor fixed-row execution; other
-            // R4 shapes retain the measured bounded tile with runtime row guards.
-            if (R == 2 || (K == 2816 && (N == 1408 || N == 1280))) G4_I8(5, true);
-            else G4_I8(5, false);
-            break;
-        default: G4_I8(6, false); break;
+        case 1: G4_I8(1); break;
+        case 3: G4_I8(3); break;
+        case 4: G4_I8(4); break;
+        case 5: G4_I8(5); break;
+        default: G4_I8(6); break;
     }
 #undef G4_I8
 }
@@ -1504,10 +1497,21 @@ void bf16_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int6
     else bf16_launch<1>(x, M, w, N, K, out, ldo, softcap);
 }
 
+// DFlash INT8 rows (private proposal copies). Outputs per warp (R) and row tiles (T) never change an output's
+// arithmetic, so every choice is bitwise row-count invariant. The vocabulary head keeps 4 outputs and 4-row tiles
+// (5 on five rows). Other matrices at 2..12 rows take 4 outputs in one-row tiles: more blocks on these small
+// matrices (V100, cold weights cycled past L2, 2026-12-20, drafter shapes, every variant bitwise equal): N1280 K2816
+// 4 rows 16.4 -> 9.6 us, 6 rows 22.3 -> 12.2; N1408 4 rows 18.7 -> 12.7; N768 5 rows 11.8 -> 10.1; fc N352 K14080
+// 10 rows 50.0 -> 31.2; the sum over the six shapes is lower at every row count from 2 to 16. The narrow fc keeps
+// 2 outputs at 2..4 rows (17.7 against 21.3 us), and one row takes 2 outputs (N1408 9.2 -> 8.2). Past 12 rows: 2
+// outputs in 3-row tiles below N 1024, else 4 outputs in 6-row tiles (one-row tiles at K <= 512).
 void i8_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
                   int64_t ldo, double softcap) {
-    if (N >= 1024) i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap);
-    else i8_launch<2>(x, M, w, scale, N, K, out, ldo, softcap);
+    if (N >= 16384) i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap, M <= 1 ? 1 : M == 5 ? 5 : 4);
+    else if (M <= 1 || (M <= 4 && N < 512)) i8_launch<2>(x, M, w, scale, N, K, out, ldo, softcap, 1);
+    else if (M <= 12) i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap, 1);
+    else if (N < 1024) i8_launch<2>(x, M, w, scale, N, K, out, ldo, softcap, 3);
+    else i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap, K <= 512 ? 1 : 6);
 }
 
 // Router: two-row tiles beyond one row (measured 1.0-1.6x faster than 4..16-row tiles at 3..40 rows).
