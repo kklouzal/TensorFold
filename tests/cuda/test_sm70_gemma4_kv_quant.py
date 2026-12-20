@@ -146,8 +146,8 @@ def test_attention_matches_fp64_over_decoded_operands(fmt, rows, length):
 @pytest.mark.parametrize("fmt", FORMATS)
 @pytest.mark.parametrize("n", [1, 5, 300])
 def test_attention_segments_equal_single_stream_calls(fmt, n):
-    """Several streams' segments in one quantized launch equal each stream's own launch (bitwise). At n = 1 the
-    several-tile launch pipelines its K/V loads and the one-tile launches do not (attn_split PIPE)."""
+    """Several streams' segments in one quantized launch equal each stream's own launch (bitwise): a tile's arithmetic
+    does not depend on the launch's other tiles or their placement on the grid."""
     from tensorfold.cuda.sm70.gemma4_native import extension
     ext = extension()
     dev = torch.device("cuda")

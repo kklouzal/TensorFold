@@ -639,6 +639,20 @@ __device__ __forceinline__ float tsum(float v, float* scratch) {
     return total;
 }
 
+// Two independent block sums in one barrier pass (scratch: 2 * TT / 32), each in tsum's order (bitwise tsum's).
+__device__ __forceinline__ float2 tsum2(float a, float b, float* scratch) {
+    a = warp_sum(a);
+    b = warp_sum(b);
+    const int w = threadIdx.x >> 5;
+    __syncthreads();
+    if ((threadIdx.x & 31) == 0) { scratch[w] = a; scratch[TT / 32 + w] = b; }
+    __syncthreads();
+    float ta = 0.f, tb = 0.f;
+#pragma unroll
+    for (int i = 0; i < TT / 32; ++i) { ta += scratch[i]; tb += scratch[TT / 32 + i]; }
+    return make_float2(ta, tb);
+}
+
 // Attention tail: h += norm(o, w_pa); dense = norm(h, w_pf); expert = norm(h, w_pf2);
 // router = rmsnorm_unweighted(h) * root * router_scale.
 template <typename OT>
@@ -649,17 +663,19 @@ __global__ void __launch_bounds__(TT) attn_tail(const float* __restrict__ o, int
         OT* __restrict__ dense, OT* __restrict__ expert, float* __restrict__ router) {
     __shared__ float scratch[TT / 32];
     const int m = blockIdx.x, d = threadIdx.x * 4;
+    // Every load up front (partials, residual, the four weight vectors): one memory latency, not one per phase.
     const float4 v = parts4(o + m * ldo_in + d, world, pstride);
     float* hr = h + (int64_t)m * MAXD + d;
     const float4 h0 = *reinterpret_cast<const float4*>(hr);
+    const float4 wpa = w4(w_pa, d), wpf = w4(w_pf, d), wpf2 = w4(w_pf2, d), wr = w4(w_router, d);
     const float inv = rsqrtf(tsum(sumsq4(v), scratch) / MAXD + eps);
-    const float4 t = mul4(v, inv, w4(w_pa, d));
+    const float4 t = mul4(v, inv, wpa);
     const float4 hn = make_float4(h0.x + t.x, h0.y + t.y, h0.z + t.z, h0.w + t.w);
     *reinterpret_cast<float4*>(hr) = hn;
     const float inv2 = rsqrtf(tsum(sumsq4(hn), scratch) / MAXD + eps);
-    store4<OT>(dense + (int64_t)m * MAXD + d, mul4(hn, inv2, w4(w_pf, d)));
-    store4<OT>(expert + (int64_t)m * MAXD + d, mul4(hn, inv2, w4(w_pf2, d)));
-    store4<float>(router + (int64_t)m * MAXD + d, mul4(hn, inv2 * root, w4(w_router, d)));
+    store4<OT>(dense + (int64_t)m * MAXD + d, mul4(hn, inv2, wpf));
+    store4<OT>(expert + (int64_t)m * MAXD + d, mul4(hn, inv2, wpf2));
+    store4<float>(router + (int64_t)m * MAXD + d, mul4(hn, inv2 * root, wr));
 }
 
 // FFN tail: s = norm(dense, w1) + norm(routed, w2); h = (h + norm(s, w_out)) * scalar; next = norm(h, w_next).
@@ -671,24 +687,28 @@ __global__ void __launch_bounds__(TT) ffn_tail(const float* __restrict__ red, in
         const __nv_bfloat16* __restrict__ w_out, const __nv_bfloat16* __restrict__ scalar,
         const __nv_bfloat16* __restrict__ w_next, float eps, OT* __restrict__ next, float* __restrict__ tap,
         int64_t ldtap) {
-    __shared__ float scratch[TT / 32];
+    __shared__ float scratch[2 * (TT / 32)];
     const int m = blockIdx.x, d = threadIdx.x * 4;
+    // Every load up front (both partial sets, residual, weights, scalar): one memory latency, not one per phase;
+    // the two independent norms share one barrier pass.
     const float* dn = red + (int64_t)m * 2 * MAXD + d;
     const float4 a = parts4(dn, world, pstride), b = parts4(dn + MAXD, world, pstride);
     float* hr = h + (int64_t)m * MAXD + d;
     const float4 h0 = *reinterpret_cast<const float4*>(hr);
-    const float ia = rsqrtf(tsum(sumsq4(a), scratch) / MAXD + eps);
-    const float ib = rsqrtf(tsum(sumsq4(b), scratch) / MAXD + eps);
-    const float4 x = mul4(a, ia, w4(w1, d)), y = mul4(b, ib, w4(w2, d));
+    const float4 w1v = w4(w1, d), w2v = w4(w2, d), wov = w4(w_out, d), wnv = w4(w_next, d);
+    const float sc = bf16f(scalar[0]);
+    const float2 sab = tsum2(sumsq4(a), sumsq4(b), scratch);
+    const float ia = rsqrtf(sab.x / MAXD + eps);
+    const float ib = rsqrtf(sab.y / MAXD + eps);
+    const float4 x = mul4(a, ia, w1v), y = mul4(b, ib, w2v);
     const float4 sv = make_float4(x.x + y.x, x.y + y.y, x.z + y.z, x.w + y.w);
     const float is = rsqrtf(tsum(sumsq4(sv), scratch) / MAXD + eps);
-    const float sc = bf16f(scalar[0]);
-    const float4 u = mul4(sv, is, w4(w_out, d));
+    const float4 u = mul4(sv, is, wov);
     const float4 hn = make_float4((h0.x + u.x) * sc, (h0.y + u.y) * sc, (h0.z + u.z) * sc, (h0.w + u.w) * sc);
     *reinterpret_cast<float4*>(hr) = hn;
     if (tap) *reinterpret_cast<float4*>(tap + m * ldtap + d) = hn;
     const float in = rsqrtf(tsum(sumsq4(hn), scratch) / MAXD + eps);
-    store4<OT>(next + (int64_t)m * MAXD + d, mul4(hn, in, w4(w_next, d)));
+    store4<OT>(next + (int64_t)m * MAXD + d, mul4(hn, in, wnv));
 }
 
 // DFlash drafter residual: h[m] += sum_r parts[r][m] (rank order, as the tails); out[m] = norm(h[m], w) unless out
@@ -940,9 +960,9 @@ __global__ void qkv_prep(const float* __restrict__ x, int64_t ldx, int Hq, int D
 // key_pos: slot -> absolute position (or nullptr: slot index is the position). A key is visible to a query
 // at position p when 0 <= kp <= p and (window == 0 or kp > p - window). Scores are scaled by `scale` (FP32)
 // before masking (Gemma 4 target: 1.0; Qwen3-style DFlash companion: head_dim^-0.5).
-// Block (split, tile) visits chunks split, split + splits, ... of AC keys (64 for one 16-row
-// tile, else 256) with an online softmax
-// and writes unnormalized partials po[split, p, :], pm/pl[split, p]; attn_merge folds splits in order.
+// Block (tile, split) = (blockIdx.x, blockIdx.y) visits chunks split, split + splits, ... of AC keys (64 when every
+// segment is one 16-row tile, else 256) with an online softmax and writes unnormalized partials po[split, p, :],
+// pm/pl[split, p]; attn_merge folds splits in order.
 
 struct Segs {
     const int* slot;
@@ -958,14 +978,15 @@ struct AttnSmem {
     static constexpr int QLD = D + 8, PLD = AC + 8;
     static constexpr int SLD = 128 + 8;                       // FMT: per-warp FP16 staging of 16 keys x one group
     static constexpr int TABLE = FMT == 8 ? 256 : FMT == 11 ? 16 : 0;
-    static constexpr size_t base = 16 * QLD * 2 + 16 * AC * 4 + 16 * PLD * 2 + 16 * D * 4;
+    static constexpr size_t base = 16 * QLD * 2 + 16 * AC * 4 + 16 * PLD * 2;     // q, scores, probabilities
     static constexpr size_t bytes = base + (FMT ? 4 * 16 * SLD * 2 + TABLE * 4 : 0);
 };
 
 // 16 consecutive quantized cache rows (from `rows`), group g (values 128 g .. 128 g + 127) -> FP16 stg[key][col]
 // (row stride SLD), value = FP16(centroid * scale) in the stored (rotated) basis. One warp, every lane calls.
-// kv_load16 issues the lane's global loads (raw codes and scales), kv_put16 converts and stores them: attn_split PIPE
-// loads several tiles before converting the first, so their global loads are in flight together.
+// kv_load16 issues the lane's global loads (raw codes and scales), kv_put16 converts and stores them: P.V issues a
+// tile's loads before its probability fragment's shared-memory load (one fused helper compiles to different code, with
+// a stack frame, in the quantized kernels: cuobjdump 2026-12-20).
 template <int FMT>
 struct KvRaw {
     static constexpr int N = FMT == 8 ? 4 : 2;
@@ -1041,10 +1062,15 @@ __device__ __forceinline__ void kv_put16(const KvRaw<FMT>& raw, half* stg, const
 // row's own position. Without BLK (qhi unused) the kernel is the causal one.
 // FMT (linear D = 512 caches only): K/V rows are quantized (kv_row_bytes); each warp dequantizes the 16 keys x 128
 // values its next MMAs read into its own FP16 staging tile. q is in the codec's rotated basis, and so is the output.
-// PIPE (FMT only): a warp issues all D / 128 groups' K loads of a key tile, and four key tiles' V loads, before
-// converting the first; without it each group/tile loads then converts (fewer registers: 151-153 against 255). Same
-// conversions and MMAs in the same order either way (bitwise equal); attn_cuda selects by launch shape.
-template <int D, int AC, bool RING, int FMT = 0, bool BLK = false, bool PIPE = true>
+// The output accumulators stay in registers across the chunks (each warp: its COLS columns of the 16 rows); a
+// chunk's rescale multiplies each fragment element by its row's alpha, the row found once per thread by loading a
+// matrix of row indices through the same fragment type (an accumulator fragment's element-to-matrix map is fixed by
+// its type: mma_sync consumes accumulators loaded with any layout and stride). Without a 16 x D FP32 shared-memory
+// output (rescaled, reloaded and stored every chunk) the 64-key D = 512 quantized kernels take 41 KB of shared memory,
+// not 74 KB: two blocks per SM instead of one, so long contexts and many streams overlap two blocks' load latencies.
+// Grid (tiles, splits): tiles are the fast index, so in the usual linear block dispatch order (not a CUDA guarantee;
+// only speed depends on it) the live leading splits of every tile go to distinct SMs before any SM takes a second.
+template <int D, int AC, bool RING, int FMT = 0, bool BLK = false>
 __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, int H, const int64_t* __restrict__ ktab,
         const int64_t* __restrict__ vtab, const int64_t* __restrict__ ptab, Segs sg, int S, int window,
         int noncausal, const int* __restrict__ qhi, float scale, int chunks, float* __restrict__ po,
@@ -1058,14 +1084,14 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     half* qs = reinterpret_cast<half*>(smem);
     float* ss = reinterpret_cast<float*>(qs + 16 * QLD);
     half* ps = reinterpret_cast<half*>(ss + 16 * AC);
-    float* os = reinterpret_cast<float*>(ps + 16 * PLD);
-    float* table = reinterpret_cast<float*>(reinterpret_cast<half*>(os + 16 * D) + 4 * 16 * SLD);
+    half* stage = ps + 16 * PLD;                    // FMT only: four warps' staging tiles, then the centroid table
+    float* table = reinterpret_cast<float*>(stage + 4 * 16 * SLD);
     __shared__ int qpos[16];
     __shared__ int qtop[BLK ? 16 : 1];
     __shared__ float row_m[16], row_l[16], row_a[16];
     __shared__ int chunk_pos[RING ? AC : 1];        // rings: the chunk's key positions
-    const int split = blockIdx.x, tile = blockIdx.y, t = threadIdx.x, warp = t >> 5;
-    half* stg = reinterpret_cast<half*>(os + 16 * D) + warp * 16 * SLD;           // FMT only: this warp's tile
+    const int split = blockIdx.y, tile = blockIdx.x, t = threadIdx.x, warp = t >> 5;
+    half* stg = stage + warp * 16 * SLD;           // FMT only: this warp's tile
     const int p0 = tile * 16;                       // padded partial rows
     const int seg = sg.tile_seg[tile], r0 = sg.tile_r0[tile], R = sg.rows[seg] * H, base = sg.pos[seg];
     const int cache = sg.slot[seg];
@@ -1097,7 +1123,6 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
         row_m[t] = -INFINITY;
         row_l[t] = 0.f;
     }
-    for (int i = t; i < 16 * D; i += 128) os[i] = 0.f;
     if constexpr (FMT != 0)
         for (int i = t; i < SM::TABLE; i += 128) table[i] = tf_rq4::selected_centroid<FMT == 8 ? 8 : 3>(i);
     for (int i = t; i < 16 * (D / 8); i += 128) {
@@ -1113,7 +1138,20 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     const int row = t >> 3, sub = t & 7;   // softmax: 8 threads per query row
     constexpr int COLS = D / 4, FR = COLS / 16;
     bool processed = false;
-    for (int c = split; c < chunks; c += gridDim.x) {     // interleaved: live keys spread over splits
+    wmma::fragment<wmma::accumulator, 16, 16, 16, float> oacc[FR];
+    int orow[8];                                    // row of each accumulator element this thread holds
+    {
+        for (int i = t; i < 256; i += 128) ss[(i >> 4) * AC + (i & 15)] = (float)(i >> 4);
+        __syncthreads();
+        wmma::fragment<wmma::accumulator, 16, 16, 16, float> rows;
+        static_assert(sizeof(rows.x) / sizeof(rows.x[0]) == 8, "sm_70 accumulator fragments hold 8 elements");
+        wmma::load_matrix_sync(rows, ss, AC, wmma::mem_row_major);
+#pragma unroll
+        for (int e = 0; e < 8; ++e) orow[e] = (int)rows.x[e];
+#pragma unroll
+        for (int f = 0; f < FR; ++f) wmma::fill_fragment(oacc[f], 0.f);
+    }
+    for (int c = split; c < chunks; c += gridDim.y) {     // interleaved: live keys spread over splits
         const int k0 = c * AC;
         if (!RING && k0 > qmax) break;              // linear: this and every later chunk is in every row's future
         const int* key_pos = RING ? kps : nullptr;  // one shared read per chunk (see kcs)
@@ -1128,6 +1166,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
             if constexpr (RING) chunk_pos[i] = kp;  // the softmax's mask reads them here (the barrier below orders it)
         }
         if (!__syncthreads_or(ok)) continue;
+        const bool first = !processed;
         processed = true;
         const half* kc = kcs;
         const half* vc = vcs;
@@ -1137,15 +1176,9 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
             wmma::fill_fragment(acc, 0.f);
             if constexpr (FMT != 0) {
                 const uint8_t* kb = reinterpret_cast<const uint8_t*>(kc) + (int64_t)(k0 + kt * 16) * kv_row_bytes<FMT>(D);
-                [[maybe_unused]] KvRaw<FMT> raw[PIPE ? D / 128 : 1];
-                if constexpr (PIPE) {
-#pragma unroll
-                    for (int g = 0; g < D / 128; ++g) raw[g] = kv_load16<FMT, D>(kb, g, t & 31);
-                }
-#pragma unroll (PIPE ? D / 128 : 1)                     // unrolled, the loads hoist as with PIPE (255 registers)
+#pragma unroll 1                                        // unrolled, every group's loads hoist (255 registers)
                 for (int g = 0; g < D / 128; ++g) {
-                    if constexpr (PIPE) kv_put16<FMT, SLD>(raw[g], stg, table, t & 31);
-                    else kv_put16<FMT, SLD>(kv_load16<FMT, D>(kb, g, t & 31), stg, table, t & 31);
+                    kv_put16<FMT, SLD>(kv_load16<FMT, D>(kb, g, t & 31), stg, table, t & 31);
                     __syncwarp();
 #pragma unroll
                     for (int d = 0; d < 128; d += 16) {
@@ -1209,13 +1242,17 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
             }
         }
         __syncthreads();
-        for (int i = t; i < 16 * D; i += 128) os[i] *= row_a[i / D];
-        __syncthreads();
-        {
-            wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[FR];
+        if (!first) {       // the first processed chunk's alpha is 0 and the accumulators are still zero
+            float alpha[8];
 #pragma unroll
-            for (int f = 0; f < FR; ++f) wmma::load_matrix_sync(acc[f], os + warp * COLS + f * 16, D, wmma::mem_row_major);
-            constexpr int PB = FMT != 0 && !PIPE ? 1 : 4;     // key tiles a batch (AC: 64 or 256)
+            for (int e = 0; e < 8; ++e) alpha[e] = row_a[orow[e]];
+#pragma unroll
+            for (int f = 0; f < FR; ++f)
+#pragma unroll
+                for (int e = 0; e < 8; ++e) oacc[f].x[e] *= alpha[e];
+        }
+        {
+            constexpr int PB = FMT != 0 ? 1 : 4;    // key tiles a batch (AC: 64 or 256); FP16 loads four together
             for (int kb0 = 0; kb0 < AC; kb0 += 16 * PB) {
               [[maybe_unused]] KvRaw<FMT == 0 ? 8 : FMT> raw[PB];
               if constexpr (FMT != 0) {           // this warp's COLS = 128 output values are group `warp`
@@ -1236,7 +1273,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                     for (int f = 0; f < FR; ++f) {
                         wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> b;
                         wmma::load_matrix_sync(b, stg + f * 16, SLD);
-                        wmma::mma_sync(acc[f], a, b, acc[f]);
+                        wmma::mma_sync(oacc[f], a, b, oacc[f]);
                     }
                     __syncwarp();
                 } else {
@@ -1245,19 +1282,31 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                     for (int f = 0; f < FR; ++f) {
                         wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> b;
                         wmma::load_matrix_sync(b, vb + f * 16, D);
-                        wmma::mma_sync(acc[f], a, b, acc[f]);
+                        wmma::mma_sync(oacc[f], a, b, oacc[f]);
                     }
                 }
               }
             }
-#pragma unroll
-            for (int f = 0; f < FR; ++f) wmma::store_matrix_sync(os + warp * COLS + f * 16, acc[f], D, wmma::mem_row_major);
         }
         __syncthreads();
     }
     if (processed) {        // otherwise l == 0 and the merge never reads this split's o
-        float* out = po + ((int64_t)split * Rpad + p0) * D;
-        for (int i = t; i < 16 * D; i += 128) out[i] = os[i];
+        // Each fragment goes through this warp's 16 x 16 slice of the (no longer read) scores, then out in 64-byte
+        // row pieces (fragment stores straight to global memory were slower).
+        float* out = po + ((int64_t)split * Rpad + p0) * D + warp * COLS;
+        float* slice = ss + warp * 256;
+        const int lane = t & 31;
+#pragma unroll
+        for (int f = 0; f < FR; ++f) {
+            wmma::store_matrix_sync(slice, oacc[f], 16, wmma::mem_row_major);
+            __syncwarp();
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int i = h * 32 + lane, r = i >> 2, c = (i & 3) * 4;
+                *reinterpret_cast<float4*>(out + (int64_t)r * D + f * 16 + c) = *reinterpret_cast<const float4*>(slice + r * 16 + c);
+            }
+            __syncwarp();
+        }
     }
     if (t < 16) {
         pm[(int64_t)split * Rpad + p0 + t] = row_m[t];
@@ -1274,8 +1323,9 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
 template <typename OT, int FMT = 0>
 __global__ void __launch_bounds__(128) attn_merge(const float* __restrict__ po, const float* __restrict__ pm,
         const float* __restrict__ pl, int splits, int Rpad, int D, int H, Segs sg, OT* __restrict__ out) {
-    extern __shared__ float wts[];          // [splits] weights of the live splits, then [splits] their split ids
+    extern __shared__ float wts[];          // [splits] weights of the live splits, [splits] their split ids, [splits] l
     int* ids = reinterpret_cast<int*>(wts + splits);
+    float* ls = wts + 2 * splits;
     __shared__ float red[4];
     __shared__ int counts[4], live;
     __shared__ float rot[FMT ? 128 : 1];
@@ -1294,7 +1344,8 @@ __global__ void __launch_bounds__(128) attn_merge(const float* __restrict__ po, 
     M = fmaxf(fmaxf(red[0], red[1]), fmaxf(red[2], red[3]));
     for (int s0 = 0; s0 < splits; s0 += 128) {
         const int s = s0 + t;
-        const float w = s < splits && pl[(int64_t)s * Rpad + r] > 0.f ? expf(pm[(int64_t)s * Rpad + r] - M) : 0.f;
+        const float l = s < splits ? pl[(int64_t)s * Rpad + r] : 0.f;
+        const float w = l > 0.f ? expf(pm[(int64_t)s * Rpad + r] - M) : 0.f;
         const unsigned on = __ballot_sync(0xffffffffu, w != 0.f);
         if (lane == 0) counts[warp] = __popc(on);
         __syncthreads();
@@ -1303,14 +1354,17 @@ __global__ void __launch_bounds__(128) attn_merge(const float* __restrict__ po, 
         if (w != 0.f) {
             wts[at] = w;
             ids[at] = s;
+            ls[at] = l;
         }
         __syncthreads();
         if (t == 0) live += counts[0] + counts[1] + counts[2] + counts[3];
         __syncthreads();
     }
     const int n = live;
-    float L = 0.f;                          // split order, every thread the same
-    for (int i = 0; i < n; ++i) L = fmaf(wts[i], pl[(int64_t)ids[i] * Rpad + r], L);
+    // Split order, every thread the same. The l values come from shared memory: read from global memory here, each
+    // FMA waited on its own load (one L2 latency per live split: ~60 us at 160 live splits, V100).
+    float L = 0.f;
+    for (int i = 0; i < n; ++i) L = fmaf(wts[i], ls[i], L);
     const float inv = 1.f / L;
     const int d = blockIdx.y * 128 + t;
     float acc = 0.f;
@@ -1683,7 +1737,7 @@ g4::Segs segs(const Tensor& seg) {
     return g4::Segs{b, b + s, b + 2 * s, b + 3 * s, b + 4 * s, b + 5 * s};
 }
 
-template <int D, int AC, bool RING, int FMT = 0, bool BLK = false, bool PIPE = true>
+template <int D, int AC, bool RING, int FMT = 0, bool BLK = false>
 void attn_launch(const Tensor& q, int64_t H, const Tensor& ktab, const Tensor& vtab,
                  const c10::optional<Tensor>& ptab, const g4::Segs& sg, int64_t tiles, int64_t S, int64_t window,
                  int64_t noncausal, const int* qhi, double scale, int64_t chunks, int64_t splits, Tensor& po,
@@ -1691,17 +1745,18 @@ void attn_launch(const Tensor& q, int64_t H, const Tensor& ktab, const Tensor& v
     static bool configured = false;
     const size_t bytes = g4::AttnSmem<D, AC, FMT>::bytes;
     if (!configured) {
-        C10_CUDA_CHECK(cudaFuncSetAttribute(g4::attn_split<D, AC, RING, FMT, BLK, PIPE>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)bytes));
+        C10_CUDA_CHECK(cudaFuncSetAttribute(g4::attn_split<D, AC, RING, FMT, BLK>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)bytes));
         configured = true;
     }
-    const dim3 grid(splits, tiles);
-    g4::attn_split<D, AC, RING, FMT, BLK, PIPE><<<grid, 128, bytes, stream()>>>(cptr<half>(q), (int)H, cptr<int64_t>(ktab),
+    const dim3 grid(tiles, splits);
+    g4::attn_split<D, AC, RING, FMT, BLK><<<grid, 128, bytes, stream()>>>(cptr<half>(q), (int)H, cptr<int64_t>(ktab),
         cptr<int64_t>(vtab), ptab.has_value() ? cptr<int64_t>(*ptab) : nullptr, sg, (int)S, (int)window,
         (int)noncausal, qhi, (float)scale, (int)chunks, ptr<float>(po), ptr<float>(pm), ptr<float>(pl), (int)(tiles * 16));
 }
 }  // namespace
 
 // seg: int32 [6, >= max(segments, tiles)] (see segs). small: every segment has rows x H <= 16 (64-key chunks).
+// po: FP32 [splits, tiles * 16, D], 16-byte aligned (attn_split stores float4s); pm, pl: FP32 [splits, tiles * 16].
 // qhi: int32 [forward rows], each row's last visible key position (attn_split BLK): 256-wide rings, causal rows only.
 void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const Tensor& vtab,
                const c10::optional<Tensor>& ptab, const Tensor& seg, int64_t tiles, bool small, int64_t S,
@@ -1709,19 +1764,14 @@ void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const 
                Tensor& pl, Tensor& out, int64_t fmt, const c10::optional<Tensor>& qhi) {
     const g4::Segs sg = segs(seg);
     const bool ring = ptab.has_value();
+    // The merge keeps 12 bytes a split in its default 48 KB of dynamic shared memory; splits are gridDim.y.
+    TORCH_CHECK(splits >= 1 && splits <= 4096, "attention splits must be 1 to 4096");
     TORCH_CHECK(fmt == 0 || ((fmt == 8 || fmt == 11) && D == 512 && !ring),
                 "quantized KV (format 8 or 11) is for linear 512-wide caches");
 #define G4_ATT(DD) (small ? (ring ? attn_launch<DD, 64, true> : attn_launch<DD, 64, false>) \
                           : (ring ? attn_launch<DD, 256, true> : attn_launch<DD, 256, false>)) \
         (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, nullptr, scale, chunks, splits, po, pm, pl)
-    // Quantized caches: one-tile launches (one decode stream's rows) load group by group, every other launch (several
-    // streams' tiles, prompt chunks) with PIPE. In production (V100 TP8, nsys 2026-12-20) the one-tile kernel took
-    // 41.3 us without PIPE and 57.9 us with it (151-153 against 255 registers). This selection against the kernels
-    // without pipelined loads (image of 61539546, A B B A, greedy matrix ms/round): C8 17.23 -> 17.02 (4K) and
-    // 21.04 -> 19.70 (16K), C1 6.61 -> 6.56 (4K) and 7.16 -> 7.03 (16K); prefill (1.029, 0.987-1.073) and two-stream
-    // decode (0.991-0.996, 2 prompts) uncertain.
-#define G4_ATTQ(F) (small ? (tiles > 1 ? attn_launch<512, 64, false, F> : attn_launch<512, 64, false, F, false, false>) \
-                          : attn_launch<512, 256, false, F>) \
+#define G4_ATTQ(F) (small ? attn_launch<512, 64, false, F> : attn_launch<512, 256, false, F>) \
         (q, H, ktab, vtab, ptab, sg, tiles, S, window, noncausal, nullptr, scale, chunks, splits, po, pm, pl)
     if (qhi.has_value()) {
         TORCH_CHECK(ring && D == 256 && noncausal == 0 && fmt == 0, "visual blocks: causal 256-wide ring attention");
@@ -1739,7 +1789,7 @@ void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const 
 #undef G4_ATTQ
 #undef G4_ATT
     // D is 128, 256 or 512 past the dispatch above: the merge's D / 128 groups are whole.
-    const size_t bytes = splits * (sizeof(float) + sizeof(int));
+    const size_t bytes = splits * (2 * sizeof(float) + sizeof(int));
     const int Rpad = (int)(tiles * 16);
 #define G4_MERGE(T, F) g4::attn_merge<T, F><<<dim3(Rpad, D / 128), 128, bytes, stream()>>>(cptr<float>(po), cptr<float>(pm), \
         cptr<float>(pl), (int)splits, Rpad, (int)D, (int)H, sg, ptr<T>(out))
