@@ -960,9 +960,9 @@ __global__ void qkv_prep(const float* __restrict__ x, int64_t ldx, int Hq, int D
 // key_pos: slot -> absolute position (or nullptr: slot index is the position). A key is visible to a query
 // at position p when 0 <= kp <= p and (window == 0 or kp > p - window). Scores are scaled by `scale` (FP32)
 // before masking (Gemma 4 target: 1.0; Qwen3-style DFlash companion: head_dim^-0.5).
-// Block (split, tile) visits chunks split, split + splits, ... of AC keys (64 for one 16-row
-// tile, else 256) with an online softmax
-// and writes unnormalized partials po[split, p, :], pm/pl[split, p]; attn_merge folds splits in order.
+// Block (tile, split) = (blockIdx.x, blockIdx.y) visits chunks split, split + splits, ... of AC keys (64 when every
+// segment is one 16-row tile, else 256) with an online softmax and writes unnormalized partials po[split, p, :],
+// pm/pl[split, p]; attn_merge folds splits in order.
 
 struct Segs {
     const int* slot;
@@ -984,7 +984,9 @@ struct AttnSmem {
 
 // 16 consecutive quantized cache rows (from `rows`), group g (values 128 g .. 128 g + 127) -> FP16 stg[key][col]
 // (row stride SLD), value = FP16(centroid * scale) in the stored (rotated) basis. One warp, every lane calls.
-// kv_load16 issues the lane's global loads (raw codes and scales), kv_put16 converts and stores them.
+// kv_load16 issues the lane's global loads (raw codes and scales), kv_put16 converts and stores them: P.V issues a
+// tile's loads before its probability fragment's shared-memory load (one fused helper compiles to different code, with
+// a stack frame, in the quantized kernels: cuobjdump 2026-12-20).
 template <int FMT>
 struct KvRaw {
     static constexpr int N = FMT == 8 ? 4 : 2;
@@ -1062,11 +1064,12 @@ __device__ __forceinline__ void kv_put16(const KvRaw<FMT>& raw, half* stg, const
 // values its next MMAs read into its own FP16 staging tile. q is in the codec's rotated basis, and so is the output.
 // The output accumulators stay in registers across the chunks (each warp: its COLS columns of the 16 rows); a
 // chunk's rescale multiplies each fragment element by its row's alpha, the row found once per thread by loading a
-// matrix of row indices through the same fragment type. Without the 16 x D FP32 shared-memory output (it was
-// rescaled, reloaded and stored every chunk) the D = 512 quantized kernels take 41 KB of shared memory instead of
-// 74 KB: two blocks per SM instead of one, so long contexts and many streams overlap two blocks' load latencies.
-// Grid (tiles, splits): tiles are the fast index, so the live leading splits of every tile go to distinct SMs before
-// any SM takes a second block.
+// matrix of row indices through the same fragment type (an accumulator fragment's element-to-matrix map is fixed by
+// its type: mma_sync consumes accumulators loaded with any layout and stride). Without a 16 x D FP32 shared-memory
+// output (rescaled, reloaded and stored every chunk) the 64-key D = 512 quantized kernels take 41 KB of shared memory,
+// not 74 KB: two blocks per SM instead of one, so long contexts and many streams overlap two blocks' load latencies.
+// Grid (tiles, splits): tiles are the fast index, so in the usual linear block dispatch order (not a CUDA guarantee;
+// only speed depends on it) the live leading splits of every tile go to distinct SMs before any SM takes a second.
 template <int D, int AC, bool RING, int FMT = 0, bool BLK = false>
 __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, int H, const int64_t* __restrict__ ktab,
         const int64_t* __restrict__ vtab, const int64_t* __restrict__ ptab, Segs sg, int S, int window,
@@ -1249,7 +1252,6 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                 for (int e = 0; e < 8; ++e) oacc[f].x[e] *= alpha[e];
         }
         {
-            auto& acc = oacc;
             constexpr int PB = FMT != 0 ? 1 : 4;    // key tiles a batch (AC: 64 or 256); FP16 loads four together
             for (int kb0 = 0; kb0 < AC; kb0 += 16 * PB) {
               [[maybe_unused]] KvRaw<FMT == 0 ? 8 : FMT> raw[PB];
@@ -1271,7 +1273,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                     for (int f = 0; f < FR; ++f) {
                         wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> b;
                         wmma::load_matrix_sync(b, stg + f * 16, SLD);
-                        wmma::mma_sync(acc[f], a, b, acc[f]);
+                        wmma::mma_sync(oacc[f], a, b, oacc[f]);
                     }
                     __syncwarp();
                 } else {
@@ -1280,7 +1282,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
                     for (int f = 0; f < FR; ++f) {
                         wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> b;
                         wmma::load_matrix_sync(b, vb + f * 16, D);
-                        wmma::mma_sync(acc[f], a, b, acc[f]);
+                        wmma::mma_sync(oacc[f], a, b, oacc[f]);
                     }
                 }
               }
@@ -1754,6 +1756,7 @@ void attn_launch(const Tensor& q, int64_t H, const Tensor& ktab, const Tensor& v
 }  // namespace
 
 // seg: int32 [6, >= max(segments, tiles)] (see segs). small: every segment has rows x H <= 16 (64-key chunks).
+// po: FP32 [splits, tiles * 16, D], 16-byte aligned (attn_split stores float4s); pm, pl: FP32 [splits, tiles * 16].
 // qhi: int32 [forward rows], each row's last visible key position (attn_split BLK): 256-wide rings, causal rows only.
 void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const Tensor& vtab,
                const c10::optional<Tensor>& ptab, const Tensor& seg, int64_t tiles, bool small, int64_t S,
@@ -1761,6 +1764,8 @@ void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const 
                Tensor& pl, Tensor& out, int64_t fmt, const c10::optional<Tensor>& qhi) {
     const g4::Segs sg = segs(seg);
     const bool ring = ptab.has_value();
+    // The merge keeps 12 bytes a split in its default 48 KB of dynamic shared memory; splits are gridDim.y.
+    TORCH_CHECK(splits >= 1 && splits <= 4096, "attention splits must be 1 to 4096");
     TORCH_CHECK(fmt == 0 || ((fmt == 8 || fmt == 11) && D == 512 && !ring),
                 "quantized KV (format 8 or 11) is for linear 512-wide caches");
 #define G4_ATT(DD) (small ? (ring ? attn_launch<DD, 64, true> : attn_launch<DD, 64, false>) \
