@@ -1033,6 +1033,16 @@ not pursued.
   collaborator's DeepSeek production on eight V100s ([PR #86](https://github.com/kklouzal/TensorFold/pull/86)); not
   run on this repository's V100 host.
 
+- DSpark drafter: an FT safetensors bundle (`official` + `ft` directories) or a llama.cpp DSpark GGUF
+  (`convert_hf_to_gguf.py --dspark`, architecture `dflash`; one file). The GGUF stores the dense matmuls as BF16 (the
+  converter's exact FP8 x E8M0 products), the routed experts as ggml `block_mxfp4` and the small tensors as F32. The
+  loader checks its `dflash.*` metadata and complete tensor inventory against the V4.1 head (the 1214 release keeps
+  the 1017 configuration and tensor set), regroups the MXFP4 blocks to this lane's byte order on the GPU and builds the
+  same FP16 banks. On CPU, AtomicChat's `DeepSeek-V4.1-Flash-1214-DSpark.gguf` (sha256 `d469e2c3…`) loads bitwise
+  equal, every tensor of ranks 0 and 5, to the official `deepseek-ai/DeepSeek-V4.1-Flash-1214` rev `1589ebaa` `mtp`
+  shards 44-46 (`tests/test_ds41_dspark_gguf_oracle.py`). Serving the 1214 target and drafter on the V100 host is
+  pending.
+
 ## Decoder indexing
 
 For the 1017 checkpoint, layer 20 keeps its ordinary Top-512 and also selects
@@ -1224,8 +1234,10 @@ candidate selection and Top-K ordering use the same inputs.
 
 On the full-window RotorQuant Q4 profile at TP8/ETP4, replace `--no-drafts`
 with `--draft-method dspark --drafter /models/ds41-dspark-1017 --mtp-drafts 5`
-(or omit `--mtp-drafts`). Use the local 1017 FT bundle with its `official` and
-`ft` directories. Greedy and positive-temperature requests both draft. Launch
+(or omit `--mtp-drafts`). `--drafter` names either a local FT bundle directory
+(`official` and `ft`, as the 1017 bundle) or a llama.cpp DSpark GGUF file, such as
+AtomicChat's `DeepSeek-V4.1-Flash-1214-DSpark.gguf`
+([The model](#the-model)). Greedy and positive-temperature requests both draft. Launch
 with `--temperature 1.0 --top-p 0.95` to serve omitted-temperature requests
 with the reported coding-agent settings. Check the funded lane count and the
 deepest configured depth in `/v1/stats`.
