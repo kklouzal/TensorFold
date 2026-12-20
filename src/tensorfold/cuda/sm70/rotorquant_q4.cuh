@@ -186,14 +186,14 @@ __device__ __forceinline__ float inverse_component(float value, int col, float* 
     return rotate_component<4, true>(value, col, shared);
 }
 
-// Tree reduction over each GROUP (128 or 64) consecutive threads' values, every CTA thread calling: in tree order,
-// value[j] op= value[j + d] for j < d, d = GROUP/2 .. 1, then every thread of the group gets value[0]. The levels at
-// d >= 32 pair whole warps through shared memory (read once by the group's first warp); the levels below 32 run in
-// that warp with __shfl_down_sync, which reads the same partner value[j + d]: the same operations on the same operands
-// as the barrier-per-level tree, with three barriers instead of log2(GROUP) + 2. Entry and exit barriers as before
-// (the caller's writes before and reuse of `shared` after stay ordered).
+// Tree reduction over each GROUP consecutive values (128: a codec group; 64: codec 11 normalizes and corrects every
+// half group on its own), every CTA thread calling: in tree order, value[j] op= value[j + d] for j < d,
+// d = GROUP/2 .. 1, then every thread of the group gets value[0]. The levels at d >= 32 pair whole warps through
+// shared memory (read once by the group's first warp: col % 32 is the lane, every lane present); the levels below 32
+// run in that warp with __shfl_down_sync, which reads the same partner value[j + d]. Entry and exit barriers keep the
+// caller's writes before and reuse of `shared` after ordered.
 template<int GROUP, bool MAXIMUM>
-__device__ __forceinline__ float reduce_tree(float value, int col, float* shared) {
+__device__ __forceinline__ float reduce_group(float value, int col, float* shared) {
     static_assert(GROUP == 128 || GROUP == 64, "128- or 64-value groups");
     shared[col] = value;
     __syncthreads();
@@ -213,17 +213,6 @@ __device__ __forceinline__ float reduce_tree(float value, int col, float* shared
     const float result = shared[base];
     __syncthreads();
     return result;
-}
-
-template<bool MAXIMUM>
-__device__ __forceinline__ float reduce_group(float value, int col, float* shared) {
-    return reduce_tree<128, MAXIMUM>(value, col, shared);
-}
-
-// Same tree within each 64-value half group (codec 11 normalizes and corrects every half on its own).
-template<bool MAXIMUM>
-__device__ __forceinline__ float reduce_half_group(float value, int col, float* shared) {
-    return reduce_tree<64, MAXIMUM>(value, col, shared);
 }
 
 // Codec 11 metadata: the FP16 corrected scales of values 0..63 (low half) and 64..127 (high half) of a group.
@@ -269,7 +258,7 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
     const bool bad_source = any(!isfinite(value), col);
     if (bad_source) value = 0.0f;
     if constexpr (CODEC == 9 || CODEC == 10) {
-        const float energy = reduce_group<false>(__fmul_rn(value, value), col, shared);
+        const float energy = reduce_group<128, false>(__fmul_rn(value, value), col, shared);
         const float norm = __fsqrt_rn(energy);
         const float unit = norm > 1e-10f ? __fmul_rn(value, __fdiv_rn(1.0f, norm)) : 0.0f;
         const float rotated = rotate_component<CODEC, false>(unit, col, shared);
@@ -281,7 +270,7 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
             if (candidate < distance) { distance = candidate; code = i; }
         }
         const float selected = selected_centroid<CODEC>(code);
-        const float reconstruction = __fsqrt_rn(reduce_group<false>(__fmul_rn(selected, selected), col, shared));
+        const float reconstruction = __fsqrt_rn(reduce_group<128, false>(__fmul_rn(selected, selected), col, shared));
         const float corrected = reconstruction > 1e-10f ? __fdiv_rn(norm, reconstruction) : norm;
         const __half half_scale = __float2half_rn(corrected);
         const float scale = __half2float(half_scale);
@@ -292,15 +281,15 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
         return {errors ? 7 : code, errors ? 0.0f : __uint_as_float(__half_as_ushort(half_scale)), errors};
     }
     if constexpr (CODEC == 11) {
-        const float maximum = reduce_half_group<true>(fabsf(value), col, shared);
+        const float maximum = reduce_group<64, true>(fabsf(value), col, shared);
         const float scaled = __fdiv_rn(value, maximum > 0.0f ? maximum : 1.0f);
-        const float energy = reduce_half_group<false>(__fmul_rn(scaled, scaled), col, shared);
+        const float energy = reduce_group<64, false>(__fmul_rn(scaled, scaled), col, shared);
         const float norm = __fsqrt_rn(__fmul_rn(energy, 0.015625f));
         const float unit = __fdiv_rn(scaled, norm > 0.0f ? norm : 1.0f);
         const float rotated = rotate_component<CODEC, false>(unit, col, shared);
         int code = index(rotated);
         const float center = centroid(code);
-        const float coded_energy = reduce_half_group<false>(__fmul_rn(center, center), col, shared);
+        const float coded_energy = reduce_group<64, false>(__fmul_rn(center, center), col, shared);
         const float corrected = __fmul_rn(__fmul_rn(maximum, norm), __fsqrt_rn(__fdiv_rn(64.0f, coded_energy)));
         const float scale = __half2float(__float2half_rn(corrected));
         const float reconstruction = __fmul_rn(center, scale);
@@ -311,9 +300,9 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
         const int errors = (bad_source ? source_error : 0) | (bad_working ? 8 : 0);
         return {errors ? 7 : code, errors ? 0.0f : scale, errors};
     }
-    const float maximum = reduce_group<true>(fabsf(value), col, shared);
+    const float maximum = reduce_group<128, true>(fabsf(value), col, shared);
     const float scaled = __fdiv_rn(value, maximum > 0.0f ? maximum : 1.0f);
-    const float energy = reduce_group<false>(__fmul_rn(scaled, scaled), col, shared);
+    const float energy = reduce_group<128, false>(__fmul_rn(scaled, scaled), col, shared);
     const float norm = __fsqrt_rn(__fmul_rn(energy, 0.0078125f));
     const float unit = __fdiv_rn(scaled, norm > 0.0f ? norm : 1.0f);
     float scale = __fmul_rn(maximum, norm);
@@ -323,7 +312,7 @@ __device__ __forceinline__ Encoded encode_component(float value, int col, float*
     else code = index(rotated);
     if constexpr (CODEC == 3 || CODEC == 5 || CODEC == 8) {
         const float center = selected_centroid<CODEC>(code);
-        const float coded_energy = reduce_group<false>(__fmul_rn(center, center), col, shared);
+        const float coded_energy = reduce_group<128, false>(__fmul_rn(center, center), col, shared);
         scale = __fmul_rn(scale, __fsqrt_rn(__fdiv_rn(128.0f, coded_energy)));
     }
     const float reconstruction = __fmul_rn(selected_centroid<CODEC>(code), scale);
