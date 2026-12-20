@@ -639,6 +639,20 @@ __device__ __forceinline__ float tsum(float v, float* scratch) {
     return total;
 }
 
+// Two independent block sums in one barrier pass (scratch: 2 * TT / 32), each in tsum's order (bitwise tsum's).
+__device__ __forceinline__ float2 tsum2(float a, float b, float* scratch) {
+    a = warp_sum(a);
+    b = warp_sum(b);
+    const int w = threadIdx.x >> 5;
+    __syncthreads();
+    if ((threadIdx.x & 31) == 0) { scratch[w] = a; scratch[TT / 32 + w] = b; }
+    __syncthreads();
+    float ta = 0.f, tb = 0.f;
+#pragma unroll
+    for (int i = 0; i < TT / 32; ++i) { ta += scratch[i]; tb += scratch[TT / 32 + i]; }
+    return make_float2(ta, tb);
+}
+
 // Attention tail: h += norm(o, w_pa); dense = norm(h, w_pf); expert = norm(h, w_pf2);
 // router = rmsnorm_unweighted(h) * root * router_scale.
 template <typename OT>
@@ -649,17 +663,19 @@ __global__ void __launch_bounds__(TT) attn_tail(const float* __restrict__ o, int
         OT* __restrict__ dense, OT* __restrict__ expert, float* __restrict__ router) {
     __shared__ float scratch[TT / 32];
     const int m = blockIdx.x, d = threadIdx.x * 4;
+    // Every load up front (partials, residual, the four weight vectors): one memory latency, not one per phase.
     const float4 v = parts4(o + m * ldo_in + d, world, pstride);
     float* hr = h + (int64_t)m * MAXD + d;
     const float4 h0 = *reinterpret_cast<const float4*>(hr);
+    const float4 wpa = w4(w_pa, d), wpf = w4(w_pf, d), wpf2 = w4(w_pf2, d), wr = w4(w_router, d);
     const float inv = rsqrtf(tsum(sumsq4(v), scratch) / MAXD + eps);
-    const float4 t = mul4(v, inv, w4(w_pa, d));
+    const float4 t = mul4(v, inv, wpa);
     const float4 hn = make_float4(h0.x + t.x, h0.y + t.y, h0.z + t.z, h0.w + t.w);
     *reinterpret_cast<float4*>(hr) = hn;
     const float inv2 = rsqrtf(tsum(sumsq4(hn), scratch) / MAXD + eps);
-    store4<OT>(dense + (int64_t)m * MAXD + d, mul4(hn, inv2, w4(w_pf, d)));
-    store4<OT>(expert + (int64_t)m * MAXD + d, mul4(hn, inv2, w4(w_pf2, d)));
-    store4<float>(router + (int64_t)m * MAXD + d, mul4(hn, inv2 * root, w4(w_router, d)));
+    store4<OT>(dense + (int64_t)m * MAXD + d, mul4(hn, inv2, wpf));
+    store4<OT>(expert + (int64_t)m * MAXD + d, mul4(hn, inv2, wpf2));
+    store4<float>(router + (int64_t)m * MAXD + d, mul4(hn, inv2 * root, wr));
 }
 
 // FFN tail: s = norm(dense, w1) + norm(routed, w2); h = (h + norm(s, w_out)) * scalar; next = norm(h, w_next).
@@ -671,24 +687,28 @@ __global__ void __launch_bounds__(TT) ffn_tail(const float* __restrict__ red, in
         const __nv_bfloat16* __restrict__ w_out, const __nv_bfloat16* __restrict__ scalar,
         const __nv_bfloat16* __restrict__ w_next, float eps, OT* __restrict__ next, float* __restrict__ tap,
         int64_t ldtap) {
-    __shared__ float scratch[TT / 32];
+    __shared__ float scratch[2 * (TT / 32)];
     const int m = blockIdx.x, d = threadIdx.x * 4;
+    // Every load up front (both partial sets, residual, weights, scalar): one memory latency, not one per phase;
+    // the two independent norms share one barrier pass.
     const float* dn = red + (int64_t)m * 2 * MAXD + d;
     const float4 a = parts4(dn, world, pstride), b = parts4(dn + MAXD, world, pstride);
     float* hr = h + (int64_t)m * MAXD + d;
     const float4 h0 = *reinterpret_cast<const float4*>(hr);
-    const float ia = rsqrtf(tsum(sumsq4(a), scratch) / MAXD + eps);
-    const float ib = rsqrtf(tsum(sumsq4(b), scratch) / MAXD + eps);
-    const float4 x = mul4(a, ia, w4(w1, d)), y = mul4(b, ib, w4(w2, d));
+    const float4 w1v = w4(w1, d), w2v = w4(w2, d), wov = w4(w_out, d), wnv = w4(w_next, d);
+    const float sc = bf16f(scalar[0]);
+    const float2 sab = tsum2(sumsq4(a), sumsq4(b), scratch);
+    const float ia = rsqrtf(sab.x / MAXD + eps);
+    const float ib = rsqrtf(sab.y / MAXD + eps);
+    const float4 x = mul4(a, ia, w1v), y = mul4(b, ib, w2v);
     const float4 sv = make_float4(x.x + y.x, x.y + y.y, x.z + y.z, x.w + y.w);
     const float is = rsqrtf(tsum(sumsq4(sv), scratch) / MAXD + eps);
-    const float sc = bf16f(scalar[0]);
-    const float4 u = mul4(sv, is, w4(w_out, d));
+    const float4 u = mul4(sv, is, wov);
     const float4 hn = make_float4((h0.x + u.x) * sc, (h0.y + u.y) * sc, (h0.z + u.z) * sc, (h0.w + u.w) * sc);
     *reinterpret_cast<float4*>(hr) = hn;
     if (tap) *reinterpret_cast<float4*>(tap + m * ldtap + d) = hn;
     const float in = rsqrtf(tsum(sumsq4(hn), scratch) / MAXD + eps);
-    store4<OT>(next + (int64_t)m * MAXD + d, mul4(hn, in, w4(w_next, d)));
+    store4<OT>(next + (int64_t)m * MAXD + d, mul4(hn, in, wnv));
 }
 
 // DFlash drafter residual: h[m] += sum_r parts[r][m] (rank order, as the tails); out[m] = norm(h[m], w) unless out
