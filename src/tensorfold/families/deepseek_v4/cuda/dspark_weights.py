@@ -157,10 +157,6 @@ _GGUF_ROOT = {"mtp.0.main_proj.weight": "fc.weight", "mtp.0.main_norm.weight": "
               "mtp.2.norm.weight": "output_norm.weight", "mtp.2.markov_head.embed.weight": "markov_w1.weight",
               "mtp.2.markov_head.head.weight": "markov_w2.weight",
               "mtp.2.confidence_head.proj.weight": "conf_proj.weight"}
-_GGUF_DENSE = {"attn.wq_a": "attn_q_a", "attn.wq_b": "attn_q_b", "attn.wkv": "attn_kv", "attn.wo_a": "attn_output_a",
-               "attn.wo_b": "attn_output_b", "ffn.shared_experts.w1": "ffn_gate_shexp",
-               "ffn.shared_experts.w3": "ffn_up_shexp", "ffn.shared_experts.w2": "ffn_down_shexp"}
-_GGUF_TYPES = {0: "F32", 30: "BF16", 39: "MXFP4"}
 MXFP4_BLOCK = 17                                    # ggml block_mxfp4: one E8M0 byte, then 16 bytes of 32 codes
 
 
@@ -202,6 +198,8 @@ def check_gguf_metadata(metadata) -> None:
             a + "hyper_connection.count": 4, a + "hyper_connection.sinkhorn_iterations": 20,
             a + "hyper_connection.single_pass": True, a + "block_size": BLOCK, a + "target_layers": TAPS,
             a + "has_confidence_head": True}
+    # Absent keys take llama.cpp's defaults (common/speculative.cpp): the anchor is sampled and the noise token masks.
+    defaults = {a + "sample_from_anchor": True, "tokenizer.ggml.mask_token_id": NOISE}
     floats = {a + "expert_weights_scale": 1.5, a + "rope.freq_base": 10000.0,
               a + "attention.layer_norm_rms_epsilon": 1e-20, a + "hyper_connection.epsilon": 1e-6}
     got = {key: metadata.get(key) for key in want}
@@ -214,14 +212,15 @@ def check_gguf_metadata(metadata) -> None:
     tokens = metadata.get("tokenizer.ggml.tokens")
     if not isinstance(tokens, (list, tuple)) or len(tokens) != VOCAB:
         bad["tokenizer.ggml.tokens"] = None if tokens is None else len(tokens)
-    if metadata.get("tokenizer.ggml.mask_token_id", NOISE) != NOISE:
-        bad["tokenizer.ggml.mask_token_id"] = metadata["tokenizer.ggml.mask_token_id"]
+    for key, value in defaults.items():
+        if metadata.get(key, value) != value or type(metadata.get(key, value)) is not type(value):
+            bad[key] = metadata[key]
     if bad:
         raise ValueError(f"DSpark GGUF metadata differs from the admitted V4.1 DSpark head: {bad}")
 
 
 class GGUFDraft:
-    """A llama.cpp DSpark GGUF read under the official ``mtp.*`` names (``Checkpoint``'s interface).
+    """A llama.cpp DSpark GGUF read under the official ``mtp.*`` names (``Checkpoint.kind``/``array``).
 
     Dense and small tensors are read-only views of the mapped file; a routed expert ``mtp.i.ffn.experts.e.wN.weight``
     is expert e's ``block_mxfp4`` rows, uint8 [rows, columns / 32, 17] (``mxfp4_from_gguf`` splits them)."""
@@ -243,9 +242,8 @@ class GGUFDraft:
                              f"unexpected {extra[:4]}")
         for name, (kind, shape) in want.items():
             t = ck.tensors[name]
-            if _GGUF_TYPES.get(t.ggml_type) != kind or t.shape != shape:
-                raise ValueError(f"{name}: GGUF {_GGUF_TYPES.get(t.ggml_type, t.ggml_type)} {t.shape}, expected "
-                                 f"{kind} {shape}")
+            if t.encoding != kind or t.shape != shape:
+                raise ValueError(f"{name}: GGUF {t.encoding} {t.shape}, expected {kind} {shape}")
         self.tensors = ck.tensors
         self._map = None
 
@@ -261,12 +259,7 @@ class GGUFDraft:
         raise KeyError(name)
 
     def kind(self, name):
-        return _GGUF_TYPES[self.tensors[self._gguf_name(name)[0]].ggml_type]
-
-    def shape(self, name):
-        tensor, expert = self._gguf_name(name)
-        shape = self.tensors[tensor].shape
-        return shape if expert is None else shape[1:]
+        return self.tensors[self._gguf_name(name)[0]].encoding
 
     def array(self, name) -> np.ndarray:
         tensor, expert = self._gguf_name(name)
@@ -274,9 +267,9 @@ class GGUFDraft:
         if self._map is None:
             self._map = np.memmap(self.path, dtype=np.uint8, mode="r")
         raw = self._map[t.offset:t.offset + t.nbytes]
-        if t.ggml_type == 39:
+        if t.encoding == "MXFP4":
             return raw.reshape(EXPERTS, t.shape[1], t.shape[2] // 32, MXFP4_BLOCK)[expert]
-        return raw.view(np.float32 if t.ggml_type == 0 else np.uint16).reshape(t.shape)
+        return raw.view(np.float32 if t.encoding == "F32" else np.uint16).reshape(t.shape)
 
 
 def mxfp4_from_gguf(blocks: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -514,8 +507,8 @@ def load_ft(root: str | Path, target: Geometry, *, rank: int, world: int, vocab_
     layout = ft_layout(target, rank=rank, world=world, vocab_first=vocab_first)
     root = Path(root).resolve(strict=True)
     if root.is_file():
-        if root.suffix.lower() != ".gguf":
-            raise ValueError("a DSpark draft file must be a .gguf")
+        # GGUFDraft admits the file by its header, metadata and tensor inventory, not its resolved name (a
+        # Hugging Face cache snapshot links to a suffixless blob; the CLI resolves --drafter before the engine).
         return cast(DSparkWeights, load(root, layout=layout, device=device))
     weights = (root / "ft").resolve(strict=True)
     config = (root / "official").resolve(strict=True)
@@ -565,15 +558,15 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
             bits = ck.array(name + ".weight")
             if not audit_only:
                 bits = bits[rows or slice(None), cols or slice(None)]
-            exact = (torch.from_numpy(np.array(bits)).to(where).to(torch.int32) << 16).view(torch.float32)
-            bank, a = audit_fp16(name, "BF16", exact)
+            exact = torch.from_numpy(np.array(bits).view(np.int16)).view(torch.bfloat16).to(where).float()
+            bank, a = audit_fp16(name, "BF16", exact)                  # BF16 -> FP32 widening is exact
         else:
             codes, scales = _dense_fp8_arrays(ck, name, shape, None if audit_only else rows,
                                               None if audit_only else cols)
             bank, a = audit_fp16(name, "F8_E4M3", fp8_block_decode(codes, scales, where))
         audit.add(a)
         if not math.isfinite(a.max_abs):
-            raise ValueError(f"{name}: nonfinite values after FP8 decode; FP16 bank refused")
+            raise ValueError(f"{name}: nonfinite decoded values; FP16 bank refused")
         if a.overflow:
             raise ValueError(f"{name}: {a.overflow} values overflow FP16 (max {a.max_abs}); FP16 bank refused")
         return bank

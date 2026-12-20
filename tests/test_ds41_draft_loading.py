@@ -43,6 +43,24 @@ def test_ft_load_uses_actual_fault_checked_typed_loader(monkeypatch, tmp_path):
                                          "config_dir": tmp_path / "official"})]
 
 
+def test_gguf_draft_file_loads_with_its_own_configuration_through_a_link(monkeypatch, tmp_path):
+    """A DSpark GGUF needs no ``official`` configuration; a Hugging Face cache link resolves to a suffixless blob."""
+    expected, observed = object(), []
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"GGUF")
+    (tmp_path / "draft.gguf").symlink_to(blob)
+
+    def loader(directory, **options):
+        observed.append((directory, options))
+        return expected
+
+    monkeypatch.setattr(draft, "load", loader)
+    device = torch.device("cpu")
+    assert draft.load_ft(tmp_path / "draft.gguf", Geometry(), rank=3, world=8, vocab_first=48480,
+                         device=device) is expected
+    assert observed == [(blob, {"layout": draft.Layout(3, 8, 4), "device": device})]
+
+
 @pytest.mark.parametrize("shape", ([2], ["2"], [False], [-2]))
 def test_draft_safetensors_metadata_requires_integer_extent(tmp_path, shape):
     name = "mtp.0.synthetic"

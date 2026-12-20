@@ -148,12 +148,13 @@ def _dflash_metadata():
 @pytest.mark.parametrize("key, value", [(None, None), ("dflash.target_layers", (36, 37, 38)),
                                         ("dflash.block_size", 4), ("dflash.expert_gating_func", 2),
                                         ("dflash.hyper_connection.single_pass", 1),
-                                        ("dflash.rope.freq_base", 50000.0), ("tokenizer.ggml.mask_token_id", 2)])
+                                        ("dflash.rope.freq_base", 50000.0), ("tokenizer.ggml.mask_token_id", 2),
+                                        ("dflash.sample_from_anchor", False)])
 def test_dspark_gguf_metadata_admits_only_the_v41_head(key, value):
     metadata = _dflash_metadata()
     if key is None:
         dw.check_gguf_metadata(metadata)
-        dw.check_gguf_metadata(metadata | {"tokenizer.ggml.mask_token_id": dw.NOISE})
+        dw.check_gguf_metadata(metadata | {"tokenizer.ggml.mask_token_id": dw.NOISE, "dflash.sample_from_anchor": True})
         return
     metadata[key] = value
     with pytest.raises(ValueError, match="differs from the admitted V4.1 DSpark head"):

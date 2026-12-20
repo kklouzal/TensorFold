@@ -238,8 +238,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="one token a round: the serial reference. CUDA DFlash sampled replies may differ; "
                             "greedy replies match")
     speed.add_argument("--drafter", default="auto",
-                       help="a draft model (repo id or directory); auto: the family's draft model when it has been "
-                            "pulled; none: no draft model")
+                       help="a draft model (repo id, directory or .gguf file); auto: the family's draft model "
+                            "when it has been pulled; none: no draft model")
     speed.add_argument("--draft-method", choices=("auto", "none", "mtp", "dspark", "dflash2"), default="auto",
                        help="proposal method; none selects serial execution without loading a draft model; "
                             "auto detects the drafter architecture. Flash Next CUDA supports MTP, DSpark and "

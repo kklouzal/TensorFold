@@ -92,7 +92,8 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         raise ValueError("the CUDA engine serves DeepSeek-V4.1-Flash GGUF (model_type deepseek_v41)")
     if draft_method == "dspark":
         if no_drafts or not drafter:
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires an explicit draft bundle and cannot use --no-drafts")
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires an explicit --drafter (FT bundle or DSpark GGUF) "
+                             "and cannot use --no-drafts")
         check_cuda_dspark_depth(mtp_drafts, dspark_fixed_depth)
         options.update(draft_root=Path(drafter), dspark_fixed_depth=dspark_fixed_depth)
     elif dspark_fixed_depth is not None:
