@@ -1040,8 +1040,15 @@ not pursued.
   the 1017 configuration and tensor set), regroups the MXFP4 blocks to this lane's byte order on the GPU and builds the
   same FP16 banks. On CPU, AtomicChat's `DeepSeek-V4.1-Flash-1214-DSpark.gguf` (sha256 `d469e2c3…`) loads bitwise
   equal, every tensor of ranks 0 and 5, to the official `deepseek-ai/DeepSeek-V4.1-Flash-1214` rev `1589ebaa` `mtp`
-  shards 44-46 (`tests/test_ds41_dspark_gguf_oracle.py`). Serving the 1214 target and drafter on the V100 host is
-  pending.
+  shards 44-46 (`tests/test_ds41_dspark_gguf_oracle.py`).
+- 1214 serving check (2026-12-20, image of this branch at `a0addad7`, 8x V100, TP8/ETP4, production flags with
+  `--drafter .../DeepSeek-V4.1-Flash-1214-DSpark.gguf`, model AtomicChat `DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO`
+  IQ2_XXS with its IQ4_NL Engram shard as `engram_file`, the 1214 mmproj): the vision router bias read from the
+  backbone's `exp_probs_b_vl` tensors equals the 1017 file (sha256 `710b1126…`). Text, thinking, a Russian prompt,
+  two image colors, parallel tool calls (two calls in one reply) and a 300-word sampled story without repetition
+  passed; the C1 sampled story decoded at 94.3 tok/s with every request drafted. Teacher-forced `quality_eval`
+  corpus-v1: prefill perplexity 3.1287, decode 2.1747 (the 1017 production checkpoint: 3.2078 / 2.2388; a different
+  checkpoint, so not a paired regression test).
 
 ## Decoder indexing
 
