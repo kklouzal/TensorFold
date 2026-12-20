@@ -47,7 +47,6 @@ def _check_rows(call, x, outputs, stride):
     (2816, 272, False), (2816, 256, False),
     (256, 2816, True), (272, 2816, True),
     (1025, 512, False), (17, 256, False), (257, 2816, True),
-    # Valid layouts that take no five-row tile at M5.
     (513, 512, False), (1024, 512, True), (17, 256, True),
 ])
 def test_w4_exact_five_row_count_and_stride(outputs, inputs, geglu):
