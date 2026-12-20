@@ -505,7 +505,7 @@ def test_gemma4_rows_equal_one_row_calls(rows):
             assert torch.equal(whole[r].view(torch.int32), one[0].view(torch.int32)), f"{name} row {r} of {rows}"
 
     for N, K, geglu in [(1024, 2816, False), (1536, 2816, False), (2816, 512, False), (272, 2816, True),
-                        (2816, 272, False)]:
+                        (2816, 272, False), (2816, 256, False)]:
         codes, scales, rowmul = (t.to(dev) for t in rand_packed(2 * N if geglu else N, K))
         same(f"w4 {N}x{K}", lambda xx, m, o: ext.w4_rows(xx, m, codes, scales, rowmul, N, K, o, N, geglu),
              torch.randn(rows, K, device=dev), N)
