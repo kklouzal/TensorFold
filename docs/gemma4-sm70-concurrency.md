@@ -19,7 +19,8 @@ Each scheduler round is pipelined:
    DeepSeek V4.1): when the round in flight can only continue unchanged, its successor is
    launched *before* step 1's wait, staged on the GPUs from the round's own outputs (`OP_AHEAD`,
    `graphs.Shape.advance`: each row's token by the host's greedy rule or the stream's device draw, the DFlash
-   accepted count, the next anchor and positions), so the GPUs do not idle while rank 0 decides, delivers and
+   accepted count, the next anchor and positions, in one Triton program, `graphs._advance`, since 2026-12-20; about
+   25 small torch kernels before), so the GPUs do not idle while rank 0 decides, delivers and
    stages. It applies when the same streams decode (none ended, joined or yielded since the launch), each decided on
    the GPU (greedy, or a device draw: no grammar, penalties, probabilities, forced reply or complete rows), each with
    more reply tokens left than its rows this round, no plain serial round of up to 16 rows (those gather complete
@@ -120,9 +121,11 @@ drafter taps appended) with no drafter proposals. A request's copy acceptance c 
 is learned at every collected round, DFlash and run-ahead ones included, from the proposal at that round's anchor; a
 lookup round expects 1 + c + ... + c^L tokens a request (L its staged proposals) and `Decoder._depth` takes it only when
 it beats every DFlash depth in total and leaves every request of the round at least its DFlash pace (a copy request
-beside a story one otherwise doubled its own speed and slowed the pair 2-5%). Lookup costs scale with the bucket's timed
-DFlash rounds. A run-ahead never continues a lookup round, and a run-ahead check counts only the proposals the round in
-flight leaves after its expected tokens. A 16-row segment attends in two 8-row parts of one tile each (`Layout`
+beside a story one otherwise doubled its own speed and slowed the pair 2-5%). Lookup and DFlash round
+costs share the bucket's scale, moved by whichever round is timed. A run-ahead never continues a lookup round, and a
+run-ahead check counts only the proposals the round in flight leaves after its expected tokens. A request's proposal is
+made behind each launch (or at a run-ahead collection), so a round's choice counts one made at an earlier anchor as
+full and pays for current proposals before its launch only when a lookup round wins with them. A 16-row segment attends in two 8-row parts of one tile each (`Layout`
 `split`): the unsplit tiling (256-key chunks) differed from serial scores by up to 1e-3 and changed a screened reply,
 while a single-GPU check of the native kernel (D512 linear and D256 ring caches) gives the split rows bitwise equal to
 16 serial rows. D4 (8x V100 TP8 at 200 W, `--parallel 32`, prod flags, image of 0601fcae against 5e93500d, A B B A,
@@ -130,10 +133,16 @@ sampled defaults, 512 tokens): C1 over 8 cases x 2 seeds (the 6 above, a class r
 module, a review quoting it) geomean 1.106/1.107, the rename 428 -> 982 tok/s (x2.29), the other 7 cases 0.984-1.011;
 C2 1.002; two concurrent renames 635 -> 1050 tok/s, a rename beside a story 1.00 (before the pace rule 0.976-0.982);
 greedy matrix C1 and C8 at 4K/16K no established change; all replies identical. 16 rows against 8 only: the rename
-x2.24 against x1.75. The final 097e9d69 measured C1 geomean 1.105/1.109 against three prod sessions (the rename x2.27/
-x2.32), greedy matrix C1 4K 0.998 and 16K 1.010, and the strict tool case 0.988/0.977 (six traced seeds 0.994: about
-25 us more host decision a round, exposed where no run-ahead hides it); KV 20.37 -> 20.35 GiB per rank, startup
-unchanged (46-48 s).
+x2.24 against x1.75. 097e9d69 measured C1 geomean 1.105/1.109 against three prod sessions (the rename x2.27/x2.32),
+greedy matrix C1 4K 0.998 and 16K 1.010, and the strict tool case 0.988/0.977 (six traced seeds 0.994: more host
+decision a round, exposed where no run-ahead hides it). The final 4ea9d632 makes proposals behind the launch and trims
+the GPU work between rounds (an nsys profile of C1 sampled rounds: 392 -> 286 us between graph replays): the
+one-program run-ahead staging, device draws over a prefix of a shape's segments read views of its rows (no index
+upload or copy; checks that are the whole compact packet land once), and the top-k keep computes its weights
+lane-parallel. Measured (same setup, image of 4ea9d632 against 5e93500d, A B B A): C1 geomean 1.115/1.121 (the
+rename x2.27/x2.32, story, code and math +0.9-1.5%, the strict tool case 1.001/1.004 and over six seeds 1.002/1.000),
+C2 +1.4%/+1.2%, greedy matrix C1 and C8 at 4K/16K no established change, all replies identical; KV 20.37 -> 20.35 GiB
+per rank, startup unchanged (46-48 s).
 G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table against 3 rows at every width, 10-cell
 greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
 (1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;

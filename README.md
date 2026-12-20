@@ -148,8 +148,11 @@ module and a review quoting it, 2 seeds) geomean 1.106/1.107, the rename 428 -> 
 0.984-1.011; C2 1.002; two concurrent renames 635 -> 1050 tok/s, a rename beside a story 1.00; greedy matrix C1 and C8
 at 4K/16K no established change; all replies identical. The final 097e9d69 (run-ahead checks count only the proposals
 the round in flight leaves) measured C1 geomean 1.105/1.109 against three prod sessions, greedy matrix C1 4K 0.998 and
-16K 1.010, and a strict tool case 0.977-0.994 (about 25 us more host time a round where no run-ahead hides it); KV
-20.37 -> 20.35 GiB per rank, startup unchanged. D11 (8x V100 TP8
+16K 1.010, and a strict tool case 0.977-0.994 (more host time a round where no run-ahead hides it). The final 4ea9d632
+makes copy proposals behind the launch and trims the GPU work between rounds (392 -> 286 us between graph replays at
+C1: one-kernel run-ahead staging, device draws reading views, a lane-parallel top-k keep): C1 geomean 1.115/1.121
+against 5e93500d (the strict tool case 1.001/1.004, six seeds 1.002/1.000), C2 +1.4%/+1.2%, greedy matrix C1 and C8
+no established change, all replies identical; KV 20.37 -> 20.35 GiB per rank, startup unchanged. D11 (8x V100 TP8
 at 200 W, `--parallel 32`, prod flags, image of 470ec7bf with `--draft-rows 4` against ad9c5306 at 3 rows, sampled
 defaults, 512 tokens, A B B A): C1 (6 cases x 2 seeds) decode +4.2%/+4.1%, C2 +6.9%/+6.9%, but C4 -0.5% and C6 -2.8%,
 so buckets of 3 to 6 requests keep 3 static rows; all replies identical; KV 20.42 -> 20.35 GiB per rank. The
