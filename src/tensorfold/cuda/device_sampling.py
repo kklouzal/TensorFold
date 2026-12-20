@@ -164,6 +164,9 @@ def top_k_values(words, rows: int) -> list[int]:
     return values
 
 
+POLICIES = 64                # device policies a sampler keeps (``DeviceSampler._policy``)
+
+
 class TopK(NamedTuple):
     rows: torch.Tensor          # device int64 [rows, 5] (``top_k_values``)
     width: int                  # the widest row's k
@@ -397,6 +400,17 @@ class DeviceSampler:
         self.comm, self.rank, self.world, self.shard = comm, rank, world, shard
         self.device = torch.device(device)
         self.blocks = triton.cdiv(shard, BLOCK)
+        self._policies = {}             # (kind, rows, words) -> its device policy (read-only once uploaded)
+
+    def _policy(self, key, make):
+        """The device policy of ``key``, uploaded once: a decode batch keeps its words round after round, so a round
+        reuses the last upload (no host-to-device copy in its stream). At most POLICIES entries are kept."""
+        policy = self._policies.get(key)
+        if policy is None:
+            if len(self._policies) >= POLICIES:
+                self._policies.clear()
+            policy = self._policies[key] = make()
+        return policy
 
     def _gather(self, t):
         if self.world == 1:                    # one rank holds the whole row (``comm`` may be None)
@@ -415,8 +429,10 @@ class DeviceSampler:
         return values.pin_memory().to(self.device, non_blocking=True)
 
     def words(self, words, rows: int) -> Policy:
-        """Host words [rows * WORDS] -> their ``Policy`` (the device rows behind one pinned staging copy)."""
-        return Policy(self.upload(policy_values(words, rows)).view(rows, 5), nucleus_cut(words))
+        """Host words [rows * WORDS] -> their ``Policy`` (the device rows behind one pinned staging copy, made once
+        per distinct words)."""
+        return self._policy(("keyed", rows, tuple(words)),
+                            lambda: Policy(self.upload(policy_values(words, rows)).view(rows, 5), nucleus_cut(words)))
 
     def sample(self, local, top, positions, policy: Policy):
         """local FP32 [rows, shard] (contiguous); top FP32 [rows] (global row maxima); positions int64 [rows] (the
@@ -458,11 +474,14 @@ class DeviceSampler:
         return tokens
 
     def top_k_policy(self, words, rows: int) -> TopK:
-        """Host words [rows * TOP_K_WORDS] -> their ``TopK`` policy (one pinned staging copy)."""
-        values = top_k_values(words, rows)
-        if any(k > self.world * self.shard for k in values[4::5]):
-            raise ValueError("device top-k sampling needs k at most the vocabulary")
-        return TopK(self.upload(values).view(rows, 5), max(values[4::5]))
+        """Host words [rows * TOP_K_WORDS] -> their ``TopK`` policy (one pinned staging copy, made once per distinct
+        words)."""
+        def make():
+            values = top_k_values(words, rows)
+            if any(k > self.world * self.shard for k in values[4::5]):
+                raise ValueError("device top-k sampling needs k at most the vocabulary")
+            return TopK(self.upload(values).view(rows, 5), max(values[4::5]))
+        return self._policy(("top_k", rows, tuple(words)), make)
 
     def top_k(self, local, positions, policy: TopK):
         """local FP32 [rows, shard] (contiguous, on an SM70 device); positions int64 [rows] (the drawn token's

@@ -684,6 +684,104 @@ __global__ void __launch_bounds__(TT) ffn_tail(const float* __restrict__ red, in
     store4<OT>(next + (int64_t)m * MAXD + d, mul4(hn, in, w4(w_next, d)));
 }
 
+// DFlash drafter residual: h[m] += sum_r parts[r][m] (rank order, as the tails); out[m] = norm(h[m], w) unless out
+// is null. One TT-thread block per row (hidden MAXD).
+__global__ void __launch_bounds__(TT) residual_rms(const float* __restrict__ parts, int64_t ldp, int world,
+        int64_t pstride, float* __restrict__ h, const __nv_bfloat16* __restrict__ w, float eps,
+        float* __restrict__ out) {
+    __shared__ float scratch[TT / 32];
+    const int m = blockIdx.x, d = threadIdx.x * 4;
+    const float4 v = parts4(parts + m * ldp + d, world, pstride);
+    float* hr = h + (int64_t)m * MAXD + d;
+    const float4 h0 = *reinterpret_cast<const float4*>(hr);
+    const float4 hn = make_float4(h0.x + v.x, h0.y + v.y, h0.z + v.z, h0.w + v.w);
+    *reinterpret_cast<float4*>(hr) = hn;
+    if (out == nullptr) return;                     // uniform: the last layer's residual alone
+    const float inv = rsqrtf(tsum(sumsq4(hn), scratch) / MAXD + eps);
+    store4<float>(out + (int64_t)m * MAXD + d, mul4(hn, inv, w4(w, d)));
+}
+
+// DFlash drafter MLP activation: act[m, j] = silu(gu[m, j]) * gu[m, width + j], silu(g) = g / (1 + exp(-g)) in FP32
+// (torch's silu, then its multiply).
+__global__ void silu_mul(const float* __restrict__ gu, int64_t ldg, int width, float* __restrict__ act) {
+    const int m = blockIdx.y;
+    for (int j = blockIdx.x * blockDim.x + threadIdx.x; j < width; j += gridDim.x * blockDim.x) {
+        const float g = gu[m * ldg + j];
+        act[(int64_t)m * width + j] = g / (1.0f + expf(-g)) * gu[m * ldg + width + j];
+    }
+}
+
+// The rows' compact packets: out[r] = (max of x[r, :n], its column + id0 as FP32, any NaN or +inf), torch.max's
+// choice (tp_rows.compact_packet: the first NaN, else the first maximum; -0.0 and 0.0 tie by column). One block of
+// 1024 threads per row.
+__device__ __forceinline__ bool packet_better(float v, int i, float b, int a) {
+    if (isnan(v)) return !isnan(b) || i < a;
+    if (isnan(b)) return false;
+    return v > b || (v == b && i < a);
+}
+
+__global__ void __launch_bounds__(1024) row_packet(const float* __restrict__ x, int64_t ldx, int n, int id0,
+                                                   float* __restrict__ out) {
+    __shared__ float sv[32];
+    __shared__ int si[32], sb[32];
+    const float* r = x + (int64_t)blockIdx.x * ldx;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    float best = -INFINITY;
+    int at = 0x7fffffff, bad = 0;
+    for (int i = t; i < n; i += blockDim.x) {
+        const float v = __ldg(r + i);
+        bad |= isnan(v) || v == INFINITY;
+        if (packet_better(v, i, best, at)) { best = v; at = i; }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const float v = __shfl_xor_sync(0xffffffffu, best, o);
+        const int i = __shfl_xor_sync(0xffffffffu, at, o);
+        if (packet_better(v, i, best, at)) { best = v; at = i; }
+    }
+    bad = __any_sync(0xffffffffu, bad);
+    if (lane == 0) { sv[warp] = best; si[warp] = at; sb[warp] = bad; }
+    __syncthreads();
+    if (warp == 0) {
+        const int warps = blockDim.x >> 5;
+        best = lane < warps ? sv[lane] : -INFINITY;
+        at = lane < warps ? si[lane] : 0x7fffffff;
+        bad = lane < warps ? sb[lane] : 0;
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) {
+            const float v = __shfl_xor_sync(0xffffffffu, best, o);
+            const int i = __shfl_xor_sync(0xffffffffu, at, o);
+            if (packet_better(v, i, best, at)) { best = v; at = i; }
+        }
+        bad = __any_sync(0xffffffffu, bad);
+        if (lane == 0) {
+            out[blockIdx.x * 3] = best;
+            out[blockIdx.x * 3 + 1] = (float)(at + id0);
+            out[blockIdx.x * 3 + 2] = bad ? 1.0f : 0.0f;
+        }
+    }
+}
+
+// DFlash verify ids: recv [world, m, 3] (the ranks' row_packet of the drafter's proposal rows), ids [rows] (anchor
+// then mask ids per n-row segment). proposals[j] = the id of the first maximum over the ranks (torch.argmax over
+// dim 0: the first NaN, else the first maximum) of proposal row j; verify[r] = ids[r] at segment anchors (r % n ==
+// 0), else proposal (r / n) * (n - 1) + r % n - 1. One block.
+__global__ void draft_verify(const float* __restrict__ recv, int world, int m, const int64_t* __restrict__ ids,
+                             int rows, int n, int64_t* __restrict__ proposals, int64_t* __restrict__ verify) {
+    for (int r = threadIdx.x; r < rows; r += blockDim.x) {
+        const int k = r % n;
+        if (k == 0) { verify[r] = ids[r]; continue; }
+        const int j = (r / n) * (n - 1) + k - 1;
+        float best = recv[j * 3];
+        int rank = 0;
+        for (int q = 1; q < world; ++q)
+            if (packet_better(recv[((int64_t)q * m + j) * 3], q, best, rank)) { best = recv[((int64_t)q * m + j) * 3]; rank = q; }
+        const int64_t token = (int64_t)recv[((int64_t)rank * m + j) * 3 + 1];
+        proposals[j] = token;
+        verify[r] = token;
+    }
+}
+
 // h[m] = float(table[id]) * mul
 __global__ void embed(const int64_t* __restrict__ ids, const __nv_bfloat16* __restrict__ table, int D, float mul,
                       float* __restrict__ out) {
@@ -721,10 +819,12 @@ __device__ __forceinline__ void kv_store(uint8_t* row, int D, float lo, float hi
     }
 }
 
-// grid (M, Hq + 1), D/2 threads; thread i owns rotary pair (i, i + D/2). Row m sits at position row_pos[m] of
+// grid (M, Hq + 2), D/2 threads; thread i owns rotary pair (i, i + D/2). Row m sits at position row_pos[m] of
 // KV slot row_slot[m]; the slot's caches are ktab/vtab[slot] (and its ring positions ptab[slot], nullable).
-// q -> learned RMS, RoPE -> qout[m, h, :] (FP16).  k -> learned RMS, RoPE -> kc[cache row].
-// v -> unweighted RMS of v (or of k when !has_v: K=V layers) -> vc[cache row]. key_pos[cache row] = position.
+// Blocks h < Hq: q -> learned RMS, RoPE -> qout[m, h, :] (FP16). Block Hq: k -> learned RMS, RoPE -> kc[cache
+// row], key_pos[cache row] = position. Block Hq + 1: v -> unweighted RMS of v (or of k when !has_v: K=V layers) ->
+// vc[cache row]. K and V take separate blocks so their (quantized: several block-wide reductions each) stores
+// run concurrently; every value's arithmetic is the same as in one block.
 template <typename QT, int FMT>
 __global__ void qkv_prep(const float* __restrict__ x, int64_t ldx, int Hq, int D, int v_mode,
         const __nv_bfloat16* __restrict__ qw, const __nv_bfloat16* __restrict__ kw, const float* __restrict__ inv_freq,
@@ -734,7 +834,7 @@ __global__ void qkv_prep(const float* __restrict__ x, int64_t ldx, int Hq, int D
     __shared__ float scratch[16];
     const int m = blockIdx.x, h = blockIdx.y, i = threadIdx.x, half_d = D >> 1;
     const int pos = row_pos[m];
-    const float* xr = x + m * ldx + h * D;
+    const float* xr = x + m * ldx + min(h, Hq) * D;        // block Hq + 1 (v) reads from k's slice
     const float x1 = xr[i], x2 = xr[i + half_d];
     // block_sum over D/2 threads (128 or 256)
     float ss = fmaf(x1, x1, x2 * x2);
@@ -765,17 +865,20 @@ __global__ void qkv_prep(const float* __restrict__ x, int64_t ldx, int Hq, int D
         return;
     }
     const int cache = row_slot[m];
-    int* __restrict__ key_pos = ptab ? reinterpret_cast<int*>(ptab[cache]) : nullptr;
     const int slot = ring ? pos % ring : pos;
-    if constexpr (FMT == 0) {
-        half* __restrict__ kc = reinterpret_cast<half*>(ktab[cache]);
-        kc[(int64_t)slot * D + i] = __float2half_rn(r1);
-        kc[(int64_t)slot * D + i + half_d] = __float2half_rn(r2);
-    } else {
-        kv_store<FMT>(reinterpret_cast<uint8_t*>(ktab[cache]) + (int64_t)slot * kv_row_bytes<FMT>(D), D, r1, r2, i,
-                      rq, rq_flags);
+    if (h == Hq) {
+        int* __restrict__ key_pos = ptab ? reinterpret_cast<int*>(ptab[cache]) : nullptr;
+        if constexpr (FMT == 0) {
+            half* __restrict__ kc = reinterpret_cast<half*>(ktab[cache]);
+            kc[(int64_t)slot * D + i] = __float2half_rn(r1);
+            kc[(int64_t)slot * D + i + half_d] = __float2half_rn(r2);
+        } else {
+            kv_store<FMT>(reinterpret_cast<uint8_t*>(ktab[cache]) + (int64_t)slot * kv_row_bytes<FMT>(D), D, r1, r2,
+                          i, rq, rq_flags);
+        }
+        if (i == 0 && key_pos) key_pos[slot] = pos;
+        return;
     }
-    if (i == 0 && key_pos) key_pos[slot] = pos;
     float v1 = x1, v2 = x2, vinv = inv;
     if (v_mode == 2) {
         v1 = xr[D + i];
@@ -956,6 +1059,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     bool processed = false;
     for (int c = split; c < chunks; c += gridDim.x) {     // interleaved: live keys spread over splits
         const int k0 = c * AC;
+        if (!RING && k0 > qmax) break;              // linear: this and every later chunk is in every row's future
         const int* key_pos = RING ? kps : nullptr;  // one shared read per chunk (see kcs)
         bool ok = false;
         for (int i = t; i < AC; i += 128) {
@@ -1424,6 +1528,33 @@ void ffn_tail_cuda(const Tensor& red, int64_t M, int64_t world, int64_t pstride,
 #undef G4_FT
 }
 
+void residual_rms_cuda(const Tensor& parts, int64_t M, int64_t world, int64_t pstride, Tensor& h,
+                       const c10::optional<Tensor>& w, double eps, const c10::optional<Tensor>& out) {
+    TORCH_CHECK(h.size(1) == g4::MAXD && world >= 1 && world <= 8 && w.has_value() == out.has_value(),
+                "residual_rms: hidden 2816, 1..8 rank parts, a norm weight with its output");
+    if (M <= 0) return;
+    g4::residual_rms<<<M, g4::TT, 0, stream()>>>(cptr<float>(parts), parts.stride(-2), (int)world, pstride,
+        ptr<float>(h), bptr(w), (float)eps, out.has_value() ? out->data_ptr<float>() : nullptr);
+}
+
+void silu_mul_cuda(const Tensor& gu, int64_t M, int64_t width, Tensor& act) {
+    if (M <= 0) return;
+    const dim3 grid((width + 255) / 256, M);
+    g4::silu_mul<<<grid, 256, 0, stream()>>>(cptr<float>(gu), gu.stride(0), (int)width, ptr<float>(act));
+}
+
+void row_packet_cuda(const Tensor& x, int64_t M, int64_t n, int64_t id0, Tensor& out) {
+    if (M <= 0) return;
+    g4::row_packet<<<M, 1024, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)n, (int)id0, ptr<float>(out));
+}
+
+void draft_verify_cuda(const Tensor& recv, const Tensor& ids, int64_t n, Tensor& proposals, Tensor& verify) {
+    const int rows = ids.size(0);
+    if (rows <= 0) return;
+    g4::draft_verify<<<1, 512, 0, stream()>>>(cptr<float>(recv), (int)recv.size(0), (int)recv.size(1),
+        cptr<int64_t>(ids), rows, (int)n, ptr<int64_t>(proposals), ptr<int64_t>(verify));
+}
+
 void embed_cuda(const Tensor& ids, int64_t M, const Tensor& table, int64_t D, double mul, Tensor& out) {
     g4::embed<<<M, 256, 0, stream()>>>(cptr<int64_t>(ids), cptr<__nv_bfloat16>(table), (int)D, (float)mul,
         ptr<float>(out));
@@ -1433,7 +1564,7 @@ void qkv_prep_cuda(const Tensor& x, int64_t M, int64_t Hq, int64_t D, int64_t v_
                    const Tensor& inv_freq, const Tensor& row_pos, const Tensor& row_slot, Tensor& qout,
                    const Tensor& ktab, const Tensor& vtab, const c10::optional<Tensor>& ptab, int64_t ring, double eps,
                    int64_t fmt) {
-    const dim3 grid(M, Hq + 1);
+    const dim3 grid(M, Hq + 2);
     TORCH_CHECK(fmt == 0 || ((fmt == 8 || fmt == 11) && D == 512 && ring == 0 && !ptab.has_value()),
                 "quantized KV (format 8 or 11) is for linear 512-wide caches");
 #define G4_QP(T, F) g4::qkv_prep<T, F><<<grid, D / 2, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)Hq, (int)D, \

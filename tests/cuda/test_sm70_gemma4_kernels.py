@@ -574,3 +574,78 @@ def test_gemma4_attention_segments_equal_single_stream_calls(D, n, ring):
         ext.attn(q[g * n:(g + 1) * n].reshape(-1, D).contiguous(), H, D, tab(ks[g]), tab(vs[g]),
                  tab(ps[g]) if ring else None, one, t1, small, S, window, 0, 1.0, chunks, splits, po1, pm1, pl1, ref, 0)
         assert torch.equal(out[g * n * H:(g + 1) * n * H].view(torch.int32), ref.view(torch.int32))
+
+
+def test_gemma4_row_packets_equal_compact_packet():
+    """row_packet: tp_rows.compact_packet's values bit for bit (first maximum, first NaN, ties of -0.0/0.0 by column,
+    +inf flag, all -inf rows) on shard and complete-row widths."""
+    from tensorfold.cuda.sm70.gemma4_native import extension
+    from tensorfold.cuda.tp_rows import compact_packet
+    ext = extension()
+    g = torch.Generator().manual_seed(11)
+    for n in (32768, 262144, 300):
+        x = (torch.randn((9, n), generator=g) * 3).half().float()     # FP16-rounded: many equal maxima
+        x[1, 7] = float("nan"); x[1, 3] = float("nan")
+        x[2, n // 2] = float("inf")
+        x[3] = float("-inf")
+        x[4] = 0.0; x[4, 1::2] = -0.0
+        x[5, -1] = x[5].max() + 1
+        x[6, 100] = float("nan"); x[6, 5] = float("inf")
+        x = x.cuda()
+        out = torch.empty((9, 3), device="cuda")
+        ext.row_packet(x, 9, n, 5 * n, out)
+        want = compact_packet(x, 5)
+        assert torch.equal(out[:, 1:], want[:, 1:]), (out, want)
+        assert torch.equal(out[:, 0].view(torch.int32)[~want[:, 0].isnan()],
+                           want[:, 0].view(torch.int32)[~want[:, 0].isnan()])
+        assert torch.equal(out[:, 0].isnan(), want[:, 0].isnan())
+
+
+def test_gemma4_draft_verify_matches_the_torch_selection():
+    """draft_verify: proposals = torch.argmax over ranks of the packets' maxima (first NaN, else first maximum), the
+    verify ids take them at every non-anchor row."""
+    from tensorfold.cuda.sm70.gemma4_native import extension
+    ext = extension()
+    g = torch.Generator().manual_seed(12)
+    world, count, n = 8, 5, 4
+    m, rows = count * (n - 1), count * n
+    recv = torch.randn((world, m, 3), generator=g).round()     # ties across ranks
+    recv[:, :, 1] = torch.randint(0, 262144, (world, m), generator=g).float()
+    recv[3, 2, 0] = float("nan"); recv[6, 2, 0] = float("nan")
+    recv = recv.cuda()
+    ids = torch.randint(0, 262144, (rows,), generator=g).cuda()
+    proposals = torch.empty(m, dtype=torch.int64, device="cuda")
+    verify = torch.empty(rows, dtype=torch.int64, device="cuda")
+    ext.draft_verify(recv, ids, n, proposals, verify)
+    best = recv[:, :, 0].argmax(dim=0)
+    want = recv[best, torch.arange(m, device="cuda"), 1].long()
+    index = torch.arange(rows, device="cuda")
+    expect = ids.clone()
+    expect.index_copy_(0, index[index % n != 0], want)
+    assert torch.equal(proposals, want) and torch.equal(verify, expect)
+
+
+@pytest.mark.parametrize("world", [1, 8])
+def test_gemma4_drafter_residual_and_activation(world):
+    """residual_rms: h += sum of rank parts (rank order) and its RMS norm; silu_mul: torch's silu(g) * u bit for
+    bit."""
+    from tensorfold.cuda.sm70.gemma4_native import extension
+    ext = extension()
+    g = torch.Generator().manual_seed(13)
+    rows, d = 5, 2816
+    parts = torch.randn((world, rows, d), generator=g).cuda()
+    h = torch.randn((rows, d), generator=g).cuda()
+    w = (torch.rand(d, generator=g) + 0.5).bfloat16().cuda()
+    want_h = h.double() + parts.double().sum(0)
+    want = want_h * torch.rsqrt(want_h.pow(2).mean(-1, keepdim=True) + 1e-6) * w.double()
+    out = torch.empty_like(h)
+    ext.residual_rms(parts, rows, world, parts.stride(0) if world > 1 else 0, h, w, 1e-6, out)
+    check("residual h", h, want_h, 1e-6)
+    check("residual norm", out, want, 1e-5)
+    before = h.clone()
+    ext.residual_rms(parts, rows, world, parts.stride(0) if world > 1 else 0, h, None, 1e-6, None)
+    check("residual only", h, before.double() + parts.double().sum(0), 1e-6)
+    gu = torch.randn((rows, 2 * 352), generator=g).cuda() * 4
+    act = torch.empty((rows, 352), device="cuda")
+    ext.silu_mul(gu, rows, 352, act)
+    assert torch.equal(act, torch.nn.functional.silu(gu[:, :352]) * gu[:, 352:])

@@ -27,7 +27,6 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from tensorfold.cuda.tp_rows import compact_packet
 from tensorfold.cuda.triton_launch import jit, tl
 
 from .target import DECODE_ROWS, Layout
@@ -149,10 +148,6 @@ class Shape:
         if drafts(mode):
             self.ids_host.fill(engine.head.mask_id)
             self.verify = torch.zeros(rows, dtype=torch.int64, device=t.device)
-            index = torch.arange(rows, device=t.device)
-            self.proposal_rows = index[index % self.n != 0].contiguous()
-            m = count * (self.n - 1)
-            self.prop_arange = torch.arange(m, device=t.device)
         # Plain serial shapes of one row tile (the sampled/grammar/penalty path) also gather every row's complete
         # vocabulary inside the graph, as the C1 engine did: no eager collective after the replay.
         self.gather_all = gathers_all(mode, count)
@@ -160,6 +155,7 @@ class Shape:
         self.graph = None
         self.scratch = torch.empty(rows, dtype=torch.int64, device=t.device)    # ``advance``: the rows' tokens
         self.row_index = torch.arange(rows, dtype=torch.int64, device=t.device)   # drawn row prefixes (engine)
+        self.offsets = torch.arange(1, self.n + 1, dtype=torch.int64, device=t.device)   # a segment's draw positions
         self.out = None
         self.local = None
 
@@ -191,10 +187,16 @@ class Shape:
                        SEGS=len(segs), num_warps=4)
         return starts, anchors
 
-    def _compact(self, local):
+    def _packets(self, local):
+        """All ranks' compact packets [world, rows, 3] of this rank's [rows, t.shard] logits (``tp_rows.
+        compact_packet``'s values, one native kernel)."""
         t = self.e.target
-        packed = compact_packet(local, t.rank)          # local: this rank's [rows, t.shard] logits
-        recv = torch.empty((t.world,) + tuple(packed.shape), dtype=torch.float32, device=t.device)
+        rows = local.shape[0]
+        if local.stride(1) != 1 or local.shape[1] != t.shard:
+            raise ValueError("compact packets need this rank's unit-stride vocabulary shard rows")
+        packed = torch.empty((rows, 3), dtype=torch.float32, device=t.device)
+        t.ext.row_packet(local, rows, t.shard, t.rank * t.shard, packed)
+        recv = torch.empty((t.world, rows, 3), dtype=torch.float32, device=t.device)
         t.comm.all_gather(packed, recv)
         return recv
 
@@ -212,21 +214,16 @@ class Shape:
                 t.comm.all_gather(local, recv)
                 self.full_rows = recv.permute(1, 0, 2).reshape(local.shape[0], -1)
                 return None, None
-            return self._compact(local), None
+            return self._packets(local), None
         drafted = head.logits(self.ids, self.lay)
-        m = drafted.shape[0]
-        values, index = drafted.max(dim=-1)
-        packed = torch.stack([values, (index + t.rank * t.shard).float()], -1).contiguous()
-        recv = torch.empty((t.world, m, 2), dtype=torch.float32, device=t.device)
-        t.comm.all_gather(packed, recv)
-        best = recv[:, :, 0].argmax(dim=0)          # first (lowest) rank among equal maxima
-        proposals = recv[best, self.prop_arange, 1].long()
-        self.verify.copy_(self.ids)
-        self.verify.index_copy_(0, self.proposal_rows, proposals)
+        # greedy proposals: each rank's first maximum, then the first (lowest) rank among equal maxima
+        recv = self._packets(drafted)
+        proposals = torch.empty(drafted.shape[0], dtype=torch.int64, device=t.device)
+        t.ext.draft_verify(recv, self.ids, self.n, proposals, self.verify)
         local, taps = t.forward(self.verify, self.lay, prompt=False, logits="all", taps=True)
         head.append(taps, self.lay)
         self.local = local
-        return self._compact(local), proposals
+        return self._packets(local), proposals
 
     def run(self):
         """Execute the staged shape: (compact [world, rows, 3], proposals or None) on device."""

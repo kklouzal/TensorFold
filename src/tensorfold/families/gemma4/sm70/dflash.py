@@ -207,14 +207,21 @@ class DFlash:
             return out
         return torch.mm(x, self._w32(key, w).t())
 
-    def _reduce(self, part, name, prompt=False):
-        """Cross-rank sum of a row-parallel partial: decode rows all-gather (small-collective path) and sum."""
-        if prompt or part.shape[0] > DECODE_ROWS:
+    def _residual(self, part, name, x, w):
+        """x += the cross-rank sum of a row-parallel partial; -> norm(x, w) (or None without ``w``). Up to
+        DECODE_ROWS rows all-gather the partials (small-collective path) and the fused kernel sums them in rank
+        order; more rows all-reduce."""
+        rows = part.shape[0]
+        if rows > DECODE_ROWS:
             self.t.all_reduce(part)
-            return part
-        parts = self.t._buf(name, (self.t.world,) + tuple(part.shape))
-        self.t.comm.all_gather(part, parts)
-        return parts.sum(0)
+            parts, world, stride = part, 1, 0
+        else:
+            parts = self.t._buf(name, (self.t.world,) + tuple(part.shape))
+            self.t.comm.all_gather(part, parts)
+            world, stride = self.t.world, parts.stride(0)
+        out = None if w is None else torch.empty_like(x)
+        self.ext.residual_rms(parts, rows, world, stride, x, w, self.cfg.eps, out)
+        return out
 
     def _rms(self, x, w):
         out = torch.empty_like(x)
@@ -255,9 +262,9 @@ class DFlash:
         rows, n = lay.rows, lay.n
         x = torch.empty((rows, cfg.hidden), dtype=torch.float32, device=self.device)
         ext.embed(ids, rows, self.t.w.embed, cfg.hidden, 1.0, x)
+        h = self._rms(x, self.layers[0]["in_norm"])
         for i, layer in enumerate(self.layers):
             ring = self.rings[i]
-            h = self._rms(x, layer["in_norm"])
             qkv = self._linear(h, layer["qkv"], f"qkv{i}")
             q = torch.empty((rows, H, d), dtype=torch.float16, device=self.device)
             ext.qkv_prep(qkv, rows, H, d, 2, layer["q_norm"], layer["k_norm"], self.inv_freq, lay.row_pos,
@@ -267,11 +274,13 @@ class DFlash:
             self.t._attention(q, lay, H, d, self.k_tab[i], self.v_tab[i], None if ring is None else self.p_tab[i],
                               self.alloc if ring is None else self.ring, cfg.sliding_window if layer["sliding"] else 0,
                               att, noncausal=not layer["causal"], scale=d ** -0.5)
-            x = x + self._reduce(self._linear(att, layer["o"], f"o{i}"), "dflash_o")
-            h = self._rms(x, layer["post_norm"])
+            h = self._residual(self._linear(att, layer["o"], f"o{i}"), "dflash_o", x, layer["post_norm"])
             gu = self._linear(h, layer["gate_up"], f"gu{i}")
-            act = torch.nn.functional.silu(gu[:, :self.width]) * gu[:, self.width:]
-            x = x + self._reduce(self._linear(act.contiguous(), layer["down"], f"down{i}"), "dflash_down")
+            act = torch.empty((rows, self.width), dtype=torch.float32, device=self.device)
+            ext.silu_mul(gu, rows, self.width, act)
+            last = i + 1 == len(self.layers)
+            h = self._residual(self._linear(act, layer["down"], f"down{i}"), "dflash_down", x,
+                               None if last else self.layers[i + 1]["in_norm"])
         m = lay.count * (n - 1)
         h = self._rms(x.view(lay.count, n, -1)[:, 1:].reshape(m, -1), self.norm)
         out = torch.empty((m, self.t.shard), dtype=torch.float32, device=self.device)

@@ -873,7 +873,6 @@ class Gemma4SM70Engine:
         in the shape), or None on ranks that draw nothing (complete gathered rows are drawn on rank 0 alone)."""
         import torch
 
-        from tensorfold.cuda.tp_rows import compact_packet
         n = shape.n
         if shape.gather_all:
             sampler, rows = self.full_sampler, shape.full_rows
@@ -889,25 +888,30 @@ class Gemma4SM70Engine:
             index = sampler.upload([g * n + r for g, _, _ in drawn for r in range(n)])
             local = rows.index_select(0, index)
             checks = None if shape.gather_all else compact.index_select(1, index)
-        if checks is None:
-            checks = compact_packet(local, 0)[None]
-        top = checks[:, :, 0].max(0).values           # the rows' maxima (NaN propagates: those rows fail on rank 0)
+        if checks is None:              # complete rows (rank 0): their own packets
+            checks = torch.empty((1, m, 3), dtype=torch.float32, device=local.device)
+            self.target.ext.row_packet(local, m, local.shape[1], 0, checks[0])
         keyed = [words for _, kind, words in drawn if kind == DRAW_KEYED]
         split = len(keyed) * n
 
         # Each kind takes its own positions tensor: a slice at an odd row offset is an 8-byte-aligned pointer, which
         # Triton keys as another specialization than the warmed 16-byte-aligned one (a compile in a serving round).
+        # A run-ahead round's starts are on the device: consecutive segments read them as a view (no upload).
         def positions(kind):
             segments = [g for g, k, _ in drawn if k == kind]
             if isinstance(starts, list):
                 return sampler.upload([starts[g] + 1 + r for g in segments for r in range(n)])
-            at = starts.index_select(0, sampler.upload(segments))
-            return (at[:, None] + torch.arange(1, n + 1, device=at.device)).reshape(-1)
+            if segments == list(range(segments[0], segments[0] + len(segments))):
+                at = starts[segments[0]:segments[0] + len(segments)]
+            else:
+                at = starts.index_select(0, sampler.upload(segments))
+            return (at[:, None] + shape.offsets).reshape(-1)
 
         tokens = []
         if keyed:
+            top = checks[:, :split, 0].max(0).values    # the rows' maxima (NaN propagates: those rows fail on rank 0)
             words = [w for row in keyed for _ in range(n) for w in row]
-            tokens.append(sampler.sample(local[:split], top[:split], positions(DRAW_KEYED), sampler.words(words, split)))
+            tokens.append(sampler.sample(local[:split], top, positions(DRAW_KEYED), sampler.words(words, split)))
         if split < local.shape[0]:
             words = [w for _, kind, row in drawn if kind == DRAW_TOP_K for _ in range(n) for w in row]
             tokens.append(sampler.top_k(local[split:], positions(DRAW_TOP_K),
