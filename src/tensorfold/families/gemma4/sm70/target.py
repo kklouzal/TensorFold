@@ -545,18 +545,12 @@ class Target:
             dense_out, routed_out = red[:, 0], red[:, 1]
             width = self.w.dense_width
             # Decode rows from DENSE_FORK_MIN: the dense MLP (independent of routing until the FFN sum) runs on
-            # dense_stream, forked here and joined before the cross-rank sum, so the kernels, their inputs and the
+            # dense_stream, forked after the router and joined before the cross-rank sum, so the kernels, their inputs and the
             # sum are the inline path's. Ownership: dense_in was written on the forward's stream before the fork;
             # the branch alone writes dense_act (target-owned, allocated on the forward's stream) and red's dense
             # half, which the routed experts never touch (they write the other half); everything that reads or
             # rewrites them runs after the join, and the next fork waits for the forward's stream.
             fork = not prompt and rows >= DENSE_FORK_MIN
-            if fork:
-                main, side = torch.cuda.current_stream(), self.dense_stream
-                act = self._buf("dense_act", (rows, width))
-                side.wait_stream(main)
-                with torch.cuda.stream(side):
-                    self._dense(dense_in, rows, layer, act, dense_out)
             # routing (identical on every rank)
             if prompt:
                 torch.mm(router_in, layer.router.float().t(), out=logits_e)
@@ -566,6 +560,15 @@ class Target:
                 ext.router(router_in, rows, layer.router, c.experts, D, logits_e, self.router_counter, c.top_k,
                            n["expert_scale"], self.w.expert_first, self.w.expert_count, ids_sel, weights_sel,
                            local_sel)
+            if fork:
+                # Forked after the router: the router (critical path, latency-bound) runs alone; the dense kernels
+                # overlap the expert kernels instead. Concurrent with them the router took 16.6 us in production
+                # against 9.6 us alone (V100 nsys and microbench 2026-12-20).
+                main, side = torch.cuda.current_stream(), self.dense_stream
+                act = self._buf("dense_act", (rows, width))
+                side.wait_stream(main)
+                with torch.cuda.stream(side):
+                    self._dense(dense_in, rows, layer, act, dense_out)
             if prompt:
                 gu = self._matmul_prompt(dense_in, layer.gate_up)
                 act = (torch.nn.functional.gelu(gu[:, :width], approximate="tanh") * gu[:, width:]).half()
