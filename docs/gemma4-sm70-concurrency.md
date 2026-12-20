@@ -143,6 +143,20 @@ lane-parallel. Measured (same setup, image of 4ea9d632 against 5e93500d, A B B A
 rename x2.27/x2.32, story, code and math +0.9-1.5%, the strict tool case 1.001/1.004 and over six seeds 1.002/1.000),
 C2 +1.4%/+1.2%, greedy matrix C1 and C8 at 4K/16K no established change, all replies identical; KV 20.37 -> 20.35 GiB
 per rank, startup unchanged (46-48 s).
+Native top-k draw (2026-12-20, 8x V100 TP8 at 200 W, `--parallel 32`, prod flags, sampled defaults, 512 tokens,
+A B B A): the per-rank `torch.topk` and the Triton keep/draw programs (about 113 + 95 us a round) became the native
+select and merge (25 + 24 us); between graph replays 286 -> 139 us at C1. Image of fcb77a5e against 36a9fa4e: C1
+(8 cases x 2 seeds) geomean +2.2%/+1.7% (every case at least 1.002), the strict tool case over six seeds
++1.9%/+1.4%, C2 +1.3-1.7%, all replies identical. Round glue (image of dcc9f1e0, on it, against fcb77a5e, same
+setup plus the greedy matrix C1/C8 at 4K/16K): the DFlash drafter's rank sum, residual and RMS norm in one kernel
+(`residual_rms`) and its SiLU product in one (`silu_mul`); the target's and drafter's per-shard maxima in one kernel
+each (`row_packet`) and the drafter's verify ids in one (`draft_verify`); `qkv_prep` stores K and V in separate
+blocks; linear-cache attention stops at the first chunk past every query; draw policies upload once per distinct
+words and run-ahead positions read the device starts. C1 geomean +3.3%/+3.6% (every case +1.7% or more), the
+strict tool case +4.0%/+4.0%, C2 +3.1-3.5%, greedy matrix decode median +3.0% (1.020-1.041) and tail +2.8%
+(1.025-1.031; C8 16K tail a gain, no cell regressed), prefill 0.992 (0.975-1.010, no established change), greedy
+trajectories identical (draft acceptance moves only within noise: the drafter's arithmetic changed, the target's
+did not), all sampled replies identical; KV 20.35 -> 20.38 GiB per rank, startup unchanged (47-49 s).
 G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of fd854fca, the table against 3 rows at every width, 10-cell
 greedy matrix, 2+2 sessions A B B A): aggregate decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7%
 (1.016-1.038), prefill 0.998 (0.986-1.011); C32 16K decode +6.5%, median +8.2%; C1 unchanged; no cell regressed;
@@ -161,9 +175,11 @@ per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for
 (requests whose grammar is active, penalty and scored requests, `top_k` above 128). Other sampled requests draw on the device after the round
 (`Gemma4SM70Engine._draw`, `tensorfold.cuda.device_sampling`): every rank keeps its shard and takes the same
 all-gathers; top-k off uses the keyed nucleus draw (exact fixed-point masses, a radix-selected top-p boundary), and
-`top_k` 1-128 merges the ranks' top-k score keys into the exact global top k, then one program per row repeats the
+`top_k` 1-128 merges the ranks' top-k score keys into the exact global top k, then one block per row repeats the
 host's `choose_rows` arithmetic in its order (NumPy's pairwise sum, a sequential cumulative sum, min-p, the keyed
-Gumbel argmax). The OP_BATCH frame carries each such stream's policy words; rank 0 reads the tokens and the rows'
+Gumbel argmax). The top-k draw is native SM70 CUDA (`cuda/sm70/topk_draw.cu`, since 2026-12-20): each rank takes its
+shard's top K (K = min(the batch's widest k, shard)) by a segmented register radix select over 8,192-score segments
+and a second select over the segments' keys, and `merge_draw` replays `choose_rows` over the all-gathered sets. The OP_BATCH frame carries each such stream's policy words; rank 0 reads the tokens and the rows'
 NaN/+inf checks after the round's done event. Plain serial batches draw on rank 0 over the rows they gathered. Draws
 equal the host sampler's except for a last-bit difference of the device's FP64 log/exp at a near tie.
 
