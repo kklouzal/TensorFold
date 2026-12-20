@@ -154,7 +154,7 @@ def test_gemma4_kernels():
             po = torch.empty(splits, rpad, D, device=dev); pm = torch.empty(splits, rpad, device=dev); pl = torch.empty_like(pm)
             out = torch.empty(R, D, device=dev)
             ext.attn(q.view(R, D).to(dev), H, D, tab(kd), tab(vd), tab(pd) if ring else None, seg, tiles, R <= 16, S,
-                     window, 0, 1.0, chunks, splits, po, pm, pl, out, 0)
+                     window, 0, 1.0, chunks, splits, po, pm, pl, out, 0, None)
             ref = attn_ref(q.view(R, D), k, v, qpos, kpos, window)
             check(f"attn D{D} rows{rows} len{length} win{window} splits{splits}", out, ref, 3e-3)
     # qkv_prep: compare with torch reference
@@ -565,14 +565,14 @@ def test_gemma4_attention_segments_equal_single_stream_calls(D, n, ring):
     pl = torch.empty_like(pm)
     out = torch.empty(len(lengths) * n * H, D, device=dev)
     ext.attn(q.view(-1, D), H, D, tab(*ks), tab(*vs), tab(*ps) if ring else None, seg, tiles, small, S, window,
-             0, 1.0, chunks, splits, po, pm, pl, out, 0)
+             0, 1.0, chunks, splits, po, pm, pl, out, 0, None)
     for g, L in enumerate(lengths):
         one, t1 = segs([(0, L, n)], H)
         po1 = torch.empty(splits, t1 * 16, D, device=dev); pm1 = torch.empty(splits, t1 * 16, device=dev)
         pl1 = torch.empty_like(pm1)
         ref = torch.empty(n * H, D, device=dev)
         ext.attn(q[g * n:(g + 1) * n].reshape(-1, D).contiguous(), H, D, tab(ks[g]), tab(vs[g]),
-                 tab(ps[g]) if ring else None, one, t1, small, S, window, 0, 1.0, chunks, splits, po1, pm1, pl1, ref, 0)
+                 tab(ps[g]) if ring else None, one, t1, small, S, window, 0, 1.0, chunks, splits, po1, pm1, pl1, ref, 0, None)
         assert torch.equal(out[g * n * H:(g + 1) * n * H].view(torch.int32), ref.view(torch.int32))
 
 

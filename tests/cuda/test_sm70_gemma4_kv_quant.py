@@ -138,7 +138,7 @@ def test_attention_matches_fp64_over_decoded_operands(fmt, rows, length):
         pm = torch.empty(splits, tiles * 16, device=dev); pl = torch.empty_like(pm)
         out = torch.empty(R, D, device=dev)
         ext.attn(q16.view(R, D), H, D, _tab(kr), _tab(vr), None, seg, tiles, small, S, 0, 0, 1.0, chunks, splits,
-                 po, pm, pl, out, fmt)
+                 po, pm, pl, out, fmt, None)
         err = ((out.double() - ref.view(R, D).double()).abs().max() / ref.double().abs().max()).item()
         assert err < 3e-3, f"splits {splits}: relative error {err:.3g}"
 
@@ -163,14 +163,14 @@ def test_attention_segments_equal_single_stream_calls(fmt, n):
     pl = torch.empty_like(pm)
     out = torch.empty(len(lengths) * n * H, D, device=dev)
     ext.attn(q.view(-1, D), H, D, _tab(*(k for k, _ in caches)), _tab(*(v for _, v in caches)), None, seg, tiles,
-             small, S, 0, 0, 1.0, chunks, splits, po, pm, pl, out, fmt)
+             small, S, 0, 0, 1.0, chunks, splits, po, pm, pl, out, fmt, None)
     for g, L in enumerate(lengths):
         one, t1 = _segs([(0, L, n)], H)
         po1 = torch.empty(splits, t1 * 16, D, device=dev); pm1 = torch.empty(splits, t1 * 16, device=dev)
         pl1 = torch.empty_like(pm1)
         ref = torch.empty(n * H, D, device=dev)
         ext.attn(q[g * n:(g + 1) * n].reshape(-1, D).contiguous(), H, D, _tab(caches[g][0]), _tab(caches[g][1]),
-                 None, one, t1, small, S, 0, 0, 1.0, chunks, splits, po1, pm1, pl1, ref, fmt)
+                 None, one, t1, small, S, 0, 0, 1.0, chunks, splits, po1, pm1, pl1, ref, fmt, None)
         assert torch.equal(out[g * n * H:(g + 1) * n * H].view(torch.int32), ref.view(torch.int32))
 
 
