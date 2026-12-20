@@ -13,8 +13,9 @@
 // over the segments' keys. A global top-k key (k <= K) is in its segment's and its rank's top K, so the
 // all-gathered rank sets hold every row's global top k (in rank order, so positions ascend with ids again).
 //
-// merge_draw (every rank, the same all-gathered sets): one block per row sorts the world * K keys (bitonic,
-// descending), keeps the first KMAX as the candidates, and repeats exact_sampling.choose_rows term by term on its k:
+// merge_draw (every rank, the same all-gathered sets): one block per row places the world * K keys by counting the
+// keys above each (descending), keeps the first KMAX as the candidates, and repeats exact_sampling.choose_rows term
+// by term on its k:
 // FP64 scaled = (score - first) / temperature (temperature floored at 1e-6 by the policy words), the top_p prefix
 // count(cumsum(w / total) < top_p) + 1 with w = exp(scaled) and total NumPy's float64 add.reduce of k <= 128 terms
 // (below eight terms one sequential sum, else eight strided accumulators combined as
@@ -187,44 +188,47 @@ __global__ void __launch_bounds__(512) merge_draw(const int64_t* __restrict__ po
                                                   const int64_t* __restrict__ policy,
                                                   const int64_t* __restrict__ positions, int64_t* __restrict__ tokens,
                                                   int64_t* __restrict__ candidates, int64_t* __restrict__ keep) {
-    __shared__ int64_t keys[N];
-    __shared__ double weight[KMAX], scaled[KMAX], score[KMAX];
+    __shared__ int64_t keys[N], top[KMAX];
+    __shared__ double weight[KMAX], scaled[KMAX], share[KMAX], score[KMAX];
     __shared__ int best[KMAX];
     __shared__ int s_kept;
+    __shared__ double s_total;
     const int row = blockIdx.x, t = threadIdx.x;
     for (int i = t; i < N; i += blockDim.x) {
         const int part = i / K;
         keys[i] = part < parts ? pooled[((int64_t)part * rows + row) * K + i % K] : INT64_MIN;
     }
     __syncthreads();
-    for (int size = 2; size <= N; size <<= 1) {
-        for (int stride = size >> 1; stride > 0; stride >>= 1) {
-            for (int i = t; i < N / 2; i += blockDim.x) {
-                const int lo = 2 * i - (i & (stride - 1)), hi = lo + stride;
-                const bool desc = (lo & size) == 0;
-                const int64_t a = keys[lo], b = keys[hi];
-                if ((a < b) == desc) { keys[lo] = b; keys[hi] = a; }
-            }
-            __syncthreads();
+    // The first KMAX keys, descending: a key's place is the number of keys above it (keys are distinct: score and
+    // id; INT64_MIN pads order by index), so the places are a permutation and top[] fills completely. One pass of
+    // broadcast shared reads instead of the log^2 N barrier stages of a sort.
+    for (int i = t; i < N; i += blockDim.x) {
+        const int64_t a = keys[i];
+        int place = 0;
+#pragma unroll 8
+        for (int j = 0; j < N; ++j) {
+            const int64_t b = keys[j];
+            place += b > a || (b == a && j < i);
         }
+        if (place < KMAX) top[place] = a;
     }
+    __syncthreads();
     const int64_t* p = policy + (int64_t)row * 5;
     const int k = (int)p[4];
     const double temperature = __longlong_as_double(p[1]), top_p = __longlong_as_double(p[2]),
                  min_log = __longlong_as_double(p[3]);
-    const double first = value(keys[0]);
+    const double first = value(top[0]);
     if (t < KMAX) {
-        candidates[(int64_t)row * KMAX + t] = keys[t];
-        const double s = __ddiv_rn(__dsub_rn(value(keys[t]), first), temperature);
+        candidates[(int64_t)row * KMAX + t] = top[t];
+        const double s = __ddiv_rn(__dsub_rn(value(top[t]), first), temperature);
         scaled[t] = s;
         weight[t] = t < k ? exp(s) : 0.0;
     }
     __syncthreads();
-    if (t == 0) {
-        const double floor = __dadd_rn(__ddiv_rn(__dsub_rn(first, first), temperature), min_log);
-        int kept = 0;
-        for (int i = 0; i < k; ++i) kept += scaled[i] >= floor;
-        if (top_p > 0.0 && top_p < 1.0) {
+    const double floor = __dadd_rn(__ddiv_rn(__dsub_rn(first, first), temperature), min_log);
+    const int kept = __syncthreads_count(t < k && scaled[t] >= floor);     // k <= KMAX
+    if (top_p > 0.0 && top_p < 1.0) {               // uniform across the block (one row's policy)
+        if (t == 0) {
             double total;
             if (k < 8) {
                 total = weight[0];
@@ -242,21 +246,28 @@ __global__ void __launch_bounds__(512) merge_draw(const int64_t* __restrict__ po
                                   __dadd_rn(__dadd_rn(r[4], r[5]), __dadd_rn(r[6], r[7])));
                 for (int i = whole; i < k; ++i) total = __dadd_rn(total, weight[i]);
             }
+            s_total = total;
+        }
+        __syncthreads();
+        if (t < k) share[t] = __ddiv_rn(weight[t], s_total);    // the host's probabilities, divided in parallel
+        __syncthreads();
+        if (t == 0) {                               // its cumulative sum stays serial (the host's rounding order)
             double reach = 0.0;
             int below = 0;
             for (int i = 0; i < k; ++i) {
-                reach = __dadd_rn(reach, __ddiv_rn(weight[i], total));
+                reach = __dadd_rn(reach, share[i]);
                 below += reach < top_p;
             }
-            kept = min(kept, below + 1);
+            s_kept = min(kept, below + 1);
         }
+    } else if (t == 0) {
         s_kept = kept;
-        keep[row] = kept;
     }
     __syncthreads();
+    if (t == 0) keep[row] = s_kept;
     if (t < KMAX) {                         // the keyed Gumbel score of each kept candidate
         if (t < s_kept) {
-            const uint64_t id = 4294967295ull - ((uint64_t)keys[t] & 4294967295ull);
+            const uint64_t id = 4294967295ull - ((uint64_t)top[t] & 4294967295ull);
             score[t] = __dsub_rn(scaled[t], log(-log(uniform(p[0], positions[row], id))));
         } else {
             score[t] = -INFINITY;
@@ -271,7 +282,7 @@ __global__ void __launch_bounds__(512) merge_draw(const int64_t* __restrict__ po
         }
         __syncthreads();
     }
-    if (t == 0) tokens[row] = 4294967295LL - (keys[best[0]] & 4294967295LL);
+    if (t == 0) tokens[row] = 4294967295LL - (top[best[0]] & 4294967295LL);
 }
 
 }  // namespace tkd

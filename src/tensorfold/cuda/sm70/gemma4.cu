@@ -23,7 +23,7 @@ namespace g4 {
 
 using namespace nvcuda;
 
-constexpr int WARPS = 8;  // 256-thread blocks for the GEMV family
+constexpr int WARPS = 8;  // 256-thread blocks for the GEMV family (i8_rows: I8_WARPS)
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -311,8 +311,11 @@ __global__ void __launch_bounds__(256) bf16_rows(const float* __restrict__ x, in
 
 // ---------------------------------------------------------------------------------------------- INT8 GEMV
 // out[m, n] = scale[n] * dot(x[m], q[n]) with symmetric per-row INT8 q (private W8A16 proposal copies). K % 16 == 0.
+// 128-thread blocks: faster than 256 over the drafter shapes in sum (one shape, N704 M3, 0.4 us slower), bitwise equal.
+constexpr int I8_WARPS = 4;
+
 template <int MAXM, int R, bool EXACT_FIVE>
-__global__ void __launch_bounds__(256) i8_rows(const float* __restrict__ x, int64_t ldx, int M,
+__global__ void __launch_bounds__(32 * I8_WARPS) i8_rows(const float* __restrict__ x, int64_t ldx, int M,
         const int8_t* __restrict__ w, const float* __restrict__ scale, int N, int K, float* __restrict__ out,
         int64_t ldo, float softcap) {
     static_assert(!EXACT_FIVE || MAXM == 5, "exact-five requires its five-row tile");
@@ -320,7 +323,7 @@ __global__ void __launch_bounds__(256) i8_rows(const float* __restrict__ x, int6
     x += m0 * ldx;
     out += m0 * ldo;
     M -= m0;
-    const int n0 = (blockIdx.x * WARPS + (threadIdx.x >> 5)) * R, lane = threadIdx.x & 31;
+    const int n0 = (blockIdx.x * I8_WARPS + (threadIdx.x >> 5)) * R, lane = threadIdx.x & 31;
     if (n0 >= N) return;
     const uint4* rows[R];
 #pragma unroll
@@ -337,7 +340,12 @@ __global__ void __launch_bounds__(256) i8_rows(const float* __restrict__ x, int6
             const uint4 v = __ldg(rows[r] + c);
             const uint32_t words[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
-            for (int q = 0; q < 16; ++q) f[r][q] = (float)(int8_t)(words[q >> 2] >> (8 * (q & 3)));
+            for (int q = 0; q < 16; ++q) {
+                // (float)(int8_t)byte without the quarter-rate integer conversion: the byte biased by 128 becomes
+                // the low mantissa byte of 2^23, and 2^23 + 128 is subtracted (exact: the same value)
+                const uint32_t biased = words[q >> 2] ^ 0x80808080u;
+                f[r][q] = __int_as_float(__byte_perm(biased, 0x4B000000u, 0x7540u | (q & 3))) - 8388736.0f;
+            }
         }
 #pragma unroll
         for (int m = 0; m < MAXM; ++m) {
@@ -728,11 +736,27 @@ __global__ void __launch_bounds__(1024) row_packet(const float* __restrict__ x, 
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     float best = -INFINITY;
     int at = 0x7fffffff, bad = 0;
-    for (int i = t; i < n; i += blockDim.x) {
-        const float v = __ldg(r + i);
+    // packet_better is a strict total order on (value, column), so the visit order is free: each thread issues
+    // its next 8 float4 loads before comparing (an aligned row; any tail and an unaligned row go one by one).
+    const auto take = [&](float v, int i) {
         bad |= isnan(v) || v == INFINITY;
         if (packet_better(v, i, best, at)) { best = v; at = i; }
+    };
+    const int n4 = (reinterpret_cast<uintptr_t>(r) & 15u) == 0 ? n >> 2 : 0;
+    const float4* r4 = reinterpret_cast<const float4*>(r);
+    constexpr int U = 8;
+    for (int base = t; base < n4; base += U * 1024) {
+        float4 v[U];
+#pragma unroll
+        for (int u = 0; u < U; ++u)
+            if (base + u * 1024 < n4) v[u] = __ldg(r4 + base + u * 1024);
+#pragma unroll
+        for (int u = 0; u < U; ++u) {
+            const int j = base + u * 1024;
+            if (j < n4) { take(v[u].x, 4 * j); take(v[u].y, 4 * j + 1); take(v[u].z, 4 * j + 2); take(v[u].w, 4 * j + 3); }
+        }
     }
+    for (int i = 4 * n4 + t; i < n; i += 1024) take(__ldg(r + i), i);
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
         const float v = __shfl_xor_sync(0xffffffffu, best, o);
@@ -1189,46 +1213,60 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
     }
 }
 
-// out[row, :] = sum_s e^(m_s - M) o_s / sum_s e^(m_s - M) l_s, splits with l_s == 0 skipped. One block per
-// padded row r (pad rows exit); out row = (segment row0) * H + segment-local attention row.
-// FMT: the folded row is in the codec's rotated basis; every 128-value group is rotated back before the store
-// (blockDim 128, D a multiple of 128: every thread takes part in every group's rotation).
+// out[row, :] = sum_s e^(m_s - M) o_s / sum_s e^(m_s - M) l_s, splits with l_s == 0 (or a zero weight) skipped.
+// Block (padded row r, 128-value group): pad rows exit; out row = (segment row0) * H + segment-local attention row.
+// The live splits are compacted first (split order kept), so the folds visit only them: a decode row's linear cache
+// leaves most of its splits empty. The folds are the serial split-order FMAs over the non-zero weights.
+// FMT: the folded row is in the codec's rotated basis; the block's 128-value group is rotated back before the store
+// (blockDim 128, D a multiple of 128: every thread takes part in the rotation).
 template <typename OT, int FMT = 0>
-__global__ void attn_merge(const float* __restrict__ po, const float* __restrict__ pm, const float* __restrict__ pl,
-                           int splits, int Rpad, int D, int H, Segs sg, OT* __restrict__ out) {
-    extern __shared__ float wts[];          // [splits] fold weights (0: an empty split)
+__global__ void __launch_bounds__(128) attn_merge(const float* __restrict__ po, const float* __restrict__ pm,
+        const float* __restrict__ pl, int splits, int Rpad, int D, int H, Segs sg, OT* __restrict__ out) {
+    extern __shared__ float wts[];          // [splits] weights of the live splits, then [splits] their split ids
+    int* ids = reinterpret_cast<int*>(wts + splits);
     __shared__ float red[4];
+    __shared__ int counts[4], live;
     __shared__ float rot[FMT ? 128 : 1];
-    const int r = blockIdx.x, t = threadIdx.x;
+    const int r = blockIdx.x, t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int seg = sg.tile_seg[r >> 4], local = sg.tile_r0[r >> 4] + (r & 15);
     if (local >= sg.rows[seg] * H) return;
-    out += ((int64_t)sg.row0[seg] * H + local) * D;
     float M = -INFINITY;
     for (int s = t; s < splits; s += blockDim.x)
         if (pl[(int64_t)s * Rpad + r] > 0.f) M = fmaxf(M, pm[(int64_t)s * Rpad + r]);
     M = fmaxf(M, __shfl_xor_sync(0xffffffffu, M, 16)); M = fmaxf(M, __shfl_xor_sync(0xffffffffu, M, 8));
     M = fmaxf(M, __shfl_xor_sync(0xffffffffu, M, 4)); M = fmaxf(M, __shfl_xor_sync(0xffffffffu, M, 2));
     M = fmaxf(M, __shfl_xor_sync(0xffffffffu, M, 1));
-    if ((t & 31) == 0) red[t >> 5] = M;
+    if (lane == 0) red[warp] = M;
+    if (t == 0) live = 0;
     __syncthreads();
     M = fmaxf(fmaxf(red[0], red[1]), fmaxf(red[2], red[3]));
-    for (int s = t; s < splits; s += blockDim.x) {
-        const float l = pl[(int64_t)s * Rpad + r];
-        wts[s] = l > 0.f ? expf(pm[(int64_t)s * Rpad + r] - M) : 0.f;
+    for (int s0 = 0; s0 < splits; s0 += 128) {
+        const int s = s0 + t;
+        const float w = s < splits && pl[(int64_t)s * Rpad + r] > 0.f ? expf(pm[(int64_t)s * Rpad + r] - M) : 0.f;
+        const unsigned on = __ballot_sync(0xffffffffu, w != 0.f);
+        if (lane == 0) counts[warp] = __popc(on);
+        __syncthreads();
+        int at = live + __popc(on & ((1u << lane) - 1u));
+        for (int v = 0; v < warp; ++v) at += counts[v];
+        if (w != 0.f) {
+            wts[at] = w;
+            ids[at] = s;
+        }
+        __syncthreads();
+        if (t == 0) live += counts[0] + counts[1] + counts[2] + counts[3];
+        __syncthreads();
     }
-    __syncthreads();
-    float L = 0.f;                         // split order, every thread the same
-    for (int s = 0; s < splits; ++s)
-        if (wts[s] != 0.f) L = fmaf(wts[s], pl[(int64_t)s * Rpad + r], L);
+    const int n = live;
+    float L = 0.f;                          // split order, every thread the same
+    for (int i = 0; i < n; ++i) L = fmaf(wts[i], pl[(int64_t)ids[i] * Rpad + r], L);
     const float inv = 1.f / L;
-    for (int d = t; d < D; d += blockDim.x) {
-        float acc = 0.f;
-        for (int s = 0; s < splits; ++s)
-            if (wts[s] != 0.f) acc = fmaf(wts[s], po[((int64_t)s * Rpad + r) * D + d], acc);
-        float value = acc * inv;
-        if constexpr (FMT != 0) value = tf_rq4::rotate_component<FMT, true>(value, t, rot);
-        out[d] = cast_out<OT>(value);
-    }
+    const int d = blockIdx.y * 128 + t;
+    float acc = 0.f;
+#pragma unroll 4
+    for (int i = 0; i < n; ++i) acc = fmaf(wts[i], po[((int64_t)ids[i] * Rpad + r) * D + d], acc);
+    float value = acc * inv;
+    if constexpr (FMT != 0) value = tf_rq4::rotate_component<FMT, true>(value, t, rot);
+    out[((int64_t)sg.row0[seg] * H + local) * D + d] = cast_out<OT>(value);
 }
 
 // The owner constructs a unique pair->padded-row map with -1 for absent local experts.
@@ -1439,10 +1477,11 @@ void i8_launch(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale,
                int64_t ldo, double softcap) {
     if (M <= 0) return;
     const int T = i8_tile(M, N, K, R);
-    const dim3 grid((N + g4::WARPS * R - 1) / (g4::WARPS * R), (M + T - 1) / T);
+    constexpr int BN = g4::I8_WARPS * R;
+    const dim3 grid((N + BN - 1) / BN, (M + T - 1) / T);
     const int64_t ldx = x.stride(0);
-#define G4_I8(MM, EXACT) g4::i8_rows<MM, R, EXACT><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, cptr<int8_t>(w), \
-        cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
+#define G4_I8(MM, EXACT) g4::i8_rows<MM, R, EXACT><<<grid, 32 * g4::I8_WARPS, 0, stream()>>>(cptr<float>(x), ldx, \
+        (int)M, cptr<int8_t>(w), cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
     switch (T) {
         case 1: G4_I8(1, false); break;
         case 3: G4_I8(3, false); break;
@@ -1633,9 +1672,10 @@ void attn_cuda(const Tensor& q, int64_t H, int64_t D, const Tensor& ktab, const 
     else TORCH_CHECK(false, "attention head width must be 128, 256 or 512");
 #undef G4_ATTQ
 #undef G4_ATT
-    const size_t bytes = splits * sizeof(float);
+    // D is 128, 256 or 512 past the dispatch above: the merge's D / 128 groups are whole.
+    const size_t bytes = splits * (sizeof(float) + sizeof(int));
     const int Rpad = (int)(tiles * 16);
-#define G4_MERGE(T, F) g4::attn_merge<T, F><<<Rpad, 128, bytes, stream()>>>(cptr<float>(po), cptr<float>(pm), \
+#define G4_MERGE(T, F) g4::attn_merge<T, F><<<dim3(Rpad, D / 128), 128, bytes, stream()>>>(cptr<float>(po), cptr<float>(pm), \
         cptr<float>(pl), (int)splits, Rpad, (int)D, (int)H, sg, ptr<T>(out))
 #define G4_MERGEF(F) do { if (out.scalar_type() == at::kHalf) G4_MERGE(half, F); else G4_MERGE(float, F); } while (0)
     if (fmt == 8) G4_MERGEF(8); else if (fmt == 11) G4_MERGEF(11); else G4_MERGEF(0);

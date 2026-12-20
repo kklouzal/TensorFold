@@ -583,7 +583,7 @@ def test_gemma4_row_packets_equal_compact_packet():
     from tensorfold.cuda.tp_rows import compact_packet
     ext = extension()
     g = torch.Generator().manual_seed(11)
-    for n in (32768, 262144, 300):
+    for n in (32768, 262144, 300, 301, 4099):         # 301, 4099: rows that start unaligned
         x = (torch.randn((9, n), generator=g) * 3).half().float()     # FP16-rounded: many equal maxima
         x[1, 7] = float("nan"); x[1, 3] = float("nan")
         x[2, n // 2] = float("inf")
