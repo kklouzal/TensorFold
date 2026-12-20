@@ -479,8 +479,10 @@ class DeviceSampler:
         words = policy.rows
         if words.shape != (rows, 5) or not words.is_contiguous() or words.dtype != torch.int64:
             raise ValueError("device top-k sampling needs one contiguous int64 policy row per sampled row")
-        native = extension()
         dev = local.device
+        if positions.shape != (rows,) or positions.dtype != torch.int64 or positions.device != dev:
+            raise ValueError("device top-k sampling needs one int64 position per sampled row on the rows' device")
+        native = extension()
         mine = torch.empty((rows, min(policy.width, width)), dtype=torch.int64, device=dev)
         native.rank_top(local, self.rank * width, mine)
         tokens = torch.empty(rows, dtype=torch.int64, device=dev)

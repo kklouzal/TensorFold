@@ -148,9 +148,9 @@ def chi_square_p(observed, expected):
 
 
 def test_draw_frequencies_match_the_host_distribution():
-    policy = Sampling(32, temperature=1.0, top_k=0, top_p=0.9)
     """Draws over 2,000 positions of one row (4 shards): device and host frequencies against the host's exact
     filtered probabilities (chi-square, cells with expected count >= 5 pooled)."""
+    policy = Sampling(32, temperature=1.0, top_k=0, top_p=0.9)
     vocab, draws = 4 * 16, 2000
     g = torch.Generator().manual_seed(8)
     row = (torch.randn(vocab, generator=g) * 1.2).float()

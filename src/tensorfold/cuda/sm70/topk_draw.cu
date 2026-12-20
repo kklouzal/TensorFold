@@ -24,6 +24,7 @@
 // (the Triton kernels' too), so a draw equals the host's except for a last-ulp difference at a near tie.
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAException.h>
 #include <cstdint>
 
 namespace tkd {
@@ -285,21 +286,25 @@ void rank_top_cuda(const Tensor& local, int64_t first_id, Tensor& out) {
     if (rows == 0) return;
     const int segments = (V + SEGMENT - 1) / SEGMENT, n = (V + segments - 1) / segments;
     const int keys = segments * K;
-    TORCH_CHECK(K >= 1 && K <= KMAX && keys <= 8 * THREADS, "rank_top: 1 <= K <= 128 and at most 64 segments a row");
+    TORCH_CHECK(K >= 1 && K <= KMAX && keys <= 8 * THREADS,
+                "rank_top: 1 <= K <= 128 and at most 8192 segment keys a row (segments * K)");
     auto stream = at::cuda::getCurrentCUDAStream();
     if (segments == 1) {
         rank_top<8, false><<<dim3(rows, 1), THREADS, 0, stream>>>(local.data_ptr<float>(), V, V, n, (int)first_id, K,
                                                                    out.data_ptr<int64_t>());
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
         return;
     }
     Tensor tops = at::empty({rows, segments, K}, out.options());
     rank_top<8, false><<<dim3(rows, segments), THREADS, 0, stream>>>(local.data_ptr<float>(), V, V, n,
                                                                       (int)first_id, K, tops.data_ptr<int64_t>());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
 #define TKD_KEYS(I) rank_top<I, true><<<dim3(rows, 1), THREADS, 0, stream>>>(tops.data_ptr<int64_t>(), keys, keys, \
         keys, 0, K, out.data_ptr<int64_t>())
     if (keys <= THREADS) TKD_KEYS(1); else if (keys <= 2 * THREADS) TKD_KEYS(2);
     else if (keys <= 4 * THREADS) TKD_KEYS(4); else TKD_KEYS(8);
 #undef TKD_KEYS
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 // pooled int64 [parts, rows, K] (the ranks' rank_top sets, rank order), policy int64 [rows, 5] (seed, temperature,
@@ -319,4 +324,7 @@ void merge_draw_cuda(const Tensor& pooled, const Tensor& policy, const Tensor& p
     if (n <= 128) TKD_MERGE(128); else if (n <= 256) TKD_MERGE(256); else if (n <= 512) TKD_MERGE(512);
     else if (n <= 1024) TKD_MERGE(1024); else TKD_MERGE(2048);
 #undef TKD_MERGE
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
+
+int64_t topk_draw_kmax() { return tkd::KMAX; }
