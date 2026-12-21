@@ -33,6 +33,7 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
 
     target = Target.__new__(Target)
     target.g = SimpleNamespace(hc=4)
+    target.hc_pre0 = torch.eye(1, 4)
     target.slots = 3
     target.hash_state = Hash()
     target.rotor_cache = object()
