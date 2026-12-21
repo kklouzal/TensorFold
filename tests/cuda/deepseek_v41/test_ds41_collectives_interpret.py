@@ -116,7 +116,7 @@ def test_sum_half_leaves_only_the_nccl_paths_rounding_to_the_consumer(monkeypatc
 
 
 def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
-    """sum_half_pair: on the hier path one all_reduce_rows_hier call with the FP16 addend (no add_halves pass);
+    """sum_half_pair: on the hier / hbulk paths one all-reduce call with the FP16 addend (no add_halves pass);
     elsewhere sum_half(add_halves(a, b)), the former two-step value."""
     generator = torch.Generator().manual_seed(9)
     a, b = (torch.randn(6, 5120, generator=generator).half() for _ in range(2))
@@ -130,11 +130,16 @@ def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
             recv.copy_((send.float() + addend.float()).half())
             return True
 
+        all_reduce_rows_hier_bulk = all_reduce_rows_hier
+
     c = C.Collectives(_HierWorld())
     assert c.path(a.numel(), 5120) == "hier"
     out = c.sum_half_pair(a, b)
     assert len(calls) == 1 and calls[0][0] is a and calls[0][1] is b
     assert torch.equal(out, (a.float() + b.float()).half())
+    wide = [torch.randn(48, 5120, generator=generator).half() for _ in range(2)]
+    assert c.path(wide[0].numel(), 5120) == "hbulk"
+    assert torch.equal(c.sum_half_pair(*wide), (wide[0].float() + wide[1].float()).half()) and len(calls) == 2
     c = C.Collectives(_Nccl())
     monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
     assert c.path(a.numel(), 5120) == "nccl"

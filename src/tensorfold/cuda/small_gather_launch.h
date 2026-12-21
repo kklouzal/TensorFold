@@ -67,6 +67,7 @@ struct HierParams {
 constexpr int kMaxHierUnits = 256;
 struct HierBulkParams {
   const float* send;
+  const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials
   __half* recv;                    // FP16 [rows, dims]
   unsigned char* box[kMaxWorld];   // hierarchical bulk mailbox of this rank, its half-members and its partner
   uint32_t* state;

@@ -175,17 +175,19 @@ class Collectives:
 
     def sum_half_pair(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         """``sum_half(add_halves(a, b))`` for two contiguous FP16 [rows, dims] partials (the routed and shared expert
-        outputs): on the hier path the all-reduce reads both and adds them as add_halves does (one launch fewer, the
-        same bits)."""
+        outputs): on the hier and hbulk paths the all-reduce reads both and adds them as add_halves does (one launch
+        fewer, the same bits)."""
         from .kernels.band import add_halves
 
         if a.shape != b.shape or a.ndim != 2:
             raise ValueError("sum_half_pair takes two partials of one [rows, dims] shape")
         rows, dims = a.shape
-        if self.path(a.numel(), dims) == "hier":
+        path = self.path(a.numel(), dims)
+        if path in ("hier", "hbulk"):
             recv = torch.empty(rows, dims, dtype=torch.float16, device=a.device)
-            if not self.world.all_reduce_rows_hier(a, recv, b):
-                raise RuntimeError(f"the hierarchical row all-reduce refused [{rows}, {dims}] after admitting it")
+            reduce = self.world.all_reduce_rows_hier if path == "hier" else self.world.all_reduce_rows_hier_bulk
+            if not reduce(a, recv, b):
+                raise RuntimeError(f"the {path} row all-reduce refused [{rows}, {dims}] after admitting it")
             return recv
         return self.sum_half(add_halves(a, b))
 
