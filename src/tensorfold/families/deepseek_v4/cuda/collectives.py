@@ -7,7 +7,8 @@ control exchanges) takes it instead of NCCL (exact copies either way). ``Collect
 (attention output, MoE output, indexer scores) and ``exact_sum_half`` (embedding rows) select by the partial's
 element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledger candidate K3, us per call):
 
-- ``n <= Collectives.hier_max`` (ETP4: ``HIER_MAX`` = 34 x 5120, the FP16 mailbox limit at 5120 columns) on a cohort whose halves are fully NVLink-connected and paired (the V100 hybrid cube
+- ``n <= Collectives.hier_max`` (ETP4: ``HIER_MAX`` = 34 x 5120, the FP16 mailbox limit at 5120 columns) on a cohort
+  whose halves are fully NVLink-connected and paired (the V100 hybrid cube
   mesh; ``small_gather.hierarchical``): the hierarchical row all-reduce (``NCCL.all_reduce_rows_hier``: three NVLink
   hops), which replaces the gather and LL paths there (in-graph, 200 W, us per call, hier vs gather / LL / NCCL:
   1 x 5120 6.8 vs 9.5 / 11.3 / 26.2; 6 x 5120 10.8 vs LL 17.2; 16 x 5120 22.5 vs LL 39.6 / NCCL 26.1;
@@ -16,7 +17,15 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
   C16 ordinary -4.8..-4.9%, and C8 (32-row verify frames) -0.8..-1.0% with the 34-row limit (-0.2% at 24 rows);
   ETP1 / ETP2 serving was not measured, so there it keeps the LL path's measured row limits (11 / 16 rows, where it is
   faster than LL in isolation). It applies inside DSpark verify frames too (``VERIFY_LL_MAX`` / ``ll_max`` bound only
-  the LL path). Otherwise:
+  the LL path). Before it, ``HIER_BULK_MIN <= n <= HIER_BULK_MAX`` (41..64 x 5120, ETP4) takes the hierarchical bulk
+  row all-reduce (``NCCL.all_reduce_rows_hier_bulk``: the same stages and bitwise the same sums as the hierarchical
+  path, as plain 16-byte stores with one release/acquire flag per (row, segment) unit instead of LL lines, so about
+  half the bytes per hop and a ~15 us fixed cost; in-graph us per call, hbulk vs NCCL / hier: 16 x 5120 27.5 vs 26.1
+  / 22.4; 32 x 5120 41.3 vs 34.3 / 42.9; 40 x 5120 48.9 vs 41.2; 48 x 5120 54.1 vs 66.1; 64 x 5120 66.8 vs 73.3;
+  80 x 5120 84.3 vs 81.6; 8 x 32768 55.9 vs 67.4). Serving decode (8x V100 ETP4, production drafting, server
+  ms/round A B B A, windows HB / HB2 2026-12-21): C11 (44-row verify frames) -3.2..-3.4%, C12 (48 rows)
+  -3.1..-3.2%; from 25 rows instead (C8-C10 at 27-32 rows, replacing hier) 0.997..1.004 (no gain), so it starts
+  past the measured NCCL protocol step (40..48 rows). Otherwise:
 - ``n <= GATHER_MAX``: the small all-gather of the FP32 partials, then ``rank_sum`` (one Triton kernel)
   (1 x 5120: 11.2 vs LL 13.5 vs NCCL 28.8);
 - ``n <= Collectives.ll_max``: the low-latency small row all-reduce (``NCCL.all_reduce_rows_ll``) (2 / 4 / 8 / 11 x
@@ -30,7 +39,8 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
 
 The gather and LL paths give bitwise the same FP16 values: every partial in rank order (rank 0 first, FP32 adds)
 rounded once to FP16 (round to nearest even), identical on every rank; the hierarchical path associates the FP32
-adds as (ranks 0..3 in order) + (ranks 4..7 in order), rounded once, identical on every rank; the NCCL path's sum
+adds as (ranks 0..3 in order) + (ranks 4..7 in order), rounded once, identical on every rank (the hierarchical bulk
+path too); the NCCL path's sum
 order is NCCL's own (the same bytes on every rank). The rank-ordered bulk row all-reduce was slower than NCCL at
 every measured DS41 shape (5120 x 1..96 rows, 32768 / 65536 x 1..32), so its mailbox is not opened. Selection
 depends only on the shape and the communicator's configuration (identical on every rank, checked at open), so every
@@ -67,6 +77,11 @@ def rank_sum(parts: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
 
 
 GATHER_MAX = 5120          # elements per rank (one hidden row)
+# The hierarchical bulk row all-reduce (module docstring) from HIER_BULK_MIN to HIER_BULK_MAX elements per rank (ETP4),
+# through its own mailbox (``NCCL.open(hier_bulk_bytes=HIER_BULK_BYTES)``: FP32 partials of up to 64 x 5120 per rank,
+# 4.6 MB per GPU, ``small_gather.hier_bulk_mailbox_bytes``).
+HIER_BULK_MIN, HIER_BULK_MAX = 41 * 5120, 64 * 5120
+HIER_BULK_BYTES = HIER_BULK_MAX * 4
 HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce: its FP16 mailbox limit (docstring)
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
@@ -85,6 +100,7 @@ class Collectives:
         # capture, so replays keep it). The same code on every rank: every rank selects alike.
         self.ll_max = ETP1_LL_MAX if etp == 1 else LL_MAX
         self.hier_max = HIER_MAX if etp == 4 else self.ll_max    # fixed per ETP (verify frames swap only ll_max)
+        self.hier_bulk = etp == 4                                  # measured at ETP4 only (module docstring)
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes
@@ -103,7 +119,10 @@ class Collectives:
 
     def path(self, n: int, dims: int) -> str:
         """The collective an FP16-rounded sum of ``n`` FP32 elements per rank ([n / dims, dims]) takes:
-        hier, gather, ll or nccl (module docstring)."""
+        hbulk, hier, gather, ll or nccl (module docstring)."""
+        if (self.reduce and self.hier_bulk and HIER_BULK_MIN <= n <= HIER_BULK_MAX
+                and self.world.small_gather.hier_bulk_units(n // dims, dims) > 0):
+            return "hbulk"
         if self.reduce and n <= self.hier_max and self.world.small_gather.hier_lines(n // dims, dims) > 0:
             return "hier"
         if self.small and n <= GATHER_MAX and n * 4 <= self.world.small_gather_bytes:
@@ -119,6 +138,10 @@ class Collectives:
             parts = torch.empty((WORLD, rows, dims), dtype=torch.float32, device=send.device)
             self.world.all_gather(send, parts)
             return rank_sum(parts, recv)
+        if path == "hbulk":
+            if not self.world.all_reduce_rows_hier_bulk(send, recv):
+                raise RuntimeError(f"the hierarchical bulk all-reduce refused [{rows}, {dims}] after admitting it")
+            return recv
         if path == "hier":
             if not self.world.all_reduce_rows_hier(send, recv):
                 raise RuntimeError(f"the hierarchical row all-reduce refused [{rows}, {dims}] after admitting it")

@@ -15,6 +15,7 @@ import torch
 from tensorfold.cuda.comm import NCCL
 
 DTYPES = ("float16", "float32", "int64")
+HIER_BULK = 96 * 5120 * 4  # hierarchical bulk mailbox: FP32 partials of up to 96 x 5120 per rank
 
 
 def fill(out, rank, salt):
@@ -32,7 +33,7 @@ def main():
     torch.cuda.set_device(0)
     device = torch.device("cuda", 0)
     comm = NCCL()
-    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, fp32_rows=bool(wide))
+    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, fp32_rows=bool(wide), hier_bulk_bytes=HIER_BULK)
     small = comm.small_gather
     report = {"rank": rank, "enabled": small is not None, "capacity": comm.small_gather_bytes, "errors": []}
     if small is None:
@@ -242,6 +243,19 @@ def main():
                 elif small.hier_lines(rows, dims, dtype == torch.float32):
                     report["errors"].append(f"hier {dtype} {rows}x{dims} refused")
     report["hier_shapes"] = hier_shapes
+    # Hierarchical bulk all-reduce: bitwise the same sums as the LL hierarchical path, FP16 only.
+    hier_bulk_shapes = 0
+    for dims in (5120, 2816):
+        for rows in (1, 7, 34, 48, 96, 97):
+            part = special(torch.empty(rows, dims, device=device), rows, 5 * dims + rows)
+            got = torch.full((rows, dims), 7.0, dtype=torch.float16, device=device)
+            if comm.all_reduce_rows_hier_bulk(part, got):
+                hier_bulk_shapes += 1
+                if not same(got, oracle_hier(part).half()):
+                    report["errors"].append(f"hier bulk all-reduce {rows}x{dims}")
+            elif small.hier_bulk_units(rows, dims):
+                report["errors"].append(f"hier bulk {rows}x{dims} refused")
+    report["hier_bulk_shapes"] = hier_bulk_shapes
     part = torch.randn(5, 2560, device=device)
     got = torch.empty(5, 2560, dtype=torch.float16, device=device)
     want, mixed = oracle(part), torch.empty(world * 1001, dtype=torch.float16, device=device)
@@ -261,6 +275,9 @@ def main():
     hier_part = special(torch.empty(11, 5120, device=device), 11, 3)
     hier_got = torch.empty(11, 5120, dtype=torch.float16, device=device)
     hier_want = oracle_hier(hier_part).half()
+    hbulk_part = special(torch.empty(48, 5120, device=device), 48, 4)
+    hbulk_got = torch.empty(48, 5120, dtype=torch.float16, device=device)
+    hbulk_want = oracle_hier(hbulk_part).half()
 
     def reduce_body():
         for _ in range(3):
@@ -269,6 +286,7 @@ def main():
             comm.all_reduce_rows(wide_part, wide_got)  # bulk where TF_SMALL_ALLREDUCE_BYTES admits 64 rows
             comm.all_reduce_rows_ll(ll_part, ll_got)
             comm.all_reduce_rows_hier(hier_part, hier_got)
+            comm.all_reduce_rows_hier_bulk(hbulk_part, hbulk_got)
             if wide:
                 comm.all_reduce_rows_f32(f32_part, f32_got)
 
@@ -284,9 +302,11 @@ def main():
         f32_got.zero_()
         ll_got.zero_()
         hier_got.zero_()
+        hbulk_got.zero_()
         graph.replay()
         if report["hier"]:
             bad += (hier_got.view(torch.int16) != hier_want.view(torch.int16)).any().to(torch.int64)
+            bad += (hbulk_got.view(torch.int16) != hbulk_want.view(torch.int16)).any().to(torch.int64)
         bad += (ll_got.view(torch.int32) != ll_want.view(torch.int32)).any().to(torch.int64)
         bad += (got.view(torch.int16) != want.view(torch.int16)).any().to(torch.int64)
         bad += (wide_got.view(torch.int16) != wide_want.view(torch.int16)).any().to(torch.int64)

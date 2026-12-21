@@ -84,6 +84,15 @@ def bulk_mailbox_bytes(world: int, bulk: int, regions: int, wide: bool = False) 
     return 2 * (world * (1 + regions) * slot + world * (slot if wide else slot // 2)) + 2 * world * (2 + regions) * 4 * 4
 
 
+def hier_bulk_mailbox_bytes(world: int, capacity: int) -> int:
+    """Device bytes of one rank's hierarchical bulk mailbox for FP32 partials of up to ``capacity`` bytes: two
+    parities of world / 2 stage-1 slots and one stage-2 slot of capacity / (world / 2), world / 2 FP16 stage-3 slots
+    of half that, then 2 x 3 x 4 x 256 flags (small_gather.cpp ``open_hier_bulk``)."""
+    half = world // 2
+    s1 = capacity // half
+    return 2 * (half * s1 + s1 + half * (s1 // 2)) + 2 * 3 * 4 * 256 * 4
+
+
 def mailbox_bytes(world: int, capacity: int) -> int:
     """Device bytes one rank allocates for one communicator (two parities x world slots of 16-byte lines)."""
     return 4 * world * capacity
@@ -267,23 +276,26 @@ def store_prefix(key: str, nonce: str) -> str:
 
 
 def open_small_gather(store, key: str, rank: int, world: int, capacity: int, nonce: str, bulk: int = 0,
-                      wide: bool = False):
+                      wide: bool = False, hier_bulk: int = 0):
     """Collective over the Store: every rank returns a connected native SmallGather, or every rank None.
 
     The owner calls ``gather(send_ptr, recv_ptr, bytes, stream)`` for 0 < bytes <=
     capacity, ``abort()`` before an aborting device fence and ``release()`` after
     its device fence. ``wide`` opens the bulk mailbox with FP32 phase-2 slots (``bulk_mailbox_bytes``).
+    ``hier_bulk`` > 0 opens the hierarchical bulk mailbox (``hier_bulk_mailbox_bytes``) when the cohort
+    qualifies for the hierarchical all-reduce.
     A rank whose local setup raises first publishes failure
     markers for every key its peers still await (they then return None without
     waiting for the Store timeout) and re-raises.
     """
     prefix = store_prefix(key, nonce)
-    shape = f"{capacity}/{bulk}" + ("/wide" if bulk and wide else "")
+    shape = f"{capacity}/{bulk}" + ("/wide" if bulk and wide else "") + (f"/hier{hier_bulk}" if hier_bulk else "")
     store.set(prefix + f"capacity/{rank}", shape)
     if any(store.get(prefix + f"capacity/{r}").decode() != shape for r in range(world)):
-        raise RuntimeError(f"the ranks were started with different {ENV} or {BULK_ENV}")
+        raise RuntimeError(f"the ranks were started with different {ENV}, {BULK_ENV} or hierarchical bulk capacities")
     native = None
-    pending = {"topology": "failed", "handle": b"", "bulk": b"", "ok": "0"}  # Keys peers await, with failure markers.
+    # Keys peers await, with failure markers.
+    pending = {"topology": "failed", "handle": b"", "bulk": b"", "hbulk": b"", "ok": "0"}
 
     def publish(name, value):
         store.set(prefix + f"{name}/{rank}", value)
@@ -312,6 +324,7 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
                             width[r][peer] = width[r].get(peer, 0) + 1
                 plan = routes(width, world, split)
         ok = plan is not None
+        hier = ok and hierarchical(width, world)
         if ok:
             direct, forward = plan
             handles = [store.get(prefix + f"handle/{r}") for r in range(world)]
@@ -319,7 +332,7 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
                 incoming = sum(1 << r for r in range(world) if direct[r] >> rank & 1)
                 native.connect(handles, direct[rank], incoming, [mask for row in forward[rank] for mask in row])
                 native.connect_reduce(*reduce_routes(direct, forward, world, split, rank))
-                if hierarchical(width, world):
+                if hier:
                     native.connect_hier()
             except RuntimeError as error:
                 print(f"[tensorfold] rank {rank} cannot map small all-gather peers: {error}", flush=True)
@@ -334,6 +347,16 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
                 ok = False
         elif bulk:
             publish("bulk", b"")  # peers that planned routes still await this key
+        if ok and hier and hier_bulk:
+            publish("hbulk", native.open_hier_bulk(hier_bulk))
+            hier_handles = [store.get(prefix + f"hbulk/{r}") for r in range(world)]
+            try:
+                native.connect_hier_bulk(hier_handles)
+            except RuntimeError as error:
+                print(f"[tensorfold] rank {rank} cannot map hierarchical bulk peers: {error}", flush=True)
+                ok = False
+        elif hier and hier_bulk:
+            publish("hbulk", b"")  # peers that qualified still await this key
         publish("ok", "1" if ok else "0")
         if all(store.get(prefix + f"ok/{r}") == b"1" for r in range(world)):
             result, native = native, None

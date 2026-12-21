@@ -533,6 +533,103 @@ __device__ __forceinline__ void bulk_copy(unsigned char* to, const unsigned char
   for (long long e = threadIdx.x; e < bytes / 16; e += blockDim.x) dst[e] = __ldcg(src + e);
 }
 
+// Hierarchical bulk row all-reduce: hier_allreduce_kernel's three stages (quad reduce-scatter, partner exchange,
+// quad all-gather) and sums, for rows where LL lines (two flags per 8 payload bytes) make it slower: the payload
+// moves as plain 16-byte stores and each (row, column segment) "unit" is published with the bulk kernel's
+// system-scope release pattern (bulk_publish_fence + bulk_set; readers bulk_wait, then L2 loads) and one flag per
+// (parity, stage, sender member, unit) in its own mailbox (HierBulkParams):
+//   per parity  stage 1 [member]   FP32 [rows, part]   partials of this rank's part from each half-member
+//               stage 2            FP32 [rows, part]   the partner's half sum of this part
+//               stage 3 [member]   FP16 [rows, part]   each half-member's rounded part
+// then the flags. A unit's thread t holds one 4-column vector of one row; a unit waits only on the same unit of
+// other ranks (same unit grid everywhere), and every received flag is cleared after its data was read. Generations,
+// parity and reuse ordering are the LL kernels' (each call receives from every half-member and the partner).
+__device__ __forceinline__ uint32_t* hbulk_flag(const HierBulkParams& q, int peer, uint32_t parity, int stage,
+                                                int member, int unit) {
+  return reinterpret_cast<uint32_t*>(q.box[peer] + q.flags)
+         + (((long long)(parity * 3 + stage) * (kMaxWorld / 2) + member) * kMaxHierUnits + unit);
+}
+
+__global__ void __launch_bounds__(kThreads) hier_bulk_kernel(HierBulkParams q) {
+  const uint32_t generation = call_generation(q.state), parity = generation & 1u;
+  const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
+  const int partner = (q.rank + half) % q.world;
+  const long long s1 = q.s1, s3 = s1 / 2;
+  const long long base = (long long)parity * q.parity_bytes;
+  const long long stage1 = base, stage2 = base + half * s1, stage3 = base + (half + 1) * s1;
+  const int vecs = q.part / 4;  // 4-column vectors per row of a part
+  bool aborted = false;
+  for (int u = blockIdx.x; u < q.units && !aborted; u += gridDim.x) {
+    const int r = u / q.segments, seg = u % q.segments;
+    const int v = seg * q.segment + threadIdx.x;
+    const bool live = threadIdx.x < q.segment && v < vecs;
+    const long long cell = (long long)r * q.part + 4ll * v;  // element offset of this thread's vector in a part
+    const float* row = q.send + (long long)r * q.dims;
+    // Stage 1: this rank's partials of every other member's part.
+    for (int j = 0; j < half; ++j) {
+      if (j == member || !live) continue;
+      const float4 x = *reinterpret_cast<const float4*>(row + j * q.part + 4 * v);
+      *reinterpret_cast<float4*>(q.box[first_rank + j] + stage1 + member * s1 + cell * 4) = x;
+    }
+    bulk_publish_fence();
+    if (threadIdx.x == 0)
+      for (int j = 0; j < half; ++j)
+        if (j != member) bulk_set(hbulk_flag(q, first_rank + j, parity, 0, member, u), generation);
+    float4 sum = make_float4(0.f, 0.f, 0.f, 0.f);
+    for (int j = 0; j < half; ++j) {  // member order
+      float4 x;
+      if (j == member) {
+        x = live ? *reinterpret_cast<const float4*>(row + member * q.part + 4 * v) : sum;
+      } else {
+        uint32_t* flag = hbulk_flag(q, q.rank, parity, 0, j, u);
+        if (!bulk_wait(flag, generation, q.abort, q.rank, first_rank + j)) { aborted = true; break; }
+        x = live ? __ldcg(reinterpret_cast<const float4*>(q.box[q.rank] + stage1 + j * s1 + cell * 4)) : sum;
+        if (threadIdx.x == 0) bulk_set(flag, 0u);  // read by this block only after the wait's barrier
+      }
+      if (j == 0) sum = x;
+      else sum = make_float4(sum.x + x.x, sum.y + x.y, sum.z + x.z, sum.w + x.w);
+    }
+    if (aborted) break;
+    // Stage 2: exchange the half sums with the partner; half 0 first.
+    if (live) *reinterpret_cast<float4*>(q.box[partner] + stage2 + cell * 4) = sum;
+    bulk_publish_fence();
+    if (threadIdx.x == 0) bulk_set(hbulk_flag(q, partner, parity, 1, 0, u), generation);
+    uint32_t* pflag = hbulk_flag(q, q.rank, parity, 1, 0, u);
+    if (!bulk_wait(pflag, generation, q.abort, q.rank, partner)) { aborted = true; break; }
+    __half2 lo = __floats2half2_rn(0.f, 0.f), hi = lo;
+    if (live) {
+      const float4 o = __ldcg(reinterpret_cast<const float4*>(q.box[q.rank] + stage2 + cell * 4));
+      const float4 t = q.rank < half ? make_float4(sum.x + o.x, sum.y + o.y, sum.z + o.z, sum.w + o.w)
+                                     : make_float4(o.x + sum.x, o.y + sum.y, o.z + sum.z, o.w + sum.w);
+      lo = __floats2half2_rn(t.x, t.y);
+      hi = __floats2half2_rn(t.z, t.w);
+    }
+    if (threadIdx.x == 0) bulk_set(pflag, 0u);
+    // Stage 3: publish the rounded part to the half, then take the other members' parts.
+    const uint2 word = make_uint2(*reinterpret_cast<const uint32_t*>(&lo), *reinterpret_cast<const uint32_t*>(&hi));
+    __half* out = q.recv + (long long)r * q.dims;
+    if (live) {
+      for (int j = 0; j < half; ++j)
+        if (j != member) *reinterpret_cast<uint2*>(q.box[first_rank + j] + stage3 + member * s3 + cell * 2) = word;
+      *reinterpret_cast<uint2*>(out + member * q.part + 4 * v) = word;
+    }
+    bulk_publish_fence();
+    if (threadIdx.x == 0)
+      for (int j = 0; j < half; ++j)
+        if (j != member) bulk_set(hbulk_flag(q, first_rank + j, parity, 2, member, u), generation);
+    for (int j = 0; j < half; ++j) {
+      if (j == member) continue;
+      uint32_t* flag = hbulk_flag(q, q.rank, parity, 2, j, u);
+      if (!bulk_wait(flag, generation, q.abort, q.rank, first_rank + j)) { aborted = true; break; }
+      if (live)
+        *reinterpret_cast<uint2*>(out + j * q.part + 4 * v) =
+            __ldcg(reinterpret_cast<const uint2*>(q.box[q.rank] + stage3 + j * s3 + cell * 2));
+      if (threadIdx.x == 0) bulk_set(flag, 0u);
+    }
+  }
+  complete_call(q.state, generation, aborted);
+}
+
 // The bulk all-reduce: F32 false (allreduce_bulk) rounds each rank-ordered FP32 sum once to FP16 and moves
 // 8-byte phase-2 words into FP16 rows; F32 true (allreduce_bulk_f32; wide mailbox) moves the FP32 sums
 // themselves as 16-byte words into FP32 rows (bitwise what a rank-ordered consumer of the gathered partials
@@ -662,6 +759,8 @@ cudaError_t occupancy(Kernel kernel, int* per_sm) {
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, small_allreduce_kernel, kThreads, 0);
     case Kernel::kHier:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_allreduce_kernel, kThreads, 0);
+    case Kernel::kHierBulk:
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_bulk_kernel, kThreads, 0);
     case Kernel::kBulk: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<false>, kThreads, 0);
     case Kernel::kBulkF32:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<true>, kThreads, 0);
@@ -681,6 +780,11 @@ cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned ro
 
 cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t stream) {
   hier_allreduce_kernel<<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  return cudaGetLastError();
+}
+
+cudaError_t launch_hier_bulk(const HierBulkParams& q, unsigned blocks, cudaStream_t stream) {
+  hier_bulk_kernel<<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
   return cudaGetLastError();
 }
 

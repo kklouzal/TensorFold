@@ -330,12 +330,14 @@ class NCCL:
 
     def open(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
              key: str = "tf_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
-             row_reduce: bool = False, fp32_rows: bool = False) -> None:
+             row_reduce: bool = False, fp32_rows: bool = False, hier_bulk_bytes: int = 0) -> None:
         """Acquire into a published slot; failure closes or retains that slot.
 
         ``row_reduce``: this communicator reduces tensor-parallel decode partials (``all_reduce_rows``), so
         it also opens the bulk row all-reduce mailbox (``TF_SMALL_ALLREDUCE_BYTES``). ``fp32_rows`` (with
-        ``row_reduce``) sizes that mailbox for FP32 sums as well (``all_reduce_rows_f32``).
+        ``row_reduce``) sizes that mailbox for FP32 sums as well (``all_reduce_rows_f32``). ``hier_bulk_bytes``
+        (> 0): on a cohort with the hierarchical all-reduce, also open its bulk mailbox for FP32 partials of up to
+        that many bytes per rank (``all_reduce_rows_hier_bulk``; ``small_gather.hier_bulk_mailbox_bytes``).
 
         Native init writes directly into ``comm`` before Python regains control.
         The released GIL syscall cannot expose an unjournaled Python result.
@@ -349,7 +351,7 @@ class NCCL:
                 acquiring = True
                 self._initialize(rank, world, master, port, timeout_s=timeout_s, key=key, store=store,
                                  use_libuv=use_libuv, store_origin=store_origin, row_reduce=row_reduce,
-                                 fp32_rows=fp32_rows)
+                                 fp32_rows=fp32_rows, hier_bulk_bytes=hier_bulk_bytes)
                 self._opened = True
         except BaseException as error:
             if not acquiring:
@@ -360,7 +362,7 @@ class NCCL:
 
     def _initialize(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
                     key: str = "tf_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
-                    row_reduce: bool = False, fp32_rows: bool = False) -> None:
+                    row_reduce: bool = False, fp32_rows: bool = False, hier_bulk_bytes: int = 0) -> None:
         try:
             from datetime import timedelta
             from math import isfinite
@@ -427,7 +429,7 @@ class NCCL:
                 # Every rank holds the same unique ID, and each open draws a new one.
                 nonce = hashlib.sha256(bytes(uid.internal)).hexdigest()[:32]
                 self.small_gather = open_small_gather(self.store, key, rank, world, capacity, nonce, bulk,
-                                                      bool(fp32_rows))
+                                                      bool(fp32_rows), hier_bulk=hier_bulk_bytes)
                 self.small_gather_bytes = capacity if self.small_gather is not None else 0
                 if self.small_gather is None and rank == 0:
                     print("[tensorfold] small all-gather unavailable for this cohort's topology; using NCCL", flush=True)
@@ -606,6 +608,34 @@ class NCCL:
             if a < b + recv.numel() * recv.element_size() and b < a + send.numel() * 4:
                 raise ValueError("all_reduce_rows_hier: input and output must not overlap")
             small.allreduce_hier(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index), f32)
+            return True
+
+    def all_reduce_rows_hier_bulk(self, send: torch.Tensor, recv: torch.Tensor) -> bool:
+        """``all_reduce_rows_hier``'s FP16 sums (the same association, bitwise) through the hierarchical bulk
+        mailbox (plain 16-byte stores and per-unit flags instead of LL lines: fewer bytes per hop for many rows).
+        Returns False (nothing submitted) when the small collectives are off, the mailbox was not opened
+        (``open(hier_bulk_bytes=...)``) or does not admit the shape; every rank must select it for the same shapes."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("all_reduce_rows_hier_bulk: communicator admission is closed")
+            small = self.small_gather
+            if small is None or not _SMALL_ALLREDUCE:
+                return False
+            if (not isinstance(send, torch.Tensor) or not isinstance(recv, torch.Tensor) or send.ndim != 2
+                    or send.dtype != torch.float32 or recv.dtype != torch.float16 or recv.shape != send.shape
+                    or send.device != self.device or recv.device != self.device
+                    or not send.is_contiguous() or not recv.is_contiguous()):
+                raise ValueError("all_reduce_rows_hier_bulk: contiguous FP32 [rows, dims] input and FP16 output "
+                                 "required")
+            rows, dims = send.shape
+            if small.hier_bulk_units(rows, dims) == 0:
+                return False
+            a, b = send.data_ptr(), recv.data_ptr()
+            if a % 16 or b % 8:  # a rank-local fallback would desynchronize the cohort's calls
+                raise ValueError("all_reduce_rows_hier_bulk: 16-byte aligned input and 8-byte aligned output required")
+            if a < b + recv.numel() * 2 and b < a + send.numel() * 4:
+                raise ValueError("all_reduce_rows_hier_bulk: input and output must not overlap")
+            small.allreduce_hier_bulk(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index))
             return True
 
     def all_reduce_half(self, send: torch.Tensor, recv: torch.Tensor) -> bool:

@@ -61,6 +61,24 @@ struct HierParams {
   long long lines;       // L = rows * part / 2
 };
 
+// hier_bulk_kernel's parameters (layout: small_gather.cu). kMaxHierUnits bounds a call's (row, segment) units
+// (one flag each per parity, stage and sender member).
+constexpr int kMaxHierUnits = 256;
+struct HierBulkParams {
+  const float* send;
+  __half* recv;                    // FP16 [rows, dims]
+  unsigned char* box[kMaxWorld];   // hierarchical bulk mailbox of this rank, its half-members and its partner
+  uint32_t* state;
+  const volatile int* abort;
+  long long parity_bytes;          // data bytes of one parity
+  long long flags;                 // byte offset of the flag array
+  long long s1;                    // bytes of one stage-1 slot (the capacity / (world / 2)); stage 3: s1 / 2
+  int dims, part;                  // part = dims / (world / 2)
+  int segments, segment;           // a row's part as `segments` units of `segment` 4-column vectors
+  int units;                       // rows * segments
+  int rank, world;
+};
+
 // bulk_allreduce_kernel<F32>'s parameters (layout: small_gather.cu).
 struct BulkParams {
   const float* send;
@@ -82,7 +100,7 @@ struct BulkParams {
   int order[kMaxWorld];
 };
 
-enum class Kernel { kGather, kAllreduce, kHier, kBulk, kBulkF32 };
+enum class Kernel { kGather, kAllreduce, kHier, kHierBulk, kBulk, kBulkF32 };
 
 // cudaOccupancyMaxActiveBlocksPerMultiprocessor of `kernel` at kThreads threads, no dynamic shared memory.
 cudaError_t occupancy(Kernel kernel, int* per_sm);
@@ -91,6 +109,8 @@ cudaError_t launch_gather(const Params& p, unsigned blocks, unsigned rows, cudaS
 cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned rows, cudaStream_t stream);
 // One launch of hier_allreduce_kernel, a grid (blocks, 1) of kThreads threads.
 cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t stream);
+// One launch of hier_bulk_kernel, a grid (blocks, 1) of kThreads threads.
+cudaError_t launch_hier_bulk(const HierBulkParams& q, unsigned blocks, cudaStream_t stream);
 // f32: bulk_allreduce_kernel<true> (FP32 sums), otherwise bulk_allreduce_kernel<false> (FP16 sums).
 cudaError_t launch_bulk(const BulkParams& q, bool f32, unsigned blocks, unsigned rows, cudaStream_t stream);
 
