@@ -292,7 +292,7 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
     shape = f"{capacity}/{bulk}" + ("/wide" if bulk and wide else "") + (f"/hier{hier_bulk}" if hier_bulk else "")
     store.set(prefix + f"capacity/{rank}", shape)
     if any(store.get(prefix + f"capacity/{r}").decode() != shape for r in range(world)):
-        raise RuntimeError(f"the ranks were started with different {ENV} or {BULK_ENV}")
+        raise RuntimeError(f"the ranks were started with different {ENV}, {BULK_ENV} or hierarchical bulk capacities")
     native = None
     # Keys peers await, with failure markers.
     pending = {"topology": "failed", "handle": b"", "bulk": b"", "hbulk": b"", "ok": "0"}

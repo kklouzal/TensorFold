@@ -260,8 +260,8 @@ class SmallGather {
   // capacity, parts of whole 4-column vectors, each row's part split into segments of at most kThreads vectors.
   int64_t hier_bulk_units(int64_t rows, int64_t dims) const {
     const int half = world_ / 2;
-    if (!hbulk_connected_ || rows <= 0 || dims <= 0 || dims % (4 * half) != 0 || rows * dims * 4 > hbulk_capacity_)
-      return 0;
+    if (!hbulk_connected_ || rows <= 0 || dims <= 0 || dims % (4 * half) != 0 || rows > hbulk_capacity_ / 4 / dims)
+      return 0;  // rows * dims * 4 within the capacity (a multiple of 4), without forming the product
     const long long vecs = dims / half / 4, segments = (vecs + kThreads - 1) / kThreads;
     return rows * segments <= kMaxHierUnits ? rows * segments : 0;
   }
@@ -270,7 +270,8 @@ class SmallGather {
   // allreduce_hier. Caller checked hier_bulk_units.
   void allreduce_hier_bulk(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value) {
     const long long units = hier_bulk_units(rows, dims);
-    TORCH_CHECK(connected_ && !released_ && units > 0, "hierarchical bulk all-reduce shape is not admitted");
+    TORCH_CHECK(connected_ && !released_ && units > 0 && send % 16 == 0 && recv % 8 == 0,
+                "hierarchical bulk all-reduce shape or alignment is not admitted");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
     const auto capture = join_stream(stream);
     HierBulkParams q{};
@@ -470,8 +471,9 @@ class SmallGather {
   // After abort() peers may still be inside (or not yet past) a gather that
   // writes this mailbox through their IPC mapping. The CUDA documentation does
   // not define freeing an allocation that another process still has mapped, so
-  // an aborted communicator deliberately retains its own mailbox (bounded:
-  // 4 * world * capacity bytes per aborted communicator) until process exit.
+  // an aborted communicator deliberately retains its own mailboxes (bounded: the
+  // LL mailbox's 4 * world * capacity bytes plus the bulk and hierarchical bulk
+  // mailboxes when opened, per aborted communicator) until process exit.
   void release() {
     if (released_) return;
     released_ = true;
