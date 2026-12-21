@@ -17,7 +17,7 @@ every launch with ``enable_fp_fusion=False``:
   FTZ flag, and ATen's reduction order is not restated), except the 4x4 mHC sums of ``mix_finish``, which restate the
   pinned ATen order and run only on the pinned stack (``dspark_head._use_stage0_exact_loop``), and the attention.
 - ``_stage_attention`` (the attention's two batched GEMMs, masked sink softmax and FP16 probability cut in one launch)
-  is the one kernel here that is not bit-identical: same operations and cuts, its own FP32 summation orders (see its
+  is the one kernel here that is not bit-identical: same operations and cuts, its own FP32 accumulations (see its
   docstring and dspark_stage0).
 
 Under TRITON_INTERPRET (CPU tests) division and rsqrt are NumPy's IEEE divide and 1/sqrt (ATen CPU's rsqrt); inline
@@ -202,13 +202,14 @@ def _stage_attention(queries, keys, sink, slots, anchor, start, scratch, cut, ou
     over its WINDOW + N keys (K = V, no causal mask inside the block), in the FP32 torch expression's operations:
     s = (q.k) * SCALE, -inf off the live window, m = maximum(amax(s), sink) (NaN first), e = exp(s - m),
     p = f32(f16(e / (sum(e) + exp(sink - m)))), o = f16(p.k). The products of the FP16 operands are exact in the
-    FP16 tensor-core dots' FP32 accumulation; only the FP32 summation orders (q.k, sum(e), p.k) differ from the
-    cuBLAS / ATen reductions. exp is libdevice expf (ATen's expf; nvvm-reflect FTZ only flushes subnormal results,
-    which the FP16 probability cut flushes as well).
+    FP16 tensor-core dots' FP32 accumulation; only the FP32 accumulations (q.k and p.k in the tensor cores' own
+    order and rounding, sum(e) in its tree order) differ from the cuBLAS / ATen reductions. exp is libdevice expf
+    (ATen's expf; nvvm-reflect FTZ only flushes subnormal results, which the FP16 probability cut flushes as well).
 
-    Triton 3.2 / SM70: K^T is loaded transposed (a tl.trans'd B operand is wrong), and dot results pass through
-    this program's FP32 scratch tile before they are reduced (see attention_ops._split_attention); the FP16
-    probabilities pass through ``cut`` to be read back per key block."""
+    Triton 3.2 / SM70 (MMAv1): K^T is loaded transposed (a tl.trans'd B operand gives wrong dot results, checked
+    against FP32 products on a V100 for the split-key decode attention, afa7622f), and dot results pass through
+    this program's FP32 scratch tile before they are reduced (an MMAv1 dot result cannot be reduced, see
+    kernels/triton_utils); the FP16 probabilities pass through ``cut`` to be read back per key block."""
     b = tl.program_id(0).to(tl.int64)
     block = tl.program_id(1)
     ROWS: tl.constexpr = N * HEADS
@@ -274,7 +275,7 @@ def _stage_attention(queries, keys, sink, slots, anchor, start, scratch, cut, ou
 
 @jit
 def _attention_values(o, cos, sin, out, HEADS: tl.constexpr):
-    """Row r of the FP32 attention output: f16, inverse RoPE, QDQ, FP16 (the wo_a GEMM operand)."""
+    """Row r of the attention output (FP16, or FP32): f16, inverse RoPE, QDQ, FP16 (the wo_a GEMM operand)."""
     r = tl.program_id(0)
     d, partner, pair, rotated = _row()
     x = tl.load(o + r * DIM + d).to(tl.float16)

@@ -5,7 +5,9 @@ attention with the head's window gather, mHC mixes/collapse/expand, the head's F
 the FP32 sum of the routed and shared expert halves). Every output is compared bit for bit (NaN only by position)
 over random and adverse inputs: FP16 overflow and underflow, zeros, block maxima at 448 * 2^k, every FP16 value
 through the attention output's FP16 cut / inverse RoPE / QDQ, windows partly or fully masked, one and several
-requests, one and two output groups.
+requests, one and two output groups. Exception: the attention rows (dspark_stage0_kernels.stage_attention, one
+launch with its own FP32 accumulations) are bounded against an FP64 evaluation instead, and the requestwise identity
+test runs them inside its oracle on the oracle's operands.
 
 On CUDA this is the gate (run it on the V100 serving stack: the pinned torch/Triton enables the fused mHC loop).
 Under TRITON_INTERPRET=1 the same comparisons run on CPU (necessary, not sufficient: CPU ATen reductions and the
@@ -258,8 +260,8 @@ def _fp16_step(x):
 
 @pytest.mark.parametrize("sigma", [0.35, 0.9, 1.4])
 def test_stage_attention_is_within_one_fp16_step_of_fp64(sigma):
-    """stage_attention keeps the expression's operations and FP16 cuts; its tensor-core dots and row sum only reorder
-    FP32 summation (the products of FP16 operands are exact), an error far below an FP16 step. So against an FP64
+    """stage_attention keeps the expression's operations and FP16 cuts; its tensor-core dots and row sum only change
+    the FP32 accumulation (the products of FP16 operands are exact), an error far below an FP16 step. So against an FP64
     evaluation of the same expression each probability cut lands within one FP16 step of the FP64 probability, and
     each output within one step of the FP64 output plus one probability step times |key| per key:
     |o - o64| <= step(o64) + sum_j step(p64_j) |k_j|. The 91c1a685 FP32 expression meets the same bound (checked

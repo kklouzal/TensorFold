@@ -22,7 +22,8 @@ torch expressions kept here for other devices (tests/cuda/deepseek_v41/test_dspa
 oracle). exp/sin/cos/sigmoid/softmax and the sum/mean reductions remain the same ATen launches on identically
 shaped and strided operands, except inside the attention: ``stage_attention`` is one launch for q.k, the masked sink
 softmax and p.k with the same operations and cuts (exact products of the FP16 operands, libdevice expf), whose FP32
-summation orders (tensor-core dots, the row sum) differ from the two cuBLAS batched GEMMs and the ATen row sum; its
+accumulations (the tensor-core dots' order and rounding, the row sum's order) differ from the two cuBLAS batched
+GEMMs and the ATen row sum; its
 error against an FP64 evaluation of the same expression is measured by tests/cuda/deepseek_v41/ds41_stage_attention_bench.py.
 """
 
