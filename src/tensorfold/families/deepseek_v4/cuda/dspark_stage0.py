@@ -19,8 +19,11 @@ measured contract). Elsewhere the banks are widened per call for an FP32 matmul.
 On Triton devices the elementwise chains between the GEMMs and ATen reductions run as one launch each
 (``dspark_stage0_kernels``) with the same FP32 operations and FP16 cuts, so every output is bit-identical to the
 torch expressions kept here for other devices (tests/cuda/deepseek_v41/test_dspark_glue.py holds them as its
-oracle). cuBLAS GEMMs, exp/sin/cos/sigmoid/softmax and the sum/mean reductions remain the same ATen launches on
-identically shaped and strided operands.
+oracle). exp/sin/cos/sigmoid/softmax and the sum/mean reductions remain the same ATen launches on identically
+shaped and strided operands, except inside the attention: ``stage_attention`` is one launch for q.k, the masked sink
+softmax and p.k with the same operations and cuts (exact products of the FP16 operands, libdevice expf), whose FP32
+summation orders (tensor-core dots, the row sum) differ from the two cuBLAS batched GEMMs and the ATen row sum; its
+error against an FP64 evaluation of the same expression is measured by tests/cuda/deepseek_v41/ds41_stage_attention_bench.py.
 """
 
 from __future__ import annotations
@@ -208,10 +211,9 @@ def attention_partials(stage, inputs, positions, ring, slots, anchor_pos, window
     cos, sin = _cos_sin(rope, lambda: angles)
     queries, keys = k.queries_and_keys(z, ykv, mean_kv, stage.kv_norm, cos, sin, ring, slots, anchor_pos,
                                        window_start, window=WINDOW, eps=EPS)
-    raw = torch.bmm(queries, keys.transpose(1, 2))
-    probability = k.softmax_probabilities(raw, stage.sink, slots, anchor_pos, window_start, n=n, window=WINDOW,
-                                          scale=512 ** -0.5)
-    values = k.attention_values(torch.bmm(probability, keys), cos, sin, n).view(b * n, -1)
+    out = k.stage_attention(queries, keys, stage.sink, slots, anchor_pos, window_start, n=n, window=WINDOW,
+                            scale=512 ** -0.5)
+    values = k.attention_values(out, cos, sin, n).view(b * n, -1)
     width = stage.wo_a.shape[-1]
     parts = [_bank(values[:, g * width:(g + 1) * width], stage.wo_a[g], workspace)
              for g in range(stage.wo_a.shape[0])]

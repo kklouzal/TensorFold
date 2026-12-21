@@ -99,8 +99,25 @@ def _matmul(rows, weight):
     return _shared(rows.float(), weight.float().t())
 
 
-def _attention_partials(stage, inputs, positions, windows, live, freqs, gemm=_matmul):
-    """``gemm(rows, bank) -> FP32``: the projection GEMM (default the 91c1a685 FP32 matmul)."""
+def _device_attention(q, kv, window, live, sink):
+    """_attention_rows' operands through the device's stage_attention (its own FP32 summation orders: checked against
+    FP64 by test_stage_attention_is_within_one_fp16_step_of_fp64, not bit for bit)."""
+    from tensorfold.families.deepseek_v4.cuda import dspark_stage0_kernels as k
+
+    b, n, heads, dim = q.shape
+    keys = torch.cat((torch.where(live[..., None], window, torch.zeros_like(window)), kv), 1).contiguous()
+    slots = torch.arange(b, dtype=torch.int64, device=q.device)
+    anchor = torch.full((b,), WINDOW, dtype=torch.int64, device=q.device)
+    # window_start per request from live (rows anchor-WINDOW+j, j < WINDOW; live is a suffix of the window)
+    start = (WINDOW - live.sum(-1)).to(torch.int64)
+    out = k.stage_attention(q.reshape(b, n * heads, dim).contiguous(), keys, sink, slots, anchor, start, n=n,
+                            window=WINDOW, scale=512 ** -0.5)
+    return out.view(b, n, heads, dim)
+
+
+def _attention_partials(stage, inputs, positions, windows, live, freqs, gemm=_matmul, attention=_attention_rows):
+    """``gemm(rows, bank) -> FP32``: the projection GEMM (default the 91c1a685 FP32 matmul); ``attention``: the
+    attention rows (default the 91c1a685 expression)."""
     b, n = positions.shape
     query = gemm(_rms(gemm(inputs, stage.wq_a).half(), stage.q_norm), stage.wq_b).half()
     kv = gemm(inputs, stage.wkv).half()
@@ -108,19 +125,21 @@ def _attention_partials(stage, inputs, positions, windows, live, freqs, gemm=_ma
     cos, sin = torch.cos(angles), torch.sin(angles)
     q = _rope(query.view(b, n, stage.sink.numel(), 512), cos, sin)
     k = _qdq(_rope(_rms(kv, stage.kv_norm), cos, sin))
-    out = _attention_rows(q, k, windows, live, stage.sink)
+    out = attention(q, k, windows, live, stage.sink)
     groups = stage.wo_a.shape[0]
     values = _qdq(_rope(out, cos, -sin).reshape(b, n, groups, -1)).float()
     projected = torch.stack([gemm(values[:, :, g], stage.wo_a[g]) for g in range(groups)], 2).half()
     return gemm(projected.reshape(b, n, -1), stage.wo_b)
 
 
-def _head_attention(stage, ring, window_start, inputs, positions, slots, anchor_pos, gemm=_matmul):
+def _head_attention(stage, ring, window_start, inputs, positions, slots, anchor_pos, gemm=_matmul,
+                    attention=_attention_rows):
     """dspark_head._requestwise_attention's window gather (before the cross-rank sum)."""
     at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=anchor_pos.device)
     live = at >= window_start[slots][:, None]
     windows = ring[slots[:, None], stage.index, at % RING]
-    return _attention_partials(stage, inputs, positions, windows, live, stage0.frequencies(inputs.device), gemm)
+    return _attention_partials(stage, inputs, positions, windows, live, stage0.frequencies(inputs.device), gemm,
+                               attention)
 
 
 def _local_routes(ids, first, count, used):
@@ -203,7 +222,8 @@ SM70 = DEVICE == "cuda" and torch.cuda.get_device_capability() == (7, 0)
 def test_requestwise_attention_is_bit_identical(b, groups, kind, wdtype, k16):
     """Glue identity for both projection paths: the device-generic FP32 matmul (oracle: the 91c1a685 GEMMs) and the
     SM70 FP16-bank k16 GEMM (oracle: the same GEMM on the oracle's operands; its numerics are
-    tests/cuda/test_sm70_dense_small.py's)."""
+    tests/cuda/test_sm70_dense_small.py's). The oracle's attention rows run the device's stage_attention on the
+    oracle's operands (its numerics: test_stage_attention_is_within_one_fp16_step_of_fp64)."""
     hidden, heads, slots = 512, 8, 4
     workspace, gemm = None, _matmul
     if k16:
@@ -223,10 +243,53 @@ def test_requestwise_attention_is_bit_identical(b, groups, kind, wdtype, k16):
         anchor_pos = torch.tensor([40, 300, 70001][:b], dtype=torch.int64, device=DEVICE)
         window_start = torch.tensor([0, 250, 7, 69950], dtype=torch.int64, device=DEVICE)
         positions = (anchor_pos[:, None] + torch.arange(5, device=DEVICE)).reshape(-1)
-        want = _head_attention(stage, ring, window_start, inputs, positions.view(-1, 5), slot_ids, anchor_pos, gemm)
+        want = _head_attention(stage, ring, window_start, inputs, positions.view(-1, 5), slot_ids, anchor_pos, gemm,
+                               _device_attention)
         got = stage0.attention_partials(stage, inputs, positions.view(-1, 5), ring[:, stage.index], slot_ids,
                                         anchor_pos, window_start, stage0.frequencies(inputs.device), workspace)
         _same(got, want)
+
+
+def _fp16_step(x):
+    """The FP16 spacing at |x| (FP64): 2^(e - 11) for |x| = m 2^e, m in [0.5, 1), at least 2^-24."""
+    _, exponent = torch.frexp(x.abs())
+    return torch.ldexp(torch.ones_like(x), exponent - 11).clamp_min(2.0 ** -24)
+
+
+@pytest.mark.parametrize("sigma", [0.35, 0.9, 1.4])
+def test_stage_attention_is_within_one_fp16_step_of_fp64(sigma):
+    """stage_attention keeps the expression's operations and FP16 cuts; its tensor-core dots and row sum only reorder
+    FP32 summation (the products of FP16 operands are exact), an error far below an FP16 step. So against an FP64
+    evaluation of the same expression each probability cut lands within one FP16 step of the FP64 probability, and
+    each output within one step of the FP64 output plus one probability step times |key| per key:
+    |o - o64| <= step(o64) + sum_j step(p64_j) |k_j|. The 91c1a685 FP32 expression meets the same bound (checked
+    alongside); score scales from flat to peaked, windows fully, partly and not live."""
+    b, n, heads = 6, 5, 8
+    g = _generator(int(sigma * 100))
+    q = (torch.randn(b, n * heads, 512, generator=g) * sigma).half().to(DEVICE)
+    keys = (torch.randn(b, WINDOW + n, 512, generator=g) * sigma).half().to(DEVICE)
+    sink = torch.randn(heads, generator=g).to(DEVICE)
+    starts = [0, WINDOW // 3, WINDOW, 1, WINDOW - 1, 0]
+    live = torch.arange(WINDOW, device=DEVICE)[None, :] >= torch.tensor(starts, device=DEVICE)[:, None]
+    keys[:, :WINDOW] = torch.where(live[..., None], keys[:, :WINDOW], torch.zeros((), dtype=keys.dtype, device=DEVICE))
+    q4 = q.view(b, n, heads, 512)
+    got = _device_attention(q4, keys[:, WINDOW:], keys[:, :WINDOW], live, sink).view(b, n * heads, 512)
+    old = _attention_rows(q4, keys[:, WINDOW:], keys[:, :WINDOW], live, sink).view(b, n * heads, 512)
+
+    kd = keys.double()
+    s = torch.bmm(q.double(), kd.transpose(1, 2)) * 512 ** -0.5
+    valid = torch.cat((live, torch.ones(b, n, dtype=torch.bool, device=DEVICE)), 1)
+    s = s.masked_fill(~valid[:, None], float("-inf"))
+    z = sink.double().repeat(n)[None, :, None]
+    m = torch.maximum(s.amax(-1, keepdim=True), z)
+    e = torch.exp(s - m)
+    p = e / (e.sum(-1, keepdim=True) + torch.exp(z - m))
+    want = torch.bmm(p, kd)
+    bound = _fp16_step(want) + torch.bmm(_fp16_step(p), kd.abs())
+    for name, out in (("stage_attention", got), ("91c1a685", old)):
+        assert torch.isfinite(out).all(), name
+        excess = (out.double() - want).abs() - bound
+        assert excess.max() <= 0, f"{name}: {int((excess > 0).sum())} outputs beyond the bound, worst {excess.max():.3g}"
 
 
 def test_attention_output_cut_rope_and_qdq_cover_every_fp16_value():

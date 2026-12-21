@@ -15,7 +15,10 @@ every launch with ``enable_fp_fusion=False``:
 - max is order-free and exact; NaN is propagated explicitly as ATen's amax/maximum/clamp do (``tl.max`` drops NaN).
 - exp, sin, cos, sigmoid, softmax and every sum/mean stay ATen launches (Triton's libdevice runs with the nvvm-reflect
   FTZ flag, and ATen's reduction order is not restated), except the 4x4 mHC sums of ``mix_finish``, which restate the
-  pinned ATen order and run only on the pinned stack (``dspark_head._use_stage0_exact_loop``).
+  pinned ATen order and run only on the pinned stack (``dspark_head._use_stage0_exact_loop``), and the attention.
+- ``_stage_attention`` (the attention's two batched GEMMs, masked sink softmax and FP16 probability cut in one launch)
+  is the one kernel here that is not bit-identical: same operations and cuts, its own FP32 summation orders (see its
+  docstring and dspark_stage0).
 
 Under TRITON_INTERPRET (CPU tests) division and rsqrt are NumPy's IEEE divide and 1/sqrt (ATen CPU's rsqrt); inline
 PTX is unavailable there.
@@ -24,7 +27,7 @@ PTX is unavailable there.
 import torch
 
 from .kernels.shared_protocol import _fail_if
-from .kernels.triton_utils import INTERPRET, jit, tl, triton
+from .kernels.triton_utils import INTERPRET, jit, tl, tldevice, triton
 
 DIM: tl.constexpr = 512     # head / latent width
 ROPE: tl.constexpr = 64     # rotated tail of each 512 row (32 interleaved pairs)
@@ -163,7 +166,7 @@ def _queries_keys(z, ykv, mean_kv, kv_norm, cos, sin, ring, slots, anchor, start
                   EPS: tl.constexpr):
     """Program (b, j): j < WINDOW gathers window row j (zero unless live), j < WINDOW + N is query KV row
     j - WINDOW (RMS, RoPE, QDQ), the rest are the query heads (RoPE). Keys [B, WINDOW + N, 512] and queries
-    [B, N * HEADS, 512] are the FP32 bmm operands."""
+    [B, N * HEADS, 512] are FP16 (each value is an FP16 result): the operands of ``_stage_attention``."""
     b = tl.program_id(0)
     j = tl.program_id(1)
     d, partner, pair, rotated = _row()
@@ -172,7 +175,7 @@ def _queries_keys(z, ykv, mean_kv, kv_norm, cos, sin, ring, slots, anchor, start
         at = tl.load(anchor + b) - WINDOW + j
         live = at >= tl.load(start + slot)
         source = ring + slot * ring_slot_stride + (at & (RING - 1)) * DIM    # at % RING (floor), RING = 2^k
-        window = tl.load(source + d, live & (d >= 0), 0.0).to(tl.float32)
+        window = tl.load(source + d, live & (d >= 0), 0.0)
         tl.store(keys + (b * (WINDOW + N) + j) * DIM + d, window)
     elif j < WINDOW + N:
         t = b * N + j - WINDOW
@@ -181,49 +184,92 @@ def _queries_keys(z, ykv, mean_kv, kv_norm, cos, sin, ring, slots, anchor, start
         kv_mate = ((tl.load(ykv + t * DIM + partner).to(tl.float16).to(tl.float32) * r)
                    * tl.load(kv_norm + partner)).to(tl.float16)
         key = _qdq(_rotate(kv, kv_mate, pair, rotated, d, cos, sin, t, False))
-        tl.store(keys + (b * (WINDOW + N) + j) * DIM + d, key.to(tl.float32))
+        tl.store(keys + (b * (WINDOW + N) + j) * DIM + d, key)
     else:
         h = j - WINDOW - N
         row = b * N * HEADS + h
         q = tl.load(z + row * DIM + d).to(tl.float16)
         q_mate = tl.load(z + row * DIM + partner).to(tl.float16)
         query = _rotate(q, q_mate, pair, rotated, d, cos, sin, b * N + h // HEADS, False)
-        tl.store(queries + row * DIM + d, query.to(tl.float32))
+        tl.store(queries + row * DIM + d, query)
 
 
 @jit
-def _scores(raw, sink, slots, anchor, start, out, ROWS, N: tl.constexpr, HEADS: tl.constexpr,
-            WINDOW: tl.constexpr, SCALE: tl.constexpr, BLOCK: tl.constexpr):
-    """Row r of raw [B, N * HEADS, WINDOW + N]: s = raw * SCALE masked to -inf off the live window, m = maximum(amax(s),
-    sink). Writes s - m to out[r] and sink - m to out[ROWS * (WINDOW + N) + r] (one exp launch covers both)."""
-    r = tl.program_id(0)
-    b = r // (N * HEADS)
-    cols = WINDOW + N
-    j = tl.arange(0, BLOCK)
-    inside = j < cols
-    s = tl.load(raw + r * cols + j, inside, 0.0) * SCALE
+def _stage_attention(queries, keys, sink, slots, anchor, start, scratch, cut, out, N: tl.constexpr,
+                     HEADS: tl.constexpr, WINDOW: tl.constexpr, SCALE: tl.constexpr, RB: tl.constexpr,
+                     BK: tl.constexpr, WIDE: tl.constexpr):
+    """Program (b, block): query rows [block * RB, block * RB + RB) of request b (row = position * HEADS + head)
+    over its WINDOW + N keys (K = V, no causal mask inside the block), in the FP32 torch expression's operations:
+    s = (q.k) * SCALE, -inf off the live window, m = maximum(amax(s), sink) (NaN first), e = exp(s - m),
+    p = f32(f16(e / (sum(e) + exp(sink - m)))), o = f16(p.k). The products of the FP16 operands are exact in the
+    FP16 tensor-core dots' FP32 accumulation; only the FP32 summation orders (q.k, sum(e), p.k) differ from the
+    cuBLAS / ATen reductions. exp is libdevice expf (ATen's expf; nvvm-reflect FTZ only flushes subnormal results,
+    which the FP16 probability cut flushes as well).
+
+    Triton 3.2 / SM70: K^T is loaded transposed (a tl.trans'd B operand is wrong), and dot results pass through
+    this program's FP32 scratch tile before they are reduced (see attention_ops._split_attention); the FP16
+    probabilities pass through ``cut`` to be read back per key block."""
+    b = tl.program_id(0).to(tl.int64)
+    block = tl.program_id(1)
+    ROWS: tl.constexpr = N * HEADS
+    COLS: tl.constexpr = WINDOW + N
+    BLOCKS: tl.constexpr = (COLS + BK - 1) // BK
+    r = block * RB + tl.arange(0, RB)
+    real = r < ROWS
+    c = tl.arange(0, 128)
+    qr = queries + (b * ROWS + r)[:, None] * DIM + c[None, :]
+    q0 = tl.load(qr, real[:, None], 0.0)
+    q1 = tl.load(qr + 128, real[:, None], 0.0)
+    q2 = tl.load(qr + 256, real[:, None], 0.0)
+    q3 = tl.load(qr + 384, real[:, None], 0.0)
+    program = b * tl.num_programs(1) + block
+    tile = scratch + program * RB * WIDE
+    i = tl.arange(0, RB)
+    for kb in tl.static_range(BLOCKS):
+        j = kb * BK + tl.arange(0, BK)
+        kt = keys + (b * COLS + j)[None, :] * DIM + c[:, None]
+        mask = (j < COLS)[None, :]
+        s = tl.dot(q0, tl.load(kt, mask, 0.0))
+        s = tl.dot(q1, tl.load(kt + 128, mask, 0.0), s)
+        s = tl.dot(q2, tl.load(kt + 256, mask, 0.0), s)
+        s = tl.dot(q3, tl.load(kt + 384, mask, 0.0), s)
+        tl.store(tile + i[:, None] * WIDE + j[None, :], s)
+    tl.debug_barrier()
+    j = tl.arange(0, WIDE)
+    inside = j < COLS
+    s = tl.load(tile + i[:, None] * WIDE + j[None, :], inside[None, :], 0.0) * SCALE
     slot = tl.load(slots + b)
     live = (tl.load(anchor + b) - WINDOW + j) >= tl.load(start + slot)
-    s = tl.where((j >= WINDOW) | live, s, float("-inf"))
-    s = tl.where(inside, s, float("-inf"))
-    m = tl.max(s, 0)
-    m = tl.where(tl.max(_isnan(s).to(tl.int32), 0) > 0, float("nan"), m)
+    s = tl.where(((j >= WINDOW) | live)[None, :], s, float("-inf"))
+    s = tl.where(inside[None, :], s, float("-inf"))
+    m = tl.max(s, 1)
+    m = tl.where(tl.max(_isnan(s).to(tl.int32), 1) > 0, float("nan"), m)
     k = tl.load(sink + r % HEADS)
     m = tl.where(_isnan(m), m, tl.where(_isnan(k), k, tl.where(m > k, m, k)))   # torch.maximum (NaN first)
-    tl.store(out + r * cols + j, s - m, inside)
-    tl.store(out + ROWS * cols + r, k - m)
-
-
-@jit
-def _probabilities(buffer, sums, ROWS, COLS: tl.constexpr, BLOCK: tl.constexpr):
-    """In place: f32(f16(numerator / (sum + exp(sink - m)))) per row."""
-    r = tl.program_id(0)
-    j = tl.arange(0, BLOCK)
-    inside = j < COLS
-    numerator = tl.load(buffer + r * COLS + j, inside, 0.0)
-    denominator = tl.load(sums + r) + tl.load(buffer + ROWS * COLS + r)
-    p = _div(numerator, tl.broadcast_to(denominator, numerator.shape))
-    tl.store(buffer + r * COLS + j, p.to(tl.float16).to(tl.float32), inside)
+    e = tldevice.exp(s - m[:, None])
+    denominator = tl.sum(e, 1) + tldevice.exp(k - m)
+    p = _div(e, tl.broadcast_to(denominator[:, None], e.shape)).to(tl.float16)
+    probabilities = cut + program * RB * WIDE + i[:, None] * WIDE
+    tl.store(probabilities + j[None, :], p)
+    tl.debug_barrier()
+    o0 = tl.zeros([RB, 128], tl.float32)
+    o1 = tl.zeros([RB, 128], tl.float32)
+    o2 = tl.zeros([RB, 128], tl.float32)
+    o3 = tl.zeros([RB, 128], tl.float32)
+    for kb in tl.static_range(BLOCKS):
+        j = kb * BK + tl.arange(0, BK)
+        pk = tl.load(probabilities + j[None, :])
+        rows = keys + (b * COLS + j)[:, None] * DIM + c[None, :]
+        mask = (j < COLS)[:, None]
+        o0 = tl.dot(pk, tl.load(rows, mask, 0.0), o0)
+        o1 = tl.dot(pk, tl.load(rows + 128, mask, 0.0), o1)
+        o2 = tl.dot(pk, tl.load(rows + 256, mask, 0.0), o2)
+        o3 = tl.dot(pk, tl.load(rows + 384, mask, 0.0), o3)
+    dst = out + (b * ROWS + r)[:, None] * DIM + c[None, :]
+    tl.store(dst, o0.to(tl.float16), real[:, None])
+    tl.store(dst + 128, o1.to(tl.float16), real[:, None])
+    tl.store(dst + 256, o2.to(tl.float16), real[:, None])
+    tl.store(dst + 384, o3.to(tl.float16), real[:, None])
 
 
 @jit
@@ -335,38 +381,47 @@ def rms_scale(x, mean, weight, out_dtype, eps, *, round_in=False, round_out=Fals
 
 
 def queries_and_keys(z, ykv, mean_kv, kv_norm, cos, sin, ring, slots, anchor_pos, window_start, *, window, eps):
-    """FP32 queries [B, N * heads, 512] and keys [B, window + N, 512] (see _queries_keys)."""
+    """FP16 queries [B, N * heads, 512] and keys [B, window + N, 512] (see _queries_keys)."""
     b, n, width = z.shape
     heads = width // DIM
     if ring.shape[1] & (ring.shape[1] - 1) or ring.stride(1) != DIM or ring.stride(2) != 1:
         raise ValueError("the DSpark window ring is [slots, power-of-two rows, 512] with contiguous rows")
-    queries = torch.empty(b, n * heads, DIM, dtype=torch.float32, device=z.device)
-    keys = torch.empty(b, window + n, DIM, dtype=torch.float32, device=z.device)
+    queries = torch.empty(b, n * heads, DIM, dtype=torch.float16, device=z.device)
+    keys = torch.empty(b, window + n, DIM, dtype=torch.float16, device=z.device)
     _launch(_queries_keys, (b, window + n + n * heads), z, ykv, mean_kv, kv_norm, cos, sin, ring, slots, anchor_pos,
             window_start, queries, keys, ring.stride(0), N=n, HEADS=heads, WINDOW=window, RING=ring.shape[1],
             EPS=eps, num_warps=4)
     return queries, keys
 
 
-def softmax_probabilities(raw, sink, slots, anchor_pos, window_start, *, n, window, scale):
-    """raw FP32 [B, N * heads, window + N] -> FP32 probabilities of the same shape (f32 of the FP16 cut).
-    exp and the row sums stay ATen launches over the original [B, N, heads, window + N] layout."""
-    b, rows_per, cols = raw.shape
-    heads = rows_per // n
-    rows = b * rows_per
-    buffer = torch.empty(rows * cols + rows, dtype=torch.float32, device=raw.device)
-    block = triton.next_power_of_2(cols)
-    _launch(_scores, (rows,), raw, sink, slots, anchor_pos, window_start, buffer, rows, N=n, HEADS=heads,
-            WINDOW=window, SCALE=scale, BLOCK=block, num_warps=4)
-    torch.exp(buffer, out=buffer)
-    numerators = buffer[:rows * cols].view(b, n, heads, cols)
-    sums = numerators.sum(-1, keepdim=True)
-    _launch(_probabilities, (rows,), buffer, sums, rows, COLS=cols, BLOCK=block, num_warps=4)
-    return buffer[:rows * cols].view(b, rows_per, cols)
+# _stage_attention launch shape: 16-row blocks (the smallest tl.dot M; 40 rows -> 3 programs per request), 64-key
+# blocks (133 keys -> 3), 4 warps.
+_STAGE_RB = 16
+_STAGE_BK = 64
+
+
+def stage_attention(queries, keys, sink, slots, anchor_pos, window_start, *, n, window, scale):
+    """FP16 queries [B, N * heads, 512], keys [B, window + N, 512] -> FP16 attention output [B, N * heads, 512]
+    (see _stage_attention; the window's live mask comes from slots / anchor_pos / window_start)."""
+    b, rows_per, dim = queries.shape
+    cols = keys.shape[1]
+    if (queries.dtype != torch.float16 or keys.dtype != torch.float16 or dim != DIM or cols != window + n
+            or keys.shape != (b, cols, DIM) or rows_per % n or sink.shape != (rows_per // n,)
+            or not queries.is_contiguous() or not keys.is_contiguous()):
+        raise ValueError("stage attention: FP16 contiguous queries [B, N * heads, 512] and keys [B, window + N, 512]")
+    blocks = triton.cdiv(rows_per, _STAGE_RB)
+    wide = triton.next_power_of_2(triton.cdiv(cols, _STAGE_BK) * _STAGE_BK)
+    scratch = torch.empty(b * blocks * _STAGE_RB * wide, dtype=torch.float32, device=queries.device)
+    cut = torch.empty(b * blocks * _STAGE_RB * wide, dtype=torch.float16, device=queries.device)
+    out = torch.empty_like(queries)
+    _launch(_stage_attention, (b, blocks), queries, keys, sink, slots, anchor_pos, window_start, scratch, cut, out,
+            N=n, HEADS=rows_per // n, WINDOW=window, SCALE=scale, RB=_STAGE_RB, BK=_STAGE_BK, WIDE=wide,
+            num_warps=4)
+    return out
 
 
 def attention_values(o, cos, sin, n):
-    """o FP32 [B, N * heads, 512] -> FP16 [B, N, heads * 512] (qdq(rope^-1(f16(o))))."""
+    """o FP32 or FP16 [B, N * heads, 512] -> FP16 [B, N, heads * 512] (qdq(rope^-1(f16(o))))."""
     b, rows_per, _ = o.shape
     out = torch.empty(b, n, rows_per // n * DIM, dtype=torch.float16, device=o.device)
     _launch(_attention_values, (b * rows_per,), o, cos, sin, out, HEADS=rows_per // n, num_warps=4)
