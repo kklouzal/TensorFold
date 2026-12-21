@@ -31,6 +31,7 @@ def layer_and_owner():
     from tensorfold.cuda.sm70 import ds41_decode_moe as em
     from tensorfold.cuda.sm70 import ds41_dense as dense
     from tensorfold.cuda.sm70 import onecat_ds41
+    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
     dense.prepare()
@@ -61,7 +62,7 @@ def layer_and_owner():
         expert_groups_changed=False)
     owner = SimpleNamespace(
         g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=em.Workspace("cuda"),
-        w=SimpleNamespace(compact_expert_down=True), c=SimpleNamespace(sum_half=lambda y: y.half()),
+        w=SimpleNamespace(compact_expert_down=True), c=SimpleNamespace(sum_half_pair=lambda a, b: add_halves(a, b)),
         _linear=Target._linear, shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     return layer, owner
 
