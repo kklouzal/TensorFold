@@ -607,7 +607,7 @@ class Target:
         # both their slices and split the window by the round's routed loads (kernels.band.pair_range: the lighter
         # group takes more of the shared columns), so the groups reach the cross-rank sum closer together. Needs the
         # routes, so the shared branch forks after routing; dense_rows band rows only (the window has no restore).
-        pair = (ly.sh_pair_gu is not None and shard is None and image is None and not fused_shared
+        pair = (getattr(ly, "sh_pair_gu", None) is not None and shard is None and image is None and not fused_shared
                 and x.shape[0] <= min(ds41_dense.ROWS_BAND, lattice_moe.MIN_TOKENS - 1))
         if fork and not pair:
             main, side = torch.cuda.current_stream(), self.shared_stream

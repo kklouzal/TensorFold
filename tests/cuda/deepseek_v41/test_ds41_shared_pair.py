@@ -90,13 +90,15 @@ def test_pair_down_windows_and_k_ranges(gtype):
         got = group(x)[0].double()
         ref = x.double() @ window.double().t()
         bound = ref.abs() * 2 ** -10 + 2 * SLICE * 2 ** -22 * (x.double().abs() @ window.double().abs().t())
-        assert bool(((got - ref).abs() <= bound + 1e-6).all())
+        err = (got - ref).abs() - bound
+        assert bool((err <= 1e-6).all()), (rows, float(err.max()), int((err > 1e-6).sum()))
         for a, b in ((0, 288), (288, 576), (0, 64), (64, 576), (0, 0), (576, 576), (128, 448), (0, 576)):
             masked = x.clone()
             masked[:, :a] = 0
             masked[:, b:] = 0
             columns = torch.tensor([a, b], dtype=torch.int32, device="cuda")
-            assert torch.equal(group(masked, range_=columns, krange=True)[0], group(masked)[0])
+            ranged, whole = group(masked, range_=columns, krange=True)[0], group(masked)[0]
+            assert torch.equal(ranged, whole), (rows, a, b, int((ranged != whole).sum()))
 
 
 def _pair_reference(chosen, experts, mine, width, per_expert, lower):

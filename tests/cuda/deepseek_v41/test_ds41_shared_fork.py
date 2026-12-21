@@ -100,3 +100,65 @@ def test_forked_shared_expert_matches_inline_bits(layer_and_owner, rows):
         graph.replay()
         torch.cuda.synchronize()
         assert torch.equal(captured, moe(owner, layer, x, inline=True))
+
+
+@pytest.mark.parametrize("rank", (1, 5))
+@pytest.mark.parametrize("rows", (1, 6, 33, 64))
+def test_shared_pair_window_fork_matches_inline_bits(layer_and_owner, rank, rows):
+    """With a shared-expert pair window (Layer.sh_pair_gu / sh_pair_down) Target.moe forks after routing; the forked
+    and inline branches give the same bits, eagerly and replayed from a graph with new routes, for both ranks of a
+    pair; the pair's two shares sum to the window's shared expert within FP16 rounding."""
+    from types import SimpleNamespace as NS
+
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70 import onecat_ds41 as native
+    from tensorfold.families.deepseek_v4.cuda import target
+    layer, owner = layer_and_owner
+    rng = np.random.default_rng(11)
+    scratch = layer.sh_gu.scratch
+
+    def planes(n, k, raw):
+        p = dense.Planes(dense.Q5K, n, k, "cuda")
+        p.pack(torch.from_numpy(raw).cuda(), 13, 0)
+        return p
+
+    down_raw = torch.from_numpy(_q5k_rows(rng, HIDDEN, 2 * 512)).cuda()
+    pair_down = dense.Planes(dense.Q5K, HIDDEN, 2 * SHARED, "cuda")
+    for j, first in enumerate((0, 16)):   # two 288-column windows (steps 0..8 and 16..24)
+        pair_down.pack_window(down_raw, 13, first, SHARED // 32, j * SHARED // 32)
+    pair = NS(**vars(layer))
+    pair.sh_pair_gu = dense.Group([planes(2 * SHARED, HIDDEN, _q5k_rows(rng, 2 * SHARED, HIDDEN)) for _ in range(2)],
+                                  scratch, split=layer.sh_gu.split)
+    pair.sh_pair_down = dense.Group([pair_down], scratch)
+    pair_owner = NS(**vars(owner))
+    pair_owner.w = NS(compact_expert_down=True, rank=rank)
+    pair_owner.g = NS(top_k=6, routed_scale=1.5, experts=EXPERTS)
+    pair_owner._pair_shared = lambda ly, x, chosen, e2l: target.Target._pair_shared(pair_owner, ly, x, chosen, e2l)
+    generator = torch.Generator().manual_seed(rows + rank)
+    x = (torch.randn(rows, HIDDEN, generator=generator) * 0.5).half().cuda()
+    expected = moe(pair_owner, pair, x, inline=True)
+    torch.cuda.synchronize()
+    assert torch.isfinite(expected).all()
+    assert torch.equal(moe(pair_owner, pair, x, inline=False), expected)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        moe(pair_owner, pair, x, inline=False)
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        captured = moe(pair_owner, pair, x, inline=False)
+    for _ in range(2):
+        x.copy_((torch.randn(rows, HIDDEN, generator=generator) * 0.5).half())
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(captured, moe(pair_owner, pair, x, inline=True))
+    # the lower rank's share plus the upper rank's is the whole window's shared expert (FP16-rounded partials)
+    chosen = torch.randint(EXPERTS, (rows, 6), dtype=torch.int32, device="cuda")
+    shares = []
+    for r in (1, 5):
+        pair_owner.w = NS(compact_expert_down=True, rank=r)
+        shares.append(target.Target._pair_shared(pair_owner, pair, x, chosen, layer.expert_to_local).float())
+    whole = pair.sh_pair_down(native.shared_swiglu(*pair.sh_pair_gu(x)))[0].float()
+    magnitude = shares[0].abs() + shares[1].abs() + whole.abs()
+    assert bool(((shares[0] + shares[1] - whole).abs() <= magnitude * 2 ** -9 + 2 ** -14).all())
