@@ -166,7 +166,7 @@ def test_rows_band(specs):
     torch.manual_seed(0)
     x32 = torch.randn(64, k, dtype=torch.float16, device="cuda")
     full = group(x32)
-    for m in (1, 3, 8, 9, 16, 17, 24, 32, 33, 48, 64):
+    for m in (1, 3, 8, 9, 16, 17, 24, 32, 33, 40, 41, 48, 64):
         outs = group(x32[:m].clone())
         for got, ref_all, w in zip(outs, full, weights):
             # every row equals its row in any other launch (1Cat dmv13 rows are batch invariant; patch 112)
@@ -188,7 +188,7 @@ def test_rows_band_fp32_outputs_are_the_fp16_outputs_widened(specs):
     torch.manual_seed(1)
     x = torch.randn(64, k, dtype=torch.float16, device="cuda")
     x[0, :8] *= 4096.0                        # large partials: FP16 rounding of big values, possible overflow to inf
-    for m in (1, 3, 6, 8, 9, 12, 16, 17, 24, 32, 33, 48, 64):
+    for m in (1, 3, 6, 8, 9, 12, 16, 17, 24, 32, 33, 40, 41, 48, 64):
         half = group(x[:m].clone())
         wide = [torch.full((m + 2, n + 64), float("nan"), dtype=torch.float32, device="cuda") for n in group.widths]
         outs = group(x[:m].clone(), [w[:m, :n] for w, n in zip(wide, group.widths)])
