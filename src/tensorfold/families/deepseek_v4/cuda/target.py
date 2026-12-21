@@ -785,7 +785,7 @@ class Target:
         kernel or row, so a paused prompt forward computes exactly what an unpaused one does. ``marks``: append
         (first unit, CUDA events at the start and after each unit) for the caller's per-unit cost estimate."""
         from .kernels.mhc import collapse_hc, expand_hc, hc_mixes
-        from .kernels.mhc_fused import hc_transition
+        from .kernels.mhc_fused import hc_transition, join_mixes
         w = self.w
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
@@ -800,7 +800,7 @@ class Target:
         # reads only its transition's partials and writes only its own outputs (record_stream'd to mix_stream).
         # (Targets built without one, as tests' stubs, compute the mixes inline.)
         mixes = getattr(self, "mix_stream", None)
-        join = (lambda: None) if mixes is None else (lambda: torch.cuda.current_stream().wait_stream(mixes))
+        join = (lambda: None) if mixes is None else (lambda: join_mixes(mixes))
         events = None
         if marks is not None:
             events = [torch.cuda.Event(enable_timing=True)]

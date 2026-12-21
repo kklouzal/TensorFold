@@ -137,7 +137,7 @@ def test_mix_stream_gives_the_same_bits_eager_and_in_a_graph(tokens, kind):
         nxt, _ = mhc_fused.hc_transition(a["residual"], out.float(), post, comb, pre, a["norm_weight"],
                                          mix_stream=stream)
         if stream is not None:
-            torch.cuda.current_stream().wait_stream(stream)
+            mhc_fused.join_mixes(stream)
         return [out, a["residual"], pre, post, comb, nxt]
 
     def fresh():
@@ -151,7 +151,7 @@ def test_mix_stream_gives_the_same_bits_eager_and_in_a_graph(tokens, kind):
     capture = torch.cuda.Stream()
     capture.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(capture):
-        chained(fresh(), side)                     # warm the kernels outside the capture
+        chained(fresh(), side)      # warm up outside the capture: side's last work is uncaptured (join_mixes' case)
     torch.cuda.current_stream().wait_stream(capture)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=capture):

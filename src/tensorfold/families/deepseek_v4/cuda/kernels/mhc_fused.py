@@ -197,6 +197,16 @@ def _transition_finish(
 _WINDOW = 2048
 
 
+def join_mixes(mix_stream):
+    """Order the current stream after every mixes kernel queued on ``mix_stream`` (hc_transition). mix_stream first
+    waits for the current stream: inside a CUDA graph capture that brings it into the capture before the current
+    stream waits for it (a wait on a stream whose last work was not captured is a capture isolation error), and it
+    orders nothing new (its pending mixes were queued after inputs the current stream had already produced)."""
+    current = torch.cuda.current_stream(mix_stream.device)
+    mix_stream.wait_stream(current)
+    current.wait_stream(mix_stream)
+
+
 def hc_transition(
     residual,
     y,
@@ -217,10 +227,10 @@ def hc_transition(
     output, or FP32 values whose FP16 rounding it is (``Collectives.sum_half``); the kernels round it as they load
     it, so both give the same bits. ``mix_stream`` (a CUDA stream): on the V3 path (1..HC_ROWS tokens) the mixes
     are computed there, ordered after this call's inputs, and are valid on the current stream only after it waits
-    for mix_stream; this call first waits for mix_stream itself (its post / comb / collapse_pre may be an earlier
-    call's mixes)."""
+    for mix_stream (``join_mixes``); this call first joins it itself (its post / comb / collapse_pre may be an
+    earlier call's mixes)."""
     if mix_stream is not None:
-        torch.cuda.current_stream(residual.device).wait_stream(mix_stream)
+        join_mixes(mix_stream)
     tokens = residual.shape[0]
     if (
         residual.shape != (tokens, 4, H)
