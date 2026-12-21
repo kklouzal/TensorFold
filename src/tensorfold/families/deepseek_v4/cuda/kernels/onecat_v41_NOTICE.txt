@@ -28,6 +28,8 @@ patches/ds41mu_files (SHA-256 of the source file):
   mu_slots.py    local_mu_model.py (pure helpers) b5ee701db3a4d421374d76b99f2ca7c5b9956fab211ec5fa0b30e763690b52bd
   mu_reindex.py  local_ds41_mu_reindex.py  4a7e181eab7f29cd711a2bc5d1b20c209cd08ca71da29fc4f2325360314a0995
   mu_topk.py     local_ds41_mu_topk.py     aa262b57e2b9c08970b7bd2adf1bfd516a975cddb75c25b6e8ca7b255637d3cb
+  ../../../../cuda/sm70/ds41_pool_scores.cu  ds41mu_pfscore.cu (cand_kernel)
+                                           10e9ec0ff68255ac9edc7c285a1648d445ed8de2157f3df0c64ca3810d3e60a6
 
 TensorFold modifications (detailed per file header): vLLM imports and vllm.envs flags replaced by plain Triton
 and module constants at the friend's production values; vLLM cache/metadata glue, native CUDA-extension paths,

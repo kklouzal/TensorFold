@@ -29,7 +29,7 @@ from tensorfold.cuda.geometry import UnitCosts
 from tensorfold.cuda.prompt_ids import vocabulary_ids
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
-from .schedule import RoundCosts
+from .schedule import RoundCosts, ScanCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
@@ -148,6 +148,19 @@ FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
 DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
 DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
 DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
+# Long prompts (docs/recipes/deepseek-v41-v100.md "Long-context prompt experiments"); unset: neither runs.
+PREFILL_POOL_KEYS_ENV = "TENSORFOLD_DS41_EXPERIMENT_PREFILL_POOL_KEYS"
+SCAN_PARTS_ENV = "TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS"
+
+
+def _experiment_count(name, low, high):
+    """The integer experiment variable ``name`` (``low`` to ``high``), or None when unset."""
+    value = os.environ.get(name)
+    if value is None:
+        return None
+    if not (value.isascii() and value.isdecimal()) or not low <= int(value) <= high:
+        raise ValueError(f"{name} must be an integer from {low} to {high}")
+    return int(value)
 
 
 def _experiment_draft_depths():
@@ -175,15 +188,6 @@ TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the 
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 
 
-def _experiment_width(name):
-    value = os.environ.get(name)
-    if value is None:
-        return None
-    if value not in map(str, range(1, MAX_STREAMS + 1)):
-        raise ValueError(f"{name} must be an integer from 1 to {MAX_STREAMS}")
-    return int(value)
-
-
 def draft_schedule(fixed_depth: int | None):
     """(depths, bypass): the DSpark verify depth table and the (steady, filling) admitted widths from which rounds
     run ordinarily (None: the vector's excess streams decode ordinarily instead). Resolved once at startup from the
@@ -194,8 +198,8 @@ def draft_schedule(fixed_depth: int | None):
     depths, (steady, filling) = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTHS) if fixed_depth is None else (
         FIXED_DEPTH_TABLE, (None, None))
     depths = _experiment_draft_depths() or depths
-    steady = _experiment_width(DRAFT_BYPASS_WIDTH_ENV) or steady
-    filling = _experiment_width(DRAFT_FILL_BYPASS_WIDTH_ENV) or filling or steady
+    steady = _experiment_count(DRAFT_BYPASS_WIDTH_ENV, 1, MAX_STREAMS) or steady
+    filling = _experiment_count(DRAFT_FILL_BYPASS_WIDTH_ENV, 1, MAX_STREAMS) or filling or steady
     if steady is None:
         if filling is not None:
             raise ValueError(f"{DRAFT_FILL_BYPASS_WIDTH_ENV} requires {DRAFT_BYPASS_WIDTH_ENV} "
@@ -281,6 +285,8 @@ class DS41Engine:
             draft_depths, draft_bypass_width = (), None
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
+        prefill_pool_min = _experiment_count(PREFILL_POOL_KEYS_ENV, 1, 1 << 20)
+        scan_pauses = (_experiment_count(SCAN_PARTS_ENV, 1, 16) or 1) - 1
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
             raise ValueError("disabled expert balancing cannot accept a placement or history file")
         if not expert_balance_live and expert_balance_state is not None:
@@ -302,7 +308,8 @@ class DS41Engine:
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes, draft_depths=draft_depths,
-                       draft_bypass_width=draft_bypass_width, prefix_host_shared=prefix_host_shared)
+                       draft_bypass_width=draft_bypass_width, prefix_host_shared=prefix_host_shared,
+                       prefill_pool_min=prefill_pool_min, scan_pauses=scan_pauses)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -322,7 +329,7 @@ class DS41Engine:
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
                     kv_persist_dir, kv_persist_max_bytes, draft_depths, draft_bypass_width, prefix_host_shared,
-                    startup):
+                    prefill_pool_min, scan_pauses, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -405,13 +412,14 @@ class DS41Engine:
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
-                        sum(depth * 6 ** i for i, depth in enumerate(draft_depths))]
+                        sum(depth * 6 ** i for i, depth in enumerate(draft_depths)),
+                        prefill_pool_min or 0, scan_pauses]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement and experimental math")
+                                 "ETP degree, expert placement, experimental math and prompt scan settings")
             del local, agreed
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -708,12 +716,13 @@ class DS41Engine:
         target_started = time.perf_counter()
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=MAX_TOKENS,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,
-                             bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32)
+                             bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32,
+                             prefill_pool_min=prefill_pool_min, scan_pauses=scan_pauses)
         if self.expert_observer is not None:
             self.target.expert_usage = self.expert_observer.usage
         clock.add("target", target_started, time.perf_counter() - target_started)
         self.image_features = None          # every rank: the next F_IMAGE step's image rows [n, 5120] FP16
-        self.units = self.target.units      # pause points of a prompt forward (attention, experts per layer)
+        self.units = self.target.units      # pause points of a prompt forward (``Target.plan``)
         from .prefix import SlotState
         self.prefix = SlotState(self.target, rank=rank, shared=prefix_host_shared)
         if funding is not None:
@@ -924,6 +933,9 @@ class DS41Engine:
             ds41_lattice_moe.prepare()
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()
+            if self.target.prefill_pool_min is not None:
+                from tensorfold.cuda.sm70 import ds41_pool_scores
+                ds41_pool_scores.prepare()
         warm_started = time.perf_counter()
         rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
         with torch.inference_mode():
@@ -1860,6 +1872,7 @@ class Decoder(PrefixOwner):
 
     COHORT = "DeepSeek-V4.1 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     fencing = False
+    scans = None                    # the index scans' share of the unit costs, when they pause (``ScanCosts``)
 
     def __init__(self, engine: DS41Engine):
         import torch
@@ -1880,9 +1893,11 @@ class Decoder(PrefixOwner):
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
+        if engine.target.scan_pauses:
+            self.scans = ScanCosts(engine.target)     # costs then exclude the scans, which follow the context
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
-        self.timing = None                           # (rows, per-group marks) of the chunk in flight
-        self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read
+        self.timing = None                           # (rows, per-group marks, stream, end) of the chunk in flight
+        self.timed = []                              # the timings of finished chunks, oldest first, until read
         # round timing events, alternating (two decode batches in flight under run-ahead)
         self.events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(2)]
         self.flip = 0
@@ -2157,7 +2172,7 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        self.timing = (stop - start, [], s)
+        self.timing = (stop - start, [], s, stop)
         e.layer_marks = self.timing[1]
         s.prefill_marks.append(self.timing[1])     # its GPU prompt time, read from these marks (Stream.prefill_chunk)
         unit = self._stop(stop - start, 0)
@@ -2275,6 +2290,8 @@ class Decoder(PrefixOwner):
         if not self.streams:
             return e.units
         cost = self.costs.predict(rows)
+        if self.scans is not None:
+            cost = [ms + scan for ms, scan in zip(cost, self.scans.predict(rows, self.timing[3]), strict=True)]
         done = [(first, events) for first, events in self.timing[1] if events[-1].query()]
         if done:                                    # this chunk so far: measured / predicted (context, load)
             spent = sum(events[0].elapsed_time(events[-1]) for _, events in done)
@@ -2306,7 +2323,7 @@ class Decoder(PrefixOwner):
         while self.timed and all(events[-1].query() for _, events in self.timed[0][1]):
             self._sample(*self.timed.pop(0))
 
-    def _sample(self, rows, marks, s=None) -> None:
+    def _sample(self, rows, marks, s=None, end=0) -> None:
         ms = [None] * self.e.units
         for first, events in marks:
             for j in range(1, len(events)):
@@ -2314,10 +2331,15 @@ class Decoder(PrefixOwner):
         if s is not None:                          # this read (as ever, when its events completed) also settles
             s.prefill_chunk(marks)                 # the stream's share; it changes no cost-model timing
         if None not in ms:
-            self.costs.add(rows, ms)
+            self.costs.add(rows, ms if self.scans is None else self.scans.split(rows, end, ms))
             if TRACE:
+                attention = [0.0] * self.e.geometry.layers
+                for t, (layer, part) in zip(ms, self.e.target.plan, strict=True):
+                    attention[layer] += t if part is not None else 0.0
+                scans = " ".join(f"{i}:{attention[i]:.1f}" for i in self.e.geometry.index_sources)
                 print(f"[ds41 sched] chunk rows {rows} groups {len(marks)} {sum(ms):.1f} ms "
-                      f"(attention {sum(ms[0::2]):.1f}, experts {sum(ms[1::2]):.1f})", flush=True)
+                      f"(attention {sum(attention):.1f}, experts {sum(ms) - sum(attention):.1f}) end {end} "
+                      f"index layers {scans}", flush=True)
 
     def _bucket(self, count) -> int:
         """The decode batch a round over ``count`` streams runs as (its graph bucket; eager: ``count``)."""

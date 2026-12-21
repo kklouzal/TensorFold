@@ -187,6 +187,87 @@ def test_row_split_prefill_restores_candidate_rows_in_request_order(monkeypatch,
             assert calls == (4 if publish else 3)
 
 
+@pytest.mark.parametrize("levels", [3, 4000])
+def test_the_publishing_layer_ranks_the_same_positions_inside_its_pool(levels):
+    """select_ranked(within_pool=True): the top 512 of every visible score all lie in the 1,024-block pool chosen from
+    the same scores, with many ties (3 score levels) and with selections spread over about as many blocks as they
+    are (4,000), a newest block that is the worst of all, and a row shorter than the pool."""
+    blocks, block, width = 1024, 8, 10_000
+    g = torch.Generator().manual_seed(levels)
+    source = (torch.randint(0, levels, (4, width), generator=g) / 8.0).half().to(DEVICE)
+    source[1, 9992:] = -1.0
+    positions = torch.tensor([9999, 9994, 8166, 600], device=DEVICE)
+    valid = torch.tensor([True, True, True, True], device=DEVICE)
+    picks, pools = [], []
+    for within_pool in (False, True):
+        candidates = torch.empty(4, blocks, dtype=torch.int32, device=DEVICE)
+        out = torch.empty(4, 512, dtype=torch.int32, device=DEVICE)
+        mu_reindex.select_ranked(out, source, positions, valid, 1, mu_topk.topk, candidates=candidates, block=block,
+                                 publish=True, within_pool=within_pool)
+        picks.append(out)
+        pools.append(candidates)
+    assert torch.equal(picks[0], picks[1]) and torch.equal(pools[0], pools[1])
+    wanted = source[0].cpu().float()
+    order = sorted(range(width), key=lambda i: (-wanted[i].item(), i))[:512]
+    assert picks[1][0].tolist() == sorted(order)
+    with pytest.raises(ValueError, match="more pool blocks than selections"):
+        mu_reindex.select_ranked(out, source, positions, valid, 1, mu_topk.topk, candidates=candidates[:, :512],
+                                 block=block, publish=True, within_pool=True)
+
+
+def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch):
+    """select_rows_split with ``pool_min``: a consumer hands its rows' pools to ds41_pool_scores (here the scores of
+    the full scan at those slots, every other slot NaN) and selects what the full scan selects; from fewer visible
+    keys than ``pool_min`` it scans."""
+    from tensorfold.cuda.sm70 import ds41_pool_scores
+
+    blocks, block, tokens, first, world = 128, 8, 40, 2000, 2
+    end = first + tokens
+    g = torch.Generator().manual_seed(11)
+    q = (torch.randint(-6, 7, (tokens, 4, 128), generator=g) * 0.25).half().to(DEVICE)
+    w = (torch.randn(tokens, 4, generator=g) * 0.2).half().to(DEVICE)
+    keys = (torch.randint(-6, 7, (end, 128), generator=g) * 0.25).half().to(DEVICE)
+    positions = torch.arange(first, end, device=DEVICE)
+    valid = torch.ones(tokens, dtype=torch.bool, device=DEVICE)
+    newest = positions // block
+    pool = torch.stack([torch.cat((torch.randperm(int(n), generator=g)[:blocks - 1].sort().values,
+                                   torch.tensor([int(n)]))) for n in newest]).to(torch.int32).to(DEVICE)
+    pool[3, 60:] = -1                            # fewer blocks than the pool holds
+    calls = []
+
+    def scores(q, weights, keys, candidates, size, at, ratio):
+        assert q.shape[1:] == (world * 4, 128) and q.is_contiguous() and size == block and ratio == 1
+        calls.append(q.shape[0])
+        dots = torch.einsum("rhd,nd->rhn", q.float(), keys.float()).half().relu()
+        parts = (dots * weights[:, :, None]).float().view(len(q), world, 4, -1).sum(2).half().float()
+        full = parts.sum(1).half()
+        slot = torch.arange(candidates.shape[1] * size, device=q.device)
+        position = candidates.long()[:, slot // size] * size + slot % size
+        inside = (candidates[:, slot // size] >= 0) & (position < at[:, None] + 1)
+        got = full.gather(1, position.clamp(0, len(keys) - 1))
+        return torch.where(inside, got, torch.full_like(got, float("nan"))).contiguous()
+
+    monkeypatch.setattr(ds41_pool_scores, "scores", scores)
+    monkeypatch.setattr(ds41_pool_scores, "admits", lambda q: True)
+
+    def select(rank, pool_min):
+        def all_gather(send, recv):
+            recv.copy_(send)                     # both ranks hold the same heads; the other rank's rows are unread
+
+        got = attention_ops.select_rows_split(q, w, keys, positions, valid, 1, first_position=first, rank=rank,
+                                              world=world, all_gather=all_gather, hierarchy=(pool, block, False),
+                                              pool_min=pool_min)
+        mine = [r for r in range(tokens) if r // 32 % world == rank]
+        return got[mine]
+
+    for rank in range(world):
+        want = select(rank, None)
+        assert torch.equal(select(rank, end + 1), want) and not calls
+        assert torch.equal(select(rank, end), want) and calls == [32]
+        assert (want >= 0).any()
+        calls.clear()
+
+
 def test_target_publish_consume_and_reset_per_forward(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.kernels import rope_qdq
     from tensorfold.families.deepseek_v4.cuda.target import Target
@@ -208,7 +289,7 @@ def test_target_publish_consume_and_reset_per_forward(monkeypatch):
                           index_sources=(2, 8, 14, 20, 24, 28, 32, 36)),
         index_context=131072, pool=SimpleNamespace(cache=None, layout=None), _linear=lambda x, weight: x,
         c=SimpleNamespace(world=SimpleNamespace(all_gather=None)), w=SimpleNamespace(rank=0),
-        _sum_half=lambda x: x,
+        _sum_half=lambda x: x, prefill_pool_min=None,
     )
     q = torch.zeros(1, 512, device=DEVICE)
     step = SimpleNamespace(prefill=[], positions=None, block_table=None, decode_index=None, valid=None, token_req=None)

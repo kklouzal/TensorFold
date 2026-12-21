@@ -94,3 +94,43 @@ def test_row_split_selections_equal_the_tp8_reference(tokens, first, ratio, key_
     for rank in range(WORLD):
         got = run(rank, 1)
         assert torch.equal(got, want), rank
+
+
+@pytest.mark.parametrize("tokens,pauses", [(700, 2), (700, 5), (300, 3)])
+def test_a_paused_scan_yields_as_often_as_asked_and_selects_the_same(tokens, pauses):
+    """select_rows_steps pauses exactly ``pauses`` times between its collectives, also with more parts than 32-row
+    groups on the rank, and returns the unpaused selections."""
+    g = torch.Generator(device="cpu").manual_seed(tokens + pauses)
+    q = (torch.randint(-6, 7, (tokens, 32, 128), generator=g) * 0.25).half().to(DEVICE)
+    w = (torch.randn(tokens, 32, generator=g) * 0.2).half().to(DEVICE)
+    keys = (torch.randint(-6, 7, (900, 128), generator=g) * 0.25).half().to(DEVICE)
+    first = 1800 - tokens
+    positions = torch.arange(first, 1800, device=DEVICE)
+    valid = torch.ones(tokens, dtype=torch.bool, device=DEVICE)
+
+    def steps(pauses):
+        calls = []
+
+        def all_gather(send, recv):              # rank 0's view: every rank's heads, then its own selections
+            calls.append(send.shape)
+            recv.copy_(send)
+            if len(calls) <= 2:
+                full = q if len(calls) == 1 else w
+                for src in range(WORLD):
+                    recv[src][:tokens].copy_(full[:, 4 * src:4 * src + 4])
+
+        run = ops.select_rows_steps(q[:, :4].contiguous(), w[:, :4].contiguous(), keys, positions, valid, 2,
+                                    first_position=first, rank=0, world=WORLD, all_gather=all_gather, pauses=pauses)
+        seen = []
+        while True:
+            try:
+                next(run)
+            except StopIteration as done:
+                return done.value, seen
+            seen.append(len(calls))
+
+    want, none = steps(0)
+    got, seen = steps(pauses)
+    assert none == [] and seen == [2] * pauses   # after both exchanges, before the selections' gather
+    mine = torch.tensor([r for r in range(tokens) if r // 32 % WORLD == 0], device=DEVICE)
+    assert torch.equal(got[mine], want[mine]) and (got[mine] >= 0).any()

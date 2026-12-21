@@ -37,9 +37,10 @@ component in package data. Inclusion does not qualify or select a serving path.
 revision `4d57473db67eb77a13018d179e4d95169e82044f` (mHC, router, C2 compression, Engram hashing, attention,
 RoPE/QDQ, norm, indexer top-k, KV packing, SwiGLU, Markov drafting and the software FP8 helpers), and the
 multi-request slot, paged, packed, reindex and top-k kernels of a 1Cat overlay snapshot (`mu_*.py`), all under
-the Apache License 2.0 with their original SPDX lines. TensorFold replaces the vLLM imports and environment flags
-with plain Triton and fixed production constants and records each change and Triton 3.2 rewrite in the file
-header. The [license](src/tensorfold/families/deepseek_v4/cuda/kernels/onecat_v41_LICENSE.txt) and
+the Apache License 2.0 with their original SPDX lines. `src/tensorfold/cuda/sm70/ds41_pool_scores.cu` adapts the
+candidate score kernel of that overlay's patch 191 (Apache-2.0 SPDX) to TP8's head groups. TensorFold replaces the
+vLLM imports and environment flags with plain Triton and fixed production constants and records each change and
+Triton 3.2 rewrite in the file header. The [license](src/tensorfold/families/deepseek_v4/cuda/kernels/onecat_v41_LICENSE.txt) and
 [provenance notice](src/tensorfold/families/deepseek_v4/cuda/kernels/onecat_v41_NOTICE.txt), with each file's
 Git blob or SHA-256, accompany the component. Inclusion does not qualify or select a serving path.
 
