@@ -35,20 +35,21 @@ MAX_ROWS = 64  # rows per launch sequence; more rows run in pieces of 64 (rows a
 # The friend's EM3 schedule (his dmoe-schedule.json, kept on 1017 evidence: gpuq/runs/em2-3, 2026-11-21) with the
 # steps re-measured for the 1214 checkpoint on production's compact ETP4 down fragments
 # (tests/cuda/bench_ds41_decode_moe_fragments.py; one V100 SXM2 at the 200 W cap, 2026-12-21; 1214 decode routing
-# marginals of a serving run's expert-balance state, identity placement). M 1-3, 6-20 and 27-30 take the sweep's
-# choices; every other M keeps the friend's (no established difference). Whole experts_fragments calls summed over
+# marginals of a serving run's expert-balance state, identity placement). M 1-3, 8-20 and 27-30 take the sweep's
+# choices; every other M keeps the friend's (no established difference). M 6-7 (a C1 verify frame) keeps the friend's
+# g17 20 / d17 16: the sweep's choice (-0.2 % there in this bench) made serving C1 rounds 0.1-0.2 % slower in two
+# A B B A windows (ds41-1214 LEDGER "WINDOW ATT"). Whole experts_fragments calls summed over
 # the 40 layers of rank 7 (EP half 1, slice 3), fresh routing, interleaved graph replays, us old -> new:
-# M1 1627 -> 1588, M2 2246 -> 2228, M3 2886 -> 2872, M6 4149 -> 4142, M8 4984 -> 4963, M10 5823 -> 5794,
+# M1 1627 -> 1588, M2 2246 -> 2228, M3 2886 -> 2872, M8 4984 -> 4963, M10 5823 -> 5794,
 # M12 6583 -> 6557, M15 7780 -> 7747, M16 8218 -> 8139, M20 9668 -> 9550, M27 11982 -> 11951, M30 12892 -> 12833
 # (rank 0 and prefill-marginal runs agree in sign at each of these M); weighted over M 1..64 (verify frames x2)
 # -0.23 %. IQ1_M down (28 of 40 layers): variant 35 stays the fastest fragment reader at every M (5-9 %).
 SCHEDULE = {
     "g16": [(1, 16), (2, 20), (3, 16), (4, 20), (6, 4)],
-    "g17": [(1, 10), (2, 20), (6, 4), (24, 20), (27, 4), (32, 20)],
+    "g17": [(1, 10), (2, 20), (8, 4), (24, 20), (27, 4), (32, 20)],
     "g29": [(1, 6), (2, 14), (3, 4), (4, 14), (8, 4), (24, 14), (27, 4), (32, 14)],
     "d16": [(1, 19), (2, 22), (20, 35), (24, 22), (27, 20), (30, 35), (32, 21)],
-    "d17": [(1, 22), (2, 16), (3, 20), (6, 22), (8, 16), (10, 22), (12, 20), (15, 22), (16, 20), (24, 21), (27, 35),
-            (32, 21)],
+    "d17": [(1, 22), (2, 16), (3, 20), (6, 16), (10, 22), (12, 20), (15, 22), (16, 20), (24, 21), (27, 35), (32, 21)],
     "d29": [(1, 35)],
 }
 
