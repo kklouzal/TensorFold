@@ -22,7 +22,7 @@ ROWS = 128
 @jit
 def _markov_rows(weight, embed, prev, prev_stride, logits, stride, best_val, best_idx, V: tl.constexpr,
                  K: tl.constexpr, ROWS: tl.constexpr, BLOCKS: tl.constexpr):
-    pid, b = tl.program_id(0), tl.program_id(1)
+    b, pid = tl.program_id(0), tl.program_id(1)     # request-major grid (ShardedMarkov.local_packet)
     v = pid * ROWS + tl.arange(0, ROWS)
     k = tl.arange(0, K)
     valid = v < V
@@ -45,7 +45,7 @@ def _markov_rows_keyed(weight, embed, prev, prev_stride, logits, stride, best_va
     """``_markov_rows`` scoring ``value * inverse + Gumbel(uniform(seed, position + offset, global id))`` for rows
     with a positive inverse temperature (the target sampler's keyed noise at this draft row's position); others keep
     ``value``, so greedy rows choose exactly as ``_markov_rows``."""
-    pid, b = tl.program_id(0), tl.program_id(1)
+    b, pid = tl.program_id(0), tl.program_id(1)
     v = pid * ROWS + tl.arange(0, ROWS)
     k = tl.arange(0, K)
     valid = v < V
@@ -126,13 +126,17 @@ class ShardedMarkov:
         dev = logits.device
         best_val = torch.empty(b, self.blocks, dtype=torch.float32, device=dev)
         best_idx = torch.empty(b, self.blocks, dtype=torch.int32, device=dev)
+        # Request-major grid: a weight tile's programs for every request launch together and share its L2 lines
+        # (each program is unchanged, so are the bits). One V100, L2 flushed between calls, keyed rows, us per call,
+        # block- vs request-major: B2 22.0 vs 21.0, B4 33.4 vs 25.3, B8 56 vs 44, B12 79 vs 63 (B1 equal; mk_bench
+        # 2026-12-21). A loop over the requests inside one program was no faster (B8 47, B12 61; B1 22.4).
         if noise is None:
-            _markov_rows[(self.blocks, b)](self.weight, self.embed, prev, prev.stride(0), logits, logits.stride(0),
+            _markov_rows[(b, self.blocks)](self.weight, self.embed, prev, prev.stride(0), logits, logits.stride(0),
                                            best_val, best_idx, V=self.vocab, K=self.rank, ROWS=ROWS,
                                            BLOCKS=self.blocks, num_warps=4)
         else:
             seeds, inverse, positions = noise
-            _markov_rows_keyed[(self.blocks, b)](self.weight, self.embed, prev, prev.stride(0), logits,
+            _markov_rows_keyed[(b, self.blocks)](self.weight, self.embed, prev, prev.stride(0), logits,
                                                  logits.stride(0), best_val, best_idx, seeds, inverse, positions,
                                                  offset, self.first, V=self.vocab, K=self.rank, ROWS=ROWS,
                                                  BLOCKS=self.blocks, num_warps=4)
