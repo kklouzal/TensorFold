@@ -241,15 +241,19 @@ class SpecShape:
         self.spec.commit(self.commit_slots, self._staged[3])
         anchors, positions, slots = self._staged[:3]
         step.req_slot[:self.bucket].copy_(slots)
-        step.valid.copy_((slots != self.scratch).repeat_interleave(self.rows))
+        # one launch each, into [bucket, rows] views of the step's row tensors
+        blocks = (self.bucket, self.rows)
+        torch.ne(slots[:, None].expand(blocks), self.scratch, out=step.valid.view(blocks))
         if self.depth:
+            ids = step.ids.view(blocks)
+            ids[:, 0].copy_(anchors)
+            # the drafts land in the step's ids (row j + 1 of each block): they live, like compact, until the next frame
             drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
-                                     noise=(self._staged[5], self._staged[6].view(torch.float64)))
-            step.ids.copy_(torch.cat((anchors[:, None], drafts), 1).reshape(-1))
+                                     noise=(self._staged[5], self._staged[6].view(torch.float64)), out=ids[:, 1:])
         else:
             drafts = self.empty_drafts
             step.ids.copy_(anchors)
-        step.positions.copy_((positions[:, None] + self.offsets).reshape(-1))
+        torch.add(positions[:, None], self.offsets, out=step.positions.view(blocks))
         torch.index_select(self._page_table, 0, step.req_slot[:self.bucket], out=step.block_table)
 
         prior = target.index_context

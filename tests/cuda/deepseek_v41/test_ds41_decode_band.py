@@ -1,6 +1,6 @@
 """TensorFold-owned DS41 decode fusions are bitwise their unfused compositions (CUDA, or CPU under TRITON_INTERPRET=1):
 rope_qdq == attention_qdq(apply_rope), route_local == route_topk + Target.moe's former EP mapping, add_halves ==
-a.float() + b.float()."""
+a.float() + b.float(), draft_tap == the former tap expression (CUDA ATen's mean)."""
 
 import pytest
 import torch
@@ -120,6 +120,22 @@ def test_route_local_counts_global_choices_across_graph_replays(placed):
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))
+
+
+@pytest.mark.skipif(INTERPRET, reason="the contract is CUDA ATen's mean reduction")
+@pytest.mark.parametrize("tokens,rows", [(6, 6), (48, 48), (5, 3), (64, 40)])
+def test_draft_tap_is_the_former_tap_expression(tokens, rows):
+    torch.manual_seed(tokens + rows)
+    h = 5120
+    hidden = torch.randn(tokens, 4, h, device=DEVICE) * torch.logspace(-9, 7, h, device=DEVICE)  # inf/subnormal FP16
+    hidden[0, :, :64] = -0.0
+    hidden[-1, 1:, 64:128] = 0.0
+    tap_rows = torch.randint(0, tokens, (rows,), device=DEVICE)
+    out = torch.full((rows, 3 * h), float("nan"), dtype=torch.float16, device=DEVICE)
+    band.draft_tap(hidden, tap_rows, out[:, h:2 * h])
+    want = hidden.index_select(0, tap_rows).mean(1).mul_(2.0 ** -6).half()
+    assert torch.equal(bits(out[:, h:2 * h]), bits(want))
+    assert bool(out[:, :h].isnan().all()) and bool(out[:, 2 * h:].isnan().all())
 
 
 @pytest.mark.parametrize("tokens", (1025, 1031))

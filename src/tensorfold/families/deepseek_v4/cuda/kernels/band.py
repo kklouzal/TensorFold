@@ -14,6 +14,12 @@ same bits: the probabilities are the same FP32 expression, the mapping is intege
 ``add_halves``: FP32 ``a.float() + b.float()`` of two FP16 [rows, cols] tensors (the routed + shared expert sum
 before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add.
 
+``draft_tap``: a DSpark draft tap, ``hidden.index_select(0, rows).mean(1).mul_(2 ** -6).half()`` of the FP32 HC
+residual [T, 4, H], written into a column slice of the caller's FP16 taps: one launch for five (index_select, mean,
+scale, converting copy, slice copy). The same bits: ATen's mean over the 4 strided copies is one thread per output,
+((0 + h0 + h1) + h2) + h3 in order, times its factor 0.25, then the 2^-6 scale and round-to-nearest FP16. Row
+indices are checked against T where they are read (a failed check traps before any load, as ``_assert_async``).
+
 Row bands (the friend's patch 89 extends V4.1's row-wise decode kernels to 64 rows; one V100, 180 W, CUDA-graph
 us per call, tests/cuda/deepseek_v41/ds41_band_bench.py, gpuq/runs/dec-band2r):
   * RMS normalization (M32: 2.7 vs 21.8 us for the torch FP32 expression);
@@ -36,6 +42,7 @@ us per call, tests/cuda/deepseek_v41/ds41_band_bench.py, gpuq/runs/dec-band2r):
 
 import torch
 
+from .shared_protocol import _fail_if
 from .triton_utils import jit, tl, triton
 
 GATE_ROWS = 12
@@ -157,4 +164,34 @@ def add_halves(a, b, out=None):
         raise ValueError("add_halves writes a contiguous FP32 tensor of the operands' shape")
     n = a.numel()
     _add_halves[(triton.cdiv(n, 1024),)](a, b, out, n, BLOCK=1024, num_warps=4)
+    return out
+
+
+@jit
+def _draft_tap(hidden, rows, out, tokens, out_stride, H: tl.constexpr, BLOCK: tl.constexpr):
+    r, part = tl.program_id(0), tl.program_id(1)
+    row = tl.load(rows + r)
+    _fail_if(((row < 0) | (row >= tokens)).to(tl.int32))
+    col = part * BLOCK + tl.arange(0, BLOCK)
+    src = hidden + row * (4 * H) + col
+    total = tl.zeros((BLOCK,), tl.float32) + tl.load(src)
+    total += tl.load(src + H)
+    total += tl.load(src + 2 * H)
+    total += tl.load(src + 3 * H)
+    tap = total * 0.25
+    tap = tap * 0.015625
+    tl.store(out + r.to(tl.int64) * out_stride + col, tap.to(tl.float16))
+
+
+def draft_tap(hidden, rows, out):
+    """``out[i] = fp16(mean(hidden[rows[i]], 0) * 2^-6)`` for FP32 contiguous [T, 4, H] ``hidden``, int64 [R] ``rows``
+    (each in [0, T), checked on the device) and FP16 [R, H] ``out`` with unit column stride (a column slice)."""
+    t, hc, h = hidden.shape
+    if (hc != 4 or h % 1024 or hidden.dtype != torch.float32 or not hidden.is_contiguous() or rows.ndim != 1
+            or rows.dtype != torch.int64 or not rows.is_contiguous() or out.shape != (rows.numel(), h)
+            or out.dtype != torch.float16 or out.stride(1) != 1):
+        raise ValueError("draft_tap reads FP32 [T, 4, H] rows into FP16 [R, H] columns")
+    if rows.numel():
+        _draft_tap[(rows.numel(), h // 1024)](hidden, rows, out, t, out.stride(0), H=h, BLOCK=1024, num_warps=4,
+                                             enable_fp_fusion=False)
     return out

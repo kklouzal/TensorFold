@@ -751,7 +751,8 @@ class Target:
         if shard is not None:       # this rank's rows of the HC residual
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
-        hidden = hidden.float()[:, None].expand(-1, g.hc, -1).contiguous()
+        hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32,
+                             device=hidden.device).copy_(hidden[:, None].expand(-1, g.hc, -1))   # one widening copy
         pre = self.hc_pre0.repeat(hidden.shape[0], 1)
         shared = {"topk": None}
         if self.rotor_cache is not None:
@@ -868,9 +869,10 @@ class Target:
                 or out.device != self.device or not out.is_contiguous()):
             raise ValueError("DSpark taps require int64 row indices and a contiguous FP16 destination")
         tokens = st["step"].ids.numel()
-        torch._assert_async(((tap_rows >= 0) & (tap_rows < tokens)).all(),
-                            "DSpark tap row is outside the forward")
         shard = st["shard"]
+        if shard is not None:       # (unsharded taps check their rows on the device, in draft_tap)
+            torch._assert_async(((tap_rows >= 0) & (tap_rows < tokens)).all(),
+                                "DSpark tap row is outside the forward")
         for column, layer in enumerate(DRAFT_TAP_LAYERS):
             cut = 2 * layer
             if st["next"] <= cut < stop:
@@ -879,18 +881,17 @@ class Target:
                 # The preceding layer expanded the HC residual in place. Neither this layer's collapse nor
                 # the terminal HC collapse/head projection is part of the trained auxiliary output.
                 hidden = st["hidden"]
+                columns = out[:, column * hidden_size:(column + 1) * hidden_size]
                 if shard is None:
-                    selected = hidden.index_select(0, tap_rows)
+                    draft_tap(hidden, tap_rows, columns)
                 else:
                     # Gather only requested FP16 rows, then take the original owner without a sum/round.
                     local_rows = (tap_rows - shard.first).clamp(0, shard.rows - 1)
-                    selected = hidden.index_select(0, local_rows)
-                tap = selected.mean(1).mul_(2.0 ** -6).half()
-                if shard is not None:
+                    tap = draft_tap(hidden, local_rows, torch.empty((rows, hidden_size), device=self.device,
+                                                                    dtype=torch.float16))
                     gathered = torch.empty((WORLD, rows, hidden_size), device=self.device, dtype=torch.float16)
                     self.c.world.all_gather(tap, gathered)
-                    tap = gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)]
-                out[:, column * hidden_size:(column + 1) * hidden_size].copy_(tap)
+                    columns.copy_(gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)])
         self.layers(st, stop, marks)
 
     def end(self, st: dict, logits_rows: torch.Tensor | None):
