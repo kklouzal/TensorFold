@@ -1011,6 +1011,18 @@ takes it first from 41 to 64 x 5120 per rank, at ETP4 only.
   whose decode quality window HQ found equivalent.
 - The 8-GPU `tests/cuda/test_sm70_small_gather.py` passed with the bulk variant (window k2).
 
+### Fused MoE partial add
+
+`Target.moe` adds the routed and shared experts' FP16 partials (`add_halves`: `a.float() + b.float()`) before the
+cross-rank sum. On the hierarchical and bulk paths `Collectives.sum_half_pair` passes the second partial as an FP16
+addend instead: the all-reduce kernel reads both partials and forms the same FP32 sums, so the results are bitwise
+those of `sum_half(add_halves(a, b))` and each MoE layer runs one launch fewer. Other paths keep the separate add.
+
+- Serving decode, window HA: image of `42bd9fc1`, hierarchical path only, against production `5b8b1898`. A B B A,
+  server ms/round, greedy / sampled: C1 -0.1 / -0.1%, C2 -0.2 / -0.2%, C4 -0.1 / -0.1%.
+- Quality: bitwise (8-GPU worker test: FP16 pairs at 1/6/25 rows on the hierarchical path, 7/48 rows on the bulk
+  path, both against the oracle of the summed pairs).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
