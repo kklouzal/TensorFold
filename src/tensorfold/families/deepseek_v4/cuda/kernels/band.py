@@ -24,11 +24,14 @@ us per call, tests/cuda/deepseek_v41/ds41_band_bench.py, gpuq/runs/dec-band2r):
     row grid's bits, weight blocks read once per row tile: M8 13.1 vs 20.7 us, M16 21.0 vs 45.2 (GEMM), M64 63.2
     vs 65.8; measurements in ds41_gate.py); the row grid keeps 1..2 rows (one launch) and other devices / layouts.
     The normalized mHC projection keeps upstream's 6 rows (unmeasured);
-  * ``HC_ROWS`` (32): the V3 fused HC transition (bitwise the windowed per-token kernels at every M measured). Cut
+  * ``HC_ROWS`` (64): the V3 fused HC transition (bitwise the windowed per-token kernels at every M measured). Cut
     at 16 while V3 re-read the mHC fn per token (M12 25.9 vs 29.2 us, M16 28.7 vs 29.0, M24 40.1 vs 35.4, M32 50.2
     vs 47.2); with fn rows loaded once per program and the per-token Sinkhorn program (mhc_fused, 2026-12-04;
     tests/cuda/deepseek_v41/ds41_hc_transition_bench.py final, 185 W, whole hc_transition calls) V3 beats the
-    windowed kernels through M32: M17 25.1 vs 33.0, M24 29.5 vs 37.8, M32 36.3 vs 48.5 us.
+    windowed kernels through M32: M17 25.1 vs 33.0, M24 29.5 vs 37.8, M32 36.3 vs 48.5 us; and through M64
+    (2026-12-21, 200 W, CUDA graphs of 40 calls with distinct fn / residual tensors, whole calls, V3 vs windowed:
+    M36 38.7 vs 50.3, M40 41.7 vs 64.6, M44 45.6 vs 67.2, M48 48.6 vs 70.5, M56 56.2 vs 76.6, M64 65.3 vs 81.0 us),
+    which covers the C9-C12 DSpark verify frames (36-48 rows) and 16-row ordinary rounds.
 """
 
 import torch
@@ -36,7 +39,7 @@ import torch
 from .triton_utils import jit, tl, triton
 
 GATE_ROWS = 12
-HC_ROWS = 32
+HC_ROWS = 64
 
 
 @jit

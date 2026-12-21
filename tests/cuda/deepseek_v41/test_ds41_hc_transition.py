@@ -79,13 +79,13 @@ def assert_same(new, old):
 
 @pytest.mark.parametrize("kind", ["random", "adverse"])
 @pytest.mark.parametrize("mix", [True, False])
-@pytest.mark.parametrize("tokens", list(range(1, HC_ROWS + 1)) + [HC_ROWS + 1, 40])
+@pytest.mark.parametrize("tokens", list(range(1, HC_ROWS + 1)) + [HC_ROWS + 1, 100])
 def test_hc_transition_is_the_oracle(tokens, mix, kind):
     v = inputs(tokens, kind, seed=tokens * 4 + 2 * mix + (kind == "adverse"))
     assert_same(run(mhc_fused, v, mix), run(oracle, v, mix))
 
 
-@pytest.mark.parametrize("tokens", [1, 6, 8, 13, 16, 27])
+@pytest.mark.parametrize("tokens", [1, 6, 8, 13, 16, 27, 48, 64])
 def test_every_supported_fn_split_is_the_oracle(tokens, monkeypatch):
     for kind in ("random", "adverse"):
         v = inputs(tokens, kind, seed=100 + tokens)
@@ -108,7 +108,7 @@ def test_windowed_path_over_several_windows_is_the_oracle(monkeypatch):
 
 
 @pytest.mark.parametrize("mix", [True, False])
-@pytest.mark.parametrize("tokens", [1, 6, 16, 32, HC_ROWS + 1, 40])
+@pytest.mark.parametrize("tokens", [1, 6, 16, 32, 48, HC_ROWS + 1, 100])
 def test_fp32_y_is_rounded_as_loaded(tokens, mix):
     """Collectives.sum_half hands the NCCL path's FP32 total to hc_transition: the kernels round it to FP16 (round
     to nearest even) as they load it, so the outputs are the oracle's on y.half() bit for bit, V3 and windowed."""
