@@ -855,6 +855,8 @@ class Target:
         crosses a tap and keep the same rows and output through the last one. Buffers must stay valid,
         nonaliasing and stream-ordered until consumed. The target keeps no tap state.
         """
+        from .kernels.band import draft_tap
+
         layers = self.w.layers
         if len(layers) <= DRAFT_TAP_LAYERS[-1] or any(
             layers[i].index != i or layers[i].engram_wkv is not None for i in DRAFT_TAP_LAYERS

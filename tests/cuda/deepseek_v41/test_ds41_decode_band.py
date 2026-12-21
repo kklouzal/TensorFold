@@ -138,6 +138,40 @@ def test_draft_tap_is_the_former_tap_expression(tokens, rows):
     assert bool(out[:, :h].isnan().all()) and bool(out[:, 2 * h:].isnan().all())
 
 
+@pytest.mark.parametrize("sharded", [False, True])
+def test_layers_with_draft_taps_write_each_layer_column(sharded):
+    """Target.layers_with_draft_taps wiring (draft_tap per crossed tap layer, its own column; the sharded path's
+    gather of the owners' rows): exact small-integer residuals, so any reduction order gives the same bits."""
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda.target import DRAFT_TAP_LAYERS, Shard, Target
+
+    h, tokens = 1024, 6
+    target = Target.__new__(Target)
+    target.w = SimpleNamespace(layers=[SimpleNamespace(index=i, engram_wkv=None) for i in range(40)])
+    target.g = SimpleNamespace(hidden=h)
+    target.device = torch.device(DEVICE)                 # units: two per layer, 80
+
+    def layers(st, stop, marks=None):     # each unit adds one to the residual: every tap column differs
+        st["hidden"] += stop - st["next"]
+        st["next"] = stop
+
+    target.layers = layers
+    shard = Shard.of(64, 0, 8) if sharded else None      # rank 0 owns rows [0, 8) of 64
+    local = shard.rows if sharded else tokens
+    target.c = SimpleNamespace(world=SimpleNamespace(all_gather=lambda tap, out: out.copy_(tap.expand_as(out))))
+    hidden = torch.randint(-64, 64, (local, 4, h), device=DEVICE).float()
+    st = {"next": 70, "hidden": hidden.clone(), "shard": shard,
+          "step": SimpleNamespace(ids=torch.empty(64 if sharded else tokens, dtype=torch.int64))}
+    rows = torch.tensor([5, 0, 3], device=DEVICE)
+    out = torch.full((3, len(DRAFT_TAP_LAYERS) * h), float("nan"), dtype=torch.float16, device=DEVICE)
+    target.layers_with_draft_taps(st, 80, rows, out)
+    assert st["next"] == 80
+    for column, layer in enumerate(DRAFT_TAP_LAYERS):
+        want = (hidden + (2 * layer - 70)).index_select(0, rows).mean(1).mul_(2.0 ** -6).half()
+        assert torch.equal(bits(out[:, column * h:(column + 1) * h]), bits(want))
+
+
 @pytest.mark.parametrize("tokens", (1025, 1031))
 def test_shard_padded_sum_is_padded_plus_shared(tokens):
     """Shard.padded_sum (prompt SP experts: routed + shared rows, FP32 padded send) is bitwise the former
