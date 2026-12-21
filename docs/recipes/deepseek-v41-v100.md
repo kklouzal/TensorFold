@@ -320,7 +320,7 @@ This build was integrated on `claude/integ-f-20261205`. Every result below is 8x
 * **Depth re-sweep.** Width 4 at depth 4 lost 4.5% at C4. Width 5 at depth 3 lost 1.3-2.4% at C5. Width 2 at
   depth 4 lost 0.4-0.9% at C2. Width 1 is at the drafter's 5-draft maximum.
 * **Shared-expert fork.** From 3 rows, `Target.moe` runs the shared expert on a side stream beside the router
-  and routed experts, joining before `add_halves` and the one 8-rank sum. The bits are unchanged. One GPU saved
+  and routed experts, joining before the routed + shared add and the one 8-rank sum. The bits are unchanged. One GPU saved
   3.4-48 us per layer.
 * **Fused acceptance and sampling.** `SpecShape.accept` is one Triton launch (`_accept_lanes`) instead of a
   37-kernel torch chain. Without a top-p cut, the keyed draw skips the radix select and its all-gathers; the draws

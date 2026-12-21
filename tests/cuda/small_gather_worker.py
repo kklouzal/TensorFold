@@ -256,10 +256,20 @@ def main():
             elif small.hier_bulk_units(rows, dims):
                 report["errors"].append(f"hier bulk {rows}x{dims} refused")
     report["hier_bulk_shapes"] = hier_bulk_shapes
+    def pair(rows, dims, salt):
+        """FP16 partial pairs (add_halves fused into the hier paths): special's values rounded to FP16, plus FP16
+        subnormal columns (exact FP16 -> FP32 conversion) and pairs whose FP32 sum exceeds the FP16 range (no FP16
+        rounding before the cross-rank sum)."""
+        pa = special(torch.empty(rows, dims, device=device), rows, 2 * salt).half()
+        pb = special(torch.empty(rows, dims, device=device), rows, 2 * salt + 1).half()
+        pa[:, 5::11] = 2.0 ** -20 * (rank - 3)
+        pb[:, 5::11] = 2.0 ** -24 * (rank + 1)
+        pa[:, 6::11] = pb[:, 6::11] = 65504.0
+        return pa, pb
+
     for dims in (5120, 2816):       # FP16 partial pairs through the bulk variant (add_halves fused, the same bits)
         for rows in (7, 48):
-            pa = special(torch.empty(rows, dims, device=device), rows, 13 * dims + rows).half()
-            pb = special(torch.empty(rows, dims, device=device), rows, 17 * dims + rows).half()
+            pa, pb = pair(rows, dims, 13 * dims + rows)
             got = torch.full((rows, dims), 7.0, dtype=torch.float16, device=device)
             if comm.all_reduce_rows_hier_bulk(pa, got, pb):
                 if not same(got, oracle_hier(pa.float() + pb.float()).half()):
@@ -269,8 +279,7 @@ def main():
     # FP16 partial pairs (add_halves fused): the FP32 sums a.float() + b.float() of each rank's rows, the same bits.
     for dims in (5120, 2816):
         for rows in (1, 6, 25):
-            pa = special(torch.empty(rows, dims, device=device), rows, 7 * dims + rows).half()
-            pb = special(torch.empty(rows, dims, device=device), rows, 11 * dims + rows).half()
+            pa, pb = pair(rows, dims, 7 * dims + rows)
             for dtype in (torch.float16, torch.float32):
                 got = torch.full((rows, dims), 7.0, dtype=dtype, device=device)
                 if comm.all_reduce_rows_hier(pa, got, pb):
