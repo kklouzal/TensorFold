@@ -200,4 +200,26 @@ def test_expert_shutdown_flushes_both_snapshots_without_proposing():
 
     observer.history = SimpleNamespace(record=record, flush=lambda: actions.append("flush"))
     observer._finish_pending()
-    assert actions == [[1], "copy", "fence", [2], "flush"]
+    assert actions == ["fence", [1], "copy", "fence", [2], "flush"]
+
+
+def test_expert_placement_pause_lands_a_pending_snapshot_behind_its_copy_stream():
+    """The scheduler's fence covers the serving stream only: a snapshot requested before it lands through the
+    private copy stream, so the pause waits for that landing before polling, then fences its own boundary copy."""
+    from tensorfold.families.deepseek_v4.cuda.expert_observer import ExpertObserver
+
+    actions = []
+    observations = iter(([1], [2]))
+    observer = object.__new__(ExpertObserver)
+    observer.active, observer.write, observer.copy_pending = True, None, True
+
+    def poll():
+        assert actions[-1] == "fence"
+        return SimpleNamespace(tolist=lambda: next(observations))
+
+    observer.usage = SimpleNamespace(poll_snapshot=poll, request_snapshot=lambda: actions.append("copy") or True,
+                                     synchronize_snapshot=lambda: actions.append("fence"))
+    observer.history = SimpleNamespace(record=actions.append)
+    observer.pause_for_placement()
+    assert actions == ["fence", [1], "copy", "fence", [2]]
+    assert not observer.active and not observer.copy_pending

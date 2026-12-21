@@ -88,6 +88,8 @@ class ExpertObserver:
             self.write.result()
             self.write = None
         if self.copy_pending:
+            # The scheduler fenced the serving stream, not the snapshot's private copy stream: wait for its landing.
+            self.usage.synchronize_snapshot()
             snapshot = self.usage.poll_snapshot()
             if snapshot is None:
                 raise RuntimeError("expert usage snapshot was not ready at the placement fence")
@@ -120,6 +122,7 @@ class ExpertObserver:
         if self.write is not None:
             self.write.result()
         if self.copy_pending:
+            self.usage.synchronize_snapshot()       # its private copy stream, whatever fence the caller made
             snapshot = self.usage.poll_snapshot()
             if snapshot is None:
                 raise RuntimeError("final expert usage snapshot did not finish behind the device fence")
