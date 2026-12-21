@@ -380,18 +380,27 @@ __device__ __forceinline__ void write_tile(const Seg& sg, int mt, int t, int v, 
 template <int KW, int TN, int FA, int FB, int MT>
 __global__ void __launch_bounds__(32 * KW * TN)
     dense_rows(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int split,
-               float* ws, int* cnt, bool fp32_out) {
+               float* ws, int* cnt, bool fp32_out, int halves) {
   constexpr int W = KW * TN;
   extern __shared__ uint4 smem[];
   __shared__ int last;
-  const int tg = blockIdx.x, sp = blockIdx.y;
+  // halves == 2 (33..64 rows): CTAs 2 g and 2 g + 1 take rows [0, 32) and [32, M) of tile group g. Adjacent CTAs run
+  // together, so the second one's weight reads hit L2: one DRAM weight pass for both 32-row passes. Each row is the
+  // value of its own 32-row pass (rows are independent of the row count). wg: the CTA's split-K workspace slot.
+  const int wg = blockIdx.x, rh = halves == 2 ? wg & 1 : 0, tg = halves == 2 ? wg >> 1 : wg, sp = blockIdx.y;
+  x += static_cast<long long>(rh) * 32 * ldx;
+  M -= rh * 32;
   int si = 0;
 #pragma unroll
   for (int i = 1; i < MAXSEG; ++i)
     if (i < segs.nseg && tg >= segs.s[i].tile0) si = i;
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int tin = warp % TN, kslot = warp / TN;
-  const Seg& sg = segs.s[si];
+  Seg sg = segs.s[si];
+  if (rh) {
+    const long long rows = 32LL * sg.out_ld;     // out_ld counts FP32 elements when fp32_out
+    sg.out = fp32_out ? reinterpret_cast<half*>(reinterpret_cast<float*>(sg.out) + rows) : sg.out + rows;
+  }
   const int t = (tg - sg.tile0) * TN + tin;
   const bool on = t * 32 < sg.n;
   const int gps = (G + split - 1) / split;
@@ -419,13 +428,13 @@ __global__ void __launch_bounds__(32 * KW * TN)
     if (split == 1)
       write_tile(sg, mt, tbase + i, e, s, M, fp32_out);
     else
-      __stcg(ws + ((static_cast<size_t>(tg) * split + sp) * MT + mt) * TN * 256 + vv, s);
+      __stcg(ws + ((static_cast<size_t>(wg) * split + sp) * MT + mt) * TN * 256 + vv, s);
   }
   if (split == 1) return;
   __syncthreads();
   if (threadIdx.x == 0) {
     __threadfence();
-    last = atomicAdd(cnt + tg, 1) == split - 1;
+    last = atomicAdd(cnt + wg, 1) == split - 1;
     if (last) __threadfence();
   }
   __syncthreads();
@@ -436,19 +445,20 @@ __global__ void __launch_bounds__(32 * KW * TN)
 #pragma unroll
     for (int p = 0; p < 8; ++p)
       pv[p] = p < split
-                  ? __ldcg(ws + ((static_cast<size_t>(tg) * split + p) * MT + mt) * TN * 256 + vv)
+                  ? __ldcg(ws + ((static_cast<size_t>(wg) * split + p) * MT + mt) * TN * 256 + vv)
                   : 0.f;
     float s = 0.f;
 #pragma unroll
     for (int p = 0; p < 8; ++p) s += pv[p];
     write_tile(sg, mt, tbase + vv / 256, vv % 256, s, M, fp32_out);
   }
-  if (threadIdx.x == 0) cnt[tg] = 0;
+  if (threadIdx.x == 0) cnt[wg] = 0;
 }
 
 template <int KW, int TN, int FA, int FB, int MT>
 cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
-                          float* ws, int* cnt, bool fp32_out, int tiles, cudaStream_t st, Rows& outcome) {
+                          float* ws, int* cnt, bool fp32_out, int tiles, int halves, cudaStream_t st,
+                          Rows& outcome) {
   constexpr int W = KW * TN;
   constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * kXsVecs<KW, MT> * 16 + TAB_VECS * 16;
   constexpr size_t red_bytes = static_cast<size_t>(MT) * W * 256 * 4;
@@ -461,8 +471,8 @@ cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K
     return attribute;
   }
   outcome = Rows::kLaunched;
-  dense_rows<KW, TN, FA, FB, MT><<<dim3(tiles, split), 32 * W, smem, st>>>(segs, x, ldx, M, K, S,
-                                                                           G, split, ws, cnt, fp32_out);
+  dense_rows<KW, TN, FA, FB, MT><<<dim3(tiles * halves, split), 32 * W, smem, st>>>(segs, x, ldx, M, K, S, G, split,
+                                                                                    ws, cnt, fp32_out, halves);
   return cudaGetLastError();
 }
 
@@ -515,7 +525,7 @@ cudaError_t launch_restore(const void* codes, const void* high, const void* scal
 
 cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
-                        int* cnt, bool fp32_out, cudaStream_t stream, Rows& outcome) {
+                        int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome) {
   Segs segs{};
   segs.nseg = nseg;
   for (int i = 0; i < nseg; ++i) {
@@ -533,7 +543,8 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
   const int tiles = main_tiles;
 #define CFG(A, B, X, Y, T)                                                                        \
   if (warps == A && tp == B && fa == X && fb == Y && mt == T)                                     \
-    return rows_instance<A, B, X, Y, T>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, stream, outcome);
+    return rows_instance<A, B, X, Y, T>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, halves, stream, \
+                                        outcome);
 #define FMTS(A, B, T)     \
   CFG(A, B, Q5K, Q5K, T); \
   CFG(A, B, Q8, Q8, T);   \
