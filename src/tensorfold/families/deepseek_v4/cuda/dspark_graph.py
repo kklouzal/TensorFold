@@ -48,14 +48,22 @@ class VerifyOutput(NamedTuple):
 # End tokens a device decision compares against (the AHEAD / COMMIT_DEVICE frames carry at most 16): a fixed block,
 # with the count unspecialized, so one startup compile per shape serves every end-token list.
 MAX_END_TOKENS = 16
+# Rank 0 with expert balancing stages one more frame row: its column 0 is the frame's expert-sample flag (0 off, 2
+# decode), which every capture's router reads (``Step.expert_sample``). Each frame's staging writes it: the frame's
+# host upload (``SpecShape._stage``) or, for a run-ahead successor, the acceptance launch from the decision upload.
+EXPERT_ROW = 7
 
 
 @jit(do_not_specialize=["n_eos"])
-def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, counts, n_eos, RANK_STRIDE,
-                  DRAFT_STRIDE, STAGED_STRIDE, ROWS: tl.constexpr, RP: tl.constexpr, WORLD: tl.constexpr,
-                  EP: tl.constexpr, SAMPLED: tl.constexpr):
-    """``SpecShape.accept`` for lane program_id(0): one launch for every lane (its torch ops, value for value)."""
+def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, counts, expert_sample, n_eos,
+                  RANK_STRIDE, DRAFT_STRIDE, STAGED_STRIDE, ROWS: tl.constexpr, RP: tl.constexpr, WORLD: tl.constexpr,
+                  EP: tl.constexpr, SAMPLED: tl.constexpr, FLAG_ROW: tl.constexpr):
+    """``SpecShape.accept`` for lane program_id(0): one launch for every lane (its torch ops, value for value).
+    With ``expert_sample`` (rank 0's staged frame has the flag row), lane 0 also stages the next run's flag."""
     i = tl.program_id(0)
+    if expert_sample is not None:  # noqa: SIM102 - a compile-time specialization around a runtime branch
+        if i == 0:
+            tl.store(staged + FLAG_ROW * STAGED_STRIDE, tl.load(expert_sample))
     j = tl.arange(0, RP)
     live = j < ROWS
     at = compact + (i * ROWS + j) * 3
@@ -143,11 +151,14 @@ class SpecShape:
                 or head.ring.shape != (engine.slots, len(DRAFT_TAP_LAYERS), DRAFT_RING, target.g.head_dim)
                 or head.ring.dtype != torch.float16 or head.ring.device != device or not head.ring.is_contiguous()):
             raise ValueError("DSpark requires contiguous device page storage and the prepared draft ring")
-        # anchor, position, slot, pending accepted count, pending slot, keyed seed, inverse temperature FP64 bits
-        self._host = np.empty((7, bucket), dtype=np.int64)
-        self._padding = np.array([engine.geometry.bos, 0, self.scratch, -1, self.scratch, 0, 0],
+        # anchor, position, slot, pending accepted count, pending slot, keyed seed, inverse temperature FP64 bits,
+        # and on rank 0 with expert balancing the expert-sample flag (EXPERT_ROW, column 0; zero elsewhere)
+        self.expert_sampled = getattr(target, "expert_usage", None) is not None
+        staged_rows = EXPERT_ROW + self.expert_sampled
+        self._host = np.empty((staged_rows, bucket), dtype=np.int64)
+        self._padding = np.array([engine.geometry.bos, 0, self.scratch, -1, self.scratch, 0, 0, 0][:staged_rows],
                                  dtype=np.int64)[:, None]
-        self._staged = torch.empty((7, bucket), dtype=torch.int64, device=device)
+        self._staged = torch.empty((staged_rows, bucket), dtype=torch.int64, device=device)
         self.commit_slots = torch.full((bucket,), self.scratch, dtype=torch.int32, device=device)
         self.offsets = torch.arange(rows, dtype=torch.int64, device=device)
         self.row_indices = torch.arange(tokens, dtype=torch.int64, device=device)
@@ -170,13 +181,16 @@ class SpecShape:
             decode_index=None,
             single_token_slots=depth == 0,
             spec=spec if depth else None,
+            expert_sample=self._staged[EXPERT_ROW, 0] if self.expert_sampled else None,
         )
         spec.validate_step(target, self.step)  # even depth zero may settle a prior verify block
         self.graph = None
         self._graph_out = None
         self._outs = None       # (drafts, logits) buffers outside the shared capture pool (``capture``)
 
-    def _stage(self, entries):
+    def _stage(self, entries, expert_sample=0):
+        if expert_sample not in (0, 2) or expert_sample and not self.expert_sampled:
+            raise ValueError("a DSpark verify frame samples decode routes only on rank 0 with expert balancing")
         if len(entries) > self.bucket:
             raise ValueError("DSpark frame exceeds its prepared bucket")
         seen = set()
@@ -214,7 +228,9 @@ class SpecShape:
             if entry.pending is not None:
                 host[3:5, i] = entry.pending.accepted, entry.slot
             if entry.noise is not None:
-                host[5:, i] = entry.noise
+                host[5:7, i] = entry.noise
+        if self.expert_sampled:
+            host[EXPERT_ROW, 0] = expert_sample
         # Like SlotPages.set, the pageable input is staged before the host can rewrite it.
         self._staged.copy_(torch.from_numpy(host), non_blocking=True)
 
@@ -241,15 +257,19 @@ class SpecShape:
         self.spec.commit(self.commit_slots, self._staged[3])
         anchors, positions, slots = self._staged[:3]
         step.req_slot[:self.bucket].copy_(slots)
-        step.valid.copy_((slots != self.scratch).repeat_interleave(self.rows))
+        # one launch each, into [bucket, rows] views of the step's row tensors
+        blocks = (self.bucket, self.rows)
+        torch.ne(slots[:, None].expand(blocks), self.scratch, out=step.valid.view(blocks))
         if self.depth:
+            ids = step.ids.view(blocks)
+            ids[:, 0].copy_(anchors)
+            # the drafts land in the step's ids (row j + 1 of each block): they live, like compact, until the next frame
             drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
-                                     noise=(self._staged[5], self._staged[6].view(torch.float64)))
-            step.ids.copy_(torch.cat((anchors[:, None], drafts), 1).reshape(-1))
+                                     noise=(self._staged[5], self._staged[6].view(torch.float64)), out=ids[:, 1:])
         else:
             drafts = self.empty_drafts
             step.ids.copy_(anchors)
-        step.positions.copy_((positions[:, None] + self.offsets).reshape(-1))
+        torch.add(positions[:, None], self.offsets, out=step.positions.view(blocks))
         torch.index_select(self._page_table, 0, step.req_slot[:self.bucket], out=step.block_table)
 
         prior = target.index_context
@@ -257,7 +277,7 @@ class SpecShape:
         try:
             state = target.begin(step)
             target.layers_with_draft_taps(state, target.units, self.row_indices, self.taps)
-            logits = target.end(state, self.row_indices)
+            logits = target.end(state, slice(None))          # every verify row, in order (row_indices)
         finally:
             target.index_context = prior
         # Only live slots can expose draft context. Scratch rows use distinct
@@ -289,9 +309,10 @@ class SpecShape:
         if any(after):
             raise RuntimeError(f"DeepSeek DSpark commit failed: {after}")
 
-    def run(self, entries) -> VerifyOutput:
-        """Enqueue this shape on the current stream; its first kernels commit the entries' pending blocks."""
-        self._stage(entries)
+    def run(self, entries, expert_sample=0) -> VerifyOutput:
+        """Enqueue this shape on the current stream; its first kernels commit the entries' pending blocks.
+        ``expert_sample``: rank 0's decode-route sample flag for this frame (0 off, 2 decode)."""
+        self._stage(entries, expert_sample)
         return self.replay()
 
     def replay(self) -> VerifyOutput:
@@ -301,7 +322,8 @@ class SpecShape:
         self.graph.replay()
         return self._graph_out
 
-    def accept(self, output: VerifyOutput, sampled, picks, rooms, stops, eos, count: int) -> torch.Tensor:
+    def accept(self, output: VerifyOutput, sampled, picks, rooms, stops, eos, count: int,
+               expert_sample=None) -> torch.Tensor:
         """Every rank, on the device, after this shape's last run ``output`` over ``count`` live lanes: each lane's
         committed input count exactly as rank 0's ``dspark_serving.decide`` chooses it from the same gathered packet
         and device draws. A row's token is the first maximal rank's ID, or the lane's keyed draw (``sampled``,
@@ -312,10 +334,14 @@ class SpecShape:
         and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are int64 device vectors.
 
         Stages the counts as this shape's pending commit and the next anchors and positions as its entries (slots
-        and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts [count]."""
+        and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts [count].
+        ``expert_sample`` (a one-element int64 device vector, required exactly when the frame has the flag row) is
+        staged as the next run's expert-sample flag, so a run-ahead successor never replays its predecessor's."""
         n, staged, compact, drafts = count, self._staged, output.compact, output.drafts
+        if (expert_sample is not None) != self.expert_sampled:
+            raise ValueError("DSpark acceptance stages an expert-sample flag exactly on rank 0 with expert balancing")
         if on_triton_device(staged):
-            return self._accept_device(compact, drafts, staged, sampled, picks, rooms, stops, eos, n)
+            return self._accept_device(compact, drafts, staged, sampled, picks, rooms, stops, eos, n, expert_sample)
         # The host path (CPU tensors), the same rule in torch operations.
         packet = compact[:, :n * self.rows]
         rank = packet[:, :, 0].argmax(0)                      # the first maximal rank, as greedy_tokens chooses
@@ -334,9 +360,11 @@ class SpecShape:
         staged[1, :n] += counts
         staged[3, :n] = counts
         staged[4, :n] = staged[2, :n]
+        if expert_sample is not None:
+            staged[EXPERT_ROW, 0] = expert_sample[0]
         return counts
 
-    def _accept_device(self, compact, drafts, staged, sampled, picks, rooms, stops, eos, n):
+    def _accept_device(self, compact, drafts, staged, sampled, picks, rooms, stops, eos, n, expert_sample=None):
         """``accept``'s one launch (``_accept_lanes``) over ``staged``, this shape's frame or a scratch copy."""
         if not compact.is_contiguous() or drafts.stride(1) != 1 or not staged.is_contiguous():
             raise ValueError("DSpark acceptance needs the shape's contiguous packet, drafts and staged frame")
@@ -344,9 +372,10 @@ class SpecShape:
             raise ValueError(f"DSpark acceptance compares at most {MAX_END_TOKENS} end tokens")
         counts = torch.empty(n, dtype=torch.int64, device=staged.device)
         _accept_lanes[(n,)](compact, drafts, rooms, stops, picks, eos, counts if sampled is None else sampled,
-                            staged, counts, eos.numel(), compact.stride(0), drafts.stride(0), staged.stride(0),
+                            staged, counts, expert_sample, eos.numel(), compact.stride(0), drafts.stride(0),
+                            staged.stride(0),
                             ROWS=self.rows, RP=triton.next_power_of_2(self.rows), WORLD=compact.shape[0],
-                            EP=MAX_END_TOKENS, SAMPLED=sampled is not None,
+                            EP=MAX_END_TOKENS, SAMPLED=sampled is not None, FLAG_ROW=EXPERT_ROW,
                             num_warps=1)
         return counts
 
@@ -363,13 +392,15 @@ class SpecShape:
         compact, drafts, staged = torch.zeros_like(self.compact), torch.zeros_like(self._outs[0]), torch.zeros_like(
             self._staged)
         lanes = torch.zeros(n, dtype=torch.int64, device=dev)
+        # rank 0's run-ahead flag: a 16-byte aligned element of the decision upload (``FixedVerifyOwner._accept``)
+        flag = torch.zeros(2, dtype=torch.int64, device=dev)[:1] if self.expert_sampled else None
         # ``_accept`` slices rooms, stops, picks and end tokens from one upload, so with an odd lane count stops and
         # end tokens start 8 bytes off a 16-byte boundary: Triton specializes pointers on that alignment, so the warm
         # launches both layouts.
         odd = torch.zeros(2 * n + 2, dtype=torch.int64, device=dev)
         for stops, eos in ((lanes, odd[:1]), (odd[1:n + 1], odd[n + 1:n + 2])):
             for sampled in (None, torch.zeros(n * self.rows, dtype=torch.int64, device=dev)):
-                self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, stops, eos, n)
+                self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, stops, eos, n, flag)
         for k in range(1, n + 1):
             lane_rows(staged[1], lanes[:k], compact, self.rows)
 
@@ -464,6 +495,19 @@ class FixedVerifyOwner:
         self._counts = torch.from_numpy(self._host_counts).to(widest.target.device, copy=True)
         # Warm the separately aligned serving ABI with no live destination.
         widest.spec.commit(self._slots, self._counts)
+        self._expert_flag = 0       # the next frame's decode-route sample (host only; every shape shares the target)
+
+    def stage_expert_sample(self, flag: int) -> None:
+        """Rank 0, before announcing a verify frame: that frame's decode-route sample (0 off, 2 decode;
+        ``ExpertObserver.sample(1)``). Host state only: the next ``verify_batch`` or ``verify_ahead`` consumes it
+        and stages it in the upload that frame already makes, so a frame never reads another frame's flag."""
+        if flag not in (0, 2) or flag and not self.shape.expert_sampled:
+            raise ValueError("DSpark verify frames sample decode routes only on rank 0 with expert balancing")
+        self._expert_flag = flag
+
+    def _take_expert_flag(self) -> int:
+        flag, self._expert_flag = self._expert_flag, 0
+        return flag
 
     def _width(self, count: int) -> int:
         return count if len(self._widths) > 1 else self._widths[0]
@@ -547,7 +591,7 @@ class FixedVerifyOwner:
             raise ValueError("a DSpark run-ahead verify must cover its lanes' furthest rows")
         return self._shape(len(self.pending[1]), end)
 
-    def _accept(self, rooms, stops, eos):
+    def _accept(self, rooms, stops, eos, expert_flag=0):
         count = len(self.pending[1])
         shape = self.pending_shape
         if len(rooms) != count or len(stops) != count:
@@ -557,15 +601,18 @@ class FixedVerifyOwner:
         keyed = [i for i in range(count) if self.draws[0] >> i & 1]
         for k, i in enumerate(keyed):
             picks[i] = k
-        # one staged upload: rooms, stops, picks, end tokens
-        values = torch.tensor([*rooms, *stops, *picks, *eos], dtype=torch.int64)
+        # one staged upload: rooms, stops, picks, end tokens, and on rank 0 with expert balancing the next run's
+        # expert-sample flag at an even index (a 16-byte aligned element: the one specialization warm_eager compiles)
+        n, e = count, len(eos)
+        flag = [0] * ((3 * n + e) % 2) + [expert_flag] if shape.expert_sampled else []
+        values = torch.tensor([*rooms, *stops, *picks, *eos, *flag], dtype=torch.int64)
         values = values.pin_memory() if device.type == "cuda" else values
         values = values.to(device, non_blocking=True)
-        n = count
         if keyed and (self._sampled is None or self._sampled.numel() != len(keyed) * shape.rows):
             raise ValueError("a DSpark device decision needs one keyed draw per row of each keyed lane")
         return shape, shape.accept(self._pending_output, self._sampled if keyed else None, values[2 * n:3 * n],
-                                   values[:n], values[n:2 * n], values[3 * n:], count)
+                                   values[:n], values[n:2 * n], values[3 * n:3 * n + e], count,
+                                   values[-1:] if flag else None)
 
     def verify_ahead(self, sequence: int, rooms, stops, eos, end: int, *, snapshot: bool = False) -> VerifyOutput:
         """Every rank: decide the pending vector on the device (``SpecShape.accept``), then verify the same lanes'
@@ -576,7 +623,8 @@ class FixedVerifyOwner:
                 or sequence != self.next_sequence:
             raise ValueError("a DSpark run-ahead verify needs the undecided pending vector and the next sequence")
         successor = self.ahead_shape(end)
-        shape, counts = self._accept(rooms, stops, eos)
+        # the acceptance launch stages the successor's own sample flag before the frame is copied to it
+        shape, counts = self._accept(rooms, stops, eos, self._take_expert_flag())
         accepted = None
         if snapshot:
             event = torch.cuda.Event() if counts.is_cuda else None
@@ -601,7 +649,7 @@ class FixedVerifyOwner:
         """Every rank: decide the pending vector on the device and commit it (checked, as ``commit_batch``)."""
         if self.pending is None or self.decided is not None or sequence != self.pending[0]:
             raise ValueError("a DSpark device commit needs the undecided pending vector")
-        shape, counts = self._accept(rooms, stops, eos)
+        shape, counts = self._accept(rooms, stops, eos)          # no run follows: its flag row stays unread
         n = counts.shape[0]
         slots = torch.full_like(self._slots, self.shape.scratch)
         slots[:n] = shape._staged[2, :n]
@@ -627,7 +675,7 @@ class FixedVerifyOwner:
                 for entry in entries if entry.pending is not None):
             raise ValueError("a DSpark verify must carry exactly its pending vector's commits")
         shape = self._shape(count, max(entry.position for entry in entries) + self.depth_for(count) + 1)
-        output = shape.run(entries)
+        output = shape.run(entries, expert_sample=self._take_expert_flag())
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape
         self._pending_positions = {entry.slot: entry.position for entry in entries}

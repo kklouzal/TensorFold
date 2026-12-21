@@ -54,8 +54,9 @@ struct ReduceParams {
 // hier_allreduce_kernel's parameters (layout: small_gather.cu).
 struct HierParams {
   Params base;
-  const float* send;
-  void* recv;          // FP16 [rows, dims] sums, or FP32 when f32
+  const void* send;      // FP32 [rows, dims] partials, or with an addend FP16 rows a
+  const __half* addend;  // non-null: FP16 [rows, dims] rows b; the partials are a.float() + b.float()
+  void* recv;            // FP16 [rows, dims] sums, or FP32 when f32
   bool f32;
   int dims, part;        // part = dims / (world / 2): the columns one half-member reduces
   long long lines;       // L = rows * part / 2
@@ -65,7 +66,8 @@ struct HierParams {
 // (one flag each per parity, stage and sender member).
 constexpr int kMaxHierUnits = 256;
 struct HierBulkParams {
-  const float* send;
+  const void* send;                // FP32 [rows, dims] partials, or with an addend FP16 rows (as HierParams)
+  const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials
   __half* recv;                    // FP16 [rows, dims]
   unsigned char* box[kMaxWorld];   // hierarchical bulk mailbox of this rank, its half-members and its partner
   uint32_t* state;

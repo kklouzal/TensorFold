@@ -41,6 +41,9 @@ import torch
 Q5K, Q8 = 1, 4                       # dmv13 plane formats
 FORMAT = {8: Q8, 13: Q5K}            # GGUF type -> plane format
 MAX_ROWS = 32                        # dense_rows: up to 4 8-row tiles per weight pass
+# Paired row halves (one launch, weights streamed once) from this many rows: serving 2026-12-21 (ms/round vs two
+# passes) C12 (48-row verify) -0.8..-1.0%, C9 (36 rows) +0.45%, C10 (40) +0.1..+0.3%.
+PAIR_MIN_ROWS = 41
 ROWS_BAND = 64                       # dense_rows (in 32-row passes) up to here, restore + cuBLAS above (measured)
 TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default (= the V100's SM count)
 RESTORE_BYTES = 40 << 20             # FP16 restore chunk of the GEMM band: every projection but the head in one
@@ -208,7 +211,8 @@ class Group:
         wide = self.warps == 4 and tiles >= TARGET_CTAS
         self.tp = {1: 1, 2: 2 if wide else 1, 4: 2 if wide else 1}
         self.tiles = tiles
-        scratch.reserve(tiles * self.split * 256 * 4 if self.split > 1 else 0, tiles)   # split > 1: tp 1
+        # split > 1: tp 1; two row-half slots per tile (33..64-row launches)
+        scratch.reserve(2 * tiles * self.split * 256 * 4 if self.split > 1 else 0, 2 * tiles)
         self._codes = [m.codes for m in members]
         self._high = [m.high for m in members]
         self._scale = [m.scale for m in members]
@@ -221,14 +225,19 @@ class Group:
     def _rows(self, x, outs):
         rows = x.shape[0]
         native = extension()
-        step = 32 if self.warps == 4 else 16     # 8 warps x 4 tiles exceeds the 96 KiB of shared memory
-        for start in range(0, rows, step):
-            part = x[start:start + step]
-            count = part.shape[0]
+        # PAIR_MIN_ROWS..64 rows: both 32-row passes in one launch, their CTAs paired per tile so the weights stream
+        # once; 33..PAIR_MIN_ROWS - 1 rows: two passes (32 + the rest). Every row has the same value either way.
+        start = 0
+        while start < rows:
+            count = min(rows - start, 2 * MAX_ROWS)
+            if count > MAX_ROWS and count < PAIR_MIN_ROWS:
+                count = MAX_ROWS
             mt = 1 if count <= 8 else 2 if count <= 16 else 4
-            native.dense_rows(part, self._codes, self._high, self._scale, [o[start:start + step] for o in outs],
-                              self._fmts, self.widths, self.k, self.split, self.warps, self.scratch.ws,
-                              self.scratch.cnt, self.tp[mt], mt)
+            native.dense_rows(x[start:start + count], self._codes, self._high, self._scale,
+                              [o[start:start + count] for o in outs], self._fmts, self.widths, self.k,
+                              self.split, self.warps, self.scratch.ws, self.scratch.cnt, self.tp[mt], mt,
+                              2 if count > MAX_ROWS else 1)
+            start += count
 
     def _gemm(self, x, member, out=None):
         """x @ member^T through the restore chunk, in bounded row chunks of the weights: FP16 from torch.matmul, or

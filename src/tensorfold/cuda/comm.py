@@ -578,41 +578,50 @@ class NCCL:
             small.allreduce(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index), f32)
             return True
 
-    def all_reduce_rows_hier(self, send: torch.Tensor, recv: torch.Tensor) -> bool:
+    def all_reduce_rows_hier(self, send: torch.Tensor, recv: torch.Tensor, addend: torch.Tensor | None = None) -> bool:
         """``all_reduce_rows_ll``'s contract (FP16 or FP32 recv, size policy left to the caller) with the
         hierarchical all-reduce (small_gather.cu ``hier_allreduce_kernel``): three NVLink hops instead of the
         relayed four, on cohorts whose halves are fully connected and paired (``small_gather.hierarchical``). The sums
         associate as (ranks 0..h-1 in order) + (ranks h..2h-1 in order), h = world / 2, in FP32 (identical on every
-        rank, not the rank-ordered sequence). Returns False (nothing submitted) when the small collectives are
-        off, the topology does not qualify or the mailbox does not admit the shape; every rank must select it for
-        the same shapes and output dtype."""
+        rank, not the rank-ordered sequence). ``addend``: send and addend are FP16 rows whose FP32 sum
+        ``send.float() + addend.float()`` is this rank's partial (``add_halves`` fused into the all-reduce, the same
+        bits). Returns False (nothing submitted) when the small collectives are off, the topology does not qualify or
+        the mailbox does not admit the shape; every rank must select it for the same shapes and output dtype."""
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("all_reduce_rows_hier: communicator admission is closed")
             small = self.small_gather
             if small is None or not _SMALL_ALLREDUCE:
                 return False
-            if (not isinstance(send, torch.Tensor) or not isinstance(recv, torch.Tensor) or send.ndim != 2
-                    or send.dtype != torch.float32 or recv.dtype not in (torch.float16, torch.float32)
-                    or recv.shape != send.shape or send.device != self.device or recv.device != self.device
-                    or not send.is_contiguous() or not recv.is_contiguous()):
-                raise ValueError("all_reduce_rows_hier: contiguous FP32 [rows, dims] input and FP16 or FP32 output "
-                                 "required")
+            inputs = (send,) if addend is None else (send, addend)
+            dtype = torch.float32 if addend is None else torch.float16
+            if (not all(isinstance(t, torch.Tensor) and t.ndim == 2 and t.dtype == dtype and t.shape == send.shape
+                        and t.device == self.device and t.is_contiguous() for t in inputs)
+                    or not isinstance(recv, torch.Tensor) or recv.dtype not in (torch.float16, torch.float32)
+                    or recv.shape != send.shape or recv.device != self.device or not recv.is_contiguous()):
+                raise ValueError("all_reduce_rows_hier: contiguous FP32 [rows, dims] input (FP16 with an addend) and "
+                                 "FP16 or FP32 output required")
             rows, dims = send.shape
             f32 = recv.dtype == torch.float32
             if small.hier_lines(rows, dims, f32) == 0:
                 return False
-            a, b = send.data_ptr(), recv.data_ptr()
-            if a % 8 or b % 8:  # a rank-local fallback would desynchronize the cohort's calls
-                raise ValueError("all_reduce_rows_hier: input and output must be 8-byte aligned")
-            if a < b + recv.numel() * recv.element_size() and b < a + send.numel() * 4:
-                raise ValueError("all_reduce_rows_hier: input and output must not overlap")
-            small.allreduce_hier(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index), f32)
+            b, align = recv.data_ptr(), 8 if addend is None else 4
+            for t in inputs:  # a rank-local fallback would desynchronize the cohort's calls
+                a = t.data_ptr()
+                if a % align or b % 8:
+                    raise ValueError(f"all_reduce_rows_hier: {align}-byte aligned inputs and 8-byte aligned output "
+                                     "required")
+                if a < b + recv.numel() * recv.element_size() and b < a + t.numel() * t.element_size():
+                    raise ValueError("all_reduce_rows_hier: inputs and output must not overlap")
+            small.allreduce_hier(send.data_ptr(), b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index),
+                                 f32, 0 if addend is None else addend.data_ptr())
             return True
 
-    def all_reduce_rows_hier_bulk(self, send: torch.Tensor, recv: torch.Tensor) -> bool:
+    def all_reduce_rows_hier_bulk(self, send: torch.Tensor, recv: torch.Tensor,
+                                  addend: torch.Tensor | None = None) -> bool:
         """``all_reduce_rows_hier``'s FP16 sums (the same association, bitwise) through the hierarchical bulk
         mailbox (plain 16-byte stores and per-unit flags instead of LL lines: fewer bytes per hop for many rows).
+        ``addend``: send and addend are FP16 rows whose FP32 sum is the partial (as ``all_reduce_rows_hier``).
         Returns False (nothing submitted) when the small collectives are off, the mailbox was not opened
         (``open(hier_bulk_bytes=...)``) or does not admit the shape; every rank must select it for the same shapes."""
         with self._close_lock:
@@ -621,21 +630,28 @@ class NCCL:
             small = self.small_gather
             if small is None or not _SMALL_ALLREDUCE:
                 return False
-            if (not isinstance(send, torch.Tensor) or not isinstance(recv, torch.Tensor) or send.ndim != 2
-                    or send.dtype != torch.float32 or recv.dtype != torch.float16 or recv.shape != send.shape
-                    or send.device != self.device or recv.device != self.device
-                    or not send.is_contiguous() or not recv.is_contiguous()):
-                raise ValueError("all_reduce_rows_hier_bulk: contiguous FP32 [rows, dims] input and FP16 output "
-                                 "required")
+            inputs = (send,) if addend is None else (send, addend)
+            dtype = torch.float32 if addend is None else torch.float16
+            if (not all(isinstance(t, torch.Tensor) and t.ndim == 2 and t.dtype == dtype and t.shape == send.shape
+                        and t.device == self.device and t.is_contiguous() for t in inputs)
+                    or not isinstance(recv, torch.Tensor) or recv.dtype != torch.float16 or recv.shape != send.shape
+                    or recv.device != self.device or not recv.is_contiguous()):
+                raise ValueError("all_reduce_rows_hier_bulk: contiguous FP32 [rows, dims] input (FP16 with an addend) "
+                                 "and FP16 output required")
             rows, dims = send.shape
             if small.hier_bulk_units(rows, dims) == 0:
                 return False
-            a, b = send.data_ptr(), recv.data_ptr()
-            if a % 16 or b % 8:  # a rank-local fallback would desynchronize the cohort's calls
-                raise ValueError("all_reduce_rows_hier_bulk: 16-byte aligned input and 8-byte aligned output required")
-            if a < b + recv.numel() * 2 and b < a + send.numel() * 4:
-                raise ValueError("all_reduce_rows_hier_bulk: input and output must not overlap")
-            small.allreduce_hier_bulk(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index))
+            b, align = recv.data_ptr(), 16 if addend is None else 8
+            for t in inputs:  # a rank-local fallback would desynchronize the cohort's calls
+                a = t.data_ptr()
+                if a % align or b % 8:
+                    raise ValueError(f"all_reduce_rows_hier_bulk: {align}-byte aligned inputs and 8-byte aligned "
+                                     "output required")
+                if a < b + recv.numel() * 2 and b < a + t.numel() * t.element_size():
+                    raise ValueError("all_reduce_rows_hier_bulk: inputs and output must not overlap")
+            small.allreduce_hier_bulk(send.data_ptr(), b, rows, dims,
+                                      torch._C._cuda_getCurrentRawStream(self.device.index),
+                                      0 if addend is None else addend.data_ptr())
             return True
 
     def all_reduce_half(self, send: torch.Tensor, recv: torch.Tensor) -> bool:

@@ -1,11 +1,29 @@
-"""CPU load estimates and balanced, non-replicated expert placement proposals."""
+"""CPU load estimates and balanced, non-replicated expert placement proposals.
+
+These run on the expert observer's worker thread while the scheduler serves from
+the same process, and otherwise only at startup, in the /stats summary and on
+live-placement fence paths (serving held); no serving-path caller. Each loop step
+is one table row (vectorized where IEEE elementwise operations reproduce the
+scalar results exactly) and ends with ``release_gil``, so a scheduler thread
+waiting for the GIL gets it within about one row's work rather than after the
+interpreter's switch interval (5 ms).
+"""
 from itertools import combinations
 from math import exp, expm1, fsum, isfinite, log
+from time import sleep
 
 import numpy as np
 
 
 _LN_2 = log(2.0)
+# Above this a route count or row total is not exact in binary64, so a count's
+# share is not one IEEE division of exact operands (Python's int / int is).
+_EXACT_INT = 1 << 53
+
+
+def release_gil():
+    """Let another thread take the GIL now (``time.sleep(0)`` releases it; ``os.sched_yield`` does not)."""
+    sleep(0)
 
 
 def _shape(rows):
@@ -15,8 +33,15 @@ def _shape(rows):
 
 
 def _check_load(values):
-    if any(type(value) not in (int, float) or value < 0
-           or (type(value) is float and not isfinite(value)) for value in values):
+    kinds = set(map(type, values))
+    if kinds == {float}:            # the common case, in C: every value finite, so min is exact
+        valid = all(map(isfinite, values)) and min(values) >= 0
+    elif kinds == {int}:
+        valid = min(values) >= 0
+    else:
+        valid = all(type(value) in (int, float) and value >= 0
+                    and (type(value) is int or isfinite(value)) for value in values)
+    if not valid:
         raise ValueError("expert loads must be finite nonnegative numbers")
 
 
@@ -39,34 +64,41 @@ def rolling_expert_load(previous, counts, *, half_life_routes):
     result = []
     for history, row in zip(previous, counts, strict=True):
         _check_load(history)
-        if any(value > 1 for value in history):
+        if max(history) > 1:
             raise ValueError("previous expert load must contain proportions")
-        if any(type(count) is not int or count < 0 for count in row):
+        if set(map(type, row)) != {int} or min(row) < 0:
             raise ValueError("observed routes must be nonnegative integer counts")
-        total = sum(row)
-        if not total:
-            result.append(tuple(history))
-            continue
-        fresh = tuple(count / total for count in row)
-        prior = fsum(history)
-        if not prior:
-            result.append(fresh)
-            continue
-        try:
-            decay = -_LN_2 * (total * scale / half)
-        except OverflowError:
-            result.append(fresh)
-            continue
-        keep, update = exp(decay), -expm1(decay)
-        mixed = tuple(keep * (old / prior) + update * observed for old, observed in zip(history, fresh, strict=True))
-        normalizer = fsum(mixed)
-        result.append(tuple(value / normalizer for value in mixed))
+        result.append(_roll(history, row, half, scale))
+        release_gil()
     return tuple(result)
 
 
+def _roll(history, row, half, scale):
+    """One validated row; every value is the scalar formula's (``count / total``, then ``keep * (old / prior) +
+    update * share`` and its ``fsum`` normalization), computed elementwise in binary64."""
+    total = sum(row)
+    if not total:
+        return tuple(history)
+    if total < _EXACT_INT:          # exact operands: one correctly rounded division, as int / int
+        fresh = np.array(row, dtype=np.float64) / total
+    else:
+        fresh = np.array([count / total for count in row], dtype=np.float64)
+    prior = fsum(history)
+    if not prior:
+        return tuple(fresh.tolist())
+    try:
+        decay = -_LN_2 * (total * scale / half)
+    except OverflowError:
+        return tuple(fresh.tolist())
+    keep, update = exp(decay), -expm1(decay)
+    mixed = keep * (np.array(history, dtype=np.float64) / prior) + update * fresh
+    return tuple((mixed / fsum(mixed.tolist())).tolist())
+
+
 # Decode carries this many times prefill's weight in the one placement objective:
-# a layer has a single expert layout, and decode (including DSpark verification)
-# is where an overloaded EP group stalls every active stream.
+# a layer has a single expert layout, and decode is where an overloaded EP group
+# stalls every active stream. Decode loads are sampled from ordinary decode rounds
+# and DSpark verify frames (FixedVerifyOwner.stage_expert_sample).
 DECODE_WEIGHT = 3.0
 # A layer moves only when its busiest EP group falls by at least this fraction of
 # the mean group load. It keeps ordinary sampling noise from swapping experts back
@@ -96,17 +128,18 @@ def balance_objective(loads, *, decode_weight=DECODE_WEIGHT):
         if not total:
             rows.append((0.0,) * len(early))
             continue
-        rows.append(tuple((weights[0] * (a / mass[0] if mass[0] else 0.0)
-                           + weights[1] * (b / mass[1] if mass[1] else 0.0)) / total
-                          for a, b in zip(early, late, strict=True)))
+        # (w0 * share0 + w1 * share1) / total per expert, with an unobserved phase's term 0.0 * 0.0
+        terms = [weight * (np.array(values, dtype=np.float64) / phase_mass) if phase_mass
+                 else np.zeros(len(values)) for weight, values, phase_mass in zip(weights, (early, late), mass)]
+        rows.append(tuple(((terms[0] + terms[1]) / total).tolist()))
+        release_gil()
     return tuple(rows)
 
 
 def group_loads(row, placement, groups):
     """Return each EP group's summed load for one layer, in group order."""
     size = len(placement) // groups
-    return [fsum(row[expert] for expert in placement[start:start + size])
-            for start in range(0, len(placement), size)]
+    return [fsum(map(row.__getitem__, placement[start:start + size])) for start in range(0, len(placement), size)]
 
 
 def imbalance(row, placement, groups):
@@ -141,6 +174,7 @@ def _refine(weights, groups, floor):
             break
         a, b = move
         order[a], order[b] = order[b], order[a]
+        release_gil()
     return order
 
 
@@ -162,7 +196,7 @@ def _balance_layer(row, incumbent, groups, min_gain):
     if not mass:
         return incumbent
     mean = mass / groups
-    weights = np.array([row[expert] for expert in incumbent], dtype=np.float64)
+    weights = np.array(row, dtype=np.float64)[list(incumbent)]
     # Swaps that close a gap smaller than a tenth of the admission gain are not worth moving for.
     floor = 0.5 * (0.1 * min_gain * mean) ** 2
     order = _refine(weights, groups, floor)
@@ -196,10 +230,11 @@ def plan_expert_placement(rows, *, etp, current=None, min_gain=MIN_GAIN):
     expected = set(identity)
     result = []
     for row, incumbent in zip(rows, current, strict=True):
-        if any(type(expert) is not int for expert in incumbent) or set(incumbent) != expected:
+        if set(map(type, incumbent)) != {int} or set(incumbent) != expected:
             raise ValueError("each layer must contain every expert exactly once")
         _check_load(row)
         result.append(_balance_layer(row, tuple(incumbent), groups, min_gain))
+        release_gil()
     return tuple(result)
 
 

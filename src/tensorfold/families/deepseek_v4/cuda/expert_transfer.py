@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from .expert_balance import release_gil
+
 
 Placement = tuple[tuple[int, ...], ...]
 
@@ -66,8 +68,9 @@ def _validate(placement, *, label, layers, experts):
     expected = set(range(experts))
     for layer, row in enumerate(placement):
         if (type(row) is not tuple or len(row) != experts
-                or any(type(expert) is not int for expert in row) or set(row) != expected):
+                or set(map(type, row)) != {int} or set(row) != expected):
             raise ValueError(f"{label} placement layer {layer} must contain each of its {experts} experts exactly once")
+        release_gil()       # see expert_balance: the observer's worker plans; startup and placement fences validate
 
 
 def _layer_swaps(current, proposed):
@@ -122,4 +125,5 @@ def plan_expert_transfers(current: Placement, proposed: Placement, *, etp: int) 
                 rounds.append([])
             rounds[step].append(ExpertSwap(layer, left, right))
             last_round[left_owner] = last_round[right_owner] = step
+        release_gil()
     return ExpertTransferPlan(etp, group_slots, current, proposed, tuple(tuple(step) for step in rounds))

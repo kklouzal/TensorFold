@@ -15,6 +15,18 @@ GitHub has the full notes and the measurements behind them.
   `thinking_loop_guard_enabled` and `thinking_loop_closes_total{rule}` count them. For Gemma 4 26B-A4B, which can loop
   in its thought for 100K tokens or more; thresholds calibrated offline on recorded Gemma 4 roleplay thoughts only (no
   ordinary thought cut, every recorded loop caught). CPU-tested; coding and maths calibration and GPU runs pending.
+- **DeepSeek-V4.1: expert balancing samples DSpark verify frames.** Live expert balancing now counts decode routes
+  in DSpark verification (every verified row, padding lanes excluded), at the same one-in-64 rate as other forwards.
+  Before, only ordinary decode rounds were sampled, so a drafting server balanced its experts from prefill alone.
+  Existing `expert-balance.json` histories load unchanged and start gaining decode routes. The flag rides each
+  frame's existing upload, and the once-a-minute counter snapshot no longer copies over the bus or resets the
+  counters on the serving stream (one 240 KiB device copy there; the host copy runs on its own stream).
+  CPU-tested; GPU runs pending.
+- **DeepSeek-V4.1: expert-balance bookkeeping no longer stalls the scheduler's Python thread.** The once-a-minute
+  history update, save, placement planning and `/stats` summary on the observer's worker thread are vectorized and
+  release the GIL after every table row: in a CPU measurement the longest wait a busy scheduler thread saw fell from
+  5-23 ms to under 2 ms. Saved histories are byte-identical and every stored value is unchanged; an unchanged
+  "no move" plan is not recomputed.
 - **DeepSeek-V4.1: one-copy host prefix tier (`--prefix-host-shared`).** Off by default. All eight ranks map ONE
   copy of the host prefix tier (a memfd rank 0 creates; each rank page-locks its mapping) instead of one identical
   pinned copy per rank, so the same host RAM holds eight times the conversations: `--prefix-host-bytes` is that

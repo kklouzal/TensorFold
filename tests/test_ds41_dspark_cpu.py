@@ -33,6 +33,7 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
 
     target = Target.__new__(Target)
     target.g = SimpleNamespace(hc=4)
+    target.hc_pre0 = torch.eye(1, 4)
     target.slots = 3
     target.hash_state = Hash()
     target.rotor_cache = object()
@@ -261,12 +262,14 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
         calls.append("head")
         return base
 
-    def step(rows, previous, noise=None):
+    def step(rows, previous, noise=None, offset=0, out=None):
         assert rows.shape == (b, vocab) and rows.stride() == ((vocab + 1) * dw.BLOCK, 1)
         assert not rows.is_contiguous()
+        # the step's token lands in its own draft column (offset = its distance from the anchor)
+        assert offset == len(steps) + 1 and out.shape == (b,) and out.storage_offset() == offset - 1
         calls.append("markov")
         steps.append((rows.clone(), previous.clone()))
-        return (rows[:, 0].to(torch.int64) + previous * 3) % 97
+        return out.copy_((rows[:, 0].to(torch.int64) + previous * 3) % 97)
 
     state.forward = forward
     state._norm = norm

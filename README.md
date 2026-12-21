@@ -328,7 +328,17 @@ Serving decode rounds were 3-5% shorter at C1-C4 and C16, and about 1% shorter a
 Prefill teacher-forced scores were identical and decode scores equivalent
 ([Hierarchical decode sums](docs/recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21)). Sums of 41-64
 rows (C11/C12 verify frames) take a bulk variant of the same three hops (plain 16-byte stores and one flag per unit
-instead of LL lines, bitwise the same sums), which made C11 and C12 rounds 3.1-3.4% shorter than NCCL. The host also needs
+instead of LL lines, bitwise the same sums), which made C11 and C12 rounds 3.1-3.4% shorter than NCCL. The fused mHC
+transition now covers verify frames of up to 64 rows, which made C11 and C12 rounds a further 2.7-3.1% shorter with
+bitwise the same results ([V3 mHC transition through 64 rows](docs/recipes/deepseek-v41-v100.md#v3-mhc-transition-through-64-rows)).
+Dense row GEMMs that stream each weight once for 17-64 verify rows, and one-launch replacements for the round's ATen
+glue, made decode rounds 0.3-2.0% shorter at C1-C12 (C1 1.9-2.0%) with bitwise the same target arithmetic and
+unchanged acceptance ([Decode launch and dense-kernel reductions](docs/recipes/deepseek-v41-v100.md#decode-launch-and-dense-kernel-reductions-2026-12-21)).
+Running the drafter's first stage through the fused stage kernels for up to 8 requests shortened C1-C8 rounds by
+another 0.05-0.65% with unchanged acceptance (same section). DSpark verify rounds now feed the routed-expert
+balancer's decode loads (before, it saw prefill only) without host waits on the serving stream; serving decode
+stayed within 0.2% of the previous build at C1-C12 with unchanged acceptance (same section).
+The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.
 

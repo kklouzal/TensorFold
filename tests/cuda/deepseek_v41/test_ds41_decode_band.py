@@ -1,6 +1,6 @@
 """TensorFold-owned DS41 decode fusions are bitwise their unfused compositions (CUDA, or CPU under TRITON_INTERPRET=1):
 rope_qdq == attention_qdq(apply_rope), route_local == route_topk + Target.moe's former EP mapping, add_halves ==
-a.float() + b.float()."""
+a.float() + b.float(), draft_tap == the former tap expression (CUDA ATen's mean)."""
 
 import pytest
 import torch
@@ -117,9 +117,169 @@ def test_route_local_counts_global_choices_across_graph_replays(placed):
         assert torch.equal(bits(got_weights), bits(baseline_weights))
 
 
+def _verify_counting_inputs():
+    """Two layouts of the same 12 rows: four verify lanes of three rows (slots 0, scratch, 3, -1; one row without a
+    request), and the decode graph's one row per request (slot per row). Returns the shared pieces and both layouts'
+    live rows."""
+    rng = torch.Generator(device=DEVICE).manual_seed(29)
+    logits = torch.randn(12, 384, generator=rng, device=DEVICE) * 3
+    bias = torch.zeros(384, device=DEVICE)
+    scratch = 9
+    lanes = [0, scratch, 3, -1]
+    req_slot = torch.tensor(lanes + [scratch] * 8, dtype=torch.int32, device=DEVICE)
+    token_req = torch.arange(4, dtype=torch.int32, device=DEVICE).repeat_interleave(3)
+    token_req[2] = -1                                   # no request: never counted, whatever req_slot[0] holds
+    verify_live = [r >= 0 and 0 <= lanes[r] < scratch for r in token_req.tolist()]
+    row_slot = torch.tensor([0, scratch, 3, -1, 7, 8, scratch, 2, 1, 4, 5, 6] + [scratch] * 8,
+                            dtype=torch.int32, device=DEVICE)
+    graph_live = [0 <= slot < scratch for slot in row_slot.tolist()[:12]]
+    return logits, bias, scratch, req_slot, token_req, verify_live, row_slot, graph_live
+
+
+@pytest.mark.parametrize("phase", [0, 1, 2])
+def test_route_local_counts_only_live_rows_of_verify_and_decode_layouts(phase):
+    """A drafted verify frame masks by req_slot[token_req[row]] (its padding lanes and request-less rows never count);
+    the decode graph's req_slot[row] and an unmasked eager step count as before; routes and weights never change."""
+    logits, bias, scratch, req_slot, token_req, verify_live, row_slot, graph_live = _verify_counting_inputs()
+    _, ids = router.route_topk(logits, bias, 6, 1.5)
+    global_ids = ids.cpu()
+    baseline = band.route_local(logits, bias, 6, 1.5, 96, 96)
+    counts = torch.zeros((2, 40, 384), dtype=torch.int64, device=DEVICE)
+    expected = counts.cpu().clone()  # a CPU tensor's .cpu() is itself
+    flag = torch.full((), phase, dtype=torch.int64, device=DEVICE)
+    layer = 5
+    for slots, rows, live in ((req_slot, token_req, verify_live), (row_slot, None, graph_live),
+                              (None, None, [True] * 12)):
+        got = band.route_local(logits, bias, 6, 1.5, 96, 96, expert_counts=counts[:, layer], expert_sample=flag,
+                               req_slot=slots, token_req=rows, scratch_slot=scratch)
+        if phase:
+            expected[phase - 1, layer] += torch.bincount(global_ids[torch.tensor(live)].flatten(), minlength=384)
+        assert torch.equal(counts.cpu(), expected)
+        assert torch.equal(got[0], baseline[0]) and torch.equal(bits(got[1]), bits(baseline[1]))
+    with pytest.raises(ValueError, match="token_req"):
+        band.route_local(logits, bias, 6, 1.5, 96, 96, expert_counts=counts[:, layer], expert_sample=flag,
+                         token_req=token_req, scratch_slot=scratch)
+
+
+@pytest.mark.skipif(INTERPRET, reason="CUDA graph replay required")
+def test_route_local_verify_mask_follows_replayed_slots_and_flag():
+    """The captured verify layout (as SpecShape's step: fixed token_req, slots and flag rewritten between replays)."""
+    logits, bias, scratch, req_slot, token_req, _, _, _ = _verify_counting_inputs()
+    _, ids = router.route_topk(logits, bias, 6, 1.5)
+    global_ids = ids.cpu()
+    counts = torch.zeros((2, 40, 384), dtype=torch.int64, device=DEVICE)
+    expected = counts.cpu().clone()  # a CPU tensor's .cpu() is itself
+    flag = torch.zeros((), dtype=torch.int64, device=DEVICE)
+    slots = torch.full_like(req_slot, scratch)
+
+    def launch():
+        return band.route_local(logits, bias, 6, 1.5, 96, 96, expert_counts=counts[:, 3], expert_sample=flag,
+                                req_slot=slots, token_req=token_req, scratch_slot=scratch)
+
+    baseline = launch()           # warm the specialization; scratch lanes only, flag off
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        got = launch()
+    rows = token_req.cpu().tolist()
+    for value, lanes in ((2, [0, scratch, 3, -1]), (0, [1, 2, 3, 4]), (2, [scratch, 6, scratch, 2]),
+                         (2, [scratch] * 4)):
+        flag.fill_(value)
+        slots[:4].copy_(torch.tensor(lanes, dtype=slots.dtype, device=DEVICE))
+        graph.replay()
+        if value:
+            live = torch.tensor([r >= 0 and 0 <= lanes[r] < scratch for r in rows])
+            expected[1, 3] += torch.bincount(global_ids[live].flatten(), minlength=384)
+        assert torch.equal(counts.cpu(), expected)
+        assert torch.equal(got[0], baseline[0]) and torch.equal(bits(got[1]), bits(baseline[1]))
+
+
+@pytest.mark.skipif(INTERPRET, reason="pinned snapshots and the copy stream need CUDA")
+def test_expert_usage_snapshots_are_deltas_and_never_reset_the_counters():
+    """A snapshot lands through the private copy stream as the growth since the previous one; counts added after
+    the request belong to the next snapshot; the serving counters only grow (no reset on the serving stream)."""
+    usage = ExpertUsage(DEVICE)
+    usage.counts[0, 1, 5] += 3
+    usage.counts[1, 39, 383] += 7
+    assert usage.request_snapshot() and not usage.request_snapshot()
+    usage.counts[0, 1, 5] += 2                       # after the request on the same stream: next snapshot
+    usage.synchronize_snapshot()
+    first = usage.poll_snapshot()
+    assert first[0, 1, 5] == 3 and first[1, 39, 383] == 7 and int(first.sum()) == 10
+    assert usage.poll_snapshot() is None              # nothing pending
+    assert usage.counts[0, 1, 5].item() == 5
+    assert usage.request_snapshot()
+    usage.synchronize_snapshot()
+    second = usage.poll_snapshot()
+    assert second[0, 1, 5] == 2 and int(second.sum()) == 2
+
+
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))
+
+
+@pytest.mark.skipif(INTERPRET, reason="the contract is CUDA ATen's mean reduction")
+@pytest.mark.parametrize("tokens,rows", [(6, 6), (48, 48), (5, 3), (64, 40)])
+def test_draft_tap_is_the_former_tap_expression(tokens, rows):
+    torch.manual_seed(tokens + rows)
+    h = 5120
+    hidden = torch.randn(tokens, 4, h, device=DEVICE) * torch.logspace(-9, 7, h, device=DEVICE)  # inf/subnormal FP16
+    hidden[0, :, :64] = -0.0
+    hidden[-1, 1:, 64:128] = 0.0
+    tap_rows = torch.randint(0, tokens, (rows,), device=DEVICE)
+    out = torch.full((rows, 3 * h), float("nan"), dtype=torch.float16, device=DEVICE)
+    band.draft_tap(hidden, tap_rows, out[:, h:2 * h])
+    want = hidden.index_select(0, tap_rows).mean(1).mul_(2.0 ** -6).half()
+    assert torch.equal(bits(out[:, h:2 * h]), bits(want))
+    assert bool(out[:, :h].isnan().all()) and bool(out[:, 2 * h:].isnan().all())
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_layers_with_draft_taps_write_each_layer_column(sharded):
+    """Target.layers_with_draft_taps wiring (draft_tap per crossed tap layer, its own column; the sharded path's
+    gather of the owners' rows): exact small-integer residuals, so any reduction order gives the same bits."""
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda.target import DRAFT_TAP_LAYERS, Shard, Target
+
+    h, tokens = 1024, 6
+    target = Target.__new__(Target)
+    target.w = SimpleNamespace(layers=[SimpleNamespace(index=i, engram_wkv=None) for i in range(40)])
+    target.g = SimpleNamespace(hidden=h)
+    target.device = torch.empty(0, device=DEVICE).device  # the indexed device (cuda:N); units: two per layer, 80
+
+    def layers(st, stop, marks=None):     # each unit adds one to the residual: every tap column differs
+        st["hidden"] += stop - st["next"]
+        st["next"] = stop
+
+    target.layers = layers
+    shard = Shard.of(64, 0, 8) if sharded else None      # rank 0 owns rows [0, 8) of 64
+    local = shard.rows if sharded else tokens
+    target.c = SimpleNamespace(world=SimpleNamespace(all_gather=lambda tap, out: out.copy_(tap.expand_as(out))))
+    hidden = torch.randint(-64, 64, (local, 4, h), device=DEVICE).float()
+    st = {"next": 70, "hidden": hidden.clone(), "shard": shard,
+          "step": SimpleNamespace(ids=torch.empty(64 if sharded else tokens, dtype=torch.int64))}
+    rows = torch.tensor([5, 0, 3], device=DEVICE)
+    out = torch.full((3, len(DRAFT_TAP_LAYERS) * h), float("nan"), dtype=torch.float16, device=DEVICE)
+    target.layers_with_draft_taps(st, 80, rows, out)
+    assert st["next"] == 80
+    for column, layer in enumerate(DRAFT_TAP_LAYERS):
+        want = (hidden + (2 * layer - 70)).index_select(0, rows).mean(1).mul_(2.0 ** -6).half()
+        assert torch.equal(bits(out[:, column * h:(column + 1) * h]), bits(want))
+
+
+def test_spec_valid_is_the_mask_expression():
+    torch.manual_seed(5)
+    num_reqs, scratch, rows = 6, 7, 5
+    valid = torch.rand(num_reqs * rows + 3, device=DEVICE) > 0.2
+    req = torch.arange(num_reqs, dtype=torch.int32, device=DEVICE).repeat_interleave(rows)
+    req = torch.cat((req, torch.tensor([-1, num_reqs, 2], dtype=torch.int32, device=DEVICE)))
+    req_slot = torch.tensor([0, 7, 3, -1, 6, 8, 7, 7], dtype=torch.int32, device=DEVICE)
+    got = band.spec_valid(valid, req, req_slot, num_reqs, scratch)
+    slot = req_slot.index_select(0, req.clamp(0, num_reqs - 1))
+    want = valid & (req >= 0) & (req < num_reqs) & (slot >= 0) & (slot < scratch)
+    assert got.dtype == torch.bool and torch.equal(got, want)
 
 
 @pytest.mark.parametrize("tokens", (1025, 1031))

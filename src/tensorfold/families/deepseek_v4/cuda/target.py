@@ -189,6 +189,9 @@ class Target:
         self.index_context = context
         self.max_tokens = max_tokens
         self.fp32_sp = fp32_sp
+        # The HC stream's first pre-mix row (1, 0, ..., 0), repeated per token by one copy kernel: a zero fill is a
+        # memset node in decode graphs, and V100 serving traces (2026-12-03, 8x ETP4) idle 20-120 us around it.
+        self.hc_pre0 = torch.eye(1, self.g.hc, dtype=torch.float32, device=device)
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -585,17 +588,17 @@ class Target:
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
 
-        from .kernels.band import add_halves, route_local
+        from .kernels.band import route_local
         from .kernels.mhc import fp32_projection
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
         # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
-        # here and joined before add_halves, so the kernels and the FP32 sum are the inline path's. Ownership (one
-        # forward stream at a time, as the dense Scratch already requires): x was written on the current stream
+        # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
+        # (one forward stream at a time, as the dense Scratch already requires): x was written on the current stream
         # before the fork and is released by the caller after the join; the branch's tensors are allocated on
         # shared_stream and, once freed, reused only by shared_stream work that a later fork orders after this
-        # layer's add_halves. Between fork and join the main stream launches no ds41_dense Group (router and
+        # layer's cross-rank sum. Between fork and join the main stream launches no ds41_dense Group (router and
         # experts only), so the Groups' shared Scratch still has one user at a time.
         fork = (shard is None and not fused_shared
                 and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
@@ -610,11 +613,16 @@ class Target:
         if mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
+                # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify
+                # frame (req_slot[row]); depth + 1 rows per lane in a drafted verify frame (req_slot[token_req[row]]).
+                # Eager steps have no padding rows and count every row.
+                drafted = step.spec is not None
                 local, weights = route_local(
                     logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
                     expert_to_local=expert_to_local, expert_counts=self.expert_usage.counts[:, ly.index],
-                    expert_sample=step.expert_sample, req_slot=step.req_slot if step.single_token_slots else None,
-                    scratch_slot=self.slots - 1,
+                    expert_sample=step.expert_sample,
+                    req_slot=step.req_slot if step.single_token_slots or drafted else None,
+                    token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1,
                 )
             elif expert_to_local is None:
                 local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
@@ -677,7 +685,7 @@ class Target:
                                           fragment_down=self.w.compact_expert_down)
         if fork:
             main.wait_stream(side)
-            return self.c.sum_half(add_halves(out, shared_out))
+            return self.c.sum_half_pair(out, shared_out)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
             shared = self._linear(hidden, ly.sh_down)
@@ -687,7 +695,7 @@ class Target:
             else:
                 total = shard.padded_sum(out, shared)
             return self.c.scatter_sum(total, shard)
-        return self.c.sum_half(add_halves(out, self._linear(hidden, ly.sh_down)))
+        return self.c.sum_half_pair(out, self._linear(hidden, ly.sh_down))
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):
@@ -723,9 +731,9 @@ class Target:
         valid = step.valid if step.image is None else step.valid & ~step.image
         if spec is not None:
             # Graph padding can occupy a whole multirow request at the scratch slot.
-            req = step.token_req
-            slot = step.req_slot.index_select(0, req.clamp(0, step.num_reqs - 1))
-            valid = valid & (req >= 0) & (req < step.num_reqs) & (slot >= 0) & (slot < self.slots - 1)
+            from .kernels.band import spec_valid
+
+            valid = spec_valid(valid, step.token_req, step.req_slot, step.num_reqs, self.slots - 1)
             step = replace(step, valid=valid)
         if step.single_token_slots and spec is None:
             hashes = self.hash_state(step.ids, step.positions, valid, step.token_req, step.qsl, step.req_slot,
@@ -748,9 +756,9 @@ class Target:
         if shard is not None:       # this rank's rows of the HC residual
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
-        hidden = hidden.float()[:, None].expand(-1, g.hc, -1).contiguous()
-        pre = torch.zeros(hidden.shape[0], g.hc, device=hidden.device, dtype=torch.float32)
-        pre[:, 0] = 1
+        hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32,
+                             device=hidden.device).copy_(hidden[:, None].expand(-1, g.hc, -1))   # one widening copy
+        pre = self.hc_pre0.repeat(hidden.shape[0], 1)
         shared = {"topk": None}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows
@@ -852,6 +860,8 @@ class Target:
         crosses a tap and keep the same rows and output through the last one. Buffers must stay valid,
         nonaliasing and stream-ordered until consumed. The target keeps no tap state.
         """
+        from .kernels.band import draft_tap
+
         layers = self.w.layers
         if len(layers) <= DRAFT_TAP_LAYERS[-1] or any(
             layers[i].index != i or layers[i].engram_wkv is not None for i in DRAFT_TAP_LAYERS
@@ -866,9 +876,10 @@ class Target:
                 or out.device != self.device or not out.is_contiguous()):
             raise ValueError("DSpark taps require int64 row indices and a contiguous FP16 destination")
         tokens = st["step"].ids.numel()
-        torch._assert_async(((tap_rows >= 0) & (tap_rows < tokens)).all(),
-                            "DSpark tap row is outside the forward")
         shard = st["shard"]
+        if shard is not None:       # (unsharded taps check their rows on the device, in draft_tap)
+            torch._assert_async(((tap_rows >= 0) & (tap_rows < tokens)).all(),
+                                "DSpark tap row is outside the forward")
         for column, layer in enumerate(DRAFT_TAP_LAYERS):
             cut = 2 * layer
             if st["next"] <= cut < stop:
@@ -877,25 +888,31 @@ class Target:
                 # The preceding layer expanded the HC residual in place. Neither this layer's collapse nor
                 # the terminal HC collapse/head projection is part of the trained auxiliary output.
                 hidden = st["hidden"]
+                columns = out[:, column * hidden_size:(column + 1) * hidden_size]
                 if shard is None:
-                    selected = hidden.index_select(0, tap_rows)
+                    draft_tap(hidden, tap_rows, columns)
                 else:
                     # Gather only requested FP16 rows, then take the original owner without a sum/round.
                     local_rows = (tap_rows - shard.first).clamp(0, shard.rows - 1)
-                    selected = hidden.index_select(0, local_rows)
-                tap = selected.mean(1).mul_(2.0 ** -6).half()
-                if shard is not None:
+                    tap = draft_tap(hidden, local_rows, torch.empty((rows, hidden_size), device=self.device,
+                                                                    dtype=torch.float16))
                     gathered = torch.empty((WORLD, rows, hidden_size), device=self.device, dtype=torch.float16)
                     self.c.world.all_gather(tap, gathered)
-                    tap = gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)]
-                out[:, column * hidden_size:(column + 1) * hidden_size].copy_(tap)
+                    columns.copy_(gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)])
         self.layers(st, stop, marks)
 
-    def end(self, st: dict, logits_rows: torch.Tensor | None):
+    def end(self, st: dict, logits_rows: torch.Tensor | slice | None):
+        """This rank's vocabulary-shard logits of ``logits_rows`` (int64 indices, ``slice(None)``: every row in order,
+        None: no logits)."""
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
         if logits_rows is None:
             return None
         result = st["result"] if st["shard"] is None else self.c.gather_rows(st["result"], st["shard"])
-        rows = result.index_select(0, logits_rows)
+        if isinstance(logits_rows, slice):
+            if logits_rows != slice(None):
+                raise ValueError("DeepSeek-V4.1 logits rows are indices or every row (slice(None))")
+            rows = result
+        else:
+            rows = result.index_select(0, logits_rows)
         return self._linear(rows, self.w.head).float()

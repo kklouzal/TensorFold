@@ -265,7 +265,7 @@ kernel it replaces:
   and gives qa_kv 8 warps. Only the qa_kv change alters bits: 158 instead of 195 of its 28,672 outputs are not
   correctly rounded against FP64.
 * **mHC transition.** `parts3` loads its fn rows once per program, and Sinkhorn runs in a per-token
-  `finish3` program. The fused V3 band now reaches 32 rows (`band.HC_ROWS`).
+  `finish3` program. The fused V3 band now reaches 32 rows (`band.HC_ROWS`; 64 rows since 2026-12-21, [V3 mHC transition through 64 rows](#v3-mhc-transition-through-64-rows)).
 
 Isolated microbenchmarks (CUDA graphs, distinct weights per call) favored all three from 4-6 rows. The integrated
 build measured 1.007x aggregate decode, below the verify classes alone. Server time per round was 0.4-1.2% slower at
@@ -320,7 +320,7 @@ This build was integrated on `claude/integ-f-20261205`. Every result below is 8x
 * **Depth re-sweep.** Width 4 at depth 4 lost 4.5% at C4. Width 5 at depth 3 lost 1.3-2.4% at C5. Width 2 at
   depth 4 lost 0.4-0.9% at C2. Width 1 is at the drafter's 5-draft maximum.
 * **Shared-expert fork.** From 3 rows, `Target.moe` runs the shared expert on a side stream beside the router
-  and routed experts, joining before `add_halves` and the one 8-rank sum. The bits are unchanged. One GPU saved
+  and routed experts, joining before the routed + shared add and the one 8-rank sum. The bits are unchanged. One GPU saved
   3.4-48 us per layer.
 * **Fused acceptance and sampling.** `SpecShape.accept` is one Triton launch (`_accept_lanes`) instead of a
   37-kernel torch chain. Without a top-p cut, the keyed draw skips the radix select and its all-gathers; the draws
@@ -1011,6 +1011,93 @@ takes it first from 41 to 64 x 5120 per rank, at ETP4 only.
   whose decode quality window HQ found equivalent.
 - The 8-GPU `tests/cuda/test_sm70_small_gather.py` passed with the bulk variant (window k2).
 
+### Fused MoE partial add
+
+`Target.moe` adds the routed and shared experts' FP16 partials (`add_halves`: `a.float() + b.float()`) before the
+cross-rank sum. On the hierarchical and bulk paths `Collectives.sum_half_pair` passes the second partial as an FP16
+addend instead: the all-reduce kernel reads both partials and forms the same FP32 sums, so the results are bitwise
+those of `sum_half(add_halves(a, b))` and each MoE layer runs one launch fewer. Other paths keep the separate add.
+
+- Serving decode, window HA: image of `42bd9fc1`, hierarchical path only, against production `5b8b1898`. A B B A,
+  server ms/round, greedy / sampled: C1 -0.1 / -0.1%, C2 -0.2 / -0.2%, C4 -0.1 / -0.1%.
+- Quality: bitwise (8-GPU worker test: FP16 pairs at 1/6/25 rows on the hierarchical path, 7/48 rows on the bulk
+  path, both against the oracle of the summed pairs).
+
+### V3 mHC transition through 64 rows
+
+`band.HC_ROWS` (the fused V3 HC transition: `parts3` + per-token `finish3`) rose from 32 to 64 rows, so the C9-C12
+verify frames (36-48 rows) no longer take the windowed per-token kernels. The two forms give bitwise the same results
+(`tests/cuda/deepseek_v41/test_ds41_hc_transition.py` through 65 rows against the windowed kernels, and the V3
+split sweep at 48 and 64 rows).
+
+- Isolated calls: one V100 at 200 W, CUDA graphs of 40 calls with distinct fn / residual tensors, whole
+  `hc_transition`, V3 vs windowed: M36 38.7 vs 50.3 us, M40 41.7 vs 64.6, M48 48.6 vs 70.5, M64 65.3 vs 81.0.
+- Serving decode, window HC: image of `6083fa8a` against production `7ecc3f57`, A B B A, server ms/round, greedy /
+  sampled per B arm against the mean of the two A arms: C9 0.0 / 0.0..+0.1%, C10 +0.1 / -0.1..-0.2%, C11
+  -2.8..-3.1 / -2.9..-3.1%, C12 -2.7 / -2.7%.
+  Tokens per lane-round unchanged within run-to-run noise.
+- GPU tests: test_ds41_hc_transition.py and test_deepseek_v41_mhc.py, 311 passed.
+
+### Decode launch and dense-kernel reductions (2026-12-21)
+
+One change set on top of the 64-row mHC transition, target arithmetic bitwise unchanged:
+
+- Dense row GEMMs (`ds41_dense`): 8-warp groups use one activation staging buffer when two do not fit shared
+  memory, so 17-32 verify rows stream each weight once instead of twice (same MMA order). Launches of 41-64 rows run
+  as one grid of paired 32-row halves (`PAIR_MIN_ROWS`; adjacent CTAs share the weight reads in L2); the halves
+  count is a template parameter, so the one-pass kernels keep their former register counts (`ptxas`: all 36
+  instances unchanged). 33-40 rows keep two passes: paired, they measured slower.
+- Graph glue: the per-round `torch.zeros` pre rows (a memset node followed by about 0.1 ms of idle GPU at C1)
+  became one copy; the drafter's tap rows, frame validity/positions, RoPE tables, speculative validity mask
+  (`band.spec_valid`), window-ring insert (`ring_insert`), verify argmax packet (`tp_rows_triton.row_packet`) and
+  Markov draft steps each take one launch instead of ATen chains (bitwise by construction; tests compare each with
+  the expression it replaced, including NaN, infinities, -0.0 and cross-block ties).
+- `_route_local` runs at 2 warps (same bits at any warp count).
+- Drafter MoE sums of FP32 partials use the hierarchical / low-latency path with an FP32 receive instead of NCCL's
+  ring: the drafter's FP32 association changes (draft proposals only; acceptance is the contract).
+
+- Serving decode, window G5: image of `c3cf61b1` against production `5962c4bd`, A B B A, server ms/round, greedy /
+  sampled per B arm against the mean of the two A arms: C1 -1.9 / -2.0%, C2 -0.8 / -0.9%, C4 -0.5 / -0.7%, C8 -0.3 /
+  -0.5%, C9 -0.5 / -0.7%, C10 -0.8 / -0.6%, C11 -0.8 / -0.5%, C12 -0.7 / -0.9%. Tokens per lane-round unchanged within
+  run-to-run noise (greedy C1 4.73 vs 4.70, sampled 3.29 vs 3.27).
+- An earlier stack with the halves count as a runtime argument (window G4) was 0.1-0.25% slower at C8-C10: the extra
+  registers cost occupancy in every instance; the template parameter removed that loss.
+- GPU tests (dense rows incl. 33/40/41/48/64-row row invariance, decode band, DSpark glue / speculation, row packets,
+  round and device sampling): 124 passed, 1 skipped.
+- Measured and not adopted: fused split-key target decode attention (C2 +1.2% and C1 acceptance -17%), a fused
+  drafter stage attention on tensor cores (gain at most 0.15% from two requests, a loss at one, more FP16 cut
+  mismatches against FP64), and a lane-sequential FMA GEMV for the drafter's small projections (10-20% slower).
+
+Follow-up, drafter first stage (`FUSED_STAGE0_MAX_REQUESTS`): with up to 8 requests the DSpark head's first stage runs
+its mHC mixes, collapse / expand and MoE through the same fused kernels as stages 1-2 (its attention stays
+requestwise) instead of the exact FP32 stage-0 path; more requests keep that path (static per CUDA graph). This
+changes draft proposals only; acceptance is the contract.
+
+- Serving decode, window D0D: image of `35496e9a` against production `1762a80a`, A B B A, greedy / sampled: C1 -0.6 /
+  -0.65%, C2 -0.55 / -0.6%, C4 -0.4 / -0.6%, C8 -0.2 / -0.05%, C9 and C12 unchanged (they keep the exact path).
+  Earlier windows of the same change at every C (D0, D0B, D0C) agreed through C8; at C9-C12 they showed no gain and
+  0.8-1.3% lower C12 acceptance, hence the 8-request limit. Tokens per lane-round unchanged (greedy C1 4.74 vs 4.73,
+  sampled 3.29-3.30 vs 3.29).
+
+Follow-up, expert usage from verify rounds and a request-major Markov grid: rank 0 counts routed experts in 1 of
+64 DSpark verify rounds (the flag rides the round's existing upload; padding lanes are not counted) and drains the
+counters off the serving stream (see [Routed expert placement](#routed-expert-placement)); the history bookkeeping
+releases the GIL every row. The DSpark Markov kernels run on a (request, block) grid (same programs and bits; B8
+56 -> 44 us, B12 79 -> 63 us per call).
+
+- Serving decode, window B5: image of `f723f5af` against production `5aa899d3`, A B B A, greedy / sampled: C1 +0.03 /
+  +0.05%, C2 0.0 / -0.1%, C4 +0.05 / +0.1%, C8 -0.05 / -0.05%, C9 -0.05 / +0.05%, C12 +0.05 / +0.2%; tokens per
+  lane-round unchanged. A route_local microbenchmark puts the counting check at +0.03-0.08 us per layer call on rank 0.
+  The B arms recorded about 27k decode routes per layer in the window (production arms: none from verify rounds).
+- GPU tests: `test_ds41_decode_band.py`, `test_ds41_verify_graph.py`, `test_ds41_markov_keyed.py`,
+  `test_dspark_glue.py`, `test_dspark_speculation.py`, `test_deepseek_v41_expert_balance_oracle.py`: 172 passed. A
+  serving arm with `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=3` committed three live placements under drafted C1/C4
+  traffic without errors.
+- Measured and not adopted: a re-measured decode-MoE fragment schedule (0.1-0.3% shorter C2-C9 rounds, but
+  0.15-0.25% longer C1 rounds in two windows, cause not isolated); FP32 hierarchical row pieces for the drafter's
+  stage-0 planes (no gain, changes drafts).
+- GPU tests (DSpark glue / speculation, decode band): 52 passed.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -1601,15 +1688,28 @@ capturing graphs. Configured placement starts with a fresh worker process and
 fresh KV state. Native qualification is pending for this development option.
 
 Live expert balancing samples executed routed experts in prefill and decode
-separately. The history decays with the number of observed routes. The
-development defaults sample one in 64 forwards on average and use 262,144
-observed routes per phase and layer as the half-life. Use the corresponding
+separately. Decode samples come from ordinary decode rounds and from DSpark
+verify frames: a sampled verify frame counts every row it verifies (each lane's
+anchor and drafts, rejected drafts included, since they ran), never its padding
+lanes. Builds before this one sampled no verify frame, so a DSpark server's
+decode history held only ordinary rounds (bypass widths, undrafted requests),
+none at all when every round drafted. A sampled forward adds relaxed atomic
+increments to device counters inside its own kernels; a verify frame's sample
+flag rides the upload the frame already makes (no extra copy or launch). About
+once a minute the counters are copied device-to-device on the serving stream
+(about 240 KiB, never reset) and land in host memory on a private copy stream;
+the history update, placement planning and file writes run on a worker thread in
+row-sized steps that each release the GIL, so a scheduler thread waiting for it
+waits about one row's work (well under a millisecond) rather than the
+interpreter's 5 ms switch interval. The history decays with the number of
+observed routes. The development defaults sample one in 64 forwards on average
+and use 262,144 observed routes per phase and layer as the half-life. Use the corresponding
 `--expert-balance-sample-every` and `--expert-balance-half-life` options for
 controlled qualification. Startup warm-up and graph padding are excluded.
 Proposals use one objective per layer: each phase's load is normalized, then
 decode is weighted three times prefill (`DECODE_WEIGHT`), because a layer has a
-single expert layout and decode, including DSpark verification, is where an
-overloaded EP group stalls every active stream. The planner makes greedy
+single expert layout and decode (ordinary rounds and DSpark verification) is
+where an overloaded EP group stalls every active stream. The planner makes greedy
 cross-group swaps and moves a layer only when its busiest group falls by at
 least 2% of the mean group load (`MIN_GAIN`), so sampling noise does not swap
 experts back and forth. A proposal needs at least one half-life of routes

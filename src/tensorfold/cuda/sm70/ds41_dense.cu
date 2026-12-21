@@ -266,12 +266,19 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
 }
 
 // ---------------------------------------------------------------- dense_rows (patch 112 + K bound)
+// Activation staging per (row tile, K slot) in uint4: two 128-vector buffers, or one when two do not fit the 96 KiB
+// of shared memory (8 K slots x 4 row tiles). The next K-group's activations are prefetched in registers either
+// way; one buffer only adds a slot-local barrier before each store, and the MMA order (so every bit) is the same.
+template <int KW, int MT>
+constexpr int kXsVecs = static_cast<size_t>(MT) * KW * 256 * 16 + TAB_VECS * 16 + 64 <= 96 * 1024 ? 256 : 128;
+
 template <int FMT, int KW, int TN, int MT>
 __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int kslot, int pid, int g0,
                                           int g1, int S, int G, const half* __restrict__ x, int ldx,
                                           int M, int K, uint4* xs, half2* lut,
                                           float (&acc)[MT][8]) {
   constexpr int PARTS = 4 / TN;
+  constexpr int XV = kXsVecs<KW, MT>;
   const int lane = threadIdx.x % 32;
   const int r = (lane & 3) + ((lane & 16) ? 4 : 0);
   Ld<FMT> A;
@@ -294,7 +301,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
     for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
       for (int jj = 0; jj < PARTS; ++jj)
-        xs[(mt * KW + kslot) * 256 + b * 128 + lane + 32 * (pid + TN * jj)] = X[mt][jj];
+        xs[(mt * KW + kslot) * XV + b * 128 + lane + 32 * (pid + TN * jj)] = X[mt][jj];
   };
   auto xsync = [&]() {
     if constexpr (TN > 1)
@@ -325,7 +332,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
         uint4 xa[MT][4];
 #pragma unroll
         for (int mt = 0; mt < MT; ++mt) {
-          const uint4* xp = xs + (mt * KW + kslot) * 256 + cur * 128 + (st * 4) * 8 + r;
+          const uint4* xp = xs + (mt * KW + kslot) * XV + cur * 128 + (st * 4) * 8 + r;
 #pragma unroll
           for (int j = 0; j < 4; ++j) xa[mt][j] = xp[j * 8];
         }
@@ -341,7 +348,11 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
       }
     }
     if (!more) break;
-    cur ^= 1;
+    if constexpr (XV == 256) {
+      cur ^= 1;
+    } else {
+      xsync();     // the slot's reads of the one buffer precede its overwrite
+    }
     xstore(cur);
     xsync();
     A = B;
@@ -366,27 +377,43 @@ __device__ __forceinline__ void write_tile(const Seg& sg, int mt, int t, int v, 
   write_out(s, t, v, val, M - 8 * mt);
 }
 
-template <int KW, int TN, int FA, int FB, int MT>
+template <int KW, int TN, int FA, int FB, int MT, int H>
 __global__ void __launch_bounds__(32 * KW * TN)
     dense_rows(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int split,
                float* ws, int* cnt, bool fp32_out) {
   constexpr int W = KW * TN;
   extern __shared__ uint4 smem[];
   __shared__ int last;
-  const int tg = blockIdx.x, sp = blockIdx.y;
+  // H == 2 (33..64 rows): CTAs 2 g and 2 g + 1 take rows [0, 32) and [32, M) of tile group g. Adjacent CTAs run
+  // together, so the second one's weight reads hit L2: one DRAM weight pass for both 32-row passes. Each row is the
+  // value of its own 32-row pass (rows are independent of the row count). wg: the CTA's split-K workspace slot.
+  // H is a template parameter so the one-pass instances compile exactly as without halves (no extra registers).
+  static_assert(H == 1 || (H == 2 && MT == 4), "dense_rows: two row halves need 4-tile passes");
+  const int wg = blockIdx.x, rh = H == 2 ? wg & 1 : 0, tg = H == 2 ? wg >> 1 : wg, sp = blockIdx.y;
+  if constexpr (H == 2) {
+    x += static_cast<long long>(rh) * 32 * ldx;
+    M -= rh * 32;
+  }
   int si = 0;
 #pragma unroll
   for (int i = 1; i < MAXSEG; ++i)
     if (i < segs.nseg && tg >= segs.s[i].tile0) si = i;
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int tin = warp % TN, kslot = warp / TN;
-  const Seg& sg = segs.s[si];
+  const Seg& own = segs.s[si];
+  Seg upper;                                     // H == 2: the segment with out moved down to this CTA's row half
+  if constexpr (H == 2) {
+    upper = own;
+    const long long rows = rh * 32LL * own.out_ld;  // out_ld counts FP32 elements when fp32_out
+    upper.out = fp32_out ? reinterpret_cast<half*>(reinterpret_cast<float*>(own.out) + rows) : own.out + rows;
+  }
+  const Seg& sg = H == 2 ? upper : own;
   const int t = (tg - sg.tile0) * TN + tin;
   const bool on = t * 32 < sg.n;
   const int gps = (G + split - 1) / split;
   const int g0 = min(G, sp * gps), g1 = min(G, g0 + gps);
   uint4* xs = smem;
-  half2* lut = reinterpret_cast<half2*>(smem + MT * KW * 256);
+  half2* lut = reinterpret_cast<half2*>(smem + MT * KW * kXsVecs<KW, MT>);
   float acc[MT][8] = {};
   if (FA == FB || sg.fmt == FA)
     body_rows<FA, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
@@ -408,13 +435,13 @@ __global__ void __launch_bounds__(32 * KW * TN)
     if (split == 1)
       write_tile(sg, mt, tbase + i, e, s, M, fp32_out);
     else
-      __stcg(ws + ((static_cast<size_t>(tg) * split + sp) * MT + mt) * TN * 256 + vv, s);
+      __stcg(ws + ((static_cast<size_t>(wg) * split + sp) * MT + mt) * TN * 256 + vv, s);
   }
   if (split == 1) return;
   __syncthreads();
   if (threadIdx.x == 0) {
     __threadfence();
-    last = atomicAdd(cnt + tg, 1) == split - 1;
+    last = atomicAdd(cnt + wg, 1) == split - 1;
     if (last) __threadfence();
   }
   __syncthreads();
@@ -425,34 +452,45 @@ __global__ void __launch_bounds__(32 * KW * TN)
 #pragma unroll
     for (int p = 0; p < 8; ++p)
       pv[p] = p < split
-                  ? __ldcg(ws + ((static_cast<size_t>(tg) * split + p) * MT + mt) * TN * 256 + vv)
+                  ? __ldcg(ws + ((static_cast<size_t>(wg) * split + p) * MT + mt) * TN * 256 + vv)
                   : 0.f;
     float s = 0.f;
 #pragma unroll
     for (int p = 0; p < 8; ++p) s += pv[p];
     write_tile(sg, mt, tbase + vv / 256, vv % 256, s, M, fp32_out);
   }
-  if (threadIdx.x == 0) cnt[tg] = 0;
+  if (threadIdx.x == 0) cnt[wg] = 0;
 }
 
-template <int KW, int TN, int FA, int FB, int MT>
-cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
-                          float* ws, int* cnt, bool fp32_out, int tiles, cudaStream_t st, Rows& outcome) {
+template <int KW, int TN, int FA, int FB, int MT, int H>
+cudaError_t rows_launch(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
+                        float* ws, int* cnt, bool fp32_out, int tiles, cudaStream_t st, Rows& outcome) {
   constexpr int W = KW * TN;
-  constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * 256 * 16 + TAB_VECS * 16;
+  constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * kXsVecs<KW, MT> * 16 + TAB_VECS * 16;
   constexpr size_t red_bytes = static_cast<size_t>(MT) * W * 256 * 4;
   constexpr size_t smem = xs_bytes > red_bytes ? xs_bytes : red_bytes;
   static_assert(smem + 64 <= 96 * 1024, "dense_rows shared memory");
   static const cudaError_t attribute = cudaFuncSetAttribute(
-      dense_rows<KW, TN, FA, FB, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
+      dense_rows<KW, TN, FA, FB, MT, H>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
   if (attribute != cudaSuccess) {
     outcome = Rows::kAttribute;
     return attribute;
   }
   outcome = Rows::kLaunched;
-  dense_rows<KW, TN, FA, FB, MT><<<dim3(tiles, split), 32 * W, smem, st>>>(segs, x, ldx, M, K, S,
-                                                                           G, split, ws, cnt, fp32_out);
+  dense_rows<KW, TN, FA, FB, MT, H><<<dim3(tiles * H, split), 32 * W, smem, st>>>(segs, x, ldx, M, K, S, G, split,
+                                                                                  ws, cnt, fp32_out);
   return cudaGetLastError();
+}
+
+template <int KW, int TN, int FA, int FB, int MT>
+cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
+                          float* ws, int* cnt, bool fp32_out, int tiles, int halves, cudaStream_t st,
+                          Rows& outcome) {
+  if constexpr (MT == 4)
+    if (halves == 2)
+      return rows_launch<KW, TN, FA, FB, MT, 2>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, st,
+                                                outcome);
+  return rows_launch<KW, TN, FA, FB, MT, 1>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, st, outcome);
 }
 
 static_assert(T_Q8_0 == kTypeQ8_0 && T_Q5_K == kTypeQ5_K && Q5K == kQ5K && Q8 == kQ8 && MAXSEG == kMaxSegments);
@@ -504,7 +542,7 @@ cudaError_t launch_restore(const void* codes, const void* high, const void* scal
 
 cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
-                        int* cnt, bool fp32_out, cudaStream_t stream, Rows& outcome) {
+                        int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome) {
   Segs segs{};
   segs.nseg = nseg;
   for (int i = 0; i < nseg; ++i) {
@@ -522,7 +560,8 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
   const int tiles = main_tiles;
 #define CFG(A, B, X, Y, T)                                                                        \
   if (warps == A && tp == B && fa == X && fb == Y && mt == T)                                     \
-    return rows_instance<A, B, X, Y, T>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, stream, outcome);
+    return rows_instance<A, B, X, Y, T>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, halves, stream, \
+                                        outcome);
 #define FMTS(A, B, T)     \
   CFG(A, B, Q5K, Q5K, T); \
   CFG(A, B, Q8, Q8, T);   \
@@ -532,6 +571,7 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
   FMTS(8, 1, 1);
   FMTS(4, 1, 2);
   FMTS(8, 1, 2);
+  FMTS(8, 1, 4);
   FMTS(4, 1, 4);
   FMTS(4, 2, 1);
   FMTS(4, 2, 2);

@@ -51,6 +51,14 @@ from . import dspark_weights as dw
 RING = dw.RING
 WINDOW = stage0.WINDOW
 EPS = 1e-20
+# The most requests for which the first stage runs its mHC mixes / collapse / expand and MoE through the fused kernels
+# of the later stages (its attention stays requestwise either way); more requests take the exact FP32 stage-0 path
+# (_first_stage). Serving windows
+# D0 / D0B / D0C (2026-12-21, 8x V100 TP8/ETP4, ms/round B vs mean A, greedy / sampled): C1 -0.6..-0.7%, C2 -0.6..-0.75%,
+# C4 -0.4..-0.7%, C8 -0.25..-0.45% with tokens per lane-round unchanged; C9 0.0 / 0.0%, C12 -0.15..0.0 / -0.05..+0.15%
+# with C12 acceptance 0.8-1.3% lower in both windows (within noise, not a demonstrated gain) -> the fused stage from
+# C1 to C8 only. A CUDA graph has a fixed request count, so the choice is static per graph.
+FUSED_STAGE0_MAX_REQUESTS = 8
 
 
 class LocalComm:
@@ -77,6 +85,7 @@ class DSparkHead:
         if w.layout.world > 1 and comm is None:
             raise ValueError("a TP8 DSpark head needs the lane's 8-rank FP32 communicator")
         self.device = torch.device(device)
+        self._pre0 = torch.eye(1, 4, dtype=torch.float32, device=self.device)   # Target.hc_pre0: no memset node
         self._use_stage0_exact_loop = False
         if (w.layout.world == 8 and self.device.type == "cuda"
                 and torch.version.git_version == stage0.SINKHORN_TORCH_GIT):
@@ -98,6 +107,7 @@ class DSparkHead:
             from tensorfold.cuda.sm70 import dense_small
             self._bank_workspace = dense_small.Workspace(self.device)
         self.stage0_frequencies = stage0.frequencies(self.device)
+        self._block_rows = torch.arange(dw.BLOCK, device=self.device)     # row j of each request's block
         self.ring = torch.zeros(slots, dw.STAGES, RING, 512, dtype=torch.float16, device=self.device)
         # First position whose ring row a slot's proposals may read. Ordinary decode writes no ring rows, so a
         # stream that resumes drafting after it masks the rows it did not refresh (proposal quality only: the
@@ -197,6 +207,11 @@ class DSparkHead:
         if taps.shape[0] == 0:
             return
         rows = self.context_kv(self.combine(taps), positions)
+        from .kernels.triton_utils import on_triton_device
+        if on_triton_device(self.ring) and slots.dtype == positions.dtype == torch.int64:
+            from .dspark_stage0_kernels import ring_insert
+            ring_insert(self.ring, [kv.contiguous() for kv in rows], slots, positions, padding)
+            return
         at = positions % RING
         if padding is not None:
             slot, scratch_rows = padding
@@ -259,17 +274,20 @@ class DSparkHead:
         return at, at >= self.window_start[slots][:, None]
 
     # ------------------------------------------------------------------ one stage
-    def _requestwise_attention(self, s, inputs, positions, slots, anchor_pos):
-        """inputs FP16 [B, 5, H] -> FP16 [B*5, H] (stage 0's FP32 arithmetic, batched over the requests)."""
+    def _requestwise_attention(self, s, inputs, positions, slots, anchor_pos, rope=None):
+        """inputs FP16 [B, 5, H] -> FP16 [B*5, H] (stage 0's FP32 arithmetic, batched over the requests). ``rope``:
+        the forward's RoPE cos/sin list (``stage0.attention_partials``), shared by its stages."""
         partial = stage0.attention_partials(s, inputs, positions.view(-1, dw.BLOCK), self.ring[:, s.index], slots,
                                             anchor_pos, self.window_start, self.stage0_frequencies,
-                                            self._bank_workspace)
+                                            self._bank_workspace, rope)
         return self.comm.sum(partial.view(-1, partial.shape[-1]), torch.float16)
 
-    def _attention(self, s, x, positions, slots, anchor_pos):
-        # The TP8 trace finds same-input attention drift in both later stages.
-        if s.index in (1, 2) and self.w.layout.world == 8:
-            return self._requestwise_attention(s, x.view(-1, dw.BLOCK, x.shape[-1]), positions, slots, anchor_pos)
+    def _attention(self, s, x, positions, slots, anchor_pos, rope=None):
+        # Stage 0 keeps its exact path's requestwise attention on the fused path too; the TP8 trace finds same-input
+        # attention drift in both later stages.
+        if s.index == 0 or self.w.layout.world == 8:
+            return self._requestwise_attention(s, x.view(-1, dw.BLOCK, x.shape[-1]), positions, slots, anchor_pos,
+                                               rope)
 
         from .kernels import quant_rope as qr
         from .kernels.attention_ops import _attend_fused
@@ -335,7 +353,7 @@ class DSparkHead:
             mine &= used[:, None]
         return torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
 
-    def _first_stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
+    def _first_stage(self, s, hidden, positions, previous_pre, slots, anchor_pos, rope=None):
         hc = s.hc
         b = slots.shape[0]
         fuse = self._use_stage0_exact_loop
@@ -343,7 +361,7 @@ class DSparkHead:
         pre, post, comb = stage0.mixes(hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"],
                                        fuse_normalization=fuse)
         inputs = stage0.collapse(hidden, previous_pre.view(b, dw.BLOCK, -1), s.attn_norm)
-        outputs = self._requestwise_attention(s, inputs, positions, slots, anchor_pos)
+        outputs = self._requestwise_attention(s, inputs, positions, slots, anchor_pos, rope)
         hidden = stage0.expand(outputs.view(b, dw.BLOCK, -1), hidden, post, comb)
         next_pre, post, comb = stage0.mixes(hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"],
                                             fuse_normalization=fuse)
@@ -351,16 +369,16 @@ class DSparkHead:
         hidden = stage0.expand(outputs.view(b, dw.BLOCK, -1), hidden, post, comb)
         return hidden.view(b * dw.BLOCK, *hidden.shape[2:]), next_pre.view(b * dw.BLOCK, -1)
 
-    def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos, used=None):
-        if s.index == 0:
+    def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos, used=None, rope=None):
+        if s.index == 0 and slots.shape[0] > FUSED_STAGE0_MAX_REQUESTS:
             if used is not None:
                 raise ValueError("every row of the first DSpark stage feeds the later stages' attention")
-            return self._first_stage(s, hidden, positions, previous_pre, slots, anchor_pos)
+            return self._first_stage(s, hidden, positions, previous_pre, slots, anchor_pos, rope)
         from .kernels.mhc import collapse_hc, expand_hc
         hc = s.hc
         pre, post, comb = self._mixes(hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"])
         inputs = collapse_hc(hidden, previous_pre, s.attn_norm)
-        hidden = expand_hc(self._attention(s, inputs, positions, slots, anchor_pos), hidden, post, comb)
+        hidden = expand_hc(self._attention(s, inputs, positions, slots, anchor_pos, rope), hidden, post, comb)
         next_pre, post, comb = self._mixes(hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"])
         inputs = collapse_hc(hidden, pre, s.ffn_norm)
         return expand_hc(self._moe(s, inputs, used), hidden, post, comb), next_pre
@@ -389,17 +407,18 @@ class DSparkHead:
         """
         from .kernels.mhc import collapse_hc
         b = anchors.shape[0]
-        positions = (anchor_pos[:, None] + torch.arange(dw.BLOCK, device=self.device)).reshape(-1)
+        positions = (anchor_pos[:, None] + self._block_rows).reshape(-1)
         x = self._proposal_rows(anchors, embed)
-        hidden = x.float()[:, None].expand(-1, 4, -1).contiguous()
-        pre = torch.zeros(b * dw.BLOCK, 4, dtype=torch.float32, device=self.device)
-        pre[:, 0] = 1
+        hidden = torch.empty((x.shape[0], 4, x.shape[1]), dtype=torch.float32, device=x.device).copy_(
+            x[:, None].expand(-1, 4, -1))                         # one widening copy
+        pre = self._pre0.repeat(b * dw.BLOCK, 1)
         used = None
         if depth < dw.BLOCK:
-            used = (torch.arange(b * dw.BLOCK, device=self.device) % dw.BLOCK) < depth
+            used = (self._block_rows < depth).repeat(b)
+        rope = []       # the stages' RoPE cos/sin of these positions, computed once
         for s in self.w.stages:
             last = s.index == len(self.w.stages) - 1
-            hidden, pre = self._stage(s, hidden, positions, pre, slots, anchor_pos, used if last else None)
+            hidden, pre = self._stage(s, hidden, positions, pre, slots, anchor_pos, used if last else None, rope)
         return collapse_hc(hidden, pre)                           # FP32 [B*5, 5120], unnormalized
 
     def head_input(self, h):
@@ -414,7 +433,7 @@ class DSparkHead:
                                                  gather, self.w.layout.world)
         return self._markov_sharded
 
-    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None):
+    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None, out=None):
         """Drafts int64 [B, depth] (positions p+1 .. p+depth; greedy, or keyed ``noise`` rows), graph-capturable.
 
         Depth is fixed for the graph and shared by every rank. The bidirectional forward and target head retain
@@ -423,6 +442,7 @@ class DSparkHead:
         ``head(fp16 [B*5, 5120]) -> FP32 [B*5, V_local]`` is this rank's vocabulary shard of the target head.
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
         the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
+        ``out``: int64 [B, depth] (any strides) receives the tokens and is returned.
         """
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
@@ -430,10 +450,11 @@ class DSparkHead:
         h = self.forward(anchors, anchor_pos, slots, embed, depth=depth)
         base = head(self.head_input(h)).view(b, dw.BLOCK, -1)
         markov = self._sharded()
-        tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device)
+        tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device) if out is None else out
+        if tokens.shape != (b, depth) or tokens.dtype != torch.int64 or tokens.device != self.device:
+            raise ValueError("DSpark drafts go to int64 [B, depth] on the head's device")
         prev = anchors
-        for step in range(depth):
-            keyed = None if noise is None else (noise[0], noise[1], anchor_pos + 1 + step)
-            prev = markov.step(base[:, step], prev, keyed)
-            tokens[:, step] = prev
+        keyed = None if noise is None else (noise[0], noise[1], anchor_pos)
+        for step in range(depth):     # each step's token lands in its column and is the next step's prev
+            prev = markov.step(base[:, step], prev, keyed, offset=1 + step, out=tokens[:, step])
         return tokens

@@ -11,7 +11,7 @@
 # - Removed paths unreachable at those values: V2 (_transition_parts2/_transition_finish2/_hc_transition2),
 #   the vLLM CUDA-extension path (_cuda_ready/_hc_transition_cuda) and the token-blocked tl.dot path
 #   (_transition_parts_tok/_hc_transition_tok). hc_transition dispatch: V3 for 1..8 tokens, otherwise the
-#   windowed per-token kernels, as upstream at these values; V3 up to band.HC_ROWS (32) tokens (the friend's
+#   windowed per-token kernels, as upstream at these values; V3 up to band.HC_ROWS (64) tokens (the friend's
 #   patch 89 band, extended to the measured crossover; V3 and the windowed kernels give the same bits, band.py).
 # - V3 scheduling (2026-12-04; same bits, tests/cuda/deepseek_v41/test_ds41_hc_transition.py against the previous
 #   kernels kept as v41_hc_transition_oracle): _transition_parts3's grid is (token block, chunk, fn-row group) and,

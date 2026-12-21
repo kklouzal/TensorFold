@@ -50,3 +50,23 @@ def test_keyed_markov_rows_follow_the_reference_and_keep_greedy_rows():
             assert torch.equal(keyed[r], greedy[r])
         else:
             assert int(keyed[r, 1]) == first + int(reference[r].argmax())
+
+
+def test_step_offsets_strided_prev_and_column_output():
+    """draft()'s form: positions + offset, prev read through a strided column, the token written into ``out``."""
+    g = torch.Generator(device="cuda").manual_seed(2)
+    vocab, rank, first, b = 16160, 256, 2 * 16160, 4
+    weight = (torch.randn((vocab, rank), generator=g, device="cuda") * 0.02).bfloat16()
+    embed = (torch.randn((129280, rank), generator=g, device="cuda") * 0.02).bfloat16()
+    markov = ShardedMarkov(weight, embed, first, None, 1)
+    logits = torch.randn((b, vocab), generator=g, device="cuda") * 3
+    tokens = torch.tensor([[3, 7, 0], [11, 13, 0], [17, 19, 0], [23, 29, 0]], device="cuda")
+    seeds = torch.tensor([1, 2, 3, 4], device="cuda")
+    inverse = torch.tensor([1.0, 0.0, 2.0, 1.0], dtype=torch.float64, device="cuda")
+    positions = torch.tensor([10, 20, 30, 40], device="cuda")
+    prev = tokens[:, 1]                                   # stride 3
+    expected = markov.local_packet(logits, prev.contiguous(), (seeds, inverse, positions + 2))
+    assert torch.equal(markov.local_packet(logits, prev, (seeds, inverse, positions), offset=2), expected)
+    assert torch.equal(markov.local_packet(logits, prev), markov.local_packet(logits, prev.contiguous()))
+    out = markov.step(logits, prev, (seeds, inverse, positions), offset=2, out=tokens[:, 2])
+    assert out.data_ptr() == tokens[:, 2].data_ptr() and torch.equal(tokens[:, 2], expected[:, 1].long())

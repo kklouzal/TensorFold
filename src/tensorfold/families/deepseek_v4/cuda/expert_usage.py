@@ -33,13 +33,24 @@ class ExpertUsage:
 
     Graphs may borrow ``counts`` until they are destroyed. All count writes and
     snapshot requests must use the same ordered CUDA stream after startup. The
-    single pinned landing buffer is never exposed to readers or shared with a
+    counts only grow (int64: no reachable overflow); a snapshot is the growth
+    since the previous one. Off the serving stream's path: a request costs that
+    stream one device-to-device copy into a private shadow, and the shadow's
+    copy to pinned host memory runs on a private copy stream, so no transfer
+    over the bus and no reset occupies the serving stream. The shadow and the
+    single pinned landing buffer are never exposed to readers or shared with a
     second snapshot in flight.
     """
 
     def __init__(self, device):
         self.counts = torch.zeros((2, _LAYERS, _EXPERTS), dtype=torch.int64, device=device)
+        self._shadow = torch.empty_like(self.counts)
         self._host = torch.empty(self.counts.shape, dtype=torch.int64, pin_memory=True)
+        self._previous = torch.zeros(self.counts.shape, dtype=torch.int64)
+        self._copy_stream = torch.cuda.Stream(device)
+        # The copy stream reads the shadow: its block is not reused until that stream's last read (M0) when freed.
+        self._shadow.record_stream(self._copy_stream)
+        self._copied = torch.cuda.Event()
         self._ready = torch.cuda.Event()
         self._pending = False
 
@@ -66,19 +77,28 @@ class ExpertUsage:
             )
 
     def request_snapshot(self):
-        """Queue a copy and reset, or return False and retain counts if one is pending."""
+        """Queue a snapshot of the counts so far, or return False if one is pending."""
         if self._pending:
             return False
-        self._host.copy_(self.counts, non_blocking=True)
-        self._ready.record(torch.cuda.current_stream(self.counts.device))
+        serving = torch.cuda.current_stream(self.counts.device)
+        self._shadow.copy_(self.counts)                 # ordered among the counting kernels: no race
+        self._copied.record(serving)
+        with torch.cuda.stream(self._copy_stream):
+            self._copy_stream.wait_event(self._copied)
+            self._host.copy_(self._shadow, non_blocking=True)
+            self._ready.record(self._copy_stream)
         self._pending = True
-        self.counts.zero_()
         return True
 
+    def synchronize_snapshot(self):
+        """Wait (host) for the pending snapshot's landing, for the engine's fenced final and placement snapshots."""
+        self._ready.synchronize()
+
     def poll_snapshot(self):
-        """Return an independent CPU snapshot when its asynchronous copy is ready."""
+        """Return an independent CPU snapshot of the routes counted since the previous one, once it has landed."""
         if not self._pending or not self._ready.query():
             return None
-        result = self._host.clone()
+        total = self._host.clone()
+        result, self._previous = total - self._previous, total
         self._pending = False
         return result

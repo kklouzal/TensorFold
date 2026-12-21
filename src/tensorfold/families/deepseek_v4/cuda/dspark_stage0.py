@@ -164,10 +164,22 @@ def _output_projection(stage, values, b, n):
     return [_shared(values[:, :, g], wo_a[g].t()) for g in range(groups)]
 
 
-def attention_partials(stage, inputs, positions, ring, slots, anchor_pos, window_start, freqs, workspace=None):
+def _cos_sin(rope, angles):
+    if rope:
+        return rope
+    value = angles()
+    pair = (torch.cos(value), torch.sin(value))
+    if rope is not None:
+        rope[:] = pair
+    return pair
+
+
+def attention_partials(stage, inputs, positions, ring, slots, anchor_pos, window_start, freqs, workspace=None,
+                       rope=None):
     """Attention for inputs FP16 [B, 5, H] at positions [B, 5] over this stage's window ring FP16 [slots, R, 512]
     (rows anchor-128 .. anchor-1 at position mod R; rows below the slot's window_start read as zero): FP32 output
-    projection partials [B, 5, H]. ``workspace``: see ``_bank`` (Triton devices)."""
+    projection partials [B, 5, H]. ``workspace``: see ``_bank`` (Triton devices). ``rope``: the caller's list for
+    one set of positions: empty, it receives this call's (cos, sin); filled, they are reused (the same values)."""
     b, n = positions.shape
     heads = stage.sink.numel()
     if not _triton(inputs):
@@ -176,8 +188,7 @@ def attention_partials(stage, inputs, positions, ring, slots, anchor_pos, window
         windows = ring[slots[:, None], at % ring.shape[1]]
         query = _linears(rms_norm(_linears(inputs, stage.wq_a), stage.q_norm), stage.wq_b)
         kv = _linears(inputs, stage.wkv)
-        angles = positions.float()[..., None] * freqs
-        cos, sin = torch.cos(angles), torch.sin(angles)
+        cos, sin = _cos_sin(rope, lambda: positions.float()[..., None] * freqs)
         q = _rope(query.view(b, n, heads, 512), cos, sin)
         k = _qdq(_rope(rms_norm(kv, stage.kv_norm), cos, sin))
         out = _attention_rows(q, k, windows, live, stage.sink)
@@ -194,7 +205,7 @@ def attention_partials(stage, inputs, positions, ring, slots, anchor_pos, window
     mean_kv = squares_kv.view(ykv.shape).mean(-1, keepdim=True)
     query = k.rms_scale(yq, mean_q, stage.q_norm, torch.float16, EPS, round_in=True, round_out=True)
     z = _bank(query, stage.wq_b, workspace)
-    cos, sin = torch.cos(angles), torch.sin(angles)
+    cos, sin = _cos_sin(rope, lambda: angles)
     queries, keys = k.queries_and_keys(z, ykv, mean_kv, stage.kv_norm, cos, sin, ring, slots, anchor_pos,
                                        window_start, window=WINDOW, eps=EPS)
     raw = torch.bmm(queries, keys.transpose(1, 2))

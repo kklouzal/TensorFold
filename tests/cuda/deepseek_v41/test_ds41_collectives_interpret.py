@@ -49,11 +49,11 @@ class _Small:
     def hier_bulk_units(self, rows, dims):
         return rows if self.hier and rows * dims <= 96 * 5120 else 0
 
-    def reduce_lines(self, rows, dims):
+    def reduce_lines(self, rows, dims, f32=False):
         return 1 if rows * dims <= 8 * 5120 else 0
 
-    def hier_lines(self, rows, dims):
-        return 1 if self.hier and rows * dims <= 40 * 5120 else 0
+    def hier_lines(self, rows, dims, f32=False):     # FP32 output: fewer sums per line, so fewer rows fit
+        return 1 if self.hier and rows * dims <= (26 if f32 else 40) * 5120 else 0
 
 
 class _Comm:
@@ -113,3 +113,71 @@ def test_sum_half_leaves_only_the_nccl_paths_rounding_to_the_consumer(monkeypatc
     sent = []
     monkeypatch.setattr(small, "sum", lambda p, dtype: sent.append(dtype) or p.to(dtype))
     assert small.sum_half(partial[:2].half()).dtype == torch.float16 and sent == [torch.float16]
+
+
+def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
+    """sum_half_pair: on the hier / hbulk paths one all-reduce call with the FP16 addend (no add_halves pass);
+    elsewhere sum_half(add_halves(a, b)), the former two-step value."""
+    generator = torch.Generator().manual_seed(9)
+    a, b = (torch.randn(6, 5120, generator=generator).half() for _ in range(2))
+    calls = []
+
+    class _HierWorld(_Comm):
+        small_gather = type("_H", (_Small,), {"hier": True})()
+
+        def all_reduce_rows_hier(self, send, recv, addend=None):
+            calls.append((send, addend))
+            recv.copy_((send.float() + addend.float()).half())
+            return True
+
+        all_reduce_rows_hier_bulk = all_reduce_rows_hier
+
+    c = C.Collectives(_HierWorld())
+    assert c.path(a.numel(), 5120) == "hier"
+    out = c.sum_half_pair(a, b)
+    assert len(calls) == 1 and calls[0][0] is a and calls[0][1] is b
+    assert torch.equal(out, (a.float() + b.float()).half())
+    wide = [torch.randn(48, 5120, generator=generator).half() for _ in range(2)]
+    assert c.path(wide[0].numel(), 5120) == "hbulk"
+    assert torch.equal(c.sum_half_pair(*wide), (wide[0].float() + wide[1].float()).half()) and len(calls) == 2
+    c = C.Collectives(_Nccl())
+    monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
+    assert c.path(a.numel(), 5120) == "nccl"
+    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
+    assert torch.equal(c.sum_half_pair(a, b), c.sum_half(add_halves(a, b)))
+
+
+def test_fp32_sums_take_hier_or_ll_with_fp32_output_when_admitted(monkeypatch):
+    """sum(partial) of FP32 partials (the DSpark head's MoE): the hierarchical, else the LL row all-reduce into an
+    FP32 recv when the mailbox admits that FP32 shape (path_f32), else NCCL in place; the result keeps the shape."""
+    calls = []
+
+    class _World(_Comm):
+        small_gather = type("_H", (_Small,), {"hier": True})()
+
+        def all_reduce_rows_hier(self, send, recv, addend=None):
+            calls.append(("hier", tuple(send.shape), recv.dtype))
+            recv.copy_(send * 8)
+            return True
+
+        def all_reduce_rows_ll(self, send, recv):
+            calls.append(("ll", tuple(send.shape), recv.dtype))
+            recv.copy_(send * 8)
+            return True
+
+    generator = torch.Generator().manual_seed(11)
+    partials = torch.randn(4, 5, 5120, generator=generator)       # stage 0: (top-3 + shared) planes x 5 rows
+    c = C.Collectives(_World())
+    out = c.sum(partials)
+    assert out.shape == partials.shape and out.dtype == torch.float32 and torch.equal(out, partials * 8)
+    assert calls == [("hier", (20, 5120), torch.float32)]
+    # 30 rows: the FP16 hier path would admit them, its FP32 output does not, and LL stops at 16 rows -> NCCL
+    assert c.path(30 * 5120, 5120) == "hier" and c.path_f32(30, 5120) == "nccl"
+    monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
+    wide = torch.randn(30, 5120, generator=generator)
+    assert torch.equal(c.sum(wide.clone()), wide * 8) and len(calls) == 1     # NCCL sums FP32 partials in place
+    flat = C.Collectives(_World())
+    flat.world.small_gather = _Small()                             # no hierarchical cohort: LL from FP32 rows
+    assert flat.path_f32(5, 5120) == "ll" and torch.equal(flat.sum(partials[0]), partials[0] * 8)
+    assert calls[-1] == ("ll", (5, 5120), torch.float32)
+    assert C.Collectives(_Nccl()).path_f32(1, 5120) == "nccl"

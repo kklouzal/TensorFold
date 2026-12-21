@@ -360,6 +360,15 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
 // Progress: each stage stores its lines before it waits, and the thread of line i waits only on lines i of
 // other ranks, handled there by the same thread (same grid on every rank), so blockIdx-order dispatch
 // progresses as the header requires.
+// Two partial columns (r, c), (r, c + 1) at element offset `at`: FP32 send, or with an addend the FP32 sums of two
+// FP16 rows (add_halves' a.float() + b.float(), the same bits).
+__device__ __forceinline__ float2 hier_partial(const HierParams& q, long long at) {
+  if (q.addend == nullptr) return *reinterpret_cast<const float2*>(static_cast<const float*>(q.send) + at);
+  const float2 a = __half22float2(*reinterpret_cast<const __half2*>(static_cast<const __half*>(q.send) + at));
+  const float2 b = __half22float2(*reinterpret_cast<const __half2*>(q.addend + at));
+  return make_float2(a.x + b.x, a.y + b.y);
+}
+
 __global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) {
   const Params& p = q.base;
   const uint32_t generation = call_generation(p.state);
@@ -377,10 +386,10 @@ __global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) 
     const long long r = i / per_row, c = (i % per_row) * 2;
     float a = 0.f, b = 0.f;
     if (live && !aborted) {
-      const float* row = q.send + r * q.dims + c;
+      const long long row = r * q.dims + c;
       for (int j = 0; j < half; ++j) {  // stage 1
         if (j == member) continue;
-        const float2 v = *reinterpret_cast<const float2*>(row + j * q.part);
+        const float2 v = hier_partial(q, row + j * q.part);
         store_line(p.mailbox[first_rank + j] + own_slot + i,
                    make_uint4(__float_as_uint(v.x), generation, __float_as_uint(v.y), generation));
       }
@@ -394,7 +403,7 @@ __global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) 
         if (j >= half || aborted) continue;
         float x, y;
         if (j == member) {
-          const float2 v = *reinterpret_cast<const float2*>(row + member * q.part);
+          const float2 v = hier_partial(q, row + member * q.part);
           x = v.x; y = v.y;
         } else {
           uint4* local = p.mailbox[p.rank] + (parity_base + first_rank + j) * p.capacity + i;
@@ -550,6 +559,19 @@ __device__ __forceinline__ uint32_t* hbulk_flag(const HierBulkParams& q, int pee
          + (((long long)(parity * 3 + stage) * (kMaxWorld / 2) + member) * kMaxHierUnits + unit);
 }
 
+// Four partial columns at element offset `at`: FP32 send, or with an addend the FP32 sums of two FP16 rows (as
+// hier_partial).
+__device__ __forceinline__ float4 hbulk_partial(const HierBulkParams& q, long long at) {
+  if (q.addend == nullptr) return *reinterpret_cast<const float4*>(static_cast<const float*>(q.send) + at);
+  const uint2 a = *reinterpret_cast<const uint2*>(static_cast<const __half*>(q.send) + at);
+  const uint2 b = *reinterpret_cast<const uint2*>(q.addend + at);
+  const float2 a0 = __half22float2(*reinterpret_cast<const __half2*>(&a.x));
+  const float2 a1 = __half22float2(*reinterpret_cast<const __half2*>(&a.y));
+  const float2 b0 = __half22float2(*reinterpret_cast<const __half2*>(&b.x));
+  const float2 b1 = __half22float2(*reinterpret_cast<const __half2*>(&b.y));
+  return make_float4(a0.x + b0.x, a0.y + b0.y, a1.x + b1.x, a1.y + b1.y);
+}
+
 __global__ void __launch_bounds__(kThreads) hier_bulk_kernel(HierBulkParams q) {
   const uint32_t generation = call_generation(q.state), parity = generation & 1u;
   const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
@@ -564,11 +586,11 @@ __global__ void __launch_bounds__(kThreads) hier_bulk_kernel(HierBulkParams q) {
     const int v = seg * q.segment + threadIdx.x;
     const bool live = threadIdx.x < q.segment && v < vecs;
     const long long cell = (long long)r * q.part + 4ll * v;  // element offset of this thread's vector in a part
-    const float* row = q.send + (long long)r * q.dims;
+    const long long row = (long long)r * q.dims;
     // Stage 1: this rank's partials of every other member's part.
     for (int j = 0; j < half; ++j) {
       if (j == member || !live) continue;
-      const float4 x = *reinterpret_cast<const float4*>(row + j * q.part + 4 * v);
+      const float4 x = hbulk_partial(q, row + j * q.part + 4 * v);
       *reinterpret_cast<float4*>(q.box[first_rank + j] + stage1 + member * s1 + cell * 4) = x;
     }
     bulk_publish_fence();
@@ -579,7 +601,7 @@ __global__ void __launch_bounds__(kThreads) hier_bulk_kernel(HierBulkParams q) {
     for (int j = 0; j < half; ++j) {  // member order
       float4 x;
       if (j == member) {
-        x = live ? *reinterpret_cast<const float4*>(row + member * q.part + 4 * v) : sum;
+        x = live ? hbulk_partial(q, row + member * q.part + 4 * v) : sum;
       } else {
         uint32_t* flag = hbulk_flag(q, q.rank, parity, 0, j, u);
         if (!bulk_wait(flag, generation, q.abort, q.rank, first_rank + j)) { aborted = true; break; }
