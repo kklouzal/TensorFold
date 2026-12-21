@@ -1680,8 +1680,11 @@ increments to device counters inside its own kernels; a verify frame's sample
 flag rides the upload the frame already makes (no extra copy or launch). About
 once a minute the counters are copied device-to-device on the serving stream
 (about 240 KiB, never reset) and land in host memory on a private copy stream;
-the history update and file writes run on a worker thread. The history decays
-with the number of observed routes. The development defaults sample one in 64 forwards on average
+the history update, placement planning and file writes run on a worker thread in
+row-sized steps that each release the GIL, so a scheduler thread waiting for it
+waits about one row's work (well under a millisecond) rather than the
+interpreter's 5 ms switch interval. The history decays with the number of
+observed routes. The development defaults sample one in 64 forwards on average
 and use 262,144 observed routes per phase and layer as the half-life. Use the corresponding
 `--expert-balance-sample-every` and `--expert-balance-half-life` options for
 controlled qualification. Startup warm-up and graph padding are excluded.
