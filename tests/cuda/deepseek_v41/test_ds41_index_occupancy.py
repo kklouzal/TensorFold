@@ -1,9 +1,9 @@
 """Bit-exactness of the decode index pipeline's occupancy changes (2026-12-05) against the replaced kernels, kept
 verbatim in ``ds41_index_oracle`` (CUDA; a small subset under TRITON_INTERPRET=1):
 
-- ``_shard_scores`` (a row's programs stride over its live key blocks) equals the 4-blocks-per-program kernel on
+- ``index_shard.shard_scores`` (``cuda/sm70/ds41_index_scores``) equals the 4-blocks-per-program Triton kernel on
   every rank, bitwise, including which slots stay unwritten;
-- ``_rx_scores`` (one 64-slot tile per program, dead tiles skip the dots, strided candidate columns) equals the
+- ``mu_reindex.candidate_scores`` (all heads with the -inf fill: the same extension; 4 heads: ``_rx_scores``) equals the
   former kernel bitwise (FP16 with the -inf fill, FP32 without it), and a rank's interleaved candidate columns
   score exactly the former kernel's slots of those candidates;
 - ``index_topk_rows`` (``mu_topk.topk`` and ``candidate_topk`` up to ROWS_MAX rows) and the refactored
@@ -152,7 +152,7 @@ def test_shard_scores_equal_the_former_kernel(index_class, ratio, mode):
 
 def unowned_slots(pos, valid, req, ratio, width):
     """[WORLD, T, width / WORLD]: the slots the selection ranks of valid rows without a request (token_req < 0),
-    which _shard_scores sets to -inf."""
+    which shard_scores sets to -inf."""
     return written_shards(pos, valid & (req < 0), torch.zeros_like(req), ratio, width)
 
 
@@ -290,7 +290,7 @@ class Recorder:
             stack[self.rank] = send.clone()
             recv.zero_()
             return
-        written = i == 1 and self.written is not None      # the shard slots _shard_scores leaves unwritten
+        written = i == 1 and self.written is not None      # the shard slots shard_scores leaves unwritten
         mask = self.written[self.rank] if written else torch.ones_like(send, dtype=torch.bool)
         assert torch.equal(torch.where(mask, bits(send), 0), torch.where(mask, bits(stack[self.rank]), 0)), \
             (self.rank, i)
@@ -299,9 +299,9 @@ class Recorder:
 
 def run_select_decode(q, w, pos, valid, req, cache, table, *, layout, ratio, width, hierarchy, former_rows):
     """index_shard.select_decode on all 8 ranks: (per-rank results, per-rank candidates, the gathered rows,
-    the collective call log). The shard slots _shard_scores does not score (past a row's end; every slot of a
+    the collective call log). The shard slots shard_scores does not score (past a row's end; every slot of a
     padding row, which the top-k still ranks over its position's length: the former pipeline left those unset,
-    _shard_scores sets them to -inf) take the former pipeline's values (``former_rows``), so both rank identical
+    shard_scores sets them to -inf) take the former pipeline's values (``former_rows``), so both rank identical
     bits."""
     packed, _ = gather_operands(q, w)
     record, calls = {0: list(packed)}, []

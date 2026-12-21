@@ -3,16 +3,17 @@ the replaced kernels (``ds41_index_oracle``), at decode shapes: rows 1, 6, 8, 16
 index classes), 40K, 175K, 640K (1M class).
 
 Per configuration and rank-local piece (collectives excluded; one GPU stands in for every rank):
-- ``full2``: a ratio-2 full layer (2 / 8 / 14): _shard_scores (rank 0) and the top-512 of the gathered rows;
-- ``src1``: the ratio-1 pool source (layer 20): _shard_scores (rank 0) and select_ranked's publish (block maxima,
+- ``full2``: a ratio-2 full layer (2 / 8 / 14): shard_scores (rank 0) and the top-512 of the gathered rows;
+- ``src1``: the ratio-1 pool source (layer 20): shard_scores (rank 0) and select_ranked's publish (block maxima,
   top-2048 blocks, top-512);
-- ``rx``: a pool consumer (24 .. 36): _rx_scores on each rank's candidates (former: contiguous eighths; new: every
+- ``rx``: a pool consumer (24 .. 36): candidate_scores on each rank's candidates (former: contiguous eighths; new: every
   8th block); the slowest rank is reported, since the all-gather waits for it;
 - ``ctk``: the consumer's candidate top-512 of the gathered compact slots.
 Rows sit at the given position (each row 37 positions apart), keys are random, rows read distinct pages up to a
 memory budget. Times are microseconds per call: median of 5 graph replays of ``reps`` calls (min-max in brackets),
-old / new measured in A B B A order. Also sweeps index_shard.SHARD_WAVE, index_topk.ROWS_WAVE and a one-program
-top-k with larger blocks on a subset, and reports the scoring kernels' registers / shared memory. Usage: python ds41_index_occupancy_bench.py [json_out]
+old / new measured in A B B A order. Also sweeps index_topk.ROWS_WAVE and a one-program top-k with larger blocks on
+a subset. (Since 2026-12-21 the new scores are ``cuda/sm70/ds41_index_scores``': see ``ds41_index_scores_bench``.)
+Usage: python ds41_index_occupancy_bench.py [json_out]
 """
 import json
 import sys
@@ -73,42 +74,6 @@ def sweep_timed(entry, name, fn):
     except Exception as exc:  # noqa: BLE001 (a variant that does not compile is reported, not fatal)
         print(f"!! sweep {name}: {exc!r}"[:300], flush=True)
 
-
-def kernel_info(compiled):
-    return f"regs {compiled.n_regs} spills {compiled.n_spills} shared {compiled.metadata.shared}"
-
-
-def shard_launch(q, w, cache, table, pos, valid, req, out, layout, rank, **options):
-    """index_shard.shard_scores' launch with extra launch options (num_stages)."""
-    qq, ww, q_row, q_group, w_row, w_group, _heads, per = mu_reindex.query_heads(q, w)
-    tokens, part = out.shape
-    ratio, _r, _c, offset = layout.regions[0]
-    return ish._shard_scores[(tokens, ish.shard_programs(tokens, part // BN, out.device))](
-        qq, ww, cache, table, pos, valid, req, out, out.stride(0), part // BN, table.stride(0), rank, q_row, q_group,
-        w_row, w_group, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio, OFFSET=offset, H=32,
-        HR=per, BN_=BN, WORLD_=WORLD, num_warps=8, **options)
-
-
-def rx_launch(q, w, cache, table, pos, valid, req, cand, out, layout, **options):
-    """mu_reindex.candidate_scores' launch (FP16, fill) with extra launch options."""
-    qq, ww, q_row, q_group, w_row, w_group, heads, per = mu_reindex.query_heads(q, w)
-    ratio, _r, _c, offset = layout.regions[0]
-    return mu_reindex._rx_scores[(q.shape[0], out.shape[1] // 64)](
-        qq, ww, cache, table, pos, valid, req, cand, out, out.stride(0), table.stride(0), cand.stride(0),
-        cand.stride(1), q_row, q_group, w_row, w_group, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size,
-        RATIO=ratio, OFFSET=offset, H=heads, HB=32, HR=per, BN=64, CB=CB, FILL=True, num_warps=8, **options)
-
-
-def kernel_report(rows, q, w, cache, table, pos, valid, req, layout, width):
-    """Registers / spills / shared memory of the scoring kernels (num_stages 1, 2 and 4 measured equal in time and
-    bits on 2026-12-05: 255 registers, so one 8-warp program per SM)."""
-    out = torch.empty(rows, width // WORLD, dtype=torch.float16, device=DEV)
-    print(f"   _shard_scores: {kernel_info(shard_launch(q, w, cache, table, pos, valid, req, out, layout, 0))}",
-          flush=True)
-    cand = torch.arange(POOL, dtype=torch.int32, device=DEV).expand(rows, -1).contiguous()
-    part = torch.empty(rows, POOL // WORLD * CB, dtype=torch.float16, device=DEV)
-    print(f"   _rx_scores: {kernel_info(rx_launch(q, w, cache, table, pos, valid, req, cand[:, ::WORLD], part, layout))}",
-          flush=True)
 
 def ab(old, new):
     """A B B A: (old median, new median, old (min, max), new (min, max))."""
@@ -180,14 +145,6 @@ def bench_config(rows, index_class, positions, results, sweep):
     entry["src1_scores"] = ab(
         lambda: oracle.shard_scores(q, w, cache, table, pos, valid, req, shard, layout=layout, source=0, rank=0),
         lambda: ish.shard_scores(q, w, cache, table, pos, valid, req, shard, layout=layout, source=0, rank=0))
-    if sweep:
-        default = ish.SHARD_WAVE
-        for wave in (4, 8, 32, 1 << 20):
-            ish.SHARD_WAVE = wave
-            sweep_timed(entry, f"src1_scores_wave{wave}", lambda: ish.shard_scores(
-                q, w, cache, table, pos, valid, req, shard, layout=layout, source=0, rank=0))
-        ish.SHARD_WAVE = default
-        kernel_report(rows, q, w, cache, table, pos, valid, req, layout, width)
     gathered = torch.empty(WORLD, rows, width // WORLD, dtype=torch.float16, device=DEV)
     for r in range(WORLD):
         ish.shard_scores(q, w, cache, table, pos, valid, req, gathered[r], layout=layout, source=0, rank=r)

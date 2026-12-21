@@ -1098,6 +1098,37 @@ releases the GIL every row. The DSpark Markov kernels run on a (request, block) 
   stage-0 planes (no gain, changes drafts).
 - GPU tests (DSpark glue / speculation, decode band): 52 passed.
 
+## Index scores on the tensor cores (2026-12-21)
+
+Every decode and verify row scores its share of the visible index keys for 32 heads: an eighth of the keys at the
+index sources (layers 2, 8, 14 and 20), an eighth of the candidate pool at the pool's consumers (24, 28, 32, 36). At
+long context this was most of the index pipeline: in the 2026-12-05 single-GPU bench, 73% of the rank-local index
+kernels' time per round at 6 rows and 175K positions, and 82% at 640K. The Triton kernels computed the dots as FP32
+FMAs, one 64-key block per SM at a time in about 15 us.
+
+`src/tensorfold/cuda/sm70/ds41_index_scores.cu` replaces both (`index_shard.shard_scores`, and
+`mu_reindex.candidate_scores` with the `-inf` fill):
+
+* The dots run on the tensor cores (`mma.sync.m8n8k4`, FP16 operands, FP32 accumulation). They are exact: a query
+  group and a key group are each E2M1 values with one power-of-two scale, so a 32-term sum needs 13 bits. The scaling,
+  roundings, weights and FP32 head-sum order are those of the replaced kernels, so the scores keep their bits.
+* Three programs of four warps share an SM (168 registers each; the replaced kernel's 255 allowed one). A row's 32
+  queries are staged once per program, and scores stay in registers.
+* Each launch divides its programs over the rows by their key blocks, read on the device. A long row beside short ones
+  gets most of the programs, where each row used to get the same number.
+
+Status:
+
+* The compiled kernel was compared with the replaced kernels' compiled PTX in a CPU emulator (300 cases: random, tied
+  and adversarial keys, query scales from FP16 underflow to overflow, special weights, mixed lengths): equal in every
+  output bit, and in the FP32 head sums before their last rounding.
+* **Pending:** execution on a V100. That covers the bit-exactness grid
+  (`tests/cuda/deepseek_v41/test_ds41_index_scores_grid.py`), kernel times
+  (`tests/cuda/deepseek_v41/ds41_index_scores_bench.py`), the programs per SM (`WAVE`, set from a scheduling model) and
+  serving throughput.
+* Head-sharded scores (4 heads per rank, FP32) keep the Triton kernels. They serve only frames that mix prompt rows
+  with entries of up to 8 rows.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -1315,9 +1346,9 @@ buffers; the host tier's chunks pin after the warm-up and any KV image restore; 
 forward; rank 0's line ends with the `decoder` phase (its prefix owner loading a restored host tier's entries),
 which runs after the "loaded in" line. The server's own start after that line (the scheduler thread, one garbage
 collection and heap freeze, the HTTP listener) is not in it. On a first start that has to JIT-build the native
-extensions, the six in the parallel prebuild (`small_gather`, `ds41_dense`, `onecat_ds41`, `ds41_decode_moe`,
-`ds41_lattice_moe`, `ds41_sparse_attention`; its `extensions` phase) build at once: about 57 s (175 s one after
-another; 2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the
+extensions, those in the parallel prebuild (`small_gather`, `ds41_dense`, `onecat_ds41`, `ds41_decode_moe`,
+`ds41_lattice_moe`, `ds41_sparse_attention` and, since 2026-12-21, `ds41_index_scores`; its `extensions` phase) build
+at once: about 57 s for the first six (175 s one after another; 2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the
 kernel `.cu` files stopped including the Torch headers (their tensor checks and bindings are host `.cpp` files);
 the slowest of them is the DeepSeek decode-MoE kernels (53 s). The lane's other extensions, such as `ds41_gate`
 and `ds41_rotor_rope`, are not in the prebuild: each builds alone when startup first uses it, and that time is not

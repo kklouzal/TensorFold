@@ -13,9 +13,9 @@ The all-gather needs 8 GPUs and is not run: its payload per rank is reported (ol
 rows x candidates) with an estimate from the 8x V100 measurements in docs/fork-reference.md (small all-gather 4.0 us
 at 8 B, 16.1 at 50 KiB, 35.4 at 128 KiB, 58.7 at 256 KiB; NCCL above, fitted to the fresh review's 102 us mean over
 the 1M class's four C1 gathers of 768 KiB x 3 and 1.5 MiB), uncertain by tens of percent.
-Also per configuration (new kernels only, unchanged by this change): _shard_scores of both layers, a consumer
-layer's _rx_scores (rank 0) and candidate top-k, for an 8-layer round (3 full + source + 4 consumers) of rank-local
-index kernels plus estimated gathers. Usage: python ds41_rank_local_topk_bench.py [json_out]
+Also per configuration (new kernels only, unchanged by this change): shard_scores of both layers, a consumer
+layer's candidate_scores (rank 0) and candidate top-k, for an 8-layer round (3 full + source + 4 consumers) of
+rank-local index kernels plus estimated gathers. Usage: python ds41_rank_local_topk_bench.py [json_out]
 """
 import itertools
 import json

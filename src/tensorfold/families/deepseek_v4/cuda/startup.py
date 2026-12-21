@@ -69,7 +69,7 @@ class Timeline:
 # The lane's native extensions (torch cpp_extension JIT builds, cached under TORCH_EXTENSIONS_DIR).
 EXTENSIONS = ("tensorfold.cuda.small_gather", "tensorfold.cuda.sm70.ds41_dense", "tensorfold.cuda.sm70.onecat_ds41",
               "tensorfold.cuda.sm70.ds41_decode_moe", "tensorfold.cuda.sm70.ds41_lattice_moe",
-              "tensorfold.cuda.sm70.ds41_sparse_attention")
+              "tensorfold.cuda.sm70.ds41_sparse_attention", "tensorfold.cuda.sm70.ds41_index_scores")
 
 
 def _extension(name):
