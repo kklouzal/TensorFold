@@ -128,7 +128,7 @@ def test_published_pool_equals_select_ranked(width):
 def run_rank_local(monkeypatch, q, w, pos, valid, req, cache, table, *, layout, ratio, width, hierarchy,
                    former_rows):
     """index_shard.select_decode on all 8 ranks with every width taking the rank-local path. The shard slots
-    _shard_scores does not score (past a row's end; every slot of a padding row, which the selection still ranks
+    shard_scores does not score (past a row's end; every slot of a padding row, which the selection still ranks
     over its position's length: unset in the former pipeline, -inf now) take the former pipeline's values, so both
     rank identical bits."""
     monkeypatch.setattr(ish, "RANK_LOCAL_MIN", 0)

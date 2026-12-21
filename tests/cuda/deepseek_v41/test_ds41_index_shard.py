@@ -2,7 +2,7 @@
 (CUDA, or CPU under TRITON_INTERPRET=1).
 
 Reference: per rank r, mu_packed.index_scores with heads [4 r, 4 r + 4) into FP32, the 8 partials summed in rank
-order (FP32), rounded once to FP16, index_topk. Sharded: per rank r, _shard_scores (32 heads, key blocks b % 8 ==
+order (FP32), rounded once to FP16, index_topk. Sharded: per rank r, shard_scores (32 heads, key blocks b % 8 ==
 r), the shards stacked as the all-gather lays them out, select_gathered. The FP16 scores may differ only by the FP32
 summation order of the 32 head terms (asserted: <= 1 FP16 ulp where they differ, and rarely); the selections must
 equal index_topk run on the sharded path's own scores (exact selection contract), and agree with the reference
