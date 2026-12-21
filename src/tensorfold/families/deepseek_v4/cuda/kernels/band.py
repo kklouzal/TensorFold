@@ -116,7 +116,7 @@ def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=Non
             logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
             E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
             PHASE_STRIDE=0 if expert_counts is None else expert_counts.stride(0), SCRATCH_SLOT=scratch_slot,
-            num_warps=4,
+            num_warps=2,    # V100 graph us/call 3.85-4.21 at 6-48 rows vs 3.97-4.47 at 4 warps (rw/bench_route; same bits)
         )
     return local, weights
 
