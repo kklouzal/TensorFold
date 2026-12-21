@@ -269,7 +269,7 @@ class DSparkHead:
 
     def _attention(self, s, x, positions, slots, anchor_pos):
         # The TP8 trace finds same-input attention drift in both later stages.
-        if s.index in (1, 2) and self.w.layout.world == 8:
+        if s.index == 0 or self.w.layout.world == 8:
             return self._requestwise_attention(s, x.view(-1, dw.BLOCK, x.shape[-1]), positions, slots, anchor_pos)
 
         from .kernels import quant_rope as qr
@@ -353,10 +353,6 @@ class DSparkHead:
         return hidden.view(b * dw.BLOCK, *hidden.shape[2:]), next_pre.view(b * dw.BLOCK, -1)
 
     def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos, used=None):
-        if s.index == 0:
-            if used is not None:
-                raise ValueError("every row of the first DSpark stage feeds the later stages' attention")
-            return self._first_stage(s, hidden, positions, previous_pre, slots, anchor_pos)
         from .kernels.mhc import collapse_hc, expand_hc
         hc = s.hc
         pre, post, comb = self._mixes(hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"])
