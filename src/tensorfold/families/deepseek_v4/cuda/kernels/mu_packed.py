@@ -27,7 +27,7 @@
 #   field, its last position) instead of positions[s1 - 1].item(): no host sync per indexer layer; same value.
 # - TensorFold additions: the RotorQuant mode (PackedLayout(rotorquant), _pk_insert ROTORQUANT, uint8 rings,
 #   _window_row_width, WINDOW_ONLY / LATENT_ROW, key/gather buffer reuse); select_positions' `hierarchy`
-#   (mu_reindex candidates, _candidate_rows) and `row_split` (attention_ops.select_rows_split). The overlay
+#   (mu_reindex candidates, _candidate_rows) and `row_split` (attention_ops.select_rows_steps). The overlay
 #   docstring below still describes its vLLM KV-manager / PP-stage layout.
 """LOCAL-PATCH 87 (ds41_mu_packed) paged FP4 latent rows.
 
@@ -75,8 +75,8 @@ Imports the vendored kv_pack and attention_ops (TensorFold package) at module lo
 
 import torch
 
-from .attention_ops import (ROW_SPLIT_MIN, _attend_fused, _e2m1_bits, _unpack_i_block, select_compressed_positions,
-                            select_rows_split)
+from .attention_ops import (ROW_SPLIT_MIN, _attend_fused, _e2m1_bits, _unpack_i_block, complete,
+                            select_compressed_positions, select_rows_steps)
 from .kv_pack import (
     C_DIM,
     C_GROUP,
@@ -612,9 +612,14 @@ def gather_attention(
 
 
 # ---------------------------------------------------------------- attention
-def select_positions(
+def select_positions(*args, **options):
+    """``select_positions_steps`` run without pausing."""
+    return complete(select_positions_steps(*args, **options))
+
+
+def select_positions_steps(
     query, weights, positions, step, cache, block_table, *, layout, source, ratio, width,
-    all_reduce, score_dtype=torch.float16, row_split=None, hierarchy=None,
+    all_reduce, score_dtype=torch.float16, row_split=None, hierarchy=None, pool_min=None, pauses=0,
 ):
     """Patch 87's _select without its vLLM glue: top-512 compressed positions [T, 512] int32 (-1 padded).
 
@@ -625,7 +630,8 @@ def select_positions(
     index keys once and runs select_compressed_positions. VLLM_LOCAL_DS41_MU_INDEX=paged (the production
     mode), so the overlay's "loop" A/B branch is not vendored. score_dtype=torch.float32 (TP8) keeps the
     rank-local decode scores unrounded through all_reduce and rounds the sum to FP16 once; the FP16 default
-    is the overlay's arithmetic."""
+    is the overlay's arithmetic. ``pool_min`` / ``pauses``: ``attention_ops.select_rows_steps``' (row-split prompt
+    rows only); a generator that yields where that one does and returns the selections."""
     tokens = query.shape[0]
     result = torch.full((tokens, 512), -1, dtype=torch.int32, device=query.device)
     decode_rows = tokens - sum(s1 - s0 for _, s0, s1, _ in step.prefill)
@@ -687,9 +693,10 @@ def select_positions(
             policy = candidates[s0:s1], block, publish
         if row_split is not None and s1 - s0 >= ROW_SPLIT_MIN:
             rank, world, gather = row_split        # patch 180: rows split over the ranks, all heads per row
-            result[s0:s1] = select_rows_split(
+            result[s0:s1] = yield from select_rows_steps(
                 query[s0:s1], weights[s0:s1], keys, positions[s0:s1], step.valid[s0:s1], ratio,
                 first_position=last - (s1 - s0 - 1), rank=rank, world=world, all_gather=gather, hierarchy=policy,
+                pool_min=pool_min, pauses=pauses,
             )
             continue
         result[s0:s1] = select_compressed_positions(

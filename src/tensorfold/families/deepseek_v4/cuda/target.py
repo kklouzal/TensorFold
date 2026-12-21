@@ -18,6 +18,7 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import torch
@@ -61,6 +62,10 @@ SP_MIN = 1024
 # M32 598.2 -> 573.6, M64 992.8 -> 955.9, M96 1519.9 -> 1487.2.
 SHARED_FORK_MIN = 3
 DRAFT_TAP_LAYERS = (37, 38, 39)
+# Index scans that may pause (``Target.scan_pauses``): prompt chunks of at least SP_MIN rows whose scan covers at least
+# SCAN_KEYS_MIN keys a row. From there ``attention_ops.select_rows_steps`` scores one 32-row group per tile whatever
+# the pauses, so they change no kernel; below it a whole scan is under ~30 ms at 8192 rows.
+SCAN_KEYS_MIN = 65_536
 
 
 @dataclass(frozen=True)
@@ -177,9 +182,14 @@ class Pool:
 
 # ------------------------------------------------------------------------------------------------ the model
 class Target:
+    prefill_pool_min = None     # visible index keys from which prompt rows of the pool layers read only the pool
+    scan_pauses = 0             # pause points inside each index layer's prompt scan (``units``)
+
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
-                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False):
+                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False, prefill_pool_min=None,
+                 scan_pauses=0):
         from .kernels import quant_rope, mu_state
+        self.prefill_pool_min, self.scan_pauses = prefill_pool_min, scan_pauses
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
         self.slots = slots                    # the last slot is scratch (padding rows)
@@ -301,6 +311,13 @@ class Target:
     def attention(self, ly, x, step: Step, table, shared, shard=None):
         """Attention sublayer of FP16 input rows ``x`` [T, hidden]; with ``shard``, ``x`` holds only this rank's
         rows and their row-wise projections are gathered (``_prompt_rows``)."""
+        from .kernels.attention_ops import complete
+
+        return complete(self.attention_steps(ly, x, step, table, shared, shard))
+
+    def attention_steps(self, ly, x, step: Step, table, shared, shard=None, pauses=0):
+        """``attention`` as a generator that yields ``pauses`` times inside a prompt chunk's index scan
+        (``attention_ops.select_rows_steps``), where other slots' forwards may run, and returns the output rows."""
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import decode_window_rope, rope_qdq
@@ -395,7 +412,8 @@ class Target:
                 pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
             if ly.has_indexer:
-                shared["topk"] = self._select(ly, x, qr, step, table, shared, head)
+                topk = self._select(ly, x, qr, step, table, shared, head, pauses)
+                shared["topk"] = (yield from topk) if pauses else topk
             if cold is None:
                 extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                              topk=shared["topk"])
@@ -504,9 +522,10 @@ class Target:
             state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
         return latent
 
-    def _select(self, ly, x, qr, step, table, shared, head=None):
+    def _select(self, ly, x, qr, step, table, shared, head=None, pauses=0):
         """Top-512 compressed positions per token, with the checkpoint's decoder candidate pool. ``head``: this
-        rank's head weights of every row gathered by ``_prompt_rows`` (prompt rows; ``x`` is then None)."""
+        rank's head weights of every row gathered by ``_prompt_rows`` (prompt rows; ``x`` is then None). With
+        ``pauses`` (a prompt chunk): the generator that yields that often and returns them."""
         from .kernels import index_shard
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
@@ -547,11 +566,12 @@ class Target:
                                              comm=self.c.world, hierarchy=hierarchy)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
         weights = index_shard.head_weights(x, ly.idx_proj) if head is None else head
-        return pk.select_positions(query, weights, step.positions, step, self.pool.cache, step.block_table,
-                                   layout=self.pool.layout, source=ly.source, ratio=ly.ratio,
-                                   width=width, all_reduce=self._sum_half,
-                                   score_dtype=torch.float32, row_split=(self.w.rank, 8, self.c.world.all_gather),
-                                   hierarchy=hierarchy)
+        select = pk.select_positions_steps if pauses else pk.select_positions
+        return select(query, weights, step.positions, step, self.pool.cache, step.block_table,
+                      layout=self.pool.layout, source=ly.source, ratio=ly.ratio, width=width,
+                      all_reduce=self._sum_half, score_dtype=torch.float32,
+                      row_split=(self.w.rank, 8, self.c.world.all_gather), hierarchy=hierarchy,
+                      pool_min=self.prefill_pool_min, pauses=pauses)
 
     def _sum_half(self, scores):
         """The indexer's TP sum: FP32 (decode) or FP16 (prefill tiles) per-rank scores, one FP16 rounding."""
@@ -777,18 +797,39 @@ class Target:
                     "ring": torch.empty((1, RING, C_DIM), device=hidden.device, dtype=torch.float16),
                 }
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
-                "mix": None, "half": None, "next": 0, "result": None, "valid": valid,
+                "mix": None, "half": None, "scan": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard}
+
+    @cached_property
+    def plan(self) -> tuple:
+        """The units of a forward in order: (layer, part) for a layer's attention, then (layer, None) for its
+        experts. An attention is one unit (part 0), or with ``scan_pauses`` an index layer's is 1 + scan_pauses:
+        a long prompt chunk's index scan then pauses after each part but the last (``scan``)."""
+        parts = lambda ly: 1 + (self.scan_pauses if self.scan_pauses and ly.has_indexer else 0)
+        return tuple(unit for i, ly in enumerate(self.w.layers)
+                     for unit in (*((i, part) for part in range(parts(ly))), (i, None)))
 
     @property
     def units(self) -> int:
-        """Pause points of a forward: two units per layer (attention, then experts)."""
-        return 2 * len(self.w.layers)
+        """Pause points of a forward (``plan``)."""
+        return len(self.plan)
+
+    def scan(self, ly, rows: int, end: int) -> tuple[int, int]:
+        """(keys scored per row, pauses) of index layer ``ly``'s scan for a prompt chunk of ``rows`` rows ending
+        at position ``end`` (exclusive). A function of the chunk alone, the same on every rank. A pool consumer
+        that scores only its pool slots counts none: its cost does not grow with the context."""
+        g = self.g
+        keys = end // ly.ratio
+        if (self.prefill_pool_min is not None and 0 <= g.candidate_source < ly.index
+                and keys >= max(self.prefill_pool_min, g.candidate_blocks * g.candidate_block + 1)):
+            return 0, 0
+        return keys, self.scan_pauses if rows >= SP_MIN and keys >= SCAN_KEYS_MIN else 0
 
     def layers(self, st: dict, stop: int, marks: list | None = None) -> None:
-        """Advance ``st`` through units [st["next"], stop): unit 2i is layer i's attention (with its Engram and
-        HC transition), unit 2i+1 its experts (with the transition into layer i+1). A pause at either changes no
-        kernel or row, so a paused prompt forward computes exactly what an unpaused one does. ``marks``: append
+        """Advance ``st`` through units [st["next"], stop) of ``plan``: a layer's attention (with its Engram and HC
+        transition), then its experts (with the transition into the next layer). A pause at any unit changes no
+        kernel or row, so a paused prompt forward computes exactly what an unpaused one does. An index layer whose
+        scan does not pause (``scan``) runs whole in its part 0 and leaves its other parts empty. ``marks``: append
         (first unit, CUDA events at the start and after each unit) for the caller's per-unit cost estimate."""
         from .kernels.mhc import collapse_hc, expand_hc, hc_mixes
         from .kernels.mhc_fused import hc_transition
@@ -800,16 +841,16 @@ class Target:
         # with a shard, HC state (hidden, pre, mixes) and the attention inputs hold this rank's rows (attention
         # gathers their projections, _prompt_rows); the expert inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
-        hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
+        hidden, pre, state, half, scan = st["hidden"], st["pre"], st["mix"], st["half"], st["scan"]
         events = None
         if marks is not None:
             events = [torch.cuda.Event(enable_timing=True)]
             events[0].record()
             marks.append((st["next"], events))
-        for u in range(st["next"], stop):
-            i, second = divmod(u, 2)
+        for i, part in self.plan[st["next"]:stop]:
             ly = layers[i]
-            if not second:
+            y = None
+            if part == 0:
                 if ly.engram_wkv is not None:
                     hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard)
                     state = None
@@ -819,10 +860,24 @@ class Target:
                 else:
                     inputs, attn_mix = state
                 table = self.compressed_rope if ly.ratio else self.window_rope
-                y = self.attention(ly, inputs, step, table, shared, shard)
-                rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
-                                              ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
-                half = (full(rows), ffn_mix, rows)
+                pauses = 0
+                if self.scan_pauses and ly.has_indexer and len(step.prefill) == 1:
+                    (_, s0, s1, last), = step.prefill
+                    pauses = self.scan(ly, s1 - s0, last + 1)[1]
+                if pauses:
+                    scan = self.attention_steps(ly, inputs, step, table, shared, shard, pauses), attn_mix
+                else:
+                    y = self.attention(ly, inputs, step, table, shared, shard)
+            if part is not None:
+                if scan is not None:
+                    try:
+                        next(scan[0])
+                    except StopIteration as done:
+                        y, attn_mix, scan = done.value, scan[1], None
+                if y is not None:
+                    rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
+                                                  ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
+                    half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
                 half = None
@@ -847,7 +902,7 @@ class Target:
             if events is not None:
                 events.append(torch.cuda.Event(enable_timing=True))
                 events[-1].record()
-        st.update(hidden=hidden, pre=pre, mix=state, half=half, next=max(st["next"], stop))
+        st.update(hidden=hidden, pre=pre, mix=state, half=half, scan=scan, next=max(st["next"], stop))
 
     def layers_with_draft_taps(self, st: dict, stop: int, tap_rows: torch.Tensor, out: torch.Tensor,
                                marks: list | None = None) -> None:
@@ -881,7 +936,7 @@ class Target:
             torch._assert_async(((tap_rows >= 0) & (tap_rows < tokens)).all(),
                                 "DSpark tap row is outside the forward")
         for column, layer in enumerate(DRAFT_TAP_LAYERS):
-            cut = 2 * layer
+            cut = self.plan.index((layer, 0))
             if st["next"] <= cut < stop:
                 if st["next"] < cut:
                     self.layers(st, cut, marks)

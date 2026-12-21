@@ -1,0 +1,100 @@
+"""ds41_pool_scores on SM70: every live candidate slot's score equals the full scan's (torch.mm + _pf_combine) bit for
+bit on FP4 operands, dead slots are not written, and a pool consumer's prompt rows select what the full scan selects."""
+
+import pytest
+import torch
+
+if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0):
+    pytest.skip("SM70 required", allow_module_level=True)
+
+from tensorfold.cuda.sm70 import ds41_pool_scores  # noqa: E402
+from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops  # noqa: E402
+
+BLOCKS, BLOCK, HEADS = 2048, 8, 32
+
+
+def _fp4(g, *shape, low=-4, high=1):
+    """FP4 (E2M1) values under one power-of-two scale per 32 channels, as the indexer's QDQ'd operands."""
+    grid = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6])
+    values = grid[torch.randint(0, 8, shape, generator=g)] * (torch.randint(0, 2, shape, generator=g) * 2 - 1)
+    scale = torch.exp2(torch.randint(low, high, (*shape[:-1], 4), generator=g).float()).repeat_interleave(32, -1)
+    return (values * scale).half().cuda()
+
+
+def _pool(g, positions, ratio):
+    """Ascending random pools whose last block is each row's newest; a row with fewer blocks keeps -1 behind them."""
+    pool = torch.full((len(positions), BLOCKS), -1, dtype=torch.int32)
+    for r, position in enumerate(positions.tolist()):
+        newest = ((position + 1) // ratio - 1) // BLOCK
+        if newest < 0:
+            continue
+        others = torch.randperm(newest, generator=g)[:BLOCKS - 1].sort().values
+        pool[r, :len(others)] = others
+        pool[r, len(others)] = newest
+    return pool.cuda()
+
+
+def _full(q, w, keys):
+    rows, n = q.shape[0], keys.shape[0]
+    out = torch.empty(rows, n, dtype=torch.float16, device="cuda")
+    for r in range(0, rows, 32):
+        part = q[r:r + 32]
+        scores = torch.mm(part.reshape(-1, 128), keys.T).view(len(part), HEADS, n).contiguous()
+        ops._pf_combine[(len(part), -(-n // 1024))](scores, w[r:r + 32].contiguous(), out[r:r + 32], n, n, GROUPS=8,
+                                                    BLOCK=1024, num_warps=4)
+    return out
+
+
+@pytest.mark.parametrize("ratio", [1, 2])
+@pytest.mark.parametrize("seed", [0, 1])
+def test_live_slots_equal_the_full_scan_and_dead_slots_are_untouched(ratio, seed):
+    g = torch.Generator().manual_seed(seed)
+    rows, n = 70, 40_003
+    q, keys = _fp4(g, rows, HEADS, 128), _fp4(g, n, 128)
+    w = (torch.randn(rows, HEADS, generator=g) * 0.3).half().cuda()
+    w[:, 7] = 0
+    positions = torch.randint(20_000 * ratio, n * ratio, (rows,), generator=g)
+    positions[:4] = torch.tensor([0, 5 * ratio, 9_000 * ratio + 1, n * ratio - 1])
+    pool, positions = _pool(g, positions, ratio), positions.cuda()
+    out = torch.full((rows, BLOCKS * BLOCK), 0x7E57, dtype=torch.int16, device="cuda").view(torch.float16)
+    ds41_pool_scores.extension().scores(q, w, keys, pool, BLOCK, positions, ratio, out)
+    slot = torch.arange(BLOCKS * BLOCK, device="cuda")
+    block = pool.long()[:, slot // BLOCK]
+    at = block * BLOCK + slot % BLOCK
+    live = (block >= 0) & (at < ((positions + 1) // ratio)[:, None])
+    want = _full(q, w, keys).gather(1, at.clamp(0, n - 1)).view(torch.int16)
+    got = out.view(torch.int16)
+    assert live.any(1).tolist() == [ratio == 1] + [True] * (rows - 1)
+    assert torch.equal(got[live], want[live]) and (got[~live] == 0x7E57).all()
+
+
+@pytest.mark.parametrize("tokens", [128, 1031])
+def test_pool_consumer_prompt_rows_select_what_the_full_scan_selects(tokens):
+    g = torch.Generator().manual_seed(tokens)
+    end = 50_000
+    first = end - tokens
+    q, keys = _fp4(g, tokens, HEADS, 128), _fp4(g, end, 128)
+    w = (torch.randn(tokens, HEADS, generator=g) * 0.3).half().cuda()
+    positions = torch.arange(first, end)
+    pool, positions = _pool(g, positions, 1), positions.cuda()
+    valid = torch.ones(tokens, dtype=torch.bool, device="cuda")
+
+    def select(rank, pool_min):
+        calls = []
+
+        def all_gather(send, recv):              # every rank's heads of every row, then this rank's selections
+            calls.append(None)
+            recv.copy_(send)
+            if len(calls) <= 2:
+                full = q if len(calls) == 1 else w
+                for src in range(8):
+                    recv[src][:tokens].copy_(full[:, 4 * src:4 * src + 4])
+
+        out = ops.select_rows_split(q[:, 4 * rank:4 * rank + 4].contiguous(), w[:, 4 * rank:4 * rank + 4].contiguous(),
+                                    keys, positions, valid, 1, first_position=first, rank=rank, world=8,
+                                    all_gather=all_gather, hierarchy=(pool, BLOCK, False), pool_min=pool_min)
+        return out[torch.tensor([r for r in range(tokens) if r // 32 % 8 == rank], device="cuda")]
+
+    for rank in (0, 3):
+        want = select(rank, None)
+        assert torch.equal(select(rank, 1), want) and (want >= 0).all()

@@ -19,7 +19,7 @@
 # - Imports of kv_pack / index_topk are package-relative and at module top (upstream imported index_topk lazily
 #   inside functions); no behavior change. Upstream insert_packed_rows is not vendored.
 # - TensorFold additions: select_compressed_positions' `hierarchy` (mu_reindex candidate policy); the patch-180
-#   row-split prefill selector select_rows_split (ROW_SPLIT_MIN, _ROW_GROUP, _ROW_TILE_BYTES, _pf_term,
+#   row-split prefill selector select_rows_steps (ROW_SPLIT_MIN, _ROW_GROUP, _ROW_TILE_BYTES, _pf_term,
 #   _pf_combine); _attend_fused's 128-column quarters (see its docstring); lint-only range(0, n) -> range(n).
 # - _validate_cache: cache.is_cuda -> on_triton_device(cache) (identical in compiled runs; admits CPU tensors only
 #   under TRITON_INTERPRET for CPU tests).
@@ -27,7 +27,7 @@
 
 import torch
 
-from .index_topk import index_topk, index_topk_parallel
+from .index_topk import candidate_topk, index_topk, index_topk_parallel
 from .kv_pack import I_ROW, pack_c_group, pack_i_group, unpack_c_row
 from .triton_utils import fma_dot, fma_dot_acc, jit, on_triton_device, tl, triton
 
@@ -254,8 +254,34 @@ def _pf_combine(scores, weights, out, L, OUT_STRIDE, GROUPS: tl.constexpr, BLOCK
     tl.store(out + r * OUT_STRIDE + c, total.to(tl.float16), mask=m)
 
 
-def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_position, rank, world, all_gather,
-                      top_k=512, hierarchy=None):
+def complete(steps):
+    """The value a pausable step generator returns, run without pausing."""
+    while True:
+        try:
+            next(steps)
+        except StopIteration as done:
+            return done.value
+
+
+def _select_pool(picked, q, weights, keys, positions, valid, ratio, candidates, block):
+    """A pool consumer's selections for prompt rows with all heads: the scores of each row's pool slots only
+    (``ds41_pool_scores``, the full scan's values), ranked as ``select_ranked`` ranks the slots it compacts."""
+    from tensorfold.cuda.sm70 import ds41_pool_scores
+
+    for first in range(0, q.shape[0], 1024):
+        rows = slice(first, first + 1024)
+        pool, at = candidates[rows], positions[rows]
+        scores = ds41_pool_scores.scores(q[rows], weights[rows], keys, pool, block, at, ratio)
+        candidate_topk(picked[rows], scores, at, valid[rows], ratio, keys.shape[0], pool, block)
+
+
+def select_rows_split(*args, **options):
+    """``select_rows_steps`` run without pausing."""
+    return complete(select_rows_steps(*args, **options))
+
+
+def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_position, rank, world, all_gather,
+                      top_k=512, hierarchy=None, pool_min=None, pauses=0):
     """select_compressed_positions for one prefill request with its rows split over the ``world`` ranks instead
     of its heads (patch 180): each rank receives every rank's 4 index heads for its rows (one all-gather of the
     [rows, 4, 128] queries and [rows, 4] weights), scores all 32 heads for its rows only, trimmed to each tile's
@@ -266,7 +292,16 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
     Arithmetic: each head's FP16 score, relu and FP16 weight product as the reference; per-rank 4-head sums as
     Tensor.sum(1); the cross-rank sum of the FP16 partials in FP32 rank order (the reference sums them by the
     NCCL FP32 all-reduce: equal whenever the eight-term FP32 sum is exact, i.e. the partials span <= 13
-    binades)."""
+    binades).
+
+    ``pool_min``: from this many visible keys at the chunk's end (the same on every rank, a function of positions
+    only), the candidate pool bounds the work of its layers: a consumer scores only its rows' pool slots
+    (``_select_pool``) and the publishing layer ranks its top-k inside the pool it just chose; the selections are
+    those of the full scan. None: always scan.
+
+    A generator: it yields exactly ``pauses`` times, at row boundaries that divide the scan about evenly (the same
+    ones on every rank, between collectives, no kernel changed), so a caller may run other forwards there;
+    its return value is the selections. A consumer that scores only pool slots never yields."""
     tokens, heads = q.shape[0], q.shape[1]
     if q.dtype != torch.float16 or q.shape[2] != 128 or weights.shape != (tokens, heads) or keys.shape[1] != 128:
         raise ValueError("V4.1 row-split indexer requires FP16 [rows, heads, 128] queries")
@@ -288,6 +323,22 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
         order = (1, 2, 0) + tuple(range(3, mine.ndim))
         return mine.permute(order).reshape(groups * _ROW_GROUP, world * heads, *x.shape[2:])
 
+    def restore_order(local, out=None):
+        width = local.shape[1]
+        full = local.new_empty((world,) + tuple(local.shape))
+        all_gather(local, full)
+        interleaved = full.view(world, groups, _ROW_GROUP, width).transpose(0, 1)
+        if out is None:
+            return interleaved.reshape(padded, width)[:tokens]
+        # Write complete groups directly into the forward-owned candidate
+        # buffer. Only the final partial group needs a reordered temporary.
+        whole, tail = divmod(tokens, unit)
+        end = whole * unit
+        out[:end].view(whole, world, _ROW_GROUP, width).copy_(interleaved[:whole])
+        if tail:
+            out[end:].copy_(interleaved[whole].reshape(unit, width)[:tail])
+        return out
+
     mine_q, mine_w = exchange(q), exchange(weights).contiguous()
     rows = [g * unit + rank * _ROW_GROUP + i for g in range(groups) for i in range(_ROW_GROUP)]
     index = torch.tensor(rows, dtype=torch.long).to(q.device, non_blocking=True)
@@ -304,9 +355,21 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
         else:
             mine_candidates = candidates.index_select(0, index.clamp_max(tokens - 1))
     all_heads = world * heads
-    first = 0
+    pooled = (hierarchy is not None and pool_min is not None and (first_position + tokens) // ratio >= pool_min)
+    if pooled and not publish:
+        from tensorfold.cuda.sm70 import ds41_pool_scores
+
+        if ds41_pool_scores.admits(mine_q):
+            _select_pool(picked, mine_q.contiguous(), mine_w, keys, pos_mine, val_mine, ratio, mine_candidates, block)
+            return restore_order(picked)
+    bounds = [groups * (k + 1) // (pauses + 1) * _ROW_GROUP for k in range(pauses)] + [len(rows)]
+    first = part = 0
     while first < len(rows):
-        last = min(first + 1024, len(rows))
+        while first >= bounds[part]:
+            combined = None         # nothing of a finished tile stays allocated across the pause
+            yield
+            part += 1
+        last = min(first + 1024, bounds[part])
         width = min(keys.shape[0], max(top_k, max(lengths[first:last])))
         span = max(_ROW_GROUP, _ROW_TILE_BYTES // (all_heads * width * 2) // _ROW_GROUP * _ROW_GROUP)
         if span < last - first:
@@ -339,26 +402,11 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
             index_topk(picked[first:last], combined, pos_mine[first:last], val_mine[first:last], ratio, top_k)
         else:
             select_ranked(picked[first:last], combined, pos_mine[first:last], val_mine[first:last],
-                          ratio, index_topk, candidates=mine_candidates[first:last], block=block, publish=publish)
+                          ratio, index_topk, candidates=mine_candidates[first:last], block=block, publish=publish,
+                          within_pool=pooled)
         if width > key_tile:
             del combined
         first = last
-    def restore_order(local, out=None):
-        width = local.shape[1]
-        full = local.new_empty((world,) + tuple(local.shape))
-        all_gather(local, full)
-        interleaved = full.view(world, groups, _ROW_GROUP, width).transpose(0, 1)
-        if out is None:
-            return interleaved.reshape(padded, width)[:tokens]
-        # Write complete groups directly into the forward-owned candidate
-        # buffer. Only the final partial group needs a reordered temporary.
-        whole, tail = divmod(tokens, unit)
-        end = whole * unit
-        out[:end].view(whole, world, _ROW_GROUP, width).copy_(interleaved[:whole])
-        if tail:
-            out[end:].copy_(interleaved[whole].reshape(unit, width)[:tail])
-        return out
-
     if hierarchy is not None and publish:
         restore_order(mine_candidates, candidates)
     return restore_order(picked)
