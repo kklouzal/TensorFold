@@ -931,6 +931,58 @@ against NCCL's 202 at ETP1, 72 at ETP4; production keeps 11 LL rows at ETP1), th
 (at most 1.2% at C1/C2, not reproducible on one GPU) and the long-context merge floor (at most 0.3%, beyond 32K
 positions only).
 
+## Hierarchical decode sums (2026-12-21)
+
+The 8x V100 SXM2 NVLink network is two fully connected quads, {0,1,2,3} and {4,5,6,7}, plus the links i <-> i+4.
+The earlier LL row all-reduce sends each rank's slice to its owner and the summed slice back. Pairs that share no
+link go through a relay, so the critical path is four hops. `small_gather.hierarchical()` recognizes the topology
+from every rank's NVML links. `hier_allreduce_kernel` (`src/tensorfold/cuda/small_gather.cu`) then needs three hops:
+
+1. Each rank sends a quarter of every row to each quad peer, and each rank sums its quarter over the quad.
+2. Each rank exchanges that quarter sum with its partner in the other quad.
+3. Each rank publishes its rounded quarter to the quad.
+
+It uses the same LL lines, mailboxes and generation sequence as the other small collectives. The sums associate as
+(ranks 0-3 in order) + (ranks 4-7 in order) in FP32, rounded once, identically on every rank. This is not the
+rank-ordered sum of the gather and LL paths, so decode replies are not bitwise those of the earlier image.
+`Collectives.path` takes it first, up to 34 x 5120 per rank at ETP4 (the FP16 mailbox limit). ETP2 and ETP1 were not
+measured, so they keep the LL row limits (16 and 11).
+
+- In-graph microbenchmark, 8x V100, 200 W, 20 calls per graph, us per call; the gather, LL and NCCL columns are the
+  earlier paths:
+
+  | Shape | hier | gather | LL | NCCL |
+  |---|---|---|---|---|
+  | 1 x 5120 | 6.8 | 9.5 | 11.3 | 26.2 |
+  | 4 x 5120 | 9.0 | – | 14.0 | 31.2 |
+  | 8 x 5120 | 12.9 | – | 22.1 | 25.4 |
+  | 16 x 5120 | 22.5 | – | 39.6 | 26.1 |
+  | 24 x 5120 | 27.7 | – | – | 32.3 |
+  | 1 x 32768 | 11.3 | – | 17.7 | 25.2 |
+  | 2 x 32768 | 19.1 | – | 31.1 | 25.8 |
+
+- Serving decode, window HS: image of `599c3837`, against production `88e2507c`. 8x V100, ETP4, production flags
+  and drafting, `decode_sweep` 40 s windows. Rounds measure server time per round, which does not depend on
+  acceptance; changed numerics change the text and therefore tok/s.
+
+  | Concurrency | 24-row limit | 34-row limit |
+  |---|---|---|
+  | C1 | -3.1 / -3.5% | -3.1 / -3.5% |
+  | C2 | -3.5 / -4.0% | -3.5 / -4.0% |
+  | C4 | -4.5 / -4.7% | -4.3 / -5.5% |
+  | C8 (32-row verify frames) | -0.2 / -0.2% | -0.8 / -1.0% |
+  | C12 (48 rows, NCCL either way) | unchanged | unchanged |
+  | C16 ordinary | -4.9 / -4.8% | -5.1 / -4.9% |
+
+  Each cell is greedy / sampled.
+
+- Quality, window HQ (image of `2333dd1a` against `88e2507c`, corpus-v1.ds41, 16 documents):
+  - Prefill was identical (nll 1.14061; prefill sums use NCCL).
+  - Decode was equivalent: nll 0.77691 -> 0.77702, d +0.00011, 95% CI [-0.00039, +0.00072], top-1 agreement 0.9974.
+  - The smoke checks passed (text, thinking, vision, parallel tools).
+- The 8-GPU `tests/cuda/test_sm70_small_gather.py` passed: bitwise against the halves' ordered FP32 sums, FP16 and
+  FP32 outputs, special values, inside a captured graph, from a fresh generation and near the 32-bit generation wrap.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -1612,7 +1664,9 @@ qualification remain pending.
 - Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and recaptured at a live placement
   boundary. Each batch has
   index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
-  all-gathers and an LL row all-reduce for small sums (up to 16 rows, 11 at ETP1 and inside DSpark verify frames), a compact
+  all-gathers and, on the V100 hybrid cube mesh, the hierarchical row all-reduce for sums up to 34 rows at ETP4 (16 at
+  ETP2, 11 at ETP1; [Hierarchical decode sums](#hierarchical-decode-sums-2026-12-21)), elsewhere an LL row all-reduce
+  (up to 16 rows, 11 at ETP1 and inside DSpark verify frames), a compact
   device greedy argmax and keyed device sampling for top-k-off sampled streams (both feed run-ahead rounds; no
   radix select without a top-p cut), batched host sampling for other policies (one host wait per round), and
   expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op) below 128 rows. From 3
