@@ -8,7 +8,8 @@ gathered partials summed in rank order and rounded to FP16 (eager and replayed
 between gathers), the bulk row all-reduce (direct calls at 5-160 rows and 64 rows inside the graph)
 against the same oracle, and the FP32-output bulk row all-reduce (direct calls at 1-73 rows of 2816/5632
 with signed zeros, NaN, infinities and subnormals, and 40 x 5632 inside the graph) against the gathered
-partials summed in rank order in FP32; the hierarchical all-reduce (FP16 and FP32 sums at 1-26 rows of 5120/2816
+partials summed in rank order in FP32; the hierarchical all-reduce and its bulk variant (FP16 and FP32 sums at
+1-26 rows, bulk FP16 at 1-97 rows, of 5120/2816
 with the same special values, and 11 x 5120 inside the graph) against the halves' ordered sums; once from a fresh
 generation sequence with the FP16-only mailbox (FP32 sums refused) and once seeded just before the 32-bit generation
 wrap with the wide mailbox.
@@ -102,3 +103,6 @@ def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide):
                        for dims in (5120, 2816) for rows in (1, 2, 5, 6, 11, 16, 25, 26) for scale in (1.5, 2)
                        if dims % (2 * world) == 0)
         assert all(report["hier_shapes"] == expected for report in reports)
+        # the hierarchical bulk mailbox admits FP32 partials of up to 96 x 5120 per rank
+        expected = sum(rows * dims <= 96 * 5120 for dims in (5120, 2816) for rows in (1, 7, 34, 48, 96, 97))
+        assert all(report["hier_bulk_shapes"] == expected for report in reports)

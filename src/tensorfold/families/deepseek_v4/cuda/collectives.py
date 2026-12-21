@@ -67,6 +67,11 @@ def rank_sum(parts: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
 
 
 GATHER_MAX = 5120          # elements per rank (one hidden row)
+# The hierarchical bulk mailbox (``NCCL.open(hier_bulk_bytes=...)``): FP32 partials of up to 96 x 5120 per rank
+# (6.9 MiB per GPU, ``small_gather.hier_bulk_mailbox_bytes``).
+HIER_BULK_BYTES = 96 * 5120 * 4
+import os as _os  # EXPERIMENT (hbulk thresholds; removed when selected)
+HIER_BULK_MIN = int(_os.environ.get("TENSORFOLD_DS41_EXPERIMENT_HBULK_MIN", 1 << 30))  # elements per rank
 HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce: its FP16 mailbox limit (docstring)
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
@@ -103,7 +108,9 @@ class Collectives:
 
     def path(self, n: int, dims: int) -> str:
         """The collective an FP16-rounded sum of ``n`` FP32 elements per rank ([n / dims, dims]) takes:
-        hier, gather, ll or nccl (module docstring)."""
+        hbulk, hier, gather, ll or nccl (module docstring)."""
+        if self.reduce and HIER_BULK_MIN <= n and self.world.small_gather.hier_bulk_units(n // dims, dims) > 0:
+            return "hbulk"
         if self.reduce and n <= self.hier_max and self.world.small_gather.hier_lines(n // dims, dims) > 0:
             return "hier"
         if self.small and n <= GATHER_MAX and n * 4 <= self.world.small_gather_bytes:
@@ -119,6 +126,10 @@ class Collectives:
             parts = torch.empty((WORLD, rows, dims), dtype=torch.float32, device=send.device)
             self.world.all_gather(send, parts)
             return rank_sum(parts, recv)
+        if path == "hbulk":
+            if not self.world.all_reduce_rows_hier_bulk(send, recv):
+                raise RuntimeError(f"the hierarchical bulk all-reduce refused [{rows}, {dims}] after admitting it")
+            return recv
         if path == "hier":
             if not self.world.all_reduce_rows_hier(send, recv):
                 raise RuntimeError(f"the hierarchical row all-reduce refused [{rows}, {dims}] after admitting it")
