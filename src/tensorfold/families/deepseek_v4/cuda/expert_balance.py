@@ -1,10 +1,12 @@
 """CPU load estimates and balanced, non-replicated expert placement proposals.
 
 These run on the expert observer's worker thread while the scheduler serves from
-the same process. Each loop step is one table row (vectorized where IEEE
-elementwise operations reproduce the scalar results exactly) and ends with
-``release_gil``, so a scheduler thread waiting for the GIL gets it within about one
-row's work rather than after the interpreter's switch interval (5 ms).
+the same process, and otherwise only at startup, in the /stats summary and on
+live-placement fence paths (serving held); no serving-path caller. Each loop step
+is one table row (vectorized where IEEE elementwise operations reproduce the
+scalar results exactly) and ends with ``release_gil``, so a scheduler thread
+waiting for the GIL gets it within about one row's work rather than after the
+interpreter's switch interval (5 ms).
 """
 from itertools import combinations
 from math import exp, expm1, fsum, isfinite, log
