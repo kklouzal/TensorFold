@@ -70,7 +70,7 @@ def _validate(placement, *, label, layers, experts):
         if (type(row) is not tuple or len(row) != experts
                 or set(map(type, row)) != {int} or set(row) != expected):
             raise ValueError(f"{label} placement layer {layer} must contain each of its {experts} experts exactly once")
-        release_gil()       # planned on the expert observer's worker thread (see expert_balance)
+        release_gil()       # see expert_balance: the observer's worker plans; startup and placement fences validate
 
 
 def _layer_swaps(current, proposed):
