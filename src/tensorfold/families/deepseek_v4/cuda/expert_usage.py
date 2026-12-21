@@ -48,6 +48,8 @@ class ExpertUsage:
         self._host = torch.empty(self.counts.shape, dtype=torch.int64, pin_memory=True)
         self._previous = torch.zeros(self.counts.shape, dtype=torch.int64)
         self._copy_stream = torch.cuda.Stream(device)
+        # The copy stream reads the shadow: its block is not reused until that stream's last read (M0) when freed.
+        self._shadow.record_stream(self._copy_stream)
         self._copied = torch.cuda.Event()
         self._ready = torch.cuda.Event()
         self._pending = False
