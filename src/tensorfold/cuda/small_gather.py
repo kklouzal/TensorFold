@@ -214,6 +214,20 @@ def routes(width: list[dict[int, int]], world: int, split: int):
     return direct, forward
 
 
+def hierarchical(width: list[dict[int, int]], world: int) -> bool:
+    """True when the hierarchical all-reduce applies (identical on every rank): an even world whose halves
+    {0..h-1} and {h..2h-1} are each fully NVLink-connected and whose rank i is linked to rank (i + h) % world
+    (the V100 hybrid cube mesh's quads and i <-> i + 4 links)."""
+    if world < 2 or world % 2:
+        return False
+    half = world // 2
+    for a in range(world):
+        peers = {a - a % half + j for j in range(half)} - {a}
+        if any(b not in width[a] for b in peers) or (a + half) % world not in width[a]:
+            return False
+    return True
+
+
 def reduce_routes(direct, forward, world: int, split: int, rank: int):
     """The all-reduce's scatter relays, from the gather routes (identical on every rank).
 
@@ -305,6 +319,8 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
                 incoming = sum(1 << r for r in range(world) if direct[r] >> rank & 1)
                 native.connect(handles, direct[rank], incoming, [mask for row in forward[rank] for mask in row])
                 native.connect_reduce(*reduce_routes(direct, forward, world, split, rank))
+                if hierarchical(width, world):
+                    native.connect_hier()
             except RuntimeError as error:
                 print(f"[tensorfold] rank {rank} cannot map small all-gather peers: {error}", flush=True)
                 ok = False

@@ -212,6 +212,36 @@ def main():
                 report["errors"].append(f"bulk f32 all-reduce {rows}x{dims}")
     report["f32_shapes"] = f32_shapes
     report["ll32_shapes"] = ll32_shapes
+
+    # Hierarchical all-reduce (cohorts whose halves are fully NVLink-connected and paired): bitwise
+    # (ranks 0..h-1 in order) + (ranks h..2h-1 in order) in FP32, rounded once to FP16 or kept FP32.
+    half = world // 2
+
+    def oracle_hier(part):
+        gathered = torch.empty(world * part.numel(), device=device)
+        gather(part, gathered, False)
+        gathered = gathered.view(world, *part.shape)
+        low, high = gathered[0].clone(), gathered[half].clone()
+        for peer in range(1, half):
+            low += gathered[peer]
+            high += gathered[half + peer]
+        return low + high
+
+    hier_shapes = 0
+    report["hier"] = small.hier_lines(1, 5120) > 0
+    for dims in (5120, 2816):
+        for rows in (1, 2, 5, 6, 11, 16, 25, 26):
+            part = special(torch.empty(rows, dims, device=device), rows, 3 * dims + rows)
+            want32 = oracle_hier(part)
+            for dtype in (torch.float16, torch.float32):
+                got = torch.full((rows, dims), 7.0, dtype=dtype, device=device)
+                if comm.all_reduce_rows_hier(part, got):
+                    hier_shapes += 1
+                    if not same(got, want32.to(dtype)):
+                        report["errors"].append(f"hier {dtype} all-reduce {rows}x{dims}")
+                elif small.hier_lines(rows, dims, dtype == torch.float32):
+                    report["errors"].append(f"hier {dtype} {rows}x{dims} refused")
+    report["hier_shapes"] = hier_shapes
     part = torch.randn(5, 2560, device=device)
     got = torch.empty(5, 2560, dtype=torch.float16, device=device)
     want, mixed = oracle(part), torch.empty(world * 1001, dtype=torch.float16, device=device)
@@ -228,6 +258,9 @@ def main():
     ll_part = special(torch.empty(6, 5632, device=device), 6, 2)
     ll_got = torch.empty_like(ll_part)
     ll_want = oracle32(ll_part)
+    hier_part = special(torch.empty(11, 5120, device=device), 11, 3)
+    hier_got = torch.empty(11, 5120, dtype=torch.float16, device=device)
+    hier_want = oracle_hier(hier_part).half()
 
     def reduce_body():
         for _ in range(3):
@@ -235,6 +268,7 @@ def main():
             comm.all_gather(filler, mixed)
             comm.all_reduce_rows(wide_part, wide_got)  # bulk where TF_SMALL_ALLREDUCE_BYTES admits 64 rows
             comm.all_reduce_rows_ll(ll_part, ll_got)
+            comm.all_reduce_rows_hier(hier_part, hier_got)
             if wide:
                 comm.all_reduce_rows_f32(f32_part, f32_got)
 
@@ -249,7 +283,10 @@ def main():
         wide_got.zero_()
         f32_got.zero_()
         ll_got.zero_()
+        hier_got.zero_()
         graph.replay()
+        if report["hier"]:
+            bad += (hier_got.view(torch.int16) != hier_want.view(torch.int16)).any().to(torch.int64)
         bad += (ll_got.view(torch.int32) != ll_want.view(torch.int32)).any().to(torch.int64)
         bad += (got.view(torch.int16) != want.view(torch.int16)).any().to(torch.int64)
         bad += (wide_got.view(torch.int16) != wide_want.view(torch.int16)).any().to(torch.int64)

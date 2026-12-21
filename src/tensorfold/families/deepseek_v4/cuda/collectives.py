@@ -7,6 +7,16 @@ control exchanges) takes it instead of NCCL (exact copies either way). ``Collect
 (attention output, MoE output, indexer scores) and ``exact_sum_half`` (embedding rows) select by the partial's
 element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledger candidate K3, us per call):
 
+- ``n <= Collectives.hier_max`` (ETP4: ``HIER_MAX`` = 34 x 5120, the FP16 mailbox limit at 5120 columns) on a cohort whose halves are fully NVLink-connected and paired (the V100 hybrid cube
+  mesh; ``small_gather.hierarchical``): the hierarchical row all-reduce (``NCCL.all_reduce_rows_hier``: three NVLink
+  hops), which replaces the gather and LL paths there (in-graph, 200 W, us per call, hier vs gather / LL / NCCL:
+  1 x 5120 6.8 vs 9.5 / 11.3 / 26.2; 6 x 5120 10.8 vs LL 17.2; 16 x 5120 22.5 vs LL 39.6 / NCCL 26.1;
+  24 x 5120 27.7 vs NCCL 32.3; 1 x 32768 11.3 vs LL 17.7; 2 x 32768 19.1 vs NCCL 25.8). Serving decode (8x V100
+  ETP4, production drafting, server ms/round, window HS 2026-12-21): C1 -3.1..-3.5%, C2 -3.5..-4.0%, C4 -4.5..-4.7%,
+  C16 ordinary -4.8..-4.9%, and C8 (32-row verify frames) -0.8..-1.0% with the 34-row limit (-0.2% at 24 rows);
+  ETP1 / ETP2 serving was not measured, so there it keeps the LL path's measured row limits (11 / 16 rows, where it is
+  faster than LL in isolation). It applies inside DSpark verify frames too (``VERIFY_LL_MAX`` / ``ll_max`` bound only
+  the LL path). Otherwise:
 - ``n <= GATHER_MAX``: the small all-gather of the FP32 partials, then ``rank_sum`` (one Triton kernel)
   (1 x 5120: 11.2 vs LL 13.5 vs NCCL 28.8);
 - ``n <= Collectives.ll_max``: the low-latency small row all-reduce (``NCCL.all_reduce_rows_ll``) (2 / 4 / 8 / 11 x
@@ -19,11 +29,12 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
 - larger (prompt rows, wide decode indexer scores): the NCCL FP32 all-reduce in place, rounded once.
 
 The gather and LL paths give bitwise the same FP16 values: every partial in rank order (rank 0 first, FP32 adds)
-rounded once to FP16 (round to nearest even), identical on every rank; the NCCL path's sum order is NCCL's own (the
-same bytes on every rank). The rank-ordered bulk row all-reduce was slower than NCCL at every measured DS41 shape
-(5120 x 1..96 rows, 32768 / 65536 x 1..32), so its mailbox is not opened. Selection depends only on the shape and
-the communicator's configuration (identical on every rank, checked at open), so every rank submits the same
-collective sequence, eager and inside the startup CUDA graphs.
+rounded once to FP16 (round to nearest even), identical on every rank; the hierarchical path associates the FP32
+adds as (ranks 0..3 in order) + (ranks 4..7 in order), rounded once, identical on every rank; the NCCL path's sum
+order is NCCL's own (the same bytes on every rank). The rank-ordered bulk row all-reduce was slower than NCCL at
+every measured DS41 shape (5120 x 1..96 rows, 32768 / 65536 x 1..32), so its mailbox is not opened. Selection
+depends only on the shape and the communicator's configuration (identical on every rank, checked at open), so every
+rank submits the same collective sequence, eager and inside the startup CUDA graphs.
 """
 
 from __future__ import annotations
@@ -56,6 +67,7 @@ def rank_sum(parts: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
 
 
 GATHER_MAX = 5120          # elements per rank (one hidden row)
+HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce: its FP16 mailbox limit (docstring)
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
 ETP1_LL_MAX = 11 * 5120    # outside them at ETP1
@@ -72,6 +84,7 @@ class Collectives:
         # The LL path's element limit; DSpark verify frames select with VERIFY_LL_MAX (``SpecShape._body``, at
         # capture, so replays keep it). The same code on every rank: every rank selects alike.
         self.ll_max = ETP1_LL_MAX if etp == 1 else LL_MAX
+        self.hier_max = HIER_MAX if etp == 4 else self.ll_max    # fixed per ETP (verify frames swap only ll_max)
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes
@@ -90,7 +103,9 @@ class Collectives:
 
     def path(self, n: int, dims: int) -> str:
         """The collective an FP16-rounded sum of ``n`` FP32 elements per rank ([n / dims, dims]) takes:
-        gather, ll or nccl (module docstring)."""
+        hier, gather, ll or nccl (module docstring)."""
+        if self.reduce and n <= self.hier_max and self.world.small_gather.hier_lines(n // dims, dims) > 0:
+            return "hier"
         if self.small and n <= GATHER_MAX and n * 4 <= self.world.small_gather_bytes:
             return "gather"
         if self.reduce and n <= self.ll_max and self.world.small_gather.reduce_lines(n // dims, dims) > 0:
@@ -104,6 +119,10 @@ class Collectives:
             parts = torch.empty((WORLD, rows, dims), dtype=torch.float32, device=send.device)
             self.world.all_gather(send, parts)
             return rank_sum(parts, recv)
+        if path == "hier":
+            if not self.world.all_reduce_rows_hier(send, recv):
+                raise RuntimeError(f"the hierarchical row all-reduce refused [{rows}, {dims}] after admitting it")
+            return recv
         if not self.world.all_reduce_rows_ll(send, recv):
             raise RuntimeError(f"the small row all-reduce refused [{rows}, {dims}] after admitting it")
         return recv
@@ -122,8 +141,8 @@ class Collectives:
 
     def sum_half(self, partial: torch.Tensor) -> torch.Tensor:
         """``sum(partial, torch.float16)`` with the NCCL path's rounding left to the consumer: [rows, dims] whose
-        values rounded to FP16 (round to nearest even) are that sum's: the FP16 sum on the gather and LL paths, the
-        unrounded FP32 total on the NCCL path (no FP32 -> FP16 pass). Only for consumers that round FP32 operands
+        values rounded to FP16 (round to nearest even) are that sum's: the FP16 sum on the hier, gather and LL paths,
+        the unrounded FP32 total on the NCCL path (no FP32 -> FP16 pass). Only for consumers that round FP32 operands
         to FP16 as they load them (``mhc_fused.hc_transition``); FP32 partials are summed in place."""
         if self.path(partial.numel(), partial.shape[-1]) != "nccl":
             return self.sum(partial, torch.float16)
@@ -133,7 +152,7 @@ class Collectives:
 
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in
-        any order, so bitwise the same on every path): the rank-ordered paths where they are faster, else the NCCL
+        any order, so bitwise the same on every path): the mailbox paths where they are faster, else the NCCL
         FP16 all-reduce in place (half the FP32 bytes)."""
         if self.path(rows.numel(), rows.shape[-1]) != "nccl":
             return self.sum(rows, torch.float16)

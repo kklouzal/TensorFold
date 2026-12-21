@@ -320,7 +320,13 @@ operator decision before its 12-cell matrix validation finished (see
 bundle directory or a llama.cpp DSpark GGUF file (the 1214 `DeepSeek-V4.1-Flash-1214-DSpark.gguf` loads bitwise equal
 to DeepSeek's official 1214 head on CPU). The 1214 uncensored GSQ-RCO IQ2_XXS checkpoint with that drafter passed
 the V100 serving checks (vision, parallel tool calls) with corpus-v1 perplexity 3.1287 / 2.1747 against the 1017
-checkpoint's 3.2078 / 2.2388 ([The model](docs/recipes/deepseek-v41-v100.md#the-model)). The host also needs
+checkpoint's 3.2078 / 2.2388 ([The model](docs/recipes/deepseek-v41-v100.md#the-model)). On the V100 hybrid
+cube mesh, decode sums of up to 34 rows (ETP4) use a hierarchical all-reduce: a reduce-scatter inside each fully
+connected quad, an exchange with the paired GPU of the other quad, then an all-gather inside the quad, so every hop
+is one NVLink. In CUDA graphs a call takes 6.8 us at 1 x 5120 (all-gather 9.5) and 22.5 us at 16 x 5120 (LL 39.6).
+Serving decode rounds were 3-5% shorter at C1-C4 and C16, and about 1% shorter at C8; C12 was unchanged.
+Prefill teacher-forced scores were identical and decode scores equivalent
+([Hierarchical decode sums](docs/recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21)). The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.
 
