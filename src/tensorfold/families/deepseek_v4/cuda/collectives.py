@@ -37,6 +37,11 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
   rounds 4.7-5.1% and C16 rounds 9.4-9.6% slower (window AA, 2026-12-05); at ETP2 11 rows made C12 1.4-1.7% slower;
 - larger (prompt rows, wide decode indexer scores): the NCCL FP32 all-reduce in place, rounded once.
 
+Unrounded FP32 sums (``Collectives.sum`` with dtype FP32: the DSpark head's MoE outputs) take the hierarchical path,
+else the LL path, with FP32 output when the mailbox admits that shape (``path_f32``: the same element limits, FP32
+admission), else NCCL in place: 8x V100 ETP4 serving traces of 2026-12-03 measured those NCCL calls at 36-73 us
+each at C1 (three per round) against ~20 us for the drafter's FP16 hierarchical sums.
+
 The gather and LL paths give bitwise the same FP16 values: every partial in rank order (rank 0 first, FP32 adds)
 rounded once to FP16 (round to nearest even), identical on every rank; the hierarchical path associates the FP32
 adds as (ranks 0..3 in order) + (ranks 4..7 in order), rounded once, identical on every rank (the hierarchical bulk
@@ -131,6 +136,16 @@ class Collectives:
             return "ll"
         return "nccl"
 
+    def path_f32(self, rows: int, dims: int) -> str:
+        """The collective an unrounded FP32 sum of [rows, dims] per rank takes: hier, ll or nccl (``path``'s element
+        limits with the mailbox's FP32-output admission)."""
+        n = rows * dims
+        if self.reduce and n <= self.hier_max and self.world.small_gather.hier_lines(rows, dims, True) > 0:
+            return "hier"
+        if self.reduce and n <= self.ll_max and self.world.small_gather.reduce_lines(rows, dims, True) > 0:
+            return "ll"
+        return "nccl"
+
     def _reduce_half(self, send: torch.Tensor, path: str) -> torch.Tensor:
         rows, dims = send.shape
         recv = torch.empty(rows, dims, dtype=torch.float16, device=send.device)
@@ -152,13 +167,22 @@ class Collectives:
 
     def sum(self, partial: torch.Tensor, dtype=None) -> torch.Tensor:
         """8-rank sum of [rows, dims] partials, accumulated in FP32 and rounded once to ``dtype`` (default: the
-        partial's); FP16 results take the path ``path`` selects."""
+        partial's); FP16 results take the path ``path`` selects, FP32 results ``path_f32``'s."""
         dtype = dtype or partial.dtype
         if dtype == torch.float16:
             path = self.path(partial.numel(), partial.shape[-1])
             if path != "nccl":
                 return self._reduce_half(partial.float().contiguous().view(-1, partial.shape[-1]), path)
         total = partial.float().contiguous()
+        if dtype == torch.float32:
+            rows = total.view(-1, total.shape[-1])
+            path = self.path_f32(*rows.shape)
+            if path != "nccl":
+                recv = torch.empty_like(rows)
+                reduce = self.world.all_reduce_rows_hier if path == "hier" else self.world.all_reduce_rows_ll
+                if not reduce(rows, recv):
+                    raise RuntimeError(f"the {path} FP32 row all-reduce refused {list(rows.shape)} after admitting it")
+                return recv.view(total.shape)
         self._all_reduce(total)
         return total.to(dtype)
 
