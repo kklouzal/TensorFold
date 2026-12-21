@@ -363,8 +363,8 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
 // Two partial columns (r, c), (r, c + 1) at element offset `at`: FP32 send, or with an addend the FP32 sums of two
 // FP16 rows (add_halves' a.float() + b.float(), the same bits).
 __device__ __forceinline__ float2 hier_partial(const HierParams& q, long long at) {
-  if (q.addend == nullptr) return *reinterpret_cast<const float2*>(q.send + at);
-  const float2 a = __half22float2(*reinterpret_cast<const __half2*>(reinterpret_cast<const __half*>(q.send) + at));
+  if (q.addend == nullptr) return *reinterpret_cast<const float2*>(static_cast<const float*>(q.send) + at);
+  const float2 a = __half22float2(*reinterpret_cast<const __half2*>(static_cast<const __half*>(q.send) + at));
   const float2 b = __half22float2(*reinterpret_cast<const __half2*>(q.addend + at));
   return make_float2(a.x + b.x, a.y + b.y);
 }
@@ -562,8 +562,8 @@ __device__ __forceinline__ uint32_t* hbulk_flag(const HierBulkParams& q, int pee
 // Four partial columns at element offset `at`: FP32 send, or with an addend the FP32 sums of two FP16 rows (as
 // hier_partial).
 __device__ __forceinline__ float4 hbulk_partial(const HierBulkParams& q, long long at) {
-  if (q.addend == nullptr) return *reinterpret_cast<const float4*>(q.send + at);
-  const uint2 a = *reinterpret_cast<const uint2*>(reinterpret_cast<const __half*>(q.send) + at);
+  if (q.addend == nullptr) return *reinterpret_cast<const float4*>(static_cast<const float*>(q.send) + at);
+  const uint2 a = *reinterpret_cast<const uint2*>(static_cast<const __half*>(q.send) + at);
   const uint2 b = *reinterpret_cast<const uint2*>(q.addend + at);
   const float2 a0 = __half22float2(*reinterpret_cast<const __half2*>(&a.x));
   const float2 a1 = __half22float2(*reinterpret_cast<const __half2*>(&a.y));

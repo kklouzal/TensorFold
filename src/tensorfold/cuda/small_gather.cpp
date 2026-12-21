@@ -202,7 +202,7 @@ class SmallGather {
     const auto capture = join_stream(stream);
     HierParams q{};
     fill_base_params(q.base);
-    q.send = reinterpret_cast<const float*>(send);
+    q.send = reinterpret_cast<const void*>(send);
     q.addend = reinterpret_cast<const __half*>(addend);
     q.recv = reinterpret_cast<void*>(recv);
     q.f32 = f32;
@@ -280,7 +280,7 @@ class SmallGather {
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
     const auto capture = join_stream(stream);
     HierBulkParams q{};
-    q.send = reinterpret_cast<const float*>(send);
+    q.send = reinterpret_cast<const void*>(send);
     q.addend = reinterpret_cast<const __half*>(addend);
     q.recv = reinterpret_cast<__half*>(recv);
     for (int r = 0; r < kMaxWorld; ++r) q.box[r] = hbulk_box_[r];

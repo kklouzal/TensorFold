@@ -605,16 +605,16 @@ class NCCL:
             f32 = recv.dtype == torch.float32
             if small.hier_lines(rows, dims, f32) == 0:
                 return False
-            b = recv.data_ptr()
+            b, align = recv.data_ptr(), 8 if addend is None else 4
             for t in inputs:  # a rank-local fallback would desynchronize the cohort's calls
                 a = t.data_ptr()
-                if a % (8 if addend is None else 4) or b % 8:
-                    raise ValueError("all_reduce_rows_hier: misaligned input or output")
+                if a % align or b % 8:
+                    raise ValueError(f"all_reduce_rows_hier: {align}-byte aligned inputs and 8-byte aligned output "
+                                     "required")
                 if a < b + recv.numel() * recv.element_size() and b < a + t.numel() * t.element_size():
                     raise ValueError("all_reduce_rows_hier: inputs and output must not overlap")
-            a = send.data_ptr()
-            small.allreduce_hier(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index), f32,
-                                 0 if addend is None else addend.data_ptr())
+            small.allreduce_hier(send.data_ptr(), b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index),
+                                 f32, 0 if addend is None else addend.data_ptr())
             return True
 
     def all_reduce_rows_hier_bulk(self, send: torch.Tensor, recv: torch.Tensor,
@@ -641,11 +641,12 @@ class NCCL:
             rows, dims = send.shape
             if small.hier_bulk_units(rows, dims) == 0:
                 return False
-            b = recv.data_ptr()
+            b, align = recv.data_ptr(), 16 if addend is None else 8
             for t in inputs:  # a rank-local fallback would desynchronize the cohort's calls
                 a = t.data_ptr()
-                if a % (16 if addend is None else 8) or b % 8:
-                    raise ValueError("all_reduce_rows_hier_bulk: misaligned input or output")
+                if a % align or b % 8:
+                    raise ValueError(f"all_reduce_rows_hier_bulk: {align}-byte aligned inputs and 8-byte aligned "
+                                     "output required")
                 if a < b + recv.numel() * 2 and b < a + t.numel() * t.element_size():
                     raise ValueError("all_reduce_rows_hier_bulk: inputs and output must not overlap")
             small.allreduce_hier_bulk(send.data_ptr(), b, rows, dims,
