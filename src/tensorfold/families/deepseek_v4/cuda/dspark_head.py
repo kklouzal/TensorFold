@@ -432,8 +432,7 @@ class DSparkHead:
         markov = self._sharded()
         tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device)
         prev = anchors
-        for step in range(depth):
-            keyed = None if noise is None else (noise[0], noise[1], anchor_pos + 1 + step)
-            prev = markov.step(base[:, step], prev, keyed)
-            tokens[:, step] = prev
+        keyed = None if noise is None else (noise[0], noise[1], anchor_pos)
+        for step in range(depth):     # each step's token lands in its column and is the next step's prev
+            prev = markov.step(base[:, step], prev, keyed, offset=1 + step, out=tokens[:, step])
         return tokens

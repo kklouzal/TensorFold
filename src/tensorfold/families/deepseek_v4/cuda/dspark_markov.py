@@ -20,15 +20,16 @@ ROWS = 128
 
 
 @jit
-def _markov_rows(weight, embed_rows, logits, stride, best_val, best_idx, V: tl.constexpr, K: tl.constexpr,
-                 ROWS: tl.constexpr, BLOCKS: tl.constexpr):
+def _markov_rows(weight, embed, prev, prev_stride, logits, stride, best_val, best_idx, V: tl.constexpr,
+                 K: tl.constexpr, ROWS: tl.constexpr, BLOCKS: tl.constexpr):
     pid, b = tl.program_id(0), tl.program_id(1)
     v = pid * ROWS + tl.arange(0, ROWS)
     k = tl.arange(0, K)
     valid = v < V
     raw = tl.load(weight + v[:, None] * K + k[None, :], valid[:, None], 0)
     w = (raw.to(tl.int32) << 16).to(tl.float32, bitcast=True)
-    e = (tl.load(embed_rows + b * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)   # BF16 bits (SM70)
+    row = tl.load(prev + b * prev_stride)
+    e = (tl.load(embed + row * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)   # BF16 bits (SM70)
     bias = tl.sum(w * e[None, :], 1)
     value = tl.where(valid, tl.load(logits + b * stride + v, valid, float("-inf")) + bias, float("-inf"))
     m = tl.max(value, 0)
@@ -37,11 +38,12 @@ def _markov_rows(weight, embed_rows, logits, stride, best_val, best_idx, V: tl.c
     tl.store(best_idx + b * BLOCKS + pid, idx)
 
 
-@jit
-def _markov_rows_keyed(weight, embed_rows, logits, stride, best_val, best_idx, seeds, inverse, positions, first,
-                       V: tl.constexpr, K: tl.constexpr, ROWS: tl.constexpr, BLOCKS: tl.constexpr):
-    """``_markov_rows`` scoring ``value * inverse + Gumbel(uniform(seed, position, global id))`` for rows with a
-    positive inverse temperature (the target sampler's keyed noise at this draft row's position); others keep
+@jit(do_not_specialize=["offset"])
+def _markov_rows_keyed(weight, embed, prev, prev_stride, logits, stride, best_val, best_idx, seeds, inverse,
+                       positions, offset, first, V: tl.constexpr, K: tl.constexpr, ROWS: tl.constexpr,
+                       BLOCKS: tl.constexpr):
+    """``_markov_rows`` scoring ``value * inverse + Gumbel(uniform(seed, position + offset, global id))`` for rows
+    with a positive inverse temperature (the target sampler's keyed noise at this draft row's position); others keep
     ``value``, so greedy rows choose exactly as ``_markov_rows``."""
     pid, b = tl.program_id(0), tl.program_id(1)
     v = pid * ROWS + tl.arange(0, ROWS)
@@ -49,12 +51,13 @@ def _markov_rows_keyed(weight, embed_rows, logits, stride, best_val, best_idx, s
     valid = v < V
     raw = tl.load(weight + v[:, None] * K + k[None, :], valid[:, None], 0)
     w = (raw.to(tl.int32) << 16).to(tl.float32, bitcast=True)
-    e = (tl.load(embed_rows + b * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)   # BF16 bits (SM70)
+    row = tl.load(prev + b * prev_stride)
+    e = (tl.load(embed + row * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)   # BF16 bits (SM70)
     bias = tl.sum(w * e[None, :], 1)
     value = tl.where(valid, tl.load(logits + b * stride + v, valid, float("-inf")) + bias, float("-inf"))
     inv = tl.load(inverse + b)
     seed = tl.load(seeds + b).to(tl.uint64, bitcast=True)
-    pos = tl.load(positions + b).to(tl.uint64, bitcast=True)
+    pos = (tl.load(positions + b) + offset).to(tl.uint64, bitcast=True)
     x = _mix64(seed + 0x9E3779B97F4A7C15)
     x = _mix64(x ^ (pos * 0xD1B54A32D192ED03))
     x = _mix64(x ^ (v + first).to(tl.uint64))
@@ -81,7 +84,7 @@ def _markov_local(best_val, best_idx, first, packet, BLOCKS: tl.constexpr, PB: t
 
 
 @jit
-def _markov_tp8(every, tokens, B: tl.constexpr):
+def _markov_tp8(every, tokens, out_stride, B: tl.constexpr):
     b = tl.program_id(0)
     rank = tl.arange(0, 8)
     value = tl.load(every + 2 * (rank * B + b))
@@ -92,14 +95,14 @@ def _markov_tp8(every, tokens, B: tl.constexpr):
     # its argmax selects rank zero, even when the NaN belongs to another rank.
     owner = tl.where(tl.sum(nan.to(tl.int32), 0) != 0, 0, first)
     token = tl.load(every + 2 * (owner * B + b) + 1)
-    tl.store(tokens + b, token.to(tl.int64))
+    tl.store(tokens + b * out_stride, token.to(tl.int64))
 
 
-def merge_rank_major(every):
-    """Select one int64 ID per request from contiguous FP32 [8, B, 2] packets."""
+def merge_rank_major(every, out=None):
+    """Select one int64 ID per request from contiguous FP32 [8, B, 2] packets (into ``out`` int64 [B], any stride)."""
     b = every.shape[1]
-    tokens = torch.empty(b, dtype=torch.int64, device=every.device)
-    _markov_tp8[(b,)](every, tokens, B=b, num_warps=1)
+    tokens = torch.empty(b, dtype=torch.int64, device=every.device) if out is None else out
+    _markov_tp8[(b,)](every, tokens, tokens.stride(0), B=b, num_warps=1)
     return tokens
 
 
@@ -114,34 +117,37 @@ class ShardedMarkov:
         self.first, self.gather_rank_major, self.world = first, gather_rank_major, world
         self.blocks = triton.cdiv(self.vocab, ROWS)
 
-    def local_packet(self, logits, prev, noise=None):
+    def local_packet(self, logits, prev, noise=None, offset=0):
         """This rank's FP32 [B, 2] (local maximum, its lowest global index) of logits FP32 [B, V_local] (row stride
-        ``logits.stride(0)``) plus the Markov bias of prev int64 [B]. ``noise``: (seeds int64 [B], inverse
-        temperatures FP64 [B], positions int64 [B]): rows with a positive inverse take the keyed Gumbel maximum."""
+        ``logits.stride(0)``) plus the Markov bias of prev int64 [B] (any stride; the kernels read its embedding
+        rows). ``noise``: (seeds int64 [B], inverse temperatures FP64 [B], positions int64 [B]): rows with a positive
+        inverse take the keyed Gumbel maximum at position + ``offset``."""
         b = prev.shape[0]
         dev = logits.device
-        rows = torch.index_select(self.embed, 0, prev).contiguous()
         best_val = torch.empty(b, self.blocks, dtype=torch.float32, device=dev)
         best_idx = torch.empty(b, self.blocks, dtype=torch.int32, device=dev)
         if noise is None:
-            _markov_rows[(self.blocks, b)](self.weight, rows, logits, logits.stride(0), best_val, best_idx,
-                                           V=self.vocab, K=self.rank, ROWS=ROWS, BLOCKS=self.blocks, num_warps=4)
+            _markov_rows[(self.blocks, b)](self.weight, self.embed, prev, prev.stride(0), logits, logits.stride(0),
+                                           best_val, best_idx, V=self.vocab, K=self.rank, ROWS=ROWS,
+                                           BLOCKS=self.blocks, num_warps=4)
         else:
             seeds, inverse, positions = noise
-            _markov_rows_keyed[(self.blocks, b)](self.weight, rows, logits, logits.stride(0), best_val, best_idx,
-                                                 seeds, inverse, positions, self.first, V=self.vocab, K=self.rank,
-                                                 ROWS=ROWS, BLOCKS=self.blocks, num_warps=4)
+            _markov_rows_keyed[(self.blocks, b)](self.weight, self.embed, prev, prev.stride(0), logits,
+                                                 logits.stride(0), best_val, best_idx, seeds, inverse, positions,
+                                                 offset, self.first, V=self.vocab, K=self.rank, ROWS=ROWS,
+                                                 BLOCKS=self.blocks, num_warps=4)
         packet = torch.empty(b, 2, dtype=torch.float32, device=dev)
         _markov_local[(b,)](best_val, best_idx, self.first, packet, BLOCKS=self.blocks,
                             PB=triton.next_power_of_2(self.blocks), num_warps=4)
         return packet
 
-    def step(self, logits, prev, noise=None):
-        """logits FP32 [B, V_local], prev int64 [B] -> int64 [B] tokens (identical on every rank)."""
-        packet = self.local_packet(logits, prev, noise)
+    def step(self, logits, prev, noise=None, offset=0, out=None):
+        """logits FP32 [B, V_local], prev int64 [B] -> int64 [B] tokens (identical on every rank), written into
+        ``out`` (int64 [B], any stride) when given."""
+        packet = self.local_packet(logits, prev, noise, offset)
         if self.world == 1:
-            return packet[:, 1].long()
-        return merge_rank_major(self.gather_rank_major(packet))
+            return packet[:, 1].long() if out is None else out.copy_(packet[:, 1])
+        return merge_rank_major(self.gather_rank_major(packet), out)
 
     def bias(self, prev):
         """FP32 [B, V_local] Markov bias rows of prev int64 [B] (the sampling path)."""
