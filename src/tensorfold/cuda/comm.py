@@ -576,6 +576,38 @@ class NCCL:
             small.allreduce(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index), f32)
             return True
 
+    def all_reduce_rows_hier(self, send: torch.Tensor, recv: torch.Tensor) -> bool:
+        """``all_reduce_rows_ll``'s contract (FP16 or FP32 recv, size policy left to the caller) with the
+        hierarchical all-reduce (small_gather.cu ``hier_allreduce_kernel``): three NVLink hops instead of the
+        relayed four, on cohorts whose halves are fully connected and paired (``small_gather.hierarchical``). The sums
+        associate as (ranks 0..h-1 in order) + (ranks h..2h-1 in order), h = world / 2, in FP32 (identical on every
+        rank, not the rank-ordered sequence). Returns False (nothing submitted) when the small collectives are
+        off, the topology does not qualify or the mailbox does not admit the shape; every rank must select it for
+        the same shapes and output dtype."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("all_reduce_rows_hier: communicator admission is closed")
+            small = self.small_gather
+            if small is None or not _SMALL_ALLREDUCE:
+                return False
+            if (not isinstance(send, torch.Tensor) or not isinstance(recv, torch.Tensor) or send.ndim != 2
+                    or send.dtype != torch.float32 or recv.dtype not in (torch.float16, torch.float32)
+                    or recv.shape != send.shape or send.device != self.device or recv.device != self.device
+                    or not send.is_contiguous() or not recv.is_contiguous()):
+                raise ValueError("all_reduce_rows_hier: contiguous FP32 [rows, dims] input and FP16 or FP32 output "
+                                 "required")
+            rows, dims = send.shape
+            f32 = recv.dtype == torch.float32
+            if small.hier_lines(rows, dims, f32) == 0:
+                return False
+            a, b = send.data_ptr(), recv.data_ptr()
+            if a % 8 or b % 8:  # a rank-local fallback would desynchronize the cohort's calls
+                raise ValueError("all_reduce_rows_hier: input and output must be 8-byte aligned")
+            if a < b + recv.numel() * recv.element_size() and b < a + send.numel() * 4:
+                raise ValueError("all_reduce_rows_hier: input and output must not overlap")
+            small.allreduce_hier(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index), f32)
+            return True
+
     def all_reduce_half(self, send: torch.Tensor, recv: torch.Tensor) -> bool:
         """Sum every rank's FP32 [rows, dims] partials in place, then round once to FP16 into recv.
 

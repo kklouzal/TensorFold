@@ -165,6 +165,52 @@ class SmallGather {
     reduce_connected_ = true;
   }
 
+  // Enables allreduce_hier (small_gather.cu: hier_allreduce_kernel) once the caller has checked the topology:
+  // each half {0..h-1}, {h..2h-1} fully NVLink-connected and rank i linked to (i + h) % world. Requires every
+  // half-member and the partner mapped (all are direct neighbours after connect).
+  void connect_hier() {
+    TORCH_CHECK(connected_ && !hier_connected_ && world_ % 2 == 0, "hierarchical all-reduce connects once after "
+                "the gather on an even world");
+    const int half = world_ / 2, first = rank_ - rank_ % half;
+    for (int j = 0; j < half; ++j)
+      TORCH_CHECK(mailbox_[first + j] != nullptr, "hierarchical all-reduce: half-member ", first + j, " unmapped");
+    TORCH_CHECK(mailbox_[(rank_ + half) % world_] != nullptr, "hierarchical all-reduce: partner unmapped");
+    int per_sm = 0, sms = 0;
+    check(occupancy(Kernel::kHier, &per_sm), "occupancy");
+    check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_), "SM count");
+    hier_blocks_ = std::max(1, per_sm * sms / 2);  // half the resident blocks (header: two communicators)
+    hier_connected_ = true;
+  }
+
+  // Lines one slot needs for a [rows, dims] hierarchical all-reduce (0 when the shape is outside it): the part
+  // dims / (world / 2) must hold whole FP16 stage-3 lines (a multiple of 4 columns).
+  long long hier_lines(int64_t rows, int64_t dims, bool f32) const {
+    if (!hier_connected_ || rows <= 0 || dims <= 0 || dims % (2 * world_) != 0) return 0;
+    const long long part = dims / (world_ / 2);
+    const long long lines = rows * part / 2, need = lines + (f32 ? lines : lines / 2);
+    return need <= capacity_lines_ ? need : 0;
+  }
+
+  // send: FP32 [rows, dims] partials; recv: FP16 (f32: FP32) [rows, dims] sums associated
+  // (half 0 in member order) + (half 1 in member order). Caller checked hier_lines.
+  void allreduce_hier(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value, bool f32) {
+    TORCH_CHECK(connected_ && !released_ && hier_lines(rows, dims, f32) > 0,
+                "hierarchical all-reduce shape is not admitted");
+    auto stream = reinterpret_cast<cudaStream_t>(stream_value);
+    const auto capture = join_stream(stream);
+    HierParams q{};
+    fill_base_params(q.base);
+    q.send = reinterpret_cast<const float*>(send);
+    q.recv = reinterpret_cast<void*>(recv);
+    q.f32 = f32;
+    q.rows = int(rows);
+    q.dims = int(dims);
+    q.part = int(dims / (world_ / 2));
+    q.lines = rows * q.part / 2;
+    const long long blocks = std::min<long long>((q.lines + kThreads - 1) / kThreads, hier_blocks_);
+    record_launch_tail(launch_hier(q, unsigned(blocks), stream), stream, capture);
+  }
+
   // Lines one slot needs for a [rows, dims] all-reduce with FP16 (or, f32, FP32) sums (0 when the shape is
   // outside this communicator).
   long long reduce_lines(int64_t rows, int64_t dims, bool f32) const {
@@ -423,6 +469,8 @@ class SmallGather {
   cudaStream_t tail_stream_ = nullptr;
   unsigned long long tail_capture_ = 0;
   bool has_tail_ = false, connected_ = false, released_ = false, aborted_ = false;
+  bool hier_connected_ = false;
+  int hier_blocks_ = 1;
 };
 
 }  // namespace
@@ -439,6 +487,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("reduce_lines", &SmallGather::reduce_lines, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
       .def("allreduce", &SmallGather::allreduce, py::arg("send"), py::arg("recv"), py::arg("rows"), py::arg("dims"),
            py::arg("stream"), py::arg("f32") = false)
+      .def("connect_hier", &SmallGather::connect_hier)
+      .def("hier_lines", &SmallGather::hier_lines, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
+      .def("allreduce_hier", &SmallGather::allreduce_hier, py::arg("send"), py::arg("recv"), py::arg("rows"),
+           py::arg("dims"), py::arg("stream"), py::arg("f32") = false)
       .def("open_bulk", &SmallGather::open_bulk, py::arg("bytes"), py::arg("wide") = false)
       .def("connect_bulk", &SmallGather::connect_bulk)
       .def("bulk_chunk_rows", &SmallGather::bulk_chunk_rows, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)

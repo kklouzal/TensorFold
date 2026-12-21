@@ -8,7 +8,8 @@ gathered partials summed in rank order and rounded to FP16 (eager and replayed
 between gathers), the bulk row all-reduce (direct calls at 5-160 rows and 64 rows inside the graph)
 against the same oracle, and the FP32-output bulk row all-reduce (direct calls at 1-73 rows of 2816/5632
 with signed zeros, NaN, infinities and subnormals, and 40 x 5632 inside the graph) against the gathered
-partials summed in rank order in FP32; once from a fresh generation sequence with the FP16-only mailbox
+partials summed in rank order in FP32; the hierarchical all-reduce (FP16 and FP32 sums at 1-26 rows of 5120/2816
+with the same special values, and 11 x 5120 inside the graph) against the halves' ordered sums; once from a fresh generation sequence with the FP16-only mailbox
 (FP32 sums refused) and once seeded just before the 32-bit generation wrap with the wide mailbox.
 ``TF_TEST_SMALL_GATHER_WORLD`` selects the rank count (default: all visible
 GPUs, at most 8); the visible GPUs must form a cohort with NVLink routes.
@@ -90,3 +91,13 @@ def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide):
     # FP32 LL sums (the worker flags any shape reduce_lines admits but the call refuses): at least 1/2/5 rows of
     # either width fit the 256 KiB mailbox
     assert all(report["ll32_shapes"] >= 6 for report in reports)
+    # Hierarchical all-reduce: on qualifying cohorts (the V100 hybrid cube mesh) every shape up to the mailbox:
+    # FP16 rows * dims / h / 2 * 1.5 and FP32 * 2 lines within capacity / 8 (25 rows of 5120 fit FP32, 26 do not).
+    hier = {report["hier"] for report in reports}
+    assert len(hier) == 1, "ranks disagreed on the hierarchical all-reduce"
+    if hier == {True}:
+        lines = small_gather.MAX_CAPACITY // 8
+        expected = sum(rows * dims // (world // 2) // 2 * scale <= lines
+                       for dims in (5120, 2816) for rows in (1, 2, 5, 6, 11, 16, 25, 26) for scale in (1.5, 2)
+                       if dims % (2 * world) == 0)
+        assert all(report["hier_shapes"] == expected for report in reports)

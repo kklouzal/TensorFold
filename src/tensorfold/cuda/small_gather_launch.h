@@ -51,6 +51,16 @@ struct ReduceParams {
   int far[kMaxWorld][kMaxWorld];      // [source][region] destination of that transit region, -1 unused
 };
 
+// hier_allreduce_kernel's parameters (layout: small_gather.cu).
+struct HierParams {
+  Params base;
+  const float* send;
+  void* recv;          // FP16 [rows, dims] sums, or FP32 when f32
+  bool f32;
+  int rows, dims, part;  // part = dims / (world / 2): the columns one half-member reduces
+  long long lines;       // L = rows * part / 2
+};
+
 // bulk_allreduce_kernel<F32>'s parameters (layout: small_gather.cu).
 struct BulkParams {
   const float* send;
@@ -72,13 +82,15 @@ struct BulkParams {
   int order[kMaxWorld];
 };
 
-enum class Kernel { kGather, kAllreduce, kBulk, kBulkF32 };
+enum class Kernel { kGather, kAllreduce, kHier, kBulk, kBulkF32 };
 
 // cudaOccupancyMaxActiveBlocksPerMultiprocessor of `kernel` at kThreads threads, no dynamic shared memory.
 cudaError_t occupancy(Kernel kernel, int* per_sm);
 // One launch on `stream` of a grid (blocks, rows) of kThreads threads; returns cudaGetLastError().
 cudaError_t launch_gather(const Params& p, unsigned blocks, unsigned rows, cudaStream_t stream);
 cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned rows, cudaStream_t stream);
+// One launch of hier_allreduce_kernel, a grid (blocks, 1) of kThreads threads.
+cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t stream);
 // f32: bulk_allreduce_kernel<true> (FP32 sums), otherwise bulk_allreduce_kernel<false> (FP16 sums).
 cudaError_t launch_bulk(const BulkParams& q, bool f32, unsigned blocks, unsigned rows, cudaStream_t stream);
 

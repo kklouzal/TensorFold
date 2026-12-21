@@ -340,6 +340,137 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
   }
 }
 
+// Hierarchical row all-reduce of FP32 partials [rows, dims] for a cohort whose two halves {0..h-1} and
+// {h..2h-1} (h = world / 2) are each fully NVLink-connected and whose rank i is linked to rank (i + h) % world
+// (the V100 hybrid cube mesh: two fully connected quads plus i <-> i + 4). Every hop is one NVLink; a line
+// takes three hops instead of the relayed reduce-scatter / all-gather's four, and each sends a quarter of the
+// row per peer (half: dims / h columns, "part" m belongs to half-member m):
+//   stage 1  rank (half H, member m) sends part j of its partials to member j of its own half (j != m);
+//            member m sums its part over its half in member order: S_H = x_{H,0} + ... + x_{H,h-1} (FP32);
+//   stage 2  it exchanges S_H with its partner (member m of the other half), and both form
+//            S_0 + S_1 (half 0 first; FP32 addition is commutative, so the partners' bits agree);
+//   stage 3  it rounds once to FP16 (or keeps FP32 with f32) and publishes part m to its half's members.
+// The sums therefore associate as (x0 + .. + x_{h-1}) + (x_h + .. + x_{world-1}), identical on every rank but
+// not the rank-ordered sequence of small_allreduce_kernel. Slot (parity, sender) of a mailbox holds the
+// sender's stage-1 lines [0, L) or its stage-2 lines [0, L) (only the partner sends stage 2; it sends no
+// stage 1 here), then its stage-3 lines [L, L + L3), L = rows * part / 2, L3 = L (f32) or L / 2.
+// Reuse ordering (header): each call a rank receives lines from all of its NVLink neighbours, which are every
+// rank any kernel of this communicator writes to, so each of them has started the call. Progress: the thread
+// of line i waits only on lines i of other ranks (same grid on every rank), so blockIdx-order dispatch
+// progresses as the header requires. Every received line is cleared after use.
+__global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) {
+  const Params& p = q.base;
+  __shared__ uint32_t shared_generation;
+  if (threadIdx.x == 0) {
+    uint32_t next = *reinterpret_cast<volatile uint32_t*>(p.state) + 1u;
+    shared_generation = next == 0u ? 2u : next;
+  }
+  __syncthreads();
+  const uint32_t generation = shared_generation;
+  const long long parity_base = (long long)(generation & 1u) * p.world;
+  const int half = p.world / 2, member = p.rank % half, first_rank = p.rank - member;
+  const int partner = (p.rank + half) % p.world;
+  const long long L = q.lines, per_row = q.part / 2;
+  const long long stride = (long long)gridDim.x * blockDim.x;
+  const long long padded = (L + 31) / 32 * 32;  // whole warps take part in the FP16 pairing shuffle
+  const long long own_slot = (parity_base + p.rank) * p.capacity;
+  const int lane = threadIdx.x & 31;
+  bool aborted = false;
+  for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < padded; i += stride) {
+    const bool live = i < L;
+    const long long r = i / per_row, c = (i % per_row) * 2;
+    float a = 0.f, b = 0.f;
+    if (live && !aborted) {
+      const float* row = q.send + r * q.dims + c;
+      for (int j = 0; j < half; ++j) {  // stage 1
+        if (j == member) continue;
+        const float2 v = *reinterpret_cast<const float2*>(row + j * q.part);
+        store_line(p.mailbox[first_rank + j] + own_slot + i,
+                   make_uint4(__float_as_uint(v.x), generation, __float_as_uint(v.y), generation));
+      }
+      uint4 value[kMaxWorld / 2];
+      #pragma unroll
+      for (int j = 0; j < kMaxWorld / 2; ++j)  // every member's line requested at once
+        if (j < half && j != member)
+          value[j] = load_line(p.mailbox[p.rank] + (parity_base + first_rank + j) * p.capacity + i);
+      #pragma unroll
+      for (int j = 0; j < kMaxWorld / 2; ++j) {
+        if (j >= half || aborted) continue;
+        float x, y;
+        if (j == member) {
+          const float2 v = *reinterpret_cast<const float2*>(row + member * q.part);
+          x = v.x; y = v.y;
+        } else {
+          uint4* local = p.mailbox[p.rank] + (parity_base + first_rank + j) * p.capacity + i;
+          if (value[j].y != generation || value[j].w != generation)
+            if (!wait_line(local, generation, p.abort, value[j], p.rank, first_rank + j)) { aborted = true; continue; }
+          store_line(local, make_uint4(0u, 0u, 0u, 0u));
+          x = __uint_as_float(value[j].x); y = __uint_as_float(value[j].z);
+        }
+        if (j == 0) { a = x; b = y; } else { a = a + x; b = b + y; }  // member order
+      }
+      if (!aborted) {  // stage 2
+        store_line(p.mailbox[partner] + own_slot + i,
+                   make_uint4(__float_as_uint(a), generation, __float_as_uint(b), generation));
+        uint4* local = p.mailbox[p.rank] + (parity_base + partner) * p.capacity + i;
+        uint4 other;
+        if (wait_line(local, generation, p.abort, other, p.rank, partner)) {
+          store_line(local, make_uint4(0u, 0u, 0u, 0u));
+          const float x = __uint_as_float(other.x), y = __uint_as_float(other.z);
+          if (p.rank < half) { a = a + x; b = b + y; } else { a = x + a; b = y + b; }  // half 0 first
+        } else {
+          aborted = true;
+        }
+      }
+    }
+    // Stage 3: publish part `member`, then receive the half's other parts of the same line index.
+    float* out32 = static_cast<float*>(q.recv);
+    __half* out16 = static_cast<__half*>(q.recv);
+    if (q.f32) {  // warp-uniform branch
+      if (live && !aborted) {
+        const uint4 line = make_uint4(__float_as_uint(a), generation, __float_as_uint(b), generation);
+        for (int j = 0; j < half; ++j)
+          if (j != member) store_line(p.mailbox[first_rank + j] + own_slot + L + i, line);
+        *reinterpret_cast<float2*>(out32 + r * q.dims + member * q.part + c) = make_float2(a, b);
+        for (int j = 0; j < half && !aborted; ++j) {
+          if (j == member) continue;
+          uint4* local = p.mailbox[p.rank] + (parity_base + first_rank + j) * p.capacity + L + i;
+          uint4 value;
+          if (!wait_line(local, generation, p.abort, value, p.rank, first_rank + j)) { aborted = true; break; }
+          store_line(local, make_uint4(0u, 0u, 0u, 0u));
+          *reinterpret_cast<uint2*>(out32 + r * q.dims + j * q.part + c) = make_uint2(value.x, value.z);
+        }
+      }
+      continue;
+    }
+    const __half2 pair = __floats2half2_rn(a, b);
+    const uint32_t word = *reinterpret_cast<const uint32_t*>(&pair);
+    const uint32_t next = __shfl_down_sync(0xffffffffu, word, 1);
+    if (live && !aborted && (lane & 1) == 0) {  // i even: lines i and i + 1 (same row) form stage-3 line i / 2
+      const long long h = L + i / 2;
+      const uint4 line = make_uint4(word, generation, next, generation);
+      for (int j = 0; j < half; ++j)
+        if (j != member) store_line(p.mailbox[first_rank + j] + own_slot + h, line);
+      *reinterpret_cast<uint2*>(out16 + r * q.dims + member * q.part + c) = make_uint2(word, next);
+      for (int j = 0; j < half && !aborted; ++j) {
+        if (j == member) continue;
+        uint4* local = p.mailbox[p.rank] + (parity_base + first_rank + j) * p.capacity + h;
+        uint4 value;
+        if (!wait_line(local, generation, p.abort, value, p.rank, first_rank + j)) { aborted = true; break; }
+        store_line(local, make_uint4(0u, 0u, 0u, 0u));
+        *reinterpret_cast<uint2*>(out16 + r * q.dims + j * q.part + c) = make_uint2(value.x, value.z);
+      }
+    }
+  }
+  if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
+    __threadfence();
+    if (atomicAdd(p.state + 1, 1u) == gridDim.x * gridDim.y - 1) {
+      p.state[1] = 0u;
+      p.state[0] = generation;
+    }
+  }
+}
+
 // Bulk row all-reduce: the same rank-ordered reduce-scatter / all-gather as small_allreduce_kernel, for
 // rows where LL lines (half payload, one 16-byte store per 8 bytes) make the row all-reduce slower.
 // Payload moves as plain 16-byte stores in (at most kMaxBulkChunks) chunks of rows; every byte travels once
@@ -551,6 +682,8 @@ cudaError_t occupancy(Kernel kernel, int* per_sm) {
     case Kernel::kGather: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, small_gather_kernel, kThreads, 0);
     case Kernel::kAllreduce:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, small_allreduce_kernel, kThreads, 0);
+    case Kernel::kHier:
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_allreduce_kernel, kThreads, 0);
     case Kernel::kBulk: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<false>, kThreads, 0);
     case Kernel::kBulkF32:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<true>, kThreads, 0);
@@ -565,6 +698,11 @@ cudaError_t launch_gather(const Params& p, unsigned blocks, unsigned rows, cudaS
 
 cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned rows, cudaStream_t stream) {
   small_allreduce_kernel<<<dim3(blocks, rows), kThreads, 0, stream>>>(q);
+  return cudaGetLastError();
+}
+
+cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t stream) {
+  hier_allreduce_kernel<<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
   return cudaGetLastError();
 }
 
