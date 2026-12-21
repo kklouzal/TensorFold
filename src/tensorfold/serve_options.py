@@ -213,8 +213,10 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
             raise ValueError("DeepSeek-V4.1 CUDA DSpark cannot use --no-drafts")
         check_cuda_dspark_depth(getattr(args, "mtp_drafts", None), fixed_depth)
         drafter = getattr(args, "drafter", "auto")
-        if not drafter or drafter in ("auto", "none") or not Path(drafter).expanduser().is_dir():
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires --drafter with a local FT bundle directory")
+        path = Path(drafter).expanduser() if drafter and drafter not in ("auto", "none") else None
+        if path is None or not (path.is_dir() or path.is_file() and path.suffix.lower() == ".gguf"):
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires --drafter with a local FT bundle directory "
+                             "or DSpark .gguf file")
         if (getattr(args, "tp", 1) != 8 or getattr(args, "kv_dtype", None) != ROTOR_KV_DTYPE
                 or getattr(args, "kv_full_windows", None) is None or getattr(args, "no_graphs", False)
                 or getattr(args, "yarn_factor", None) is not None):

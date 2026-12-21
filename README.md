@@ -316,7 +316,11 @@ operator decision before its 12-cell matrix validation finished (see
 [Drafting through C12](docs/recipes/deepseek-v41-v100.md#drafting-through-c12-2026-12-08)). The
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` and
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` variables remain optional per-value overrides for experiments.
-`--dspark-fixed-depth` calibration keeps its former bucket and runs without a bypass width. The host also needs
+`--dspark-fixed-depth` calibration keeps its former bucket and runs without a bypass width. `--drafter` takes the FT
+bundle directory or a llama.cpp DSpark GGUF file (the 1214 `DeepSeek-V4.1-Flash-1214-DSpark.gguf` loads bitwise equal
+to DeepSeek's official 1214 head on CPU). The 1214 uncensored GSQ-RCO IQ2_XXS checkpoint with that drafter passed
+the V100 serving checks (vision, parallel tool calls) with corpus-v1 perplexity 3.1287 / 2.1747 against the 1017
+checkpoint's 3.2078 / 2.2388 ([The model](docs/recipes/deepseek-v41-v100.md#the-model)). The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.
 

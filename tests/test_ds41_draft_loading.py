@@ -18,7 +18,7 @@ def test_ft_layout_matches_target_vocabulary_owner_and_trained_taps():
         assert layout.rows(target.vocab) == slice(rank * 16160, (rank + 1) * 16160)
         assert layout.etp == 4 and len(layout.experts) == 64 and len(layout.expert_rows) == 576
     for invalid in (replace(target, dspark_layers=(36, 37, 38)), replace(target, layers=39)):
-        with pytest.raises(ValueError, match="complete 1017 target"):
+        with pytest.raises(ValueError, match="complete V4.1 target"):
             draft.ft_layout(invalid, rank=0, world=8, vocab_first=0)
     with pytest.raises(ValueError, match="vocabulary ownership"):
         draft.ft_layout(target, rank=1, world=8, vocab_first=0)
@@ -41,6 +41,24 @@ def test_ft_load_uses_actual_fault_checked_typed_loader(monkeypatch, tmp_path):
     assert draft.load_ft(tmp_path, Geometry(), rank=3, world=8, vocab_first=48480, device=device) is expected
     assert observed == [(tmp_path / "ft", {"layout": draft.Layout(3, 8, 4), "device": device,
                                          "config_dir": tmp_path / "official"})]
+
+
+def test_gguf_draft_file_loads_with_its_own_configuration_through_a_link(monkeypatch, tmp_path):
+    """A DSpark GGUF needs no ``official`` configuration; a Hugging Face cache link resolves to a suffixless blob."""
+    expected, observed = object(), []
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"GGUF")
+    (tmp_path / "draft.gguf").symlink_to(blob)
+
+    def loader(directory, **options):
+        observed.append((directory, options))
+        return expected
+
+    monkeypatch.setattr(draft, "load", loader)
+    device = torch.device("cpu")
+    assert draft.load_ft(tmp_path / "draft.gguf", Geometry(), rank=3, world=8, vocab_first=48480,
+                         device=device) is expected
+    assert observed == [(blob, {"layout": draft.Layout(3, 8, 4), "device": device})]
 
 
 @pytest.mark.parametrize("shape", ([2], ["2"], [False], [-2]))

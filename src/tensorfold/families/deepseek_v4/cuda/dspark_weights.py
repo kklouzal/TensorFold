@@ -1,8 +1,14 @@
-"""DeepSeek-V4.1-Flash-1017 DSpark head (``mtp.0..2``) weights for one rank of the SM70 TP8 x (ETP4 x EP2) lane.
+"""DeepSeek-V4.1-Flash DSpark head (``mtp.0..2``) weights for one rank of the SM70 TP8 x (ETP4 x EP2) lane.
 
 Sources: the official release (``deepseek-ai/DeepSeek-V4.1-Flash-1017`` rev 1bae0e10, shards 44-46) or the drop-in
 fine-tune (``Avifenesh/DeepSeek-V4.1-Flash-DSpark-drafter-ft`` ``fp8/mtp-ft.safetensors``); both are read through
-their ``model.safetensors.index.json`` and hold the same 2,401 ``mtp.*`` tensors in the same formats:
+their ``model.safetensors.index.json`` and hold the same 2,401 ``mtp.*`` tensors in the same formats. The 1214
+release (``deepseek-ai/DeepSeek-V4.1-Flash-1214``) keeps the 1017 configuration and tensor set unchanged.
+
+A llama.cpp DSpark GGUF (``convert_hf_to_gguf.py --dspark``, architecture ``dflash``; ``GGUFDraft``) holds the
+same head: dense matmuls as BF16 (the converter's FP8 x E8M0 product, exact in BF16, so the FP16 bank below is the
+same), routed experts as ggml ``block_mxfp4`` (the same codes and E8M0 bytes, regrouped; ``mxfp4_from_gguf``
+restores this lane's byte order exactly), norms, gate, HC and the confidence head as F32.
 
 - 25 dense matmuls: FP8 E4M3FN with one UE8M0 (E8M0) scale per 32x32 block. Decoded ONCE to FP16 at load: the
   value is fp8 * 2^(s - 127) (s == 0 is 2^-127, as upstream's bitcast), rounded to FP16. 1Cat-vLLM's
@@ -29,6 +35,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -77,6 +84,8 @@ _DTYPES = {"F32": (np.float32, 4), "BF16": (np.uint16, 2), "F16": (np.float16, 2
 
 class Checkpoint:
     """``mtp.*`` tensors of a safetensors index; read-only maps, slices copied out on read."""
+
+    gguf = False
 
     def __init__(self, directory: str | Path):
         self.directory = Path(directory).resolve(strict=True)
@@ -130,6 +139,148 @@ class Checkpoint:
         dtype, width = _DTYPES[kind]
         raw = self._maps[path][offset:offset + math.prod(shape) * width]
         return raw.view(dtype).reshape(shape)
+
+
+# llama.cpp DSpark GGUF names (conversion/deepseek41.py DeepseekV41DSparkModel) for the official ``mtp.*`` names.
+_GGUF_STAGE = {
+    "attn.wq_a.weight": "attn_q_a.weight", "attn.wq_b.weight": "attn_q_b.weight", "attn.wkv.weight": "attn_kv.weight",
+    "attn.wo_a.weight": "attn_output_a.weight", "attn.wo_b.weight": "attn_output_b.weight",
+    "attn.q_norm.weight": "attn_q_a_norm.weight", "attn.kv_norm.weight": "attn_kv_a_norm.weight",
+    "attn.attn_sink": "attn_sinks.weight", "attn_norm.weight": "attn_norm.weight", "ffn_norm.weight": "ffn_norm.weight",
+    "ffn.gate.weight": "ffn_gate_inp.weight", "ffn.gate.bias": "exp_probs_b.bias",
+    "ffn.shared_experts.w1.weight": "ffn_gate_shexp.weight", "ffn.shared_experts.w3.weight": "ffn_up_shexp.weight",
+    "ffn.shared_experts.w2.weight": "ffn_down_shexp.weight",
+    **{f"hc_{b}_{part}": f"hc_{b}_{part}.weight" for b in ("attn", "ffn") for part in ("fn", "scale", "base")},
+}
+_GGUF_EXPERTS = {"w1": "ffn_gate_exps.weight", "w3": "ffn_up_exps.weight", "w2": "ffn_down_exps.weight"}
+_GGUF_ROOT = {"mtp.0.main_proj.weight": "fc.weight", "mtp.0.main_norm.weight": "enc.output_norm.weight",
+              "mtp.2.norm.weight": "output_norm.weight", "mtp.2.markov_head.embed.weight": "markov_w1.weight",
+              "mtp.2.markov_head.head.weight": "markov_w2.weight",
+              "mtp.2.confidence_head.proj.weight": "conf_proj.weight"}
+MXFP4_BLOCK = 17                                    # ggml block_mxfp4: one E8M0 byte, then 16 bytes of 32 codes
+
+
+def _gguf_tensors() -> dict[str, tuple[str, tuple[int, ...]]]:
+    """Every tensor of the admitted DSpark GGUF: name -> (type, NumPy-order shape)."""
+    rank = HEADS * HEAD_DIM // O_GROUPS
+    stage = {"attn_q_a.weight": ("BF16", (Q_LORA, HIDDEN)), "attn_q_b.weight": ("BF16", (HEADS * HEAD_DIM, Q_LORA)),
+             "attn_kv.weight": ("BF16", (HEAD_DIM, HIDDEN)), "attn_output_a.weight": ("BF16", (O_GROUPS * O_LORA, rank)),
+             "attn_output_b.weight": ("BF16", (HIDDEN, O_GROUPS * O_LORA)), "attn_q_a_norm.weight": ("F32", (Q_LORA,)),
+             "attn_kv_a_norm.weight": ("F32", (HEAD_DIM,)), "attn_sinks.weight": ("F32", (HEADS,)),
+             "attn_norm.weight": ("F32", (HIDDEN,)), "ffn_norm.weight": ("F32", (HIDDEN,)),
+             "ffn_gate_inp.weight": ("F32", (EXPERTS, HIDDEN)), "exp_probs_b.bias": ("F32", (EXPERTS,)),
+             "ffn_gate_shexp.weight": ("BF16", (INTER, HIDDEN)), "ffn_up_shexp.weight": ("BF16", (INTER, HIDDEN)),
+             "ffn_down_shexp.weight": ("BF16", (HIDDEN, INTER)),
+             "ffn_gate_exps.weight": ("MXFP4", (EXPERTS, INTER, HIDDEN)),
+             "ffn_up_exps.weight": ("MXFP4", (EXPERTS, INTER, HIDDEN)),
+             "ffn_down_exps.weight": ("MXFP4", (EXPERTS, HIDDEN, INTER))}
+    for b in ("attn", "ffn"):
+        stage |= {f"hc_{b}_fn.weight": ("F32", (24, 4 * HIDDEN)), f"hc_{b}_scale.weight": ("F32", (3,)),
+                  f"hc_{b}_base.weight": ("F32", (24,))}
+    out = {f"blk.{i}.{name}": spec for i in range(STAGES) for name, spec in stage.items()}
+    return out | {"fc.weight": ("BF16", (HIDDEN, len(TAPS) * HIDDEN)), "enc.output_norm.weight": ("F32", (HIDDEN,)),
+                  "output_norm.weight": ("F32", (HIDDEN,)), "markov_w1.weight": ("BF16", (VOCAB, MARKOV_RANK)),
+                  "markov_w2.weight": ("BF16", (VOCAB, MARKOV_RANK)),
+                  "conf_proj.weight": ("F32", (1, HIDDEN + MARKOV_RANK))}
+
+
+def check_gguf_metadata(metadata) -> None:
+    """The ``dflash`` metadata must describe the admitted V4.1 DSpark head (the 1017 config, which 1214 keeps)."""
+    a = "dflash."
+    want = {"general.architecture": "dflash", a + "block_count": STAGES, a + "embedding_length": HIDDEN,
+            a + "feed_forward_length": INTER, a + "expert_feed_forward_length": INTER, a + "attention.head_count": HEADS,
+            a + "attention.head_count_kv": 1, a + "attention.key_length": HEAD_DIM,
+            a + "attention.value_length": HEAD_DIM, a + "attention.q_lora_rank": Q_LORA,
+            a + "attention.sliding_window": 128, a + "attention.output_group_count": O_GROUPS,
+            a + "attention.output_lora_rank": O_LORA, a + "attention.compress_ratios": (0,) * STAGES,
+            a + "rope.dimension_count": 64, a + "expert_count": EXPERTS, a + "expert_used_count": TOP_K,
+            a + "expert_shared_count": 1, a + "expert_weights_norm": True, a + "expert_gating_func": 4,
+            a + "hyper_connection.count": 4, a + "hyper_connection.sinkhorn_iterations": 20,
+            a + "hyper_connection.single_pass": True, a + "block_size": BLOCK, a + "target_layers": TAPS,
+            a + "has_confidence_head": True}
+    # Absent keys take llama.cpp's defaults (common/speculative.cpp): the anchor is sampled and the noise token masks.
+    defaults = {a + "sample_from_anchor": True, "tokenizer.ggml.mask_token_id": NOISE}
+    floats = {a + "expert_weights_scale": 1.5, a + "rope.freq_base": 10000.0,
+              a + "attention.layer_norm_rms_epsilon": 1e-20, a + "hyper_connection.epsilon": 1e-6}
+    got = {key: metadata.get(key) for key in want}
+    bad = {key: value for key, value in got.items() if value != want[key] or type(value) is not type(want[key])}
+    bad |= {key: metadata.get(key) for key, value in floats.items()
+            if type(metadata.get(key)) is not float or not math.isclose(metadata[key], value, rel_tol=1e-6)}
+    for key in (a + "swiglu_clamp_exp", a + "swiglu_clamp_shexp"):
+        if metadata.get(key) != (10.0,) * STAGES:
+            bad[key] = metadata.get(key)
+    tokens = metadata.get("tokenizer.ggml.tokens")
+    if not isinstance(tokens, (list, tuple)) or len(tokens) != VOCAB:
+        bad["tokenizer.ggml.tokens"] = None if tokens is None else len(tokens)
+    for key, value in defaults.items():
+        if metadata.get(key, value) != value or type(metadata.get(key, value)) is not type(value):
+            bad[key] = metadata[key]
+    if bad:
+        raise ValueError(f"DSpark GGUF metadata differs from the admitted V4.1 DSpark head: {bad}")
+
+
+class GGUFDraft:
+    """A llama.cpp DSpark GGUF read under the official ``mtp.*`` names (``Checkpoint.kind``/``array``).
+
+    Dense and small tensors are read-only views of the mapped file; a routed expert ``mtp.i.ffn.experts.e.wN.weight``
+    is expert e's ``block_mxfp4`` rows, uint8 [rows, columns / 32, 17] (``mxfp4_from_gguf`` splits them)."""
+
+    gguf = True
+
+    def __init__(self, path: str | Path):
+        from tensorfold.gguf_file import GGUFCheckpoint
+
+        self.path = Path(path).resolve(strict=True)
+        ck = GGUFCheckpoint.open(self.path)
+        if len(ck.paths) != 1:
+            raise ValueError("a DSpark GGUF is one file")
+        check_gguf_metadata(ck.metadata)
+        want = _gguf_tensors()
+        if set(ck.tensors) != set(want):
+            missing, extra = sorted(set(want) - set(ck.tensors)), sorted(set(ck.tensors) - set(want))
+            raise ValueError(f"DSpark GGUF tensors differ from the admitted head: missing {missing[:4]}, "
+                             f"unexpected {extra[:4]}")
+        for name, (kind, shape) in want.items():
+            t = ck.tensors[name]
+            if t.encoding != kind or t.shape != shape:
+                raise ValueError(f"{name}: GGUF {t.encoding} {t.shape}, expected {kind} {shape}")
+        self.tensors = ck.tensors
+        self._map = None
+
+    def _gguf_name(self, name: str) -> tuple[str, int | None]:
+        if name in _GGUF_ROOT:
+            return _GGUF_ROOT[name], None
+        m = re.fullmatch(r"mtp\.(\d)\.ffn\.experts\.(\d+)\.(w[123])\.weight", name)
+        if m and int(m[1]) < STAGES and int(m[2]) < EXPERTS:
+            return f"blk.{m[1]}.{_GGUF_EXPERTS[m[3]]}", int(m[2])
+        m = re.fullmatch(r"mtp\.(\d)\.(.+)", name)
+        if m and int(m[1]) < STAGES and m[2] in _GGUF_STAGE:
+            return f"blk.{m[1]}.{_GGUF_STAGE[m[2]]}", None
+        raise KeyError(name)
+
+    def kind(self, name):
+        return self.tensors[self._gguf_name(name)[0]].encoding
+
+    def array(self, name) -> np.ndarray:
+        tensor, expert = self._gguf_name(name)
+        t = self.tensors[tensor]
+        if self._map is None:
+            self._map = np.memmap(self.path, dtype=np.uint8, mode="r")
+        raw = self._map[t.offset:t.offset + t.nbytes]
+        if t.encoding == "MXFP4":
+            return raw.reshape(EXPERTS, t.shape[1], t.shape[2] // 32, MXFP4_BLOCK)[expert]
+        return raw.view(np.float32 if t.encoding == "F32" else np.uint16).reshape(t.shape)
+
+
+def mxfp4_from_gguf(blocks: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """ggml ``block_mxfp4`` uint8 [..., n, 17] -> (codes uint8 [..., 16 n], E8M0 scales uint8 [..., n]) in this lane's
+    order: byte k of a group holds element 2k (low nibble) and 2k+1 (high). ggml byte j holds element j (low) and
+    j + 16 (high); the 4-bit codes and the scale byte are the same values (ggml doubles its table and halves the
+    scale), so this only moves bits (the inverse of llama.cpp's ``repack_mxfp4_blocks``)."""
+    q = blocks[..., 1:]
+    elements = torch.cat((q & 0x0F, q >> 4), dim=-1)
+    codes = elements[..., 0::2] | (elements[..., 1::2] << 4)
+    return codes.flatten(-2), blocks[..., 0].contiguous()
 
 
 def bf16_to_fp32(bits: np.ndarray) -> torch.Tensor:
@@ -332,7 +483,7 @@ def check_config(directory: str | Path) -> dict:
     want = (HIDDEN, INTER, EXPERTS, TOP_K, TAPS, BLOCK, MARKOV_RANK, NOISE, HEADS, HEAD_DIM, Q_LORA, O_GROUPS, O_LORA,
             VOCAB, 128, 4, STAGES, 10.0, 1.5)
     if got != want:
-        raise ValueError(f"DSpark head geometry {got} differs from the admitted V4.1-1017 contract {want}")
+        raise ValueError(f"DSpark head geometry {got} differs from the admitted V4.1 DSpark contract {want}")
     return c
 
 
@@ -345,15 +496,20 @@ def ft_layout(target: Geometry, *, rank: int, world: int, vocab_first: int) -> L
                   target.o_groups, target.o_lora, target.vocab, target.window, target.hc, target.dspark_layers)
     if (dimensions != (HIDDEN, 40, HEADS, HEAD_DIM, Q_LORA, O_GROUPS, O_LORA, VOCAB, 128, 4, TAPS)
             or type(vocab_first) is not int or vocab_first != layout.rows(VOCAB).start):
-        raise ValueError("DSpark FT bundle requires the complete 1017 target and its matching vocabulary ownership")
+        raise ValueError("DSpark draft requires the complete V4.1 target and its matching vocabulary ownership")
     return layout
 
 
 def load_ft(root: str | Path, target: Geometry, *, rank: int, world: int, vocab_first: int,
             device: torch.device) -> DSparkWeights:
-    """Load the tested FT shard on its owning rank before later pool sizing."""
+    """Load the draft head on its owning rank before later pool sizing: ``root`` is an FT bundle directory
+    (``ft`` weights, ``official`` configuration) or a llama.cpp DSpark ``.gguf`` file."""
     layout = ft_layout(target, rank=rank, world=world, vocab_first=vocab_first)
     root = Path(root).resolve(strict=True)
+    if root.is_file():
+        # GGUFDraft admits the file by its header, metadata and tensor inventory, not its resolved name (a
+        # Hugging Face cache snapshot links to a suffixless blob; the CLI resolves --drafter before the engine).
+        return cast(DSparkWeights, load(root, layout=layout, device=device))
     weights = (root / "ft").resolve(strict=True)
     config = (root / "official").resolve(strict=True)
     if any(not path.is_dir() or not path.is_relative_to(root) for path in (weights, config)):
@@ -363,9 +519,15 @@ def load_ft(root: str | Path, target: Geometry, *, rank: int, world: int, vocab_
 
 def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", config_dir: str | Path | None = None,
          audit_only: bool = False) -> DSparkWeights | Audit:
-    """Load one rank's DSpark head, or audit the full dense banks on CPU with ``audit_only``."""
-    check_config(config_dir or directory)
-    ck = Checkpoint(directory)
+    """Load one rank's DSpark head, or audit the full dense banks on CPU with ``audit_only``. ``directory`` is a
+    safetensors index directory, or a DSpark GGUF file (which carries its own configuration)."""
+    if Path(directory).is_file():
+        if config_dir is not None:
+            raise ValueError("a DSpark GGUF carries its own configuration")
+        ck: Checkpoint | GGUFDraft = GGUFDraft(directory)
+    else:
+        check_config(config_dir or directory)
+        ck = Checkpoint(directory)
     audit = Audit()
     device = torch.device(device)
 
@@ -391,11 +553,20 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
 
     def dense(name, rows=None, cols=None):
         shape = _DENSE_SHAPES[name.split(".", 2)[2]]
-        codes, scales = _dense_fp8_arrays(ck, name, shape, None if audit_only else rows, None if audit_only else cols)
-        bank, a = audit_fp16(name, "F8_E4M3", fp8_block_decode(codes, scales, "cpu" if audit_only else device))
+        where = "cpu" if audit_only else device
+        if ck.gguf:
+            bits = ck.array(name + ".weight")
+            if not audit_only:
+                bits = bits[rows or slice(None), cols or slice(None)]
+            exact = torch.from_numpy(np.array(bits).view(np.int16)).view(torch.bfloat16).to(where).float()
+            bank, a = audit_fp16(name, "BF16", exact)                  # BF16 -> FP32 widening is exact
+        else:
+            codes, scales = _dense_fp8_arrays(ck, name, shape, None if audit_only else rows,
+                                              None if audit_only else cols)
+            bank, a = audit_fp16(name, "F8_E4M3", fp8_block_decode(codes, scales, where))
         audit.add(a)
         if not math.isfinite(a.max_abs):
-            raise ValueError(f"{name}: nonfinite values after FP8 decode; FP16 bank refused")
+            raise ValueError(f"{name}: nonfinite decoded values; FP16 bank refused")
         if a.overflow:
             raise ValueError(f"{name}: {a.overflow} values overflow FP16 (max {a.max_abs}); FP16 bank refused")
         return bank
@@ -423,6 +594,16 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
             codes, scales = [], []
             for e in lay.experts:
                 n = p + f"ffn.experts.{e}.{w}"
+                if ck.gguf:
+                    # The checked [rows, columns / 32, 17] blocks of expert e; this rank's rows or input groups.
+                    b = ck.array(n + ".weight")
+                    b = b[:, rows.start // 32:rows.stop // 32] if w == "w2" else b[rows.start:rows.stop]
+                    hist = np.bincount(np.asarray(b[..., 0]).ravel(), minlength=256)
+                    for v in np.nonzero(hist)[0]:
+                        audit.expert_scale_hist[int(v)] = audit.expert_scale_hist.get(int(v), 0) + int(hist[v])
+                    if not audit_only:
+                        codes.append(torch.from_numpy(np.array(b)))
+                    continue
                 if ck.kind(n + ".weight") != "I8" or ck.kind(n + ".scale") != "F8_E8M0":
                     raise ValueError(f"{n}: expected MXFP4 int8 pairs with E8M0 scales")
                 c, s = ck.array(n + ".weight"), ck.array(n + ".scale")
@@ -440,7 +621,9 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
                 if not audit_only:
                     codes.append(torch.from_numpy(np.array(c)))
                     scales.append(torch.from_numpy(np.array(s)))
-            if not audit_only:
+            if not audit_only and ck.gguf:
+                expert[key], expert[key + "_scale"] = mxfp4_from_gguf(torch.stack(codes).to(device))
+            elif not audit_only:
                 expert[key] = torch.stack(codes).to(device)
                 expert[key + "_scale"] = torch.stack(scales).to(device)
         if audit.expert_scale_hist:
