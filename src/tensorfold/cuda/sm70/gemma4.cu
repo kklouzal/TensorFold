@@ -31,15 +31,29 @@ __device__ __forceinline__ float warp_sum(float v) {
     return v;
 }
 
-// Four packed bytes (eight E2M1 codes, low nibble first) -> eight floats equal to E2M1 * 2^-14.
+__device__ __forceinline__ uint32_t prmt(uint32_t a, uint32_t b, uint32_t sel) {
+    uint32_t d;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(sel));  // default mode: selector bit 3 = sign fill
+    return d;
+}
+
+// Four packed bytes (eight E2M1 codes, low nibble first) -> eight floats equal to E2M1 * 2^-14, built as FP32 bits
+// by byte lookups: |E2M1| * 2^-14 for magnitude codes 0..7 has the high halves 0000 3800 3880 38C0 3900 3940 3980
+// 39C0 (low halves zero), so one prmt per four codes picks each half's top byte, one its next byte, and a sign-fill
+// prmt (selector bit 3) turns each code's sign bit into a byte mask; the same values as the FP16 route, -0 included.
 __device__ __forceinline__ void decode8(uint32_t v, float* f) {
+    const uint32_t v4 = v << 4;   // each low nibble's sign bit at its byte's msb
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const uint32_t u = v >> (8 * i);
-        uint32_t w = ((u & 0x7u) << 9) | ((u & 0x8u) << 12) | ((u & 0x70u) << 21) | ((u & 0x80u) << 24);
-        const float2 g = __half22float2(*reinterpret_cast<const __half2*>(&w));
-        f[2 * i] = g.x;
-        f[2 * i + 1] = g.y;
+    for (int h = 0; h < 2; ++h) {
+        const uint32_t sel = (v >> (16 * h)) & 0x7777u;
+        const uint32_t sgn = prmt(v4, v, h ? 0xFBEAu : 0xD9C8u);          // 0xFF where the code is negative
+        const uint32_t hb = prmt(0x38383800u, 0x39393939u, sel) | (sgn & 0x80808080u);
+        const uint32_t lb = prmt(0xC0800000u, 0xC0804000u, sel);
+        const uint32_t p01 = prmt(lb, hb, 0x5140u), p23 = prmt(lb, hb, 0x7362u);
+        f[4 * h] = __uint_as_float(p01 << 16);
+        f[4 * h + 1] = __uint_as_float(p01 & 0xFFFF0000u);
+        f[4 * h + 2] = __uint_as_float(p23 << 16);
+        f[4 * h + 3] = __uint_as_float(p23 & 0xFFFF0000u);
     }
 }
 
