@@ -57,7 +57,7 @@ struct HierParams {
   const float* send;
   void* recv;          // FP16 [rows, dims] sums, or FP32 when f32
   bool f32;
-  int rows, dims, part;  // part = dims / (world / 2): the columns one half-member reduces
+  int dims, part;        // part = dims / (world / 2): the columns one half-member reduces
   long long lines;       // L = rows * part / 2
 };
 

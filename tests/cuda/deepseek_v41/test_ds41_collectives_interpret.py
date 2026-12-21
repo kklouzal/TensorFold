@@ -50,7 +50,7 @@ class _Small:
         return 1 if rows * dims <= 8 * 5120 else 0
 
     def hier_lines(self, rows, dims):
-        return 1 if self.hier and rows * dims <= 30 * 5120 else 0
+        return 1 if self.hier and rows * dims <= 40 * 5120 else 0
 
 
 class _Comm:
@@ -69,11 +69,13 @@ def test_path_selection_by_elements_and_admission():
     # a cohort with the hierarchical all-reduce: it takes every shape up to HIER_MAX that its mailbox admits
     c = C.Collectives(_Comm())
     c.world = type("_HierComm", (_Comm,), {"small_gather": type("_H", (_Small,), {"hier": True})()})()
-    assert [c.path(r * d, d) for r, d in [(1, 5120), (16, 5120), (24, 5120), (25, 5120), (1, 32768), (2, 2560)]] == [
+    assert [c.path(r * d, d) for r, d in [(1, 5120), (16, 5120), (34, 5120), (35, 5120), (1, 32768), (2, 2560)]] == [
         "hier", "hier", "hier", "nccl", "hier", "hier"]
     c.reduce = False                                     # TF_SMALL_ALLREDUCE=0 also disables it
     assert c.path(5120, 5120) == "gather"
-    assert C.HIER_MAX == 24 * 5120
+    assert C.HIER_MAX == 34 * 5120
+    # ETP1 / ETP2 keep the LL path's measured row limits for it
+    assert [C.Collectives(object(), etp=e).hier_max for e in (4, 2, 1)] == [C.HIER_MAX, C.LL_MAX, C.ETP1_LL_MAX]
     # the LL row limit outside verify frames: 16 rows at ETP4 and ETP2, 11 at ETP1 (measured per ETP)
     assert [C.Collectives(object(), etp=e).ll_max for e in (4, 2, 1)] == [C.LL_MAX, C.LL_MAX, C.ETP1_LL_MAX]
     assert (C.LL_MAX, C.ETP1_LL_MAX, C.VERIFY_LL_MAX) == (16 * 5120, 11 * 5120, 11 * 5120)

@@ -126,14 +126,32 @@ __device__ __forceinline__ void write_payload(unsigned char* p, long long remain
   for (int k = 0; k < count; ++k) p[k] = (unsigned char)(((k < 4 ? lo : hi) >> ((k & 3) * 8)) & 255u);
 }
 
-__global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
+// Every block's view of the call's generation: state[0] + 1, skipping 0 and keeping parity alternating (header).
+__device__ __forceinline__ uint32_t call_generation(const uint32_t* state) {
   __shared__ uint32_t shared_generation;
   if (threadIdx.x == 0) {
-    uint32_t next = *reinterpret_cast<volatile uint32_t*>(p.state) + 1u;
-    shared_generation = next == 0u ? 2u : next;  // Skip 0 and keep parity alternating (header).
+    const uint32_t next = *reinterpret_cast<const volatile uint32_t*>(state) + 1u;
+    shared_generation = next == 0u ? 2u : next;
   }
   __syncthreads();
-  const uint32_t generation = shared_generation;
+  return shared_generation;
+}
+
+// The call's end in every block: unless a thread aborted (the communicator is being torn down and its outputs are
+// undefined), the block takes a completion ticket and the last block publishes the generation in state[0]. Every
+// block read state[0] (call_generation) before taking its ticket.
+__device__ __forceinline__ void complete_call(uint32_t* state, uint32_t generation, bool aborted) {
+  if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
+    __threadfence();
+    if (atomicAdd(state + 1, 1u) == gridDim.x * gridDim.y - 1) {
+      state[1] = 0u;
+      state[0] = generation;
+    }
+  }
+}
+
+__global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
+  const uint32_t generation = call_generation(p.state);
   const long long parity_base = (long long)(generation & 1u) * p.world;
   // Row order[0] == rank publishes this rank's lines; every other row receives
   // (and relays) one source's lines. Rows are ordered sender, NVLink sources,
@@ -174,14 +192,7 @@ __global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
       write_payload(p.recv + (long long)source * p.bytes + offset, p.bytes - offset, value.x, value.z);
     }
   }
-  // On abort the communicator is being torn down and its outputs are undefined.
-  if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
-    __threadfence();
-    if (atomicAdd(p.state + 1, 1u) == gridDim.x * gridDim.y - 1) {
-      p.state[1] = 0u;
-      p.state[0] = generation;  // Every block read state[0] before taking its ticket.
-    }
-  }
+  complete_call(p.state, generation, aborted);
 }
 
 
@@ -214,13 +225,7 @@ __device__ __forceinline__ bool wait_line(const uint4* address, uint32_t generat
 
 __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams q) {
   const Params& p = q.base;
-  __shared__ uint32_t shared_generation;
-  if (threadIdx.x == 0) {
-    uint32_t next = *reinterpret_cast<volatile uint32_t*>(p.state) + 1u;
-    shared_generation = next == 0u ? 2u : next;
-  }
-  __syncthreads();
-  const uint32_t generation = shared_generation;
+  const uint32_t generation = call_generation(p.state);
   const long long parity_base = (long long)(generation & 1u) * p.world;
   const long long L = q.lines, half_lines = L / 2, per_row = q.slice / 2;
   const long long stride = (long long)gridDim.x * blockDim.x;
@@ -331,13 +336,7 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
       }
     }
   }
-  if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
-    __threadfence();
-    if (atomicAdd(p.state + 1, 1u) == gridDim.x * gridDim.y - 1) {
-      p.state[1] = 0u;
-      p.state[0] = generation;
-    }
-  }
+  complete_call(p.state, generation, aborted);
 }
 
 // Hierarchical row all-reduce of FP32 partials [rows, dims] for a cohort whose two halves {0..h-1} and
@@ -351,22 +350,19 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
 //            S_0 + S_1 (half 0 first; FP32 addition is commutative, so the partners' bits agree);
 //   stage 3  it rounds once to FP16 (or keeps FP32 with f32) and publishes part m to its half's members.
 // The sums therefore associate as (x0 + .. + x_{h-1}) + (x_h + .. + x_{world-1}), identical on every rank but
-// not the rank-ordered sequence of small_allreduce_kernel. Slot (parity, sender) of a mailbox holds the
-// sender's stage-1 lines [0, L) or its stage-2 lines [0, L) (only the partner sends stage 2; it sends no
-// stage 1 here), then its stage-3 lines [L, L + L3), L = rows * part / 2, L3 = L (f32) or L / 2.
-// Reuse ordering (header): each call a rank receives lines from all of its NVLink neighbours, which are every
-// rank any kernel of this communicator writes to, so each of them has started the call. Progress: the thread
-// of line i waits only on lines i of other ranks (same grid on every rank), so blockIdx-order dispatch
-// progresses as the header requires. Every received line is cleared after use.
+// not the rank-ordered sequence of small_allreduce_kernel. Slot (parity, sender) of a mailbox holds, from a
+// half-member, its stage-1 lines [0, L) and stage-3 lines [L, L + L3); from the partner, only its stage-2
+// lines [0, L); L = rows * part / 2, L3 = L (f32) or L / 2. Every line written is consumed and cleared in the call.
+// Reuse ordering (header): a rank completes the call only after its half-members' stage-1 lines and its
+// partner's stage-2 lines arrived, and the partner sent those only after every member of the other half
+// published stage 1; so every rank has started the call (the header's condition), also on cohorts with NVLinks
+// beyond these (hierarchical() admits them; the other kernels then write to ranks this one never hears from).
+// Progress: each stage stores its lines before it waits, and the thread of line i waits only on lines i of
+// other ranks, handled there by the same thread (same grid on every rank), so blockIdx-order dispatch
+// progresses as the header requires.
 __global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) {
   const Params& p = q.base;
-  __shared__ uint32_t shared_generation;
-  if (threadIdx.x == 0) {
-    uint32_t next = *reinterpret_cast<volatile uint32_t*>(p.state) + 1u;
-    shared_generation = next == 0u ? 2u : next;
-  }
-  __syncthreads();
-  const uint32_t generation = shared_generation;
+  const uint32_t generation = call_generation(p.state);
   const long long parity_base = (long long)(generation & 1u) * p.world;
   const int half = p.world / 2, member = p.rank % half, first_rank = p.rank - member;
   const int partner = (p.rank + half) % p.world;
@@ -462,13 +458,7 @@ __global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) 
       }
     }
   }
-  if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
-    __threadfence();
-    if (atomicAdd(p.state + 1, 1u) == gridDim.x * gridDim.y - 1) {
-      p.state[1] = 0u;
-      p.state[0] = generation;
-    }
-  }
+  complete_call(p.state, generation, aborted);
 }
 
 // Bulk row all-reduce: the same rank-ordered reduce-scatter / all-gather as small_allreduce_kernel, for
@@ -552,13 +542,7 @@ template <bool F32>
 __global__ void __launch_bounds__(kThreads) bulk_allreduce_kernel(BulkParams q) {
   using Word = std::conditional_t<F32, uint4, uint2>;  // four sums of one row, as phase-2 moves them
   float* const recv = reinterpret_cast<float*>(q.recv);  // FP32 [rows, dims] (F32; FP16 rows use q.recv)
-  __shared__ uint32_t shared_generation;
-  if (threadIdx.x == 0) {
-    uint32_t next = *reinterpret_cast<volatile uint32_t*>(q.state) + 1u;
-    shared_generation = next == 0u ? 2u : next;
-  }
-  __syncthreads();
-  const uint32_t generation = shared_generation, parity = generation & 1u;
+  const uint32_t generation = call_generation(q.state), parity = generation & 1u;
   const int role = blockIdx.y, others = q.world - 1;
   const int p1_row = q.slice * 4, p2_row = q.slice * (F32 ? 4 : 2);  // bytes per row of one slice
   const int p2_slot = q.world * (1 + q.regions);
@@ -664,13 +648,7 @@ __global__ void __launch_bounds__(kThreads) bulk_allreduce_kernel(BulkParams q) 
       }
     }
   }
-  if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
-    __threadfence();
-    if (atomicAdd(q.state + 1, 1u) == gridDim.x * gridDim.y - 1) {
-      q.state[1] = 0u;
-      q.state[0] = generation;
-    }
-  }
+  complete_call(q.state, generation, aborted);
 }
 
 }  // namespace

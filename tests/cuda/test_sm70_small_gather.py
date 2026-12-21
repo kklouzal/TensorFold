@@ -9,8 +9,9 @@ between gathers), the bulk row all-reduce (direct calls at 5-160 rows and 64 row
 against the same oracle, and the FP32-output bulk row all-reduce (direct calls at 1-73 rows of 2816/5632
 with signed zeros, NaN, infinities and subnormals, and 40 x 5632 inside the graph) against the gathered
 partials summed in rank order in FP32; the hierarchical all-reduce (FP16 and FP32 sums at 1-26 rows of 5120/2816
-with the same special values, and 11 x 5120 inside the graph) against the halves' ordered sums; once from a fresh generation sequence with the FP16-only mailbox
-(FP32 sums refused) and once seeded just before the 32-bit generation wrap with the wide mailbox.
+with the same special values, and 11 x 5120 inside the graph) against the halves' ordered sums; once from a fresh
+generation sequence with the FP16-only mailbox (FP32 sums refused) and once seeded just before the 32-bit generation
+wrap with the wide mailbox.
 ``TF_TEST_SMALL_GATHER_WORLD`` selects the rank count (default: all visible
 GPUs, at most 8); the visible GPUs must form a cohort with NVLink routes.
 """

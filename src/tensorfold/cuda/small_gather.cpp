@@ -203,7 +203,6 @@ class SmallGather {
     q.send = reinterpret_cast<const float*>(send);
     q.recv = reinterpret_cast<void*>(recv);
     q.f32 = f32;
-    q.rows = int(rows);
     q.dims = int(dims);
     q.part = int(dims / (world_ / 2));
     q.lines = rows * q.part / 2;
