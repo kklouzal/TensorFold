@@ -1068,6 +1068,18 @@ One change set on top of the 64-row mHC transition, target arithmetic bitwise un
   drafter stage attention on tensor cores (gain at most 0.15% from two requests, a loss at one, more FP16 cut
   mismatches against FP64), and a lane-sequential FMA GEMV for the drafter's small projections (10-20% slower).
 
+Follow-up, drafter first stage (`FUSED_STAGE0_MAX_REQUESTS`): with up to 8 requests the DSpark head's first stage runs
+its mHC mixes, collapse / expand and MoE through the same fused kernels as stages 1-2 (its attention stays
+requestwise) instead of the exact FP32 stage-0 path; more requests keep that path (static per CUDA graph). This
+changes draft proposals only; acceptance is the contract.
+
+- Serving decode, window D0D: image of `35496e9a` against production `1762a80a`, A B B A, greedy / sampled: C1 -0.6 /
+  -0.65%, C2 -0.55 / -0.6%, C4 -0.4 / -0.6%, C8 -0.2 / -0.05%, C9 and C12 unchanged (they keep the exact path).
+  Earlier windows of the same change at every C (D0, D0B, D0C) agreed through C8; at C9-C12 they showed no gain and
+  0.8-1.3% lower C12 acceptance, hence the 8-request limit. Tokens per lane-round unchanged (greedy C1 4.74 vs 4.73,
+  sampled 3.29-3.30 vs 3.29).
+- GPU tests (DSpark glue / speculation, decode band): 52 passed.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell

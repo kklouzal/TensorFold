@@ -51,6 +51,14 @@ from . import dspark_weights as dw
 RING = dw.RING
 WINDOW = stage0.WINDOW
 EPS = 1e-20
+# The most requests for which the first stage runs its mHC mixes / collapse / expand and MoE through the fused kernels
+# of the later stages (its attention stays requestwise either way); more requests take the exact FP32 stage-0 path
+# (_first_stage). Serving windows
+# D0 / D0B / D0C (2026-12-21, 8x V100 TP8/ETP4, ms/round B vs mean A, greedy / sampled): C1 -0.6..-0.7%, C2 -0.6..-0.75%,
+# C4 -0.4..-0.7%, C8 -0.25..-0.45% with tokens per lane-round unchanged; C9 0.0 / 0.0%, C12 -0.15..0.0 / -0.05..+0.15%
+# with C12 acceptance 0.8-1.3% lower in both windows (within noise, not a demonstrated gain) -> the fused stage from
+# C1 to C8 only. A CUDA graph has a fixed request count, so the choice is static per graph.
+FUSED_STAGE0_MAX_REQUESTS = 8
 
 
 class LocalComm:
@@ -275,8 +283,9 @@ class DSparkHead:
         return self.comm.sum(partial.view(-1, partial.shape[-1]), torch.float16)
 
     def _attention(self, s, x, positions, slots, anchor_pos, rope=None):
-        # The TP8 trace finds same-input attention drift in both later stages.
-        if s.index in (1, 2) and self.w.layout.world == 8:
+        # Stage 0 keeps its exact path's requestwise attention on the fused path too; the TP8 trace finds same-input
+        # attention drift in both later stages.
+        if s.index == 0 or self.w.layout.world == 8:
             return self._requestwise_attention(s, x.view(-1, dw.BLOCK, x.shape[-1]), positions, slots, anchor_pos,
                                                rope)
 
@@ -361,7 +370,7 @@ class DSparkHead:
         return hidden.view(b * dw.BLOCK, *hidden.shape[2:]), next_pre.view(b * dw.BLOCK, -1)
 
     def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos, used=None, rope=None):
-        if s.index == 0:
+        if s.index == 0 and slots.shape[0] > FUSED_STAGE0_MAX_REQUESTS:
             if used is not None:
                 raise ValueError("every row of the first DSpark stage feeds the later stages' attention")
             return self._first_stage(s, hidden, positions, previous_pre, slots, anchor_pos, rope)
