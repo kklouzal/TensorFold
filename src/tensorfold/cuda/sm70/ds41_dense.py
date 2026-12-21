@@ -88,6 +88,7 @@ class Planes:
         # Q5_K: the original 16-byte super-block headers (d, dmin, 6-bit scales/mins) of the column window, so the
         # restore decodes with the exact FP32 coefficients (the scale plane holds them rounded to FP16 for dmv13)
         self.first_step = None
+        self.windowed = False                                           # packed by pack_window
         self.head = torch.empty(0, dtype=torch.uint8, device=device)   # allocated by the first pack
 
     @property
@@ -120,8 +121,10 @@ class Planes:
                 return t
             per = t.numel() // self.tiles
             return t[tile0 * per:end * per]
+        if self.windowed:
+            raise ValueError("planes packed by windows take only pack_window")
         extension().pack_planes(raw, int(ggml_type), int(first_step), self.k // 32, part(self.codes),
-                                part(self.high), part(self.scale))
+                                part(self.high), part(self.scale), -1, -(-(self.k // 32) // 4))
         if self.fmt == Q5K:
             if self.first_step is None:
                 self.first_step = int(first_step)
@@ -133,11 +136,38 @@ class Planes:
             heads = raw[:, 176 * b0:176 * (b0 + nb)].reshape(rows, nb, 176)[:, :, :16]
             self.head.view(self.n, nb, 16)[32 * tile0:32 * tile0 + rows].copy_(heads)
 
+    def pack_window(self, raw: torch.Tensor, ggml_type: int, first_step: int, steps: int, step0: int,
+                    tile0: int = 0) -> None:
+        """Columns [32 step0, +32 steps) of rows [32 tile0, +raw rows) from original GGUF row bytes ``raw`` (CUDA
+        uint8 [rows, bytes]), columns [32 first_step, +32 steps): a K made of column windows of the original
+        (``dense_rows`` only; these planes keep no Q5_K headers, so no ``restore``). Slots no window covers stay
+        zero."""
+        if FORMAT.get(ggml_type) != self.fmt:
+            raise ValueError("GGUF type does not match the planes")
+        rows = raw.shape[0]
+        end = tile0 + -(-rows // 32)
+        if ((rows % 32 and 32 * tile0 + rows != self.n) or end > self.tiles
+                or not 0 <= step0 < step0 + steps <= self.k // 32):
+            raise ValueError("a planes window takes whole 32-row tiles of the projection within its K")
+        if not self.windowed:
+            if self.first_step is not None:
+                raise ValueError("planes packed whole take no windows")
+            for plane in (self.codes, self.high, self.scale):
+                plane.zero_()
+            self.windowed = True
+        def part(t):
+            if t.numel() == 0:
+                return t
+            per = t.numel() // self.tiles
+            return t[tile0 * per:end * per]
+        extension().pack_planes(raw, int(ggml_type), int(first_step), int(steps), part(self.codes),
+                                part(self.high), part(self.scale), int(step0), -(-(self.k // 32) // 4))
+
     def restore(self, out: torch.Tensor, tile0: int = 0) -> torch.Tensor:
         """FP16 rows [32 tile0, +out rows) into ``out`` [count, k]: the ggml FP16 decode (Q8_0: also what
         dense_rows multiplies; Q5_K: dense_rows multiplies FP16-rounded sub-block coefficients)."""
-        if self.fmt == Q5K and self.first_step is None:
-            raise ValueError("restore of unpacked Q5_K planes")
+        if self.windowed or (self.fmt == Q5K and self.first_step is None):
+            raise ValueError("restore of unpacked Q5_K planes or of planes packed by windows")
         extension().restore_planes(self.codes, self.high, self.scale, self.head, self.fmt, self.n, self.k,
                                    int(self.first_step or 0), int(tile0), out)
         return out
@@ -177,7 +207,7 @@ class Group:
     """1..4 same-input projections; ``group(x)`` -> list of FP16 [rows, n_i] outputs, one dmv13 launch (in the
     dense_rows band, caller-owned ``outs`` may instead be FP32: the FP16-rounded values widened, module docstring)."""
 
-    def __init__(self, members, scratch: Scratch):
+    def __init__(self, members, scratch: Scratch, *, split: int | None = None):
         members = list(members)
         if not 1 <= len(members) <= 4 or len({m.k for m in members}) != 1:
             raise ValueError("a dmv13 group has 1..4 projections of one input width")
@@ -195,7 +225,12 @@ class Group:
         # quarter of the SMs idle and K has >= 32 K-groups (qa_kv: 56 tiles, K 5120); nearer one CTA per SM or
         # at smaller K, 8 warps lost at some row counts. ``split`` and ``warps`` fix every output's FP32
         # summation order, so both are per Group: a row's value is independent of the row count.
-        split = max(1, min(8, round(TARGET_CTAS / tiles), groups // 4))
+        # ``split`` (an override) keeps another Group's summation order: Group(..., split=other.split) over members
+        # whose tiles hold other's rows gives those rows other's bits (with other's warps: same K-groups, warps).
+        if split is None:
+            split = max(1, min(8, round(TARGET_CTAS / tiles), groups // 4))
+        elif split not in (1, 2, 3, 4, 6, 8) or split > max(1, groups // 4):
+            raise ValueError(f"dmv13 split {split} is not admitted for {groups} K-groups")
         self.split = max(c for c in (1, 2, 3, 4, 6, 8) if c <= split)
         self.warps = 8 if self.split > 1 or (4 * tiles < 3 * TARGET_CTAS and groups >= 32) else 4
         # Tiles per CTA (tp) by 8-row tiles per pass (mt): two weight tiles share one CTA's activation loads. The
@@ -218,8 +253,9 @@ class Group:
     def nbytes(self) -> int:
         return sum(m.nbytes for m in self.members)
 
-    def _rows(self, x, outs):
+    def _rows(self, x, outs, range_=None, krange=False):
         rows = x.shape[0]
+        at = 0 if range_ is None else range_.data_ptr()
         native = extension()
         step = 32 if self.warps == 4 else 16     # 8 warps x 4 tiles exceeds the 96 KiB of shared memory
         for start in range(0, rows, step):
@@ -228,7 +264,7 @@ class Group:
             mt = 1 if count <= 8 else 2 if count <= 16 else 4
             native.dense_rows(part, self._codes, self._high, self._scale, [o[start:start + step] for o in outs],
                               self._fmts, self.widths, self.k, self.split, self.warps, self.scratch.ws,
-                              self.scratch.cnt, self.tp[mt], mt)
+                              self.scratch.cnt, self.tp[mt], mt, at, krange)
 
     def _gemm(self, x, member, out=None):
         """x @ member^T through the restore chunk, in bounded row chunks of the weights: FP16 from torch.matmul, or
@@ -268,13 +304,19 @@ class Group:
             self._gemm(x, member, out)
         return outs
 
-    def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
+    def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND, range_=None, krange: bool = False):
+        """``range_``: device int32 [lo, hi) (dense_rows band only, read when the launch runs): with ``krange`` only
+        input columns lo..hi-1 contribute (the caller guarantees the others are zero in ``x``: the same values),
+        otherwise only output rows [lo, hi) of every member are computed, the others +0; lo, hi multiples of 32."""
         x = self._input(x)
         rows = x.shape[0]
+        if range_ is not None and (range_.dtype != torch.int32 or range_.numel() != 2 or range_.device != x.device
+                                   or not range_.is_contiguous() or not 1 <= rows <= max_rows):
+            raise ValueError("a dmv13 column range is a contiguous device int32 [2] of a dense_rows band call")
         if 1 <= rows <= max_rows:
             if outs is None:
                 outs = [torch.empty(rows, n, dtype=torch.float16, device=x.device) for n in self.widths]
-            self._rows(x, outs)
+            self._rows(x, outs, range_, krange)
             return outs
         if outs is not None:
             raise ValueError("caller-owned outputs are admitted for the dense_rows band only")

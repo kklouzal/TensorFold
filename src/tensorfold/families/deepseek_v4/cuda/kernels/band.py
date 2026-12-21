@@ -41,7 +41,7 @@ HC_ROWS = 32
 
 @jit
 def _route_local(logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
-                 E: tl.constexpr, K: tl.constexpr, SCALE: tl.constexpr, BLOCK: tl.constexpr,
+                 chosen_out, E: tl.constexpr, K: tl.constexpr, SCALE: tl.constexpr, BLOCK: tl.constexpr,
                  PHASE_STRIDE: tl.constexpr, SCRATCH_SLOT: tl.constexpr):
     t = tl.program_id(0)
     e = tl.arange(0, BLOCK)
@@ -78,6 +78,8 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
                 valid_routes &= (slot >= 0) & (slot < SCRATCH_SLOT)
             counts = expert_counts + (sample - 1) * PHASE_STRIDE
             tl.atomic_add(counts + chosen, tl.full((8,), 1, tl.int64), mask=valid_routes, sem="relaxed")
+    if chosen_out is not None:
+        tl.store(chosen_out + t * K + k, chosen, k < K)
     # The placement is applied only after global routing and tie-breaking.
     if expert_to_local is None:
         shifted = chosen - first
@@ -90,25 +92,73 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
 
 
 def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=None, expert_counts=None,
-                expert_sample=None, req_slot=None, scratch_slot=0):
+                expert_sample=None, req_slot=None, scratch_slot=0, chosen=None):
     """Select global experts, then emit this group's local IDs and FP32 route weights.
 
     The engine may supply its layer's [phase, expert] counts view and a device sample scalar.
     Captured rows use request slots to exclude padding; all eager token rows are live.
+    ``chosen``: contiguous int32 [tokens, top_k] that also receives every row's global expert IDs.
     """
     tokens, experts = logits.shape
     if logits.dtype != torch.float32 or bias.dtype != torch.float32 or top_k > 8 or not logits.is_contiguous():
         raise ValueError("V4.1 fused routing requires contiguous FP32 logits/bias, top_k<=8")
+    if chosen is not None and (chosen.shape != (tokens, top_k) or chosen.dtype != torch.int32
+                               or not chosen.is_contiguous() or chosen.device != logits.device):
+        raise ValueError("route_local writes chosen experts into a contiguous int32 [tokens, top_k] on its device")
     local = torch.empty(tokens, top_k, dtype=torch.int32, device=logits.device)
     weights = torch.empty(tokens, top_k, dtype=torch.float32, device=logits.device)
     if tokens:
         _route_local[(tokens,)](
             logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
-            E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
+            chosen, E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
             PHASE_STRIDE=0 if expert_counts is None else expert_counts.stride(0), SCRATCH_SLOT=scratch_slot,
             num_warps=4,
         )
     return local, weights
+
+
+@jit
+def _pair_range(chosen, n, expert_to_local, first, count, out, E: tl.constexpr, BLOCK_E: tl.constexpr,
+                BLOCK_N: tl.constexpr, LOWER: tl.constexpr, WIDTH: tl.constexpr, PER_EXPERT: tl.constexpr):
+    at = tl.arange(0, BLOCK_N)
+    ids = tl.load(chosen + at, at < n, BLOCK_E - 1)   # padding counts in bin BLOCK_E - 1 >= E (not an expert)
+    present = tl.histogram(ids, BLOCK_E) > 0
+    e = tl.arange(0, BLOCK_E)
+    present = present & (e < E)
+    if expert_to_local is None:
+        mine = (e >= first) & (e < first + count)
+    else:
+        mine = tl.load(expert_to_local + e, e < E, -1) >= 0
+    own = tl.sum((present & mine).to(tl.int32), 0)
+    other = tl.sum((present & (mine == 0)).to(tl.int32), 0)
+    lower, upper = (own, other) if LOWER else (other, own)
+    split = tl.minimum(tl.maximum(WIDTH // 2 + PER_EXPERT // 2 * (upper - lower), 0), WIDTH)
+    tl.store(out, 0 if LOWER else split)
+    tl.store(out + 1, split if LOWER else WIDTH)
+
+
+# Shared-expert pair window columns per distinct routed expert of an EP group in one decode round: the shared work
+# (gate/up/down, 288 columns per rank) moved to the lighter group per expert of load difference is half of this.
+# One V100 node profile of production decode (2026-12-20, C1 drafted, 6 rows; runs/kt-p1214-d1): routed experts
+# ~9.6 us per distinct expert slice, the shared expert ~21.6 us per 288 columns: 9.6 / 21.6 x 288 = 128.
+PAIR_COLUMNS_PER_EXPERT = 128
+
+
+def pair_range(chosen, width, lower, first, count, expert_to_local=None, experts=None, *, per_expert=None):
+    """This rank's columns [lo, hi) (device int32 [2]) of the shared-expert pair window of ``width`` columns, the
+    lower rank's slice first: the pair splits it at width / 2 + per_expert / 2 x (upper group's distinct experts -
+    lower group's) of ``chosen`` (int32 global routes, every row), clamped to [0, width]; the lower rank takes [0,
+    split). Both ranks compute the same split from the same routes (``first``/``count`` or ``expert_to_local``:
+    this rank's group, as route_local)."""
+    per_expert = PAIR_COLUMNS_PER_EXPERT if per_expert is None else per_expert
+    if per_expert % 64 or width % 64:
+        raise ValueError("the pair window splits in 32-column tiles")
+    out = torch.empty(2, dtype=torch.int32, device=chosen.device)
+    n = chosen.numel()
+    _pair_range[(1,)](chosen, n, expert_to_local, first, count, out, E=experts,
+                      BLOCK_E=triton.next_power_of_2(experts + 1), BLOCK_N=triton.next_power_of_2(max(n, 16)),
+                      LOWER=bool(lower), WIDTH=width, PER_EXPERT=per_expert, num_warps=4)
+    return out
 
 
 @jit

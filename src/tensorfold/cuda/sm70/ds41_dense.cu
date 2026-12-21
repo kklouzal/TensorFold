@@ -73,25 +73,27 @@ __device__ __forceinline__ void k_scale_min(const uint8_t* q, int j, int& sc, in
 
 // One thread per (tile, step, lane): codes of 32 weights of one row, plus the
 // step's scale (and Q5_K min/high) words. Padded rows/steps are zero.
+// step0 < 0: the planes' every step slot (S source steps from slot 0, padded slots zero); step0 >= 0: only slots
+// [step0, step0 + S) (a column window of a planes K made of several windows; the other slots stay as they are).
 __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes, int rows,
-                            int gtype, int first_step, int S, int G, int tiles,
+                            int gtype, int first_step, int S, int G, int tiles, int step0,
                             uint32_t* __restrict__ codes, uint32_t* __restrict__ high,
                             uint32_t* __restrict__ scale, uint16_t* __restrict__ scale16) {
-  const int Sp = 4 * G;
-  const long long total = static_cast<long long>(tiles) * Sp * 32;
+  const int Sp = 4 * G, Si = step0 < 0 ? Sp : S, base = step0 < 0 ? 0 : step0;
+  const long long total = static_cast<long long>(tiles) * Si * 32;
   for (long long id = blockIdx.x * static_cast<long long>(blockDim.x) + threadIdx.x; id < total;
        id += static_cast<long long>(gridDim.x) * blockDim.x) {
     const int lane = static_cast<int>(id % 32);
-    const int sidx = static_cast<int>((id / 32) % Sp);
-    const int t = static_cast<int>(id / (32LL * Sp));
+    const int src = static_cast<int>((id / 32) % Si), sidx = base + src;
+    const int t = static_cast<int>(id / (32LL * Si));
     const int row = t * 32 + rowmap(lane);
-    const bool live = row < rows && sidx < S;
+    const bool live = row < rows && src < S;
     uint8_t q[32];
     unsigned short s16 = 0, m16 = 0;
 #pragma unroll
     for (int i = 0; i < 32; ++i) q[i] = 0;
     if (live) {
-      const int gs = first_step + sidx;
+      const int gs = first_step + src;
       const uint8_t* r = raw + static_cast<long long>(row) * row_bytes;
       if (gtype == T_Q8_0) {
         const uint8_t* b = r + static_cast<long long>(gs) * 34;
@@ -369,7 +371,7 @@ __device__ __forceinline__ void write_tile(const Seg& sg, int mt, int t, int v, 
 template <int KW, int TN, int FA, int FB, int MT>
 __global__ void __launch_bounds__(32 * KW * TN)
     dense_rows(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int split,
-               float* ws, int* cnt, bool fp32_out) {
+               float* ws, int* cnt, bool fp32_out, const int* __restrict__ range, bool krange) {
   constexpr int W = KW * TN;
   extern __shared__ uint4 smem[];
   __shared__ int last;
@@ -382,9 +384,21 @@ __global__ void __launch_bounds__(32 * KW * TN)
   const int tin = warp % TN, kslot = warp / TN;
   const Seg& sg = segs.s[si];
   const int t = (tg - sg.tile0) * TN + tin;
-  const bool on = t * 32 < sg.n;
+  bool on = t * 32 < sg.n;
   const int gps = (G + split - 1) / split;
-  const int g0 = min(G, sp * gps), g1 = min(G, g0 + gps);
+  int g0 = min(G, sp * gps), g1 = min(G, g0 + gps);
+  // range [lo, hi): krange, the K-groups holding input columns lo..hi-1 (the caller zeroed the input columns
+  // outside it, so the skipped groups' products are exact zeros: the same sums); otherwise the 32-row output tiles
+  // [lo / 32, hi / 32) of every segment, the other tiles zero (their weights are not read).
+  if (range != nullptr) {
+    const int lo = __ldg(range), hi = __ldg(range + 1);
+    if (krange) {
+      g0 = max(g0, lo / 128);
+      g1 = min(g1, (hi + 127) / 128);
+    } else {
+      on = on && t * 32 >= lo && t * 32 < hi;
+    }
+  }
   uint4* xs = smem;
   half2* lut = reinterpret_cast<half2*>(smem + MT * KW * 256);
   float acc[MT][8] = {};
@@ -437,7 +451,8 @@ __global__ void __launch_bounds__(32 * KW * TN)
 
 template <int KW, int TN, int FA, int FB, int MT>
 cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
-                          float* ws, int* cnt, bool fp32_out, int tiles, cudaStream_t st, Rows& outcome) {
+                          float* ws, int* cnt, bool fp32_out, const int* range, bool krange, int tiles, cudaStream_t st,
+                          Rows& outcome) {
   constexpr int W = KW * TN;
   constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * 256 * 16 + TAB_VECS * 16;
   constexpr size_t red_bytes = static_cast<size_t>(MT) * W * 256 * 4;
@@ -451,7 +466,8 @@ cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K
   }
   outcome = Rows::kLaunched;
   dense_rows<KW, TN, FA, FB, MT><<<dim3(tiles, split), 32 * W, smem, st>>>(segs, x, ldx, M, K, S,
-                                                                           G, split, ws, cnt, fp32_out);
+                                                                           G, split, ws, cnt, fp32_out, range,
+                                                                           krange);
   return cudaGetLastError();
 }
 
@@ -462,16 +478,16 @@ static_assert(T_Q8_0 == kTypeQ8_0 && T_Q5_K == kTypeQ5_K && Q5K == kQ5K && Q8 ==
 namespace ds41_dense {
 
 cudaError_t launch_pack(const uint8_t* raw, int64_t row_bytes, int64_t rows, int64_t gtype, int64_t first_step,
-                        int64_t S, int64_t G, int64_t tiles, void* codes, void* high, void* scale,
+                        int64_t S, int64_t G, int64_t tiles, int64_t step0, void* codes, void* high, void* scale,
                         cudaStream_t stream) {
   const int64_t fmt = gtype == T_Q8_0 ? Q8 : Q5K;
-  const long long total = tiles * G * 4 * 32;
+  const long long total = tiles * (step0 < 0 ? G * 4 : S) * 32;
   const int threads = 256;
   const int blocks = static_cast<int>(std::min<long long>((total + threads - 1) / threads, 65535));
   pack_kernel<<<blocks, threads, 0, stream>>>(
       raw, row_bytes, static_cast<int>(rows), static_cast<int>(gtype),
       static_cast<int>(first_step), static_cast<int>(S), static_cast<int>(G),
-      static_cast<int>(tiles), reinterpret_cast<uint32_t*>(codes),
+      static_cast<int>(tiles), static_cast<int>(step0), reinterpret_cast<uint32_t*>(codes),
       fmt == Q5K ? reinterpret_cast<uint32_t*>(high) : nullptr,
       fmt == Q5K ? reinterpret_cast<uint32_t*>(scale) : nullptr,
       fmt == Q8 ? reinterpret_cast<uint16_t*>(scale) : nullptr);
@@ -504,7 +520,7 @@ cudaError_t launch_restore(const void* codes, const void* high, const void* scal
 
 cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
-                        int* cnt, bool fp32_out, cudaStream_t stream, Rows& outcome) {
+                        int* cnt, bool fp32_out, const int* range, bool krange, cudaStream_t stream, Rows& outcome) {
   Segs segs{};
   segs.nseg = nseg;
   for (int i = 0; i < nseg; ++i) {
@@ -522,7 +538,8 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
   const int tiles = main_tiles;
 #define CFG(A, B, X, Y, T)                                                                        \
   if (warps == A && tp == B && fa == X && fb == Y && mt == T)                                     \
-    return rows_instance<A, B, X, Y, T>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, stream, outcome);
+    return rows_instance<A, B, X, Y, T>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, range, krange, tiles,  \
+                                        stream, outcome);
 #define FMTS(A, B, T)     \
   CFG(A, B, Q5K, Q5K, T); \
   CFG(A, B, Q8, Q8, T);   \

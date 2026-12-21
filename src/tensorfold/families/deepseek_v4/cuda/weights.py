@@ -478,6 +478,40 @@ class Loader:
         n = t.shape[-1] // parts
         return self.planes(name, cols=(self.t * n, n))
 
+    def pair_column_planes(self, name, partner, parts=TP):
+        """Planes of the ColumnParallel rows of this rank's and ``partner``'s slices, the lower rank's first: the
+        shared-expert pair window (``Target.moe``), alike on both ranks."""
+        from tensorfold.cuda.sm70 import ds41_dense as dense
+        t = self.s.tensors[name]
+        n = t.rows // parts
+        if n % 32 or t.ggml_type not in dense.FORMAT:
+            raise ValueError(f"{name}: a pair window takes Q8_0 / Q5_K slices of whole 32-row tiles")
+        out = dense.Planes(dense.FORMAT[t.ggml_type], 2 * n, t.shape[-1], self.device)
+        step = max(32, self.CHUNK_BYTES // t.row_bytes // 32 * 32)
+        for j, slice_ in enumerate(sorted((self.t, partner))):
+            for at in range(0, n, step):
+                count = min(step, n - at)
+                out.pack(self._rows(t, slice_ * n + at, count), t.ggml_type, 0, tile0=(j * n + at) // 32)
+        return out
+
+    def pair_row_planes(self, name, partner, parts=TP):
+        """Planes of the RowParallel columns of this rank's and ``partner``'s slices, the lower rank's first, as one
+        K (column windows; dense_rows only): the shared-expert pair window's down projection."""
+        from tensorfold.cuda.sm70 import ds41_dense as dense
+        t = self.s.tensors[name]
+        width = t.shape[-1] // parts
+        if width % 32 or t.ggml_type not in dense.FORMAT:
+            raise ValueError(f"{name}: a pair window takes Q8_0 / Q5_K slices of whole 32-column steps")
+        out = dense.Planes(dense.FORMAT[t.ggml_type], t.rows, 2 * width, self.device)
+        step = max(32, self.CHUNK_BYTES // t.row_bytes // 32 * 32)
+        for at in range(0, t.rows, step):
+            count = min(step, t.rows - at)
+            raw = self._rows(t, at, count)
+            for j, slice_ in enumerate(sorted((self.t, partner))):
+                out.pack_window(raw, t.ggml_type, slice_ * width // 32, width // 32, j * width // 32,
+                                tile0=at // 32)
+        return out
+
     def fp32_coefficients(self, name):
         """FP32 projection coefficients (router gate, ratio-2 compressor) in BF16 when that is exact (the GGUF
         stores them as BF16, so FP32 values widen from it); otherwise FP32. fp32_projection widens BF16 to the
@@ -606,6 +640,11 @@ class Layer:
     engram_wkv: object = None      # [3200, 6144]
     qa_kv: object = None           # dmv13 group (wq_a, wkv): one launch for both same-input outputs
     sh_gu: object = None           # dmv13 group (sh_gate, sh_up)
+    # Shared-expert pair window (load(shared_pairs=True)): this rank's and its partner's (rank +- TP / 2, the other
+    # EP2 group) slices, the lower rank's first: dmv13 group (gate, up) [576, 5120] with sh_gu's split (its rows'
+    # bits) and the down planes [5120, 576]; Target.moe splits the window per round by the groups' routed loads.
+    sh_pair_gu: object = None
+    sh_pair_down: object = None
     engram_q: object = None        # fp32 [4, 5120]
     engram_k: object = None
     source: int = -1
@@ -645,7 +684,8 @@ class Weights:
 
 def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | None = None, *,
          expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False,
-         expert_placement: tuple[tuple[int, ...], ...] | None = None) -> Weights:
+         expert_placement: tuple[tuple[int, ...], ...] | None = None, shared_pairs: bool = False) -> Weights:
+    """``shared_pairs``: also load each layer's shared-expert pair window (Layer.sh_pair_gu / sh_pair_down; ETP4)."""
     from .staging import Staging
 
     if expert_placement is not None:
@@ -659,12 +699,14 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
     try:
         loader = Loader(shards, rank, device, staging, expert_tensor_parallel_size=expert_tensor_parallel_size,
                         compact_expert_down=compact_expert_down)
-        return _load(loader, shards, geometry, rank, device, layers, expert_placement)
+        if shared_pairs and loader.etp != ETP:
+            raise ValueError("shared-expert pair windows pair the two EP groups of ETP4")
+        return _load(loader, shards, geometry, rank, device, layers, expert_placement, shared_pairs)
     finally:
         staging.close()
 
 
-def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
+def _load(L, shards, geometry, rank, device, layers, expert_placement=None, shared_pairs=False):
     import torch
     from tensorfold.cuda.sm70 import ds41_dense as dense
     from tensorfold.cuda.sm70.ds41_gate import fp16_shift
@@ -737,6 +779,12 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
         sh_gate, sh_up = L.column_planes(p + "ffn_gate_shexp.weight"), L.column_planes(p + "ffn_up_shexp.weight")
         ly.sh_gate, ly.sh_up, ly.sh_gu = group(sh_gate), group(sh_up), group(sh_gate, sh_up)
         ly.sh_down = group(L.row_planes(p + "ffn_down_shexp.weight"))
+        if shared_pairs:
+            partner = (L.t + TP // 2) % TP
+            ly.sh_pair_gu = dense.Group([L.pair_column_planes(p + "ffn_gate_shexp.weight", partner),
+                                         L.pair_column_planes(p + "ffn_up_shexp.weight", partner)], scratch,
+                                        split=ly.sh_gu.split)
+            ly.sh_pair_down = group(L.pair_row_planes(p + "ffn_down_shexp.weight", partner))
         for branch in ("attn", "ffn"):
             for part in ("fn", "base", "scale"):
                 ly.hc[f"{branch}_{part}"] = L.floating(p + f"hc_{branch}_{part}.weight", f32)

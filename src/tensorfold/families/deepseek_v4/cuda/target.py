@@ -17,6 +17,7 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -60,6 +61,8 @@ SP_MIN = 1024
 # M3 115.9 -> 112.5, M4 135.2 -> 131.7, M8 217.0 -> 210.4, M16 357.0 -> 342.8, M24 501.7 -> 468.7,
 # M32 598.2 -> 573.6, M64 992.8 -> 955.9, M96 1519.9 -> 1487.2.
 SHARED_FORK_MIN = 3
+import os as _os  # EXPERIMENT (shared-expert pair window columns per expert; removed when selected)
+PAIR_PER_EXPERT = int(_os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SXS_PER_EXPERT", 128))
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -582,6 +585,7 @@ class Target:
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
+        from tensorfold.cuda.sm70 import ds41_dense
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
 
@@ -599,7 +603,13 @@ class Target:
         # experts only), so the Groups' shared Scratch still has one user at a time.
         fork = (shard is None and not fused_shared
                 and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
-        if fork:
+        # Shared-expert pair window (Layer.sh_pair_gu, ETP4): this rank and its partner in the other EP group hold
+        # both their slices and split the window by the round's routed loads (kernels.band.pair_range: the lighter
+        # group takes more of the shared columns), so the groups reach the cross-rank sum closer together. Needs the
+        # routes, so the shared branch forks after routing; dense_rows band rows only (the window has no restore).
+        pair = (ly.sh_pair_gu is not None and shard is None and image is None and not fused_shared
+                and x.shape[0] <= min(ds41_dense.ROWS_BAND, lattice_moe.MIN_TOKENS - 1))
+        if fork and not pair:
             main, side = torch.cuda.current_stream(), self.shared_stream
             side.wait_stream(main)
             with torch.cuda.stream(side):
@@ -608,20 +618,24 @@ class Target:
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
         if mask is None and shard is None:
+            chosen = (torch.empty(x.shape[0], g.top_k, dtype=torch.int32, device=x.device) if pair else None)
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
                 local, weights = route_local(
                     logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
                     expert_to_local=expert_to_local, expert_counts=self.expert_usage.counts[:, ly.index],
                     expert_sample=step.expert_sample, req_slot=step.req_slot if step.single_token_slots else None,
-                    scratch_slot=self.slots - 1,
+                    scratch_slot=self.slots - 1, chosen=chosen,
                 )
-            elif expert_to_local is None:
-                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local))
             else:
                 local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local), expert_to_local=expert_to_local)
+                                             len(self.local), expert_to_local=expert_to_local, chosen=chosen)
+            if pair:
+                if fork:
+                    main, side = torch.cuda.current_stream(), self.shared_stream
+                    side.wait_stream(main)
+                with torch.cuda.stream(side) if fork else contextlib.nullcontext():
+                    shared_out = self._pair_shared(ly, x, chosen, expert_to_local)
         else:
             if mask is None:
                 from .kernels.router import route_topk
@@ -678,6 +692,8 @@ class Target:
         if fork:
             main.wait_stream(side)
             return self.c.sum_half_pair(out, shared_out)
+        if pair:
+            return self.c.sum_half_pair(out, shared_out)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
             shared = self._linear(hidden, ly.sh_down)
@@ -688,6 +704,19 @@ class Target:
                 total = shard.padded_sum(out, shared)
             return self.c.scatter_sum(total, shard)
         return self.c.sum_half_pair(out, self._linear(hidden, ly.sh_down))
+
+    def _pair_shared(self, ly, x, chosen, expert_to_local):
+        """This rank's share of the shared expert over the pair window (``moe``): FP16 [rows, 5120]. Gate/up rows
+        outside this rank's columns are +0, so their SwiGLU is +0 and the down projection reads only its columns'
+        K-groups: the window's down over the zero-masked hidden, alike to computing every column."""
+        from tensorfold.cuda.sm70 import onecat_ds41 as native
+
+        from .kernels.band import pair_range
+        width = ly.sh_pair_down.k
+        columns = pair_range(chosen, width, self.w.rank < WORLD // 2, self.local.start, len(self.local),
+                             expert_to_local, self.g.experts, per_expert=PAIR_PER_EXPERT)
+        gate, up = ly.sh_pair_gu(x, range_=columns)
+        return ly.sh_pair_down(native.shared_swiglu(gate, up), range_=columns, krange=True)[0]
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):

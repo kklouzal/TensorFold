@@ -32,8 +32,9 @@ int64_t plane_bytes(int64_t fmt, int64_t tiles, int64_t G, int which) {
 }  // namespace
 
 // Original GGUF rows [rows, row_bytes] -> planes for column steps [first_step, first_step + S).
+// step0 < 0: planes of K = 32 S columns; step0 >= 0: the steps [step0, step0 + S) of planes with G K-groups.
 void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int64_t S,
-                      torch::Tensor codes, torch::Tensor high, torch::Tensor scale) {
+                      torch::Tensor codes, torch::Tensor high, torch::Tensor scale, int64_t step0, int64_t groups) {
   const c10::cuda::CUDAGuard guard(raw.device());
   TORCH_CHECK(gtype == kTypeQ8_0 || gtype == kTypeQ5_K, "ds41_dense: pack admits Q8_0 / Q5_K");
   TORCH_CHECK(raw.is_cuda() && raw.scalar_type() == torch::kUInt8 && raw.dim() == 2 &&
@@ -45,7 +46,8 @@ void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int6
   const int64_t need = gtype == kTypeQ8_0 ? (first_step + S) * 34 : (first_step + S + 7) / 8 * 176;
   TORCH_CHECK(need <= raw.size(1), "ds41_dense: column window beyond the row bytes");
   const int64_t fmt = gtype == kTypeQ8_0 ? Q8 : Q5K;
-  const int64_t tiles = (rows + 31) / 32, G = (S + 3) / 4;
+  TORCH_CHECK(step0 < 0 ? groups == (S + 3) / 4 : step0 + S <= 4 * groups, "ds41_dense: pack window beyond the planes");
+  const int64_t tiles = (rows + 31) / 32, G = groups;
   check_plane(codes, "codes");
   check_plane(scale, "scale");
   TORCH_CHECK(codes.numel() == plane_bytes(fmt, tiles, G, 0) &&
@@ -53,7 +55,7 @@ void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int6
                   high.numel() == plane_bytes(fmt, tiles, G, 1),
               "ds41_dense: plane sizes do not match the rows/window");
   if (fmt == Q5K) check_plane(high, "high");
-  C10_CUDA_CHECK(launch_pack(raw.data_ptr<uint8_t>(), row_bytes, rows, gtype, first_step, S, G, tiles,
+  C10_CUDA_CHECK(launch_pack(raw.data_ptr<uint8_t>(), row_bytes, rows, gtype, first_step, S, G, tiles, step0,
                              codes.data_ptr(), high.data_ptr(), scale.data_ptr(),
                              at::cuda::getCurrentCUDAStream()));
 }
@@ -87,12 +89,13 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
                                 at::cuda::getCurrentCUDAStream()));
 }
 
-// out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1, 2, 4).
+// out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1, 2, 4). range: 0, or the address of
+// a device int32 [lo, hi) column range (dense_rows: output tiles of every segment, or with krange input K-groups).
 void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                      std::vector<torch::Tensor> high, std::vector<torch::Tensor> scale,
                      std::vector<torch::Tensor> out, std::vector<int64_t> fmt,
                      std::vector<int64_t> n, int64_t K, int64_t split, int64_t warps,
-                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt) {
+                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt, int64_t range, bool krange) {
   const c10::cuda::CUDAGuard guard(x.device());
   TORCH_CHECK(mt == 1 || mt == 2 || mt == 4, "ds41_dense: tiles must be 1, 2 or 4");
   const int M = static_cast<int>(x.size(0));
@@ -147,7 +150,7 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   const cudaError_t error =
       launch_rows(segs, nseg, tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)), M,
                   int(K), S, G, int(split), warps, tp, fa, fb, mt, ws.data_ptr<float>(), cnt.data_ptr<int>(),
-                  out[0].scalar_type() == torch::kFloat32, st, outcome);
+                  out[0].scalar_type() == torch::kFloat32, reinterpret_cast<const int*>(range), krange, st, outcome);
   TORCH_CHECK(outcome != Rows::kUnsupported, "ds41_dense: unsupported warps/tp/formats/tiles ", warps, "/", tp, "/",
               fa, "/", fb, "/", mt);
   TORCH_CHECK(outcome != Rows::kAttribute, "ds41_dense: shared memory attribute: ", cudaGetErrorString(error));
