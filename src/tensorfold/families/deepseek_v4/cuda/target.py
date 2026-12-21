@@ -213,6 +213,8 @@ class Target:
                            else ds41_decode_moe.Workspace(device, intermediate=g.moe_inter // w.expert_tensor_parallel_size))
         # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
+        # The decode HC transitions' mixes (``layers``, mhc_fused.hc_transition's mix_stream).
+        self.mix_stream = torch.cuda.Stream(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
         # canonical-bank workspace is the caller's (allocated before the KV pool is sized).
         self.lattice = lattice
@@ -793,6 +795,12 @@ class Target:
         # gathers their projections, _prompt_rows); the expert inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
+        # V3 transitions (decode rows) compute their mixes on mix_stream, overlapping the next sublayer; every use
+        # of them waits for it (hc_transition at entry, before expand_hc, at the end). Ownership: the mixes kernel
+        # reads only its transition's partials and writes only its own outputs (record_stream'd to mix_stream).
+        # (Targets built without one, as tests' stubs, compute the mixes inline.)
+        mixes = getattr(self, "mix_stream", None)
+        join = (lambda: None) if mixes is None else (lambda: torch.cuda.current_stream().wait_stream(mixes))
         events = None
         if marks is not None:
             events = [torch.cuda.Event(enable_timing=True)]
@@ -813,7 +821,8 @@ class Target:
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
                 rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
-                                              ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
+                                              ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"],
+                                              mix_stream=mixes)
                 half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
@@ -827,18 +836,21 @@ class Target:
                 if following is not None and following.engram_wkv is None:
                     inputs, mix = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, following.attn_norm,
                                                 following.hc["attn_fn"], following.hc["attn_scale"],
-                                                following.hc["attn_base"])
+                                                following.hc["attn_base"], mix_stream=mixes)
                     state = (inputs, mix)
                 elif following is not None:
                     # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
                     y = y if y.dtype == torch.float16 else y.half()
+                    join()      # ffn_mix
                     hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
                     state = None
                 else:
-                    st["result"], _ = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, w.norm)
+                    st["result"], _ = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, w.norm,
+                                                    mix_stream=mixes)
             if events is not None:
                 events.append(torch.cuda.Event(enable_timing=True))
                 events[-1].record()
+        join()   # the state (a pause point) holds no mixes still being computed on mix_stream
         st.update(hidden=hidden, pre=pre, mix=state, half=half, next=max(st["next"], stop))
 
     def layers_with_draft_taps(self, st: dict, stop: int, tap_rows: torch.Tensor, out: torch.Tensor,

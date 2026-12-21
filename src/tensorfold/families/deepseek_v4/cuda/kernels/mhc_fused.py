@@ -211,10 +211,16 @@ def hc_transition(
     norm_eps=1e-20,
     hc_eps=1e-6,
     iters=20,
+    mix_stream=None,
 ):
     """In-place expand; returns (inputs_fp16, (pre, post, comb) or None). ``y`` [T, 5120]: the FP16 sublayer
     output, or FP32 values whose FP16 rounding it is (``Collectives.sum_half``); the kernels round it as they load
-    it, so both give the same bits."""
+    it, so both give the same bits. ``mix_stream`` (a CUDA stream): on the V3 path (1..HC_ROWS tokens) the mixes
+    are computed there, ordered after this call's inputs, and are valid on the current stream only after it waits
+    for mix_stream; this call first waits for mix_stream itself (its post / comb / collapse_pre may be an earlier
+    call's mixes)."""
+    if mix_stream is not None:
+        torch.cuda.current_stream(residual.device).wait_stream(mix_stream)
     tokens = residual.shape[0]
     if (
         residual.shape != (tokens, 4, H)
@@ -240,6 +246,7 @@ def hc_transition(
             norm_eps,
             hc_eps,
             iters,
+            mix_stream,
         )
     # Per-token kernels: process bounded windows so the FP32 collapse buffer
     # does not scale with the prefill chunk.
@@ -524,6 +531,14 @@ def _transition_finish3(
         _finish_chunk(residual, y, post_in, comb_in, csquares, cbuf, norm, out, t, slot, H, COLS, CHUNKS, NORM_EPS)
 
 
+@jit
+def _transition_mixes3(dots, squares, scale, base, pre, post, comb, H: tl.constexpr, CHUNKS: tl.constexpr,
+                       NORM_EPS: tl.constexpr, HC_EPS: tl.constexpr, ITERS: tl.constexpr):
+    # finish3's mixes program (slot 0) as a kernel of its own (hc_transition's mix_stream): the same code at the same
+    # warps, so the same bits.
+    _hc_mixes(dots, squares, scale, base, pre, post, comb, tl.program_id(0), H, CHUNKS, NORM_EPS, HC_EPS, ITERS)
+
+
 def _hc_transition3(
     residual,
     y,
@@ -537,6 +552,7 @@ def _hc_transition3(
     norm_eps,
     hc_eps,
     iters,
+    mix_stream=None,
 ):
     tokens = residual.shape[0]
     mix = fn is not None
@@ -576,7 +592,21 @@ def _hc_transition3(
         num_warps=4,
         enable_fp_fusion=False,
     )
-    _transition_finish3[(tokens, CHUNKS + mix)](
+    if mix and mix_stream is not None:
+        # The mixes (Sinkhorn: finish3's longest program) feed only the next transition: on mix_stream they overlap
+        # the next sublayer instead of holding finish3's end. The caller joins mix_stream before using them.
+        main = torch.cuda.current_stream(device)
+        mix_stream.wait_stream(main)
+        with torch.cuda.stream(mix_stream):
+            _transition_mixes3[(tokens,)](dots, sq, scale, base, pre, post_n, comb_n, H=H, CHUNKS=CHUNKS,
+                                          NORM_EPS=norm_eps, HC_EPS=hc_eps, ITERS=iters, num_warps=_FINISH_WARPS,
+                                          enable_fp_fusion=False)
+        for tensor in (dots, sq, pre, post_n, comb_n):   # allocated on main, used on mix_stream
+            tensor.record_stream(mix_stream)
+        own_mixes = False
+    else:
+        own_mixes = mix   # finish3's slot 0
+    _transition_finish3[(tokens, CHUNKS + own_mixes)](
         residual,
         y,
         post,
@@ -592,7 +622,7 @@ def _hc_transition3(
         pre,
         post_n,
         comb_n,
-        MIX=mix,
+        MIX=own_mixes,
         H=H,
         COLS=COLS,
         CHUNKS=CHUNKS,

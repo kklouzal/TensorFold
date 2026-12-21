@@ -145,7 +145,7 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
         log.append(("collapse", norm))
         return torch.tanh((hidden * pre[..., None]).sum(1) * norm)
 
-    def hc_transition(hidden, y, post, comb, pre, norm, fn=None, scale=None, base=None):
+    def hc_transition(hidden, y, post, comb, pre, norm, fn=None, scale=None, base=None, mix_stream=None):
         log.append(("transition", norm, fn))
         hidden.copy_(torch.tanh(hidden + y[:, None] * post[..., None] + comb[..., None]))   # in place, as the kernel
         inputs = torch.tanh((hidden * pre[..., None]).sum(1) * norm)

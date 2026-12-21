@@ -120,3 +120,49 @@ def test_fp32_y_is_rounded_as_loaded(tokens, mix):
     assert_same(lazy, run(mhc_fused, dict(v, y=y.half()), mix))
     assert_same(lazy, run(oracle, dict(v, y=y.half()), mix))
 
+
+
+@pytest.mark.parametrize("kind", ["random", "adverse"])
+@pytest.mark.parametrize("tokens", [1, 6, 16, 32, HC_ROWS + 1])
+def test_mix_stream_gives_the_same_bits_eager_and_in_a_graph(tokens, kind):
+    """hc_transition(mix_stream=...) computes the mixes on that stream (V3 band) and is valid after the caller joins
+    it: the oracle's bits, eagerly and from a captured graph replayed with new inputs, where a second transition
+    consumes the first's mixes (its entry join) as Target.layers chains them."""
+    side = torch.cuda.Stream()
+    v = inputs(tokens, kind, seed=97 + tokens + (kind == "adverse"))
+
+    def chained(a, stream):
+        out, mixes = mhc_fused.hc_transition(**a, mix_stream=stream)
+        pre, post, comb = mixes
+        nxt, _ = mhc_fused.hc_transition(a["residual"], out.float(), post, comb, pre, a["norm_weight"],
+                                         mix_stream=stream)
+        if stream is not None:
+            torch.cuda.current_stream().wait_stream(stream)
+        return [out, a["residual"], pre, post, comb, nxt]
+
+    def fresh():
+        return {k: (x.clone() if k == "residual" else x) for k, x in v.items()}
+
+    want = chained(fresh(), None)
+    got = chained(fresh(), side)
+    torch.cuda.synchronize()
+    assert_same(got, want)
+    a = fresh()
+    capture = torch.cuda.Stream()
+    capture.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(capture):
+        chained(fresh(), side)                     # warm the kernels outside the capture
+    torch.cuda.current_stream().wait_stream(capture)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=capture):
+        run_stream = chained(a, side)
+    for seed in (1, 2):
+        new = inputs(tokens, kind, seed=seed * 1000 + tokens)
+        for k in v:
+            if k not in ("norm_weight", "fn", "scale", "base"):
+                a[k].copy_(new[k])
+        reference = chained({**{k: new[k].clone() if k == "residual" else new[k] for k in new},
+                             **{k: v[k] for k in ("norm_weight", "fn", "scale", "base")}}, None)
+        graph.replay()
+        torch.cuda.synchronize()
+        assert_same(run_stream, reference)
