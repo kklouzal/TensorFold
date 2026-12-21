@@ -117,6 +117,103 @@ def test_route_local_counts_global_choices_across_graph_replays(placed):
         assert torch.equal(bits(got_weights), bits(baseline_weights))
 
 
+def _verify_counting_inputs():
+    """Two layouts of the same 12 rows: four verify lanes of three rows (slots 0, scratch, 3, -1; one row without a
+    request), and the decode graph's one row per request (slot per row). Returns the shared pieces and both layouts'
+    live rows."""
+    rng = torch.Generator(device=DEVICE).manual_seed(29)
+    logits = torch.randn(12, 384, generator=rng, device=DEVICE) * 3
+    bias = torch.zeros(384, device=DEVICE)
+    scratch = 9
+    lanes = [0, scratch, 3, -1]
+    req_slot = torch.tensor(lanes + [scratch] * 8, dtype=torch.int32, device=DEVICE)
+    token_req = torch.arange(4, dtype=torch.int32, device=DEVICE).repeat_interleave(3)
+    token_req[2] = -1                                   # no request: never counted, whatever req_slot[0] holds
+    verify_live = [r >= 0 and 0 <= lanes[r] < scratch for r in token_req.tolist()]
+    row_slot = torch.tensor([0, scratch, 3, -1, 7, 8, scratch, 2, 1, 4, 5, 6] + [scratch] * 8,
+                            dtype=torch.int32, device=DEVICE)
+    graph_live = [0 <= slot < scratch for slot in row_slot.tolist()[:12]]
+    return logits, bias, scratch, req_slot, token_req, verify_live, row_slot, graph_live
+
+
+@pytest.mark.parametrize("phase", [0, 1, 2])
+def test_route_local_counts_only_live_rows_of_verify_and_decode_layouts(phase):
+    """A drafted verify frame masks by req_slot[token_req[row]] (its padding lanes and request-less rows never count);
+    the decode graph's req_slot[row] and an unmasked eager step count as before; routes and weights never change."""
+    logits, bias, scratch, req_slot, token_req, verify_live, row_slot, graph_live = _verify_counting_inputs()
+    _, ids = router.route_topk(logits, bias, 6, 1.5)
+    global_ids = ids.cpu()
+    baseline = band.route_local(logits, bias, 6, 1.5, 96, 96)
+    counts = torch.zeros((2, 40, 384), dtype=torch.int64, device=DEVICE)
+    expected = counts.cpu().clone()  # a CPU tensor's .cpu() is itself
+    flag = torch.full((), phase, dtype=torch.int64, device=DEVICE)
+    layer = 5
+    for slots, rows, live in ((req_slot, token_req, verify_live), (row_slot, None, graph_live),
+                              (None, None, [True] * 12)):
+        got = band.route_local(logits, bias, 6, 1.5, 96, 96, expert_counts=counts[:, layer], expert_sample=flag,
+                               req_slot=slots, token_req=rows, scratch_slot=scratch)
+        if phase:
+            expected[phase - 1, layer] += torch.bincount(global_ids[torch.tensor(live)].flatten(), minlength=384)
+        assert torch.equal(counts.cpu(), expected)
+        assert torch.equal(got[0], baseline[0]) and torch.equal(bits(got[1]), bits(baseline[1]))
+    with pytest.raises(ValueError, match="token_req"):
+        band.route_local(logits, bias, 6, 1.5, 96, 96, expert_counts=counts[:, layer], expert_sample=flag,
+                         token_req=token_req, scratch_slot=scratch)
+
+
+@pytest.mark.skipif(INTERPRET, reason="CUDA graph replay required")
+def test_route_local_verify_mask_follows_replayed_slots_and_flag():
+    """The captured verify layout (as SpecShape's step: fixed token_req, slots and flag rewritten between replays)."""
+    logits, bias, scratch, req_slot, token_req, _, _, _ = _verify_counting_inputs()
+    _, ids = router.route_topk(logits, bias, 6, 1.5)
+    global_ids = ids.cpu()
+    counts = torch.zeros((2, 40, 384), dtype=torch.int64, device=DEVICE)
+    expected = counts.cpu().clone()  # a CPU tensor's .cpu() is itself
+    flag = torch.zeros((), dtype=torch.int64, device=DEVICE)
+    slots = torch.full_like(req_slot, scratch)
+
+    def launch():
+        return band.route_local(logits, bias, 6, 1.5, 96, 96, expert_counts=counts[:, 3], expert_sample=flag,
+                                req_slot=slots, token_req=token_req, scratch_slot=scratch)
+
+    baseline = launch()           # warm the specialization; scratch lanes only, flag off
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        got = launch()
+    rows = token_req.cpu().tolist()
+    for value, lanes in ((2, [0, scratch, 3, -1]), (0, [1, 2, 3, 4]), (2, [scratch, 6, scratch, 2]),
+                         (2, [scratch] * 4)):
+        flag.fill_(value)
+        slots[:4].copy_(torch.tensor(lanes, dtype=slots.dtype, device=DEVICE))
+        graph.replay()
+        if value:
+            live = torch.tensor([r >= 0 and 0 <= lanes[r] < scratch for r in rows])
+            expected[1, 3] += torch.bincount(global_ids[live].flatten(), minlength=384)
+        assert torch.equal(counts.cpu(), expected)
+        assert torch.equal(got[0], baseline[0]) and torch.equal(bits(got[1]), bits(baseline[1]))
+
+
+@pytest.mark.skipif(INTERPRET, reason="pinned snapshots and the copy stream need CUDA")
+def test_expert_usage_snapshots_are_deltas_and_never_reset_the_counters():
+    """A snapshot lands through the private copy stream as the growth since the previous one; counts added after
+    the request belong to the next snapshot; the serving counters only grow (no reset on the serving stream)."""
+    usage = ExpertUsage(DEVICE)
+    usage.counts[0, 1, 5] += 3
+    usage.counts[1, 39, 383] += 7
+    assert usage.request_snapshot() and not usage.request_snapshot()
+    usage.counts[0, 1, 5] += 2                       # after the request on the same stream: next snapshot
+    usage.synchronize_snapshot()
+    first = usage.poll_snapshot()
+    assert first[0, 1, 5] == 3 and first[1, 39, 383] == 7 and int(first.sum()) == 10
+    assert usage.poll_snapshot() is None              # nothing pending
+    assert usage.counts[0, 1, 5].item() == 5
+    assert usage.request_snapshot()
+    usage.synchronize_snapshot()
+    second = usage.poll_snapshot()
+    assert second[0, 1, 5] == 2 and int(second.sum()) == 2
+
+
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))

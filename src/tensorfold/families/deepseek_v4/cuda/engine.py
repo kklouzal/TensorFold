@@ -1413,6 +1413,12 @@ class DS41Engine:
             payload = array.array("i", ids)
             payload.extend(tail)
             self._check_draft_vector(op, a, b, c, d, payload)
+            observer = getattr(self, "expert_observer", None)
+            if observer is not None and op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_AHEAD):
+                # As ``step``: polling history can fail, so the decode sample is chosen before peers enter the frame.
+                # Only rank 0 counts routes; the flag travels in no frame: the verifier stages it in the frame's own
+                # upload (no extra copy or launch).
+                verifier.stage_expert_sample(observer.sample(1, may_copy=self.part is None))
             frame = _HEAD.pack(op, a, b, c, d) + payload.tobytes()
             try:
                 self.pipes.send(frame)

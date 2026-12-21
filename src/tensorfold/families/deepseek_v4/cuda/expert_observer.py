@@ -95,7 +95,7 @@ class ExpertObserver:
             self.copy_pending = False
         if not self.usage.request_snapshot():
             raise RuntimeError("expert usage snapshot already owns the placement boundary buffer")
-        torch.cuda.current_stream(self.usage.counts.device).synchronize()
+        self.usage.synchronize_snapshot()
         snapshot = self.usage.poll_snapshot()
         if snapshot is None:
             raise RuntimeError("expert usage could not finish the placement boundary snapshot")
@@ -126,7 +126,7 @@ class ExpertObserver:
             self.history.record(snapshot.tolist())
         if not self.usage.request_snapshot():
             raise RuntimeError("final expert usage snapshot buffer is already owned")
-        torch.cuda.current_stream(self.usage.counts.device).synchronize()
+        self.usage.synchronize_snapshot()
         snapshot = self.usage.poll_snapshot()
         if snapshot is None:
             raise RuntimeError("final expert usage snapshot did not finish after synchronization")

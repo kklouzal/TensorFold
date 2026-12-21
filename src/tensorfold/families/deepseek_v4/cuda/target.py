@@ -613,11 +613,16 @@ class Target:
         if mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
+                # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify
+                # frame (req_slot[row]); depth + 1 rows per lane in a drafted verify frame (req_slot[token_req[row]]).
+                # Eager steps have no padding rows and count every row.
+                drafted = step.spec is not None
                 local, weights = route_local(
                     logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
                     expert_to_local=expert_to_local, expert_counts=self.expert_usage.counts[:, ly.index],
-                    expert_sample=step.expert_sample, req_slot=step.req_slot if step.single_token_slots else None,
-                    scratch_slot=self.slots - 1,
+                    expert_sample=step.expert_sample,
+                    req_slot=step.req_slot if step.single_token_slots or drafted else None,
+                    token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1,
                 )
             elif expert_to_local is None:
                 local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
