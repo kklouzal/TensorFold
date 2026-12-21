@@ -150,7 +150,7 @@ def test_layers_with_draft_taps_write_each_layer_column(sharded):
     target = Target.__new__(Target)
     target.w = SimpleNamespace(layers=[SimpleNamespace(index=i, engram_wkv=None) for i in range(40)])
     target.g = SimpleNamespace(hidden=h)
-    target.device = torch.device(DEVICE)                 # units: two per layer, 80
+    target.device = torch.empty(0, device=DEVICE).device  # the indexed device (cuda:N); units: two per layer, 80
 
     def layers(st, stop, marks=None):     # each unit adds one to the residual: every tap column differs
         st["hidden"] += stop - st["next"]
