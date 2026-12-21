@@ -1,10 +1,11 @@
 """DeepSeek-V4.1 expert-major decode MoE (ds41_decode_moe, the friend's patch 240 EM3) on real checkpoint bytes.
 
 Contract checked: every output row equals the 6-row path's (onecat_ds41.v41_experts in pieces of 6) bit for
-bit, for every gate/up and down variant, every TP slice (left 0/64/128/192), M 1..130 (pieces of 64), with
-non-local routes passed as id 0 / probability 0 (Target.moe's form) and hot-expert routing; rows are batch
-invariant; a captured CUDA graph replays new routing exactly. The wider ETP2 and ETP1 banks have their own
-full-width FP32 oracle and an exact IQ2_XXS down reduction oracle at selected columns.
+bit, for every gate/up and down variant (down also on compact and padded ETP4 fragments), every TP slice
+(left 0/64/128/192), M 1..130 (pieces of 64), with non-local routes passed as id 0 / probability 0 (Target.moe's
+form) and hot-expert routing; rows are batch invariant; a captured CUDA graph replays new routing exactly. The
+wider ETP2 and ETP1 banks have their own full-width FP32 oracle and an exact IQ2_XXS down reduction oracle at
+selected columns.
 """
 
 import numpy as np
@@ -112,6 +113,8 @@ def test_every_variant_bit_exact(ops, kind):
     gate_up, down = variant_table(em)
     generator = torch.Generator().manual_seed(800 + kind)
     banks, _, left = carriers.rank(1)
+    gate, up, down_bank = banks
+    fragment_banks = [(padded, pack_down_fragments(down_bank, kind, left, padded)) for padded in (False, True)]
     for m in (1, 7, 32, 64):
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         ids, p = routing(m, generator, hot=m == 32)
@@ -122,6 +125,11 @@ def test_every_variant_bit_exact(ops, kind):
         for d in down:
             schedule = {f"g{kind}": [(1, 4)], f"d{kind}": [(1, d)]}
             assert bits_equal(ws.experts(x, ids, p, *banks, kind, kind, left, schedule=schedule), expected), (m, d)
+            for padded, fragment in fragment_banks:  # every down variant also reads ETP4 fragments
+                result = torch.full_like(x, float("nan"))
+                em.extension().experts_fragments(ws.buffer, result, x, ids, p, gate, up, fragment, kind, kind, left,
+                                                 4, d, padded)
+                assert bits_equal(result, expected), (m, d, padded)
 
 
 def test_dropped_routes_and_all_dropped(ops):
@@ -562,9 +570,9 @@ def test_down_fragments_reject_bad_component_inputs(ops):
         fragments(em, ws, result, x, ids, p, (gate, up, unaligned), 29, left, False)
     with pytest.raises(RuntimeError, match="left offset"):
         fragments(em, ws, result, x, ids, p, (gate, up, fragment), 29, 32, False)
-    with pytest.raises(RuntimeError, match="scheduled ordinary variant"):
+    with pytest.raises(RuntimeError, match="down variant"):
         em.extension().experts_fragments(
-            ws.buffer, result, x, ids, p, gate, up, fragment, 29, 29, left, em.pick("g", 29, 1), 0, False,
+            ws.buffer, result, x, ids, p, gate, up, fragment, 29, 29, left, em.pick("g", 29, 1), 36, False,
         )
     for width in (1152, 2304):
         wide = em.Workspace("cuda", intermediate=width)
