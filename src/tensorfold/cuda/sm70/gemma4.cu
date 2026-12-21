@@ -16,6 +16,7 @@
 #include <cuda_bf16.h>
 #include <mma.h>
 #include <cstdint>
+#include <cstdlib>
 #include <cmath>
 #include "rotorquant_q4.cuh"
 
@@ -72,7 +73,42 @@ __device__ __forceinline__ float sub_sum(float v) {
     return v;
 }
 
-template <int MAXM, int P, int L>
+// One group step of w4_dot: raw codes w / scale bytes sb of the P rows at group g, every activation row m.
+template <int MAXM, int P>
+__device__ __forceinline__ void w4_step(const float* __restrict__ x, int64_t ldx, int M, int g, const uint2 (&wv)[P],
+                                        const uint8_t (&sb)[P], float (&acc)[P][MAXM]) {
+    float f[P][16], sc[P];
+#pragma unroll
+    for (int p = 0; p < P; ++p) {
+        sc[p] = scale_e4m3(sb[p]);
+        decode8(wv[p].x, f[p]);
+        decode8(wv[p].y, f[p] + 8);
+    }
+#pragma unroll
+    for (int m = 0; m < MAXM; ++m) {
+        if (MAXM == 5 || m < M) {
+            const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + g * 16);
+            float4 a[4];
+#pragma unroll
+            for (int q = 0; q < 4; ++q) a[q] = __ldg(xp + q);
+#pragma unroll
+            for (int p = 0; p < P; ++p) {
+                float d = 0.f;
+#pragma unroll
+                for (int q = 0; q < 4; ++q) {
+                    d = fmaf(a[q].x, f[p][4 * q], d);
+                    d = fmaf(a[q].y, f[p][4 * q + 1], d);
+                    d = fmaf(a[q].z, f[p][4 * q + 2], d);
+                    d = fmaf(a[q].w, f[p][4 * q + 3], d);
+                }
+                acc[p][m] = fmaf(d, sc[p], acc[p][m]);
+            }
+        }
+    }
+}
+
+// U: groups whose loads issue together before their FMAs (each accumulator's FMA sequence is U's alone).
+template <int MAXM, int P, int L, int U = 1>
 __device__ __forceinline__ void w4_dot(const float* __restrict__ x, int64_t ldx, int M,
         const uint8_t* const (&codes)[P], const uint8_t* const (&scales)[P], int groups, int sl,
         float (&acc)[P][MAXM]) {
@@ -80,35 +116,30 @@ __device__ __forceinline__ void w4_dot(const float* __restrict__ x, int64_t ldx,
     for (int p = 0; p < P; ++p)
 #pragma unroll
         for (int m = 0; m < MAXM; ++m) acc[p][m] = 0.f;
-    for (int g = sl; g < groups; g += L) {
-        float f[P][16], sc[P];
+    int g = sl;
+    for (; g + L * (U - 1) < groups; g += L * U) {
+        uint2 wv[U][P];
+        uint8_t sb[U][P];
 #pragma unroll
-        for (int p = 0; p < P; ++p) {
-            const uint2 w = __ldg(reinterpret_cast<const uint2*>(codes[p]) + g);
-            sc[p] = scale_e4m3(__ldg(scales[p] + g));
-            decode8(w.x, f[p]);
-            decode8(w.y, f[p] + 8);
-        }
+        for (int u = 0; u < U; ++u)
 #pragma unroll
-        for (int m = 0; m < MAXM; ++m) {
-            if (MAXM == 5 || m < M) {
-                const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + g * 16);
-                float4 a[4];
-#pragma unroll
-                for (int q = 0; q < 4; ++q) a[q] = __ldg(xp + q);
-#pragma unroll
-                for (int p = 0; p < P; ++p) {
-                    float d = 0.f;
-#pragma unroll
-                    for (int q = 0; q < 4; ++q) {
-                        d = fmaf(a[q].x, f[p][4 * q], d);
-                        d = fmaf(a[q].y, f[p][4 * q + 1], d);
-                        d = fmaf(a[q].z, f[p][4 * q + 2], d);
-                        d = fmaf(a[q].w, f[p][4 * q + 3], d);
-                    }
-                    acc[p][m] = fmaf(d, sc[p], acc[p][m]);
-                }
+            for (int p = 0; p < P; ++p) {
+                wv[u][p] = __ldg(reinterpret_cast<const uint2*>(codes[p]) + g + L * u);
+                sb[u][p] = __ldg(scales[p] + g + L * u);
             }
+#pragma unroll
+        for (int u = 0; u < U; ++u) w4_step<MAXM, P>(x, ldx, M, g + L * u, wv[u], sb[u], acc);
+    }
+    if (U > 1) {
+        for (; g < groups; g += L) {
+            uint2 wv[P];
+            uint8_t sb[P];
+#pragma unroll
+            for (int p = 0; p < P; ++p) {
+                wv[p] = __ldg(reinterpret_cast<const uint2*>(codes[p]) + g);
+                sb[p] = __ldg(scales[p] + g);
+            }
+            w4_step<MAXM, P>(x, ldx, M, g, wv, sb, acc);
         }
     }
 }
@@ -116,7 +147,7 @@ __device__ __forceinline__ void w4_dot(const float* __restrict__ x, int64_t ldx,
 // out[m, n] = rowmul[n] * sum_g scale[n,g] * dot(x[m, 16g:16g+16], E2M1[n, 16g:16g+16]), m < M <= MAXM.
 // GEGLU: output n reads gate row n and up row n + N and writes gelu_tanh(gate) * up.
 // A subgroup owns R outputs (P = R or 2R physical rows).
-template <int MAXM, bool GEGLU, int R, int L>
+template <int MAXM, bool GEGLU, int R, int L, int U>
 __global__ void __launch_bounds__(256) w4_rows(const float* __restrict__ x, int64_t ldx, int M,
         const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales, const float* __restrict__ rowmul,
         int N, int K, float* __restrict__ out, int64_t ldo) {
@@ -138,7 +169,7 @@ __global__ void __launch_bounds__(256) w4_rows(const float* __restrict__ x, int6
         sr[p] = scales + (int64_t)n * groups;
     }
     float acc[P][MAXM];
-    w4_dot<MAXM, P, L>(x, ldx, M, cr, sr, groups, sl, acc);
+    w4_dot<MAXM, P, L, U>(x, ldx, M, cr, sr, groups, sl, acc);
 #pragma unroll
     for (int r = 0; r < R; ++r) {
         const int n = n0 + r;
@@ -160,7 +191,7 @@ __global__ void __launch_bounds__(256) w4_rows(const float* __restrict__ x, int6
 
 // Expert gate/up GEGLU over (row, slot) pairs: act[p, j] for local expert local[p] (>= 0), zeros skipped.
 // Weights are stacked per local expert: codes [E, 2W, K/2], scales [E, 2W, K/16], rowmul [E, 2W].
-template <int R>
+template <int R, int U>
 __global__ void __launch_bounds__(256) w4_expert_gateup(const float* __restrict__ x, int64_t ldx, int slots,
         const int* __restrict__ local, const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales,
         const float* __restrict__ rowmul, int W, int K, float* __restrict__ act) {
@@ -181,7 +212,7 @@ __global__ void __launch_bounds__(256) w4_expert_gateup(const float* __restrict_
         sr[p] = scales + row * groups;
     }
     float acc[2 * R][1];
-    w4_dot<1, 2 * R, 32>(x + (pair / slots) * ldx, ldx, 1, cr, sr, groups, lane, acc);
+    w4_dot<1, 2 * R, 32, U>(x + (pair / slots) * ldx, ldx, 1, cr, sr, groups, lane, acc);
 #pragma unroll
     for (int r = 0; r < R; ++r) {
         const int j = j0 + r;
@@ -218,6 +249,45 @@ __global__ void __launch_bounds__(256) w4_expert_down(const float* __restrict__ 
     if (sl == 0 && out_n < N) out[m * ldo + out_n] = total;
 }
 
+// Expert down, slot-prefetch form (same arithmetic as w4_expert_down): every slot's routing entry, then every
+// local slot's code/scale words, are loaded before the first slot's FMAs. S = slots (compile time).
+template <int S>
+__global__ void __launch_bounds__(256) w4_expert_down_pf(const float* __restrict__ act,
+        const int* __restrict__ local, const float* __restrict__ weight, const uint8_t* __restrict__ codes,
+        const uint8_t* __restrict__ scales, const float* __restrict__ rowmul, int N, int W,
+        float* __restrict__ out, int64_t ldo) {
+    const int m = blockIdx.y;
+    const int lane = threadIdx.x & 31, sl = lane & 15;
+    const int out_n = (blockIdx.x * WARPS + (threadIdx.x >> 5)) * 2 + (lane >> 4);
+    const int n = min(out_n, N - 1);
+    const int groups = W >> 4;
+    int e[S];
+#pragma unroll
+    for (int s = 0; s < S; ++s) e[s] = __ldg(local + m * S + s);
+    uint2 wv[S][1];
+    uint8_t sb[S][1];
+#pragma unroll
+    for (int s = 0; s < S; ++s) {
+        wv[s][0] = make_uint2(0u, 0u); sb[s][0] = 0;
+        if (e[s] >= 0 && sl < groups) {
+            const int64_t row = (int64_t)e[s] * N + n;
+            wv[s][0] = __ldg(reinterpret_cast<const uint2*>(codes + row * (W >> 1)) + sl);
+            sb[s][0] = __ldg(scales + row * groups + sl);
+        }
+    }
+    float total = 0.f;
+#pragma unroll
+    for (int s = 0; s < S; ++s) {
+        if (e[s] < 0) continue;
+        const int pair = m * S + s;
+        const int64_t row = (int64_t)e[s] * N + n;
+        float acc[1][1] = {{0.f}};
+        if (sl < groups) w4_step<1, 1>(act + (int64_t)pair * W, W, 1, sl, wv[s], sb[s], acc);
+        total = fmaf(__ldg(weight + pair), sub_sum<16>(acc[0][0]) * __ldg(rowmul + row), total);
+    }
+    if (sl == 0 && out_n < N) out[m * ldo + out_n] = total;
+}
+
 // Exact FP16 weights e2m1 * e4m3 (rowmul applied by the caller's GEMM epilogue): out[N, K] half.
 template <bool VECTOR_STORE>
 __global__ void w4_dequant(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales, int64_t N, int K,
@@ -249,8 +319,42 @@ __global__ void w4_dequant(const uint8_t* __restrict__ codes, const uint8_t* __r
 // ---------------------------------------------------------------------------------------------- BF16 GEMV
 // out[m, n] = dot(x[m], W[n]) (FP32), optional final-logit softcap.  K % 8 == 0. A warp owns R outputs and reuses
 // each activation load across them (R from the shape only: row-count invariant).
+// One step of bf16_rows: lane's 8 columns at chunk c of each of the R weight rows (raw words v), every row m.
 template <int MAXM, int R>
-__global__ void __launch_bounds__(256) bf16_rows(const float* __restrict__ x, int64_t ldx, int M,
+__device__ __forceinline__ void bf16_step(const float* __restrict__ x, int64_t ldx, int M, int c, const uint4 (&v)[R],
+                                          float (&acc)[R][MAXM]) {
+    float f[R][8];
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        const uint32_t words[4] = {v[r].x, v[r].y, v[r].z, v[r].w};
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            f[r][2 * q] = __uint_as_float(words[q] << 16);
+            f[r][2 * q + 1] = __uint_as_float(words[q] & 0xffff0000u);
+        }
+    }
+#pragma unroll
+    for (int m = 0; m < MAXM; ++m) {
+        if (MAXM == 5 || m < M) {
+            const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + c * 8);
+            const float4 a = __ldg(xp), b = __ldg(xp + 1);
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                float d = acc[r][m];
+                d = fmaf(a.x, f[r][0], d); d = fmaf(a.y, f[r][1], d); d = fmaf(a.z, f[r][2], d);
+                d = fmaf(a.w, f[r][3], d); d = fmaf(b.x, f[r][4], d); d = fmaf(b.y, f[r][5], d);
+                d = fmaf(b.z, f[r][6], d); d = fmaf(b.w, f[r][7], d);
+                acc[r][m] = d;
+            }
+        }
+    }
+}
+
+// out[m, n] = dot(x[m], W[n]) (FP32), optional final-logit softcap.  K % 8 == 0. A warp owns R outputs and reuses
+// each activation load across them (R from the shape only: row-count invariant). U: chunks whose weight loads issue
+// together before their FMAs (the FMA order is U's alone: bitwise the same for every U). W warps per block.
+template <int MAXM, int R, int U, int W>
+__global__ void __launch_bounds__(32 * W) bf16_rows(const float* __restrict__ x, int64_t ldx, int M,
         const __nv_bfloat16* __restrict__ w, int N, int K, float* __restrict__ out, int64_t ldo, float softcap) {
     // MAXM5 is an exact-five specialization, dispatched only for whole 5-row tiles.
     // Other templates retain their original runtime row bounds.
@@ -258,7 +362,7 @@ __global__ void __launch_bounds__(256) bf16_rows(const float* __restrict__ x, in
     x += m0 * ldx;
     out += m0 * ldo;
     M -= m0;
-    const int n0 = (blockIdx.x * WARPS + (threadIdx.x >> 5)) * R, lane = threadIdx.x & 31;
+    const int n0 = (blockIdx.x * W + (threadIdx.x >> 5)) * R, lane = threadIdx.x & 31;
     if (n0 >= N) return;
     const uint4* rows[R];
 #pragma unroll
@@ -268,33 +372,22 @@ __global__ void __launch_bounds__(256) bf16_rows(const float* __restrict__ x, in
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int m = 0; m < MAXM; ++m) acc[r][m] = 0.f;
-    for (int c = lane; c < (K >> 3); c += 32) {
-        float f[R][8];
+    const int KC = K >> 3;
+    int c = lane;
+    for (; c + 32 * (U - 1) < KC; c += 32 * U) {
+        uint4 v[U][R];
 #pragma unroll
-        for (int r = 0; r < R; ++r) {
-            const uint4 v = __ldg(rows[r] + c);
-            const uint32_t words[4] = {v.x, v.y, v.z, v.w};
+        for (int u = 0; u < U; ++u)
 #pragma unroll
-            for (int q = 0; q < 4; ++q) {
-                f[r][2 * q] = __uint_as_float(words[q] << 16);
-                f[r][2 * q + 1] = __uint_as_float(words[q] & 0xffff0000u);
-            }
-        }
+            for (int r = 0; r < R; ++r) v[u][r] = __ldg(rows[r] + c + 32 * u);
 #pragma unroll
-        for (int m = 0; m < MAXM; ++m) {
-            if (MAXM == 5 || m < M) {
-                const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + c * 8);
-                const float4 a = __ldg(xp), b = __ldg(xp + 1);
+        for (int u = 0; u < U; ++u) bf16_step<MAXM, R>(x, ldx, M, c + 32 * u, v[u], acc);
+    }
+    for (; c < KC; c += 32) {
+        uint4 v[R];
 #pragma unroll
-                for (int r = 0; r < R; ++r) {
-                    float d = acc[r][m];
-                    d = fmaf(a.x, f[r][0], d); d = fmaf(a.y, f[r][1], d); d = fmaf(a.z, f[r][2], d);
-                    d = fmaf(a.w, f[r][3], d); d = fmaf(b.x, f[r][4], d); d = fmaf(b.y, f[r][5], d);
-                    d = fmaf(b.z, f[r][6], d); d = fmaf(b.w, f[r][7], d);
-                    acc[r][m] = d;
-                }
-            }
-        }
+        for (int r = 0; r < R; ++r) v[r] = __ldg(rows[r] + c);
+        bf16_step<MAXM, R>(x, ldx, M, c, v, acc);
     }
 #pragma unroll
     for (int r = 0; r < R; ++r) {
@@ -314,8 +407,45 @@ __global__ void __launch_bounds__(256) bf16_rows(const float* __restrict__ x, in
 // 128-thread blocks: faster than 256 over the drafter shapes in sum (one shape, N704 M3, 0.4 us slower), bitwise equal.
 constexpr int I8_WARPS = 4;
 
+// One step of i8_rows: lane's 16 columns at chunk c of each of the R weight rows (raw words v), every row m.
 template <int MAXM, int R, bool EXACT_FIVE>
-__global__ void __launch_bounds__(32 * I8_WARPS) i8_rows(const float* __restrict__ x, int64_t ldx, int M,
+__device__ __forceinline__ void i8_step(const float* __restrict__ x, int64_t ldx, int M, int c, const uint4 (&v)[R],
+                                        float (&acc)[R][MAXM]) {
+    float f[R][16];
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        const uint32_t words[4] = {v[r].x, v[r].y, v[r].z, v[r].w};
+#pragma unroll
+        for (int q = 0; q < 16; ++q) {
+            // (float)(int8_t)byte without the quarter-rate integer conversion: the byte biased by 128 becomes
+            // the low mantissa byte of 2^23, and 2^23 + 128 is subtracted (exact: the same value)
+            const uint32_t biased = words[q >> 2] ^ 0x80808080u;
+            f[r][q] = __int_as_float(__byte_perm(biased, 0x4B000000u, 0x7540u | (q & 3))) - 8388736.0f;
+        }
+    }
+#pragma unroll
+    for (int m = 0; m < MAXM; ++m) {
+        if (EXACT_FIVE || m < M) {
+            const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + c * 16);
+            float4 a[4];
+#pragma unroll
+            for (int q = 0; q < 4; ++q) a[q] = __ldg(xp + q);
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                float d = acc[r][m];
+#pragma unroll
+                for (int q = 0; q < 4; ++q) {
+                    d = fmaf(a[q].x, f[r][4 * q], d); d = fmaf(a[q].y, f[r][4 * q + 1], d);
+                    d = fmaf(a[q].z, f[r][4 * q + 2], d); d = fmaf(a[q].w, f[r][4 * q + 3], d);
+                }
+                acc[r][m] = d;
+            }
+        }
+    }
+}
+
+template <int MAXM, int R, bool EXACT_FIVE, int U, int W>
+__global__ void __launch_bounds__(32 * W) i8_rows(const float* __restrict__ x, int64_t ldx, int M,
         const int8_t* __restrict__ w, const float* __restrict__ scale, int N, int K, float* __restrict__ out,
         int64_t ldo, float softcap) {
     static_assert(!EXACT_FIVE || MAXM == 5, "exact-five requires its five-row tile");
@@ -323,7 +453,7 @@ __global__ void __launch_bounds__(32 * I8_WARPS) i8_rows(const float* __restrict
     x += m0 * ldx;
     out += m0 * ldo;
     M -= m0;
-    const int n0 = (blockIdx.x * I8_WARPS + (threadIdx.x >> 5)) * R, lane = threadIdx.x & 31;
+    const int n0 = (blockIdx.x * W + (threadIdx.x >> 5)) * R, lane = threadIdx.x & 31;
     if (n0 >= N) return;
     const uint4* rows[R];
 #pragma unroll
@@ -333,39 +463,22 @@ __global__ void __launch_bounds__(32 * I8_WARPS) i8_rows(const float* __restrict
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int m = 0; m < MAXM; ++m) acc[r][m] = 0.f;
-    for (int c = lane; c < (K >> 4); c += 32) {
-        float f[R][16];
+    const int KC = K >> 4;
+    int c = lane;
+    for (; c + 32 * (U - 1) < KC; c += 32 * U) {
+        uint4 v[U][R];
 #pragma unroll
-        for (int r = 0; r < R; ++r) {
-            const uint4 v = __ldg(rows[r] + c);
-            const uint32_t words[4] = {v.x, v.y, v.z, v.w};
+        for (int u = 0; u < U; ++u)
 #pragma unroll
-            for (int q = 0; q < 16; ++q) {
-                // (float)(int8_t)byte without the quarter-rate integer conversion: the byte biased by 128 becomes
-                // the low mantissa byte of 2^23, and 2^23 + 128 is subtracted (exact: the same value)
-                const uint32_t biased = words[q >> 2] ^ 0x80808080u;
-                f[r][q] = __int_as_float(__byte_perm(biased, 0x4B000000u, 0x7540u | (q & 3))) - 8388736.0f;
-            }
-        }
+            for (int r = 0; r < R; ++r) v[u][r] = __ldg(rows[r] + c + 32 * u);
 #pragma unroll
-        for (int m = 0; m < MAXM; ++m) {
-            if (EXACT_FIVE || m < M) {
-                const float4* xp = reinterpret_cast<const float4*>(x + m * ldx + c * 16);
-                float4 a[4];
+        for (int u = 0; u < U; ++u) i8_step<MAXM, R, EXACT_FIVE>(x, ldx, M, c + 32 * u, v[u], acc);
+    }
+    for (; c < KC; c += 32) {
+        uint4 v[R];
 #pragma unroll
-                for (int q = 0; q < 4; ++q) a[q] = __ldg(xp + q);
-#pragma unroll
-                for (int r = 0; r < R; ++r) {
-                    float d = acc[r][m];
-#pragma unroll
-                    for (int q = 0; q < 4; ++q) {
-                        d = fmaf(a[q].x, f[r][4 * q], d); d = fmaf(a[q].y, f[r][4 * q + 1], d);
-                        d = fmaf(a[q].z, f[r][4 * q + 2], d); d = fmaf(a[q].w, f[r][4 * q + 3], d);
-                    }
-                    acc[r][m] = d;
-                }
-            }
-        }
+        for (int r = 0; r < R; ++r) v[r] = __ldg(rows[r] + c);
+        i8_step<MAXM, R, EXACT_FIVE>(x, ldx, M, c, v, acc);
     }
 #pragma unroll
     for (int r = 0; r < R; ++r) {
@@ -1324,6 +1437,9 @@ namespace {
 // the Gemma 4 26B rank shapes (single GPU, 1..40 rows, build-cache/g4p/rows kb sweep 2026-11-19): 8- and 16-row
 // tiles lose to 5/6-row tiles from 6 rows on (register pressure, fewer blocks); GEGLU gate/up prefers one row per
 // tile up to 16 rows (2x faster at 2..16 rows), the router two.
+// experiment switch (read once per process)
+int env_int(const char* name, int dflt) { const char* v = std::getenv(name); return v ? std::atoi(v) : dflt; }
+
 int w4_tile(int64_t M, bool geglu) {
     if (geglu) return M <= 16 ? 1 : 3;
     if (M <= 1) return 1;
@@ -1331,15 +1447,15 @@ int w4_tile(int64_t M, bool geglu) {
     return M % 5 == 0 ? 5 : 6;
 }
 
-template <bool GEGLU, int R, int L>
-void w4_rows_launch(const Tensor& x, int64_t M, const Tensor& codes, const Tensor& scales, const Tensor& rowmul,
+template <bool GEGLU, int R, int L, int U>
+void w4_rows_launch_u(const Tensor& x, int64_t M, const Tensor& codes, const Tensor& scales, const Tensor& rowmul,
                     int64_t N, int64_t K, Tensor& out, int64_t ldo) {
     if (M <= 0) return;                   // an empty call writes nothing (a zero-height grid is a launch error)
     const int64_t per_block = g4::WARPS * (32 / L) * R;
     const int T = w4_tile(M, GEGLU);
     const dim3 grid((N + per_block - 1) / per_block, (M + T - 1) / T);
     const int64_t ldx = x.stride(0);
-#define G4_ROWS(MM) g4::w4_rows<MM, GEGLU, R, L><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
+#define G4_ROWS(MM) g4::w4_rows<MM, GEGLU, R, L, U><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
         cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)N, (int)K, ptr<float>(out), ldo)
     switch (T) {
         case 1: G4_ROWS(1); break;
@@ -1349,6 +1465,17 @@ void w4_rows_launch(const Tensor& x, int64_t M, const Tensor& codes, const Tenso
         default: G4_ROWS(6); break;
     }
 #undef G4_ROWS
+}
+
+template <bool GEGLU, int R, int L>
+void w4_rows_launch(const Tensor& x, int64_t M, const Tensor& codes, const Tensor& scales, const Tensor& rowmul,
+                    int64_t N, int64_t K, Tensor& out, int64_t ldo) {
+    static const int U = env_int("G4_W4_U", 1);
+    if (L == 16 || U == 1) return w4_rows_launch_u<GEGLU, R, L, 1>(x, M, codes, scales, rowmul, N, K, out, ldo);
+    if (U == 2) return w4_rows_launch_u<GEGLU, R, L, 2>(x, M, codes, scales, rowmul, N, K, out, ldo);
+    if (U == 3) return w4_rows_launch_u<GEGLU, R, L, 3>(x, M, codes, scales, rowmul, N, K, out, ldo);
+    if (U == 6) return w4_rows_launch_u<GEGLU, R, L, 6>(x, M, codes, scales, rowmul, N, K, out, ldo);
+    TORCH_CHECK(false, "G4_W4_U not instantiated");
 }
 }  // namespace
 
@@ -1377,8 +1504,11 @@ void w4_expert_gateup_cuda(const Tensor& x, int64_t pairs, int64_t slots, const 
     // One output (gate + up row) per warp: twice the blocks of two, 1.07-1.7x faster at 1..40 rows (measured).
     constexpr int R = 1;
     const dim3 grid((W + g4::WARPS * R - 1) / (g4::WARPS * R), pairs);
-    g4::w4_expert_gateup<R><<<grid, 256, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)slots, cptr<int>(local),
-        cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)W, (int)K, ptr<float>(act));
+    static const int U = env_int("G4_EG_U", 1);
+#define G4_EG(UU) g4::w4_expert_gateup<R, UU><<<grid, 256, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)slots, \
+        cptr<int>(local), cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)W, (int)K, ptr<float>(act))
+    if (U == 2) G4_EG(2); else if (U == 3) G4_EG(3); else if (U == 6) G4_EG(6); else G4_EG(1);
+#undef G4_EG
 }
 
 void w4_expert_down_cuda(const Tensor& act, int64_t M, int64_t slots, const Tensor& local, const Tensor& weight,
@@ -1386,6 +1516,13 @@ void w4_expert_down_cuda(const Tensor& act, int64_t M, int64_t slots, const Tens
                          Tensor& out, int64_t ldo) {
     TORCH_CHECK(W / 16 <= 16, "expert down keeps at most 16 input groups per half-warp");
     const dim3 grid((N + g4::WARPS * 2 - 1) / (g4::WARPS * 2), M);
+    static const int V = env_int("G4_ED_V", 0);
+    if (V == 1 && slots == 8) {
+        g4::w4_expert_down_pf<8><<<grid, 256, 0, stream()>>>(cptr<float>(act), cptr<int>(local),
+            cptr<float>(weight), cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)N, (int)W,
+            ptr<float>(out), ldo);
+        return;
+    }
     g4::w4_expert_down<<<grid, 256, 0, stream()>>>(cptr<float>(act), (int)slots, cptr<int>(local),
         cptr<float>(weight), cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)N, (int)W,
         ptr<float>(out), ldo);
@@ -1442,14 +1579,13 @@ int bf16_tile(int64_t M) {
     return M <= 16 ? 4 : 16;
 }
 
-template <int R>
-void bf16_launch(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int64_t K, Tensor& out, int64_t ldo,
-                 double softcap) {
-    if (M <= 0) return;
+template <int R, int U, int W>
+void bf16_launch_uw(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int64_t K, Tensor& out, int64_t ldo,
+                    double softcap) {
     const int T = bf16_tile(M);
-    const dim3 grid((N + g4::WARPS * R - 1) / (g4::WARPS * R), (M + T - 1) / T);
+    const dim3 grid((N + W * R - 1) / (W * R), (M + T - 1) / T);
     const int64_t ldx = x.stride(0);
-#define G4_BF(MM) g4::bf16_rows<MM, R><<<grid, 256, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
+#define G4_BF(MM) g4::bf16_rows<MM, R, U, W><<<grid, 32 * W, 0, stream()>>>(cptr<float>(x), ldx, (int)M, \
         cptr<__nv_bfloat16>(w), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
     switch (T) {
         case 1: G4_BF(1); break;
@@ -1458,6 +1594,19 @@ void bf16_launch(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int64_t
         default: G4_BF(16); break;
     }
 #undef G4_BF
+}
+
+template <int R>
+void bf16_launch(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int64_t K, Tensor& out, int64_t ldo,
+                 double softcap) {
+    if (M <= 0) return;
+    static const int U = env_int("G4_BF_U", 1), W = env_int("G4_BF_W", 8);
+    if (R == 1 || (U == 1 && W == 8)) return bf16_launch_uw<R, 1, 8>(x, M, w, N, K, out, ldo, softcap);
+#define G4_UW(UU, WW) if (U == UU && W == WW) return bf16_launch_uw<R, UU, WW>(x, M, w, N, K, out, ldo, softcap);
+    G4_UW(2, 8) G4_UW(3, 8) G4_UW(4, 8) G4_UW(6, 8) G4_UW(11, 8)
+    G4_UW(1, 4) G4_UW(2, 4) G4_UW(3, 4) G4_UW(4, 4) G4_UW(6, 4) G4_UW(11, 4)
+#undef G4_UW
+    TORCH_CHECK(false, "G4_BF_U/G4_BF_W not instantiated");
 }
 
 // DFlash INT8 rows (private proposal copies, at most 16 rows): the vocabulary head takes 4-row tiles beyond five
@@ -1472,15 +1621,14 @@ int i8_tile(int64_t M, int64_t N, int64_t K, int R) {
     return M == 5 ? 5 : 6;
 }
 
-template <int R>
-void i8_launch(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
-               int64_t ldo, double softcap) {
-    if (M <= 0) return;
+template <int R, int U, int W>
+void i8_launch_uw(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
+                  int64_t ldo, double softcap) {
     const int T = i8_tile(M, N, K, R);
-    constexpr int BN = g4::I8_WARPS * R;
+    constexpr int BN = W * R;
     const dim3 grid((N + BN - 1) / BN, (M + T - 1) / T);
     const int64_t ldx = x.stride(0);
-#define G4_I8(MM, EXACT) g4::i8_rows<MM, R, EXACT><<<grid, 32 * g4::I8_WARPS, 0, stream()>>>(cptr<float>(x), ldx, \
+#define G4_I8(MM, EXACT) g4::i8_rows<MM, R, EXACT, U, W><<<grid, 32 * W, 0, stream()>>>(cptr<float>(x), ldx, \
         (int)M, cptr<int8_t>(w), cptr<float>(scale), (int)N, (int)K, ptr<float>(out), ldo, (float)softcap)
     switch (T) {
         case 1: G4_I8(1, false); break;
@@ -1495,6 +1643,20 @@ void i8_launch(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale,
         default: G4_I8(6, false); break;
     }
 #undef G4_I8
+}
+
+template <int R>
+void i8_launch(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
+               int64_t ldo, double softcap) {
+    if (M <= 0) return;
+    // experiment: U/W from env
+    static const int U = env_int("G4_I8_U", 1), W = env_int("G4_I8_W", g4::I8_WARPS);
+    if (U == 1 && W == g4::I8_WARPS)
+        return i8_launch_uw<R, 1, g4::I8_WARPS>(x, M, w, scale, N, K, out, ldo, softcap);
+#define G4_UW(UU, WW) if (U == UU && W == WW) return i8_launch_uw<R, UU, WW>(x, M, w, scale, N, K, out, ldo, softcap);
+    G4_UW(2, 4) G4_UW(3, 4) G4_UW(6, 4) G4_UW(1, 8) G4_UW(2, 8) G4_UW(3, 8) G4_UW(6, 8)
+#undef G4_UW
+    TORCH_CHECK(false, "G4_I8_U/G4_I8_W not instantiated");
 }
 }  // namespace
 
