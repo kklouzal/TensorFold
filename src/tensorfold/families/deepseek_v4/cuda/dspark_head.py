@@ -199,6 +199,11 @@ class DSparkHead:
         if taps.shape[0] == 0:
             return
         rows = self.context_kv(self.combine(taps), positions)
+        from .kernels.triton_utils import on_triton_device
+        if on_triton_device(self.ring) and slots.dtype == positions.dtype == torch.int64:
+            from .dspark_stage0_kernels import ring_insert
+            ring_insert(self.ring, [kv.contiguous() for kv in rows], slots, positions, padding)
+            return
         at = positions % RING
         if padding is not None:
             slot, scratch_rows = padding

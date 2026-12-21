@@ -726,9 +726,9 @@ class Target:
         valid = step.valid if step.image is None else step.valid & ~step.image
         if spec is not None:
             # Graph padding can occupy a whole multirow request at the scratch slot.
-            req = step.token_req
-            slot = step.req_slot.index_select(0, req.clamp(0, step.num_reqs - 1))
-            valid = valid & (req >= 0) & (req < step.num_reqs) & (slot >= 0) & (slot < self.slots - 1)
+            from .kernels.band import spec_valid
+
+            valid = spec_valid(valid, step.token_req, step.req_slot, step.num_reqs, self.slots - 1)
             step = replace(step, valid=valid)
         if step.single_token_slots and spec is None:
             hashes = self.hash_state(step.ids, step.positions, valid, step.token_req, step.qsl, step.req_slot,
@@ -896,11 +896,18 @@ class Target:
                     columns.copy_(gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)])
         self.layers(st, stop, marks)
 
-    def end(self, st: dict, logits_rows: torch.Tensor | None):
+    def end(self, st: dict, logits_rows: torch.Tensor | slice | None):
+        """This rank's vocabulary-shard logits of ``logits_rows`` (int64 indices, ``slice(None)``: every row in order,
+        None: no logits)."""
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
         if logits_rows is None:
             return None
         result = st["result"] if st["shard"] is None else self.c.gather_rows(st["result"], st["shard"])
-        rows = result.index_select(0, logits_rows)
+        if isinstance(logits_rows, slice):
+            if logits_rows != slice(None):
+                raise ValueError("DeepSeek-V4.1 logits rows are indices or every row (slice(None))")
+            rows = result
+        else:
+            rows = result.index_select(0, logits_rows)
         return self._linear(rows, self.w.head).float()

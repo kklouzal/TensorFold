@@ -172,6 +172,19 @@ def test_layers_with_draft_taps_write_each_layer_column(sharded):
         assert torch.equal(bits(out[:, column * h:(column + 1) * h]), bits(want))
 
 
+def test_spec_valid_is_the_mask_expression():
+    torch.manual_seed(5)
+    num_reqs, scratch, rows = 6, 7, 5
+    valid = torch.rand(num_reqs * rows + 3, device=DEVICE) > 0.2
+    req = torch.arange(num_reqs, dtype=torch.int32, device=DEVICE).repeat_interleave(rows)
+    req = torch.cat((req, torch.tensor([-1, num_reqs, 2], dtype=torch.int32, device=DEVICE)))
+    req_slot = torch.tensor([0, 7, 3, -1, 6, 8, 7, 7], dtype=torch.int32, device=DEVICE)
+    got = band.spec_valid(valid, req, req_slot, num_reqs, scratch)
+    slot = req_slot.index_select(0, req.clamp(0, num_reqs - 1))
+    want = valid & (req >= 0) & (req < num_reqs) & (slot >= 0) & (slot < scratch)
+    assert got.dtype == torch.bool and torch.equal(got, want)
+
+
 @pytest.mark.parametrize("tokens", (1025, 1031))
 def test_shard_padded_sum_is_padded_plus_shared(tokens):
     """Shard.padded_sum (prompt SP experts: routed + shared rows, FP32 padded send) is bitwise the former

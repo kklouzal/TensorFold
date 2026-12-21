@@ -14,6 +14,10 @@ same bits: the probabilities are the same FP32 expression, the mapping is intege
 ``add_halves``: FP32 ``a.float() + b.float()`` of two FP16 [rows, cols] tensors (the routed + shared expert sum
 before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add.
 
+``spec_valid``: a speculative step's live rows, ``valid & (0 <= req < num_reqs) & (0 <= req_slot[clamp(req)] <
+scratch)`` (graph padding may fill whole requests at the scratch slot): one launch for ten (clamp, index_select, four
+compares, four ands).
+
 ``draft_tap``: a DSpark draft tap, ``hidden.index_select(0, rows).mean(1).mul_(2 ** -6).half()`` of the FP32 HC
 residual [T, 4, H], written into a column slice of the caller's FP16 taps: one launch for five (index_select, mean,
 scale, converting copy, slice copy). The same bits: ATen's mean over the 4 strided copies is one thread per output,
@@ -43,7 +47,7 @@ us per call, tests/cuda/deepseek_v41/ds41_band_bench.py, gpuq/runs/dec-band2r):
 import torch
 
 from .shared_protocol import _fail_if
-from .triton_utils import jit, tl, triton
+from .triton_utils import jit, on_triton_device, tl, triton
 
 GATE_ROWS = 12
 HC_ROWS = 64
@@ -194,4 +198,32 @@ def draft_tap(hidden, rows, out):
     if rows.numel():
         _draft_tap[(rows.numel(), h // 1024)](hidden, rows, out, t, out.stride(0), H=h, BLOCK=1024, num_warps=4,
                                              enable_fp_fusion=False)
+    return out
+
+
+@jit
+def _spec_valid(valid, req, req_slot, out, tokens, num_reqs, scratch, BLOCK: tl.constexpr):
+    t = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    inside = t < tokens
+    live = tl.load(valid + t, inside, 0) != 0
+    r = tl.load(req + t, inside, -1)
+    slot = tl.load(req_slot + tl.minimum(tl.maximum(r, 0), num_reqs - 1), inside, -1)
+    tl.store(out + t, live & (r >= 0) & (r < num_reqs) & (slot >= 0) & (slot < scratch), inside)
+
+
+def spec_valid(valid, req, req_slot, num_reqs, scratch):
+    """bool [T]: ``valid`` rows whose request index ``req`` (int32 [T]) is in [0, num_reqs) and whose request's slot
+    ``req_slot[req]`` (int32) is in [0, scratch)."""
+    if not on_triton_device(valid):
+        slot = req_slot.index_select(0, req.clamp(0, num_reqs - 1))
+        return valid & (req >= 0) & (req < num_reqs) & (slot >= 0) & (slot < scratch)
+    if (valid.dtype != torch.bool or req.dtype != torch.int32 or req_slot.dtype != torch.int32 or valid.ndim != 1
+            or req.shape != valid.shape or not (valid.is_contiguous() and req.is_contiguous()
+                                                and req_slot.is_contiguous()) or num_reqs < 1):
+        raise ValueError("spec_valid takes bool valid, int32 request rows and slots, at least one request")
+    out = torch.empty_like(valid)
+    tokens = valid.numel()
+    if tokens:
+        _spec_valid[(triton.cdiv(tokens, 256),)](valid, req, req_slot, out, tokens, num_reqs, scratch, BLOCK=256,
+                                                 num_warps=2)
     return out

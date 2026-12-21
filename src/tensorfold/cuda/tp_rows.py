@@ -18,7 +18,11 @@ SCORE_TOP = 20             # top log probabilities per teacher-forced score row
 def compact_packet(local: torch.Tensor, rank: int) -> torch.Tensor:
     """This rank's [rows, 3] FP32 packet of its contiguous vocabulary shard ``local`` [rows, vocab / world]: the
     maximum, its first column as a global ID (torch.max's documented first-maximum rule; IDs < 2**24 are exact
-    in FP32) and a NaN/+inf flag."""
+    in FP32) and a NaN/+inf flag. CUDA tensors take one launch (``tp_rows_triton.row_packet``, the same bits)."""
+    if local.is_cuda and local.ndim == 2 and local.dtype == torch.float32 and local.stride(1) == 1:
+        from tensorfold.cuda.tp_rows_triton import row_packet
+
+        return row_packet(local, rank)
     values, index = local.max(dim=-1)
     bad = (torch.isnan(local) | torch.isposinf(local)).any(dim=-1)
     return torch.stack([values, (index + rank * local.shape[1]).float(), bad.float()], -1).contiguous()

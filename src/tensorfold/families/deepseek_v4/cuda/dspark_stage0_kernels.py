@@ -23,6 +23,7 @@ PTX is unavailable there.
 
 import torch
 
+from .kernels.shared_protocol import _fail_if
 from .kernels.triton_utils import INTERPRET, jit, tl, triton
 
 DIM: tl.constexpr = 512     # head / latent width
@@ -409,3 +410,40 @@ def local_routes(ids, first, count, used=None):
         _launch(_local_routes, (triton.cdiv(n, 256),), ids, used, out, first, count, n, K=ids.shape[-1], BLOCK=256,
                 num_warps=4)
     return out
+
+
+@jit
+def _ring_insert(ring, kv0, kv1, kv2, slots, positions, pad_slot, scratch_rows, n_slots, PAD: tl.constexpr,
+                 RING: tl.constexpr):
+    t = tl.program_id(0)
+    slot = tl.load(slots + t)
+    at = tl.load(positions + t) % RING
+    at = tl.where(at < 0, at + RING, at)                   # torch's remainder (floor) for any position
+    if PAD:
+        at = tl.where(slot == pad_slot, tl.load(scratch_rows + t), at)
+    _fail_if(((slot < 0) | (slot >= n_slots) | (at < 0) | (at >= RING)).to(tl.int32))
+    col = tl.arange(0, DIM)
+    base = ring + (slot * 3 * RING + at) * DIM + col
+    tl.store(base, tl.load(kv0 + t * DIM + col))
+    tl.store(base + RING * DIM, tl.load(kv1 + t * DIM + col))
+    tl.store(base + 2 * RING * DIM, tl.load(kv2 + t * DIM + col))
+
+
+def ring_insert(ring, rows, slots, positions, padding=None):
+    """``ring[slots, i, positions % R] = rows[i]`` for the three stages' FP16 [T, 512] context rows (``padding``: (slot,
+    scratch rows int64 [T]) replaces the destination row of that slot's rows): one launch for the remainder, the
+    padding select and three index_put launches. Destinations are distinct (``DSparkHead.insert_context``'s contract);
+    indices are checked on the device (a failed check traps before any store, as index_put's device assert)."""
+    t = slots.numel()
+    if (len(rows) != 3 or ring.ndim != 4 or ring.shape[1:] != (3, ring.shape[2], 512) or ring.dtype != torch.float16
+            or not ring.is_contiguous() or slots.dtype != torch.int64 or positions.dtype != torch.int64
+            or slots.shape != (t,) or positions.shape != (t,)
+            or any(r.shape != (t, 512) or r.dtype != torch.float16 or not r.is_contiguous() for r in rows)):
+        raise ValueError("ring_insert writes three stages' contiguous FP16 [T, 512] rows at int64 slots/positions")
+    pad_slot, scratch_rows = padding if padding is not None else (-1, slots)
+    if padding is not None and (scratch_rows.dtype != torch.int64 or scratch_rows.shape != (t,)):
+        raise ValueError("ring_insert padding rows are int64 [T]")
+    if t:
+        _ring_insert[(t,)](ring, *rows, slots.contiguous(), positions.contiguous(), pad_slot,
+                           scratch_rows.contiguous(), ring.shape[0], PAD=padding is not None, RING=ring.shape[2],
+                           num_warps=2)

@@ -306,3 +306,26 @@ def test_moe_glue_is_bit_identical(used):
     a = _randn(rows, 640, scale=1000.0, seed=32, dtype=torch.float16)
     c = _randn(rows, 640, scale=1000.0, seed=33, dtype=torch.float16)
     _same(add_halves(a, c), a.float() + c.float())
+
+
+@pytest.mark.parametrize("padded", [False, True])
+def test_ring_insert_is_the_index_put_expression(padded):
+    """dspark_stage0_kernels.ring_insert == DSparkHead.insert_context's former remainder / padding select / three
+    index_put writes (distinct destinations; untouched rows kept)."""
+    from tensorfold.families.deepseek_v4.cuda.dspark_stage0_kernels import ring_insert
+
+    torch.manual_seed(3)
+    slots_n, ring_rows, t = 5, 256, 12
+    ring = torch.randn(slots_n, 3, ring_rows, 512, device=DEVICE).half()
+    want = ring.clone()
+    slots = torch.tensor([1, 1, 1, 1, 4, 4, 4, 4, 2, 2, 2, 2], device=DEVICE)
+    positions = torch.tensor([254, 255, 256, 257, 7, 8, 9, 10, 1000, 1001, 1002, 1003], device=DEVICE)
+    rows = [torch.randn(t, 512, device=DEVICE).half() for _ in range(3)]
+    padding = (2, torch.arange(t, device=DEVICE)) if padded else None
+    ring_insert(ring, rows, slots, positions, padding)
+    at = positions % ring_rows
+    if padded:
+        at = torch.where(slots == padding[0], padding[1], at)
+    for i, kv in enumerate(rows):
+        want[slots, i, at] = kv
+    assert torch.equal(ring.view(torch.int16), want.view(torch.int16))

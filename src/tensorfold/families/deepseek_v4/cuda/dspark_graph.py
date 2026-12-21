@@ -261,7 +261,7 @@ class SpecShape:
         try:
             state = target.begin(step)
             target.layers_with_draft_taps(state, target.units, self.row_indices, self.taps)
-            logits = target.end(state, self.row_indices)
+            logits = target.end(state, slice(None))          # every verify row, in order (row_indices)
         finally:
             target.index_context = prior
         # Only live slots can expose draft context. Scratch rows use distinct
