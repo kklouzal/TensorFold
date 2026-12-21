@@ -1078,6 +1078,24 @@ changes draft proposals only; acceptance is the contract.
   Earlier windows of the same change at every C (D0, D0B, D0C) agreed through C8; at C9-C12 they showed no gain and
   0.8-1.3% lower C12 acceptance, hence the 8-request limit. Tokens per lane-round unchanged (greedy C1 4.74 vs 4.73,
   sampled 3.29-3.30 vs 3.29).
+
+Follow-up, expert usage from verify rounds and a request-major Markov grid: rank 0 counts routed experts in 1 of
+64 DSpark verify rounds (the flag rides the round's existing upload; padding lanes are not counted) and drains the
+counters off the serving stream (see [Routed expert placement](#routed-expert-placement)); the history bookkeeping
+releases the GIL every row. The DSpark Markov kernels run on a (request, block) grid (same programs and bits; B8
+56 -> 44 us, B12 79 -> 63 us per call).
+
+- Serving decode, window B5: image of `f723f5af` against production `5aa899d3`, A B B A, greedy / sampled: C1 +0.03 /
+  +0.05%, C2 0.0 / -0.1%, C4 +0.05 / +0.1%, C8 -0.05 / -0.05%, C9 -0.05 / +0.05%, C12 +0.05 / +0.2%; tokens per
+  lane-round unchanged. A route_local microbenchmark puts the counting check at +0.03-0.08 us per layer call on rank 0.
+  The B arms recorded about 27k decode routes per layer in the window (production arms: none from verify rounds).
+- GPU tests: `test_ds41_decode_band.py`, `test_ds41_verify_graph.py`, `test_ds41_markov_keyed.py`,
+  `test_dspark_glue.py`, `test_dspark_speculation.py`, `test_deepseek_v41_expert_balance_oracle.py`: 172 passed. A
+  serving arm with `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=3` committed three live placements under drafted C1/C4
+  traffic without errors.
+- Measured and not adopted: a re-measured decode-MoE fragment schedule (0.1-0.3% shorter C2-C9 rounds, but
+  0.15-0.25% longer C1 rounds in two windows, cause not isolated); FP32 hierarchical row pieces for the drafter's
+  stage-0 planes (no gain, changes drafts).
 - GPU tests (DSpark glue / speculation, decode band): 52 passed.
 
 ## FastRUA fixed-depth screening

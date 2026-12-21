@@ -335,7 +335,9 @@ Dense row GEMMs that stream each weight once for 17-64 verify rows, and one-laun
 glue, made decode rounds 0.3-2.0% shorter at C1-C12 (C1 1.9-2.0%) with bitwise the same target arithmetic and
 unchanged acceptance ([Decode launch and dense-kernel reductions](docs/recipes/deepseek-v41-v100.md#decode-launch-and-dense-kernel-reductions-2026-12-21)).
 Running the drafter's first stage through the fused stage kernels for up to 8 requests shortened C1-C8 rounds by
-another 0.05-0.65% with unchanged acceptance (same section).
+another 0.05-0.65% with unchanged acceptance (same section). DSpark verify rounds now feed the routed-expert
+balancer's decode loads (before, it saw prefill only) without host waits on the serving stream; serving decode
+stayed within 0.2% of the previous build at C1-C12 with unchanged acceptance (same section).
 The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.
