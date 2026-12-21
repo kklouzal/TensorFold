@@ -514,7 +514,7 @@ class DS41Engine:
                                                     layers=g.layers, experts=g.experts, etp=etp,
                                                     source="DeepSeek live expert history on rank 0")
             # Every layer loads a route map, canonical slots included: captures read the maps in place, so a live
-            # placement rewrites them instead of recapturing (``expert_transfer.capture_topology``).
+            # placement rewrites them instead of recapturing (``LiveExpertPlacement._apply_prepared``).
             placement_options.update(expert_placement=active_placement, canonical_maps=True)
         # The persisted KV image's identity (kv_persist) names the checkpoint (every shard and the Engram file), not
         # the expert placement: KV computed under another placement differs only by reduction order, so prefixes
@@ -741,7 +741,6 @@ class DS41Engine:
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
-        self.draft_graph_recapture_bytes = None     # a live expert placement's recapture (``_capture_draft_graphs``)
         self._warm()
         self.host_per_rank, self.host_slab = slab.finish()
         if prefix_host_shared and not self.host_per_rank:
@@ -826,7 +825,7 @@ class DS41Engine:
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
                     raise RuntimeError("DeepSeek DSpark state differs from the full-window plan")
-                self._capture_draft_graphs(prompt_reserve, before=before, state=state)
+                self._capture_draft_graphs(prompt_reserve, before, state)
             self.depth = self._draft_verify.depth
         if capture:
             # After the last startup capture: the room every rank leaves prompt transients, at its smallest (one
@@ -1570,7 +1569,8 @@ class DS41Engine:
         return report
 
     def recapture_expert_graphs(self):
-        """Rebuild the same optional decode catalogue while scheduler admission is held."""
+        """Rebuild the same optional decode catalogue while scheduler admission is held (the experimental W576
+        combine only, which never serves beside DSpark: other captures read a placement in place)."""
         if self.graphs is not None:
             raise RuntimeError("expert placement still owns the previous graph catalogue")
         if self._expert_graph_keys is None:
@@ -1583,40 +1583,27 @@ class DS41Engine:
         if (tuple(self.graphs.keys) != self._expert_graph_keys or self.graphs.bytes > self._expert_graph_bytes
                 or spare < self._expert_prompt_reserve):
             raise RuntimeError("rebuilt expert graphs do not meet the original catalogue and memory budget")
-        if self._draft_verify is not None:
-            self._capture_draft_graphs(self._expert_prompt_reserve)
 
-    def _capture_draft_graphs(self, prompt_reserve, *, before=None, state=0):
-        """Capture the DSpark verify shapes: at startup (``before``: free device memory before the verifier was
-        prepared; ``state``: its funded state bytes) or again after a live expert placement released them. The
-        allowance check charges the startup measurement (``draft_graph_measured_bytes``: the verifier's buffers,
-        captures and eager warm-up, less ``state``); a recapture only replaces the captures and warm-up, so it is
-        charged the startup figure with that part replaced by the recapture's (``draft_graph_recapture_bytes``)."""
+    def _capture_draft_graphs(self, prompt_reserve, before, state):
+        """Capture the DSpark verify shapes at startup (``before``: free device memory before the verifier was
+        prepared; ``state``: its funded state bytes). The allowance check charges ``draft_graph_measured_bytes``: the
+        verifier's buffers, captures and eager warm-up, less ``state``."""
         import torch
 
-        recapture = before is None
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
         captured_from = torch.cuda.mem_get_info()[0]
-        if recapture:
-            before = captured_from
         self._draft_verify.capture()
         self._warm_draft_eager()
         torch.cuda.empty_cache()
         free = torch.cuda.mem_get_info()[0]
-        captures = captured_from - free
-        if recapture:
-            used = self.draft_graph_measured_bytes - self._draft_graph_startup_captures + captures
-            self.draft_graph_recapture_bytes = used
-        else:
-            used = before - free - state
-            self.draft_graph_measured_bytes, self._draft_graph_startup_captures = used, captures
+        used = self.draft_graph_measured_bytes = before - free - state
         if self.rank == 0:
             shapes = self._draft_verify.shapes
-            print(f"[tensorfold] DeepSeek DSpark verify {'re' if recapture else ''}captures: " + ", ".join(
+            print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
                 f"width {shape.bucket} depth {shape.depth} index {shape.index_context} {taken >> 20} MiB"
                 for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
-                + f"; captures and warm-up {captures >> 20} MiB; {used >> 20} MiB in all", flush=True)
+                + f"; captures and warm-up {(captured_from - free) >> 20} MiB; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
         # counts both, as the decode-graph check does.
         spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
@@ -1977,13 +1964,11 @@ class Decoder(PrefixOwner):
             raise RuntimeError(f"{purpose} found unread prompt events after the device fence")
 
     def memory_reading(self) -> dict:
-        """``kv.memory`` (``PrefixOwner.kv_usage``; docs/api.md): rank 0's graph captures (startup, and the verify
-        recapture after a live expert placement), every rank's smallest prompt room after startup, and rank 0's
-        lowest free memory after any prompt chunk since."""
+        """``kv.memory`` (``PrefixOwner.kv_usage``; docs/api.md): rank 0's startup graph captures, every
+        rank's smallest prompt room after startup, and rank 0's lowest free memory after any prompt chunk since."""
         e = self.e
         return {"graph_measured_bytes": e.graph_measured_bytes,
                 "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
-                "draft_graph_recapture_bytes": e.draft_graph_recapture_bytes,
                 "startup_spare_bytes": e.startup_spare_bytes,
                 "device_free_min_bytes": self.device_free_min}
 
@@ -2898,7 +2883,7 @@ class FixedDraftDecoder(Decoder):
                         if s.cancel is None or not s.cancel.is_set():
                             s.constraint.advance(accepted)
                             chosen = accepted
-                except Exception as failed:  # Roll back this slot and settle the rest of the vector.
+                except Exception as failed:  # Fail this stream alone and settle the rest of the vector.
                     error = failed
             resolved.append((chosen, error))
         cancelled = [not ended[i] and s.cancel is not None and s.cancel.is_set() for i, s in enumerate(live)]
@@ -2933,7 +2918,7 @@ class FixedDraftDecoder(Decoder):
         for s, (chosen, error), drafts, gone in zip(live, resolved, proposals, ended, strict=True):
             if gone:
                 continue
-            if chosen is None:
+            if chosen is None or error is not None:     # an error past the choice (its grammar's): nothing is published
                 s.error, s.done, s.finished = error, True, time.perf_counter()
             elif chosen:                        # empty: a waiting lane, back at its anchor
                 kept = 0

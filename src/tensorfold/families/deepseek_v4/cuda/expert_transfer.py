@@ -28,15 +28,6 @@ def local_expert_layout(row: tuple[int, ...], *, owner: int, group_slots: int, c
     return selected, inverse
 
 
-def capture_topology(placement: Placement, *, group_slots: int, combine: bool) -> tuple:
-    """What a live placement decides in a captured forward besides data the captures read in place (the bank rows and
-    every layer's ``expert_to_local`` map, which live balancing always loads: ``local_expert_layout``'s
-    ``canonical_map``). Only the experimental W576 combine (``combine``) selects a path from it: per layer, whether any
-    expert left its canonical group. Every rank derives it from the same agreed placements, so the cohort agrees on
-    whether a placement change must recapture."""
-    return tuple(expert_groups_changed(row, group_slots=group_slots) for row in placement) if combine else ()
-
-
 @dataclass(frozen=True, slots=True)
 class ExpertSwap:
     layer: int

@@ -386,5 +386,5 @@ rebalance and a restart on a different placement. The KV, C2, Engram and DSpark 
 layout; the new placement computes the same experts with a different reduction order, so KV computed under the old
 placement is numerically equivalent (equally accurate, not bit-identical) to a fresh prefill under the new one. For
 the same reason the running requests survive it: the rebalance fences them at a round boundary, moves expert banks,
-recaptures graphs when the placement changes what they select, and resumes them. The persisted image identity
+rewrites the route maps the captured graphs read, and resumes them. The persisted image identity
 carries no placement (older images that still name one restore, the field is ignored).

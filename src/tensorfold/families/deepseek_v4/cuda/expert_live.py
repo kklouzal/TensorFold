@@ -18,7 +18,6 @@ from .expert_rebalance_wire import (
 )
 from .expert_transfer import (
     ExpertTransferPlan,
-    capture_topology,
     expert_groups_changed,
     local_expert_layout,
     plan_expert_transfers,
@@ -129,22 +128,21 @@ class LiveExpertPlacement:
             raise RuntimeError("expert placement apply requires a ready transfer")
         started = time.perf_counter()
         group_slots = pending.plan.group_slots
-        # The captures read the banks and the route maps in place (both rewritten in place below): only a change of
-        # what they select (``capture_topology``, the same on every rank) needs new captures.
-        combine = getattr(engine, "_experimental_w576_fp32", False)
-        recapture = (capture_topology(self.placement, group_slots=group_slots, combine=combine)
-                     != capture_topology(pending.plan.proposed, group_slots=group_slots, combine=combine))
+        changed = [expert_groups_changed(row, group_slots=group_slots) for row in pending.plan.proposed]
+        # The captures read the banks and every layer's route map in place (both rewritten in place below). Only the
+        # experimental W576 combine (never beside DSpark) selects a path from the placement: per layer, whether any
+        # expert left its canonical group, the same on every rank.
+        recapture = (engine._experimental_w576_fp32
+                     and changed != [layer.expert_groups_changed for layer in engine.w.layers])
         if recapture:
             # Release the previous captures only after the rank has fenced their readers in READY.
             engine.graphs = None
-            if engine._draft_verify is not None:
-                engine._draft_verify.release_graphs()
         pending.movement.enqueue()
         torch.cuda.current_stream(engine.comm.device).synchronize()
         engine.comm.check()
         moved = time.perf_counter()
-        for layer, row in zip(engine.w.layers, pending.plan.proposed, strict=True):
-            layer.expert_groups_changed = expert_groups_changed(row, group_slots=group_slots)
+        for layer, row, moved_groups in zip(engine.w.layers, pending.plan.proposed, changed, strict=True):
+            layer.expert_groups_changed = moved_groups
             _, local = local_expert_layout(row, owner=engine.w.group, group_slots=group_slots, canonical_map=True)
             layer.expert_to_local.copy_(torch.tensor(local, dtype=torch.int32, device=engine.comm.device))
         if recapture:

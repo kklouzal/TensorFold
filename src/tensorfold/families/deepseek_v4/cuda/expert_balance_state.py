@@ -440,8 +440,7 @@ class ExpertBalanceState:
         """Developer test trigger (``expert_observer.TEST_REBALANCES``), in place of ``live_recommendation``: while
         the committed epoch is below ``limit``, swap layer 0's slots ``epoch % group`` of groups 0 and 1 (``group``:
         the slots per expert group), ignoring the route, interval and gain gates. Every swap keeps the
-        captures (``capture_topology``), except the first from the identity placement under the experimental W576
-        combine."""
+        captures, except the first from the identity placement under the experimental W576 combine."""
         with self._lock:
             self._require_open()
             active, epoch = self._current, self._epoch

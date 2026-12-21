@@ -361,7 +361,6 @@ def test_live_placements_keep_the_captures_unless_the_combine_path_changes(monke
         actions = []
         engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs="startup",
                                  _experimental_w576_fp32=combine,
-                                 _draft_verify=SimpleNamespace(release_graphs=lambda log=actions: log.append("release")),
                                  w=SimpleNamespace(group=rank // 4, layers=layers),
                                  comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
 
@@ -383,12 +382,12 @@ def test_live_placements_keep_the_captures_unless_the_combine_path_changes(monke
             for layer, before, row in zip(layers, maps, proposed, strict=True):
                 assert layer.expert_to_local is before                      # rewritten in place, never replaced
                 assert layer.expert_to_local.tolist() == route_map(row)
-        recaptured = ["move", "release", "capture"]
-        assert actions == ([*recaptured, "move", "move", *recaptured] if combine else ["move"] * 4)
+        assert actions == (["move", "capture", "move", "move", "move", "capture"] if combine else ["move"] * 4)
 
 
 def test_the_developer_trigger_swaps_layer_zero_until_its_epoch(tmp_path):
     from tensorfold.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState
+
     history = ExpertBalanceState(tmp_path / "expert-load.json", checkpoint="fixture", etp=4, layers=2, experts=8,
                                  half_life_routes=4)
     try:

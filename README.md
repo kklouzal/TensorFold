@@ -275,6 +275,9 @@ spill fell from 756 to 7 ms, KV image persist and restore take about half as lon
 persist), the first `top_p < 1` and `json_object` requests no longer compile at serving time, the first image
 request takes 0.067 s instead of 1.28 s, and a first start builds the parallel native extensions in 57 s instead
 of 224 s. See the [changelog](CHANGELOG.md).
+In source, CPU-tested only (GPU runs pending): a live rebalance keeps its captured graphs instead of recapturing them,
+the longest part of those holds, and DSpark verification runs ahead while a request's reply grammar is idle
+([Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)).
 
 On 2026-12-07, five changes landed. The prompt reserve fell from 3 GiB to 2.25 GiB per GPU, after worst-case
 runs at every ETP degree (cold 1M prompts, decoders, vision, resume and a 131K score) kept at least 833 MiB free.

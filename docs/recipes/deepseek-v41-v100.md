@@ -1397,8 +1397,8 @@ at 185 W per GPU, source `20862048` selected nine lanes and reported
 materialized one history through the last context position, and verified
 that eight peers advanced during a late prefill pause. The live API advertised
 1,048,576 tokens, tokenized a 140,004-token prompt, and passed short greedy
-generation and streaming checks. Full-length HTTP generation, live graph
-recapture at 1M, and long-context quality and throughput remain unmeasured.
+generation and streaming checks. Full-length HTTP generation, a live expert
+placement at 1M, and long-context quality and throughput remain unmeasured.
 
 Long prefill bounds the per-head index score allocation by splitting the key
 range. The combined score plane still covers the whole range so hierarchical
@@ -1539,10 +1539,14 @@ the earlier record: 0.012 to 0.050, plus one route-flip row at 0.949.
 
 A reply grammar such as strict tool calling constrains nothing until the reply
 reaches it. While a stream's grammar is idle, for example during thinking, the
-stream uses the device greedy packet or keyed draw. Verification keeps only the
-rows before the first row the grammar constrains along the proposals. Rows the
-grammar does constrain are drawn on rank 0 by a full-vocabulary device sampler
-over the gathered masked rows, under the same keyed rule. On eight V100s, a
+stream uses the device greedy packet or keyed draw. A token that can start the
+grammar (the thinking close or the tool-call opener) ends the stream's
+verification block as an end token does, so no unmasked row the grammar
+constrains is kept. DSpark verification runs ahead of the host under an idle
+grammar too: every GPU applies the same rule, and a stream whose grammar starts
+commits nothing from the frame already in flight and gets its masked rows in the
+next one (CPU-tested; GPU runs pending). Rows the grammar does constrain are
+drawn on rank 0 by a full-vocabulary device sampler over the gathered masked rows, under the same keyed rule. On eight V100s, a
 short strict-tool request rose from 30.7 to 112.5 tok/s. A 3,488-token strict
 `write_file` call rose from 50.4 to 99.7 tok/s with the same tokens.
 
@@ -1651,8 +1655,9 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
 
 `shape_keys` in `src/tensorfold/families/deepseek_v4/cuda/graphs.py` owns
 the capture catalogue. Pool sizing deducts the allowance before startup
-and uses it to check actual graph memory after startup capture and live
-recapture. Other captured profiles use `GRAPH_BYTES` plus
+and uses it to check actual graph memory after startup capture (and after
+the recapture that only the experimental W576 combine still makes at a live
+placement). Other captured profiles use `GRAPH_BYTES` plus
 `GRAPH_EACH_BYTES` for each capture. The generic allowance also applies
 when the keys change or move to a different order, including changes that
 keep 48 captures.
@@ -1660,14 +1665,14 @@ keep 48 captures.
 The standalone `f9606970` pressure run observed 11,554,240 KV tokens
 with all 48 graphs. The `dcce7d0c` live ETP4 transition passed at the
 generic 2,048 MiB allowance with a measured pool of 10,922,624 tokens.
-The integrated candidate's capacity, live recapture and performance
+The integrated candidate's capacity, live placement and performance
 remain to be measured.
 
 To expand or replace captures, requalify `H64_128K_GRAPH_KEYS` and
 `H64_128K_GRAPH_BYTES` in `src/tensorfold/families/deepseek_v4/cuda/engine.py`.
 Record CUDA driver free bytes and allocator allocated and reserved bytes
-on all eight ranks through startup, old-graph retirement, bank transfer,
-capture and recapture. Verify the actual KV pool and worst-rank memory
+on all eight ranks through startup, capture and a live placement's bank
+transfer. Verify the actual KV pool and worst-rank memory
 during late 128K prefill overlapping decode and during full scoring.
 Keep the prompt reserve separate. Before selecting a new allowance, recheck
 paired teacher-forced perplexity and measure throughput on the
@@ -1723,15 +1728,19 @@ DSpark vector in flight is collected and delivered, a part-run prompt chunk
 completes), the placement applies, and the running requests continue from where
 they paused (their KV and DSpark state do not depend on the placement). Earlier
 builds waited for every running request to finish first (126 s in one
-production rebalance, 113 s of it waiting). The apply recaptures the decode and
-DSpark verify graphs (about 12 s, as at startup) only when the placement changes
-what they select: a group's slots becoming or ceasing to be canonical, or an
-expert entering or leaving its canonical group; otherwise the banks and route
-maps are rewritten in place and the graphs are kept. The commit log line gives
-the hold, move and recapture times. On 8x V100 (developer trigger below), holds were 9.5-11.0 s with a
-recapture (move 0.1-0.2 s, recapture about 9 s) and 0.1-2.2 s with the graphs kept; 1-2 live requests resumed
-each time, agent replays through the fences had no errors, and greedy replies with kept graphs matched a fresh
-capture on the same placement in 24 of 24 uncached prompts. A developer test arm can trigger rebalances with
+production rebalance, 113 s of it waiting). The apply keeps the decode and
+DSpark verify graphs: with live balancing every layer loads a route map,
+canonical slots included, and the apply rewrites the expert banks and those maps
+in place, where the captures read them. Only the experimental W576 combine still
+recaptures (about 9 s), when an expert enters or leaves its canonical group. The
+commit log line gives the hold and move times, and the recapture time if there
+was one. Builds before this one also recaptured when a group's slots became or
+ceased to be canonical. On 8x V100 (developer trigger below, such a build),
+holds were 9.5-11.0 s with a recapture (move 0.1-0.2 s, recapture about 9 s) and
+0.1-2.2 s with the graphs kept; 1-2 live requests resumed each time, agent
+replays through the fences had no errors, and greedy replies with kept graphs
+matched a fresh capture on the same placement in 24 of 24 uncached prompts. A
+developer test arm can trigger rebalances with
 `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N` (a fixed layer-0 swap about once a
 minute under load until epoch N; it commits test placements, so give it a
 scratch `--expert-balance-state`). `/stats` reports `expert_balance`: history state (open, closed or poisoned), epoch, gate progress, prefill,
@@ -1789,8 +1798,8 @@ qualification remain pending.
 
 ## What runs
 
-- Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and recaptured at a live placement
-  boundary. Each batch has
+- Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and kept across live expert
+  placements. Each batch has
   index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
   all-gathers and, on the V100 hybrid cube mesh, the hierarchical row all-reduce for sums up to 34 rows at ETP4 (16 at
   ETP2, 11 at ETP1) and its bulk variant for 41-64 rows at ETP4

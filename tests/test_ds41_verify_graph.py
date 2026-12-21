@@ -874,11 +874,8 @@ def test_exact_live_widths_share_one_pending_transaction():
         out = owner.verify_batch(sequence, entries[:count])
         assert out.drafts.shape == (count, 3)
         assert events[-1] == ("begin", engine.context, list(range(0, 4 * count + 1, 4)))
-        with pytest.raises(RuntimeError, match="pending verification"):
-            owner.release_graphs()
         owner.commit_batch(sequence, tuple((entry.slot, 0) for entry in entries[:count]))
     assert owner.next_sequence == 4 and owner.pending is None
-    owner.release_graphs()
 
 
 def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
@@ -2049,9 +2046,9 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
     assert decoder.accepted_by_active[1] == [0, 0, 4, 0]
 
 
-def test_run_ahead_continues_under_an_idle_grammar_and_its_trigger_waits_one_round():
-    """Two lanes, one with an idle grammar: the device ends that lane's block at the trigger token, its row in the
-    successor already in flight commits nothing, and the next verify asks for its full rows at the trigger."""
+def _idle_grammar_lanes(fail_at=None):
+    """A decoder over two lanes whose drafts are all the target's tokens (q + 100 after position q), and the frames it
+    sends: a free lane, and one whose idle grammar's trigger is 115 and whose ``advance`` fails at ``fail_at``."""
     from tensorfold.cuda.streams import Stream
     from tensorfold.engine.grammar import Window
     from tensorfold.families.deepseek_v4.cuda.engine import (
@@ -2065,6 +2062,8 @@ def test_run_ahead_continues_under_an_idle_grammar_and_its_trigger_waits_one_rou
             return not self.active
 
         def advance(self, tokens):
+            if fail_at in tokens:
+                raise ValueError("the reply's grammar failed")
             self.seen = (*self.seen, *tokens)
             self.active |= 115 in tokens
 
@@ -2085,7 +2084,7 @@ def test_run_ahead_continues_under_an_idle_grammar_and_its_trigger_waits_one_rou
     decoder.streams = {0: free, 1: ruled}
     sent, at = [], [10, 10]
 
-    def block(accepted=None, full=None):       # every draft is the target's token: q + 100 after position q
+    def block(accepted=None, full=None):
         rows = [[101 + p + j for j in range(4)] for p in at]
         packet = torch.tensor([[[1., float(t), 0.] for row in rows for t in row]])
         return VerifyOutput(clean(packet), torch.tensor([row[:3] for row in rows]), None, full_logits=full,
@@ -2115,6 +2114,15 @@ def test_run_ahead_continues_under_an_idle_grammar_and_its_trigger_waits_one_rou
     decoder.e = SimpleNamespace(_draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
+    return decoder, owner, free, ruled, sent
+
+
+def test_run_ahead_continues_under_an_idle_grammar_and_its_trigger_waits_one_round():
+    """Two lanes, one with an idle grammar: the device ends that lane's block at the trigger token, its row in the
+    successor already in flight commits nothing, and the next verify asks for its full rows at the trigger."""
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH
+
+    decoder, _, free, ruled, sent = _idle_grammar_lanes()
     # Round 1: blocks at 10, then at 14 ahead. Round 2: the ruled lane's block ends at 115 with its successor (15) in
     # flight. Round 3: that lane waits while the free one moves on to 22; the next verify starts from 22 and 15.
     for _ in range(3):
@@ -2127,6 +2135,14 @@ def test_run_ahead_continues_under_an_idle_grammar_and_its_trigger_waits_one_rou
     assert sent[3][2] == 0b10 and sent[3][3][:6] == (0, 22, 122, 1, 15, 115)
     assert free.out == [5, *range(111, 127)] and ruled.out == [5, *range(111, 120)]     # no token lost or repeated
     assert ruled.constraint.seen == tuple(ruled.out[1:])
+
+
+def test_a_grammar_that_fails_on_its_chosen_tokens_ends_only_its_own_run_ahead_lane():
+    decoder, owner, free, ruled, _ = _idle_grammar_lanes(fail_at=113)
+    assert decoder.round() == [ruled]
+    assert "grammar failed" in str(ruled.error) and ruled.out == [5]        # nothing of the failed choice is published
+    # The free lane keeps its tokens; in the successor already in flight the failed lane commits nothing.
+    assert free.out == [5, *range(111, 115)] and owner.settle_rooms[1] == (free.count - len(free.out), 0)
 
 
 def test_idle_strict_grammar_lane_uses_unmasked_choices_until_the_grammar_starts():

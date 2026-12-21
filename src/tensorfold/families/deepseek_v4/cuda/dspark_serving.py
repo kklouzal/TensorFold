@@ -116,7 +116,8 @@ def decide_unmasked(constraint, choices, anchor, proposed, room, eos):
     """A lane whose grammar is idle at its anchor, chosen from unmasked rows. A token that can end idleness
     (``Constraint.triggers``) ends the round's choices as an end token does, so every reachable row is unconstrained
     (row 0 is, so a round always emits a token) and the row after a trigger waits for the next round, masked when the
-    grammar then constrains it. A run-ahead round applies the same rule on the device (``FixedDraftDecoder._ends_table``)."""
+    grammar then constrains it. A run-ahead round applies the same rule on the device
+    (``FixedDraftDecoder._ends_table``)."""
     return decide(choices, anchor, proposed, room, (*eos, *constraint.triggers))
 
 

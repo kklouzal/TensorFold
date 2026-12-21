@@ -15,6 +15,14 @@ GitHub has the full notes and the measurements behind them.
   `thinking_loop_guard_enabled` and `thinking_loop_closes_total{rule}` count them. For Gemma 4 26B-A4B, which can loop
   in its thought for 100K tokens or more; thresholds calibrated offline on recorded Gemma 4 roleplay thoughts only (no
   ordinary thought cut, every recorded loop caught). CPU-tested; coding and maths calibration and GPU runs pending.
+- **DeepSeek-V4.1: a live expert rebalance keeps the captured graphs.** With live balancing every layer loads a route
+  map, so a new placement rewrites the maps and expert banks in place and no longer recaptures the decode and DSpark
+  verify graphs (about 9 s of held admissions) when a group's slots become or cease to be canonical. CPU-tested; GPU
+  runs pending.
+- **DeepSeek-V4.1: DSpark runs ahead while a reply grammar is idle.** Requests with strict tools or a response format
+  now let the next verification launch before the host has read the current one while their grammar constrains
+  nothing (thinking), as requests without a grammar do. A grammar that fails on its chosen tokens now ends its
+  request with the error; before, a drafted reply went on without following it. CPU-tested; GPU runs pending.
 - **DeepSeek-V4.1: expert balancing samples DSpark verify frames.** Live expert balancing now counts decode routes
   in DSpark verification (every verified row, padding lanes excluded), at the same one-in-64 rate as other forwards.
   Before, only ordinary decode rounds were sampled, so a drafting server balanced its experts from prefill alone.
@@ -305,9 +313,7 @@ GitHub has the full notes and the measurements behind them.
 - **DeepSeek V4.1 `/stats` capacity fields say what they measure.** `kv.memory.startup_spare_bytes` is now read
   after the DSpark verify capture (it was read before it, overstating the room by its ~0.6 GiB), counts only memory
   a prompt forward can take (not CUDA graph pools' free blocks), and is the smallest over the ranks.
-  `draft_graph_measured_bytes` keeps the startup measurement; a live expert placement's recapture is reported as
-  `draft_graph_recapture_bytes`, which its allowance check now uses. `device_free_min_bytes` is documented as
-  rank 0's. See [the API](docs/api.md).
+  `device_free_min_bytes` is documented as rank 0's. See [the API](docs/api.md).
 - **The CUDA reply's `tensorfold` block decomposes time to first token** (`stats_version` 3): `admit_s` (prefix
   lookup and cache restores, now outside `queue_s`), `deliver_s`, and on DeepSeek V4.1 `fill_wait_s`,
   `prefill_wall_s`, `first_token_s` and `prefill_device_s` (GPU time of the prompt's chunks). `decode_s`, and so

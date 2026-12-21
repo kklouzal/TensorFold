@@ -330,8 +330,8 @@ class SpecShape:
         lane-major rows of the keyed lanes; ``picks`` [count]: a lane's index among them, -1 for none); a NaN/+inf
         flag or a non-finite maximum errors a reached row; a row continues to the next while its token is the next
         draft, is not one of the lane's end tokens (``eos[e]`` for each bit e of its ``stops``) and the count stays
-        below the lane's ``rooms``. An erroring lane, or a room of zero (a lane that ended, was cancelled or waits), commits nothing
-        and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are int64 device vectors.
+        below the lane's ``rooms``. An erroring lane, or a room of zero (a lane that ended, was cancelled or waits),
+        commits nothing and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are int64 device vectors.
 
         Stages the counts as this shape's pending commit and the next anchors and positions as its entries (slots
         and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts [count].
@@ -416,8 +416,7 @@ class SpecShape:
             # Warm with every slot masked to scratch (the commit skips them), so no
             # replayed kernel, the commit's restore included, compiles while live.
             warm = self._body()
-            if self._outs is None:
-                self._outs = (torch.empty_like(warm.drafts), torch.empty_like(warm.local_logits))
+            self._outs = (torch.empty_like(warm.drafts), torch.empty_like(warm.local_logits))
         torch.cuda.current_stream().wait_stream(stream)
         stream.synchronize()
         graph = torch.cuda.CUDAGraph()
@@ -522,13 +521,6 @@ class FixedVerifyOwner:
     def depth_for(self, count: int) -> int:
         """Drafts per stream in a vector of ``count`` streams."""
         return self._by_key[(self._width(count), self.classes[-1])].depth
-
-    def release_graphs(self) -> None:
-        """Release drained captures while retaining per-slot draft context."""
-        if self.pending is not None:
-            raise RuntimeError("cannot release DSpark graphs with a pending verification")
-        for shape in self.shapes:
-            shape.graph = shape._graph_out = None
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
