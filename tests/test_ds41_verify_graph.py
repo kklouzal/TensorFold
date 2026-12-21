@@ -604,20 +604,25 @@ def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
             assert shape._staged.tolist() == want_staged, (bucket, depth, trial)
 
 
-def test_startup_eager_warm_writes_only_scratch_copies_and_end_tokens_are_bounded():
+@pytest.mark.parametrize("expert_sampled", (False, True))
+def test_startup_eager_warm_writes_only_scratch_copies_and_end_tokens_are_bounded(expert_sampled):
     """``SpecShape.warm_eager`` (the device kernels on CUDA or under the Triton interpreter; nothing on the CPU)
-    leaves the shape's staged frame, packet and output buffers as they were; the device acceptance refuses more
-    end tokens than its fixed block compares."""
+    leaves the shape's staged frame, packet and output buffers as they were (rank 0's flag row included); the device
+    acceptance refuses more end tokens than its fixed block compares."""
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import MAX_END_TOKENS
     from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import on_triton_device
 
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
     engine, head, spec, _ = owners(device)
+    if expert_sampled:
+        engine.target.expert_usage = object()
     shape = SpecShape(engine, head, spec, 3, 3, engine.context)
     shape.warm_eager()                                  # not captured: no buffers to copy
     shape._outs = (torch.zeros((shape.bucket, shape.depth), dtype=torch.int64, device=device),
                    torch.zeros((shape.bucket * shape.rows, 4), device=device))
-    shape._staged.copy_(torch.arange(7 * shape.bucket).view(7, shape.bucket))
+    rows = shape._staged.shape[0]
+    assert rows == 7 + expert_sampled
+    shape._staged.copy_(torch.arange(rows * shape.bucket).view(rows, shape.bucket))
     shape.compact.fill_(1.5)
     live = (shape._staged, shape.compact, *shape._outs)
     before = [t.clone() for t in live]
@@ -629,7 +634,12 @@ def test_startup_eager_warm_writes_only_scratch_copies_and_end_tokens_are_bounde
         output = VerifyOutput(shape.compact, shape._outs[0], None)
         with pytest.raises(ValueError, match=f"at most {MAX_END_TOKENS} end tokens"):
             shape.accept(output, None, lanes - 1, lanes, lanes,
-                         torch.zeros(MAX_END_TOKENS + 1, dtype=torch.int64, device=device), n)
+                         torch.zeros(MAX_END_TOKENS + 1, dtype=torch.int64, device=device), n,
+                         lanes[:1] if expert_sampled else None)
+    with pytest.raises(ValueError, match="exactly on rank 0"):
+        shape.accept(VerifyOutput(shape.compact, shape._outs[0], None), None, *[torch.zeros(3, dtype=torch.int64,
+                     device=device)] * 4, 3, None if expert_sampled else torch.zeros(1, dtype=torch.int64,
+                                                                                    device=device))
 
 
 def test_device_decision_needs_one_keyed_draw_per_row_of_each_keyed_lane():
@@ -706,6 +716,107 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
     assert owner.device_settled[1][1] == 0
     with pytest.raises(ValueError, match="device-decision frame"):
         ranks[1][0]._run(OP_DRAFT_VERIFY_AHEAD, 2, 2, 1, 13, [30, 1, 0, 1, 2])
+
+
+def test_verify_frames_carry_their_decode_sample_in_their_own_staged_upload():
+    """Rank 0 with expert balancing: each shape's router flag is column 0 of an extra staged row (written by the
+    frame's one host upload), the owner's flag is host state consumed by exactly one frame, and other ranks keep the
+    seven-row frame without a flag."""
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    engine.target.expert_usage = object()          # rank 0 with expert balancing
+    shapes = [SpecShape(engine, head, spec, width, 3, engine.context) for width in (1, 2, 3)]
+    owner = FixedVerifyOwner(*shapes)
+    for shape in shapes:
+        flag = shape.step.expert_sample
+        assert shape._staged.shape == (8, shape.bucket) and flag.shape == ()
+        assert flag.data_ptr() == shape._staged[7].data_ptr()        # a view the captures read, not a copy
+    entries = tuple(VerifyEntry(slot, 3, 11 + slot) for slot in (0, 2, 3))
+    for sequence, flag in enumerate((2, None, 0, 2)):
+        if flag is not None:
+            owner.stage_expert_sample(flag)
+        owner.verify_batch(sequence, entries)
+        assert owner.pending_shape._staged[7].tolist() == [flag or 0, 0, 0]     # unstaged: never the last frame's
+        owner.commit_batch(sequence, tuple((slot, 1) for slot in (0, 2, 3)))
+    with pytest.raises(ValueError, match="decode routes"):
+        owner.stage_expert_sample(1)
+    with pytest.raises(ValueError, match="decode routes"):
+        shapes[0].run((), 1)
+    # Other ranks (and rank 0 without balancing): no flag row, and only an unsampled frame is accepted.
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    plain = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
+    assert plain.shape._staged.shape[0] == 7 and plain.shape.step.expert_sample is None
+    plain.stage_expert_sample(0)
+    with pytest.raises(ValueError, match="decode routes"):
+        plain.stage_expert_sample(2)
+
+
+@pytest.mark.parametrize("flags", [(2, 0), (0, 2), (2, 2), (0, 0)])
+def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
+    """Rank 0 draws one decode sample per verify frame before announcing it; a run-ahead successor copies its
+    predecessor's staged frame but reads only its own draw. The flag travels in no frame; followers never count."""
+    import array
+
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        _HEAD,
+        OP_DRAFT_VERIFY_AHEAD,
+        OP_DRAFT_VERIFY_BATCH,
+        DS41Engine,
+    )
+
+    frames, echoes, ranks, draws = [], [], [], []
+
+    def send(frame):
+        frames.append(frame)
+        payload = array.array("i")
+        payload.frombytes(frame[_HEAD.size:])
+        ranks[1][0]._run(*_HEAD.unpack_from(frame), list(payload))
+
+    script = iter(flags)
+
+    class Observer:
+        @staticmethod
+        def sample(phase, *, may_copy):
+            draws.append((phase, may_copy))
+            return next(script)
+
+    for rank in range(2):
+        engine, head, spec, _ = owners(torch.device("cpu"))
+        if rank == 0:
+            engine.target.expert_usage = object()
+        seen = []
+        begin = engine.target.begin
+
+        def recording(step, begin=begin, seen=seen):
+            seen.append(None if step.expert_sample is None else step.expert_sample.item())
+            return begin(step)
+
+        engine.target.begin = recording
+        owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
+        leader = DS41Engine.__new__(DS41Engine)
+        leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.eos = (2,)
+        leader.expert_observer = Observer() if rank == 0 else None
+        leader.pipes = SimpleNamespace(send=send, acknowledge=echoes.append, acknowledgments=lambda: echoes[-1:],
+                                       broken=False)
+        ranks.append((leader, owner, seen))
+    leader, owner, seen = ranks[0]
+    leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 2, ids=(0, 3, 11, 2, 5, 12))
+    leader.announce(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 13, ids=(30, 1, 0, 1, 2))
+    assert draws == [(1, True), (1, True)]
+    # the run-ahead successor read the flag its acceptance launch staged, not the copy of its predecessor's frame
+    assert seen == list(flags) and ranks[1][2] == [None, None]
+    assert owner.pending_shape._staged[7, 0].item() == flags[1] and owner._expert_flag == 0
+    assert ranks[1][1].pending_shape._staged.shape[0] == 7
+    assert frames == [_HEAD.pack(OP_DRAFT_VERIFY_BATCH, 0, 2, 0, 0) + array.array("i", (0, 3, 11, 2, 5, 12)).tobytes(),
+                      _HEAD.pack(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 13) + array.array("i", (30, 1, 0, 1, 2)).tobytes()]
+    # A paused prompt forward defers the history poll, as in ``step``.
+    leader.part = object()
+    script, draws[:] = iter((0,)), []
+    leader._check_draft_vector = lambda *args: (owner, 2)
+    leader.pipes = SimpleNamespace(send=lambda frame: None, broken=False)
+    leader._run = lambda *args: None
+    leader.announce(OP_DRAFT_VERIFY_AHEAD, 2, 2, 1, 13, ids=(30, 1, 0, 1, 2))
+    assert draws == [(1, False)]
 
 
 def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
@@ -1413,7 +1524,7 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
     spec, head, ran, committed = SimpleNamespace(commit=lambda *_: None), object(), [], []
     shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, spec=spec, head=head, index_context=64, scratch=7,
                               target=SimpleNamespace(device=torch.device("cpu")),
-                              run=lambda entries, b=b: ran.append((b, len(entries))) or "output",
+                              run=lambda entries, expert_sample=0, b=b: ran.append((b, len(entries))) or "output",
                               commit_checked=lambda slots, counts: committed.append(counts[:2].tolist()))
               for b, d in DRAFT_SHAPES]
     owner = FixedVerifyOwner(*shapes)

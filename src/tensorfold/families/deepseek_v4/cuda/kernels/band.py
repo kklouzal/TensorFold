@@ -55,7 +55,7 @@ HC_ROWS = 64
 
 @jit
 def _route_local(logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
-                 E: tl.constexpr, K: tl.constexpr, SCALE: tl.constexpr, BLOCK: tl.constexpr,
+                 token_req, E: tl.constexpr, K: tl.constexpr, SCALE: tl.constexpr, BLOCK: tl.constexpr,
                  PHASE_STRIDE: tl.constexpr, SCRATCH_SLOT: tl.constexpr):
     t = tl.program_id(0)
     e = tl.arange(0, BLOCK)
@@ -88,7 +88,12 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
         if (sample == 1) | (sample == 2):
             valid_routes = (k < K) & (chosen >= 0) & (chosen < E)
             if req_slot is not None:
-                slot = tl.load(req_slot + t)
+                if token_req is None:
+                    slot = tl.load(req_slot + t)
+                else:
+                    # a multi-row request (DSpark verify): the row's request, then its slot; no request (-1) is padding
+                    row = tl.load(token_req + t)
+                    slot = tl.where(row >= 0, tl.load(req_slot + tl.maximum(row, 0)), -1)
                 valid_routes &= (slot >= 0) & (slot < SCRATCH_SLOT)
             counts = expert_counts + (sample - 1) * PHASE_STRIDE
             tl.atomic_add(counts + chosen, tl.full((8,), 1, tl.int64), mask=valid_routes, sem="relaxed")
@@ -104,21 +109,25 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
 
 
 def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=None, expert_counts=None,
-                expert_sample=None, req_slot=None, scratch_slot=0):
+                expert_sample=None, req_slot=None, token_req=None, scratch_slot=0):
     """Select global experts, then emit this group's local IDs and FP32 route weights.
 
     The engine may supply its layer's [phase, expert] counts view and a device sample scalar.
-    Captured rows use request slots to exclude padding; all eager token rows are live.
+    Captured rows use request slots to exclude padding: row t's slot is ``req_slot[t]`` (one row per request, the
+    decode graph), or ``req_slot[token_req[t]]`` with ``token_req`` (int32 request row per token, -1 none: a DSpark
+    verify frame's depth + 1 rows per lane). Without ``req_slot`` every row counts (eager steps have no padding).
     """
     tokens, experts = logits.shape
     if logits.dtype != torch.float32 or bias.dtype != torch.float32 or top_k > 8 or not logits.is_contiguous():
         raise ValueError("V4.1 fused routing requires contiguous FP32 logits/bias, top_k<=8")
+    if token_req is not None and (req_slot is None or token_req.shape != (tokens,) or token_req.dtype != torch.int32):
+        raise ValueError("route_local's token_req needs req_slot and one int32 request row per token")
     local = torch.empty(tokens, top_k, dtype=torch.int32, device=logits.device)
     weights = torch.empty(tokens, top_k, dtype=torch.float32, device=logits.device)
     if tokens:
         _route_local[(tokens,)](
             logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
-            E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
+            token_req, E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
             PHASE_STRIDE=0 if expert_counts is None else expert_counts.stride(0), SCRATCH_SLOT=scratch_slot,
             num_warps=2,    # V100 graph us/call 3.85-4.21 at 6-48 rows vs 3.97-4.47 at 4 warps (rw/bench_route; same bits)
         )

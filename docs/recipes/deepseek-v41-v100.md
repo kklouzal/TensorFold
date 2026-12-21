@@ -1670,15 +1670,25 @@ capturing graphs. Configured placement starts with a fresh worker process and
 fresh KV state. Native qualification is pending for this development option.
 
 Live expert balancing samples executed routed experts in prefill and decode
-separately. The history decays with the number of observed routes. The
-development defaults sample one in 64 forwards on average and use 262,144
-observed routes per phase and layer as the half-life. Use the corresponding
+separately. Decode samples come from ordinary decode rounds and from DSpark
+verify frames: a sampled verify frame counts every row it verifies (each lane's
+anchor and drafts, rejected drafts included, since they ran), never its padding
+lanes. Builds before this one sampled no verify frame, so a DSpark server's
+decode history held only ordinary rounds (bypass widths, undrafted requests),
+none at all when every round drafted. A sampled forward adds relaxed atomic
+increments to device counters inside its own kernels; a verify frame's sample
+flag rides the upload the frame already makes (no extra copy or launch). About
+once a minute the counters are copied device-to-device on the serving stream
+(about 240 KiB, never reset) and land in host memory on a private copy stream;
+the history update and file writes run on a worker thread. The history decays
+with the number of observed routes. The development defaults sample one in 64 forwards on average
+and use 262,144 observed routes per phase and layer as the half-life. Use the corresponding
 `--expert-balance-sample-every` and `--expert-balance-half-life` options for
 controlled qualification. Startup warm-up and graph padding are excluded.
 Proposals use one objective per layer: each phase's load is normalized, then
 decode is weighted three times prefill (`DECODE_WEIGHT`), because a layer has a
-single expert layout and decode, including DSpark verification, is where an
-overloaded EP group stalls every active stream. The planner makes greedy
+single expert layout and decode (ordinary rounds and DSpark verification) is
+where an overloaded EP group stalls every active stream. The planner makes greedy
 cross-group swaps and moves a layer only when its busiest group falls by at
 least 2% of the mean group load (`MIN_GAIN`), so sampling noise does not swap
 experts back and forth. A proposal needs at least one half-life of routes

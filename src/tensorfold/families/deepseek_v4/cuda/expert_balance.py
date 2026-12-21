@@ -65,8 +65,9 @@ def rolling_expert_load(previous, counts, *, half_life_routes):
 
 
 # Decode carries this many times prefill's weight in the one placement objective:
-# a layer has a single expert layout, and decode (including DSpark verification)
-# is where an overloaded EP group stalls every active stream.
+# a layer has a single expert layout, and decode is where an overloaded EP group
+# stalls every active stream. Decode loads are sampled from ordinary decode rounds
+# and DSpark verify frames (FixedVerifyOwner.stage_expert_sample).
 DECODE_WEIGHT = 3.0
 # A layer moves only when its busiest EP group falls by at least this fraction of
 # the mean group load. It keeps ordinary sampling noise from swapping experts back
