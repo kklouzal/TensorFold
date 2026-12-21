@@ -72,6 +72,7 @@ GATHER_MAX = 5120          # elements per rank (one hidden row)
 HIER_BULK_BYTES = 96 * 5120 * 4
 import os as _os  # EXPERIMENT (hbulk thresholds; removed when selected)
 HIER_BULK_MIN = int(_os.environ.get("TENSORFOLD_DS41_EXPERIMENT_HBULK_MIN", 1 << 30))  # elements per rank
+HIER_BULK_MAX = int(_os.environ.get("TENSORFOLD_DS41_EXPERIMENT_HBULK_MAX", 1 << 30))
 HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce: its FP16 mailbox limit (docstring)
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
@@ -109,7 +110,7 @@ class Collectives:
     def path(self, n: int, dims: int) -> str:
         """The collective an FP16-rounded sum of ``n`` FP32 elements per rank ([n / dims, dims]) takes:
         hbulk, hier, gather, ll or nccl (module docstring)."""
-        if self.reduce and HIER_BULK_MIN <= n and self.world.small_gather.hier_bulk_units(n // dims, dims) > 0:
+        if self.reduce and HIER_BULK_MIN <= n <= HIER_BULK_MAX and self.world.small_gather.hier_bulk_units(n // dims, dims) > 0:
             return "hbulk"
         if self.reduce and n <= self.hier_max and self.world.small_gather.hier_lines(n // dims, dims) > 0:
             return "hier"
