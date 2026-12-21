@@ -16,7 +16,8 @@ import tempfile
 from threading import Lock
 import time
 
-from .expert_balance import DECODE_WEIGHT, MIN_GAIN, balance_objective, imbalance, plan_expert_placement, rolling_expert_load
+from .expert_balance import (
+    DECODE_WEIGHT, MIN_GAIN, balance_objective, imbalance, plan_expert_placement, release_gil, rolling_expert_load)
 from .expert_transfer import ExpertTransferPlan, plan_expert_transfers
 
 
@@ -37,18 +38,37 @@ def _positive(value):
 
 
 def _table(values, lengths, valid, description):
-    """Validate the expected bounded rectangular shape before taking ownership."""
+    """Validate the expected bounded rectangular shape before taking ownership.
+
+    ``valid`` judges one innermost row (never empty: every length is positive) as a whole."""
     if not isinstance(values, (tuple, list)) or len(values) != lengths[0]:
         raise ValueError(f"invalid {description} shape")
     if len(lengths) == 1:
-        if any(not valid(value) for value in values):
+        if not valid(values):
             raise ValueError(f"invalid {description} values")
+        release_gil()
         return tuple(values)
     return tuple(_table(row, lengths[1:], valid, description) for row in values)
 
 
+def _ints(low=None, high=None):
+    """A row of ints (not bools) within the optional inclusive bounds."""
+    return lambda row: (set(map(type, row)) == {int} and (low is None or min(row) >= low)
+                        and (high is None or max(row) <= high))
+
+
+def _proportions(row):
+    """A row of ints or floats, each in [0, 1]."""
+    if set(map(type, row)) == {float}:      # the common case, in C: every value finite, so min and max are exact
+        return all(map(isfinite, row)) and min(row) >= 0 and max(row) <= 1
+    return all(type(value) in (int, float) and 0 <= value <= 1 for value in row)
+
+
+_EXPOSURE_ROW = _ints(0, _MAX_EXPOSURE)
+
+
 def _placement(values, layers, experts):
-    rows = _table(values, (layers, experts), lambda value: type(value) is int, "expert placement")
+    rows = _table(values, (layers, experts), _ints(), "expert placement")
     expected = set(range(experts))
     if any(set(row) != expected for row in rows):
         raise ValueError("each layer must contain every expert exactly once")
@@ -148,6 +168,8 @@ class ExpertBalanceState:
         self._placement_poisoned = False
         self._lock = Lock()
         self._imbalances = None          # report's (loads, placement, summaries) for the last tables it read
+        self._objective = None           # (loads, balance_objective(loads)) for the last loads planned or reported
+        self._settled = None             # (loads, placement, epoch) the last live plan left unchanged
         self._history_fd = _claim_history(self.path)
         legacy_fds = []
         try:
@@ -205,11 +227,25 @@ class ExpertBalanceState:
                 os.close(fd)
 
     def _encode(self, loads, exposures, placements):
-        data = {"version": _VERSION, **self._metadata, "loads": loads, "exposures": exposures,
-                "placements": {str(etp): {"epoch": epoch, "placement": placement, "basis": basis,
-                                          "committed_at": committed_at}
-                               for etp, (epoch, placement, basis, committed_at) in sorted(placements.items())}}
-        return json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
+        """``json.dumps`` of the version 4 document (compact separators, no NaN), byte for byte, built from one
+        call per table row so no single encoder call holds the GIL for long (``release_gil`` between rows)."""
+        def dumps(value):
+            return json.dumps(value, separators=(",", ":"), allow_nan=False)
+
+        def rows(table):
+            encoded = []
+            for row in table:
+                encoded.append(dumps(row))
+                release_gil()
+            return "[" + ",".join(encoded) + "]"
+
+        entries = ",".join(
+            f'{dumps(str(etp))}:{{"epoch":{dumps(epoch)},"placement":{rows(placement)},"basis":{dumps(basis)},'
+            f'"committed_at":{dumps(committed_at)}}}'
+            for etp, (epoch, placement, basis, committed_at) in sorted(placements.items()))
+        head = dumps({"version": _VERSION, **self._metadata})[:-1]
+        loads = "[" + ",".join(rows(phase) for phase in loads) + "]"
+        return f'{head},"loads":{loads},"exposures":{dumps(exposures)},"placements":{{{entries}}}}}'.encode()
 
     def _save(self, *, epoch, placement, basis=None, committed_at=None):
         if basis is None:
@@ -302,10 +338,8 @@ class ExpertBalanceState:
                 or any(type(payload[key]) is not type(expected) or payload[key] != expected
                        for key, expected in self._metadata.items())):
             raise ValueError(f"expert balance history belongs to another checkpoint, geometry or decay policy: {path}")
-        loads = _table(payload["loads"], self._shape, lambda v: type(v) in (int, float) and 0 <= v <= 1,
-                       "expert load history")
-        exposures = _table(payload["exposures"], (phases, layers),
-                           lambda v: type(v) is int and 0 <= v <= _MAX_EXPOSURE, "expert route exposures")
+        loads = _table(payload["loads"], self._shape, _proportions, "expert load history")
+        exposures = _table(payload["exposures"], (phases, layers), _EXPOSURE_ROW, "expert route exposures")
         for phase, seen in zip(loads, exposures, strict=True):
             for row, total in zip(phase, seen, strict=True):
                 mass = fsum(row)
@@ -339,8 +373,7 @@ class ExpertBalanceState:
         placement = _placement(payload["placement"], layers, experts)
         if version == 2:
             return epoch, placement, ((0,) * layers,) * phases, None
-        basis = _table(payload["basis"], (phases, layers),
-                       lambda v: type(v) is int and 0 <= v <= _MAX_EXPOSURE, "expert route basis")
+        basis = _table(payload["basis"], (phases, layers), _EXPOSURE_ROW, "expert route basis")
         if any(old > new for phase, start in zip(exposures, basis, strict=True)
                for new, old in zip(phase, start, strict=True)):
             raise ValueError(f"expert route basis exceeds the observed exposures: {path}")
@@ -355,8 +388,7 @@ class ExpertBalanceState:
             return self._loads, self._exposures
 
     def record(self, raw_counts):
-        counts = _table(raw_counts, self._shape, lambda v: type(v) is int and 0 <= v <= _MAX_EXPOSURE,
-                        "expert route counts")
+        counts = _table(raw_counts, self._shape, _EXPOSURE_ROW, "expert route counts")
         increment = tuple(tuple(sum(row) for row in phase) for phase in counts)
         with self._lock:
             self._require_open()
@@ -389,9 +421,13 @@ class ExpertBalanceState:
             if self._fresh_routes() < minimum_routes or self._interval_left(now) > 0:
                 return None
             loads, active, epoch = self._loads, self._current, self._epoch
+        settled = self._settled
+        if settled is not None and settled[0] is loads and settled[1] is active and settled[2] == epoch:
+            return None     # planning is deterministic: these tables already planned to no move
         etp = self._etp
-        proposed = plan_expert_placement(balance_objective(loads), etp=etp, current=active)
+        proposed = plan_expert_placement(self._objective_rows(loads), etp=etp, current=active)
         if proposed == active:
+            self._settled = loads, active, epoch
             return None
         plan = plan_expert_transfers(active, proposed, etp=etp)
         with self._lock:
@@ -416,6 +452,13 @@ class ExpertBalanceState:
         row[epoch % group], row[group + epoch % group] = row[group + epoch % group], row[epoch % group]
         return epoch, plan_expert_transfers(active, (tuple(row), *active[1:]), etp=self._etp)
 
+    def _objective_rows(self, loads):
+        """``balance_objective(loads)``, computed once per loads table (planning and the report share it)."""
+        cached = self._objective
+        if cached is None or cached[0] is not loads:
+            cached = self._objective = loads, balance_objective(loads)
+        return cached[1]
+
     def _fresh_routes(self, basis=None):
         """Routes (both phases) in the least observed layer since the last committed placement or `basis`."""
         basis = self._basis if basis is None else basis
@@ -438,7 +481,7 @@ class ExpertBalanceState:
             if self._fresh_routes(((0,) * self._shape[1],) * _PHASES) < minimum_routes:
                 return None
             current = self._current
-            proposed = plan_expert_placement(balance_objective(self._loads), etp=self._etp, current=current)
+            proposed = plan_expert_placement(self._objective_rows(self._loads), etp=self._etp, current=current)
             if proposed == current:
                 return None
             if self._epoch == _MAX_EPOCH:
@@ -469,9 +512,13 @@ class ExpertBalanceState:
         if cached is None or cached[0] is not loads or cached[1] is not placement:
             groups = 8 // self._etp
             summaries = []
-            for name, rows in (("prefill", loads[0]), ("decode", loads[1]), ("objective", balance_objective(loads))):
-                ratios = [r for r in (imbalance(row, slots, groups) for row, slots in zip(rows, placement, strict=True))
-                          if r is not None]
+            for name, rows in (("prefill", loads[0]), ("decode", loads[1]), ("objective", self._objective_rows(loads))):
+                ratios = []
+                for row, slots in zip(rows, placement, strict=True):
+                    ratio = imbalance(row, slots, groups)
+                    if ratio is not None:
+                        ratios.append(ratio)
+                    release_gil()
                 summaries.append((name, (round(fsum(ratios) / len(ratios), 4), round(max(ratios), 4)) if ratios
                                   else None))
             cached = self._imbalances = (loads, placement, tuple(summaries))
