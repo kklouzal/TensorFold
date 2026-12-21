@@ -78,7 +78,11 @@ def old_chain(q32, k32, sink, slots, anchor, start):
     return torch.bmm(p, k32), p
 
 
-def new_chain(q16, k16, sink, slots, anchor, start):
+def new_chain(q16, k16, sink, slots, anchor, start, quarters=None, split=None):
+    if quarters is not None:
+        k._STAGE_QUARTERS = quarters
+    if split is not None:
+        k._STAGE_SPLIT = split
     return k.stage_attention(q16, k16, sink, slots, anchor, start, n=N, window=WINDOW, scale=SCALE)
 
 
@@ -118,10 +122,13 @@ def accuracy():
         q16, k16, sink, slots, anchor, start, live = inputs(12, sigma, seed=int(sigma * 100))
         want, p64 = fp64(q16, k16, sink, live)
         old, p_old = old_chain(q16.float(), k16.float(), sink, slots, anchor, start)
-        new = new_chain(q16, k16, sink, slots, anchor, start)
+        new = new_chain(q16, k16, sink, slots, anchor, start, 4)
+        assert all(torch.equal(new, new_chain(q16, k16, sink, slots, anchor, start, qq)) for qq in (2, 1))
         cut = want.half()
         row = {"sigma": sigma, "score_std": float((torch.bmm(q16.float(), k16.float().transpose(1, 2)) * SCALE).std())}
-        for name, got in (("old", old.half()), ("new", new)):
+        newsplit = new_chain(q16, k16, sink, slots, anchor, start, 4, True)
+        k._STAGE_SPLIT = False
+        for name, got in (("old", old.half()), ("new", new), ("newsplit", newsplit)):
             err = (got.double() - want).abs()
             row[name] = {"mismatch": float((got != cut).double().mean()), "mean_abs": float(err.mean()),
                          "max_abs": float(err.max()), "rel_to_cut": float(err.mean() / (cut.double() - want).abs().mean())}
@@ -138,8 +145,13 @@ def speed():
         q16, k16, sink, slots, anchor, start, _ = inputs(b, 0.6, seed=b)
         q32, k32 = q16.float(), k16.float()
         graphs = {}
-        for name, fn in (("old", lambda: old_chain(q32, k32, sink, slots, anchor, start)),
-                         ("new", lambda: new_chain(q16, k16, sink, slots, anchor, start))):
+        variants = [("old", lambda: old_chain(q32, k32, sink, slots, anchor, start))]
+        for quarters in (4, 2, 1):
+            for split in (False, True):
+                variants.append((f"new{quarters}{'s' if split else ''}",
+                                 lambda quarters=quarters, split=split: new_chain(q16, k16, sink, slots, anchor, start,
+                                                                                  quarters, split)))
+        for name, fn in variants:
             fn()
             torch.cuda.synchronize()
             g = torch.cuda.CUDAGraph()
@@ -147,9 +159,10 @@ def speed():
                 for _ in range(20):
                     fn()
             graphs[name] = g
-        times = {"old": [], "new": []}
+        names = [n for n, _ in variants]
+        times = {n: [] for n in names}
         for rnd in range(6):
-            for name in (("old", "new") if rnd % 2 == 0 else ("new", "old")):
+            for name in (names if rnd % 2 == 0 else names[::-1]):
                 g = graphs[name]
                 g.replay()
                 torch.cuda.synchronize()
@@ -161,7 +174,7 @@ def speed():
                 torch.cuda.synchronize()
                 times[name].append(a.elapsed_time(z) * 1e3 / 200)
         res[b] = {n: sorted(t)[len(t) // 2] for n, t in times.items()}
-        print(f"B={b:2d}: old {res[b]['old']:7.2f} us  new {res[b]['new']:7.2f} us  ({res[b]['new'] / res[b]['old']:.2f}x)")
+        print(f"B={b:2d}: " + "  ".join(f"{n} {res[b][n]:6.2f} us ({res[b][n] / res[b]['old']:.2f}x)" for n in names))
     return res
 
 

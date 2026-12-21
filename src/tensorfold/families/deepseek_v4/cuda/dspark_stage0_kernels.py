@@ -197,7 +197,8 @@ def _queries_keys(z, ykv, mean_kv, kv_norm, cos, sin, ring, slots, anchor, start
 @jit
 def _stage_attention(queries, keys, sink, slots, anchor, start, scratch, cut, out, N: tl.constexpr,
                      HEADS: tl.constexpr, WINDOW: tl.constexpr, SCALE: tl.constexpr, RB: tl.constexpr,
-                     BK: tl.constexpr, WIDE: tl.constexpr):
+                     BK: tl.constexpr, WIDE: tl.constexpr, QUARTERS: tl.constexpr,
+                     SPLIT: tl.constexpr):
     """Program (b, block): query rows [block * RB, block * RB + RB) of request b (row = position * HEADS + head)
     over its WINDOW + N keys (K = V, no causal mask inside the block), in the FP32 torch expression's operations:
     s = (q.k) * SCALE, -inf off the live window, m = maximum(amax(s), sink) (NaN first), e = exp(s - m),
@@ -212,6 +213,7 @@ def _stage_attention(queries, keys, sink, slots, anchor, start, scratch, cut, ou
     kernels/triton_utils); the FP16 probabilities pass through ``cut`` to be read back per key block."""
     b = tl.program_id(0).to(tl.int64)
     block = tl.program_id(1)
+    part = tl.program_id(2)          # output columns [part * QUARTERS * 128, ...): the scores are recomputed per part
     ROWS: tl.constexpr = N * HEADS
     COLS: tl.constexpr = WINDOW + N
     BLOCKS: tl.constexpr = (COLS + BK - 1) // BK
@@ -223,17 +225,23 @@ def _stage_attention(queries, keys, sink, slots, anchor, start, scratch, cut, ou
     q1 = tl.load(qr + 128, real[:, None], 0.0)
     q2 = tl.load(qr + 256, real[:, None], 0.0)
     q3 = tl.load(qr + 384, real[:, None], 0.0)
-    program = b * tl.num_programs(1) + block
+    program = (b * tl.num_programs(1) + block) * tl.num_programs(2) + part
     tile = scratch + program * RB * WIDE
     i = tl.arange(0, RB)
     for kb in tl.static_range(BLOCKS):
         j = kb * BK + tl.arange(0, BK)
         kt = keys + (b * COLS + j)[None, :] * DIM + c[:, None]
         mask = (j < COLS)[None, :]
-        s = tl.dot(q0, tl.load(kt, mask, 0.0))
-        s = tl.dot(q1, tl.load(kt + 128, mask, 0.0), s)
-        s = tl.dot(q2, tl.load(kt + 256, mask, 0.0), s)
-        s = tl.dot(q3, tl.load(kt + 384, mask, 0.0), s)
+        if SPLIT:   # one tensor-core accumulation chain per 128 columns, the four sums added in order (add.rn)
+            s = tl.dot(q0, tl.load(kt, mask, 0.0))
+            s = s + tl.dot(q1, tl.load(kt + 128, mask, 0.0))
+            s = s + tl.dot(q2, tl.load(kt + 256, mask, 0.0))
+            s = s + tl.dot(q3, tl.load(kt + 384, mask, 0.0))
+        else:
+            s = tl.dot(q0, tl.load(kt, mask, 0.0))
+            s = tl.dot(q1, tl.load(kt + 128, mask, 0.0), s)
+            s = tl.dot(q2, tl.load(kt + 256, mask, 0.0), s)
+            s = tl.dot(q3, tl.load(kt + 384, mask, 0.0), s)
         tl.store(tile + i[:, None] * WIDE + j[None, :], s)
     tl.debug_barrier()
     j = tl.arange(0, WIDE)
@@ -253,24 +261,18 @@ def _stage_attention(queries, keys, sink, slots, anchor, start, scratch, cut, ou
     probabilities = cut + program * RB * WIDE + i[:, None] * WIDE
     tl.store(probabilities + j[None, :], p)
     tl.debug_barrier()
-    o0 = tl.zeros([RB, 128], tl.float32)
-    o1 = tl.zeros([RB, 128], tl.float32)
-    o2 = tl.zeros([RB, 128], tl.float32)
-    o3 = tl.zeros([RB, 128], tl.float32)
-    for kb in tl.static_range(BLOCKS):
-        j = kb * BK + tl.arange(0, BK)
-        pk = tl.load(probabilities + j[None, :])
-        rows = keys + (b * COLS + j)[:, None] * DIM + c[None, :]
-        mask = (j < COLS)[:, None]
-        o0 = tl.dot(pk, tl.load(rows, mask, 0.0), o0)
-        o1 = tl.dot(pk, tl.load(rows + 128, mask, 0.0), o1)
-        o2 = tl.dot(pk, tl.load(rows + 256, mask, 0.0), o2)
-        o3 = tl.dot(pk, tl.load(rows + 384, mask, 0.0), o3)
-    dst = out + (b * ROWS + r)[:, None] * DIM + c[None, :]
-    tl.store(dst, o0.to(tl.float16), real[:, None])
-    tl.store(dst + 128, o1.to(tl.float16), real[:, None])
-    tl.store(dst + 256, o2.to(tl.float16), real[:, None])
-    tl.store(dst + 384, o3.to(tl.float16), real[:, None])
+    for qi in tl.static_range(QUARTERS):
+        col = (part * QUARTERS + qi) * 128 + c
+        o = tl.zeros([RB, 128], tl.float32)
+        for kb in tl.static_range(BLOCKS):
+            j = kb * BK + tl.arange(0, BK)
+            pk = tl.load(probabilities + j[None, :])
+            rows = keys + (b * COLS + j)[:, None] * DIM + col[None, :]
+            if SPLIT:
+                o = o + tl.dot(pk, tl.load(rows, (j < COLS)[:, None], 0.0))
+            else:
+                o = tl.dot(pk, tl.load(rows, (j < COLS)[:, None], 0.0), o)
+        tl.store(out + (b * ROWS + r)[:, None] * DIM + col[None, :], o.to(tl.float16), real[:, None])
 
 
 @jit
@@ -399,6 +401,8 @@ def queries_and_keys(z, ykv, mean_kv, kv_norm, cos, sin, ring, slots, anchor_pos
 # blocks (133 keys -> 3), 4 warps.
 _STAGE_RB = 16
 _STAGE_BK = 64
+_STAGE_QUARTERS = 4      # 128-column output quarters per program (4: one program per row block)
+_STAGE_SPLIT = False     # per-128-column (q.k) / per-key-block (p.k) dot sums added in FP32
 
 
 def stage_attention(queries, keys, sink, slots, anchor_pos, window_start, *, n, window, scale):
@@ -411,13 +415,14 @@ def stage_attention(queries, keys, sink, slots, anchor_pos, window_start, *, n, 
             or not queries.is_contiguous() or not keys.is_contiguous()):
         raise ValueError("stage attention: FP16 contiguous queries [B, N * heads, 512] and keys [B, window + N, 512]")
     blocks = triton.cdiv(rows_per, _STAGE_RB)
+    parts = 4 // _STAGE_QUARTERS
     wide = triton.next_power_of_2(triton.cdiv(cols, _STAGE_BK) * _STAGE_BK)
-    scratch = torch.empty(b * blocks * _STAGE_RB * wide, dtype=torch.float32, device=queries.device)
-    cut = torch.empty(b * blocks * _STAGE_RB * wide, dtype=torch.float16, device=queries.device)
+    scratch = torch.empty(b * blocks * parts * _STAGE_RB * wide, dtype=torch.float32, device=queries.device)
+    cut = torch.empty(b * blocks * parts * _STAGE_RB * wide, dtype=torch.float16, device=queries.device)
     out = torch.empty_like(queries)
-    _launch(_stage_attention, (b, blocks), queries, keys, sink, slots, anchor_pos, window_start, scratch, cut, out,
+    _launch(_stage_attention, (b, blocks, parts), queries, keys, sink, slots, anchor_pos, window_start, scratch, cut, out,
             N=n, HEADS=rows_per // n, WINDOW=window, SCALE=scale, RB=_STAGE_RB, BK=_STAGE_BK, WIDE=wide,
-            num_warps=4)
+            QUARTERS=_STAGE_QUARTERS, SPLIT=_STAGE_SPLIT, num_warps=4)
     return out
 
 
