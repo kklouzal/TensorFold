@@ -15,7 +15,7 @@ constexpr int kSplit = 4;  // relayed lines are assigned to relays by line index
 // Per-rank payload ceiling: at 256 KiB the measured in-graph latency already
 // equals NCCL's on 8x V100-SXM2 and NCCL is faster beyond (README), so larger
 // mailboxes would only cost memory (4 * world * capacity bytes per rank).
-constexpr long long kMaxCapacityBytes = 256 * 1024;
+constexpr long long kMaxCapacityBytes = 1024 * 1024;  // EXPERIMENT (hbk bench)
 constexpr long long kMaxBulkBytes = 8ll << 20;  // per-rank FP32 partial ceiling of the bulk all-reduce
 // Chunks per call: on 8x V100-SXM2 (in-graph, [rows, 2560]) 4-5 chunks were fastest at 40-120 rows
 // (120 rows: 2/5/10/20 chunks 86/73/82/104 us; 40 rows: 2/4/7 chunks 44/42/52 us).

@@ -31,7 +31,7 @@ from pathlib import Path
 ENV = "TF_SMALL_GATHER_BYTES"
 # Native kMaxCapacityBytes: at 256 KiB the measured in-graph latency equals
 # NCCL's on 8x V100-SXM2 and NCCL is faster beyond (README).
-MAX_CAPACITY = 256 * 1024
+MAX_CAPACITY = 1024 * 1024  # EXPERIMENT (hbk bench)
 
 
 def configured_capacity() -> int:
