@@ -266,12 +266,19 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
 }
 
 // ---------------------------------------------------------------- dense_rows (patch 112 + K bound)
+// Activation staging per (row tile, K slot) in uint4: two 128-vector buffers, or one when two do not fit the 96 KiB
+// of shared memory (8 K slots x 4 row tiles). The next K-group's activations are prefetched in registers either
+// way; one buffer only adds a slot-local barrier before each store, and the MMA order (so every bit) is the same.
+template <int KW, int MT>
+constexpr int kXsVecs = static_cast<size_t>(MT) * KW * 256 * 16 + TAB_VECS * 16 + 64 <= 96 * 1024 ? 256 : 128;
+
 template <int FMT, int KW, int TN, int MT>
 __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int kslot, int pid, int g0,
                                           int g1, int S, int G, const half* __restrict__ x, int ldx,
                                           int M, int K, uint4* xs, half2* lut,
                                           float (&acc)[MT][8]) {
   constexpr int PARTS = 4 / TN;
+  constexpr int XV = kXsVecs<KW, MT>;
   const int lane = threadIdx.x % 32;
   const int r = (lane & 3) + ((lane & 16) ? 4 : 0);
   Ld<FMT> A;
@@ -294,7 +301,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
     for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
       for (int jj = 0; jj < PARTS; ++jj)
-        xs[(mt * KW + kslot) * 256 + b * 128 + lane + 32 * (pid + TN * jj)] = X[mt][jj];
+        xs[(mt * KW + kslot) * XV + b * 128 + lane + 32 * (pid + TN * jj)] = X[mt][jj];
   };
   auto xsync = [&]() {
     if constexpr (TN > 1)
@@ -325,7 +332,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
         uint4 xa[MT][4];
 #pragma unroll
         for (int mt = 0; mt < MT; ++mt) {
-          const uint4* xp = xs + (mt * KW + kslot) * 256 + cur * 128 + (st * 4) * 8 + r;
+          const uint4* xp = xs + (mt * KW + kslot) * XV + cur * 128 + (st * 4) * 8 + r;
 #pragma unroll
           for (int j = 0; j < 4; ++j) xa[mt][j] = xp[j * 8];
         }
@@ -341,7 +348,11 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
       }
     }
     if (!more) break;
-    cur ^= 1;
+    if constexpr (XV == 256) {
+      cur ^= 1;
+    } else {
+      xsync();     // the slot's reads of the one buffer precede its overwrite
+    }
     xstore(cur);
     xsync();
     A = B;
@@ -386,7 +397,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
   const int gps = (G + split - 1) / split;
   const int g0 = min(G, sp * gps), g1 = min(G, g0 + gps);
   uint4* xs = smem;
-  half2* lut = reinterpret_cast<half2*>(smem + MT * KW * 256);
+  half2* lut = reinterpret_cast<half2*>(smem + MT * KW * kXsVecs<KW, MT>);
   float acc[MT][8] = {};
   if (FA == FB || sg.fmt == FA)
     body_rows<FA, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
@@ -439,7 +450,7 @@ template <int KW, int TN, int FA, int FB, int MT>
 cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
                           float* ws, int* cnt, bool fp32_out, int tiles, cudaStream_t st, Rows& outcome) {
   constexpr int W = KW * TN;
-  constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * 256 * 16 + TAB_VECS * 16;
+  constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * kXsVecs<KW, MT> * 16 + TAB_VECS * 16;
   constexpr size_t red_bytes = static_cast<size_t>(MT) * W * 256 * 4;
   constexpr size_t smem = xs_bytes > red_bytes ? xs_bytes : red_bytes;
   static_assert(smem + 64 <= 96 * 1024, "dense_rows shared memory");
@@ -532,6 +543,7 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
   FMTS(8, 1, 1);
   FMTS(4, 1, 2);
   FMTS(8, 1, 2);
+  FMTS(8, 1, 4);
   FMTS(4, 1, 4);
   FMTS(4, 2, 1);
   FMTS(4, 2, 2);
