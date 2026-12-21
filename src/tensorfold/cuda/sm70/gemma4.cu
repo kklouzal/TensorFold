@@ -16,6 +16,7 @@
 #include <cuda_bf16.h>
 #include <mma.h>
 #include <cstdint>
+#include <cstdlib>
 #include <cmath>
 #include "rotorquant_q4.cuh"
 
@@ -1324,7 +1325,13 @@ namespace {
 // the Gemma 4 26B rank shapes (single GPU, 1..40 rows, build-cache/g4p/rows kb sweep 2026-11-19): 8- and 16-row
 // tiles lose to 5/6-row tiles from 6 rows on (register pressure, fewer blocks); GEGLU gate/up prefers one row per
 // tile up to 16 rows (2x faster at 2..16 rows), the router two.
+// experiment switches (read once per process)
+int env_int(const char* name, int dflt) { const char* v = std::getenv(name); return v ? std::atoi(v) : dflt; }
+
 int w4_tile(int64_t M, bool geglu) {
+    const int TP = env_int("G4_W4_T", 0), TG = env_int("G4_W4_TG", 0);
+    if (geglu && TG) return TG;
+    if (!geglu && TP && M > 1 && (TP != 5 || M % 5 == 0)) return TP;
     if (geglu) return M <= 16 ? 1 : 3;
     if (M <= 1) return 1;
     if (M <= 4) return 4;
@@ -1361,6 +1368,18 @@ void w4_rows_cuda(const Tensor& x, int64_t M, const Tensor& codes, const Tensor&
                   int64_t N, int64_t K, Tensor& out, int64_t ldo, bool geglu) {
     const bool half_warp = K / 16 <= 16;
     const bool wide = N >= 1024;
+    const int RP = env_int("G4_W4_R", 0), RG = env_int("G4_W4_RG", 0);
+    if (geglu && !half_warp && RG) {
+        if (RG == 1) w4_rows_launch<true, 1, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
+        else w4_rows_launch<true, 2, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
+        return;
+    }
+    if (!geglu && !half_warp && RP) {
+        if (RP == 1) w4_rows_launch<false, 1, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
+        else if (RP == 2) w4_rows_launch<false, 2, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
+        else w4_rows_launch<false, 4, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
+        return;
+    }
     if (geglu) {
         if (half_warp) w4_rows_launch<true, 1, 16>(x, M, codes, scales, rowmul, N, K, out, ldo);
         else if (wide || M >= 32) w4_rows_launch<true, 2, 32>(x, M, codes, scales, rowmul, N, K, out, ldo);
@@ -1436,6 +1455,8 @@ namespace {
 // Row tiles as for w4_rows (see w4_tile). BF16 head: 4-row tiles from 6 to 16 rows, 5 on whole 5-row tiles, else
 // the 16-row tile (32 rows: 16 measured fastest).
 int bf16_tile(int64_t M) {
+    const int TB = env_int("G4_BF_T", 0);
+    if (TB && M >= 6) return TB;
     if (M <= 1) return 1;
     if (M <= 4) return 4;
     if (M % 5 == 0) return 5;
@@ -1455,6 +1476,7 @@ void bf16_launch(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int64_t
         case 1: G4_BF(1); break;
         case 4: G4_BF(4); break;
         case 5: G4_BF(5); break;
+        case 8: G4_BF(8); break;
         default: G4_BF(16); break;
     }
 #undef G4_BF
@@ -1464,6 +1486,8 @@ void bf16_launch(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int64_t
 // rows; narrow (R = 2) and short-K (o_proj) matrices one row per tile (two-row tiles of three for narrow ones past
 // eight rows); the MLP matrices 6-row tiles beyond five rows.
 int i8_tile(int64_t M, int64_t N, int64_t K, int R) {
+    const int TI = env_int("G4_I8_T", 0);
+    if (TI && M > 1 && (TI != 5 || M % 5 == 0)) return TI;
     if (M <= 1) return 1;
     if (N >= 16384) return M == 5 ? 5 : 4;
     if (R == 2) return M <= 8 ? 1 : 3;
@@ -1506,6 +1530,10 @@ void bf16_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, int64_t N, int6
 
 void i8_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, const Tensor& scale, int64_t N, int64_t K, Tensor& out,
                   int64_t ldo, double softcap) {
+    const int RI = env_int("G4_I8_R", 0);
+    if (RI == 1) return i8_launch<1>(x, M, w, scale, N, K, out, ldo, softcap);
+    if (RI == 2) return i8_launch<2>(x, M, w, scale, N, K, out, ldo, softcap);
+    if (RI == 4) return i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap);
     if (N >= 1024) i8_launch<4>(x, M, w, scale, N, K, out, ldo, softcap);
     else i8_launch<2>(x, M, w, scale, N, K, out, ldo, softcap);
 }
