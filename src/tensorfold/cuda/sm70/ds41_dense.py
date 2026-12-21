@@ -221,12 +221,11 @@ class Group:
     def _rows(self, x, outs):
         rows = x.shape[0]
         native = extension()
-        step = 32 if self.warps == 4 else 16     # 8 warps x 4 tiles exceeds the 96 KiB of shared memory
-        for start in range(0, rows, step):
-            part = x[start:start + step]
+        for start in range(0, rows, MAX_ROWS):
+            part = x[start:start + MAX_ROWS]
             count = part.shape[0]
             mt = 1 if count <= 8 else 2 if count <= 16 else 4
-            native.dense_rows(part, self._codes, self._high, self._scale, [o[start:start + step] for o in outs],
+            native.dense_rows(part, self._codes, self._high, self._scale, [o[start:start + MAX_ROWS] for o in outs],
                               self._fmts, self.widths, self.k, self.split, self.warps, self.scratch.ws,
                               self.scratch.cnt, self.tp[mt], mt)
 
