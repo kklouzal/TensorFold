@@ -189,6 +189,9 @@ class Target:
         self.index_context = context
         self.max_tokens = max_tokens
         self.fp32_sp = fp32_sp
+        # The HC stream's first pre-mix row (1, 0, ..., 0), repeated per token by one copy kernel: a zero fill is a
+        # memset node in decode graphs, and V100 serving traces (2026-12-03, 8x ETP4) idle 20-120 us around it.
+        self.hc_pre0 = torch.eye(1, self.g.hc, dtype=torch.float32, device=device)
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -749,8 +752,7 @@ class Target:
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
         hidden = hidden.float()[:, None].expand(-1, g.hc, -1).contiguous()
-        pre = torch.zeros(hidden.shape[0], g.hc, device=hidden.device, dtype=torch.float32)
-        pre[:, 0] = 1
+        pre = self.hc_pre0.repeat(hidden.shape[0], 1)
         shared = {"topk": None}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows

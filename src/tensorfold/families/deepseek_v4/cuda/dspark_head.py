@@ -77,6 +77,7 @@ class DSparkHead:
         if w.layout.world > 1 and comm is None:
             raise ValueError("a TP8 DSpark head needs the lane's 8-rank FP32 communicator")
         self.device = torch.device(device)
+        self._pre0 = torch.eye(1, 4, dtype=torch.float32, device=self.device)   # Target.hc_pre0: no memset node
         self._use_stage0_exact_loop = False
         if (w.layout.world == 8 and self.device.type == "cuda"
                 and torch.version.git_version == stage0.SINKHORN_TORCH_GIT):
@@ -392,8 +393,7 @@ class DSparkHead:
         positions = (anchor_pos[:, None] + torch.arange(dw.BLOCK, device=self.device)).reshape(-1)
         x = self._proposal_rows(anchors, embed)
         hidden = x.float()[:, None].expand(-1, 4, -1).contiguous()
-        pre = torch.zeros(b * dw.BLOCK, 4, dtype=torch.float32, device=self.device)
-        pre[:, 0] = 1
+        pre = self._pre0.repeat(b * dw.BLOCK, 1)
         used = None
         if depth < dw.BLOCK:
             used = (torch.arange(b * dw.BLOCK, device=self.device) % dw.BLOCK) < depth
