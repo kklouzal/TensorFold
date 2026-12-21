@@ -192,8 +192,10 @@ class SmallGather {
   }
 
   // send: FP32 [rows, dims] partials; recv: FP16 (f32: FP32) [rows, dims] sums associated
-  // (half 0 in member order) + (half 1 in member order). Caller checked hier_lines.
-  void allreduce_hier(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value, bool f32) {
+  // (half 0 in member order) + (half 1 in member order). addend (non-zero): send and addend are FP16 [rows, dims]
+  // rows (4-byte aligned) whose FP32 sums are the partials. Caller checked hier_lines.
+  void allreduce_hier(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value, bool f32,
+                      int64_t addend) {
     TORCH_CHECK(connected_ && !released_ && hier_lines(rows, dims, f32) > 0,
                 "hierarchical all-reduce shape is not admitted");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
@@ -201,6 +203,7 @@ class SmallGather {
     HierParams q{};
     fill_base_params(q.base);
     q.send = reinterpret_cast<const float*>(send);
+    q.addend = reinterpret_cast<const __half*>(addend);
     q.recv = reinterpret_cast<void*>(recv);
     q.f32 = f32;
     q.dims = int(dims);
@@ -581,7 +584,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("connect_hier", &SmallGather::connect_hier)
       .def("hier_lines", &SmallGather::hier_lines, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
       .def("allreduce_hier", &SmallGather::allreduce_hier, py::arg("send"), py::arg("recv"), py::arg("rows"),
-           py::arg("dims"), py::arg("stream"), py::arg("f32") = false)
+           py::arg("dims"), py::arg("stream"), py::arg("f32") = false, py::arg("addend") = 0)
       .def("open_hier_bulk", &SmallGather::open_hier_bulk)
       .def("connect_hier_bulk", &SmallGather::connect_hier_bulk)
       .def("hier_bulk_units", &SmallGather::hier_bulk_units)

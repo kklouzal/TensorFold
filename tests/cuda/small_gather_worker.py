@@ -256,6 +256,18 @@ def main():
             elif small.hier_bulk_units(rows, dims):
                 report["errors"].append(f"hier bulk {rows}x{dims} refused")
     report["hier_bulk_shapes"] = hier_bulk_shapes
+    # FP16 partial pairs (add_halves fused): the FP32 sums a.float() + b.float() of each rank's rows, the same bits.
+    for dims in (5120, 2816):
+        for rows in (1, 6, 25):
+            pa = special(torch.empty(rows, dims, device=device), rows, 7 * dims + rows).half()
+            pb = special(torch.empty(rows, dims, device=device), rows, 11 * dims + rows).half()
+            for dtype in (torch.float16, torch.float32):
+                got = torch.full((rows, dims), 7.0, dtype=dtype, device=device)
+                if comm.all_reduce_rows_hier(pa, got, pb):
+                    if not same(got, oracle_hier(pa.float() + pb.float()).to(dtype)):
+                        report["errors"].append(f"hier pair {dtype} all-reduce {rows}x{dims}")
+                elif small.hier_lines(rows, dims, dtype == torch.float32):
+                    report["errors"].append(f"hier pair {dtype} {rows}x{dims} refused")
     part = torch.randn(5, 2560, device=device)
     got = torch.empty(5, 2560, dtype=torch.float16, device=device)
     want, mixed = oracle(part), torch.empty(world * 1001, dtype=torch.float16, device=device)

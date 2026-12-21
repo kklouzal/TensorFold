@@ -55,6 +55,7 @@ struct ReduceParams {
 struct HierParams {
   Params base;
   const float* send;
+  const __half* addend;  // non-null: send holds FP16 [rows, dims] rows a and addend rows b, partial = a.float() + b.float()
   void* recv;          // FP16 [rows, dims] sums, or FP32 when f32
   bool f32;
   int dims, part;        // part = dims / (world / 2): the columns one half-member reduces

@@ -173,6 +173,22 @@ class Collectives:
         self._all_reduce(total)
         return total
 
+    def sum_half_pair(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        """``sum_half(add_halves(a, b))`` for two contiguous FP16 [rows, dims] partials (the routed and shared expert
+        outputs): on the hier path the all-reduce reads both and adds them as add_halves does (one launch fewer, the
+        same bits)."""
+        from .kernels.band import add_halves
+
+        if a.shape != b.shape or a.ndim != 2:
+            raise ValueError("sum_half_pair takes two partials of one [rows, dims] shape")
+        rows, dims = a.shape
+        if self.path(a.numel(), dims) == "hier":
+            recv = torch.empty(rows, dims, dtype=torch.float16, device=a.device)
+            if not self.world.all_reduce_rows_hier(a, recv, b):
+                raise RuntimeError(f"the hierarchical row all-reduce refused [{rows}, {dims}] after admitting it")
+            return recv
+        return self.sum_half(add_halves(a, b))
+
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in
         any order, so bitwise the same on every path): the mailbox paths where they are faster, else the NCCL

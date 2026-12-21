@@ -113,3 +113,30 @@ def test_sum_half_leaves_only_the_nccl_paths_rounding_to_the_consumer(monkeypatc
     sent = []
     monkeypatch.setattr(small, "sum", lambda p, dtype: sent.append(dtype) or p.to(dtype))
     assert small.sum_half(partial[:2].half()).dtype == torch.float16 and sent == [torch.float16]
+
+
+def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
+    """sum_half_pair: on the hier path one all_reduce_rows_hier call with the FP16 addend (no add_halves pass);
+    elsewhere sum_half(add_halves(a, b)), the former two-step value."""
+    generator = torch.Generator().manual_seed(9)
+    a, b = (torch.randn(6, 5120, generator=generator).half() for _ in range(2))
+    calls = []
+
+    class _HierWorld(_Comm):
+        small_gather = type("_H", (_Small,), {"hier": True})()
+
+        def all_reduce_rows_hier(self, send, recv, addend=None):
+            calls.append((send, addend))
+            recv.copy_((send.float() + addend.float()).half())
+            return True
+
+    c = C.Collectives(_HierWorld())
+    assert c.path(a.numel(), 5120) == "hier"
+    out = c.sum_half_pair(a, b)
+    assert len(calls) == 1 and calls[0][0] is a and calls[0][1] is b
+    assert torch.equal(out, (a.float() + b.float()).half())
+    c = C.Collectives(_Nccl())
+    monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
+    assert c.path(a.numel(), 5120) == "nccl"
+    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
+    assert torch.equal(c.sum_half_pair(a, b), c.sum_half(add_halves(a, b)))

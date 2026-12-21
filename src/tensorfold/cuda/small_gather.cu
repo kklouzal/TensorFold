@@ -360,6 +360,15 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
 // Progress: each stage stores its lines before it waits, and the thread of line i waits only on lines i of
 // other ranks, handled there by the same thread (same grid on every rank), so blockIdx-order dispatch
 // progresses as the header requires.
+// Two partial columns (r, c), (r, c + 1) at element offset `at`: FP32 send, or with an addend the FP32 sums of two
+// FP16 rows (add_halves' a.float() + b.float(), the same bits).
+__device__ __forceinline__ float2 hier_partial(const HierParams& q, long long at) {
+  if (q.addend == nullptr) return *reinterpret_cast<const float2*>(q.send + at);
+  const float2 a = __half22float2(*reinterpret_cast<const __half2*>(reinterpret_cast<const __half*>(q.send) + at));
+  const float2 b = __half22float2(*reinterpret_cast<const __half2*>(q.addend + at));
+  return make_float2(a.x + b.x, a.y + b.y);
+}
+
 __global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) {
   const Params& p = q.base;
   const uint32_t generation = call_generation(p.state);
@@ -377,10 +386,10 @@ __global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) 
     const long long r = i / per_row, c = (i % per_row) * 2;
     float a = 0.f, b = 0.f;
     if (live && !aborted) {
-      const float* row = q.send + r * q.dims + c;
+      const long long row = r * q.dims + c;
       for (int j = 0; j < half; ++j) {  // stage 1
         if (j == member) continue;
-        const float2 v = *reinterpret_cast<const float2*>(row + j * q.part);
+        const float2 v = hier_partial(q, row + j * q.part);
         store_line(p.mailbox[first_rank + j] + own_slot + i,
                    make_uint4(__float_as_uint(v.x), generation, __float_as_uint(v.y), generation));
       }
@@ -394,7 +403,7 @@ __global__ void __launch_bounds__(kThreads) hier_allreduce_kernel(HierParams q) 
         if (j >= half || aborted) continue;
         float x, y;
         if (j == member) {
-          const float2 v = *reinterpret_cast<const float2*>(row + member * q.part);
+          const float2 v = hier_partial(q, row + member * q.part);
           x = v.x; y = v.y;
         } else {
           uint4* local = p.mailbox[p.rank] + (parity_base + first_rank + j) * p.capacity + i;

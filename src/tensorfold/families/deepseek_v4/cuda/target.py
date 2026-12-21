@@ -585,17 +585,17 @@ class Target:
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
 
-        from .kernels.band import add_halves, route_local
+        from .kernels.band import route_local
         from .kernels.mhc import fp32_projection
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
         # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
-        # here and joined before add_halves, so the kernels and the FP32 sum are the inline path's. Ownership (one
-        # forward stream at a time, as the dense Scratch already requires): x was written on the current stream
+        # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
+        # (one forward stream at a time, as the dense Scratch already requires): x was written on the current stream
         # before the fork and is released by the caller after the join; the branch's tensors are allocated on
         # shared_stream and, once freed, reused only by shared_stream work that a later fork orders after this
-        # layer's add_halves. Between fork and join the main stream launches no ds41_dense Group (router and
+        # layer's cross-rank sum. Between fork and join the main stream launches no ds41_dense Group (router and
         # experts only), so the Groups' shared Scratch still has one user at a time.
         fork = (shard is None and not fused_shared
                 and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
@@ -677,7 +677,7 @@ class Target:
                                           fragment_down=self.w.compact_expert_down)
         if fork:
             main.wait_stream(side)
-            return self.c.sum_half(add_halves(out, shared_out))
+            return self.c.sum_half_pair(out, shared_out)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
             shared = self._linear(hidden, ly.sh_down)
@@ -687,7 +687,7 @@ class Target:
             else:
                 total = shard.padded_sum(out, shared)
             return self.c.scatter_sum(total, shard)
-        return self.c.sum_half(add_halves(out, self._linear(hidden, ly.sh_down)))
+        return self.c.sum_half_pair(out, self._linear(hidden, ly.sh_down))
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):
