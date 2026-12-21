@@ -149,7 +149,8 @@ def pair_range(chosen, width, lower, first, count, expert_to_local=None, experts
     lower rank's slice first: the pair splits it at width / 2 + per_expert / 2 x (upper group's distinct experts -
     lower group's) of ``chosen`` (int32 global routes, every row), clamped to [0, width]; the lower rank takes [0,
     split). Both ranks compute the same split from the same routes (``first``/``count`` or ``expert_to_local``:
-    this rank's group, as route_local)."""
+    this rank's group, as route_local), because the two EP groups' experts partition the experts (non-replicated
+    placement, ``expert_balance``): an expert outside this rank's group is in the partner's."""
     per_expert = PAIR_COLUMNS_PER_EXPERT if per_expert is None else per_expert
     if per_expert % 64 or width % 64:
         raise ValueError("the pair window splits in 32-column tiles")

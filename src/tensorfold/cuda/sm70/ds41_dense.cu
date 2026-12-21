@@ -270,7 +270,7 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
 // ---------------------------------------------------------------- dense_rows (patch 112 + K bound)
 template <int FMT, int KW, int TN, int MT>
 __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int kslot, int pid, int g0,
-                                          int g1, int S, int G, const half* __restrict__ x, int ldx,
+                                          int g1, int glo, int S, int G, const half* __restrict__ x, int ldx,
                                           int M, int K, uint4* xs, half2* lut,
                                           float (&acc)[MT][8]) {
   constexpr int PARTS = 4 / TN;
@@ -278,6 +278,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
   const int r = (lane & 3) + ((lane & 16) ? 4 : 0);
   Ld<FMT> A;
   int g = g0 + kslot;
+  if (g < glo) g += (glo - g + KW - 1) / KW * KW;   // skip this K slot's groups below glo: the others keep their slot
   uint4 X[MT][PARTS];
   auto xload = [&](int gg) {
 #pragma unroll
@@ -390,10 +391,13 @@ __global__ void __launch_bounds__(32 * KW * TN)
   // range [lo, hi): krange, the K-groups holding input columns lo..hi-1 (the caller zeroed the input columns
   // outside it, so the skipped groups' products are exact zeros: the same sums); otherwise the 32-row output tiles
   // [lo / 32, hi / 32) of every segment, the other tiles zero (their weights are not read).
+  // A skipped group leaves every other group on its K slot (warp), so each FP32 sum adds the same nonzero terms in
+  // the same order (an empty slot's +0 partial is exact).
+  int glo = g0;
   if (range != nullptr) {
     const int lo = __ldg(range), hi = __ldg(range + 1);
     if (krange) {
-      g0 = max(g0, lo / 128);
+      glo = max(g0, lo / 128);
       g1 = min(g1, (hi + 127) / 128);
     } else {
       on = on && t * 32 >= lo && t * 32 < hi;
@@ -403,9 +407,9 @@ __global__ void __launch_bounds__(32 * KW * TN)
   half2* lut = reinterpret_cast<half2*>(smem + MT * KW * 256);
   float acc[MT][8] = {};
   if (FA == FB || sg.fmt == FA)
-    body_rows<FA, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
+    body_rows<FA, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, glo, S, G, x, ldx, M, K, xs, lut, acc);
   else
-    body_rows<FB, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
+    body_rows<FB, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, glo, S, G, x, ldx, M, K, xs, lut, acc);
   __syncthreads();
   float* red = reinterpret_cast<float*>(smem);
 #pragma unroll

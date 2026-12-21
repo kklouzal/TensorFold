@@ -155,10 +155,14 @@ def test_shared_pair_window_fork_matches_inline_bits(layer_and_owner, rank, rows
         assert torch.equal(captured, moe(pair_owner, pair, x, inline=True))
     # the lower rank's share plus the upper rank's is the whole window's shared expert (FP16-rounded partials)
     chosen = torch.randint(EXPERTS, (rows, 6), dtype=torch.int32, device="cuda")
+    # rank 5's EP group holds the experts rank 1's does not (the placement is a partition)
+    other = torch.full_like(layer.expert_to_local, -1)
+    unplaced = layer.expert_to_local < 0
+    other[unplaced] = torch.arange(int(unplaced.sum()), dtype=other.dtype, device=other.device)
     shares = []
-    for r in (1, 5):
+    for r, placement in ((1, layer.expert_to_local), (5, other)):
         pair_owner.w = NS(compact_expert_down=True, rank=r)
-        shares.append(target.Target._pair_shared(pair_owner, pair, x, chosen, layer.expert_to_local).float())
+        shares.append(target.Target._pair_shared(pair_owner, pair, x, chosen, placement).float())
     whole = pair.sh_pair_down(native.shared_swiglu(*pair.sh_pair_gu(x)))[0].float()
     magnitude = shares[0].abs() + shares[1].abs() + whole.abs()
     assert bool(((shares[0] + shares[1] - whole).abs() <= magnitude * 2 ** -9 + 2 ** -14).all())
