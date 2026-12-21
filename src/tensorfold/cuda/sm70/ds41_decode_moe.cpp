@@ -183,9 +183,6 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
   check_down_bank<Storage>(down_bank, down_type, left, w.width, x);
   require(gate.size(0) == down_bank.size(0), "gate/up and down expert counts must match");
   check_variants(gate_up_variant_, down_variant_, w.width);
-  if constexpr (Storage != DownStorage::raw)
-    require(supports_fragment_variant(int(down_type), int(down_variant_)),
-            "down fragment requires a scheduled ordinary variant");
   const c10::cuda::CUDAGuard guard(x.device());
   const auto stream = at::cuda::getCurrentCUDAStream();
   const int experts = gate.size(0), chunk = chunk_of(int(gate_up_variant_), int(down_variant_));
@@ -263,7 +260,8 @@ void ds41_decode_moe_experts_fragments_shared(torch::Tensor ws, torch::Tensor ou
                                          &shared, &round_routed);
 }
 
-// Stage ops for the schedule sweep (tests/cuda/bench_ds41_decode_moe.py): same launches, one at a time.
+// Stage ops for the schedule sweeps (tests/cuda/bench_ds41_decode_moe*.py; down_fragments: compact ETP4 banks): same
+// launches, one at a time.
 // Caller contract (unchecked: the plan lives on the device): gate_up / down variants' chunks must be >= the
 // chunk passed to prep (experts() uses the smaller of the pair's).
 void ds41_decode_moe_prep(torch::Tensor ws, const torch::Tensor& x, const torch::Tensor& ids,
@@ -292,6 +290,17 @@ void ds41_decode_moe_down(torch::Tensor ws, const torch::Tensor& probabilities, 
   check_variants(kWideGateUp, variant, w.width);
   const c10::cuda::CUDAGuard guard(down_bank.device());
   down(w, DownStorage::raw, probabilities, down_bank, int(type), int(left), int(variant),
+       at::cuda::getCurrentCUDAStream());
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+void ds41_decode_moe_down_fragments(torch::Tensor ws, const torch::Tensor& probabilities,
+                                    const torch::Tensor& down_bank, int64_t type, int64_t left, int64_t variant) {
+  const Workspace w = workspace_of(ws, down_bank);
+  check_down_bank<DownStorage::compact>(down_bank, type, left, w.width, probabilities);
+  check_variants(kWideGateUp, variant, w.width);
+  const c10::cuda::CUDAGuard guard(down_bank.device());
+  down(w, DownStorage::compact, probabilities, down_bank, int(type), int(left), int(variant),
        at::cuda::getCurrentCUDAStream());
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
@@ -366,5 +375,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("prep", &ds41_decode_moe_prep);
   m.def("gate_up", &ds41_decode_moe_gate_up);
   m.def("down", &ds41_decode_moe_down);
+  m.def("down_fragments", &ds41_decode_moe_down_fragments);
   m.def("combine", &ds41_decode_moe_combine);
 }

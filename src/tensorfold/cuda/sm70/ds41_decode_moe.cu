@@ -896,9 +896,6 @@ void launch_down_v(cudaStream_t stream, int routes, half* partial, const Q8_1* i
 }
 
 #define DS41MU_EM3_CASES4(F, B) F(B + 0); F(B + 1); F(B + 2); F(B + 3)
-#define DS41_FRAGMENT_16(F) F(19); F(21); F(22)
-#define DS41_FRAGMENT_17(F) F(12); F(13); F(16); F(20); F(21)
-#define DS41_FRAGMENT_29(F) F(35)
 template <int Type>
 void launch_gate_up(int variant, cudaStream_t stream, int routes, Q8_1* down_in,
                     half* projection, const int4* xq, const float* xd, const float* prob,
@@ -934,51 +931,21 @@ void launch_down(int variant, cudaStream_t stream, int routes, half* partial, co
     launch_down_v<Type, V, 18, Storage>(stream, routes, partial, input, units, count, order, weights, \
                            row_stride, left_groups, book, signs);                                     \
     break
-  // Compact readers are only instantiated for the actual ordinary schedule.
-  if constexpr (Storage == DownStorage::raw) {
-    switch (variant) {
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 0);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 4);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 8);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 12);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 16);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 20);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 24);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 28);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 32);
-    }
-  } else if constexpr (Type == 16) {
-    switch (variant) {
-      DS41_FRAGMENT_16(DS41MU_EM3_DN);
-    }
-  } else if constexpr (Type == 17) {
-    switch (variant) {
-      DS41_FRAGMENT_17(DS41MU_EM3_DN);
-    }
-  } else {
-    switch (variant) {
-      DS41_FRAGMENT_29(DS41MU_EM3_DN);
-    }
+  // Every storage builds every variant (raw, and the ETP4 fragments the schedule sweep times).
+  switch (variant) {
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 0);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 4);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 8);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 12);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 16);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 20);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 24);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 28);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 32);
   }
 #undef DS41MU_EM3_DN
 }
 #undef DS41MU_EM3_CASES4
-
-bool supports_fragment_variant(int type, int variant) {
-#define DS41_FRAGMENT_SUPPORTED(V) case V: return true
-  if (type == 16) {
-    switch (variant) { DS41_FRAGMENT_16(DS41_FRAGMENT_SUPPORTED); }
-  } else if (type == 17) {
-    switch (variant) { DS41_FRAGMENT_17(DS41_FRAGMENT_SUPPORTED); }
-  } else if (type == 29) {
-    switch (variant) { DS41_FRAGMENT_29(DS41_FRAGMENT_SUPPORTED); }
-  }
-#undef DS41_FRAGMENT_SUPPORTED
-  return false;
-}
-#undef DS41_FRAGMENT_16
-#undef DS41_FRAGMENT_17
-#undef DS41_FRAGMENT_29
 
 // ---- host: one fixed workspace per device ----------------------------------------
 // Byte layout (each region 256-aligned), sized for 64 rows (384 routes).
