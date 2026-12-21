@@ -265,7 +265,7 @@ kernel it replaces:
   and gives qa_kv 8 warps. Only the qa_kv change alters bits: 158 instead of 195 of its 28,672 outputs are not
   correctly rounded against FP64.
 * **mHC transition.** `parts3` loads its fn rows once per program, and Sinkhorn runs in a per-token
-  `finish3` program. The fused V3 band now reaches 32 rows (`band.HC_ROWS`; 64 rows since 2026-12-21, below).
+  `finish3` program. The fused V3 band now reaches 32 rows (`band.HC_ROWS`; 64 rows since 2026-12-21, [V3 mHC transition through 64 rows](#v3-mhc-transition-through-64-rows)).
 
 Isolated microbenchmarks (CUDA graphs, distinct weights per call) favored all three from 4-6 rows. The integrated
 build measured 1.007x aggregate decode, below the verify classes alone. Server time per round was 0.4-1.2% slower at
@@ -1022,6 +1022,21 @@ those of `sum_half(add_halves(a, b))` and each MoE layer runs one launch fewer. 
   server ms/round, greedy / sampled: C1 -0.1 / -0.1%, C2 -0.2 / -0.2%, C4 -0.1 / -0.1%.
 - Quality: bitwise (8-GPU worker test: FP16 pairs at 1/6/25 rows on the hierarchical path, 7/48 rows on the bulk
   path, both against the oracle of the summed pairs).
+
+### V3 mHC transition through 64 rows
+
+`band.HC_ROWS` (the fused V3 HC transition: `parts3` + per-token `finish3`) rose from 32 to 64 rows, so the C9-C12
+verify frames (36-48 rows) no longer take the windowed per-token kernels. The two forms give bitwise the same results
+(`tests/cuda/deepseek_v41/test_ds41_hc_transition.py` through 65 rows against the windowed kernels, and the V3
+split sweep at 48 and 64 rows).
+
+- Isolated calls: one V100 at 200 W, CUDA graphs of 40 calls with distinct fn / residual tensors, whole
+  `hc_transition`, V3 vs windowed: M36 38.7 vs 50.3 us, M40 41.7 vs 64.6, M48 48.6 vs 70.5, M64 65.3 vs 81.0.
+- Serving decode, window HC: image of `6083fa8a` against production `7ecc3f57`, A B B A, server ms/round, greedy /
+  sampled per B arm against the mean of the two A arms: C9 0.0 / 0.0..+0.1%, C10 +0.1 / -0.1..-0.2%, C11
+  -2.8..-3.1 / -2.9..-3.1%, C12 -2.7 / -2.7%.
+  Tokens per lane-round unchanged within run-to-run noise.
+- GPU tests: test_ds41_hc_transition.py and test_deepseek_v41_mhc.py, 311 passed.
 
 ## FastRUA fixed-depth screening
 

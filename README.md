@@ -328,7 +328,10 @@ Serving decode rounds were 3-5% shorter at C1-C4 and C16, and about 1% shorter a
 Prefill teacher-forced scores were identical and decode scores equivalent
 ([Hierarchical decode sums](docs/recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21)). Sums of 41-64
 rows (C11/C12 verify frames) take a bulk variant of the same three hops (plain 16-byte stores and one flag per unit
-instead of LL lines, bitwise the same sums), which made C11 and C12 rounds 3.1-3.4% shorter than NCCL. The host also needs
+instead of LL lines, bitwise the same sums), which made C11 and C12 rounds 3.1-3.4% shorter than NCCL. The fused mHC
+transition now covers verify frames of up to 64 rows, which made C11 and C12 rounds a further 2.7-3.1% shorter with
+bitwise the same results ([V3 mHC transition through 64 rows](docs/recipes/deepseek-v41-v100.md#v3-mhc-transition-through-64-rows)).
+The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.
 
