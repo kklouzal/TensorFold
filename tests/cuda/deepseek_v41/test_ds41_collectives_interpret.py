@@ -171,13 +171,46 @@ def test_fp32_sums_take_hier_or_ll_with_fp32_output_when_admitted(monkeypatch):
     out = c.sum(partials)
     assert out.shape == partials.shape and out.dtype == torch.float32 and torch.equal(out, partials * 8)
     assert calls == [("hier", (20, 5120), torch.float32)]
-    # 30 rows: the FP16 hier path would admit them, its FP32 output does not, and LL stops at 16 rows -> NCCL
+    # 30 rows: the FP16 hier path would admit them, its FP32 output does not, and LL stops at 16 rows -> NCCL, which
+    # at ETP4 runs as two hierarchical 15-row pieces (f32_hier_pieces) and elsewhere sums the partials in place
     assert c.path(30 * 5120, 5120) == "hier" and c.path_f32(30, 5120) == "nccl"
-    monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
     wide = torch.randn(30, 5120, generator=generator)
+    assert torch.equal(c.sum(wide.clone()), wide * 8) and calls[1:] == [("hier", (15, 5120), torch.float32)] * 2
+    del calls[1:]
+    c = C.Collectives(c.world, etp=2)
+    monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
     assert torch.equal(c.sum(wide.clone()), wide * 8) and len(calls) == 1     # NCCL sums FP32 partials in place
     flat = C.Collectives(_World())
     flat.world.small_gather = _Small()                             # no hierarchical cohort: LL from FP32 rows
     assert flat.path_f32(5, 5120) == "ll" and torch.equal(flat.sum(partials[0]), partials[0] * 8)
     assert calls[-1] == ("ll", (5, 5120), torch.float32)
     assert C.Collectives(_Nccl()).path_f32(1, 5120) == "nccl"
+
+
+def test_fp32_sums_past_the_hier_admission_run_as_hier_row_pieces(monkeypatch):
+    """At ETP4 an FP32 sum the hierarchical FP32 admission refuses runs as up to F32_HIER_PIECES hierarchical calls
+    of equal row pieces (each element keeps the hierarchical association), in row order; beyond that, NCCL."""
+    calls = []
+
+    class _World(_Comm):
+        small_gather = type("_H", (_Small,), {"hier": True})()
+
+        def all_reduce_rows_hier(self, send, recv, addend=None):
+            calls.append((send.shape[0], recv.dtype, send.is_contiguous() and recv.is_contiguous()))
+            recv.copy_(send * 8)
+            return True
+
+    c = C.Collectives(_World())
+    monkeypatch.setattr(c, "_all_reduce", lambda total: calls.append("nccl") or total.mul_(8.0))
+    planes = torch.randn(4, 40, 1024, generator=torch.Generator().manual_seed(3))     # 160 rows x 1024
+    assert c.path_f32(160, 1024) == "nccl" and c.f32_hier_pieces(160, 1024) == 2
+    assert torch.equal(c.sum(planes), planes * 8)
+    assert calls == [(80, torch.float32, True), (80, torch.float32, True)]
+    calls.clear()
+    wide = torch.randn(61, 5120, generator=torch.Generator().manual_seed(4))         # 3 pieces of 21, 21, 19 rows
+    assert c.f32_hier_pieces(61, 5120) == 3 and torch.equal(c.sum(wide), wide * 8)
+    assert [n for n, _, _ in calls] == [21, 21, 19]
+    calls.clear()
+    huge = torch.randn(140, 5120)                                                    # past F32_HIER_PIECES pieces
+    assert c.f32_hier_pieces(140, 5120) == 0 and torch.equal(c.sum(huge.clone()), huge * 8) and calls == ["nccl"]
+    assert C.Collectives(_World(), etp=2).f32_hier_pieces(160, 1024) == 0            # measured at ETP4 only

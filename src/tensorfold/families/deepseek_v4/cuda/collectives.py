@@ -39,7 +39,8 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
 
 Unrounded FP32 sums (``Collectives.sum`` with dtype FP32: the DSpark head's MoE outputs) take the hierarchical path,
 else the LL path, with FP32 output when the mailbox admits that shape (``path_f32``: the same element limits, FP32
-admission), else NCCL in place: 8x V100 ETP4 serving traces of 2026-12-03 measured those NCCL calls at 36-73 us
+admission), else at ETP4 up to ``F32_HIER_PIECES`` hierarchical calls of equal row pieces (``f32_hier_pieces``; each
+element's association is the hierarchical path's), else NCCL in place: 8x V100 ETP4 serving traces of 2026-12-03 measured those NCCL calls at 36-73 us
 each at C1 (three per round) against ~20 us for the drafter's FP16 hierarchical sums.
 
 The gather and LL paths give bitwise the same FP16 values: every partial in rank order (rank 0 first, FP32 adds)
@@ -91,6 +92,10 @@ HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce:
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
 ETP1_LL_MAX = 11 * 5120    # outside them at ETP1
+# FP32 sums past the hierarchical FP32 admission (the DSpark head's stage-0 expert planes, [4 x 5 x requests, 1024]:
+# 160 rows at 8 requests, 240 at 12) run as up to this many hierarchical calls of equal row pieces instead of NCCL's
+# ring (ETP4 serving traces of 2026-12-21: 90 us per call at 8 requests, 198 us at 12).
+F32_HIER_PIECES = 4
 
 
 class Collectives:
@@ -146,6 +151,17 @@ class Collectives:
             return "ll"
         return "nccl"
 
+    def f32_hier_pieces(self, rows: int, dims: int) -> int:
+        """Row pieces (2..F32_HIER_PIECES, each within ``path_f32``'s hierarchical admission) that sum an FP32 [rows,
+        dims] the NCCL path would take through hierarchical calls instead, or 0. ETP4 only (measured there). Every
+        element keeps the hierarchical association, so the pieces' sums are one hierarchical call's bits."""
+        if not (self.reduce and self.hier_bulk) or rows * dims > F32_HIER_PIECES * self.hier_max:
+            return 0
+        for pieces in range(2, F32_HIER_PIECES + 1):
+            if self.path_f32(-(-rows // pieces), dims) == "hier":
+                return pieces
+        return 0
+
     def _reduce_half(self, send: torch.Tensor, path: str) -> torch.Tensor:
         rows, dims = send.shape
         recv = torch.empty(rows, dims, dtype=torch.float16, device=send.device)
@@ -177,11 +193,16 @@ class Collectives:
         if dtype == torch.float32:
             rows = total.view(-1, total.shape[-1])
             path = self.path_f32(*rows.shape)
-            if path != "nccl":
+            pieces = 1 if path != "nccl" else self.f32_hier_pieces(*rows.shape)
+            if pieces:
+                path = "hier" if pieces > 1 else path
                 recv = torch.empty_like(rows)
                 reduce = self.world.all_reduce_rows_hier if path == "hier" else self.world.all_reduce_rows_ll
-                if not reduce(rows, recv):
-                    raise RuntimeError(f"the {path} FP32 row all-reduce refused {list(rows.shape)} after admitting it")
+                step = -(-rows.shape[0] // pieces)
+                for first in range(0, rows.shape[0], step):
+                    if not reduce(rows[first:first + step], recv[first:first + step]):
+                        raise RuntimeError(f"the {path} FP32 row all-reduce refused {list(rows.shape)} after "
+                                           "admitting it")
                 return recv.view(total.shape)
         self._all_reduce(total)
         return total.to(dtype)
