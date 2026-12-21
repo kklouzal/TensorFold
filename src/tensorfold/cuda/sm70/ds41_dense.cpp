@@ -87,16 +87,19 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
                                 at::cuda::getCurrentCUDAStream()));
 }
 
-// out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1, 2, 4).
+// out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1, 2, 4), or with halves 2 (mt 4)
+// 33..64 rows as two 32-row halves in one launch.
 void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                      std::vector<torch::Tensor> high, std::vector<torch::Tensor> scale,
                      std::vector<torch::Tensor> out, std::vector<int64_t> fmt,
                      std::vector<int64_t> n, int64_t K, int64_t split, int64_t warps,
-                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt) {
+                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt, int64_t halves) {
   const c10::cuda::CUDAGuard guard(x.device());
   TORCH_CHECK(mt == 1 || mt == 2 || mt == 4, "ds41_dense: tiles must be 1, 2 or 4");
   const int M = static_cast<int>(x.size(0));
-  TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt, "ds41_dense: M must fit the tiles");
+  TORCH_CHECK(halves == 1 || (halves == 2 && mt == 4), "ds41_dense: two row halves need 4-tile passes");
+  TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt * halves && (halves == 1 || M > 8 * mt),
+              "ds41_dense: M must fit the tiles");
   TORCH_CHECK(x.is_cuda() && x.scalar_type() == torch::kFloat16 && x.stride(1) == 1 &&
                   x.size(1) == K && x.stride(0) % 8 == 0 &&
                   reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
@@ -136,9 +139,9 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   }
   TORCH_CHECK(split >= 1 && split <= 8, "ds41_dense: split 1..8");
   TORCH_CHECK(split == 1 || (ws.scalar_type() == torch::kFloat32 &&
-                             ws.numel() >= int64_t(tiles) * split * mt * tp * 256),
+                             ws.numel() >= int64_t(tiles) * halves * split * mt * tp * 256),
               "ds41_dense: workspace too small");
-  TORCH_CHECK(cnt.scalar_type() == torch::kInt32 && cnt.numel() >= tiles, "ds41_dense: counters");
+  TORCH_CHECK(cnt.scalar_type() == torch::kInt32 && cnt.numel() >= int64_t(tiles) * halves, "ds41_dense: counters");
   int fa = segs[0].fmt, fb = fa;
   for (int i = 1; i < nseg; ++i)
     if (segs[i].fmt != fa) fb = segs[i].fmt;
@@ -147,7 +150,7 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   const cudaError_t error =
       launch_rows(segs, nseg, tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)), M,
                   int(K), S, G, int(split), warps, tp, fa, fb, mt, ws.data_ptr<float>(), cnt.data_ptr<int>(),
-                  out[0].scalar_type() == torch::kFloat32, st, outcome);
+                  out[0].scalar_type() == torch::kFloat32, int(halves), st, outcome);
   TORCH_CHECK(outcome != Rows::kUnsupported, "ds41_dense: unsupported warps/tp/formats/tiles ", warps, "/", tp, "/",
               fa, "/", fb, "/", mt);
   TORCH_CHECK(outcome != Rows::kAttribute, "ds41_dense: shared memory attribute: ", cudaGetErrorString(error));
