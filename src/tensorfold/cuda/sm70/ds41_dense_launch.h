@@ -41,11 +41,9 @@ cudaError_t launch_restore(const void* codes, const void* high, const void* scal
 enum class Rows { kLaunched, kUnsupported, kAttribute };
 
 // fp32_out: every segment's out is FP32 and receives float(fp16_rn(value)), the bits of the FP16 output widened.
-// halves 2: M in (8 mt, 16 mt] as two row halves of 8 mt rows, one pair of adjacent CTAs per tile group (the
-// workspace and counters hold tiles * halves slots).
 cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
-                        int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome);
+                        int* cnt, bool fp32_out, cudaStream_t stream, Rows& outcome);
 
 // Vocabulary-shard Q5_K lookup: out [T, cols] FP16 of the ids' rows table [rows, row_bytes] owned from `first`.
 cudaError_t launch_q5k_rows(const uint8_t* table, int64_t row_bytes, int64_t rows, const int64_t* ids, int64_t first,

@@ -208,8 +208,7 @@ class Group:
         wide = self.warps == 4 and tiles >= TARGET_CTAS
         self.tp = {1: 1, 2: 2 if wide else 1, 4: 2 if wide else 1}
         self.tiles = tiles
-        # split > 1: tp 1; two row-half slots per tile (33..64-row launches)
-        scratch.reserve(2 * tiles * self.split * 256 * 4 if self.split > 1 else 0, 2 * tiles)
+        scratch.reserve(tiles * self.split * 256 * 4 if self.split > 1 else 0, tiles)   # split > 1: tp 1
         self._codes = [m.codes for m in members]
         self._high = [m.high for m in members]
         self._scale = [m.scale for m in members]
@@ -222,15 +221,13 @@ class Group:
     def _rows(self, x, outs):
         rows = x.shape[0]
         native = extension()
-        # 33..64 rows: both 32-row passes in one launch, their CTAs paired per tile so the weights stream once
-        for start in range(0, rows, 2 * MAX_ROWS):
-            part = x[start:start + 2 * MAX_ROWS]
+        for start in range(0, rows, MAX_ROWS):
+            part = x[start:start + MAX_ROWS]
             count = part.shape[0]
             mt = 1 if count <= 8 else 2 if count <= 16 else 4
-            native.dense_rows(part, self._codes, self._high, self._scale,
-                              [o[start:start + 2 * MAX_ROWS] for o in outs], self._fmts, self.widths, self.k,
-                              self.split, self.warps, self.scratch.ws, self.scratch.cnt, self.tp[mt], mt,
-                              2 if count > MAX_ROWS else 1)
+            native.dense_rows(part, self._codes, self._high, self._scale, [o[start:start + MAX_ROWS] for o in outs],
+                              self._fmts, self.widths, self.k, self.split, self.warps, self.scratch.ws,
+                              self.scratch.cnt, self.tp[mt], mt)
 
     def _gemm(self, x, member, out=None):
         """x @ member^T through the restore chunk, in bounded row chunks of the weights: FP16 from torch.matmul, or
