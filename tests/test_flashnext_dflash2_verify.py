@@ -15,7 +15,7 @@ from tensorfold.families.qwen4_exp.cuda.dflash2_verify import bind_packet, verif
 
 def state(position=7):
     window = SimpleNamespace(generation=1, end=position, profile_identity="current-runtime-rank-profile",
-                             check=lambda **_kwargs: None)
+                             config=SimpleNamespace(block=4), check=lambda **_kwargs: None)
     return SimpleNamespace(pos=position, slot_generation=1, dflash2=window)
 
 

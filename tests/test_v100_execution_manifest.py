@@ -59,3 +59,19 @@ def test_draft_schedule_adds_full_width_keys_for_each_shallower_count():
     assert {tuple(key) for key in catalogue(6, 3, (3,))} == base
     with pytest.raises(ValueError, match="schedule"):
         catalogue(6, 3, (4,))
+
+
+def test_tracked_qwen4_p32_packet_is_the_scheduled_rule_catalogue():
+    from tensorfold.families.qwen4_exp.cuda.exact_graph_policy import parse_policy
+    from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+
+    # --parallel 32 --mtp-drafts 3 --mtp-drafts-by-requests 3,3,2,3,1: the p24 packet's preparations with the
+    # depth-3 catalogue at 32 lanes plus the depth-1 full-width keys of 5..32 requests.
+    packet = json.loads((PACKETS / "qwen4-35b-tp8etp4-mtp3-p32-s33231.preparation.json").read_text(encoding="utf-8"))
+    p24 = json.loads((PACKETS / "qwen4-35b-tp8etp4-mtp3-p24.preparation.json").read_text(encoding="utf-8"))
+    assert parse_preparation(packet) is not None
+    assert {k: v for k, v in packet.items() if k != "exact_graph_policy"} == {
+        k: v for k, v in p24.items() if k != "exact_graph_policy"}
+    policy = packet["exact_graph_policy"]
+    assert policy["keys"] == catalogue(32, 3, (3, 3, 2, 3, 1)) == parse_policy(policy)["keys"]
+    assert len(policy["keys"]) == 250

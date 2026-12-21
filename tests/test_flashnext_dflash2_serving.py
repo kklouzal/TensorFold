@@ -24,7 +24,7 @@ def dflash_round(request, monkeypatch):
     for stream in decoder.streams.values():
         state = stream.st
         state.slot_generation = 3
-        state.dflash2 = NS(end=state.pos, generation=3, enabled=True,
+        state.dflash2 = NS(end=state.pos, generation=3, enabled=True, config=NS(block=3),
                           profile_identity="fixture-only", check=lambda **_kwargs: None)
         state.discard_target_tentative = lambda state=state: events.append(("discard", state))
         take = stream.take
@@ -183,7 +183,7 @@ def test_yielded_reply_joins_as_a_continuation_prompt_and_draws_at_its_next_posi
     continued.sid, continued.cached = source.sid, len(continued.prompt) - 1     # resumed at the kept reply end
     continued.st = NS(pos=len(continued.prompt), slot_generation=3, capacity=decoder.capacity, image_positions=None,
                       discard_target_tentative=lambda: None)
-    continued.st.dflash2 = NS(end=continued.st.pos, generation=3, enabled=True,
+    continued.st.dflash2 = NS(end=continued.st.pos, generation=3, enabled=True, config=NS(block=3),
                               profile_identity="fixture-only", check=lambda **_kw: None)
     decoder.streams, decoder.filling = {}, [continued]
     engine = NS(mbuf=None, buf=decoder.buf,
