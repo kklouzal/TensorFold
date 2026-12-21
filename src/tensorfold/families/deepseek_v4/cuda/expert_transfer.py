@@ -13,12 +13,14 @@ def expert_groups_changed(row: tuple[int, ...], *, group_slots: int) -> bool:
     return any(slot // group_slots != expert // group_slots for slot, expert in enumerate(row))
 
 
-def local_expert_layout(row: tuple[int, ...], *, owner: int, group_slots: int):
-    """Return the local slot order and inverse map for an already validated placement row."""
+def local_expert_layout(row: tuple[int, ...], *, owner: int, group_slots: int, canonical_map: bool = False):
+    """Return the local slot order and inverse map for an already validated placement row (None for canonical slots,
+    unless ``canonical_map`` asks for their map too: live balancing, whose captures must not depend on whether the
+    slots are canonical)."""
     start = owner * group_slots
     stop = start + group_slots
     selected = row[start:stop]
-    if selected == tuple(range(start, stop)):
+    if selected == tuple(range(start, stop)) and not canonical_map:
         return None
     inverse = [-1] * len(row)
     for slot, logical in enumerate(selected):
@@ -26,17 +28,13 @@ def local_expert_layout(row: tuple[int, ...], *, owner: int, group_slots: int):
     return selected, inverse
 
 
-def capture_topology(placement: Placement, *, group_slots: int) -> tuple:
-    """What a placement decides in a captured forward besides bank contents, per layer: whether any expert left its
-    canonical group (``expert_groups_changed``: the experimental W576 combine's path) and, per group, whether its
-    slots are canonical (no ``expert_to_local`` map: the router's variant). Every other placement effect is data the
-    captures read in place: the bank rows (swapped in place) and an existing map (rewritten in place). Every rank
-    derives it from the same agreed placements, so the cohort agrees on whether a placement change must recapture."""
-    groups = len(placement[0]) // group_slots
-    return tuple((expert_groups_changed(row, group_slots=group_slots),
-                  tuple(local_expert_layout(row, owner=group, group_slots=group_slots) is None
-                        for group in range(groups)))
-                 for row in placement)
+def capture_topology(placement: Placement, *, group_slots: int, combine: bool) -> tuple:
+    """What a live placement decides in a captured forward besides data the captures read in place (the bank rows and
+    every layer's ``expert_to_local`` map, which live balancing always loads: ``local_expert_layout``'s
+    ``canonical_map``). Only the experimental W576 combine (``combine``) selects a path from it: per layer, whether any
+    expert left its canonical group. Every rank derives it from the same agreed placements, so the cohort agrees on
+    whether a placement change must recapture."""
+    return tuple(expert_groups_changed(row, group_slots=group_slots) for row in placement) if combine else ()
 
 
 @dataclass(frozen=True, slots=True)

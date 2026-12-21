@@ -513,11 +513,9 @@ class DS41Engine:
                 active_placement = decode_placement(status[1 + _EXPERT_EPOCH.size:], checkpoint=checkpoint,
                                                     layers=g.layers, experts=g.experts, etp=etp,
                                                     source="DeepSeek live expert history on rank 0")
-            identity = tuple(range(g.experts))
-            if all(row == identity for row in active_placement):
-                placement_options.pop("expert_placement", None)
-            else:
-                placement_options["expert_placement"] = active_placement
+            # Every layer loads a route map, canonical slots included: captures read the maps in place, so a live
+            # placement rewrites them instead of recapturing (``expert_transfer.capture_topology``).
+            placement_options.update(expert_placement=active_placement, canonical_maps=True)
         # The persisted KV image's identity (kv_persist) names the checkpoint (every shard and the Engram file), not
         # the expert placement: KV computed under another placement differs only by reduction order, so prefixes
         # survive placement changes.
@@ -1390,9 +1388,9 @@ class DS41Engine:
             sequence, decisions = verifier.decided
             self.announce(OP_DRAFT_COMMIT_BATCH, sequence, len(decisions), ids=[v for row in decisions for v in row])
         elif verifier.settle_rooms is not None:
-            sequence, rooms, stops = verifier.settle_rooms
-            self.announce(OP_DRAFT_COMMIT_DEVICE, sequence, len(rooms), len(self.eos),
-                          ids=[*(v for pair in zip(rooms, stops) for v in pair), *self.eos])
+            sequence, rooms, stops, ends = verifier.settle_rooms
+            self.announce(OP_DRAFT_COMMIT_DEVICE, sequence, len(rooms), len(ends),
+                          ids=[*(v for pair in zip(rooms, stops) for v in pair), *ends])
         if verifier.pending is not None:
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
 
@@ -2796,8 +2794,11 @@ class FixedDraftDecoder(Decoder):
 
     def _can_run_ahead_vector(self, vector) -> bool:
         """``vector`` (uncollected) is the only work and each lane can only continue whatever it decides: every
-        live stream is one of its lanes, each decided on the device (greedy or keyed draws, no grammar), not
-        cancelled, with more room than a block and draft room for the successor's block; nothing fills."""
+        live stream is one of its lanes, each decided on the device (greedy or keyed draws, its grammar absent or
+        idle), not cancelled, with more room than a block and draft room for the successor's block; nothing fills.
+        A lane whose grammar stops being idle in ``vector`` waits in the successor: it verifies there again from its
+        trigger token unmasked, commits nothing (``_collect_vector``) and gets its masked choice in the next verify."""
+        from .dspark_graph import MAX_END_TOKENS
         from .dspark_weights import BLOCK as DRAFT_BLOCK
         from .round_sampling import device_decided
         from .target import BLOCK
@@ -2807,7 +2808,7 @@ class FixedDraftDecoder(Decoder):
         pending = getattr(owner, "pending", None)
         if (vector.full or pending is None or pending[0] != vector.sequence or owner.decided is not None
                 or self.filling or self.split is not None or self.finishing is not None or self.inflight is not None
-                or e.part is not None):
+                or e.part is not None or len(self._ends_table(vector.live)[0]) > MAX_END_TOKENS):
             return False
         lanes = {id(s) for s in vector.live}
         if any(id(s) not in lanes for s in self.streams.values() if not s.done):
@@ -2815,23 +2816,33 @@ class FixedDraftDecoder(Decoder):
         for s, (slot, at, _) in zip(vector.live, vector.entries, strict=True):
             end = at + vector.width                  # the successor's furthest anchor position
             if (s.done or (s.cancel is not None and s.cancel.is_set()) or not s.draft_seed
-                    or s.constraint is not None or not device_decided(s) or s.count - len(s.out) <= vector.width
+                    or not device_decided(s) or s.count - len(s.out) <= vector.width
                     or max(end + DRAFT_BLOCK, end + owner.depth + 1) > e.context
                     or end + owner.depth + 1 > len(e.target.pool.owned[slot]) * BLOCK):
                 return False
         return True
 
+    def _ends_table(self, live):
+        """The end tokens a device decision of ``live`` compares, and each lane's bit mask over them: the model's for
+        a lane that stops at them, and its grammar's triggers (``dspark_serving.decide_unmasked``'s rule)."""
+        eos = {*self.eos}
+        triggers = [() if s.constraint is None else s.constraint.triggers for s in live]
+        ends = (*self.eos, *sorted({t for row in triggers for t in row} - eos))
+        return ends, tuple(sum(1 << k for k, t in enumerate(ends) if t in row or s.stop_eos and t in eos)
+                           for s, row in zip(live, triggers, strict=True))
+
     def _launch_vector_ahead(self, vector):
         """Every rank decides ``vector`` on the device and verifies its lanes' next blocks (OP_DRAFT_VERIFY_AHEAD)."""
         e = self.e
-        rooms = [(s.count - len(s.out), int(s.stop_eos)) for s in vector.live]
+        ends, stops = self._ends_table(vector.live)
+        rooms = [(s.count - len(s.out), stop) for s, stop in zip(vector.live, stops, strict=True)]
         # Its rows are staged on the device: every rank replays the index class for the furthest rows the lanes can
         # reach from their located positions (``FixedVerifyOwner.ahead_end``).
         end = e._draft_verify.ahead_end()
         if end is None:
             raise RuntimeError("a DSpark run-ahead verify needs the located positions of the vector in flight")
-        output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(self.eos), end,
-                            ids=[*(v for pair in rooms for v in pair), *self.eos])
+        output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(ends), end,
+                            ids=[*(v for pair in rooms for v in pair), *ends])
         vector.accepted = output.accepted
         return _Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.sampled,
                        output._replace(accepted=None))
@@ -2842,6 +2853,7 @@ class FixedDraftDecoder(Decoder):
         uncancelled lane exactly so; otherwise the counts commit in the next verify or an acknowledged commit."""
         from .dspark_graph import refuse_poisoned
         from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
+        from .round_sampling import unmasked
         from tensorfold.cuda.tp_rows import greedy_tokens
 
         e = self.e
@@ -2868,7 +2880,9 @@ class FixedDraftDecoder(Decoder):
             if not ended[i] and (s.cancel is None or not s.cancel.is_set()):
                 try:
                     room, eos = s.count - len(s.out), self._ends(s)
-                    if logits is None and s.constraint is not None:
+                    if logits is None and not unmasked(s):
+                        chosen = []     # its grammar became active after this run-ahead launch: the next verify masks
+                    elif logits is None and s.constraint is not None:
                         chosen = decide_unmasked(s.constraint, rows, anchor, drafts, room, eos)
                         if s.cancel is None or not s.cancel.is_set():
                             s.constraint.advance(chosen)
@@ -2921,7 +2935,7 @@ class FixedDraftDecoder(Decoder):
                 continue
             if chosen is None:
                 s.error, s.done, s.finished = error, True, time.perf_counter()
-            else:
+            elif chosen:                        # empty: a waiting lane, back at its anchor
                 kept = 0
                 while kept < min(len(chosen), depth) and chosen[kept] == drafts[kept]:
                     kept += 1
@@ -2940,11 +2954,11 @@ class FixedDraftDecoder(Decoder):
                                       for (slot, at, anchor), n, (chosen, _) in zip(entries, counts, resolved))
             owner.locate({slot: at for slot, at, _ in successor.entries})
             # Settling it before its collection (another operation first) commits the device's decision under
-            # these rooms: an ended or cancelled lane's zero commits nothing.
+            # these rooms: an ended, cancelled or waiting lane's zero commits nothing.
+            ends, stops = self._ends_table(live)
             owner.settle_rooms = (successor.sequence,
-                                  tuple(0 if s.done or (s.cancel is not None and s.cancel.is_set())
-                                        else s.count - len(s.out) for s in live),
-                                  tuple(int(s.stop_eos) for s in live))
+                                  tuple(0 if s.done or (s.cancel is not None and s.cancel.is_set()) or not unmasked(s)
+                                        else s.count - len(s.out) for s in live), stops, ends)
         if any(chosen is None for chosen, _ in resolved) or finished:
             e.settle_draft()                # an ending slot is read, kept or reused before any later verify
         return finished

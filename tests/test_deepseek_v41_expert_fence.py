@@ -330,10 +330,11 @@ def test_a_client_leaving_during_the_hold_ends_its_request_and_admission_resumes
 
 
 # ------------------------------------------------------------------------------------------- apply: captures
-def test_a_placement_that_selects_the_same_paths_keeps_the_captures(monkeypatch):
+@pytest.mark.parametrize("combine", (False, True))
+def test_live_placements_keep_the_captures_unless_the_combine_path_changes(monkeypatch, combine):
     from tensorfold.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
     from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import placement_digest
-    from tensorfold.families.deepseek_v4.cuda.expert_transfer import capture_topology, plan_expert_transfers
+    from tensorfold.families.deepseek_v4.cuda.expert_transfer import local_expert_layout, plan_expert_transfers
 
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _device: SimpleNamespace(synchronize=lambda: None))
     group = 192                                                            # 384 experts, ETP4: two groups
@@ -346,15 +347,20 @@ def test_a_placement_that_selects_the_same_paths_keeps_the_captures(monkeypatch)
             row[a], row[b] = row[b], row[a]
         return tuple(row)
 
-    first = (swapped(canonical, (0, group)), canonical, *rest)              # crosses groups: maps appear
-    second = (swapped(first[0], (1, group + 1)), canonical, *rest)          # same paths, maps rewritten in place
-    within = (second[0], swapped(canonical, (0, 1)), *rest)                 # layer 1, group 0's map appears
-    assert capture_topology(first, group_slots=group) == capture_topology(second, group_slots=group)
-    assert capture_topology(second, group_slots=group) != capture_topology(within, group_slots=group)
+    first = (swapped(canonical, (0, group)), canonical, *rest)              # layer 0 leaves its canonical groups
+    second = (swapped(first[0], (1, group + 1)), canonical, *rest)
+    within = (second[0], swapped(canonical, (0, 1)), *rest)                 # layer 1 changes inside group 0 only
+    restored = (canonical, canonical, *rest)                                # canonical again: its map stays
     for rank in (0, 5):                                                     # ETP4: groups 0 and 1
-        layers = [SimpleNamespace(expert_to_local=None, expert_groups_changed=False) for _ in range(40)]
+        def route_map(row, owner=rank // 4):
+            return local_expert_layout(row, owner=owner, group_slots=group, canonical_map=True)[1]
+
+        layers = [SimpleNamespace(expert_to_local=torch.tensor(route_map(canonical), dtype=torch.int32),
+                                  expert_groups_changed=False) for _ in range(40)]
+        maps = [layer.expert_to_local for layer in layers]
         actions = []
         engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs="startup",
+                                 _experimental_w576_fp32=combine,
                                  _draft_verify=SimpleNamespace(release_graphs=lambda log=actions: log.append("release")),
                                  w=SimpleNamespace(group=rank // 4, layers=layers),
                                  comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
@@ -366,37 +372,32 @@ def test_a_placement_that_selects_the_same_paths_keeps_the_captures(monkeypatch)
 
         engine.recapture_expert_graphs = capture
         live = LiveExpertPlacement(engine, epoch=0, placement=(canonical,) * 40, operation=33)
-        maps = []
-        for epoch, proposed in enumerate((first, second, within), 1):
+        for epoch, proposed in enumerate((first, second, within, restored), 1):
             plan = plan_expert_transfers(live.placement, proposed, etp=4)
             actions.append("move")
             live._apply_prepared(SimpleNamespace(
                 plan=plan, movement=SimpleNamespace(enqueue=lambda: None),
                 transaction=SimpleNamespace(target_epoch=epoch, target_digest=placement_digest(proposed, etp=4))))
-            maps.append(layers[0].expert_to_local)
-            assert live.placement == proposed and (live.timing[1] is None) == (epoch == 2)
-        assert actions == ["move", "release", "capture", "move", "move", "release", "capture"]
-        assert maps[0] is maps[1] is maps[2]                                # rewritten in place, never replaced
-        assert maps[1].tolist()[second[0][group * (rank // 4) + 1]] == 1    # the map follows the new slots
-        assert (layers[1].expert_to_local is not None) == (rank < 4)
+            assert live.placement == proposed
+            assert (live.timing[1] is not None) == (combine and epoch in (1, 4))
+            for layer, before, row in zip(layers, maps, proposed, strict=True):
+                assert layer.expert_to_local is before                      # rewritten in place, never replaced
+                assert layer.expert_to_local.tolist() == route_map(row)
+        recaptured = ["move", "release", "capture"]
+        assert actions == ([*recaptured, "move", "move", *recaptured] if combine else ["move"] * 4)
 
 
 def test_the_developer_trigger_swaps_layer_zero_until_its_epoch(tmp_path):
     from tensorfold.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState
-    from tensorfold.families.deepseek_v4.cuda.expert_transfer import capture_topology
-
     history = ExpertBalanceState(tmp_path / "expert-load.json", checkpoint="fixture", etp=4, layers=2, experts=8,
                                  half_life_routes=4)
     try:
-        topologies = []
         for epoch in range(2):
             got, plan = history.test_recommendation(limit=2)
             assert got == epoch and plan.current[1] == plan.proposed[1]
             assert history.validate_live_placement(plan, expected_epoch=epoch)
             assert history.commit_live_placement(plan, expected_epoch=epoch) == epoch + 1
-            topologies.append(capture_topology(plan.proposed, group_slots=4))
         assert history.placement_snapshot()[1][0] == (4, 5, 2, 3, 0, 1, 6, 7)
-        assert topologies[0] == topologies[1] != capture_topology(((0, 1, 2, 3, 4, 5, 6, 7),) * 2, group_slots=4)
         assert history.test_recommendation(limit=2) is None
     finally:
         history.close()

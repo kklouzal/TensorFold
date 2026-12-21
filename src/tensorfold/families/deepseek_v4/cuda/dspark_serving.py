@@ -113,13 +113,11 @@ def _device_rows(sampler, rows, position, sampling):
 
 
 def decide_unmasked(constraint, choices, anchor, proposed, room, eos):
-    """A lane whose grammar is idle at its anchor, chosen from unmasked rows: only the rows before the first one the
-    grammar constrains along the proposals (or the first proposal it cannot keep) are reachable this round; that row
-    waits for the next round's masked choice. Row 0 is unconstrained, so a round always emits a token."""
-    tokens = [anchor, *proposed]
-    window = constraint.window(tokens, list(range(-1, len(proposed))))
-    limit = min(window.rows[0] if window.rows else len(tokens), len(window.tokens))
-    return decide(choices[:limit], anchor, tokens[1:limit], room, eos)
+    """A lane whose grammar is idle at its anchor, chosen from unmasked rows. A token that can end idleness
+    (``Constraint.triggers``) ends the round's choices as an end token does, so every reachable row is unconstrained
+    (row 0 is, so a round always emits a token) and the row after a trigger waits for the next round, masked when the
+    grammar then constrains it. A run-ahead round applies the same rule on the device (``FixedDraftDecoder._ends_table``)."""
+    return decide(choices, anchor, proposed, room, (*eos, *constraint.triggers))
 
 
 def decide_constrained(constraint, logits, choices, anchor, proposed, room, eos):

@@ -48,8 +48,8 @@ def device_sampled(s) -> bool:
 
 
 def device_decided(s) -> bool:
-    """A stream whose token the decode graph decides on the device this round (its grammar, if any, advances on
-    the host after the round: a run-ahead round needs ``s.constraint is None`` as well)."""
+    """A stream whose token the decode graph decides on the device this round (its grammar, if any, is idle and
+    advances on the host after the round: an ordinary run-ahead round needs ``s.constraint is None`` as well)."""
     return plain(s) or device_sampled(s)
 
 

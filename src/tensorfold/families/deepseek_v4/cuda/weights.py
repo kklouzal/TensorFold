@@ -645,7 +645,7 @@ class Weights:
 
 def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | None = None, *,
          expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False,
-         expert_placement: tuple[tuple[int, ...], ...] | None = None) -> Weights:
+         expert_placement: tuple[tuple[int, ...], ...] | None = None, canonical_maps: bool = False) -> Weights:
     from .staging import Staging
 
     if expert_placement is not None:
@@ -659,12 +659,12 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
     try:
         loader = Loader(shards, rank, device, staging, expert_tensor_parallel_size=expert_tensor_parallel_size,
                         compact_expert_down=compact_expert_down)
-        return _load(loader, shards, geometry, rank, device, layers, expert_placement)
+        return _load(loader, shards, geometry, rank, device, layers, expert_placement, canonical_maps)
     finally:
         staging.close()
 
 
-def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
+def _load(L, shards, geometry, rank, device, layers, expert_placement=None, canonical_maps=False):
     import torch
     from tensorfold.cuda.sm70 import ds41_dense as dense
     from tensorfold.cuda.sm70.ds41_gate import fp16_shift
@@ -725,7 +725,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
         if expert_placement is not None:
             row = expert_placement[i]
             ly.expert_groups_changed = expert_groups_changed(row, group_slots=group_slots)
-            layout = local_expert_layout(row, owner=L.g, group_slots=group_slots)
+            layout = local_expert_layout(row, owner=L.g, group_slots=group_slots, canonical_map=canonical_maps)
             if layout is not None:
                 placement["expert_ids"], local = layout
                 ly.expert_to_local = torch.tensor(local, dtype=torch.int32, device=device)

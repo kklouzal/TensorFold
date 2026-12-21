@@ -129,10 +129,11 @@ class LiveExpertPlacement:
             raise RuntimeError("expert placement apply requires a ready transfer")
         started = time.perf_counter()
         group_slots = pending.plan.group_slots
-        # The captures read the banks and an existing route map in place (both rewritten in place below): only a
-        # change of what they select (``capture_topology``, the same on every rank) needs new captures.
-        recapture = (capture_topology(self.placement, group_slots=group_slots)
-                     != capture_topology(pending.plan.proposed, group_slots=group_slots))
+        # The captures read the banks and the route maps in place (both rewritten in place below): only a change of
+        # what they select (``capture_topology``, the same on every rank) needs new captures.
+        combine = getattr(engine, "_experimental_w576_fp32", False)
+        recapture = (capture_topology(self.placement, group_slots=group_slots, combine=combine)
+                     != capture_topology(pending.plan.proposed, group_slots=group_slots, combine=combine))
         if recapture:
             # Release the previous captures only after the rank has fenced their readers in READY.
             engine.graphs = None
@@ -144,16 +145,8 @@ class LiveExpertPlacement:
         moved = time.perf_counter()
         for layer, row in zip(engine.w.layers, pending.plan.proposed, strict=True):
             layer.expert_groups_changed = expert_groups_changed(row, group_slots=group_slots)
-            layout = local_expert_layout(row, owner=engine.w.group, group_slots=group_slots)
-            if layout is None:
-                layer.expert_to_local = None
-                continue
-            _, local = layout
-            updated = torch.tensor(local, dtype=torch.int32, device=engine.comm.device)
-            if layer.expert_to_local is None:
-                layer.expert_to_local = updated
-            else:
-                layer.expert_to_local.copy_(updated)
+            _, local = local_expert_layout(row, owner=engine.w.group, group_slots=group_slots, canonical_map=True)
+            layer.expert_to_local.copy_(torch.tensor(local, dtype=torch.int32, device=engine.comm.device))
         if recapture:
             # All ranks must finish paired P2P work before entering the capture collectives.
             engine.comm.barrier()
