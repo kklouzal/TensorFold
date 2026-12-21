@@ -60,6 +60,10 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
     t = tl.program_id(0)
     e = tl.arange(0, BLOCK)
     valid = e < E
+    if expert_counts is not None:
+        # Issued first so its latency hides behind the logits load and the picks (every frame reads it; 1 in
+        # ``sample_every`` counts).
+        sample = tl.load(expert_sample)
     g = tl.load(logits + t * E + e, valid, 0.0)
     # router._route verbatim: softplus as in torch (threshold 20), then sqrt.
     soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
@@ -84,7 +88,6 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
     total = tl.sum(tl.where(k < K, values, 0.0), 0)
     out = values / (total + 1e-20) * SCALE
     if expert_counts is not None:
-        sample = tl.load(expert_sample)
         if (sample == 1) | (sample == 2):
             valid_routes = (k < K) & (chosen >= 0) & (chosen < E)
             if req_slot is not None:
