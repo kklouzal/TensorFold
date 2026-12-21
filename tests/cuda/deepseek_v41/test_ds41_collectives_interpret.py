@@ -46,6 +46,9 @@ def test_rank_sum_is_rank_ordered_fp32_rounded_once(dtype, shape):
 class _Small:
     hier = False
 
+    def hier_bulk_units(self, rows, dims):
+        return rows if self.hier and rows * dims <= 96 * 5120 else 0
+
     def reduce_lines(self, rows, dims):
         return 1 if rows * dims <= 8 * 5120 else 0
 
@@ -74,6 +77,13 @@ def test_path_selection_by_elements_and_admission():
     c.reduce = False                                     # TF_SMALL_ALLREDUCE=0 also disables it
     assert c.path(5120, 5120) == "gather"
     assert C.HIER_MAX == 34 * 5120
+    # the hierarchical bulk all-reduce from 41 to 64 rows of 5120 (ETP4 only), before hier's own limit applies
+    c.reduce = True
+    assert [c.path(r * 5120, 5120) for r in (40, 41, 48, 64, 65)] == ["nccl", "hbulk", "hbulk", "hbulk", "nccl"]
+    assert (C.HIER_BULK_MIN, C.HIER_BULK_MAX, C.HIER_BULK_BYTES) == (41 * 5120, 64 * 5120, 64 * 5120 * 4)
+    for e in (2, 1):
+        other = C.Collectives(c.world, etp=e)
+        assert other.path(48 * 5120, 5120) == "nccl"
     # ETP1 / ETP2 keep the LL path's measured row limits for it
     assert [C.Collectives(object(), etp=e).hier_max for e in (4, 2, 1)] == [C.HIER_MAX, C.LL_MAX, C.ETP1_LL_MAX]
     # the LL row limit outside verify frames: 16 rows at ETP4 and ETP2, 11 at ETP1 (measured per ETP)

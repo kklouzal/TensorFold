@@ -983,6 +983,34 @@ measured, so they keep the LL row limits (16 and 11).
 - The 8-GPU `tests/cuda/test_sm70_small_gather.py` passed: bitwise against the halves' ordered FP32 sums, FP16 and
   FP32 outputs, special values, inside a captured graph, from a fresh generation and near the 32-bit generation wrap.
 
+### Bulk variant for 41-64 rows
+
+LL lines carry 8 payload bytes in 16, so past about 28 rows the hierarchical path loses to NCCL. `hier_bulk_kernel`
+runs the same three stages with plain 16-byte stores in its own mailbox (FP32 partials of up to 64 x 5120 per rank,
+4.6 MB per GPU), and publishes each (row, column segment) unit with one system-scope release/acquire flag per stage
+and sender, the pattern of the bulk all-reduce. Its sums are bitwise the hierarchical path's. `Collectives.path`
+takes it first from 41 to 64 x 5120 per rank, at ETP4 only.
+
+- In-graph microbenchmark (window k2, same setup as above), us per call:
+
+  | Shape | hier bulk | NCCL | hier |
+  |---|---|---|---|
+  | 16 x 5120 | 27.5 | 26.1 | 22.4 |
+  | 32 x 5120 | 41.3 | 34.3 | 42.9 |
+  | 40 x 5120 | 48.9 | 41.2 | – |
+  | 48 x 5120 | 54.1 | 66.1 | – |
+  | 64 x 5120 | 66.8 | 73.3 | – |
+  | 80 x 5120 | 84.3 | 81.6 | – |
+  | 8 x 32768 | 55.9 | 67.4 | – |
+
+- Serving decode, windows HB and HB2: image of `c1795571` with the thresholds as experiment switches, A B B A.
+  Production flags and drafting, server ms/round, greedy / sampled:
+  - 41-64 rows against NCCL: C11 (44-row verify frames) -3.2 / -3.4%, C12 (48 rows) -3.2 / -3.1%, C8 unchanged.
+  - From 25 rows instead (also replacing the hierarchical path at C8-C10, 27-32 rows): 0.997-1.004, no gain.
+- Quality: the sums are bitwise those of the hierarchical path (8-GPU test, 1-97 rows and inside a captured graph),
+  whose decode quality window HQ found equivalent.
+- The 8-GPU `tests/cuda/test_sm70_small_gather.py` passed with the bulk variant (window k2).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -1665,7 +1693,8 @@ qualification remain pending.
   boundary. Each batch has
   index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
   all-gathers and, on the V100 hybrid cube mesh, the hierarchical row all-reduce for sums up to 34 rows at ETP4 (16 at
-  ETP2, 11 at ETP1; [Hierarchical decode sums](#hierarchical-decode-sums-2026-12-21)), elsewhere an LL row all-reduce
+  ETP2, 11 at ETP1) and its bulk variant for 41-64 rows at ETP4
+  ([Hierarchical decode sums](#hierarchical-decode-sums-2026-12-21)), elsewhere an LL row all-reduce
   (up to 16 rows, 11 at ETP1 and inside DSpark verify frames), a compact
   device greedy argmax and keyed device sampling for top-k-off sampled streams (both feed run-ahead rounds; no
   radix select without a top-p cut), batched host sampling for other policies (one host wait per round), and

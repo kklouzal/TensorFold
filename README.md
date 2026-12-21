@@ -326,7 +326,9 @@ connected quad, an exchange with the paired GPU of the other quad, then an all-g
 is one NVLink. In CUDA graphs a call takes 6.8 us at 1 x 5120 (all-gather 9.5) and 22.5 us at 16 x 5120 (LL 39.6).
 Serving decode rounds were 3-5% shorter at C1-C4 and C16, and about 1% shorter at C8; C12 was unchanged.
 Prefill teacher-forced scores were identical and decode scores equivalent
-([Hierarchical decode sums](docs/recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21)). The host also needs
+([Hierarchical decode sums](docs/recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21)). Sums of 41-64
+rows (C11/C12 verify frames) take a bulk variant of the same three hops (plain 16-byte stores and one flag per unit
+instead of LL lines, bitwise the same sums), which made C11 and C12 rounds 3.1-3.4% shorter than NCCL. The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.
 
