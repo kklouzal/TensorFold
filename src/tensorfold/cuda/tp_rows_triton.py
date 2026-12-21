@@ -9,34 +9,39 @@ import torch
 from tensorfold.cuda.triton_launch import jit, tl
 
 _BLOCK = 4096
-_NONE = 2147483647
+_NONE: tl.constexpr = 2147483647
 
 
 @jit
 def _row_packet(x, ldx, id0, out, N: tl.constexpr, BLOCK: tl.constexpr):
+    # Per lane (column i mod BLOCK) the running maximum and its column; columns rise across blocks, so a strict >
+    # keeps a lane's first maximum (a lane's first column is taken even at -inf). Then the minimum column among the
+    # lanes holding the row maximum, unless the row has a NaN (its first column wins).
     r = tl.program_id(0)
     row = x + r.to(tl.int64) * ldx
-    best = float("-inf")
-    at = _NONE
-    first_nan = _NONE
-    bad = 0
+    j = tl.arange(0, BLOCK)
+    best = tl.full([BLOCK], float("-inf"), tl.float32)
+    at = tl.full([BLOCK], _NONE, tl.int32)
+    first_nan = tl.full([BLOCK], _NONE, tl.int32)
+    bad = tl.zeros([BLOCK], tl.int32)
     for start in range(0, N, BLOCK):        # N constexpr: one compiled width per vocabulary shard
-        i = start + tl.arange(0, BLOCK)
+        i = start + j
         inside = i < N
         v = tl.load(row + i, inside, float("-inf"))
         nan = (v != v) & inside
-        bad = bad | tl.max((((v != v) | (v == float("inf"))) & inside).to(tl.int32), 0)
-        first_nan = tl.minimum(first_nan, tl.min(tl.where(nan, i, _NONE), 0))
+        bad = bad | (((v != v) | (v == float("inf"))) & inside).to(tl.int32)
+        first_nan = tl.minimum(first_nan, tl.where(nan, i, _NONE))
         finite = tl.where(nan, float("-inf"), v)
-        top = tl.max(finite, 0)
-        col = tl.min(tl.where((finite == top) & inside, i, _NONE), 0)
-        take = (top > best) | (at == _NONE)       # a later block's equal maximum keeps the earlier column
-        best = tl.where(take, top, best)
-        at = tl.where(take, col, at)
-    at = tl.where(first_nan != _NONE, first_nan, at)
-    tl.store(out + r * 3, tl.load(row + at))
-    tl.store(out + r * 3 + 1, (at + id0).to(tl.float32))
-    tl.store(out + r * 3 + 2, bad.to(tl.float32))
+        take = inside & ((finite > best) | (at == _NONE))
+        best = tl.where(take, finite, best)
+        at = tl.where(take, i, at)
+    top = tl.max(best, 0)
+    col = tl.min(tl.where((best == top) & (at != _NONE), at, _NONE), 0)
+    nan_col = tl.min(first_nan, 0)
+    col = tl.where(nan_col != _NONE, nan_col, col)
+    tl.store(out + r * 3, tl.load(row + col))
+    tl.store(out + r * 3 + 1, (col + id0).to(tl.float32))
+    tl.store(out + r * 3 + 2, tl.max(bad, 0).to(tl.float32))
 
 
 def row_packet(local: torch.Tensor, rank: int) -> torch.Tensor:
