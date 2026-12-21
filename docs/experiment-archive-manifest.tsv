@@ -57,6 +57,64 @@ checkpoints/target-eager-hc-integrated-v1-local	1319a30b8031909e41b20afd6c9424b0
 checkpoints/v100-funded-candidates-local-8ec49	8ec49b4e90df82de23f7bbe40c631b4a0b9437a7	2026-11-13	archived	Allow cold FIFO prefill before forced C8 decode windows
 checkpoints/v100-shared-content-native-milestone-local-519	519bce9576c3f4a9454670d863842c8188d6989d	2026-11-13	archived	Reconcile current V100 component and partial capacity verification status
 checkpoints/value8-native73-window-close-local-4e943	4e943ba195268b9efbc0d0bfeba99ce5ca84cea1	2026-11-13	archived	Bind C8 native retirement to the complete WindowTeacher owner
+claude/ds41-1214-dspark-gguf	88e2507cefcf047c7dc69a95f3e913d163c591c6	2026-12-20	merged	Docs: DeepSeek-V4.1 1214 + DSpark GGUF V100 serving evidence
+claude/ds41-b2-20261221	68a513803858b465efe7a55dfbdcd8560dabdaee	2026-12-21	archived	ds41 decode MoE: M 6-7 keeps g17 20 / d17 16 (C1 verify frames)
+claude/ds41-b2rv-20261221	c87bbfdc02a11b41d8efbcf2e85d6c46d0a570eb	2026-12-21	archived	DS41 expert balance: state where release_gil runs (worker, startup, /stats, placement fences)
+claude/ds41-b5-20261221	95d34ef359e9ac52868790779f5a51ff36debca0	2026-12-21	merged	README/recipe: verify-round expert usage and Markov grid (window B5, tests)
+claude/ds41-balanced-exp-20261221	4dcfb2a643845ad2054b7d59076a6b990a63c10a	2026-12-20	archived	EXPERIMENT (not for merge): balanced EP routes speed switch
+claude/ds41-d0-20261221	4eabc910a0194d3a6184e54493ee46ab38e82509	2026-12-20	archived	EXPERIMENT DSpark stage 0 HC through the fused mHC kernels of stages 1-2 (acceptance to be measured)
+claude/ds41-d0b-20261221	65382c2e7e0e851ef45538536a5e1c3b91478d87	2026-12-21	archived	EXPERIMENT DSpark stage 0 HC through the fused mHC kernels of stages 1-2 (acceptance to be measured)
+claude/ds41-d0c-20261221	35496e9af6a0b09a67cd2fd4d176e0b7bb8412ba	2026-12-21	archived	DSpark stage 0 through the fused mHC kernels for up to 8 requests (FUSED_STAGE0_MAX_REQUESTS)
+claude/ds41-d0d-20261221	5aa899d300bcf4d389889eed96aeec2dec9dd1f1	2026-12-21	merged	DSpark stage 0 through the fused stage kernels for up to 8 requests
+claude/ds41-da-20261221	ee3781e21d446c1f20500c95a3a301a910d2142b	2026-12-21	archived	DSpark stage attention: output-column parts and split-sum variants (bench evidence; DA not adopted)
+claude/ds41-dz-20261221	1762a80af43aec4ba2a50d294049b04978eaa0a2	2026-12-21	merged	docs: decode launch and dense-kernel reductions, serving window G5 (C1-C12 -0.3..-2.0%, acceptance unchanged)
+claude/ds41-eb-20261221	d77555705f2c80e0f47e19c5b0dd1dbaf3e8fdfa	2026-12-21	patch-equivalent	DS41: sample DSpark verify frames for expert balancing; drain counts off the serving stream
+claude/ds41-etp8-20261221	88e2507cefcf047c7dc69a95f3e913d163c591c6	2026-12-20	merged	Docs: DeepSeek-V4.1 1214 + DSpark GGUF V100 serving evidence
+claude/ds41-fa2-20261221	afa7622f9b95e117987cca189b41415533e8ac58	2026-12-21	archived	DS41 decode attention: split-key Triton kernels replace bmm + softmax + bmm
+claude/ds41-gil-20261221	bdccc9cc76c7ea86a80d8c54dd61b7ca92294a73	2026-12-21	archived	DS41: expert-balance bookkeeping releases the GIL every row
+claude/ds41-hadd-20261221	7ecc3f57a2aea6c126cd0214e436fc7cd1d05151	2026-12-20	merged	tests/docs: FP16 pair coverage (subnormals, FP16-overflowing sums); shared-fork recipe wording
+claude/ds41-hbk-20261221	d0d4ca2c1ed23997837e0fdb020e009fa3327e0b	2026-12-20	merged	deepseek_v4: select the hierarchical bulk all-reduce for 41-64 x 5120 at ETP4; docs
+claude/ds41-hbk-exp-20261221	5a946270349f09fe2ba2622df54241d834301723	2026-12-20	archived	EXPERIMENT (not for merge): 1 MiB small-gather mailbox ceiling for the hier bench
+claude/ds41-hc64-20261221	5962c4bd4a8de31d944b3e3d1e255157a48b0c7e	2026-12-20	merged	docs: V3 mHC transition through 64 rows, serving window HC (C11/C12 -2.7..-3.1%, C9/C10 unchanged)
+claude/ds41-hcmix-20261221	1f2918067dc968e5f5fa69d96c3aaaba0e46edf5	2026-12-20	archived	mhc_fused: join_mixes forks before it joins (capture-safe when mix_stream's last work is uncaptured)
+claude/ds41-hll-20261221	5b8b18987bce86fbd9a896cf2ef49fc707ab04c6	2026-12-20	merged	docs: hierarchical decode sums evidence (README, DS41 recipe)
+claude/ds41-mk-20261221	f22663199b404b8ee9f0a85b237b00ae57040d93	2026-12-21	archived	FP32 sums past the hierarchical admission as hierarchical row pieces at ETP4 (DSpark stage-0 planes)
+claude/ds41-ms-20261221	941089d13c12e38bb03a2a8671eac4122203966e	2026-12-21	archived	ds41 decode MoE: every down variant on ETP4 fragments, 1214 fragment sweep, re-measured schedule
+claude/ds41-sxs-20261221	0f51ce66af085b0fcf7f472c3a67d476d6935d44	2026-12-20	archived	ds41_dense: K-range skips keep every K-group on its K slot (bitwise sums); pair test placement is a partition
+claude/gemma-accept-decay-screen	258e7787d96a05fe59af42e2c1c88cba0cfe3127	2026-12-19	archived	screen: ACCEPT_DECAY env knob (not for merge)
+claude/gemma-adaptive-rows-20261219	0cd1a73f8b6e9319b403f309a74af09ab666235e	2026-12-19	merged	Docs: Gemma 4 SM70 adaptive depth rule measured on the V100s (D11)
+claude/gemma-attn-latency-20261220	e1938d814e885ea64e1d0fd06c5679730a451566	2026-12-20	merged	Docs: attention latency measured against 3bf7334e
+claude/gemma-attn-merge-20261220	8fca11494aba20266fd65e5e59f13e9819723937	2026-12-19	archived	gemma4 sm70: faster i8_rows (exact int8->float bit trick, 128-thread blocks)
+claude/gemma-attn-prefetch-20261220	6b4824a72abbac1fc71347c3b6908873c05a252f	2026-12-20	archived	WIP F1 first processed chunk: no rescale/acc load/os zeroing
+claude/gemma-attn-select-20261220	abdea4ce0be8728d00e611b040950599fb496ece	2026-12-20	merged	Gemma4 SM70 attention review: measured dispatch reasons, register counts, evidence docs
+claude/gemma-coupled-drafts-20261219	13612588bae1f58674915daa739ac50b180289f5	2026-12-19	archived	Gemma 4 SM70 coupled proposals: uncentered scores so ranks compare one scale
+claude/gemma-coupled-sharpen-screen	9f66759cc8de320249076f759399059d0892a137	2026-12-19	archived	SCREEN ONLY: coupled sharpen knob
+claude/gemma-dec8-wip-20261221	e8b96bbdc5bce805ace3ca825367ed44489218db	2026-12-21	archived	WIP: uncommitted experiment state preserved at the 2026-12-21 cleanup (not reviewed, not measured as committed)
+claude/gemma-depth-set-20261219	30b02f7aac1505251124f1445cab7ff47686ce0a	2026-12-19	merged	Docs: Gemma 4 SM70 D11b adaptive depth 3-6 measured on the V100s
+claude/gemma-exp-knobs-20261219	910aae1829ca263700af03461261d7b096f864b2	2026-12-19	archived	SCREEN ONLY (not for merge): DENSE_FORK_MIN env knob
+claude/gemma-gemv-tiles-20261220	d9a9ebccc3d419eac98e75b156c6363a7b39837f	2026-12-20	merged	Docs: GEMV tile selection measured against d3f2ff15
+claude/gemma-grammar-drafts-20261219	6f7bea98ba33a29404c7b53b741ab73adc4433cc	2026-12-19	merged	Docs: Gemma 4 SM70 grammar drafting measured on the V100s (D1)
+claude/gemma-head-gemv-20261220	d7843d270b51f23b2972753881879e725942ef7b	2026-12-21	archived	WIP: uncommitted experiment state preserved at the 2026-12-21 cleanup (not reviewed, not measured as committed)
+claude/gemma-idle-grammar-draws-20261219	7fe85491e624e521bd2f141f21fb8c57e3900166	2026-12-19	merged	Docs: Gemma 4 SM70 idle-grammar device decisions measured on the V100s (D1b)
+claude/gemma-kvenc-20261220	2d0b2ca4da294791a442b361ae33d742460d4f4b	2026-12-20	merged	Docs: RotorQuant codec barrier details in the concurrency guide
+claude/gemma-llar32-20261220	e7686b5b5eeb9d14b935f23d4f97d098e1a37740	2026-12-20	merged	Docs: FP32 low-latency all-reduce evidence (serving A B B A)
+claude/gemma-lookup-drafts-20261219	85491f95a3824d24be43388618f415b9c43b2aac	2026-12-19	merged	Gemma4 SM70: advance review fixes: stale successor/_pairwise references, interpreter cases
+claude/gemma-lookup8-screen	b0a52266ce5c1125f1451ed0ff109534e188aaf1	2026-12-19	archived	SCREEN ONLY: lookup rounds of 8 rows only
+claude/gemma-native-topk-20261220	3dba493e37462c9f8c464ed04e073f46e70734b0	2026-12-19	merged	Docs: the code-edit case's nf1 ratios
+claude/gemma-nf2-i8-20261220	748d0f168fb15ebdc692b800d0307b37fab8f383	2026-12-20	merged	Docs: merge and GEMV trims measured against 1e80e2aa
+claude/gemma-pipe-attn-20261220	0354c53294edb8658b080c1f81a566fc86e27c9a	2026-12-20	patch-equivalent	Gemma4 SM70 attention: issue a chunk's K/V loads together
+claude/gemma-tails-20261220	b492c33b9e4131cf4e8d3c9ba6e11152624bb3f6	2026-12-20	archived	Gemma4 SM70: fork the dense MLP after the router
+claude/gemma-tile-wip-20261221	653f041bff05f5df84f26d10598751658e0d10be	2026-12-21	archived	WIP: uncommitted experiment state preserved at the 2026-12-21 cleanup (not reviewed, not measured as committed)
+claude/gemma-w4batch-20261220	f948f37291889da8415de58c0370de086d8b75af	2026-12-20	archived	Gemma4 SM70: batched W4 weight loads for one-row GEMVs in small grids
+claude/gemma4-sm70-vision-20261219	d0dcfb9878c918a5e6d45f76b0e6d5bdc4df5bf9	2026-12-18	merged	Gemma 4 SM70 --vision: README, recipe, API and concurrency docs
+claude/qwen4-35b-20261210	d654d036ade0b0b9f1187cb77ade1f129a0ef7eb	2026-12-21	archived	WIP: uncommitted experiment state preserved at the 2026-12-21 cleanup (not reviewed, not measured as committed)
+claude/qwen4-edit-20261210	002eade487f377f32a2e156b8c1bd247568a0cc2	2026-12-10	archived	Flash Next: fused abliteration edit (--abliteration-lora)
+claude/qwen4-gdn-20261210	0fb95de4107b647eb27d492e09e88969c05d1863	2026-12-10	archived	SM70 GDN: serve Qwen4-35B's two-value-heads-a-key-head geometry
+claude/qwen4-review2-20261210	4ec37aac4d07af0f7da1261cc298336285c8d309	2026-12-10	archived	Review 2: ruff-clean owner attention modules, re-pin enclosure sources, record Qwen4 KL in recipe
+claude/qwen4-review3-20261211	80d280e81007722d925bb72bf0c3e375cc71f546	2026-12-11	archived	Recipe: Qwen4 router logits are the reference-profile arithmetic (Review 3 item 5, decision a)
+claude/qwen4-tokens-20261210	ddce4f45f3ca1ceeebdd7aeae00fdf03054d85ab	2026-12-10	archived	Qwen4 GGUF: keep protocol literals CONTROL; request text encodes them as the reference
+gd-tmp	5e93500d5e0fe6d5a9e9780f468cfa493242c5ec	2026-12-19	merged	Merge pull request #103 from kklouzal/claude/gemma-depth-set-20261219
+heads/claude/base-20261206	588d46d222e4c4afa3b308245b02472eca14ca44	2026-12-06	merged	Merge pull request #42 from kklouzal/remove-macos-runtime
 heads/claude/c2-1	8759f2e9d2591282f8cb144296cb0c55adefc078	2026-11-28	patch-equivalent	qwen4_exp cuda: drop write-only fields (greedy_reason, lane_declines, _dflash2_plan, pool.cache_max_bytes)
 heads/claude/c2-2	80946962ef57949467e6ccb293b3adc613e5d16d	2026-11-28	patch-equivalent	qwen4_exp cuda: drop dead _prompt_head row arg, share merged-embedding and GDN channel checks
 heads/claude/c2-3	dec29b3704e13de37a66005f19026391367da017	2026-11-28	patch-equivalent	deepseek_v4: drop write-only fields and a redundant import, fix dspark_serving docstring
@@ -65,13 +123,102 @@ heads/claude/c2-5	5fcc8905cc29afa15bb93dd51b0af01fe21fb266	2026-11-28	patch-equi
 heads/claude/c2-6	c28d4616744ea41ad6751d0fa6f30c125e419ad6	2026-11-28	patch-equivalent	Inline GLM drafter forwarders and drop never-passed block override
 heads/claude/c2-7	bd774da5ecaf7e905585e94f907c3e6921d824b2	2026-11-28	patch-equivalent	tests: scheduler FIFO stub accepts the hold_admission keyword
 heads/claude/c2-8	f47dadb648555fb1c05f0dcab3ef0d1bc9088728	2026-11-28	patch-equivalent	server: strict tool plans read through self.reader(), dropping subclass copies
+heads/claude/c3-20261207	71df02fd331f3e27952de84ab740d35347a6f30c	2026-12-07	merged	DS41 dense: the GEMM band's restore chunk is the lattice bank's head (C3)
+heads/claude/c3-wob-20261207	ec2e47e051dc3d6d18213c9ab6385e837a9227ef	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/c3-wob-20261207
 heads/claude/cleanup2-20261128	bed4e7e8d222cf725ee30fff89e83142fa6abde3	2026-11-28	archived	Revert "Drop never-varied bm parameter from qwen3_5 b16.prompt"
+heads/claude/combo-78-20261207	02b03eb0a4a331be69c2ec2437d392b8b81fc561	2026-12-06	merged	Tests: DSpark speculation fake compressor layer carries comp_shifts (stale since the prefill tensor_rows change)
+heads/claude/dcs-20261207	247271c4c6546fae769e2449977aefba5d173950	2026-12-07	archived	DS41 tools: D-CS overlap bench (decode graphs on a second stream and communicator beside a prompt chunk)
+heads/claude/dedup-a-20261208	21283b1926350abaf1a0c9d32f458930f86681a9	2026-12-08	merged	Review fixes for the dedup branch: onecat_moe_gu loader and stale GLM EXL3 notice
+heads/claude/dedup-b-20261208	eecab8ec6201777cd38e4378b66da2863c8173a4	2026-12-08	merged	Review fixes for class-B dedup: stale kernel docs and import order
+heads/claude/dedup-int-20261208	5c1cfcba768d74ef279faea50b8aa5243219910c	2026-12-08	patch-equivalent	Merge remote-tracking branch 'origin/claude/gemma-port1-20261208' into claude/dedup-int-20261208
+heads/claude/dedup-k-20261209	c86c945c170110ee582fa93438f804ec31839ae8	2026-12-08	archived	onecat raw-IQ2 gate/up: run the DMV13 body6 with a RawSeg load overload (audit K4)
+heads/claude/dedup-k2k3-20261209	790382d1a6507b4cbf3fd7a310b65df1a21eb0ec	2026-12-08	merged	DS41 mhc_fused: windowed _transition_parts calls the V3 expand/collapse helpers (audit K3)
+heads/claude/dedup-n-20261209	5e007aae5b5f9b8273cc45a7724334c2cd310b5e	2026-12-08	merged	Merge python-0.6 (ea62db2e: Gemma round telemetry #77, K2/K3 #78) into the N1-N8 dedup branch
+heads/claude/dense-split-20261204	6fa68ba3a42c1211923783c789d74adb46bea870	2026-12-04	patch-equivalent	DS41 dense_rows: narrow the launch-shape thresholds to the measured evidence
+heads/claude/depth16-20261208	9e93fd7f7a21697b6fb91bcab2cd2aa50d771824	2026-12-08	merged	DS41 DSpark: draft through 12 concurrent requests, depths 5,4,4,3,3,3,3,3,2,2,3,3 (bypass width 13)
+heads/claude/docs-rejected-20261208	ed68c66d3fc5251f403130821a1c4504eb8e1b5e	2026-12-08	merged	Docs: DS41 shared-expert fork placement and memset-free HC pre-mix measured, not adopted (2026-12-08)
+heads/claude/docs-rules-20261207	353cea8f165041a746f1f04176344aa50b0c10fa	2026-12-07	merged	Docs: max_tokens 0 means the server default; replay decision rule adopted
+heads/claude/draft-glue-20261204	298d430fe84ce2bc64f6636bf49733563372cfa5	2026-12-04	merged	DSpark: one-launch glue kernels for the draft head's FP32 torch chains (bit-identical)
+heads/claude/draft-head-batch-20261203	dc84ad5d2ce72dc888b5835f11d75386696443ad	2026-12-03	archived	DS41 DSpark: size the verify-capture allowance by rows for wider depth tables
 heads/claude/ds41-host-persist	3820513ddcb5d6d222588b27a201bd328d39dc9d	2026-11-29	merged	DeepSeek-V4.1 host prefix tier: pin on demand, value-aware eviction, opt-in KV persistence across restarts
 heads/claude/ds41-reasoning-replay	fcfa7efe5ad5b994c96a1f1e3649f96105526dcc	2026-11-28	merged	Replay earlier DeepSeek-V4.1 reasoning under any field and recall what clients drop
 heads/claude/ds41-sampled-dspark	dd00e2c9460132a62f6b47f24690bd9ca0a5890b	2026-11-28	merged	Document sampled DeepSeek DSpark and device sampling
+heads/claude/eager-sampling-20261204	e9cc63001d63abb7cabec73d12b80ac4ab19b2b4	2026-12-05	patch-equivalent	DS41 DSpark: the acceptance oracle test runs on the indexed CUDA device the fake verify state uses
+heads/claude/erm-20261208	7fc3bf6c5b0483c7d1c7e7b3aa5fba82403e9831	2026-12-08	archived	DS41 Engram gate reads the gather's rank-major parts: no 400 MiB concatenated copy (ERM)
+heads/claude/erm2-20261208	6a8ea4ad3b6007375a88e05d206b0c7603c88711	2026-12-08	archived	DS41 Engram gate reads the gather's rank-major parts: no 400 MiB concatenated copy (ERM)
+heads/claude/etp1-exp-20261205	7c312e77241bcde32bf36bf750ed322779d172c2	2026-12-05	archived	EXPERIMENT (not for merge): env switches for the shared-expert fork row band and the LL row limit
+heads/claude/exf-20261207	e649695aa4be2a74369f24e1b4dd5d9e232bf130	2026-12-07	merged	DS41 docs: 2026-12-07 results (reserve 2.25 GiB, D-WOB, C3, item C, IQ1_M tiling)
+heads/claude/fix-10-20261207	66d4617052f3f51b6726f1f81ce8446bdeafbd57	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/fix-10-20261207
+heads/claude/fix-12-20261207	3e8e3b7652dd429ce722584dcfad61917c369c49	2026-12-07	merged	DS41 index: a valid row without a request ranks -inf, not unwritten shard slots (H10)
 heads/claude/fix-paused-overlap	8cf51ff3be72593291143c6baad552ad9335edec	2026-11-29	merged	Merge remote-tracking branch 'origin/claude/exact-hit-drafts' into claude/fix-paused-overlap
+heads/claude/fused-attn-20261204	16b2acc8d82007e5df7871f9c34e0974cd44f1b7	2026-12-04	archived	DS41 decode attention: split-key Triton kernels replace bmm + softmax + bmm
+heads/claude/gap-exp-20261205	95b68396b9756c1818d02b413854474961fa849f	2026-12-05	archived	EXPERIMENT (not for merge): DECODE_GAP_MS env override
+heads/claude/gb10-bridge-linear-fingerprint-20261210	0bc7921b2c14221eb041b4750b79ef1063e3ff03	2026-12-09	merged	GB10 Harness bridge: fingerprint linear-scan templates as the server compiles them
+heads/claude/gb10-gemma-rotorquant-20261210	4cea8567fd7bb8a6f4f03532160f49da86b15843	2026-12-09	merged	Gemma4 RotorQuant docs: GB10 GPU tests and Q8 production measurements
+heads/claude/gc-young-20261207	cca392770c5c36e28fe6bb58ffdcba67dd59080c	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/gc-young-20261207
+heads/claude/gemma-depth-table-20261209	d5899fcfd78b044b6fa9bc1ea28a3262866e6cc3	2026-12-09	merged	Docs: Gemma 4 SM70 DFlash verify rows by batch width (G9D results)
+heads/claude/gemma-device-sampling-20261209	c49028fa8b1bf09c5f1231e798e2ed34bf26ece7	2026-12-08	merged	Gemma 4 SM70 device draws: no serving-time Triton compile; NumPy sum-order guard
+heads/claude/gemma-g10-20261209	62f17052e26653e38aa9641a0cc04943dbb60a63	2026-12-09	merged	Rewrap the L19 doc lines
+heads/claude/gemma-layer-cost-20261209	8e2b83894b65a8ea101916690af260d25d7ac1ce	2026-12-09	archived	Review fixes: precise layer-group notes (CHANGELOG, fork reference, rounds test)
+heads/claude/gemma-port1-20261208	f7eb014ac9a36cab72153e1b6b0d5401c564cfaa	2026-12-08	merged	Prompt reuse: the App's store is required; fixtures build it as App.__init__ does
+heads/claude/gemma-port2-20261208	9360a988ca21a2f633c777de41c6f013a0443e03	2026-12-08	merged	Docs: Gemma 4 V100 port batch 2 (segments, blocked score, dense fork, compaction)
+heads/claude/gemma-resume-points-20261208	b0c243b2b929eee47037f2863661f735f16af61a	2026-12-08	merged	Changelog: the retained-streams eviction fix applies to released DeepSeek V4.1 only
+heads/claude/gemma-round-telemetry-20261209	f0aeb341cabd3aaa21cad2083016dc1b691a19d5	2026-12-08	merged	KV /stats context_tokens counts live replies' tokens, as documented
+heads/claude/gemma-runahead-20261209	6650985c6c2f4d419d60c9d855de7580750d4258	2026-12-08	archived	Gemma 4 SM70 G6/G7/G8/G10 docs: README, CHANGELOG, Gemma recipe, concurrency note (pending live A/B)
+heads/claude/gemma-runahead-20261209b	5f8e90e261783b9189748dde72d15bac4ceecc4d	2026-12-09	merged	Gemma 4 SM70 G6/G7/G8 docs: live P2H results (8x V100 TP8, --parallel 32, against c7a029e8)
+heads/claude/glm-latent-only-20261208	86679f2ae2d0b7733520ddd4399cbda840123e2b	2026-12-08	merged	GLM: remove the TF_GLM_LATENT=0 per-head attention path (latent only)
+heads/claude/graph-allowance-20261205	0a61fe1ff239c1853b93d5c77ef12c8f607af0c6	2026-12-05	archived	DS41: graph-capture checks count only prompt-usable memory; measured verify allowance; per-rank memory in /stats
+heads/claude/h12-20261207	b0996b4135be6e11216e038bee6a9eb7cdc1e142	2026-12-07	merged	DS41 direct-variant bench: import this checkout's source (gpurun runs it as a script)
+heads/claude/h12-ll-exp-20261207	4076fa1c168332598ff1bcee94aefb5f01fcb526	2026-12-07	archived	EXPERIMENT (not for merge): TENSORFOLD_DS41_EXPERIMENT_LL_ROWS overrides the LL row limit outside verify frames
+heads/claude/h14-20261207	d8f79110bc5b1f65f1bba5dd9632717552f9294e	2026-12-07	merged	DS41 DSpark: the deployed drafting settings are the code defaults (H14)
+heads/claude/host-pin-20261206	a27ecde0bf14cae233f8f8581ae8385ef85a8365	2026-12-06	merged	Docs: host-pin serving A/B and startup cost
 heads/claude/host-spill-fix	a3cf80f8d9e5529c6cf6d58f31b1b87faee69043	2026-11-29	merged	Test: a host restore keeps its entry through its destination eviction's spill; restoring cleared on failure
+heads/claude/indexer-glue-20261204	5c75ec20477c1b74db2521f13ec19f14414f5b6d	2026-12-04	merged	DS41: indexer glue fused into its kernels (no packing, reorder or candidate glue)
+heads/claude/integ-f-20261205	732f42de2be558fb9ea45cd00715b2c3962c98d2	2026-12-05	merged	Docs: LL limits per ETP (11 rows at ETP1) and the shared-expert fork band measurement
+heads/claude/integ-k-20261206	da89be8818eb67e215f37ee5312d38139fa8eab7	2026-12-06	archived	Merge remote-tracking branch 'origin/python-0.6' into claude/integ-k-20261206
+heads/claude/integ-n-20261204	8458877e9f8a13e0d75927acf42a5e73176a166d	2026-12-04	merged	Docs: verify index classes and the 9-row decode kernels, measured (window S)
+heads/claude/itemc-int-20261207	bcdc76933d0839e9863c0be6e506a2a0b1f0c03d	2026-12-07	merged	Merge item C (claude/h12-20261207 b0996b41) onto D-WOB
+heads/claude/kv-persist-flashnext-20261209	6eb66d570c287a5fc9a89d755269138b3208421e	2026-12-08	merged	Merge python-0.6 (84b4ecd1: Gemma device sampling #74, shared score rows #75) into the Flash Next KV persistence branch
+heads/claude/kv-persist-shared-20261209	6307a057ead756e771b73eeaffc80776411984fa	2026-12-08	merged	Gemma 4 SM70: --kv-persist-dir / --kv-persist-max-bytes (shared KV persistence)
+heads/claude/ll16-exp-20261204	c2dfa2b6a3def72c611654062ab1863460b97f84	2026-12-04	archived	EXPERIMENT (not for merge): LL all-reduce row limits outside and inside DSpark verify frames
+heads/claude/memdbg-base-20261206	0a8f32a6eeb5420170d2ae3056ad528c2ffca165	2026-12-06	archived	DEBUG memdbg (not for merge)
+heads/claude/memdbg-rx-20261206	273bedf827a810635372025f3eb8f6f50a3d777e	2026-12-06	archived	DEBUG memdbg (not for merge)
+heads/claude/mhc-transition-20261204	6e2f954e8482f0b7d7bb41b1a9e41daf9e0832e9	2026-12-04	archived	DS41 mHC transition: fn rows once per program, per-token Sinkhorn program, V3 band to 32 rows (same bits)
+heads/claude/minor-vram-20261204	edeeca6ca5fb161804c2811ecd7bc2bd59365c47	2026-12-05	patch-equivalent	DS41: keep the ratio-2 compressor coefficients in BF16
+heads/claude/mixed-batch-20261205	1dc219a12bbd208370705cacd848db59124b574d	2026-12-05	archived	DS41 experiment: prompt forwards of 512-8192 rows (TENSORFOLD_DS41_EXPERIMENT_PIECE_ROWS)
+heads/claude/moe-router-20261204	5fe67a3edee00f49a07029c6303b221b911d94b2	2026-12-04	merged	Merge pull request #35 from kklouzal/claude/integ-n-20261204
+heads/claude/msb-20261208	b3b1ade59358aacedbc551540c37d188667af6b9	2026-12-08	archived	DS41: initial HC pre-mix from a persistent one-hot buffer, no memset node (MSB)
+heads/claude/p2-isolate-20261206	181dfa9c456dd99c4d2eb402f1b6ba8813ebdb26	2026-12-06	archived	ISOLATION (not for merge): compressor tensor rows off only
+heads/claude/p3-audit-20261207	1cc7d868722befe602311003cf758893b420f240	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/p3-audit-20261207
+heads/claude/persist-live-fixes-20261209	1006f1f2eaed7fcc1975f5622d4e4213743d5225	2026-12-09	merged	Host prefix tier: the exact-end MIN_GAIN exception is a tier property, off for Gemma 4
+heads/claude/prefill2-20261205	4192b890fb43da8834f01b8cedcc1ea924d824f6	2026-12-06	archived	DS41 load: router/compressor FP16 shifts after every weight allocation
+heads/claude/rel-spq-h14-20261207	10371fa7dcbcbc00da0a7077d89bb902d0f1ba5c	2026-12-07	merged	Merge branch 'claude/h14-20261207' into claude/rel-spq-h14-20261207
+heads/claude/reserve-20261207	203bab42d9e8a57829d81126b68bd1b31f972312	2026-12-07	merged	DS41: prompt reserve 3 GiB -> 2.25 GiB from the 2026-12-07 worst-case measurements
+heads/claude/resume-int-20261209	61d8652e29d6fabcd9f2bc220e9b08ab00d30ecb	2026-12-08	merged	Merge claude/gemma-resume-points-20261208 into the resume integration branch
+heads/claude/review-fixes-20261206	5442ef151054d6ea72fb91f6b52a13d989109875	2026-12-05	merged	DS41 review fixes: lattice provenance notice, stale comments, recipe formatting
+heads/claude/review-followup-20261206	292df5c9c3f519aabfd8bbc53814dc0902f7569d	2026-12-06	merged	DS41 prefill review follow-up: tighter rotor_rows int guard, tensor_rows chunk static_assert, one sync in fp16_shift, NOTICE/error text
+heads/claude/rl-egr-20261208	a8a89c8e79261f40ee5258940f8cf2291fa14434	2026-12-08	merged	DS41 review: changelog entry for the 2,208 MiB reserve, RL v2 evidence wording, reserve comment
+heads/claude/rotor-prompt-20261206	8ba743d330efb57fd56b60f57b01fe52fa5ea636	2026-12-06	merged	Docs: DS41 prefill2 + native prompt RoPE + growable segments serving results (adopted)
+heads/claude/router-gemv-20261204	800317ae8228c0dbbfa99d6c43985ea794a5f49d	2026-12-04	patch-equivalent	DS41: weight-once SM70 router gate projection for 3..64 decode rows, bit-identical to the row grid
+heads/claude/router-roofline-20261205	2b8d4a08198b9bfbadee865636b10bdd8e8ce194	2026-12-05	archived	DS41 decode router: route in a per-row launch, 4-warp gate CTAs, FP64 keys
+heads/claude/scc-20261208	05f39ac9616827fbc4f3001d399b3e06939acaca	2026-12-08	merged	Docs: per-ETP prompt reserve after the chunked score (KV +5.4% ETP4, +2.8% ETP2)
+heads/claude/score-rows-shared-20261209	002358a6fbe3b484798f188a7be41961faf97209	2026-12-08	merged	Share the TP teacher-forced score packet: tp_rows.score_rows
+heads/claude/sfa-exp-20261208	585de87d3f12951231aae02709bdaf9e16de38fd	2026-12-08	archived	EXPERIMENT (SFA): fork the decode shared expert after routing
+heads/claude/shared-overlap-20261204	87212fbe16ad437508c7eb002b4856b229c5cd22	2026-12-05	patch-equivalent	DS41: run the decode shared expert on a forked stream beside the router and routed experts
 heads/claude/shutdown-drain	893833008dfadb2ffc05749e5dfb74bc4486c070	2026-11-29	merged	CUDA serve: graceful SIGTERM drain before close
+heads/claude/spq-20261207	a2dd6cb3dc46de622deddbceb7df4fc6f89bde50	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/spq-20261207
+heads/claude/tools-11-20261207	3cd2081548421b490fdf6a67f182659b10a9c8df	2026-12-07	merged	docs: matrix and replay scoring rules match the tools and production practice
+heads/claude/verify-classes-20261204	9f8c50c08003ba97d0f7bcd8421c22ef6fe6ab04	2026-12-04	merged	DS41 DSpark: verify graphs only at the 32K class below the context, charged 24 MiB per shape
+heads/claude/verify-pool-20261204	83d6126ac6173f0ead7df02e40e808f625dea31f	2026-12-04	merged	Docs: stage-2 FP32 banks are ~40 MiB per GPU; 501 pages is the whole step's KV change
+heads/claude/waste-1-20261207	217fd56215c2c2df49853e23716d3b264b2f85b2	2026-12-06	merged	Tests: DS41 sampling-resolution tests read generation prepares
+heads/claude/waste-2-20261207	98cc0b8e60489cde2f566782f477e2ff05eef172	2026-12-06	merged	Recipe: point DS41 deployers at the required host sysctls
+heads/claude/waste-3-20261207	3e364e2ad9e3bf7e115995992890245a56017c6b	2026-12-06	merged	Prefix pins: a host-tier victim choice applies only the host-only cap
+heads/claude/waste-4-20261207	dac225e9ab6bbb5d386e39a9714a2830648da317	2026-12-06	merged	Tests: DS41 prepare_prompt fake owner carries rerendered_header; persist test lint
+heads/claude/waste-5-20261207	3c2dcff40d11fc91fc31e6bea246ddf0e59c3949	2026-12-06	merged	DS41 KV persist: parallel piece digests, direct IO, pin beside reads, int32 token ids (format 2)
+heads/claude/waste-6-20261207	ae302eaf642baecbcb58f38e901a6faa29937543	2026-12-06	merged	README/recipe: one-shot memory compaction before starting DS41 (pinning 147 s -> 28 s)
+heads/claude/waste-7-20261207	69f45fd7c1e8882349e46f5f37d1c770039ac54d	2026-12-06	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/waste-7-20261207
+heads/claude/waste-8-20261207	41b14c3cb944456e2e2e2a84d1d7863ec1bfa76c	2026-12-06	merged	Freeze the startup heap before the GC pause timer is installed
+heads/claude/waste-9-20261207	1ffea2c6b4187b4cfc0ae003cfb1234b41823d55	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/waste-9-20261207
 heads/codex/deepseek-pp2-direct-expanded	0658ea352929c9f14dde5cdcda94be4e1a4f7c5c	2026-11-27	archived	Prototype direct expanded PP2 packet packing and its paired oracle
 heads/codex/deepseek-pp2-direct-expanded-engram	6f01d122193d62ba1c3b21294cceb8896776e4a4	2026-11-27	archived	Bind direct-expanded PP2 clocks to observed arm order
 heads/codex/deepseek-pp2-striped-handoff-20261126	aa56a88709bbf2d49f5b71e02ac677420e3cb8a6	2026-11-26	archived	Add isolated DeepSeek TP4 PP2 striped handoff probe
@@ -566,152 +713,6 @@ heads/ds41-sched	507088ba8ef773924148bdb650f70aac9ce75e51	2026-11-21	patch-equiv
 heads/ds41-stall	d53519d60088ba9d6baca921e666f843d82bf800	2026-11-21	merged	DS41: time the Decoder's warm-up cost sample on a second chunk (root cause of the unsplit 4K/16K chunks)
 heads/ds41-vision	5889240292d39928cfb75691d97b44e58d6ce4d9	2026-11-21	patch-equivalent	tests: DS41 vision GPU gate places upstream's CPU RoPE tables on the device
 heads/ds41port	fa3ca06e753dbcb12ca0609cb0f78e3a268dad07	2026-11-21	merged	Merge branch 'ds41-image' into ds41port
-remotes/bundle/deepseek-vision-ingest	d79317e7eb26d594ad7d4ebebbe5e2be8753e022	2026-11-28	merged	Return a context overflow error for DeepSeek image expansion
-remotes/origin/codex/ds41-adaptive-three-width-shared-20261129	b01d6d8c31e6ddcdc9ab9677c849fa2f608d329e	2026-11-29	archived	Preserve single-shape verifier preparation path
-remotes/origin/codex/ds41-adaptive-two-width-20261129	d21803ccc8f1bc944344fe918ef21d77195e4658	2026-11-29	archived	Add isolated two-width adaptive DSpark catalogue
-remotes/origin/codex/ds41-current-mxfp4-shared-codebook	d7582a8efbe15df67cdb3ea918c6d3902424ca4f	2026-11-29	archived	Stage MXFP4 codebook in shared memory for single-stream DSpark
-remotes/origin/codex/ds41-current-pp2-wo-b-attribution	ace1d709627fea4f255f3551b4e22740c8d6ec8d	2026-11-29	archived	Attribute widened DeepSeek PP2 projections on the current native tape
-remotes/origin/codex/ds41-d0-matched-kv-20261129	451e83a764d1e844aee311e3563b9edb6cd89aeb	2026-11-29	archived	Allow matching D0 KV pages without relaxing prompt reserve
-remotes/origin/codex/ds41-dense-q8-scale-plane-current	ce5d1253f0b5ea5aa303ebe5448664cc6cbdc80a	2026-11-29	archived	Pack DeepSeek dense Q8 scales as original half words
-remotes/origin/codex/ds41-draft-projection-prefix-20261129	17d71ac9e3007a7a33ee41648b05d13b95aee075	2026-11-29	archived	Keep full-shape DeepSeek draft RMS before projection compaction
-remotes/origin/codex/ds41-draft-six-lane-candidate-20261129	bec1e07c05786b0411389bdf8bbfa95fa8c748df	2026-11-29	archived	Screen six-lane D1 capture under the existing draft graph allowance
-remotes/origin/codex/ds41-dspark-owned-scale-broadcast	27416dfc65ba908cc07555cada69e9723d9ef55b	2026-11-29	archived	Broadcast aligned owned DSpark FP8 block scales
-remotes/origin/codex/ds41-eight-cell-matrix-20261122	5aad7883047a38ecbc942dee7546c3edf1bdf595	2026-11-22	archived	Describe DeepSeek native prompt count checks
-remotes/origin/codex/ds41-etp2-compact-current-20261129	e387aa19b9bf93072f9c4937b958a83ee7000a24	2026-11-29	archived	Port opt-in compact ETP2 down carriers to current DeepSeek source
-remotes/origin/codex/ds41-etp2-nonsp-combine-diagnostic-20261129	35fed160fe2564c69864e7ca52637a19eb12f2a3	2026-11-29	archived	Keep native gate and up pairs interleaved in ETP probe
-remotes/origin/codex/ds41-etp4-wide-lattice-candidate-20261129	62bbfef9da2e4963163a56a1b40f35ea4c823365	2026-11-29	archived	Prototype full ETP4 lattice tile within the existing bank budget
-remotes/origin/codex/ds41-fastrua-d7-staged-c1	6ff9d7fb973cc2ea45371f0b5cfabb6583207451	2026-12-01	archived	Cap matched target-only KV fit for the FastRUA depth screen
-remotes/origin/codex/ds41-h64-dspark-experiment-20261124	e3d012ddd5fc0b6c4dcaab1d972cd785c58749d9	2026-11-25	archived	Publish the measured DeepSeek DSpark opt-in profile
-remotes/origin/codex/ds41-h64-native-profile-docs-20261124	9159ee8ccb4984a25f02c56e051f4b7028e9a8a6	2026-11-24	archived	Document the selected DeepSeek 128K text recipe
-remotes/origin/codex/ds41-index-shortlist-operator-bench	af95cc6f6b5d919acd5b532a90754b3bf94ce73c	2026-11-29	archived	Prepare isolated physical TP8 publisher shortlist ABBA benchmark
-remotes/origin/codex/ds41-pp2-d0-device-sampling	4118a6827bcbcd2648de99bf25dd05fb9ee8abe2	2026-12-01	archived	Retire cancelled PP2 lanes exactly once
-remotes/origin/codex/ds41-pp2-d0-teacher-corpus	396ac49cb4082c67120026b007d53b662939d6cd	2026-11-29	archived	Bind corpus score publication to executable and stage ownership receipts
-remotes/origin/codex/ds41-pp2-eager-index-boundary-20261129	217371aab1d3de8823a3a160e4ffbb67ebbdd55e	2026-11-29	archived	Stage untimed PP2 short-index mixed frontier parity witness
-remotes/origin/codex/ds41-pp2-fifo-choice-ack	9c1720386ed16a950f84a115e2ec65efdd9e9a55	2026-11-29	archived	Verify private HTTP receipt binds the FIFO score option
-remotes/origin/codex/ds41-pp2-fifo-etp124	9e9100f529d5632ce7ec4e03797b3d3ed842f467	2026-11-30	archived	Cover lower target ETP in the native PP2 draft FIFO witness
-remotes/origin/codex/ds41-pp2-native-multiround-8k	ed324e308d57363619e89163bd4460fd878581c2	2026-11-29	archived	Witness 8K striped prefix taps before consecutive PP2 draft rounds
-remotes/origin/codex/ds41-pp2-prompt-segmentation	325f3dbe064d341e72d954515eac494fc045a982	2026-11-29	archived	Probe DeepSeek PP2 prompt segmentation without weakening exact parity
-remotes/origin/codex/ds41-pp2-stage-decode-graph	96601fb0c081d43984fd1b6a13bd014625fb64ee	2026-11-29	archived	Normalize the stage graph startup memory receipt
-remotes/origin/codex/ds41-pp2-stage-profile	13decba500ce95e6512c154305d659d25e0e43db	2026-11-29	archived	Clarify PP2 profile ordinal and launcher power evidence
-remotes/origin/codex/ds41-pp2-two-ready-d0	eefadf406a1f4a9b367dec89099c0d0d0c766015	2026-11-29	archived	Match native parity sampling default in the overlap witness
-remotes/origin/codex/ds41-pp2-typed-state-witness	558315f14c0012348879b335c7145c13d533f61c	2026-11-29	archived	Localize typed PP2 mismatches by logical row and plane
-remotes/origin/codex/ds41-pp2-vision-prefill	28a130eba26fb7df23cf2de5c784203c28db1f9e	2026-11-29	archived	Witness an immutable vision span across both private DeepSeek pipeline stages
-remotes/origin/codex/ds41-pp2-wo-b-attribution	c6ecb7d8c3c8660a6b2a4168bb0623bda8f59863	2026-11-29	archived	Attribute DeepSeek PP2 stage-0 output projection rounding
-remotes/origin/codex/ds41-prefill-group-candidate-20261129	94a95f097d8a25562b2fb2f1aa3f695324ccde49	2026-11-29	archived	Prototype fuller DeepSeek prefill groups under the decode gap budget
-remotes/origin/codex/ds41-rotorquant-optimization-20261129	3fc2abfae244bc2928f84cffb63bf1e54b678e6d	2026-11-29	archived	Document DSpark shared-graph output lifetime
-remotes/origin/codex/ds41-sampler-packing-candidate-20261129	70d1c5bce7f7ec1be53461e3550f93a833120cfc	2026-11-29	archived	Prototype direct pinned policy packing for DeepSeek sampling
-remotes/origin/codex/ds41-short-draft-shape-types-20261129	f6cd64d6129944d46aed1e26fbc10bcdfed84633	2026-11-29	archived	Validate DSpark short-shape types before admission
-remotes/origin/codex/ds41-w8-kv-page-intervals	724361361214853f430b2cb0b84ced29d493755f	2026-11-30	archived	Track DeepSeek KV free pages with staged intervals
-remotes/origin/codex/ds41-w8-lattice-verifier-16	dbbc6823f0839bb68efff2afe399ec720e13b611	2026-12-01	archived	Add private held-out W4 host-cache verifier scorer
-remotes/origin/codex/gemma4-deepseek-parity-20261126	241b58e8348e52eea4f121c18f49cf2820f1a5b0	2026-11-26	archived	Pin teacher scoring to serial decode when requested
-remotes/origin/codex/w8-fixed-d4-transition	1550277448a599909d833663480b205b006bc06a	2026-11-30	archived	Bind W8 transition witness to 16-lane draft profiles
-remotes/origin/foundation-refresh-20261201	28ab6ee5f38eb83c2eaedee9a5ce162ad5dcbdd8	2026-12-01	merged	Correct stale ARM64 foundation status and record re-lock constraints recipe
-wt-heads/1921ae48	1921ae486396687a9c6f3dd2d606005f090ec6fc	2026-11-21	merged	DS41: --vision admits deepseek_v41 checkpoints; recipe image-input section (draft)
-wt-heads/22c50b4e	22c50b4e8738f789bde1e0b26d6b007e77a9b25f	2026-11-21	archived	DS41 K39: tower GEMM outputs FP32 throughout (column-parallel too; FP16 only as GEMM/SDPA operands); parity gates per image rel L2 + mean token cosine, worst token over the set
-wt-heads/TensorFold	b6c3cbac83149ec9e8f67b6599282d0a6cba9e0a	2026-12-01	merged	Merge pull request #24 from kklouzal/codex/code-dedup-followup
-wt-heads/b2	6938e2e4b08ece5cad1b65b6bbaeda68f9547668	2026-11-28	merged	Merge pull request #9 from kklouzal/claude/cleanup-20261128
-wt-heads/current	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
-wt-heads/d0dcffbc	d0dcffbc77220c0a8c693d2510e142510368d286	2026-11-21	merged	DS41 K39: TP8 vision tower (Megatron heads/MLP columns, FP32 all-reduce of row-parallel partials), every rank encodes in step, no feature broadcast
-wt-heads/fixed	aef6e42a5937579b3c733637103b628e99188b66	2026-11-22	merged	Verify sequence-parallel routes reach both DeepSeek expert banks
-wt-heads/h2	b98a17b8ff2e67611a7abc124a70be8cf10d2359	2026-11-28	merged	deepseek_v4: drop write-only fields and a redundant import, fix dspark_serving docstring
-wt-heads/int4-452ecdb2	452ecdb249e45f14622785569d00e2a82f51f992	2026-11-21	merged	DS41: remove the friend's FP16 lattice prefill arithmetic (R2); lane recipe and README
-wt-heads/int5-5a12f56c	5a12f56c79dd8797db18a8a5d5182e1358929a6a	2026-11-21	merged	DS41 triton_utils: resolve the active Triton driver at the first cached launch, not at kernel import
-wt-heads/reference	fa3ca06e753dbcb12ca0609cb0f78e3a268dad07	2026-11-21	merged	Merge branch 'ds41-image' into ds41port
-wt-heads/wt-int3-nosched	c7c8f33ffc40636fc72e206c8caf5aef9045f644	2026-11-21	archived	A/B arm (not for merge): K35 prompt group cuts rounded up to whole layers
-wt-heads/wt-k38b-release-base	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
-wt-heads/wt-k39-base	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
-wt-heads/wt-sample-k9	8ecff0207fdf4f7bd2d2d7a22f8c55863be9d850	2026-11-21	patch-equivalent	DS41 K9 fix: batched nucleus scaling multiplies by the FP64 reciprocal, as nucleus_rows' Python-scalar divide does on CUDA
-wt-heads/wt-sched-c1	507088ba8ef773924148bdb650f70aac9ce75e51	2026-11-21	patch-equivalent	deepseek_v4: prompt layer groups cut at half-layer units (attention / experts), every round, from a per-unit cost model
-heads/claude/base-20261206	588d46d222e4c4afa3b308245b02472eca14ca44	2026-12-06	merged	Merge pull request #42 from kklouzal/remove-macos-runtime
-heads/claude/c3-20261207	71df02fd331f3e27952de84ab740d35347a6f30c	2026-12-07	merged	DS41 dense: the GEMM band's restore chunk is the lattice bank's head (C3)
-heads/claude/c3-wob-20261207	ec2e47e051dc3d6d18213c9ab6385e837a9227ef	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/c3-wob-20261207
-heads/claude/combo-78-20261207	02b03eb0a4a331be69c2ec2437d392b8b81fc561	2026-12-06	merged	Tests: DSpark speculation fake compressor layer carries comp_shifts (stale since the prefill tensor_rows change)
-heads/claude/dcs-20261207	247271c4c6546fae769e2449977aefba5d173950	2026-12-07	archived	DS41 tools: D-CS overlap bench (decode graphs on a second stream and communicator beside a prompt chunk)
-heads/claude/dedup-a-20261208	21283b1926350abaf1a0c9d32f458930f86681a9	2026-12-08	merged	Review fixes for the dedup branch: onecat_moe_gu loader and stale GLM EXL3 notice
-heads/claude/dedup-b-20261208	eecab8ec6201777cd38e4378b66da2863c8173a4	2026-12-08	merged	Review fixes for class-B dedup: stale kernel docs and import order
-heads/claude/dedup-int-20261208	5c1cfcba768d74ef279faea50b8aa5243219910c	2026-12-08	patch-equivalent	Merge remote-tracking branch 'origin/claude/gemma-port1-20261208' into claude/dedup-int-20261208
-heads/claude/dedup-k-20261209	c86c945c170110ee582fa93438f804ec31839ae8	2026-12-08	archived	onecat raw-IQ2 gate/up: run the DMV13 body6 with a RawSeg load overload (audit K4)
-heads/claude/dedup-k2k3-20261209	790382d1a6507b4cbf3fd7a310b65df1a21eb0ec	2026-12-08	merged	DS41 mhc_fused: windowed _transition_parts calls the V3 expand/collapse helpers (audit K3)
-heads/claude/dedup-n-20261209	5e007aae5b5f9b8273cc45a7724334c2cd310b5e	2026-12-08	merged	Merge python-0.6 (ea62db2e: Gemma round telemetry #77, K2/K3 #78) into the N1-N8 dedup branch
-heads/claude/dense-split-20261204	6fa68ba3a42c1211923783c789d74adb46bea870	2026-12-04	patch-equivalent	DS41 dense_rows: narrow the launch-shape thresholds to the measured evidence
-heads/claude/depth16-20261208	9e93fd7f7a21697b6fb91bcab2cd2aa50d771824	2026-12-08	merged	DS41 DSpark: draft through 12 concurrent requests, depths 5,4,4,3,3,3,3,3,2,2,3,3 (bypass width 13)
-heads/claude/docs-rejected-20261208	ed68c66d3fc5251f403130821a1c4504eb8e1b5e	2026-12-08	merged	Docs: DS41 shared-expert fork placement and memset-free HC pre-mix measured, not adopted (2026-12-08)
-heads/claude/docs-rules-20261207	353cea8f165041a746f1f04176344aa50b0c10fa	2026-12-07	merged	Docs: max_tokens 0 means the server default; replay decision rule adopted
-heads/claude/draft-glue-20261204	298d430fe84ce2bc64f6636bf49733563372cfa5	2026-12-04	merged	DSpark: one-launch glue kernels for the draft head's FP32 torch chains (bit-identical)
-heads/claude/draft-head-batch-20261203	dc84ad5d2ce72dc888b5835f11d75386696443ad	2026-12-03	archived	DS41 DSpark: size the verify-capture allowance by rows for wider depth tables
-heads/claude/eager-sampling-20261204	e9cc63001d63abb7cabec73d12b80ac4ab19b2b4	2026-12-05	patch-equivalent	DS41 DSpark: the acceptance oracle test runs on the indexed CUDA device the fake verify state uses
-heads/claude/erm-20261208	7fc3bf6c5b0483c7d1c7e7b3aa5fba82403e9831	2026-12-08	archived	DS41 Engram gate reads the gather's rank-major parts: no 400 MiB concatenated copy (ERM)
-heads/claude/erm2-20261208	6a8ea4ad3b6007375a88e05d206b0c7603c88711	2026-12-08	archived	DS41 Engram gate reads the gather's rank-major parts: no 400 MiB concatenated copy (ERM)
-heads/claude/etp1-exp-20261205	7c312e77241bcde32bf36bf750ed322779d172c2	2026-12-05	archived	EXPERIMENT (not for merge): env switches for the shared-expert fork row band and the LL row limit
-heads/claude/exf-20261207	e649695aa4be2a74369f24e1b4dd5d9e232bf130	2026-12-07	merged	DS41 docs: 2026-12-07 results (reserve 2.25 GiB, D-WOB, C3, item C, IQ1_M tiling)
-heads/claude/fix-10-20261207	66d4617052f3f51b6726f1f81ce8446bdeafbd57	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/fix-10-20261207
-heads/claude/fix-12-20261207	3e8e3b7652dd429ce722584dcfad61917c369c49	2026-12-07	merged	DS41 index: a valid row without a request ranks -inf, not unwritten shard slots (H10)
-heads/claude/fused-attn-20261204	16b2acc8d82007e5df7871f9c34e0974cd44f1b7	2026-12-04	archived	DS41 decode attention: split-key Triton kernels replace bmm + softmax + bmm
-heads/claude/gap-exp-20261205	95b68396b9756c1818d02b413854474961fa849f	2026-12-05	archived	EXPERIMENT (not for merge): DECODE_GAP_MS env override
-heads/claude/gb10-bridge-linear-fingerprint-20261210	0bc7921b2c14221eb041b4750b79ef1063e3ff03	2026-12-09	merged	GB10 Harness bridge: fingerprint linear-scan templates as the server compiles them
-heads/claude/gb10-gemma-rotorquant-20261210	4cea8567fd7bb8a6f4f03532160f49da86b15843	2026-12-09	merged	Gemma4 RotorQuant docs: GB10 GPU tests and Q8 production measurements
-heads/claude/gc-young-20261207	cca392770c5c36e28fe6bb58ffdcba67dd59080c	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/gc-young-20261207
-heads/claude/gemma-depth-table-20261209	d5899fcfd78b044b6fa9bc1ea28a3262866e6cc3	2026-12-09	merged	Docs: Gemma 4 SM70 DFlash verify rows by batch width (G9D results)
-heads/claude/gemma-device-sampling-20261209	c49028fa8b1bf09c5f1231e798e2ed34bf26ece7	2026-12-08	merged	Gemma 4 SM70 device draws: no serving-time Triton compile; NumPy sum-order guard
-heads/claude/gemma-g10-20261209	62f17052e26653e38aa9641a0cc04943dbb60a63	2026-12-09	merged	Rewrap the L19 doc lines
-heads/claude/gemma-layer-cost-20261209	8e2b83894b65a8ea101916690af260d25d7ac1ce	2026-12-09	archived	Review fixes: precise layer-group notes (CHANGELOG, fork reference, rounds test)
-heads/claude/gemma-port1-20261208	f7eb014ac9a36cab72153e1b6b0d5401c564cfaa	2026-12-08	merged	Prompt reuse: the App's store is required; fixtures build it as App.__init__ does
-heads/claude/gemma-port2-20261208	9360a988ca21a2f633c777de41c6f013a0443e03	2026-12-08	merged	Docs: Gemma 4 V100 port batch 2 (segments, blocked score, dense fork, compaction)
-heads/claude/gemma-resume-points-20261208	b0c243b2b929eee47037f2863661f735f16af61a	2026-12-08	merged	Changelog: the retained-streams eviction fix applies to released DeepSeek V4.1 only
-heads/claude/gemma-round-telemetry-20261209	f0aeb341cabd3aaa21cad2083016dc1b691a19d5	2026-12-08	merged	KV /stats context_tokens counts live replies' tokens, as documented
-heads/claude/gemma-runahead-20261209	6650985c6c2f4d419d60c9d855de7580750d4258	2026-12-08	archived	Gemma 4 SM70 G6/G7/G8/G10 docs: README, CHANGELOG, Gemma recipe, concurrency note (pending live A/B)
-heads/claude/gemma-runahead-20261209b	5f8e90e261783b9189748dde72d15bac4ceecc4d	2026-12-09	merged	Gemma 4 SM70 G6/G7/G8 docs: live P2H results (8x V100 TP8, --parallel 32, against c7a029e8)
-heads/claude/glm-latent-only-20261208	86679f2ae2d0b7733520ddd4399cbda840123e2b	2026-12-08	merged	GLM: remove the TF_GLM_LATENT=0 per-head attention path (latent only)
-heads/claude/graph-allowance-20261205	0a61fe1ff239c1853b93d5c77ef12c8f607af0c6	2026-12-05	archived	DS41: graph-capture checks count only prompt-usable memory; measured verify allowance; per-rank memory in /stats
-heads/claude/h12-20261207	b0996b4135be6e11216e038bee6a9eb7cdc1e142	2026-12-07	merged	DS41 direct-variant bench: import this checkout's source (gpurun runs it as a script)
-heads/claude/h12-ll-exp-20261207	4076fa1c168332598ff1bcee94aefb5f01fcb526	2026-12-07	archived	EXPERIMENT (not for merge): TENSORFOLD_DS41_EXPERIMENT_LL_ROWS overrides the LL row limit outside verify frames
-heads/claude/h14-20261207	d8f79110bc5b1f65f1bba5dd9632717552f9294e	2026-12-07	merged	DS41 DSpark: the deployed drafting settings are the code defaults (H14)
-heads/claude/host-pin-20261206	a27ecde0bf14cae233f8f8581ae8385ef85a8365	2026-12-06	merged	Docs: host-pin serving A/B and startup cost
-heads/claude/indexer-glue-20261204	5c75ec20477c1b74db2521f13ec19f14414f5b6d	2026-12-04	merged	DS41: indexer glue fused into its kernels (no packing, reorder or candidate glue)
-heads/claude/integ-f-20261205	732f42de2be558fb9ea45cd00715b2c3962c98d2	2026-12-05	merged	Docs: LL limits per ETP (11 rows at ETP1) and the shared-expert fork band measurement
-heads/claude/integ-k-20261206	da89be8818eb67e215f37ee5312d38139fa8eab7	2026-12-06	archived	Merge remote-tracking branch 'origin/python-0.6' into claude/integ-k-20261206
-heads/claude/integ-n-20261204	8458877e9f8a13e0d75927acf42a5e73176a166d	2026-12-04	merged	Docs: verify index classes and the 9-row decode kernels, measured (window S)
-heads/claude/itemc-int-20261207	bcdc76933d0839e9863c0be6e506a2a0b1f0c03d	2026-12-07	merged	Merge item C (claude/h12-20261207 b0996b41) onto D-WOB
-heads/claude/kv-persist-flashnext-20261209	6eb66d570c287a5fc9a89d755269138b3208421e	2026-12-08	merged	Merge python-0.6 (84b4ecd1: Gemma device sampling #74, shared score rows #75) into the Flash Next KV persistence branch
-heads/claude/kv-persist-shared-20261209	6307a057ead756e771b73eeaffc80776411984fa	2026-12-08	merged	Gemma 4 SM70: --kv-persist-dir / --kv-persist-max-bytes (shared KV persistence)
-heads/claude/ll16-exp-20261204	c2dfa2b6a3def72c611654062ab1863460b97f84	2026-12-04	archived	EXPERIMENT (not for merge): LL all-reduce row limits outside and inside DSpark verify frames
-heads/claude/memdbg-base-20261206	0a8f32a6eeb5420170d2ae3056ad528c2ffca165	2026-12-06	archived	DEBUG memdbg (not for merge)
-heads/claude/memdbg-rx-20261206	273bedf827a810635372025f3eb8f6f50a3d777e	2026-12-06	archived	DEBUG memdbg (not for merge)
-heads/claude/mhc-transition-20261204	6e2f954e8482f0b7d7bb41b1a9e41daf9e0832e9	2026-12-04	archived	DS41 mHC transition: fn rows once per program, per-token Sinkhorn program, V3 band to 32 rows (same bits)
-heads/claude/minor-vram-20261204	edeeca6ca5fb161804c2811ecd7bc2bd59365c47	2026-12-05	patch-equivalent	DS41: keep the ratio-2 compressor coefficients in BF16
-heads/claude/mixed-batch-20261205	1dc219a12bbd208370705cacd848db59124b574d	2026-12-05	archived	DS41 experiment: prompt forwards of 512-8192 rows (TENSORFOLD_DS41_EXPERIMENT_PIECE_ROWS)
-heads/claude/moe-router-20261204	5fe67a3edee00f49a07029c6303b221b911d94b2	2026-12-04	merged	Merge pull request #35 from kklouzal/claude/integ-n-20261204
-heads/claude/msb-20261208	b3b1ade59358aacedbc551540c37d188667af6b9	2026-12-08	archived	DS41: initial HC pre-mix from a persistent one-hot buffer, no memset node (MSB)
-heads/claude/p2-isolate-20261206	181dfa9c456dd99c4d2eb402f1b6ba8813ebdb26	2026-12-06	archived	ISOLATION (not for merge): compressor tensor rows off only
-heads/claude/p3-audit-20261207	1cc7d868722befe602311003cf758893b420f240	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/p3-audit-20261207
-heads/claude/persist-live-fixes-20261209	1006f1f2eaed7fcc1975f5622d4e4213743d5225	2026-12-09	merged	Host prefix tier: the exact-end MIN_GAIN exception is a tier property, off for Gemma 4
-heads/claude/prefill2-20261205	4192b890fb43da8834f01b8cedcc1ea924d824f6	2026-12-06	archived	DS41 load: router/compressor FP16 shifts after every weight allocation
-heads/claude/rel-spq-h14-20261207	10371fa7dcbcbc00da0a7077d89bb902d0f1ba5c	2026-12-07	merged	Merge branch 'claude/h14-20261207' into claude/rel-spq-h14-20261207
-heads/claude/reserve-20261207	203bab42d9e8a57829d81126b68bd1b31f972312	2026-12-07	merged	DS41: prompt reserve 3 GiB -> 2.25 GiB from the 2026-12-07 worst-case measurements
-heads/claude/resume-int-20261209	61d8652e29d6fabcd9f2bc220e9b08ab00d30ecb	2026-12-08	merged	Merge claude/gemma-resume-points-20261208 into the resume integration branch
-heads/claude/review-fixes-20261206	5442ef151054d6ea72fb91f6b52a13d989109875	2026-12-05	merged	DS41 review fixes: lattice provenance notice, stale comments, recipe formatting
-heads/claude/review-followup-20261206	292df5c9c3f519aabfd8bbc53814dc0902f7569d	2026-12-06	merged	DS41 prefill review follow-up: tighter rotor_rows int guard, tensor_rows chunk static_assert, one sync in fp16_shift, NOTICE/error text
-heads/claude/rl-egr-20261208	a8a89c8e79261f40ee5258940f8cf2291fa14434	2026-12-08	merged	DS41 review: changelog entry for the 2,208 MiB reserve, RL v2 evidence wording, reserve comment
-heads/claude/rotor-prompt-20261206	8ba743d330efb57fd56b60f57b01fe52fa5ea636	2026-12-06	merged	Docs: DS41 prefill2 + native prompt RoPE + growable segments serving results (adopted)
-heads/claude/router-gemv-20261204	800317ae8228c0dbbfa99d6c43985ea794a5f49d	2026-12-04	patch-equivalent	DS41: weight-once SM70 router gate projection for 3..64 decode rows, bit-identical to the row grid
-heads/claude/router-roofline-20261205	2b8d4a08198b9bfbadee865636b10bdd8e8ce194	2026-12-05	archived	DS41 decode router: route in a per-row launch, 4-warp gate CTAs, FP64 keys
-heads/claude/scc-20261208	05f39ac9616827fbc4f3001d399b3e06939acaca	2026-12-08	merged	Docs: per-ETP prompt reserve after the chunked score (KV +5.4% ETP4, +2.8% ETP2)
-heads/claude/score-rows-shared-20261209	002358a6fbe3b484798f188a7be41961faf97209	2026-12-08	merged	Share the TP teacher-forced score packet: tp_rows.score_rows
-heads/claude/sfa-exp-20261208	585de87d3f12951231aae02709bdaf9e16de38fd	2026-12-08	archived	EXPERIMENT (SFA): fork the decode shared expert after routing
-heads/claude/shared-overlap-20261204	87212fbe16ad437508c7eb002b4856b229c5cd22	2026-12-05	patch-equivalent	DS41: run the decode shared expert on a forked stream beside the router and routed experts
-heads/claude/spq-20261207	a2dd6cb3dc46de622deddbceb7df4fc6f89bde50	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/spq-20261207
-heads/claude/tools-11-20261207	3cd2081548421b490fdf6a67f182659b10a9c8df	2026-12-07	merged	docs: matrix and replay scoring rules match the tools and production practice
-heads/claude/verify-classes-20261204	9f8c50c08003ba97d0f7bcd8421c22ef6fe6ab04	2026-12-04	merged	DS41 DSpark: verify graphs only at the 32K class below the context, charged 24 MiB per shape
-heads/claude/verify-pool-20261204	83d6126ac6173f0ead7df02e40e808f625dea31f	2026-12-04	merged	Docs: stage-2 FP32 banks are ~40 MiB per GPU; 501 pages is the whole step's KV change
-heads/claude/waste-1-20261207	217fd56215c2c2df49853e23716d3b264b2f85b2	2026-12-06	merged	Tests: DS41 sampling-resolution tests read generation prepares
-heads/claude/waste-2-20261207	98cc0b8e60489cde2f566782f477e2ff05eef172	2026-12-06	merged	Recipe: point DS41 deployers at the required host sysctls
-heads/claude/waste-3-20261207	3e364e2ad9e3bf7e115995992890245a56017c6b	2026-12-06	merged	Prefix pins: a host-tier victim choice applies only the host-only cap
-heads/claude/waste-4-20261207	dac225e9ab6bbb5d386e39a9714a2830648da317	2026-12-06	merged	Tests: DS41 prepare_prompt fake owner carries rerendered_header; persist test lint
-heads/claude/waste-5-20261207	3c2dcff40d11fc91fc31e6bea246ddf0e59c3949	2026-12-06	merged	DS41 KV persist: parallel piece digests, direct IO, pin beside reads, int32 token ids (format 2)
-heads/claude/waste-6-20261207	ae302eaf642baecbcb58f38e901a6faa29937543	2026-12-06	merged	README/recipe: one-shot memory compaction before starting DS41 (pinning 147 s -> 28 s)
-heads/claude/waste-7-20261207	69f45fd7c1e8882349e46f5f37d1c770039ac54d	2026-12-06	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/waste-7-20261207
-heads/claude/waste-8-20261207	41b14c3cb944456e2e2e2a84d1d7863ec1bfa76c	2026-12-06	merged	Freeze the startup heap before the GC pause timer is installed
-heads/claude/waste-9-20261207	1ffea2c6b4187b4cfc0ae003cfb1234b41823d55	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/waste-9-20261207
 heads/remove-macos-runtime	a84d7a93870d551eb7b16e2f5e9dfefa93b1f60a	2026-12-06	merged	Finish macOS cleanup across serving and application images
 heads/worktree-agent-a0296aad1c05cd275	d1f4d29459094df71695cda2fc42adaacba9801f	2026-12-08	merged	Merge pull request #76 from kklouzal/claude/kv-persist-flashnext-20261209
 heads/worktree-agent-a199b74c2dccee878	d2bb6a2650556c952adcc8005c56416c4ae782c5	2026-12-08	merged	Merge pull request #71 from kklouzal/claude/gemma-port2b-20261208
@@ -730,6 +731,8 @@ heads/worktree-agent-ad2dac355b804c908	77cd90921e09b09bb4b7117b134ebb99f39e98f4	
 heads/worktree-agent-ae96517bcdaf8071a	d1f4d29459094df71695cda2fc42adaacba9801f	2026-12-08	merged	Merge pull request #76 from kklouzal/claude/kv-persist-flashnext-20261209
 heads/worktree-agent-aee7d661daafb8214	0da6de6f689d327365a3242d5d0b4375b072fe6a	2026-12-08	merged	Merge pull request #73 from kklouzal/claude/kv-persist-shared-20261209
 heads/worktree-agent-af3bbc6ee11d254b3	253c7378d778f691ce0a836720065b9f5ae123b6	2026-12-08	merged	Merge pull request #66 from kklouzal/claude/depth16-20261208
+production/ds41-v100-live-stack	428b9a959e8f62b7228e8d45b10986ef0e8cbfdc	2026-12-18	archived	Record DeepSeek-V4.1 V100 production stack (e649695a + hold1/vdl1/hs1/u1214/kv32/kv1)
+remotes/bundle/deepseek-vision-ingest	d79317e7eb26d594ad7d4ebebbe5e2be8753e022	2026-11-28	merged	Return a context overflow error for DeepSeek image expansion
 remotes/origin/claude/c3-20261207	71df02fd331f3e27952de84ab740d35347a6f30c	2026-12-07	merged	DS41 dense: the GEMM band's restore chunk is the lattice bank's head (C3)
 remotes/origin/claude/c3-wob-20261207	ec2e47e051dc3d6d18213c9ab6385e837a9227ef	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/c3-wob-20261207
 remotes/origin/claude/combo-78-20261207	02b03eb0a4a331be69c2ec2437d392b8b81fc561	2026-12-06	merged	Tests: DSpark speculation fake compressor layer carries comp_shifts (stale since the prefill tensor_rows change)
@@ -804,9 +807,59 @@ remotes/origin/claude/waste-4-20261207	dac225e9ab6bbb5d386e39a9714a2830648da317	
 remotes/origin/claude/waste-5-20261207	3c2dcff40d11fc91fc31e6bea246ddf0e59c3949	2026-12-06	merged	DS41 KV persist: parallel piece digests, direct IO, pin beside reads, int32 token ids (format 2)
 remotes/origin/claude/waste-6-20261207	ae302eaf642baecbcb58f38e901a6faa29937543	2026-12-06	merged	README/recipe: one-shot memory compaction before starting DS41 (pinning 147 s -> 28 s)
 remotes/origin/claude/waste-9-20261207	1ffea2c6b4187b4cfc0ae003cfb1234b41823d55	2026-12-07	merged	Merge remote-tracking branch 'origin/python-0.6' into claude/waste-9-20261207
+remotes/origin/codex/ds41-adaptive-three-width-shared-20261129	b01d6d8c31e6ddcdc9ab9677c849fa2f608d329e	2026-11-29	archived	Preserve single-shape verifier preparation path
+remotes/origin/codex/ds41-adaptive-two-width-20261129	d21803ccc8f1bc944344fe918ef21d77195e4658	2026-11-29	archived	Add isolated two-width adaptive DSpark catalogue
+remotes/origin/codex/ds41-current-mxfp4-shared-codebook	d7582a8efbe15df67cdb3ea918c6d3902424ca4f	2026-11-29	archived	Stage MXFP4 codebook in shared memory for single-stream DSpark
+remotes/origin/codex/ds41-current-pp2-wo-b-attribution	ace1d709627fea4f255f3551b4e22740c8d6ec8d	2026-11-29	archived	Attribute widened DeepSeek PP2 projections on the current native tape
+remotes/origin/codex/ds41-d0-matched-kv-20261129	451e83a764d1e844aee311e3563b9edb6cd89aeb	2026-11-29	archived	Allow matching D0 KV pages without relaxing prompt reserve
+remotes/origin/codex/ds41-dense-q8-scale-plane-current	ce5d1253f0b5ea5aa303ebe5448664cc6cbdc80a	2026-11-29	archived	Pack DeepSeek dense Q8 scales as original half words
+remotes/origin/codex/ds41-draft-projection-prefix-20261129	17d71ac9e3007a7a33ee41648b05d13b95aee075	2026-11-29	archived	Keep full-shape DeepSeek draft RMS before projection compaction
+remotes/origin/codex/ds41-draft-six-lane-candidate-20261129	bec1e07c05786b0411389bdf8bbfa95fa8c748df	2026-11-29	archived	Screen six-lane D1 capture under the existing draft graph allowance
+remotes/origin/codex/ds41-dspark-owned-scale-broadcast	27416dfc65ba908cc07555cada69e9723d9ef55b	2026-11-29	archived	Broadcast aligned owned DSpark FP8 block scales
+remotes/origin/codex/ds41-eight-cell-matrix-20261122	5aad7883047a38ecbc942dee7546c3edf1bdf595	2026-11-22	archived	Describe DeepSeek native prompt count checks
+remotes/origin/codex/ds41-etp2-compact-current-20261129	e387aa19b9bf93072f9c4937b958a83ee7000a24	2026-11-29	archived	Port opt-in compact ETP2 down carriers to current DeepSeek source
+remotes/origin/codex/ds41-etp2-nonsp-combine-diagnostic-20261129	35fed160fe2564c69864e7ca52637a19eb12f2a3	2026-11-29	archived	Keep native gate and up pairs interleaved in ETP probe
+remotes/origin/codex/ds41-etp4-wide-lattice-candidate-20261129	62bbfef9da2e4963163a56a1b40f35ea4c823365	2026-11-29	archived	Prototype full ETP4 lattice tile within the existing bank budget
+remotes/origin/codex/ds41-fastrua-d7-staged-c1	6ff9d7fb973cc2ea45371f0b5cfabb6583207451	2026-12-01	archived	Cap matched target-only KV fit for the FastRUA depth screen
+remotes/origin/codex/ds41-h64-dspark-experiment-20261124	e3d012ddd5fc0b6c4dcaab1d972cd785c58749d9	2026-11-25	archived	Publish the measured DeepSeek DSpark opt-in profile
+remotes/origin/codex/ds41-h64-native-profile-docs-20261124	9159ee8ccb4984a25f02c56e051f4b7028e9a8a6	2026-11-24	archived	Document the selected DeepSeek 128K text recipe
+remotes/origin/codex/ds41-index-shortlist-operator-bench	af95cc6f6b5d919acd5b532a90754b3bf94ce73c	2026-11-29	archived	Prepare isolated physical TP8 publisher shortlist ABBA benchmark
+remotes/origin/codex/ds41-pp2-d0-device-sampling	4118a6827bcbcd2648de99bf25dd05fb9ee8abe2	2026-12-01	archived	Retire cancelled PP2 lanes exactly once
+remotes/origin/codex/ds41-pp2-d0-teacher-corpus	396ac49cb4082c67120026b007d53b662939d6cd	2026-11-29	archived	Bind corpus score publication to executable and stage ownership receipts
+remotes/origin/codex/ds41-pp2-eager-index-boundary-20261129	217371aab1d3de8823a3a160e4ffbb67ebbdd55e	2026-11-29	archived	Stage untimed PP2 short-index mixed frontier parity witness
+remotes/origin/codex/ds41-pp2-fifo-choice-ack	9c1720386ed16a950f84a115e2ec65efdd9e9a55	2026-11-29	archived	Verify private HTTP receipt binds the FIFO score option
+remotes/origin/codex/ds41-pp2-fifo-etp124	9e9100f529d5632ce7ec4e03797b3d3ed842f467	2026-11-30	archived	Cover lower target ETP in the native PP2 draft FIFO witness
+remotes/origin/codex/ds41-pp2-native-multiround-8k	ed324e308d57363619e89163bd4460fd878581c2	2026-11-29	archived	Witness 8K striped prefix taps before consecutive PP2 draft rounds
+remotes/origin/codex/ds41-pp2-prompt-segmentation	325f3dbe064d341e72d954515eac494fc045a982	2026-11-29	archived	Probe DeepSeek PP2 prompt segmentation without weakening exact parity
+remotes/origin/codex/ds41-pp2-stage-decode-graph	96601fb0c081d43984fd1b6a13bd014625fb64ee	2026-11-29	archived	Normalize the stage graph startup memory receipt
+remotes/origin/codex/ds41-pp2-stage-profile	13decba500ce95e6512c154305d659d25e0e43db	2026-11-29	archived	Clarify PP2 profile ordinal and launcher power evidence
+remotes/origin/codex/ds41-pp2-two-ready-d0	eefadf406a1f4a9b367dec89099c0d0d0c766015	2026-11-29	archived	Match native parity sampling default in the overlap witness
+remotes/origin/codex/ds41-pp2-typed-state-witness	558315f14c0012348879b335c7145c13d533f61c	2026-11-29	archived	Localize typed PP2 mismatches by logical row and plane
+remotes/origin/codex/ds41-pp2-vision-prefill	28a130eba26fb7df23cf2de5c784203c28db1f9e	2026-11-29	archived	Witness an immutable vision span across both private DeepSeek pipeline stages
+remotes/origin/codex/ds41-pp2-wo-b-attribution	c6ecb7d8c3c8660a6b2a4168bb0623bda8f59863	2026-11-29	archived	Attribute DeepSeek PP2 stage-0 output projection rounding
+remotes/origin/codex/ds41-prefill-group-candidate-20261129	94a95f097d8a25562b2fb2f1aa3f695324ccde49	2026-11-29	archived	Prototype fuller DeepSeek prefill groups under the decode gap budget
+remotes/origin/codex/ds41-rotorquant-optimization-20261129	3fc2abfae244bc2928f84cffb63bf1e54b678e6d	2026-11-29	archived	Document DSpark shared-graph output lifetime
+remotes/origin/codex/ds41-sampler-packing-candidate-20261129	70d1c5bce7f7ec1be53461e3550f93a833120cfc	2026-11-29	archived	Prototype direct pinned policy packing for DeepSeek sampling
+remotes/origin/codex/ds41-short-draft-shape-types-20261129	f6cd64d6129944d46aed1e26fbc10bcdfed84633	2026-11-29	archived	Validate DSpark short-shape types before admission
+remotes/origin/codex/ds41-w8-kv-page-intervals	724361361214853f430b2cb0b84ced29d493755f	2026-11-30	archived	Track DeepSeek KV free pages with staged intervals
+remotes/origin/codex/ds41-w8-lattice-verifier-16	dbbc6823f0839bb68efff2afe399ec720e13b611	2026-12-01	archived	Add private held-out W4 host-cache verifier scorer
+remotes/origin/codex/gemma4-deepseek-parity-20261126	241b58e8348e52eea4f121c18f49cf2820f1a5b0	2026-11-26	archived	Pin teacher scoring to serial decode when requested
+remotes/origin/codex/w8-fixed-d4-transition	1550277448a599909d833663480b205b006bc06a	2026-11-30	archived	Bind W8 transition witness to 16-lane draft profiles
+remotes/origin/foundation-refresh-20261201	28ab6ee5f38eb83c2eaedee9a5ce162ad5dcbdd8	2026-12-01	merged	Correct stale ARM64 foundation status and record re-lock constraints recipe
 remotes/origin/remove-macos-runtime	a84d7a93870d551eb7b16e2f5e9dfefa93b1f60a	2026-12-06	merged	Finish macOS cleanup across serving and application images
+remove-macos-runtime	a84d7a93870d551eb7b16e2f5e9dfefa93b1f60a	2026-12-06	merged	Finish macOS cleanup across serving and application images
+wt-heads/1921ae48	1921ae486396687a9c6f3dd2d606005f090ec6fc	2026-11-21	merged	DS41: --vision admits deepseek_v41 checkpoints; recipe image-input section (draft)
+wt-heads/22c50b4e	22c50b4e8738f789bde1e0b26d6b007e77a9b25f	2026-11-21	archived	DS41 K39: tower GEMM outputs FP32 throughout (column-parallel too; FP16 only as GEMM/SDPA operands); parity gates per image rel L2 + mean token cosine, worst token over the set
+wt-heads/TensorFold	b6c3cbac83149ec9e8f67b6599282d0a6cba9e0a	2026-12-01	merged	Merge pull request #24 from kklouzal/codex/code-dedup-followup
+wt-heads/b2	6938e2e4b08ece5cad1b65b6bbaeda68f9547668	2026-11-28	merged	Merge pull request #9 from kklouzal/claude/cleanup-20261128
+wt-heads/current	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
+wt-heads/d0dcffbc	d0dcffbc77220c0a8c693d2510e142510368d286	2026-11-21	merged	DS41 K39: TP8 vision tower (Megatron heads/MLP columns, FP32 all-reduce of row-parallel partials), every rank encodes in step, no feature broadcast
 wt-heads/dbase	253c7378d778f691ce0a836720065b9f5ae123b6	2026-12-08	merged	Merge pull request #66 from kklouzal/claude/depth16-20261208
+wt-heads/fixed	aef6e42a5937579b3c733637103b628e99188b66	2026-11-22	merged	Verify sequence-parallel routes reach both DeepSeek expert banks
 wt-heads/g10-f729c3b5	f729c3b5f6d4c4847faf6be2c704dda137342d1d	2026-12-09	merged	Gemma 4 SM70 G10 docs: two-anchor prompt groups, live L18 results, cold-start anchor fix (GPU check pending)
+wt-heads/h2	b98a17b8ff2e67611a7abc124a70be8cf10d2359	2026-11-28	merged	deepseek_v4: drop write-only fields and a redundant import, fix dspark_serving docstring
+wt-heads/int4-452ecdb2	452ecdb249e45f14622785569d00e2a82f51f992	2026-11-21	merged	DS41: remove the friend's FP16 lattice prefill arithmetic (R2); lane recipe and README
+wt-heads/int5-5a12f56c	5a12f56c79dd8797db18a8a5d5182e1358929a6a	2026-11-21	merged	DS41 triton_utils: resolve the active Triton driver at the first cached launch, not at kernel import
 wt-heads/lc-8e2b8389	8e2b83894b65a8ea101916690af260d25d7ac1ce	2026-12-09	archived	Review fixes: precise layer-group notes (CHANGELOG, fork reference, rounds test)
 wt-heads/live1-d1f4d294	d1f4d29459094df71695cda2fc42adaacba9801f	2026-12-08	merged	Merge pull request #76 from kklouzal/claude/kv-persist-flashnext-20261209
 wt-heads/p2-05cfd715	05cfd71577470cf13a0917cfb525e5801e22a89d	2026-12-08	merged	Merge pull request #79 from kklouzal/claude/dedup-n-20261209
@@ -822,3 +875,34 @@ wt-heads/p2-ea62db2e	ea62db2efdfc84a11f04edc78d31179f8f29cdbf	2026-12-08	merged	
 wt-heads/p2-f0a27116	f0a27116da607a7a75e501085a1edb0a80d5e58d	2026-12-08	archived	Gemma 4 SM70 G7: drafting bypass while a prompt fills long (DeepSeek-V4.1 fill bypass)
 wt-heads/p2-f418ea00	f418ea0081e0fdd7d8893b89624182ddf3e44664	2026-12-08	archived	Gemma 4 SM70 G8: DFlash/serial mode costs from each group's device time
 wt-heads/pfix-29155687	29155687640cc2bd6cb73f95b99e715a063c6b02	2026-12-08	merged	Flash Next KV image identity: compare an SM70 NVFP4 source's family manifest
+wt-heads/reference	fa3ca06e753dbcb12ca0609cb0f78e3a268dad07	2026-11-21	merged	Merge branch 'ds41-image' into ds41port
+wt-heads/wt-dzref	238ebb602892773a124590278872b36cd7edd916	2026-12-20	patch-equivalent	DSpark Markov steps: embedding rows, keyed positions and the token column inside the step kernels
+wt-heads/wt-int3-nosched	c7c8f33ffc40636fc72e206c8caf5aef9045f644	2026-11-21	archived	A/B arm (not for merge): K35 prompt group cuts rounded up to whole layers
+wt-heads/wt-k38b-release-base	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
+wt-heads/wt-k39-base	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
+wt-heads/wt-mkms	19cb08fbc09f970e39026b064599eb1fbbd499be	2026-12-21	patch-equivalent	DSpark Markov steps on a request-major grid (same programs and bits; B8 56 -> 44 us, B12 79 -> 63 us)
+wt-heads/wt-prod-1762a80a	1762a80af43aec4ba2a50d294049b04978eaa0a2	2026-12-21	merged	docs: decode launch and dense-kernel reductions, serving window G5 (C1-C12 -0.3..-2.0%, acceptance unchanged)
+wt-heads/wt-prod-1e80e2aa	1e80e2aad2cdf0b15c774d7058e9551dc39b7a60	2026-12-19	merged	Merge pull request #105 from kklouzal/claude/gemma-native-topk-20261220
+wt-heads/wt-prod-36a9fa4e	36a9fa4ec9f7140c9843bb5cffe8774edde838be	2026-12-19	merged	Merge pull request #104 from kklouzal/claude/gemma-lookup-drafts-20261219
+wt-heads/wt-prod-3bf7334e	3bf7334ea4fa3721df8dd11d90e5a1bcca101ddf	2026-12-20	merged	Merge pull request #108 from kklouzal/claude/gemma-attn-select-20261220
+wt-heads/wt-prod-5581964d	5581964dd4f852437dc7e14bcbf3bcdc1e0d4d55	2026-12-18	merged	Merge pull request #96 from kklouzal/claude/gemma4-sm70-vision-20261219
+wt-heads/wt-prod-5962c4bd	5962c4bd4a8de31d944b3e3d1e255157a48b0c7e	2026-12-20	merged	docs: V3 mHC transition through 64 rows, serving window HC (C11/C12 -2.7..-3.1%, C9/C10 unchanged)
+wt-heads/wt-prod-5b8b1898	5b8b18987bce86fbd9a896cf2ef49fc707ab04c6	2026-12-20	merged	docs: hierarchical decode sums evidence (README, DS41 recipe)
+wt-heads/wt-prod-5e93500d	5e93500d5e0fe6d5a9e9780f468cfa493242c5ec	2026-12-19	merged	Merge pull request #103 from kklouzal/claude/gemma-depth-set-20261219
+wt-heads/wt-prod-7ecc3f57	7ecc3f57a2aea6c126cd0214e436fc7cd1d05151	2026-12-20	merged	tests/docs: FP16 pair coverage (subnormals, FP16-overflowing sums); shared-fork recipe wording
+wt-heads/wt-prod-88e2507c	88e2507cefcf047c7dc69a95f3e913d163c591c6	2026-12-20	merged	Docs: DeepSeek-V4.1 1214 + DSpark GGUF V100 serving evidence
+wt-heads/wt-prod-aa78474d	aa78474dcddabd36285175768fa756fa0fc6153f	2026-12-18	merged	Merge pull request #87 from kklouzal/claude/gemma-template-20261218
+wt-heads/wt-prod-ad9c5306	ad9c53065d3b89242d4666eab57c19bab9cc2248	2026-12-19	merged	Merge pull request #100 from kklouzal/claude/gemma-grammar-drafts-20261219
+wt-heads/wt-prod-af4d1e10	af4d1e109d1461e24145cf07fb5ea2f20f2f1cfd	2026-12-18	merged	Merge pull request #94 from kklouzal/claude/thinking-loop-guard-20261219
+wt-heads/wt-prod-c202173f	c202173fa1405f57f98b695b12c978c81866cf6c	2026-12-09	merged	Merge pull request #83 from kklouzal/claude/gemma-depth-table-20261209
+wt-heads/wt-prod-c7a029e8	c7a029e8748f0cf8e0ed7f9f3a2714aeaf04a0ae	2026-12-09	merged	Merge pull request #81 from kklouzal/claude/gemma-g10-20261209
+wt-heads/wt-prod-d0d4ca2c	d0d4ca2c1ed23997837e0fdb020e009fa3327e0b	2026-12-20	merged	deepseek_v4: select the hierarchical bulk all-reduce for 41-64 x 5120 at ETP4; docs
+wt-heads/wt-prod-d3f2ff15	d3f2ff15f7a0bc6e8f86bde779b432e55107e139	2026-12-20	merged	Merge pull request #106 from kklouzal/claude/gemma-nf2-i8-20261220
+wt-heads/wt-prod-dc71f0ff	dc71f0ff13c2e2da4ae2a6aa019f5e8e4a70e4d2	2026-12-20	merged	Merge pull request #107 from kklouzal/claude/gemma-gemv-tiles-20261220
+wt-heads/wt-prod-e151d212	e151d2129aab88708f2ba61b071ff741339ee96a	2026-12-20	merged	Merge pull request #109 from kklouzal/claude/gemma-attn-latency-20261220
+wt-heads/wt-prod-f9611a98	f9611a98c58e15c915fa36f9a4e70520285b96c5	2026-12-19	merged	Merge pull request #102 from kklouzal/claude/gemma-adaptive-rows-20261219
+wt-heads/wt-prod-fab3d03f	fab3d03f3991b8cc6ee5dca5e4305bdf2d37d57e	2026-12-19	merged	Merge pull request #98 from kklouzal/claude/sm70-vision-options-20261219
+wt-heads/wt-prod-fabea365	fabea365eaa5e8899f9f1930364c57f72caaf9fa	2026-12-20	merged	Merge pull request #111 from kklouzal/claude/gemma-llar32-20261220
+wt-heads/wt-q4df-base	2c7b084015c181b0e6304d76450fa12aa43d2002	2026-12-11	archived	Re-pin owner_preparation.py enclosure source after the HC4 D2048 native-family gate (37b1d7de)
+wt-heads/wt-sample-k9	8ecff0207fdf4f7bd2d2d7a22f8c55863be9d850	2026-11-21	patch-equivalent	DS41 K9 fix: batched nucleus scaling multiplies by the FP64 reciprocal, as nucleus_rows' Python-scalar divide does on CUDA
+wt-heads/wt-sched-c1	507088ba8ef773924148bdb650f70aac9ce75e51	2026-11-21	patch-equivalent	deepseek_v4: prompt layer groups cut at half-layer units (attention / experts), every round, from a per-unit cost model
