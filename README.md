@@ -331,6 +331,9 @@ rows (C11/C12 verify frames) take a bulk variant of the same three hops (plain 1
 instead of LL lines, bitwise the same sums), which made C11 and C12 rounds 3.1-3.4% shorter than NCCL. The fused mHC
 transition now covers verify frames of up to 64 rows, which made C11 and C12 rounds a further 2.7-3.1% shorter with
 bitwise the same results ([V3 mHC transition through 64 rows](docs/recipes/deepseek-v41-v100.md#v3-mhc-transition-through-64-rows)).
+Dense row GEMMs that stream each weight once for 17-64 verify rows, and one-launch replacements for the round's ATen
+glue, made decode rounds 0.3-2.0% shorter at C1-C12 (C1 1.9-2.0%) with bitwise the same target arithmetic and
+unchanged acceptance ([Decode launch and dense-kernel reductions](docs/recipes/deepseek-v41-v100.md#decode-launch-and-dense-kernel-reductions-2026-12-21)).
 The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.

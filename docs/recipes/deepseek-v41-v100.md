@@ -1038,6 +1038,36 @@ split sweep at 48 and 64 rows).
   Tokens per lane-round unchanged within run-to-run noise.
 - GPU tests: test_ds41_hc_transition.py and test_deepseek_v41_mhc.py, 311 passed.
 
+### Decode launch and dense-kernel reductions (2026-12-21)
+
+One change set on top of the 64-row mHC transition, target arithmetic bitwise unchanged:
+
+- Dense row GEMMs (`ds41_dense`): 8-warp groups use one activation staging buffer when two do not fit shared
+  memory, so 17-32 verify rows stream each weight once instead of twice (same MMA order). Launches of 41-64 rows run
+  as one grid of paired 32-row halves (`PAIR_MIN_ROWS`; adjacent CTAs share the weight reads in L2); the halves
+  count is a template parameter, so the one-pass kernels keep their former register counts (`ptxas`: all 36
+  instances unchanged). 33-40 rows keep two passes: paired, they measured slower.
+- Graph glue: the per-round `torch.zeros` pre rows (a memset node followed by about 0.1 ms of idle GPU at C1)
+  became one copy; the drafter's tap rows, frame validity/positions, RoPE tables, speculative validity mask
+  (`band.spec_valid`), window-ring insert (`ring_insert`), verify argmax packet (`tp_rows_triton.row_packet`) and
+  Markov draft steps each take one launch instead of ATen chains (bitwise by construction; tests compare each with
+  the expression it replaced, including NaN, infinities, -0.0 and cross-block ties).
+- `_route_local` runs at 2 warps (same bits at any warp count).
+- Drafter MoE sums of FP32 partials use the hierarchical / low-latency path with an FP32 receive instead of NCCL's
+  ring: the drafter's FP32 association changes (draft proposals only; acceptance is the contract).
+
+- Serving decode, window G5: image of `c3cf61b1` against production `5962c4bd`, A B B A, server ms/round, greedy /
+  sampled per B arm against the mean of the two A arms: C1 -1.9 / -2.0%, C2 -0.8 / -0.9%, C4 -0.5 / -0.7%, C8 -0.3 /
+  -0.5%, C9 -0.5 / -0.7%, C10 -0.8 / -0.6%, C11 -0.8 / -0.5%, C12 -0.7 / -0.9%. Tokens per lane-round unchanged within
+  run-to-run noise (greedy C1 4.73 vs 4.70, sampled 3.29 vs 3.27).
+- An earlier stack with the halves count as a runtime argument (window G4) was 0.1-0.25% slower at C8-C10: the extra
+  registers cost occupancy in every instance; the template parameter removed that loss.
+- GPU tests (dense rows incl. 33/40/41/48/64-row row invariance, decode band, DSpark glue / speculation, row packets,
+  round and device sampling): 124 passed, 1 skipped.
+- Measured and not adopted: fused split-key target decode attention (C2 +1.2% and C1 acceptance -17%), a fused
+  drafter stage attention on tensor cores (gain at most 0.15% from two requests, a loss at one, more FP16 cut
+  mismatches against FP64), and a lane-sequential FMA GEMV for the drafter's small projections (10-20% slower).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
