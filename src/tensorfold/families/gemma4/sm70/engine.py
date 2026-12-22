@@ -68,7 +68,7 @@ TRACE = os.environ.get("TF_GEMMA_ROUND_TRACE") == "1"     # diagnostic: per-shap
 DRAW_KEYED, DRAW_TOP_K = 0, 1
 DRAW_RECORD = 11
 LANE = "Gemma 4 SM70: "         # log prefix (pin_agreed, kv_persist)
-# Drafting bypass while a prompt fills long (DeepSeek-V4.1's fill bypass width, ``DRAFT_BYPASS_WIDTHS[1]``): from this
+# Drafting bypass while a prompt fills long (DeepSeek-V4.1's rule until 2026-12-22): from this
 # many admitted requests (decoding and filling), drafting streams take serial rounds (their taps keep the drafter
 # context) while a prompt chunk is paused across rounds or a prompt has more than ``--prefill-rows`` rows left, so the
 # cheaper serial round leaves the layer groups more of the decode gap. DeepSeek-V4.1 measured its value on DSpark

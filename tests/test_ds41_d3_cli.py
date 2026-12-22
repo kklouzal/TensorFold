@@ -140,7 +140,7 @@ def test_dspark_drafting_experiment_variables_override_each_default(config, monk
     assert resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS": "5,3,3,3,2",
                      "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "6",
                      "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH": "3"}) == ((5, 3, 3, 3, 2), (6, 3))
-    assert resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "4"}) == (BUILT_IN_DEPTHS, (4, 13))
+    assert resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "4"}) == (BUILT_IN_DEPTHS, (4, 4))
     assert resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH": "1"}) == (BUILT_IN_DEPTHS, (13, 1))
     with pytest.raises(ValueError, match="DRAFT_DEPTHS must list 1 to 16 depths"):
         resolved({"TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS": "5,6"})

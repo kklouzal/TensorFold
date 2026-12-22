@@ -133,7 +133,7 @@ def prompt_room_bytes() -> int:
 # ETP1, bound elsewhere, unchanged).
 # DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted): the verify depth of a vector of 1, 2, ...
 # streams (its length is the verify bucket; more ready streams decode ordinarily in the same turn), and the admitted
-# widths from which rounds run ordinarily (steady, and while a prompt fills long; ``LoadAdaptiveDraftDecoder``).
+# width from which rounds run ordinarily (``LoadAdaptiveDraftDecoder``).
 # The table (2026-12-08, docs/recipes/deepseek-v41-v100.md "Drafting through C12") is the per-width winner of
 # steady-state concurrent-decode sweeps of depths 1-5 against no drafting at 1-16 requests (8x V100, 200 W, ETP4),
 # with C3 at depth 4 and C5 at depth 3 (the sweep's D5 / D4 there did not hold in an A B B A repeat) and C6 at depth 3
@@ -143,7 +143,7 @@ def prompt_room_bytes() -> int:
 # prompt fills long: a drafted round takes a little more of each decode gap from the prompt than an ordinary one, and
 # yields 1.4 to 2.9 times the tokens beside it (2026-12-22, "Drafting beside a long prompt"; until then from 2).
 DRAFT_DEPTHS = (5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3)
-DRAFT_BYPASS_WIDTHS = (13, 13)
+DRAFT_BYPASS_WIDTH = 13
 # --dspark-fixed-depth calibration keeps its former bucket (the table 5,4,3,2,1: up to five streams per vector and
 # 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
 FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
@@ -190,21 +190,19 @@ TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 def draft_schedule(fixed_depth: int | None):
     """(depths, bypass): the DSpark verify depth table and the (steady, filling) admitted widths from which rounds
     run ordinarily (None: the vector's excess streams decode ordinarily instead). Resolved once at startup from the
-    built-in values (``DRAFT_DEPTHS``/``DRAFT_BYPASS_WIDTHS``; ``FIXED_DEPTH_TABLE`` and no bypass under
-    ``fixed_depth``), each overridden by its experiment variable when set. An overridden steady width without a
-    filling one fills at the built-in filling width, or under ``fixed_depth`` at the steady width; a filling width
-    needs a steady one."""
-    depths, (steady, filling) = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTHS) if fixed_depth is None else (
-        FIXED_DEPTH_TABLE, (None, None))
+    built-in values (``DRAFT_DEPTHS``, ``DRAFT_BYPASS_WIDTH``; ``FIXED_DEPTH_TABLE`` and no bypass under
+    ``fixed_depth``), each overridden by its experiment variable when set. The filling width (while a prompt fills
+    long) is the steady one unless its own variable sets it, which needs a steady one."""
+    depths, steady = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTH) if fixed_depth is None else (FIXED_DEPTH_TABLE, None)
     depths = _experiment_draft_depths() or depths
     steady = _experiment_count(DRAFT_BYPASS_WIDTH_ENV, 1, MAX_STREAMS) or steady
-    filling = _experiment_count(DRAFT_FILL_BYPASS_WIDTH_ENV, 1, MAX_STREAMS) or filling or steady
+    filling = _experiment_count(DRAFT_FILL_BYPASS_WIDTH_ENV, 1, MAX_STREAMS)
     if steady is None:
         if filling is not None:
             raise ValueError(f"{DRAFT_FILL_BYPASS_WIDTH_ENV} requires {DRAFT_BYPASS_WIDTH_ENV} "
                              "with --dspark-fixed-depth")
         return depths, None
-    return depths, (steady, filling)
+    return depths, (steady, filling or steady)
 
 
 def draft_blockers(s) -> tuple[str, ...]:
