@@ -22,7 +22,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-            int64_t last, int64_t compressed_row_bytes, bool decode_window, int64_t split_coordinates,
+            int64_t last, int64_t compressed_row_bytes, bool decode_window, bool split,
             std::optional<torch::Tensor> rope_table, std::optional<torch::Tensor> status, int64_t layer) {
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
@@ -125,9 +125,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
       at::assert_no_overlap(out, *topk);
     }
   }
-  require(split_coordinates == 0 || split_coordinates == 32 || split_coordinates == 64,
-          "the split attention takes 32 or 64 output coordinates per CTA (0: one CTA per token)");
-  if (split_coordinates) {
+  if (split) {
     require(rotor && !decode_window, "the split attention reads RotorQuant rows");
     const auto log2_of = [](int64_t v) {
       int n = 0;
@@ -140,7 +138,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   }
   Turn turn;
   if (rope_table) {
-    require(split_coordinates == 64 && status.has_value(), "the output chain runs in the 64-coordinate split kernel");
+    require(split && status.has_value(), "the output chain runs in the split kernels");
     require(rope_table->scalar_type() == torch::kFloat32 && rope_table->is_contiguous() && rope_table->dim() == 2 &&
                 rope_table->size(0) >= 2 && rope_table->size(1) == 64 && rope_table->device() == device,
             "rope table FP32 [length + 1, 64]");
@@ -153,10 +151,10 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   const c10::cuda::CUDAGuard guard(device);
   const int tokens = int(last - first);
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-  if (split_coordinates) {
+  if (split) {
     // Both launches are enqueued before the current-stream scratch is released.
     auto work = torch::empty({split_bytes(topk.has_value(), tokens)}, values.options().dtype(torch::kUInt8));
-    C10_CUDA_CHECK(split_launch(a, work.data_ptr<uint8_t>(), tokens, split_coordinates == 64, turn, stream));
+    C10_CUDA_CHECK(split_launch(a, work.data_ptr<uint8_t>(), tokens, turn, stream));
   } else if (decode_window) {
     auto decoded = torch::empty({tokens, kDim}, values.options().dtype(torch::kFloat16));
     C10_CUDA_CHECK(decode_current_launch(values.data_ptr<uint8_t>(), reinterpret_cast<uint32_t*>(decoded.data_ptr()),
@@ -177,11 +175,11 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
                         torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
                         double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-                        int64_t last, int64_t compressed_row_bytes, bool decode_window, int64_t split_coordinates,
+                        int64_t last, int64_t compressed_row_bytes, bool decode_window, bool split,
                         std::optional<torch::Tensor> rope_table, std::optional<torch::Tensor> status, int64_t layer) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last, compressed_row_bytes,
-                                decode_window, split_coordinates, rope_table, status, layer);
+                                decode_window, split, rope_table, status, layer);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("attend", &ds41_sparse_attend); }

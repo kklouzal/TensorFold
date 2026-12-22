@@ -330,7 +330,8 @@ class Target:
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
         positions = step.positions
-        # Decode rows of RotorQuant pages: the norms, wq_b, the query's RoPE + basis and the packed window row as one launch.
+        # Decode rows of RotorQuant pages: the norms, wq_b, the query's RoPE + basis and the packed window row in one
+        # launch.
         fused = (self.query_rows.get(ly.index) if shard is None and x.shape[0] <= 64
                  and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
@@ -594,7 +595,7 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window, split=None if turn is None else 64, turn=turn)
+                                decode_window=decode_window, split=turn is not None, turn=turn)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
