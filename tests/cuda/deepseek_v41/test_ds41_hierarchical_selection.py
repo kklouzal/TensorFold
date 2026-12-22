@@ -216,9 +216,8 @@ def test_the_publishing_layer_ranks_the_same_positions_inside_its_pool(levels):
 
 
 def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch):
-    """select_rows_split with ``pool_min``: a consumer hands its rows' pools to ds41_pool_scores (here the scores of
-    the full scan at those slots, every other slot NaN) and selects what the full scan selects; from fewer visible
-    keys than ``pool_min`` it scans."""
+    """select_rows_split: a consumer hands its rows' pools to ds41_pool_scores (here the scores of the full scan at
+    those slots, every other slot NaN) and selects what the full scan (``pool_min`` past the context) selects."""
     from tensorfold.cuda.sm70 import ds41_pool_scores
 
     blocks, block, tokens, first, world = 128, 8, 40, 2000, 2
@@ -261,9 +260,9 @@ def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch):
         return got[mine]
 
     for rank in range(world):
-        want = select(rank, None)
-        assert torch.equal(select(rank, end + 1), want) and not calls
-        assert torch.equal(select(rank, end), want) and calls == [32]
+        want = select(rank, end + 1)
+        assert not calls
+        assert torch.equal(select(rank, None), want) and calls == [32]
         assert (want >= 0).any()
         calls.clear()
 
@@ -289,7 +288,7 @@ def test_target_publish_consume_and_reset_per_forward(monkeypatch):
                           index_sources=(2, 8, 14, 20, 24, 28, 32, 36)),
         index_context=131072, pool=SimpleNamespace(cache=None, layout=None), _linear=lambda x, weight: x,
         c=SimpleNamespace(world=SimpleNamespace(all_gather=None)), w=SimpleNamespace(rank=0),
-        _sum_half=lambda x: x, prefill_pool_min=None,
+        _sum_half=lambda x: x,
     )
     q = torch.zeros(1, 512, device=DEVICE)
     step = SimpleNamespace(prefill=[], positions=None, block_table=None, decode_index=None, valid=None, token_req=None)

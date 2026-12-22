@@ -1276,25 +1276,33 @@ prefill and decode beyond the 16K cutoff. They do not measure long-context
 quality or throughput. The held-out quality corpus stays below the cutoff.
 The change introduces no KV format or graph-catalogue change.
 
-### Long-context prompt experiments
+### Prompt index scans at long context
 
-Off unless set, not measured on V100s yet. Both keep every selection, so a prompt's arithmetic still depends on its
-own chunks only, never on load.
+A prompt chunk that ends past the pool cutoff bounds the four pool layers by the pool, with the full scan's
+selections. Layers 24, 28, 32 and 36 score each row's 16,384 pool slots only (`ds41_pool_scores`, one SM70 kernel, bit
+for bit the full scan's scores on the indexer's FP4 operands) instead of every visible key, so their time stops growing
+with the context. Layer 20 still scores everything and, from 49,152 visible keys, ranks its own Top-512 inside the
+pool it just chose: at most 511 blocks can rank ahead of a selected position's block, so all 512 lie in it.
 
-- `TENSORFOLD_DS41_EXPERIMENT_PREFILL_POOL_KEYS=N` (1 to 1048576): a prompt chunk that ends with at least N visible
-  index keys bounds the four pool layers by the pool. Layers 24, 28, 32 and 36 score each row's 16,384 pool slots
-  only (`ds41_pool_scores`, one SM70 kernel, bit for bit the full scan's scores on the indexer's FP4 operands)
-  instead of every visible key, so their time stops growing with the context. Layer 20 still scores everything, and
-  ranks its own Top-512 inside the pool it just chose: at most 511 blocks can rank ahead of a selected position's
-  block, so all 512 lie in it. The gain starts where scoring the visible keys costs more than scoring the pool;
-  `tests/cuda/deepseek_v41/ds41_prefill_pool_bench.py` measures that point on one V100.
-- `TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS=P` (1 to 16; 8 is the value to test): a prompt chunk of 1,024 rows or more
-  may also pause at P - 1 points inside an index layer's scan of 65,536 keys or more. Without it one attention unit
-  is the smallest group, and past about 300K positions a single scan of an 8,192-row chunk exceeds the 160 ms decode
-  gap by itself. The group planner then also predicts the scans from the chunk's own context and their time per row
-  and key (measured with 3 parts or more, else a fixed estimate); the unit costs otherwise know a chunk's rows only.
-  Pausing more often gives decoding streams their intended share and so slows the prompt beside them: compare it
-  together with the pool variable, which shortens the same chunks.
+One V100, one rank's selection of an 8,192-row chunk
+(`tests/cuda/deepseek_v41/ds41_prefill_pool_bench.py`, 2026-12-22, synthetic FP4 operands, equal selections):
+
+| Visible keys | Pool layer, scan | Pool layer, pool only | Layer 20, scan | Layer 20, ranked in the pool |
+|---:|---:|---:|---:|---:|
+| 17,000 | 12.5 ms | 6.7 ms | 11.4 ms | 16.3 ms (not used) |
+| 65,536 | 21.3 ms | 6.9 ms | 32.0 ms | 24.2 ms |
+| 262,144 | 81.5 ms | 7.7 ms | 134.0 ms | 88.3 ms |
+| 786,432 | 241.2 ms | 8.9 ms | 398.5 ms | 262.8 ms |
+
+### Pauses inside long index scans
+
+`TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS=P` (1 to 16; 8 is the value to test), off unless set and not measured in
+serving yet: a prompt chunk of 1,024 rows or more may also pause at P - 1 points inside an index layer's scan of
+65,536 keys or more. Without it one attention unit is the smallest group, and at long context a single scan of an
+8,192-row chunk can exceed the 160 ms decode gap by itself. The group planner then also predicts the scans from the
+chunk's own context and their time per row and key (measured with 3 parts or more, else a fixed estimate); the unit
+costs otherwise know a chunk's rows only. A pause changes no kernel or row. Pausing more often gives decoding streams
+their intended share and so slows the prompt beside them.
 
 `TENSORFOLD_DS41_SCHED_TRACE=1` prints each chunk's end and the time of every index layer.
 

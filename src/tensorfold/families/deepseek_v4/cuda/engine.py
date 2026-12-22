@@ -148,8 +148,7 @@ FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
 DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
 DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
 DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
-# Long prompts (docs/recipes/deepseek-v41-v100.md "Long-context prompt experiments"); unset: neither runs.
-PREFILL_POOL_KEYS_ENV = "TENSORFOLD_DS41_EXPERIMENT_PREFILL_POOL_KEYS"
+# Long prompts (docs/recipes/deepseek-v41-v100.md "Pauses inside long index scans"); unset: a scan never pauses.
 SCAN_PARTS_ENV = "TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS"
 
 
@@ -285,7 +284,6 @@ class DS41Engine:
             draft_depths, draft_bypass_width = (), None
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
-        prefill_pool_min = _experiment_count(PREFILL_POOL_KEYS_ENV, 1, 1 << 20)
         scan_pauses = (_experiment_count(SCAN_PARTS_ENV, 1, 16) or 1) - 1
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
             raise ValueError("disabled expert balancing cannot accept a placement or history file")
@@ -309,7 +307,7 @@ class DS41Engine:
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes, draft_depths=draft_depths,
                        draft_bypass_width=draft_bypass_width, prefix_host_shared=prefix_host_shared,
-                       prefill_pool_min=prefill_pool_min, scan_pauses=scan_pauses)
+                       scan_pauses=scan_pauses)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -329,7 +327,7 @@ class DS41Engine:
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
                     kv_persist_dir, kv_persist_max_bytes, draft_depths, draft_bypass_width, prefix_host_shared,
-                    prefill_pool_min, scan_pauses, startup):
+                    scan_pauses, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -413,7 +411,7 @@ class DS41Engine:
                     | (int(vision) << 6))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
                         sum(depth * 6 ** i for i, depth in enumerate(draft_depths)),
-                        prefill_pool_min or 0, scan_pauses]
+                        scan_pauses]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -717,7 +715,7 @@ class DS41Engine:
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=MAX_TOKENS,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,
                              bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32,
-                             prefill_pool_min=prefill_pool_min, scan_pauses=scan_pauses)
+                             scan_pauses=scan_pauses)
         if self.expert_observer is not None:
             self.target.expert_usage = self.expert_observer.usage
         clock.add("target", target_started, time.perf_counter() - target_started)
@@ -925,19 +923,17 @@ class DS41Engine:
         unit 1 alone and then, its measured progress scaled by those inflated predictions, every other unit in one
         group (``Decoder._stop``): a whole 4096-row chunk between two decode rounds."""
         import torch
-        from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_sparse_attention,
-                                          onecat_ds41)
+        from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores,
+                                          ds41_sparse_attention, onecat_ds41)
         from .target import DECODE_MAX
         clock = self.timeline
         with clock.phase("warm-ext"):
             ds41_gate.prepare()
             ds41_index_scores.prepare()
             ds41_lattice_moe.prepare()
+            ds41_pool_scores.prepare()
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()
-            if self.target.prefill_pool_min is not None:
-                from tensorfold.cuda.sm70 import ds41_pool_scores
-                ds41_pool_scores.prepare()
         warm_started = time.perf_counter()
         rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
         with torch.inference_mode():

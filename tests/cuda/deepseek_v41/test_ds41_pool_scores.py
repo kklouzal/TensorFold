@@ -96,5 +96,5 @@ def test_pool_consumer_prompt_rows_select_what_the_full_scan_selects(tokens):
         return out[torch.tensor([r for r in range(tokens) if r // 32 % 8 == rank], device="cuda")]
 
     for rank in (0, 3):
-        want = select(rank, None)
-        assert torch.equal(select(rank, 1), want) and (want >= 0).all()
+        want = select(rank, end + 1)             # the full scan
+        assert torch.equal(select(rank, None), want) and (want >= 0).all()

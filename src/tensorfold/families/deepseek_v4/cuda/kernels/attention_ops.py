@@ -219,6 +219,9 @@ def select_compressed_positions(
 ROW_SPLIT_MIN = 128          # fewest prefill rows (patch 180's VLLM_LOCAL_DS41_PF_INDEX_MIN)
 _ROW_GROUP = 32              # rows per interleave group (causal balance)
 _ROW_TILE_BYTES = 64 << 20   # FP16 [rows, 32 heads, keys] score tile per rank
+# Visible keys at a chunk's end from which the publishing layer ranks inside the pool it just chose instead of all its
+# scores (one V100, tests/cuda/deepseek_v41/ds41_prefill_pool_bench.py: 0.95-1.08x at 32,768 keys, 1.18-1.24x here).
+POOL_RANK_MIN = 49_152
 
 
 @jit
@@ -294,10 +297,11 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
     NCCL FP32 all-reduce: equal whenever the eight-term FP32 sum is exact, i.e. the partials span <= 13
     binades).
 
-    ``pool_min``: from this many visible keys at the chunk's end (the same on every rank, a function of positions
-    only), the candidate pool bounds the work of its layers: a consumer scores only its rows' pool slots
-    (``_select_pool``) and the publishing layer ranks its top-k inside the pool it just chose; the selections are
-    those of the full scan. None: always scan.
+    The candidate pool (``hierarchy``) bounds the work of its layers: a consumer scores only its rows' pool slots
+    (``_select_pool``), which wins at every context a pool exists for, and from POOL_RANK_MIN visible keys at the
+    chunk's end (the same on every rank, a function of positions only) the publishing layer ranks its top-k inside
+    the pool it just chose. The selections are those of the full scan; ``pool_min`` replaces both limits (tests and
+    the bench compare the two ways with it).
 
     A generator: it yields exactly ``pauses`` times, at row boundaries that divide the scan about evenly (the same
     ones on every rank, between collectives, no kernel changed), so a caller may run other forwards there;
@@ -355,7 +359,11 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
         else:
             mine_candidates = candidates.index_select(0, index.clamp_max(tokens - 1))
     all_heads = world * heads
-    pooled = (hierarchy is not None and pool_min is not None and (first_position + tokens) // ratio >= pool_min)
+    if hierarchy is None:
+        pooled = False
+    else:
+        limit = pool_min if pool_min is not None else POOL_RANK_MIN if publish else 0
+        pooled = (first_position + tokens) // ratio >= limit
     if pooled and not publish:
         from tensorfold.cuda.sm70 import ds41_pool_scores
 

@@ -182,14 +182,12 @@ class Pool:
 
 # ------------------------------------------------------------------------------------------------ the model
 class Target:
-    prefill_pool_min = None     # visible index keys from which prompt rows of the pool layers read only the pool
     scan_pauses = 0             # pause points inside each index layer's prompt scan (``units``)
 
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
-                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False, prefill_pool_min=None,
-                 scan_pauses=0):
+                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False, scan_pauses=0):
         from .kernels import quant_rope, mu_state
-        self.prefill_pool_min, self.scan_pauses = prefill_pool_min, scan_pauses
+        self.scan_pauses = scan_pauses
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
         self.slots = slots                    # the last slot is scratch (padding rows)
@@ -571,7 +569,7 @@ class Target:
                       layout=self.pool.layout, source=ly.source, ratio=ly.ratio, width=width,
                       all_reduce=self._sum_half, score_dtype=torch.float32,
                       row_split=(self.w.rank, 8, self.c.world.all_gather), hierarchy=hierarchy,
-                      pool_min=self.prefill_pool_min, pauses=pauses)
+                      pauses=pauses)
 
     def _sum_half(self, scores):
         """The indexer's TP sum: FP32 (decode) or FP16 (prefill tiles) per-rank scores, one FP16 rounding."""
@@ -817,11 +815,13 @@ class Target:
     def scan(self, ly, rows: int, end: int) -> tuple[int, int]:
         """(keys scored per row, pauses) of index layer ``ly``'s scan for a prompt chunk of ``rows`` rows ending
         at position ``end`` (exclusive). A function of the chunk alone, the same on every rank. A pool consumer
-        that scores only its pool slots counts none: its cost does not grow with the context."""
+        scores only its rows' pool slots once there is a pool (``select_rows_steps``) and counts none: its cost does
+        not grow with the context."""
+        from .kernels.attention_ops import ROW_SPLIT_MIN
         g = self.g
         keys = end // ly.ratio
-        if (self.prefill_pool_min is not None and 0 <= g.candidate_source < ly.index
-                and keys >= max(self.prefill_pool_min, g.candidate_blocks * g.candidate_block + 1)):
+        if (0 <= g.candidate_source < ly.index and keys > g.candidate_blocks * g.candidate_block
+                and rows >= ROW_SPLIT_MIN):
             return 0, 0
         return keys, self.scan_pauses if rows >= SP_MIN and keys >= SCAN_KEYS_MIN else 0
 
