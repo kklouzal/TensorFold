@@ -2849,11 +2849,13 @@ class FixedDraftDecoder(Decoder):
     def _copied(self, s):
         """The copy-ahead drafts of ``s``, or None: its last ``COPY_MATCH`` tokens occurred before (``CopySource``), it
         chooses its tokens on the device, and the vector's rows fit its context and pages."""
+        source = getattr(s, "copies", None)
+        if source is None:                      # copy-ahead is off
+            return None
         from .round_sampling import device_decided
         from .target import BLOCK
 
-        source = getattr(s, "copies", None)
-        if source is None or not device_decided(s):
+        if not device_decided(s):
             return None
         e, n = self.e, len(s.prompt)
         source.extend(s.out[source.n - n:])
