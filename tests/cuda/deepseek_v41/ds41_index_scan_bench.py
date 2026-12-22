@@ -1,10 +1,10 @@
 """One rank's index selection of a prompt chunk by visible keys: the former torch.mm scan (``ds41_index_scan_torch``)
-against ``attention_ops.select_rows_steps`` on ``ds41_index_scan``, for a full layer (2, 8, 14) and the publishing
+against ``attention_ops.select_rows_split`` on ``ds41_index_scan``, for a full layer (2, 8, 14) and the publishing
 layer (20).
 
   python ds41_index_scan_bench.py [OUT.json] [--quick]        (one V100, nothing else on it; a few minutes)
 
-Synthetic FP4 operands, one rank without communication. The new side is the whole ``select_rows_steps`` with copies for
+Synthetic FP4 operands, one rank without communication. The new side is the whole ``select_rows_split`` with copies for
 collectives; ``packing`` is that without its scan and ranking, which the former scan needed too: ``former`` is its scan
 and ranking plus ``packing``. Median ms of mirrored rounds (former, packing, scores, blocks and back): ``scores`` ranks
 whole score rows, ``blocks`` block maxima, ``shipped`` is the one ``block_rank_min`` picks. MiB: the peak a call
@@ -48,7 +48,7 @@ def timed(run, *args):
 
 
 def select(picked, q, w, keys, positions, valid, lengths, pool, route):
-    """The rank's part of ``select_rows_steps``: a world of one rank whose collectives are copies."""
+    """The rank's part of ``select_rows_split``: a world of one rank whose collectives are copies."""
     gather = lambda send, recv: recv[0].copy_(send)
     ops.block_rank_min = lambda rows: 1 << 30 if route == "scores" else 0
     ops._rank_in_blocks = (lambda *args: None) if route == "packing" else rank_in_blocks

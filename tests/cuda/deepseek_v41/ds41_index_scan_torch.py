@@ -72,7 +72,7 @@ def full_scores(q, weights, keys, width=None):
 
 
 def former_select(picked, q, weights, keys, positions, valid, lengths, ratio, hierarchy=None):
-    """One rank's part of the former ``select_rows_steps`` between its collectives. ``lengths``: each row's visible
+    """One rank's part of the former ``select_rows_split`` between its collectives. ``lengths``: each row's visible
     keys (host); ``hierarchy``: (the rank's candidate rows, block, True) for the publishing layer."""
     rows, heads, k = q.shape[0], q.shape[1], picked.shape[1]
     within_pool = hierarchy is not None and max(lengths) >= POOL_RANK_MIN

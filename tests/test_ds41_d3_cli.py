@@ -165,15 +165,3 @@ def test_ordinary_deepseek_has_no_draft_schedule_and_refuses_a_bypass(config, mo
     assert options["draft_depths"] == () and options["draft_bypass_width"] is None
     with pytest.raises(ValueError, match="draft bypass requires RotorQuant Q4 CUDA serving with DSpark"):
         startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "9"})
-
-
-def test_index_scans_pause_only_when_their_variable_is_set(config, monkeypatch, tmp_path):
-    parts = "TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS"
-    pauses = lambda env: startup_options(config, monkeypatch, tmp_path, env)["scan_pauses"]
-    monkeypatch.delenv(parts, raising=False)
-    assert pauses({}) == 0
-    assert pauses({parts: "8"}) == 7
-    assert pauses({parts: "1"}) == 0                     # one part: a scan that never pauses
-    for value in ("0", "17", "8.0", "-1"):
-        with pytest.raises(ValueError, match=f"{parts} must be an integer from 1 to"):
-            pauses({parts: value})

@@ -19,7 +19,7 @@
 # - Imports of kv_pack / index_topk are package-relative and at module top (upstream imported index_topk lazily
 #   inside functions); no behavior change. Upstream insert_packed_rows is not vendored.
 # - TensorFold additions: select_compressed_positions' `hierarchy` (mu_reindex candidate policy); the patch-180
-#   row-split prefill selector select_rows_steps (ROW_SPLIT_MIN, _ROW_GROUP, _ROW_TILE_BYTES; its scores come from
+#   row-split prefill selector select_rows_split (ROW_SPLIT_MIN, _ROW_GROUP, _ROW_TILE_BYTES; its scores come from
 #   cuda/sm70/ds41_index_scan.cu since 2026-12-22, formerly torch.mm and a Triton head combine); _attend_fused's
 #   128-column quarters (see its docstring); lint-only range(0, n) -> range(n).
 # - _validate_cache: cache.is_cuda -> on_triton_device(cache) (identical in compiled runs; admits CPU tensors only
@@ -222,15 +222,6 @@ _ROW_GROUP = 32              # rows per interleave group (causal balance)
 _ROW_TILE_BYTES = 64 << 20   # FP16 scores [rows, keys], or block maxima [rows, keys / 8], of one tile of a rank's rows
 
 
-def complete(steps):
-    """The value a pausable step generator returns, run without pausing."""
-    while True:
-        try:
-            next(steps)
-        except StopIteration as done:
-            return done.value
-
-
 def block_rank_min(rows):
     """Visible keys above which a tile of ``rows`` prompt rows is ranked from its block maxima (``_rank_in_blocks``)
     instead of all its scores: the extra steps cost ~0.2 ms a tile. Break-even on a V100
@@ -300,13 +291,8 @@ def warm_rank_in_blocks(device, *, top_k=512, pool=2048):
                             candidates)
 
 
-def select_rows_split(*args, **options):
-    """``select_rows_steps`` run without pausing."""
-    return complete(select_rows_steps(*args, **options))
-
-
-def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_position, rank, world, all_gather,
-                      top_k=512, hierarchy=None, pauses=0):
+def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_position, rank, world, all_gather,
+                      top_k=512, hierarchy=None):
     """select_compressed_positions for one prefill request with its rows split over the ``world`` ranks instead
     of its heads (patch 180): each rank receives every rank's 4 index heads for its rows (one all-gather of the
     [rows, 4, 128] queries and [rows, 4] weights), scores all 32 heads for its rows only, over each row's causally
@@ -321,12 +307,7 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
 
     A tile of up to 1,024 rows is ranked from all its scores up to ``block_rank_min`` visible keys, from its block
     maxima above (``_rank_in_blocks``); the selections are the same. A consumer of the candidate pool (``hierarchy``) scores
-    only its rows' pool slots (``_select_pool``), which wins at every context a pool exists for.
-
-    A generator: it yields exactly ``pauses`` times, at row boundaries that divide the scan about evenly (the same
-    ones on every rank, between collectives; a pause ends a tile, which no row's arithmetic depends on), so a caller
-    may run other forwards there;
-    its return value is the selections. A consumer that scores only pool slots never yields."""
+    only its rows' pool slots (``_select_pool``), which wins at every context a pool exists for."""
     tokens, heads = q.shape[0], q.shape[1]
     if q.dtype != torch.float16 or q.shape[2] != 128 or weights.shape != (tokens, heads) or keys.shape[1] != 128:
         raise ValueError("V4.1 row-split indexer requires FP16 [rows, heads, 128] queries")
@@ -366,10 +347,11 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
 
     mine_q, mine_w = exchange(q), exchange(weights).contiguous()
     rows = [g * unit + rank * _ROW_GROUP + i for g in range(groups) for i in range(_ROW_GROUP)]
-    index = torch.tensor(rows, dtype=torch.long).to(q.device, non_blocking=True)
+    lengths = [min((first_position + r + 1) // ratio, keys.shape[0]) if r < tokens else 0 for r in rows]
+    # each of my rows' index in the chunk and its visible keys, valid or not (the rankings leave invalid rows out)
+    index, visible = torch.tensor([rows, lengths], dtype=torch.long).to(q.device, non_blocking=True)
     pos_mine = torch.cat([positions, positions.new_zeros(pad)]).index_select(0, index)
     val_mine = torch.cat([valid, valid.new_zeros(pad)]).index_select(0, index)
-    lengths = [((first_position + r + 1) // ratio) if r < tokens else 0 for r in rows]   # host: no sync
     picked = torch.empty(len(rows), top_k, dtype=torch.int32, device=q.device)
     candidates, block, publish = hierarchy if hierarchy is not None else (None, 0, False)
     if hierarchy is not None and not publish:
@@ -383,15 +365,10 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
             raise ValueError(f"the prompt index scan publishes blocks of {ds41_index_scan.BLOCK} positions, not {block}")
         mine_candidates = candidates.new_empty((len(rows), candidates.shape[1]))
     mine_q = mine_q.contiguous()
-    visible = torch.where(val_mine, ((pos_mine + 1) // ratio).clamp(min=0, max=keys.shape[0]), 0)
-    bounds = [groups * (k + 1) // (pauses + 1) * _ROW_GROUP for k in range(pauses)] + [len(rows)]
-    first = part = 0
+    first = 0
     while first < len(rows):
-        while first >= bounds[part]:
-            yield                   # nothing of a finished tile stays allocated across the pause
-            part += 1
-        last = min(first + 1024, bounds[part])
-        width = min(keys.shape[0], max(top_k, max(lengths[first:last])))
+        last = min(first + 1024, len(rows))
+        width = min(keys.shape[0], max(top_k, *lengths[first:last]))
         in_blocks = width > block_rank_min(last - first)
         columns = -(-width // ds41_index_scan.BLOCK) if in_blocks else width
         last = min(last, first + max(_ROW_GROUP, _ROW_TILE_BYTES // (columns * 2) // _ROW_GROUP * _ROW_GROUP))

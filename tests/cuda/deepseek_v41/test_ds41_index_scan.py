@@ -83,8 +83,8 @@ def test_the_wrappers_scan_every_shape(rows, width):
                        orderable(block_maxima(want, lengths).contiguous()))
 
 
-def _split(q, w, keys, positions, valid, ratio, rank, hierarchy=None, pauses=0):
-    """One rank's ``select_rows_steps``: its own rows' selections and (publishing) pools, and the pauses it took."""
+def _split(q, w, keys, positions, valid, ratio, rank, hierarchy=None):
+    """One rank's ``select_rows_split``: its own rows' selections and (publishing) pools."""
     tokens, calls = q.shape[0], []
 
     def all_gather(send, recv):                  # every rank's heads of every row, then this rank's rows
@@ -95,24 +95,17 @@ def _split(q, w, keys, positions, valid, ratio, rank, hierarchy=None, pauses=0):
             for src in range(WORLD):
                 recv[src][:tokens].copy_(full[:, 4 * src:4 * src + 4])
 
-    run = ops.select_rows_steps(q[:, 4 * rank:4 * rank + 4].contiguous(), w[:, 4 * rank:4 * rank + 4].contiguous(), keys,
-                                positions, valid, ratio, first_position=int(positions[0]), rank=rank, world=WORLD,
-                                all_gather=all_gather, hierarchy=hierarchy, pauses=pauses)
-    taken = 0
-    while True:
-        try:
-            next(run)
-            taken += 1
-        except StopIteration as done:
-            return done.value, taken
+    return ops.select_rows_split(q[:, 4 * rank:4 * rank + 4].contiguous(), w[:, 4 * rank:4 * rank + 4].contiguous(),
+                                 keys, positions, valid, ratio, first_position=int(positions[0]), rank=rank,
+                                 world=WORLD, all_gather=all_gather, hierarchy=hierarchy)
 
 
 @pytest.mark.parametrize("in_blocks", [False, True])
-@pytest.mark.parametrize("tokens,end,ratio,kind,pauses", [
-    (128, 3_000, 2, "random", 0), (300, 20_000, 1, "ties", 0), (1031, 40_000, 2, "runs", 3), (2048, 66_000, 1, "random", 7),
-    (256, 262_144, 1, "zeros", 0), (300, 1_048_576, 2, "random", 2),
+@pytest.mark.parametrize("tokens,end,ratio,kind", [
+    (128, 3_000, 2, "random"), (300, 20_000, 1, "ties"), (1031, 40_000, 2, "runs"), (2048, 66_000, 1, "random"),
+    (256, 262_144, 1, "zeros"), (300, 1_048_576, 2, "random"),
 ])
-def test_prompt_rows_select_and_publish_what_the_former_scan_did(monkeypatch, tokens, end, ratio, kind, pauses, in_blocks):
+def test_prompt_rows_select_and_publish_what_the_former_scan_did(monkeypatch, tokens, end, ratio, kind, in_blocks):
     g = torch.Generator().manual_seed(tokens)
     q, w = fp4(g, tokens, HEADS, 128), head_weights(g, tokens)
     keys = key_rows(g, max(end // ratio, 512), kind)
@@ -132,8 +125,8 @@ def test_prompt_rows_select_and_publish_what_the_former_scan_did(monkeypatch, to
             pools = pool.new_empty((len(mine), BLOCKS))
             former_select(want, q[mine], w[mine], keys, positions[mine], valid[mine], seen, ratio,
                           (pools, BLOCK, True) if publish else None)
-            got, taken = _split(q, w, keys, positions, valid, ratio, rank, (pool, BLOCK, True) if publish else None, pauses)
-            assert taken == pauses and torch.equal(got[mine], want) and (want[valid[mine]] >= 0).any()
+            got = _split(q, w, keys, positions, valid, ratio, rank, (pool, BLOCK, True) if publish else None)
+            assert torch.equal(got[mine], want) and (want[valid[mine]] >= 0).any()
             assert not publish or torch.equal(pool[mine], pools)
 
 
