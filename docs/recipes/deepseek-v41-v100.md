@@ -1122,12 +1122,40 @@ Status:
 * The compiled kernel was compared with the replaced kernels' compiled PTX in a CPU emulator (300 cases: random, tied
   and adversarial keys, query scales from FP16 underflow to overflow, special weights, mixed lengths): equal in every
   output bit, and in the FP32 head sums before their last rounding.
-* **Pending:** execution on a V100. That covers the bit-exactness grid
-  (`tests/cuda/deepseek_v41/test_ds41_index_scores_grid.py`), kernel times
-  (`tests/cuda/deepseek_v41/ds41_index_scores_bench.py`), the programs per SM (`WAVE`, set from a scheduling model) and
-  serving throughput.
+* One V100 (2026-12-22, 200 W, 134 tests): the bit-exactness grid passed, and in the 292-cell bench
+  (`tests/cuda/deepseek_v41/ds41_index_scores_bench.py`: 1 to 64 rows, 8K to 1M keys, equal and mixed lengths) no bit
+  differed and no cell was slower. New over old time: median 0.125, geometric mean 0.163, worst 0.660. Six rows at
+  1M keys: 2,681 to 210 us at a ratio-1 source, 1,258 to 111 us at a ratio-2 source, 47 to 10 us at a pool consumer.
+* `WAVE = 12` programs per SM had the lowest summed time of 3, 6, 9, 12, 18 and 24.
 * Head-sharded scores (4 heads per rank, FP32) keep the Triton kernels. They serve only frames that mix prompt rows
   with entries of up to 8 rows.
+
+Serving decode, window W3 (2026-12-22, eight V100s at 200 W, TP8/ETP4, RotorQuant Q4, 1214 checkpoint and drafter,
+sampled at temperature 1, public corpus): image of `98bd390b` against production `95d34ef3`, A B B A. The new image
+also has DSpark run-ahead under an idle reply grammar and route maps on every layer
+([Routed expert placement](#routed-expert-placement)). Mean milliseconds per round; both pairs agree in every cell,
+and repeats differ by about 0.1% (1.2% in the 64K strict cell of the production image):
+
+| Context, streams | Production | New | Round | Tokens/s |
+|---|---:|---:|---:|---:|
+| 8K, 1 | 18.48 | 18.45 | -0.1% | +0.2% |
+| 8K, 2 | 23.49 | 23.22 | -1.2% | +1.2% |
+| 8K, 4 | 28.80 | 28.49 | -1.1% | +4.3% |
+| 8K, 8 | 44.50 | 43.86 | -1.4% | +2.0% |
+| 64K, 1 | 19.61 | 19.16 | -2.3% | +1.6% |
+| 64K, 4 | 30.55 | 29.30 | -4.1% | +4.7% |
+| 256K, 1 | 21.10 | 19.58 | -7.2% | +5.9% |
+| 256K, 4 | 34.03 | 30.12 | -11.5% | +13.5% |
+| 256K, 8 | 53.61 | 46.24 | -13.7% | +10.5% |
+| 704K, 1 | 23.89 | 19.92 | -16.6% | +18.5% |
+| 8K, 1, strict tools while thinking | 19.58 | 18.43 | -5.9% | +7.6% |
+| 8K, 4, strict tools while thinking | 32.46 | 28.50 | -12.2% | +13.4% |
+| 64K, 2, strict tools while thinking | 27.12 | 23.97 | -11.6% | +8.9% |
+
+The strict 8K rows isolate the run-ahead (the plain 8K rows show what the other changes give there): a request with
+strict tools now decodes as fast as one without while its grammar is idle. Tokens/s also carry the sampled replies'
+own acceptance, which differs by a few percent between runs. Eight strict-tool calls returned valid arguments in
+every arm.
 
 ## FastRUA fixed-depth screening
 
@@ -1609,7 +1637,7 @@ verification block as an end token does, so no unmasked row the grammar
 constrains is kept. DSpark verification runs ahead of the host under an idle
 grammar too: every GPU applies the same rule, and a stream whose grammar starts
 commits nothing from the frame already in flight and gets its masked rows in the
-next one (CPU-tested; GPU runs pending). Rows the grammar does constrain are
+next one ([measured](#index-scores-on-the-tensor-cores-2026-12-21)). Rows the grammar does constrain are
 drawn on rank 0 by a full-vocabulary device sampler over the gathered masked rows, under the same keyed rule. On eight V100s, a
 short strict-tool request rose from 30.7 to 112.5 tok/s. A 3,488-token strict
 `write_file` call rose from 50.4 to 99.7 tok/s with the same tokens.
@@ -1803,7 +1831,13 @@ ceased to be canonical. On 8x V100 (developer trigger below, such a build),
 holds were 9.5-11.0 s with a recapture (move 0.1-0.2 s, recapture about 9 s) and
 0.1-2.2 s with the graphs kept; 1-2 live requests resumed each time, agent
 replays through the fences had no errors, and greedy replies with kept graphs
-matched a fresh capture on the same placement in 24 of 24 uncached prompts. A
+matched a fresh capture on the same placement in 24 of 24 uncached prompts. With
+the maps on every layer (2026-12-22, image of `98bd390b`, same trigger, four
+streams at 8K context), three placements held admissions for 0.2, 0.1 and 0.1 s
+with the graphs kept; all four streams resumed and the longest gap between a
+stream's tokens was 123 ms. Those were swaps of one expert pair each. The maps on
+every layer cost no decode time from a saved placement (the 8K rows of
+[the window](#index-scores-on-the-tensor-cores-2026-12-21)). A
 developer test arm can trigger rebalances with
 `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N` (a fixed layer-0 swap about once a
 minute under load until epoch N; it commits test placements, so give it a

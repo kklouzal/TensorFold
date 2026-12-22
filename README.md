@@ -269,15 +269,18 @@ for 2.5-44 s when the eight ranks pinned 1 GiB each; at startup 2 GiB per GPU to
 token came after 1.8-1.9 s instead of 3.7-7.3 s, with the 12-cell matrix unchanged (aggregate decode 0.999,
 0.989-1.009). [Host tier pinning](docs/recipes/deepseek-v41-v100.md#launch)
 A series of waste fixes then removed serving stalls, each checked on the same host against the deployed build; those
-listed here left replies unchanged: Python garbage-collection pauses fell from 1.55-1.78 s to at most 14 ms, a live expert rebalance holds
-admissions for 0.1-11 s instead of waiting for every running request (126 s once in production), the worst host-tier
+listed here left replies unchanged: Python garbage-collection pauses fell from 1.55-1.78 s to at most 14 ms, a live expert rebalance held
+admissions for 0.1-11 s (0.1-0.2 s since 2026-12-22) instead of waiting for every running request (126 s once in production), the worst host-tier
 spill fell from 756 to 7 ms, KV image persist and restore take about half as long (38.8 s instead of 75.8 s to
 persist), the first `top_p < 1` and `json_object` requests no longer compile at serving time, the first image
 request takes 0.067 s instead of 1.28 s, and a first start builds the parallel native extensions in 57 s instead
 of 224 s. See the [changelog](CHANGELOG.md).
-In source, CPU-tested only (GPU runs pending): a live rebalance keeps its captured graphs instead of recapturing them,
-the longest part of those holds, and DSpark verification runs ahead while a request's reply grammar is idle
-([Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)).
+On 2026-12-22 a live rebalance stopped recapturing the decode graphs (three test placements under four streams held
+admissions for 0.1-0.2 s), decode index scores moved to the tensor cores with identical bits, and DSpark verification
+runs ahead while a request's reply grammar is idle. Against the previous production image (A B B A, 13 cells, eight
+V100s at 200 W) decode rounds are 7-14% shorter at 256K context, 17% at 704K, 0.1-4% at 8K-64K, and 6-12% for
+strict-tools requests while they think; no cell is slower
+([measurements](docs/recipes/deepseek-v41-v100.md#index-scores-on-the-tensor-cores-2026-12-21)).
 
 On 2026-12-07, five changes landed. The prompt reserve fell from 3 GiB to 2.25 GiB per GPU, after worst-case
 runs at every ETP degree (cold 1M prompts, decoders, vision, resume and a 131K score) kept at least 833 MiB free.

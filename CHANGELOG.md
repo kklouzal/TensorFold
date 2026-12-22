@@ -17,12 +17,13 @@ GitHub has the full notes and the measurements behind them.
   ordinary thought cut, every recorded loop caught). CPU-tested; coding and maths calibration and GPU runs pending.
 - **DeepSeek-V4.1: a live expert rebalance keeps the captured graphs.** With live balancing every layer loads a route
   map, so a new placement rewrites the maps and expert banks in place and no longer recaptures the decode and DSpark
-  verify graphs (about 9 s of held admissions) when a group's slots become or cease to be canonical. CPU-tested; GPU
-  runs pending.
+  verify graphs (about 9 s of held admissions) when a group's slots become or cease to be canonical. On eight V100s
+  three live placements under four streams held admissions for 0.1-0.2 s each (before: up to 11 s).
 - **DeepSeek-V4.1: DSpark runs ahead while a reply grammar is idle.** Requests with strict tools or a response format
   now let the next verification launch before the host has read the current one while their grammar constrains
   nothing (thinking), as requests without a grammar do. A grammar that fails on its chosen tokens now ends its
-  request with the error; before, a drafted reply went on without following it. CPU-tested; GPU runs pending.
+  request with the error; before, a drafted reply went on without following it. On eight V100s a strict-tools request
+  at 8K context decodes 5.9% shorter rounds alone and 12.2% shorter rounds with four streams, level with no tools.
 - **DeepSeek-V4.1: expert balancing samples DSpark verify frames.** Live expert balancing now counts decode routes
   in DSpark verification (every verified row, padding lanes excluded), at the same one-in-64 rate as other forwards.
   Before, only ordinary decode rounds were sampled, so a drafting server balanced its experts from prefill alone.
@@ -34,6 +35,10 @@ GitHub has the full notes and the measurements behind them.
   decode-gap target now runs as its own group; before, it pushed the planner toward a decode round after every layer
   (DeepSeek-V4.1 past about 250K tokens of context: about 75 groups per chunk instead of 10 to 16), so a long prompt
   beside live streams ran far slower than the 160 ms gap intends. CPU-tested; serving measurements pending.
+- **DeepSeek-V4.1: decode index scores on the tensor cores.** The scores every decode row takes against its visible
+  index keys run on Volta's tensor cores with identical bits (median 8x faster in the single-GPU bench, no cell
+  slower). On eight V100s decode rounds are 7-14% shorter at 256K context, 17% at 704K and 1-4% at 8K-64K.
+  [Index scores on the tensor cores](docs/recipes/deepseek-v41-v100.md#index-scores-on-the-tensor-cores-2026-12-21)
 - **DeepSeek-V4.1: prompt rows of the pool layers score only their pool.** Past the candidate-pool cutoff, layers 24
   to 36 score each prompt row's 16,384 pool slots instead of every visible key, and layer 20 ranks inside the pool it
   chose, with the same selections: 241 to 9 ms and 398 to 263 ms per 8,192-row chunk at 786,432 keys on one V100.
