@@ -133,21 +133,36 @@ def prompt_room_bytes() -> int:
 # ETP1, bound elsewhere, unchanged).
 # DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted): the verify depth of a vector of 1, 2, ...
 # streams (its length is the verify bucket; more ready streams decode ordinarily in the same turn), and the admitted
-# widths from which rounds run ordinarily (steady, and while a prompt fills long; ``LoadAdaptiveDraftDecoder``).
+# width from which rounds run ordinarily (``LoadAdaptiveDraftDecoder``).
 # The table (2026-12-08, docs/recipes/deepseek-v41-v100.md "Drafting through C12") is the per-width winner of
 # steady-state concurrent-decode sweeps of depths 1-5 against no drafting at 1-16 requests (8x V100, 200 W, ETP4),
 # with C3 at depth 4 and C5 at depth 3 (the sweep's D5 / D4 there did not hold in an A B B A repeat) and C6 at depth 3
 # (a tie with 4). A verify frame is width x (depth + 1) rows and dense_rows / the HC band step at 32 rows: widths 7-10
 # keep their frames at <= 32 rows, widths 11-12 are past 32 at any depth >= 2 and take depth 3 (<= 64-row band).
-# Drafting stops at 13 streams (C13-C16 drafted only +4-5% in long decode and lost in the 12-cell matrix).
+# Drafting stops at 13 streams (C13-C16 drafted only +4-5% in long decode and lost in the 12-cell matrix). While a
+# prompt fills long it stops at 6 admitted requests (2026-12-22, "Drafting beside a long prompt"; until then at 2): a
+# drafted round takes more of each decode gap from the prompt than an ordinary one. Up to four streams beside a fill
+# decode up to twice as fast for a prompt 5-12% slower, and closed-loop sessions take no longer; at eight and twelve
+# sessions the later prompts wait so long that the sessions take longer in all.
 DRAFT_DEPTHS = (5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3)
-DRAFT_BYPASS_WIDTHS = (13, 2)
+DRAFT_BYPASS_WIDTH = 13
+DRAFT_FILL_BYPASS_WIDTH = 6
 # --dspark-fixed-depth calibration keeps its former bucket (the table 5,4,3,2,1: up to five streams per vector and
 # 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
 FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
 DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
 DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
 DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
+
+
+def _experiment_count(name, low, high):
+    """The integer experiment variable ``name`` (``low`` to ``high``), or None when unset."""
+    value = os.environ.get(name)
+    if value is None:
+        return None
+    if not (value.isascii() and value.isdecimal()) or not low <= int(value) <= high:
+        raise ValueError(f"{name} must be an integer from {low} to {high}")
+    return int(value)
 
 
 def _experiment_draft_depths():
@@ -175,33 +190,22 @@ TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the 
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 
 
-def _experiment_width(name):
-    value = os.environ.get(name)
-    if value is None:
-        return None
-    if value not in map(str, range(1, MAX_STREAMS + 1)):
-        raise ValueError(f"{name} must be an integer from 1 to {MAX_STREAMS}")
-    return int(value)
-
-
 def draft_schedule(fixed_depth: int | None):
     """(depths, bypass): the DSpark verify depth table and the (steady, filling) admitted widths from which rounds
     run ordinarily (None: the vector's excess streams decode ordinarily instead). Resolved once at startup from the
-    built-in values (``DRAFT_DEPTHS``/``DRAFT_BYPASS_WIDTHS``; ``FIXED_DEPTH_TABLE`` and no bypass under
-    ``fixed_depth``), each overridden by its experiment variable when set. An overridden steady width without a
-    filling one fills at the built-in filling width, or under ``fixed_depth`` at the steady width; a filling width
-    needs a steady one."""
-    depths, (steady, filling) = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTHS) if fixed_depth is None else (
-        FIXED_DEPTH_TABLE, (None, None))
+    built-in values (``DRAFT_DEPTHS``, ``DRAFT_BYPASS_WIDTH``, ``DRAFT_FILL_BYPASS_WIDTH``; ``FIXED_DEPTH_TABLE`` and
+    no bypass under ``fixed_depth``), each overridden by its experiment variable when set. The filling width (while a
+    prompt fills long) needs a steady one, which bounds the built-in value."""
+    depths, steady = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTH) if fixed_depth is None else (FIXED_DEPTH_TABLE, None)
     depths = _experiment_draft_depths() or depths
-    steady = _experiment_width(DRAFT_BYPASS_WIDTH_ENV) or steady
-    filling = _experiment_width(DRAFT_FILL_BYPASS_WIDTH_ENV) or filling or steady
+    steady = _experiment_count(DRAFT_BYPASS_WIDTH_ENV, 1, MAX_STREAMS) or steady
+    filling = _experiment_count(DRAFT_FILL_BYPASS_WIDTH_ENV, 1, MAX_STREAMS)
     if steady is None:
         if filling is not None:
             raise ValueError(f"{DRAFT_FILL_BYPASS_WIDTH_ENV} requires {DRAFT_BYPASS_WIDTH_ENV} "
                              "with --dspark-fixed-depth")
         return depths, None
-    return depths, (steady, filling)
+    return depths, (steady, filling or min(steady, DRAFT_FILL_BYPASS_WIDTH))
 
 
 def draft_blockers(s) -> tuple[str, ...]:
@@ -513,11 +517,9 @@ class DS41Engine:
                 active_placement = decode_placement(status[1 + _EXPERT_EPOCH.size:], checkpoint=checkpoint,
                                                     layers=g.layers, experts=g.experts, etp=etp,
                                                     source="DeepSeek live expert history on rank 0")
-            identity = tuple(range(g.experts))
-            if all(row == identity for row in active_placement):
-                placement_options.pop("expert_placement", None)
-            else:
-                placement_options["expert_placement"] = active_placement
+            # Every layer loads a route map, canonical slots included: captures read the maps in place, so a live
+            # placement rewrites them instead of recapturing (``LiveExpertPlacement._apply_prepared``).
+            placement_options.update(expert_placement=active_placement, canonical_maps=True)
         # The persisted KV image's identity (kv_persist) names the checkpoint (every shard and the Engram file), not
         # the expert placement: KV computed under another placement differs only by reduction order, so prefixes
         # survive placement changes.
@@ -738,12 +740,11 @@ class DS41Engine:
         from tensorfold.cuda.device_sampling import DeviceSampler
         from .graphs import DecodeGraphs, SlotPages
         self.sampler = DeviceSampler(self.comm, rank=rank, world=tp, shard=self.vocab // tp, device=device)
-        # rank 0: keyed draws of full gathered rows (grammar-masked verification rows)
+        # rank 0: keyed draws of complete rows (first tokens, masked or penalized rows, eager rounds)
         self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
-        self.draft_graph_recapture_bytes = None     # a live expert placement's recapture (``_capture_draft_graphs``)
         self._warm()
         self.host_per_rank, self.host_slab = slab.finish()
         if prefix_host_shared and not self.host_per_rank:
@@ -828,7 +829,7 @@ class DS41Engine:
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
                     raise RuntimeError("DeepSeek DSpark state differs from the full-window plan")
-                self._capture_draft_graphs(prompt_reserve, before=before, state=state)
+                self._capture_draft_graphs(prompt_reserve, before, state)
             self.depth = self._draft_verify.depth
         if capture:
             # After the last startup capture: the room every rank leaves prompt transients, at its smallest (one
@@ -919,17 +920,23 @@ class DS41Engine:
         unit 1 alone and then, its measured progress scaled by those inflated predictions, every other unit in one
         group (``Decoder._stop``): a whole 4096-row chunk between two decode rounds."""
         import torch
-        from tensorfold.cuda.sm70 import ds41_gate, ds41_lattice_moe, ds41_sparse_attention, onecat_ds41
+        from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+                                          ds41_pool_scores, ds41_sparse_attention, onecat_ds41)
+        from .kernels.attention_ops import warm_rank_in_blocks
         from .target import DECODE_MAX
         clock = self.timeline
         with clock.phase("warm-ext"):
             ds41_gate.prepare()
+            ds41_index_scan.prepare()
+            ds41_index_scores.prepare()
             ds41_lattice_moe.prepare()
+            ds41_pool_scores.prepare()
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()
         warm_started = time.perf_counter()
         rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
         with torch.inference_mode():
+            warm_rank_in_blocks(self.target.device)
             self._attach(0, rows + 1)
             self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
             self._attach(0, rows + 1)
@@ -942,6 +949,7 @@ class DS41Engine:
             self.layer_marks = None
             self._step([(0, rows, 1)], [self.geometry.bos], [0])
             self._detach(0)
+            self._warm_draws()
             if self.tower is not None:
                 self._warm_tower()
         torch.cuda.synchronize()
@@ -1390,9 +1398,9 @@ class DS41Engine:
             sequence, decisions = verifier.decided
             self.announce(OP_DRAFT_COMMIT_BATCH, sequence, len(decisions), ids=[v for row in decisions for v in row])
         elif verifier.settle_rooms is not None:
-            sequence, rooms, stops = verifier.settle_rooms
-            self.announce(OP_DRAFT_COMMIT_DEVICE, sequence, len(rooms), len(self.eos),
-                          ids=[*(v for pair in zip(rooms, stops) for v in pair), *self.eos])
+            sequence, rooms, stops, ends = verifier.settle_rooms
+            self.announce(OP_DRAFT_COMMIT_DEVICE, sequence, len(rooms), len(ends),
+                          ids=[*(v for pair in zip(rooms, stops) for v in pair), *ends])
         if verifier.pending is not None:
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
 
@@ -1572,7 +1580,8 @@ class DS41Engine:
         return report
 
     def recapture_expert_graphs(self):
-        """Rebuild the same optional decode catalogue while scheduler admission is held."""
+        """Rebuild the same optional decode catalogue while scheduler admission is held (the experimental W576
+        combine only, which never serves beside DSpark: other captures read a placement in place)."""
         if self.graphs is not None:
             raise RuntimeError("expert placement still owns the previous graph catalogue")
         if self._expert_graph_keys is None:
@@ -1585,40 +1594,27 @@ class DS41Engine:
         if (tuple(self.graphs.keys) != self._expert_graph_keys or self.graphs.bytes > self._expert_graph_bytes
                 or spare < self._expert_prompt_reserve):
             raise RuntimeError("rebuilt expert graphs do not meet the original catalogue and memory budget")
-        if self._draft_verify is not None:
-            self._capture_draft_graphs(self._expert_prompt_reserve)
 
-    def _capture_draft_graphs(self, prompt_reserve, *, before=None, state=0):
-        """Capture the DSpark verify shapes: at startup (``before``: free device memory before the verifier was
-        prepared; ``state``: its funded state bytes) or again after a live expert placement released them. The
-        allowance check charges the startup measurement (``draft_graph_measured_bytes``: the verifier's buffers,
-        captures and eager warm-up, less ``state``); a recapture only replaces the captures and warm-up, so it is
-        charged the startup figure with that part replaced by the recapture's (``draft_graph_recapture_bytes``)."""
+    def _capture_draft_graphs(self, prompt_reserve, before, state):
+        """Capture the DSpark verify shapes at startup (``before``: free device memory before the verifier was
+        prepared; ``state``: its funded state bytes). The allowance check charges ``draft_graph_measured_bytes``: the
+        verifier's buffers, captures and eager warm-up, less ``state``."""
         import torch
 
-        recapture = before is None
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
         captured_from = torch.cuda.mem_get_info()[0]
-        if recapture:
-            before = captured_from
         self._draft_verify.capture()
         self._warm_draft_eager()
         torch.cuda.empty_cache()
         free = torch.cuda.mem_get_info()[0]
-        captures = captured_from - free
-        if recapture:
-            used = self.draft_graph_measured_bytes - self._draft_graph_startup_captures + captures
-            self.draft_graph_recapture_bytes = used
-        else:
-            used = before - free - state
-            self.draft_graph_measured_bytes, self._draft_graph_startup_captures = used, captures
+        used = self.draft_graph_measured_bytes = before - free - state
         if self.rank == 0:
             shapes = self._draft_verify.shapes
-            print(f"[tensorfold] DeepSeek DSpark verify {'re' if recapture else ''}captures: " + ", ".join(
+            print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
                 f"width {shape.bucket} depth {shape.depth} index {shape.index_context} {taken >> 20} MiB"
                 for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
-                + f"; captures and warm-up {captures >> 20} MiB; {used >> 20} MiB in all", flush=True)
+                + f"; captures and warm-up {(captured_from - free) >> 20} MiB; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
         # counts both, as the decode-graph check does.
         spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
@@ -1629,16 +1625,21 @@ class DS41Engine:
 
     def _warm_draft_eager(self):
         """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
-        acceptance and draft-row gather, ``SpecShape.warm_eager``; the vocabulary-shard draw with and without a
-        nucleus cut, whose collectives every rank runs alike), so the first drafted or top_p < 1 rounds compile
-        nothing. Rank 0 also warms its full-row sampler (grammar-masked verification rows; one rank, no
-        collectives)."""
+        acceptance and draft-row gather, ``SpecShape.warm_eager``), so the first drafted rounds compile nothing."""
+        import torch
+
+        for shape in self._draft_verify.shapes:
+            shape.warm_eager()
+        torch.cuda.synchronize()
+
+    def _warm_draws(self):
+        """Every rank, at startup, with drafting or without: compile the keyed draws with and without a nucleus cut,
+        so no first sampled reply or top_p < 1 round compiles anything: the vocabulary-shard sampler (its collectives
+        run alike on every rank) and rank 0's full-row sampler (one rank, no collectives)."""
         import torch
         from tensorfold.engine.exact_sampling import Sampling
         from tensorfold.cuda.device_sampling import Policy, policy_values, row_words
 
-        for shape in self._draft_verify.shapes:
-            shape.warm_eager()
         dev = self.target.device
         # the policy rows follow the keyed lanes in one upload (``_sample_draft_rows``): 16-byte aligned or not.
         # Without a cut: an unsampled (zero) row; with one: a sampled row at top_p 0.5.
@@ -1656,7 +1657,6 @@ class DS41Engine:
                 positions = torch.zeros(1, dtype=torch.int64, device=dev)
                 for policy in policies:
                     sampler.sample(local, top, positions, policy)
-        torch.cuda.synchronize()
 
     def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None):
         payload = [v for e in entries for v in e] + list(ids) + list(logits_rows)
@@ -1897,7 +1897,7 @@ class Decoder(PrefixOwner):
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
         self.timing = None                           # (rows, per-group marks) of the chunk in flight
-        self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read
+        self.timed = []                              # the timings of finished chunks, oldest first, until read
         # round timing events, alternating (two decode batches in flight under run-ahead)
         self.events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(2)]
         self.flip = 0
@@ -1979,13 +1979,11 @@ class Decoder(PrefixOwner):
             raise RuntimeError(f"{purpose} found unread prompt events after the device fence")
 
     def memory_reading(self) -> dict:
-        """``kv.memory`` (``PrefixOwner.kv_usage``; docs/api.md): rank 0's graph captures (startup, and the verify
-        recapture after a live expert placement), every rank's smallest prompt room after startup, and rank 0's
-        lowest free memory after any prompt chunk since."""
+        """``kv.memory`` (``PrefixOwner.kv_usage``; docs/api.md): rank 0's startup graph captures, every
+        rank's smallest prompt room after startup, and rank 0's lowest free memory after any prompt chunk since."""
         e = self.e
         return {"graph_measured_bytes": e.graph_measured_bytes,
                 "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
-                "draft_graph_recapture_bytes": e.draft_graph_recapture_bytes,
                 "startup_spare_bytes": e.startup_spare_bytes,
                 "device_free_min_bytes": self.device_free_min}
 
@@ -2368,7 +2366,7 @@ class Decoder(PrefixOwner):
         if compact is None:
             need = list(range(len(live)))
         positions = [entry[1] + 1 for entry in entries]
-        sampled = RowSampling(live, positions, rows, need) if need else None
+        sampled = RowSampling(live, positions, rows, need, e.full_sampler) if need else None
         done.record()
         self.inflight = (live, positions, compact, rows, sampled, t0, (started, done, self._bucket(len(entries))),
                          entries, tokens)
@@ -2467,8 +2465,10 @@ class Decoder(PrefixOwner):
 
     def _choose(self, s, row, position) -> int:
         """Sample (or force) a reply's first token, at ``position``, from one full-vocabulary row; advance
-        grammar/penalties."""
-        from tensorfold.cuda.sampling import sample_rows
+        grammar/penalties. Every decoding stream waits here too: a keyed policy draws on the device
+        (``DeviceSampler.packet``: ``sample_rows``' token without its whole-vocabulary sort on the host)."""
+        from tensorfold.cuda.device_sampling import drawn, eligible
+        from tensorfold.cuda.sampling import sample_rows, validate_rows
         if s.forced is not None:
             token = s.forced[0]
         else:
@@ -2477,7 +2477,13 @@ class Decoder(PrefixOwner):
                 s.constraint.mask(row)
             if s.history is not None:
                 row = s.history.apply(row, copy=s.constraint is None)
-            token = sample_rows(row, [position], s.sampling)[0]
+            if eligible(s.sampling):
+                validate_rows(row, [position], s.sampling)
+                (token, error), = drawn(self.e.full_sampler.packet(row, [position], [s.sampling]))
+                if error is not None:
+                    raise error
+            else:
+                token = sample_rows(row, [position], s.sampling)[0]
         if s.probabilities is not None:
             self._score(s, row, position - 1, token)
         if s.constraint is not None:
@@ -2796,8 +2802,11 @@ class FixedDraftDecoder(Decoder):
 
     def _can_run_ahead_vector(self, vector) -> bool:
         """``vector`` (uncollected) is the only work and each lane can only continue whatever it decides: every
-        live stream is one of its lanes, each decided on the device (greedy or keyed draws, no grammar), not
-        cancelled, with more room than a block and draft room for the successor's block; nothing fills."""
+        live stream is one of its lanes, each decided on the device (greedy or keyed draws, its grammar absent or
+        idle), not cancelled, with more room than a block and draft room for the successor's block; nothing fills.
+        A lane whose grammar stops being idle in ``vector`` waits in the successor: it verifies there again from its
+        trigger token unmasked, commits nothing (``_collect_vector``) and gets its masked choice in the next verify."""
+        from .dspark_graph import MAX_END_TOKENS
         from .dspark_weights import BLOCK as DRAFT_BLOCK
         from .round_sampling import device_decided
         from .target import BLOCK
@@ -2807,7 +2816,7 @@ class FixedDraftDecoder(Decoder):
         pending = getattr(owner, "pending", None)
         if (vector.full or pending is None or pending[0] != vector.sequence or owner.decided is not None
                 or self.filling or self.split is not None or self.finishing is not None or self.inflight is not None
-                or e.part is not None):
+                or e.part is not None or len(self._ends_table(vector.live)[0]) > MAX_END_TOKENS):
             return False
         lanes = {id(s) for s in vector.live}
         if any(id(s) not in lanes for s in self.streams.values() if not s.done):
@@ -2815,23 +2824,33 @@ class FixedDraftDecoder(Decoder):
         for s, (slot, at, _) in zip(vector.live, vector.entries, strict=True):
             end = at + vector.width                  # the successor's furthest anchor position
             if (s.done or (s.cancel is not None and s.cancel.is_set()) or not s.draft_seed
-                    or s.constraint is not None or not device_decided(s) or s.count - len(s.out) <= vector.width
+                    or not device_decided(s) or s.count - len(s.out) <= vector.width
                     or max(end + DRAFT_BLOCK, end + owner.depth + 1) > e.context
                     or end + owner.depth + 1 > len(e.target.pool.owned[slot]) * BLOCK):
                 return False
         return True
 
+    def _ends_table(self, live):
+        """The end tokens a device decision of ``live`` compares, and each lane's bit mask over them: the model's for
+        a lane that stops at them, and its grammar's triggers (``dspark_serving.decide_unmasked``'s rule)."""
+        eos = {*self.eos}
+        triggers = [() if s.constraint is None else s.constraint.triggers for s in live]
+        ends = (*self.eos, *sorted({t for row in triggers for t in row} - eos))
+        return ends, tuple(sum(1 << k for k, t in enumerate(ends) if t in row or s.stop_eos and t in eos)
+                           for s, row in zip(live, triggers, strict=True))
+
     def _launch_vector_ahead(self, vector):
         """Every rank decides ``vector`` on the device and verifies its lanes' next blocks (OP_DRAFT_VERIFY_AHEAD)."""
         e = self.e
-        rooms = [(s.count - len(s.out), int(s.stop_eos)) for s in vector.live]
+        ends, stops = self._ends_table(vector.live)
+        rooms = [(s.count - len(s.out), stop) for s, stop in zip(vector.live, stops, strict=True)]
         # Its rows are staged on the device: every rank replays the index class for the furthest rows the lanes can
         # reach from their located positions (``FixedVerifyOwner.ahead_end``).
         end = e._draft_verify.ahead_end()
         if end is None:
             raise RuntimeError("a DSpark run-ahead verify needs the located positions of the vector in flight")
-        output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(self.eos), end,
-                            ids=[*(v for pair in rooms for v in pair), *self.eos])
+        output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(ends), end,
+                            ids=[*(v for pair in rooms for v in pair), *ends])
         vector.accepted = output.accepted
         return _Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.sampled,
                        output._replace(accepted=None))
@@ -2842,6 +2861,7 @@ class FixedDraftDecoder(Decoder):
         uncancelled lane exactly so; otherwise the counts commit in the next verify or an acknowledged commit."""
         from .dspark_graph import refuse_poisoned
         from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
+        from .round_sampling import unmasked
         from tensorfold.cuda.tp_rows import greedy_tokens
 
         e = self.e
@@ -2868,7 +2888,9 @@ class FixedDraftDecoder(Decoder):
             if not ended[i] and (s.cancel is None or not s.cancel.is_set()):
                 try:
                     room, eos = s.count - len(s.out), self._ends(s)
-                    if logits is None and s.constraint is not None:
+                    if logits is None and not unmasked(s):
+                        chosen = []     # its grammar became active after this run-ahead launch: the next verify masks
+                    elif logits is None and s.constraint is not None:
                         chosen = decide_unmasked(s.constraint, rows, anchor, drafts, room, eos)
                         if s.cancel is None or not s.cancel.is_set():
                             s.constraint.advance(chosen)
@@ -2884,7 +2906,7 @@ class FixedDraftDecoder(Decoder):
                         if s.cancel is None or not s.cancel.is_set():
                             s.constraint.advance(accepted)
                             chosen = accepted
-                except Exception as failed:  # Roll back this slot and settle the rest of the vector.
+                except Exception as failed:  # Fail this stream alone and settle the rest of the vector.
                     error = failed
             resolved.append((chosen, error))
         cancelled = [not ended[i] and s.cancel is not None and s.cancel.is_set() for i, s in enumerate(live)]
@@ -2919,9 +2941,9 @@ class FixedDraftDecoder(Decoder):
         for s, (chosen, error), drafts, gone in zip(live, resolved, proposals, ended, strict=True):
             if gone:
                 continue
-            if chosen is None:
+            if chosen is None or error is not None:     # an error past the choice (its grammar's): nothing is published
                 s.error, s.done, s.finished = error, True, time.perf_counter()
-            else:
+            elif chosen:                        # empty: a waiting lane, back at its anchor
                 kept = 0
                 while kept < min(len(chosen), depth) and chosen[kept] == drafts[kept]:
                     kept += 1
@@ -2940,11 +2962,11 @@ class FixedDraftDecoder(Decoder):
                                       for (slot, at, anchor), n, (chosen, _) in zip(entries, counts, resolved))
             owner.locate({slot: at for slot, at, _ in successor.entries})
             # Settling it before its collection (another operation first) commits the device's decision under
-            # these rooms: an ended or cancelled lane's zero commits nothing.
+            # these rooms: an ended, cancelled or waiting lane's zero commits nothing.
+            ends, stops = self._ends_table(live)
             owner.settle_rooms = (successor.sequence,
-                                  tuple(0 if s.done or (s.cancel is not None and s.cancel.is_set())
-                                        else s.count - len(s.out) for s in live),
-                                  tuple(int(s.stop_eos) for s in live))
+                                  tuple(0 if s.done or (s.cancel is not None and s.cancel.is_set()) or not unmasked(s)
+                                        else s.count - len(s.out) for s in live), stops, ends)
         if any(chosen is None for chosen, _ in resolved) or finished:
             e.settle_draft()                # an ending slot is read, kept or reused before any later verify
         return finished

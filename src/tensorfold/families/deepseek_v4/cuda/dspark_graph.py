@@ -86,10 +86,10 @@ def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, co
     room = tl.load(rooms + i)
     head = j < ROWS - 1
     e = tl.arange(0, EP)
-    ends = tl.max(((tokens[:, None] == tl.load(eos + e, e < n_eos, 0)[None, :]) & (e < n_eos)[None, :]).to(tl.int32),
-                  1) != 0
+    on = (e < n_eos) & (((tl.load(stops + i) >> e) & 1) != 0)      # the end tokens that end this lane
+    ends = tl.max(((tokens[:, None] == tl.load(eos + e, on, 0)[None, :]) & on[None, :]).to(tl.int32), 1) != 0
     go = head & (tokens == tl.load(drafts + i * DRAFT_STRIDE + j, head, 0)) & (j + 1 < room)
-    go = tl.where(ends & (tl.load(stops + i) != 0), j < 0, go)     # a stopping lane ends at an end token
+    go = tl.where(ends, j < 0, go)
     chosen = 1 + tl.min(tl.where(go | (j >= ROWS - 1), ROWS - 1, j), 0)     # 1 + the leading continued rows
     failed = (tl.max((error & (j < chosen)).to(tl.int32), 0) != 0) | (room <= 0)
     count = tl.where(failed, 0, chosen).to(tl.int64)
@@ -329,9 +329,9 @@ class SpecShape:
         and device draws. A row's token is the first maximal rank's ID, or the lane's keyed draw (``sampled``,
         lane-major rows of the keyed lanes; ``picks`` [count]: a lane's index among them, -1 for none); a NaN/+inf
         flag or a non-finite maximum errors a reached row; a row continues to the next while its token is the next
-        draft, is not an end token (``eos``) of a stopping lane (``stops``, nonzero) and the count stays below the
-        lane's ``rooms``. An erroring lane, or a room of zero (a lane that ended or was cancelled), commits nothing
-        and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are int64 device vectors.
+        draft, is not one of the lane's end tokens (``eos[e]`` for each bit e of its ``stops``) and the count stays
+        below the lane's ``rooms``. An erroring lane, or a room of zero (a lane that ended, was cancelled or waits),
+        commits nothing and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are int64 device vectors.
 
         Stages the counts as this shape's pending commit and the next anchors and positions as its entries (slots
         and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts [count].
@@ -351,8 +351,9 @@ class SpecShape:
         if sampled is not None:
             tokens[picks >= 0] = sampled.view(-1, self.rows)
         head = tokens[:, :-1]
-        go = ((head == drafts[:n]) & ~(torch.isin(head, eos) & stops.bool()[:, None])
-              & (self.offsets[1:] < rooms[:, None]))
+        on = (stops[:, None] >> torch.arange(eos.numel(), device=eos.device) & 1).bool()
+        ends = ((head[:, :, None] == eos) & on[:, None]).any(-1)
+        go = (head == drafts[:n]) & ~ends & (self.offsets[1:] < rooms[:, None])
         chosen = 1 + go.long().cumprod(1).sum(1)
         failed = (error & (self.offsets < chosen[:, None])).any(1) | (rooms <= 0)
         counts = torch.where(failed, 0, chosen)
@@ -415,8 +416,7 @@ class SpecShape:
             # Warm with every slot masked to scratch (the commit skips them), so no
             # replayed kernel, the commit's restore included, compiles while live.
             warm = self._body()
-            if self._outs is None:
-                self._outs = (torch.empty_like(warm.drafts), torch.empty_like(warm.local_logits))
+            self._outs = (torch.empty_like(warm.drafts), torch.empty_like(warm.local_logits))
         torch.cuda.current_stream().wait_stream(stream)
         stream.synchronize()
         graph = torch.cuda.CUDAGraph()
@@ -485,8 +485,9 @@ class FixedVerifyOwner:
         self._sampled = None                                 # their device draws (``note_draws``)
         # rank 0: (sequence, ((slot, count), ...)) decided for ``pending``, not yet announced
         self.decided: tuple[int, tuple[tuple[int, int], ...]] | None = None
-        # rank 0: (sequence, rooms, stops) that settle the pending run-ahead vector on the device (``commit_device``)
-        self.settle_rooms: tuple[int, tuple[int, ...], tuple[int, ...]] | None = None
+        # rank 0: (sequence, rooms, stops, end tokens) that settle the pending run-ahead vector on the device
+        # (``commit_device``)
+        self.settle_rooms: tuple[int, tuple[int, ...], tuple[int, ...], tuple[int, ...]] | None = None
         # rank 0: (sequence, counts) a ``commit_device`` committed
         self.device_settled: tuple[int, tuple[int, ...]] | None = None
         self._host_slots = np.full(widest.bucket, widest.scratch, dtype=np.int32)
@@ -520,13 +521,6 @@ class FixedVerifyOwner:
     def depth_for(self, count: int) -> int:
         """Drafts per stream in a vector of ``count`` streams."""
         return self._by_key[(self._width(count), self.classes[-1])].depth
-
-    def release_graphs(self) -> None:
-        """Release drained captures while retaining per-slot draft context."""
-        if self.pending is not None:
-            raise RuntimeError("cannot release DSpark graphs with a pending verification")
-        for shape in self.shapes:
-            shape.graph = shape._graph_out = None
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()

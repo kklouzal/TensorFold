@@ -21,6 +21,21 @@ def test_layer_groups_keep_groups_under_target_and_end_with_every_layer():
     assert max(sum(cost[a:b]) for a, b in zip(edges, edges[1:])) <= 30.0
 
 
+def test_a_layer_over_the_target_does_not_split_the_others():
+    cost = [12.0, 14.0] * 40
+    even = layer_groups(cost, 130.0)
+    cost[40] = 260.0                                    # one long-context index layer
+    stops = layer_groups(cost, 130.0)
+    edges = [0] + stops
+    groups = list(zip(edges, edges[1:]))
+    assert (40, 41) in groups and stops[-1] == 80 and stops == sorted(set(stops))
+    assert all(sum(cost[a:b]) <= 130.0 for a, b in groups if (a, b) != (40, 41))
+    assert len(groups) <= len(even) + 2
+    assert layer_groups([150.0] * L, 130.0) == list(range(1, L + 1))
+    assert layer_groups([150.0, 10.0, 10.0, 150.0], 130.0) == [1, 3, 4]
+    assert layer_groups(cost, float("inf")) == [80]
+
+
 class Event:
     clock = 0.0
 

@@ -1,5 +1,5 @@
 """One-GPU timing of the K4 pieces at decode shapes (CUDA graph replays): per rank, the head-sharded scores
-(index_scores, 4 heads, FP32 out) + FP16 rounding + index_topk vs the position-sharded scores (_shard_scores rank 0)
+(index_scores, 4 heads, FP32 out) + FP16 rounding + index_topk vs the position-sharded scores (shard_scores rank 0)
 + select_gathered (mu_topk reading the rank-major shards in place). Collectives are not included (the FP32 [rows, width] all-reduce vs the FP16 [rows, width / 8]
 all-gather + the query gather): see the 8-GPU A/B."""
 import sys

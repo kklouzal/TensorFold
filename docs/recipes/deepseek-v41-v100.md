@@ -1098,6 +1098,128 @@ releases the GIL every row. The DSpark Markov kernels run on a (request, block) 
   stage-0 planes (no gain, changes drafts).
 - GPU tests (DSpark glue / speculation, decode band): 52 passed.
 
+## Index scores on the tensor cores (2026-12-21)
+
+Every decode and verify row scores its share of the visible index keys for 32 heads: an eighth of the keys at the
+index sources (layers 2, 8, 14 and 20), an eighth of the candidate pool at the pool's consumers (24, 28, 32, 36). At
+long context this was most of the index pipeline: in the 2026-12-05 single-GPU bench, 73% of the rank-local index
+kernels' time per round at 6 rows and 175K positions, and 82% at 640K. The Triton kernels computed the dots as FP32
+FMAs, one 64-key block per SM at a time in about 15 us.
+
+`src/tensorfold/cuda/sm70/ds41_index_scores.cu` replaces both (`index_shard.shard_scores`, and
+`mu_reindex.candidate_scores` with the `-inf` fill):
+
+* The dots run on the tensor cores (`mma.sync.m8n8k4`, FP16 operands, FP32 accumulation). They are exact: a query
+  group and a key group are each E2M1 values with one power-of-two scale, so a 32-term sum needs 13 bits. The scaling,
+  roundings, weights and FP32 head-sum order are those of the replaced kernels, so the scores keep their bits.
+* Three programs of four warps share an SM (168 registers each; the replaced kernel's 255 allowed one). A row's 32
+  queries are staged once per program, and scores stay in registers.
+* Each launch divides its programs over the rows by their key blocks, read on the device. A long row beside short ones
+  gets most of the programs, where each row used to get the same number.
+
+Status:
+
+* The compiled kernel was compared with the replaced kernels' compiled PTX in a CPU emulator (300 cases: random, tied
+  and adversarial keys, query scales from FP16 underflow to overflow, special weights, mixed lengths): equal in every
+  output bit, and in the FP32 head sums before their last rounding.
+* One V100 (2026-12-22, 200 W, 134 tests): the bit-exactness grid passed, and in the 292-cell bench
+  (`tests/cuda/deepseek_v41/ds41_index_scores_bench.py`: 1 to 64 rows, 8K to 1M keys, equal and mixed lengths) no bit
+  differed and no cell was slower. New over old time: median 0.125, geometric mean 0.163, worst 0.660. Six rows at
+  1M keys: 2,681 to 210 us at a ratio-1 source, 1,258 to 111 us at a ratio-2 source, 47 to 10 us at a pool consumer.
+* `WAVE = 12` programs per SM had the lowest summed time of 3, 6, 9, 12, 18 and 24.
+* Head-sharded scores (4 heads per rank, FP32) keep the Triton kernels. They serve only frames that mix prompt rows
+  with entries of up to 8 rows.
+
+Serving decode, window W3 (2026-12-22, eight V100s at 200 W, TP8/ETP4, RotorQuant Q4, 1214 checkpoint and drafter,
+sampled at temperature 1, public corpus): image of `98bd390b` against production `95d34ef3`, A B B A. The new image
+also has DSpark run-ahead under an idle reply grammar and route maps on every layer
+([Routed expert placement](#routed-expert-placement)). Mean milliseconds per round; both pairs agree in every cell,
+and repeats differ by about 0.1% (1.2% in the 64K strict cell of the production image):
+
+| Context, streams | Production | New | Round | Tokens/s |
+|---|---:|---:|---:|---:|
+| 8K, 1 | 18.48 | 18.45 | -0.1% | +0.2% |
+| 8K, 2 | 23.49 | 23.22 | -1.2% | +1.2% |
+| 8K, 4 | 28.80 | 28.49 | -1.1% | +4.3% |
+| 8K, 8 | 44.50 | 43.86 | -1.4% | +2.0% |
+| 64K, 1 | 19.61 | 19.16 | -2.3% | +1.6% |
+| 64K, 4 | 30.55 | 29.30 | -4.1% | +4.7% |
+| 256K, 1 | 21.10 | 19.58 | -7.2% | +5.9% |
+| 256K, 4 | 34.03 | 30.12 | -11.5% | +13.5% |
+| 256K, 8 | 53.61 | 46.24 | -13.7% | +10.5% |
+| 704K, 1 | 23.89 | 19.92 | -16.6% | +18.5% |
+| 8K, 1, strict tools while thinking | 19.58 | 18.43 | -5.9% | +7.6% |
+| 8K, 4, strict tools while thinking | 32.46 | 28.50 | -12.2% | +13.4% |
+| 64K, 2, strict tools while thinking | 27.12 | 23.97 | -11.6% | +8.9% |
+
+The strict 8K rows isolate the run-ahead (the plain 8K rows show what the other changes give there): a request with
+strict tools now decodes as fast as one without while its grammar is idle. Tokens/s also carry the sampled replies'
+own acceptance, which differs by a few percent between runs. Eight strict-tool calls returned valid arguments in
+every arm.
+
+## Drafting beside a long prompt (2026-12-22)
+
+Until this change a request being filled over several scheduler turns switched every other request to ordinary
+one-token rounds (fill bypass width 2). Window FIN1 compared three arms in the order A C E E C A on eight V100s at
+200 W (TP8/ETP4, RotorQuant Q4, 1214 checkpoint and drafter, sampled at temperature 1, public corpus): production
+`95d34ef3` (A), and one image of `ca089f03` with fill bypass width 2 (E) and 13 (C). The new image has the faster
+[prompt index scans](#prompt-index-scans-at-long-context) and [index scores](#index-scores-on-the-tensor-cores-2026-12-21),
+the corrected prompt-group planner, first tokens and masked rows drawn on the device, and drafting beside fills as
+the only difference between C and E. Means of two visits.
+
+Prompts with nothing decoding, and decoding with nothing filling (the new image, both widths):
+
+| Context | Cold prompt, tokens/s | Its first token | 20K append, tokens/s | Decode, 1 stream | 4 streams | 8 streams |
+|---|---:|---:|---:|---:|---:|---:|
+| 8K | 5,320 -> 5,349 | 1.5 -> 1.5 s | 5,145 -> 5,304 (+3%) | +0% | -5% | +8% |
+| 64K | 5,103 -> 5,239 (+3%) | 12.0 -> 11.7 s | 4,669 -> 5,130 (+10%) | +3% | +1% | +2% |
+| 256K | 4,302 -> 5,057 (+18%) | 68.4 -> 58.4 s | 3,322 -> 4,693 (+41%) | +7% | +19% | +23% |
+| 700K | 3,284 -> 4,702 (+43%) | 224.4 -> 157.5 s | 2,232 -> 4,185 (+87%) | +19% | +44% | +41% |
+
+Decode tokens/s also carry the replies' own acceptance; the 8K cells' rounds are the same length in both images.
+
+Beside a 20K-token append that fills while the other streams decode:
+
+| Context, live streams | Decode, tokens/s: A / E / C | Prompt, tokens/s: A / E / C | Tokens the live streams get in equal time, A = 1: E / C |
+|---|---:|---:|---:|
+| 8K, 1 | 11.2 / 14.7 / 26.7 | 4,606 / 4,752 / 4,475 | 1.58 / **1.89** |
+| 8K, 4 | 42.6 / 42.7 / 88.3 | 4,535 / 4,704 / 4,126 | 1.16 / 1.15 |
+| 8K, 8 | 72.2 / 73.4 / 158 | 4,400 / 4,587 / 3,560 | **1.16** / 1.03 |
+| 64K, 1 | 11.4 / 11.7 / 26.0 | 4,266 / 4,699 / 4,395 | 2.27 / **2.67** |
+| 64K, 4 | 40.5 / 43.3 / 91.9 | 4,123 / 4,549 / 3,983 | 1.68 / **1.83** |
+| 64K, 8 | 73.6 / 74.9 / 156 | 3,952 / 4,387 / 3,384 | **1.30** / 1.25 |
+| 256K, 1 | 14.8 / 13.2 / 25.1 | 2,842 / 4,322 / 4,055 | 3.96 / **4.12** |
+| 256K, 4 | 49.9 / 43.9 / 94.4 | 2,727 / 4,190 / 3,634 | 3.32 / **3.39** |
+| 256K, 8 | 93.9 / 77.4 / 173 | 2,532 / 4,019 / 3,067 | 2.36 / 2.38 |
+| 700K, 1 | 12.8 / - / 34.8 | 1,925 / - / 3,517 | - / 6.29 |
+| 700K, 4 | 44.9 / - / 95.1 | 1,804 / - / 3,202 | - / 4.93 |
+
+The last column counts the live streams' tokens from the prompt's arrival until the slowest arm has filled it: a
+shorter fill returns them to full speed sooner. Drafting wins it up to four live streams and loses it at eight at 8K
+and 64K. With twelve live streams and one fill every arm runs ordinary rounds. Closed-loop sessions of four turns with
+mixed appends agree (total turn time, and the mean time to first token):
+
+| Context, sessions | E over A: turns, first token | C over A: turns, first token |
+|---|---:|---:|
+| 8K, 2 | 0.965, 1.02 | 0.962, 0.97 |
+| 8K, 4 | 0.957, 0.99 | 0.971, 0.99 |
+| 8K, 8 | **0.952**, 1.01 | 0.975, 1.64 |
+| 8K, 12 | **0.924**, 1.01 | 0.938, 2.01 |
+| 100K, 2 | 0.933, 0.85 | 0.943, 0.91 |
+| 100K, 4 | 0.880, 0.83 | **0.833**, 0.83 |
+| 100K, 8 | **0.877**, 0.64 | 0.923, 1.00 |
+| 100K, 12 | **0.893**, 0.91 | 0.909, 2.07 |
+
+**Adopted: fill bypass width 6.** Rounds beside a long fill draft with up to five admitted requests (the fill
+included) and run ordinarily from six. Each side of that width is the measured arm with the same rule; five to seven
+admitted requests were not measured themselves, and neither was fill width 2 at 700K. In the 12-cell 8K matrix E
+against A: aggregate decode 1.001 (0.985-1.018), prefill 1.012 (1.007-1.016), no cell regressed; C lost 5.0% of
+prefill there (13-15% at twelve requests). Under the adopted rule the 99th percentile of the live streams' token
+gaps beside a fill stayed at or below 193 ms in all 24 cells up to 256K (production: up to 270 ms, above 200 ms in
+10 cells) and at or below 215 ms with one and four streams at 700K (production: up to 308 ms); eight streams at 700K
+were measured only with fill width 13 (293 ms; production 308). Greedy replies at 700K were identical in all four
+runs of A and C.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -1230,8 +1352,9 @@ inclusive.
 The candidate pool belongs to one forward. A paused prefill retains it with
 the forward state. Cancellation discards that state, and prefix snapshots
 store only the existing persistent cache state. Every replay computes a
-new pool from the live device positions. The existing
-score kernels still read the full visible range before reindexing. Prefill can
+new pool from the live device positions. Prompt rows of layer 20 score the
+full visible range, those of the later layers only their pool
+([below](#prompt-index-scans-at-long-context)). Prefill can
 skip this sorting work when its known extent fits the pool. A decode graph
 with a wider index class captures the extra work even when a particular
 replay uses a shorter history.
@@ -1243,6 +1366,46 @@ Ranking also uses temporary score tiles. The 128K checks exercised both cold
 prefill and decode beyond the 16K cutoff. They do not measure long-context
 quality or throughput. The held-out quality corpus stays below the cutoff.
 The change introduces no KV format or graph-catalogue change.
+
+### Prompt index scans at long context
+
+A prompt chunk of 128 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
+full scan's selections (a shorter one is not split over the ranks and still scans every visible key). Layers 24, 28,
+32 and 36 score each row's 16,384 pool slots only (`ds41_pool_scores`, one SM70 kernel, bit for bit the full scan's
+scores on the indexer's FP4 operands) instead of every visible key, so their time stops growing with the context.
+
+Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
+heads with the keys on the tensor cores, combines the heads in registers and stops at each row's own visible length, so
+no per-head score reaches memory. Before, `torch.mm` wrote 32 FP16 scores per row and key (about 51 GB for 1,024 local
+rows at 786,432 keys) and a second kernel read them back. Up to 49,152 visible keys (131,072 for a tile of at most 64
+rows) the kernel writes every score and the Top-512 ranks them. Above, it writes only the largest score of each block
+of 8 keys, the 512 best blocks are found from those, and only their 4,096 keys are scored again and ranked: at most 511
+blocks can rank ahead of a selected position's block, so all 512 positions lie in them. Layer 20 also takes its
+published pool from the block maxima. The selections and pools are the former ones, ties included
+(`tests/cuda/deepseek_v41/test_ds41_index_scan.py`: scores, block maxima, selections and pools bit for bit). A rank's
+prompt tile now holds at most 64 MiB of block maxima or scores (before: 64 MiB of head scores beside up to as much of
+combined scores).
+
+One V100, one rank's selection of an 8,192-row chunk (1,024 rows on the rank), former scan and new
+(`ds41_index_scan_bench.py`, 2026-12-22, synthetic FP4 operands, equal selections, row packing included in both):
+
+| Visible keys | Layers 2, 8, 14: former | new | Layer 20: former | new |
+|---:|---:|---:|---:|---:|
+| 8,192 | 3.2 ms | 2.1 ms | (no pool yet) | |
+| 65,536 | 31.4 ms | 12.2 ms | 25.4 ms | 12.7 ms |
+| 262,144 | 128.3 ms | 43.4 ms | 89.4 ms | 44.0 ms |
+| 786,432 | 377.1 ms | 128.3 ms | 264.8 ms | 129.3 ms |
+| 1,048,576 | 500.9 ms | 172.1 ms | 355.3 ms | 172.5 ms |
+
+(Layers 2, 8 and 14 have one key per two positions: at most 524,288.) For the pool layers, the former scan took 12.5 ms
+at 17,000 keys and 241.2 ms at 786,432; scoring the pool takes 6.7 to 8.9 ms.
+
+An attention unit is the smallest group a prompt chunk can pause after. Layer 20's scan alone is now below the 160 ms gap
+target at 786,432 keys and above it at 1M (172 ms). Pausing inside a scan as well (four parts a scan) was built and
+measured at 733K to 756K tokens, one run each: prompt rate (within 1.1%), decoding beside the prompt and token gaps were
+about the same with and without it, so it was removed. The longest token gap of each of the 8 prompts beside two
+decoding streams was 199 to 205 ms without it (200 to 206 ms with it). Beside one stream it was 164 to 192 ms, but 295
+to 324 ms for 3 of the 8 prompts (295 to 333 ms with it). Gaps beside a prompt near 1M tokens were not measured.
 
 ## Launch
 
@@ -1292,9 +1455,10 @@ buffers; the host tier's chunks pin after the warm-up and any KV image restore; 
 forward; rank 0's line ends with the `decoder` phase (its prefix owner loading a restored host tier's entries),
 which runs after the "loaded in" line. The server's own start after that line (the scheduler thread, one garbage
 collection and heap freeze, the HTTP listener) is not in it. On a first start that has to JIT-build the native
-extensions, the six in the parallel prebuild (`small_gather`, `ds41_dense`, `onecat_ds41`, `ds41_decode_moe`,
-`ds41_lattice_moe`, `ds41_sparse_attention`; its `extensions` phase) build at once: about 57 s (175 s one after
-another; 2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the
+extensions, those in the parallel prebuild (`small_gather`, `ds41_dense`, `onecat_ds41`, `ds41_decode_moe`,
+`ds41_lattice_moe`, `ds41_sparse_attention` and, since 2026-12-21, `ds41_index_scores`, `ds41_index_scan` and
+`ds41_pool_scores`; its `extensions` phase) build
+at once: about 57 s for the first six (175 s one after another; 2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the
 kernel `.cu` files stopped including the Torch headers (their tensor checks and bindings are host `.cpp` files);
 the slowest of them is the DeepSeek decode-MoE kernels (53 s). The lane's other extensions, such as `ds41_gate`
 and `ds41_rotor_rope`, are not in the prebuild: each builds alone when startup first uses it, and that time is not
@@ -1397,8 +1561,8 @@ at 185 W per GPU, source `20862048` selected nine lanes and reported
 materialized one history through the last context position, and verified
 that eight peers advanced during a late prefill pause. The live API advertised
 1,048,576 tokens, tokenized a 140,004-token prompt, and passed short greedy
-generation and streaming checks. Full-length HTTP generation, live graph
-recapture at 1M, and long-context quality and throughput remain unmeasured.
+generation and streaming checks. Full-length HTTP generation, a live expert
+placement at 1M, and long-context quality and throughput remain unmeasured.
 
 Long prefill bounds the per-head index score allocation by splitting the key
 range. The combined score plane still covers the whole range so hierarchical
@@ -1416,18 +1580,19 @@ with `--temperature 1.0 --top-p 0.95` to serve omitted-temperature requests
 with the reported coding-agent settings. Check the funded lane count and the
 deepest configured depth in `/v1/stats`.
 
-Draft streams verify in one vector of up to eight streams. The depth follows
-the number of streams in the vector (the built-in table `5,3,3,3,2,3,3,3`): 5 drafts
-for one stream, 3 for two to four, 2 for five, and 3 for six to eight, so a vector
-verifies at most 32 rows. The head's forward always computes five rows; the schedule
+Draft streams verify in one vector of up to twelve streams. The depth follows
+the number of streams in the vector (the built-in table `5,4,4,3,3,3,3,3,2,2,3,3`): 5 drafts
+for one stream, 4 for two or three, 3 for four to eight, 2 for nine or ten, and 3 for eleven
+or twelve, so a vector verifies at most 48 rows. The head's forward always computes five rows; the schedule
 spends them when few streams share a vector. `--mtp-drafts` accepts only the deepest
-value, 5. From nine admitted requests (bypass width 9), and from two while a prompt
-fills long (fill bypass width 2), rounds run ordinarily; below that, foreground streams
+value, 5. From thirteen admitted requests (bypass width 13), and from six while a prompt
+fills long (fill bypass width 6, see [Drafting beside a long
+prompt](#drafting-beside-a-long-prompt-2026-12-22)), rounds run ordinarily; below that, foreground streams
 take the vector first, then streams whose draft window is current. Each vector width
 is captured at the context and at the 32,768-position index class below it
-(16 graphs at a 1M context). The full-window plan funds them before it sizes
-the KV pool. With fewer than eight funded lanes the drafter is refused. These values
-are the code defaults since 2026-12-07; the experiment variables below override each
+(24 graphs at a 1M context). The full-window plan funds them before it sizes
+the KV pool. With fewer than twelve funded lanes the drafter is refused. The depths
+are the code defaults since 2026-12-08; the experiment variables below override each
 one. Rank 0's startup log prints the effective depths and widths.
 
 For fixed-depth calibration, replace `--mtp-drafts 5` with
@@ -1439,7 +1604,7 @@ width unless the experiment variables below set them). Excess streams decode ord
 D0 control, omit `--dspark-fixed-depth`, `--drafter`, and `--mtp-drafts` and
 use `--no-drafts`. The fixed-depth settings are experimental.
 
-The bypass width (built in: 9; the private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` override, 1–32)
+The bypass width (built in: 13; the private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` override, 1–32)
 switches to ordinary scheduling at `N` admitted requests, counting
 prompt fills and decoding requests whose clients are still present. At the
 threshold it uses the ordinary prefill/decode scheduler, including graph
@@ -1448,11 +1613,11 @@ depth policy. The drafter and its memory remain resident. Test runs can check
 `dspark.bypass_width`, `dspark.bypass_rounds` and
 `dspark.verify_rounds_by_active` in `/v1/stats`. See the [verified W8 profile](#verified-16-lane-w8-profile)
 for the measured width-eight configuration.
-The fill bypass width (built in: 2; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N`, 1–32) sets the
+The fill bypass width (built in: 6; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N`, 1–32) sets the
 threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
 or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
 tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
-`dspark.fill_bypass_width`. The depth table (built in: `5,3,3,3,2,3,3,3`;
+`dspark.fill_bypass_width`. The depth table (built in: `5,4,4,3,3,3,3,3,2,2,3,3`;
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...`, 1–16 entries, each 1–5) sets the verify depth for each vector
 width; its length is the verify bucket. Each variable overrides only its own value and is read once at startup.
 Under `--dspark-fixed-depth`, which has no built-in bypass, the fill width requires the bypass setting and defaults
@@ -1519,7 +1684,10 @@ top-p boundary from a four-pass radix select with tied scores taken in token
 order (skipped when no row has a top-p cut, as with top-p 1.0), min-p, then
 the keyed Gumbel draw. GPU tests compare every draw with
 the host sampler, including ties, masked rows and eight simulated ranks. Those
-streams keep run-ahead decoding. Other policies keep the host sampler.
+streams keep run-ahead decoding. With top-k off, a reply's first token and the rows
+that a grammar, a penalty or probability output needs in full draw the same way on
+rank 0's GPU. Top-k policies, and a top-p too small for the device's exact arithmetic
+(below about 2^-51), keep the host sampler.
 
 `tests/cuda/deepseek_v41/test_dspark_reference.py` compares the DSpark head
 with the independent pure-torch oracle (`dspark_reference.py`) on one
@@ -1539,10 +1707,14 @@ the earlier record: 0.012 to 0.050, plus one route-flip row at 0.949.
 
 A reply grammar such as strict tool calling constrains nothing until the reply
 reaches it. While a stream's grammar is idle, for example during thinking, the
-stream uses the device greedy packet or keyed draw. Verification keeps only the
-rows before the first row the grammar constrains along the proposals. Rows the
-grammar does constrain are drawn on rank 0 by a full-vocabulary device sampler
-over the gathered masked rows, under the same keyed rule. On eight V100s, a
+stream uses the device greedy packet or keyed draw. A token that can start the
+grammar (the thinking close or the tool-call opener) ends the stream's
+verification block as an end token does, so no unmasked row the grammar
+constrains is kept. DSpark verification runs ahead of the host under an idle
+grammar too: every GPU applies the same rule, and a stream whose grammar starts
+commits nothing from the frame already in flight and gets its masked rows in the
+next one ([measured](#index-scores-on-the-tensor-cores-2026-12-21)). Rows the grammar does constrain are
+drawn on rank 0 by a full-vocabulary device sampler over the gathered masked rows, under the same keyed rule. On eight V100s, a
 short strict-tool request rose from 30.7 to 112.5 tok/s. A 3,488-token strict
 `write_file` call rose from 50.4 to 99.7 tok/s with the same tokens.
 
@@ -1651,8 +1823,9 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
 
 `shape_keys` in `src/tensorfold/families/deepseek_v4/cuda/graphs.py` owns
 the capture catalogue. Pool sizing deducts the allowance before startup
-and uses it to check actual graph memory after startup capture and live
-recapture. Other captured profiles use `GRAPH_BYTES` plus
+and uses it to check actual graph memory after startup capture (and after
+the recapture that only the experimental W576 combine still makes at a live
+placement). Other captured profiles use `GRAPH_BYTES` plus
 `GRAPH_EACH_BYTES` for each capture. The generic allowance also applies
 when the keys change or move to a different order, including changes that
 keep 48 captures.
@@ -1660,14 +1833,14 @@ keep 48 captures.
 The standalone `f9606970` pressure run observed 11,554,240 KV tokens
 with all 48 graphs. The `dcce7d0c` live ETP4 transition passed at the
 generic 2,048 MiB allowance with a measured pool of 10,922,624 tokens.
-The integrated candidate's capacity, live recapture and performance
+The integrated candidate's capacity, live placement and performance
 remain to be measured.
 
 To expand or replace captures, requalify `H64_128K_GRAPH_KEYS` and
 `H64_128K_GRAPH_BYTES` in `src/tensorfold/families/deepseek_v4/cuda/engine.py`.
 Record CUDA driver free bytes and allocator allocated and reserved bytes
-on all eight ranks through startup, old-graph retirement, bank transfer,
-capture and recapture. Verify the actual KV pool and worst-rank memory
+on all eight ranks through startup, capture and a live placement's bank
+transfer. Verify the actual KV pool and worst-rank memory
 during late 128K prefill overlapping decode and during full scoring.
 Keep the prompt reserve separate. Before selecting a new allowance, recheck
 paired teacher-forced perplexity and measure throughput on the
@@ -1723,15 +1896,25 @@ DSpark vector in flight is collected and delivered, a part-run prompt chunk
 completes), the placement applies, and the running requests continue from where
 they paused (their KV and DSpark state do not depend on the placement). Earlier
 builds waited for every running request to finish first (126 s in one
-production rebalance, 113 s of it waiting). The apply recaptures the decode and
-DSpark verify graphs (about 12 s, as at startup) only when the placement changes
-what they select: a group's slots becoming or ceasing to be canonical, or an
-expert entering or leaving its canonical group; otherwise the banks and route
-maps are rewritten in place and the graphs are kept. The commit log line gives
-the hold, move and recapture times. On 8x V100 (developer trigger below), holds were 9.5-11.0 s with a
-recapture (move 0.1-0.2 s, recapture about 9 s) and 0.1-2.2 s with the graphs kept; 1-2 live requests resumed
-each time, agent replays through the fences had no errors, and greedy replies with kept graphs matched a fresh
-capture on the same placement in 24 of 24 uncached prompts. A developer test arm can trigger rebalances with
+production rebalance, 113 s of it waiting). The apply keeps the decode and
+DSpark verify graphs: with live balancing every layer loads a route map,
+canonical slots included, and the apply rewrites the expert banks and those maps
+in place, where the captures read them. Only the experimental W576 combine still
+recaptures (about 9 s), when an expert enters or leaves its canonical group. The
+commit log line gives the hold and move times, and the recapture time if there
+was one. Builds before this one also recaptured when a group's slots became or
+ceased to be canonical. On 8x V100 (developer trigger below, such a build),
+holds were 9.5-11.0 s with a recapture (move 0.1-0.2 s, recapture about 9 s) and
+0.1-2.2 s with the graphs kept; 1-2 live requests resumed each time, agent
+replays through the fences had no errors, and greedy replies with kept graphs
+matched a fresh capture on the same placement in 24 of 24 uncached prompts. With
+the maps on every layer (2026-12-22, image of `98bd390b`, same trigger, four
+streams at 8K context), three placements held admissions for 0.2, 0.1 and 0.1 s
+with the graphs kept; all four streams resumed and the longest gap between a
+stream's tokens was 123 ms. Those were swaps of one expert pair each. The maps on
+every layer cost no decode time from a saved placement (the 8K rows of
+[the window](#index-scores-on-the-tensor-cores-2026-12-21)). A
+developer test arm can trigger rebalances with
 `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N` (a fixed layer-0 swap about once a
 minute under load until epoch N; it commits test placements, so give it a
 scratch `--expert-balance-state`). `/stats` reports `expert_balance`: history state (open, closed or poisoned), epoch, gate progress, prefill,
@@ -1789,8 +1972,8 @@ qualification remain pending.
 
 ## What runs
 
-- Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and recaptured at a live placement
-  boundary. Each batch has
+- Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and kept across live expert
+  placements. Each batch has
   index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
   all-gathers and, on the V100 hybrid cube mesh, the hierarchical row all-reduce for sums up to 34 rows at ETP4 (16 at
   ETP2, 11 at ETP1) and its bulk variant for 41-64 rows at ETP4

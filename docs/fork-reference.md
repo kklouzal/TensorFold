@@ -1585,7 +1585,7 @@ The integrated candidate uses a 1,536 MiB allowance for the exact
 ordered 48-capture catalogue in the 32-lane native-YaRN 128K H64 text profile
 with an explicit 16 GiB host prefix tier. The 2.5 GiB prompt reserve stays
 separate. The standalone `f9606970` test observed 11,554,240 KV tokens.
-Recapture, pressure, quality and serving verification with live balancing
+Live-placement, pressure, quality and serving verification with live balancing
 and this allowance are pending. [Graph expansion and qualification steps](recipes/deepseek-v41-v100.md#experimental-decode-graph-memory-allowance)
 
 New CUDA lane for DeepSeek-V4.1-Flash-1017 GGUF (GSQ-RCO IQ2_XXS backbone; the IQ4_NL Engram table stays in host RAM),

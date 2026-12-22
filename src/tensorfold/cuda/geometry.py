@@ -94,9 +94,25 @@ def group_target(gap_ms: float, round_ms: float) -> float:
 
 def layer_groups(cost: list[float], target: float) -> list[int]:
     """Layer stops (exclusive ends, the last = every layer) of a prompt pass run in groups between decode rounds:
-    groups of about equal ``cost`` (per layer, any unit), each at most ``target`` unless a single layer exceeds it.
-    Cuts fall at the nearest layer boundary; since one may overshoot by half a layer (a long-context attention
-    layer is large), groups are added until none exceeds the target (or every layer is its own group)."""
+    groups of about equal ``cost`` (per layer, any unit), each at most ``target``. A layer that exceeds it by itself is
+    its own group, and the layers before and after it are planned as if they were passes of their own: one such layer
+    otherwise pushed every other cut toward single layers (DeepSeek-V4.1 past 250K context: about 75 groups for 12)."""
+
+    L = len(cost)
+    stops, first = [], 0
+    for over in [*(i for i, ms in enumerate(cost) if ms > target), L]:
+        if first < over:
+            stops += [first + stop for stop in _even_groups(cost[first:over], target)]
+        if over < L:
+            stops.append(over + 1)
+        first = over + 1
+    return stops
+
+
+def _even_groups(cost: list[float], target: float) -> list[int]:
+    """``layer_groups`` of layers that each cost at most ``target``. Cuts fall at the nearest layer boundary; since one
+    may overshoot by half a layer, groups are added until none exceeds the target or as many as layers were tried (with
+    layers near the target, a group of two may then still exceed it a little)."""
 
     L = len(cost)
     total = sum(cost)

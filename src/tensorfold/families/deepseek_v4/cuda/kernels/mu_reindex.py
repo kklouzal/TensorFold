@@ -22,12 +22,14 @@
 # - Triton 3.2: no rewrite was needed.
 # - TensorFold additions: select_ranked, _reachable_block_scores, _compact_live_scores, query_heads.
 # - TensorFold (2026-12-04): _rx_scores reads each head's query / weight through strides (query_heads: the
-#   all-gathered per-rank head groups in place) and optionally stores -inf at uncovered slots (FILL); the pool
-#   consumers outside select() rank with index_topk.candidate_topk (candidate_lengths, the top-k and
-#   compact_to_positions in one launch); select() keeps the overlay's helpers.
+#   all-gathered per-rank head groups in place); the pool consumers outside select() rank with
+#   index_topk.candidate_topk (candidate_lengths, the top-k and compact_to_positions in one launch); select() keeps
+#   the overlay's helpers.
 # - TensorFold (2026-12-05): _rx_scores runs one 64-slot tile per program (was DECODE_BLOCKS tiles), skips the
 #   dots of tiles without a covered slot and reads candidate columns through a stride (CAND_STEP: a rank's
 #   interleaved share of the pool); the covered slots' arithmetic is unchanged.
+# - TensorFold (2026-12-21): the all-head FP16 scores with -inf at uncovered slots (candidate_scores(fill=True), the
+#   decode rows' pool consumers) run on the tensor cores (cuda/sm70/ds41_index_scores.cu), with the same bits.
 """LOCAL-PATCH 170 (ds41_mu_reindex) hierarchical sparse indexer (Full / Reindex / Reuse).
 
 Upstream reference: deepseek-ai/DeepSeek-V4.1-Flash-1017 inference/model.py
@@ -136,16 +138,14 @@ def _rx_scores(
     HR: tl.constexpr,
     BN: tl.constexpr,
     CB: tl.constexpr,
-    FILL: tl.constexpr,
 ):
     """Reindex scores of token t at its candidate slots j: position cand[t, (j // CB) * CAND_STEP]
     * CB + j % CB. Per key block: local_mu_packed._pk_index_scores' arithmetic
     verbatim (unscaled E2M1 FP16 keys, one dot per 32-group, FP32 power-of-two
     scaling, FP16 round, ReLU, x weight, FP16 round, head sum, FP16 store).
     TensorFold: head h's query row is q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128 (its weight likewise
-    in w), so the all-gathered per-rank head groups are read in place; FILL stores -inf at every slot the
-    scores do not cover (dead slots and dead rows) instead of leaving it unset. One program per BN slots; a
-    tile without a covered slot skips the dots (2026-12-05; the covered slots' arithmetic is unchanged)."""
+    in w). One program per BN slots; a tile without a covered slot skips the dots (2026-12-05; the covered slots'
+    arithmetic is unchanged)."""
     t, part = tl.program_id(0), tl.program_id(1)
     r = tl.load(token_req + t).to(tl.int64)
     position = tl.load(positions + t).to(tl.int64)
@@ -193,15 +193,7 @@ def _rx_scores(
         score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
         total = tl.sum(tl.where(head, score, 0.0), 0)
         # FP16 out: the overlay's FP16 store; FP32 out (TP8): the unrounded head sum (see mu_packed).
-        if FILL:
-            tl.store(out + t.to(tl.int64) * N_OUT + j,
-                     tl.where(inside, total, float("-inf")).to(out.dtype.element_ty), j < N_OUT)
-        else:
-            tl.store(out + t.to(tl.int64) * N_OUT + j, total.to(out.dtype.element_ty), inside)
-    if FILL:
-        for _ in range(1 - covered):
-            tl.store(out + t.to(tl.int64) * N_OUT + j,
-                     tl.full((BN,), float("-inf"), tl.float32).to(out.dtype.element_ty), j < N_OUT)
+        tl.store(out + t.to(tl.int64) * N_OUT + j, total.to(out.dtype.element_ty), inside)
 
 
 def query_heads(q, weights):
@@ -222,9 +214,10 @@ def query_heads(q, weights):
 
 def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, token_req, cand, *, layout, layer, block, out,
                      fill=False):
-    """Rank-local reindex scores [T, cand.shape[1] * block] FP16, or FP32 unrounded head sums (dead slots unset;
-    -inf with ``fill``). ``q`` / ``weights``: see ``query_heads``. ``cand`` may be a column-strided view (e.g. a
-    rank's interleaved share ``candidates[:, rank::world]``)."""
+    """Rank-local reindex scores [T, cand.shape[1] * block] FP16, or FP32 unrounded head sums, dead slots unset. With
+    ``fill`` (all 32 heads, FP16): dead slots and rows -inf, on the tensor cores (``cuda/sm70/ds41_index_scores.cu``,
+    the same scores). ``q`` / ``weights``: see ``query_heads``. ``cand`` may be a column-strided view (e.g. a rank's
+    interleaved share ``candidates[:, rank::world]``)."""
     pk._check(cache, block_table, layout.page_bytes)
     ratio, _rows, _c, i_offset = layout.regions[layer]
     tokens = q.shape[0]
@@ -240,8 +233,15 @@ def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, to
         or cand.dtype != torch.int32
         or cand.stride(1) < 1
         or heads > 64
+        or (fill and (heads != 32 or out.dtype != torch.float16))
     ):
         raise ValueError(f"{LOG}: reindex score shapes")
+    if fill:
+        from tensorfold.cuda.sm70 import ds41_index_scores
+
+        ds41_index_scores.candidates(q, weights, cache, block_table, positions, valid_tokens, token_req, cand,
+                                     out[:tokens], ratio=ratio, block_size=layout.block_size, offset=i_offset, block=block)
+        return out
     bn = 64
     if tokens:
         _rx_scores[(tokens, triton.cdiv(width, bn))](
@@ -271,7 +271,6 @@ def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, to
             HR=per,
             BN=bn,
             CB=block,
-            FILL=fill,
             num_warps=8,  # as 87's indexer (sm_70: 128 registers)
         )
     return out

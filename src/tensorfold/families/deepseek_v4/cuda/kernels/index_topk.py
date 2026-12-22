@@ -79,12 +79,14 @@ def _pack(u, idx, PACK: tl.constexpr):
 
 @jit
 def _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, rank, RATIO: tl.constexpr,
-                BLOCK: tl.constexpr, CB: tl.constexpr, LOCAL: tl.constexpr, WORLD: tl.constexpr):
+                BLOCK: tl.constexpr, CB: tl.constexpr, LOCAL: tl.constexpr, WORLD: tl.constexpr,
+                PINNED: tl.constexpr):
     """The number of leading scores of the row that are ranked. Plain rows: min((position + 1) // RATIO, width) in int32 (0 for invalid rows); with LOCAL (a key-block size), ``rank``'s
     share of them in its shard row (``_local_count``; ``width`` is then the whole row's). Compact candidate slots
     (candidate_topk): the live prefix of the row's slots is (count - 1) * CB + tail for count = #(cand >= 0), the
     visible length clamped to [0, limit] and tail the rows of its newest block (1..CB; CB when the length is 0), as
-    candidate_lengths computes it; the slots are ranked over min(prefix, width) for valid rows."""
+    candidate_lengths computes it; the slots are ranked over min(prefix, width) for valid rows. Without PINNED the
+    ascending candidates need not hold the newest visible block: tail is then CB for a row that does not."""
     if CB:
         crow = cand + row.to(tl.int64) * cand_stride
         pos = tl.load(positions + row).to(tl.int64)
@@ -92,9 +94,19 @@ def _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, 
         length = tl.where(live, tl.minimum(tl.maximum((pos + 1) // RATIO, 0), limit), 0)
         tail = tl.where(length > 0, (length - 1) % CB + 1, CB)
         count = 0
-        for start in range(0, n_cand, BLOCK):
-            idx = start + tl.arange(0, BLOCK)
-            count += tl.sum((tl.load(crow + idx, idx < n_cand, -1) >= 0).to(tl.int32), 0)
+        if PINNED:
+            for start in range(0, n_cand, BLOCK):
+                idx = start + tl.arange(0, BLOCK)
+                count += tl.sum((tl.load(crow + idx, idx < n_cand, -1) >= 0).to(tl.int32), 0)
+        else:
+            newest = tl.where(length > 0, (length - 1) // CB, -2).to(tl.int32)
+            held = 0
+            for start in range(0, n_cand, BLOCK):
+                idx = start + tl.arange(0, BLOCK)
+                blk = tl.load(crow + idx, idx < n_cand, -1)
+                count += tl.sum((blk >= 0).to(tl.int32), 0)
+                held += tl.sum((blk == newest).to(tl.int32), 0)
+            tail = tl.where(held > 0, tail, CB)
         prefix = tl.where(count > 0, (count - 1).to(tl.int64) * CB + tail, 0)
         n = tl.where(live, tl.minimum(prefix, width), 0).to(tl.int32)
     else:
@@ -141,9 +153,10 @@ def _index_topk(
     RANKS: tl.constexpr,
     GROUP: tl.constexpr,
     CB: tl.constexpr,
+    PINNED: tl.constexpr,
 ):
     row = tl.program_id(0)
-    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, 0, RATIO, BLOCK, CB, 0, 1)
+    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, 0, RATIO, BLOCK, CB, 0, 1, PINNED)
     dst = out + row * out_stride
     if n <= K:
         _store_short(dst, scores, cand, cand_stride, row, n, K, CB, 0)
@@ -232,25 +245,27 @@ def index_topk(out, scores, positions, valid, ratio, k=512, *, group=None):
         RANKS=ranks,
         GROUP=group,
         CB=0,
+        PINNED=True,
         num_warps=8,
     )
     return out
 
 
-def candidate_topk(out, scores, positions, valid, ratio, limit, candidates, block, *, group=None):
+def candidate_topk(out, scores, positions, valid, ratio, limit, candidates, block, *, group=None, pinned=True):
     """Top-k positions (ascending, -1 padded) of the decoder candidate pool's compact slots: slot j of row r is
     position candidates[r, j // block] * block + j % block (``scores``: [rows, C * block] compact slot scores, or
     their rank-major shards, see ``score_rows``). Up to ROWS_MAX rows ``index_topk_rows``, else one _index_topk
     launch, computes mu_reindex's former glue exactly: lengths = where(valid, clamp((positions + 1) // ratio, 0, limit), 0); the ranked prefix
     candidate_lengths(candidates, lengths, block) (valid rows; capped at the compact width); slots mapped to
-    positions as compact_to_positions does."""
+    positions as compact_to_positions does. ``pinned=False``: ascending visible candidates that, unlike the pool, may
+    lack a row's newest visible block; every slot of such a row is ranked."""
     rows, width, stride, rank_stride, ranks, group = score_rows(scores, group)
     if (candidates.dtype != torch.int32 or candidates.stride(1) != 1 or candidates.shape[0] < rows
             or width != candidates.shape[1] * block or out.dtype != torch.int32 or out.stride(1) != 1):
         raise ValueError("candidate top-k needs int32 candidates covering the compact slots and int32 output")
     if rows <= ROWS_MAX:
         return index_topk_rows(out, scores, positions, valid, ratio, out.shape[1], group=group,
-                               candidates=candidates, block=block, limit=limit)
+                               candidates=candidates, block=block, limit=limit, pinned=pinned)
     _index_topk[(rows,)](
         scores,
         out,
@@ -270,6 +285,7 @@ def candidate_topk(out, scores, positions, valid, ratio, limit, candidates, bloc
         RANKS=ranks,
         GROUP=group,
         CB=block,
+        PINNED=pinned,
         num_warps=8,
     )
     return out
@@ -333,10 +349,11 @@ def _rows_hist(
     LOCAL: tl.constexpr,
     WORLD: tl.constexpr,
     PACK: tl.constexpr,
+    PINNED: tl.constexpr,
 ):
     row, seg = tl.program_id(0), tl.program_id(1)
     n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, rank, RATIO, BLOCK, CB, LOCAL,
-                    WORLD)
+                    WORLD, PINNED)
     segment = _segment(n, BLOCK)
     first = seg * segment
     if n <= K:
@@ -443,10 +460,11 @@ def _rows_write(
     LOCAL: tl.constexpr,
     WORLD: tl.constexpr,
     PACK: tl.constexpr,
+    PINNED: tl.constexpr,
 ):
     row, seg = tl.program_id(0), tl.program_id(1)
     n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, rank, RATIO, BLOCK, CB, LOCAL,
-                    WORLD)
+                    WORLD, PINNED)
     segment = _segment(n, BLOCK)
     first = seg * segment
     if (n > K) & (first < n):
@@ -508,7 +526,7 @@ def rows_programs(rows, width, device):
 
 
 def index_topk_rows(out, scores, positions, valid, ratio, k=512, *, group=None, candidates=None, block=0, limit=0,
-                    local=None):
+                    pinned=True, local=None):
     """index_topk (or, with ``candidates``, candidate_topk's compact-slot ranking) with every row split over
     segment programs: the same output (see the section comment). ``scores``: see ``score_rows``.
 
@@ -533,7 +551,7 @@ def index_topk_rows(out, scores, positions, valid, ratio, k=512, *, group=None, 
     cand = (candidates, candidates.stride(0), candidates.shape[1]) if cb else (None, 0, 0)
     rank, world, local_group, width = (0, 1, 0, width) if local is None else local
     common = {"RATIO": ratio, "K": k, "BLOCK": 1024, "RANKS": ranks, "GROUP": group, "CB": cb, "LOCAL": local_group,
-              "WORLD": world, "PACK": pack, "num_warps": 8}
+              "WORLD": world, "PACK": pack, "PINNED": pinned, "num_warps": 8}
     head = (scores, out, positions, valid, width, stride, out.stride(0), rank_stride, *cand, limit)
     for step in (1, 2):
         _rows_hist[(rows, segments)](*head, row_hist, seg_hist, prefix, meta, arrive, segments, rank, PASS=step,
@@ -581,7 +599,7 @@ def _merge_candidates(cand, out, positions, valid, cells, width, rank_stride, ro
     minus the same rank's earlier cells, plus the candidates before it in its rank's list. ``cells`` [rows,
     >= ceil(width / GROUP)] is zeroed by the program itself (only this program uses its row)."""
     row = tl.program_id(0)
-    n = _row_extent(positions, valid, width, None, 0, 0, 0, row, 0, RATIO, 1024, 0, 0, 1)
+    n = _row_extent(positions, valid, width, None, 0, 0, 0, row, 0, RATIO, 1024, 0, 0, 1, True)
     dst = out + row * out_stride
     if n <= K:
         _store_short(dst, None, None, 0, row, n, K, 0, 0)

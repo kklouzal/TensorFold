@@ -1,5 +1,6 @@
 """Triton-interpreter (CPU) harness fixes shared by every DeepSeek-V4.1 test entry point (conftest and the MU
-check scripts). They correct gaps of the Triton 3.2 interpreter only; compiled kernels never see them.
+check scripts). They correct gaps of the Triton 3.2 interpreter, and stand in for a native kernel; compiled runs never
+see them.
 """
 
 import os
@@ -64,3 +65,10 @@ def install():
 
     interpreter.InterpreterBuilder.get_all_ones_value = get_all_ones_value
     interpreter._tf_v41_index_fix = True
+
+    # The index scores' SM70 extensions have no CPU form: the Triton kernels they replaced, or torch, stand in.
+    import ds41_index_scan_torch
+    import ds41_index_scores_triton
+
+    ds41_index_scan_torch.install()
+    ds41_index_scores_triton.install()

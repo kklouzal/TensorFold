@@ -57,13 +57,11 @@ def test_policy_values_pack_the_words_and_flag_a_nucleus_cut():
         ds.policy_values(words[:-1], rows)
 
 
-def test_startup_warm_draws_with_and_without_a_nucleus_cut_on_every_sampler(monkeypatch):
+def test_startup_warm_draws_with_and_without_a_nucleus_cut_on_every_sampler():
     """The first top_p < 1 request compiles nothing at serving time: startup runs the sharded sampler (every rank,
     the same collectives) and rank 0's full-row sampler with and without a nucleus cut, each policy aligned and
     unaligned (the calls only: the kernels need CUDA)."""
     from types import SimpleNamespace
-
-    import torch
 
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
 
@@ -75,10 +73,9 @@ def test_startup_warm_draws_with_and_without_a_nucleus_cut_on_every_sampler(monk
             calls.append((name, policy.nucleus, policy.rows.data_ptr() % 16 == 0, policy.rows.tolist()))
         return SimpleNamespace(shard=shard, sample=sample)
 
-    engine = SimpleNamespace(_draft_verify=SimpleNamespace(shapes=[]), target=SimpleNamespace(device="cpu"),
+    engine = SimpleNamespace(target=SimpleNamespace(device="cpu"),
                              sampler=sampler("shard", 1024), full_sampler=sampler("full", 2048))
-    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
-    DS41Engine._warm_draft_eager(engine)
+    DS41Engine._warm_draws(engine)
     cut = ds.policy_values(ds.row_words(Sampling(0, temperature=1.0, top_k=0, top_p=0.5)), 1)
     assert ds.nucleus_cut(ds.row_words(Sampling(0, temperature=1.0, top_k=0, top_p=0.5)))
     want = [(name, nucleus, aligned, [cut] if nucleus else [[0] * 5])
@@ -86,5 +83,5 @@ def test_startup_warm_draws_with_and_without_a_nucleus_cut_on_every_sampler(monk
     assert calls == want
     calls.clear()
     engine.full_sampler = None                                  # ranks other than 0
-    DS41Engine._warm_draft_eager(engine)
+    DS41Engine._warm_draws(engine)
     assert [call[0] for call in calls] == ["shard"] * 4

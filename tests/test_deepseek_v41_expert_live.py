@@ -54,7 +54,7 @@ def test_unchanged_local_slots_keep_the_arithmetic_route(etp):
             assert inverse.count(-1) == 384 - plan.group_slots
 
 
-def test_apply_rebuilds_with_cohort_wide_canonical_group_membership(monkeypatch):
+def test_apply_rebuilds_the_combine_captures_with_cohort_wide_canonical_group_membership(monkeypatch):
     import torch
 
     _, move, _, _ = setup_transfer(4)
@@ -68,10 +68,13 @@ def test_apply_rebuilds_with_cohort_wide_canonical_group_membership(monkeypatch)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _device: stream)
 
     for rank in range(8):
-        layers = [SimpleNamespace(expert_to_local=None, expert_groups_changed=False) for _ in move.current]
+        def route_map(row, owner=rank // 4):
+            return local_expert_layout(row, owner=owner, group_slots=move.group_slots, canonical_map=True)[1]
+
+        layers = [SimpleNamespace(expert_to_local=torch.tensor(route_map(row), dtype=torch.int32),
+                                  expert_groups_changed=False) for row in move.current]
         graph_actions = []
-        engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs=object(),
-                                 _draft_verify=SimpleNamespace(release_graphs=lambda: graph_actions.append("release")),
+        engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs=object(), _experimental_w576_fp32=True,
                                  w=SimpleNamespace(group=rank // 4, layers=layers),
                                  comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
         live = LiveExpertPlacement(engine, epoch=0, placement=move.current, operation=33)
@@ -79,7 +82,7 @@ def test_apply_rebuilds_with_cohort_wide_canonical_group_membership(monkeypatch)
 
         def capture():
             assert engine.graphs is None
-            assert graph_actions[-2:] == ["release", "move"]
+            assert graph_actions[-1] == "move"
             graph_actions.append("capture")
             observed.append([layer.expert_groups_changed for layer in layers])
             engine.graphs = object()
@@ -87,12 +90,17 @@ def test_apply_rebuilds_with_cohort_wide_canonical_group_membership(monkeypatch)
         engine.recapture_expert_graphs = capture
         for epoch, proposed in enumerate((mixed, restored), 1):
             plan = plan_expert_transfers(live.placement, proposed, etp=4)
-            pending = SimpleNamespace(plan=plan, movement=SimpleNamespace(enqueue=lambda: graph_actions.append("move")),
+
+            def move_experts(engine=engine, actions=graph_actions):
+                assert engine.graphs is None                # the previous captures are released before the move
+                actions.append("move")
+
+            pending = SimpleNamespace(plan=plan, movement=SimpleNamespace(enqueue=move_experts),
                                       transaction=SimpleNamespace(target_epoch=epoch,
                                                                   target_digest=placement_digest(proposed, etp=4)))
             live._apply_prepared(pending)
             assert live.epoch == epoch and live.placement == proposed
-            assert (layers[1].expert_to_local is not None) == (rank < 4)
+            assert [layer.expert_to_local.tolist() for layer in layers] == [route_map(row) for row in proposed]
         assert observed == [[True, *([False] * 39)], [False] * 40]
 
 

@@ -551,7 +551,8 @@ def _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows):
             tokens = sampled[i]
         count = 1
         while (count < rows and tokens[count - 1] == drafts[i][count - 1]
-               and not (stops[i] and tokens[count - 1] in eos) and count < room):
+               and not any(stops[i] >> e & 1 and tokens[count - 1] == end for e, end in enumerate(eos))
+               and count < room):
             count += 1
         failed = any(errors[:count]) or room <= 0
         counts.append(0 if failed else count)
@@ -565,7 +566,7 @@ def _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows):
 
 def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
     """``SpecShape.accept`` (the fused kernel on CUDA or under the Triton interpreter, torch ops on the CPU) against
-    the plain host rule: rank ties, NaN/+inf maxima and flags, end tokens of stopping lanes, rooms, keyed lanes."""
+    the plain host rule: rank ties, NaN/+inf maxima and flags, each lane's own end tokens, rooms, keyed lanes."""
     import random
 
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
@@ -581,8 +582,8 @@ def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
                          float(rng.random() < 0.03)] for _ in range(bucket * rows + 1)] for _ in range(8)]
             for _ in range(rng.choice((0, 0, 1, 2))):
                 compact[rng.randrange(8)][rng.randrange(n * rows)][0] = rng.choice(special)
-            eos = rng.sample(range(12), rng.choice((0, 1, 2)))
-            stops = [rng.choice((0, 1, 3)) for _ in range(n)]
+            eos = rng.sample(range(12), rng.choice((0, 1, 2, 3)))
+            stops = [rng.randrange(1 << len(eos)) for _ in range(n)]
             rooms = [rng.choice((0, 1, 2, 3, 5, 9)) for _ in range(n)]
             keyed = sorted(rng.sample(range(n), rng.randint(0, n)))
             sampled = {i: [rng.randrange(12) for _ in range(rows)] for i in keyed}
@@ -708,7 +709,7 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
     assert ranks[1][1]._pending_positions is None and echoes == []
     # Another operation first: the leader settles the run-ahead vector on every device under its rooms.
     owner.locate({0: 3 + len(want[0]), 2: 5})
-    owner.settle_rooms = (1, rooms, stops)
+    owner.settle_rooms = (1, rooms, stops, (2,))
     leader.settle_draft()
     assert _HEAD.unpack_from(frames[2])[:4] == (OP_DRAFT_COMMIT_DEVICE, 1, 2, 1) and echoes == [frames[2]]
     for _, rank_owner, events in ranks:
@@ -873,11 +874,8 @@ def test_exact_live_widths_share_one_pending_transaction():
         out = owner.verify_batch(sequence, entries[:count])
         assert out.drafts.shape == (count, 3)
         assert events[-1] == ("begin", engine.context, list(range(0, 4 * count + 1, 4)))
-        with pytest.raises(RuntimeError, match="pending verification"):
-            owner.release_graphs()
         owner.commit_batch(sequence, tuple((entry.slot, 0) for entry in entries[:count]))
     assert owner.next_sequence == 4 and owner.pending is None
-    owner.release_graphs()
 
 
 def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
@@ -1391,7 +1389,7 @@ def test_experimental_draft_bypass_width_environment(monkeypatch, value, width):
         with pytest.raises(ValueError, match="must be an integer from 1 to 32"):
             draft_schedule(None)
     else:
-        assert draft_schedule(None) == ((5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3), (width, 2))
+        assert draft_schedule(None) == ((5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3), (width, min(width, 6)))
 
 
 def test_experimental_draft_fill_bypass_width_environment(monkeypatch):
@@ -2046,6 +2044,105 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
     assert lane.out == [5, *range(111, 122)] and lane.fed == 21 and lane.done
     assert located == [{0: 13}, {0: 16}, {0: 19}] and decoder.vector is None
     assert decoder.accepted_by_active[1] == [0, 0, 4, 0]
+
+
+def _idle_grammar_lanes(fail_at=None):
+    """A decoder over two lanes whose drafts are all the target's tokens (q + 100 after position q), and the frames it
+    sends: a free lane, and one whose idle grammar's trigger is 115 and whose ``advance`` fails at ``fail_at``."""
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.engine.grammar import Window
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        FixedDraftDecoder, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
+    )
+
+    class Grammar:
+        triggers, active, seen = (115,), False, ()
+
+        def idle(self):
+            return not self.active
+
+        def advance(self, tokens):
+            if fail_at in tokens:
+                raise ValueError("the reply's grammar failed")
+            self.seen = (*self.seen, *tokens)
+            self.active |= 115 in tokens
+
+        def window(self, tokens, parents):
+            assert self.active          # an idle lane's reachable rows never read the grammar
+            return Window(tokens, parents)
+
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.eos = (99,)
+    decoder.verify_rounds_by_active = [0] * 3
+    decoder.accepted_by_active = [[], [0] * 4, [0] * 4]
+    decoder._broken = decoder.inflight = decoder.split = decoder.finishing = None
+    decoder.filling = []
+    free = Stream([1] * 10, 40, out=[5])
+    ruled = Stream([1] * 10, 40, constraint=Grammar(), out=[5])
+    for slot, lane in enumerate((free, ruled)):
+        lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = slot, True, None, False
+    decoder.streams = {0: free, 1: ruled}
+    sent, at = [], [10, 10]
+
+    def block(accepted=None, full=None):
+        rows = [[101 + p + j for j in range(4)] for p in at]
+        packet = torch.tensor([[[1., float(t), 0.] for row in rows for t in row]])
+        return VerifyOutput(clean(packet), torch.tensor([row[:3] for row in rows]), None, full_logits=full,
+                            accepted=accepted)
+
+    def announce(op, seq, count, c=0, d=0, *, ids):
+        sent.append((op, seq, c, tuple(ids)))
+        owner.pending, owner.next_sequence = (seq, (0, 1)), seq + 1
+        if op == OP_DRAFT_VERIFY_BATCH:
+            if owner.decided is not None:                  # the counts the frame carries lead to its entries
+                assert [at[slot] + n for slot, n in owner.decided[1]] == [ids[1], ids[4]]
+            owner.decided = None
+            at[:] = ids[1], ids[4]
+            return block(full=torch.zeros(4, 8) if c else None)
+        assert op == OP_DRAFT_VERIFY_AHEAD
+        ends, counts = ids[4:], []
+        for i in range(2):
+            row, stop = [101 + at[i] + j for j in range(4)], ids[2 * i + 1]
+            hit = [j for j, t in enumerate(row) if any(stop >> e & 1 and t == end for e, end in enumerate(ends))]
+            counts.append(hit[0] + 1 if hit else 4)
+        at[:] = [p + n for p, n in zip(at, counts)]
+        return block((torch.tensor(counts), None))
+
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=2, depth_for=lambda _count: 3,
+                            pending=None, decided=None, settle_rooms=None, locate=lambda positions: None,
+                            ahead_end=lambda: max(at) + 8)
+    decoder.e = SimpleNamespace(_draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
+                                target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
+                                announce=announce)
+    return decoder, owner, free, ruled, sent
+
+
+def test_run_ahead_continues_under_an_idle_grammar_and_its_trigger_waits_one_round():
+    """Two lanes, one with an idle grammar: the device ends that lane's block at the trigger token, its row in the
+    successor already in flight commits nothing, and the next verify asks for its full rows at the trigger."""
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH
+
+    decoder, _, free, ruled, sent = _idle_grammar_lanes()
+    # Round 1: blocks at 10, then at 14 ahead. Round 2: the ruled lane's block ends at 115 with its successor (15) in
+    # flight. Round 3: that lane waits while the free one moves on to 22; the next verify starts from 22 and 15.
+    for _ in range(3):
+        assert decoder.round() == []
+    ahead = [frame for frame in sent if frame[0] == OP_DRAFT_VERIFY_AHEAD]
+    # Bit 0: the model's end token; bit 1: the grammar's trigger, for the ruled lane only.
+    assert [frame[3][1::2][:2] for frame in ahead] == [(1, 3)] * len(ahead) and ahead[0][3][4:] == (99, 115)
+    assert [frame[0] for frame in sent] == [OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_AHEAD,
+                                            OP_DRAFT_VERIFY_BATCH]
+    assert sent[3][2] == 0b10 and sent[3][3][:6] == (0, 22, 122, 1, 15, 115)
+    assert free.out == [5, *range(111, 127)] and ruled.out == [5, *range(111, 120)]     # no token lost or repeated
+    assert ruled.constraint.seen == tuple(ruled.out[1:])
+
+
+def test_a_grammar_that_fails_on_its_chosen_tokens_ends_only_its_own_run_ahead_lane():
+    decoder, owner, free, ruled, _ = _idle_grammar_lanes(fail_at=113)
+    assert decoder.round() == [ruled]
+    assert "grammar failed" in str(ruled.error) and ruled.out == [5]        # nothing of the failed choice is published
+    # The free lane keeps its tokens; in the successor already in flight the failed lane commits nothing.
+    assert free.out == [5, *range(111, 115)] and owner.settle_rooms[1] == (free.count - len(free.out), 0)
 
 
 def test_idle_strict_grammar_lane_uses_unmasked_choices_until_the_grammar_starts():

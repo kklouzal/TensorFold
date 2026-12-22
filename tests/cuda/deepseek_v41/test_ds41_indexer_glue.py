@@ -3,7 +3,7 @@ verbatim as the oracle (CUDA, or CPU under TRITON_INTERPRET=1):
 
 - top-k reading the all-gathered rank-major shards in place vs the position-order copy;
 - index_topk.candidate_topk vs mu_reindex's lengths + candidate_lengths + top-k + compact_to_positions;
-- _rx_scores' -inf fill and strided head reads vs the -inf-filled shard over permuted query / weight copies;
+- candidate_scores' -inf fill and strided head reads vs the -inf-filled shard over permuted query / weight copies;
 - index_shard.select_decode (8 ranks simulated) vs the former cat / permute / copy pipeline, end to end;
 - the in-place query / weight gather operand vs torch.cat;
 - quant_rope.apply_rope(shift=) vs the clamped shifted positions tensor.
@@ -236,7 +236,7 @@ class Gather:
 
 
 def written_shards(pos, valid, req, ratio, width):
-    """[WORLD, T, width / WORLD]: the shard slots _shard_scores scores (positions before each live row's end; a
+    """[WORLD, T, width / WORLD]: the shard slots shard_scores scores (positions before each live row's end; a
     valid row without a request ranks -inf instead, which the comparisons replace with the former values as they
     do the unscored slots)."""
     end = torch.where(valid & (req >= 0), (pos + 1) // ratio, 0)
