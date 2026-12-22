@@ -1157,6 +1157,69 @@ strict tools now decodes as fast as one without while its grammar is idle. Token
 own acceptance, which differs by a few percent between runs. Eight strict-tool calls returned valid arguments in
 every arm.
 
+## Drafting beside a long prompt (2026-12-22)
+
+Until this change a request being filled over several scheduler turns switched every other request to ordinary
+one-token rounds (fill bypass width 2). Window FIN1 compared three arms in the order A C E E C A on eight V100s at
+200 W (TP8/ETP4, RotorQuant Q4, 1214 checkpoint and drafter, sampled at temperature 1, public corpus): production
+`95d34ef3` (A), and one image of `ca089f03` with fill bypass width 2 (E) and 13 (C). The new image has the faster
+[prompt index scans](#prompt-index-scans-at-long-context) and [index scores](#index-scores-on-the-tensor-cores-2026-12-21),
+the corrected prompt-group planner, first tokens and masked rows drawn on the device, and drafting beside fills as
+the only difference between C and E. Means of two visits.
+
+Prompts with nothing decoding, and decoding with nothing filling (the new image, both widths):
+
+| Context | Cold prompt, tokens/s | Its first token | 20K append, tokens/s | Decode, 1 stream | 4 streams | 8 streams |
+|---|---:|---:|---:|---:|---:|---:|
+| 8K | 5,320 -> 5,349 | 1.5 -> 1.5 s | 5,145 -> 5,304 (+3%) | +0% | -5% | +8% |
+| 64K | 5,103 -> 5,239 (+3%) | 12.0 -> 11.7 s | 4,669 -> 5,130 (+10%) | +3% | +1% | +2% |
+| 256K | 4,302 -> 5,057 (+18%) | 68.4 -> 58.4 s | 3,322 -> 4,693 (+41%) | +7% | +19% | +23% |
+| 700K | 3,284 -> 4,702 (+43%) | 224.4 -> 157.5 s | 2,232 -> 4,185 (+87%) | +19% | +44% | +41% |
+
+Decode tokens/s also carry the replies' own acceptance; the 8K cells' rounds are the same length in both images.
+
+Beside a 20K-token append that fills while the other streams decode:
+
+| Context, live streams | Decode, tokens/s: A / E / C | Prompt, tokens/s: A / E / C | Tokens the live streams get in equal time, A = 1: E / C |
+|---|---:|---:|---:|
+| 8K, 1 | 11.2 / 14.7 / 26.7 | 4,606 / 4,752 / 4,475 | 1.58 / **1.89** |
+| 8K, 4 | 42.6 / 42.7 / 88.3 | 4,535 / 4,704 / 4,126 | 1.16 / 1.15 |
+| 8K, 8 | 72.2 / 73.4 / 158 | 4,400 / 4,587 / 3,560 | **1.16** / 1.03 |
+| 64K, 1 | 11.4 / 11.7 / 26.0 | 4,266 / 4,699 / 4,395 | 2.27 / **2.67** |
+| 64K, 4 | 40.5 / 43.3 / 91.9 | 4,123 / 4,549 / 3,983 | 1.68 / **1.83** |
+| 64K, 8 | 73.6 / 74.9 / 156 | 3,952 / 4,387 / 3,384 | **1.30** / 1.25 |
+| 256K, 1 | 14.8 / 13.2 / 25.1 | 2,842 / 4,322 / 4,055 | 3.96 / **4.12** |
+| 256K, 4 | 49.9 / 43.9 / 94.4 | 2,727 / 4,190 / 3,634 | 3.32 / **3.39** |
+| 256K, 8 | 93.9 / 77.4 / 173 | 2,532 / 4,019 / 3,067 | 2.36 / 2.38 |
+| 700K, 1 | 12.8 / - / 34.8 | 1,925 / - / 3,517 | - / 6.29 |
+| 700K, 4 | 44.9 / - / 95.1 | 1,804 / - / 3,202 | - / 4.93 |
+
+The last column counts the live streams' tokens from the prompt's arrival until the slowest arm has filled it: a
+shorter fill returns them to full speed sooner. Drafting wins it up to four live streams and loses it at eight at 8K
+and 64K. With twelve live streams and one fill every arm runs ordinary rounds. Closed-loop sessions of four turns with
+mixed appends agree (total turn time, and the mean time to first token):
+
+| Context, sessions | E over A: turns, first token | C over A: turns, first token |
+|---|---:|---:|
+| 8K, 2 | 0.965, 1.02 | 0.962, 0.97 |
+| 8K, 4 | 0.957, 0.99 | 0.971, 0.99 |
+| 8K, 8 | **0.952**, 1.01 | 0.975, 1.64 |
+| 8K, 12 | **0.924**, 1.01 | 0.938, 2.01 |
+| 100K, 2 | 0.933, 0.85 | 0.943, 0.91 |
+| 100K, 4 | 0.880, 0.83 | **0.833**, 0.83 |
+| 100K, 8 | **0.877**, 0.64 | 0.923, 1.00 |
+| 100K, 12 | **0.893**, 0.91 | 0.909, 2.07 |
+
+**Adopted: fill bypass width 6.** Rounds beside a long fill draft with up to five admitted requests (the fill
+included) and run ordinarily from six. Each side of that width is the measured arm with the same rule; five to seven
+admitted requests were not measured themselves, and neither was fill width 2 at 700K. In the 12-cell 8K matrix E
+against A: aggregate decode 1.001 (0.985-1.018), prefill 1.012 (1.007-1.016), no cell regressed; C lost 5.0% of
+prefill there (13-15% at twelve requests). Under the adopted rule the 99th percentile of the live streams' token
+gaps beside a fill stayed at or below 193 ms in all 24 cells up to 256K (production: up to 270 ms, above 200 ms in
+10 cells) and at or below 215 ms with one and four streams at 700K (production: up to 308 ms); eight streams at 700K
+were measured only with fill width 13 (293 ms; production 308). Greedy replies at 700K were identical in all four
+runs of A and C.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -1522,8 +1585,9 @@ the number of streams in the vector (the built-in table `5,4,4,3,3,3,3,3,2,2,3,3
 for one stream, 4 for two or three, 3 for four to eight, 2 for nine or ten, and 3 for eleven
 or twelve, so a vector verifies at most 48 rows. The head's forward always computes five rows; the schedule
 spends them when few streams share a vector. `--mtp-drafts` accepts only the deepest
-value, 5. From nine admitted requests (bypass width 9), and from two while a prompt
-fills long (fill bypass width 2), rounds run ordinarily; below that, foreground streams
+value, 5. From thirteen admitted requests (bypass width 13), and from six while a prompt
+fills long (fill bypass width 6, see [Drafting beside a long
+prompt](#drafting-beside-a-long-prompt-2026-12-22)), rounds run ordinarily; below that, foreground streams
 take the vector first, then streams whose draft window is current. Each vector width
 is captured at the context and at the 32,768-position index class below it
 (24 graphs at a 1M context). The full-window plan funds them before it sizes
@@ -1540,7 +1604,7 @@ width unless the experiment variables below set them). Excess streams decode ord
 D0 control, omit `--dspark-fixed-depth`, `--drafter`, and `--mtp-drafts` and
 use `--no-drafts`. The fixed-depth settings are experimental.
 
-The bypass width (built in: 9; the private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` override, 1–32)
+The bypass width (built in: 13; the private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` override, 1–32)
 switches to ordinary scheduling at `N` admitted requests, counting
 prompt fills and decoding requests whose clients are still present. At the
 threshold it uses the ordinary prefill/decode scheduler, including graph
@@ -1549,7 +1613,7 @@ depth policy. The drafter and its memory remain resident. Test runs can check
 `dspark.bypass_width`, `dspark.bypass_rounds` and
 `dspark.verify_rounds_by_active` in `/v1/stats`. See the [verified W8 profile](#verified-16-lane-w8-profile)
 for the measured width-eight configuration.
-The fill bypass width (built in: 2; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N`, 1–32) sets the
+The fill bypass width (built in: 6; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N`, 1–32) sets the
 threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
 or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
 tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as

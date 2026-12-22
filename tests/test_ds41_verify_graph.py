@@ -1389,7 +1389,7 @@ def test_experimental_draft_bypass_width_environment(monkeypatch, value, width):
         with pytest.raises(ValueError, match="must be an integer from 1 to 32"):
             draft_schedule(None)
     else:
-        assert draft_schedule(None) == ((5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3), (width, width))
+        assert draft_schedule(None) == ((5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3), (width, min(width, 6)))
 
 
 def test_experimental_draft_fill_bypass_width_environment(monkeypatch):

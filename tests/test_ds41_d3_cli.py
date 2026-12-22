@@ -90,7 +90,7 @@ def test_dspark_admits_lower_target_etp(config, etp):
 BUILT_IN_DEPTHS = (5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3)
 PRODUCTION_DRAFT_ENV = {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "13",
                         "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS": "5,4,4,3,3,3,3,3,2,2,3,3",
-                        "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH": "13"}
+                        "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH": "6"}
 
 
 def startup_options(config, monkeypatch, tmp_path, env, *flags):
@@ -130,7 +130,7 @@ def test_dspark_drafting_defaults_are_the_production_experiment_settings(config,
     built_in = startup_options(config, monkeypatch, tmp_path, {}, *flags)
     production = startup_options(config, monkeypatch, tmp_path, PRODUCTION_DRAFT_ENV, *flags)
     assert built_in == production
-    assert built_in["draft_depths"] == BUILT_IN_DEPTHS and built_in["draft_bypass_width"] == (13, 13)
+    assert built_in["draft_depths"] == BUILT_IN_DEPTHS and built_in["draft_bypass_width"] == (13, 6)
 
 
 def test_dspark_drafting_experiment_variables_override_each_default(config, monkeypatch, tmp_path):
@@ -151,7 +151,7 @@ def test_fixed_depth_calibration_keeps_its_former_bucket_without_a_bypass(config
     options = startup_options(config, monkeypatch, tmp_path, {}, *flags)
     assert options["draft_depths"] == (5, 4, 3, 2, 1) and options["draft_bypass_width"] is None
     options = startup_options(config, monkeypatch, tmp_path, PRODUCTION_DRAFT_ENV, *flags)
-    assert options["draft_depths"] == BUILT_IN_DEPTHS and options["draft_bypass_width"] == (13, 13)
+    assert options["draft_depths"] == BUILT_IN_DEPTHS and options["draft_bypass_width"] == (13, 6)
     options = startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "6"},
                               *flags)
     assert options["draft_bypass_width"] == (6, 6)

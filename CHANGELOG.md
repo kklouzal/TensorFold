@@ -34,7 +34,18 @@ GitHub has the full notes and the measurements behind them.
 - **Prompt groups beside decoding: one slow layer no longer splits the rest.** A layer whose own time exceeds the
   decode-gap target now runs as its own group; before, it pushed the planner toward a decode round after every layer
   (DeepSeek-V4.1 past about 250K tokens of context: about 75 groups per chunk instead of 10 to 16), so a long prompt
-  beside live streams ran far slower than the 160 ms gap intends. CPU-tested; serving measurements pending.
+  beside live streams ran far slower than the 160 ms gap intends. Its share of the serving gains below was not measured
+  on its own.
+- **DeepSeek-V4.1: long prompts fill faster, and up to four streams keep drafting beside them.** On eight V100s,
+  against the previous production build: a cold 256K prompt fills 18% faster and a 700K one 43% (first token after 158
+  instead of 224 s), a 20K append 41% and 87%. While a prompt fills over several turns, rounds now draft with up to
+  five admitted requests (fill bypass width 6, before 2): one to four streams decode 1.7-2.4 times as fast beside a
+  20K append to 8K-256K of context. Closed-loop sessions finish their turns 4-12% sooner without that change; with it,
+  four sessions at 100K finish 17% sooner. The 12-cell 8K matrix is level in decode and 1.2% faster in prefill.
+  [Drafting beside a long prompt](docs/recipes/deepseek-v41-v100.md#drafting-beside-a-long-prompt-2026-12-22)
+- **DeepSeek-V4.1: more tokens are drawn on the device.** With top-k off, a reply's first token after its prompt and
+  the rows a grammar masks are now drawn by the keyed device sampler from the gathered logits, instead of a host draw
+  over the full vocabulary. The draws are the same function of seed and position.
 - **DeepSeek-V4.1: decode index scores on the tensor cores.** The scores every decode row takes against its visible
   index keys run on Volta's tensor cores with identical bits (median 8x faster in the single-GPU bench, no cell
   slower). On eight V100s decode rounds are 7-14% shorter at 256K context, 17% at 704K and 1-4% at 8K-64K.
