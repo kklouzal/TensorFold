@@ -14,7 +14,11 @@ class CopySource:
     ``index`` hashes and sorts the prompt's runs once (numpy, outside the GIL: another thread may do it while the
     prompt fills); until it returned, ``drafts`` finds nothing. ``extend`` follows the reply a token at a time. Hashes
     only locate candidates: ``drafts`` compares the tokens themselves. Memory: 4 bytes per possible token, and 16 per
-    prompt token plus a dictionary entry per reply token."""
+    prompt token plus a dictionary entry per reply token.
+
+    Built for long prompts (one CPU core, 2026-12-21): ``drafts`` takes 2-6 us from 8K to 1M tokens. A scan of the whole
+    context (``gemma4.sm70.lookup.CopyLookup``) takes 0.05-0.23 ms a round at 200K tokens and 0.3-1.6 ms at 1M; an index
+    built inside the first proposal (``qwen3_5.cuda.decode.CopyIndex``) stalls that round for 38 ms and 245 ms."""
 
     def __init__(self, prompt, room: int, match: int):
         if match < 1 or room < 0:

@@ -2489,6 +2489,66 @@ def test_a_copied_vector_settles_in_the_next_verify_and_carries_its_predecessors
         FixedVerifyOwner(*widths, copies=(widths[0],))
 
 
+def test_a_copy_ahead_frame_runs_alike_on_every_rank_and_carries_its_predecessors_commit():
+    import array
+
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        _HEAD, DS41Engine, OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_COPY,
+    )
+
+    frames, ranks = [], []
+
+    def send(frame):
+        frames.append(frame)
+        payload = array.array("i")
+        payload.frombytes(frame[_HEAD.size:])
+        ranks[1][0]._run(*_HEAD.unpack_from(frame), list(payload))
+
+    for rank in range(2):
+        engine, head, spec, events = owners(torch.device("cpu"))
+        copy = SpecShape(engine, head, spec, 1, 9, engine.context, given=True)
+        owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context), copies=(copy,))
+        peer = DS41Engine.__new__(DS41Engine)
+        peer.rank, peer.world, peer.part, peer._draft_verify = rank, 2, None, owner
+        peer.pipes = SimpleNamespace(send=send, broken=False)
+        ranks.append((peer, owner, engine.target, events))
+    leader, owner = ranks[0][:2]
+    given = tuple(range(20, 29))
+    leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 1, ids=(0, 3, 11))
+    owner.decide(0, ((0, 2),))
+    leader.announce(OP_DRAFT_VERIFY_COPY, 1, 1, ids=(0, 5, 13, *given))
+    assert frames[1] == (_HEAD.pack(OP_DRAFT_VERIFY_COPY, 1, 1, 0, 0)
+                         + array.array("i", (0, 5, 13, *given, 0, 2)).tobytes())
+    owner.decide(1, ((0, 10),))
+    leader.announce(OP_DRAFT_VERIFY_BATCH, 2, 1, ids=(0, 15, 17))
+    for _, rank_owner, target, events in ranks:
+        assert [e[1:] for e in events if e[0] == "commit" and e[1][0] == 0] == [([0], [2]), ([0, 5, 5], [10, -1, -1])]
+        assert rank_owner.pending == (2, (0,)) and target.last.positions[:4].tolist() == [15, 16, 17, 18]
+    for count, full, ids in ((1, 0, (0, 15, 17, *given[1:])), (1, 1, (0, 15, 17, *given)), (2, 0, (0, 15, 17, *given))):
+        with pytest.raises(ValueError, match="copy-ahead verify|control frame"):
+            leader._check_draft_vector(OP_DRAFT_VERIFY_COPY, 3, count, full, 0, (*ids, 0, 1))
+    assert len(frames) == 3
+
+
+def test_an_image_prompts_copies_are_its_own_tokens_not_its_cache_ids():
+    """The reply repeats the text before an image: the drafts run into the image's span, whose rows the prompt holds as
+    ids past the vocabulary (``vision.prefix_ids``)."""
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+
+    text, image = list(range(20, 30)), [5] * 4
+    lane = Stream([*text, *range(200_000, 200_004), 7], 32, vision=SimpleNamespace(token_ids=(*text, *image, 7)),
+                  out=list(text))
+    lane.slot, lane.forced, lane.head, lane.pos = 0, None, None, 0
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.copy_accepted = [0] * 9
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, copy_depth=8), context=16384,
+                                target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})))
+    decoder._admitted(lane)
+    lane.copies.index()                                 # its thread may still be running
+    assert decoder._copied(lane) == [*image, 7, *text[:3]]
+
+
 def test_a_stream_that_repeats_its_prompt_drafts_the_copy_and_returns_to_dspark():
     """The reply is the prompt's 40-token passage, one token changed, then new text: DSpark runs ahead until the reply
     repeats COPY_MATCH tokens, copies then take ``copy_depth`` drafts, and the changed token ends them."""
@@ -2541,7 +2601,7 @@ def test_a_stream_that_repeats_its_prompt_drafts_the_copy_and_returns_to_dspark(
     decoder.e = SimpleNamespace(_draft_verify=owner, context=16384, part=None, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0, 1]})), announce=announce)
     decoder._admitted(lane)
-    lane.copies_of.index()                              # its thread may still be running
+    lane.copies.index()                              # its thread may still be running
     decoder.streams = {0: lane}
     done = []
     while not done:
