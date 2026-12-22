@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import array
 import os
+import re
 import struct
 import time
 import zlib
@@ -99,13 +100,15 @@ DRAFT_GRAPH_HEADROOM_BYTES = 264 << 20
 
 
 def draft_graph_bytes(shapes, context, copies=0):
-    """The verify-capture allowance for ``shapes`` ((width, depth, rows), ...), and a one-stream copy-ahead shape of
-    ``copies`` drafts (0: none), each captured at every verify index class of ``context``."""
+    """The verify-capture allowance for ``shapes`` ((width, depth, rows, row menu or None), ...), and a one-stream
+    copy-ahead shape of ``copies`` drafts (0: none), each captured at every verify index class of ``context``. Every
+    smaller count of a menu adds a forward to each of its width's captures."""
     from .graphs import VERIFY_INDEX_CLASSES, index_classes
 
-    shapes = (*shapes, (1, copies, copies + 1)) if copies else shapes
-    rows = max(count for _, _, count in shapes)
-    narrower = len(shapes) * (len(index_classes(context, VERIFY_INDEX_CLASSES)) - 1)
+    shapes = (*shapes, (1, copies, copies + 1, None)) if copies else shapes
+    rows = max(count for _, _, count, _ in shapes)
+    classes = len(index_classes(context, VERIFY_INDEX_CLASSES))
+    narrower = len(shapes) * (classes - 1) + classes * sum(len(menu[0]) for *_, menu in shapes if menu)
     return (len(shapes) * DRAFT_GRAPH_WIDTH_BYTES + narrower * DRAFT_GRAPH_CLASS_BYTES + rows * DRAFT_GRAPH_ROW_BYTES
             + DRAFT_GRAPH_HEADROOM_BYTES)
 
@@ -193,22 +196,31 @@ def _experiment_draft_depths():
 def _experiment_draft_rows():
     """TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS="r1,r2,...": the verify rows of a vector of 1, 2, ... streams (1 to 16
     values; one row more than the streams up to 6 a stream), or None when unset. Every stream then has five drafts,
-    and the likeliest ones share the rows (``dspark_graph.shared_rows``) in place of a depth per width."""
+    and the likeliest ones share the rows (``dspark_graph.shared_rows``) in place of a depth per width. A value may be
+    a menu "r/s/t@p": 2 to 8 ascending row counts, one of which the device runs each round, at a price of p tokens a
+    row (``dspark_graph.chosen_size``). Returns (most rows, None or (the smaller counts, price)) per width."""
     value = os.environ.get(DRAFT_ROWS_ENV)
     if value is None:
         return None
-    parts = value.split(",")
-    if not 1 <= len(parts) <= 16 or any(not (part.isascii() and part.isdecimal() and width < int(part) <= 6 * width)
-                                        for width, part in enumerate(parts, 1)):
-        raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to 16 row counts, comma-separated: for a vector of w streams, "
-                         "from w + 1 to 6 w")
-    return tuple(map(int, parts))
+    table = []
+    for width, part in enumerate(value.split(","), 1):
+        match = re.fullmatch(r"([0-9]{1,3}(?:/[0-9]{1,3}){0,7})(?:@(0?\.[0-9]{1,4}))?", part, re.ASCII)
+        rows = [int(count) for count in match[1].split("/")] if match else []
+        price = float(match[2] or 0) if match else 0.0
+        if (not match or (len(rows) > 1) != (price > 0) or match[2] and not price or width > 16 or rows[0] <= width
+                or rows[-1] > 6 * width or any(a >= b for a, b in zip(rows, rows[1:]))):
+            raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to 16 row counts, comma-separated: for a vector of w "
+                             "streams, from w + 1 to 6 w, or an ascending menu of them and a row's price in tokens, "
+                             "such as 3/4/6@0.24")
+        table.append((rows[-1], (tuple(rows[:-1]), price) if price else None))
+    return tuple(table)
 
 
 def verify_shapes(depths):
-    """(streams, most drafts per stream, verify rows) of each vector width of the ``draft_schedule`` depths."""
-    rows = _experiment_draft_rows() or [width * (depth + 1) for width, depth in enumerate(depths, 1)]
-    return tuple((width, depth, count) for (width, depth), count in zip(enumerate(depths, 1), rows, strict=True))
+    """(streams, most drafts per stream, verify rows, row menu or None) of each vector width of the ``draft_schedule``
+    depths."""
+    rows = _experiment_draft_rows() or [(width * (depth + 1), None) for width, depth in enumerate(depths, 1)]
+    return tuple((width, depth, *row) for (width, depth), row in zip(enumerate(depths, 1), rows, strict=True))
 
 
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -732,9 +744,9 @@ class DS41Engine:
 
             draft_shapes = verify_shapes(draft_depths)
             if dspark_fixed_depth is not None:
-                rows = max(count for _, _, count in draft_shapes)
+                rows = max(count for _, _, count, _ in draft_shapes)
                 width_limit = min(len(draft_shapes), rows // (dspark_fixed_depth + 1))
-                draft_shapes = tuple((width, dspark_fixed_depth, width * (dspark_fixed_depth + 1))
+                draft_shapes = tuple((width, dspark_fixed_depth, width * (dspark_fixed_depth + 1), None)
                                      for width in range(1, width_limit + 1))
             draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context, copies),
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
@@ -1673,8 +1685,8 @@ class DS41Engine:
         if self.rank == 0:
             shapes = self._draft_verify.shapes
             print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
-                f"{'copy' if shape.given else 'width'} {shape.bucket} depth {shape.depth} rows {shape.tokens} "
-                f"index {shape.index_context} {taken >> 20} MiB"
+                f"{'copy' if shape.given else 'width'} {shape.bucket} depth {shape.depth} "
+                f"rows {'/'.join(map(str, shape.sizes))} index {shape.index_context} {taken >> 20} MiB"
                 for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
                 + f"; captures and warm-up {(captured_from - free) >> 20} MiB; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check

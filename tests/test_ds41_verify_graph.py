@@ -1,5 +1,6 @@
 """DSpark graph-owner boundaries, with independent target and head witnesses."""
 
+import math
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
@@ -329,6 +330,56 @@ def test_captured_shape_replays_changed_live_slots_and_commits_once():
         assert events == [] and shape._staged[3:5].tolist() == [[2, -1, -1, -1], [2, 5, 5, 5]]
         assert first.compact.data_ptr() == second.compact.data_ptr()
         assert first.local_logits.data_ptr() == second.local_logits.data_ptr()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph required")
+def test_a_captured_menu_runs_the_row_count_its_confidences_choose():
+    """Each replay of one graph runs the forward the eager CPU frame chooses, over any order of sizes, with captures of
+    other shapes in the same pool before and after it; every body has the target's second stream to itself."""
+    import random
+
+    menu, entries = ((4, 7), 0.3), [VerifyEntry(0, 65, 11), VerifyEntry(2, 14, 31), VerifyEntry(3, 9, 50)]
+    rng, seen = random.Random(3), set()
+    with torch.inference_mode():
+        shapes, scores = [], torch.zeros(3, 3)
+        for device in (torch.device("cpu"), torch.device("cuda", torch.cuda.current_device())):
+            engine, head, spec, _ = owners(device)
+            confidences = scores.to(device, copy=True)
+            plain, end = head.draft, engine.target.end
+            head.draft = lambda *args, confidence=False, plain=plain, confidences=confidences, **options: (
+                (plain(*args, **options), confidences) if confidence else plain(*args, **options))
+            if device.type == "cuda":
+                side = torch.cuda.Stream()
+
+                def forked(step, rows, end=end, side=side):     # the shared expert's fork and join
+                    main = torch.cuda.current_stream()
+                    side.wait_stream(main)
+                    with torch.cuda.stream(side):
+                        doubled = step.ids * 2
+                    main.wait_stream(side)
+                    return end(step, rows) + (doubled - 2 * step.ids)[:, None]
+
+                engine.target.end = forked
+            shapes.append((SpecShape(engine, head, spec, 3, 3, engine.context, tokens=12, menu=menu), confidences))
+            if device.type == "cuda":
+                pool, stream, outer = torch.cuda.graph_pool_handle(), torch.cuda.Stream(), torch.cuda.Stream()
+                around = [SpecShape(engine, head, spec, width, 3, engine.context) for width in (4, 2)]
+                around[0].capture(pool, stream, outer)
+                shapes[-1][0].capture(pool, stream, outer)
+                around[1].capture(pool, stream, outer)
+        for trial in range(40):
+            scores = torch.tensor([[rng.gauss(rng.choice((-2, 0, 3)), 1.0) for _ in range(3)] for _ in range(3)])
+            outputs = []
+            for shape, confidences in shapes:
+                confidences.copy_(scores)
+                if shape.graph is not None and trial % 3 == 0:
+                    around[trial % 2].run(entries[:2])          # its temporaries share the pool
+                output = shape.run(entries)
+                outputs.append((shape._flags.tolist(), output.drafts.tolist(), output.local_logits.tolist(),
+                                output.compact.tolist()))
+            assert outputs[0] == outputs[1]
+            seen.add(outputs[0][0].index(True))
+        assert seen == {0, 1, 2}
 
 
 @pytest.mark.parametrize("active", (1, 2, 3))
@@ -969,15 +1020,18 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
     from tensorfold.families.deepseek_v4.cuda.engine import draft_graph_bytes
 
-    table = ((1, 5, 6), (2, 3, 8), (3, 3, 12), (4, 3, 16), (5, 2, 15))
+    table = tuple((*row, None) for row in ((1, 5, 6), (2, 3, 8), (3, 3, 12), (4, 3, 16), (5, 2, 15)))
     assert draft_graph_bytes(table, 8192) == (5 * 32 + 16 * 9 + 264) << 20       # one class: 568 MiB
     assert draft_graph_bytes(table, 32_768) == draft_graph_bytes(table, 8192)    # the 32K class is the context
     assert draft_graph_bytes(table, 1 << 20) == (5 * 32 + 5 * 24 + 16 * 9 + 264) << 20   # 32K and 1M: 688 MiB
     assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20)
-    assert draft_graph_bytes(((1, 3, 4),), 1 << 20) == (32 + 24 + 4 * 9 + 264) << 20        # one width, two classes
+    assert draft_graph_bytes(((1, 3, 4, None),), 1 << 20) == (32 + 24 + 4 * 9 + 264) << 20    # one width, two classes
     # a copy-ahead shape: one more width at both classes; its rows count only where they are the widest frame
     assert draft_graph_bytes(table, 1 << 20, 15) == draft_graph_bytes(table, 1 << 20) + ((32 + 24) << 20)
-    assert draft_graph_bytes(((1, 3, 4),), 1 << 20, 15) == (2 * (32 + 24) + 16 * 9 + 264) << 20
+    assert draft_graph_bytes(((1, 3, 4, None),), 1 << 20, 15) == (2 * (32 + 24) + 16 * 9 + 264) << 20
+    # a menu: one more forward per smaller count at each class
+    assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == (
+        draft_graph_bytes(table, 1 << 20) + (2 * 2 * 24 << 20))
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -1549,8 +1603,8 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
     DRAFT_DEPTHS = (5, 4, 3, 2, 1)
     DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
     spec, head, ran, committed = SimpleNamespace(commit=lambda *_: None), object(), [], []
-    shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, tokens=b * (d + 1), given=False, spec=spec, head=head,
-                              index_context=64, scratch=7,
+    shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, tokens=b * (d + 1), sizes=(b * (d + 1),), given=False,
+                              spec=spec, head=head, index_context=64, scratch=7,
                               target=SimpleNamespace(device=torch.device("cpu")),
                               run=lambda entries, expert_sample=0, b=b: ran.append((b, len(entries))) or "output",
                               commit_checked=lambda slots, counts: committed.append(counts[:2].tolist()))
@@ -2533,6 +2587,50 @@ def test_shared_rows_go_to_the_drafts_likeliest_to_be_kept_and_lay_out_the_frame
                 at += n
 
 
+def test_a_menu_runs_the_row_count_worth_most_at_its_price():
+    """The kernel and the torch operations against the rule itself, over dead lanes and NaN confidences; a forced count
+    overrides it."""
+    import random
+
+    device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
+    engine, head, spec, _ = owners(device)
+    rng, seen = random.Random(11), set()
+    for bucket, sizes, price in ((1, (2, 3, 4, 6), 0.24), (3, (5, 9, 14), 0.3), (2, (4, 12), 0.35), (3, (6, 18), 0.1)):
+        engine.target.hash_state.max_tokens = 32
+        shape = SpecShape(engine, head, spec, bucket, 5, engine.context, tokens=sizes[-1], menu=(sizes[:-1], price))
+        assert shape.shared and shape.sizes == sizes and [step.ids.numel() for step in shape.steps] == list(sizes)
+        for trial in range(60):
+            level = rng.choice((-2, 0, 2, 4))
+            scores = [[float("nan") if rng.random() < 0.05 else rng.gauss(level, 1.5) for _ in range(5)]
+                      for _ in range(bucket)]
+            slots = rng.sample(range(5), bucket)
+            if bucket > 1 and trial % 4 == 1:
+                slots[rng.randrange(bucket)] = shape.scratch
+            chances = []
+            for slot, row in zip(slots, scores):
+                product = float(slot != shape.scratch)
+                for score in row:
+                    product = 0.0 if score != score else product / (1 + math.exp(-score))
+                    chances.append(product)
+            chances.sort(reverse=True)
+            worth = [sum(chance - price for chance in chances[:size - bucket]) for size in sizes]
+            shape._staged.zero_()
+            shape._staged[1] = 7
+            shape._staged[2] = torch.tensor(slots)
+            drafts = torch.arange(5 * bucket, device=device).view(bucket, 5)
+            confidence = torch.tensor(scores, dtype=torch.float32, device=device)
+            for forced in (None, rng.randrange(len(sizes))):
+                pick = worth.index(max(worth)) if forced is None else forced
+                kept = shape._share(drafts, confidence, forced)
+                assert shape._flags.tolist() == [k == pick for k in range(len(sizes))]
+                assert shape.step.qsl[-1].item() == sizes[pick] == bucket + int((kept >= 0).sum())
+                seen.add((bucket, pick))
+    assert len(seen) > 8
+    for menu in (((3,), 0.0), ((3,), 1.0), ((), 0.2), ((2,), 0.2), ((9, 5), 0.2), ((12,), 0.2)):
+        with pytest.raises(ValueError, match="row menu"):
+            SpecShape(engine, head, spec, 2, 5, engine.context, tokens=12, menu=menu)
+
+
 def test_a_frame_with_shared_rows_returns_every_lane_in_the_full_layout():
     engine, head, spec, events = owners(torch.device("cpu"))
     scores = torch.tensor([[3.0, 3.0, -4.0], [-5.0, 0.0, 0.0], [4.0, 4.0, 4.0]])
@@ -2605,7 +2703,7 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     assert decoder.accepted_by_active[3] == [1, 1, 1, 0] and [lane.drafted for lane in lanes] == [2, 0, 1]
 
 
-@pytest.mark.parametrize("table", [(3, 6, 11), (2, 3, 4), (6, 12, 18)])
+@pytest.mark.parametrize("table", [(3, 6, 11), (2, 3, 4), (6, 12, 18), ((2, 3, 6), 6, (4, 9, 15, 18))])
 def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     """Three lanes decoded to their ends by the decoder, control frames, verify owner and shapes, over a target whose
     next token depends on its row's lane, position and input: right and wrong drafts, any confidences, end tokens, a
@@ -2615,6 +2713,8 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, FixedDraftDecoder
 
+    menus = [(rows[:-1], 0.3) if isinstance(rows, tuple) else None for rows in table]
+    table = [rows[-1] if menu else rows for rows, menu in zip(table, menus)]
     device, rng = torch.device("cpu"), random.Random(sum(table))
     parts, head, spec, events = owners(device)
     target, lengths, ahead = parts.target, {}, []
@@ -2646,9 +2746,9 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
 
     target.end, head.draft, spec.commit = end, draft, commit
     head.note_rows, head.covers, head.masks = _RING_HEAD.note_rows, _RING_HEAD.covers, _RING_HEAD.masks
-    owner = FixedVerifyOwner(*(SpecShape(parts, head, spec, width, 5, parts.context, tokens=rows)
-                               for width, rows in enumerate(table, 1)))
-    assert all(shape.shared == (shape.tokens < 6 * shape.bucket) for shape in owner.shapes)
+    owner = FixedVerifyOwner(*(SpecShape(parts, head, spec, width, 5, parts.context, tokens=rows, menu=menu)
+                               for width, (rows, menu) in enumerate(zip(table, menus), 1)))
+    assert all(shape.shared == (shape.tokens < 6 * shape.bucket or len(shape.sizes) > 1) for shape in owner.shapes)
     run_ahead = owner.verify_ahead
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
     engine = DS41Engine.__new__(DS41Engine)
@@ -2680,20 +2780,26 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
                 del decoder.streams[lane.slot]
         assert not want and decoder._settle() == [] and owner.pending is None     # a successor of the last end token
     assert len(ahead) > 5
+    if any(menus):
+        assert {entry[2][-1] for entry in events if entry[0] == "begin"} >= {2, 3, 4, 6, 9}
 
 
 def test_the_row_table_gives_every_stream_five_drafts_and_shares_the_listed_rows(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda import engine
 
     monkeypatch.delenv(engine.DRAFT_ROWS_ENV, raising=False)
-    assert engine.verify_shapes((5, 4, 3)) == ((1, 5, 6), (2, 4, 10), (3, 3, 12))
+    assert engine.verify_shapes((5, 4, 3)) == ((1, 5, 6, None), (2, 4, 10, None), (3, 3, 12, None))
     monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "6,9,14")
     depths, bypass = engine.draft_schedule(None)
     assert depths == (5, 5, 5) and bypass == (engine.DRAFT_BYPASS_WIDTH, engine.DRAFT_FILL_BYPASS_WIDTH)
-    assert engine.verify_shapes(depths) == ((1, 5, 6), (2, 5, 9), (3, 5, 14))
+    assert engine.verify_shapes(depths) == ((1, 5, 6, None), (2, 5, 9, None), (3, 5, 14, None))
+    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "3/4/6@0.24,9,8/14@.3")
+    assert engine.verify_shapes(engine.draft_schedule(None)[0]) == (
+        (1, 5, 6, ((3, 4), 0.24)), (2, 5, 9, None), (3, 5, 14, ((8,), 0.3)))
     with pytest.raises(ValueError, match="fixed-depth"):
         engine.draft_schedule(3)
-    for value in ("", "7", "6,2", "6,13", "6,x", "6," * 16 + "6"):
+    for value in ("", "7", "6,2", "6,13", "6,x", "6," * 16 + "6", "3/6", "6@0.2", "6/3@0.2", "1/6@0.2", "3/7@0.2",
+                  "3/3@0.2", "3/6@0", "3/6@.0", "3/6@1.2", "3//6@0.2", "6,2/9@0.2"):
         monkeypatch.setenv(engine.DRAFT_ROWS_ENV, value)
         with pytest.raises(ValueError, match="row counts"):
             engine.draft_schedule(None)

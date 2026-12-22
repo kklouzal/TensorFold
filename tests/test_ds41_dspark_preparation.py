@@ -45,28 +45,29 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
     monkeypatch.setattr(dspark_graph, "FixedVerifyOwner", build("owner"))
     prepare = dspark_serving.prepare_verifier
 
-    assert prepare(engine, weights, ((3, 5, 12),)) == "owner"
+    assert prepare(engine, weights, ((3, 5, 12, None),)) == "owner"
     assert engine._draft_verify is None
     assert created == {
         "head": [((weights,), {"slots": 7, "comm": engine.coll, "device": device,
                                "vocab_first": 16160, "target_embed": target.embed, "window_rope": target.window_rope})],
         "transaction": [((target, 8), {})],        # no copies: a slot's rollback state holds a DSpark block, no more
         # every width at each verify index class below the context, then the context
-        "shape": [((engine, "head", "transaction", 3, 5, context), {"use_prepared_embedding": True, "tokens": 12})
+        "shape": [((engine, "head", "transaction", 3, 5, context),
+                   {"use_prepared_embedding": True, "tokens": 12, "menu": None})
                   for context in (32768, 131072)],
         "owner": [((("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {"copies": ()})],
     }
     created.clear()
     engine.context = 32768
-    assert prepare(engine, weights, ((1, 5, 6), (2, 4, 10))) == "owner"
+    assert prepare(engine, weights, ((1, 5, 6, None), (2, 4, 10, None))) == "owner"
     assert created["owner"] == [((("shape", 1, 5, 32768), ("shape", 2, 4, 32768)), {"copies": ()})]
     created.clear()
-    assert prepare(engine, weights, ((1, 5, 6),), 15) == "owner"
+    assert prepare(engine, weights, ((1, 5, 6, None),), 15) == "owner"
     assert ((engine, "head", "transaction", 1, 15, 32768), {"given": True}) in created["shape"]
     assert created["transaction"] == [((target, 16), {})]
     assert created["owner"] == [((("shape", 1, 5, 32768),), {"copies": (("shape", 1, 15, 32768),)})]
     created.clear()
     weights.layout = dspark_weights.Layout(0, 8, 4)
     with pytest.raises(ValueError, match="rank's head"):
-        prepare(engine, weights, ((3, 5, 12),))
+        prepare(engine, weights, ((3, 5, 12, None),))
     assert created == {}
