@@ -24,7 +24,10 @@ pytestmark = [
                        reason="needs a V100"),
     pytest.mark.skipif(not ROOT.exists(), reason="TENSORFOLD_DS41_DSPARK_ROOT names no DSpark head"),
 ]
-STAGE_REL, PRE_REL, CONTEXT_REL = 1e-2, 2e-3, 1e-2
+# (median row, any row) of a case. A cut inside a stage (an FP8 code, an FP16 rounding) that falls the other way moves
+# single rows: on a V100 with the 1214 head up to 1.6e-2 here, and the former kernels' same row by the same amount; the
+# median row stays below 4.2e-3. The defects test_dspark_reference.py injects move every row, by 1.06e-2 or more.
+STAGE_REL, PRE_REL, CONTEXT_REL = (5e-3, 2e-2), (1e-3, 5e-3), 1e-2
 
 
 class OneRank:
@@ -94,6 +97,10 @@ def rel(a, b):
     return (a.float() - b.float()).flatten(1).norm(dim=1) / b.float().flatten(1).norm(dim=1).clamp_min(1e-12)
 
 
+def follows(error, bounds):
+    return bool(not error.numel() or (error.median() <= bounds[0] and error.max() <= bounds[1]))
+
+
 def int64(*values):
     return torch.tensor(values, dtype=torch.int64, device="cuda")
 
@@ -133,9 +140,9 @@ def test_a_stage_follows_the_oracle(heads, anchor, seed):
             third, fourth = keys.topk(4, -1).values[:, 2:].unbind(-1)
             clear = third - fourth > 2e-2       # no near tie: the same experts
             flips += int((~clear).sum())
-            assert (errors["packed"][clear] <= STAGE_REL).all(), errors
-            assert (rel(got_pre, next_pre)[clear] <= PRE_REL).all()
-            assert (rel(final, ref.collapse(out, next_pre, w.norm))[clear] <= STAGE_REL).all()
+            assert follows(errors["packed"][clear], STAGE_REL), errors
+            assert follows(rel(got_pre, next_pre)[clear], PRE_REL)
+            assert follows(rel(final, ref.collapse(out, next_pre, w.norm))[clear], STAGE_REL)
             hidden, pre = out, next_pre
         assert flips <= 5
 

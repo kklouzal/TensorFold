@@ -457,11 +457,8 @@ class Target:
                 reuse = selection is not None and selection[0] == ly.source and selection[1] is topk
                 extra.update(key_buffers=buffers, reuse_compressed=reuse)
             if turned:
-                output = sparse.attend(query.contiguous(), positions, step, step.req_slot, ring, window.contiguous(),
-                                       ly.sink, split=64, turn=(table, rotor.status, ly.index),
-                                       **{"source" if k == "layer" else k: v for k, v in extra.items()})
-            else:
-                output = self._attend(query, step, ring, window, ly.sink, **extra)
+                extra["turn"] = table, rotor.status, ly.index
+            output = self._attend(query, step, ring, window, ly.sink, **extra)
             if decode_keys and not reuse:
                 shared["decode_key_selection"] = (ly.source, topk)
         else:
@@ -605,11 +602,12 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, key_buffers=None, reuse_compressed=False):
+                topk=None, key_buffers=None, reuse_compressed=False, turn=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
-        gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
-        if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
+        gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities.
+        ``turn``: the output rotated and quantized inside the fused kernel's split launch (its ``attend``)."""
+        if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
@@ -620,7 +618,7 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window)
+                                decode_window=decode_window, split=None if turn is None else 64, turn=turn)
         from .kernels import mu_packed as pk
         centroids = (self.rotor_cache.centroids
                      if cache is not None and ring.dtype == torch.uint8 and not reuse_compressed else None)
