@@ -224,9 +224,9 @@ def draft_schedule(fixed_depth: int | None):
     """(depths, bypass): the DSpark verify depth table and the (steady, filling) admitted widths from which rounds
     run ordinarily (None: the vector's excess streams decode ordinarily instead). Resolved once at startup from the
     built-in values (``DRAFT_DEPTHS``, ``DRAFT_BYPASS_WIDTH``; ``FIXED_DEPTH_TABLE`` and no bypass under
-    ``fixed_depth``), each overridden by its experiment variable when set; a row table (``DRAFT_ROWS_ENV``) replaces
-    either depth table. The filling width (while a prompt fills long) is the steady one unless its own variable sets
-    it, which needs a steady one."""
+    ``fixed_depth``), each overridden by its experiment variable when set; a row table (``DRAFT_ROWS_ENV``, refused
+    under ``fixed_depth``) replaces the depths, built in or set. The filling width (while a prompt fills long) is the
+    steady one unless its own variable sets it, which needs a steady one."""
     depths, steady = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTH) if fixed_depth is None else (FIXED_DEPTH_TABLE, None)
     depths = _experiment_draft_depths() or depths
     if (rows := _experiment_draft_rows()) is not None:
