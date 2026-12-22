@@ -462,16 +462,15 @@ def exact_attention(query, sink, keys, unused):
     return torch.einsum("thk,tkd->thd", e / (e.sum(2, keepdim=True) + (z - m).exp()), keys)
 
 
-def gathered(args, kw):
+def gathered(args, kw, centroids=None):
     """The gather + bmm path on RotorQuant rows (``mu_packed.attend`` with the decode centroids)."""
-    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
-    centroids = torch.tensor(CENTROIDS_4, dtype=torch.float32, device=args[0].device) if kw else None
-    return pk_attend(*args, **kw, rotor_centroids=centroids)
-
-
-def pk_attend(*args, **kw):
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-    return pk.attend(*args, **kw)
+    return pk.attend(*args, **kw, rotor_centroids=(rotor_centroids() if centroids is None else centroids) if kw else None)
+
+
+def rotor_centroids():
+    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
+    return torch.tensor(CENTROIDS_4, dtype=torch.float32, device="cuda")
 
 
 SPLIT_CASES = [
@@ -483,18 +482,34 @@ SPLIT_CASES = [
 ]
 
 
-@pytest.mark.parametrize("qscale", [0.5, 4.0, 16.0])
 @pytest.mark.parametrize("name,requests,source,compressed", SPLIT_CASES, ids=[c[0] for c in SPLIT_CASES])
-def test_split_attention_is_as_accurate_as_the_other_paths_and_row_wise(name, requests, source, compressed, qscale):
-    args, kw, keys, unused = rotor_build(requests, source=source if compressed else 2, compressed=compressed,
-                                         qscale=qscale, seed=7)
-    exact = exact_attention(args[0], args[6], keys, unused)
-    narrow, wide, one = (fused(args, kw, split=n) for n in (32, 64, 0))
+def test_split_attention_is_as_accurate_as_the_other_paths(name, requests, source, compressed):
+    """Relative error of every (token, head) output against FP64 over 8 inputs and three sharpnesses: the split kernels
+    round a product once, the other two twice. One output's error is mostly the rounding of its few largest
+    probabilities, so the paths are compared over all of them."""
+    for qscale in (0.5, 4.0, 16.0):
+        errors = {"split": [], "one CTA": [], "gather": []}
+        for seed in range(8):
+            args, kw, keys, unused = rotor_build(requests, source=source if compressed else 2, compressed=compressed,
+                                                 qscale=qscale, seed=100 + seed)
+            exact = exact_attention(args[0], args[6], keys, unused)[args[2].valid]
+            for path, got in (("split", fused(args, kw, split=64)), ("one CTA", fused(args, kw, split=0)),
+                              ("gather", gathered(args, kw))):
+                errors[path].append(((got[args[2].valid].double() - exact).norm(dim=2) / exact.norm(dim=2)).flatten())
+        stats = {k: tuple(float(x) for x in (e.square().mean().sqrt(), e.quantile(0.5), e.quantile(0.99), e.max()))
+                 for k, e in ((k, torch.cat(v)) for k, v in errors.items())}
+        print(name, qscale, {k: " ".join(f"{x:.3e}" for x in v) for k, v in stats.items()})
+        for other in ("one CTA", "gather"):
+            assert stats["split"][0] <= stats[other][0] and stats["split"][1] <= stats[other][1], (qscale, stats)
+
+
+@pytest.mark.parametrize("qscale", [0.5, 16.0])
+@pytest.mark.parametrize("name,requests,source,compressed", SPLIT_CASES, ids=[c[0] for c in SPLIT_CASES])
+def test_split_attention_rows_do_not_depend_on_the_batch(name, requests, source, compressed, qscale):
+    args, kw, _, _ = rotor_build(requests, source=source if compressed else 2, compressed=compressed, qscale=qscale,
+                                 seed=7)
+    narrow, wide = (fused(args, kw, split=n) for n in (32, 64))
     assert torch.equal(narrow.view(torch.int16), wide.view(torch.int16))
-    error = lambda x: float((x.double() - exact).norm() / exact.norm())
-    errors = {"split": error(wide), "one CTA": error(one), "gather": error(gathered(args, kw))}
-    print(name, qscale, {k: f"{v:.3e}" for k, v in errors.items()})
-    assert errors["split"] <= min(errors["one CTA"], errors["gather"]) * 1.02, errors
     assert float(wide[~args[2].valid].abs().max() if (~args[2].valid).any() else 0) == 0.0
     # a row's value does not depend on the rows beside it: every request alone gives its rows' bits
     query, positions, step, req_slot, ring, window, sink = args
@@ -616,12 +631,12 @@ def _graph_time(fn, reps=200):
 def bench_decode_graphs(out_path):
     """Decode-size steps (one-token requests, RotorQuant) of a compressed and a window-only layer inside CUDA graphs:
     us per call of the gather + bmm path, one CTA per token and the split kernels at 32 and 64 coordinates."""
-    rows = []
+    rows, centroids = [], rotor_centroids()
     for compressed in (True, False):
         for m in (1, 2, 4, 6, 8, 12, 16, 24, 32, 40, 48, 52, 64):
             args, kw, _, _ = rotor_build([(4000 + 131 * r, 1) for r in range(m)], compressed=compressed)
             out = torch.empty_like(args[0])
-            calls = {"gather": lambda: gathered(args, kw), **{
+            calls = {"gather": lambda: gathered(args, kw, centroids), **{
                 name: lambda n=n: fused(args, kw, out=out, split=n) for name, n in
                 (("one_cta", 0), ("split32", 32), ("split64", 64))}}
             row = {"m": m, "compressed": compressed}

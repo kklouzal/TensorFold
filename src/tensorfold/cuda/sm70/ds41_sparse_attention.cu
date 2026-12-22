@@ -518,11 +518,13 @@ void launch(const Args& a, int tokens, cudaStream_t stream) {
 //   split_values  one CTA per 32 J output coordinates (one half group's scales): warp w takes keys [W w / 8, + W / 8).
 //                 m = max(sink, m_c) and den = sum_c exp(m_c - m) sum_c + exp(sink - m) come from the tiles.
 // A key's value is centroid * scale. Both kernels keep the scale out of the tensor-core operand: the FP16 fragments
-// hold the 16 FP16-rounded centroids (two codes per lookup, no arithmetic), split_scores multiplies each half group's
-// FP32 partial by the key's scale, and split_values folds it into the probability, p * scale * 2^14 / 2^e with 2^e the
-// half group's largest scale rounded down to a power of two, rounded once to FP16; the FP32 output takes 2^e / 2^14
-// back. So every product carries two FP16 roundings, as attend_kernel's FP16(p) * FP16(centroid * scale) does, and the
-// 2^14 keeps small probabilities out of the FP16 subnormals where FP16(p) loses them.
+// hold the 16 centroids times kSpread (two codes per lookup, no arithmetic), split_scores multiplies each half group's
+// FP32 partial by the key's scale, and split_values folds it into the probability, p * scale * 2^14 / 2^e / kSpread
+// with 2^e the half group's largest scale rounded down to a power of two, rounded once to FP16; the FP32 output takes
+// 2^e / 2^14 back. kSpread is the factor in [1, 2) at which all 16 products round to FP16 best (relative error at most
+// 0.19 * 2^-11, root mean square 0.12 * 2^-11; 0.65 and 0.40 at 1), so a product carries one FP16 rounding, that of the
+// probability, where attend_kernel's FP16(p) * FP16(centroid * scale) carries two; the 2^14 keeps small probabilities
+// out of the FP16 subnormals where FP16(p) loses them.
 // A token's result is a fixed function of its own rows (any batch, either J): sums are fixed trees over warps, tiles
 // and lanes.
 constexpr int kTile = 32, kStats = 3 * kHeads, kHalfGroups = kDim / kRotorHalf;
@@ -546,10 +548,12 @@ int64_t split_bytes(bool compressed, int tokens) {
   return tokens * (w * (kHeads * sizeof(float) + sizeof(uint64_t)) + w / kTile * kStats * sizeof(float));
 }
 
-// Entry c: the FP16 centroids of a code byte's two values (low nibble first).
+constexpr float kSpread = 1.3338508605957031f;
+
+// Entry c: the FP16 values kSpread * centroid of a code byte's two values (low nibble first).
 __device__ __forceinline__ uint32_t centroid_pair(int c) {
-  const half2 v = __floats2half2_rn(tf_rq4::selected_centroid<kRotorCodec>(c & 15),
-                                    tf_rq4::selected_centroid<kRotorCodec>(c >> 4));
+  const half2 v = __floats2half2_rn(__fmul_rn(tf_rq4::selected_centroid<kRotorCodec>(c & 15), kSpread),
+                                    __fmul_rn(tf_rq4::selected_centroid<kRotorCodec>(c >> 4), kSpread));
   return uint32_t(__half_as_ushort(__low2half(v))) | (uint32_t(__half_as_ushort(__high2half(v))) << 16);
 }
 
@@ -665,7 +669,7 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
     const float* at = part + (2 * warp + j) * kTile + lane;
     constexpr int step = kHeads * kTile;
     const float sum = __fadd_rn(__fadd_rn(at[0], at[step]), __fadd_rn(at[2 * step], at[3 * step]));
-    score[j] = used[lane] ? __fmul_rn(sum, a.scale) : -INFINITY;
+    score[j] = used[lane] ? __fmul_rn(sum, __fmul_rn(a.scale, 1.f / kSpread)) : -INFINITY;
     const float top = warp_max(score[j]);
     const float total = warp_sum(top == -INFINITY ? 0.f : exp_of(__fsub_rn(score[j], top)));
     if (lane == 0) {
@@ -722,7 +726,8 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
   for (int key = tid; key < W; key += kValueThreads) {
     const uint64_t d = rows[key];
     const uint32_t word = load_scale_word(readable(a, d) + kCodeBytes + sizeof(uint32_t) * (group / 2));
-    const float weight = d ? __fmul_rn(tf_rq4::half_group_scale(__uint_as_float(word), group & 1), down) : 0.f;
+    const float weight =
+        d ? __fmul_rn(__fmul_rn(tf_rq4::half_group_scale(__uint_as_float(word), group & 1), down), 1.f / kSpread) : 0.f;
     const float4* v = reinterpret_cast<const float4*>(s.scores + (at * W + key) * kHeads);
     const float4 v0 = __ldg(v), v1 = __ldg(v + 1);
     const float score[kHeads] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
