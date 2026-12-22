@@ -80,38 +80,27 @@ H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
                             # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
-# DSpark verify captures (sizing bound): every captured shape (a width at one index class) shares one capture pool,
-# so the graphs take a per-shape part (its own static inputs and output buffers, its graph's nodes and warm-up
-# growth) plus the pool, which the widest frame's verify rows at the widest class size (captured first; a narrower
-# class's indexer temporaries are smaller and reuse it).
-# Measured 2026-12-04 on 8x V100 (kv.memory.draft_graph_measured_bytes), one class per width: widths 1-5 at depths
-# 5,3,3,3,2 (widest frame 16 rows) took 256 MiB, widths 1-8 at 5,3,3,3,2,3,3,3 (32 rows) 504 MiB. The bound adds the
-# 264 MiB of headroom the per-width private pools left (840 MiB sized, 576 MiB used): a 680K-token cold prefill needed
-# the margin (a trim to 136 MiB per width was reverted), and the reserve check after the capture counts torch's cached
-# memory as the decode-graph check does.
-# Each width is also captured at the verify index classes below the context (graphs.VERIFY_INDEX_CLASSES); those
-# shapes reuse the pool and took 14-26 MiB each (measured 2026-12-04, kv.memory.draft_graph_measured_bytes: 15
-# shapes at the 8K, 32K and 1M classes took 388 MiB, the 5 at 1M alone 176 MiB), so each is charged 24 MiB.
-DRAFT_GRAPH_WIDTH_BYTES = 32 << 20
-DRAFT_GRAPH_CLASS_BYTES = 24 << 20
-DRAFT_GRAPH_ROW_BYTES = 9 << 20
-DRAFT_GRAPH_HEADROOM_BYTES = 264 << 20
+# DSpark verify captures (sizing bound): every captured forward (one row count of a width at one index class) keeps its
+# own static inputs, output buffers and graph nodes, and all share one capture pool, whose size the widest frame at the
+# widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at the 32K and 1M
+# classes (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
+# 838-868. The bound charges what the 24 were charged before (1,368 MiB, their 946 MiB of margin sized for a 680K-token
+# cold prefill) to the 46 of ``DRAFT_ROWS``; the prompt reserve's worst case (RESERVE below) covers the smaller margin.
+DRAFT_GRAPH_FORWARD_BYTES = 16 << 20
+DRAFT_GRAPH_BYTES = 632 << 20
 
 
 def draft_graph_bytes(shapes, context):
     """The verify-capture allowance for ``shapes`` ((width, depth, rows, row menu or None), ...), each captured at every
-    verify index class of ``context``. Every smaller count of a menu adds a forward to each of its width's captures, and
-    a width with counts for copied drafts is captured without them too (``dspark_serving.own_rows``)."""
+    verify index class of ``context`` with a forward per row count; a width with counts only copied drafts can fill is
+    captured without them too (``dspark_serving.own_rows``)."""
     from .dspark_serving import own_rows
     from .graphs import VERIFY_INDEX_CLASSES, index_classes
 
-    rows = max(count for _, _, count, _ in shapes)
-    classes = len(index_classes(context, VERIFY_INDEX_CLASSES))
-    forwards = lambda menu: 1 + len(menu[0] if menu else ())
-    narrower = classes * sum(forwards(menu) + (forwards(own[1]) if (own := own_rows(width, depth, count, menu)) else 0)
-                             for width, depth, count, menu in shapes) - len(shapes)
-    return (len(shapes) * DRAFT_GRAPH_WIDTH_BYTES + narrower * DRAFT_GRAPH_CLASS_BYTES + rows * DRAFT_GRAPH_ROW_BYTES
-            + DRAFT_GRAPH_HEADROOM_BYTES)
+    counts = lambda menu: 1 + len(menu[0] if menu else ())
+    forwards = sum(counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
+                   for width, depth, rows, menu in shapes)
+    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * forwards * len(index_classes(context, VERIFY_INDEX_CLASSES))
 
 
 def prompt_room_bytes() -> int:
@@ -141,34 +130,33 @@ def prompt_room_bytes() -> int:
 # (2026-12-08) the same worst case at 2,208 MiB left 1,408-1,428 (ETP4), 1,272 (ETP2) and 1,016 MiB (ETP1): the
 # reserve drops by the smaller gain against every earlier run, rounded down to 32 MiB (ETP4 -384, ETP2 -224 MiB;
 # ETP1, bound elsewhere, unchanged).
-# DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted): the verify depth of a vector of 1, 2, ...
-# streams (its length is the verify bucket; more ready streams decode ordinarily in the same turn), and the admitted
-# width from which rounds run ordinarily (``LoadAdaptiveDraftDecoder``).
-# The table (2026-12-08, docs/recipes/deepseek-v41-v100.md "Drafting through C12") is the per-width winner of
-# steady-state concurrent-decode sweeps of depths 1-5 against no drafting at 1-16 requests (8x V100, 200 W, ETP4),
-# with C3 at depth 4 and C5 at depth 3 (the sweep's D5 / D4 there did not hold in an A B B A repeat) and C6 at depth 3
-# (a tie with 4). A verify frame is width x (depth + 1) rows and dense_rows / the HC band step at 32 rows: widths 7-10
-# keep their frames at <= 32 rows, widths 11-12 are past 32 at any depth >= 2 and take depth 3 (<= 64-row band).
-# Drafting stops at 13 streams (C13-C16 drafted only +4-5% in long decode and lost in the 12-cell matrix). While a
-# prompt fills long it stops at 6 admitted requests (2026-12-22, "Drafting beside a long prompt"; until then at 2): a
+# DSpark drafting (--mtp-drafts 5 or omitted): the verify rows of a vector of 1, 2, ... streams in ``verify_shapes``'
+# notation (more ready streams than widths decode ordinarily in the same turn), and the admitted width from which rounds
+# run ordinarily (``LoadAdaptiveDraftDecoder``). Every stream drafts five tokens, and the drafts the checkpoint's
+# confidence head thinks likeliest to be kept share the rows. Where a menu won, the device picks its count each round.
+# The table (2026-12-22, docs/recipes/deepseek-v41-v100.md "Rows by confidence") is the per-width winner of steady-state
+# concurrent-decode sweeps at ETP4 (8x V100, 200 W): paired prompts at 1-7 streams, the best mean of greedy and sampled
+# decode at 8-13 and 16 (within 1.2% the smaller count, whose rounds are shorter); 14 and 15 take 16's. A frame costs
+# about 13.8 + .57 rows + 1.2 streams + 1.6 (8-row tiles - 1) ms, hence the multiples of 8. Only one stream has a count
+# for copied drafts alone (16); at 2-4 they compete for the same rows, which costs no capture.
+# While a prompt fills long, drafting stops at 6 admitted requests (2026-12-22, "Drafting beside a long prompt"): a
 # drafted round takes more of each decode gap from the prompt than an ordinary one. Up to four streams beside a fill
 # decode up to twice as fast for a prompt 5-12% slower, and closed-loop sessions take no longer; at eight and twelve
 # sessions the later prompts wait so long that the sessions take longer in all.
-DRAFT_DEPTHS = (5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3)
-DRAFT_BYPASS_WIDTH = 13
+DRAFT_ROWS = "6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,32,32,32,32,40,48,52,52,52"
+DRAFT_BYPASS_WIDTH = 17
 DRAFT_FILL_BYPASS_WIDTH = 6
-# --dspark-fixed-depth calibration keeps its former bucket (the table 5,4,3,2,1: up to five streams per vector and
-# 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
-FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
+# --dspark-fixed-depth calibration verifies one depth in vectors of up to five streams and 12 rows, without a bypass
+# width; the adopted values above were not measured there.
+FIXED_WIDTH, FIXED_ROWS = 5, 12
 # Copy-ahead (``copy_ahead.CopySource``): where a stream's last COPY_MATCH tokens occurred before in its prompt or
 # reply, what followed them there may follow again. In vectors of at most COPY_WIDTH streams, a stream whose five
 # drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
-COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 0, 15
+COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 15, 15
 # The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
 # collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
 # (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).
 MENU_ROWS = 32
-DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
 DRAFT_ROWS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS"
 DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
 COPY_DEPTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH"
@@ -185,55 +173,29 @@ def _experiment_count(name, low, high):
     return int(value)
 
 
-def _experiment_draft_depths():
-    """TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS="d1,d2,...": the depth of a vector of 1, 2, ... streams (1 to 16
-    depths, each 1..5), or None when unset."""
-    value = os.environ.get(DRAFT_DEPTHS_ENV)
-    if value is None:
-        return None
-    parts = value.split(",")
-    if not 1 <= len(parts) <= 16 or any(part not in ("1", "2", "3", "4", "5") for part in parts):
-        raise ValueError(f"{DRAFT_DEPTHS_ENV} must list 1 to 16 depths from 1 to 5, "
-                         "comma-separated (the depth of a vector of 1, 2, ... streams)")
-    return tuple(map(int, parts))
-
-
-def _experiment_draft_rows():
-    """TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS="r1,r2,...": the verify rows of a vector of 1, 2, ... streams (1 to 16
-    values; one row more than the streams up to 6 a stream, or in a menu up to every draft ``copy_depth`` allows and
-    ``MENU_ROWS``), or None when unset. Every stream then has five drafts, and the likeliest ones share the rows
-    (``dspark_graph.shared_rows``) in place of a depth per width. A value may be a menu "r/s/t@p": 2 to 8 ascending
-    row counts, one of which the device runs each round, at a price of p tokens a row (``dspark_graph.chosen_size``).
-    Returns (most rows, None or (the smaller counts, price)) per width."""
-    value = os.environ.get(DRAFT_ROWS_ENV)
-    if value is None:
-        return None
-    table, copies = [], copy_depth()
-    for width, part in enumerate(value.split(","), 1):
+def verify_shapes(table, copies):
+    """(streams, most drafts per stream, verify rows, row menu or None) of each vector width of a row table
+    "r1,r2,...": the verify rows of a vector of 1, 2, ... streams (1 to 16 values; one row more than the streams up to
+    6 a stream, or in a menu up to every draft of its streams and ``MENU_ROWS``). Every stream has five drafts, up to
+    ``COPY_WIDTH`` streams ``copies`` (0: five) with copied ones, and the likeliest drafts share the rows
+    (``dspark_graph.shared_rows``). A value may be a menu "r/s/t@p": 2 to 8 ascending row counts, one of which the
+    device runs each round, at a price of p tokens a row (``dspark_graph.chosen_size``); its record is (the smaller
+    counts, p)."""
+    from .dspark_weights import BLOCK as DRAFT_BLOCK
+    shapes = []
+    for width, part in enumerate(table.split(","), 1):
         match = re.fullmatch(r"([0-9]{1,3}(?:/[0-9]{1,3}){0,7})(?:@(0?\.[0-9]{1,4}))?", part, re.ASCII)
         rows = [int(count) for count in match[1].split("/")] if match else []
         price = float(match[2] or 0) if match else 0.0
-        most = (6 if not price or width > COPY_WIDTH else max(5, copies) + 1) * width     # rows the streams can fill
-        most = min(most, MENU_ROWS) if price else most
+        depth = copies if copies and width <= COPY_WIDTH else DRAFT_BLOCK
+        most = min(MENU_ROWS, (depth + 1) * width) if price else (DRAFT_BLOCK + 1) * width    # rows the streams fill
         if (not match or (len(rows) > 1) != (price > 0) or match[2] and not price or width > 16 or rows[0] <= width
                 or rows[-1] > most or any(a >= b for a, b in zip(rows, rows[1:]))):
             raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to 16 row counts, comma-separated: for a vector of w "
                              f"streams, from w + 1 to 6 w, or an ascending menu of them, at most {MENU_ROWS}, and a "
                              "row's price in tokens, such as 3/4/6@0.24")
-        table.append((rows[-1], (tuple(rows[:-1]), price) if price else None))
-    return tuple(table)
-
-
-def verify_shapes(depths):
-    """(streams, most drafts per stream, verify rows, row menu or None) of each vector width of the ``draft_schedule``
-    depths. Copied drafts (``copy_depth``) need the shared rows of a row table."""
-    rows, copies = _experiment_draft_rows(), copy_depth()
-    if rows is None:
-        if copies:
-            raise ValueError(f"{COPY_DEPTH_ENV} needs {DRAFT_ROWS_ENV}")
-        return tuple((width, depth, width * (depth + 1), None) for width, depth in enumerate(depths, 1))
-    return tuple((width, copies if copies and width <= COPY_WIDTH else depth, *row)
-                 for (width, depth), row in zip(enumerate(depths, 1), rows, strict=True))
+        shapes.append((width, depth, rows[-1], (tuple(rows[:-1]), price) if price else None))
+    return tuple(shapes)
 
 
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -249,35 +211,39 @@ TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 
 
 def draft_schedule(fixed_depth: int | None):
-    """(depths, bypass): the DSpark verify depth table and the (steady, filling) admitted widths from which rounds
-    run ordinarily (None: the vector's excess streams decode ordinarily instead). Resolved once at startup from the
-    built-in values (``DRAFT_DEPTHS``, ``DRAFT_BYPASS_WIDTH``, ``DRAFT_FILL_BYPASS_WIDTH``; ``FIXED_DEPTH_TABLE`` and
-    no bypass under ``fixed_depth``), each overridden by its experiment variable when set; a row table
-    (``DRAFT_ROWS_ENV``, refused under ``fixed_depth``) replaces the depths, listed or built in, with five drafts at
-    every listed width. The filling width (while a prompt fills long) needs a steady one, which bounds the built-in
-    value."""
-    depths, steady = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTH) if fixed_depth is None else (FIXED_DEPTH_TABLE, None)
-    depths = _experiment_draft_depths() or depths
-    if (rows := _experiment_draft_rows()) is not None:
-        if fixed_depth is not None:
+    """(shapes, bypass): the DSpark verify shapes (``verify_shapes``) of each vector width and the (steady, filling)
+    admitted widths from which rounds run ordinarily (None: the vector's excess streams decode ordinarily instead).
+    Resolved once at startup from the built-in values (``DRAFT_ROWS``, ``COPY_DEPTH``, ``DRAFT_BYPASS_WIDTH``,
+    ``DRAFT_FILL_BYPASS_WIDTH``), each overridden by its experiment variable when set. ``fixed_depth`` verifies that
+    depth at every width (``FIXED_WIDTH``, ``FIXED_ROWS``) instead of a row table and has no bypass of its own. The
+    filling width (while a prompt fills long) needs a steady one, which bounds the built-in value."""
+    if fixed_depth is None:
+        shapes = verify_shapes(os.environ.get(DRAFT_ROWS_ENV, DRAFT_ROWS), copy_depth())
+        steady = DRAFT_BYPASS_WIDTH
+    else:
+        if DRAFT_ROWS_ENV in os.environ:
             raise ValueError(f"{DRAFT_ROWS_ENV} does not apply to --dspark-fixed-depth")
-        depths = (max(DRAFT_DEPTHS),) * len(rows)
+        rows = fixed_depth + 1
+        shapes = tuple((width, fixed_depth, width * rows, None)
+                       for width in range(1, min(FIXED_WIDTH, FIXED_ROWS // rows) + 1))
+        steady = None
     steady = _experiment_count(DRAFT_BYPASS_WIDTH_ENV, 1, MAX_STREAMS) or steady
     filling = _experiment_count(DRAFT_FILL_BYPASS_WIDTH_ENV, 1, MAX_STREAMS)
     if steady is None:
         if filling is not None:
             raise ValueError(f"{DRAFT_FILL_BYPASS_WIDTH_ENV} requires {DRAFT_BYPASS_WIDTH_ENV} "
                              "with --dspark-fixed-depth")
-        return depths, None
-    return depths, (steady, filling or min(steady, DRAFT_FILL_BYPASS_WIDTH))
+        return shapes, None
+    return shapes, (steady, filling or min(steady, DRAFT_FILL_BYPASS_WIDTH))
 
 
 def copy_depth() -> int:
     """The most drafts of a stream that copies (0: off): ``COPY_DEPTH`` or its experiment variable, more than the
     drafter's five, resolved once at startup."""
+    from .dspark_weights import BLOCK as DRAFT_BLOCK
     depth = _experiment_count(COPY_DEPTH_ENV, 0, COPY_DEPTH_MAX)
-    if depth is not None and 0 < depth <= max(DRAFT_DEPTHS):
-        raise ValueError(f"{COPY_DEPTH_ENV} must be 0 or from {max(DRAFT_DEPTHS) + 1} to {COPY_DEPTH_MAX}")
+    if depth is not None and 0 < depth <= DRAFT_BLOCK:
+        raise ValueError(f"{COPY_DEPTH_ENV} must be 0 or from {DRAFT_BLOCK + 1} to {COPY_DEPTH_MAX}")
     return COPY_DEPTH if depth is None else depth
 
 
@@ -351,11 +317,11 @@ class DS41Engine:
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
         if draft_root is not None:      # (DSpark implies RotorQuant Q4 serving: --kv-full-windows)
-            draft_depths, draft_bypass_width = draft_schedule(dspark_fixed_depth)
+            draft_shapes, draft_bypass_width = draft_schedule(dspark_fixed_depth)
         elif any(name in os.environ for name in (DRAFT_BYPASS_WIDTH_ENV, DRAFT_FILL_BYPASS_WIDTH_ENV)):
             raise ValueError("experimental DeepSeek DSpark draft bypass requires RotorQuant Q4 CUDA serving with DSpark")
         else:
-            draft_depths, draft_bypass_width = (), None
+            draft_shapes, draft_bypass_width = (), None
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -378,7 +344,7 @@ class DS41Engine:
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
-                       kv_persist_max_bytes=kv_persist_max_bytes, draft_depths=draft_depths,
+                       kv_persist_max_bytes=kv_persist_max_bytes, draft_shapes=draft_shapes,
                        draft_bypass_width=draft_bypass_width, prefix_host_shared=prefix_host_shared)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
@@ -398,7 +364,7 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, draft_depths, draft_bypass_width, prefix_host_shared,
+                    kv_persist_dir, kv_persist_max_bytes, draft_shapes, draft_bypass_width, prefix_host_shared,
                     startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
@@ -482,7 +448,7 @@ class DS41Engine:
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
-                        zlib.crc32(repr(verify_shapes(draft_depths)).encode()) if draft_depths else 0]
+                        zlib.crc32(repr(draft_shapes).encode()) if draft_shapes else 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -755,14 +721,8 @@ class DS41Engine:
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW,
                                                       max(MAX_ROWS, *(depth + 1 for _, depth, *_ in draft_shapes)))
 
-            draft_shapes = verify_shapes(draft_depths)
-            if dspark_fixed_depth is not None:
-                rows = max(count for _, _, count, _ in draft_shapes)
-                width_limit = min(len(draft_shapes), rows // (dspark_fixed_depth + 1))
-                draft_shapes = tuple((width, dspark_fixed_depth, width * (dspark_fixed_depth + 1), None)
-                                     for width in range(1, width_limit + 1))
-            draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context),
-                                draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
+            draft_budget = dict(draft_state_bytes=draft_state,      # no vector is wider than the funded lanes
+                                draft_graph_bytes=lambda lanes: draft_graph_bytes(draft_shapes[:lanes], self.context))
         if full_windows_auto:
             from .prefix import full_window_plan
 
@@ -899,7 +859,7 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes)
+                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes[:slots])
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
@@ -950,7 +910,9 @@ class DS41Engine:
                 self.points, self.rerendered = message_points(token_id), rerendered_header(token_id)
                 if draft_bypass_width is not None:
                     self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
-                    print(f"[tensorfold] DeepSeek-V4.1 SM70: DSpark depths {','.join(map(str, draft_depths))}; "
+                    rows = ",".join("/".join(map(str, (*(menu[0] if menu else ()), most)))
+                                    for _, _, most, menu in draft_shapes[:slots])
+                    print(f"[tensorfold] DeepSeek-V4.1 SM70: DSpark verify rows {rows}, up to {self.depth} drafts a stream; "
                           f"ordinary rounds at admitted width {draft_bypass_width[0]} or higher "
                           f"({draft_bypass_width[1]} while a prompt fills)", flush=True)
                 else:

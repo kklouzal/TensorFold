@@ -1017,23 +1017,17 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
     assert events[0] == ("commit", [0], [1]) and [e[1] for e in events if e[0] == "begin"] == [16_384]
 
 
-def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import draft_graph_bytes
+def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, draft_graph_bytes
 
-    table = tuple((*row, None) for row in ((1, 5, 6), (2, 3, 8), (3, 3, 12), (4, 3, 16), (5, 2, 15)))
-    assert draft_graph_bytes(table, 8192) == (5 * 32 + 16 * 9 + 264) << 20       # one class: 568 MiB
-    assert draft_graph_bytes(table, 32_768) == draft_graph_bytes(table, 8192)    # the 32K class is the context
-    assert draft_graph_bytes(table, 1 << 20) == (5 * 32 + 5 * 24 + 16 * 9 + 264) << 20   # 32K and 1M: 688 MiB
-    assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20)
-    assert draft_graph_bytes(((1, 3, 4, None),), 1 << 20) == (32 + 24 + 4 * 9 + 264) << 20    # one width, two classes
-    # a menu: one more forward per smaller count at each class
-    assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == (
-        draft_graph_bytes(table, 1 << 20) + (2 * 2 * 24 << 20))
-    # a count for copied drafts: the same, and the width without it at each class
-    assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == (
-        draft_graph_bytes(table, 1 << 20) + (2 * 2 * 24 << 20))
-    assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20) == (
-        draft_graph_bytes(table, 1 << 20) + (2 * 2 * 24 << 20))
+    table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
+    forwards = lambda count: DRAFT_GRAPH_BYTES + count * DRAFT_GRAPH_FORWARD_BYTES
+    assert draft_graph_bytes(table, 8192) == draft_graph_bytes(table, 32_768) == forwards(5)     # one class: the context
+    assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20) == forwards(10)     # 32K and the context
+    assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)     # a menu's counts
+    # copied drafts that share the counts of the drafter's own add none; a count only they fill has a twin without it
+    assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)
+    assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -1437,59 +1431,76 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     assert decoder.draft_bypass_rounds == 2
 
 
-@pytest.mark.parametrize(("value", "width"), [(None, 13), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
-                                              ("", -1), ("7.0", -1)])
-def test_experimental_draft_bypass_width_environment(monkeypatch, value, width):
-    from tensorfold.families.deepseek_v4.cuda.engine import draft_schedule
-
-    key = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
-    if value is None:
-        monkeypatch.delenv(key, raising=False)
-    else:
-        monkeypatch.setenv(key, value)
-    monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", raising=False)
-    monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS", raising=False)
-    if width == -1:
-        with pytest.raises(ValueError, match="must be an integer from 1 to 32"):
-            draft_schedule(None)
-    else:
-        assert draft_schedule(None) == ((5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3), (width, min(width, 6)))
-
-
-def test_experimental_draft_fill_bypass_width_environment(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import draft_schedule
-
-    monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS", raising=False)
-    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", "3")
-    monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH", raising=False)
-    assert draft_schedule(None)[1] == (13, 3)
-    with pytest.raises(ValueError, match="requires TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
-        draft_schedule(2)
-    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH", "6")
-    assert draft_schedule(None)[1] == draft_schedule(2)[1] == (6, 3)
-    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", "0")
-    with pytest.raises(ValueError, match="FILL_BYPASS_WIDTH must be an integer from 1 to 32"):
-        draft_schedule(None)
-
-
-def test_copied_drafts_deepen_the_narrow_widths_of_a_row_table(monkeypatch):
+@pytest.fixture
+def draft_variables(monkeypatch):
+    """``engine`` with no draft experiment variable set."""
     from tensorfold.families.deepseek_v4.cuda import engine
 
-    monkeypatch.delenv(engine.COPY_DEPTH_ENV, raising=False)
-    monkeypatch.delenv(engine.DRAFT_ROWS_ENV, raising=False)
-    assert engine.copy_depth() == 0
-    monkeypatch.setenv(engine.COPY_DEPTH_ENV, "15")
-    with pytest.raises(ValueError, match="DRAFT_ROWS"):
-        engine.verify_shapes((5, 4))                        # copies take their rows from the shared ones
-    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "2/6/16@.2,12,18,24/32@.2,20/30@.2")
-    assert engine.verify_shapes(engine.draft_schedule(None)[0]) == (
+    for name in (engine.DRAFT_ROWS_ENV, engine.COPY_DEPTH_ENV, engine.DRAFT_BYPASS_WIDTH_ENV,
+                 engine.DRAFT_FILL_BYPASS_WIDTH_ENV):
+        monkeypatch.delenv(name, raising=False)
+    return engine
+
+
+@pytest.mark.parametrize(("value", "width"), [(None, 17), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
+                                              ("", -1), ("7.0", -1)])
+def test_experimental_draft_bypass_width_environment(draft_variables, monkeypatch, value, width):
+    engine = draft_variables
+    if value is not None:
+        monkeypatch.setenv(engine.DRAFT_BYPASS_WIDTH_ENV, value)
+    if width == -1:
+        with pytest.raises(ValueError, match="must be an integer from 1 to 32"):
+            engine.draft_schedule(None)
+    else:
+        assert engine.draft_schedule(None)[1] == (width, min(width, 6))
+
+
+def test_experimental_draft_fill_bypass_width_environment(draft_variables, monkeypatch):
+    engine = draft_variables
+    monkeypatch.setenv(engine.DRAFT_FILL_BYPASS_WIDTH_ENV, "3")
+    assert engine.draft_schedule(None)[1] == (17, 3)
+    with pytest.raises(ValueError, match="requires TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
+        engine.draft_schedule(2)
+    monkeypatch.setenv(engine.DRAFT_BYPASS_WIDTH_ENV, "6")
+    assert engine.draft_schedule(None)[1] == engine.draft_schedule(2)[1] == (6, 3)
+    monkeypatch.setenv(engine.DRAFT_FILL_BYPASS_WIDTH_ENV, "0")
+    with pytest.raises(ValueError, match="FILL_BYPASS_WIDTH must be an integer from 1 to 32"):
+        engine.draft_schedule(None)
+
+
+def test_the_built_in_draft_table_covers_every_lane_and_copies_at_one_to_four_streams(draft_variables):
+    from tensorfold.families.deepseek_v4.cuda.dspark_serving import own_rows
+
+    shapes, _ = draft_variables.draft_schedule(None)
+    assert [width for width, *_ in shapes] == list(range(1, 17))
+    assert [depth for _, depth, *_ in shapes] == [15] * 4 + [5] * 12
+    assert [rows for _, _, rows, _ in shapes] == [16, 12, 16, 16, 24, 24, 32, 32, 32, 32, 32, 40, 48, 52, 52, 52]
+    assert [shape[0] for shape in shapes if own_rows(*shape) is not None] == [1]     # one more capture, for one stream
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20) == 1368 << 20
+
+
+@pytest.mark.parametrize(("depth", "widths"), [(1, 5), (2, 4), (3, 3), (5, 2)])
+def test_a_fixed_depth_keeps_the_calibration_bucket(draft_variables, monkeypatch, depth, widths):
+    engine = draft_variables
+    assert engine.draft_schedule(depth) == (
+        tuple((width, depth, width * (depth + 1), None) for width in range(1, widths + 1)), None)
+    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "6,9")
+    with pytest.raises(ValueError, match="fixed-depth"):
+        engine.draft_schedule(depth)
+
+
+def test_copied_drafts_deepen_the_narrow_widths_of_a_row_table(draft_variables, monkeypatch):
+    engine = draft_variables
+    assert engine.copy_depth() == engine.COPY_DEPTH == 15
+    assert engine.verify_shapes("2/6/16@.2,12,18,24/32@.2,20/30@.2", 15) == (
         (1, 15, 16, ((2, 6), 0.2)), (2, 15, 12, None), (3, 15, 18, None), (4, 15, 32, ((24,), 0.2)),
         (5, 5, 30, ((20,), 0.2)))
     # past every draft; without a menu; a width that copies not; past the mailboxes of a conditional node's exchanges
     for rows in ("6/17@.2", "16", "6,12,18,24,20/31@.2", "6,12,18,24/33@.2"):
-        monkeypatch.setenv(engine.DRAFT_ROWS_ENV, rows)
         with pytest.raises(ValueError, match="row counts"):
-            engine.draft_schedule(None)
+            engine.verify_shapes(rows, 15)
+    monkeypatch.setenv(engine.COPY_DEPTH_ENV, "0")
+    assert engine.copy_depth() == 0
     for depth in ("5", "16"):
         monkeypatch.setenv(engine.COPY_DEPTH_ENV, depth)
         with pytest.raises(ValueError, match="COPY_DEPTH must be"):
@@ -2719,25 +2730,19 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         assert {entry[2][-1] for entry in events if entry[0] == "begin"} >= {2, 3, 4, 6, 9}
 
 
-def test_the_row_table_gives_every_stream_five_drafts_and_shares_the_listed_rows(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda import engine
-
-    monkeypatch.delenv(engine.DRAFT_ROWS_ENV, raising=False)
-    assert engine.verify_shapes((5, 4, 3)) == ((1, 5, 6, None), (2, 4, 10, None), (3, 3, 12, None))
-    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "6,9,14")
-    depths, bypass = engine.draft_schedule(None)
-    assert depths == (5, 5, 5) and bypass == (engine.DRAFT_BYPASS_WIDTH, engine.DRAFT_FILL_BYPASS_WIDTH)
-    assert engine.verify_shapes(depths) == ((1, 5, 6, None), (2, 5, 9, None), (3, 5, 14, None))
-    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "3/4/6@0.24,9,8/14@.3")
-    assert engine.verify_shapes(engine.draft_schedule(None)[0]) == (
+def test_the_row_table_gives_every_stream_five_drafts_and_shares_the_listed_rows(draft_variables, monkeypatch):
+    engine = draft_variables
+    assert engine.verify_shapes("6,9,14", 0) == ((1, 5, 6, None), (2, 5, 9, None), (3, 5, 14, None))
+    assert engine.verify_shapes("3/4/6@0.24,9,8/14@.3", 0) == (
         (1, 5, 6, ((3, 4), 0.24)), (2, 5, 9, None), (3, 5, 14, ((8,), 0.3)))
-    with pytest.raises(ValueError, match="fixed-depth"):
-        engine.draft_schedule(3)
+    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "6,9,14")
+    monkeypatch.setenv(engine.COPY_DEPTH_ENV, "0")
+    assert engine.draft_schedule(None) == (engine.verify_shapes("6,9,14", 0),
+                                           (engine.DRAFT_BYPASS_WIDTH, engine.DRAFT_FILL_BYPASS_WIDTH))
     for value in ("", "7", "6,2", "6,13", "6,x", "6," * 16 + "6", "3/6", "6@0.2", "6/3@0.2", "1/6@0.2", "3/7@0.2",
                   "3/3@0.2", "3/6@0", "3/6@.0", "3/6@1.2", "3//6@0.2", "6,2/9@0.2"):
-        monkeypatch.setenv(engine.DRAFT_ROWS_ENV, value)
         with pytest.raises(ValueError, match="row counts"):
-            engine.draft_schedule(None)
+            engine.verify_shapes(value, 0)
 
 
 @pytest.mark.parametrize("depth", [9, 15])
