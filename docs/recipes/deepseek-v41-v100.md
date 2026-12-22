@@ -1337,10 +1337,12 @@ One V100, one rank's selection of an 8,192-row chunk (1,024 rows on the rank), f
 (Layers 2, 8 and 14 have one key per two positions: at most 524,288.) For the pool layers, the former scan took 12.5 ms
 at 17,000 keys and 241.2 ms at 786,432; scoring the pool takes 6.7 to 8.9 ms.
 
-An attention unit is the smallest group a prompt chunk can pause after, and layer 20's now fits the decode gap to about
-750K tokens of context (at 1M its scan takes 172 ms, so one gap in about fifteen is then longer than 200 ms). Pausing
-inside a scan as well (four parts a scan) was built and measured at about 750K tokens: prompt rate, decoding beside the
-prompt and token gaps were the same with and without it, so it was removed.
+An attention unit is the smallest group a prompt chunk can pause after. Layer 20's scan alone is now below the 160 ms gap
+target at 786,432 keys and above it at 1M (172 ms). Pausing inside a scan as well (four parts a scan) was built and
+measured at 733K to 756K tokens, one run each: prompt rate (within 1.1%), decoding beside the prompt and token gaps were
+about the same with and without it, so it was removed. The longest token gap of each of the 8 prompts beside two
+decoding streams was 199 to 205 ms without it (200 to 206 ms with it). Beside one stream it was 164 to 192 ms, but 295
+to 324 ms for 3 of the 8 prompts (295 to 333 ms with it). Gaps beside a prompt near 1M tokens were not measured.
 
 ## Launch
 

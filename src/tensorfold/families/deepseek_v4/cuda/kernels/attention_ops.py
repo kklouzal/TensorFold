@@ -306,8 +306,8 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
     binades).
 
     A tile of up to 1,024 rows is ranked from all its scores up to ``block_rank_min`` visible keys, from its block
-    maxima above (``_rank_in_blocks``); the selections are the same. A consumer of the candidate pool (``hierarchy``) scores
-    only its rows' pool slots (``_select_pool``), which wins at every context a pool exists for."""
+    maxima above (``_rank_in_blocks``); the selections are the same. A consumer of the candidate pool (``hierarchy``)
+    scores only its rows' pool slots (``_select_pool``), which wins at every context a pool exists for."""
     tokens, heads = q.shape[0], q.shape[1]
     if q.dtype != torch.float16 or q.shape[2] != 128 or weights.shape != (tokens, heads) or keys.shape[1] != 128:
         raise ValueError("V4.1 row-split indexer requires FP16 [rows, heads, 128] queries")
@@ -362,7 +362,7 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
 
     if publish:
         if block != ds41_index_scan.BLOCK:
-            raise ValueError(f"the prompt index scan publishes blocks of {ds41_index_scan.BLOCK} positions, not {block}")
+            raise ValueError(f"the prompt index scan publishes blocks of {ds41_index_scan.BLOCK} keys, not {block}")
         mine_candidates = candidates.new_empty((len(rows), candidates.shape[1]))
     mine_q = mine_q.contiguous()
     first = 0

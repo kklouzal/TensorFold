@@ -18,7 +18,7 @@ BLOCK = 8       # keys per block of ``block_maxima``
 CUDA_FLAGS = ("-O3", "--fmad=false")
 # A program takes 4 rows through ``rounds`` x 512 keys after staging the rows' queries once: up to ROUNDS_MAX rounds,
 # fewer while that leaves an SM under PROGRAMS_MIN programs to even out the end of the launch. (On a V100, 1 to 16
-# rounds: 16 are fastest at 128 or more programs per SM of 8 rounds each, 8 at 25 and 4 at 12.)
+# rounds: 16 are fastest at 64 or more programs per SM of 8 rounds each, 8 at 13 and 4 at 6.)
 ROUNDS_MAX, PROGRAMS_MIN = 16, 12
 
 
