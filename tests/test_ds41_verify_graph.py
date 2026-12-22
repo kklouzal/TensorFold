@@ -1442,7 +1442,7 @@ def draft_variables(monkeypatch):
     return engine
 
 
-@pytest.mark.parametrize(("value", "width"), [(None, 17), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
+@pytest.mark.parametrize(("value", "width"), [(None, 13), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
                                               ("", -1), ("7.0", -1)])
 def test_experimental_draft_bypass_width_environment(draft_variables, monkeypatch, value, width):
     engine = draft_variables
@@ -1458,7 +1458,7 @@ def test_experimental_draft_bypass_width_environment(draft_variables, monkeypatc
 def test_experimental_draft_fill_bypass_width_environment(draft_variables, monkeypatch):
     engine = draft_variables
     monkeypatch.setenv(engine.DRAFT_FILL_BYPASS_WIDTH_ENV, "3")
-    assert engine.draft_schedule(None)[1] == (17, 3)
+    assert engine.draft_schedule(None)[1] == (13, 3)
     with pytest.raises(ValueError, match="requires TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
         engine.draft_schedule(2)
     monkeypatch.setenv(engine.DRAFT_BYPASS_WIDTH_ENV, "6")
@@ -1468,15 +1468,15 @@ def test_experimental_draft_fill_bypass_width_environment(draft_variables, monke
         engine.draft_schedule(None)
 
 
-def test_the_built_in_draft_table_covers_every_lane_and_copies_at_one_to_four_streams(draft_variables):
+def test_the_built_in_draft_table_ends_below_the_bypass_width_and_copies_at_one_to_four_streams(draft_variables):
     from tensorfold.families.deepseek_v4.cuda.dspark_serving import own_rows
 
     shapes, _ = draft_variables.draft_schedule(None)
-    assert [width for width, *_ in shapes] == list(range(1, 17))
-    assert [depth for _, depth, *_ in shapes] == [15] * 4 + [5] * 12
-    assert [rows for _, _, rows, _ in shapes] == [16, 12, 16, 16, 24, 24, 32, 32, 32, 32, 32, 40, 48, 52, 52, 52]
+    assert [width for width, *_ in shapes] == list(range(1, draft_variables.DRAFT_BYPASS_WIDTH))
+    assert [depth for _, depth, *_ in shapes] == [15] * 4 + [5] * 8
+    assert [rows for _, _, rows, _ in shapes] == [16, 12, 16, 16, 24, 24, 32, 32, 32, 32, 32, 40]
     assert [shape[0] for shape in shapes if own_rows(*shape) is not None] == [1]     # one more capture, for one stream
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20) == 1368 << 20
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20) == 1240 << 20
 
 
 @pytest.mark.parametrize(("depth", "widths"), [(1, 5), (2, 4), (3, 3), (5, 2)])

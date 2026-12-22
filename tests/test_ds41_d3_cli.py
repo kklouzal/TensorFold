@@ -128,7 +128,7 @@ def test_dspark_drafting_needs_no_experiment_variable(config, monkeypatch, tmp_p
     options = startup_options(config, monkeypatch, tmp_path, {}, "--draft-method", "dspark", "--drafter",
                               str(config[1]), "--mtp-drafts", "5", "--expert-tensor-parallel-size", etp)
     assert options["draft_shapes"] == engine.verify_shapes(engine.DRAFT_ROWS, engine.COPY_DEPTH)
-    assert options["draft_bypass_width"] == (17, 6)
+    assert options["draft_bypass_width"] == (13, 6)
 
 
 def test_dspark_drafting_experiment_variables_override_each_default(config, monkeypatch, tmp_path):
@@ -146,8 +146,8 @@ def test_dspark_drafting_experiment_variables_override_each_default(config, monk
                     DRAFT_FILL_BYPASS_WIDTH="3") == (
         ((1, 5, 6, None), (2, 5, 12, None), (3, 5, 18, ((15,), 0.2))), (6, 3))
     assert resolved(DRAFT_BYPASS_WIDTH="4") == (built_in, (4, 4))
-    assert resolved(DRAFT_FILL_BYPASS_WIDTH="1") == (built_in, (17, 1))
-    assert resolved(DRAFT_ROWS="6,12") == (((1, 15, 6, None), (2, 15, 12, None)), (17, 6))
+    assert resolved(DRAFT_FILL_BYPASS_WIDTH="1") == (built_in, (13, 1))
+    assert resolved(DRAFT_ROWS="6,12") == (((1, 15, 6, None), (2, 15, 12, None)), (13, 6))
     with pytest.raises(ValueError, match="DRAFT_ROWS must list 1 to 16 row counts"):
         resolved(DRAFT_ROWS="6,13")
 
