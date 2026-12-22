@@ -109,7 +109,7 @@ __device__ __forceinline__ void route(const Args& a, int t) {
   a.local[at] = mine ? local : 0;
   a.weights[at] = mine ? __fmul_rn(score[id] / __fadd_rn(total, 1e-20f), a.scale) : 0.f;
   if (!a.counts) return;
-  const int phase = *a.sample;
+  const int64_t phase = *a.sample;
   if (phase != 1 && phase != 2) return;
   if (a.slots) {
     const int request = a.requests ? a.requests[t] : t, slot = request >= 0 ? a.slots[request] : -1;

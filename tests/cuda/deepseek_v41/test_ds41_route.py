@@ -83,7 +83,7 @@ def test_local_ids_and_counts_are_the_separate_kernels_in_a_replayed_graph(place
         placement = torch.full((E,), -1, dtype=torch.int32)
         placement[order[:96]] = torch.arange(96, dtype=torch.int32)
         placement = placement.cuda()
-    flag = torch.tensor([phase], dtype=torch.int32, device="cuda")
+    flag = torch.tensor([phase], dtype=torch.int64, device="cuda")
     slots = torch.tensor([4, 0, 5, 2], dtype=torch.int32, device="cuda")          # 5 is the scratch slot
     rows = torch.tensor([0, 0, 0, 1, 2, 3, -1, -1], dtype=torch.int32, device="cuda")
     meeting, counts = ds41_hc.gate("cuda"), {n: torch.zeros(2, 3, E, dtype=torch.int64, device="cuda") for n in "fs"}

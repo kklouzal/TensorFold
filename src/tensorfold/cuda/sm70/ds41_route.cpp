@@ -47,11 +47,11 @@ void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, 
                     counts->size(0) == 2 && counts->size(1) == kExperts && counts->stride(1) == 1 &&
                     counts->stride(0) >= kExperts,
                 "router: counts must be INT64 [2, 384] with adjacent experts");
-    TORCH_CHECK(sample->device() == device && sample->scalar_type() == at::kInt && sample->numel() == 1,
-                "router: sample must be one INT32");
+    TORCH_CHECK(sample->device() == device && sample->scalar_type() == at::kLong && sample->numel() == 1,
+                "router: sample must be one INT64");
     a.counts = counts->data_ptr<int64_t>();
     a.count_stride = counts->stride(0);
-    a.sample = sample->data_ptr<int>();
+    a.sample = sample->data_ptr<int64_t>();
   }
   if (slots) {
     TORCH_CHECK(slots->device() == device && slots->scalar_type() == at::kInt && slots->dim() == 1 &&
