@@ -16,7 +16,6 @@ from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pyt
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False, masks=lambda *args: False)
-_THREE = {"depth_for": lambda _count: 3}     # an owner of depth 3 throughout
 
 
 def clean(compact):
@@ -898,7 +897,7 @@ def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
     def engine(rank):
         owner = DS41Engine.__new__(DS41Engine)
         owner.rank, owner.world, owner.part = rank, 8, None
-        owner._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, depth=3, **_THREE, pending=None,
+        owner._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, depth=3, depth_for=lambda _count: 3, pending=None,
                                               verify_batch=verify)
         owner.pipes = SimpleNamespace(send=frames.append)
         owner.coll = SimpleNamespace(gather=gather)
@@ -1064,7 +1063,7 @@ def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_
             cancel.set()
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [12, 13, 14]]))
 
-    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=7, depth=3, bucket=3, **_THREE)
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=7, depth=3, bucket=3, depth_for=lambda _count: 3)
     decoder.e = SimpleNamespace(_draft_verify=owner, context=32, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
@@ -1186,7 +1185,7 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
             )
 
     monkeypatch.setattr(serving, "decide_constrained", decision)
-    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, **_THREE)
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, depth_for=lambda _count: 3)
     decoder.e = SimpleNamespace(_draft_verify=owner, announce=announce, settle_draft=deferred(owner, announce))
     assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0b101, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
@@ -1202,7 +1201,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3, **_THREE))
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
     decoder._broken = decoder.inflight = decoder.split = None
     decoder.streams = {}
     decoder.filling = [SimpleNamespace(sid=i, draft_seed=True, done=False, cancel=None, out=[10])
@@ -1220,7 +1219,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
         stream = decoder.filling[0]
         calls.append(("one-prompt-group", stream.sid))
         if stream is second and decoder.split is None:
-            decoder.split = (second, (0, 9, True, None, True), 6)
+            decoder.split = (second, (), 6)
             return []
         decoder.split = None
         decoder.finishing = (stream, ())
@@ -1291,8 +1290,8 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     first, second, prompt = stream(0, 10), stream(1, 30), stream(2, 50, cancel=Event())
     prompt.pos = 0
     decoder.streams, decoder.filling = {0: first}, []
-    owner = SimpleNamespace(head=_RING_HEAD, bucket=1, depth=5, depth_for=lambda n: 5,
-                            next_sequence=0, pending=None)
+    owner = SimpleNamespace(head=_RING_HEAD, bucket=1, depth=5, depth_for=lambda n: 5, next_sequence=0,
+                            pending=None)
     last = []
 
     def packet(tokens):
@@ -1487,8 +1486,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3, **_THREE),
-                                settle_draft=lambda: None)
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3), settle_draft=lambda: None)
     decoder._broken = decoder.inflight = decoder.finishing = decoder.split = None
     options = dict(draft=True, background=False, token_limit=None, head=None, pos=0, prompt=[1, 2],
                    forced=None, constraint=None, history=None, probabilities=None, sampling=None,
@@ -1533,8 +1531,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
         estimate=lambda bucket: 13 if bucket == 2 else pytest.fail("wrong ordinary bucket"),
     )
     decoder.e = SimpleNamespace(
-        _draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3, depth=3, **_THREE), context=128,
-        graphs=None,
+        _draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3, depth=3), context=128, graphs=None,
         target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1], 2: [2]})),
     )
 
@@ -2052,7 +2049,7 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [4, 4, 2]]),
                                    sampled=torch.tensor([4, 4, 9, 3]))
 
-    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=4, depth=3, bucket=3, **_THREE)
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=4, depth=3, bucket=3, depth_for=lambda _count: 3)
     decoder.e = SimpleNamespace(_draft_verify=owner, context=64, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
@@ -2107,7 +2104,7 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
         assert op == OP_DRAFT_COMMIT_BATCH
         owner.pending = None
 
-    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=1, **_THREE,
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=1, depth_for=lambda _count: 3,
                             pending=None, settle_rooms=None, locate=lambda positions: located.append(positions),
                             ahead_end=lambda: device["at"] + 2 * 4)
     located = []
@@ -2186,7 +2183,7 @@ def _idle_grammar_lanes(fail_at=None):
         at[:] = [p + n for p, n in zip(at, counts)]
         return block((torch.tensor(counts), None))
 
-    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=2, **_THREE,
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=2, depth_for=lambda _count: 3,
                             pending=None, decided=None, settle_rooms=None, locate=lambda positions: None,
                             ahead_end=lambda: max(at) + 8)
     decoder.e = SimpleNamespace(_draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
@@ -2579,7 +2576,7 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     for slot, lane in enumerate(lanes):
         lane.slot = slot
     lanes[2].constraint = Constraint()
-    owner = SimpleNamespace(head=_RING_HEAD, **_THREE, decided=None, device_settled=None, pending_positions={})
+    owner = SimpleNamespace(head=_RING_HEAD, depth_for=lambda _count: 3, decided=None, device_settled=None)
     owner.decide = lambda sequence, decisions: setattr(owner, "decided", decisions)
     decoder.e = SimpleNamespace(_draft_verify=owner, full_sampler=None)
     rows = torch.zeros(12, 3)
