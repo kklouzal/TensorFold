@@ -494,7 +494,8 @@ of milliseconds of CPU time on a large vocabulary while the server's other repli
 
 - a string that the same reply text can place in another branch of an `anyOf`/`oneOf` with other bounds, or with none.
   Branches with the same bounds at the same place are fine, and so are branches of different JSON types and objects
-  that begin with a required property of another name or another `const`/`enum` value;
+  that begin with a required property of another name or another `const`/`enum` value (a string, boolean, null or
+  integer);
 - every string of a request in which a `pattern` holds a non-ASCII character, or needs a quote, a backslash or a control
   character, and could go on past its own closing quote (`^é.*$`; `^é[a-z]*$` cannot);
 - string-or-null values in the XML markup, and the strings of Gemma 4's calls.
