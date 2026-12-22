@@ -95,6 +95,7 @@ def test_the_last_step_carries_the_blocks_confidence_logits(rows):
     parts = lambda packet: torch.stack([packet] + [torch.full_like(packet, -9.0)] * 7)
     for markov in (alone, ShardedMarkov(weight, embed, first, parts, 8)):
         block = tokens.clone()
-        got = markov.last_step(logits, block[:, rows - 2], noise, rows, block[:, rows - 1], hidden, head, anchors, block)
+        got = markov.last_step(logits, block[:, rows - 2], noise, rows, block[:, rows - 1], hidden, head, anchors,
+                               block)
         assert got.shape == (b, rows) and (got.double() - want).abs().max() < 1e-3 * want.abs().max()
         assert torch.equal(block[:, rows - 1], token) and torch.equal(block[:, :-1], tokens[:, :-1])
