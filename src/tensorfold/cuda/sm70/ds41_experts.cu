@@ -28,10 +28,6 @@ namespace {
 constexpr int kLanes = DS41_EXPERTS_THREADS, kWarps = kLanes / 32;  // of a CTA
 constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = kRows / kTileRows;  // gate / up
 constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
-#ifndef DS41_EXPERTS_WIDE
-#define DS41_EXPERTS_WIDE 4
-#endif
-constexpr int kWideRoutes = DS41_EXPERTS_WIDE;  // up to so many routes, a step's loads all go out before its arithmetic
 constexpr uint32_t kAll = 0xffffffffu;
 constexpr int kMagic = 0x4B400000;            // 1.5 * 2^23: an integer added to these bits is that float plus the integer
 constexpr float kMagicValue = 12582912.f;
@@ -52,18 +48,21 @@ struct Shared {
 
 template <int T>
 __device__ __forceinline__ void stage_table(unsigned char* shared, const uint2* book) {
+  constexpr int kEntries = kTableBytes / 8, kRounds = (kEntries + kLanes - 1) / kLanes;  // the last may be a part of one
   uint2* const to = reinterpret_cast<uint2*>(shared);
+  uint2 e[kRounds];  // all loads before the first store: one after the other they take 4 us
 #pragma unroll
-  for (int k = 0; k < 4096 / kLanes; ++k) {
-    const int i = k * kLanes + threadIdx.x;
+  for (int k = 0; k < kRounds; ++k) {
+    const int i = min(k * kLanes + int(threadIdx.x), kEntries - 1);
+    e[k] = __ldg(book + (T == kM ? i & 2047 : i / (T == kXXS ? 16 : 8)));
     if constexpr (T == kM) {  // the entry's delta (bit 11) added
-      const uint2 e = __ldg(book + (i & 2047));
       const uint32_t delta = i >> 11 ? 0xFEFEFEFFu : 0x01010101u;
-      to[i] = make_uint2((e.x + delta) ^ 0x80808080u, (e.y + delta) ^ 0x80808080u);
-    } else {
-      to[i] = __ldg(book + i / (T == kXXS ? 16 : 8));
+      e[k] = make_uint2((e[k].x + delta) ^ 0x80808080u, (e[k].y + delta) ^ 0x80808080u);
     }
   }
+#pragma unroll
+  for (int k = 0; k < kRounds; ++k)
+    if (k * kLanes + int(threadIdx.x) < kEntries) to[k * kLanes + threadIdx.x] = e[k];
 }
 
 template <int Offset>
@@ -84,8 +83,7 @@ __device__ __forceinline__ V fresh(const V* p) {
 
 // ---- 32 weights a lane
 struct Weights {
-  uint32_t w[8];     // signed bytes; signs apart: magnitude ^ sign
-  uint32_t sign[8];  // with the signs apart: bytes of 0 or -1, to subtract
+  uint32_t w[8];     // signed bytes
   float d;           // the scale: of all 32 (IQ2_XXS), else of k0 times the first 16 and k1 times the last 16
   int k0, k1;
 };
@@ -95,15 +93,6 @@ struct Raw {
   uint32_t code[3];
   uint2 scale;
 };
-
-// The IQ2 types' weights are magnitude and sign, (magnitude ^ sign) - sign by bytes: two instructions a word to subtract
-// here, or a second dot (with `sign`) in every route's sum. One route does the latter, more share the former.
-template <int T, int N>
-#ifdef DS41_EXPERTS_JOINT
-constexpr bool kSignsApart = false;
-#else
-constexpr bool kSignsApart = T != kM && N == 1;
-#endif
 
 __device__ __forceinline__ uint32_t negate_where(uint32_t magnitude, uint32_t mask) {
   return (magnitude ^ mask) + (mask & 0x01010101u);
@@ -123,7 +112,7 @@ __device__ __forceinline__ Copy table_copy() {
   return {__shfl_sync(kAll, (threadIdx.x & 7) * 8, lane), __shfl_sync(kAll, (threadIdx.x & 15) * 8, lane)};
 }
 
-template <int T, class S, int N>
+template <int T, class S>
 __device__ __forceinline__ Weights decode(const unsigned char* shared, const Copy& own, const Raw& r, int shift, int sub) {
   constexpr int kBook = S::template table<T>();
   Weights v;
@@ -165,12 +154,7 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Cop
     }
 #pragma unroll
     for (int o = 0; o < 4; ++o)
-      if constexpr (kSignsApart<T, N>) {
-        v.w[2 * o] = e[o].x ^ s[o].x, v.w[2 * o + 1] = e[o].y ^ s[o].y;
-        v.sign[2 * o] = s[o].x, v.sign[2 * o + 1] = s[o].y;
-      } else {
-        v.w[2 * o] = negate_where(e[o].x, s[o].x), v.w[2 * o + 1] = negate_where(e[o].y, s[o].y);
-      }
+      v.w[2 * o] = negate_where(e[o].x, s[o].x), v.w[2 * o + 1] = negate_where(e[o].y, s[o].y);
   }
   return v;
 }
@@ -190,10 +174,9 @@ __device__ __forceinline__ int dot16(const uint32_t* w, const uint4& x, int sum)
   return __dp4a(int(w[3]), int(x.w), sum);
 }
 
-template <int T, int N>
+template <int T>
 __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Active& x) {
   int a = dot16(v.w, x.low, T == kXXS ? kMagic : 0), b = dot16(v.w + 4, x.high, 0);
-  if constexpr (kSignsApart<T, N>) a -= dot16(v.sign, x.low, 0), b -= dot16(v.sign + 4, x.high, 0);
   float dot;
   if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(a + b), kMagicValue);
   else if constexpr (T == kM) dot = __fsub_rn(__int_as_float(a * v.k0 + (b * v.k1 + kMagic)), kMagicValue);
@@ -206,7 +189,7 @@ __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Acti
 template <int T, class S, int N>
 __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char* shared, int expert, int row,
                                              const int (&route)[kChunk], float (&out)[kChunk]) {
-  constexpr int kBytes = block_bytes(T), kStride = 20 * kBytes, kValues = 2 * kTileRows, kBatch = N > kWideRoutes ? kValues / 2 : kValues;
+  constexpr int kBytes = block_bytes(T), kStride = 20 * kBytes, kValues = 2 * kTileRows;
   const int lane = threadIdx.x & 31, sub = lane & 7, block = lane >> 3;
   const Copy own = table_copy();
   // The IQ2 codes start 2 bytes into a block: even blocks' are 2 bytes off a word (all blocks are 2 mod 8 bytes long).
@@ -241,30 +224,28 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
     Active x[N];
 #pragma unroll
     for (int j = 0; j < N; ++j) x[j].low = fresh(q[j]), x[j].high = fresh(q[j] + 16), x[j].scale = fresh(d[j]);
-    // Loads go out together, computing starts after them: 8 rows, or twice 4 where the activations need the registers.
+    // The rows' loads go out together and computing starts after them. (Sending each one's successor out while computing
+    // was slower: 3-28%.)
+    Raw raw[kValues];
 #pragma unroll
-    for (int part = 0; part < kValues; part += kBatch) {
-      Raw raw[kBatch];
-#pragma unroll
-      for (int i = 0; i < kBatch; ++i) {
-        const int m = (part + i) & 1, down = (part + i) / 2 * kStride;
-        raw[i].code[0] = __ldg(reinterpret_cast<const uint32_t*>(code[m] + down));
-        if constexpr (T == kM) {
-          raw[i].code[1] = __ldg(reinterpret_cast<const unsigned short*>(more[m] + down));
-          raw[i].scale = __ldg(reinterpret_cast<const uint2*>(scale[m] + down));
-        } else {
-          raw[i].code[1] = __ldg(reinterpret_cast<const uint32_t*>(code[m] + down + 4));
-          raw[i].code[2] = __ldg(reinterpret_cast<const uint32_t*>(more[m] + down));
-          raw[i].scale.x = __ldg(reinterpret_cast<const unsigned short*>(scale[m] + down));
-          if constexpr (T == kXS) raw[i].scale.y = __ldg(fine[m] + down);
-        }
+    for (int i = 0; i < kValues; ++i) {
+      const int m = i & 1, down = i / 2 * kStride;
+      raw[i].code[0] = __ldg(reinterpret_cast<const uint32_t*>(code[m] + down));
+      if constexpr (T == kM) {
+        raw[i].code[1] = __ldg(reinterpret_cast<const unsigned short*>(more[m] + down));
+        raw[i].scale = __ldg(reinterpret_cast<const uint2*>(scale[m] + down));
+      } else {
+        raw[i].code[1] = __ldg(reinterpret_cast<const uint32_t*>(code[m] + down + 4));
+        raw[i].code[2] = __ldg(reinterpret_cast<const uint32_t*>(more[m] + down));
+        raw[i].scale.x = __ldg(reinterpret_cast<const unsigned short*>(scale[m] + down));
+        if constexpr (T == kXS) raw[i].scale.y = __ldg(fine[m] + down);
       }
+    }
 #pragma unroll
-      for (int i = 0; i < kBatch; ++i) {
-        const Weights v = decode<T, S, N>(shared, own, raw[i], shift, sub);
+    for (int i = 0; i < kValues; ++i) {
+      const Weights v = decode<T, S>(shared, own, raw[i], shift, sub);
 #pragma unroll
-        for (int j = 0; j < N; ++j) sums[j][part + i] = add_dot<T, N>(sums[j][part + i], v, x[j]);
-      }
+      for (int j = 0; j < N; ++j) sums[j][i] = add_dot<T>(sums[j][i], v, x[j]);
     }
 #pragma unroll
     for (int m = 0; m < 2; ++m)
@@ -369,7 +350,7 @@ __device__ __forceinline__ Active load_active(const Args& a, int route, int grou
 template <int T, class S, int N>
 __device__ __forceinline__ void down_item(const Args& a, const unsigned char* shared, int expert, int row,
                                           const int (&route)[kChunk]) {
-  constexpr int kStride = down_bytes(T), kSteps = kDownTile / 2, kBatch = N > kWideRoutes ? kSteps / 2 : kSteps;
+  constexpr int kStride = down_bytes(T), kSteps = kDownTile / 2;
   const int lane = threadIdx.x & 31, side = lane >> 4, group = lane & 15, group2 = 16 + (lane & 1);
   const Copy own = table_copy();
   const int step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
@@ -386,24 +367,20 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
   for (int tile = 0; tile < kDownItem / kDownTile; ++tile) {
     const unsigned char* const rows = from + tile * kDownTile * kStride;
     float sums[N][kSteps];
+    Raw raw[kSteps];
 #pragma unroll
-    for (int part = 0; part < kSteps; part += kBatch) {
-      Raw raw[kBatch];
+    for (int i = 0; i < kSteps; ++i) raw[i] = load_down<T>(rows + 2 * i * kStride, codes, group, source >> 3);
 #pragma unroll
-      for (int i = 0; i < kBatch; ++i)
-        raw[i] = load_down<T>(rows + 2 * (part + i) * kStride, codes, group, source >> 3);
+    for (int i = 0; i < kSteps; ++i) {
+      const Weights v = decode<T, S>(shared, own, raw[i], shift, source & 7);
 #pragma unroll
-      for (int i = 0; i < kBatch; ++i) {
-        const Weights v = decode<T, S, N>(shared, own, raw[i], shift, source & 7);
-#pragma unroll
-        for (int j = 0; j < N; ++j) sums[j][part + i] = add_dot<T, N>(0.f, v, x[j]);
-      }
+      for (int j = 0; j < N; ++j) sums[j][i] = add_dot<T>(0.f, v, x[j]);
     }
     const Raw raw2 = load_down<T>(rows + 2 * step2 * kStride, codes2, group2, source2 >> 3);
     Active y[N];
 #pragma unroll
     for (int j = 0; j < N; ++j) y[j] = load_active(a, route[j], group2);
-    const Weights v = decode<T, S, N>(shared, own, raw2, shift, source2 & 7);
+    const Weights v = decode<T, S>(shared, own, raw2, shift, source2 & 7);
 #pragma unroll
     for (int j = 0; j < N; ++j) {
 #pragma unroll
@@ -415,7 +392,7 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
           sums[j][i] = __fadd_rn(keep, __shfl_xor_sync(kAll, send, bit));
         }
       }
-      const float s = add_dot<T, N>(sums[j][0], v, y[j]), total = __fadd_rn(s, __shfl_xor_sync(kAll, s, 1));
+      const float s = add_dot<T>(sums[j][0], v, y[j]), total = __fadd_rn(s, __shfl_xor_sync(kAll, s, 1));
       if ((lane & 1) == 0)
         a.out[static_cast<long long>(route[j]) * kHidden + row + tile * kDownTile + 2 * step2 + side] =
             __float2half_rn(total);

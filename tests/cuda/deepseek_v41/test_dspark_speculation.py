@@ -190,7 +190,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.__dict__.update(vars(_target(slots, layers, True)))
     target.rotor_cache = target.rotor
     target.slots = slots + 1
-    target.query_rows = {}
+    target.query_rows, target.native_hc = {}, False
     target.g = SimpleNamespace(hc=4, eps=1e-6)
     target.hc_pre0 = torch.eye(1, 4, device=DEVICE)
     target.w = SimpleNamespace(layers=tuple(range(layers)))
@@ -235,6 +235,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
             layer = SimpleNamespace(index=index, ratio=0, qa_kv=lambda x: (x, x), q_norm=None, kv_norm=window_norm,
                                     wq_b=None, wo_a=None, wo_b=None, sink=None)
             target.attention(layer, raw, batch, rope, state["shared"])
+        target.store_windows(batch, state["shared"])
 
     target.layers = layers_with_fixture_projections
     stream = torch.cuda.Stream()

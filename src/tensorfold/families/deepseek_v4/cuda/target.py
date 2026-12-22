@@ -864,6 +864,12 @@ class Target:
         """Pause points of a forward: two units per layer (attention, then experts)."""
         return 2 * len(self.w.layers)
 
+    def store_windows(self, step, shared: dict) -> None:
+        """Store the window rows that a verify frame's attention layers kept: once, after the last layer."""
+        if "verify_windows" in shared:
+            step.spec.backup_insert_rings(step, shared.pop("verify_windows"),
+                                          step.valid if self.rotor_cache is None else shared["rotor_valid"])
+
     def layers(self, st: dict, stop: int, marks: list | None = None) -> None:
         """Advance ``st`` through units [st["next"], stop): unit 2i is layer i's attention (with its Engram and
         HC transition), unit 2i+1 its experts (with the transition into layer i+1). A pause at either changes no
@@ -935,9 +941,8 @@ class Target:
                     state = None
                 else:
                     st["result"], _ = transition(hidden, y, ffn_mix, w.norm)
-            if u + 1 == self.units and "verify_windows" in shared:
-                step.spec.backup_insert_rings(step, shared.pop("verify_windows"),
-                                              step.valid if self.rotor_cache is None else shared["rotor_valid"])
+            if u + 1 == self.units:
+                self.store_windows(step, shared)
             if events is not None:
                 events.append(torch.cuda.Event(enable_timing=True))
                 events[-1].record()
