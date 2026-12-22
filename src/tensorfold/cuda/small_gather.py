@@ -93,6 +93,15 @@ def hier_bulk_mailbox_bytes(world: int, capacity: int) -> int:
     return 2 * (half * s1 + s1 + half * (s1 // 2)) + 2 * 3 * 4 * 256 * 4
 
 
+def hier128_mailbox_bytes(world: int, rows: int, dims: int) -> int:
+    """Device bytes of one rank's mailbox of 128-byte lines for FP32 partials [rows, dims]: two parities of world / 2
+    stage-1 slots, one stage-2 slot and world / 2 stage-3 slots of half the lines, then 16 bytes of state
+    (small_gather.cpp ``open_hier128``)."""
+    half = world // 2
+    slot = 8 * -(-rows * -(-(dims // half) // 60) // 4)
+    return 2 * ((half + 1) * slot + half * (slot // 2)) * 128 + 16
+
+
 def mailbox_bytes(world: int, capacity: int) -> int:
     """Device bytes one rank allocates for one communicator (two parities x world slots of 16-byte lines)."""
     return 4 * world * capacity
@@ -276,26 +285,28 @@ def store_prefix(key: str, nonce: str) -> str:
 
 
 def open_small_gather(store, key: str, rank: int, world: int, capacity: int, nonce: str, bulk: int = 0,
-                      wide: bool = False, hier_bulk: int = 0):
+                      wide: bool = False, hier_bulk: int = 0, hier128: tuple[int, int] | None = None):
     """Collective over the Store: every rank returns a connected native SmallGather, or every rank None.
 
     The owner calls ``gather(send_ptr, recv_ptr, bytes, stream)`` for 0 < bytes <=
     capacity, ``abort()`` before an aborting device fence and ``release()`` after
     its device fence. ``wide`` opens the bulk mailbox with FP32 phase-2 slots (``bulk_mailbox_bytes``).
     ``hier_bulk`` > 0 opens the hierarchical bulk mailbox (``hier_bulk_mailbox_bytes``) when the cohort
-    qualifies for the hierarchical all-reduce.
+    qualifies for the hierarchical all-reduce. ``hier128`` = (rows, dims) opens the mailbox of 128-byte lines for that
+    many FP32 partials (``hier128_mailbox_bytes``) on such a cohort.
     A rank whose local setup raises first publishes failure
     markers for every key its peers still await (they then return None without
     waiting for the Store timeout) and re-raises.
     """
     prefix = store_prefix(key, nonce)
     shape = f"{capacity}/{bulk}" + ("/wide" if bulk and wide else "") + (f"/hier{hier_bulk}" if hier_bulk else "")
+    shape += "/lines{}x{}".format(*hier128) if hier128 else ""
     store.set(prefix + f"capacity/{rank}", shape)
     if any(store.get(prefix + f"capacity/{r}").decode() != shape for r in range(world)):
         raise RuntimeError(f"the ranks were started with different {ENV}, {BULK_ENV} or hierarchical bulk capacities")
     native = None
     # Keys peers await, with failure markers.
-    pending = {"topology": "failed", "handle": b"", "bulk": b"", "hbulk": b"", "ok": "0"}
+    pending = {"topology": "failed", "handle": b"", "bulk": b"", "hbulk": b"", "h128": b"", "ok": "0"}
 
     def publish(name, value):
         store.set(prefix + f"{name}/{rank}", value)
@@ -357,6 +368,16 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
                 ok = False
         elif hier and hier_bulk:
             publish("hbulk", b"")  # peers that qualified still await this key
+        if ok and hier and hier128:
+            publish("h128", native.open_hier128(*hier128))
+            handles = [store.get(prefix + f"h128/{r}") for r in range(world)]
+            try:
+                native.connect_hier128(handles)
+            except RuntimeError as error:
+                print(f"[tensorfold] rank {rank} cannot map 128-byte-line peers: {error}", flush=True)
+                ok = False
+        elif hier and hier128:
+            publish("h128", b"")
         publish("ok", "1" if ok else "0")
         if all(store.get(prefix + f"ok/{r}") == b"1" for r in range(world)):
             result, native = native, None

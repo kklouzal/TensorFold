@@ -81,6 +81,22 @@ struct HierBulkParams {
   int rank, world;
 };
 
+// hier128_kernel's parameters (layout: small_gather.cu).
+constexpr int kLineBytes = 128, kPairColumns = 60, kUnitPairs = 4;  // a warp's unit: 4 pairs of 128-byte lines
+struct Hier128Params {
+  const void* send;                // FP32 [rows, dims] partials, or with an addend FP16 rows (as HierParams)
+  const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials
+  void* recv;                      // FP16 [rows, dims] sums, or FP32 (hier128_kernel<true>)
+  unsigned char* box[kMaxWorld];   // 128-byte-line mailbox of this rank, its half-members and its partner
+  uint64_t* state;                 // [0] last generation of this mailbox, [1] block completion ticket
+  const volatile int* abort;
+  long long slot;                  // lines of one stage-1 or stage-2 slot; a stage-3 slot has slot / 2
+  long long units;
+  int dims, part, row_pairs;       // part = dims / (world / 2), row_pairs = ceil(part / kPairColumns)
+  long long pairs;                 // rows * row_pairs
+  int rank, world;
+};
+
 // bulk_allreduce_kernel<F32>'s parameters (layout: small_gather.cu).
 struct BulkParams {
   const float* send;
@@ -102,7 +118,7 @@ struct BulkParams {
   int order[kMaxWorld];
 };
 
-enum class Kernel { kGather, kAllreduce, kHier, kHierBulk, kBulk, kBulkF32 };
+enum class Kernel { kGather, kAllreduce, kHier, kHierBulk, kHier128, kHier128F32, kBulk, kBulkF32 };
 
 // cudaOccupancyMaxActiveBlocksPerMultiprocessor of `kernel` at kThreads threads, no dynamic shared memory.
 cudaError_t occupancy(Kernel kernel, int* per_sm);
@@ -113,6 +129,8 @@ cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned ro
 cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t stream);
 // One launch of hier_bulk_kernel, a grid (blocks, 1) of kThreads threads.
 cudaError_t launch_hier_bulk(const HierBulkParams& q, unsigned blocks, cudaStream_t stream);
+// One launch of hier128_kernel<f32>, a grid (blocks, 1) of kThreads threads.
+cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cudaStream_t stream);
 // f32: bulk_allreduce_kernel<true> (FP32 sums), otherwise bulk_allreduce_kernel<false> (FP16 sums).
 cudaError_t launch_bulk(const BulkParams& q, bool f32, unsigned blocks, unsigned rows, cudaStream_t stream);
 

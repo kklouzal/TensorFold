@@ -50,6 +50,11 @@ def test_hier_bulk_mailbox_bytes_at_the_ds41_capacity_on_eight_ranks():
     assert small_gather.hier_bulk_mailbox_bytes(8, 96 * 5120 * 4) == 6881280 + 24576
 
 
+def test_hier128_mailbox_bytes_at_64_rows_on_eight_ranks():
+    # 64 rows x 22 line pairs of 60 columns: slots of 2816 lines, 2 x (4 + 1 + 4 / 2) of them, and the 16-byte state.
+    assert small_gather.hier128_mailbox_bytes(8, 64, 5120) == 2 * 7 * 2816 * 128 + 16
+
+
 def test_each_open_has_its_own_store_namespace():
     first = small_gather.store_prefix("tf_nccl_uid", "a" * 32)
     second = small_gather.store_prefix("tf_nccl_uid", "b" * 32)

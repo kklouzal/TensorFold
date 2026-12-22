@@ -127,10 +127,11 @@ __device__ __forceinline__ void write_payload(unsigned char* p, long long remain
 }
 
 // Every block's view of the call's generation: state[0] + 1, skipping 0 and keeping parity alternating (header).
-__device__ __forceinline__ uint32_t call_generation(const uint32_t* state) {
-  __shared__ uint32_t shared_generation;
+template <class T>
+__device__ __forceinline__ T call_generation(const T* state) {
+  __shared__ T shared_generation;
   if (threadIdx.x == 0) {
-    const uint32_t next = *reinterpret_cast<const volatile uint32_t*>(state) + 1u;
+    const T next = *reinterpret_cast<const volatile T*>(state) + 1u;
     shared_generation = next == 0u ? 2u : next;
   }
   __syncthreads();
@@ -140,10 +141,11 @@ __device__ __forceinline__ uint32_t call_generation(const uint32_t* state) {
 // The call's end in every block: unless a thread aborted (the communicator is being torn down and its outputs are
 // undefined), the block takes a completion ticket and the last block publishes the generation in state[0]. Every
 // block read state[0] (call_generation) before taking its ticket.
-__device__ __forceinline__ void complete_call(uint32_t* state, uint32_t generation, bool aborted) {
+template <class T>
+__device__ __forceinline__ void complete_call(T* state, T generation, bool aborted) {
   if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
     __threadfence();
-    if (atomicAdd(state + 1, 1u) == gridDim.x * gridDim.y - 1) {
+    if (atomicAdd(reinterpret_cast<uint32_t*>(state + 1), 1u) == gridDim.x * gridDim.y - 1) {
       state[1] = 0u;
       state[0] = generation;
     }
@@ -561,10 +563,10 @@ __device__ __forceinline__ uint32_t* hbulk_flag(const HierBulkParams& q, int pee
 
 // Four partial columns at element offset `at`: FP32 send, or with an addend the FP32 sums of two FP16 rows (as
 // hier_partial).
-__device__ __forceinline__ float4 hbulk_partial(const HierBulkParams& q, long long at) {
-  if (q.addend == nullptr) return *reinterpret_cast<const float4*>(static_cast<const float*>(q.send) + at);
-  const uint2 a = *reinterpret_cast<const uint2*>(static_cast<const __half*>(q.send) + at);
-  const uint2 b = *reinterpret_cast<const uint2*>(q.addend + at);
+__device__ __forceinline__ float4 quad_partial(const void* send, const __half* addend, long long at) {
+  if (addend == nullptr) return *reinterpret_cast<const float4*>(static_cast<const float*>(send) + at);
+  const uint2 a = *reinterpret_cast<const uint2*>(static_cast<const __half*>(send) + at);
+  const uint2 b = *reinterpret_cast<const uint2*>(addend + at);
   const float2 a0 = __half22float2(*reinterpret_cast<const __half2*>(&a.x));
   const float2 a1 = __half22float2(*reinterpret_cast<const __half2*>(&a.y));
   const float2 b0 = __half22float2(*reinterpret_cast<const __half2*>(&b.x));
@@ -590,7 +592,7 @@ __global__ void __launch_bounds__(kThreads) hier_bulk_kernel(HierBulkParams q) {
     // Stage 1: this rank's partials of every other member's part.
     for (int j = 0; j < half; ++j) {
       if (j == member || !live) continue;
-      const float4 x = hbulk_partial(q, row + j * q.part + 4 * v);
+      const float4 x = quad_partial(q.send, q.addend, row + j * q.part + 4 * v);
       *reinterpret_cast<float4*>(q.box[first_rank + j] + stage1 + member * s1 + cell * 4) = x;
     }
     bulk_publish_fence();
@@ -601,7 +603,7 @@ __global__ void __launch_bounds__(kThreads) hier_bulk_kernel(HierBulkParams q) {
     for (int j = 0; j < half; ++j) {  // member order
       float4 x;
       if (j == member) {
-        x = live ? hbulk_partial(q, row + member * q.part + 4 * v) : sum;
+        x = live ? quad_partial(q.send, q.addend, row + member * q.part + 4 * v) : sum;
       } else {
         uint32_t* flag = hbulk_flag(q, q.rank, parity, 0, j, u);
         if (!bulk_wait(flag, generation, q.abort, q.rank, first_rank + j)) { aborted = true; break; }
@@ -648,6 +650,207 @@ __global__ void __launch_bounds__(kThreads) hier_bulk_kernel(HierBulkParams q) {
             __ldcg(reinterpret_cast<const uint2*>(q.box[q.rank] + stage3 + j * s3 + cell * 2));
       if (threadIdx.x == 0) bulk_set(flag, 0u);
     }
+  }
+  complete_call(q.state, generation, aborted);
+}
+
+// Hierarchical row all-reduce on 128-byte lines: hier_allreduce_kernel's three stages and sums (bitwise), with 120
+// payload bytes in 128 instead of 8 in 16. A line is what 8 consecutive threads store with one instruction, 16 bytes
+// each; the last 8 bytes are its flag, this mailbox's own 64-bit generation. That such a store arrives whole, so that
+// a line's flag validates all of it, is NCCL's LL128 protocol, which NCCL (2.21.5 graph/tuning.cc) enables by default
+// on Volta only between NVLink neighbours: every hop here is one NVLink (hierarchical()). As in NCCL
+// (prims_ll128.h), whole lines are always written, a warp waits until every flag it needs has arrived and then loads
+// the lines again.
+//
+// A row's part is cut into pairs of lines carrying kPairColumns = 60 columns: thread t < 7 of the pair's 8 holds
+// columns 4t..4t+3 (line 0) and 32+4t..35+4t (line 1), thread 7 columns 28, 29 (line 0) and 30, 31 (line 1) beside
+// the flags, so all rows are read and written as aligned 4-column vectors. A stage-3 FP16 line carries its pair's 60
+// sums. A warp handles a unit of 4 pairs: stage-1/2 lines 8u + g and 8u + 4 + g, stage-3 lines 4u + g (FP32 sums:
+// stage-1's lines). Columns past the part and pairs past the last row are sent as zeros or not at all, never stored.
+//   per parity  stage 1 [member]  slot lines, stage 2  slot lines, stage 3 [member]  slot / 2 lines
+// Generations are 64-bit, start at 1 and never wrap, so consumed lines need no clearing: a stale flag is older.
+// Reuse ordering: a rank writes a slot of parity g again in its call g + 2 of this mailbox, after its call g + 1
+// received a line from the slot's owner, which had then finished call g. Progress: as hier_allreduce_kernel, by unit.
+__device__ __forceinline__ ulonglong2 load16(const unsigned char* at) {
+  ulonglong2 v;
+  asm volatile("ld.volatile.global.v2.u64 {%0,%1}, [%2];" : "=l"(v.x), "=l"(v.y) : "l"(at) : "memory");
+  return v;
+}
+
+__device__ __forceinline__ void store16(unsigned char* at, unsigned long long x, unsigned long long y) {
+  asm volatile("st.volatile.global.v2.u64 [%0], {%1,%2};" :: "l"(at), "l"(x), "l"(y) : "memory");
+}
+
+__device__ __forceinline__ unsigned long long bits(float a, float b) {
+  return (unsigned long long)__float_as_uint(b) << 32 | __float_as_uint(a);
+}
+
+__device__ __forceinline__ float2 floats(unsigned long long v) {
+  return make_float2(__uint_as_float(uint32_t(v)), __uint_as_float(uint32_t(v >> 32)));
+}
+
+// The warp's lines at[i] (null: none) of this call, sent by rank first + i / kPer; false once the communicator aborts.
+// Warp-synchronous.
+template <int kPer, int N>
+__device__ __forceinline__ bool take_lines(const unsigned char* const (&at)[N], ulonglong2 (&v)[N], bool flag_thread,
+                                           unsigned long long generation, const volatile int* abort, int rank,
+                                           int first) {
+  unsigned long long since = 0ull;
+  for (uint32_t spins = 1;; ++spins) {
+    int missing = -1;
+    #pragma unroll
+    for (int i = 0; i < N; ++i)
+      if (at[i] != nullptr) v[i] = load16(at[i]);
+    #pragma unroll
+    for (int i = 0; i < N; ++i)
+      if (at[i] != nullptr && flag_thread && v[i].y != generation) missing = i;
+    if (!__any_sync(0xffffffffu, missing >= 0)) break;
+    if ((spins & 1023u) == 0u) {
+      const bool stop = missing >= 0 && !keep_spinning(abort, since, rank, first + missing / kPer, uint32_t(generation));
+      if (__any_sync(0xffffffffu, stop)) return false;
+    }
+  }
+  #pragma unroll
+  for (int i = 0; i < N; ++i)
+    if (at[i] != nullptr) v[i] = load16(at[i]);
+  return true;
+}
+
+template <bool F32>
+__global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
+  constexpr int kHalf = kMaxWorld / 2;
+  const uint64_t generation = call_generation(q.state);
+  const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
+  const int partner = (q.rank + half) % q.world;
+  const int g = threadIdx.x >> 3 & 3, t = threadIdx.x & 7;
+  const bool tail = t == 7;
+  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
+  const long long stage2 = parity + half * q.slot, stage3 = stage2 + q.slot;
+  auto line = [&](int peer, long long index) { return q.box[peer] + index * kLineBytes + t * 16; };
+  bool aborted = false;
+  for (long long u = blockIdx.x * 8ll + (threadIdx.x >> 5); u < q.units; u += gridDim.x * 8ll) {
+    const long long pair = u * kUnitPairs + g;
+    const bool live = pair < q.pairs;  // the same for all 8 threads of a line
+    const long long l0 = 8 * u + g, l1 = l0 + 4, l3 = 4 * u + g;
+    const long long row = pair / q.row_pairs * q.dims;
+    const int c0 = int(pair % q.row_pairs) * kPairColumns + 4 * t, c1 = c0 + 32;
+    const bool in0 = live && c0 < q.part, in1 = live && !tail && c1 < q.part;
+    auto partial = [&](int j, float4& a, float4& b) {
+      const float4 zero = make_float4(0.f, 0.f, 0.f, 0.f);
+      a = in0 ? quad_partial(q.send, q.addend, row + j * q.part + c0) : zero;
+      b = in1 ? quad_partial(q.send, q.addend, row + j * q.part + c1) : zero;
+      if (tail) { b.x = a.z; b.y = a.w; }
+    };
+    auto send_pair = [&](int peer, long long at, const float4& a, const float4& b) {
+      store16(line(peer, at + l0), bits(a.x, a.y), tail ? generation : bits(a.z, a.w));
+      store16(line(peer, at + l1), bits(b.x, b.y), tail ? generation : bits(b.z, b.w));
+    };
+    // Stage 1
+    if (live)
+      for (int j = 0; j < half; ++j) {
+        if (j == member) continue;
+        float4 a, b;
+        partial(j, a, b);
+        send_pair(first_rank + j, parity + member * q.slot, a, b);
+      }
+    float4 a, b;
+    partial(member, a, b);
+    const unsigned char* at[2 * kHalf];
+    ulonglong2 v[2 * kHalf];
+    auto from_peer = [&](int j) { return live && j < half && j != member; };
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j) {
+      const bool from = from_peer(j);
+      at[2 * j] = from ? line(q.rank, parity + j * q.slot + l0) : nullptr;
+      at[2 * j + 1] = from ? line(q.rank, parity + j * q.slot + l1) : nullptr;
+    }
+    if (!take_lines<2>(at, v, tail, generation, q.abort, q.rank, first_rank)) { aborted = true; break; }
+    float4 sa = a, sb = b;
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j) {  // member order
+      if (j >= half) continue;
+      float4 x = a, y = b;
+      if (j != member) {
+        const float2 x0 = floats(v[2 * j].x), x1 = floats(v[2 * j].y);
+        const float2 y0 = floats(v[2 * j + 1].x), y1 = floats(v[2 * j + 1].y);
+        x = make_float4(x0.x, x0.y, x1.x, x1.y);
+        y = make_float4(y0.x, y0.y, y1.x, y1.y);
+      }
+      if (j == 0) { sa = x; sb = y; }
+      else {
+        sa = make_float4(sa.x + x.x, sa.y + x.y, sa.z + x.z, sa.w + x.w);
+        sb = make_float4(sb.x + y.x, sb.y + y.y, sb.z + y.z, sb.w + y.w);
+      }
+    }
+    // Stage 2; half 0 first
+    if (live) send_pair(partner, stage2, sa, sb);
+    const unsigned char* const other[2] = {live ? line(q.rank, stage2 + l0) : nullptr,
+                                           live ? line(q.rank, stage2 + l1) : nullptr};
+    ulonglong2 w[2];
+    if (!take_lines<2>(other, w, tail, generation, q.abort, q.rank, partner)) { aborted = true; break; }
+    if (live) {
+      const float2 x0 = floats(w[0].x), x1 = floats(w[0].y), y0 = floats(w[1].x), y1 = floats(w[1].y);
+      if (q.rank < half) {
+        sa = make_float4(sa.x + x0.x, sa.y + x0.y, sa.z + x1.x, sa.w + x1.y);
+        sb = make_float4(sb.x + y0.x, sb.y + y0.y, sb.z + y1.x, sb.w + y1.y);
+      } else {
+        sa = make_float4(x0.x + sa.x, x0.y + sa.y, x1.x + sa.z, x1.y + sa.w);
+        sb = make_float4(y0.x + sb.x, y0.y + sb.y, y1.x + sb.z, y1.y + sb.w);
+      }
+    }
+    // Stage 3
+    if (F32) {
+      float* const out = static_cast<float*>(q.recv) + row;
+      auto store = [&](int j, const float4& x, const float4& y) {
+        if (in0) *reinterpret_cast<float4*>(out + j * q.part + c0) = tail ? make_float4(x.x, x.y, y.x, y.y) : x;
+        if (in1) *reinterpret_cast<float4*>(out + j * q.part + c1) = y;
+      };
+      if (live)
+        for (int j = 0; j < half; ++j)
+          if (j != member) send_pair(first_rank + j, stage3 + member * (q.slot / 2), sa, sb);
+      store(member, sa, sb);
+      #pragma unroll
+      for (int j = 0; j < kHalf; ++j)
+        if (from_peer(j)) {
+          at[2 * j] = line(q.rank, stage3 + j * (q.slot / 2) + l0);
+          at[2 * j + 1] = line(q.rank, stage3 + j * (q.slot / 2) + l1);
+        }
+      if (!take_lines<2>(at, v, tail, generation, q.abort, q.rank, first_rank)) { aborted = true; break; }
+      #pragma unroll
+      for (int j = 0; j < kHalf; ++j)
+        if (from_peer(j)) {
+          const float2 x0 = floats(v[2 * j].x), x1 = floats(v[2 * j].y);
+          const float2 y0 = floats(v[2 * j + 1].x), y1 = floats(v[2 * j + 1].y);
+          store(j, make_float4(x0.x, x0.y, x1.x, x1.y), make_float4(y0.x, y0.y, y1.x, y1.y));
+        }
+      continue;
+    }
+    __half* const out = static_cast<__half*>(q.recv) + row;
+    auto halves = [](float x, float y) {
+      const __half2 h = __floats2half2_rn(x, y);
+      return *reinterpret_cast<const uint32_t*>(&h);
+    };
+    const unsigned long long x = halves(sa.x, sa.y) | (unsigned long long)(tail ? halves(sb.x, sb.y)
+                                                                                : halves(sa.z, sa.w)) << 32;
+    const unsigned long long y = tail ? generation
+                                      : halves(sb.x, sb.y) | (unsigned long long)halves(sb.z, sb.w) << 32;
+    auto store = [&](int j, unsigned long long x, unsigned long long y) {
+      if (in0) *reinterpret_cast<unsigned long long*>(out + j * q.part + c0) = x;
+      if (in1) *reinterpret_cast<unsigned long long*>(out + j * q.part + c1) = y;
+    };
+    if (live)
+      for (int j = 0; j < half; ++j)
+        if (j != member) store16(line(first_rank + j, stage3 + member * (q.slot / 2) + l3), x, y);
+    store(member, x, y);
+    const unsigned char* last[kHalf];
+    ulonglong2 z[kHalf];
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j)
+      last[j] = from_peer(j) ? line(q.rank, stage3 + j * (q.slot / 2) + l3) : nullptr;
+    if (!take_lines<1>(last, z, tail, generation, q.abort, q.rank, first_rank)) { aborted = true; break; }
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j)
+      if (from_peer(j)) store(j, z[j].x, z[j].y);
   }
   complete_call(q.state, generation, aborted);
 }
@@ -783,6 +986,9 @@ cudaError_t occupancy(Kernel kernel, int* per_sm) {
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_allreduce_kernel, kThreads, 0);
     case Kernel::kHierBulk:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_bulk_kernel, kThreads, 0);
+    case Kernel::kHier128: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<false>, kThreads, 0);
+    case Kernel::kHier128F32:
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<true>, kThreads, 0);
     case Kernel::kBulk: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<false>, kThreads, 0);
     case Kernel::kBulkF32:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<true>, kThreads, 0);
@@ -807,6 +1013,14 @@ cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t strea
 
 cudaError_t launch_hier_bulk(const HierBulkParams& q, unsigned blocks, cudaStream_t stream) {
   hier_bulk_kernel<<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  return cudaGetLastError();
+}
+
+cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cudaStream_t stream) {
+  if (f32)
+    hier128_kernel<true><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  else
+    hier128_kernel<false><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
   return cudaGetLastError();
 }
 

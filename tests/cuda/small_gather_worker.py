@@ -16,6 +16,7 @@ from tensorfold.cuda.comm import NCCL
 
 DTYPES = ("float16", "float32", "int64")
 HIER_BULK = 96 * 5120 * 4  # hierarchical bulk mailbox: FP32 partials of up to 96 x 5120 per rank
+HIER128 = (96, 5120)       # mailbox of 128-byte lines, FP32 partials of that shape
 
 
 def fill(out, rank, salt):
@@ -33,7 +34,8 @@ def main():
     torch.cuda.set_device(0)
     device = torch.device("cuda", 0)
     comm = NCCL()
-    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, fp32_rows=bool(wide), hier_bulk_bytes=HIER_BULK)
+    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, fp32_rows=bool(wide), hier_bulk_bytes=HIER_BULK,
+              hier128=HIER128)
     small = comm.small_gather
     report = {"rank": rank, "enabled": small is not None, "capacity": comm.small_gather_bytes, "errors": []}
     if small is None:
@@ -287,6 +289,49 @@ def main():
                         report["errors"].append(f"hier pair {dtype} all-reduce {rows}x{dims}")
                 elif small.hier_lines(rows, dims, dtype == torch.float32):
                     report["errors"].append(f"hier pair {dtype} {rows}x{dims} refused")
+    # 128-byte lines: the hierarchical sums, bitwise, of FP32 partials and FP16 pairs, FP16 and FP32 out.
+    hier128_shapes = 0
+    for dims in (5120, 2816, 32768):
+        for rows in (1, 3, 7, 16, 48, 96, 97):
+            part = special(torch.empty(rows, dims, device=device), rows, 11 * dims + rows)
+            pa, pb = pair(rows, dims, 17 * dims + rows)
+            for dtype in (torch.float16, torch.float32):
+                for inputs, partial in (((part,), part), ((pa, pb), pa.float() + pb.float())):
+                    got = torch.full((rows, dims), 7.0, dtype=dtype, device=device)
+                    if comm.all_reduce_rows_hier128(inputs[0], got, *inputs[1:]):
+                        hier128_shapes += 1
+                        if not same(got, oracle_hier(partial).to(dtype)):
+                            report["errors"].append(f"hier128 {len(inputs)} {dtype} all-reduce {rows}x{dims}")
+                    elif small.hier128_units(rows, dims, dtype == torch.float32):
+                        report["errors"].append(f"hier128 {dtype} {rows}x{dims} refused")
+    report["hier128_shapes"] = hier128_shapes
+    # A line torn on its way (flag before payload) shows as a difference from the 16-byte lines' sums: new values in
+    # every call, 32 calls a replay, 400 replays per shape.
+    torn = torch.zeros((), dtype=torch.int64, device=device)
+    for rows in (1, 6, 32) if report["hier"] else ():
+        part = torch.rand(rows, 5120, device=device)
+        a = torch.empty(rows, 5120, dtype=torch.float16, device=device)
+        b = torch.empty_like(a)
+
+        def chaotic():
+            for _ in range(32):
+                part.mul_(997.13).add_(0.1 * rank + 0.01).frac_()
+                comm.all_reduce_rows_hier(part, a)
+                comm.all_reduce_rows_hier128(part, b)
+                torn.add_((a.view(torch.int16) != b.view(torch.int16)).any())
+
+        with torch.cuda.stream(side):
+            chaotic()
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=side):
+            chaotic()
+        for _ in range(400):
+            graph.replay()
+        torch.cuda.synchronize()
+        del graph
+    if int(torn):
+        report["errors"].append(f"hier128: {int(torn)} of 38400 graph calls differ from the 16-byte lines")
     part = torch.randn(5, 2560, device=device)
     got = torch.empty(5, 2560, dtype=torch.float16, device=device)
     want, mixed = oracle(part), torch.empty(world * 1001, dtype=torch.float16, device=device)
