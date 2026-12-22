@@ -309,12 +309,14 @@ __device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char*
         __stcs(a.projection + (static_cast<long long>(route[j]) * kBlocks + block) * 64 + (value & 1) * 32 +
                    row % kBlockRows + (value >> 1), sums[j]);
   __threadfence();
+  __syncwarp();  // every lane has stored and fenced before lane 0 counts the tile
   int last = 0;
   if (lane == 0) last = (atomicAdd(a.tiles + unit * kBlocks + block, 1u) & (kTilesPerBlock - 1)) == kTilesPerBlock - 1;
   if (!__shfl_sync(kAll, last, 0)) return;
   __threadfence();
   finish_block(a, route, n, block);
   __threadfence();
+  __syncwarp();
   if (lane == 0) atomicAdd(a.done + unit, 1);
 }
 
