@@ -133,15 +133,10 @@ __device__ __forceinline__ uint32_t rotor_pair(uint32_t codes, float scale, cons
 }
 
 // Each packed chunk covers 16 coordinates at an 8-byte-aligned byte address.
-template <bool Stream = false>
 __device__ __forceinline__ uint2 rotor_codes(const uint8_t* bytes) {
   uint2 result;
-  if constexpr (Stream)
-    asm volatile("ld.global.cs.v2.b32 {%0, %1}, [%2];"
-                 : "=r"(result.x), "=r"(result.y) : "l"(__cvta_generic_to_global(bytes)) : "memory");
-  else
-    asm volatile("ld.global.nc.v2.b32 {%0, %1}, [%2];"
-                 : "=r"(result.x), "=r"(result.y) : "l"(__cvta_generic_to_global(bytes)) : "memory");
+  asm volatile("ld.global.nc.v2.b32 {%0, %1}, [%2];"
+               : "=r"(result.x), "=r"(result.y) : "l"(__cvta_generic_to_global(bytes)) : "memory");
   return result;
 }
 

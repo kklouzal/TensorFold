@@ -141,8 +141,9 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
 
   Row x = load_row(a, own(lane), col);
   uint32_t w[kLane / 2];  // the BF16 weights times 2^shift, which FP16 has exactly
-  // Two waves: all 3.9 MB in flight at once displaced more of the layer's machine code (ds41_meeting.cuh).
-  const uint4* gate = reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col);
+  // Loaded and converted in halves: all 3.9 MB in flight at once displaced more of the layer's machine code
+  // (ds41_meeting.cuh). The assembler sends out two of the eight loads and, when those are in, the other six.
+  const uint4* const gate = reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col);
 #pragma unroll
   for (int wave = 0; wave < 2; ++wave) {
     uint4 g[kLane / 16];
@@ -155,7 +156,6 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
                                           __fmul_rn(__uint_as_float(pair & 0xffff0000u), a.lift));
       w[wave * (kLane / 4) + i] = *reinterpret_cast<const uint32_t*>(&h);
     }
-    asm volatile("" : "+l"(gate) : "r"(w[wave * (kLane / 4) + kLane / 4 - 1]));
   }
 
   for (int first = 0; first < a.tokens; first += kTile) {

@@ -524,13 +524,6 @@ __device__ __forceinline__ float2 floats(unsigned long long v) {
   return make_float2(__uint_as_float(uint32_t(v)), __uint_as_float(uint32_t(v >> 32)));
 }
 
-// A read whose value nobody uses: it marks a line that has been read for the last time for early eviction from L2
-// (sm70/ds41_meeting.cuh).
-__device__ __forceinline__ void release_line(const unsigned char* at) {
-  unsigned long long unused;
-  asm volatile("ld.global.cs.u64 %0, [%1];" : "=l"(unused) : "l"(at) : "memory");
-}
-
 // The warp's lines at[i] (null: none) of this call, sent by rank first + i / kPer; false once the communicator aborts.
 // Warp-synchronous.
 template <int kPer, int N>
@@ -555,9 +548,6 @@ __device__ __forceinline__ bool take_lines(const unsigned char* const (&at)[N], 
   #pragma unroll
   for (int i = 0; i < N; ++i)
     if (at[i] != nullptr) v[i] = load16(at[i]);
-  #pragma unroll
-  for (int i = 0; i < N; ++i)
-    if (at[i] != nullptr && flag_thread) release_line(at[i]);
   return true;
 }
 

@@ -3,7 +3,8 @@
 // ds41_dense.cu).
 //
 // meet(word), called once by all threads of each CTA of the launch (at most kTurn): returns when every CTA has called it,
-// and global stores made before any CTA's call are then visible to its loads, whatever their cache operator (a hint).
+// and global stores made before any CTA's call are then visible to all loads, whatever their cache operator (a hint), but
+// not to __ldg's, which are for data the launch does not write.
 //
 // A launch adds kTurn to the word in all, CTA 0 what the others leave: the count of a launch's arrivals is the word modulo
 // kTurn and everybody is there when the next multiple is reached. So the word needs no reset, between the launches of a
