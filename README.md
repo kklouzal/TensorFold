@@ -327,8 +327,11 @@ operator decision before its 12-cell matrix validation finished (see
 [Drafting through C12](docs/recipes/deepseek-v41-v100.md#drafting-through-c12-2026-12-08)). The
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` and
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` variables remain optional per-value overrides for experiments.
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` (off by default; CPU-tested, GPU runs pending) replaces the depths with a
-verify row count per vector width, which the drafts likeliest to be kept share
+Two more experiments are off by default and ran correctly in a mixed-request check on eight V100s; their performance
+results are pending. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` replaces the depths with a verify row count per vector
+width, which the drafts likeliest to be kept share; an entry may also be a menu of row counts the device chooses from
+each round (CPU-tested only, GPU runs pending). `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH` lets a stream drafting alone
+copy up to 15 drafts from earlier text of its own request
 ([DSpark settings](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context)).
 Past the candidate-pool cutoff the pool layers score a prompt row's pool only, not the whole context
 ([Prompt index scans at long context](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)).

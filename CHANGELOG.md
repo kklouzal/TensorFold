@@ -8,7 +8,13 @@ GitHub has the full notes and the measurements behind them.
 - **DeepSeek-V4.1: verify rows shared by draft confidence (experiment, off by default).**
   `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS="r1,r2,..."` sets the verify rows of a vector of 1, 2, ... streams. Every
   stream drafts five tokens and the drafts the checkpoint's confidence head thinks likeliest to be kept take the rows,
-  in place of one depth for every stream. CPU-tested; GPU runs pending.
+  in place of one depth for every stream. It ran correctly in a mixed-request check on eight V100s; performance
+  results are pending. An entry may be a menu, such as `2/4/6@.22`: the device then picks one of the row counts each
+  round, at a price in tokens for each row (CPU-tested; GPU runs pending).
+- **DeepSeek-V4.1: copy-ahead drafts (experiment, off by default).** With `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N`
+  (1-15; 0 is off) a stream that drafts alone and whose last 8 tokens occurred earlier in its prompt or reply drafts
+  the N tokens that followed them there, in place of DSpark's drafts. `/stats` `dspark.copy_accepted` counts these
+  rounds by accepted drafts. It ran correctly in a mixed-request check on eight V100s; performance results are pending.
 - **Thinking loop guard (`--thinking-loop-guard`, request `thinking_loop_guard`).** Off by default. While a CUDA chat
   reply is inside its thought, the server reads the thought a line at a time (a line of 64 tokens or more, such as
   unbroken text, in chunks cut at content-defined anchors, so a loop without newlines repeats whole chunks with its
