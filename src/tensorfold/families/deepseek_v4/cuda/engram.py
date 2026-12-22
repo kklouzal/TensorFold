@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
+from .experiment import ON
 from .kernels.triton_utils import jit, tl
 
 ROW_BYTES = 144
@@ -133,6 +134,10 @@ class HostEngram:
             raise ValueError("Engram lookup needs contiguous int64 hashes [T, 2, 24] and FP16 rows [T, 6144]")
         if tokens:
             base = 0 if channel == 0 else self.rows[0]
+            if "engram" in ON:
+                from tensorfold.cuda.sm70.ds41_engram import lookup
+
+                return lookup(hashes[:, channel], self.address + base * ROW_BYTES, self.rows[channel], out)
             _gather_iq4nl[(tokens * HEADS,)](hashes, self.pointer, out, channel, base, self.rows[channel],
                                             HEADS=HEADS)
         return out
