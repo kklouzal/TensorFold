@@ -139,9 +139,11 @@ def prompt_room_bytes() -> int:
 # with C3 at depth 4 and C5 at depth 3 (the sweep's D5 / D4 there did not hold in an A B B A repeat) and C6 at depth 3
 # (a tie with 4). A verify frame is width x (depth + 1) rows and dense_rows / the HC band step at 32 rows: widths 7-10
 # keep their frames at <= 32 rows, widths 11-12 are past 32 at any depth >= 2 and take depth 3 (<= 64-row band).
-# Drafting stops at 13 streams (C13-C16 drafted only +4-5% in long decode and lost in the 12-cell matrix).
+# Drafting stops at 13 streams (C13-C16 drafted only +4-5% in long decode and lost in the 12-cell matrix), also while a
+# prompt fills long: a drafted round takes a little more of each decode gap from the prompt than an ordinary one, and
+# yields 1.4 to 2.9 times the tokens beside it (2026-12-22, "Drafting beside a long prompt"; until then from 2).
 DRAFT_DEPTHS = (5, 4, 4, 3, 3, 3, 3, 3, 2, 2, 3, 3)
-DRAFT_BYPASS_WIDTHS = (13, 2)
+DRAFT_BYPASS_WIDTHS = (13, 13)
 # --dspark-fixed-depth calibration keeps its former bucket (the table 5,4,3,2,1: up to five streams per vector and
 # 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
 FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
