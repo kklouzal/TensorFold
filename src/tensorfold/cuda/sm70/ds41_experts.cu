@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 routed experts of up to 64 decode rows in one launch (SM70, ETP4), TensorFold-owned.
 //
-//   gate, up = W x (GGUF IQ2_XXS / IQ2_XS / IQ1_M rows by INT8 activations); hidden = swiglu(gate, up) * weight, as
-//   INT8 groups of 32; out = D hidden: ds41_decode_moe's prep, gate / up and down (its header has the reference).
+//   gate, up = W x (GGUF IQ2_XXS / IQ2_XS / IQ1_M rows by activations in INT8 groups of 32); hidden = swiglu(gate, up)
+//   * weight, in such groups; out = D hidden: ds41_decode_moe's prep, gate / up and down (its header has the reference).
 //
 // What bounds it is the weights' bytes from DRAM (about 8 a clock per SM), so everything else has to fit beside them:
-//  * one CTA per SM stages the codebooks once and its warps then take tiles of work, each on its own: tile sizes suit a
-//    handful of experts (one stream) as well as sixty;
+//  * one CTA per SM stages the codebooks once; the CTAs meet when the routes are grouped by expert and x is quantized,
+//    and from then on every warp takes tiles of work on its own, of a size that suits five experts as well as sixty;
 //  * a warp keeps its activations in registers while it goes down several weight rows, and its partial sums until the
 //    end of the tile, where one shuffle a sum adds them up across the lanes;
 //  * every lane has its own copy of the codebook entries (16 a table), so 32 lookups take two clocks;
@@ -174,7 +174,7 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
     Active x[N];
 #pragma unroll
     for (int j = 0; j < N; ++j) {
-      const int token = route[j] / 6, group = 32 * step + lane;
+      const int token = route[j] / kPicks, group = 32 * step + lane;
       const uint4* q = a.xq + token * 320 + (group >> 4) * 32 + (group & 15);
       x[j].low = __ldg(q), x[j].high = __ldg(q + 16);
       x[j].scale = __ldg(a.xd + token * 160 + group);
@@ -250,7 +250,7 @@ __device__ __forceinline__ void finish_block(const Args& a, const int (&route)[k
 template <int T, class S>
 __device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile) {
   const int lane = threadIdx.x & 31, row = tile * kTileRows;
-  const int expert = a.units[unit], first = a.units[a.max_routes + unit], n = a.units[2 * a.max_routes + unit];
+  const int expert = a.units[unit], first = a.units[kMaxRoutes + unit], n = a.units[2 * kMaxRoutes + unit];
   int route[kChunk];
 #pragma unroll
   for (int j = 0; j < kChunk; ++j) route[j] = a.order[first + min(j, n - 1)];
@@ -351,7 +351,7 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
       }
       const float s = add_dot<T>(sums[j][0], v, y[j]), total = __fadd_rn(s, __shfl_xor_sync(kAll, s, 1));
       if ((lane & 1) == 0)
-        a.partial[static_cast<long long>(route[j]) * kHidden + row + tile * kDownTile + 2 * step2 + side] =
+        a.out[static_cast<long long>(route[j]) * kHidden + row + tile * kDownTile + 2 * step2 + side] =
             __float2half_rn(total);
     }
   }
@@ -359,7 +359,7 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
 
 template <int T, class S>
 __device__ __forceinline__ void down_tiles(const Args& a, const unsigned char* shared, int unit, int item) {
-  const int expert = a.units[unit], first = a.units[a.max_routes + unit], n = a.units[2 * a.max_routes + unit];
+  const int expert = a.units[unit], first = a.units[kMaxRoutes + unit], n = a.units[2 * kMaxRoutes + unit];
   int route[kChunk];
 #pragma unroll
   for (int j = 0; j < kChunk; ++j) route[j] = a.order[first + min(j, n - 1)];
@@ -374,6 +374,97 @@ __device__ __forceinline__ void down_tiles(const Args& a, const unsigned char* s
   else down_item<T, S, 4>(a, shared, expert, item * kDownItem, route);
 }
 
+// ---- before the meeting: x as INT8 (512 columns a warp), the plan (CTA 0)
+__device__ __forceinline__ void quantize(const Args& a, int task) {
+  const int lane = threadIdx.x & 31, row = task / 10, window = task % 10, group = window * 16 + (lane >> 1);
+  const uint4* const from = reinterpret_cast<const uint4*>(a.x + static_cast<long long>(row) * kHidden + window * 512 + lane * 16);
+  const uint4 v0 = __ldg(from), v1 = __ldg(from + 1);
+  const uint32_t pair[8] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
+  float v[16], most = 0.f;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) {
+    v[i] = half_bits(i & 1 ? pair[i / 2] >> 16 : pair[i / 2] & 0xFFFF);
+    most = fmaxf(most, fabsf(v[i]));
+  }
+  most = fmaxf(most, __shfl_xor_sync(kAll, most, 1));
+  const float per = most == 0.f ? 0.f : 127.f / most;
+  uint32_t bytes[4] = {};
+#pragma unroll
+  for (int i = 0; i < 16; ++i)
+    bytes[i / 4] |= (static_cast<uint32_t>(__float2int_rn(__fmul_rn(v[i], per))) & 0xFF) << (i % 4 * 8);
+  a.xq[(row * 10 + window) * 32 + (lane & 1) * 16 + (lane >> 1)] = make_uint4(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if ((lane & 1) == 0) a.xd[row * 160 + group] = __fmul_rn(most / 127.f, 0.125f);
+}
+
+struct PlanSpace {
+  int routes[kMaxExperts], first[kMaxExperts], warp_routes[kWarps], warp_units[kWarps];
+};
+static_assert(kThreads >= kMaxExperts && kThreads >= kMaxRoutes && sizeof(PlanSpace) <= kTableBytes, "one CTA plans");
+
+// The routes by expert, in units of up to kChunk; experts ascend. (A route's result does not depend on its place.)
+__device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
+  const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+  if (t < kMaxExperts) s->routes[t] = 0;
+  __syncthreads();
+  int expert = -1, slot = 0;
+  if (t < a.tokens * kPicks && a.weights[t] != 0.f) {
+    expert = a.ids[t];
+    if (expert < 0 || expert >= a.experts) asm volatile("trap;");
+    slot = atomicAdd(s->routes + expert, 1);
+  }
+  __syncthreads();
+  const int mine = t < kMaxExperts ? s->routes[t] : 0, pieces = (mine + kChunk - 1) / kChunk;
+  int routes = mine, units = pieces;
+#pragma unroll
+  for (int k = 1; k < 32; k <<= 1) {
+    const int r = __shfl_up_sync(kAll, routes, k), u = __shfl_up_sync(kAll, units, k);
+    if (lane >= k) routes += r, units += u;
+  }
+  if (lane == 31) s->warp_routes[warp] = routes, s->warp_units[warp] = units;
+  __syncthreads();
+#pragma unroll
+  for (int w = 0; w < kWarps; ++w)
+    if (w < warp) routes += s->warp_routes[w], units += s->warp_units[w];
+  const int first = routes - mine;
+  if (t < kMaxExperts) s->first[t] = first;
+  for (int k = 0; k < pieces; ++k) {
+    const int u = units - pieces + k;
+    a.units[u] = t;
+    a.units[kMaxRoutes + u] = first + k * kChunk;
+    a.units[2 * kMaxRoutes + u] = min(kChunk, mine - k * kChunk);
+    a.done[u] = 0;
+  }
+  if (t == kThreads - 1) a.count[0] = units, a.count[1] = a.count[2] = 0;
+  __syncthreads();
+  if (expert >= 0) a.order[s->first[expert] + slot] = t;
+}
+
+// All CTAs' stores before it are visible to every CTA after it. A launch adds kTurn in all, so the word needs no reset.
+constexpr unsigned long long kTurn = 1024;
+__device__ __forceinline__ void meet(uint64_t* word) {
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    __threadfence();
+    const unsigned long long before = atomicAdd(reinterpret_cast<unsigned long long*>(word),
+                                                blockIdx.x == 0 ? kTurn - (gridDim.x - 1) : 1ull);
+    const unsigned long long all = (before / kTurn + 1) * kTurn;
+    while (*reinterpret_cast<volatile unsigned long long*>(word) < all) {
+    }
+    __threadfence();
+  }
+  __syncthreads();
+}
+
+template <class S, int G, int D>
+__device__ __forceinline__ void stage(const Args& a, unsigned char* shared) {
+  if constexpr (S::first != 0) {
+    uint2* const to = reinterpret_cast<uint2*>(shared);
+    for (int i = threadIdx.x; i < 2048; i += kThreads) to[i] = __ldg(a.signs + (i >> 4));
+  }
+  stage_table<G>(shared + S::template table<G>(), a.gate_book);
+  if constexpr (G != D) stage_table<D>(shared + S::template table<D>(), a.down_book);
+}
+
 // The next piece of work: a launch's warps start with one each, the rest goes to whoever is free.
 __device__ __forceinline__ int next(int32_t* tickets, int warps) {
   int t = 0;
@@ -385,14 +476,22 @@ template <int G, int D>
 __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   using S = Shared<G, D>;
   extern __shared__ __align__(16) unsigned char shared[];
-  if constexpr (S::first != 0) {
-    uint2* const to = reinterpret_cast<uint2*>(shared);
-    for (int i = threadIdx.x; i < 2048; i += kThreads) to[i] = __ldg(a.signs + (i >> 4));
+  const int warps = gridDim.x * kWarps, me = blockIdx.x * kWarps + (threadIdx.x >> 5);
+  if (blockIdx.x == 0) {
+    plan(a, reinterpret_cast<PlanSpace*>(shared));
+  } else {  // a task a CTA before a second for any
+    stage<S, G, D>(a, shared);
+#pragma unroll 1
+    for (int task = blockIdx.x - 1 + (threadIdx.x >> 5) * (gridDim.x - 1); task < a.tokens * 10;
+         task += (gridDim.x - 1) * kWarps)
+      quantize(a, task);
   }
-  stage_table<G>(shared + S::template table<G>(), a.gate_book);
-  if constexpr (G != D) stage_table<D>(shared + S::template table<D>(), a.down_book);
-  const int units = a.count[0], warps = gridDim.x * kWarps, me = blockIdx.x * kWarps + (threadIdx.x >> 5);
-  __syncthreads();
+  meet(a.gate_word);
+  if (blockIdx.x == 0) {
+    stage<S, G, D>(a, shared);
+    __syncthreads();
+  }
+  const int units = a.count[0];
 #pragma unroll 1
   for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles);
 #pragma unroll 1

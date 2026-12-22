@@ -14,24 +14,30 @@ constexpr int kChunk = 4;                                      // routes a unit 
 constexpr int kBlockRows = 32, kBlocks = kRows / kBlockRows;   // gate / up rows that finish together
 constexpr int kScaleStride = 24;                               // floats a route's down scales take (whole 32-byte sectors)
 
-// Every pointer is device memory; `units`, `order` and `xq`, `xd` as ds41_decode_moe's prep leaves them (chunk kChunk).
+constexpr int kPicks = 6, kMaxTokens = 64, kMaxRoutes = kMaxTokens * kPicks;
+constexpr int kMaxExperts = 384;                               // local experts a launch addresses
+
+// Every pointer is device memory. The scratch is the launch's own: one stream at a time uses it.
 struct Args {
-  const int32_t* units;  // [3][kMaxRoutes]: expert, first index into order, routes
-  const int32_t* order;  // routes by expert
-  int32_t* count;        // {units, gate / up tickets, down tickets}; prep sets it, the tickets to 0
-  int32_t* done;         // [units]: finished gate / up blocks; prep sets 0
-  uint32_t* tiles;       // [units][kBlocks]: finished tiles, never reset (8 a block and call); 0 before the first call
-  const uint4* xq;       // INT8 activations and their scales / 8
-  const float* xd;
-  const float* weights;  // [routes]: the routes' probabilities
-  float* projection;     // [routes][kBlocks][2][kBlockRows]: gate and up sums (scratch)
-  uint4* down_q;         // [routes][kDownGroups][2]: down's INT8 activations (scratch)
-  float* down_d;         // [routes][kScaleStride]: their scales / 8 (scratch)
-  __half* partial;       // [routes][kHidden]: the routes' output rows
+  const __half* x;         // [tokens][kHidden]
+  const int32_t* ids;      // [tokens][kPicks]: local experts; a route of weight 0 is no route, its id is not read
+  const float* weights;    // [tokens][kPicks]
+  __half* out;             // [tokens * kPicks][kHidden]: the routes' output rows (those of weight 0 are left as they are)
   const uint8_t *gate, *up, *down;  // GGUF rows [experts][kRows][20 blocks]; compact fragments [experts][kHidden]
   const uint2 *gate_book, *down_book, *signs;  // ds41_decode_moe's tables of the two types
-  int left_groups;       // the down fragment's first group in its block (0, 2, 4, 6)
-  int max_routes;        // the stride of `units`
+  int tokens, experts;
+  int left_groups;         // the down fragment's first group in its block (0, 2, 4, 6)
+  // scratch
+  int32_t *units, *order;  // [3][kMaxRoutes]: a unit's expert, first index into order, routes; [kMaxRoutes]
+  int32_t* count;          // [3]: units, and the tickets handed out for gate / up tiles and down items
+  int32_t* done;           // [kMaxRoutes]: a unit's finished gate / up blocks
+  uint32_t* tiles;         // [kMaxRoutes][kBlocks]: finished tiles, 8 a block and launch, never reset; 0 before the first
+  uint64_t* gate_word;     // the launches' meeting: every launch adds 1024; 0 before the first
+  uint4* xq;               // [kMaxTokens][10][2][16]: INT8 activations, 16 groups' low halves, then their high ones
+  float* xd;               // [kMaxTokens][160]: their scales / 8
+  float* projection;       // [kMaxRoutes][kBlocks][2][kBlockRows]: gate and up sums
+  uint4* down_q;           // [kMaxRoutes][kDownGroups][2]: down's INT8 activations
+  float* down_d;           // [kMaxRoutes][kScaleStride]: their scales / 8
 };
 
 // gate_type (gate and up) and down_type: ggml 16, 17 or 29. The launch's blocks wait for each other: nothing that waits
