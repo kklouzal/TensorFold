@@ -1261,9 +1261,9 @@ inclusive.
 The candidate pool belongs to one forward. A paused prefill retains it with
 the forward state. Cancellation discards that state, and prefix snapshots
 store only the existing persistent cache state. Every replay computes a
-new pool from the live device positions. The prompt
-score kernels still read the full visible range before reindexing (an
-experiment below bounds them). Prefill can
+new pool from the live device positions. Prompt rows of layer 20 score the
+full visible range, those of the later layers only their pool
+([below](#prompt-index-scans-at-long-context)). Prefill can
 skip this sorting work when its known extent fits the pool. A decode graph
 with a wider index class captures the extra work even when a particular
 replay uses a shorter history.
@@ -1278,11 +1278,12 @@ The change introduces no KV format or graph-catalogue change.
 
 ### Prompt index scans at long context
 
-A prompt chunk that ends past the pool cutoff bounds the four pool layers by the pool, with the full scan's
-selections. Layers 24, 28, 32 and 36 score each row's 16,384 pool slots only (`ds41_pool_scores`, one SM70 kernel, bit
-for bit the full scan's scores on the indexer's FP4 operands) instead of every visible key, so their time stops growing
-with the context. Layer 20 still scores everything and, from 49,152 visible keys, ranks its own Top-512 inside the
-pool it just chose: at most 511 blocks can rank ahead of a selected position's block, so all 512 lie in it.
+A prompt chunk of 128 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
+full scan's selections (a shorter one is not split over the ranks and still scans every visible key). Layers 24, 28,
+32 and 36 score each row's 16,384 pool slots only (`ds41_pool_scores`, one SM70 kernel, bit for bit the full scan's
+scores on the indexer's FP4 operands) instead of every visible key, so their time stops growing with the context.
+Layer 20 still scores everything and, from 49,152 visible keys, ranks its own Top-512 inside the pool it just chose:
+at most 511 blocks can rank ahead of a selected position's block, so all 512 lie in it.
 
 One V100, one rank's selection of an 8,192-row chunk
 (`tests/cuda/deepseek_v41/ds41_prefill_pool_bench.py`, 2026-12-22, synthetic FP4 operands, equal selections):
@@ -1355,7 +1356,8 @@ forward; rank 0's line ends with the `decoder` phase (its prefix owner loading a
 which runs after the "loaded in" line. The server's own start after that line (the scheduler thread, one garbage
 collection and heap freeze, the HTTP listener) is not in it. On a first start that has to JIT-build the native
 extensions, those in the parallel prebuild (`small_gather`, `ds41_dense`, `onecat_ds41`, `ds41_decode_moe`,
-`ds41_lattice_moe`, `ds41_sparse_attention` and, since 2026-12-21, `ds41_index_scores`; its `extensions` phase) build
+`ds41_lattice_moe`, `ds41_sparse_attention` and, since 2026-12-21, `ds41_index_scores` and `ds41_pool_scores`; its
+`extensions` phase) build
 at once: about 57 s for the first six (175 s one after another; 2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the
 kernel `.cu` files stopped including the Torch headers (their tensor checks and bindings are host `.cpp` files);
 the slowest of them is the DeepSeek decode-MoE kernels (53 s). The lane's other extensions, such as `ds41_gate`

@@ -98,20 +98,21 @@ def layer_groups(cost: list[float], target: float) -> list[int]:
     its own group, and the layers before and after it are planned as if they were passes of their own: one such layer
     otherwise pushed every other cut toward single layers (DeepSeek-V4.1 past 250K context: about 75 groups for 12)."""
 
+    L = len(cost)
     stops, first = [], 0
-    for i, ms in enumerate([*cost, math.inf]):
-        if ms > target:
-            if first < i:
-                stops += [first + stop for stop in _even_groups(cost[first:i], target)]
-            if i < len(cost):
-                stops.append(i + 1)
-            first = i + 1
+    for over in [*(i for i, ms in enumerate(cost) if ms > target), L]:
+        if first < over:
+            stops += [first + stop for stop in _even_groups(cost[first:over], target)]
+        if over < L:
+            stops.append(over + 1)
+        first = over + 1
     return stops
 
 
 def _even_groups(cost: list[float], target: float) -> list[int]:
     """``layer_groups`` of layers that each cost at most ``target``. Cuts fall at the nearest layer boundary; since one
-    may overshoot by half a layer, groups are added until none exceeds the target."""
+    may overshoot by half a layer, groups are added until none exceeds the target or as many as layers were tried (with
+    layers near the target, a group of two may then still exceed it a little)."""
 
     L = len(cost)
     total = sum(cost)

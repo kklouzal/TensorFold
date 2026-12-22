@@ -679,19 +679,19 @@ def test_scan_costs_follow_the_context_and_the_measured_rate():
     assert not any(ms for ms, (i, _) in zip(scans.predict(rows, 262_144), t.plan) if i == 4)
 
 
-def _gaps_beside_a_long_context_append(monkeypatch, pauses, scan_ms, end=700_000, round_ms=20.0):
+def _gaps_beside_a_long_context_append(monkeypatch, pauses, scan_ms, end=700_000, round_ms=20.0, unit_ms=20.0):
     """Token gaps of one decoding stream while a prompt's last 24,576 tokens append up to position ``end``, and the
     longest unit (ms)."""
     from tensorfold.families.deepseek_v4.cuda.schedule import ScanCosts
     t = _scan_plan(pauses)
 
-    def cost(rows, end, unit):                   # 20 ms a unit at 8192 rows, plus the scans
+    def cost(rows, end, unit):                   # unit_ms a unit at 8192 rows, plus the scans
         i, part = t.plan[unit]
         if part is None or not t.w.layers[i].has_indexer:
-            return 20.0 * rows / 8192
+            return unit_ms * rows / 8192
         keys, split = t.scan(t.w.layers[i], rows, end)
         scan = rows * keys * scan_ms / (split + 1) if part <= split else 0.0
-        return scan + (20.0 * rows / 8192 if part == split else 0.0)
+        return scan + (unit_ms * rows / 8192 if part == split else 0.0)
 
     d, clock = _timeline_decoder(monkeypatch, None, round_ms=round_ms, units=t.units, warm_rows=2048, cost=cost)
     if pauses:
@@ -724,13 +724,13 @@ def test_scan_pauses_bound_the_decode_gap_beside_a_long_context_append(monkeypat
 
 def test_no_decode_round_passes_over_the_empty_parts_of_a_scan_that_does_not_pause(monkeypatch):
     """Below SCAN_KEYS_MIN no scan pauses and its later parts are empty units: every group still holds prompt work,
-    also beside decode rounds so slow that a unit exceeds the group target and the planner cuts at almost every one."""
+    also beside decode rounds so slow that every unit exceeds the group target and the empty ones lie between two."""
     from tensorfold.families.deepseek_v4.cuda.schedule import DEFAULT_SCAN_MS
     idle = []
     for pauses in (0, 7):
         gaps, unit = _gaps_beside_a_long_context_append(monkeypatch, pauses, 1.4 * DEFAULT_SCAN_MS, end=60_000,
-                                                        round_ms=140.0)
-        assert unit > 175.0 / 4
+                                                        round_ms=140.0, unit_ms=45.0)
+        assert unit > 45.0 > 175.0 / 4
         idle.append(sum(gap == pytest.approx(140.0) for gap in gaps))
     assert idle == [1, 1]                        # the round launched before the prompt's first group
 

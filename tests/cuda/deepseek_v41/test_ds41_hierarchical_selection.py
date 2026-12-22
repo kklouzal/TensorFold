@@ -215,12 +215,14 @@ def test_the_publishing_layer_ranks_the_same_positions_inside_its_pool(levels):
                                  block=block, publish=True, within_pool=True)
 
 
-def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch):
+@pytest.mark.parametrize("first", [2000, 1000])
+def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch, first):
     """select_rows_split: a consumer hands its rows' pools to ds41_pool_scores (here the scores of the full scan at
-    those slots, every other slot NaN) and selects what the full scan (``pool_min`` past the context) selects."""
+    those slots, every other slot NaN) and selects what the full scan (``pool_min`` past the context) selects, also
+    in a chunk that crosses the pool cutoff (1,024 positions), whose first rows see fewer blocks than the pool holds."""
     from tensorfold.cuda.sm70 import ds41_pool_scores
 
-    blocks, block, tokens, first, world = 128, 8, 40, 2000, 2
+    blocks, block, tokens, world = 128, 8, 40, 2
     end = first + tokens
     g = torch.Generator().manual_seed(11)
     q = (torch.randint(-6, 7, (tokens, 4, 128), generator=g) * 0.25).half().to(DEVICE)
@@ -229,8 +231,10 @@ def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch):
     positions = torch.arange(first, end, device=DEVICE)
     valid = torch.ones(tokens, dtype=torch.bool, device=DEVICE)
     newest = positions // block
-    pool = torch.stack([torch.cat((torch.randperm(int(n), generator=g)[:blocks - 1].sort().values,
-                                   torch.tensor([int(n)]))) for n in newest]).to(torch.int32).to(DEVICE)
+    pool = torch.full((tokens, blocks), -1, dtype=torch.int32, device=DEVICE)
+    for row, n in zip(pool, newest.tolist(), strict=True):
+        others = torch.randperm(n, generator=g)[:blocks - 1].sort().values
+        row[:len(others) + 1] = torch.cat((others, torch.tensor([n]))).to(row)
     pool[3, 60:] = -1                            # fewer blocks than the pool holds
     calls = []
 

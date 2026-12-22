@@ -33,6 +33,7 @@ def test_a_layer_over_the_target_does_not_split_the_others():
     assert len(groups) <= len(even) + 2
     assert layer_groups([150.0] * L, 130.0) == list(range(1, L + 1))
     assert layer_groups([150.0, 10.0, 10.0, 150.0], 130.0) == [1, 3, 4]
+    assert layer_groups(cost, float("inf")) == [80]
 
 
 class Event:
