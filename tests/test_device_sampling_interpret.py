@@ -136,6 +136,46 @@ def test_keyed_top_k_off_draws_equal_the_host(policy, world):
     assert got == [host.nucleus_rows(logits[r:r + 1], [positions[r]], policy)[0] for r in range(rows)]
 
 
+@pytest.mark.parametrize("seed", [0, 1])
+def test_first_tokens_and_masked_rows_draw_and_fail_as_the_host(seed, monkeypatch):
+    """DeepSeek-V4.1's ``Decoder._choose`` (a reply's first token) and ``RowSampling`` (a round's full rows, one joint
+    packet) against ``sample_rows``: tokens, and each bad row's own error text beside good rows of the same packet. A
+    policy the device cannot draw (top_p far below 2**-51) and a top-k one stay on the host."""
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda import engine, round_sampling
+
+    monkeypatch.setattr(round_sampling, "validate_rows", host.validate_rows)
+    vocab = 1200
+    keyed = [Sampling(50 + seed, 1.0, 0, 1.0), Sampling(2 ** 64 - 1 - seed, 0.5, 0, 0.9),
+             Sampling(3, 2.0, 0, 1.0, 0.05), Sampling(4, 1.0, 0, 0.0),
+             Sampling(5, 1.0, 0, 0.95), Sampling(6, 1.0, 0, 0.95), Sampling(7, 1.0, 0, 1.0)]
+    policies = [*keyed, Sampling(8, 1.0, 0, 1e-40), Sampling(9, 1.0, 20, 0.95), None]
+    assert [ds.eligible(p) for p in policies] == [True] * len(keyed) + [False] * 3
+    rows = torch.randn((len(policies), vocab), generator=torch.Generator().manual_seed(seed)) * 3
+    rows[1, ::2] = float("-inf")
+    rows[4, 9], rows[5, 9], rows[6] = float("nan"), float("inf"), float("-inf")
+    positions = [1000 + 7 * g for g in range(len(policies))]
+    live = [SimpleNamespace(forced=None, constraint=None, history=None, probabilities=None, sampling=p)
+            for p in policies]
+    sampler = ds.DeviceSampler(None, rank=0, world=1, shard=vocab, device="cpu")
+    decoder = SimpleNamespace(e=SimpleNamespace(full_sampler=sampler))
+
+    def outcome(draw):
+        try:
+            return draw()
+        except ValueError as error:
+            return str(error)
+
+    want = [outcome(lambda: host.sample_rows(rows[g:g + 1], [positions[g]], p)[0]) for g, p in enumerate(policies)]
+    assert [g for g, w in enumerate(want) if isinstance(w, str)] == [4, 5, 6]
+    joint = round_sampling.RowSampling(live, positions, rows, list(range(len(policies))), sampler).choose()
+    assert [str(joint[g]) if isinstance(joint[g], ValueError) else joint[g] for g in range(len(policies))] == want
+    first = [outcome(lambda: engine.Decoder._choose(decoder, s, rows[g:g + 1], positions[g]))
+             for g, s in enumerate(live)]
+    assert first == want
+
+
 def chi_square_p(observed, expected):
     """Upper tail of the chi-square statistic (dof = cells - 1) by the regularized lower incomplete gamma series."""
     stat = sum((o - e) ** 2 / e for o, e in zip(observed, expected))
