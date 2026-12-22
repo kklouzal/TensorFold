@@ -22,7 +22,7 @@ from tensorfold.gguf_file import GGUFCheckpoint
 
 MODEL = Path(os.environ.get(
     "TF_DS41_GGUF",
-    "/home/kklouzal/models/ds41-uncensored-gsq-rco/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf"))
+    "/home/kklouzal/models/ds41-1214-uncensored-gsq-rco/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf"))
 GGML_COMMON = Path(os.environ.get(
     "TF_GGML_COMMON_H",
     "/home/kklouzal/build-cache/friend-1cat-20261120/build/1cat-vllm-main/"

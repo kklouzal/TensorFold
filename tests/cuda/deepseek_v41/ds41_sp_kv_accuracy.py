@@ -261,7 +261,7 @@ def _verdict(results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("out")
-    parser.add_argument("--config", default="/home/kklouzal/models/ds41-tf/config.json")
+    parser.add_argument("--config", default="/home/kklouzal/models/ds41-1214-tf/config.json")
     parser.add_argument("--tokens-file", default="/home/kklouzal/build-cache/quality-long/corpus-long2.ds41.tokens.json")
     parser.add_argument("--layers", default="0", help="comma-separated layers (only 0 has its true input rows)")
     parser.add_argument("--backends", action="store_true", help="also run dense_backends cublaslt and cutlass")

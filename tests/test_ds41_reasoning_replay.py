@@ -8,7 +8,7 @@ import pytest
 
 from tensorfold.families.deepseek_v4.serving_v41 import ReasoningMemory
 
-MODEL = Path(os.environ.get("DS41_MODEL_DIR", "/home/kklouzal/models/ds41-tf"))
+MODEL = Path(os.environ.get("DS41_MODEL_DIR", "/home/kklouzal/models/ds41-1214-tf"))
 TOOLS = [{"type": "function", "function": {"name": "run_shell", "parameters": {
     "type": "object", "properties": {"command": {"type": "string"}}}}}]
 THOUGHT = "I should list the files first to see the layout."

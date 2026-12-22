@@ -11,7 +11,7 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device
                           reason="SM70 CUDA required")
 pytestmark = cuda
 
-MODEL = Path("/home/kklouzal/models/ds41-tf/config.json")
+MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
 
 
 def _q8_rows(rng, n, k):

@@ -30,7 +30,7 @@ import numpy as np
 
 RANK = 0
 TP = 8
-MODEL = Path("/home/kklouzal/models/ds41-tf/config.json")
+MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
 LAYERS = tuple(range(6))
 # group -> (tensors, slice kind, layers)
 SPECS = {
@@ -40,7 +40,7 @@ SPECS = {
     "wo_b": (("attn_output_b",), "row", LAYERS),
     "sh_gu": (("ffn_gate_shexp", "ffn_up_shexp"), "column", LAYERS),
     "sh_down": (("ffn_down_shexp",), "row", LAYERS),
-    "engram_wkv": (("engram_wkv",), "column", (1, 14)),
+    "engram_wkv": (("engram_kv",), "column", (1, 14)),
     "head": (("output",), "column", (None,)),
 }
 ROWS = (1, 6, 8, 16, 24, 32)

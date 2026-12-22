@@ -30,7 +30,7 @@ import numpy as np
 
 RANK = 0
 TP = 8
-MODEL = Path("/home/kklouzal/models/ds41-tf/config.json")
+MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
 COMPRESSOR_LAYERS = (2, 8, 14)
 QA_KV_LAYERS = tuple(range(6))
 DECODE_ROWS = (1, 2, 4, 6, 8, 9, 12, 16, 24, 32, 48, 64)
@@ -39,7 +39,7 @@ Q8_ROWS = (1, 6, 8, 12, 16, 24, 32, 48, 64)
 # dmv13 projections per layer -> slice kind (weights.load: planes / column_planes / row_planes)
 PLANES = {"attn_q_a": None, "attn_kv": None, "attn_q_b": "column", "attn_output_a": "wo_a",
           "attn_output_b": "row", "ffn_gate_shexp": "column", "ffn_up_shexp": "column",
-          "ffn_down_shexp": "row", "engram_wkv": "column"}
+          "ffn_down_shexp": "row", "engram_kv": "column"}
 
 
 def extract(out_dir):
