@@ -614,7 +614,7 @@ class Target:
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
                 # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify
-                # frame (req_slot[row]); depth + 1 rows per lane in a drafted verify frame (req_slot[token_req[row]]).
+                # frame (req_slot[row]); a lane's anchor and drafts in a drafted one (req_slot[token_req[row]]).
                 # Eager steps have no padding rows and count every row.
                 drafted = step.spec is not None
                 local, weights = route_local(

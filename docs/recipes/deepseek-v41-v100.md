@@ -1561,9 +1561,17 @@ to the same width. Reproducing a run from before these defaults (table `5,4,3,2,
 variable; bypass and fill widths of 32 come nearest to no bypass. Every width's verify
 graph captures into one shared memory pool, at the context and at the 32,768-position index class when the
 context is larger. The verify-capture allowance, which the KV pool funds, is 32 MiB per width, 24 MiB per width for
-the 32,768 class, 9 MiB per row of the widest frame (width x (depth + 1)), and 264 MiB of headroom for cold
+the 32,768 class, 9 MiB per row of the largest frame (width x (depth + 1)), and 264 MiB of headroom for cold
 prefills. For `5,3,3,3,2`, that is 688 MiB at a context above 32,768 and 568 MiB at 32,768 or less. Every rank
 must agree on the table.
+
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` (off by default; CPU-tested, GPU runs pending) shares a vector's
+verify rows among its streams instead of giving each the same depth. It lists 1–16 row counts, for a vector of `w`
+streams from `w + 1` to `6w`, anchors included. Every stream drafts five tokens, the checkpoint's confidence head
+scores them, and the drafts likeliest to be kept (the product of the confidences up to each) take the rows. A listed
+`6w` verifies every draft. The list replaces the depth table, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` included, and
+its length is the verify bucket; it does not combine with `--dspark-fixed-depth`. The allowance above then charges the
+largest listed row count.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`

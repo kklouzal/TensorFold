@@ -5,6 +5,10 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1: verify rows shared by draft confidence (experiment, off by default).**
+  `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS="r1,r2,..."` sets the verify rows of a vector of 1, 2, ... streams. Every
+  stream drafts five tokens and the drafts the checkpoint's confidence head thinks likeliest to be kept take the rows,
+  in place of one depth for every stream. CPU-tested; GPU runs pending.
 - **Thinking loop guard (`--thinking-loop-guard`, request `thinking_loop_guard`).** Off by default. While a CUDA chat
   reply is inside its thought, the server reads the thought a line at a time (a line of 64 tokens or more, such as
   unbroken text, in chunks cut at content-defined anchors, so a loop without newlines repeats whole chunks with its

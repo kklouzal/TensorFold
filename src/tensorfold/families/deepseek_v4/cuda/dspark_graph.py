@@ -37,7 +37,7 @@ class VerifyEntry:
 
 class VerifyOutput(NamedTuple):
     compact: torch.Tensor                    # [world, rows + 1, 3]: each rank's packet rows, then its status row
-    drafts: torch.Tensor
+    drafts: torch.Tensor                     # [lanes, depth]; -1: not verified (a shape that shares its rows)
     local_logits: torch.Tensor
     full_logits: torch.Tensor | None = None
     sampled: torch.Tensor | None = None      # device-sampled lanes' keyed tokens, their rows in vector order
@@ -107,8 +107,9 @@ def shared_rows(confidence: torch.Tensor, live: torch.Tensor, budget: int) -> to
     """How many rows each lane verifies (int64 [lanes], its anchor's included) when the vector verifies ``budget``
     drafts: the drafts likeliest to be kept. A draft is kept only if every draft before it is, so its chance is the
     product of the ``confidence`` sigmoids (FP32 [lanes, depth] logits; NaN counts as no chance) up to it, which never
-    rises along a lane: the choice is a prefix of every lane. Ties go to the earlier draft, then the lower lane; lanes
-    that are not ``live`` come last. The rule of ``_share_rows``, in torch operations (arXiv 2607.05147, 3.2.2)."""
+    rises along a lane: the choice is a prefix of every lane. Ties go to the earlier draft, then the lower lane; a lane
+    that is not ``live`` has no chance. The rule of ``_share_rows``, in torch operations: the greedy order of arXiv
+    2607.05147, 3.2.2, at a fixed row count."""
     lanes, depth = confidence.shape
     chance = torch.where(confidence == confidence, torch.sigmoid(confidence), 0.0).cumprod(1) * live[:, None]
     order = chance.t().reshape(-1).sort(descending=True, stable=True).indices[:budget]
@@ -194,7 +195,10 @@ class SpecShape:
     the drafts the head thinks likeliest to be kept (``shared_rows``). What
     the frame returns keeps the full [bucket, depth + 1] layout, with -1 for
     a draft it did not verify. Which drafts are verified never changes a
-    token: each one is the target's own choice at its position.
+    token: each one is the target's own choice at its position (its maximum,
+    or the keyed draw of its seed and position). The ranking may therefore
+    read every draft's confidence; under rejection sampling, which tests
+    drafts against the drafter's probabilities, that would bias the reply.
     """
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,

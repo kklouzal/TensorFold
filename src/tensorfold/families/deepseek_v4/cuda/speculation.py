@@ -145,8 +145,10 @@ class Speculation(MuSpeculation):
     def validate_step(self, target, step) -> None:
         """Check the static metadata before any target state work is enqueued.
 
-        The caller owns the immutable device query offsets and token mapping
-        corresponding to qsl_cpu, with distinct live slots (scratch may repeat).
+        The caller owns the device query offsets and token mapping, with
+        distinct live slots (scratch may repeat): qsl_cpu's, or rewritten by
+        each frame to another split of the same rows that gives every request
+        1 to max_rows of them (``dspark_graph._share_rows``).
         It stages valid positions, token IDs and page-table storage on this
         stream and settles the block before another use of a pending slot.
         """
