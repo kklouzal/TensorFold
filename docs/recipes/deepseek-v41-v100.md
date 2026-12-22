@@ -1044,7 +1044,7 @@ One change set on top of the 64-row mHC transition, target arithmetic bitwise un
 
 - Dense row GEMMs (`ds41_dense`): 8-warp groups use one activation staging buffer when two do not fit shared
   memory, so 17-32 verify rows stream each weight once instead of twice (same MMA order). Launches of 41-64 rows run
-  as one grid of paired 32-row halves (`PAIR_MIN_ROWS`; adjacent CTAs share the weight reads in L2); the halves
+  as one grid of paired 32-row halves (adjacent CTAs share the weight reads in L2); the halves
   count is a template parameter, so the one-pass kernels keep their former register counts (`ptxas`: all 36
   instances unchanged). 33-40 rows keep two passes: paired, they measured slower (since
   2026-12-22 they pair two halves of 3 tiles: [Rows by confidence](#rows-by-confidence-2026-12-22)).
@@ -1485,9 +1485,10 @@ layout. The FT drafter keeps its own ETP4 × EP2 layout and the same TP8
 vocabulary sharding. ETP1 and ETP2 remain experimental. DSpark serving at ETP2 and ETP1 has run the 12-cell 8K
 throughput matrix in several A/B windows (8x V100, 185 W, RotorQuant Q4): the
 [faster drafted rounds](#faster-drafted-rounds-and-w6-drafting-2026-12-03) (+7.2% / +7.6% aggregate decode), the
-[shared depth table](#shared-verify-capture-pool-2026-12-04), [drafting through C8](#drafting-through-c8-and-decode-overlap-2026-12-05)
+[depth table of that time](#shared-verify-capture-pool-2026-12-04), [drafting through C8](#drafting-through-c8-and-decode-overlap-2026-12-05)
 (ETP2 1.012) and [prefill2](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06)
-(prefill +5.8-6.2%). Teacher-forced quality has not been run at ETP2 or ETP1, and worst-case memory (long decoding
+(prefill +5.8-6.2%). The [rows by confidence](#rows-by-confidence-2026-12-22) that replaced the depth tables have not
+been run there (CPU tests only). Teacher-forced quality has not been run at ETP2 or ETP1, and worst-case memory (long decoding
 sessions beside cold 1M prompts) has not been checked at ETP2 or ETP1.
 
 The container needs `--ipc host --ulimit memlock=-1:-1 --cap-add IPC_LOCK` for the host-mapped Engram table and the
@@ -1626,20 +1627,21 @@ with `--temperature 1.0 --top-p 0.95` to serve omitted-temperature requests
 with the reported coding-agent settings. Check the funded lane count and the
 deepest configured depth in `/v1/stats`.
 
-Draft streams verify in one vector of up to twelve streams. The depth follows
-the number of streams in the vector (the built-in table `5,4,4,3,3,3,3,3,2,2,3,3`): 5 drafts
-for one stream, 4 for two or three, 3 for four to eight, 2 for nine or ten, and 3 for eleven
-or twelve, so a vector verifies at most 48 rows. The head's forward always computes five rows; the schedule
-spends them when few streams share a vector. `--mtp-drafts` accepts only the deepest
-value, 5. From thirteen admitted requests (bypass width 13), and from six while a prompt
-fills long (fill bypass width 6, see [Drafting beside a long
-prompt](#drafting-beside-a-long-prompt-2026-12-22)), rounds run ordinarily; below that, foreground streams
+Draft streams verify in one vector of up to sixteen streams, whose verify rows the
+streams share by the drafter's confidence ([Rows by confidence](#rows-by-confidence-2026-12-22)):
+every stream drafts 5 tokens, and the likeliest drafts take the 6 to 52 rows of
+the vector's width. In vectors of up to four streams, a reply that repeats its own
+request's text drafts up to 15 tokens from it. `--mtp-drafts` accepts only 5. Rounds
+run ordinarily from six admitted requests while a prompt fills long (fill bypass
+width 6, see [Drafting beside a long
+prompt](#drafting-beside-a-long-prompt-2026-12-22)); otherwise foreground streams
 take the vector first, then streams whose draft window is current. Each vector width
-is captured at the context and at the 32,768-position index class below it
-(24 graphs at a 1M context). The full-window plan funds them before it sizes
-the KV pool. With fewer than twelve funded lanes the drafter is refused. The depths
-are the code defaults since 2026-12-08; the experiment variables below override each
-one. Rank 0's startup log prints the effective depths and widths.
+is captured at the context and at the 32,768-position index class below it. The
+full-window plan funds the captures before it sizes the KV pool; with fewer funded
+lanes than sixteen the table is cut to them. The table is the code default since
+2026-12-22; the experiment variables below override it. Rank 0's startup log prints
+the effective rows and widths. The table was measured at ETP4; at ETP2 and ETP1 it
+has not been run.
 
 For fixed-depth calibration, replace `--mtp-drafts 5` with
 `--dspark-fixed-depth N` for `N` from 1 through 5. The verifier funds up to five
@@ -1672,8 +1674,8 @@ streams. Built in: `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,32,3
 ([Rows by confidence](#rows-by-confidence-2026-12-22)). It lists 1-16 row counts, for a vector of `w` streams from
 `w + 1` to `6w`, anchors included; its length is the verify bucket, cut to the funded lanes. Every stream drafts five
 tokens, the checkpoint's confidence head scores them, and the drafts likeliest to be kept (the product of the
-confidences up to each) take the rows. A listed `6w` verifies every draft. The table does not combine with
-`--dspark-fixed-depth`.
+confidences up to each) take the rows. A listed `6w` verifies every draft. Neither the table nor `COPY_DEPTH` combines
+with `--dspark-fixed-depth`.
 
 An entry may be a menu, `r/s/t@p`: 2 to 8 ascending row counts, at most 32 (the graph nodes that hold them cannot run
 the NCCL calls of wider frames), and a price `p` below 1 with up to four decimals. Each round the device runs the count

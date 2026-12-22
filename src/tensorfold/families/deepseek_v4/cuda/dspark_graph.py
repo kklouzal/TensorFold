@@ -426,6 +426,11 @@ class SpecShape:
         if len(self.steps) > 1:
             coll.hier_max = HIER_MAX    # a menu's bodies cannot run NCCL, which ETP 2 and 1 take past 16 and 11 rows
         try:
+            hidden = self.target.g.hidden
+            if len(self.steps) > 1 and coll.path(max(self.sizes) * hidden, hidden) == "nccl":
+                raise RuntimeError(f"the DSpark row menu {self.sizes} needs the small NVLink collectives for "
+                                   f"{max(self.sizes)} rows, which this host or its settings leave to NCCL; give "
+                                   "TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS one row count per width")
             return self._frame(size, stream)
         finally:
             coll.ll_max, coll.hier_max = prior

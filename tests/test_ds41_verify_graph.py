@@ -56,7 +56,7 @@ def owners(device):
     class Target:
         units = 80
         index_context = context
-        c = SimpleNamespace(ll_max=16 * 5120, hier_max=16 * 5120)
+        c = SimpleNamespace(ll_max=16 * 5120, hier_max=16 * 5120, path=lambda n, dims: "hier")
         g = SimpleNamespace(hidden=2, head_dim=512)
         hash_state = SimpleNamespace(max_tokens=16, err=torch.zeros(1, dtype=torch.int32, device=device))
         c2 = {}
@@ -1658,6 +1658,30 @@ def test_draft_admission_respects_context_and_owned_page_edges(depth, context, a
     assert decoder._draft_entry(stream) == ((0, at, 2) if admitted else None)
 
 
+@pytest.mark.parametrize(("prompt", "count", "context", "pages"), [
+    (64, 64, 1 << 20, 3),       # prompt and reply fill their pages exactly: one more page holds the last drafts
+    (64, 40, 1 << 20, 2),       # the pages already have the room
+    (64, 64, 128, 2),           # the context bounds it: the reply's last tokens decode undrafted
+])
+def test_admission_reserves_the_pages_of_a_verify_frame_at_the_replys_end(prompt, count, context, pages):
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+
+    decoder, placed = FixedDraftDecoder.__new__(FixedDraftDecoder), []
+    decoder.e = SimpleNamespace(context=context, budget=1 << 30, slot_bytes=lambda rows: rows,
+                                _draft_verify=SimpleNamespace(depth=15))
+    decoder._broken, decoder.next_id, decoder.filling, decoder.draft_room = None, 0, [], 15
+    decoder.place = lambda s, capacity, reuse, publish: placed.append(capacity)
+    decoder._admitted = lambda s: None
+    stream = SimpleNamespace(prompt=[1] * prompt, count=count, vision=None, probabilities=None, draft=True,
+                             publish=True, penalties=None, slot=0)
+    decoder.admit(stream)
+    assert placed == [pages * 64]
+
+    decoder.e.target = SimpleNamespace(pool=SimpleNamespace(owned={0: [0] * pages}))
+    stream.out = [2] * (count - 1)                      # one token to go: the furthest anchor
+    assert (decoder._draft_entry(stream) is None) == (context == 128)
+
+
 def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later():
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
@@ -2569,6 +2593,10 @@ def test_a_menus_sums_stay_on_the_mailboxes_at_every_etp(etp):
     assert paths == ["hier"] * 3 and (coll.ll_max, coll.hier_max) == limits and MENU_ROWS * 5120 <= HIER_MAX
     SpecShape(engine, head, spec, 4, 5, engine.context).run(())
     assert paths[3:] == ["hier" if etp == 4 else "nccl"]
+    coll.reduce = coll.small = False                    # no small collectives on this host, or switched off
+    with pytest.raises(RuntimeError, match="needs the small NVLink collectives for 24 rows"):
+        menu._body(0)
+    assert (coll.ll_max, coll.hier_max) == limits
 
 
 def test_a_frame_with_shared_rows_returns_every_lane_in_the_full_layout():

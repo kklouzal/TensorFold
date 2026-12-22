@@ -1917,6 +1917,7 @@ class Decoder(PrefixOwner):
 
     COHORT = "DeepSeek-V4.1 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     fencing = False
+    draft_room = 0                  # rows past a reply's last token its pages also hold (the deepest verify frame's)
 
     def __init__(self, engine: DS41Engine):
         import torch
@@ -2056,7 +2057,8 @@ class Decoder(PrefixOwner):
             s.encoding = None              # (frame index, the tower's paused encode)
         if len(s.prompt) + s.count > e.context:
             raise ValueError(f"prompt and reply exceed the {e.context}-token admitted context")
-        capacity = self._cap(len(s.prompt) + s.count)
+        # with the pages for a whole verify frame at the reply's last tokens (within the context)
+        capacity = self._cap(len(s.prompt) + s.count + self.draft_room)
         if e.slot_bytes(capacity) > e.budget:
             raise ValueError(f"a {len(s.prompt)}-token prompt with {s.count} reply tokens needs "
                              f"{-(-capacity // 64)} KV pages per GPU; {e.pages} exist")
@@ -2572,6 +2574,7 @@ class FixedDraftDecoder(Decoder):
     def __init__(self, engine):
         super().__init__(engine)
         owner = engine._draft_verify
+        self.draft_room = owner.depth
         self.verify_rounds_by_active = [0] * (owner.bucket + 1)
         # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]

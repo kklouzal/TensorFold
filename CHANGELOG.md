@@ -11,7 +11,9 @@ GitHub has the full notes and the measurements behind them.
   of up to four streams, a reply that repeats earlier text of its own request drafts on from it, up to 15 tokens.
   Drafting now runs at every width up to 16 streams (before: up to 12). `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` and
   `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH` override the built-in table; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` is gone.
-  `--parallel` below the table's widths works with DSpark (it was refused below 12).
+  `--parallel` below the table's widths works with DSpark (it was refused below 12). A reply's pages now hold a whole
+  verify frame past its last token, so its last tokens draft too (before: the last 6 decoded one by one when prompt and
+  reply limit filled their pages exactly).
 - **Thinking loop guard (`--thinking-loop-guard`, request `thinking_loop_guard`).** Off by default. While a CUDA chat
   reply is inside its thought, the server reads the thought a line at a time (a line of 64 tokens or more, such as
   unbroken text, in chunks cut at content-defined anchors, so a loop without newlines repeats whole chunks with its
@@ -316,7 +318,8 @@ GitHub has the full notes and the measurements behind them.
   derivatives scanned from every message to the end of the conversation; for these exact files the scans now stop at
   their first match. The prompt text is identical (checked over a generated corpus). A 661-message tool session
   renders in 0.12 s instead of 0.93 s on the HTTP thread (CPU, server render), 201 messages in 35 ms instead of 106 ms.
-- **DeepSeek V4.1 drafts through 12 concurrent requests.** The DSpark depth table is now `5,4,4,3,3,3,3,3,2,2,3,3`
+- **DeepSeek V4.1 drafts through 12 concurrent requests** (superseded by the rows by confidence above)**.** The DSpark
+  depth table became `5,4,4,3,3,3,3,3,2,2,3,3`
   (was `5,3,3,3,2,3,3,3`, ordinary from 9 requests). In steady concurrent decode, drafting at 9-12 requests ran
   8-29% faster than decoding ordinarily. From 13 requests rounds still decode ordinarily. The table was deployed
   before its 12-cell matrix validation finished; draft graphs for 12 widths use part of the KV pool.
@@ -352,7 +355,7 @@ GitHub has the full notes and the measurements behind them.
   `..._DRAFT_FILL_BYPASS_WIDTH`. Each one is now an optional override of its own value, read once at startup. Setting
   them to those values behaves exactly as the defaults do. Rank 0's startup line prints the effective depths and
   widths. `--dspark-fixed-depth` keeps its former bucket (table `5,4,3,2,1`) and runs without a bypass width.
-  See [the recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
+  Superseded by the rows by confidence above. See [the recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
 - **CUDA small all-gathers no longer hang forever on a missing peer.** A small-gather or row all-reduce wait
   (`TF_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
   which rank it awaited and fails the device context (as a device assert), so the cohort fails instead of hanging.
