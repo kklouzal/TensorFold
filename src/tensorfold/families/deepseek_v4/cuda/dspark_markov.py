@@ -101,6 +101,9 @@ def _markov_local(best_val, best_idx, first, packet, BLOCKS: tl.constexpr, PB: t
     idx = tl.load(best_idx + b * BLOCKS + i, valid, 2147483647)
     m = tl.max(val, 0)
     token = tl.min(tl.where(val == m, idx, 2147483647), 0)
+    # Only NaN scores leave no row equal to the maximum. The shard's first token stands in: the next draft step and
+    # the verify frame read embedding rows at this id, and the target verifies the draft like any other.
+    token = tl.where(token == 2147483647, 0, token)
     tl.store(packet + b * WORDS, m)
     tl.store(packet + b * WORDS + 1, (token + first).to(tl.float32))     # global ids < 2^24: exact in FP32
 
