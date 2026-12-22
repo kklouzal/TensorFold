@@ -19,15 +19,16 @@
 # - Imports of kv_pack / index_topk are package-relative and at module top (upstream imported index_topk lazily
 #   inside functions); no behavior change. Upstream insert_packed_rows is not vendored.
 # - TensorFold additions: select_compressed_positions' `hierarchy` (mu_reindex candidate policy); the patch-180
-#   row-split prefill selector select_rows_steps (ROW_SPLIT_MIN, _ROW_GROUP, _ROW_TILE_BYTES, _pf_term,
-#   _pf_combine); _attend_fused's 128-column quarters (see its docstring); lint-only range(0, n) -> range(n).
+#   row-split prefill selector select_rows_steps (ROW_SPLIT_MIN, _ROW_GROUP, _ROW_TILE_BYTES; its scores come from
+#   cuda/sm70/ds41_index_scan.cu since 2026-12-22, formerly torch.mm and a Triton head combine); _attend_fused's
+#   128-column quarters (see its docstring); lint-only range(0, n) -> range(n).
 # - _validate_cache: cache.is_cuda -> on_triton_device(cache) (identical in compiled runs; admits CPU tensors only
 #   under TRITON_INTERPRET for CPU tests).
 """FP16 paged latent caches and bounded sparse attention for local TP4."""
 
 import torch
 
-from .index_topk import candidate_topk, index_topk, index_topk_parallel
+from .index_topk import ROWS_MAX, candidate_topk, index_topk, index_topk_parallel, index_topk_rows
 from .kv_pack import I_ROW, pack_c_group, pack_i_group, unpack_c_row
 from .triton_utils import fma_dot, fma_dot_acc, jit, on_triton_device, tl, triton
 
@@ -218,43 +219,11 @@ def select_compressed_positions(
 # ---- prefill indexer rows split over the TP ranks (the friend's overlay patch 180, ds41_pf_index, at TP8)
 ROW_SPLIT_MIN = 128          # fewest prefill rows (patch 180's VLLM_LOCAL_DS41_PF_INDEX_MIN)
 _ROW_GROUP = 32              # rows per interleave group (causal balance)
-_ROW_TILE_BYTES = 64 << 20   # FP16 [rows, 32 heads, keys] score tile per rank
-# Visible keys at a chunk's end from which the publishing layer ranks inside the pool it just chose instead of all its
-# scores (one V100, tests/cuda/deepseek_v41/ds41_prefill_pool_bench.py: 0.95-1.08x at 32,768 keys, 1.18-1.24x here).
-POOL_RANK_MIN = 49_152
-
-
-@jit
-def _pf_term(base, wb, HEAD: tl.constexpr, L, c, m):
-    x = tl.load(base + HEAD * L + c, mask=m, other=0.0)
-    x = tl.where(x > 0, x, 0.0).to(tl.float16)                                   # relu_
-    w = tl.load(wb + HEAD)
-    return (x.to(tl.float32) * w.to(tl.float32)).to(tl.float16).to(tl.float32)  # mul_ (FP16 product)
-
-
-@jit
-def _pf_combine(scores, weights, out, L, OUT_STRIDE, GROUPS: tl.constexpr, BLOCK: tl.constexpr):
-    """out[r, c] = rank-ordered FP32 sum over g of fp16(sum_h fp16(relu(s[r, g, h, c]) * w[r, g, h])), 4 heads
-    per group (one TP8 rank's heads), rounded once to FP16."""
-    r = tl.program_id(0).to(tl.int64)
-    c = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
-    m = c < L
-    total = tl.zeros((BLOCK,), dtype=tl.float32)
-    for g in tl.static_range(GROUPS):
-        base = scores + ((r * GROUPS + g) * 4) * L
-        wb = weights + (r * GROUPS + g) * 4
-        y0 = _pf_term(base, wb, 0, L, c, m)
-        y1 = _pf_term(base, wb, 1, L, c, m)
-        y2 = _pf_term(base, wb, 2, L, c, m)
-        y3 = _pf_term(base, wb, 3, L, c, m)
-        # Tensor.sum(1) over one rank's 4 heads: an FP32 accumulator from +0 (-0 maps to +0), head order
-        p = (((tl.where(y0 == 0, 0.0, y0) + y1) + y2) + y3).to(tl.float16).to(tl.float32)
-        # the cross-rank FP32 sum of the FP16 partials in rank order (Collectives' rank-ordered paths)
-        if g == 0:
-            total = p
-        else:
-            total = total + p
-    tl.store(out + r * OUT_STRIDE + c, total.to(tl.float16), mask=m)
+_ROW_TILE_BYTES = 64 << 20   # FP16 scores [rows, keys], or block maxima [rows, keys / 8], of one tile of a rank's rows
+# Visible keys above which a tile of prompt rows is ranked from its block maxima (``_rank_in_blocks``) instead of all
+# its scores: up to here a full 1,024-row tile of scores fits _ROW_TILE_BYTES. The break-even is an estimate until
+# tests/cuda/deepseek_v41/ds41_index_scan_bench.py has run on a V100.
+BLOCK_RANK_MIN = 32_768
 
 
 def complete(steps):
@@ -267,8 +236,8 @@ def complete(steps):
 
 
 def _select_pool(picked, q, weights, keys, positions, valid, ratio, candidates, block):
-    """A pool consumer's selections for prompt rows with all heads: the scores of each row's pool slots only
-    (``ds41_pool_scores``, the full scan's values), ranked as ``select_ranked`` ranks the slots it compacts."""
+    """The top-k of prompt rows with all heads inside the ascending key blocks ``candidates`` [rows, blocks] (-1
+    padded): only those keys are scored (``ds41_pool_scores``, the full scan's values)."""
     from tensorfold.cuda.sm70 import ds41_pool_scores
 
     for first in range(0, q.shape[0], 1024):
@@ -278,30 +247,73 @@ def _select_pool(picked, q, weights, keys, positions, valid, ratio, candidates, 
         candidate_topk(picked[rows], scores, at, valid[rows], ratio, keys.shape[0], pool, block)
 
 
+def _rank_in_blocks(picked, q, weights, keys, positions, valid, visible, width, ratio, candidates):
+    """The top-k of prompt rows over all their ``visible`` keys without a score per key in memory: the scan keeps each
+    8-key block's maximum, the top-k blocks are ranked by it, and only their keys are scored again (``_select_pool``).
+
+    Same selections: a block ahead of a selected position's block (maximum descending, block ascending) holds a
+    position ahead of that position (score descending, position ascending), so fewer than k blocks are ahead of it.
+
+    ``candidates`` (the publishing layer; else None) receives the decoder pool: the blocks with the largest maxima, the
+    row's newest block always among them. It holds the top-k blocks, so those are then found inside it."""
+    from tensorfold.cuda.sm70 import ds41_index_scan
+
+    rows, k = picked.shape
+    topk = index_topk_rows if rows <= ROWS_MAX else index_topk
+    maxima = ds41_index_scan.block_maxima(q, weights, keys, visible.int(), width)
+    newest = (visible + ds41_index_scan.BLOCK - 1) // ds41_index_scan.BLOCK - 1
+    best = picked.new_empty((rows, k))
+    if candidates is None:
+        topk(best, maxima, newest, valid, 1, k)
+    else:
+        if candidates.shape[1] <= k:
+            raise ValueError("ranking inside the published pool needs more pool blocks than selections")
+        pinned = newest.clamp(min=0)[:, None]
+        own = maxima.gather(1, pinned)
+        topk(candidates, maxima.scatter_(1, pinned, float("inf")), newest, valid, 1, candidates.shape[1])
+        maxima.scatter_(1, pinned, own)
+        pooled = maxima.gather(1, candidates.clamp(min=0).long())
+        candidate_topk(best, pooled, newest, valid, 1, maxima.shape[1], candidates, 1)
+    del maxima
+    _select_pool(picked, q, weights, keys, positions, valid, ratio, best, ds41_index_scan.BLOCK)
+
+
+def warm_rank_in_blocks(device, *, top_k=512, pool=2048):
+    """Compile the ranking kernels of ``_rank_in_blocks`` (both row classes; a full layer at ratio 2, the publishing
+    layer at ratio 1) before serving: a start's short warm-up prompt never reaches them."""
+    keys = torch.zeros(top_k, 128, dtype=torch.float16, device=device)
+    for rows in (_ROW_GROUP, ROWS_MAX + _ROW_GROUP):
+        q = torch.zeros(rows, 32, 128, dtype=torch.float16, device=device)
+        valid = torch.ones(rows, dtype=torch.bool, device=device)
+        picked = torch.empty(rows, top_k, dtype=torch.int32, device=device)
+        for ratio, candidates in ((2, None), (1, picked.new_empty((rows, pool)))):
+            visible = torch.full((rows,), top_k, dtype=torch.int64, device=device)
+            _rank_in_blocks(picked, q, q[:, :, 0].contiguous(), keys, visible * ratio - 1, valid, visible, top_k, ratio,
+                            candidates)
+
+
 def select_rows_split(*args, **options):
     """``select_rows_steps`` run without pausing."""
     return complete(select_rows_steps(*args, **options))
 
 
 def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_position, rank, world, all_gather,
-                      top_k=512, hierarchy=None, pool_min=None, pauses=0):
+                      top_k=512, hierarchy=None, pauses=0):
     """select_compressed_positions for one prefill request with its rows split over the ``world`` ranks instead
     of its heads (patch 180): each rank receives every rank's 4 index heads for its rows (one all-gather of the
-    [rows, 4, 128] queries and [rows, 4] weights), scores all 32 heads for its rows only, trimmed to each tile's
-    longest causal row, combines them in one pass (``_pf_combine``) and takes the same index_topk; the [rows,
-    512] selections are all-gathered. No [rows, keys] score all-reduce. Rows are interleaved over the ranks in
-    groups of 32. The positions of the request's rows are ``first_position + i`` (a prompt chunk).
+    [rows, 4, 128] queries and [rows, 4] weights), scores all 32 heads for its rows only, over each row's causally
+    visible keys (``ds41_index_scan``: no score per head in memory), and takes the same top-k; the [rows, 512]
+    selections are all-gathered. No [rows, keys] score all-reduce. Rows are interleaved over the ranks in groups of
+    32. The positions of the request's rows are ``first_position + i`` (a prompt chunk).
 
     Arithmetic: each head's FP16 score, relu and FP16 weight product as the reference; per-rank 4-head sums as
     Tensor.sum(1); the cross-rank sum of the FP16 partials in FP32 rank order (the reference sums them by the
     NCCL FP32 all-reduce: equal whenever the eight-term FP32 sum is exact, i.e. the partials span <= 13
     binades).
 
-    The candidate pool (``hierarchy``) bounds the work of its layers: a consumer scores only its rows' pool slots
-    (``_select_pool``), which wins at every context a pool exists for, and from POOL_RANK_MIN visible keys at the
-    chunk's end (the same on every rank, a function of positions only) the publishing layer ranks its top-k inside
-    the pool it just chose. The selections are those of the full scan; ``pool_min`` replaces both limits (tests and
-    the bench compare the two ways with it).
+    A tile of up to 1,024 rows is ranked from all its scores up to BLOCK_RANK_MIN visible keys, from its block maxima
+    above (``_rank_in_blocks``); the selections are the same. A consumer of the candidate pool (``hierarchy``) scores
+    only its rows' pool slots (``_select_pool``), which wins at every context a pool exists for.
 
     A generator: it yields exactly ``pauses`` times, at row boundaries that divide the scan about evenly (the same
     ones on every rank, between collectives, no kernel changed), so a caller may run other forwards there;
@@ -350,72 +362,48 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
     val_mine = torch.cat([valid, valid.new_zeros(pad)]).index_select(0, index)
     lengths = [((first_position + r + 1) // ratio) if r < tokens else 0 for r in rows]   # host: no sync
     picked = torch.empty(len(rows), top_k, dtype=torch.int32, device=q.device)
-    if hierarchy is not None:
-        from .mu_reindex import select_ranked
+    candidates, block, publish = hierarchy if hierarchy is not None else (None, 0, False)
+    if hierarchy is not None and not publish:
+        mine = candidates.index_select(0, index.clamp_max(tokens - 1))
+        _select_pool(picked, mine_q.contiguous(), mine_w, keys, pos_mine, val_mine, ratio, mine, block)
+        return restore_order(picked)
+    from tensorfold.cuda.sm70 import ds41_index_scan
 
-        candidates, block, publish = hierarchy
-        if publish:
-            mine_candidates = candidates.new_empty((len(rows), candidates.shape[1]))
-        else:
-            mine_candidates = candidates.index_select(0, index.clamp_max(tokens - 1))
-    all_heads = world * heads
-    if hierarchy is None:
-        pooled = False
-    else:
-        limit = pool_min if pool_min is not None else POOL_RANK_MIN if publish else 0
-        pooled = (first_position + tokens) // ratio >= limit
-    if pooled and not publish:
-        from tensorfold.cuda.sm70 import ds41_pool_scores
-
-        if ds41_pool_scores.admits(mine_q):
-            _select_pool(picked, mine_q.contiguous(), mine_w, keys, pos_mine, val_mine, ratio, mine_candidates, block)
-            return restore_order(picked)
+    if publish:
+        if block != ds41_index_scan.BLOCK:
+            raise ValueError(f"the prompt index scan publishes blocks of {ds41_index_scan.BLOCK} positions, not {block}")
+        mine_candidates = candidates.new_empty((len(rows), candidates.shape[1]))
+    mine_q = mine_q.contiguous()
+    visible = torch.where(val_mine, ((pos_mine + 1) // ratio).clamp(min=0, max=keys.shape[0]), 0)
     bounds = [groups * (k + 1) // (pauses + 1) * _ROW_GROUP for k in range(pauses)] + [len(rows)]
     first = part = 0
     while first < len(rows):
         while first >= bounds[part]:
-            combined = None         # nothing of a finished tile stays allocated across the pause
-            yield
+            yield                   # nothing of a finished tile stays allocated across the pause
             part += 1
         last = min(first + 1024, bounds[part])
         width = min(keys.shape[0], max(top_k, max(lengths[first:last])))
-        span = max(_ROW_GROUP, _ROW_TILE_BYTES // (all_heads * width * 2) // _ROW_GROUP * _ROW_GROUP)
-        if span < last - first:
-            last = first + span
-            width = min(keys.shape[0], max(top_k, max(lengths[first:last])))
-        n = last - first
-        key_tile = _ROW_TILE_BYTES // (n * all_heads * 2)
-        queries = mine_q[first:last].reshape(-1, 128)
-        head_weights = mine_w[first:last]
-        if width <= key_tile:
-            scores = torch.mm(queries, keys[:width].T).view(n, all_heads, width)
-            combined = torch.empty(n, width, dtype=torch.float16, device=q.device)
-            _pf_combine[(n, triton.cdiv(width, 1024))](scores, head_weights, combined, width, combined.stride(0),
-                                                        GROUPS=world, BLOCK=1024, num_warps=4)
+        in_blocks = width > BLOCK_RANK_MIN
+        columns = -(-width // ds41_index_scan.BLOCK) if in_blocks else width
+        last = min(last, first + max(_ROW_GROUP, _ROW_TILE_BYTES // (columns * 2) // _ROW_GROUP * _ROW_GROUP))
+        tile = slice(first, last)
+        operands = mine_q[tile], mine_w[tile], keys
+        pool = mine_candidates[tile] if publish else None
+        if in_blocks:
+            _rank_in_blocks(picked[tile], *operands, pos_mine[tile], val_mine[tile], visible[tile], width, ratio, pool)
+        else:
+            scores = ds41_index_scan.scores(*operands, visible[tile].int(), width)
+            topk = index_topk_rows if last - first <= ROWS_MAX else index_topk
+            if publish:
+                from .mu_reindex import select_ranked
+
+                select_ranked(picked[tile], scores, pos_mine[tile], val_mine[tile], ratio, topk, candidates=pool,
+                              block=block, publish=True)
+            else:
+                topk(picked[tile], scores, pos_mine[tile], val_mine[tile], ratio, top_k)
             del scores
-        else:
-            # Keep one global score plane for hierarchy and Top-K selection.
-            # The intermediate per-head scores only need one range of keys.
-            combined = torch.empty(n, width, dtype=torch.float16, device=q.device)
-            for start in range(0, width, key_tile):
-                stop = min(start + key_tile, width)
-                columns = stop - start
-                scores = torch.mm(queries, keys[start:stop].T).view(n, all_heads, columns)
-                _pf_combine[(n, triton.cdiv(columns, 1024))](
-                    scores, head_weights, combined[:, start:stop], columns, combined.stride(0),
-                    GROUPS=world, BLOCK=1024, num_warps=4,
-                )
-                del scores
-        if hierarchy is None:
-            index_topk(picked[first:last], combined, pos_mine[first:last], val_mine[first:last], ratio, top_k)
-        else:
-            select_ranked(picked[first:last], combined, pos_mine[first:last], val_mine[first:last],
-                          ratio, index_topk, candidates=mine_candidates[first:last], block=block, publish=publish,
-                          within_pool=pooled)
-        if width > key_tile:
-            del combined
         first = last
-    if hierarchy is not None and publish:
+    if publish:
         restore_order(mine_candidates, candidates)
     return restore_order(picked)
 

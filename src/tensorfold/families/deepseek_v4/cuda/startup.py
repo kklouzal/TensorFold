@@ -70,7 +70,7 @@ class Timeline:
 EXTENSIONS = ("tensorfold.cuda.small_gather", "tensorfold.cuda.sm70.ds41_dense", "tensorfold.cuda.sm70.onecat_ds41",
               "tensorfold.cuda.sm70.ds41_decode_moe", "tensorfold.cuda.sm70.ds41_lattice_moe",
               "tensorfold.cuda.sm70.ds41_sparse_attention", "tensorfold.cuda.sm70.ds41_index_scores",
-              "tensorfold.cuda.sm70.ds41_pool_scores")
+              "tensorfold.cuda.sm70.ds41_index_scan", "tensorfold.cuda.sm70.ds41_pool_scores")
 
 
 def _extension(name):

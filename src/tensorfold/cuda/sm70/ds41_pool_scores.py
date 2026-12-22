@@ -2,18 +2,18 @@
 
 The Reindex layers may select only inside the pool layer 20 published for each row (2,048 blocks of 8 positions), so
 their prompt rows need 16,384 scores however long the context is; ``scores`` computes just those, each equal to the
-full scan's (``attention_ops``: torch.mm, then ``_pf_combine``; the kernel header states when it is bit for bit).
+full scan's (``ds41_index_scan``; the kernel header states when it is bit for bit). The scan's own ranking scores its
+best blocks again the same way (``attention_ops._rank_in_blocks``).
 
 Contract: a call allocates its output from the current stream's caching allocator and enqueues one kernel; no host
 synchronization and no state across calls. The caller retains operands until current-stream completion.
 """
 
-from functools import cache, lru_cache
+from functools import lru_cache
 from pathlib import Path
 
 import torch
 
-HEADS = 32      # every TP8 rank's 4 index heads of a row
 CUDA_FLAGS = ("-O3",)
 
 
@@ -33,16 +33,6 @@ def extension():
 def prepare():
     """Build/load the extension before serving (otherwise the first call does)."""
     return extension()
-
-
-@cache
-def _sm70(device):
-    return torch.cuda.get_device_capability(device) == (7, 0)
-
-
-def admits(q):
-    """Whether ``scores`` takes rows of these [R, heads, 128] queries (all ranks' heads, on SM70)."""
-    return q.is_cuda and q.dtype == torch.float16 and q.shape[1:] == (HEADS, 128) and _sm70(q.device)
 
 
 def scores(q, weights, keys, candidates, block, positions, ratio):

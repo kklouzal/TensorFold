@@ -139,10 +139,7 @@ def test_position_sharded_reindex_uses_globally_gathered_scores():
     assert torch.equal(got.cpu(), picks)
 
 
-@pytest.mark.parametrize("key_tiled", [False, True])
-def test_row_split_prefill_restores_candidate_rows_in_request_order(monkeypatch, key_tiled):
-    if key_tiled:
-        monkeypatch.setattr(attention_ops, "_ROW_TILE_BYTES", 1 << 18)
+def test_row_split_prefill_restores_candidate_rows_in_request_order():
     blocks, block, width = 128, 8, 1056
     tokens, first, world = 33, 1023, 2
     positions = torch.arange(first, first + tokens, device=DEVICE)
@@ -187,38 +184,59 @@ def test_row_split_prefill_restores_candidate_rows_in_request_order(monkeypatch,
             assert calls == (4 if publish else 3)
 
 
+@pytest.mark.parametrize("rows", [6, 70])
 @pytest.mark.parametrize("levels", [3, 4000])
-def test_the_publishing_layer_ranks_the_same_positions_inside_its_pool(levels):
-    """select_ranked(within_pool=True): the top 512 of every visible score all lie in the 1,024-block pool chosen from
-    the same scores, with many ties (3 score levels) and with selections spread over about as many blocks as they
-    are (4,000), a newest block that is the worst of all, and a row shorter than the pool."""
+def test_block_maxima_rank_the_same_positions_and_pool_as_every_score(monkeypatch, levels, rows):
+    """attention_ops._rank_in_blocks against a sort of every visible score: the full layers' top 512 and the publishing
+    layer's pool and top 512, with many ties (3 score levels) and with selections spread over about as many blocks as
+    they are (4,000), a newest block that is the worst of all and one that is the best, rows shorter than the pool and
+    than the top 512, and dead rows. Whatever the kernels leave uninitialized is NaN."""
+    from ds41_index_scan_torch import block_maxima
+    from tensorfold.cuda.sm70 import ds41_index_scan, ds41_pool_scores
+
     blocks, block, width = 1024, 8, 10_000
     g = torch.Generator().manual_seed(levels)
-    source = (torch.randint(0, levels, (4, width), generator=g) / 8.0).half().to(DEVICE)
+    source = (torch.randint(-levels // 4, levels, (6, width), generator=g) / 8.0).half()
     source[1, 9992:] = -1.0
-    positions = torch.tensor([9999, 9994, 8166, 600], device=DEVICE)
-    valid = torch.tensor([True, True, True, True], device=DEVICE)
-    picks, pools = [], []
-    for within_pool in (False, True):
-        candidates = torch.empty(4, blocks, dtype=torch.int32, device=DEVICE)
-        out = torch.empty(4, 512, dtype=torch.int32, device=DEVICE)
-        mu_reindex.select_ranked(out, source, positions, valid, 1, mu_topk.topk, candidates=candidates, block=block,
-                                 publish=True, within_pool=within_pool)
-        picks.append(out)
-        pools.append(candidates)
-    assert torch.equal(picks[0], picks[1]) and torch.equal(pools[0], pools[1])
-    wanted = source[0].cpu().float()
-    order = sorted(range(width), key=lambda i: (-wanted[i].item(), i))[:512]
-    assert picks[1][0].tolist() == sorted(order)
+    source[2, 9000:] = levels
+    source = source.repeat(-(-rows // 6), 1)[:rows].to(DEVICE)
+    lengths = torch.tensor([10_000, 9_995, 9_003, 8_167, 601, 9_000], device=DEVICE).repeat(-(-rows // 6))[:rows]
+    valid = torch.arange(rows, device=DEVICE) % 6 != 5
+    visible = torch.where(valid, lengths, 0)
+
+    def maxima(q, weights, keys, seen, columns):
+        assert seen.dtype == torch.int32 and columns == width
+        return block_maxima(source, seen)
+
+    def slots(q, weights, keys, pool, size, positions, ratio):
+        assert size == block and pool.shape[1] == 512          # the best blocks only, also inside the published pool
+        slot = torch.arange(pool.shape[1] * size, device=DEVICE)
+        at = pool.long()[:, slot // size] * size + slot % size
+        live = (at >= 0) & (at < ((positions + 1) // ratio)[:, None])
+        return torch.where(live, source[:len(pool)].gather(1, at.clamp(0, width - 1)), torch.nan)
+
+    monkeypatch.setattr(ds41_index_scan, "block_maxima", maxima)
+    monkeypatch.setattr(ds41_pool_scores, "scores", slots)
+    _, full = _reference(source.cpu(), source.cpu(), (lengths - 1).cpu(), valid.cpu(), width // block, block)
+    published, _ = _reference(source.cpu(), source.cpu(), (lengths - 1).cpu(), valid.cpu(), blocks, block)
+    keys = torch.empty(width, 128, device=DEVICE)
+    q = torch.empty(rows, 32, 128, device=DEVICE)
+    for ratio in (1, 2):
+        for pool in (None, torch.empty(rows, blocks, dtype=torch.int32, device=DEVICE)):
+            picked = torch.empty(rows, 512, dtype=torch.int32, device=DEVICE)
+            attention_ops._rank_in_blocks(picked, q, q[:, :, 0], keys, lengths * ratio - 1, valid, visible, width, ratio,
+                                          pool)
+            assert torch.equal(picked.cpu(), full.cpu())
+            assert pool is None or torch.equal(pool.cpu(), published.cpu())
     with pytest.raises(ValueError, match="more pool blocks than selections"):
-        mu_reindex.select_ranked(out, source, positions, valid, 1, mu_topk.topk, candidates=candidates[:, :512],
-                                 block=block, publish=True, within_pool=True)
+        attention_ops._rank_in_blocks(picked, q, q[:, :, 0], keys, lengths - 1, valid, visible, width, 1, pool[:, :512])
 
 
 def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch):
-    """select_rows_split: a consumer hands its rows' pools to ds41_pool_scores (here the scores of the full scan at
-    those slots, every other slot NaN) and selects what the full scan (``pool_min`` past the context) selects."""
-    from tensorfold.cuda.sm70 import ds41_pool_scores
+    """select_rows_split: a consumer hands its rows' pools to ds41_pool_scores, scans nothing, and selects the top 512
+    of the full scan's scores inside the pool."""
+    from ds41_index_scan_torch import _pool_scores, plain_scores
+    from tensorfold.cuda.sm70 import ds41_index_scan, ds41_pool_scores
 
     blocks, block, tokens, first, world = 128, 8, 40, 2000, 2
     end = first + tokens
@@ -231,40 +249,29 @@ def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch):
     newest = positions // block
     pool = torch.stack([torch.cat((torch.randperm(int(n), generator=g)[:blocks - 1].sort().values,
                                    torch.tensor([int(n)]))) for n in newest]).to(torch.int32).to(DEVICE)
-    pool[3, 60:] = -1                            # fewer blocks than the pool holds
     calls = []
 
     def scores(q, weights, keys, candidates, size, at, ratio):
         assert q.shape[1:] == (world * 4, 128) and q.is_contiguous() and size == block and ratio == 1
         calls.append(q.shape[0])
-        dots = torch.einsum("rhd,nd->rhn", q.float(), keys.float()).half().relu()
-        parts = (dots * weights[:, :, None]).float().view(len(q), world, 4, -1).sum(2).half().float()
-        full = parts.sum(1).half()
-        slot = torch.arange(candidates.shape[1] * size, device=q.device)
-        position = candidates.long()[:, slot // size] * size + slot % size
-        inside = (candidates[:, slot // size] >= 0) & (position < at[:, None] + 1)
-        got = full.gather(1, position.clamp(0, len(keys) - 1))
-        return torch.where(inside, got, torch.full_like(got, float("nan"))).contiguous()
+        return _pool_scores(q, weights, keys, candidates, size, at, ratio)
 
     monkeypatch.setattr(ds41_pool_scores, "scores", scores)
-    monkeypatch.setattr(ds41_pool_scores, "admits", lambda q: True)
-
-    def select(rank, pool_min):
+    monkeypatch.setattr(ds41_index_scan, "scores", None)
+    monkeypatch.setattr(ds41_index_scan, "block_maxima", None)
+    full = plain_scores(q.repeat(1, world, 1), w.repeat(1, world), keys)
+    want = torch.empty(tokens, 512, dtype=torch.int32, device=DEVICE)
+    mu_reindex.select_ranked(want, full, positions, valid, 1, mu_topk.topk, candidates=pool, block=block,
+                             publish=False)
+    for rank in range(world):
         def all_gather(send, recv):
             recv.copy_(send)                     # both ranks hold the same heads; the other rank's rows are unread
 
         got = attention_ops.select_rows_split(q, w, keys, positions, valid, 1, first_position=first, rank=rank,
-                                              world=world, all_gather=all_gather, hierarchy=(pool, block, False),
-                                              pool_min=pool_min)
+                                              world=world, all_gather=all_gather, hierarchy=(pool, block, False))
         mine = [r for r in range(tokens) if r // 32 % world == rank]
-        return got[mine]
-
-    for rank in range(world):
-        want = select(rank, end + 1)
-        assert not calls
-        assert torch.equal(select(rank, None), want) and calls == [32]
-        assert (want >= 0).any()
-        calls.clear()
+        assert torch.equal(got[mine], want[mine]) and (want >= 0).any()
+    assert calls == [32, 32]
 
 
 def test_target_publish_consume_and_reset_per_forward(monkeypatch):

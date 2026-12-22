@@ -392,20 +392,13 @@ def _compact_live_scores(scores, lengths, candidates, out, width, score_stride, 
     tl.store(out + row * CAPACITY + index, value, index < CAPACITY)
 
 
-def select_ranked(out, scores, positions, valid, ratio, topk, *, candidates, block, publish, group=None,
-                  within_pool=False):
+def select_ranked(out, scores, positions, valid, ratio, topk, *, candidates, block, publish, group=None):
     """Rank a score tile after its existing TP reduction, publishing or consuming the layer-20 pool.
 
     Candidate IDs are ordered by block position so the compact ranker retains
     the native low-position tie rule. Padding cannot read scores or become a
     candidate. Per-row query coordinates determine visibility even in a graph.
     ``scores`` may be the rank-major shards of ``index_shard`` (``group``: index_topk.score_rows), read in place.
-
-    ``within_pool``: the publishing layer ranks its own top-k over the pool it just chose instead of every visible
-    score (three passes over at most the pool's slots instead of the row), with the same result: a block ahead of a
-    selected position's block in the pool's order (block maximum descending, block ascending) holds a position ahead
-    of that position in the ranking's order (score descending, position ascending), so fewer than top_k blocks are
-    ahead of it, and the pool keeps the newest block and at least top_k others.
     """
     rows, width, stride, rank_stride, ranks, shard = score_rows(scores, group)
     lengths = torch.where(valid, ((positions + 1) // ratio).clamp(min=0, max=width), 0)
@@ -415,10 +408,7 @@ def select_ranked(out, scores, positions, valid, ratio, topk, *, candidates, blo
         _reachable_block_scores[(rows, triton.cdiv(block_count, 128))](
             scores, lengths, block_scores, width, stride, rank_stride, block_count, block, 128, ranks, shard)
         topk(candidates, block_scores, (lengths + block - 1) // block - 1, valid, 1, candidates.shape[1])
-        if not within_pool:
-            return topk(out, scores, positions, valid, ratio, out.shape[1], group=group)
-        if candidates.shape[1] <= out.shape[1]:
-            raise ValueError(f"{LOG}: ranking inside the pool needs more pool blocks than selections")
+        return topk(out, scores, positions, valid, ratio, out.shape[1], group=group)
     capacity = candidates.shape[1] * block
     compact = scores.new_empty((rows, capacity))
     _compact_live_scores[(rows, triton.cdiv(capacity, 256))](

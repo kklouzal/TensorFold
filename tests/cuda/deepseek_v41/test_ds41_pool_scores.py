@@ -1,5 +1,5 @@
-"""ds41_pool_scores on SM70: every live candidate slot's score equals the full scan's (torch.mm + _pf_combine) bit for
-bit on FP4 operands, dead slots are not written, and a pool consumer's prompt rows select what the full scan selects."""
+"""ds41_pool_scores on SM70: every live candidate slot's score equals the full scan's (the former torch.mm + head
+combine, ``ds41_index_scan_torch``) bit for bit on FP4 operands, dead slots are not written, and a pool consumer's prompt rows select what the full scan selects."""
 
 import pytest
 import torch
@@ -7,8 +7,11 @@ import torch
 if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0):
     pytest.skip("SM70 required", allow_module_level=True)
 
+from ds41_index_scan_torch import full_scores
 from tensorfold.cuda.sm70 import ds41_pool_scores
 from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
+from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex
+from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import index_topk
 
 BLOCKS, BLOCK, HEADS = 2048, 8, 32
 
@@ -34,17 +37,6 @@ def _pool(g, positions, ratio):
     return pool.cuda()
 
 
-def _full(q, w, keys):
-    rows, n = q.shape[0], keys.shape[0]
-    out = torch.empty(rows, n, dtype=torch.float16, device="cuda")
-    for r in range(0, rows, 32):
-        part = q[r:r + 32]
-        scores = torch.mm(part.reshape(-1, 128), keys.T).view(len(part), HEADS, n).contiguous()
-        ops._pf_combine[(len(part), -(-n // 1024))](scores, w[r:r + 32].contiguous(), out[r:r + 32], n, n, GROUPS=8,
-                                                    BLOCK=1024, num_warps=4)
-    return out
-
-
 @pytest.mark.parametrize("ratio", [1, 2])
 @pytest.mark.parametrize("seed", [0, 1])
 def test_live_slots_equal_the_full_scan_and_dead_slots_are_untouched(ratio, seed):
@@ -62,7 +54,7 @@ def test_live_slots_equal_the_full_scan_and_dead_slots_are_untouched(ratio, seed
     block = pool.long()[:, slot // BLOCK]
     at = block * BLOCK + slot % BLOCK
     live = (block >= 0) & (at < ((positions + 1) // ratio)[:, None])
-    want = _full(q, w, keys).gather(1, at.clamp(0, n - 1)).view(torch.int16)
+    want = full_scores(q, w, keys).gather(1, at.clamp(0, n - 1)).view(torch.int16)
     got = out.view(torch.int16)
     assert live.any(1).tolist() == [ratio == 1] + [True] * (rows - 1)
     assert torch.equal(got[live], want[live]) and (got[~live] == 0x7E57).all()
@@ -79,7 +71,11 @@ def test_pool_consumer_prompt_rows_select_what_the_full_scan_selects(tokens):
     pool, positions = _pool(g, positions, 1), positions.cuda()
     valid = torch.ones(tokens, dtype=torch.bool, device="cuda")
 
-    def select(rank, pool_min):
+    want = torch.empty(tokens, 512, dtype=torch.int32, device="cuda")
+    mu_reindex.select_ranked(want, full_scores(q, w, keys), positions, valid, 1, index_topk, candidates=pool, block=BLOCK,
+                             publish=False)
+
+    def select(rank):
         calls = []
 
         def all_gather(send, recv):              # every rank's heads of every row, then this rank's selections
@@ -92,9 +88,10 @@ def test_pool_consumer_prompt_rows_select_what_the_full_scan_selects(tokens):
 
         out = ops.select_rows_split(q[:, 4 * rank:4 * rank + 4].contiguous(), w[:, 4 * rank:4 * rank + 4].contiguous(),
                                     keys, positions, valid, 1, first_position=first, rank=rank, world=8,
-                                    all_gather=all_gather, hierarchy=(pool, BLOCK, False), pool_min=pool_min)
-        return out[torch.tensor([r for r in range(tokens) if r // 32 % 8 == rank], device="cuda")]
+                                    all_gather=all_gather, hierarchy=(pool, BLOCK, False))
+        mine = torch.tensor([r for r in range(tokens) if r // 32 % 8 == rank], device="cuda")
+        return out[mine], want[mine]
 
     for rank in (0, 3):
-        want = select(rank, end + 1)             # the full scan
-        assert torch.equal(select(rank, None), want) and (want >= 0).all()
+        got, full = select(rank)
+        assert torch.equal(got, full) and (full >= 0).all()

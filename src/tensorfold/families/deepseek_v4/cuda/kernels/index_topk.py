@@ -82,19 +82,24 @@ def _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, 
                 BLOCK: tl.constexpr, CB: tl.constexpr, LOCAL: tl.constexpr, WORLD: tl.constexpr):
     """The number of leading scores of the row that are ranked. Plain rows: min((position + 1) // RATIO, width) in int32 (0 for invalid rows); with LOCAL (a key-block size), ``rank``'s
     share of them in its shard row (``_local_count``; ``width`` is then the whole row's). Compact candidate slots
-    (candidate_topk): the live prefix of the row's slots is (count - 1) * CB + tail for count = #(cand >= 0), the
-    visible length clamped to [0, limit] and tail the rows of its newest block (1..CB; CB when the length is 0), as
-    candidate_lengths computes it; the slots are ranked over min(prefix, width) for valid rows."""
+    (candidate_topk): the live prefix of the row's slots is (count - 1) * CB + tail for count = #(cand >= 0) and
+    tail the visible rows of the last block: with the visible length clamped to [0, limit], 1..CB if the ascending
+    candidates hold the newest visible block (always so in the published pool: candidate_lengths), else CB. The slots
+    are ranked over min(prefix, width) for valid rows."""
     if CB:
         crow = cand + row.to(tl.int64) * cand_stride
         pos = tl.load(positions + row).to(tl.int64)
         live = tl.load(valid + row) != 0
         length = tl.where(live, tl.minimum(tl.maximum((pos + 1) // RATIO, 0), limit), 0)
-        tail = tl.where(length > 0, (length - 1) % CB + 1, CB)
+        newest = tl.where(length > 0, (length - 1) // CB, -2).to(tl.int32)
         count = 0
+        held = 0
         for start in range(0, n_cand, BLOCK):
             idx = start + tl.arange(0, BLOCK)
-            count += tl.sum((tl.load(crow + idx, idx < n_cand, -1) >= 0).to(tl.int32), 0)
+            blk = tl.load(crow + idx, idx < n_cand, -1)
+            count += tl.sum((blk >= 0).to(tl.int32), 0)
+            held += tl.sum((blk == newest).to(tl.int32), 0)
+        tail = tl.where(held > 0, (length - 1) % CB + 1, CB)
         prefix = tl.where(count > 0, (count - 1).to(tl.int64) * CB + tail, 0)
         n = tl.where(live, tl.minimum(prefix, width), 0).to(tl.int32)
     else:
@@ -238,12 +243,13 @@ def index_topk(out, scores, positions, valid, ratio, k=512, *, group=None):
 
 
 def candidate_topk(out, scores, positions, valid, ratio, limit, candidates, block, *, group=None):
-    """Top-k positions (ascending, -1 padded) of the decoder candidate pool's compact slots: slot j of row r is
+    """Top-k positions (ascending, -1 padded) of ascending candidate blocks' compact slots: slot j of row r is
     position candidates[r, j // block] * block + j % block (``scores``: [rows, C * block] compact slot scores, or
     their rank-major shards, see ``score_rows``). Up to ROWS_MAX rows ``index_topk_rows``, else one _index_topk
-    launch, computes mu_reindex's former glue exactly: lengths = where(valid, clamp((positions + 1) // ratio, 0, limit), 0); the ranked prefix
-    candidate_lengths(candidates, lengths, block) (valid rows; capped at the compact width); slots mapped to
-    positions as compact_to_positions does."""
+    launch. With lengths = where(valid, clamp((positions + 1) // ratio, 0, limit), 0), a valid row ranks the slots of
+    its candidates before the length: all of them, but of the newest visible block, where the row holds it (the
+    decoder pool always does: mu_reindex's candidate_lengths), only the visible ones. Slots are mapped to positions as
+    compact_to_positions does."""
     rows, width, stride, rank_stride, ranks, group = score_rows(scores, group)
     if (candidates.dtype != torch.int32 or candidates.stride(1) != 1 or candidates.shape[0] < rows
             or width != candidates.shape[1] * block or out.dtype != torch.int32 or out.stride(1) != 1):

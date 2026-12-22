@@ -9,7 +9,8 @@ from __future__ import annotations
 
 DEFAULT_ROUND_MS = 50.0     # a decode round's GPU time before any round of a comparable batch was measured
 # An index scan's GPU time per prompt row and key before one was measured in parts: 0.45 ms per 1,000 keys for the
-# 8192 rows of a full chunk (synthetic 131K-token prompt, 8x V100, 32K-98K context).
+# 8192 rows of a full chunk (synthetic 131K-token prompt, 8x V100, 32K-98K context), measured with the former torch.mm
+# scan and so an upper bound for ``ds41_index_scan``.
 DEFAULT_SCAN_MS = 0.45 / (8192 * 1000)
 
 

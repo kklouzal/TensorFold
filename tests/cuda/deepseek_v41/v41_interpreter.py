@@ -66,7 +66,9 @@ def install():
     interpreter.InterpreterBuilder.get_all_ones_value = get_all_ones_value
     interpreter._tf_v41_index_fix = True
 
-    # The index scores' SM70 extension has no CPU form: the Triton kernels it replaced stand in for it.
+    # The index scores' SM70 extensions have no CPU form: the Triton kernels they replaced, or torch, stand in.
+    import ds41_index_scan_torch
     import ds41_index_scores_triton
 
+    ds41_index_scan_torch.install()
     ds41_index_scores_triton.install()

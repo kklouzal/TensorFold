@@ -2,17 +2,17 @@
 // DeepSeek-V4.1 prompt index scores at the decoder candidate pool's slots only (SM70).
 //
 // Provenance: the candidate kernel of the friend's 1Cat overlay patch 191 (ds41mu_pfscore.cu, Apache-2.0).
-// TensorFold changes: the head combine is attention_ops._pf_combine's at TP8 (8 rank groups of 4 heads, head order,
+// TensorFold changes: the head combine is ds41_index_scan.cu's at TP8 (8 rank groups of 4 heads, head order,
 // not patch 191's 4 groups of 8); int64 positions only; a fixed 1024 slots per CTA; tensor checks in the .cpp.
 //
 // Slot j of row r is index position p = candidates[r, j / block] * block + j % block, visible when
 // p < (positions[r] + 1) / ratio. For a visible slot, over the row's 32 heads (rank g's are 4 g .. 4 g + 3):
 //   x_h = fp16(q[r, h] . keys[p])          FP32 tensor-core accumulation, then the FP16 value cuBLAS would store
-//   y_h = fp16(relu(x_h) * w[r, h])        (a NaN score counts as 0, as _pf_term's)
+//   y_h = fp16(relu(x_h) * w[r, h])        (a NaN score counts as 0)
 //   p_g = fp16(((y_4g + y_4g+1) + y_4g+2) + y_4g+3)    FP32 sums from +0
 //   out[r, j] = fp16(((p_0 + p_1) + ...) + p_7)        FP32 sums in rank order
 // The operands are FP4 values (E2M1 times a power of two per 32 channels), so a dot whose four group scales span
-// up to 9 binades is exact in FP32 and the score equals torch.mm + _pf_combine's bit for bit whatever either sum's
+// up to 9 binades is exact in FP32 and the score equals ds41_index_scan.cu's bit for bit whatever either sum's
 // order; a wider span leaves both within one FP32 accumulation error before the same FP16 rounding.
 //
 // One CTA: 1 row x 32 heads x up to 1024 slots in tiles of 64 keys, 4 warps (16 heads x 32 keys each), ~27 KB of
@@ -37,7 +37,7 @@ static_assert(kSlots % kTile == 0);
 
 __device__ __forceinline__ float fp16r(float x) { return __half2float(__float2half_rn(x)); }
 
-// _pf_combine for one (row, slot): dots[h * stride] is head h's FP32 dot.
+// The head combine for one (row, slot): dots[h * stride] is head h's FP32 dot.
 __device__ __forceinline__ __half combine(const float* dots, int stride, const float* w) {
     float total = 0.f;
 #pragma unroll
@@ -47,7 +47,7 @@ __device__ __forceinline__ __half combine(const float* dots, int stride, const f
         for (int h = 0; h < kPer; ++h) {
             const float x = fp16r(dots[(kPer * g + h) * stride]);
             const float y = fp16r(__fmul_rn(x > 0.f ? x : 0.f, w[kPer * g + h]));
-            sum = __fadd_rn(sum, y);      // h = 0: +0 + y = y, and -0 becomes +0 (_pf_combine's first term)
+            sum = __fadd_rn(sum, y);      // h = 0: +0 + y = y, and -0 becomes +0
         }
         const float part = fp16r(sum);
         total = g == 0 ? part : __fadd_rn(total, part);
