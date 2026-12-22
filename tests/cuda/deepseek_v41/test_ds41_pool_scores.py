@@ -7,8 +7,8 @@ import torch
 if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0):
     pytest.skip("SM70 required", allow_module_level=True)
 
-from tensorfold.cuda.sm70 import ds41_pool_scores  # noqa: E402
-from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops  # noqa: E402
+from tensorfold.cuda.sm70 import ds41_pool_scores
+from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
 
 BLOCKS, BLOCK, HEADS = 2048, 8, 32
 
@@ -96,5 +96,5 @@ def test_pool_consumer_prompt_rows_select_what_the_full_scan_selects(tokens):
         return out[torch.tensor([r for r in range(tokens) if r // 32 % 8 == rank], device="cuda")]
 
     for rank in (0, 3):
-        want = select(rank, None)
-        assert torch.equal(select(rank, 1), want) and (want >= 0).all()
+        want = select(rank, end + 1)             # the full scan
+        assert torch.equal(select(rank, None), want) and (want >= 0).all()

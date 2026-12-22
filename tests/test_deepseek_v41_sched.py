@@ -208,7 +208,7 @@ def _scanning_target(monkeypatch, indexers=(1, 3), pauses=3):
     t, log = _fake_target(monkeypatch)
     for ly in t.w.layers:
         ly.has_indexer, ly.ratio = ly.index in indexers, 1 if ly.index in indexers else 0
-    t.g = SimpleNamespace(candidate_source=1, candidate_blocks=2048, candidate_block=8)
+    t.g = SimpleNamespace(candidate_source=-1, candidate_blocks=0, candidate_block=0)       # no candidate pool
     t.scan_pauses = pauses
     attention = t.attention
 
@@ -235,12 +235,11 @@ def test_scan_parts_are_units_of_the_index_layers_only(monkeypatch):
     assert t.scan(consumer, 4096, 300_000) == (300_000, 3)
     assert t.scan(consumer, SP_MIN - 1, 300_000) == (300_000, 0)
     assert t.scan(consumer, 4096, SCAN_KEYS_MIN - 1) == (SCAN_KEYS_MIN - 1, 0)
-    # a consumer reading only its pool slots has no scan; the publishing layer keeps its own
-    t.prefill_pool_min = 24_576
+    # a consumer reading only its pool slots has no scan, once a pool exists; the publishing layer keeps its own
+    t.g = SimpleNamespace(candidate_source=1, candidate_blocks=2048, candidate_block=8)
     assert t.scan(consumer, 4096, 300_000) == (0, 0) and t.scan(source, 4096, 300_000) == (300_000, 3)
-    assert t.scan(consumer, 4096, 24_575) == (24_575, 0)
-    t.prefill_pool_min = 1                       # no pool exists until the context outgrows it
     assert t.scan(consumer, 4096, 16_384) == (16_384, 0) and t.scan(consumer, 4096, 16_385) == (0, 0)
+    assert t.scan(consumer, 127, 300_000) == (300_000, 0)       # too few rows to split over the ranks: a full scan
 
 
 @pytest.mark.parametrize("stops", [[], [3], [4, 5], list(range(1, 16)), [2, 6, 7, 12]])
@@ -647,7 +646,7 @@ def _scan_plan(pauses):
     """A 6-layer target's plan and scan sizes: index layers 1 and 4 (ratio 1), nothing else of a target."""
     from tensorfold.families.deepseek_v4.cuda.target import Target
     t = object.__new__(Target)
-    t.g = SimpleNamespace(candidate_source=1, candidate_blocks=2048, candidate_block=8)
+    t.g = SimpleNamespace(candidate_source=-1, candidate_blocks=0, candidate_block=0)       # no candidate pool
     t.w = SimpleNamespace(layers=[SimpleNamespace(index=i, has_indexer=i in (1, 4), ratio=1) for i in range(6)])
     t.scan_pauses = pauses
     return t
@@ -676,12 +675,13 @@ def test_scan_costs_follow_the_context_and_the_measured_rate():
     assert base == pytest.approx([0.0 if part and part < 3 else 10.0 for _, part in t.plan])
     predicted = [a + b for a, b in zip(base, scans.predict(rows, 700_000))]
     assert predicted == pytest.approx(measured(700_000))         # a context never measured
-    t.prefill_pool_min = 24_576                  # layer 4 then reads its pool only
+    t.g = SimpleNamespace(candidate_source=1, candidate_blocks=2048, candidate_block=8)    # layer 4 reads its pool only
     assert not any(ms for ms, (i, _) in zip(scans.predict(rows, 262_144), t.plan) if i == 4)
 
 
-def _gaps_beside_a_long_context_append(monkeypatch, pauses, scan_ms):
-    """Token gaps of one decoding stream while 24,576 tokens append at 700K context, and the longest unit (ms)."""
+def _gaps_beside_a_long_context_append(monkeypatch, pauses, scan_ms, end=700_000, round_ms=20.0):
+    """Token gaps of one decoding stream while a prompt's last 24,576 tokens append up to position ``end``, and the
+    longest unit (ms)."""
     from tensorfold.families.deepseek_v4.cuda.schedule import ScanCosts
     t = _scan_plan(pauses)
 
@@ -693,21 +693,21 @@ def _gaps_beside_a_long_context_append(monkeypatch, pauses, scan_ms):
         scan = rows * keys * scan_ms / (split + 1) if part <= split else 0.0
         return scan + (20.0 * rows / 8192 if part == split else 0.0)
 
-    d, clock = _timeline_decoder(monkeypatch, None, units=t.units, warm_rows=2048, cost=cost)
+    d, clock = _timeline_decoder(monkeypatch, None, round_ms=round_ms, units=t.units, warm_rows=2048, cost=cost)
     if pauses:
         d.scans = ScanCosts(t)
     decoding = _Stream(0, 64, 10_000, clock)
     d.filling.append(decoding)
     while not decoding.out:
         d.round()
-    append = _Stream(1, 700_000, 2, clock)
-    append.pos, append.bounds = 700_000 - 24_576, [700_000 - 16_384, 700_000 - 8192]
+    append = _Stream(1, end, 2, clock)
+    append.pos, append.bounds = end - 24_576, [end - 16_384, end - 8192]
     first = len(decoding.times)
     d.filling.append(append)
     while not append.out:
         d.round()
     times = decoding.times[first:]
-    return [b - a for a, b in zip(times, times[1:])], max(cost(8192, 700_000, unit) for unit in range(t.units))
+    return [b - a for a, b in zip(times, times[1:])], max(cost(8192, end, unit) for unit in range(t.units))
 
 
 def test_scan_pauses_bound_the_decode_gap_beside_a_long_context_append(monkeypatch):
@@ -720,6 +720,19 @@ def test_scan_pauses_bound_the_decode_gap_beside_a_long_context_append(monkeypat
     paused, unit = _gaps_beside_a_long_context_append(monkeypatch, 7, scan_ms)
     assert unit < 80 and max(paused) <= 1.4 * (175.0 + unit / 2)
     assert max(paused[len(paused) // 2:]) <= 200.0              # the p99 budget beside a prompt, here every gap
+
+
+def test_no_decode_round_passes_over_the_empty_parts_of_a_scan_that_does_not_pause(monkeypatch):
+    """Below SCAN_KEYS_MIN no scan pauses and its later parts are empty units: every group still holds prompt work,
+    also beside decode rounds so slow that a unit exceeds the group target and the planner cuts at almost every one."""
+    from tensorfold.families.deepseek_v4.cuda.schedule import DEFAULT_SCAN_MS
+    idle = []
+    for pauses in (0, 7):
+        gaps, unit = _gaps_beside_a_long_context_append(monkeypatch, pauses, 1.4 * DEFAULT_SCAN_MS, end=60_000,
+                                                        round_ms=140.0)
+        assert unit > 175.0 / 4
+        idle.append(sum(gap == pytest.approx(140.0) for gap in gaps))
+    assert idle == [1, 1]                        # the round launched before the prompt's first group
 
 
 def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypatch):
@@ -749,14 +762,15 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
     the chunk's progress scaled by their inflated predictions, ran every other unit in one group: 1.0-1.4 s decode
     gaps at C24 4K (fin-h2, i5-h2). The sample is timed on a second identical chunk."""
-    from tensorfold.cuda.sm70 import ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_sparse_attention, onecat_ds41
+    from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores,
+                                      ds41_sparse_attention, onecat_ds41)
     from tensorfold.families.deepseek_v4.cuda import engine as E
-    for module in (ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_sparse_attention, onecat_ds41):
+    for module in (ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores, ds41_sparse_attention, onecat_ds41):
         monkeypatch.setattr(module, "prepare", lambda: None)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     e = object.__new__(E.DS41Engine)
     e.rank, e.tower, e.geometry, e.layer_marks = 0, None, SimpleNamespace(bos=0), None
-    e.target = SimpleNamespace(prefill_pool_min=None)
+    e.target = SimpleNamespace()
     from tensorfold.families.deepseek_v4.cuda.startup import Timeline
     e.timeline = Timeline(0)                # the startup phase clock _warm reports into (ds41-start)
     prompts = []

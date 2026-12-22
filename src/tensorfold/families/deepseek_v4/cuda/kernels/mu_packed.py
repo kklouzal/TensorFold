@@ -619,7 +619,7 @@ def select_positions(*args, **options):
 
 def select_positions_steps(
     query, weights, positions, step, cache, block_table, *, layout, source, ratio, width,
-    all_reduce, score_dtype=torch.float16, row_split=None, hierarchy=None, pool_min=None, pauses=0,
+    all_reduce, score_dtype=torch.float16, row_split=None, hierarchy=None, pauses=0,
 ):
     """Patch 87's _select without its vLLM glue: top-512 compressed positions [T, 512] int32 (-1 padded).
 
@@ -630,8 +630,8 @@ def select_positions_steps(
     index keys once and runs select_compressed_positions. VLLM_LOCAL_DS41_MU_INDEX=paged (the production
     mode), so the overlay's "loop" A/B branch is not vendored. score_dtype=torch.float32 (TP8) keeps the
     rank-local decode scores unrounded through all_reduce and rounds the sum to FP16 once; the FP16 default
-    is the overlay's arithmetic. ``pool_min`` / ``pauses``: ``attention_ops.select_rows_steps``' (row-split prompt
-    rows only); a generator that yields where that one does and returns the selections."""
+    is the overlay's arithmetic. ``pauses``: ``attention_ops.select_rows_steps``' (row-split prompt rows only); a
+    generator that yields where that one does and returns the selections."""
     tokens = query.shape[0]
     result = torch.full((tokens, 512), -1, dtype=torch.int32, device=query.device)
     decode_rows = tokens - sum(s1 - s0 for _, s0, s1, _ in step.prefill)
@@ -696,7 +696,7 @@ def select_positions_steps(
             result[s0:s1] = yield from select_rows_steps(
                 query[s0:s1], weights[s0:s1], keys, positions[s0:s1], step.valid[s0:s1], ratio,
                 first_position=last - (s1 - s0 - 1), rank=rank, world=world, all_gather=gather, hierarchy=policy,
-                pool_min=pool_min, pauses=pauses,
+                pauses=pauses,
             )
             continue
         result[s0:s1] = select_compressed_positions(

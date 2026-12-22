@@ -30,6 +30,12 @@ GitHub has the full notes and the measurements behind them.
   frame's existing upload, and the once-a-minute counter snapshot no longer copies over the bus or resets the
   counters on the serving stream (one 240 KiB device copy there; the host copy runs on its own stream).
   CPU-tested; GPU runs pending.
+- **DeepSeek-V4.1: prompt rows of the pool layers score only their pool.** Past the candidate-pool cutoff, layers 24
+  to 36 score each prompt row's 16,384 pool slots instead of every visible key, and layer 20 ranks inside the pool it
+  chose, with the same selections: 241 to 9 ms and 398 to 263 ms per 8,192-row chunk at 786,432 keys on one V100.
+  `TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS=P` (off by default) lets a chunk also pause inside a long index scan so
+  decoding streams wait less. Serving measurements pending.
+  [Prompt index scans at long context](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
 - **DeepSeek-V4.1: expert-balance bookkeeping no longer stalls the scheduler's Python thread.** The once-a-minute
   history update, save, placement planning and `/stats` summary on the observer's worker thread are vectorized and
   release the GIL after every table row: in a CPU measurement the longest wait a busy scheduler thread saw fell from
