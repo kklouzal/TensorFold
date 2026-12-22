@@ -12,12 +12,11 @@ from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
     FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput, refuse_poisoned,
 )
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
-from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False, masks=lambda *args: False)
-_THREE = {"depth_for": lambda _count: 3, "tokens_for": lambda count: 4 * count}     # an owner of depth 3 throughout
+_THREE = {"depth_for": lambda _count: 3}     # an owner of depth 3 throughout
 
 
 def clean(compact):
@@ -1227,8 +1226,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
         decoder.finishing = (stream, ())
         return []
 
-    def fixed(live, entries, end=None, group=False, copied=None):
-        assert group == (decoder.split is not None)
+    def fixed(live, entries, end=None, copied=None):
         assert entries == tuple(s.sid for s in live)
         calls.append(("verify-and-commit", len(live)))
         return []
@@ -1236,7 +1234,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     decoder._filled = filled
     decoder._fill = fill
     decoder._draft_entry = lambda s: s.sid
-    decoder._fixed_round, decoder.drafted_rounds = fixed, RoundCosts()
+    decoder._fixed_round = fixed
     monkeypatch.setattr(Decoder, "round", lambda _self: calls.append("ordinary") or [])
 
     for _ in range(4):
@@ -1264,6 +1262,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         F_AHEAD, F_COMPACT, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH, OP_DRAFT_WINDOW,
         LoadAdaptiveDraftDecoder,
     )
+    from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts
 
     calls = []
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
@@ -1271,7 +1270,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     decoder._broken = decoder.inflight = decoder.ahead = decoder.finishing = decoder.split = None
     decoder._draft_round_ms = None
     decoder.eos, decoder.decode_math = (99,), 0
-    decoder.flip, decoder.rounds, decoder.drafted_rounds = 0, RoundCosts(), RoundCosts()
+    decoder.flip, decoder.rounds = 0, RoundCosts()
     decoder.draft_bypass_width = decoder.draft_fill_bypass_width = 3
     decoder.draft_bypass_rounds = 0
     decoder.verify_rounds_by_active = [0, 0]
@@ -1293,7 +1292,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     prompt.pos = 0
     decoder.streams, decoder.filling = {0: first}, []
     owner = SimpleNamespace(head=_RING_HEAD, bucket=1, depth=5, depth_for=lambda n: 5,
-                            tokens_for=lambda n: 6 * n, next_sequence=0, pending=None)
+                            next_sequence=0, pending=None)
     last = []
 
     def packet(tokens):
@@ -1338,10 +1337,9 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         return None
 
     def fill():
-        if decoder.split is None:             # a chunk's first group settles a decided vector first
-            decoder.e.settle_draft()
-            assert owner.pending is None
-        decoder.split = (prompt, (0, 12, True, None, True), 8)
+        decoder.e.settle_draft()          # a prompt group's announce settles a decided vector first
+        assert owner.pending is None
+        decoder.split = (prompt, (), 8)
         calls.append("prompt group")
         return []
 
@@ -1369,23 +1367,21 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     assert first.draft_stale and second.draft_stale and decoder.draft_bypass_rounds == 2
     second.done = True  # A client-side stop retired its lane after the ahead replay launched.
     calls.clear()
-    # The paused prompt's next group queues behind the verify, whose decided counts wait for the next operation; a
-    # failed acknowledgment then retires the cohort after the clean vector's token was published.
-    expected = ["drain", ("emit", 0, (13,)), ("window", (0, 15)), ("verify", 1, (0, 15, 13)), "prompt group",
-                ("emit", 0, (14,)), ("commit", 1)]
-    assert decoder.round() == []
-    assert calls == expected[:-1] and owner.pending == 1 and owner.decided == (1, ((0, 1),))
+    # The prompt group settles the decided vector first; its failed acknowledgment retires the cohort after the
+    # clean vector's token was published.
+    expected = ["drain", ("emit", 0, (13,)), ("window", (0, 15)), ("verify", 1, (0, 15, 13)), ("emit", 0, (14,)),
+                ("commit", 1)]
     if commit_fails:
         with pytest.raises(RuntimeError, match="missing all-rank commit acknowledgment"):
-            decoder._settle()
+            decoder.round()
         assert calls == expected + ["retire cohort"]
         assert first.out == [10, 11, 12, 13, 14] and first.fed == 16 and owner.pending == 1
         with pytest.raises(RuntimeError, match="out of step") as broken:
             decoder.round()
         assert broken.value.__cause__ is failed and calls == expected + ["retire cohort"]
     else:
-        assert decoder._settle() == []
-        assert calls == expected
+        assert decoder.round() == []
+        assert calls == expected + ["prompt group"]
         assert first.out == [10, 11, 12, 13, 14] and first.fed == 16 and not first.draft_stale
         assert owner.pending is None and decoder.verify_rounds_by_active == [0, 2]
     assert second.out == [30, 31] and decoder.draft_bypass_rounds == 2
@@ -1505,8 +1501,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     decoder.streams, decoder.filling = {0: text}, [image]
     calls = []
     decoder._draft_entry = lambda s: s.sid
-    decoder.drafted_rounds = RoundCosts()
-    decoder._fixed_round = lambda active, entries, end=None, group=False, copied=None: (
+    decoder._fixed_round = lambda active, entries, end=None, copied=None: (
         calls.append(("verify", active, entries)) or [])
     decoder._fill = lambda: calls.append(("prefill", decoder.filling[:])) or []
 
@@ -1572,8 +1567,8 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
         calls.append("finish_prompt")
         return []
 
-    def verify(live, entries, end=None, group=False, copied=None):
-        assert live == (joining,) and entries == ((0, 12, 6),) and not group      # ordinary lanes launch next
+    def verify(live, entries, end=None, copied=None):
+        assert live == (joining,) and entries == ((0, 12, 6),)
         assert end is decoder._draft_round_events[1]       # the round's device time ends at its launch
         calls.append("verify")
         return []
@@ -1590,7 +1585,6 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
         calls.append("fill")
         return []
 
-    decoder.drafted_rounds = RoundCosts()
     decoder._filled, decoder._fixed_round, decoder._fill = finish_prompt, verify, fill_prompt
     monkeypatch.setattr(Decoder, "_launch", launch)
     assert decoder.round() == [cancelled]
@@ -2417,109 +2411,6 @@ def test_a_timed_fixed_round_ends_its_device_time_at_the_launch_not_after_the_ho
     order.clear()
     assert decoder._fixed_round(("lane",), ((0, 1, 2),)) == ["done"]
     assert order == ["launch", ("collect and decide", "vector")]
-
-
-@pytest.mark.parametrize(("full", "sink"), [(0, None), (1, None), (0, "scores")])
-def test_a_paused_chunks_next_group_queues_behind_the_verify_before_its_collect(full, sink):
-    """The group launches once a turn: behind a vector decided on the device, before the host reads it. After its
-    collect: behind a vector with full rows (a grammar's masks run on the device after the read), and a scored chunk's
-    group (the host waits for the last one's scores, which would hold the vector's tokens for that group)."""
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
-
-    order = []
-    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
-    decoder._broken = decoder.inflight = decoder.finishing = decoder._draft_round_ms = None
-    decoder.drafted_rounds = RoundCosts()
-    decoder.drafted_rounds.add(6, 31.0)
-    lane = SimpleNamespace(done=False, draft_seed=True)
-    chunk = (0, 9, True, sink, True)
-    decoder.streams, decoder.filling, decoder.split = {0: lane}, ["prompt"], ("prompt", chunk, 4)
-    decoder.e = SimpleNamespace(settle_draft=lambda: order.append("settle"),
-                                _draft_verify=SimpleNamespace(tokens_for=lambda count: 6 * count))
-    decoder._decode_groups = lambda: ([(lane, (0, 1, 2))], [], [])
-    decoder._restart_windows = lambda ready: None
-    vector = SimpleNamespace(full=full, grouped=False)
-    decoder._launch_vector = lambda live, entries, copied=None: order.append("verify") or vector
-    decoder._continue = lambda v: order.append("collect") or []
-
-    def fill():
-        order.append(("group", decoder._prefill_round_ms()))
-        decoder.split = ("prompt", chunk, decoder.split[2] + 4)
-        return []
-
-    decoder._fill = fill
-    assert decoder.round() == []
-    measured = decoder._draft_round_events[0].elapsed_time(decoder._draft_round_events[1])
-    after = bool(full or sink)
-    assert order == (["verify", "collect", ("group", measured)] if after else ["verify", ("group", 31.0), "collect"])
-    assert vector.grouped == (not after) and decoder.split[2] == 8 and decoder._draft_round_ms is None
-
-
-def test_a_queued_group_leaves_room_for_the_vectors_rows_not_its_stream_count():
-    """One more stream can take half as many verify rows again (10 streams of 3 rows, 11 of 4): a width not measured
-    yet is bounded by the rows of the measured ones."""
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_DEPTHS, FixedDraftDecoder
-
-    planned = []
-    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(
-        tokens_for=lambda count: count * (DRAFT_DEPTHS[count - 1] + 1)))
-    decoder._draft_round_ms, decoder.drafted_rounds = None, RoundCosts()
-    decoder.drafted_rounds.add(30, 45.0)
-    decoder._launch_vector = lambda live, entries, copied=None: SimpleNamespace(full=0)
-    decoder._continue = lambda vector: []
-    decoder._fill = lambda: planned.append(decoder._prefill_round_ms())
-    for width in (10, 11, 9):
-        decoder._fixed_round(("lane",) * width, (), group=True)
-    assert planned == [45.0, 66.0, 45.0]
-
-
-def test_only_a_paused_prompt_on_other_slots_advances_beside_an_unsettled_vector():
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_ATTACH, OP_LAYERS
-
-    engine = DS41Engine.__new__(DS41Engine)
-    engine._draft_verify = SimpleNamespace(pending=(3, (0, 2)), decided=(3, ((0, 1), (2, 4))), settle_rooms=None)
-    engine.expert_observer = None
-    engine.pipes = SimpleNamespace(send=lambda frame: None)
-    engine.settle_draft = lambda: settled.append(True) or setattr(engine._draft_verify, "pending", None)
-    engine._layers = lambda stop: ran.append(stop)
-    engine._attach = lambda slot, cap: ran.append(("attach", slot))
-    settled, ran = [], []
-    engine.part = (None, None, (1,))
-    engine.announce(OP_LAYERS, 12)
-    assert ran == [12] and not settled and engine._draft_verify.pending      # its commit rides in the next verify
-    engine._run(OP_LAYERS, 14, 0, 0, 0, [])                                  # a follower takes the same frame
-    with pytest.raises(RuntimeError, match="must settle its pending vector"):
-        engine._run(OP_ATTACH, 5, 1, 0, 0, [])
-    for part, stop in (((None, None, (2,)), 16), ((None, None, (1,)), -1), (None, 16)):
-        engine.part, engine._draft_verify.pending = part, (3, (0, 2))
-        with pytest.raises(RuntimeError, match="must settle its pending vector"):
-            engine._run(OP_LAYERS, stop, 0, 0, 0, [])                        # its own slot, a drop, nothing paused
-        settled.clear()
-        engine.announce(OP_LAYERS, stop)
-        assert settled
-
-
-@pytest.mark.parametrize("grouped", [False, True])
-def test_an_ended_reply_behind_a_queued_group_leaves_its_commit_to_the_next_operation(grouped):
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, _Vector
-
-    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.eos, decoder.vector = (99,), None
-    decoder.verify_rounds_by_active, decoder.accepted_by_active = [0, 0], [[], [0] * 4]
-    lane, sent = Stream([1] * 10, 3, out=[5]), []
-    lane.slot, lane.draft_seed = 0, True
-    owner = SimpleNamespace(head=_RING_HEAD, device_settled=None)
-    announce = lambda op, *a, ids=(): sent.append((op, tuple(ids)))
-    decoder.e = SimpleNamespace(_draft_verify=owner, settle_draft=deferred(owner, announce), announce=announce)
-    packet = torch.tensor([[[1., 10., 0.], [1., 11., 0.], [1., 12., 0.], [1., 13., 0.]]])
-    output = SimpleNamespace(compact=clean(packet), drafts=torch.tensor([[10, 11, 12]]))
-    vector = _Vector((lane,), ((0, 10, 5),), 0, 3, [False], 0, 0, output)
-    vector.grouped = grouped
-    assert decoder._collect_vector(vector) == [lane] and lane.out == [5, 10, 11]
-    assert sent == ([] if grouped else [(OP_DRAFT_COMMIT_BATCH, (0, 2))])
 
 
 def _serial_rows(confidence, live, budget):

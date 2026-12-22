@@ -748,10 +748,6 @@ class FixedVerifyOwner:
         """The most drafts of one stream in a vector of ``count`` streams."""
         return self._by_key[(self._width(count), self.classes[-1])].depth
 
-    def tokens_for(self, count: int) -> int:
-        """Verify rows of a vector of ``count`` streams (the most a menu allows)."""
-        return self._by_key[(self._width(count), self.classes[-1])].tokens
-
     def capture(self) -> None:
         stream = torch.cuda.Stream()
         outer = torch.cuda.Stream() if any(len(shape.steps) > 1 for shape in self.shapes) else None
