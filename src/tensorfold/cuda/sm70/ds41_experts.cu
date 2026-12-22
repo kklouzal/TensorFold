@@ -278,7 +278,7 @@ __device__ __forceinline__ void finish_block(const Args& a, const int (&route)[k
   const int lane = threadIdx.x & 31;
   for (int j = 0; j < n; ++j) {
     const float* const from = a.projection + (static_cast<long long>(route[j]) * kBlocks + block) * 64 + lane;
-    const float value = swiglu(__ldcg(from), __ldcg(from + 32), a.weights[route[j]]);
+    const float value = swiglu(__ldcs(from), __ldcs(from + 32), a.weights[route[j]]);
     float most = fabsf(value);
 #pragma unroll
     for (int bit = 16; bit; bit >>= 1) most = fmaxf(most, __shfl_xor_sync(kAll, most, bit));

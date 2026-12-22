@@ -50,7 +50,7 @@ __device__ __forceinline__ void route(const Args& a, int t) {
     const float* from = a.parts + int64_t(t) * kParts * kExperts + e;
     float part[kParts];
 #pragma unroll
-    for (int b = 0; b < kParts; ++b) part[b] = __ldcg(from + b * kExperts);
+    for (int b = 0; b < kParts; ++b) part[b] = __ldcs(from + b * kExperts);
     const float bias = a.bias[e];
 #pragma unroll
     for (int n = kParts / 2; n >= kParts / 4; n /= 2)

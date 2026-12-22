@@ -115,12 +115,12 @@ __device__ __forceinline__ void query_block(const Args& a, int token, int b, flo
       reinterpret_cast<const float2*>(a.work + ((static_cast<long long>(tile) * MT + (token >> 3)) * 32 + thread) * 8 + e);
   float2 part[kChunks], v;
 #pragma unroll
-  for (int k = 0; k < kChunks; ++k) part[k] = __ldcg(from + k * (chunk / 2));
+  for (int k = 0; k < kChunks; ++k) part[k] = __ldcs(from + k * (chunk / 2));
   v = part[0];
 #pragma unroll
   for (int k = 1; k < kChunks; ++k) v = make_float2(__fadd_rn(v.x, part[k].x), __fadd_rn(v.y, part[k].y));
   if (a.valid[token]) {
-    const float factor = __ldcg(a.work + kChunks * chunk + token);
+    const float factor = __ldcs(a.work + kChunks * chunk + token);
     v = make_float2(__fmul_rn(v.x, factor), __fmul_rn(v.y, factor));
     if (b % 8 == 7) v = rope(a, a.positions[token], lane, v);
   } else {
@@ -140,7 +140,7 @@ __device__ __forceinline__ void window_block(const Args& a, int token, int g, fl
   const int lane = threadIdx.x & 31, column = g * kHalfGroup + 2 * lane;
   float2 v = make_float2(0.f, 0.f);
   if (a.valid[token]) {
-    const float factor = __ldcg(a.work + static_cast<long long>(kChunks) * kTiles * MT * 256 + kMaxTokens + token);
+    const float factor = __ldcs(a.work + static_cast<long long>(kChunks) * kTiles * MT * 256 + kMaxTokens + token);
     v = __half22float2(*reinterpret_cast<const __half2*>(a.kv + token * a.kv_stride + column));
     v = make_float2(__fmul_rn(__fmul_rn(v.x, factor), a.kv_weight[column]),
                     __fmul_rn(__fmul_rn(v.y, factor), a.kv_weight[column + 1]));

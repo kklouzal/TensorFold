@@ -800,7 +800,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
     const float weight =
         d ? __fmul_rn(__fmul_rn(tf_rq4::half_group_scale(__uint_as_float(word), group & 1), down), 1.f / kSpread) : 0.f;
     const float4* v = reinterpret_cast<const float4*>(s.scores + (at * W + key) * kHeads);
-    const float4 v0 = __ldg(v), v1 = __ldg(v + 1);
+    const float4 v0 = __ldcs(v), v1 = __ldcs(v + 1);
     const float score[kHeads] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
 #pragma unroll
     for (int h = 0; h < kHeads; ++h) {

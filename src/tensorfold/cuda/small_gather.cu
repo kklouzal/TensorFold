@@ -564,16 +564,16 @@ __device__ __forceinline__ Quad<Terms> load_quad(const Hier128Params& q, long lo
   if (!on) return v;
   const long long at = row * q.dims + col;
   if (Terms == 0 && q.addend == nullptr) {
-    const uint4 x = *reinterpret_cast<const uint4*>(static_cast<const float*>(q.send) + at);
+    const uint4 x = __ldcs(reinterpret_cast<const uint4*>(static_cast<const float*>(q.send) + at));
     v.word[0] = make_uint2(x.x, x.y);
     v.word[1] = make_uint2(x.z, x.w);
     return v;
   }
   const __half* const send = static_cast<const __half*>(q.send);
-  if (Terms == 0) v.word[0] = *reinterpret_cast<const uint2*>(send + at);
+  if (Terms == 0) v.word[0] = __ldcs(reinterpret_cast<const uint2*>(send + at));
 #pragma unroll
-  for (int k = 0; k < Terms; ++k) v.word[k] = *reinterpret_cast<const uint2*>(send + (row * Terms + k) * q.dims + col);
-  v.addend = *reinterpret_cast<const uint2*>(q.addend + at);
+  for (int k = 0; k < Terms; ++k) v.word[k] = __ldcs(reinterpret_cast<const uint2*>(send + (row * Terms + k) * q.dims + col));
+  v.addend = __ldcs(reinterpret_cast<const uint2*>(q.addend + at));
   return v;
 }
 

@@ -407,7 +407,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
 #pragma unroll
     for (int p = 0; p < 8; ++p)
       pv[p] = p < split
-                  ? __ldcg(ws + ((static_cast<size_t>(wg) * split + p) * MT + mt) * TN * 256 + vv)
+                  ? __ldcs(ws + ((static_cast<size_t>(wg) * split + p) * MT + mt) * TN * 256 + vv)
                   : 0.f;
     float s = 0.f;
 #pragma unroll
@@ -521,7 +521,7 @@ __global__ void __launch_bounds__(32 * kSpread, 1)
     float2 part[kSpreadChunks];
 #pragma unroll
     for (int c = 0; c < kSpreadChunks; ++c)
-      if (c < chunks) part[c] = __ldcg(reinterpret_cast<const float2*>(ws + c * block) + p);
+      if (c < chunks) part[c] = __ldcs(reinterpret_cast<const float2*>(ws + c * block) + p);
     float2 sum = part[0];
 #pragma unroll
     for (int c = 1; c < kSpreadChunks; ++c)

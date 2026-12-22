@@ -80,10 +80,11 @@ __device__ __forceinline__ void load_rows(const Args& a, int first, int col, Row
     if (!a.y) {
       v.y[i] = make_float2(0.f, 0.f);
     } else if (a.y_fp32) {
-      const float2 f = *reinterpret_cast<const float2*>(static_cast<const float*>(a.y) + at);
+      const float2 f = __ldcs(reinterpret_cast<const float2*>(static_cast<const float*>(a.y) + at));
       v.y[i] = make_float2(__half2float(__float2half_rn(f.x)), __half2float(__float2half_rn(f.y)));
     } else {
-      const __half2 h = *reinterpret_cast<const __half2*>(static_cast<const __half*>(a.y) + at);
+      const uint32_t word = __ldcs(reinterpret_cast<const uint32_t*>(static_cast<const __half*>(a.y) + at));
+      const __half2 h = *reinterpret_cast<const __half2*>(&word);
       v.y[i] = make_float2(__low2float(h), __high2float(h));
     }
 #pragma unroll
@@ -166,7 +167,7 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
   if (live)
 #pragma unroll
     for (int j = 0; j < kBlocks / 4; ++j)
-      part[j] = __ldcg(
+      part[j] = __ldcs(
           reinterpret_cast<const float4*>(a.parts + (int64_t(t) * kBlocks + quarter * (kBlocks / 4) + j) * kLine) + group);
   float sum[4] = {};
   if (live)
@@ -302,7 +303,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
       if (t >= a.tokens) continue;
       float part = 0.f;
       if (lane < kBlocks / 4) {
-        const float4 q = __ldcg(reinterpret_cast<const float4*>(a.squares + t * kBlocks) + lane);
+        const float4 q = __ldcs(reinterpret_cast<const float4*>(a.squares + t * kBlocks) + lane);
         part = __fadd_rn(__fadd_rn(q.x, q.y), __fadd_rn(q.z, q.w));
       }
       const float inv = rsqrtf(__fadd_rn(warp_sum(part) / kHidden, a.norm_eps));
