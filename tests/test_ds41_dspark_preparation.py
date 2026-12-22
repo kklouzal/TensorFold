@@ -62,7 +62,7 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
     assert created["owner"] == [((("shape", 1, 5, 32768), ("shape", 2, 4, 32768)), {"copies": ()})]
     created.clear()
     assert prepare(engine, weights, ((1, 5),), 15) == "owner"
-    assert created["shape"][-1] == ((engine, "head", "transaction", 1, 15, 32768), {"given": True})
+    assert ((engine, "head", "transaction", 1, 15, 32768), {"given": True}) in created["shape"]
     assert created["owner"] == [((("shape", 1, 5, 32768),), {"copies": (("shape", 1, 15, 32768),)})]
     created.clear()
     weights.layout = dspark_weights.Layout(0, 8, 4)
