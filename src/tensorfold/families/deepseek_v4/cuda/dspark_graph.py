@@ -13,6 +13,7 @@ from tensorfold.cuda.tp_rows import compact_packet
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class
 from .kernels.triton_utils import jit, on_triton_device, tl, triton
+from .speculation import MAX_ROWS
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
 
 
@@ -32,6 +33,7 @@ class VerifyEntry:
     anchor: int
     pending: VerifyCommit | None = None
     noise: tuple[int, int] | None = None    # (keyed seed, inverse temperature FP64 bits) of a sampled lane
+    given: tuple[int, ...] | None = None    # the lane's drafts from the host (a ``given`` shape), else the head's
 
 
 class VerifyOutput(NamedTuple):
@@ -52,6 +54,7 @@ MAX_END_TOKENS = 16
 # decode), which every capture's router reads (``Step.expert_sample``). Each frame's staging writes it: the frame's
 # host upload (``SpecShape._stage``) or, for a run-ahead successor, the acceptance launch from the decision upload.
 EXPERT_ROW = 7
+GIVEN_ROW = 8           # a ``given`` shape stages the host's drafts from this row on, one row per draft
 
 
 @jit(do_not_specialize=["n_eos"])
@@ -121,23 +124,26 @@ class SpecShape:
     policy; do not retry a frame that may already have consumed its receipt.
 
     Depth zero here refreshes draft context. The normal no-drafter decode
-    graph remains a separate owner.
+    graph remains a separate owner. A ``given`` shape verifies drafts the host
+    staged (copy-ahead) instead of running the draft head, so its depth may pass
+    the head's block; its rows feed the draft ring like any verify rows, and it
+    has no run-ahead successor.
     """
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
-                 use_prepared_embedding: bool = False):
+                 use_prepared_embedding: bool = False, given: bool = False):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or bucket not in buckets(engine.streams) or index_context not in index_classes(engine.context)
-                or not 0 <= depth <= DRAFT_BLOCK):
+                or not int(given) <= depth <= (MAX_ROWS - 1 if given else DRAFT_BLOCK)):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
         tokens = bucket * rows
         if tokens > min(DRAFT_RING, target.hash_state.max_tokens):
             raise ValueError("DSpark verify rows exceed the shape's scratch ring or target budget")
         self.engine, self.target, self.head, self.spec = engine, target, head, spec
-        self._embed = None if use_prepared_embedding or depth == 0 else target.embed
-        self.bucket, self.depth, self.index_context = bucket, depth, index_context
+        self._embed = None if use_prepared_embedding or given or depth == 0 else target.embed
+        self.bucket, self.depth, self.index_context, self.given = bucket, depth, index_context, given
         self.rows = rows
         self.scratch = engine.slots - 1
         self._page_table = engine.slot_pages.table
@@ -154,10 +160,10 @@ class SpecShape:
         # anchor, position, slot, pending accepted count, pending slot, keyed seed, inverse temperature FP64 bits,
         # and on rank 0 with expert balancing the expert-sample flag (EXPERT_ROW, column 0; zero elsewhere)
         self.expert_sampled = getattr(target, "expert_usage", None) is not None
-        staged_rows = EXPERT_ROW + self.expert_sampled
+        staged_rows = GIVEN_ROW + depth if given else EXPERT_ROW + self.expert_sampled
         self._host = np.empty((staged_rows, bucket), dtype=np.int64)
-        self._padding = np.array([engine.geometry.bos, 0, self.scratch, -1, self.scratch, 0, 0, 0][:staged_rows],
-                                 dtype=np.int64)[:, None]
+        self._padding = np.zeros((staged_rows, 1), dtype=np.int64)
+        self._padding[:5, 0] = engine.geometry.bos, 0, self.scratch, -1, self.scratch
         self._staged = torch.empty((staged_rows, bucket), dtype=torch.int64, device=device)
         self.commit_slots = torch.full((bucket,), self.scratch, dtype=torch.int32, device=device)
         self.offsets = torch.arange(rows, dtype=torch.int64, device=device)
@@ -202,6 +208,10 @@ class SpecShape:
                         type(entry.noise) is not tuple or len(entry.noise) != 2
                         or any(type(v) is not int or not -(1 << 63) <= v < 1 << 63 for v in entry.noise))):
                 raise ValueError("DSpark verify entries require integer slot, position and token")
+            if (entry.given is not None) != self.given or self.given and (
+                    len(entry.given) != self.depth
+                    or any(type(v) is not int or not 0 <= v < self.engine.geometry.vocab for v in entry.given)):
+                raise ValueError("a DSpark verify frame takes host drafts, one token per row, exactly in a given shape")
             slot, pos = entry.slot, entry.position
             end = pos + self.rows
             pages = owned.get(slot, ())
@@ -215,7 +225,7 @@ class SpecShape:
                 type(pending) is not VerifyCommit
                 or any(type(v) is not int for v in (pending.position, pending.rows, pending.accepted))
                 or not 0 <= pending.position
-                or not 2 <= pending.rows <= DRAFT_BLOCK + 1
+                or not 2 <= pending.rows <= MAX_ROWS
                 or not 0 <= pending.accepted <= pending.rows
                 or pending.position + pending.rows > min(self.engine.context, len(pages) * BLOCK)
                 or pending.position + pending.accepted != pos
@@ -229,6 +239,8 @@ class SpecShape:
                 host[3:5, i] = entry.pending.accepted, entry.slot
             if entry.noise is not None:
                 host[5:7, i] = entry.noise
+            if self.given:
+                host[GIVEN_ROW:, i] = entry.given
         if self.expert_sampled:
             host[EXPERT_ROW, 0] = expert_sample
         # Like SlotPages.set, the pageable input is staged before the host can rewrite it.
@@ -264,8 +276,11 @@ class SpecShape:
             ids = step.ids.view(blocks)
             ids[:, 0].copy_(anchors)
             # the drafts land in the step's ids (row j + 1 of each block): they live, like compact, until the next frame
-            drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
-                                     noise=(self._staged[5], self._staged[6].view(torch.float64)), out=ids[:, 1:])
+            if self.given:
+                drafts = ids[:, 1:].copy_(self._staged[GIVEN_ROW:].T)
+            else:
+                drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
+                                         noise=(self._staged[5], self._staged[6].view(torch.float64)), out=ids[:, 1:])
         else:
             drafts = self.empty_drafts
             step.ids.copy_(anchors)
@@ -399,7 +414,7 @@ class SpecShape:
         # end tokens start 8 bytes off a 16-byte boundary: Triton specializes pointers on that alignment, so the warm
         # launches both layouts.
         odd = torch.zeros(2 * n + 2, dtype=torch.int64, device=dev)
-        for stops, eos in ((lanes, odd[:1]), (odd[1:n + 1], odd[n + 1:n + 2])):
+        for stops, eos in () if self.given else ((lanes, odd[:1]), (odd[1:n + 1], odd[n + 1:n + 2])):
             for sampled in (None, torch.zeros(n * self.rows, dtype=torch.int64, device=dev)):
                 self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, stops, eos, n, flag)
         for k in range(1, n + 1):
@@ -452,9 +467,12 @@ class FixedVerifyOwner:
     context, then the context), and a frame replays its width's smallest class covering every row it verifies (``graphs.smallest_class``). A
     run-ahead frame's rows are staged on the device, so its class covers the furthest rows its lanes can reach
     (``ahead_end``), which rank 0 computes from the located positions and the frame carries to every rank.
+
+    ``copies``: optional one-stream ``given`` shapes, one per index class, for a vector whose drafts the host copied
+    from the stream's own text. It settles like any vector and never runs ahead.
     """
 
-    def __init__(self, *shapes: SpecShape):
+    def __init__(self, *shapes: SpecShape, copies: tuple[SpecShape, ...] = ()):
         if not shapes:
             raise ValueError("fixed DSpark verification needs a verify shape")
         if any(not s.depth for s in shapes):
@@ -472,8 +490,14 @@ class FixedVerifyOwner:
                        or s.depth != self._by_key[(s.bucket, self.classes[-1])].depth for s in shapes)):
             raise ValueError("DSpark catalogue requires consecutive widths at every index class and shared device "
                              "state")
+        self._copies = {s.index_context: s for s in copies}
+        if copies and (sorted(s.index_context for s in copies) != self.classes or len({s.depth for s in copies}) != 1
+                       or any(not s.given or s.bucket != 1 or s.spec is not widest.spec or s.head is not widest.head
+                              for s in copies)):
+            raise ValueError("copy-ahead verification needs one one-stream shape of host drafts at every index class")
+        self.copy_depth = copies[0].depth if copies else 0
         self.shape = widest
-        self.shapes = tuple(sorted(shapes, key=lambda s: (s.bucket, s.index_context)))
+        self.shapes = tuple(sorted((*shapes, *copies), key=lambda s: (s.given, s.bucket, s.index_context)))
         self.bucket, self.head = widest.bucket, widest.head
         self.depth = max(s.depth for s in shapes)             # the deepest vector: draft room and context checks
         self.next_sequence = 0
@@ -668,7 +692,12 @@ class FixedVerifyOwner:
                 or known is not None and entry.pending.position != known[entry.slot]
                 for entry in entries if entry.pending is not None):
             raise ValueError("a DSpark verify must carry exactly its pending vector's commits")
-        shape = self._shape(count, max(entry.position for entry in entries) + self.depth_for(count) + 1)
+        if any(entry.given is not None for entry in entries):
+            if count != 1 or not self._copies:
+                raise ValueError("a copy-ahead verify holds one stream and needs its prepared shapes")
+            shape = self._copies[smallest_class(self.classes, entries[0].position + self.copy_depth + 1)]
+        else:
+            shape = self._shape(count, max(entry.position for entry in entries) + self.depth_for(count) + 1)
         output = shape.run(entries, expert_sample=self._take_expert_flag())
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape

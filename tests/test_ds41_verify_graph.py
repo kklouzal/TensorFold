@@ -1166,7 +1166,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
         decoder.finishing = (stream, ())
         return []
 
-    def fixed(live, entries, end=None, group=False):
+    def fixed(live, entries, end=None, group=False, copied=None):
         assert group == (decoder.split is not None)
         assert entries == tuple(s.sid for s in live)
         calls.append(("verify-and-commit", len(live)))
@@ -1432,7 +1432,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     calls = []
     decoder._draft_entry = lambda s: s.sid
     decoder.drafted_rounds = RoundCosts()
-    decoder._fixed_round = lambda active, entries, end=None, group=False: (
+    decoder._fixed_round = lambda active, entries, end=None, group=False, copied=None: (
         calls.append(("verify", active, entries)) or [])
     decoder._fill = lambda: calls.append(("prefill", decoder.filling[:])) or []
 
@@ -1498,7 +1498,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
         calls.append("finish_prompt")
         return []
 
-    def verify(live, entries, end=None, group=False):
+    def verify(live, entries, end=None, group=False, copied=None):
         assert live == (joining,) and entries == ((0, 12, 6),) and not group      # ordinary lanes launch next
         assert end is decoder._draft_round_events[1]       # the round's device time ends at its launch
         calls.append("verify")
@@ -1529,7 +1529,7 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
     DRAFT_DEPTHS = (5, 4, 3, 2, 1)
     DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
     spec, head, ran, committed = SimpleNamespace(commit=lambda *_: None), object(), [], []
-    shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, spec=spec, head=head, index_context=64, scratch=7,
+    shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, given=False, spec=spec, head=head, index_context=64, scratch=7,
                               target=SimpleNamespace(device=torch.device("cpu")),
                               run=lambda entries, expert_sample=0, b=b: ran.append((b, len(entries))) or "output",
                               commit_checked=lambda slots, counts: committed.append(counts[:2].tolist()))
@@ -2334,7 +2334,7 @@ def test_a_timed_fixed_round_ends_its_device_time_at_the_launch_not_after_the_ho
 
     order = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder._launch_vector = lambda live, entries: order.append("launch") or "vector"
+    decoder._launch_vector = lambda live, entries, copied=None: order.append("launch") or "vector"
     decoder._continue = lambda vector: order.append(("collect and decide", vector)) or ["done"]
     end = SimpleNamespace(record=lambda: order.append("end"))
     assert decoder._fixed_round(("lane",), ((0, 1, 2),), end) == ["done"]
@@ -2365,7 +2365,7 @@ def test_a_paused_chunks_next_group_queues_behind_the_verify_before_its_collect(
     decoder._decode_groups = lambda: ([(lane, (0, 1, 2))], [], [])
     decoder._restart_windows = lambda ready: None
     vector = SimpleNamespace(full=full, grouped=False)
-    decoder._launch_vector = lambda live, entries: order.append("verify") or vector
+    decoder._launch_vector = lambda live, entries, copied=None: order.append("verify") or vector
     decoder._continue = lambda v: order.append("collect") or []
 
     def fill():
@@ -2391,7 +2391,7 @@ def test_a_queued_group_leaves_room_for_the_vectors_rows_not_its_stream_count():
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(depth_for=lambda count: DRAFT_DEPTHS[count - 1]))
     decoder._draft_round_ms, decoder.drafted_rounds = None, RoundCosts()
     decoder.drafted_rounds.add(30, 45.0)
-    decoder._launch_vector = lambda live, entries: SimpleNamespace(full=0)
+    decoder._launch_vector = lambda live, entries, copied=None: SimpleNamespace(full=0)
     decoder._continue = lambda vector: []
     decoder._fill = lambda: planned.append(decoder._prefill_round_ms())
     for width in (10, 11, 9):
@@ -2444,3 +2444,111 @@ def test_an_ended_reply_behind_a_queued_group_leaves_its_commit_to_the_next_oper
     vector.grouped = grouped
     assert decoder._collect_vector(vector) == [lane] and lane.out == [5, 10, 11]
     assert sent == ([] if grouped else [(OP_DRAFT_COMMIT_BATCH, (0, 2))])
+
+
+def test_a_given_shape_verifies_the_hosts_drafts_without_the_draft_head():
+    engine, head, spec, events = owners(torch.device("cpu"))
+    copy = SpecShape(engine, head, spec, 1, 9, engine.context, given=True)      # past the draft head's block
+    given = tuple(range(20, 29))
+    output = copy.run((VerifyEntry(2, 40, 11, given=given),))
+    assert engine.target.last.ids.tolist() == [11, *given]
+    assert engine.target.last.positions.tolist() == list(range(40, 50))
+    assert output.drafts.tolist() == [list(given)] and not any(event[0] == "draft" for event in events)
+    assert head.rotary[2, 40:50].tolist() == list(range(40, 50))                 # the draft window stays current
+    for entry in (VerifyEntry(2, 40, 11), VerifyEntry(2, 40, 11, given=given[:-1]),
+                  VerifyEntry(2, 40, 11, given=(*given[:-1], 101))):
+        with pytest.raises(ValueError, match="takes host drafts"):
+            copy.run((entry,))
+    with pytest.raises(ValueError, match="takes host drafts"):
+        SpecShape(engine, head, spec, 1, 3, engine.context).run((VerifyEntry(2, 40, 11, given=(1, 2, 3)),))
+    for depth in (0, 16):
+        with pytest.raises(ValueError, match="admitted bucket, depth"):
+            SpecShape(engine, head, spec, 1, depth, engine.context, given=True)
+
+
+def test_a_copied_vector_settles_in_the_next_verify_and_carries_its_predecessors_commit():
+    engine, head, spec, events = owners(torch.device("cpu"))
+    widths = [SpecShape(engine, head, spec, width, 3, engine.context) for width in (1, 2)]
+    copy = SpecShape(engine, head, spec, 1, 9, engine.context, given=True)
+    owner = FixedVerifyOwner(*widths, copies=(copy,))
+    assert owner.copy_depth == 9 and owner.depth == 3 and owner.shapes == (*widths, copy)
+    events.clear()
+    owner.verify_batch(0, (VerifyEntry(2, 40, 11),))
+    owner.decide(0, ((2, 4),))
+    pending = owner.carried(owner.decided[1], {2: 44})
+    owner.verify_batch(1, (VerifyEntry(2, 44, 12, pending=pending[2], given=tuple(range(9))),))
+    assert owner.pending_shape is copy and [e for e in events if e[0] == "commit"][-1] == ("commit", [2], [4])
+    owner.decide(1, ((2, 10),))             # every draft and the target's own token
+    pending = owner.carried(owner.decided[1], {2: 54})
+    owner.verify_batch(2, (VerifyEntry(2, 54, 13, pending=pending[2]), VerifyEntry(0, 5, 1)))
+    assert [e for e in events if e[0] == "commit"][-1] == ("commit", [2, 5], [10, -1])
+    with pytest.raises(ValueError, match="holds one stream"):
+        owner.verify_batch(3, tuple(VerifyEntry(slot, at, 1, pending=VerifyCommit(at, 4, 0), given=(1,) * 9)
+                                    for slot, at in ((2, 54), (0, 5))))
+    with pytest.raises(ValueError, match="one one-stream shape of host drafts"):
+        FixedVerifyOwner(*widths, copies=(widths[0],))
+
+
+def test_a_stream_that_repeats_its_prompt_drafts_the_copy_and_returns_to_dspark():
+    """The reply is the prompt's 40-token passage, one token changed, then new text: DSpark runs ahead until the reply
+    repeats COPY_MATCH tokens, copies then take ``copy_depth`` drafts, and the changed token ends them."""
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        COPY_MATCH, FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
+        OP_DRAFT_VERIFY_COPY,
+    )
+
+    passage = list(range(200, 240))
+    reply = [*passage[:30], 999, *passage[31:40], *range(500, 530)]
+    prompt = [7, *passage, 8, 9]
+    script = [*prompt, *reply]
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.eos, decoder._broken = (99,), None
+    decoder.verify_rounds_by_active, decoder.accepted_by_active = [0, 0], [[], [0] * 4]
+    decoder.copy_accepted = [0] * 13
+    decoder.inflight = decoder.split = decoder.finishing = None
+    decoder.filling = []
+    lane = Stream(prompt, len(reply), out=reply[:1])
+    lane.slot, lane.draft_seed, lane.forced, lane.draft_stale, lane.head, lane.pos = 0, True, None, False, None, 0
+    ran, at = [], {}
+
+    def block(position, drafts, accepted=None):
+        at["position"] = position
+        rows = [script[q + 1] if q + 1 < len(script) else 98 for q in range(position, position + len(drafts) + 1)]
+        return VerifyOutput(clean(torch.tensor([[[1., float(t), 0.] for t in rows]])), torch.tensor([drafts]), None,
+                            accepted=accepted)
+
+    def announce(op, seq, count, c=0, d=0, *, ids):
+        ids = list(ids)
+        if op == OP_DRAFT_COMMIT_BATCH:
+            owner.pending = None
+            return None
+        owner.pending, owner.next_sequence, owner.decided = (seq, (0,)), seq + 1, None    # a carried commit settles
+        dspark = lambda q: [script[q + 1] if q + 1 < len(script) else 98, 0, 0]       # one right draft a block
+        if op == OP_DRAFT_VERIFY_AHEAD:
+            ran.append("ahead")
+            kept = min(2, ids[0])
+            return block(at["position"] + kept, dspark(at["position"] + kept), (torch.tensor([kept]), None))
+        assert ids[2] == script[ids[1]]
+        ran.append("copy" if op == OP_DRAFT_VERIFY_COPY else "dspark")
+        assert op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_COPY) and len(ids) == (15 if ran[-1] == "copy" else 3)
+        return block(ids[1], ids[3:] or dspark(ids[1]))
+
+    owner = SimpleNamespace(head=SimpleNamespace(note_rows=lambda *_: None, covers=lambda *_: True,
+                                                 masks=lambda *_: False),
+                            next_sequence=0, depth=3, bucket=1, depth_for=lambda _count: 3, copy_depth=12, pending=None,
+                            settle_rooms=None, locate=lambda positions: None, ahead_end=lambda: at["position"] + 8)
+    decoder.e = SimpleNamespace(_draft_verify=owner, context=16384, part=None, settle_draft=deferred(owner, announce),
+                                target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0, 1]})), announce=announce)
+    decoder._admitted(lane)
+    lane.copies_of.index()                              # its thread may still be running
+    decoder.streams = {0: lane}
+    done = []
+    while not done:
+        done = decoder.round()
+    assert done == [lane] and lane.out == reply and decoder.vector is None
+    first = ran.index("copy")
+    assert COPY_MATCH // 2 <= first <= COPY_MATCH and ran[:2] == ["dspark", "ahead"]
+    assert decoder.copy_accepted[12] >= 1 and sum(decoder.copy_accepted) == ran.count("copy")
+    assert "ahead" in ran[len(ran) - ran[::-1].index("copy"):]      # new text: DSpark runs ahead again
+    assert sum(decoder.accepted_by_active[1]) == decoder.verify_rounds_by_active[1] == len(ran) - ran.count("copy")
