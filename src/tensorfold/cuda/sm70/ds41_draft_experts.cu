@@ -10,7 +10,8 @@
 // Arithmetic: FP16 activations x exact weights (decode_step), FP32 accumulation in a fixed order per output; FP16 gate / up,
 // SwiGLU (limit 10) and per-route down rows as the reference (vLLM silu_and_mul_with_clamp), then the
 // route-weighted FP32 sum in route order, rounded once to FP16. A route's values do not depend on the other routes or their number.
-// Route ids are local expert indices, -1 for a route another rank owns (no contribution); others trap.
+// Route ids are local expert indices. A route of weight 0 (another rank owns it) contributes nothing; ids outside the
+// bank trap.
 #include "ds41_draft_experts_launch.h"
 
 namespace ds41_draft_experts {
@@ -31,12 +32,12 @@ struct Plan {
   short unit[kExperts + 1];                 // an expert's first unit
 };
 
-__device__ __forceinline__ void make_plan(Plan& p, const int* __restrict__ ids, int routes) {
+__device__ __forceinline__ void make_plan(Plan& p, const int* __restrict__ ids, const float* __restrict__ probs, int routes) {
   const int t = threadIdx.x;
   if (t < routes) {
     const int e = __ldg(ids + t);
-    if (e < -1 || e >= kExperts) __trap();
-    p.id[t] = static_cast<short>(e);
+    if (e < 0 || e >= kExperts) __trap();
+    p.id[t] = static_cast<short>(__ldg(probs + t) != 0.f ? e : -1);
   }
   if (t < kExperts) p.count[t] = 0;
   __syncthreads();
@@ -185,13 +186,14 @@ __device__ __forceinline__ half swiglu(float g, float u) {
 
 // inner [routes, 576] = SwiGLU(gate x, up x) for this rank's routes; other rows are not written.
 __global__ void __launch_bounds__(kThreads, 1)
-    gate_up_kernel(half* __restrict__ inner, const half* __restrict__ x, const int* __restrict__ ids, int routes,
+    gate_up_kernel(half* __restrict__ inner, const half* __restrict__ x, const int* __restrict__ ids,
+                   const float* __restrict__ probs, int routes,
                    const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales) {
   extern __shared__ uint4 staged[];  // [kHidden]
   __shared__ Plan plan;
   float* sums = reinterpret_cast<float*>(staged);  // [warp][256], after the products
   const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-  make_plan(plan, ids, routes);
+  make_plan(plan, ids, probs, routes);
   const int items = plan.unit[kExperts] * kGateUpItems;
   for (int item = blockIdx.x; item < items; item += gridDim.x) {
     const Unit u = unit_of(plan, item / kGateUpItems);
@@ -230,12 +232,13 @@ static_assert(kPairTiles == 2 && kWarps == 8);
 
 // rows [routes, 5120] FP16 = down . inner for this rank's routes; other rows are not written.
 __global__ void __launch_bounds__(kThreads, 2)
-    down_kernel(half* __restrict__ rows, const half* __restrict__ inner, const int* __restrict__ ids, int routes,
+    down_kernel(half* __restrict__ rows, const half* __restrict__ inner, const int* __restrict__ ids,
+                const float* __restrict__ probs, int routes,
                 const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales) {
   __shared__ Plan plan;
   __shared__ uint4 staged[kInner];
   const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-  make_plan(plan, ids, routes);
+  make_plan(plan, ids, probs, routes);
   const int items = plan.unit[kExperts] * kDownItems;
   for (int item = blockIdx.x; item < items; item += gridDim.x) {
     const Unit u = unit_of(plan, item / kDownItems);
@@ -272,13 +275,12 @@ __global__ void __launch_bounds__(kThreads, 2)
 }
 
 // out [tokens, 5120] FP16: this rank's routes' rows times their weights, in route order.
-__global__ void combine_kernel(half* __restrict__ out, const half* __restrict__ rows, const int* __restrict__ ids,
-                               const float* __restrict__ probs, int tokens) {
+__global__ void combine_kernel(half* __restrict__ out, const half* __restrict__ rows, const float* __restrict__ probs,
+                               int tokens) {
   const int token = blockIdx.y;
   float weight[kTop];
 #pragma unroll
-  for (int r = 0; r < kTop; ++r)
-    weight[r] = __ldg(ids + token * kTop + r) < 0 ? 0.f : __ldg(probs + token * kTop + r);
+  for (int r = 0; r < kTop; ++r) weight[r] = __ldg(probs + token * kTop + r);
   for (int at = (blockIdx.x * blockDim.x + threadIdx.x); at < kHidden / 4; at += gridDim.x * blockDim.x) {
     float4 sum = make_float4(0.f, 0.f, 0.f, 0.f);
 #pragma unroll
@@ -299,26 +301,25 @@ __global__ void combine_kernel(half* __restrict__ out, const half* __restrict__ 
 
 }  // namespace
 
-cudaError_t launch_gate_up(__half* inner, const __half* x, const int* ids, int tokens, const uint8_t* codes,
-                           const uint8_t* scales, int workers, cudaStream_t stream) {
+cudaError_t launch_gate_up(__half* inner, const __half* x, const int* ids, const float* probs, int tokens,
+                           const uint8_t* codes, const uint8_t* scales, int workers, cudaStream_t stream) {
   static const cudaError_t attribute =
       cudaFuncSetAttribute(gate_up_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kHidden * 16);
   if (attribute != cudaSuccess) return attribute;
   gate_up_kernel<<<min(workers, tokens * kTop * kGateUpItems), kThreads, kHidden * 16, stream>>>(
-      inner, x, ids, tokens * kTop, codes, scales);
+      inner, x, ids, probs, tokens * kTop, codes, scales);
   return cudaGetLastError();
 }
 
-cudaError_t launch_down(__half* rows, const __half* inner, const int* ids, int tokens, const uint8_t* codes,
-                        const uint8_t* scales, int workers, cudaStream_t stream) {
-  down_kernel<<<min(2 * workers, tokens * kTop * kDownItems), kThreads, 0, stream>>>(rows, inner, ids, tokens * kTop,
-                                                                                    codes, scales);
+cudaError_t launch_down(__half* rows, const __half* inner, const int* ids, const float* probs, int tokens,
+                        const uint8_t* codes, const uint8_t* scales, int workers, cudaStream_t stream) {
+  down_kernel<<<min(2 * workers, tokens * kTop * kDownItems), kThreads, 0, stream>>>(rows, inner, ids, probs,
+                                                                                    tokens * kTop, codes, scales);
   return cudaGetLastError();
 }
 
-cudaError_t launch_combine(__half* out, const __half* rows, const int* ids, const float* probs, int tokens,
-                           cudaStream_t stream) {
-  combine_kernel<<<dim3(5, tokens), 256, 0, stream>>>(out, rows, ids, probs, tokens);
+cudaError_t launch_combine(__half* out, const __half* rows, const float* probs, int tokens, cudaStream_t stream) {
+  combine_kernel<<<dim3(5, tokens), 256, 0, stream>>>(out, rows, probs, tokens);
   return cudaGetLastError();
 }
 

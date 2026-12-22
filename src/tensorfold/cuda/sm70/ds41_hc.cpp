@@ -23,8 +23,8 @@ float* write(at::Tensor& t, at::IntArrayRef shape, c10::Device device, const cha
   return const_cast<float*>(read(t, shape, device, name));
 }
 
-void transition(at::Tensor residual, const at::Tensor& y, const at::Tensor& post, const at::Tensor& comb,
-                const at::Tensor& pre, const at::Tensor& norm, const std::optional<at::Tensor>& fn,
+void transition(at::Tensor residual, const at::Tensor& y, const std::optional<at::Tensor>& post,
+                const std::optional<at::Tensor>& comb, const std::optional<at::Tensor>& pre, const at::Tensor& norm, const std::optional<at::Tensor>& fn,
                 const std::optional<at::Tensor>& scale, const std::optional<at::Tensor>& base, at::Tensor out,
                 std::vector<at::Tensor> next, at::Tensor parts, at::Tensor squares, at::Tensor gate, double norm_eps,
                 double hc_eps, int64_t iters) {
@@ -40,9 +40,13 @@ void transition(at::Tensor residual, const at::Tensor& y, const at::Tensor& post
                   y.sizes() == at::IntArrayRef({m, kHidden}) && reinterpret_cast<uintptr_t>(y.data_ptr()) % 16 == 0,
               "HC transition: y must be contiguous 16-byte aligned FP16 or FP32 [M, 5120]");
   a.y = y.data_ptr();
-  a.post = read(post, {m, 4}, device, "post");
-  a.comb = read(comb, {m, 4, 4}, device, "comb");
-  a.pre = read(pre, {m, 4}, device, "pre");
+  TORCH_CHECK(comb.has_value() == post.has_value() && comb.has_value() == pre.has_value(),
+              "HC transition: post, comb and pre come together");
+  if (comb) {
+    a.post = read(*post, {m, 4}, device, "post");
+    a.comb = read(*comb, {m, 4, 4}, device, "comb");
+    a.pre = read(*pre, {m, 4}, device, "pre");
+  }
   a.norm = read(norm, {kHidden}, device, "norm");
   a.squares = write(squares, {m, kBlocks}, device, "squares");
   TORCH_CHECK(out.device() == device && out.scalar_type() == at::kHalf && out.is_contiguous() &&

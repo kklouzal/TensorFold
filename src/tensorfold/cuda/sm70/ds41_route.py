@@ -13,7 +13,7 @@ from pathlib import Path
 
 import torch
 
-EXPERTS, HIDDEN, MAX_TOKENS = 384, 5120, 64
+EXPERTS, HIDDEN, MAX_TOKENS = 384, 5120, 80
 CUDA_FLAGS = ("-O3", "--fmad=false")
 
 

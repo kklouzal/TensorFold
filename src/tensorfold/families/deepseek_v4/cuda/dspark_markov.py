@@ -93,6 +93,28 @@ def _confidence_rows(hidden, weight, embed, anchors, tokens, token_stride, packe
 
 
 @jit
+def _confidence_streams(residual, pre, weight, embed, anchors, tokens, token_stride, packet, WORDS: tl.constexpr,
+                        ROWS: tl.constexpr, D: tl.constexpr, K: tl.constexpr, CHUNK: tl.constexpr):
+    """``_confidence_rows`` of ``h_j`` = the pre-weighted sum of the residual's four streams."""
+    b, j = tl.program_id(0), tl.program_id(1)
+    row = b * ROWS + j
+    s = tl.arange(0, 4)[:, None]
+    c = tl.arange(0, CHUNK)[None, :]
+    mix = tl.load(pre + row * 4 + s)
+    total = 0.0
+    for at in range(0, D, CHUNK):
+        total += tl.sum(tl.sum(tl.load(residual + (row * 4 + s) * D + at + c) * mix, 0)
+                        * tl.load(weight + at + tl.arange(0, CHUNK)), 0)
+    prev = tl.load(anchors + b)
+    if j > 0:
+        prev = tl.load(tokens + b * token_stride + j - 1)
+    k = tl.arange(0, K)
+    e = (tl.load(embed + prev * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)     # BF16 bits (SM70)
+    total += tl.sum(e * tl.load(weight + D + k), 0)
+    tl.store(packet + b * WORDS + 2 + j, total)
+
+
+@jit
 def _markov_local(best_val, best_idx, first, packet, V: tl.constexpr, BLOCKS: tl.constexpr, PB: tl.constexpr,
                   WORDS: tl.constexpr):
     b = tl.program_id(0)
@@ -181,21 +203,22 @@ class ShardedMarkov:
             return packet[:, 1].long() if out is None else out.copy_(packet[:, 1])
         return merge_rank_major(self.gather_rank_major(packet), out)
 
-    def last_step(self, logits, prev, noise, offset, out, hidden, weight, anchors, tokens):
+    def last_step(self, logits, prev, noise, offset, out, hidden, weight, anchors, tokens, pre=None):
         """``step`` for a block's last draft row, whose gather also carries the block's confidence logits (one more
         launch, no more collectives): -> FP32 [B, rows], a view of rank 0's on every rank, so a choice made from them
-        is the same everywhere. ``hidden``: FP32 [B * BLOCK, D] (``DSparkHead.forward``); ``weight``: FP32 [1, D + K];
+        is the same everywhere. ``hidden``: FP32 [B * BLOCK, D] (``DSparkHead.forward``), or with ``pre`` FP32
+        [B * BLOCK, 4] the residual [B * BLOCK, 4, D] whose pre-weighted sum that is; ``weight``: FP32 [1, D + K];
         ``tokens``: int64 [B, rows], whose earlier columns hold the drafts before this one."""
         b, rows = tokens.shape
-        width = hidden.shape[1]
+        width = hidden.shape[-1]
         if (hidden.dtype != torch.float32 or not hidden.is_contiguous() or weight.dtype != torch.float32
                 or weight.shape != (1, width + self.rank) or width % CONFIDENCE_CHUNK or tokens.stride(1) != 1
                 or not anchors.is_contiguous()):
             raise ValueError("DSpark confidences need the contiguous FP32 block output and their head")
         packet = self.local_packet(logits, prev, noise, offset, extra=rows)
-        _confidence_rows[(b, rows)](hidden, weight, self.embed, anchors, tokens, tokens.stride(0), packet,
-                                    WORDS=2 + rows, ROWS=hidden.shape[0] // b, D=width, K=self.rank,
-                                    CHUNK=CONFIDENCE_CHUNK, num_warps=4)
+        kernel, operands = (_confidence_rows, (hidden,)) if pre is None else (_confidence_streams, (hidden, pre))
+        kernel[(b, rows)](*operands, weight, self.embed, anchors, tokens, tokens.stride(0), packet, WORDS=2 + rows,
+                          ROWS=hidden.shape[0] // b, D=width, K=self.rank, CHUNK=CONFIDENCE_CHUNK, num_warps=4)
         if self.world == 1:
             out.copy_(packet[:, 1])
             return packet[:, 2:]

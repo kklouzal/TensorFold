@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// DeepSeek-V4.1 router of up to 64 decode rows in one launch (SM70), TensorFold-owned.
+// DeepSeek-V4.1 router of up to 80 decode rows in one launch (SM70), TensorFold-owned.
 //
 //   g = x gate^T, score = sqrt(softplus(g)), key = score + bias; the `picks` largest keys (equal keys: the lowest
 //   expert id); weight = score / (sum of the picked scores + 1e-20) * scale; the picked ids through this group's map.
@@ -172,7 +172,7 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
   if (block < a.tokens) route(a, block);
 }
 
-static_assert(kMine == 6 && kLane == 16 && kMaxTokens <= kBlocks, "a warp's experts, a lane's columns, a token's CTA");
+static_assert(kMine == 6 && kLane == 16, "a warp's experts, a lane's columns");
 
 }  // namespace
 

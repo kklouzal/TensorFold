@@ -32,11 +32,17 @@ def step(tokens, seed=0, hot=False):
         order[:, :3] += 0.9
     ids = order.topk(3, -1).indices.int()
     probs = torch.rand(tokens, 3, device="cuda", generator=g) + 0.1
-    return x, torch.where(ids < 64, ids, -1), probs
+    mine = ids < 64
+    return x, torch.where(mine, ids, 0), torch.where(mine, probs, 0)
 
 
 def exact(x, ids, probs, bank):
-    return mx.reference(x, ids, probs, *bank, dtype=torch.float64).double()
+    return mx.reference(x, routed(ids, probs), probs, *bank, dtype=torch.float64).double()
+
+
+def routed(ids, probs):
+    """The replaced kernels' ids: -1 for a route of another rank."""
+    return torch.where(probs > 0, ids, -1)
 
 
 @pytest.mark.parametrize("tokens,hot", [(1, False), (5, False), (5, True), (13, False), (40, True)])
@@ -46,11 +52,11 @@ def test_rows_are_as_accurate_as_the_replaced_kernels(tokens, hot):
     x, ids, probs = step(tokens, hot=hot)
     want = exact(x, ids, probs, raw)
     new = bank(x, ids, probs).double()
-    old = mx.experts(x, ids, probs, *raw).double()
+    old = mx.experts(x, routed(ids, probs), probs, *raw).double()
     size = want.abs().mean()
     errors = [float((got - want).abs().mean() / size) for got in (new, old)]
     assert errors[0] <= max(1.05 * errors[1], 1e-4), errors
-    assert not new[(ids < 0).all(-1)].any()
+    assert not new[(probs == 0).all(-1)].any()
 
 
 def test_a_token_is_independent_of_the_others():
@@ -65,7 +71,7 @@ def test_a_token_is_independent_of_the_others():
 def test_no_local_route_reads_nothing():
     bank = de.Bank(*banks(2))
     x, ids, probs = step(5)
-    assert not bank(x, torch.full_like(ids, -1), probs).any()
+    assert not bank(x, ids, torch.zeros_like(probs)).any()
 
 
 def test_a_captured_call_follows_new_routes():
@@ -94,8 +100,9 @@ def bench(path):
     bank = de.Bank(*raw)
     for tokens in (5, 10, 20, 40, 60, 80):
         x, ids, probs = step(tokens)
-        entry = {"tokens": tokens, "experts": int(ids[ids >= 0].unique().numel())}
-        for name, call in (("new", lambda: bank(x, ids, probs)), ("old", lambda: mx.experts(x, ids, probs, *raw))):
+        entry = {"tokens": tokens, "experts": int(ids[probs > 0].unique().numel())}
+        for name, call in (("new", lambda: bank(x, ids, probs)),
+                           ("old", lambda: mx.experts(x, routed(ids, probs), probs, *raw))):
             for _ in range(5):
                 call()
             times = []

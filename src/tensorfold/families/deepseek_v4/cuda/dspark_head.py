@@ -125,6 +125,10 @@ class DSparkHead:
         self.vocab_first = vocab_first
         self.first = w.first_expert
         self.local = len(w.layout.experts)
+        self.fused = None
+        if w.packed is not None:
+            from .dspark_fused import Forward
+            self.fused = Forward(w, w.packed, self.comm, self.ring, self.window_start, self.stage0_frequencies)
 
     # ------------------------------------------------------------------ small pieces (upstream V41Norm etc.)
     # Row-sensitive reductions (RMS norms, the mHC and gate FP32 projections) launch the upstream M <= 6 row kernels
@@ -206,6 +210,9 @@ class DSparkHead:
         if not (slots.shape == positions.shape == (taps.shape[0],)):
             raise ValueError("DSpark context rows need one slot and position per tap row")
         if taps.shape[0] == 0:
+            return
+        if self.fused is not None:
+            self.fused.store_context(slots, taps, positions, padding)
             return
         rows = self.context_kv(self.combine(taps), positions)
         from .kernels.triton_utils import on_triton_device
@@ -450,8 +457,13 @@ class DSparkHead:
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
         b = anchors.shape[0]
-        h = self.forward(anchors, anchor_pos, slots, embed, depth=depth)
-        base = head(self.head_input(h)).view(b, dw.BLOCK, -1)
+        pre = None
+        if self.fused is not None:
+            inputs, h, pre = self.fused.draft_rows(self._proposal_rows(anchors, embed), slots, anchor_pos)
+        else:
+            h = self.forward(anchors, anchor_pos, slots, embed, depth=depth)
+            inputs = self.head_input(h)
+        base = head(inputs).view(b, dw.BLOCK, -1)
         markov = self._sharded()
         tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device) if out is None else out
         if tokens.shape != (b, depth) or tokens.dtype != torch.int64 or tokens.device != self.device:
@@ -463,4 +475,4 @@ class DSparkHead:
         if not confidence:
             return tokens
         return tokens, markov.last_step(base[:, depth - 1], prev, keyed, depth, tokens[:, depth - 1], h,
-                                        self.w.confidence, anchors, tokens)
+                                        self.w.confidence, anchors, tokens, pre)

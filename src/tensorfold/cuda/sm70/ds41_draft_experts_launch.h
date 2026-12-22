@@ -18,11 +18,10 @@ constexpr int64_t kGateUpScales = int64_t(kGateUpTiles) * kGateUpGroups * 32 * 4
 constexpr int64_t kDownCodes = int64_t(kDownTiles) * kDownSteps * 32 * 16;
 constexpr int64_t kDownScales = int64_t(kDownTiles) * kDownGroups * 32 * 4;
 
-cudaError_t launch_gate_up(__half* inner, const __half* x, const int* ids, int tokens, const uint8_t* codes,
-                           const uint8_t* scales, int workers, cudaStream_t stream);
-cudaError_t launch_down(__half* rows, const __half* inner, const int* ids, int tokens, const uint8_t* codes,
-                        const uint8_t* scales, int workers, cudaStream_t stream);
-cudaError_t launch_combine(__half* out, const __half* rows, const int* ids, const float* probs, int tokens,
-                           cudaStream_t stream);
+cudaError_t launch_gate_up(__half* inner, const __half* x, const int* ids, const float* probs, int tokens,
+                           const uint8_t* codes, const uint8_t* scales, int workers, cudaStream_t stream);
+cudaError_t launch_down(__half* rows, const __half* inner, const int* ids, const float* probs, int tokens,
+                        const uint8_t* codes, const uint8_t* scales, int workers, cudaStream_t stream);
+cudaError_t launch_combine(__half* out, const __half* rows, const float* probs, int tokens, cudaStream_t stream);
 
 }  // namespace ds41_draft_experts

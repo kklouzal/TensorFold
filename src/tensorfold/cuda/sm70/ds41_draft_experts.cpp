@@ -38,9 +38,9 @@ void experts(const torch::Tensor& x, const torch::Tensor& ids, const torch::Tens
   auto* op = data<__half>(out, device, at::kHalf, {m, kHidden}, "out");
   const int workers = at::cuda::getDeviceProperties(device.index())->multiProcessorCount;
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream(device.index());
-  C10_CUDA_CHECK(launch_gate_up(ip, xp, idp, int(m), gc, gs, workers, stream));
-  C10_CUDA_CHECK(launch_down(rp, ip, idp, int(m), dc, ds, workers, stream));
-  C10_CUDA_CHECK(launch_combine(op, rp, idp, pp, int(m), stream));
+  C10_CUDA_CHECK(launch_gate_up(ip, xp, idp, pp, int(m), gc, gs, workers, stream));
+  C10_CUDA_CHECK(launch_down(rp, ip, idp, pp, int(m), dc, ds, workers, stream));
+  C10_CUDA_CHECK(launch_combine(op, rp, pp, int(m), stream));
 }
 }  // namespace
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// DeepSeek-V4.1 HC transition of up to 64 tokens in one launch (SM70), TensorFold-owned.
+// DeepSeek-V4.1 HC transition of up to 80 tokens in one launch (SM70), TensorFold-owned.
 //
 //   n[s'] = sum_s comb[s][s'] r[s] + post[s'] y                       the new residual, stored over r
 //   out   = FP16(c * norm / sqrt(mean(c^2) + eps)), c = sum_s n[s] pre[s]
@@ -70,9 +70,6 @@ __device__ __forceinline__ void load_rows(const Args& a, int first, int col, Row
   for (int i = 0; i < kOwn; ++i) {
     const int t = first + i;
     if (t >= a.tokens) continue;
-#pragma unroll
-    for (int s = 0; s < kStreams; ++s)
-      v.r[i][s] = *reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col);
     const int64_t at = int64_t(t) * kHidden + col;
     if (a.y_fp32) {
       const float2 f = *reinterpret_cast<const float2*>(static_cast<const float*>(a.y) + at);
@@ -81,8 +78,18 @@ __device__ __forceinline__ void load_rows(const Args& a, int first, int col, Row
       const __half2 h = *reinterpret_cast<const __half2*>(static_cast<const __half*>(a.y) + at);
       v.y[i] = make_float2(__low2float(h), __high2float(h));
     }
+    if (!a.comb) {  // the residual's stored values are not read
 #pragma unroll
-    for (int s = 0; s < kStreams; ++s) v.comb[i][s] = reinterpret_cast<const float4*>(a.comb)[t * kStreams + s];
+      for (int s = 0; s < kStreams; ++s) v.r[i][s] = make_float2(0.f, 0.f), v.comb[i][s] = make_float4(0.f, 0.f, 0.f, 0.f);
+      v.post[i] = make_float4(1.f, 1.f, 1.f, 1.f);
+      v.pre[i] = make_float4(1.f, 0.f, 0.f, 0.f);
+      continue;
+    }
+#pragma unroll
+    for (int s = 0; s < kStreams; ++s) {
+      v.r[i][s] = *reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col);
+      v.comb[i][s] = reinterpret_cast<const float4*>(a.comb)[t * kStreams + s];
+    }
     v.post[i] = reinterpret_cast<const float4*>(a.post)[t];
     v.pre[i] = reinterpret_cast<const float4*>(a.pre)[t];
   }

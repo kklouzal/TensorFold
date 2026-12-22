@@ -9,7 +9,7 @@ namespace ds41_hc {
 
 constexpr int kHidden = 5120, kStreams = 4, kFnRows = 24;
 constexpr int kColumns = 64, kBlocks = kHidden / kColumns;  // one CTA per 64 columns
-constexpr int kMaxTokens = 64;                               // tokens whose mixes one CTA each computes (< kBlocks)
+constexpr int kMaxTokens = kBlocks;                          // a token's mixes are computed by one CTA
 constexpr int kThreads = 128, kRegisters = 208;              // a CTA's threads, a thread's registers (compiled: 204)
 constexpr int kLine = 32;                                    // floats of a CTA's partials per token
 
@@ -17,7 +17,8 @@ struct Args {
   float* residual;       // [M][4][5120], updated in place
   const void* y;         // [M][5120] FP16, or FP32 rounded to FP16 as it is loaded
   const float* post;     // [M][4]
-  const float* comb;     // [M][4][4] source, output
+  const float* comb;     // [M][4][4] source, output; null: the residual starts as y in every stream (post, pre unread,
+                         // pre = (1, 0, 0, 0))
   const float* pre;      // [M][4]
   const float* norm;     // [5120]
   const float* fn;       // [24][4][5120], null: no mixes

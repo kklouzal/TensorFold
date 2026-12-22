@@ -11,7 +11,8 @@ from tensorfold.families.deepseek_v4.cuda.weights import Geometry
 
 def test_head_borrows_existing_window_rope():
     table = torch.zeros((16385, 64), dtype=torch.float32)
-    weights = SimpleNamespace(layout=dspark_weights.Layout(), markov_head=torch.zeros((1, 256)), first_expert=0)
+    weights = SimpleNamespace(layout=dspark_weights.Layout(), markov_head=torch.zeros((1, 256)), first_expert=0,
+                              packed=None)
     head = dspark_head.DSparkHead(weights, slots=2, device="cpu", window_rope=table)
     assert head.rope is table
     assert head.ring.shape == (2, dspark_weights.STAGES, dspark_weights.RING, dspark_weights.HEAD_DIM)
@@ -55,12 +56,13 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
         "shape": [((engine, "head", "transaction", 3, 5, context),
                    {"use_prepared_embedding": True, "tokens": 12, "menu": None, "copies": None})
                   for context in (32768, 131072)],
-        "owner": [((("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {"copies": None})],
+        "owner": [((("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {"copies": None, "plain": ()})],
     }
     created.clear()
     engine.context = 32768
     assert prepare(engine, weights, ((1, 5, 6, None), (2, 4, 10, None))) == "owner"
-    assert created["owner"] == [((("shape", 1, 5, 32768), ("shape", 2, 4, 32768)), {"copies": None})]
+    assert created["owner"] == [((("shape", 1, 5, 32768), ("shape", 2, 4, 32768)),
+                                 {"copies": None, "plain": ()})]
     created.clear()
     assert prepare(engine, weights, ((1, 15, 16, ((2, 6), 0.2)), (2, 5, 12, None))) == "owner"
     copies = created["owner"][0][1]["copies"]              # one table for every slot, the scratch slot included

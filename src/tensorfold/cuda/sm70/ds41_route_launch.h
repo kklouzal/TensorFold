@@ -11,7 +11,7 @@ constexpr int kHidden = 5120, kExperts = 384;
 constexpr int kColumns = 512, kColumnBlocks = kHidden / kColumns;       // a CTA's columns
 constexpr int kRowExperts = 48, kExpertBlocks = kExperts / kRowExperts;  // a CTA's experts
 constexpr int kBlocks = kColumnBlocks * kExpertBlocks;                   // 80
-constexpr int kMaxTokens = 64, kMaxPicks = 8;
+constexpr int kMaxTokens = kBlocks, kMaxPicks = 8;                       // a token routed by each CTA
 constexpr int kThreads = 256, kRegisters = 248;                           // a thread's registers (compiled: 245)
 
 struct Args {

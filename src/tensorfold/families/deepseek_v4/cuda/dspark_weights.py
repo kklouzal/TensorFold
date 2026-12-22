@@ -466,6 +466,7 @@ class DSparkWeights:
     stages: list
     first_expert: int
     audit: Audit
+    packed: object = None       # dspark_fused.Weights: the projections, gates and experts, taken from the fields above
 
 
 def check_config(directory: str | Path) -> dict:

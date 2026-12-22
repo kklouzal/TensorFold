@@ -1795,6 +1795,7 @@ def test_draft_head_window_masks_rows_before_a_restart():
     from tensorfold.families.deepseek_v4.cuda.dspark_head import WINDOW, DSparkHead
 
     head = DSparkHead.__new__(DSparkHead)
+    head.fused = None
     head.device = torch.device("cpu")
     head.window_start = torch.zeros(4, dtype=torch.int64)
     head.coverage = {}
@@ -2324,6 +2325,7 @@ def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
     from tensorfold.families.deepseek_v4.cuda.dspark_head import RING, WINDOW, DSparkHead
 
     head = DSparkHead.__new__(DSparkHead)
+    head.fused = None
     head.device = torch.device("cpu")
     head.window_start = torch.zeros(4, dtype=torch.int64)
     head.ring = torch.zeros(4, 1, RING, 1, dtype=torch.float16)

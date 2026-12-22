@@ -241,6 +241,7 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
     base = torch.arange(b * dw.BLOCK * (vocab + 1), dtype=torch.float32).view(-1, vocab + 1)[:, 1:]
     norm_weight, embed = object(), object()
     state = DSparkHead.__new__(DSparkHead)
+    state.fused = None
     state.device = torch.device("cpu")
     state.w = SimpleNamespace(norm=norm_weight)
     calls, steps = [], []
