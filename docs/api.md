@@ -474,6 +474,13 @@ with local `$ref` to a subschema and recursion, and annotations (`title`, `descr
 `$comment`, `deprecated`, `readOnly`, `writeOnly`). Beyond OpenAI's subset, optional properties and `uniqueItems` on
 arrays over at most ten distinct string enum values are accepted for strict tools and strict response schemas. Such arrays use an exact grammar for the remaining
 enum values, preserve every ordering, and obey their item-count bounds. Arbitrary uniqueness constraints are refused.
+`minLength` and `maxLength` count decoded characters: an escape is one, and so is a surrogate pair written as two
+escapes. The server counts them beside the grammar, so a bounded string costs a token mask about what a free one does.
+A schema whose `anyOf`/`oneOf` branches can begin alike (two of one JSON type; objects count as apart when their first
+properties are required and differ in name or in `const`/`enum` value) or whose objects mix declared with free
+properties counts inside the grammar instead, as string-or-null raw XML values and Gemma 4's strings do. There every
+token of a bounded string can cost hundreds of milliseconds of CPU time on a large vocabulary, during which the
+server's other replies wait: prefer a leading `const` discriminator, or leave the bounds out.
 A call
 never adds parameters its tool does not declare; a nested object adds properties only as its `additionalProperties`
 allows (none when it is absent). HTTP 400 names the keyword and its path for anything else, including

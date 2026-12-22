@@ -593,10 +593,13 @@ class _Schema:
 
         return {_side(t) for t in self.types(node)}
 
-    def raw(self, node: dict[str, Any], where: str, *, delimiter: str = VALUE_END) -> dict[str, Any]:
+    def raw(self, node: dict[str, Any], where: str, *, delimiter: str = VALUE_END,
+            around: tuple[str, str] | None = None) -> dict[str, Any]:
         """The grammar of the strings a checked ``node`` admits, as raw text inside a parameter: the alternatives of its
         string branches (``check`` refused constraints beside ``$ref``, ``anyOf``, ``enum`` or ``const``, and pattern
-        beside format), each once; a schema that refers back to itself is refused."""
+        beside format), each once; a schema that refers back to itself is refused. ``around``: the character
+        before the value and the text after it, given when no other alternative may stand in the value's place; the
+        matcher then counts the length of a value that has only length bounds (``engine.counted``)."""
 
         options: dict[str, dict[str, Any]] = {}     # by grammar text: the same alternative once, in schema order
         done: set[int] = set()
@@ -630,9 +633,52 @@ class _Schema:
                         emitted += len(key.encode())
                         if emitted > MAX_GRAMMAR_BYTES:
                             raise _too_large()
-                        options[key] = option
+                        options[key], only = option, n
         found = list(options.values())
+        if around is not None and len(found) == 1 and _LENGTHS & set(only):
+            from tensorfold.engine.counted import raw_text
+
+            counted = raw_text(only.get("minLength", 0), only.get("maxLength"), delimiter, *around)
+            if counted is not None:
+                return counted
         return found[0] if len(found) == 1 else {"type": "or", "elements": found}
+
+    def apart(self) -> bool:
+        """Whether a value's first characters choose the branch of every ``anyOf`` here: their JSON types differ, or
+        they are objects whose first properties differ in name or in constant value; and whether no object admits
+        undeclared properties beside declared ones. No text then has two readings, so the matcher may count a string's
+        characters outside the grammar (``engine.counted``)."""
+
+        def first(node: dict[str, Any]) -> tuple[str, frozenset[str]] | None:
+            seen: set[int] = set()
+            while "$ref" in node and id(node) not in seen:
+                seen.add(id(node))
+                node = self.resolve(node["$ref"], self.where)
+            name = next(iter(node.get("properties") or ()), None)
+            if name is None or name not in (node.get("required") or ()):
+                return None
+            literals = _literals(node["properties"][name])
+            if not literals or not all(isinstance(v, str) for values in literals for v in values):
+                return name, frozenset()
+            return name, frozenset.intersection(*map(frozenset, literals))
+
+        stack = [self.root]
+        while stack:
+            node = stack.pop()
+            stack.extend(sub for _, _, sub in _subschemas(node))
+            if node.get("properties") and node.get("additionalProperties", False) is not False:
+                return False
+            seen: dict[str, list[tuple[str, frozenset[str]] | None]] = {}
+            for branch in _branches(node):
+                kinds = {"number" if t == "integer" else t for t in self.types(branch)}
+                for kind in kinds:
+                    own = first(branch) if kind == "object" else None
+                    for other in seen.get(kind, ()):
+                        if own is None or other is None or own[0] == other[0] and not (
+                                own[1] and other[1] and own[1].isdisjoint(other[1])):
+                            return False
+                    seen.setdefault(kind, []).append(own)
+        return True
 
     def json_format(self, node: dict[str, Any], where: str) -> dict[str, Any]:
         """JSON values, replacing finite uniqueness constraints with exact bounded owned EBNF rules.
@@ -643,9 +689,11 @@ class _Schema:
 
         if not (self._unique or self._special):
             return {"type": "json_schema", "json_schema": node, "style": "json", "max_whitespace_cnt": BLANKS}
+        from tensorfold.engine.counted import json_string
         from tensorfold.server.strict_grammar import string_length, unique_array
 
         local = _Schema(node, where)
+        apart = local.apart()
         source = _schema_json_text(node)
         marker = _namespace(source, "__tensorfold_constraint_")
         replacements: list[tuple[str, str]] = []
@@ -674,9 +722,13 @@ class _Schema:
                 if "null" in _own_types(current):
                     special = special.replace("root ::= ", 'root ::= "null" | ', 1)
             if _LENGTHS & set(current) and "string" in _own_types(current):
-                special = string_length(current.get("minLength", 0), current.get("maxLength"))
-                if "null" in _own_types(current):
-                    special = special.replace("root ::= ", 'root ::= "null" | ', 1)
+                low, high, null = current.get("minLength", 0), current.get("maxLength"), "null" in _own_types(current)
+                if apart:
+                    special = json_string(low, high, null=null)
+                else:
+                    special = string_length(low, high)
+                    if null:
+                        special = special.replace("root ::= ", 'root ::= "null" | ', 1)
             out = dict(current)
             for keyword, key, child in _subschemas(current):
                 target_keyword = "anyOf" if keyword == "oneOf" else keyword
@@ -828,7 +880,7 @@ def response_schema_spec(root: dict[str, Any], where: str) -> Spec:
     schema.check()
     adapted = schema.json_format(root, where)
     if adapted["type"] == "grammar":
-        return Spec("grammar", adapted["grammar"], where)
+        return Spec("schema_grammar", adapted["grammar"], where)
     return Spec("json_schema", _schema_json_text(adapted["json_schema"]), where)
 
 
@@ -1137,8 +1189,8 @@ class Plan:
                 raise _refuse(at, "a parameter that admits strings and non-string values is ambiguous in this model's "
                                   "call markup, which writes strings raw (only string-or-null is supported)")
             if "string" in admitted:
-                value = schema.raw(sub, at)
                 mode = NULLABLE if "null" in admitted else RAW
+                value = schema.raw(sub, at, around=(NAME_END[-1], VALUE_CLOSE.rstrip()) if mode == RAW else None)
                 if mode == NULLABLE:
                     value = {"type": "or", "elements": [value, _const("null")]}
             else:

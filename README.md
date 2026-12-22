@@ -281,6 +281,10 @@ runs ahead while a request's reply grammar is idle. Against the previous product
 V100s at 200 W) decode rounds are 7-14% shorter at 256K context, 17% at 704K, 0.1-4% at 8K-64K, and 6-12% for
 strict-tools requests while they think; no cell is slower
 ([measurements](docs/recipes/deepseek-v41-v100.md#index-scores-on-the-tensor-cores-2026-12-21)).
+The same day the server took over counting `minLength`/`maxLength` strings from the reply grammar: a token mask inside
+one fell from about 0.4 s (JSON) and 16 s (a raw DSML value) to a median of 0.03-0.2 ms (CPU, one core, this
+model's 129,280 tokens), a wait that had held up every running reply. Serving runs with it are pending
+([length bounds](docs/api.md#strict-function-tools)).
 
 On 2026-12-07, five changes landed. The prompt reserve fell from 3 GiB to 2.25 GiB per GPU, after worst-case
 runs at every ETP degree (cold 1M prompts, decoders, vision, resume and a 131K score) kept at least 833 MiB free.

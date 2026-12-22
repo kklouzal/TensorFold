@@ -49,7 +49,7 @@ def _strict_parameters(parameters, where, remaining):
         types = schema.admits(node)
         alternatives = []
         if "string" in types:
-            alternatives.append(_parameter(name, schema.raw(node, at, delimiter=PARAM_END), "true"))
+            alternatives.append(_parameter(name, schema.raw(node, at, delimiter=PARAM_END, around=(">", PARAM_END)), "true"))
         if types - {"string"}:
             value, copied = schema.json(node, at)
             if emitted + copied > remaining:
