@@ -34,11 +34,17 @@ struct Args {
   half* out;              // [N, 8, 512]
   int64_t table_stride, page_bytes, pages, table_columns, requests;
   int block_size, ratio, offset, topk_count, slots, first;
+  int ratio_log, rows_log;  // split_launch: log2 of ratio and of block_size / ratio
   float scale;
 };
 // Launches the attention over `tokens` rows (W = 640 with topk, else 128; Rotor = codec-11 rings; decode_current:
 // the H64 prefill path reading a.decoded). Returns cudaGetLastError() after the launch.
 cudaError_t attend_launch(const Args& a, bool rotor, bool decode_current, int tokens, cudaStream_t stream);
+// The split attention (codec-11 rings, power-of-two ratio and page rows): two launches over `work`, split_bytes of
+// 8-byte-aligned device scratch that only they use. wide: split_values takes 64 output coordinates per CTA, else 32
+// (the same bits).
+int64_t split_bytes(bool compressed, int tokens);
+cudaError_t split_launch(const Args& a, uint8_t* work, int tokens, bool wide, cudaStream_t stream);
 // Decodes `tokens` codec-11 current-window rows [N, 272] into FP16 [N, 512] (decoded as uint32 pairs).
 cudaError_t decode_current_launch(const uint8_t* values, uint32_t* decoded, int tokens, cudaStream_t stream);
 

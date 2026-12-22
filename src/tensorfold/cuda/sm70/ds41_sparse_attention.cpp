@@ -22,7 +22,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-            int64_t last, int64_t compressed_row_bytes, bool decode_window) {
+            int64_t last, int64_t compressed_row_bytes, bool decode_window, int64_t split_coordinates) {
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
@@ -124,11 +124,28 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
       at::assert_no_overlap(out, *topk);
     }
   }
+  require(split_coordinates == 0 || split_coordinates == 32 || split_coordinates == 64,
+          "the split attention takes 32 or 64 output coordinates per CTA (0: one CTA per token)");
+  if (split_coordinates) {
+    require(rotor && !decode_window, "the split attention reads RotorQuant rows");
+    const auto log2_of = [](int64_t v) {
+      int n = 0;
+      while ((int64_t{1} << n) < v) ++n;
+      require((int64_t{1} << n) == v, "the split attention needs power-of-two page rows and ratio");
+      return n;
+    };
+    a.ratio_log = topk ? log2_of(ratio) : 0;
+    a.rows_log = topk ? log2_of(block_size / ratio) : 0;
+  }
   if (last == first) return;
   const c10::cuda::CUDAGuard guard(device);
   const int tokens = int(last - first);
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-  if (decode_window) {
+  if (split_coordinates) {
+    // Both launches are enqueued before the current-stream scratch is released.
+    auto work = torch::empty({split_bytes(topk.has_value(), tokens)}, values.options().dtype(torch::kUInt8));
+    C10_CUDA_CHECK(split_launch(a, work.data_ptr<uint8_t>(), tokens, split_coordinates == 64, stream));
+  } else if (decode_window) {
     auto decoded = torch::empty({tokens, kDim}, values.options().dtype(torch::kFloat16));
     C10_CUDA_CHECK(decode_current_launch(values.data_ptr<uint8_t>(), reinterpret_cast<uint32_t*>(decoded.data_ptr()),
                                          tokens, stream));
@@ -148,10 +165,10 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
                         torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
                         double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-                        int64_t last, int64_t compressed_row_bytes, bool decode_window) {
+                        int64_t last, int64_t compressed_row_bytes, bool decode_window, int64_t split_coordinates) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last, compressed_row_bytes,
-                                decode_window);
+                                decode_window, split_coordinates);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("attend", &ds41_sparse_attend); }

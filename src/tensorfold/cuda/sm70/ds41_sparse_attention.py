@@ -29,6 +29,17 @@ CURRENT_WINDOW_MIN = 1024
 CURRENT_WINDOW_MAX = 8192
 
 
+SPLIT_MAX = 64          # most rows of the split kernels (RotorQuant rings)
+SPLIT_NARROW_MAX = 8    # up to here 32 output coordinates per CTA, then 64
+
+
+def split_for(rows, rotor):
+    """Output coordinates per CTA of the split kernels for a step of ``rows`` rows; 0: one CTA per token."""
+    if not rotor or rows > SPLIT_MAX:
+        return 0
+    return 32 if rows <= SPLIT_NARROW_MAX else 64
+
+
 @lru_cache(maxsize=1)
 def extension():
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
@@ -50,8 +61,9 @@ def prepare():
 
 
 def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-           layout=None, source=None, topk=None, out=None, decode_window=False):
-    """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands)."""
+           layout=None, source=None, topk=None, out=None, decode_window=False, split=None):
+    """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands). ``split``: output
+    coordinates per CTA of the split kernels (32 or 64), 0 for one CTA per token; None: ``split_for``."""
     if out is None:
         out = torch.empty_like(query)
     compressed = cache is not None
@@ -69,5 +81,6 @@ def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache
     extension().attend(out, query, window_ring, window, step.qsl, req_slot, cache if compressed else None,
                        block_table if compressed else None, positions, step.valid, step.token_req,
                        topk if compressed else None, sink, SCALE, block_size, ratio, c_offset, 0, query.shape[0],
-                       compressed_row_bytes, decode_window)
+                       compressed_row_bytes, decode_window,
+                       split_for(query.shape[0], window_ring.dtype == torch.uint8) if split is None else split)
     return out

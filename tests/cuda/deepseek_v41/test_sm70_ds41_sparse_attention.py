@@ -107,11 +107,11 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        fused(operands, kw)
+        fused(operands, kw, split=0)
     stream.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
-        actual = fused(operands, kw)
+        actual = fused(operands, kw, split=0)
 
     for scale in (1, -2):
         ring_bytes, ring_half = encode_rotor_rows(ring * scale)
@@ -152,7 +152,7 @@ def test_fused_rotor_paged_latent_matches_single_selected_key(source):
     topk[:, 0] = newest.int()
     topk[:, 1] = newest.int() + 1  # a causally future key must be masked
     kw = dict(cache=cache, block_table=table, layout=layout, source=source, topk=topk)
-    actual = fused((query, positions, step, req_slot, packed_ring, packed_window, sink), kw)
+    actual = fused((query, positions, step, req_slot, packed_ring, packed_window, sink), kw, split=0)
 
     expected = torch.zeros_like(actual)
     requests = step.token_req.tolist()
@@ -407,6 +407,128 @@ def test_fused_matches_patch87_and_oracle(name, requests, source, compressed, qs
     assert stats["max_abs_ref_vs_new"] <= scale * 2 ** -8, stats
 
 
+def rotor_build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, layer_scale=0.3):
+    """``build`` with RotorQuant H64 rings, window rows and pages. Also returns each token's keys as the exact FP64
+    products centroid * scale, [T, W, 512], and its unused keys, [T, W]."""
+    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+
+    args, kw = build(requests, source=source, compressed=compressed, qscale=qscale, seed=seed)
+    query, positions, step, req_slot, ring, window, sink = args
+    dev, T = query.device, query.shape[0]
+    rng = torch.Generator(device=dev).manual_seed(seed + 1)
+    spread = lambda *shape: torch.exp(torch.randn(*shape, 1, generator=rng, device=dev))     # rows of unlike sizes
+    ring_wire, _ = encode_rotor_rows((ring.float() * spread(*ring.shape[:2])).half())
+    window_wire, _ = encode_rotor_rows((window.float() * spread(T)).half())
+    table16 = torch.tensor(CENTROIDS_4, dtype=torch.float64, device=dev)
+
+    def exact(wire):
+        codes = torch.stack((wire[..., :256] & 15, wire[..., :256] >> 4), -1).flatten(-2).long()
+        scales = wire[..., 256:].contiguous().view(torch.float16).double().repeat_interleave(64, -1)
+        return table16[codes] * scales
+
+    keys, unused = [], []
+    for t in range(T):
+        r = int(step.token_req[t])
+        start, s0, pos = int(positions[int(step.qsl[r])]), int(step.qsl[r]), int(positions[t])
+        at = torch.arange(pos - 127, pos + 1, device=dev)
+        rows = torch.where((at >= start)[:, None], window_wire[(s0 + at - start).clamp(0, T - 1)],
+                           ring_wire[int(req_slot[r]), at % 128])
+        keys.append(exact(rows))
+        unused.append((at < 0) | ~step.valid[t])
+    keys, unused = torch.stack(keys), torch.stack(unused)
+    if compressed:
+        layout = pk.PackedLayout(SOURCES, BLOCK, rotorquant=True)
+        ratio, per, offset, _ = layout.regions[source]
+        pages = kw["cache"].shape[0]
+        latents = torch.randn(pages, per, 512, generator=rng, device=dev) * layer_scale * spread(pages, per)
+        wire, _ = encode_rotor_rows(latents.half())
+        cache = torch.zeros(pages, layout.page_bytes, dtype=torch.uint8, device=dev)
+        cache[:, offset:offset + per * 272] = wire.flatten(1)
+        topk, table = kw["topk"].long(), kw["block_table"].long()
+        page = table[step.token_req.long()[:, None], topk.clamp(min=0) // per]
+        keys = torch.cat((keys, exact(wire[page, topk.clamp(min=0) % per])), 1)
+        unused = torch.cat((unused, (topk < 0) | ~step.valid[:, None]), 1)
+        kw = dict(cache=cache, block_table=kw["block_table"], layout=layout, source=source, topk=kw["topk"])
+    return (query, positions, step, req_slot, ring_wire, window_wire, sink), kw, keys, unused
+
+
+def exact_attention(query, sink, keys, unused):
+    s = torch.einsum("thd,tkd->thk", query.double(), keys) * 512 ** -0.5
+    s = s.masked_fill(unused[:, None], float("-inf"))
+    z = sink.double()[None, :, None]
+    m = torch.maximum(s.amax(2, keepdim=True), z)
+    e = (s - m).exp()
+    return torch.einsum("thk,tkd->thd", e / (e.sum(2, keepdim=True) + (z - m).exp()), keys)
+
+
+def gathered(args, kw):
+    """The gather + bmm path on RotorQuant rows (``mu_packed.attend`` with the decode centroids)."""
+    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
+    centroids = torch.tensor(CENTROIDS_4, dtype=torch.float32, device=args[0].device) if kw else None
+    return pk_attend(*args, **kw, rotor_centroids=centroids)
+
+
+def pk_attend(*args, **kw):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    return pk.attend(*args, **kw)
+
+
+SPLIT_CASES = [
+    ("one drafted stream, ratio 2", [(5000, 6)], 2, True),
+    ("verify rows of three streams, ratio 1", [(4000, 6), (130, 5), (77, 5)], 20, True),
+    ("streams shorter than their window, ratio 2", [(0, 7), (20, 3), (126, 6)], 8, True),
+    ("32 one-row streams, ratio 2", [(4000 + 131 * r, 1) for r in range(32)], 14, True),
+    ("window-only layer", [(3000, 6), (0, 3), (90, 16)], 0, False),
+]
+
+
+@pytest.mark.parametrize("qscale", [0.5, 4.0, 16.0])
+@pytest.mark.parametrize("name,requests,source,compressed", SPLIT_CASES, ids=[c[0] for c in SPLIT_CASES])
+def test_split_attention_is_as_accurate_as_the_other_paths_and_row_wise(name, requests, source, compressed, qscale):
+    args, kw, keys, unused = rotor_build(requests, source=source if compressed else 2, compressed=compressed,
+                                         qscale=qscale, seed=7)
+    exact = exact_attention(args[0], args[6], keys, unused)
+    narrow, wide, one = (fused(args, kw, split=n) for n in (32, 64, 0))
+    assert torch.equal(narrow.view(torch.int16), wide.view(torch.int16))
+    error = lambda x: float((x.double() - exact).norm() / exact.norm())
+    errors = {"split": error(wide), "one CTA": error(one), "gather": error(gathered(args, kw))}
+    print(name, qscale, {k: f"{v:.3e}" for k, v in errors.items()})
+    assert errors["split"] <= min(errors["one CTA"], errors["gather"]) * 1.02, errors
+    assert float(wide[~args[2].valid].abs().max() if (~args[2].valid).any() else 0) == 0.0
+    # a row's value does not depend on the rows beside it: every request alone gives its rows' bits
+    query, positions, step, req_slot, ring, window, sink = args
+    for r in range(len(requests)):
+        a, b = int(step.qsl[r]), int(step.qsl[r + 1])
+        alone = SimpleNamespace(valid=step.valid[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
+                                qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
+        mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
+        got = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring, window[a:b].contiguous(),
+                     sink), mine)
+        assert torch.equal(got.view(torch.int16), wide[a:b].view(torch.int16)), r
+
+
+def test_split_attention_replays_with_new_rows_in_a_graph():
+    args, kw, _, _ = rotor_build([(5000, 6), (300, 4)], seed=3)
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        fused(args, kw)
+    stream.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        actual = fused(args, kw)
+    for seed in (3, 4):
+        other, more, _, _ = rotor_build([(5000, 6), (300, 4)], seed=seed)
+        for old, new in zip((*args[:2], *args[3:], args[2].valid, kw["cache"], kw["block_table"], kw["topk"]),
+                            (*other[:2], *other[3:], other[2].valid, more["cache"], more["block_table"], more["topk"])):
+            old.copy_(new)
+        want = fused(other, more)
+        torch.cuda.synchronize()
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(actual.view(torch.int16), want.view(torch.int16))
+
+
 def test_invalid_rows_and_rejections():
     args, kw = build([(0, 64)], source=2)
     new = fused(args, kw)
@@ -492,16 +614,21 @@ def _graph_time(fn, reps=200):
 
 
 def bench_decode_graphs(out_path):
-    """Decode-size steps (M = 1..64 one-token requests) of every layer kind, timed inside CUDA graphs."""
+    """Decode-size steps (one-token requests, RotorQuant) of a compressed and a window-only layer inside CUDA graphs:
+    us per call of the gather + bmm path, one CTA per token and the split kernels at 32 and 64 coordinates."""
     rows = []
-    for source, compressed in ((2, True), (20, True), (2, False)):
-        for m in (1, 2, 4, 8, 16, 24, 32, 48, 64):
-            requests = [(4000 + 131 * r, 1) for r in range(m)]
-            args, kw = build(requests, source=source, compressed=compressed, qscale=2.0)
+    for compressed in (True, False):
+        for m in (1, 2, 4, 6, 8, 12, 16, 24, 32, 40, 48, 52, 64):
+            args, kw, _, _ = rotor_build([(4000 + 131 * r, 1) for r in range(m)], compressed=compressed)
             out = torch.empty_like(args[0])
-            row = {"m": m, "ratio": SOURCES[source] if compressed else 0,
-                   "patch87_ms": _graph_time(lambda: reference(args, kw)),
-                   "fused_ms": _graph_time(lambda: fused(args, kw, out=out))}
+            calls = {"gather": lambda: gathered(args, kw), **{
+                name: lambda n=n: fused(args, kw, out=out, split=n) for name, n in
+                (("one_cta", 0), ("split32", 32), ("split64", 64))}}
+            row = {"m": m, "compressed": compressed}
+            for _ in range(2):                          # both orders, the lower median of each
+                for name in (*calls, *reversed(calls)):
+                    us = round(_graph_time(calls[name]) * 1e3, 1)
+                    row[name] = min(row.get(name, us), us)
             print(json.dumps(row), flush=True)
             rows.append(row)
     with open(out_path, "w") as f:
