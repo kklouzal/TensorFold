@@ -119,7 +119,7 @@ def test_deep_array_pointer_alias_preserves_stdlib_positive_data_without_copy(na
     # additionally crosses the real native string consumer.
     spec = st.response_schema_spec(schema, "response_format")
     assert json.dumps(schema, ensure_ascii=False, separators=(",", ":")) == expected
-    assert spec.kind == ("grammar" if native else "json_schema")
+    assert spec.kind == ("schema_grammar" if native else "json_schema")
     if not native:
         emitted = json.loads(spec.text)
         annotation_text = json.dumps(annotation, ensure_ascii=False, separators=(",", ":"))

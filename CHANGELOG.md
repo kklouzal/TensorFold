@@ -23,6 +23,16 @@ GitHub has the full notes and the measurements behind them.
   map, so a new placement rewrites the maps and expert banks in place and no longer recaptures the decode and DSpark
   verify graphs (about 9 s of held admissions) when a group's slots become or cease to be canonical. On eight V100s
   three live placements under four streams held admissions for 0.1-0.2 s each (before: up to 11 s).
+- **Length-bounded strings no longer stall structured replies.** In strict tools (JSON values, and the raw values of
+  the XML and DeepSeek-V4.1 markup) and strict `response_format` schemas, the server now counts the characters of a
+  string with `minLength` or `maxLength` itself instead of writing the count into the grammar. There, xgrammar had to
+  check nearly the whole vocabulary for every token, and every other request waited: on one CPU core with
+  DeepSeek-V4.1's 129,280 tokens a token mask took about 0.4 s inside such a JSON string and 16 s inside such a DSML
+  value; now the median is 0.03-0.2 ms and the slowest, near a bound, 5 ms. The strings admitted are the same: masks
+  were compared with the counting grammar's on 260,000 random states. (That grammar's own cached masks left out a few
+  legal tokens; they are now offered.) A string that another `anyOf` branch can read with other bounds, or with none, is
+  still counted in the grammar; so are string-or-null raw XML values, Gemma 4's strings, and all strings beside a
+  `pattern` that can run past its closing quote ([length bounds](docs/api.md#strict-function-tools)).
 - **DeepSeek-V4.1: DSpark runs ahead while a reply grammar is idle.** Requests with strict tools or a response format
   now let the next verification launch before the host has read the current one while their grammar constrains
   nothing (thinking), as requests without a grammar do. A grammar that fails on its chosen tokens now ends its

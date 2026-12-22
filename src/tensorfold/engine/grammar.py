@@ -9,10 +9,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+from tensorfold.engine import counted
 from tensorfold.server.errors import RequestError
 
 EXTRA = "tensorfold[grammar]"             # the optional dependency that brings xgrammar
-KINDS = ("json", "json_schema", "regex", "choice", "grammar", "tools")   # tools: strict calls (server.strict_tools)
+# schema_grammar and tools: this server's own, from response schemas and strict calls (server.strict_tools)
+KINDS = ("json", "json_schema", "regex", "choice", "grammar", "tools", "schema_grammar")
 CACHE_BYTES = 256 << 20                   # compiled grammars kept for repeated schemas
 OBJECT = '{"type": "object"}'             # json_object: any JSON object (OpenAI's contract), not an array
 MAX_SCHEMA_NODES = 2000                    # native recursive schema compiler: quarter of measured stack-crash size
@@ -22,8 +24,9 @@ BLANKS = 32                               # the most blank characters between JS
 
 @dataclass(frozen=True)
 class Spec:
-    """A request's structured output: ``kind`` json, json_schema, regex, choice, grammar (EBNF) or tools (an xgrammar
-    structural tag for strict function calls), and its text."""
+    """A request's structured output: ``kind`` json, json_schema, regex, choice, grammar (EBNF), schema_grammar
+    (EBNF written here for a schema xgrammar cannot take) or tools (an xgrammar structural tag for strict function
+    calls), and its text."""
 
     kind: str
     text: str = ""
@@ -172,6 +175,12 @@ def _message(exc: Exception) -> str:
     return re.sub(r"^\[[^\]]*\]\s*\S+:\d+:\s*", "", text)
 
 
+def matcher(xgr, compiled):
+    """A matcher at the start of a grammar ``Grammars.compile`` returned."""
+
+    return counted.Matcher(xgr, compiled) if isinstance(compiled, counted.Counted) else xgr.GrammarMatcher(compiled)
+
+
 class Grammars:
     """One tokenizer's grammar compiler (xgrammar), with compiled grammars cached by their text."""
 
@@ -184,6 +193,7 @@ class Grammars:
         self.vocab_size = int(info.vocab_size)
         self.compiler = xgr.GrammarCompiler(info, max_threads=8, cache_limit_bytes=CACHE_BYTES)
         self.lock = threading.Lock()              # requests compile on their own HTTP threads
+        self.vocabulary = counted.Vocabulary(info.decoded_vocab, info.stop_token_ids)
 
     @classmethod
     def for_model(cls, model_dir: str | Path, vocab_size: int, stop_ids: Sequence[int]) -> "Grammars":
@@ -234,17 +244,25 @@ class Grammars:
                     options = " | ".join(json.dumps(v, ensure_ascii=False) for v in json.loads(spec.text))
                     return c.compile_grammar("root ::= " + options)
                 if spec.kind == "tools":
-                    return c.compile_structural_tag(spec.text)
+                    return self._counted(spec, c.compile_structural_tag(spec.text))
+                if spec.kind == "schema_grammar":
+                    return self._counted(spec, c.compile_grammar(spec.text))
                 return c.compile_grammar(spec.text)
         except RequestError:
             raise
         except (RuntimeError, ValueError, TypeError, RecursionError) as exc:
             raise RequestError(f"{spec.field}: the grammar cannot be enforced: {_message(exc)}") from None
 
+    def _counted(self, spec: Spec, compiled):
+        """``compiled`` from ``spec``, with the bounds of its counted strings when it has any (``engine.counted``)."""
+
+        found = counted.bounds(spec.text, tag=spec.kind == "tools")
+        return counted.Counted(compiled, found, self.vocabulary) if found else compiled
+
     def accepts(self, compiled, text: str) -> bool:
         """Whether ``text`` is a complete reply of the compiled grammar (a fresh matcher reads it whole)."""
 
-        m = self.xgr.GrammarMatcher(compiled)
+        m = matcher(self.xgr, compiled)
         return bool(m.accept_string(text)) and bool(m.is_completed())
 
     def constraint(self, compiled, *, think_end: int | None = None, spec: Spec | None = None,
@@ -592,12 +610,12 @@ class Constraint(AnswerBoundary):
                  answer_start: int | None = None, answer_opener: str | None = None,
                  answer_headers=(), decode=None, think_starts=(), thought_open=False, stop_ids=()) -> None:
         self.xgr, self.compiled = xgr, compiled
-        self.m = xgr.GrammarMatcher(compiled)
+        self.m = matcher(xgr, compiled)
         super().__init__(vocab_size, think_end=think_end, answer_start=answer_start,
                          answer_opener=answer_opener, answer_headers=answer_headers, decode=decode,
                          think_starts=think_starts, thought_open=thought_open)
         self.stop_ids = tuple(stop_ids)
-        self.direct_m = (xgr.GrammarMatcher(compiled) if think_starts and not thought_open and think_end is not None else None)
+        self.direct_m = (matcher(xgr, compiled) if think_starts and not thought_open and think_end is not None else None)
         self.direct_valid = self.direct_m is not None
         if self.direct_m is not None and (not self.stop_ids or any(type(t) is not int or not 0 <= t < self.vocab for t in self.stop_ids)):
             raise GrammarError("native composite grammar requires the actual engine stop IDs")
@@ -620,8 +638,8 @@ class Constraint(AnswerBoundary):
     def fresh_boundary(self):
         xgr, compiled = self.xgr, self.compiled
         def prefix_valid(tokens):
-            matcher = xgr.GrammarMatcher(compiled)
-            return all(matcher.accept_token(int(token)) for token in tokens)
+            m = matcher(xgr, compiled)
+            return all(m.accept_token(int(token)) for token in tokens)
         return AnswerBoundary(self.vocab, think_end=self.think_end, answer_start=self.answer_start,
                               answer_opener=self.answer_opener, answer_headers=self.answer_headers,
                               decode=self.decode, prefix_valid=prefix_valid, think_starts=self.think_starts,

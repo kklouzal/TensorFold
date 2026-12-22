@@ -487,6 +487,22 @@ semantics. Raw XML and Gemma strings count their actual characters and retain th
 must be non-negative integers in the pinned compiler's signed 32-bit range. Combining length with `pattern`/`format`,
 or with literal constraints, is refused until that intersection can be enforced. The Python-scalar XML profile also
 conservatively refuses nullable counted raw strings when their language may collide with its `None` null word.
+
+The server counts the characters of a bounded string beside the grammar, so its token masks take well under a
+millisecond (a few near a bound). Some strings are still counted inside the grammar, where each token can take hundreds
+of milliseconds of CPU time on a large vocabulary while the server's other replies wait:
+
+- a string that the same reply text can place in another branch of an `anyOf`/`oneOf` with other bounds, or with none.
+  Branches with the same bounds at the same place are fine, and so are branches of different JSON types and objects
+  that begin with a required property of another name or another `const`/`enum` value (a string, boolean, null or
+  integer);
+- every string of a request in which a `pattern` holds a non-ASCII character, or needs a quote, a backslash or a control
+  character, and could go on past its own closing quote (`^é.*$`; `^é[a-z]*$` cannot);
+- string-or-null values in the XML markup, and the strings of Gemma 4's calls.
+
+There, give the branches the same bounds or a leading `const` property, or leave the bounds out. A schema whose unions
+take more than 40,000 steps to compare is counted inside the grammar whole.
+
 `oneOf` branches must be pairwise disjoint by JSON type (integer overlaps number), finite string/boolean/null values, or a common
 required property with disjoint string/boolean/null constants or enums. An unproved intersection is HTTP 400;
 `oneOf` never silently becomes `anyOf`. These new source adapters still require their pinned-container acceptance
