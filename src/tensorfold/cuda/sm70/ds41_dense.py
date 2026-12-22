@@ -60,8 +60,8 @@ def extension():
         raise RuntimeError("DeepSeek-V4.1 dmv13 dense projections require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_dense.cpp", here / "ds41_dense.cu"]
-    headers = [here / "ds41_dense_launch.h", here / "onecat_dmv13_core.cuh", here / "ds41_meeting.cuh",
-               here / "ds41_meeting.h"]
+    headers = [here / "ds41_dense_launch.h", here / "ds41_dense_planes.cuh",
+               here / "onecat_dmv13_core.cuh", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
     flags = ["-O3"]
     return load_extension("tf_ds41_dense_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 

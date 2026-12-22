@@ -200,6 +200,10 @@ class Target:
                 for group in (layer.qa_kv, layer.wq_b, layer.wo_a, layer.wo_b):
                     if hasattr(group, "use_spread"):
                         group.use_spread()
+        self.query_rows = {}                  # layer index -> its one-launch query and window rows (decode rows)
+        if "query" in ON and layout.rotorquant:
+            from tensorfold.cuda.sm70.ds41_query import QueryRows
+            self.query_rows = {ly.index: QueryRows(ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps) for ly in w.layers}
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -313,16 +317,19 @@ class Target:
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import decode_window_rope, rope_qdq
         positions = step.positions
+        # Decode rows of RotorQuant pages: the norms, wq_b, the query's RoPE + basis and the packed window row as one launch.
+        fused = (self.query_rows.get(ly.index) if shard is None and x.shape[0] <= 64
+                 and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
             tokens = x.shape[0]
             q_low, kv_low = ly.qa_kv(x)
-            qr = self._norm(q_low, ly.q_norm)
+            qr = self._norm(q_low, ly.q_norm) if fused is None or ly.has_indexer else None
             normalized_window = head = compressed = None
         else:
             tokens = shard.tokens
             qr, normalized_window, head, compressed = self._prompt_rows(ly, x, shard)
             x = None        # every later use of the input rows reads the gathered projections
-        query = self._linear(qr, ly.wq_b).view(tokens, -1, 512)
+        query = self._linear(qr, ly.wq_b).view(tokens, -1, 512) if fused is None else None
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
@@ -352,7 +359,10 @@ class Target:
             if "verify_windows" not in shared:
                 shared["verify_windows"] = step.spec.windows(tokens)
             kept = shared["verify_windows"][ly.index]
-        if rotor is not None:
+        if fused is not None:
+            valid = shared["rotor_valid"]
+            query, window = fused(q_low, kv_low, positions, table, valid, status=rotor.status, layer=ly.index, window=kept)
+        elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
                 query = rotor.rope_rotate(query, positions, table, valid, ly.index, rope_cs)

@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: Apache-2.0
+// DeepSeek-V4.1 decode rows (SM70): from the attention's low-rank projections to the operands of its scores, in one launch.
+//
+//   query[t, h] = H64(RoPE((W (w * low_t))_h * r_t)),  r_t = 1 / rms(low_t)
+//   window[t]   = RotorQuant(RoPE(v * kv_t / rms(kv_t)))     (codec 11: H64 basis, 4-bit codes, FP16 scale a half group)
+//
+// low_t's RMS is one factor of its token, so W multiplies FP16(w * low_t) and the factor follows. The CTAs stream W as
+// dense_spread does (ds41_dense_planes.cuh: 8 tiles x 256 columns each), leave their products and the rows' factors in
+// `work` and meet (ds41_meeting.cuh). Then warps take the outputs in blocks of 64 values, the basis' width: the query
+// blocks sum their products over W's columns, in order; the window rows' half groups follow them. RoPE turns the last 64
+// values of a head and of a window row. No value is rounded to FP16 before the result.
+// A token's result is a fixed function of its own rows. Values that are not finite, and scales a window row cannot hold,
+// are reported in `status` and trap, as in rotorquant_q4.cu.
+#include "ds41_dense_planes.cuh"
+#include "ds41_meeting.cuh"
+#include "ds41_query_launch.h"
+#include "rotorquant_q4.cuh"
+
+namespace ds41_query {
+namespace {
+using ds41_dense::kSpread;
+
+constexpr uint32_t kAll = 0xffffffffu;
+
+template <bool MAXIMUM>
+__device__ __forceinline__ float warp_reduce(float v) {
+#pragma unroll
+  for (int bit = 16; bit; bit >>= 1) {
+    const float other = __shfl_xor_sync(kAll, v, bit);
+    v = MAXIMUM ? fmaxf(v, other) : __fadd_rn(v, other);
+  }
+  return v;
+}
+
+// 1 / rms of `count` FP16 values, by one warp.
+__device__ __forceinline__ float rms_factor(const __half* row, int count, float eps) {
+  float sum = 0.f;
+#pragma unroll 4
+  for (int i = 0; i < count / 256; ++i) {
+    const uint4 v = __ldg(reinterpret_cast<const uint4*>(row) + i * 32 + (threadIdx.x & 31));
+    const uint32_t word[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+      const float2 x = __half22float2(*reinterpret_cast<const __half2*>(word + k));
+      sum = __fmaf_rn(x.x, x.x, sum);
+      sum = __fmaf_rn(x.y, x.y, sum);
+    }
+  }
+  return rsqrtf(__fadd_rn(__fdiv_rn(warp_reduce<false>(sum), float(count)), eps));
+}
+
+__device__ __forceinline__ void fail(const Args& a, int errors) {
+  atomicOr(a.status, errors);
+  atomicCAS(a.status + 1, -2, a.layer);
+  asm volatile("trap;");
+}
+
+// RoPE of pair i of a rotary block's 32.
+__device__ __forceinline__ float2 rope(const Args& a, int64_t position, int i, float2 v) {
+  float c, s;
+  if (position < a.length) {
+    c = a.table[position * 64 + i];
+    s = a.table[position * 64 + 32 + i];
+  } else {
+    const float angle = __fmul_rn(float(position), a.table[a.length * 64 + i]);
+    c = cosf(angle);
+    s = sinf(angle);
+  }
+  return make_float2(__fmaf_rn(v.x, c, -__fmul_rn(v.y, s)), __fmaf_rn(v.x, s, __fmul_rn(v.y, c)));
+}
+
+// A stage of the H64 basis (tf_rq4::quaternion<LOW, false> without its * 0.5) on x[64] by one warp: lane i + 16 p
+// computes values 2 p and 2 p + 1 of quad i.
+template <int LOW>
+__device__ __forceinline__ float2 stage(const float* x, int lane) {
+  const int i = lane & 15, base = i / LOW * (4 * LOW) + i % LOW;
+  const float p = x[base], b = x[base + LOW], c = x[base + 2 * LOW], d = x[base + 3 * LOW];
+  return lane < 16 ? make_float2(__fsub_rn(__fsub_rn(__fsub_rn(p, b), c), d), __fadd_rn(__fsub_rn(__fadd_rn(p, b), c), d))
+                   : make_float2(__fsub_rn(__fadd_rn(__fadd_rn(p, b), c), d), __fadd_rn(__fadd_rn(__fsub_rn(p, b), c), d));
+}
+template <int LOW>
+__device__ __forceinline__ int first_of(int lane) {
+  const int i = lane & 15;
+  return i / LOW * (4 * LOW) + i % LOW + (lane < 16 ? 0 : 2 * LOW);
+}
+
+// The basis on the warp's values v = (x[2 lane], x[2 lane + 1]); lane gets values first_of<16>(lane) and 16 further.
+__device__ __forceinline__ float2 basis(float* x, int lane, float2 v) {
+  x[2 * lane] = __fmul_rn(v.x, 0.125f);
+  x[2 * lane + 1] = __fmul_rn(v.y, 0.125f);
+  __syncwarp();
+  v = stage<1>(x, lane);
+  __syncwarp();
+  x[first_of<1>(lane)] = v.x;
+  x[first_of<1>(lane) + 1] = v.y;
+  __syncwarp();
+  v = stage<4>(x, lane);
+  __syncwarp();
+  x[first_of<4>(lane)] = v.x;
+  x[first_of<4>(lane) + 4] = v.y;
+  __syncwarp();
+  v = stage<16>(x, lane);
+  __syncwarp();
+  return v;
+}
+
+// Block (token, b): query values [64 b, 64 b + 64) of the token's 8 x 512.
+template <int MT>
+__device__ __forceinline__ void query_block(const Args& a, int token, int b, float* x) {
+  const int lane = threadIdx.x & 31, tile = 2 * b + (lane >> 4), c = 2 * (lane & 15), at = token & 7;
+  // write_pair's map: the accumulator (thread, element) that holds column c of the tile for row `at` of a row tile
+  const int thread = (at & 1) | ((c >> 1) & 1) << 1 | (c >> 3) << 2 | (at & 4) << 2, e = (at & 2) | (c & 4);
+  constexpr long long chunk = static_cast<long long>(kTiles) * MT * 256;
+  const float2* from =
+      reinterpret_cast<const float2*>(a.work + ((static_cast<long long>(tile) * MT + (token >> 3)) * 32 + thread) * 8 + e);
+  float2 part[kChunks], v;
+#pragma unroll
+  for (int k = 0; k < kChunks; ++k) part[k] = __ldcg(from + k * (chunk / 2));
+  v = part[0];
+#pragma unroll
+  for (int k = 1; k < kChunks; ++k) v = make_float2(__fadd_rn(v.x, part[k].x), __fadd_rn(v.y, part[k].y));
+  if (a.valid[token]) {
+    const float factor = __ldcg(a.work + kChunks * chunk + token);
+    v = make_float2(__fmul_rn(v.x, factor), __fmul_rn(v.y, factor));
+    if (b % 8 == 7) v = rope(a, a.positions[token], lane, v);
+  } else {
+    v = make_float2(0.f, 0.f);
+  }
+  v = basis(x, lane, v);
+  const __half lo = __float2half_rn(v.x), hi = __float2half_rn(v.y);
+  if (__any_sync(kAll, !isfinite(__half2float(lo)) || !isfinite(__half2float(hi)))) fail(a, 1);
+  __half* const out = a.query + static_cast<int64_t>(token) * kOut + b * kHalfGroup + first_of<16>(lane);
+  out[0] = lo;
+  out[16] = hi;
+}
+
+// Half group g (64 values) of the token's window row: tf_rq4::encode_component<11> and store_encoded_halves by one warp.
+template <int MT>
+__device__ __forceinline__ void window_block(const Args& a, int token, int g, float* x) {
+  const int lane = threadIdx.x & 31, column = g * kHalfGroup + 2 * lane;
+  float2 v = make_float2(0.f, 0.f);
+  if (a.valid[token]) {
+    const float factor = __ldcg(a.work + static_cast<long long>(kChunks) * kTiles * MT * 256 + kMaxTokens + token);
+    v = __half22float2(*reinterpret_cast<const __half2*>(a.kv + token * a.kv_stride + column));
+    v = make_float2(__fmul_rn(__fmul_rn(v.x, factor), a.kv_weight[column]),
+                    __fmul_rn(__fmul_rn(v.y, factor), a.kv_weight[column + 1]));
+    if (g == 7) v = rope(a, a.positions[token], lane, v);
+  }
+  if (__any_sync(kAll, !isfinite(v.x) || !isfinite(v.y))) fail(a, 2);
+  const float maximum = warp_reduce<true>(fmaxf(fabsf(v.x), fabsf(v.y))), over = maximum > 0.f ? maximum : 1.f;
+  v = make_float2(__fdiv_rn(v.x, over), __fdiv_rn(v.y, over));
+  const float energy = warp_reduce<false>(__fadd_rn(__fmul_rn(v.x, v.x), __fmul_rn(v.y, v.y)));
+  const float norm = __fsqrt_rn(__fmul_rn(energy, 1.f / kHalfGroup)), unit = norm > 0.f ? norm : 1.f;
+  v = basis(x, lane, make_float2(__fdiv_rn(v.x, unit), __fdiv_rn(v.y, unit)));
+  const int lo = tf_rq4::index(v.x), hi = tf_rq4::index(v.y);
+  const float p = tf_rq4::centroid(lo), q = tf_rq4::centroid(hi);
+  const float coded = warp_reduce<false>(__fadd_rn(__fmul_rn(p, p), __fmul_rn(q, q)));
+  const __half half = __float2half_rn(__fmul_rn(__fmul_rn(maximum, norm), __fsqrt_rn(__fdiv_rn(float(kHalfGroup), coded))));
+  const float scale = __half2float(half), largest = __fmul_rn(tf_rq4::centroid(15), scale);
+  if (!isfinite(scale) || (maximum > 0.f && scale == 0.f) || !isfinite(__half2float(__float2half_rn(largest)))) fail(a, 8);
+  int* const codes = reinterpret_cast<int*>(x);
+  codes[first_of<16>(lane)] = lo;
+  codes[first_of<16>(lane) + 16] = hi;
+  __syncwarp();
+  uint8_t* const row = a.window + static_cast<int64_t>(token) * kRowBytes;
+  row[column / 2] = static_cast<uint8_t>(codes[2 * lane] | codes[2 * lane + 1] << 4);
+  if (lane == 0) reinterpret_cast<uint16_t*>(row + kWindow / 2)[g] = __half_as_ushort(half);
+}
+
+template <int FMT, int MT>
+__global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg planes) {
+  static_assert(sizeof(uint4) * MT * kStage * 128 >= kSpread * kHalfGroup * sizeof(float), "the blocks' values fit");
+  __shared__ uint4 staged[MT * kStage * 128];
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, chunk = blockIdx.y;
+  const int tile = blockIdx.x * kSpread + warp, index = chunk * kWide + blockIdx.x;
+  constexpr long long block = static_cast<long long>(kTiles) * MT * 256;
+  float acc[MT][8] = {};
+  ds41_dense::spread_body<FMT, MT, true>(planes, tile, true, chunk * kStage, kStage, kStage, kLow / 32, kGroups, a.low,
+                                         static_cast<int>(a.low_stride), a.tokens, kLow, staged, acc, a.low_weight);
+  float4* const to = reinterpret_cast<float4*>(a.work + chunk * block + (static_cast<long long>(tile) * MT * 32 + lane) * 8);
+#pragma unroll
+  for (int mt = 0; mt < MT; ++mt) {
+    __stcg(to + mt * 64, make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]));
+    __stcg(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
+  }
+  const int unit = index * kSpread + warp;
+  if (unit < 2 * a.tokens) {
+    const int token = unit >> 1;
+    const float factor = unit & 1 ? rms_factor(a.kv + token * a.kv_stride, kWindow, a.eps)
+                                  : __fmul_rn(rms_factor(a.low + token * a.low_stride, kLow, a.eps), a.low_scale);
+    if (lane == 0) __stcg(a.work + kChunks * block + (unit & 1) * kMaxTokens + token, factor);
+  }
+  ds41_meeting::meet(a.meeting, kBlocks);
+  float* const x = reinterpret_cast<float*>(staged) + warp * kHalfGroup;
+  constexpr int queries = kOut / kHalfGroup, windows = kWindow / kHalfGroup;
+  for (int u = unit; u < a.tokens * (queries + windows); u += kBlocks * kSpread) {
+    if (u < a.tokens * queries) query_block<MT>(a, u / queries, u % queries, x);
+    else window_block<MT>(a, u / windows - a.tokens * (queries / windows), u % windows, x);
+    __syncwarp();
+  }
+}
+
+template <int FMT, int MT>
+cudaError_t start(const Args& a, const dmvns::Seg& planes, cudaStream_t stream) {
+  query_kernel<FMT, MT><<<dim3(kWide, kChunks), kThreads, 0, stream>>>(a, planes);
+  return cudaGetLastError();
+}
+
+}  // namespace
+
+cudaError_t launch(const Args& a, const ds41_dense::Segment& from, int mt, cudaStream_t stream, ds41_dense::Rows& outcome) {
+  dmvns::Seg planes{};
+  planes.codes = static_cast<const uint4*>(from.codes);
+  planes.high = static_cast<const uint4*>(from.high);
+  planes.scale = static_cast<const uint4*>(from.scale);
+  planes.n = from.n;
+  planes.fmt = from.fmt;
+  outcome = ds41_dense::Rows::kLaunched;
+#define ONE(T)                                                                                  \
+  if (mt == T && from.fmt == ds41_dense::kQ5K) return start<ds41_dense::kQ5K, T>(a, planes, stream); \
+  if (mt == T && from.fmt == ds41_dense::kQ8) return start<ds41_dense::kQ8, T>(a, planes, stream);
+  ONE(1);
+  ONE(2);
+  ONE(3);
+  ONE(4);
+  ONE(6);
+  ONE(8);
+#undef ONE
+  outcome = ds41_dense::Rows::kUnsupported;
+  return cudaSuccess;
+}
+
+}  // namespace ds41_query
