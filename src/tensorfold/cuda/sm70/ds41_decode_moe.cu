@@ -1036,6 +1036,10 @@ struct Views {
 
 int64_t workspace_bytes(int intermediate) { return layout_of(intermediate).bytes; }
 int64_t partial_offset(int intermediate) { return layout_of(intermediate).partial; }
+std::vector<std::pair<int64_t, int64_t>> tables(int intermediate) {
+  const WorkspaceLayout& w = layout_of(intermediate);
+  return {{w.book16, book_entries<16>()}, {w.book17, book_entries<17>()}, {w.book29, book_entries<29>()}, {w.signs, 128}};
+}
 
 std::vector<std::vector<int64_t>> variants() {
   std::vector<std::vector<int64_t>> out;

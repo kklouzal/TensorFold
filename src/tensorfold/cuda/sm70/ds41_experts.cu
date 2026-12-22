@@ -22,10 +22,11 @@
 namespace ds41_experts {
 namespace {
 
-#ifndef DS41_EXPERTS_WARPS
-#define DS41_EXPERTS_WARPS 16
-#endif
+#ifdef DS41_EXPERTS_WARPS
 constexpr int kWarps = DS41_EXPERTS_WARPS, kThreads = kWarps * 32;
+#else
+constexpr int kWarps = kThreads / 32;
+#endif
 constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = kRows / kTileRows;  // gate / up
 constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
 #ifndef DS41_EXPERTS_WIDE
@@ -486,7 +487,7 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
          task += (gridDim.x - 1) * kWarps)
       quantize(a, task);
   }
-  meet(a.gate_word);
+  meet(a.word);
   if (blockIdx.x == 0) {
     stage<S, G, D>(a, shared);
     __syncthreads();

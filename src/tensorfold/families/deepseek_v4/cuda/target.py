@@ -226,6 +226,11 @@ class Target:
         # Routed experts below the grouped-prefill threshold.
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
                            else ds41_decode_moe.Workspace(device, intermediate=g.moe_inter // w.expert_tensor_parallel_size))
+        self.route_rows = self.decode_moe       # ``partials``: the routed experts' rows for the cross-rank sum
+        if "experts" in ON and w.compact_expert_down:
+            from tensorfold.cuda.sm70 import ds41_experts
+
+            self.route_rows = ds41_experts.Workspace(self.decode_moe)
         # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
@@ -731,7 +736,7 @@ class Target:
         elif ("sums" in ON and shard is None and self.w.compact_expert_down and x.shape[0] <= 64
                 and self.c.path(x.numel(), x.shape[1]) == "hier128"):
             # The cross-rank sum adds up the routes' rows itself.
-            terms = self.decode_moe.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
+            terms = self.route_rows.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                              ly.gate_up_type, ly.down_type, ly.down_left)
             if fork:
                 main.wait_stream(side)

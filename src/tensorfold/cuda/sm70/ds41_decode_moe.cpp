@@ -376,6 +376,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     ds41_decode_moe_workspace_bytes(intermediate);  // refuses other widths
     return tensorfold::ds41_decode_moe::partial_offset(int(intermediate));
   });
+  m.def("tables", [](int64_t intermediate) {
+    ds41_decode_moe_workspace_bytes(intermediate);
+    return tensorfold::ds41_decode_moe::tables(int(intermediate));
+  });
   m.def("experts_fragments_shared", &ds41_decode_moe_experts_fragments_shared);
   m.def("compact_down_row_bytes", &compact_down_row_bytes);
   m.def("pack_down_fragments", &pack_down_fragments, pybind11::call_guard<pybind11::gil_scoped_release>());
