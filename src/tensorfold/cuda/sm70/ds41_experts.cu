@@ -75,8 +75,7 @@ __device__ __forceinline__ V fresh(const V* p) {
   return *p;
 }
 
-// Expert weights are read with __ldcs: a layer streams tens of MB of them through a 6 MB L2, and lines marked for early
-// eviction leave the machine code of the layer's other kernels in it (a kernel whose code is gone starts 4-8 us later).
+// __ldcs, __stcs: ds41_meeting.cuh.
 
 // ---- 32 weights a lane
 struct Weights {

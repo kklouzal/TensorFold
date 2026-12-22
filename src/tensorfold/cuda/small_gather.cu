@@ -524,8 +524,8 @@ __device__ __forceinline__ float2 floats(unsigned long long v) {
   return make_float2(__uint_as_float(uint32_t(v)), __uint_as_float(uint32_t(v >> 32)));
 }
 
-// A read whose value nobody uses: it marks a line that has been read for the last time for early eviction from L2, where
-// a decode layer's sums would otherwise displace the machine code of its kernels.
+// A read whose value nobody uses: it marks a line that has been read for the last time for early eviction from L2
+// (sm70/ds41_meeting.cuh).
 __device__ __forceinline__ void release_line(const unsigned char* at) {
   unsigned long long unused;
   asm volatile("ld.global.cs.u64 %0, [%1];" : "=l"(unused) : "l"(at) : "memory");

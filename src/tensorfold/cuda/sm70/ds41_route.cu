@@ -141,7 +141,7 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
 
   Row x = load_row(a, own(lane), col);
   uint32_t w[kLane / 2];  // the BF16 weights times 2^shift, which FP16 has exactly
-  // Two waves: lines in flight cannot be evicted, and 3.9 MB of them at once would displace the layer's machine code.
+  // Two waves: all 3.9 MB in flight at once displaced more of the layer's machine code (ds41_meeting.cuh).
   const uint4* gate = reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col);
 #pragma unroll
   for (int wave = 0; wave < 2; ++wave) {

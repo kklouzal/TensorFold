@@ -3,12 +3,18 @@
 // ds41_dense.cu).
 //
 // meet(word), called once by all threads of each CTA of the launch (at most kTurn): returns when every CTA has called it,
-// and global stores made before any CTA's call are then visible to loads that bypass L1 (__ldcg), and to ordinary loads.
+// and global stores made before any CTA's call are then visible to its loads, whatever their cache operator (a hint).
 //
 // A launch adds kTurn to the word in all, CTA 0 what the others leave: the count of a launch's arrivals is the word modulo
 // kTurn and everybody is there when the next multiple is reached. So the word needs no reset, between the launches of a
 // graph or between kernels, only to be a multiple of kTurn (zero) before the first. (A pair of counters that the last CTA
 // to leave zeroes takes 0.35 us longer.)
+//
+// Evict-first loads and stores (__ldcs, __stcs) in these kernels and in small_gather.cu keep the machine code of a decode
+// layer's kernels, about 400 KB, in the 6 MB L2 through which the layer streams tens of MB. A kernel whose code is gone starts
+// 4-10 us later, and it is gone after 3-4 MB of ordinary traffic. So weights are read evict-first, and so is every large
+// buffer by its last reader, which demotes lines stored or read normally before; an ordinary read promotes a line again.
+// Data that many CTAs read while weights stream by (the projections' inputs) stays ordinary until then.
 //
 // Progress: all CTAs must be resident together. The bindings check that they fit on the GPU's SMs (require_together,
 // ds41_meeting.h). A CTA before the meeting waits for nothing, and other streams' kernels that hold SMs meanwhile finish

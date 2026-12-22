@@ -112,7 +112,7 @@ __device__ __forceinline__ uint32_t splat_scale(uint32_t code) {
 // The binding and packed row stride guarantee alignment. These cache bytes
 // are read-only during attention. Load four bytes directly so the compiler
 // sees the indirect memory access without a C++ typed alias of byte storage.
-// Stream: lines marked for early eviction, so that a decode layer's KV rows leave the kernels' machine code in L2.
+// Stream: the row's last read in a decode layer, evict-first (ds41_meeting.cuh).
 template <bool Stream = false>
 __device__ __forceinline__ uint32_t load_scale_word(const uint8_t* bytes) {
   uint32_t result;
