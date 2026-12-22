@@ -29,8 +29,8 @@ GitHub has the full notes and the measurements behind them.
   Before, only ordinary decode rounds were sampled, so a drafting server balanced its experts from prefill alone.
   Existing `expert-balance.json` histories load unchanged and start gaining decode routes. The flag rides each
   frame's existing upload, and the once-a-minute counter snapshot no longer copies over the bus or resets the
-  counters on the serving stream (one 240 KiB device copy there; the host copy runs on its own stream).
-  CPU-tested; GPU runs pending.
+  counters on the serving stream (one 240 KiB device copy there; the host copy runs on its own stream). On eight
+  V100s decode rounds at 1 to 12 requests stayed within 0.2% of the previous build.
 - **Prompt groups beside decoding: one slow layer no longer splits the rest.** A layer whose own time exceeds the
   decode-gap target now runs as its own group; before, it pushed the planner toward a decode round after every layer
   (DeepSeek-V4.1 past about 250K tokens of context: about 75 groups per chunk instead of 10 to 16), so a long prompt
@@ -42,13 +42,12 @@ GitHub has the full notes and the measurements behind them.
 - **DeepSeek-V4.1: prompt rows of the pool layers score only their pool.** Past the candidate-pool cutoff, layers 24
   to 36 score each prompt row's 16,384 pool slots instead of every visible key, with the same selections: 241 to 9 ms
   per 8,192-row chunk at 786,432 keys on one V100.
-  `TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS=P` (off by default) lets a chunk also pause inside a long index scan so
-  decoding streams wait less. Serving measurements pending.
   [Prompt index scans at long context](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
 - **DeepSeek-V4.1: the remaining full prompt index scans run in one tensor-core kernel.** Layers 2, 8, 14 and 20
-  score prompt rows against every visible key without writing per-head scores to memory, and above 32,768 keys keep
-  only the best score of each 8-key block, ranking inside the 512 best blocks. The selections and the published pool are
-  unchanged. CPU-tested; GPU runs and timings pending.
+  score prompt rows against every visible key without writing per-head scores to memory, and above 49,152 keys
+  (131,072 for at most 64 rows) keep only the best score of each 8-key block, ranking inside the 512 best blocks. The
+  selections and the published pool are unchanged: 377 to 128 ms per 8,192-row chunk and layer at 786,432 keys on one
+  V100.
   [Prompt index scans at long context](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
 - **DeepSeek-V4.1: expert-balance bookkeeping no longer stalls the scheduler's Python thread.** The once-a-minute
   history update, save, placement planning and `/stats` summary on the observer's worker thread are vectorized and
