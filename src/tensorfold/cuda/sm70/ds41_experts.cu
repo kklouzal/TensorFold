@@ -75,6 +75,9 @@ __device__ __forceinline__ V fresh(const V* p) {
   return *p;
 }
 
+// Expert weights are read with __ldcs: a layer streams tens of MB of them through a 6 MB L2, and lines marked for early
+// eviction leave the machine code of the layer's other kernels in it (a kernel whose code is gone starts 4-8 us later).
+
 // ---- 32 weights a lane
 struct Weights {
   uint32_t w[8];     // signed bytes
@@ -224,15 +227,15 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
 #pragma unroll
     for (int i = 0; i < kValues; ++i) {
       const int m = i & 1, down = i / 2 * kStride;
-      raw[i].code[0] = __ldg(reinterpret_cast<const uint32_t*>(code[m] + down));
+      raw[i].code[0] = __ldcs(reinterpret_cast<const uint32_t*>(code[m] + down));
       if constexpr (T == kM) {
-        raw[i].code[1] = __ldg(reinterpret_cast<const unsigned short*>(more[m] + down));
-        raw[i].scale = __ldg(reinterpret_cast<const uint2*>(scale[m] + down));
+        raw[i].code[1] = __ldcs(reinterpret_cast<const unsigned short*>(more[m] + down));
+        raw[i].scale = __ldcs(reinterpret_cast<const uint2*>(scale[m] + down));
       } else {
-        raw[i].code[1] = __ldg(reinterpret_cast<const uint32_t*>(code[m] + down + 4));
-        raw[i].code[2] = __ldg(reinterpret_cast<const uint32_t*>(more[m] + down));
-        raw[i].scale.x = __ldg(reinterpret_cast<const unsigned short*>(scale[m] + down));
-        if constexpr (T == kXS) raw[i].scale.y = __ldg(fine[m] + down);
+        raw[i].code[1] = __ldcs(reinterpret_cast<const uint32_t*>(code[m] + down + 4));
+        raw[i].code[2] = __ldcs(reinterpret_cast<const uint32_t*>(more[m] + down));
+        raw[i].scale.x = __ldcs(reinterpret_cast<const unsigned short*>(scale[m] + down));
+        if constexpr (T == kXS) raw[i].scale.y = __ldcs(fine[m] + down);
       }
     }
 #pragma unroll
@@ -322,16 +325,16 @@ template <int T>
 __device__ __forceinline__ Raw load_down(const unsigned char* row, int codes, int group, int block) {
   Raw r;
   const uint32_t* const c = reinterpret_cast<const uint32_t*>(row + codes);
-  r.code[0] = __ldg(c);
+  r.code[0] = __ldcs(c);
   if constexpr (T == kM) {
-    r.code[1] = __ldg(reinterpret_cast<const unsigned short*>(row + 96 + 2 * group));
-    r.scale.x = __ldg(reinterpret_cast<const uint32_t*>(row + 8 * block));
-    r.scale.y = __ldg(reinterpret_cast<const uint32_t*>(row + 8 * block + 4));
+    r.code[1] = __ldcs(reinterpret_cast<const unsigned short*>(row + 96 + 2 * group));
+    r.scale.x = __ldcs(reinterpret_cast<const uint32_t*>(row + 8 * block));
+    r.scale.y = __ldcs(reinterpret_cast<const uint32_t*>(row + 8 * block + 4));
   } else {
-    r.code[1] = __ldg(c + 1);
-    if constexpr (T == kXXS) r.code[2] = __ldg(c + 2);
-    r.scale.x = __ldg(reinterpret_cast<const unsigned short*>(row + 144 + 2 * block));
-    if constexpr (T == kXS) r.scale.y = __ldg(row + 150 + group);
+    r.code[1] = __ldcs(c + 1);
+    if constexpr (T == kXXS) r.code[2] = __ldcs(c + 2);
+    r.scale.x = __ldcs(reinterpret_cast<const unsigned short*>(row + 144 + 2 * block));
+    if constexpr (T == kXS) r.scale.y = __ldcs(row + 150 + group);
   }
   return r;
 }

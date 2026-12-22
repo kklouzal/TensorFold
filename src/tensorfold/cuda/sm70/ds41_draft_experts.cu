@@ -132,10 +132,10 @@ struct Group {  // four steps of one tile
 };
 __device__ __forceinline__ void load_group(Group& g, const uint4* __restrict__ codes,
                                            const uint32_t* __restrict__ scales, int group, int steps, int lane) {
-  g.scales = __ldg(scales + group * 32 + lane);
+  g.scales = __ldcs(scales + group * 32 + lane);
 #pragma unroll
   for (int st = 0; st < 4; ++st)
-    if (4 * group + st < steps) g.codes[st] = __ldg(codes + (4 * group + st) * 32 + lane);
+    if (4 * group + st < steps) g.codes[st] = __ldcs(codes + (4 * group + st) * 32 + lane);
 }
 
 // acc += the staged activations [step][4 x 8 inputs][8 rows] of ``group`` times its weights.

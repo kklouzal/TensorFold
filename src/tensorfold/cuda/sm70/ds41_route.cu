@@ -143,7 +143,7 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
   uint4 g[kLane / 8];
 #pragma unroll
   for (int i = 0; i < kLane / 8; ++i)
-    g[i] = *reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col + 8 * i);
+    g[i] = __ldcs(reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col + 8 * i));
   Row x = load_row(a, own(lane), col);
   uint32_t w[kLane / 2];  // the BF16 weights times 2^shift, which FP16 has exactly
 #pragma unroll

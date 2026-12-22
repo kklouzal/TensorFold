@@ -210,7 +210,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
     for (int r = 0; r < kRows; ++r)
 #pragma unroll
       for (int s = 0; s < kStreams; ++s)
-        w[r][s] = *reinterpret_cast<const float2*>(a.fn + (int64_t(warp * kRows + r) * kStreams + s) * kHidden + col);
+        w[r][s] = __ldcs(reinterpret_cast<const float2*>(a.fn + (int64_t(warp * kRows + r) * kStreams + s) * kHidden + col));
   const float2 norm = *reinterpret_cast<const float2*>(a.norm + col);
 
   Rows own;
