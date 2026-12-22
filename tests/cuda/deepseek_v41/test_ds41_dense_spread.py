@@ -88,7 +88,7 @@ def test_spread_is_as_accurate_as_dense_rows_and_row_wise(name, fmt):
             for p, f, all_rows in zip(part, wide, whole):
                 assert torch.equal(p.view(torch.int16), all_rows[most - rows:].contiguous().view(torch.int16)), rows
                 assert torch.equal(f, p.float())
-    assert g.scratch.meeting.tolist() == [0, 0]
+    assert g.scratch.meeting.item() % 1024 == 0
 
 
 def test_graph_replays_with_new_rows():

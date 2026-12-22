@@ -16,6 +16,7 @@
 // Sums are FP32 along fixed trees over columns, so a row's result does not depend on the rows beside it. The gate / up
 // sums and the activation scales stay FP32 (the reference rounds them to FP16 in between).
 #include "ds41_experts_launch.h"
+#include "ds41_meeting.cuh"
 
 #include <cuda_fp16.h>
 
@@ -482,22 +483,6 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
   if (expert >= 0) a.order[s->first[expert] + slot] = t;
 }
 
-// All CTAs' stores before it are visible to every CTA after it. A launch adds kTurn in all, so the word needs no reset.
-constexpr unsigned long long kTurn = 1024;
-__device__ __forceinline__ void meet(uint64_t* word) {
-  __syncthreads();
-  if (threadIdx.x == 0) {
-    __threadfence();
-    const unsigned long long before = atomicAdd(reinterpret_cast<unsigned long long*>(word),
-                                                blockIdx.x == 0 ? kTurn - (gridDim.x - 1) : 1ull);
-    const unsigned long long all = (before / kTurn + 1) * kTurn;
-    while (*reinterpret_cast<volatile unsigned long long*>(word) < all) {
-    }
-    __threadfence();
-  }
-  __syncthreads();
-}
-
 template <class S, int G, int D>
 __device__ __forceinline__ void stage(const Args& a, unsigned char* shared) {
   if constexpr (S::first != 0) {
@@ -529,7 +514,7 @@ __global__ __launch_bounds__(kLanes, 1) void experts(Args a) {
          task += (gridDim.x - 1) * kWarps)
       quantize(a, task);
   }
-  meet(a.word);
+  ds41_meeting::meet(a.word);
   if (blockIdx.x == 0) {
     stage<S, G, D>(a, shared);
     __syncthreads();

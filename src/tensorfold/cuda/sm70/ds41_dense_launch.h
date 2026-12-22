@@ -49,13 +49,13 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
                         int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome);
 
 // dense_spread: M <= 8 mt rows (mt 1, 2, 3, 4, 6, 8), 8 tiles x GC K-groups per CTA; ws holds spread_floats floats;
-// meeting: ds41_meeting.cuh's counters. The CTAs (tiles / 8 x G / GC) must fit on the GPU together.
+// meeting: ds41_meeting.cuh's counter. The CTAs (tiles / 8 x G / GC) must fit on the GPU together.
 constexpr int kSpreadTiles = 8, kSpreadThreads = 256, kSpreadRegisters = 200;  // compiled: at most 194
 inline int64_t spread_shared_bytes(int64_t mt, int64_t GC) { return mt * GC * 128 * 16; }
 inline int64_t spread_floats(int64_t tiles, int64_t chunks, int64_t mt) { return chunks > 1 ? chunks * tiles * mt * 256 : 0; }
 constexpr int kSpreadMaxChunks = 24;
 cudaError_t launch_spread(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
-                          int S, int G, int GC, int fa, int fb, int mt, float* ws, int* meeting, bool fp32_out,
+                          int S, int G, int GC, int fa, int fb, int mt, float* ws, uint64_t* meeting, bool fp32_out,
                           cudaStream_t stream, Rows& outcome);
 
 // Vocabulary-shard Q5_K lookup: out [T, cols] FP16 of the ids' rows table [rows, row_bytes] owned from `first`.

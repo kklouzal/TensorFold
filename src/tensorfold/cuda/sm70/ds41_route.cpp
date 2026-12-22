@@ -37,7 +37,7 @@ void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, 
   a.parts = static_cast<float*>(storage(parts, at::kFloat, {m, kParts, kExperts}, device, "parts"));
   a.local = static_cast<int*>(storage(local, at::kInt, {m, picks}, device, "local"));
   a.weights = static_cast<float*>(storage(weights, at::kFloat, {m, picks}, device, "weights"));
-  a.meeting = ds41_meeting::counters(meeting, device);
+  a.meeting = ds41_meeting::counter(meeting, device);
   if (expert_to_local)
     a.expert_to_local = static_cast<const int*>(storage(*expert_to_local, at::kInt, {kExperts}, device, "expert_to_local"));
   TORCH_CHECK(counts.has_value() == sample.has_value() && (!requests || slots) && (!slots || counts),

@@ -476,7 +476,7 @@ __device__ __forceinline__ void write_pair(const Seg& sg, int mt, int t, int v, 
 template <int FA, int FB, int MT>
 __global__ void __launch_bounds__(32 * kSpread, 1)
     dense_spread(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int GC, float* ws,
-                 int* meeting, bool fp32_out) {
+                 uint64_t* meeting, bool fp32_out) {
   extern __shared__ uint4 smem[];
   const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, tiles = segs.main_tiles;
   const int tg = blockIdx.x * kSpread + warp, chunk = blockIdx.y, chunks = gridDim.y;
@@ -515,7 +515,7 @@ __global__ void __launch_bounds__(32 * kSpread, 1)
       __stcg(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
     }
   }
-  ds41_meeting::meet(meeting, gridDim.x * gridDim.y);
+  ds41_meeting::meet(meeting);
   const int all = gridDim.x * gridDim.y * 32 * kSpread;
   for (int p = (chunk * gridDim.x + blockIdx.x) * 32 * kSpread + threadIdx.x; p < block / 2; p += all) {
     float2 part[kSpreadChunks];
@@ -534,7 +534,7 @@ __global__ void __launch_bounds__(32 * kSpread, 1)
 
 template <int FA, int FB, int MT>
 cudaError_t spread_instance(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int GC, float* ws,
-                            int* meeting, bool fp32_out, cudaStream_t st, Rows& outcome) {
+                            uint64_t* meeting, bool fp32_out, cudaStream_t st, Rows& outcome) {
   static const cudaError_t attribute = cudaFuncSetAttribute(
       dense_spread<FA, FB, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, 95 * 1024);
   if (attribute != cudaSuccess) {
@@ -616,7 +616,7 @@ static Segs segments_of(const Segment* segments, int nseg, int main_tiles) {
 }
 
 cudaError_t launch_spread(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
-                          int S, int G, int GC, int fa, int fb, int mt, float* ws, int* meeting, bool fp32_out,
+                          int S, int G, int GC, int fa, int fb, int mt, float* ws, uint64_t* meeting, bool fp32_out,
                           cudaStream_t stream, Rows& outcome) {
   const Segs segs = segments_of(segments, nseg, main_tiles);
 #define ONE(X, Y, T)                    \

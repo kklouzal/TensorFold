@@ -10,7 +10,7 @@ expert, cross-rank sum. Every product is of FP16 activations and exact weights w
 kernels as in the target's layers. Drafts only decide which tokens the target verifies, never a token's value.
 
 Rows do not depend on the batch. Everything is enqueued on the current stream (one stream order per head: the dense
-Scratch and the meeting counters are shared) and is graph-capturable after ``prepare``.
+Scratch and the meeting counter are shared) and is graph-capturable after ``prepare``.
 """
 
 from __future__ import annotations
@@ -173,4 +173,4 @@ class Forward:
         for s, k in zip(self.w.stages, self.packed.stages):
             boundary = self.stage(s, k, hidden, boundary, slots, anchors)
         head, _ = ds41_hc.transition(hidden, *boundary, self.w.norm, self.meeting)
-        return head, hidden, ds41_hc.mixes(boundary[1])[0].contiguous()
+        return head, hidden, ds41_hc.mixes(boundary[1])[0]

@@ -56,7 +56,7 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
                   out.sizes() == at::IntArrayRef({m, kHidden}),
               "HC transition: out must be contiguous FP16 [M, 5120]");
   a.out = reinterpret_cast<__half*>(out.data_ptr<at::Half>());
-  a.gate = ds41_meeting::counters(gate, device);
+  a.gate = ds41_meeting::counter(gate, device);
   TORCH_CHECK(fn.has_value() == scale.has_value() && fn.has_value() == base.has_value() && fn.has_value() == next.has_value(),
               "HC transition: fn, scale, base and next come together");
   if (fn) {

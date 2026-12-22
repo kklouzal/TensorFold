@@ -7,8 +7,8 @@ Each residual and coefficient value is read once: a CTA owns 64 columns of every
 80 CTAs meet once inside the kernel for the sums that span columns. A token's values do not depend on the tokens
 beside it. FP32 sums in a fixed tree with fused multiply-adds (not the Triton kernels' bits).
 
-``Gate`` is the meeting's counter pair: zero before and after every completed launch, one per device and stream
-order. A call allocates its outputs and partials from the current stream's caching allocator and enqueues one kernel;
+``Gate`` is the meeting's counter (ds41_meeting.cuh), one per device and stream order. A call allocates its outputs and
+partials from the current stream's caching allocator and enqueues one kernel;
 graph-capturable once the extension is built (``prepare``). The caller retains operands until current-stream completion.
 """
 
@@ -39,7 +39,7 @@ def prepare():
 
 
 def gate(device):
-    return torch.zeros(2, dtype=torch.int32, device=device)
+    return torch.zeros(1, dtype=torch.int64, device=device)
 
 
 def transition(residual, y, mix, norm_weight, gate, fn=None, scale=None, base=None, *, norm_eps=1e-20, hc_eps=1e-6,
@@ -60,7 +60,9 @@ def transition(residual, y, mix, norm_weight, gate, fn=None, scale=None, base=No
 
 
 def mixes(mix, *, hc_eps=1e-6, iters=20):
-    """FP32 (pre [M, 4], post [M, 4], comb [M, 4, 4]) of ``mix``, for consumers other than ``transition``."""
+    """FP32 (pre [M, 4], post [M, 4], comb [M, 4, 4]) of ``mix``, each contiguous, for consumers other than
+    ``transition``."""
     out = torch.empty_like(mix)
     extension().mixes(mix, out, hc_eps, iters)
-    return out[:, :4], out[:, 4:8], out[:, 8:].view(-1, 4, 4)
+    pre, post, comb = out.view(-1).split((4 * len(mix), 4 * len(mix), 16 * len(mix)))
+    return pre.view(-1, 4), post.view(-1, 4), comb.view(-1, 4, 4)

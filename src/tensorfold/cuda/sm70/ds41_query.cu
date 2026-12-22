@@ -190,7 +190,7 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg p
                                   : __fmul_rn(rms_factor(a.low + token * a.low_stride, kLow, a.eps), a.low_scale);
     if (lane == 0) __stcg(a.work + kChunks * block + (unit & 1) * kMaxTokens + token, factor);
   }
-  ds41_meeting::meet(a.meeting, kBlocks);
+  ds41_meeting::meet(a.meeting);
   float* const x = reinterpret_cast<float*>(staged) + warp * kHalfGroup;
   constexpr int queries = kOut / kHalfGroup, windows = kWindow / kHalfGroup;
   for (int u = unit; u < a.tokens * (queries + windows); u += kBlocks * kSpread) {

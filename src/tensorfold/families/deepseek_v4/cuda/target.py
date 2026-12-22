@@ -203,8 +203,8 @@ class Target:
         # The HC stream's first pre-mix row (1, 0, ..., 0), repeated per token by one copy kernel: a zero fill is a
         # memset node in decode graphs, and V100 serving traces (2026-12-03, 8x ETP4) idle 20-120 us around it.
         self.hc_pre0 = torch.eye(1, self.g.hc, dtype=torch.float32, device=device)
-        # The meeting counters (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
-        self.meeting = torch.zeros(2, dtype=torch.int32, device=device)
+        # The meeting counter (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
+        self.meeting = torch.zeros(1, dtype=torch.int64, device=device)
         self.native_hc = "hc" in ON and w.layers[0].engram_wkv is None
         if "dense" in ON:
             for layer in w.layers:

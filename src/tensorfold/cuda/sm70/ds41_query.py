@@ -3,7 +3,7 @@
 RotorQuant packing (codec 11), for 1 to 64 rows.
 
 ``QueryRows`` is one layer's: it keeps the layer's ``wq_b`` Group and RMS weights and uses the Group's Scratch (workspace
-and meeting counters), so its calls share the Scratch's stream order and no other launch whose blocks meet
+and meeting counter), so its calls share the Scratch's stream order and no other launch whose blocks meet
 (``ds41_meeting.cuh``) may run beside them. A call enqueues one kernel and allocates only its outputs from the current
 stream's caching allocator; graph-capturable. The caller retains operands until current-stream completion.
 """

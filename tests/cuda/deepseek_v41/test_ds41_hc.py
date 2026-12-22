@@ -10,6 +10,7 @@ from test_ds41_hc_transition import inputs
 
 from tensorfold.cuda.sm70 import ds41_hc
 from tensorfold.families.deepseek_v4.cuda.kernels import mhc_fused
+from tensorfold.families.deepseek_v4.cuda.kernels.mhc import expand_hc
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")
@@ -81,7 +82,7 @@ def native(v, mix, gate=None):
     gate, residual = ds41_hc.gate("cuda") if gate is None else gate, v["residual"].clone()
     a = {k: x for k, x in operands(v).items() if mix or k not in ("fn", "scale", "base")}
     out, following = ds41_hc.transition(residual, gate=gate, **a)
-    assert gate.tolist() == [0, 0]
+    assert gate.item() % 1024 == 0
     return [out, residual, *(ds41_hc.mixes(following) if mix else ())]
 
 
@@ -99,6 +100,15 @@ def test_as_accurate_as_the_triton_kernels(tokens, mix, make):
         # boundary's mixes too (the Triton one takes them rounded from FP64): 20 normalizations with 1-ulp reciprocals.
         # 2^-21 is a thousandth of the FP16 rounding of the values they mix.
         assert error(n) <= (1.1 * error(o) if name == "inputs" else 2.0 ** -21), name
+
+
+@pytest.mark.parametrize("tokens", [1, 6, 16, 48])
+def test_the_solved_mixes_serve_expand_hc(tokens):
+    """An Engram layer's boundary: ``expand_hc`` takes the solved mixes, by their pointers."""
+    v = realistic(tokens, tokens)
+    _, post, comb = ds41_hc.mixes(v["mix"])
+    got, want = expand_hc(v["y"], v["residual"].clone(), post, comb, inplace=True), native(v, False)[1]
+    assert float((got.double() - want).norm() / want.double().norm()) < 2.0 ** -21
 
 
 def test_a_token_does_not_depend_on_its_batch():
@@ -155,7 +165,7 @@ def test_graph_replays_and_repeats():
         graph.replay()
         torch.cuda.synchronize()
         assert all(torch.equal(bits(n), bits(w)) for n, w in zip((out, residual, *mixes), want))
-    assert gate.tolist() == [0, 0]
+    assert gate.item() % 1024 == 0
 
 
 def test_refuses_what_it_cannot_serve():

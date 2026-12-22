@@ -188,7 +188,7 @@ class Scratch:
         self.device = device
         self.ws = torch.zeros(0, dtype=torch.float32, device=device)
         self.cnt = torch.zeros(0, dtype=torch.int32, device=device)
-        self.meeting = torch.zeros(2, dtype=torch.int32, device=device)     # dense_spread's (ds41_meeting.cuh)
+        self.meeting = torch.zeros(1, dtype=torch.int64, device=device)     # dense_spread's (ds41_meeting.cuh)
         self.restore = torch.empty(restore_bytes // 2, dtype=torch.float16, device=device)
 
     def borrow_restore(self, storage: torch.Tensor) -> None:

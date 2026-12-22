@@ -27,7 +27,7 @@ struct Args {
   __half* query;            // [tokens][8][512]
   uint8_t* window;          // [tokens][kRowBytes]
   float* work;              // work_floats(mt)
-  int* meeting;             // ds41_meeting.cuh
+  uint64_t* meeting;        // ds41_meeting.cuh
   int* status;              // [2]: error bits, first layer (rotorquant_q4.cu)
   int tokens, layer;
 };

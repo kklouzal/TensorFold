@@ -25,7 +25,7 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 decode experts require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_experts.cpp", here / "ds41_experts.cu"]
-    headers = [here / "ds41_experts_launch.h", here / "ds41_meeting.h"]
+    headers = [here / "ds41_experts_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
     return load_extension("tf_ds41_experts_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 

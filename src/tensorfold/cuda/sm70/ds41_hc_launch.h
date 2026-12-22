@@ -24,10 +24,10 @@ struct Args {
   const float* scale;    // [3]
   const float* base;     // [24]
   __half* out;           // [M][5120]
-  float* next;           // [M][24] the next boundary's logits: pre [4], post [4], comb [4][4]
+  float* next;           // [M][24] the next boundary's logits: pre [4], post [4], comb [4][4] (launch_mixes: the solved arrays)
   float* parts;          // [M][80][32] scratch: 24 dots, the residual's squares
   float* squares;        // [M][80] scratch: the collapsed row's squares
-  int* gate;             // [2] the meeting's counters
+  uint64_t* gate;        // the meeting's counter
   int tokens, iters;
   float norm_eps, hc_eps;
   bool y_fp32;

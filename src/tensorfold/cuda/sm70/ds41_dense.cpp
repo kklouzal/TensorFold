@@ -201,7 +201,7 @@ void ds41_dense_spread(torch::Tensor x, std::vector<torch::Tensor> codes, std::v
   const cudaError_t error =
       launch_spread(p.segs, p.nseg, p.tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)),
                     M, int(K), p.S, p.G, int(GC), p.fa, p.fb, int(mt), ws.data_ptr<float>(),
-                    ds41_meeting::counters(meeting, x.device()), out[0].scalar_type() == torch::kFloat32,
+                    ds41_meeting::counter(meeting, x.device()), out[0].scalar_type() == torch::kFloat32,
                     at::cuda::getCurrentCUDAStream(), outcome);
   TORCH_CHECK(outcome != Rows::kUnsupported, "ds41_dense: unsupported row tiles ", mt);
   C10_CUDA_CHECK(error);

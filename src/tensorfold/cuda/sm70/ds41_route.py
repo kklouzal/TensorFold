@@ -4,7 +4,7 @@ the two. A token's routes do not depend on the tokens beside it. Exact products 
 fixed tree (not the separate kernels' bits); softplus through log1p, as torch.
 
 A call allocates its outputs and partials from the current stream's caching allocator and enqueues one kernel;
-graph-capturable once the extension is built (``prepare``). ``meeting``: the counter pair of the lane's meeting kernels
+graph-capturable once the extension is built (``prepare``). ``meeting``: the counter of the lane's meeting kernels
 (``ds41_hc.gate``), one per device and stream order. The caller retains operands until current-stream completion.
 """
 

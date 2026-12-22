@@ -57,7 +57,7 @@ void run(const Tensor& low, const Tensor& kv, const Tensor& codes, const Tensor&
   TORCH_CHECK(work.device() == device && work.scalar_type() == at::kFloat && work.is_contiguous() &&
                   work.numel() >= work_floats(mt), "query rows: workspace too small");
   a.work = work.data_ptr<float>();
-  a.meeting = ds41_meeting::counters(meeting, device);
+  a.meeting = ds41_meeting::counter(meeting, device);
   a.status = data<int>(status, device, at::kInt, {2}, "status");
   a.tokens = static_cast<int>(tokens);
   a.layer = static_cast<int>(layer);

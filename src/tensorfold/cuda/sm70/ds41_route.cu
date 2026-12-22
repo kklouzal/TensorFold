@@ -183,7 +183,7 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
           make_float2(two[0], two[1]);
     x = next;
   }
-  ds41_meeting::meet(a.meeting, kBlocks);
+  ds41_meeting::meet(a.meeting);
   if (block < a.tokens) route(a, block);
 }
 

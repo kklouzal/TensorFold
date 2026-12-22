@@ -9,7 +9,7 @@
 // Without mix the residual starts as y in every stream (pre = (1, 0, 0, 0)); without y it stays as it is and is only read.
 //
 // One CTA per 64 columns (80, one per SM) holds its columns of all 24 fn rows in registers, reads each residual value
-// once and is that value's only reader, so it stores the update in place. Solving the mixes is a chain of about 3 us, as
+// once and is that value's only reader, so it stores the update in place. Solving the mixes is a chain of about 2 us, as
 // long as the weights take to arrive: every CTA solves all tokens' (8 a warp) meanwhile, instead of one launch solving
 // them for the next. It leaves its partial sums in `parts` and `squares` and meets the other CTAs (ds41_meeting.cuh):
 // every one needs the token's collapsed norm, and CTA t sums up token t's next.
@@ -31,15 +31,17 @@ constexpr int kPitch = 33;                           // [output][33]: lane store
 constexpr int kLeaves = kTile * kFnRows * kPitch, kStates = kTile * kStreams * kColumns;
 constexpr int kSolved = 8 * kWarps;                  // tokens whose mixes the CTA solves at once, four lanes each
 
+// Without .ftz the assembler guards each of these against subnormal numbers with six instructions, a third of solve's loop.
+// The reciprocals' operands are at least eps or 1, and an exponential that small vanishes in the sum it is added to.
 __device__ __forceinline__ float rcp(float x) {
   float y;
-  asm("rcp.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
+  asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
   return y;
 }
 
 __device__ __forceinline__ float ex2(float x) {
   float y;
-  asm("ex2.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
+  asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
   return y;
 }
 
@@ -103,31 +105,53 @@ struct Mixes {      // of a token: [4], [4], [4][4] source, output
   float4 pre, post, comb[4];
 };
 
+struct Logits {     // a lane's: row r of a token
+  float p, q;
+  float4 m;
+};
+
+// Tokens first .. first + 7, four lanes each; past the last token its values.
+__device__ __forceinline__ Logits load_logits(const Args& a, int first) {
+  const int lane = threadIdx.x & 31, r = lane & 3;
+  const float* const from = a.mix + min(first + (lane >> 2), a.tokens - 1) * kFnRows;
+  return {from[r], from[4 + r], *reinterpret_cast<const float4*>(from + 8 + 4 * r)};
+}
+
 // The mixes of tokens first .. first + 7 by one warp: lanes 4 g + r solve row r of token first + g. All lanes take every
-// step (past the last token on its values), so the warp stays together.
+// step, so the warp stays together.
 template <class Store>
-__device__ __forceinline__ void solve(const Args& a, int first, Store store) {
+__device__ __forceinline__ void solve(const Args& a, int first, const Logits& x, Store store) {
   const int lane = threadIdx.x & 31, r = lane & 3, t = first + (lane >> 2);
-  const float* const from = a.mix + min(t, a.tokens - 1) * kFnRows;
-  const float p = from[r], q = from[4 + r];
-  const float4 m = *reinterpret_cast<const float4*>(from + 8 + 4 * r);
+  const float p = x.p, q = x.q;
+  const float4 m = x.m;
   float v[4];
   const float top = fmaxf(fmaxf(m.x, m.y), fmaxf(m.z, m.w));
 #pragma unroll
   for (int c = 0; c < 4; ++c) v[c] = exp_of(__fsub_rn(at(m, c), top));
-#pragma unroll 1
-  for (int it = 0; it < a.iters; ++it) {
-    // The first pass normalizes the exponentials and then adds eps; the later ones add it to the row sum.
-    const float total = __fadd_rn(__fadd_rn(v[0], v[2]), __fadd_rn(v[1], v[3]));
-    const float row = rcp(it ? __fadd_rn(total, a.hc_eps) : total);
+  const auto total = [&] { return __fadd_rn(__fadd_rn(v[0], v[2]), __fadd_rn(v[1], v[3])); };
+  const auto columns = [&] {  // three shuffles side by side: two after one another take longer
+    float s[4][3];
 #pragma unroll
-    for (int c = 0; c < 4; ++c) v[c] = it ? __fmul_rn(v[c], row) : __fmaf_rn(v[c], row, a.hc_eps);
+    for (int c = 0; c < 4; ++c)
+#pragma unroll
+      for (int k = 0; k < 3; ++k) s[c][k] = __shfl_xor_sync(0xffffffffu, v[c], k + 1);
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
-      float column = __fadd_rn(v[c], __shfl_xor_sync(0xffffffffu, v[c], 2));
-      column = __fadd_rn(column, __shfl_xor_sync(0xffffffffu, column, 1));
+      const float column = __fadd_rn(__fadd_rn(v[c], s[c][1]), __fadd_rn(s[c][0], s[c][2]));
       v[c] = __fmul_rn(v[c], rcp(__fadd_rn(column, a.hc_eps)));
     }
+  };
+  // The first pass normalizes the exponentials and then adds eps; the later ones add it to the row sum.
+  const float first_row = rcp(total());
+#pragma unroll
+  for (int c = 0; c < 4; ++c) v[c] = __fmaf_rn(v[c], first_row, a.hc_eps);
+  columns();
+#pragma unroll 1
+  for (int it = 1; it < a.iters; ++it) {
+    const float row = rcp(__fadd_rn(total(), a.hc_eps));
+#pragma unroll
+    for (int c = 0; c < 4; ++c) v[c] = __fmul_rn(v[c], row);
+    columns();
   }
   if (t < a.tokens) store(t, r, __fadd_rn(sigmoid(p), a.hc_eps), __fmul_rn(2.f, sigmoid(q)), make_float4(v[0], v[1], v[2], v[3]));
 }
@@ -175,6 +199,9 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int col = block * kColumns + 2 * lane;
 
+  // The logits first: loads come back in order, and behind the weights solving could only start when those are in.
+  Logits logits;
+  if (a.mix && 8 * warp < a.tokens) logits = load_logits(a, 8 * warp);
   float2 w[kRows][kStreams];
   if constexpr (Mix)
 #pragma unroll
@@ -188,12 +215,14 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
   load_rows(a, kOwn * warp, col, own);
   if (a.mix)
 #pragma unroll 1
-    for (int first = 8 * warp; first < a.tokens; first += kSolved)
-      solve(a, first, [&](int t, int r, float pre, float post, const float4& comb) {
+    for (int first = 8 * warp; first < a.tokens; first += kSolved) {
+      if (first >= kSolved) logits = load_logits(a, first);
+      solve(a, first, logits, [&](int t, int r, float pre, float post, const float4& comb) {
         reinterpret_cast<float*>(&mixes[t].pre)[r] = pre;
         reinterpret_cast<float*>(&mixes[t].post)[r] = post;
         mixes[t].comb[r] = comb;
       });
+    }
   __syncthreads();
   for (int first = 0; first < a.tokens; first += kTile) {
     const int count = min(kTile, a.tokens - first);
@@ -260,7 +289,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
     }
   }
 
-  ds41_meeting::meet(a.gate, kBlocks);
+  ds41_meeting::meet(a.gate);
 
   if constexpr (Mix)
     if (warp == kWarps - 1 && block < a.tokens) sum_up(a, block, lane);
@@ -281,11 +310,12 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
     }
 }
 
+// Into `next`, one after another: pre [M][4], post [M][4], comb [M][4][4].
 __global__ __launch_bounds__(32) void solve_only(Args a) {
-  solve(a, 8 * blockIdx.x, [&](int t, int r, float pre, float post, const float4& comb) {
-    a.next[t * kFnRows + r] = pre;
-    a.next[t * kFnRows + 4 + r] = post;
-    reinterpret_cast<float4*>(a.next)[t * 6 + 2 + r] = comb;
+  solve(a, 8 * blockIdx.x, load_logits(a, 8 * blockIdx.x), [&](int t, int r, float pre, float post, const float4& comb) {
+    a.next[t * 4 + r] = pre;
+    a.next[(a.tokens + t) * 4 + r] = post;
+    reinterpret_cast<float4*>(a.next)[2 * a.tokens + t * 4 + r] = comb;
   });
 }
 

@@ -22,7 +22,7 @@ struct Args {
   float* parts;                // [M][20][384] scratch
   int* local;                  // [M][picks]
   float* weights;              // [M][picks]
-  int* meeting;                // [2] the meeting's counters
+  uint64_t* meeting;           // the meeting's counter
   const int* expert_to_local;  // [384] or null: ids in [first, first + count) are local id - first
   int64_t* counts;             // [2 phases, stride apart][384] or null
   const int64_t* sample;       // 1 or 2: count this frame's routes in that phase
