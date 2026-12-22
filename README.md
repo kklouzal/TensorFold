@@ -319,6 +319,8 @@ operator decision before its 12-cell matrix validation finished (see
 [Drafting through C12](docs/recipes/deepseek-v41-v100.md#drafting-through-c12-2026-12-08)). The
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` and
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` variables remain optional per-value overrides for experiments.
+Two prompt experiments for long contexts are off by default and not measured on V100s yet
+([Long-context prompt experiments](docs/recipes/deepseek-v41-v100.md#long-context-prompt-experiments)).
 `--dspark-fixed-depth` calibration keeps its former bucket and runs without a bypass width. `--drafter` takes the FT
 bundle directory or a llama.cpp DSpark GGUF file (the 1214 `DeepSeek-V4.1-Flash-1214-DSpark.gguf` loads bitwise equal
 to DeepSeek's official 1214 head on CPU). The 1214 uncensored GSQ-RCO IQ2_XXS checkpoint with that drafter passed

@@ -1291,10 +1291,10 @@ own chunks only, never on load.
 - `TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS=P` (1 to 16; 8 is the value to test): a prompt chunk of 1,024 rows or more
   may also pause at P - 1 points inside an index layer's scan of 65,536 keys or more. Without it one attention unit
   is the smallest group, and past about 300K positions a single scan of an 8,192-row chunk exceeds the 160 ms decode
-  gap by itself. The group planner then also predicts the scans from the chunk's own context and their measured
-  time per row and key; the unit costs otherwise know a chunk's rows only. Pausing more often gives decoding streams
-  their intended share and so slows the prompt beside them: compare it together with the pool variable, which
-  shortens the same chunks.
+  gap by itself. The group planner then also predicts the scans from the chunk's own context and their time per row
+  and key (measured with 3 parts or more, else a fixed estimate); the unit costs otherwise know a chunk's rows only.
+  Pausing more often gives decoding streams their intended share and so slows the prompt beside them: compare it
+  together with the pool variable, which shortens the same chunks.
 
 `TENSORFOLD_DS41_SCHED_TRACE=1` prints each chunk's end and the time of every index layer.
 

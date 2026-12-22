@@ -7,8 +7,8 @@ import torch
 if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0):
     pytest.skip("SM70 required", allow_module_level=True)
 
-from tensorfold.cuda.sm70 import ds41_pool_scores  # noqa: E402
-from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops  # noqa: E402
+from tensorfold.cuda.sm70 import ds41_pool_scores
+from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
 
 BLOCKS, BLOCK, HEADS = 2048, 8, 32
 

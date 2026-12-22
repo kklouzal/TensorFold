@@ -44,15 +44,24 @@ class ScanCosts:
         self.target = target
         self.rate: dict[int, float] = {}
 
+    def _scan(self, i: int, part: int | None, rows: int, end: int) -> tuple[int, int]:
+        """(keys, pauses) of the index scan in unit (``i``, ``part``) of the chunk (``Target.scan``)."""
+        layer = self.target.w.layers[i]
+        return self.target.scan(layer, rows, end) if part is not None and layer.has_indexer else (0, 0)
+
     def _work(self, rows: int, end: int) -> list[float]:
         """Rows times keys each unit scores for a chunk of ``rows`` rows ending at position ``end``."""
-        layers, work = self.target.w.layers, []
+        work = []
         for i, part in self.target.plan:
-            keys = pauses = 0
-            if part is not None and layers[i].has_indexer:
-                keys, pauses = self.target.scan(layers[i], rows, end)
+            keys, pauses = self._scan(i, part, rows, end)
             work.append(rows * keys / (pauses + 1) if keys and part <= pauses else 0.0)
         return work
+
+    def starts(self, rows: int, end: int, at: int) -> list[int]:
+        """The units from ``at`` on that run something. The chunk leaves the later parts of a scan that does not
+        pause empty: a group cut among them would hold no work and cost the prompt a decode round."""
+        return [u for u, (i, part) in enumerate(self.target.plan)
+                if u >= at and (not part or part <= self._scan(i, part, rows, end)[1])]
 
     def predict(self, rows: int, end: int) -> list[float]:
         """Milliseconds of index scan in each unit of the chunk."""
