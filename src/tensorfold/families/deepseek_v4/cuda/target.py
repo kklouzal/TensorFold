@@ -728,6 +728,16 @@ class Target:
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
                                       fragment_down=self.w.compact_expert_down,
                                       fp32_sp_rows=padded_rows)
+        elif ("sums" in ON and shard is None and self.w.compact_expert_down and x.shape[0] <= 64
+                and self.c.path(x.numel(), x.shape[1]) == "hier128"):
+            # The cross-rank sum adds up the routes' rows itself.
+            terms = self.decode_moe.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
+                                             ly.gate_up_type, ly.down_type, ly.down_left)
+            if fork:
+                main.wait_stream(side)
+            else:
+                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
+            return self.c.sum_terms_pair(terms, weights, shared_out)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left,

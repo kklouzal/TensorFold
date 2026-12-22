@@ -305,6 +305,26 @@ def main():
                     elif small.hier128_units(rows, dims, dtype == torch.float32):
                         report["errors"].append(f"hier128 {dtype} {rows}x{dims} refused")
     report["hier128_shapes"] = hier128_shapes
+    # Six weighted FP16 rows and an addend per row: the FP32 sum of the rows with a weight, in order, then the addend.
+    # The values of a row without one (NaN here) are not used.
+    for rows in (1, 6, 11, 48, 64):
+        generator = torch.Generator().manual_seed(1000 * rows + rank)
+        weights = torch.rand(rows, 6, generator=generator)
+        weights[torch.rand(rows, 6, generator=generator) < 0.5] = 0.
+        weights[0] = 0.
+        terms = (torch.randn(rows * 6, 5120, generator=generator) * 3).half()
+        terms[weights.flatten() == 0] = float("nan")
+        weights, terms = weights.to(device), terms.to(device)
+        addend = pair(rows, 5120, 23 * 5120 + rows)[1]
+        partial = torch.zeros(rows, 5120, device=device)
+        for k in range(6):
+            partial = torch.where(weights[:, k:k + 1] != 0, partial + terms[k::6].float(), partial)
+        got = torch.full((rows, 5120), 7.0, dtype=torch.float16, device=device)
+        if comm.all_reduce_rows_hier128(terms, got, addend, weights):
+            if not same(got, oracle_hier(partial + addend.float()).half()):
+                report["errors"].append(f"hier128 weighted all-reduce {rows}x5120")
+        elif small.hier128_units(rows, 5120):
+            report["errors"].append(f"hier128 weighted {rows}x5120 refused")
     # A line torn on its way (flag before payload) shows as a difference from the 16-byte lines' sums: new values in
     # every call, 32 calls a replay, 400 replays per shape.
     torn = torch.zeros((), dtype=torch.int64, device=device)

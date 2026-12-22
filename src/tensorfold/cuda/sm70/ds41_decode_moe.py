@@ -127,3 +127,16 @@ class Workspace:
             else:
                 launch(*args, shared[at:end], round_routed)
         return out
+
+    def partials(self, x, ids, probabilities, gate, up, down, gate_type, down_type, left):
+        """``experts`` of a compact fragment bank for up to 64 rows without its last sum: the routes' FP16 rows
+        [M * 6, 5120], a view of the workspace valid until its next call. The rows of routes with probability 0 hold
+        whatever was there."""
+        rows = x.shape[0]
+        if self.intermediate != ROWS or not 0 < rows <= MAX_ROWS:
+            raise ValueError("route rows come from an ETP4 workspace, for up to 64 rows")
+        ext = extension()
+        ext.experts_partials(self.buffer, x, ids, probabilities, gate, up, down, int(gate_type), int(down_type),
+                             int(left), pick("g", gate_type, rows), pick("d", down_type, rows))
+        at = ext.partial_offset(self.intermediate)
+        return self.buffer[at:at + rows * TOP * HIDDEN * 2].view(torch.float16).view(rows * TOP, HIDDEN)

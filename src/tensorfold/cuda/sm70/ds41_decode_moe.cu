@@ -1035,6 +1035,7 @@ struct Views {
 };
 
 int64_t workspace_bytes(int intermediate) { return layout_of(intermediate).bytes; }
+int64_t partial_offset(int intermediate) { return layout_of(intermediate).partial; }
 
 std::vector<std::vector<int64_t>> variants() {
   std::vector<std::vector<int64_t>> out;

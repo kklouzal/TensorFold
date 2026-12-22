@@ -24,6 +24,8 @@ inline int block_bytes_of(int type) { return type == 16 ? 66 : type == 17 ? 74 :
 
 // Workspace bytes of the 576 (ETP4) / 1152 (ETP2) layout; any other width: the 2304 (ETP1) layout.
 int64_t workspace_bytes(int intermediate);
+// Byte offset in it of the routes' FP16 output rows [M * 6, 5120]: down's output, which combine sums.
+int64_t partial_offset(int intermediate);
 // The plan chunk of a (gate/up, down) variant pair, and whether a fragment down reader is built for a variant.
 int chunk_of(int gate_up_variant, int down_variant);
 bool supports_fragment_variant(int type, int variant);

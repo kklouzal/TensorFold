@@ -661,12 +661,14 @@ class NCCL:
                                       0 if addend is None else addend.data_ptr())
             return True
 
-    def all_reduce_rows_hier128(self, send: torch.Tensor, recv: torch.Tensor,
-                                addend: torch.Tensor | None = None) -> bool:
+    def all_reduce_rows_hier128(self, send: torch.Tensor, recv: torch.Tensor, addend: torch.Tensor | None = None,
+                                weights: torch.Tensor | None = None) -> bool:
         """``all_reduce_rows_hier``'s sums (FP16 or FP32 recv, bitwise) over 128-byte lines, 120 payload bytes in each
-        (small_gather.cu ``hier128_kernel``). ``addend`` as there. Returns False (nothing submitted) when the small
-        collectives are off, the mailbox was not opened (``open(hier128=...)``) or does not admit the shape; every
-        rank must select it for the same shapes and output dtype."""
+        (small_gather.cu ``hier128_kernel``). ``addend`` as there. ``weights`` (FP32 [rows, 6], with an addend and FP16
+        recv): ``send`` is FP16 [rows * 6, dims], and row t's partial the FP32 sum of its rows 6 t + k with a nonzero
+        ``weights[t, k]`` (k ascending; the other rows' values are not used), then the addend's row. Returns False
+        (nothing submitted) when the small collectives are off, the mailbox was not opened (``open(hier128=...)``) or
+        does not admit the shape; every rank must select it for the same shapes and output dtype."""
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("all_reduce_rows_hier128: communicator admission is closed")
@@ -675,13 +677,20 @@ class NCCL:
                 return False
             inputs = (send,) if addend is None else (send, addend)
             dtype = torch.float32 if addend is None else torch.float16
-            if (not all(isinstance(t, torch.Tensor) and t.ndim == 2 and t.dtype == dtype and t.shape == send.shape
+            shape = recv.shape
+            if (not all(isinstance(t, torch.Tensor) and t.ndim == 2 and t.dtype == dtype
                         and t.device == self.device and t.is_contiguous() for t in inputs)
                     or not isinstance(recv, torch.Tensor) or recv.dtype not in (torch.float16, torch.float32)
-                    or recv.shape != send.shape or recv.device != self.device or not recv.is_contiguous()):
+                    or inputs[-1].shape != shape or recv.device != self.device or not recv.is_contiguous()
+                    or send.shape != (shape if weights is None else (6 * shape[0], shape[1]))):
                 raise ValueError("all_reduce_rows_hier128: contiguous FP32 [rows, dims] input (FP16 with an addend) "
                                  "and FP16 or FP32 output required")
-            rows, dims = send.shape
+            if weights is not None and (addend is None or recv.dtype != torch.float16 or weights.dtype != torch.float32
+                                        or weights.shape != (shape[0], 6) or weights.device != self.device
+                                        or not weights.is_contiguous()):
+                raise ValueError("all_reduce_rows_hier128: weights are contiguous FP32 [rows, 6], with an addend and "
+                                 "FP16 output")
+            rows, dims = shape
             f32 = recv.dtype == torch.float32
             if small.hier128_units(rows, dims, f32) == 0:
                 return False
@@ -695,7 +704,8 @@ class NCCL:
                     raise ValueError("all_reduce_rows_hier128: inputs and output must not overlap")
             small.allreduce_hier128(send.data_ptr(), b, rows, dims,
                                     torch._C._cuda_getCurrentRawStream(self.device.index), f32,
-                                    0 if addend is None else addend.data_ptr())
+                                    0 if addend is None else addend.data_ptr(),
+                                    0 if weights is None else weights.data_ptr())
             return True
 
     def all_reduce_half(self, send: torch.Tensor, recv: torch.Tensor) -> bool:

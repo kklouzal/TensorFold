@@ -661,7 +661,59 @@ __device__ __forceinline__ bool take_lines(const unsigned char* const (&at)[N], 
   return true;
 }
 
-template <bool F32>
+// The stored words of four partial columns, loaded for every half-member before any is used: with 5 blocks at 6 rows, a
+// loop that waited for one member's columns before it loaded the next's would last four DRAM latencies.
+template <int Terms>
+struct Quad {
+  uint2 word[Terms ? Terms : 2], addend;
+};
+
+template <int Terms>
+__device__ __forceinline__ Quad<Terms> load_quad(const Hier128Params& q, long long row, int col, bool on) {
+  Quad<Terms> v = {};
+  if (!on) return v;
+  const long long at = row * q.dims + col;
+  if (Terms == 0 && q.addend == nullptr) {
+    const uint4 x = *reinterpret_cast<const uint4*>(static_cast<const float*>(q.send) + at);
+    v.word[0] = make_uint2(x.x, x.y);
+    v.word[1] = make_uint2(x.z, x.w);
+    return v;
+  }
+  const __half* const send = static_cast<const __half*>(q.send);
+  if (Terms == 0) v.word[0] = *reinterpret_cast<const uint2*>(send + at);
+#pragma unroll
+  for (int k = 0; k < Terms; ++k) v.word[k] = *reinterpret_cast<const uint2*>(send + (row * Terms + k) * q.dims + col);
+  v.addend = *reinterpret_cast<const uint2*>(q.addend + at);
+  return v;
+}
+
+__device__ __forceinline__ float4 widened(const uint2& v) {
+  const float2 a = __half22float2(*reinterpret_cast<const __half2*>(&v.x));
+  const float2 b = __half22float2(*reinterpret_cast<const __half2*>(&v.y));
+  return make_float4(a.x, a.y, b.x, b.y);
+}
+
+__device__ __forceinline__ float4 plus(const float4& a, const float4& b) {
+  return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+}
+
+// ``used`` bit k: term k counts (its weight is not zero; another term's stored words mean nothing). FP32, terms in
+// order, then the addend.
+template <int Terms>
+__device__ __forceinline__ float4 quad_value(const Hier128Params& q, const Quad<Terms>& v, unsigned used, bool on) {
+  if (Terms == 0 && q.addend == nullptr)
+    return make_float4(__uint_as_float(v.word[0].x), __uint_as_float(v.word[0].y), __uint_as_float(v.word[1].x),
+                       __uint_as_float(v.word[1].y));
+  float4 sum = Terms == 0 ? widened(v.word[0]) : make_float4(0.f, 0.f, 0.f, 0.f);
+#pragma unroll
+  for (int k = 0; k < Terms; ++k) {
+    const float4 next = plus(sum, widened(v.word[k]));
+    if (used >> k & 1u) sum = next;
+  }
+  return on ? plus(sum, widened(v.addend)) : make_float4(0.f, 0.f, 0.f, 0.f);
+}
+
+template <bool F32, int Terms>
 __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
   constexpr int kHalf = kMaxWorld / 2;
   const uint64_t generation = call_generation(q.state);
@@ -677,13 +729,22 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
     const long long pair = u * kUnitPairs + g;
     const bool live = pair < q.pairs;  // the same for all 8 threads of a line
     const long long l0 = 8 * u + g, l1 = l0 + 4, l3 = 4 * u + g;
-    const long long row = pair / q.row_pairs * q.dims;
+    const long long t0 = pair / q.row_pairs, row = t0 * q.dims;
     const int c0 = int(pair % q.row_pairs) * kPairColumns + 4 * t, c1 = c0 + 32;
     const bool in0 = live && c0 < q.part, in1 = live && !tail && c1 < q.part;
-    auto partial = [&](int j, float4& a, float4& b) {
-      const float4 zero = make_float4(0.f, 0.f, 0.f, 0.f);
-      a = in0 ? quad_partial(q.send, q.addend, row + j * q.part + c0) : zero;
-      b = in1 ? quad_partial(q.send, q.addend, row + j * q.part + c1) : zero;
+    unsigned used = 0;
+#pragma unroll
+    for (int k = 0; k < Terms; ++k)
+      if (live && q.weights[t0 * Terms + k] != 0.f) used |= 1u << k;
+    Quad<Terms> low[kHalf], high[kHalf];
+#pragma unroll
+    for (int j = 0; j < kHalf; ++j) {
+      low[j] = load_quad<Terms>(q, t0, j * q.part + c0, in0 && j < half);
+      high[j] = load_quad<Terms>(q, t0, j * q.part + c1, in1 && j < half);
+    }
+    auto partial = [&](const Quad<Terms>& x, const Quad<Terms>& y, float4& a, float4& b) {
+      a = quad_value<Terms>(q, x, used, in0);
+      b = quad_value<Terms>(q, y, used, in1);
       if (tail) { b.x = a.z; b.y = a.w; }
     };
     auto send_pair = [&](int peer, long long at, const float4& a, const float4& b) {
@@ -691,15 +752,15 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
       store16(line(peer, at + l1), bits(b.x, b.y), tail ? generation : bits(b.z, b.w));
     };
     // Stage 1
-    if (live)
-      for (int j = 0; j < half; ++j) {
-        if (j == member) continue;
-        float4 a, b;
-        partial(j, a, b);
-        send_pair(first_rank + j, parity + member * q.slot, a, b);
-      }
-    float4 a, b;
-    partial(member, a, b);
+    float4 a = {}, b = {};
+#pragma unroll
+    for (int j = 0; j < kHalf; ++j) {
+      if (j >= half) continue;
+      float4 x, y;
+      partial(low[j], high[j], x, y);
+      if (j == member) a = x, b = y;
+      else if (live) send_pair(first_rank + j, parity + member * q.slot, x, y);
+    }
     const unsigned char* at[2 * kHalf];
     ulonglong2 v[2 * kHalf];
     auto from_peer = [&](int j) { return live && j < half && j != member; };
@@ -931,9 +992,12 @@ cudaError_t occupancy(Kernel kernel, int* per_sm) {
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_allreduce_kernel, kThreads, 0);
     case Kernel::kHierBulk:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_bulk_kernel, kThreads, 0);
-    case Kernel::kHier128: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<false>, kThreads, 0);
+    case Kernel::kHier128:
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<false, 0>, kThreads, 0);
     case Kernel::kHier128F32:
-      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<true>, kThreads, 0);
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<true, 0>, kThreads, 0);
+    case Kernel::kHier128Terms:
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<false, kTerms>, kThreads, 0);
     case Kernel::kBulk: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<false>, kThreads, 0);
     case Kernel::kBulkF32:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<true>, kThreads, 0);
@@ -962,10 +1026,12 @@ cudaError_t launch_hier_bulk(const HierBulkParams& q, unsigned blocks, cudaStrea
 }
 
 cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cudaStream_t stream) {
-  if (f32)
-    hier128_kernel<true><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  if (q.weights != nullptr)
+    hier128_kernel<false, kTerms><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  else if (f32)
+    hier128_kernel<true, 0><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
   else
-    hier128_kernel<false><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+    hier128_kernel<false, 0><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
   return cudaGetLastError();
 }
 

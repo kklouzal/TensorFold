@@ -83,8 +83,11 @@ struct HierBulkParams {
 
 // hier128_kernel's parameters (layout: small_gather.cu).
 constexpr int kLineBytes = 128, kPairColumns = 60, kUnitPairs = 4;  // a warp's unit: 4 pairs of 128-byte lines
+constexpr int kTerms = 6;          // the FP16 rows a weighted send sums into each row
 struct Hier128Params {
   const void* send;                // FP32 [rows, dims] partials, or with an addend FP16 rows (as HierParams)
+  const float* weights;            // null, or [rows, kTerms]: send is FP16 [rows * kTerms, dims], and row t's partial the
+                                   // FP32 sum of its rows with a nonzero weight, then the addend (FP16 sums only)
   const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials
   void* recv;                      // FP16 [rows, dims] sums, or FP32 (hier128_kernel<true>)
   unsigned char* box[kMaxWorld];   // 128-byte-line mailbox of this rank, its half-members and its partner
@@ -118,7 +121,7 @@ struct BulkParams {
   int order[kMaxWorld];
 };
 
-enum class Kernel { kGather, kAllreduce, kHier, kHierBulk, kHier128, kHier128F32, kBulk, kBulkF32 };
+enum class Kernel { kGather, kAllreduce, kHier, kHierBulk, kHier128, kHier128F32, kHier128Terms, kBulk, kBulkF32 };
 
 // cudaOccupancyMaxActiveBlocksPerMultiprocessor of `kernel` at kThreads threads, no dynamic shared memory.
 cudaError_t occupancy(Kernel kernel, int* per_sm);

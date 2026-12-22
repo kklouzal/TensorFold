@@ -276,10 +276,11 @@ class SmallGather {
     map_hier_peers(handles, h128_box_);
     int sms = 0;
     check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_), "SM count");
-    for (int f32 = 0; f32 < 2; ++f32) {
+    constexpr Kernel kernels[] = {Kernel::kHier128, Kernel::kHier128F32, Kernel::kHier128Terms};
+    for (int k = 0; k < 3; ++k) {
       int per_sm = 0;
-      check(occupancy(f32 ? Kernel::kHier128F32 : Kernel::kHier128, &per_sm), "occupancy");
-      h128_blocks_[f32] = std::max(1, per_sm * sms / 2);  // half the resident blocks (header: two communicators)
+      check(occupancy(kernels[k], &per_sm), "occupancy");
+      h128_blocks_[k] = std::max(1, per_sm * sms / 2);  // half the resident blocks (header: two communicators)
     }
     h128_connected_ = true;
   }
@@ -334,17 +335,19 @@ class SmallGather {
   }
 
   // allreduce_hier's sums over 128-byte lines; send 16-byte aligned (FP16 rows with an addend: 8), recv FP16 8-byte
-  // or, with f32, FP32 16-byte aligned. Caller checked hier128_units.
+  // or, with f32, FP32 16-byte aligned. weights: 0, or FP32 [rows, kTerms] for a send of kTerms FP16 rows per row
+  // (Hier128Params; FP16 recv and an addend). Caller checked hier128_units.
   void allreduce_hier128(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value, bool f32,
-                         int64_t addend) {
+                         int64_t addend, int64_t weights) {
     const long long units = hier128_units(rows, dims, f32);
     TORCH_CHECK(connected_ && !released_ && units > 0 && send % (addend ? 8 : 16) == 0 && addend % 8 == 0
-                    && recv % (f32 ? 16 : 8) == 0,
+                    && recv % (f32 ? 16 : 8) == 0 && (weights == 0 || (weights % 4 == 0 && addend != 0 && !f32)),
                 "hierarchical 128-byte-line all-reduce shape or alignment is not admitted");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
     const auto capture = join_stream(stream);
     Hier128Params q{};
     q.send = reinterpret_cast<const void*>(send);
+    q.weights = reinterpret_cast<const float*>(weights);
     q.addend = reinterpret_cast<const __half*>(addend);
     q.recv = reinterpret_cast<void*>(recv);
     for (int r = 0; r < kMaxWorld; ++r) q.box[r] = h128_box_[r];
@@ -358,7 +361,7 @@ class SmallGather {
     q.pairs = rows * q.row_pairs;
     q.rank = rank_;
     q.world = world_;
-    const long long blocks = std::min<long long>((units + 7) / 8, h128_blocks_[f32]);
+    const long long blocks = std::min<long long>((units + 7) / 8, h128_blocks_[weights ? 2 : f32]);
     record_launch_tail(launch_hier128(q, f32, unsigned(blocks), stream), stream, capture);
   }
 
@@ -701,7 +704,7 @@ class SmallGather {
   unsigned char* h128_box_[kMaxWorld] = {};
   uint64_t* h128_state_ = nullptr;
   long long h128_slot_ = 0;  // lines of a stage-1 slot
-  int h128_blocks_[2] = {1, 1};  // per output type: FP16, FP32
+  int h128_blocks_[3] = {1, 1, 1};  // FP16 sums, FP32 sums, FP16 sums of weighted terms
   bool h128_connected_ = false;
   void* lines_own_ = nullptr;
   unsigned char* lines_box_[kMaxWorld] = {};
@@ -730,7 +733,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("connect_hier128", &SmallGather::connect_hier128)
       .def("hier128_units", &SmallGather::hier128_units, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
       .def("allreduce_hier128", &SmallGather::allreduce_hier128, py::arg("send"), py::arg("recv"), py::arg("rows"),
-           py::arg("dims"), py::arg("stream"), py::arg("f32") = false, py::arg("addend") = 0)
+           py::arg("dims"), py::arg("stream"), py::arg("f32") = false, py::arg("addend") = 0, py::arg("weights") = 0)
       .def("open_lines", &SmallGather::open_lines)
       .def("connect_lines", &SmallGather::connect_lines)
       .def("lines_boxes", &SmallGather::lines_boxes)

@@ -172,8 +172,9 @@ void check_variants(int64_t gate_up_variant_, int64_t down_variant_, int width) 
             "ETP1 and ETP2 require gate/up and down variant 4");
 }
 
+// Without `out`, down's rows stay in the workspace (launch header partial_offset) for the caller to sum.
 template <DownStorage Storage, bool WithShared = false>
-void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch::Tensor& x,
+void experts_impl(const torch::Tensor& ws, const torch::Tensor* out, const torch::Tensor& x,
                   const torch::Tensor& ids, const torch::Tensor& probabilities, const torch::Tensor& gate,
                   const torch::Tensor& up, const torch::Tensor& down_bank, int64_t gate_type, int64_t down_type,
                   int64_t left, int64_t gate_up_variant_, int64_t down_variant_,
@@ -192,24 +193,24 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
   const int m = check_prep(x, ids, probabilities, experts, chunk);
   if constexpr (WithShared) {
     static_assert(Storage == DownStorage::compact);
-    require(w.width == 576 && out.device() == x.device() && shared->device() == x.device() &&
-                round_routed->device() == x.device() && out.scalar_type() == torch::kFloat32 &&
+    require(w.width == 576 && out->device() == x.device() && shared->device() == x.device() &&
+                round_routed->device() == x.device() && out->scalar_type() == torch::kFloat32 &&
                 shared->scalar_type() == torch::kFloat16 && round_routed->scalar_type() == torch::kInt64 &&
-                out.is_contiguous() && shared->is_contiguous() && round_routed->is_contiguous() &&
-                out.dim() == 2 && out.size(0) == m && out.size(1) == 5120 &&
-                shared->sizes() == out.sizes() &&
+                out->is_contiguous() && shared->is_contiguous() && round_routed->is_contiguous() &&
+                out->dim() == 2 && out->size(0) == m && out->size(1) == 5120 &&
+                shared->sizes() == out->sizes() &&
                 round_routed->dim() == 1 && round_routed->size(0) == 1,
             "shared combine requires compact W576, FP32 out and FP16 shared [M, 5120], and int64 round flag [1]");
-    check_fused_ownership(ws, out, {&x, &ids, &probabilities, &gate, &up, &down_bank, shared, round_routed});
+    check_fused_ownership(ws, *out, {&x, &ids, &probabilities, &gate, &up, &down_bank, shared, round_routed});
   }
   prep(w, x, ids, probabilities, m, experts, chunk, stream);
   gate_up(w, probabilities, gate, up, int(gate_type), int(gate_up_variant_), stream);
   down(w, Storage, probabilities, down_bank, int(down_type), int(left), int(down_variant_), stream);
   if constexpr (WithShared) {
-    launch_combine_shared(w.base, w.width, out.data_ptr<float>(), probabilities.data_ptr<float>(), shared->data_ptr(),
+    launch_combine_shared(w.base, w.width, out->data_ptr<float>(), probabilities.data_ptr<float>(), shared->data_ptr(),
                           round_routed->data_ptr<int64_t>(), m, stream);
-  } else {
-    combine(w, out, probabilities, stream);
+  } else if (out != nullptr) {
+    combine(w, *out, probabilities, stream);
   }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
@@ -233,7 +234,7 @@ void ds41_decode_moe_experts(torch::Tensor ws, torch::Tensor out, const torch::T
                              const torch::Tensor& gate, const torch::Tensor& up, const torch::Tensor& down,
                              int64_t gate_type, int64_t down_type, int64_t left, int64_t gate_up_variant_,
                              int64_t down_variant_) {
-  experts_impl<DownStorage::raw>(ws, out, x, ids, probabilities, gate, up, down,
+  experts_impl<DownStorage::raw>(ws, &out, x, ids, probabilities, gate, up, down,
                                 gate_type, down_type, left, gate_up_variant_, down_variant_);
 }
 
@@ -243,12 +244,22 @@ void ds41_decode_moe_experts_fragments(torch::Tensor ws, torch::Tensor out, cons
                                        int64_t gate_type, int64_t down_type, int64_t left, int64_t gate_up_variant_,
                                        int64_t down_variant_, bool padded) {
   if (padded) {
-    experts_impl<DownStorage::padded>(ws, out, x, ids, probabilities, gate, up, down,
+    experts_impl<DownStorage::padded>(ws, &out, x, ids, probabilities, gate, up, down,
                                      gate_type, down_type, left, gate_up_variant_, down_variant_);
   } else {
-    experts_impl<DownStorage::compact>(ws, out, x, ids, probabilities, gate, up, down,
+    experts_impl<DownStorage::compact>(ws, &out, x, ids, probabilities, gate, up, down,
                                       gate_type, down_type, left, gate_up_variant_, down_variant_);
   }
+}
+
+// experts_fragments (compact) without the last sum: the caller reads the routes' rows from the workspace.
+void ds41_decode_moe_experts_partials(torch::Tensor ws, const torch::Tensor& x, const torch::Tensor& ids,
+                                      const torch::Tensor& probabilities, const torch::Tensor& gate,
+                                      const torch::Tensor& up, const torch::Tensor& down, int64_t gate_type,
+                                      int64_t down_type, int64_t left, int64_t gate_up_variant_,
+                                      int64_t down_variant_) {
+  experts_impl<DownStorage::compact>(ws, nullptr, x, ids, probabilities, gate, up, down, gate_type, down_type, left,
+                                     gate_up_variant_, down_variant_);
 }
 
 // The private workspace wrapper allocates a fresh FP32 out, disjoint from all live inputs and stage scratch.
@@ -258,7 +269,7 @@ void ds41_decode_moe_experts_fragments_shared(torch::Tensor ws, torch::Tensor ou
                                               const torch::Tensor& down, int64_t gate_type, int64_t down_type,
                                               int64_t left, int64_t gate_up_variant_, int64_t down_variant_,
                                               const torch::Tensor& shared, const torch::Tensor& round_routed) {
-  experts_impl<DownStorage::compact, true>(ws, out, x, ids, probabilities, gate, up, down,
+  experts_impl<DownStorage::compact, true>(ws, &out, x, ids, probabilities, gate, up, down,
                                          gate_type, down_type, left, gate_up_variant_, down_variant_,
                                          &shared, &round_routed);
 }
@@ -360,6 +371,11 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("variants", &tensorfold::ds41_decode_moe::variants);
   m.def("experts", &ds41_decode_moe_experts);
   m.def("experts_fragments", &ds41_decode_moe_experts_fragments);
+  m.def("experts_partials", &ds41_decode_moe_experts_partials);
+  m.def("partial_offset", [](int64_t intermediate) {
+    ds41_decode_moe_workspace_bytes(intermediate);  // refuses other widths
+    return tensorfold::ds41_decode_moe::partial_offset(int(intermediate));
+  });
   m.def("experts_fragments_shared", &ds41_decode_moe_experts_fragments_shared);
   m.def("compact_down_row_bytes", &compact_down_row_bytes);
   m.def("pack_down_fragments", &pack_down_fragments, pybind11::call_guard<pybind11::gil_scoped_release>());

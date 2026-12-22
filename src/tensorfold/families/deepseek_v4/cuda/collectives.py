@@ -228,6 +228,15 @@ class Collectives:
             return recv
         return self.sum_half(add_halves(a, b))
 
+    def sum_terms_pair(self, terms: torch.Tensor, weights: torch.Tensor, shared: torch.Tensor) -> torch.Tensor:
+        """The cross-rank FP16 sum of the routed experts' rows (``Workspace.partials`` [rows * 6, dims], those with a
+        nonzero ``weights`` [rows, 6]) and the shared expert's [rows, dims], in one launch. Each rank's partial is one
+        FP32 sum: ``sum_half_pair``'s also rounds the routed rows' sum to FP16. Where ``path`` is hier128."""
+        recv = torch.empty_like(shared)
+        if not self.world.all_reduce_rows_hier128(terms, recv, shared, weights):
+            raise RuntimeError(f"the 128-byte-line all-reduce refused {tuple(shared.shape)} after admitting it")
+        return recv
+
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in
         any order, so bitwise the same on every path): the mailbox paths where they are faster, else the NCCL
