@@ -1221,9 +1221,17 @@ class DS41Engine:
                 acc.extend(got)
         return scores
 
+    def _beside_vector(self, op, a) -> bool:
+        """Every rank: the next units of a paused prompt chunk run beside an unsettled DSpark vector. A prompt forward
+        reads and writes its own slot's state, and a vector's commit its slots' own (``speculation``: per-slot
+        candidates and backups), so the commit may follow units launched after its verify."""
+        return (op == OP_LAYERS and a >= 0 and self.part is not None
+                and set(self.part[2]).isdisjoint(self._draft_verify.pending[1]))
+
     def _run(self, op, a, b, c, d, ids):
         verifier = getattr(self, "_draft_verify", None)
-        if verifier is not None and verifier.pending is not None and op not in DRAFT_VECTOR_OPS:
+        if verifier is not None and verifier.pending is not None and op not in DRAFT_VECTOR_OPS and not (
+                self._beside_vector(op, a)):
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
         if op == OP_ATTACH:
             return self._attach(a, b)
@@ -1405,7 +1413,8 @@ class DS41Engine:
         verifier = getattr(self, "_draft_verify", None)
         tail = ()
         if verifier is not None and verifier.pending is not None and op not in (
-                OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE):
+                OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE) and not (
+                self._beside_vector(op, a)):
             # A decided vector settles inside the next verify when every slot continues there; otherwise its
             # acknowledged commit precedes this operation.
             if op == OP_DRAFT_VERIFY_BATCH:
@@ -2500,7 +2509,9 @@ class _Vector:
     """Rank 0's record of one verify vector from its launch to its collection. ``entries``: (slot, position, anchor)
     per lane (a run-ahead vector's: set when its predecessor is collected); ``host``/``event``: its packet, proposals
     and draws copied to pinned memory; ``accepted``: its device-decided counts, when its run-ahead successor
-    committed them (``VerifyOutput.accepted``)."""
+    committed them (``VerifyOutput.accepted``); ``grouped``: a prompt group is queued behind it (``_fixed_round``)."""
+
+    grouped = False
 
     def __init__(self, live, entries, sequence, depth, device, full, sampled, output):
         self.live, self.entries, self.sequence = live, entries, sequence
@@ -2530,6 +2541,7 @@ class FixedDraftDecoder(Decoder):
         # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
         self._draft_round_ms = None
+        self.drafted_rounds = RoundCosts()      # the same per vector width, for a group planned before its round ends
         # Host counters for /stats: request admissions by outcome (full window, partial window, undrafted), lanes
         # of drafting requests that decoded in ordinary rounds, and window restarts announced to the ranks.
         self.draft_counts = {"admitted_full": 0, "admitted_partial_window": 0, "admitted_undrafted": 0,
@@ -2694,10 +2706,15 @@ class FixedDraftDecoder(Decoder):
                     # host time around it would count that group too and shrink the next one (``_stop``), cutting
                     # prefill throughput by about a fifth. Its end is recorded at the launch (``_fixed_round``), not
                     # after the collect's host decisions, which the device idles through.
-                    done += self._fixed_round(live, entries, None if timing is None else timing[1])
+                    split = self.split
+                    done += self._fixed_round(live, entries, None if timing is None else timing[1],
+                                              group=split is not None and not ordinary)
+                    if split is not None and self.split is not split:
+                        filling = False             # this turn's group is launched (behind the verify)
                     if timing is not None:
-                        timing[1].synchronize()     # behind the event the collect waited for: no device work left
+                        timing[1].synchronize()     # the event the collect waited for is behind it
                         self._draft_round_ms = timing[0].elapsed_time(timing[1])
+                        self.drafted_rounds.add(len(live), self._draft_round_ms)
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
                 if ordinary:
@@ -2761,12 +2778,19 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
-    def _fixed_round(self, live, entries, end=None):
+    def _fixed_round(self, live, entries, end=None, group=False):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
-        a timing event, is recorded behind the vector's device work and result copies, before the collect."""
+        a timing event, is recorded behind the vector's device work and result copies, before the collect. ``group``:
+        launch the paused prompt chunk's next group behind the vector, before the collect, so the device does not
+        idle while the host decides and commits (the commit rides in the next verify). A vector with full rows keeps
+        the group for after its collect, whose grammar masks and draws would otherwise queue behind it."""
         vector = self._launch_vector(live, entries)
         if end is not None:
             end.record()
+        if group and not vector.full:
+            self._draft_round_ms = self.drafted_rounds.estimate(len(live))
+            vector.grouped = True
+            self._fill()                        # a paused chunk's group ends no stream
         return self._continue(vector)
 
     def _launch_vector(self, live, entries):
@@ -2964,8 +2988,11 @@ class FixedDraftDecoder(Decoder):
             owner.settle_rooms = (successor.sequence,
                                   tuple(0 if s.done or (s.cancel is not None and s.cancel.is_set()) or not unmasked(s)
                                         else s.count - len(s.out) for s in live), stops, ends)
-        if any(chosen is None for chosen, _ in resolved) or finished:
-            e.settle_draft()                # an ending slot is read, kept or reused before any later verify
+        if (any(chosen is None for chosen, _ in resolved) or finished) and not vector.grouped:
+            # An ending slot is read, kept or reused before any later verify. Behind a queued prompt group the
+            # acknowledged commit would hold the ended replies for that group; the next operation settles instead
+            # (``DS41Engine.announce``), after the scheduler sent them.
+            e.settle_draft()
         return finished
 
 
