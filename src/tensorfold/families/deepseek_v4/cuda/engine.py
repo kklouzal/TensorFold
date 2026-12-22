@@ -215,14 +215,15 @@ def draft_schedule(fixed_depth: int | None):
     admitted widths from which rounds run ordinarily (None: the vector's excess streams decode ordinarily instead).
     Resolved once at startup from the built-in values (``DRAFT_ROWS``, ``COPY_DEPTH``, ``DRAFT_BYPASS_WIDTH``,
     ``DRAFT_FILL_BYPASS_WIDTH``), each overridden by its experiment variable when set. ``fixed_depth`` verifies that
-    depth at every width (``FIXED_WIDTH``, ``FIXED_ROWS``) instead of a row table and has no bypass of its own. The
-    filling width (while a prompt fills long) needs a steady one, which bounds the built-in value."""
+    depth at every width (``FIXED_WIDTH``, ``FIXED_ROWS``) instead of a row table with copies and has no bypass of its
+    own. The filling width (while a prompt fills long) needs a steady one, which bounds the built-in value."""
     if fixed_depth is None:
         shapes = verify_shapes(os.environ.get(DRAFT_ROWS_ENV, DRAFT_ROWS), copy_depth())
         steady = DRAFT_BYPASS_WIDTH
     else:
-        if DRAFT_ROWS_ENV in os.environ:
-            raise ValueError(f"{DRAFT_ROWS_ENV} does not apply to --dspark-fixed-depth")
+        for name in (DRAFT_ROWS_ENV, COPY_DEPTH_ENV):
+            if name in os.environ:
+                raise ValueError(f"{name} does not apply to --dspark-fixed-depth")
         rows = fixed_depth + 1
         shapes = tuple((width, fixed_depth, width * rows, None)
                        for width in range(1, min(FIXED_WIDTH, FIXED_ROWS // rows) + 1))

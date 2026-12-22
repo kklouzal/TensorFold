@@ -73,7 +73,7 @@ def rope_parameters(model_dir: str | Path, yarn_factor: float | None = None):
 def check_cuda_dspark_depth(mtp_drafts: int | None, fixed_depth: int | None) -> None:
     if fixed_depth is None:
         if mtp_drafts not in (None, DS41_CUDA_DSPARK_DEPTH):
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark uses its stream-count depth schedule "
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark uses its stream-count schedule "
                              f"(--mtp-drafts {DS41_CUDA_DSPARK_DEPTH} or omitted)")
     elif mtp_drafts is not None:
         raise ValueError("--dspark-fixed-depth cannot be combined with --mtp-drafts")

@@ -52,7 +52,7 @@ def test_full_window_dspark_uses_the_local_draft_bundle(config, monkeypatch, vis
 
 
 @pytest.mark.parametrize(("opts", "message"), [
-    (["--mtp-drafts", "3"], "stream-count depth schedule"),
+    (["--mtp-drafts", "3"], "stream-count schedule"),
     (["--dspark-fixed-depth", "0"], "requires an integer from 1 through 5"),
     (["--dspark-fixed-depth", "6"], "requires an integer from 1 through 5"),
     (["--dspark-fixed-depth", "5", "--mtp-drafts", "5"], "cannot be combined"),
@@ -136,18 +136,20 @@ def test_dspark_drafting_experiment_variables_override_each_default(config, monk
 
     built_in = engine.verify_shapes(engine.DRAFT_ROWS, engine.COPY_DEPTH)
     flags = ("--draft-method", "dspark", "--drafter", str(config[1]), "--mtp-drafts", "5")
-    resolved = lambda env: (lambda o: (o["draft_shapes"], o["draft_bypass_width"]))(
-        startup_options(config, monkeypatch, tmp_path, dict(zip(DRAFT_VARIABLES, env.split(";"))) if env else {}, *flags))
-    assert resolved("6,12,15/18@.2;0;6;3") == (
+
+    def resolved(**env):
+        options = startup_options(config, monkeypatch, tmp_path,
+                                  {f"TENSORFOLD_DS41_EXPERIMENT_{name}": value for name, value in env.items()}, *flags)
+        return options["draft_shapes"], options["draft_bypass_width"]
+
+    assert resolved(DRAFT_ROWS="6,12,15/18@.2", COPY_DEPTH="0", DRAFT_BYPASS_WIDTH="6",
+                    DRAFT_FILL_BYPASS_WIDTH="3") == (
         ((1, 5, 6, None), (2, 5, 12, None), (3, 5, 18, ((15,), 0.2))), (6, 3))
-    variables = lambda **env: {f"TENSORFOLD_DS41_EXPERIMENT_{name}": value for name, value in env.items()}
-    one = lambda env: (lambda o: (o["draft_shapes"], o["draft_bypass_width"]))(
-        startup_options(config, monkeypatch, tmp_path, env, *flags))
-    assert one(variables(DRAFT_BYPASS_WIDTH="4")) == (built_in, (4, 4))
-    assert one(variables(DRAFT_FILL_BYPASS_WIDTH="1")) == (built_in, (17, 1))
-    assert one(variables(DRAFT_ROWS="6,12")) == (((1, 15, 6, None), (2, 15, 12, None)), (17, 6))
+    assert resolved(DRAFT_BYPASS_WIDTH="4") == (built_in, (4, 4))
+    assert resolved(DRAFT_FILL_BYPASS_WIDTH="1") == (built_in, (17, 1))
+    assert resolved(DRAFT_ROWS="6,12") == (((1, 15, 6, None), (2, 15, 12, None)), (17, 6))
     with pytest.raises(ValueError, match="DRAFT_ROWS must list 1 to 16 row counts"):
-        one(variables(DRAFT_ROWS="6,13"))
+        resolved(DRAFT_ROWS="6,13")
 
 
 def test_fixed_depth_calibration_keeps_its_former_bucket_without_a_bypass(config, monkeypatch, tmp_path):
@@ -159,7 +161,8 @@ def test_fixed_depth_calibration_keeps_its_former_bucket_without_a_bypass(config
                               *flags)
     assert options["draft_shapes"] == bucket and options["draft_bypass_width"] == (6, 6)
     for name, value, message in (("DRAFT_FILL_BYPASS_WIDTH", "2", "FILL_BYPASS_WIDTH requires"),
-                                 ("DRAFT_ROWS", "6,9", "does not apply to --dspark-fixed-depth")):
+                                 ("DRAFT_ROWS", "6,9", "does not apply to --dspark-fixed-depth"),
+                                 ("COPY_DEPTH", "15", "does not apply to --dspark-fixed-depth")):
         with pytest.raises(ValueError, match=message):
             startup_options(config, monkeypatch, tmp_path, {f"TENSORFOLD_DS41_EXPERIMENT_{name}": value}, *flags)
 
