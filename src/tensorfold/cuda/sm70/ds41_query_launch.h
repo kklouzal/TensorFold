@@ -7,6 +7,7 @@ namespace ds41_query {
 
 constexpr int kLow = 1280, kWindow = 512, kHeads = 8, kDim = 512, kOut = kHeads * kDim, kHalfGroup = 64;
 constexpr int kRowBytes = kWindow / 2 + kWindow / 128 * 4;  // a packed window row: codes, then a word of scales a group
+constexpr int kRing = 128;                                  // positions a slot's ring keeps
 constexpr int kTiles = kOut / 32, kGroups = kLow / 128, kMaxTokens = 64;
 constexpr int kStage = 2, kChunks = kGroups / kStage;       // K-groups a CTA, chunks of K
 constexpr int kWide = kTiles / ds41_dense::kSpreadTiles, kBlocks = kWide * kChunks;
@@ -26,6 +27,9 @@ struct Args {
   int64_t length;
   __half* query;            // [tokens][8][512]
   uint8_t* window;          // [tokens][kRowBytes]
+  uint8_t* ring;            // null, or [slots + 1][kRing][kRowBytes]: valid tokens' window rows also go to their request's
+  const int* slot;          // [tokens]; the last slot, the scratch one, is not written
+  int slots;
   float* work;              // work_floats(mt)
   uint64_t* meeting;        // ds41_meeting.cuh
   int* status;              // [2]: error bits, first layer (rotorquant_q4.cu)

@@ -26,7 +26,7 @@
 # - select_positions (ds41-short, K36): a prefill request's live length comes from the host (step.prefill's 4th
 #   field, its last position) instead of positions[s1 - 1].item(): no host sync per indexer layer; same value.
 # - TensorFold additions: the RotorQuant mode (PackedLayout(rotorquant), _pk_insert ROTORQUANT, uint8 rings,
-#   _window_row_width, WINDOW_ONLY / LATENT_ROW, key/gather buffer reuse); select_positions' `hierarchy`
+#   _window_row_width); select_positions' `hierarchy`
 #   (mu_reindex candidates, _candidate_rows) and `row_split` (attention_ops.select_rows_split). The overlay
 #   docstring below still describes its vLLM KV-manager / PP-stage layout.
 """LOCAL-PATCH 87 (ds41_mu_packed) paged FP4 latent rows.
@@ -88,7 +88,6 @@ from .kv_pack import (
     pack_c_group,
     pack_i_group,
     unpack_c_row,
-    unpack_rotor_row,
 )
 from .mu_topk import topk as _topk
 from .triton_utils import fma_dot, jit, tl, triton
@@ -441,7 +440,6 @@ def _pk_gather_attention(
     valid_tokens,
     token_req,
     topk,
-    centroids,
     keys,
     unused,
     FIRST,
@@ -454,8 +452,6 @@ def _pk_gather_attention(
     RING_ROWS: tl.constexpr,
     WINDOW_KEYS: tl.constexpr,
     TOPK: tl.constexpr,
-    WINDOW_ONLY: tl.constexpr,
-    ROTORQUANT: tl.constexpr,
     LATENT_ROW: tl.constexpr,
 ):
     """Window keys from this forward / the slot ring (attention_ops.
@@ -467,10 +463,8 @@ def _pk_gather_attention(
     position = tl.load(positions + token).to(tl.int64)
     valid = (tl.load(valid_tokens + token) != 0) & (r >= 0)
     col = tl.arange(0, 512)
-    ONLY_WINDOW: tl.constexpr = WINDOW_ONLY or TOPK == 0
-    # The window specialization has no centroid table. Let Triton discard the
-    # compressed branch at the frontend before it lowers pointer arithmetic.
-    if (True if ONLY_WINDOW else key < WINDOW_KEYS):
+    # A window-only launch has no pages: the frontend drops the compressed branch.
+    if (True if TOPK == 0 else key < WINDOW_KEYS):
         rr = tl.where(r >= 0, r, 0)
         s0 = tl.load(qsl + rr, valid, 0).to(tl.int64)
         start = tl.load(positions + s0, valid, 0).to(tl.int64)
@@ -479,16 +473,11 @@ def _pk_gather_attention(
         at = position - WINDOW_KEYS + 1 + key
         valid &= at >= 0
         inside = at >= start
-        if ROTORQUANT:
-            new = values + (s0 + at - start) * LATENT_ROW
-            old = ring + (slot * RING_ROWS + at % RING_ROWS) * LATENT_ROW
-            value = unpack_rotor_row(tl.where(inside, new, old), valid, centroids, not ONLY_WINDOW)
-        else:
-            new = tl.load(values + (s0 + at - start) * 512 + col, valid & inside, 0)
-            old = tl.load(
-                ring + (slot * RING_ROWS + at % RING_ROWS) * 512 + col, valid & ~inside, 0
-            )
-            value = tl.where(inside, new, old)
+        new = tl.load(values + (s0 + at - start) * 512 + col, valid & inside, 0)
+        old = tl.load(
+            ring + (slot * RING_ROWS + at % RING_ROWS) * 512 + col, valid & ~inside, 0
+        )
+        value = tl.where(inside, new, old)
     else:
         index = tl.load(topk + token * TOPK + key - WINDOW_KEYS).to(tl.int64)
         valid &= (index >= 0) & (index < (position + 1) // RATIO)
@@ -497,15 +486,11 @@ def _pk_gather_attention(
             block_table + r * TABLE_STRIDE + index // ROWS, valid, -1
         ).to(tl.int64)
         valid &= page >= 0
-        if ROTORQUANT:
-            row = cache + page * PAGE + OFFSET + (index % ROWS) * LATENT_ROW
-            value = unpack_rotor_row(row, valid, centroids, True)
-        else:
-            # unpack_c_row loads unconditionally: keep the address in bounds.
-            page = tl.where(valid, page, 0)
-            safe = tl.where(valid, index, 0)
-            row = cache + page * PAGE + OFFSET + (safe % ROWS) * LATENT_ROW
-            value = tl.where(valid, unpack_c_row(row), 0.0).to(tl.float16)
+        # unpack_c_row loads unconditionally: keep the address in bounds.
+        page = tl.where(valid, page, 0)
+        safe = tl.where(valid, index, 0)
+        row = cache + page * PAGE + OFFSET + (safe % ROWS) * LATENT_ROW
+        value = tl.where(valid, unpack_c_row(row), 0.0).to(tl.float16)
     tl.store(keys + (local * (WINDOW_KEYS + TOPK) + key) * 512 + col, value)
     tl.store(unused + local * (WINDOW_KEYS + TOPK) + key, ~valid)
 
@@ -552,36 +537,26 @@ def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot)
 def gather_attention(
     keys, unused, first, last, positions, valid_tokens, token_req, qsl, req_slot,
     ring, values, *, cache=None, block_table=None, layout=None, layer=None,
-    topk=None, rotor_centroids=None, window_only=False,
+    topk=None,
 ):
     """keys [n, 128 + k, 512] FP16 / unused [n, 128 + k] for tokens [first, last).
 
     topk, positions, valid_tokens, token_req and values are the whole batch's.
-    RotorQuant keys are decoded to FP16 in their rotated basis. Gathering a new compressed selection
-    uses the cache's centroid table. With window_only, the caller owns a valid compressed suffix
-    for this exact selection. Both output strides still include the suffix."""
+    FP16 window rows and E2M1 compressed rows only: RotorQuant keys are read by ``ds41_sparse_attention``."""
     compressed = cache is not None
     count = topk.shape[1] if compressed else 0
     n = last - first
-    rotorquant = _window_row_width(ring, values, positions.numel()) == ROTOR_ROW
-    use_table = rotorquant and count > 0 and not window_only
-    if use_table and (not isinstance(rotor_centroids, torch.Tensor) or rotor_centroids.shape != (16,)
-                      or rotor_centroids.dtype != torch.float32 or rotor_centroids.device != ring.device
-                      or not rotor_centroids.is_contiguous()):
-        raise ValueError(f"{LOG}: H64 compressed attention requires the device centroid table")
+    if _window_row_width(ring, values, positions.numel()) != C_DIM or (compressed and layout.rotorquant):
+        raise ValueError(f"{LOG}: gathered attention keys come from FP16 rings and E2M1 pages")
     if keys.shape != (n, WINDOW + count, 512) or unused.shape != (n, WINDOW + count):
         raise ValueError(f"{LOG}: gather output shapes")
     if compressed:
         _check(cache, block_table, layout.page_bytes)
-        if layout.rotorquant != rotorquant:
-            raise ValueError(f"{LOG}: compressed pages and window require a common attention basis")
         ratio, _rows, c_offset, _i = layout.regions[layer]
-        latent_row = layout.compressed_row_bytes
     else:
         ratio, c_offset = 1, 0
-        latent_row = ROTOR_ROW if rotorquant else C_ROW
     if n:
-        _pk_gather_attention[(n, WINDOW if window_only else WINDOW + count)](
+        _pk_gather_attention[(n, WINDOW + count)](
             ring,
             values.contiguous(),
             qsl,
@@ -592,7 +567,6 @@ def gather_attention(
             valid_tokens,
             token_req,
             topk if compressed else positions,
-            rotor_centroids if use_table else None,
             keys,
             unused,
             first,
@@ -605,9 +579,7 @@ def gather_attention(
             RING_ROWS=RING,
             WINDOW_KEYS=WINDOW,
             TOPK=count,
-            WINDOW_ONLY=window_only,
-            ROTORQUANT=rotorquant,
-            LATENT_ROW=latent_row,
+            LATENT_ROW=C_ROW,
         )
 
 
@@ -721,15 +693,9 @@ def _candidate_rows(picked, q, w, positions, valid, token_req, cache, block_tabl
     candidate_topk(picked, compact.contiguous(), positions, valid, ratio, width, candidates, block)
 
 
-def gather_buffers(tokens, width, device):
-    return (torch.empty(tokens, width, 512, dtype=torch.float16, device=device),
-            torch.empty(tokens, width, dtype=torch.bool, device=device))
-
-
 def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-    layout=None, source=None, topk=None, tokens_per_pass=64, rotor_centroids=None, key_buffers=None,
-    reuse_compressed=False,
+    layout=None, source=None, topk=None, tokens_per_pass=64,
 ):
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
@@ -739,19 +705,15 @@ def attend(
     result = torch.empty_like(query)
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
-    if key_buffers is not None and (query.shape[0] > tokens_per_pass or not count or not layout.rotorquant):
-        raise ValueError(f"{LOG}: reusable gather buffers require one RotorQuant compressed pass")
-    if reuse_compressed and key_buffers is None:
-        raise ValueError(f"{LOG}: compressed reuse requires initialized gather buffers")
     for first in range(0, query.shape[0], tokens_per_pass):
         last = min(first + tokens_per_pass, query.shape[0])
         n, heads = last - first, query.shape[1]
-        keys, unused = gather_buffers(n, width, query.device) if key_buffers is None else key_buffers
+        keys = torch.empty(n, width, 512, dtype=torch.float16, device=query.device)
+        unused = torch.empty(n, width, dtype=torch.bool, device=query.device)
         gather_attention(
             keys, unused, first, last, positions, step.valid, step.token_req,
             step.qsl, req_slot, window_ring, window, cache=cache,
-            block_table=block_table, layout=layout, layer=source, topk=topk, rotor_centroids=rotor_centroids,
-            window_only=reuse_compressed,
+            block_table=block_table, layout=layout, layer=source, topk=topk,
         )
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
         _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)

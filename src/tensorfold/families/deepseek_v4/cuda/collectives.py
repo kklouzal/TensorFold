@@ -57,8 +57,6 @@ from __future__ import annotations
 
 import torch
 
-from .experiment import ON
-
 from .kernels.triton_utils import jit, tl, triton
 from .weights import WORLD
 
@@ -133,8 +131,7 @@ class Collectives:
     def path(self, n: int, dims: int) -> str:
         """The collective an FP16-rounded sum of ``n`` FP32 elements per rank ([n / dims, dims]) takes:
         hier128, hbulk, hier, gather, ll or nccl (module docstring)."""
-        if (self.reduce and "sums" in ON and n >= HIER128_MIN
-                and self.world.small_gather.hier128_units(n // dims, dims) > 0):
+        if self.reduce and n >= HIER128_MIN and self.world.small_gather.hier128_units(n // dims, dims) > 0:
             return "hier128"
         if (self.reduce and self.hier_bulk and HIER_BULK_MIN <= n <= HIER_BULK_MAX
                 and self.world.small_gather.hier_bulk_units(n // dims, dims) > 0):
@@ -151,8 +148,7 @@ class Collectives:
         """The collective an unrounded FP32 sum of [rows, dims] per rank takes: hier, ll or nccl (``path``'s element
         limits with the mailbox's FP32-output admission)."""
         n = rows * dims
-        if (self.reduce and "sums" in ON and n >= HIER128_F32_MIN
-                and self.world.small_gather.hier128_units(rows, dims, True) > 0):
+        if self.reduce and n >= HIER128_F32_MIN and self.world.small_gather.hier128_units(rows, dims, True) > 0:
             return "hier128"
         if self.reduce and n <= self.hier_max and self.world.small_gather.hier_lines(rows, dims, True) > 0:
             return "hier"
@@ -238,7 +234,7 @@ class Collectives:
     def sums_terms(self, rows: int, dims: int) -> bool:
         """Whether ``sum_terms_pair`` serves [rows, dims]. It does where hier alone is a little faster too: adding up the
         routes' rows is a launch of its own there (3 us)."""
-        return bool(self.reduce and "sums" in ON and self.world.small_gather.hier128_units(rows, dims) > 0)
+        return bool(self.reduce and self.world.small_gather.hier128_units(rows, dims) > 0)
 
     def sum_terms_pair(self, terms: torch.Tensor, weights: torch.Tensor, shared: torch.Tensor) -> torch.Tensor:
         """The cross-rank FP16 sum of the routed experts' rows (``Workspace.partials`` [rows * 6, dims], those with a

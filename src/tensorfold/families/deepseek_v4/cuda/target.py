@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING
 import torch
 
 from .collectives import Collectives
-from .experiment import ON
 from .weights import WORLD, ETP, Geometry, Weights
 
 if TYPE_CHECKING:
@@ -38,10 +37,10 @@ BLOCK = 64                     # KV page: tokens per page (the friend's producti
 # them stores for the same tokens (encoding, quantization, row order, layout, semantics); a deploy that keeps the
 # representation keeps it and restores its images. The source revision is deliberately not part of the identity.
 KV_FORMAT = 1
-# Fewest step tokens for the fused sparse attention (ds41_sparse_attention), from single-GPU timings at 180 W
-# (attn-1 eager, attn-2 inside CUDA graphs): compressed layers keep patch 87's gather + bmm for graph-replayed decode
-# buckets (<= 32 rows: 19-140 us vs the fused 43-147 us split / 108-168 us unsplit) and take the fused kernel above
-# (eager 8192-row chunks 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows.
+# FP16 rings: fewest step tokens for the fused sparse attention (ds41_sparse_attention), from single-GPU timings at
+# 180 W (attn-1 eager, attn-2 inside CUDA graphs): compressed layers keep patch 87's gather + bmm for graph-replayed
+# decode buckets (<= 32 rows: 19-140 us vs the fused 43-147 us) and take the fused kernel above (eager 8192-row chunks
+# 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows. RotorQuant rows always take it.
 FUSED_MIN_COMPRESSED = 33
 FUSED_MIN_WINDOW = 2
 # Ratio-2 compressor (kv + gate, BF16 [512, 5120] each) row bands of Target._fp32_linear: the row grid up to
@@ -205,14 +204,13 @@ class Target:
         self.hc_pre0 = torch.eye(1, self.g.hc, dtype=torch.float32, device=device)
         # The meeting counter (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
         self.meeting = torch.zeros(1, dtype=torch.int64, device=device)
-        self.native_hc = "hc" in ON and w.layers[0].engram_wkv is None
-        if "dense" in ON:
-            for layer in w.layers:
-                for group, least in ((layer.qa_kv, SPREAD_QA_KV_MIN), (layer.wo_a, SPREAD_WO_A_MIN)):
-                    if hasattr(group, "use_spread"):
-                        group.use_spread(least)
+        self.native_hc = w.layers[0].engram_wkv is None
+        for layer in w.layers:
+            for group, least in ((layer.qa_kv, SPREAD_QA_KV_MIN), (layer.wo_a, SPREAD_WO_A_MIN)):
+                if hasattr(group, "use_spread"):
+                    group.use_spread(least)
         self.query_rows = {}                  # layer index -> its one-launch query and window rows (decode rows)
-        if "query" in ON and layout.rotorquant:
+        if layout.rotorquant:
             from tensorfold.cuda.sm70.ds41_query import QueryRows
             self.query_rows = {ly.index: QueryRows(ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps) for ly in w.layers}
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
@@ -238,7 +236,7 @@ class Target:
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
                            else ds41_decode_moe.Workspace(device, intermediate=g.moe_inter // w.expert_tensor_parallel_size))
         self.route_rows = self.decode_moe       # ``partials``: the routed experts' rows for the cross-rank sum
-        if "experts" in ON and w.compact_expert_down:
+        if w.compact_expert_down:
             from tensorfold.cuda.sm70 import ds41_experts
 
             self.route_rows = ds41_experts.Workspace(self.decode_moe)
@@ -331,7 +329,7 @@ class Target:
         rows and their row-wise projections are gathered (``_prompt_rows``)."""
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
-        from .kernels.rope_qdq import decode_window_rope, rope_qdq
+        from .kernels.rope_qdq import rope_qdq
         positions = step.positions
         # Decode rows of RotorQuant pages: the norms, wq_b, the query's RoPE + basis and the packed window row as one launch.
         fused = (self.query_rows.get(ly.index) if shard is None and x.shape[0] <= 64
@@ -370,28 +368,24 @@ class Target:
         # RING-1 positions never alias the ring row being written here.
         ordinary_decode = step.single_token_slots and step.spec is None
         decode_ring = (ring, step.req_slot, step.valid) if rotor is None and ordinary_decode else None
-        h64_ring = kept = None
+        stored, kept = decode_ring is not None, None      # ``stored``: the window rows went into their rings already
         if step.spec is not None:       # this layer's window rows, which layers() stores after the last layer
             if "verify_windows" not in shared:
                 shared["verify_windows"] = step.spec.windows(tokens)
             kept = shared["verify_windows"][ly.index]
         if fused is not None:
             valid = shared["rotor_valid"]
-            query, window = fused(q_low, kv_low, positions, table, valid, status=rotor.status, layer=ly.index, window=kept)
+            # An ordinary graph's frame reads the current value from ``window`` too, so its rings take it here.
+            stored = ordinary_decode and step.pack_window_ring
+            query, window = fused(q_low, kv_low, positions, table, valid, status=rotor.status, layer=ly.index, window=kept,
+                                  ring=(ring, step.req_slot) if stored else None)
         elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
                 query = rotor.rope_rotate(query, positions, table, valid, ly.index, rope_cs)
-                if ordinary_decode and step.pack_window_ring:
-                    h64_ring = (ring, positions, step.req_slot)
-            # Up to 64 rows (any frame), RMS + RoPE is one launch with _short_rms's bits.
-            if fused_rotor and 1 <= tokens <= 64:
-                physical_window = decode_window_rope(kv_low, positions, table, ly.kv_norm, self.g.eps)
-            else:
-                if normalized_window is None:
-                    normalized_window = self._norm(kv_low, ly.kv_norm)
-                physical_window = qr_ops.apply_rope(normalized_window, positions, table)
-            window = rotor.pack(physical_window, valid, ly.index, decode_ring=h64_ring, out=kept)
+            if normalized_window is None:
+                normalized_window = self._norm(kv_low, ly.kv_norm)
+            window = rotor.pack(qr_ops.apply_rope(normalized_window, positions, table), valid, ly.index, out=kept)
         elif decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring,
                               decode_norm=(ly.kv_norm, self.g.eps))
@@ -401,12 +395,7 @@ class Target:
             window = rope_qdq(normalized_window, positions, table,
                               group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring)
         from tensorfold.cuda.sm70 import ds41_sparse_attention as sparse
-        turned = "attn" in ON and fused_rotor and tokens <= sparse.SPLIT_MAX    # the split kernels, output chain inside
-        decode_keys = (not turned and ordinary_decode and rotor is not None and cold is None
-                       and ly.ratio != 0 and tokens < FUSED_MIN_COMPRESSED)
-        if decode_keys and (ly.owns_kv or ly.has_indexer):
-            # A source write or index selection ends the current compressed key lifetime.
-            shared.pop("decode_key_selection", None)
+        turned = fused_rotor and tokens <= sparse.SPLIT_MAX    # the split kernels, output chain inside
         extra = {}
         if ly.ratio:
             if ly.owns_kv:
@@ -446,21 +435,9 @@ class Target:
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
         if cold is None:
-            if decode_keys:
-                topk = shared["topk"]
-                buffers = shared.get("decode_key_buffers")
-                if buffers is None:
-                    # One full-stride workspace inside the captured forward.
-                    buffers = shared["decode_key_buffers"] = pk.gather_buffers(
-                        tokens, pk.WINDOW + topk.shape[1], query.device)
-                selection = shared.get("decode_key_selection")
-                reuse = selection is not None and selection[0] == ly.source and selection[1] is topk
-                extra.update(key_buffers=buffers, reuse_compressed=reuse)
             if turned:
                 extra["turn"] = table, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
-            if decode_keys and not reuse:
-                shared["decode_key_selection"] = (ly.source, topk)
         else:
             # This cold path uses an FP8 window and E2M1 compact attention operands.
             window_operand = rope_qdq(normalized_window, positions, table, group=qr_ops.ATTENTION_FP8_GROUP)
@@ -470,7 +447,7 @@ class Target:
         if kept is not None:
             if rotor is None:
                 kept.copy_(window)
-        elif decode_ring is None and h64_ring is None:
+        elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
         if turned:
@@ -602,10 +579,10 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, key_buffers=None, reuse_compressed=False, turn=None):
+                topk=None, turn=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
-        gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities.
+        gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities.
         ``turn``: the output rotated and quantized inside the fused kernel's split launch (its ``attend``)."""
         if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
@@ -620,11 +597,8 @@ class Target:
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
                                 decode_window=decode_window, split=None if turn is None else 64, turn=turn)
         from .kernels import mu_packed as pk
-        centroids = (self.rotor_cache.centroids
-                     if cache is not None and ring.dtype == torch.uint8 and not reuse_compressed else None)
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
-                         block_table=block_table, layout=layout, source=layer, topk=topk, rotor_centroids=centroids,
-                         key_buffers=key_buffers, reuse_compressed=reuse_compressed)
+                         block_table=block_table, layout=layout, source=layer, topk=topk)
 
     # ---- MoE
     def _route(self, ly, x, step):
@@ -666,7 +640,7 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        routed = (self._route(ly, x, step) if "route" in ON and image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64
+        routed = (self._route(ly, x, step) if image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64
                   and ly.gate_shift is not None else None)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)

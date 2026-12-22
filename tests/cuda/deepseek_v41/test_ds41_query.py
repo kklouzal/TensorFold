@@ -45,16 +45,16 @@ def status():
 
 
 def separate(group, q_norm, kv_norm, low, kv, positions, rope, valid, latch=None):
-    """The five launches: RMS, wq_b, RoPE + basis, RMS + RoPE, packing."""
+    """The separate launches: RMS, wq_b, RoPE + basis, RMS, RoPE, packing."""
     from tensorfold.cuda.sm70 import rotorquant_q4_native as native
     from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import decode_window_rope
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
     from tensorfold.families.deepseek_v4.cuda.kernels.rotor_rope import rope_rotate
 
     latch, rows = status() if latch is None else latch, low.shape[0]
     query, = group(rms_norm(low, q_norm, EPS))
     query = rope_rotate(query.view(rows, 8, 512), positions, rope, valid, status=latch, layer=3)
-    window = decode_window_rope(kv, positions, rope, kv_norm, EPS)
+    window = apply_rope(rms_norm(kv, kv_norm, EPS), positions, rope)
     return query, native.pack_h64(window, valid, torch.empty(rows, 272, dtype=torch.uint8, device="cuda"), status=latch,
                                   layer=3)
 
@@ -181,6 +181,33 @@ def test_graph_replays_with_new_rows_into_a_given_window():
         got = query.clone(), kept.clone()
         want = call(*(v for v in fresh[:3]), rope, fresh[3], status=latch, layer=0)
         assert torch.equal(got[0], want[0]) and torch.equal(got[1], want[1])
+
+
+def test_live_rows_reach_their_ring_across_its_wrap_and_never_the_scratch_slot():
+    group, q_norm, kv_norm = layer(dense.Q5K, 6)
+    rope, call, latch, scratch = table(), ds41_query.QueryRows(group, q_norm, kv_norm, EPS), status(), 5
+    low, kv, positions, valid = inputs(8, 2)
+    ring = torch.randint(0, 256, (scratch + 1, 128, 272), dtype=torch.uint8, device="cuda")
+    slots = torch.full((16,), scratch, dtype=torch.int32, device="cuda")     # a graph's slots are longer than its rows
+    kept = ring.clone()
+    window = call(low, kv, positions, rope, valid, status=latch, layer=0, ring=(ring, slots))[1]
+    assert torch.equal(ring, kept)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        window = call(low, kv, positions, rope, valid, status=latch, layer=0, ring=(ring, slots))[1]
+    for seed, (own, places) in enumerate((([0, 1, 2, 3, 4, 5, 5, 5], [127, 128, 16_383, 16_384, 0, 0, 0, 0]),
+                                          ([5, 0, 1, 5, 2, 3, 4, 3], [0, 128, 129, 0, 65_535, 70_000, 1, 70_001]))):
+        for t, v in zip((low, kv), inputs(8, 40 + seed)):
+            t.copy_(v)
+        slots[:8].copy_(torch.tensor(own, dtype=torch.int32))
+        positions.copy_(torch.tensor(places))
+        valid.copy_(torch.arange(8) != 4)
+        graph.replay()
+        for row, (slot, place) in enumerate(zip(own, places)):
+            if slot != scratch and row != 4:
+                kept[slot, place % 128] = window[row]
+        assert torch.equal(ring, kept)
+    assert latch.tolist() == [0, -2]
 
 
 def bench(path):

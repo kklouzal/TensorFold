@@ -190,7 +190,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.__dict__.update(vars(_target(slots, layers, True)))
     target.rotor_cache = target.rotor
     target.slots = slots + 1
-    target.query_rows, target.native_hc = {}, False
+    target.query_rows = {}
     target.g = SimpleNamespace(hc=4, eps=1e-6)
     target.hc_pre0 = torch.eye(1, 4, device=DEVICE)
     target.w = SimpleNamespace(layers=tuple(range(layers)))
@@ -218,7 +218,6 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     values = torch.randn(len(step.ids), 512, generator=generator).to(DEVICE)
     rope = torch.zeros(135, 64, device=DEVICE, dtype=torch.float32)
     rope[:, :32] = 1  # Identity RoPE keeps the independent short-forward window operands.
-    # Frames of up to 64 rows normalize the window in the RoPE launch (decode_window_rope, _short_rms's bits).
     window_norm = torch.ones(512, device=DEVICE)
     column = torch.arange(512, device=DEVICE) / 512 - 0.5
     amplitude = 0.25 + step.positions.float()[:, None] / 64

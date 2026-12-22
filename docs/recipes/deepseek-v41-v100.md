@@ -405,7 +405,7 @@ nonfinite or out-of-range value latches the cache status and traps. Collectives 
 A Triton version of the H64 window encoder was slower than the native one (6.7-7.5 vs 5.4-6.7 us per layer) and
 was not kept.
 
-Single V100, us per layer in a CUDA graph of 40 layers (`tests/cuda/deepseek_v41/ds41_rotor_fusion_bench.py`):
+Single V100, us per layer in a CUDA graph of 40 layers (measured with that change; since superseded by `ds41_query` and the split attention):
 
 | Rows | Drafted layer (query, window, ring, output) | Ordinary layer (query, window, output) |
 | ---: | ---: | ---: |

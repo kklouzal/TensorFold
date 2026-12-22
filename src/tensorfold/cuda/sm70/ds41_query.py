@@ -53,15 +53,17 @@ class QueryRows:
         self.planes, self.scratch = planes, wq_b.scratch
         self.scratch.reserve(extension().work_floats(MAX_ROWS // 8), 0)
 
-    def __call__(self, low, kv, positions, table, valid, *, status, layer, window=None):
+    def __call__(self, low, kv, positions, table, valid, *, status, layer, window=None, ring=None):
         """``low`` FP16 [T, 1280], ``kv`` FP16 [T, 512] (unnormalized), ``positions`` INT64 [T], ``valid`` BOOL [T] (other
         rows' outputs are those of zeros) -> (query FP16 [T, 8, 512], packed window rows UINT8 [T, 272], in ``window``
-        when given). ``status``, ``layer``: the codec's error latch (``RotorCache.status``)."""
+        when given). ``status``, ``layer``: the codec's error latch (``RotorCache.status``). ``ring``: (rings UINT8 [slots + 1,
+        128, 272], INT32 slots [>= T]): the valid tokens' window rows are stored there too, by slot and position; the
+        tokens' (slot, position mod 128) are distinct and the last slot is the scratch one, not written."""
         native, tokens = extension(), low.shape[0]
         query = torch.empty((tokens, 8, 512), dtype=torch.float16, device=low.device)
         if window is None:
             window = torch.empty((tokens, native.ROW_BYTES), dtype=torch.uint8, device=low.device)
         p, s = self.planes, self.scratch
         native.run(low, kv, p.codes, p.high, p.scale, p.fmt, self.low_weight, self.low_scale, self.kv_weight, self.eps,
-                   positions, valid, table, query, window, s.ws, s.meeting, status, layer)
+                   positions, valid, table, query, window, *(ring or (None, None)), s.ws, s.meeting, status, layer)
         return query, window

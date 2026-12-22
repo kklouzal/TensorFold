@@ -73,10 +73,9 @@ __global__ void encode_kernel(const Input* source, uint8_t* codes, float* scales
     else tf_rq4::store_encoded(encoded, col, shared, codes, scales, destination, 128, true);
 }
 
-template<class Input, bool WriteRing>
+template<class Input>
 __global__ void pack_h64_kernel(const Input* source, const bool* valid, uint8_t* out, int* status,
-                                int64_t source_row, int64_t source_col, int64_t valid_stride, int layer,
-                                uint8_t* ring, const int64_t* positions, const int* slots, int scratch) {
+                                int64_t source_row, int64_t source_col, int64_t valid_stride, int layer) {
     constexpr int dim = 512, group = 128, groups = dim / group;
     constexpr int code_bytes = dim / 2, row_bytes = code_bytes + groups * sizeof(uint32_t);
     __shared__ float shared[group];
@@ -94,22 +93,7 @@ __global__ void pack_h64_kernel(const Input* source, const bool* valid, uint8_t*
     uint8_t* destination = out + row * row_bytes;
     auto* group_scale = reinterpret_cast<float*>(destination + code_bytes + cluster * sizeof(uint32_t));
     uint8_t* group_codes = destination + cluster * (group / 2);
-    uint8_t* mirror_codes = nullptr;
-    uint32_t* mirror_scales = nullptr;
-    if constexpr (WriteRing) {
-        constexpr int ring_rows = 128;
-        if (live) {
-            const int slot = slots[row];
-            const int64_t position = positions[row];
-            if (slot >= 0 && slot < scratch && position >= 0) {
-                uint8_t* row_out = ring + (int64_t(slot) * ring_rows + position % ring_rows) * row_bytes;
-                mirror_codes = row_out + cluster * (group / 2);
-                mirror_scales = reinterpret_cast<uint32_t*>(row_out + code_bytes + cluster * sizeof(uint32_t));
-            }
-        }
-    }
-    tf_rq4::store_encoded_halves<WriteRing>(encoded, col, shared, group_codes, group_scale, 0, group, true,
-                                           mirror_codes, mirror_scales);
+    tf_rq4::store_encoded_halves(encoded, col, shared, group_codes, group_scale, 0, group, true);
 }
 
 template<class Output, int CODEC, bool INVERSE, bool TRAP_ON_ERROR>
@@ -287,17 +271,10 @@ cudaError_t tf_rq4_launch::encode(bool half_input, int codec, bool trap_on_error
 
 cudaError_t tf_rq4_launch::pack_h64(bool half_input, const void* x, const bool* valid, uint8_t* out, int* status,
                                     int64_t source_row, int64_t source_col, int64_t valid_stride, int layer,
-                                    uint8_t* ring, const int64_t* positions, const int* slots, int scratch,
                                     int blocks, cudaStream_t stream) {
-    const auto launch = [&](auto input) {
-        using Value = std::remove_const_t<std::remove_pointer_t<decltype(input)>>;
-        if (ring) {
-            pack_h64_kernel<Value, true><<<blocks, 128, 0, stream>>>(input, valid, out, status, source_row,
-                source_col, valid_stride, layer, ring, positions, slots, scratch);
-        } else {
-            pack_h64_kernel<Value, false><<<blocks, 128, 0, stream>>>(input, valid, out, status, source_row,
-                source_col, valid_stride, layer, nullptr, nullptr, nullptr, 0);
-        }
+    const auto launch = [&](const auto* input) {
+        pack_h64_kernel<<<blocks, 128, 0, stream>>>(input, valid, out, status, source_row, source_col, valid_stride,
+                                                    layer);
     };
     if (half_input) launch(static_cast<const __half*>(x));
     else launch(static_cast<const float*>(x));

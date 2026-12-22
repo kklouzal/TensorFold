@@ -28,8 +28,8 @@ const __half* rows(const Tensor& t, const torch::Device& device, int64_t tokens,
 
 void run(const Tensor& low, const Tensor& kv, const Tensor& codes, const Tensor& high, const Tensor& scale, int64_t fmt,
          const Tensor& low_weight, double low_scale, const Tensor& kv_weight, double eps, const Tensor& positions,
-         const Tensor& valid, const Tensor& table, Tensor query, Tensor window, Tensor work, Tensor meeting, Tensor status,
-         int64_t layer) {
+         const Tensor& valid, const Tensor& table, Tensor query, Tensor window, std::optional<Tensor> ring,
+         const std::optional<Tensor>& slots, Tensor work, Tensor meeting, Tensor status, int64_t layer) {
   TORCH_CHECK(low.is_cuda() && low.dim() == 2, "query rows: CUDA operands");
   const auto device = low.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -54,6 +54,15 @@ void run(const Tensor& low, const Tensor& kv, const Tensor& codes, const Tensor&
   a.query = data<__half>(query, device, at::kHalf, {tokens, kHeads, kDim}, "query");
   a.window = data<uint8_t>(window, device, at::kByte, {tokens, kRowBytes}, "window");
   TORCH_CHECK(reinterpret_cast<uintptr_t>(a.window) % 4 == 0, "query rows: window alignment");
+  TORCH_CHECK(ring.has_value() == slots.has_value(), "query rows: ring and slots come together");
+  if (ring) {
+    TORCH_CHECK(ring->dim() == 3 && ring->size(0) >= 2 && slots->dim() == 1 && slots->size(0) >= tokens,
+                "query rows: a ring [slots + 1, ", kRing, ", ", kRowBytes, "] needs a slot per token");
+    a.ring = data<uint8_t>(*ring, device, at::kByte, {ring->size(0), kRing, kRowBytes}, "ring");
+    a.slot = data<const int>(*slots, device, at::kInt, {slots->size(0)}, "slots");
+    a.slots = static_cast<int>(ring->size(0) - 1);
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(a.ring) % 4 == 0, "query rows: ring alignment");
+  }
   TORCH_CHECK(work.device() == device && work.scalar_type() == at::kFloat && work.is_contiguous() &&
                   work.numel() >= work_floats(mt), "query rows: workspace too small");
   a.work = work.data_ptr<float>();

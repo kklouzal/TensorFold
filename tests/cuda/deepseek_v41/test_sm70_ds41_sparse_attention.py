@@ -462,17 +462,6 @@ def exact_attention(query, sink, keys, unused):
     return torch.einsum("thk,tkd->thd", e / (e.sum(2, keepdim=True) + (z - m).exp()), keys)
 
 
-def gathered(args, kw, centroids=None):
-    """The gather + bmm path on RotorQuant rows (``mu_packed.attend`` with the decode centroids)."""
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-    return pk.attend(*args, **kw, rotor_centroids=(rotor_centroids() if centroids is None else centroids) if kw else None)
-
-
-def rotor_centroids():
-    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
-    return torch.tensor(CENTROIDS_4, dtype=torch.float32, device="cuda")
-
-
 SPLIT_CASES = [
     ("one drafted stream, ratio 2", [(5000, 6)], 2, True),
     ("verify rows of three streams, ratio 1", [(4000, 6), (130, 5), (77, 5)], 20, True),
@@ -483,26 +472,24 @@ SPLIT_CASES = [
 
 
 @pytest.mark.parametrize("name,requests,source,compressed", SPLIT_CASES, ids=[c[0] for c in SPLIT_CASES])
-def test_split_attention_is_as_accurate_as_the_other_paths(name, requests, source, compressed):
+def test_split_attention_is_as_accurate_as_one_block_a_token(name, requests, source, compressed):
     """Relative error of every (token, head) output against FP64 over 8 inputs and three sharpnesses: the split kernels
-    round a product once, the other two twice. One output's error is mostly the rounding of its few largest
+    round a product once, the one-block kernel twice. One output's error is mostly the rounding of its few largest
     probabilities, so the paths are compared over all of them: RMS and 99th percentile. Where one key takes all the
-    weight the other paths return its FP16 value as stored, while the split's scaled sum is rounded once, so its median
-    is held to half an FP16 step instead."""
+    weight the one-block kernel returns its FP16 value as stored, while the split's scaled sum is rounded once, so its
+    median is held to half an FP16 step instead."""
     for qscale in (0.5, 4.0, 16.0):
-        errors = {"split": [], "one CTA": [], "gather": []}
+        errors = {"split": [], "one CTA": []}
         for seed in range(8):
             args, kw, keys, unused = rotor_build(requests, source=source if compressed else 2, compressed=compressed,
                                                  qscale=qscale, seed=100 + seed)
             exact = exact_attention(args[0], args[6], keys, unused)[args[2].valid]
-            for path, got in (("split", fused(args, kw, split=64)), ("one CTA", fused(args, kw, split=0)),
-                              ("gather", gathered(args, kw))):
+            for path, got in (("split", fused(args, kw, split=64)), ("one CTA", fused(args, kw, split=0))):
                 errors[path].append(((got[args[2].valid].double() - exact).norm(dim=2) / exact.norm(dim=2)).flatten())
         stats = {k: tuple(float(x) for x in (e.square().mean().sqrt(), e.quantile(0.5), e.quantile(0.99), e.max()))
                  for k, e in ((k, torch.cat(v)) for k, v in errors.items())}
         print(name, qscale, {k: " ".join(f"{x:.3e}" for x in v) for k, v in stats.items()})
-        for other in ("one CTA", "gather"):
-            assert stats["split"][0] <= stats[other][0] and stats["split"][2] <= stats[other][2], (qscale, stats)
+        assert all(stats["split"][k] <= stats["one CTA"][k] for k in (0, 2)), (qscale, stats)
         assert stats["split"][1] <= 2.0 ** -11, (qscale, stats)
 
 
@@ -690,20 +677,19 @@ def _graph_time(fn, reps=200):
 
 def bench_decode_graphs(out_path):
     """Decode-size steps (one-token requests, RotorQuant) of a compressed and a window-only layer inside CUDA graphs:
-    us per call of the gather + bmm path, one CTA per token, the split kernels at 32 and 64 coordinates and with the
+    us per call of one CTA per token, the split kernels at 32 and 64 coordinates and with the
     output chain inside (turned), and that chain's own launch (chain)."""
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
     from tensorfold.families.deepseek_v4.cuda.kernels.rotor_rope import rotate_rope_qdq
 
-    rows, centroids = [], rotor_centroids()
+    rows = []
     table, status = rope_table(16384, device="cuda"), torch.tensor([0, -2], dtype=torch.int32, device="cuda")
     for compressed in (True, False):
         for m in (1, 2, 4, 6, 8, 12, 16, 24, 32, 40, 48, 52, 64):
             args, kw, _, _ = rotor_build([(4000 + 131 * r, 1) for r in range(m)], compressed=compressed)
             out = torch.empty_like(args[0])
-            calls = {"gather": lambda: gathered(args, kw, centroids), **{
-                name: lambda n=n: fused(args, kw, out=out, split=n) for name, n in
-                (("one_cta", 0), ("split32", 32), ("split64", 64))}}
+            calls = {name: lambda n=n: fused(args, kw, out=out, split=n) for name, n in
+                (("one_cta", 0), ("split32", 32), ("split64", 64))}
             calls["turned"] = lambda: fused(args, kw, out=out, split=64, turn=(table, status, 5))
             calls["chain"] = lambda: rotate_rope_qdq(out, args[1], table, args[2].valid, status=status, layer=5)
             row = {"m": m, "compressed": compressed}

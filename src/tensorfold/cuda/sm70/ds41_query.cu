@@ -162,9 +162,14 @@ __device__ __forceinline__ void window_block(const Args& a, int token, int g, fl
   codes[first_of<16>(lane)] = lo;
   codes[first_of<16>(lane) + 16] = hi;
   __syncwarp();
-  uint8_t* const row = a.window + static_cast<int64_t>(token) * kRowBytes;
-  row[column / 2] = static_cast<uint8_t>(codes[2 * lane] | codes[2 * lane + 1] << 4);
-  if (lane == 0) reinterpret_cast<uint16_t*>(row + kWindow / 2)[g] = __half_as_ushort(half);
+  const uint8_t code = static_cast<uint8_t>(codes[2 * lane] | codes[2 * lane + 1] << 4);
+  const auto put = [&](uint8_t* row) {
+    row[column / 2] = code;
+    if (lane == 0) reinterpret_cast<uint16_t*>(row + kWindow / 2)[g] = __half_as_ushort(half);
+  };
+  put(a.window + static_cast<int64_t>(token) * kRowBytes);
+  if (a.ring && a.valid[token] && a.positions[token] >= 0 && a.slot[token] >= 0 && a.slot[token] < a.slots)
+    put(a.ring + (static_cast<int64_t>(a.slot[token]) * kRing + a.positions[token] % kRing) * kRowBytes);
 }
 
 template <int FMT, int MT>

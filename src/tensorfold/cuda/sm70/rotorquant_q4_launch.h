@@ -12,8 +12,8 @@ cudaError_t encode(bool half_input, int codec, bool trap_on_error, const void* x
                    int dim, int64_t source_stride, int64_t capacity, int error, int layer, cudaStream_t stream);
 // ring != nullptr also mirrors each live row into ring slot `slots[row]` (scratch = ring slots).
 cudaError_t pack_h64(bool half_input, const void* x, const bool* valid, uint8_t* out, int* status,
-                     int64_t source_row, int64_t source_col, int64_t valid_stride, int layer, uint8_t* ring,
-                     const int64_t* positions, const int* slots, int scratch, int blocks, cudaStream_t stream);
+                     int64_t source_row, int64_t source_col, int64_t valid_stride, int layer, int blocks,
+                     cudaStream_t stream);
 cudaError_t rotate(bool half_input, bool half_output, int codec, bool trap_on_error, const void* x, void* out,
                    int* status, const int* valid, int rows, int heads, int dim, int64_t source_stride, bool inverse,
                    int error, int layer, cudaStream_t stream);

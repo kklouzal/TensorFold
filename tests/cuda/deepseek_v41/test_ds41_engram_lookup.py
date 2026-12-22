@@ -2,8 +2,8 @@
 dequantize_block_iq4_nl, zeros for ids outside the table, tables that start inside a mapping, graph replay.
 
 Script mode, ``python test_ds41_engram_lookup.py OUT.json [CONFIG]``: times it on a model's own table (CONFIG: the model's
-config.json), registered as serving registers it, with every visible GPU reading at the same time, against the former
-Triton lookup."""
+config.json), registered as serving registers it, with one and with every visible GPU reading at the same
+time."""
 
 import json
 import sys
@@ -104,45 +104,32 @@ def main(out, config="/home/kklouzal/models/ds41-1214-tf/config.json"):
     devices = [torch.device("cuda", i) for i in range(torch.cuda.device_count())]
     ds41_engram.prepare()
 
-    def native(hashes, to):
-        ds41_engram.lookup(hashes[:, 1], host.address + rows[0] * ROW_BYTES, rows[1], to)
-
-    def triton(hashes, to):
-        engram._gather_iq4nl[(hashes.shape[0] * HEADS,)](hashes, host.pointer, to, 1, rows[0], rows[1], HEADS=HEADS)
-
     result, generator = {}, torch.Generator().manual_seed(1)
     for tokens in (1, 6, 16, 32, 48, 256, 2048, 8192):
         calls, repeats = (16, 7) if tokens <= 256 else (2, 5)
         for readers in ([devices[:1], devices] if len(devices) > 1 else [devices]):
-            times = {"native": [], "triton": []}
+            times = []
             outs = [torch.empty(tokens, HEADS * 256, dtype=torch.float16, device=d) for d in readers]
             for repeat in range(repeats + 1):       # the first warms the kernels
-                for name, call in (("native", native), ("triton", triton))[::1 if repeat % 2 else -1]:
-                    # new random rows every call, the same on every GPU, as the ranks read them
-                    ids = torch.stack([torch.randint(0, r, (calls, tokens, HEADS), generator=generator) for r in rows], 2)
-                    placed, marks = [ids.to(d) for d in readers], []
-                    for d, on_device, to in zip(readers, placed, outs):
-                        with torch.cuda.device(d):
-                            torch.cuda.synchronize()
-                            torch.cuda._sleep(20_000_000)   # every GPU's calls are queued before the first starts
-                            a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-                            a.record()
-                            for c in range(calls):
-                                call(on_device[c], to)
-                            b.record()
-                            marks.append((a, b))
-                    for d in readers:
-                        torch.cuda.synchronize(d)
-                    if repeat:
-                        times[name].append(max(a.elapsed_time(b) for a, b in marks) * 1e3 / calls)
-            with torch.cuda.device(readers[-1]):
-                other = torch.empty_like(outs[-1])
-                native(placed[-1][-1], outs[-1])
-                triton(placed[-1][-1], other)
-                assert same(outs[-1], other), "the two lookups differ"
-            medians = {k: sorted(v)[len(v) // 2] for k, v in times.items()}
-            result[f"{tokens} tokens, {len(readers)} GPUs"] = medians
-            print(f"{tokens:5d} tokens, {len(readers)} GPUs: " + ", ".join(f"{k} {v:8.1f} us" for k, v in medians.items()), flush=True)
+                # new random rows every call, the same on every GPU, as the ranks read them
+                ids = torch.stack([torch.randint(0, r, (calls, tokens, HEADS), generator=generator) for r in rows], 2)
+                placed, marks = [ids.to(d) for d in readers], []
+                for d, on_device, to in zip(readers, placed, outs):
+                    with torch.cuda.device(d):
+                        torch.cuda.synchronize()
+                        torch.cuda._sleep(20_000_000)   # every GPU's calls are queued before the first starts
+                        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                        a.record()
+                        for c in range(calls):
+                            host.lookup(on_device[c], 1, to)
+                        b.record()
+                        marks.append((a, b))
+                for d in readers:
+                    torch.cuda.synchronize(d)
+                if repeat:
+                    times.append(max(a.elapsed_time(b) for a, b in marks) * 1e3 / calls)
+            median = result[f"{tokens} tokens, {len(readers)} GPUs"] = sorted(times)[len(times) // 2]
+            print(f"{tokens:5d} tokens, {len(readers)} GPUs: {median:8.1f} us", flush=True)
     Path(out).write_text(json.dumps(result, indent=1))
     host.close()
 
