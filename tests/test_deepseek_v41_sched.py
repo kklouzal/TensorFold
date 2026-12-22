@@ -762,15 +762,18 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
     the chunk's progress scaled by their inflated predictions, ran every other unit in one group: 1.0-1.4 s decode
     gaps at C24 4K (fin-h2, i5-h2). The sample is timed on a second identical chunk."""
-    from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores,
-                                      ds41_sparse_attention, onecat_ds41)
+    from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+                                      ds41_pool_scores, ds41_sparse_attention, onecat_ds41)
     from tensorfold.families.deepseek_v4.cuda import engine as E
-    for module in (ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores, ds41_sparse_attention, onecat_ds41):
+    from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops
+    for module in (ds41_gate, ds41_index_scan, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores,
+                   ds41_sparse_attention, onecat_ds41):
         monkeypatch.setattr(module, "prepare", lambda: None)
+    monkeypatch.setattr(attention_ops, "warm_rank_in_blocks", lambda device: None)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     e = object.__new__(E.DS41Engine)
     e.rank, e.tower, e.geometry, e.layer_marks = 0, None, SimpleNamespace(bos=0), None
-    e.target = SimpleNamespace()
+    e.target = SimpleNamespace(device="cuda")
     from tensorfold.families.deepseek_v4.cuda.startup import Timeline
     e.timeline = Timeline(0)                # the startup phase clock _warm reports into (ds41-start)
     prompts = []

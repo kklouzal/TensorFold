@@ -923,12 +923,14 @@ class DS41Engine:
         unit 1 alone and then, its measured progress scaled by those inflated predictions, every other unit in one
         group (``Decoder._stop``): a whole 4096-row chunk between two decode rounds."""
         import torch
-        from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores,
-                                          ds41_sparse_attention, onecat_ds41)
+        from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+                                          ds41_pool_scores, ds41_sparse_attention, onecat_ds41)
+        from .kernels.attention_ops import warm_rank_in_blocks
         from .target import DECODE_MAX
         clock = self.timeline
         with clock.phase("warm-ext"):
             ds41_gate.prepare()
+            ds41_index_scan.prepare()
             ds41_index_scores.prepare()
             ds41_lattice_moe.prepare()
             ds41_pool_scores.prepare()
@@ -937,6 +939,7 @@ class DS41Engine:
         warm_started = time.perf_counter()
         rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
         with torch.inference_mode():
+            warm_rank_in_blocks(self.target.device)
             self._attach(0, rows + 1)
             self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
             self._attach(0, rows + 1)
