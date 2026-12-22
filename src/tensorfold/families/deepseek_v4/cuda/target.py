@@ -807,10 +807,10 @@ class Target:
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
         embedded, mix = hidden, None
         hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32, device=hidden.device)
-        first = self.w.layers[0]
-        if "hc" in ON and hidden.shape[0] <= 64 and first.engram_wkv is None:
+        if "hc" in ON and hidden.shape[0] <= 64 and self.w.layers[0].engram_wkv is None:
             from tensorfold.cuda.sm70 import ds41_hc
 
+            first = self.w.layers[0]
             mix = ds41_hc.transition(hidden, embedded, None, None, None, first.attn_norm, self.meeting,
                                      first.hc["attn_fn"], first.hc["attn_scale"], first.hc["attn_base"])
             pre = None
