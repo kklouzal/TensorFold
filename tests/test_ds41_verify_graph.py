@@ -1238,8 +1238,8 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     first, second, prompt = stream(0, 10), stream(1, 30), stream(2, 50, cancel=Event())
     prompt.pos = 0
     decoder.streams, decoder.filling = {0: first}, []
-    owner = SimpleNamespace(head=_RING_HEAD, bucket=1, depth=5, depth_for=lambda n: 5, tokens_for=lambda n: 6 * n, next_sequence=0,
-                            pending=None)
+    owner = SimpleNamespace(head=_RING_HEAD, bucket=1, depth=5, depth_for=lambda n: 5,
+                            tokens_for=lambda n: 6 * n, next_sequence=0, pending=None)
     last = []
 
     def packet(tokens):
@@ -2507,7 +2507,8 @@ def test_shared_rows_go_to_the_drafts_likeliest_to_be_kept_and_lay_out_the_frame
                 slots[rng.randrange(bucket)] = shape.scratch
             live = [slot != shape.scratch for slot in slots]
             staged = torch.zeros_like(shape._staged)
-            staged[:3] = torch.tensor([[rng.randrange(101) for _ in slots], [rng.randrange(9000) for _ in slots], slots])
+            staged[:3] = torch.tensor([[rng.randrange(101) for _ in slots], [rng.randrange(9000) for _ in slots],
+                                       slots])
             shape._staged.copy_(staged)
             drafts = torch.tensor([[rng.randrange(101) for _ in range(depth)] for _ in range(bucket)], device=device)
             scores = torch.tensor(confidence, dtype=torch.float32, device=device)
@@ -2602,6 +2603,83 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     assert [lane.out for lane in lanes] == [[5, 10, 11, 12], [5, 20], [5, 30, 31]]
     assert owner.decided == ((0, 3), (1, 1), (2, 2)) and seen == [[5, 30], [30, 31]]
     assert decoder.accepted_by_active[3] == [1, 1, 1, 0] and [lane.drafted for lane in lanes] == [2, 0, 1]
+
+
+@pytest.mark.parametrize("table", [(3, 6, 11), (2, 3, 4), (6, 12, 18)])
+def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
+    """Three lanes decoded to their ends by the decoder, control frames, verify owner and shapes, over a target whose
+    next token depends on its row's lane, position and input: right and wrong drafts, any confidences, end tokens, a
+    vector that narrows as lanes end, and run-ahead successors decided on the device."""
+    import random
+
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, FixedDraftDecoder
+
+    device, rng = torch.device("cpu"), random.Random(sum(table))
+    parts, head, spec, events = owners(device)
+    target, lengths, ahead = parts.target, {}, []
+    target.hash_state.max_tokens = 32
+    follow = lambda slot, position, token: (7 * token + 3 * position + 5 * slot + 1) % 101
+
+    def end(step, rows):
+        slots = step.req_slot[step.token_req.long()].tolist()
+        starts = step.qsl.tolist()
+        lengths.update({slot: b - a for slot, a, b in zip(step.req_slot.tolist(), starts, starts[1:])})
+        logits = torch.zeros(len(slots), 101)
+        for row, fed in enumerate(zip(slots, step.positions.tolist(), step.ids.tolist())):
+            logits[row, follow(*fed)] = 1.0
+        return logits
+
+    def draft(anchors, positions, slots, embed, project, *, depth, noise=None, out=None, confidence=False):
+        drafts = torch.zeros(len(anchors), depth, dtype=torch.int64)
+        scores = torch.zeros(len(anchors), depth)
+        for i, (token, position, slot) in enumerate(zip(anchors.tolist(), positions.tolist(), slots.tolist())):
+            for j in range(depth):
+                right = rng.random() < 0.7
+                token = follow(slot, position + j, token) if right else rng.randrange(101)
+                drafts[i, j], scores[i, j] = token, rng.choice((rng.gauss(right, 1.0), float("nan"), 0.0))
+        drafts = drafts if out is None else out.copy_(drafts)
+        return (drafts, scores) if confidence else drafts
+
+    def commit(slots, counts):
+        assert all(count <= lengths[slot] for slot, count in zip(slots.tolist(), counts.tolist()) if count >= 0)
+
+    target.end, head.draft, spec.commit = end, draft, commit
+    head.note_rows, head.covers, head.masks = _RING_HEAD.note_rows, _RING_HEAD.covers, _RING_HEAD.masks
+    owner = FixedVerifyOwner(*(SpecShape(parts, head, spec, width, 5, parts.context, tokens=rows)
+                               for width, rows in enumerate(table, 1)))
+    assert all(shape.shared == (shape.tokens < 6 * shape.bucket) for shape in owner.shapes)
+    run_ahead = owner.verify_ahead
+    owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
+    engine = DS41Engine.__new__(DS41Engine)
+    engine.rank, engine.world, engine.part, engine.context, engine.target = 0, 1, None, parts.context, target
+    engine._draft_verify = owner
+    engine.pipes = SimpleNamespace(send=lambda frame: None, acknowledgments=lambda: [], broken=False)
+
+    def announce(*args, **options):         # the host's copy of a frame's outputs, which the next frame reuses
+        output = DS41Engine.announce(engine, *args, **options)
+        return output and output._replace(compact=output.compact.clone(), drafts=output.drafts.clone())
+
+    engine.announce = announce
+    for _ in range(5):
+        decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+        decoder.e, decoder.eos, decoder._broken = engine, (rng.randrange(101),), None
+        decoder.verify_rounds_by_active, decoder.accepted_by_active = [0] * 4, [[]] + [[0] * 6 for _ in range(3)]
+        decoder.inflight = decoder.split = decoder.finishing = None
+        decoder.filling, decoder.streams, want = [], {}, {}
+        for slot, room in ((0, 60), (2, 40), (3, 20)):
+            lane = Stream([1] * rng.randint(2, 30), rng.randint(2, room), out=[rng.randrange(101)])
+            lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = slot, True, None, False
+            decoder.streams[slot], reply = lane, lane.out[:]
+            while len(reply) < lane.count and (len(reply) == 1 or reply[-1] not in decoder.eos):
+                reply.append(follow(slot, len(lane.prompt) + len(reply) - 1, reply[-1]))
+            want[slot] = reply
+        while decoder.streams:
+            for lane in decoder.round():
+                assert lane.error is None and lane.out == want.pop(lane.slot)
+                del decoder.streams[lane.slot]
+        assert not want and decoder._settle() == [] and owner.pending is None     # a successor of the last end token
+    assert len(ahead) > 5
 
 
 def test_the_row_table_gives_every_stream_five_drafts_and_shares_the_listed_rows(monkeypatch):
