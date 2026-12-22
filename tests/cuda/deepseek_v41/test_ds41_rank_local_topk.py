@@ -15,6 +15,8 @@ former select_decode). CUDA; a small subset under TRITON_INTERPRET=1.
 - the rank-local selection replays from a CUDA graph with changed inputs.
 """
 
+import math
+
 import ds41_index_oracle as oracle
 import pytest
 import torch
@@ -190,7 +192,12 @@ def test_select_decode_rank_local_equals_the_former_pipeline(monkeypatch, index_
                     assert torch.equal(pools[rank], pool_old), (rows, rank)
                 pool_new.copy_(pools[0])
             per_rank = [[c[1:] for c in calls if c[0] == r] for r in range(WORLD)]
-            assert all(log == per_rank[0] for log in per_rank) and len(per_rank[0]) == 4
+            assert all(log == per_rank[0] for log in per_rank)
+            # queries and candidates of each phase; the pool source's 12 KiB a row of positions and blocks take two
+            # gathers from 22 rows, each within the mailbox: no operand of a 32-row frame leaves it
+            separate = publish and index_class > 1 << 16 and rows >= 22
+            assert len(per_rank[0]) == (6 if separate else 4), (rows, publish)
+            assert all(math.prod(shape) * dtype.itemsize <= Recorder.small_gather_bytes for _, shape, dtype in per_rank[0])
 
 
 # ------------------------------------------------------------------------------------------------ graphs

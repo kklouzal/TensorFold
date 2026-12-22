@@ -1476,11 +1476,12 @@ def test_copied_drafts_deepen_the_narrow_widths_of_a_row_table(monkeypatch):
     monkeypatch.setenv(engine.COPY_DEPTH_ENV, "15")
     with pytest.raises(ValueError, match="DRAFT_ROWS"):
         engine.verify_shapes((5, 4))                        # copies take their rows from the shared ones
-    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "2/6/16@.2,12,18,24/64@.2,20/30@.2")
+    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "2/6/16@.2,12,18,24/32@.2,20/30@.2")
     assert engine.verify_shapes(engine.draft_schedule(None)[0]) == (
-        (1, 15, 16, ((2, 6), 0.2)), (2, 15, 12, None), (3, 15, 18, None), (4, 15, 64, ((24,), 0.2)),
+        (1, 15, 16, ((2, 6), 0.2)), (2, 15, 12, None), (3, 15, 18, None), (4, 15, 32, ((24,), 0.2)),
         (5, 5, 30, ((20,), 0.2)))
-    for rows in ("6/17@.2", "16", "6,12,18,24,20/31@.2"):   # past every draft; without a menu; a width that copies not
+    # past every draft; without a menu; a width that copies not; past the mailboxes of a conditional node's exchanges
+    for rows in ("6/17@.2", "16", "6,12,18,24,20/31@.2", "6,12,18,24/33@.2"):
         monkeypatch.setenv(engine.DRAFT_ROWS_ENV, rows)
         with pytest.raises(ValueError, match="row counts"):
             engine.draft_schedule(None)

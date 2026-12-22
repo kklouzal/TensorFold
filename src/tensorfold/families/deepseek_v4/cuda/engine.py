@@ -160,6 +160,10 @@ FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
 # reply, what followed them there may follow again. In vectors of at most COPY_WIDTH streams, a stream whose five
 # drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
 COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 0, 15
+# The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
+# collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
+# (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).
+MENU_ROWS = 32
 DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
 DRAFT_ROWS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS"
 DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
@@ -192,11 +196,11 @@ def _experiment_draft_depths():
 
 def _experiment_draft_rows():
     """TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS="r1,r2,...": the verify rows of a vector of 1, 2, ... streams (1 to 16
-    values; one row more than the streams up to 6 a stream, or in a menu up to every draft ``copy_depth`` allows), or
-    None when unset. Every stream then has five drafts,
-    and the likeliest ones share the rows (``dspark_graph.shared_rows``) in place of a depth per width. A value may be
-    a menu "r/s/t@p": 2 to 8 ascending row counts, one of which the device runs each round, at a price of p tokens a
-    row (``dspark_graph.chosen_size``). Returns (most rows, None or (the smaller counts, price)) per width."""
+    values; one row more than the streams up to 6 a stream, or in a menu up to every draft ``copy_depth`` allows and
+    ``MENU_ROWS``), or None when unset. Every stream then has five drafts, and the likeliest ones share the rows
+    (``dspark_graph.shared_rows``) in place of a depth per width. A value may be a menu "r/s/t@p": 2 to 8 ascending
+    row counts, one of which the device runs each round, at a price of p tokens a row (``dspark_graph.chosen_size``).
+    Returns (most rows, None or (the smaller counts, price)) per width."""
     value = os.environ.get(DRAFT_ROWS_ENV)
     if value is None:
         return None
@@ -205,12 +209,13 @@ def _experiment_draft_rows():
         match = re.fullmatch(r"([0-9]{1,3}(?:/[0-9]{1,3}){0,7})(?:@(0?\.[0-9]{1,4}))?", part, re.ASCII)
         rows = [int(count) for count in match[1].split("/")] if match else []
         price = float(match[2] or 0) if match else 0.0
-        most = 6 if not price or width > COPY_WIDTH else max(5, copies) + 1     # rows a stream can fill
+        most = (6 if not price or width > COPY_WIDTH else max(5, copies) + 1) * width     # rows the streams can fill
+        most = min(most, MENU_ROWS) if price else most
         if (not match or (len(rows) > 1) != (price > 0) or match[2] and not price or width > 16 or rows[0] <= width
-                or rows[-1] > most * width or any(a >= b for a, b in zip(rows, rows[1:]))):
+                or rows[-1] > most or any(a >= b for a, b in zip(rows, rows[1:]))):
             raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to 16 row counts, comma-separated: for a vector of w "
-                             "streams, from w + 1 to 6 w, or an ascending menu of them and a row's price in tokens, "
-                             "such as 3/4/6@0.24")
+                             f"streams, from w + 1 to 6 w, or an ascending menu of them, at most {MENU_ROWS}, and a "
+                             "row's price in tokens, such as 3/4/6@0.24")
         table.append((rows[-1], (tuple(rows[:-1]), price) if price else None))
     return tuple(table)
 

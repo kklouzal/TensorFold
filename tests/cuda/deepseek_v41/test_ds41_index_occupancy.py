@@ -276,7 +276,9 @@ def test_candidate_topk_equals_the_former_selection(limit):
 class Recorder:
     """One rank's collectives: phase 1 records the rank's score all-gather operand (that gather returns zeros; the
     query gather's operands are known up front), phase 2 checks every operand against the record and returns every
-    rank's recorded operands."""
+    rank's recorded operands. ``small_gather_bytes``: the serving communicator's mailbox."""
+
+    small_gather_bytes = 256 * 1024
 
     def __init__(self, rank, record, calls, written):
         self.rank, self.record, self.calls, self.count, self.written = rank, record, calls, 0, written
