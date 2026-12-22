@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from tensorfold.cuda import rank_protocol as protocol
+from tensorfold.engine.grammar import KINDS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,7 +51,7 @@ class RankProtocolTests(unittest.TestCase):
                            ("max_tokens", 0), ("max_tokens", 63), ("max_tokens", True), ("cached", 2),
                            ("draft", 1), ("stop_eos", None), ("sampling", [1, float("nan"), 20, 1.0, 0]),
                            ("sampling", [True, 1.0, 20, 1.0, 0]), ("sampling", [1, 1.0, -1, 1.0, 0]),
-                           ("sampling", [1, 1.0, 20, 1.0, 2]), ("grammar", [6, 0]),
+                           ("sampling", [1, 1.0, 20, 1.0, 2]), ("grammar", [len(KINDS), 0]),
                            ("grammar", [0, 31]), ("grammar", [0, 0, 256]), ("grammar", [0, 0, 255])):
             body = {**self.body, key: value}
             with self.assertRaises((ValueError, UnicodeDecodeError), msg=(key, value)):

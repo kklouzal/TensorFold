@@ -30,14 +30,14 @@ def _parameter(name, value, string):
     return common._seq(common._const(f'{PARAM}{name}" string="{string}">'), value, common._const(PARAM_END + "\n"))
 
 
-def _strict_parameters(parameters, where, remaining):
+def _strict_parameters(parameters, where, remaining, loose):
     reserved = {"$ref", "anyOf", "oneOf", "enum", "const"}
     if reserved & parameters.keys() or parameters.get("type", "object") != "object":
         raise common._refuse(where, "strict tool parameters must be an object schema")
     if parameters.get("additionalProperties", False) is not False:
         raise common._refuse(where, "strict DSML tools require a fixed set of parameter names")
     top = {"type": "object", **{key: val for key, val in parameters.items() if key != "$schema"}}
-    schema = common._Schema(top, where)
+    schema = common._Schema(top, where, loose=loose)
     schema.check()
     required = set(top.get("required", ()))
     parts = []
@@ -49,7 +49,8 @@ def _strict_parameters(parameters, where, remaining):
         types = schema.admits(node)
         alternatives = []
         if "string" in types:
-            alternatives.append(_parameter(name, schema.raw(node, at, delimiter=PARAM_END), "true"))
+            raw = schema.raw(node, at, delimiter=PARAM_END, around=(">", PARAM_END))
+            alternatives.append(_parameter(name, raw, "true"))
         if types - {"string"}:
             value, copied = schema.json(node, at)
             if emitted + copied > remaining:
@@ -91,7 +92,7 @@ class Plan:
         self.wire_names = {}
         tags = []
         indices = {id(tool): i for i, tool in reversed(list(enumerate(offered or ())))}
-        size = 0
+        size, loose = 0, common._loose(tools)
         for i, tool in enumerate(tools):
             where = f"tools[{indices.get(id(tool), i)}].function"
             try:
@@ -105,7 +106,7 @@ class Plan:
             if not isinstance(parameters, dict):
                 raise RequestError(f"{where}.parameters must be a JSON schema object")
             strict = common.strict_flag(tool, where)
-            content = (_strict_parameters(parameters, f"{where}.parameters", common.MAX_GRAMMAR_BYTES - size)
+            content = (_strict_parameters(parameters, f"{where}.parameters", common.MAX_GRAMMAR_BYTES - size, loose)
                        if strict else _ordinary_parameters())
             # DeepSeek's encoder leaves a blank line for an empty parameter list.
             content = common._seq(content, {"type": "optional", "content": common._const("\n")})

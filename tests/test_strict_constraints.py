@@ -28,8 +28,7 @@ def _call(encoded):
 
 
 def _accepted(grammars, compiled, text):
-    matcher = grammars.xgr.GrammarMatcher(compiled)
-    return bool(matcher.accept_string(text) and matcher.is_completed())
+    return grammars.accepts(compiled, text)
 
 
 def test_unique_enum_arrays_accept_every_order_and_refuse_repetitions(grammars):
