@@ -7,22 +7,20 @@
 //
 // One CTA per 64 columns (80, one per SM) holds its columns of all 24 fn rows in registers, reads each residual value
 // once and is that value's only reader, so it stores the update in place. It leaves its partial sums in `parts` and
-// `squares`, arrives at the gate, and waits there for the other CTAs: every one needs the token's collapsed norm, and
-// CTA t computes token t's mixes. The wait needs all 80 CTAs resident together (ds41_hc.cpp checks the SMs' shared
-// memory), which then holds whatever the scheduling: a CTA before the gate waits for nothing.
-// The gate: gate[0] counts arrivals, gate[1] departures; the last to leave zeroes both, after every CTA has seen the
-// full count, so a graph replays the launch with the same arguments.
+// `squares` and meets the other CTAs (ds41_meeting.cuh): every one needs the token's collapsed norm, and CTA t computes
+// token t's mixes.
 //
 // Every sum is a fixed tree over columns and CTAs, with fused multiply-adds inside a lane: a token's values do not
 // depend on the tokens beside it.
 //
 // Torch-free: tensor checks, device guard and stream are ds41_hc.cpp's.
 #include "ds41_hc_launch.h"
+#include "ds41_meeting.cuh"
 
 namespace ds41_hc {
 namespace {
 
-constexpr int kWarps = 4, kThreads = 32 * kWarps;
+constexpr int kWarps = kThreads / 32;
 constexpr int kTile = 8, kOwn = kTile / kWarps;      // tokens per pass; tokens a warp expands
 constexpr int kRows = kFnRows / kWarps;              // fn rows of a warp
 constexpr int kPitch = 33;                           // [output][33]: lane stores and tree reads free of bank conflicts
@@ -228,19 +226,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
     }
   }
 
-  __syncthreads();  // every partial of this CTA is stored
-  if (tid == 0) {
-    __threadfence();
-    atomicAdd(a.gate, 1);
-    while (*static_cast<volatile int*>(a.gate) != kBlocks) {
-    }
-    __threadfence();
-    if (atomicAdd(a.gate + 1, 1) == kBlocks - 1) {
-      a.gate[0] = 0;
-      a.gate[1] = 0;
-    }
-  }
-  __syncthreads();
+  ds41_meeting::meet(a.gate, kBlocks);
 
   // The mixes are the longest chain; warp 3 expands the fewest tokens.
   if constexpr (Mix)

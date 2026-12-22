@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+// Binding of the DeepSeek-V4.1 single-launch router (ds41_route.cu): tensor contracts, device guard, stream.
+#include <torch/extension.h>
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <optional>
+#include "ds41_meeting.h"
+#include "ds41_route_launch.h"
+
+namespace {
+
+using namespace ds41_route;
+
+void* storage(const at::Tensor& t, at::ScalarType type, at::IntArrayRef shape, c10::Device device, const char* name) {
+  TORCH_CHECK(t.device() == device && t.scalar_type() == type && t.is_contiguous() && t.sizes() == shape &&
+                  reinterpret_cast<uintptr_t>(t.data_ptr()) % 16 == 0,
+              "router: ", name, " must be contiguous, 16-byte aligned ", type, " ", shape, " on x's device");
+  return t.data_ptr();
+}
+
+void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, at::Tensor parts, at::Tensor local,
+           at::Tensor weights, at::Tensor meeting, double scale, int64_t first, int64_t count,
+           const std::optional<at::Tensor>& expert_to_local, const std::optional<at::Tensor>& counts,
+           const std::optional<at::Tensor>& sample, const std::optional<at::Tensor>& slots,
+           const std::optional<at::Tensor>& requests, int64_t scratch_slot) {
+  TORCH_CHECK(x.is_cuda() && x.dim() == 2 && local.dim() == 2, "router: x must be CUDA FP16 [M, 5120]");
+  const auto device = x.device();
+  const int64_t m = x.size(0), picks = local.size(1);
+  TORCH_CHECK(m >= 1 && m <= kMaxTokens && picks >= 1 && picks <= kMaxPicks, "router: 1..", kMaxTokens,
+              " tokens and 1..", kMaxPicks, " picks, not ", m, " and ", picks);
+  TORCH_CHECK(first >= 0 && count >= 1 && first + count <= kExperts, "router: local experts outside [0, 384)");
+  Args a{};
+  a.x = static_cast<const __half*>(storage(x, at::kHalf, {m, kHidden}, device, "x"));
+  a.gate = static_cast<const uint16_t*>(storage(gate, at::kBFloat16, {kExperts, kHidden}, device, "gate"));
+  a.bias = static_cast<const float*>(storage(bias, at::kFloat, {kExperts}, device, "bias"));
+  a.parts = static_cast<float*>(storage(parts, at::kFloat, {m, kColumnBlocks, kExperts}, device, "parts"));
+  a.local = static_cast<int*>(storage(local, at::kInt, {m, picks}, device, "local"));
+  a.weights = static_cast<float*>(storage(weights, at::kFloat, {m, picks}, device, "weights"));
+  a.meeting = ds41_meeting::counters(meeting, device);
+  if (expert_to_local)
+    a.expert_to_local = static_cast<const int*>(storage(*expert_to_local, at::kInt, {kExperts}, device, "expert_to_local"));
+  TORCH_CHECK(counts.has_value() == sample.has_value() && (!requests || slots) && (!slots || counts),
+              "router: counts and sample come together, slots with them and requests with slots");
+  if (counts) {
+    TORCH_CHECK(counts->device() == device && counts->scalar_type() == at::kLong && counts->dim() == 2 &&
+                    counts->size(0) == 2 && counts->size(1) == kExperts && counts->stride(1) == 1 &&
+                    counts->stride(0) >= kExperts,
+                "router: counts must be INT64 [2, 384] with adjacent experts");
+    TORCH_CHECK(sample->device() == device && sample->scalar_type() == at::kInt && sample->numel() == 1,
+                "router: sample must be one INT32");
+    a.counts = counts->data_ptr<int64_t>();
+    a.count_stride = counts->stride(0);
+    a.sample = sample->data_ptr<int>();
+  }
+  if (slots) {
+    TORCH_CHECK(slots->device() == device && slots->scalar_type() == at::kInt && slots->dim() == 1 &&
+                    slots->is_contiguous() && (requests || slots->size(0) >= m),
+                "router: slots must be contiguous INT32, one per request");
+    a.slots = slots->data_ptr<int>();
+  }
+  if (requests) {
+    TORCH_CHECK(requests->device() == device && requests->scalar_type() == at::kInt && requests->is_contiguous() &&
+                    requests->sizes() == at::IntArrayRef({m}),
+                "router: requests must be INT32 [M]");
+    a.requests = requests->data_ptr<int>();
+  }
+  a.first = static_cast<int>(first);
+  a.count = static_cast<int>(count);
+  a.scratch_slot = static_cast<int>(scratch_slot);
+  a.tokens = static_cast<int>(m);
+  a.picks = static_cast<int>(picks);
+  a.scale = static_cast<float>(scale);
+  ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, 0);
+  const c10::cuda::CUDAGuard guard(device);
+  C10_CUDA_CHECK(launch(a, at::cuda::getCurrentCUDAStream()));
+}
+
+}  // namespace
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("route", &route);
+  m.attr("COLUMN_BLOCKS") = kColumnBlocks;
+}

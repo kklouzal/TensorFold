@@ -10,6 +10,7 @@ namespace ds41_hc {
 constexpr int kHidden = 5120, kStreams = 4, kFnRows = 24;
 constexpr int kColumns = 64, kBlocks = kHidden / kColumns;  // one CTA per 64 columns
 constexpr int kMaxTokens = 64;                               // tokens whose mixes one CTA each computes (< kBlocks)
+constexpr int kThreads = 128, kRegisters = 208;              // a CTA's threads, a thread's registers (compiled: 204)
 constexpr int kLine = 32;                                    // floats of a CTA's partials per token
 
 struct Args {
@@ -28,7 +29,7 @@ struct Args {
   float* next_comb;      // [M][4][4]
   float* parts;          // [M][80][32] scratch: 24 dots, the residual's squares
   float* squares;        // [M][80] scratch: the collapsed row's squares
-  int* gate;             // [2] zero before and after every completed launch
+  int* gate;             // [2] the meeting's counters
   int tokens, iters;
   float norm_eps, hc_eps;
   bool y_fp32;

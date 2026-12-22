@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+// Launch API of ds41_route.cu (torch-free).
+#pragma once
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+#include <cstdint>
+
+namespace ds41_route {
+
+constexpr int kHidden = 5120, kExperts = 384;
+constexpr int kColumns = 512, kColumnBlocks = kHidden / kColumns;       // a CTA's columns
+constexpr int kRowExperts = 48, kExpertBlocks = kExperts / kRowExperts;  // a CTA's experts
+constexpr int kBlocks = kColumnBlocks * kExpertBlocks;                   // 80
+constexpr int kMaxTokens = 64, kMaxPicks = 8;
+constexpr int kThreads = 256, kRegisters = 248;                           // a thread's registers (compiled: 245)
+
+struct Args {
+  const __half* x;             // [M][5120]
+  const uint16_t* gate;        // [384][5120] BF16
+  const float* bias;           // [384]
+  float* parts;                // [M][10][384] scratch
+  int* local;                  // [M][picks]
+  float* weights;              // [M][picks]
+  int* meeting;                // [2] the meeting's counters
+  const int* expert_to_local;  // [384] or null: ids in [first, first + count) are local id - first
+  int64_t* counts;             // [2 phases, stride apart][384] or null
+  const int* sample;           // 1 or 2: count this frame's routes in that phase
+  const int* slots;            // null: every token counts; else its request's slot
+  const int* requests;         // null: slots[t]; else slots[requests[t]], -1 none
+  int64_t count_stride;
+  int first, count, scratch_slot, tokens, picks;
+  float scale;
+};
+
+cudaError_t launch(const Args& a, cudaStream_t stream);
+
+}  // namespace ds41_route

@@ -6,6 +6,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <optional>
 #include "ds41_hc_launch.h"
+#include "ds41_meeting.h"
 
 namespace {
 
@@ -20,14 +21,6 @@ const float* read(const at::Tensor& t, at::IntArrayRef shape, c10::Device device
 
 float* write(at::Tensor& t, at::IntArrayRef shape, c10::Device device, const char* name) {
   return const_cast<float*>(read(t, shape, device, name));
-}
-
-// Every CTA waits for all of them, so all must fit on the GPU at once.
-void require_resident(int device, int64_t shared) {
-  const cudaDeviceProp* p = at::cuda::getDeviceProperties(device);
-  const int64_t fit = shared ? static_cast<int64_t>(p->sharedMemPerMultiprocessor) / (shared + 1024) : 1;
-  TORCH_CHECK(p->multiProcessorCount * fit >= kBlocks, "HC transition: ", kBlocks, " blocks of ", shared,
-              " shared bytes do not fit on ", p->multiProcessorCount, " SMs together");
 }
 
 void transition(at::Tensor residual, const at::Tensor& y, const at::Tensor& post, const at::Tensor& comb,
@@ -56,9 +49,7 @@ void transition(at::Tensor residual, const at::Tensor& y, const at::Tensor& post
                   out.sizes() == at::IntArrayRef({m, kHidden}),
               "HC transition: out must be contiguous FP16 [M, 5120]");
   a.out = reinterpret_cast<__half*>(out.data_ptr<at::Half>());
-  TORCH_CHECK(gate.device() == device && gate.scalar_type() == at::kInt && gate.is_contiguous() && gate.numel() == 2,
-              "HC transition: gate must be INT32 [2]");
-  a.gate = gate.data_ptr<int>();
+  a.gate = ds41_meeting::counters(gate, device);
   const bool mix = fn.has_value();
   TORCH_CHECK(mix == scale.has_value() && mix == base.has_value() && next.size() == (mix ? 3u : 0u),
               "HC transition: fn, scale, base and the three next mixes come together");
@@ -75,7 +66,7 @@ void transition(at::Tensor residual, const at::Tensor& y, const at::Tensor& post
   a.iters = static_cast<int>(iters);
   a.norm_eps = static_cast<float>(norm_eps);
   a.hc_eps = static_cast<float>(hc_eps);
-  require_resident(device.index(), shared_bytes(static_cast<int>(m)));
+  ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(static_cast<int>(m)));
   const c10::cuda::CUDAGuard guard(device);
   C10_CUDA_CHECK(launch(a, at::cuda::getCurrentCUDAStream()));
 }
