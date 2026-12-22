@@ -15,7 +15,8 @@ constexpr int kLine = 32;                                    // floats of a CTA'
 
 struct Args {
   float* residual;       // [M][4][5120], updated in place
-  const void* y;         // [M][5120] FP16, or FP32 rounded to FP16 as it is loaded
+  const void* y;         // [M][5120] FP16, or FP32 rounded to FP16 as it is loaded; null: the residual stays as it is
+                         // (post, comb unread)
   const float* post;     // [M][4]
   const float* comb;     // [M][4][4] source, output; null: the residual starts as y in every stream (post, pre unread,
                          // pre = (1, 0, 0, 0))

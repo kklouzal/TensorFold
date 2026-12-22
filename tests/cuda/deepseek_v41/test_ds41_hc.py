@@ -90,6 +90,24 @@ def test_a_token_does_not_depend_on_its_batch():
             assert torch.equal(bits(n), bits(w[a:b]))
 
 
+@pytest.mark.parametrize("tokens", [1, 6, 9, 48])
+@pytest.mark.parametrize("mode", ["new", "unchanged"])
+def test_a_new_and_an_unchanged_residual_are_the_transition_with_constant_mixes(tokens, mode):
+    v = realistic(tokens, 3 * tokens)
+    if mode == "new":        # every stream starts as y; the stored values are not read
+        full = dict(v, residual=torch.zeros_like(v["residual"]), comb=torch.zeros_like(v["comb"]),
+                    post=torch.ones_like(v["post"]), collapse_pre=torch.eye(4, device="cuda")[:1].repeat(tokens, 1))
+        short = dict(v, residual=torch.full_like(v["residual"], float("nan")), comb=None, post=None, collapse_pre=None)
+    else:
+        full = dict(v, y=torch.zeros_like(v["y"]), post=torch.zeros_like(v["post"]),
+                    comb=torch.eye(4, device="cuda").repeat(tokens, 1, 1))
+        short = dict(v, y=None, comb=None, post=None)
+    want, got = native(full, True), native(short, True)
+    assert all(torch.equal(bits(n), bits(w)) for n, w in zip(got, want))
+    if mode == "unchanged":
+        assert torch.equal(bits(got[1]), bits(v["residual"]))
+
+
 def test_fp32_y_is_rounded_and_other_tokens_survive_a_nan():
     v = realistic(6, 9)
     y = v["y"].float() * (1 + 2.0 ** -13)
@@ -121,6 +139,9 @@ def test_refuses_what_it_cannot_serve():
     v = realistic(2, 1)
     with pytest.raises(RuntimeError, match="contiguous"):
         native(dict(v, comb=v["comb"][:1]), True)
+    for bad in (dict(v, y=None), dict(v, y=None, comb=None, post=None, collapse_pre=None), dict(v, post=None)):
+        with pytest.raises(RuntimeError, match="come together"):
+            native(bad, True)
     with pytest.raises(RuntimeError, match="1..80 tokens"):
         native(realistic(81, 1), True)
 

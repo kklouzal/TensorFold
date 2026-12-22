@@ -805,9 +805,18 @@ class Target:
         if shard is not None:       # this rank's rows of the HC residual
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
-        hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32,
-                             device=hidden.device).copy_(hidden[:, None].expand(-1, g.hc, -1))   # one widening copy
-        pre = self.hc_pre0.repeat(hidden.shape[0], 1)
+        embedded, mix = hidden, None
+        hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32, device=hidden.device)
+        first = self.w.layers[0]
+        if "hc" in ON and hidden.shape[0] <= 64 and first.engram_wkv is None:
+            from tensorfold.cuda.sm70 import ds41_hc
+
+            mix = ds41_hc.transition(hidden, embedded, None, None, None, first.attn_norm, self.meeting,
+                                     first.hc["attn_fn"], first.hc["attn_scale"], first.hc["attn_base"])
+            pre = None
+        else:
+            hidden.copy_(embedded[:, None].expand(-1, g.hc, -1))   # one widening copy
+            pre = self.hc_pre0.repeat(hidden.shape[0], 1)
         shared = {"topk": None}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows
@@ -826,7 +835,7 @@ class Target:
                     "ring": torch.empty((1, RING, C_DIM), device=hidden.device, dtype=torch.float16),
                 }
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
-                "mix": None, "half": None, "next": 0, "result": None, "valid": valid,
+                "mix": mix, "half": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard}
 
     @property
@@ -842,7 +851,8 @@ class Target:
         from .kernels.mhc import collapse_hc, expand_hc, hc_mixes
         from .kernels.mhc_fused import hc_transition
         w = self.w
-        if "hc" in ON and st["hidden"].shape[0] <= 64:
+        native_hc = "hc" in ON and st["hidden"].shape[0] <= 64
+        if native_hc:
             from tensorfold.cuda.sm70 import ds41_hc
 
             def hc_transition(hidden, y, post, comb, pre, norm, *mix):
@@ -867,7 +877,10 @@ class Target:
                 if ly.engram_wkv is not None:
                     hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard)
                     state = None
-                if state is None:
+                if state is None and native_hc:
+                    inputs, attn_mix = ds41_hc.transition(hidden, None, None, None, pre, ly.attn_norm, self.meeting,
+                                                          ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
+                elif state is None:
                     attn_mix = hc_mixes(hidden, ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
                     inputs = collapse_hc(hidden, pre, ly.attn_norm)
                 else:

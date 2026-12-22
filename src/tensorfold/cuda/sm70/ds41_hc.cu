@@ -5,6 +5,8 @@
 //   out   = FP16(c * norm / sqrt(mean(c^2) + eps)), c = sum_s n[s] pre[s]
 //   next  = sinkhorn(fn n / rms(n) * scale + base)                    the next boundary's pre, post and comb
 //
+// Without comb the residual starts as y in every stream; without y it stays as it is (n = r) and is only read.
+//
 // One CTA per 64 columns (80, one per SM) holds its columns of all 24 fn rows in registers, reads each residual value
 // once and is that value's only reader, so it stores the update in place. It leaves its partial sums in `parts` and
 // `squares` and meets the other CTAs (ds41_meeting.cuh): every one needs the token's collapsed norm, and CTA t computes
@@ -71,6 +73,17 @@ __device__ __forceinline__ void load_rows(const Args& a, int first, int col, Row
     const int t = first + i;
     if (t >= a.tokens) continue;
     const int64_t at = int64_t(t) * kHidden + col;
+    if (!a.y) {
+      v.y[i] = make_float2(0.f, 0.f);
+      v.post[i] = make_float4(0.f, 0.f, 0.f, 0.f);
+#pragma unroll
+      for (int s = 0; s < kStreams; ++s) {
+        v.r[i][s] = *reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col);
+        v.comb[i][s] = make_float4(s == 0, s == 1, s == 2, s == 3);
+      }
+      v.pre[i] = reinterpret_cast<const float4*>(a.pre)[t];
+      continue;
+    }
     if (a.y_fp32) {
       const float2 f = *reinterpret_cast<const float2*>(static_cast<const float*>(a.y) + at);
       v.y[i] = make_float2(__half2float(__float2half_rn(f.x)), __half2float(__float2half_rn(f.y)));
@@ -195,7 +208,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
         n[o] = madd(n[o], own.y[i], at(own.post[i], o));
         c = o ? madd(c, n[o], at(own.pre[i], o)) : times(n[o], own.pre[i].x);
         squares = __fmaf_rn(n[o].y, n[o].y, __fmaf_rn(n[o].x, n[o].x, squares));
-        *reinterpret_cast<float2*>(a.residual + (int64_t(t) * kStreams + o) * kHidden + col) = n[o];
+        if (a.y) *reinterpret_cast<float2*>(a.residual + (int64_t(t) * kStreams + o) * kHidden + col) = n[o];
         if constexpr (Mix) *reinterpret_cast<float2*>(states + (k * kStreams + o) * kColumns + 2 * lane) = n[o];
       }
       *reinterpret_cast<float2*>(collapsed + t * kColumns + 2 * lane) = c;

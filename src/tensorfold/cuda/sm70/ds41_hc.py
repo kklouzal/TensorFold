@@ -43,7 +43,8 @@ def gate(device):
 def transition(residual, y, post, comb, pre, norm_weight, gate, fn=None, scale=None, base=None, *, norm_eps=1e-20,
                hc_eps=1e-6, iters=20):
     """In-place expand; returns (inputs_fp16, (pre, post, comb) or None). ``post``, ``comb`` and ``pre`` None: a new
-    residual, ``y`` in each of its four streams (its stored values are not read), collapsed with (1, 0, 0, 0)."""
+    residual, ``y`` in each of its four streams (its stored values are not read), collapsed with (1, 0, 0, 0).
+    ``y``, ``post`` and ``comb`` None: the residual as it is, collapsed with ``pre``."""
     native, tokens, mix = extension(), residual.shape[0], fn is not None
     empty = lambda *shape, dtype=torch.float32: torch.empty(shape, dtype=dtype, device=residual.device)
     out = empty(tokens, HIDDEN, dtype=torch.float16)
