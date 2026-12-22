@@ -5,16 +5,13 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
-- **DeepSeek-V4.1: verify rows shared by draft confidence (experiment, off by default).**
-  `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS="r1,r2,..."` sets the verify rows of a vector of 1, 2, ... streams. Every
+- **DeepSeek-V4.1: DSpark drafts share each round's verify rows by confidence, and replies copy their own text.** Every
   stream drafts five tokens and the drafts the checkpoint's confidence head thinks likeliest to be kept take the rows,
-  in place of one depth for every stream. It ran correctly in a mixed-request check on eight V100s; performance
-  results are pending. An entry may be a menu, such as `2/4/6@.22`: the device then picks one of the row counts each
-  round, at a price in tokens for each row (CPU-tested; GPU runs pending).
-- **DeepSeek-V4.1: copied drafts (experiment, off by default).** With `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N` (6-15;
-  0 is off) and a row table, a stream in a vector of up to four has up to N drafts: DSpark's five, then, where all five
-  agree with what followed the same 8 tokens earlier in its prompt or reply, the tokens after them there. They share
-  the vector's rows with the other drafts (CPU-tested; GPU runs pending).
+  in place of one depth per stream count; for 1-3, 5 and 7 streams the device picks the row count each round. In rounds
+  of up to four streams, a reply that repeats earlier text of its own request drafts on from it, up to 15 tokens.
+  Drafting now runs at every width up to 16 streams (before: up to 12). `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` and
+  `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH` override the built-in table; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` is gone.
+  `--parallel` below the table's widths works with DSpark (it was refused below 12).
 - **Thinking loop guard (`--thinking-loop-guard`, request `thinking_loop_guard`).** Off by default. While a CUDA chat
   reply is inside its thought, the server reads the thought a line at a time (a line of 64 tokens or more, such as
   unbroken text, in chunks cut at content-defined anchors, so a loop without newlines repeats whole chunks with its

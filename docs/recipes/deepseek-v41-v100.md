@@ -93,7 +93,7 @@ sampled, one visit per configuration against same-day production baselines):
 - **Width and depth.** Steady full-width rates (width x (1 + mean kept) / round) now beat ordinary decoding
   through width 5. Experiment settings used:
   `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=5,3,3,3,2` (verify depth per lane count; its length is the verify
-  bucket), `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=6`, and
+  bucket; removed 2026-12-22), `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=6`, and
   `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=2` (ordinary rounds at two or more admitted requests while a
   prompt fills, so drafted rounds do not shrink the prompt's share of each decode gap).
 
@@ -1046,7 +1046,8 @@ One change set on top of the 64-row mHC transition, target arithmetic bitwise un
   memory, so 17-32 verify rows stream each weight once instead of twice (same MMA order). Launches of 41-64 rows run
   as one grid of paired 32-row halves (`PAIR_MIN_ROWS`; adjacent CTAs share the weight reads in L2); the halves
   count is a template parameter, so the one-pass kernels keep their former register counts (`ptxas`: all 36
-  instances unchanged). 33-40 rows keep two passes: paired, they measured slower.
+  instances unchanged). 33-40 rows keep two passes: paired, they measured slower (since
+  2026-12-22 they pair two halves of 3 tiles: [Rows by confidence](#rows-by-confidence-2026-12-22)).
 - Graph glue: the per-round `torch.zeros` pre rows (a memset node followed by about 0.1 ms of idle GPU at C1)
   became one copy; the drafter's tap rows, frame validity/positions, RoPE tables, speculative validity mask
   (`band.spec_valid`), window-ring insert (`ring_insert`), verify argmax packet (`tp_rows_triton.row_packet`) and
@@ -1219,6 +1220,51 @@ gaps beside a fill stayed at or below 193 ms in all 24 cells up to 256K (product
 10 cells) and at or below 215 ms with one and four streams at 700K (production: up to 308 ms); eight streams at 700K
 were measured only with fill width 13 (293 ms; production 308). Greedy replies at 700K were identical in all four
 runs of A and C.
+
+## Rows by confidence (2026-12-22)
+
+Until this change every stream of a drafted round verified the same number of drafts, one depth per stream count, and
+rounds of 13 to 16 streams did not draft. Now each stream drafts five tokens, the checkpoint's confidence head scores
+them, and the likeliest drafts of all streams share the round's rows ([settings](#experimental-dspark-at-native-context)).
+Eight V100s at 200 W, TP8/ETP4, RotorQuant Q4, 1214 checkpoint and drafter, 8K prompts of the public corpus.
+
+**One to seven streams**, steady concurrent decode of 4 to 8 prompt groups, greedy and sampled, paired by group
+(tokens/s ratio, standard error). "Menu": the device picks one of the listed row counts each round.
+
+| Streams | Best fixed row count over depths | Adopted | Adopted over the fixed count | Adopted over depths |
+|---:|---:|---|---:|---:|
+| 1 | 6 rows: 0.998 | 6, and 16 when a copy is staged | - | see copies |
+| 2 | 8 rows: 1.060 | menu 8/12 | 1.039 (0.012) | 1.102 (0.012) |
+| 3 | 13 rows: 1.034 | menu 8/14/16 | 1.044 (0.008) | 1.079 (0.009) |
+| 4 | 16 rows: 1.061 | 16 | - | 1.061 |
+| 5 | 24 rows | menu 16/24 | 1.043 (0.006) | - |
+| 6 | 24 rows | 24 (menu 16/24/32: 1.009, within two standard errors) | - | - |
+| 7 | 32 rows | menu 24/32 | 1.074 (0.011) | - |
+
+**Eight to sixteen streams**, one 40 s window per mode, mean of greedy and sampled tokens/s. Adopted: the highest mean,
+or a smaller count within 1.2% of it (the spread of repeats), whose rounds are shorter. 14 and 15 streams were not
+measured and take the 52 rows of 16.
+
+| Streams | Depths (13+: ordinary rounds) | Row counts tried | Adopted |
+|---:|---:|---|---|
+| 9 | 544 | 32: 588, 40: 558 | 32 |
+| 10 | 560 | 30: 597, 32: 604, 40: 589 | 32 |
+| 11 | 568 | 32: 621, 40: 606, 48: 613 | 32 |
+| 12 | 594 | 32: 632, 40: 649, 48: 635 and 664 | 40 |
+| 13 | 554 | 40: 636, 48: 658, 52: 646, 56: 633 | 48 |
+| 16 | 630 | 52: 690, 64: 684 and 699 | 52 |
+
+**Copied drafts.** On 36 replayed turns of public coding-agent sessions, one stream, sampled: over the 25 turns whose
+text was identical with and without copies the decode speed ratio was 1.037 (90% interval 1.009-1.072), with 517 rounds
+in place of 552. On the corpus prompts above, which rarely repeat themselves, copies changed nothing at two and three
+streams (0.999, 0.995).
+
+**Dense passes of three 8-row tiles.** `ds41_dense` runs 17-24 rows in one pass of 3 tiles instead of 4, 33-40 as paired
+halves of 3 (before: two passes) and 41-48 as paired halves of 3 instead of 4. The outputs are the same bits; per layer
+13-15%, 12-13% and 16-17% faster.
+
+A frame costs about 13.8 + 0.57 rows + 1.2 streams + 1.6 (8-row tiles - 1) ms. The comparisons above screened parts of
+the change; the run of the whole change against the previous production build is pending.
 
 ## FastRUA fixed-depth screening
 
@@ -1604,7 +1650,7 @@ width unless the experiment variables below set them). Excess streams decode ord
 D0 control, omit `--dspark-fixed-depth`, `--drafter`, and `--mtp-drafts` and
 use `--no-drafts`. The fixed-depth settings are experimental.
 
-The bypass width (built in: 13; the private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` override, 1–32)
+The bypass width (built in: 17, so never with 16 lanes; the private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` override, 1–32)
 switches to ordinary scheduling at `N` admitted requests, counting
 prompt fills and decoding requests whose clients are still present. At the
 threshold it uses the ordinary prefill/decode scheduler, including graph
@@ -1617,49 +1663,42 @@ The fill bypass width (built in: 6; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPAS
 threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
 or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
 tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
-`dspark.fill_bypass_width`. The depth table (built in: `5,4,4,3,3,3,3,3,2,2,3,3`;
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...`, 1–16 entries, each 1–5) sets the verify depth for each vector
-width; its length is the verify bucket. Each variable overrides only its own value and is read once at startup.
-Under `--dspark-fixed-depth`, which has no built-in bypass, the fill width requires the bypass setting and defaults
-to the same width. Reproducing a run from before these defaults (table `5,4,3,2,1`, no bypass) needs the depth
-variable; bypass and fill widths of 32 come nearest to no bypass. Every width's verify
-graph captures into one shared memory pool, at the context and at the 32,768-position index class when the
-context is larger. The verify-capture allowance, which the KV pool funds, is 32 MiB per width, 24 MiB per width for
-the 32,768 class, 9 MiB per row of the largest frame (width x (depth + 1)), and 264 MiB of headroom for cold
-prefills. For `5,3,3,3,2`, that is 688 MiB at a context above 32,768 and 568 MiB at 32,768 or less. Every rank
-must agree on the table.
+`dspark.fill_bypass_width`. Each variable here overrides only its own value and is read once at startup, and every
+rank must agree on them. Under `--dspark-fixed-depth`, which verifies one depth in vectors of up to five streams and
+12 rows and has no built-in bypass, the fill width requires the bypass setting and defaults to the same width.
 
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` (off by default; it ran correctly in a mixed-request check on eight
-V100s, performance results pending) shares a vector's verify rows among its streams instead of giving each the same
-depth. It lists 1–16 row counts, for a vector of `w`
-streams from `w + 1` to `6w`, anchors included. Every stream drafts five tokens, the checkpoint's confidence head
-scores them, and the drafts likeliest to be kept (the product of the confidences up to each) take the rows. A listed
-`6w` verifies every draft. The list replaces the depth table, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` included, and
-its length is the verify bucket; it does not combine with `--dspark-fixed-depth`. The allowance above then charges the
-largest listed row count.
+The row table (`DRAFT_ROWS`; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...`) shares a vector's verify rows among its
+streams. Built in: `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,32,32,32,32,40,48,52,52,52`
+([Rows by confidence](#rows-by-confidence-2026-12-22)). It lists 1-16 row counts, for a vector of `w` streams from
+`w + 1` to `6w`, anchors included; its length is the verify bucket, cut to the funded lanes. Every stream drafts five
+tokens, the checkpoint's confidence head scores them, and the drafts likeliest to be kept (the product of the
+confidences up to each) take the rows. A listed `6w` verifies every draft. The table does not combine with
+`--dspark-fixed-depth`.
 
-An entry of that list may be a menu, `r/s/t@p` such as `2/4/6@.22` (it ran correctly in a mixed-request check on eight
-V100s; performance results pending): 2 to 8 ascending row counts, at most 32 (the graph nodes that hold them cannot run
-the NCCL calls of wider frames), and a price `p` below 1 with up to four decimals. Each round the device runs the count whose drafts add the
-most expected tokens, by the same confidences, after `p` tokens are taken off for every draft row. The price stands for
-the tokens the vector would have kept in the time one more row takes. Every count is captured in the width's graph, so
-the allowance adds 24 MiB for each count below the largest, at each of the two index classes (one at a context of
-32,768 or less).
+An entry may be a menu, `r/s/t@p`: 2 to 8 ascending row counts, at most 32 (the graph nodes that hold them cannot run
+the NCCL calls of wider frames), and a price `p` below 1 with up to four decimals. Each round the device runs the count
+whose drafts add the most expected tokens, by the same confidences, after `p` tokens are taken off for every draft row.
+The price stands for the tokens the vector would have kept in the time one more row takes.
 
-`TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N` (0: off, the default, or 6–15; CPU-tested, GPU runs pending) lets a reply that
-repeats earlier text of its own request copy it. It needs a row table. A host thread indexes the prompt at admission;
-where the last 8 tokens of a stream occurred before in its prompt or reply, the host stages the 128 tokens that followed
-them there on every rank, before the next verify frame. In a vector of up to four streams, a stream whose five DSpark
-drafts all agree with its staged tokens then drafts on from them, up to N drafts in all. Each copied draft counts as
-kept with a chance of 0.924 given the one before it, and is ranked for the vector's rows like the others, so a menu
-should list a larger count for them, at most `(N + 1) w` and 32, such as `2/4/6/16@.22` for one stream. The target still
-chooses every token, and a stale or wrong copy costs only the rows it takes.
-Every rank must agree on both settings.
+Copied drafts (`COPY_DEPTH`, built in: 15; `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N`, 0 for none or 6-15) let a reply
+that repeats earlier text of its own request copy it. A host thread indexes the prompt at admission; where the last 8
+tokens of a stream occurred before in its prompt or reply, the host stages the 128 tokens that followed them there on
+every rank, before the next verify frame. In a vector of up to four streams, a stream whose five DSpark drafts all agree
+with its staged tokens then drafts on from them, up to N drafts in all. Each copied draft counts as kept with a chance
+of 0.924 given the one before it, and is ranked for the vector's rows like the others. The target still chooses every
+token, and a stale or wrong copy costs only the rows it takes. A menu may list a count that only copies can fill, at most
+`(N + 1) w` and 32 (built in: the 16 of one stream); the width is then captured without that count too, and vectors with
+nothing staged run that graph.
+
+Every row count of a width is a captured forward, at the context and at the 32,768-position index class when the
+context is larger; all share one memory pool. The verify-capture allowance, which the KV pool funds, is 16 MiB per
+captured forward and 632 MiB for the pool and the margin of cold prefills: 1,368 MiB for the built-in table at 16 lanes
+and a context above 32,768.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
 lists, for each vector width, how many streams kept exactly k of their drafts
-(k = 0 up to that width's depth). Greedy structured output and strict tool
+(k = 0 up to that width's most drafts). Greedy structured output and strict tool
 calls apply the reply grammar to the target's verification rows.
 Draft health counters accumulate over the server's lifetime:
 `dspark.admitted_full`, `dspark.admitted_partial_window`, and

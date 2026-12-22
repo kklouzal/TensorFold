@@ -180,8 +180,8 @@ replies identical; greedy strict-tool identity 6 of 6.
 DeepSeek-V4.1 profile names below give the DSpark bypass width
 (now built in; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH` overrides it): W*n* decodes ordinarily from
 *n* admitted requests and may draft below that. The W8 profile in the first table
-is therefore not the current deployment, which drafts through eight concurrent
-requests (bypass width 9; see [current configuration](#current-deepseek-v41-deployment)).
+is therefore not the current deployment, which drafts at every width of its 16
+lanes (bypass width 17; see [current configuration](#current-deepseek-v41-deployment)).
 
 The matched DeepSeek-V4.1 W8 comparison on **eight 32 GiB V100s** at 185 W per
 GPU used TP8/ETP4, RotorQuant Q4, 16 lanes, and a configured 1,048,576-token
@@ -319,20 +319,18 @@ exactly, and the timing comparison found no established change.
 ### Current DeepSeek-V4.1 deployment
 
 The deployed V100 service (TP8/ETP4, RotorQuant Q4, 200 W per GPU since 2026-12-08 (185 W before), `--draft-method dspark --mtp-drafts 5`)
-drafts through twelve concurrent requests: depths `5,4,4,3,3,3,3,3,2,2,3,3`, bypass width 13 (since 2026-12-08;
-before: through eight, `5,3,3,3,2,3,3,3`, bypass width 9), and fill bypass width 6 (since 2026-12-22, before: 2;
-[Drafting beside a long prompt](docs/recipes/deepseek-v41-v100.md#drafting-beside-a-long-prompt-2026-12-22)). These are the code defaults for DSpark's
-stream-count schedule at every ETP degree, so production needs no environment settings for them; the startup log
-prints the effective values. The table comes from steady-state concurrent-decode sweeps at ETP4 and was deployed by
-operator decision before its 12-cell matrix validation finished (see
-[Drafting through C12](docs/recipes/deepseek-v41-v100.md#drafting-through-c12-2026-12-08)). The
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` and
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` variables remain optional per-value overrides for experiments.
-Two more experiments are off by default. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` replaces the depths with a verify row
-count per vector width, which the drafts likeliest to be kept share (it ran correctly in a mixed-request check on eight
-V100s; performance results pending); an entry may also be a menu of row counts the device chooses from each round.
-`TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH` adds drafts copied from earlier text of the stream's own request to those rows,
-in vectors of up to four streams. Menus and copies are CPU-tested only, GPU runs pending
+drafts at every width up to its 16 lanes (since 2026-12-22; before: through twelve, with one depth per stream count).
+Every stream drafts five tokens, and the drafts the checkpoint's confidence head thinks likeliest to be kept share the
+verify rows of the round: `6/16`, `8/12`, `8/14/16`, `16`, `16/24`, `24` and `24/32` rows for one to seven streams, where
+the device picks one of the listed counts each round, then 32 up to eleven streams, 40, 48 and, from fourteen, 52.
+In rounds of up to four streams a reply that repeats earlier text of its own request also drafts on from that text, up
+to 15 tokens ([Rows by confidence](docs/recipes/deepseek-v41-v100.md#rows-by-confidence-2026-12-22)). While a prompt
+fills over several turns, rounds run ordinarily from six admitted requests
+([Drafting beside a long prompt](docs/recipes/deepseek-v41-v100.md#drafting-beside-a-long-prompt-2026-12-22)). These
+are the code defaults at every ETP degree, measured at ETP4 only, so production needs no environment settings for them;
+the startup log prints the effective values. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS`,
+`TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH` and
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` override them one by one for experiments
 ([DSpark settings](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context)).
 Past the candidate-pool cutoff the pool layers score a prompt row's pool only, not the whole context
 ([Prompt index scans at long context](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)).
