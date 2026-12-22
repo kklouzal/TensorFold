@@ -486,7 +486,9 @@ SPLIT_CASES = [
 def test_split_attention_is_as_accurate_as_the_other_paths(name, requests, source, compressed):
     """Relative error of every (token, head) output against FP64 over 8 inputs and three sharpnesses: the split kernels
     round a product once, the other two twice. One output's error is mostly the rounding of its few largest
-    probabilities, so the paths are compared over all of them."""
+    probabilities, so the paths are compared over all of them: RMS and 99th percentile. Where one key takes all the
+    weight the other paths return its FP16 value as stored, while the split's scaled sum is rounded once, so its median
+    is held to half an FP16 step instead."""
     for qscale in (0.5, 4.0, 16.0):
         errors = {"split": [], "one CTA": [], "gather": []}
         for seed in range(8):
@@ -500,7 +502,8 @@ def test_split_attention_is_as_accurate_as_the_other_paths(name, requests, sourc
                  for k, e in ((k, torch.cat(v)) for k, v in errors.items())}
         print(name, qscale, {k: " ".join(f"{x:.3e}" for x in v) for k, v in stats.items()})
         for other in ("one CTA", "gather"):
-            assert stats["split"][0] <= stats[other][0] and stats["split"][1] <= stats[other][1], (qscale, stats)
+            assert stats["split"][0] <= stats[other][0] and stats["split"][2] <= stats[other][2], (qscale, stats)
+        assert stats["split"][1] <= 2.0 ** -11, (qscale, stats)
 
 
 @pytest.mark.parametrize("qscale", [0.5, 16.0])

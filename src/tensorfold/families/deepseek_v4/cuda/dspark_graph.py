@@ -111,15 +111,22 @@ def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, co
 def _status_words(engram, first, second, third, out):
     """``SpecShape._status_row``'s torch operations in one launch, for up to three C2 states (None: absent)."""
     word = tl.load(engram).to(tl.int64)
-    bad, most = (word != 0).to(tl.int64), None
-    for state in (first, second, third):
-        if state is not None:
-            c2 = tl.load(state).to(tl.int64)
-            bad += (c2 != 0).to(tl.int64)
-            most = c2 if most is None else tl.maximum(most, c2)
+    bad, most = (word != 0).to(tl.int64), word * 0
+    if first is not None:
+        c2 = tl.load(first).to(tl.int64)
+        bad += (c2 != 0).to(tl.int64)
+        most = c2
+    if second is not None:
+        c2 = tl.load(second).to(tl.int64)
+        bad += (c2 != 0).to(tl.int64)
+        most = tl.maximum(most, c2)
+    if third is not None:
+        c2 = tl.load(third).to(tl.int64)
+        bad += (c2 != 0).to(tl.int64)
+        most = tl.maximum(most, c2)
     tl.store(out, bad.to(tl.float32))
     tl.store(out + 1, word.to(tl.float32))
-    tl.store(out + 2, (most if most is not None else word * 0).to(tl.float32))
+    tl.store(out + 2, most.to(tl.float32))
 
 
 def shared_rows(confidence: torch.Tensor, live: torch.Tensor, budget: int) -> torch.Tensor:

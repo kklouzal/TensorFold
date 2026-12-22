@@ -141,17 +141,17 @@ __device__ __forceinline__ void mixes(const Args& a, int t, int lane, float* val
   }
   if (quarter == 0) *reinterpret_cast<float4*>(value + 4 * group) = make_float4(sum[0], sum[1], sum[2], sum[3]);
   __syncwarp();
-  if (lane >= 4) return;
+  const int row_of = lane & 3;  // every lane iterates (groups of four alike), so the warp stays together
   const float inv = rsqrtf(__fadd_rn(value[24] / (4 * kHidden), a.norm_eps));
-  const float p = __fmaf_rn(__fmul_rn(value[lane], inv), a.scale[0], a.base[lane]);
-  const float q = __fmaf_rn(__fmul_rn(value[4 + lane], inv), a.scale[1], a.base[4 + lane]);
-  a.next_pre[t * 4 + lane] = __fadd_rn(sigmoid(p), a.hc_eps);
-  a.next_post[t * 4 + lane] = __fmul_rn(2.f, sigmoid(q));
-  const float4 m = *reinterpret_cast<const float4*>(value + 8 + 4 * lane);
+  const float p = __fmaf_rn(__fmul_rn(value[row_of], inv), a.scale[0], a.base[row_of]);
+  const float q = __fmaf_rn(__fmul_rn(value[4 + row_of], inv), a.scale[1], a.base[4 + row_of]);
+  if (lane < 4) a.next_pre[t * 4 + lane] = __fadd_rn(sigmoid(p), a.hc_eps);
+  if (lane < 4) a.next_post[t * 4 + lane] = __fmul_rn(2.f, sigmoid(q));
+  const float4 m = *reinterpret_cast<const float4*>(value + 8 + 4 * row_of);
   const float s = a.scale[2];
   float v[4];
 #pragma unroll
-  for (int c = 0; c < 4; ++c) v[c] = __fmaf_rn(__fmul_rn(at(m, c), inv), s, a.base[8 + 4 * lane + c]);
+  for (int c = 0; c < 4; ++c) v[c] = __fmaf_rn(__fmul_rn(at(m, c), inv), s, a.base[8 + 4 * row_of + c]);
   const float top = fmaxf(fmaxf(v[0], v[1]), fmaxf(v[2], v[3]));
 #pragma unroll
   for (int c = 0; c < 4; ++c) v[c] = exp_of(__fsub_rn(v[c], top));
@@ -163,12 +163,12 @@ __device__ __forceinline__ void mixes(const Args& a, int t, int lane, float* val
     for (int c = 0; c < 4; ++c) v[c] = it ? __fmul_rn(v[c], row) : __fmaf_rn(v[c], row, a.hc_eps);
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
-      float column = __fadd_rn(v[c], __shfl_xor_sync(0xfu, v[c], 2));
-      column = __fadd_rn(column, __shfl_xor_sync(0xfu, column, 1));
+      float column = __fadd_rn(v[c], __shfl_xor_sync(0xffffffffu, v[c], 2));
+      column = __fadd_rn(column, __shfl_xor_sync(0xffffffffu, column, 1));
       v[c] = __fmul_rn(v[c], rcp(__fadd_rn(column, a.hc_eps)));
     }
   }
-  reinterpret_cast<float4*>(a.next_comb)[t * 4 + lane] = make_float4(v[0], v[1], v[2], v[3]);
+  if (lane < 4) reinterpret_cast<float4*>(a.next_comb)[t * 4 + lane] = make_float4(v[0], v[1], v[2], v[3]);
 }
 
 template <bool Mix>

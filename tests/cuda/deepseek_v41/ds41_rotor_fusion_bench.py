@@ -97,9 +97,10 @@ def chains(rows, fused):
             "query": lambda: owner.rope_rotate(query, positions, table, valid, 3),
             "output": lambda: owner.unrotate_rope_qdq(output, positions, table, valid, 3),
             "window": lambda: owner.pack(decode_window_rope(window, positions, table, weight, 1e-6), valid, 3),
-            "ring": lambda: sp._ring_backup_insert[(rows, 1)](addresses, backup, saved, windows, positions, valid,
+            # keep: `addresses` holds rings' pointers, not references
+            "ring": lambda keep=rings: sp._ring_backup_insert[(rows, 1)](addresses, backup, saved, windows, positions, valid,
                                                               valid, token_req, qsl, req_slot, rows, **ring_args),
-            "rings": lambda: sp._ring_backup_insert[(rows, LAYERS)](addresses, backup, saved, windows, positions,
+            "rings": lambda keep=rings: sp._ring_backup_insert[(rows, LAYERS)](addresses, backup, saved, windows, positions,
                                                                     valid, valid, token_req, qsl, req_slot, rows,
                                                                     **ring_args),
         }

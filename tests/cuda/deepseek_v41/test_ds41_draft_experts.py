@@ -64,8 +64,8 @@ def test_a_token_is_independent_of_the_others():
     x, ids, probs = step(80, seed=1, hot=True)
     whole = bank(x, ids, probs)
     for rows in (range(0, 1), range(3, 8), range(20, 60), range(75, 80)):
-        assert torch.equal(bank(x[rows.start:rows.stop].contiguous(), ids[rows.start:rows.stop].contiguous(),
-                                probs[rows.start:rows.stop].contiguous()), whole[rows.start:rows.stop])
+        cut = slice(rows.start, rows.stop)
+        assert torch.equal(bank(x[cut].clone(), ids[cut].clone(), probs[cut].clone()), whole[cut])
 
 
 def test_no_local_route_reads_nothing():
