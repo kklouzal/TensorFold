@@ -131,7 +131,7 @@ def chosen_size(confidence: torch.Tensor, live: torch.Tensor, sizes: tuple[int, 
     return values.index(max(values))
 
 
-@jit
+@jit(do_not_specialize=["forced"])        # the warm-up's forced launches compile the kernel the captured frame runs
 def _share_rows(confidence, stride, drafts, staged, staged_stride, ids, positions, valid, token_req, qsl, row_of, kept,
                 sizes, flags, price, forced, SIZES: tl.constexpr, KP: tl.constexpr, LANES: tl.constexpr,
                 LP: tl.constexpr, DEPTH: tl.constexpr, SCRATCH: tl.constexpr):
@@ -324,13 +324,16 @@ class SpecShape:
         # Every rank's packet rows plus its status row (``status_row``), gathered in the same collective.
         self.compact = torch.empty((engine.world, bucket * rows + 1, 3), dtype=torch.float32, device=device)
         # Shared rows: the verify row of each [bucket, rows] output row, and the drafts verified (-1: not verified).
-        self.row_of = torch.empty(bucket * rows, dtype=torch.int64, device=device) if self.shared else None
-        self.kept = torch.empty((bucket, depth), dtype=torch.int64, device=device) if self.shared else None
+        # ``_sizes`` and ``_flags``: the row counts, and which of them a frame runs (``_share_rows``).
+        self.row_of = self.kept = self._sizes = self._flags = None
+        if self.shared:
+            self.row_of = torch.empty(bucket * rows, dtype=torch.int64, device=device)
+            self.kept = torch.empty((bucket, depth), dtype=torch.int64, device=device)
+            self._sizes = torch.tensor(self.sizes, dtype=torch.int32, device=device)
+            self._flags = torch.zeros(len(self.sizes), dtype=torch.bool, device=device)
         self._extended = None if self.copies is None else (
             torch.empty((bucket, depth), dtype=torch.int64, device=device),
             torch.empty((bucket, depth), dtype=torch.float32, device=device))
-        self._sizes = torch.tensor(self.sizes, dtype=torch.int32, device=device)
-        self._flags = torch.zeros(len(self.sizes), dtype=torch.bool, device=device)
         even = [i * tokens // bucket for i in range(bucket + 1)]    # shared: a nominal split, rewritten by each frame
         self._status = (target.hash_state.err, *(state.err for state in target.c2.values()))
         self.step = Step(

@@ -1629,13 +1629,31 @@ the 32,768 class, 9 MiB per row of the largest frame (width x (depth + 1)), and 
 prefills. For `5,3,3,3,2`, that is 688 MiB at a context above 32,768 and 568 MiB at 32,768 or less. Every rank
 must agree on the table.
 
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` (off by default; CPU-tested, GPU runs pending) shares a vector's
-verify rows among its streams instead of giving each the same depth. It lists 1–16 row counts, for a vector of `w`
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` (off by default; it ran correctly in a mixed-request check on eight
+V100s, performance results pending) shares a vector's verify rows among its streams instead of giving each the same
+depth. It lists 1–16 row counts, for a vector of `w`
 streams from `w + 1` to `6w`, anchors included. Every stream drafts five tokens, the checkpoint's confidence head
 scores them, and the drafts likeliest to be kept (the product of the confidences up to each) take the rows. A listed
 `6w` verifies every draft. The list replaces the depth table, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` included, and
 its length is the verify bucket; it does not combine with `--dspark-fixed-depth`. The allowance above then charges the
 largest listed row count.
+
+An entry of that list may be a menu, `r/s/t@p` such as `2/4/6@.22` (CPU-tested; GPU runs pending): 2 to 8 ascending row
+counts, and a price `p` below 1 with up to four decimals. Each round the device runs the count whose drafts add the
+most expected tokens, by the same confidences, after `p` tokens are taken off for every draft row. The price stands for
+the tokens the vector would have kept in the time one more row takes. Every count is captured in the width's graph, so
+the allowance adds 24 MiB for each count below the largest, at each of the two index classes (one at a context of
+32,768 or less).
+
+`TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N` (0: off, the default, or 6–15; CPU-tested, GPU runs pending) lets a reply that
+repeats earlier text of its own request copy it. It needs a row table. A host thread indexes the prompt at admission;
+where the last 8 tokens of a stream occurred before in its prompt or reply, the host stages the 128 tokens that followed
+them there on every rank, before the next verify frame. In a vector of up to four streams, a stream whose five DSpark
+drafts all agree with its staged tokens then drafts on from them, up to N drafts in all. Each copied draft counts as
+kept with a chance of 0.924 given the one before it, and is ranked for the vector's rows like the others, so a menu
+should list a larger count for them, at most `(N + 1) w`, such as `2/4/6/16@.22` for one stream. The target still
+chooses every token, and a stale or wrong copy costs only the rows it takes.
+Every rank must agree on both settings.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`

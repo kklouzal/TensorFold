@@ -92,7 +92,7 @@ class Speculation(MuSpeculation):
     recorded once after the backing tensors are allocated. The pool may clear
     and write those tensors in place, and may not replace or resize them while
     this owner is live. Forward calls back up layer zero before other layers.
-    ``max_rows``: the most rows a verify request holds (past MAX_ROWS only for copy-ahead vectors); it sizes every
+    ``max_rows``: the most rows a verify request holds (past MAX_ROWS only where copied drafts follow the head's); it sizes every
     slot's candidates and backups and the commit's launches.
     """
 

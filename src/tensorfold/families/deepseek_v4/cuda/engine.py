@@ -2854,10 +2854,10 @@ class FixedDraftDecoder(Decoder):
         its last ``COPY_MATCH`` tokens occurred before (``CopySource``), unless the reply still follows the tokens
         staged last and these reach past every draft of the next two vectors. A slot's tokens from an earlier stream
         are forgotten first."""
+        if self.copied_slots is None:           # copy-ahead is off
+            return
         from .dspark_graph import COPY_TOKENS
 
-        if self.copied_slots is None:
-            return
         reach = 3 * (self.e._draft_verify.depth + 1)
         for s in live:
             source = getattr(s, "copies", None)
