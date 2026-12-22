@@ -51,63 +51,19 @@
 // thread prints its rank, the source it awaited and the generation, then traps:
 // the context fails at the host's next synchronization (as a device assert), so
 // every rank still waiting fails the same way instead of hanging. The checks run
-// every 1024 spins of a wait that has not ended, never on an arrived line.
+// every 1024 spins of a wait that has not ended, never on an arrived line (small_gather_lines.cuh).
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <type_traits>
 
 #include "small_gather_launch.h"
+#include "small_gather_lines.cuh"
 
 namespace {
 
 using namespace tensorfold::small_gather;
-
-__device__ __forceinline__ void store_line(uint4* address, uint4 value) {
-  asm volatile("st.volatile.global.v4.u32 [%0], {%1,%2,%3,%4};" ::"l"(address), "r"(value.x),
-               "r"(value.y), "r"(value.z), "r"(value.w)
-               : "memory");
-}
-
-__device__ __forceinline__ uint4 load_line(const uint4* address) {
-  uint4 value;
-  asm volatile("ld.volatile.global.v4.u32 {%0,%1,%2,%3}, [%4];"
-               : "=r"(value.x), "=r"(value.y), "=r"(value.z), "=r"(value.w)
-               : "l"(address)
-               : "memory");
-  return value;
-}
-
-// One hour: the longest a rank may be missing from a startup phase (comm.ready), which legitimately skews
-// the ranks' arrival at a collective by minutes (per-rank KV restore took 87-143 s on 8x V100, 2026-12-07).
-constexpr unsigned long long kSpinLimitNs = 3600ull * 1000000000ull;
-
-__device__ __forceinline__ unsigned long long global_ns() {
-  unsigned long long now;
-  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
-  return now;
-}
-
-// Out of line and noreturn: the spin loops keep their registers (no state is preserved across the call) and
-// only the expired path touches the printf frame.
-__device__ __noinline__ __attribute__((noreturn)) void spin_expired(int rank, int source, uint32_t generation) {
-  printf("[tensorfold] small gather: rank %d waited over %llu s for rank %d (generation %u); a peer is gone or "
-         "the ranks are out of step\n", rank, kSpinLimitNs / 1000000000ull, source, generation);
-  __trap();
-}
-
-// Every 1024 spins of one wait: false once the host set the abort flag; the first check starts the wait's
-// clock (`since`, 0 before it), and a wait past kSpinLimitNs traps (header).
-__device__ __forceinline__ bool keep_spinning(const volatile int* abort, unsigned long long& since, int rank,
-                                              int source, uint32_t generation) {
-  if (*abort) return false;
-  const unsigned long long now = global_ns();
-  if (since == 0ull) since = now;
-  else if (now - since > kSpinLimitNs) spin_expired(rank, source, generation);
-  return true;
-}
 
 __device__ __forceinline__ uint2 read_payload(const unsigned char* p, long long remaining) {
   if (remaining >= 8 && (reinterpret_cast<uintptr_t>(p) & 7u) == 0) return *reinterpret_cast<const uint2*>(p);
@@ -213,17 +169,6 @@ __global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
 // with L = rows * slice / 2. Rows (blockIdx.y): 0 sender, 1 transit relay, 2 reducer, then one row per
 // phase-2 source (NVLink sources first): each waits only on earlier rows elsewhere (header argument).
 // ReduceParams (small_gather_launch.h) carries the routes above.
-
-__device__ __forceinline__ bool wait_line(const uint4* address, uint32_t generation, const volatile int* abort,
-                                          uint4& value, int rank, int source) {
-  value = load_line(address);
-  unsigned long long since = 0ull;
-  for (uint32_t spins = 1; value.y != generation || value.w != generation; ++spins) {
-    if ((spins & 1023u) == 0u && !keep_spinning(abort, since, rank, source, generation)) return false;
-    value = load_line(address);
-  }
-  return true;
-}
 
 __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams q) {
   const Params& p = q.base;

@@ -284,6 +284,47 @@ class SmallGather {
     h128_connected_ = true;
   }
 
+  // A mailbox of `lines` zeroed 16-byte lines for a kernel of another module (sm70/ds41_draft_tokens.cu), mapped like
+  // the hierarchical ones after connect_hier. lines_boxes() are then the device addresses of this rank's, its
+  // half-members' and its partner's (0: unmapped). Such a kernel's launch goes between begin(stream) and
+  // finish(stream, begin's result), which order it with this communicator's other launches.
+  py::bytes open_lines(int64_t lines) {
+    TORCH_CHECK(hier_connected_ && lines_own_ == nullptr && lines > 0 && lines <= kMaxBulkBytes / 16,
+                "a line mailbox opens once after connect_hier");
+    check(cudaMalloc(&lines_own_, size_t(lines) * sizeof(uint4)), "line mailbox allocation");
+    check(cudaMemset(lines_own_, 0, size_t(lines) * sizeof(uint4)), "line mailbox clear");
+    check(cudaDeviceSynchronize(), "line mailbox clear");  // Zeroed before the handle is published.
+    lines_box_[rank_] = reinterpret_cast<unsigned char*>(lines_own_);
+    cudaIpcMemHandle_t value;
+    check(cudaIpcGetMemHandle(&value, lines_own_), "line mailbox IPC export");
+    return py::bytes(reinterpret_cast<const char*>(&value), sizeof(value));
+  }
+
+  void connect_lines(const std::vector<py::bytes>& handles) {
+    TORCH_CHECK(lines_own_ != nullptr && !lines_connected_ && int(handles.size()) == world_,
+                "a line mailbox connects once after open_lines with one handle per rank");
+    map_hier_peers(handles, lines_box_);
+    lines_connected_ = true;
+  }
+
+  std::vector<int64_t> lines_boxes() const {
+    std::vector<int64_t> out;
+    if (lines_connected_ && !released_)
+      for (int r = 0; r < world_; ++r) out.push_back(reinterpret_cast<int64_t>(lines_box_[r]));
+    return out;
+  }
+
+  int64_t abort_flag() const { return reinterpret_cast<int64_t>(abort_device_); }
+
+  unsigned long long begin(int64_t stream) {
+    TORCH_CHECK(lines_connected_ && !released_, "the line mailbox is not connected");
+    return join_stream(reinterpret_cast<cudaStream_t>(stream));
+  }
+
+  void finish(int64_t stream, unsigned long long capture) {
+    record_launch_tail(cudaSuccess, reinterpret_cast<cudaStream_t>(stream), capture);
+  }
+
   // Units (warps' 4 line pairs) of a [rows, dims] all-reduce over 128-byte lines, 0 when the shape is outside it.
   int64_t hier128_units(int64_t rows, int64_t dims, bool f32) const {
     if (!h128_connected_ || rows <= 0 || dims <= 0 || dims % (4 * (world_ / 2)) != 0 || rows > kMaxBulkBytes / 4 / dims)
@@ -554,6 +595,7 @@ class SmallGather {
     if (bulk_own_ != nullptr && !aborted_) keep(cudaFree(bulk_own_));
     if (hbulk_own_ != nullptr && !aborted_) keep(cudaFree(hbulk_own_));
     if (h128_own_ != nullptr && !aborted_) keep(cudaFree(h128_own_));
+    if (lines_own_ != nullptr && !aborted_) keep(cudaFree(lines_own_));
     if (state_ != nullptr) keep(cudaFree(state_));
     if (abort_host_ != nullptr) keep(cudaFreeHost(abort_host_));
     tail_ = nullptr;
@@ -561,6 +603,7 @@ class SmallGather {
     bulk_own_ = nullptr;
     hbulk_own_ = nullptr;
     h128_own_ = nullptr;
+    lines_own_ = nullptr;
     state_ = nullptr;
     abort_host_ = nullptr;
     check(first, "release");
@@ -660,6 +703,9 @@ class SmallGather {
   long long h128_slot_ = 0;  // lines of a stage-1 slot
   int h128_blocks_[2] = {1, 1};  // per output type: FP16, FP32
   bool h128_connected_ = false;
+  void* lines_own_ = nullptr;
+  unsigned char* lines_box_[kMaxWorld] = {};
+  bool lines_connected_ = false;
 };
 
 }  // namespace
@@ -685,6 +731,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("hier128_units", &SmallGather::hier128_units, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
       .def("allreduce_hier128", &SmallGather::allreduce_hier128, py::arg("send"), py::arg("recv"), py::arg("rows"),
            py::arg("dims"), py::arg("stream"), py::arg("f32") = false, py::arg("addend") = 0)
+      .def("open_lines", &SmallGather::open_lines)
+      .def("connect_lines", &SmallGather::connect_lines)
+      .def("lines_boxes", &SmallGather::lines_boxes)
+      .def("abort_flag", &SmallGather::abort_flag)
+      .def("begin", &SmallGather::begin)
+      .def("finish", &SmallGather::finish)
       .def("open_hier_bulk", &SmallGather::open_hier_bulk)
       .def("connect_hier_bulk", &SmallGather::connect_hier_bulk)
       .def("hier_bulk_units", &SmallGather::hier_bulk_units)

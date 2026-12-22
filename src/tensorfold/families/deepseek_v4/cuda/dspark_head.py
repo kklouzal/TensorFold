@@ -125,10 +125,14 @@ class DSparkHead:
         self.vocab_first = vocab_first
         self.first = w.first_expert
         self.local = len(w.layout.experts)
-        self.fused = None
+        self.fused = self.tokens = None
         if w.packed is not None:
             from .dspark_fused import Forward
             self.fused = Forward(w, w.packed, self.comm, self.ring, self.window_start, self.stage0_frequencies)
+            from tensorfold.cuda.sm70 import ds41_draft_tokens
+            world = getattr(self.comm, "world", None)
+            if ds41_draft_tokens.admitted(world):
+                self.tokens = ds41_draft_tokens.Tokens(world, w.markov_head, w.markov_embed, w.confidence, vocab_first)
 
     # ------------------------------------------------------------------ small pieces (upstream V41Norm etc.)
     # Row-sensitive reductions (RMS norms, the mHC and gate FP32 projections) launch the upstream M <= 6 row kernels
@@ -463,13 +467,15 @@ class DSparkHead:
         else:
             h = self.forward(anchors, anchor_pos, slots, embed, depth=depth)
             inputs = self.head_input(h)
-        base = head(inputs).view(b, dw.BLOCK, -1)
-        markov = self._sharded()
+        base = head(inputs)
         tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device) if out is None else out
         if tokens.shape != (b, depth) or tokens.dtype != torch.int64 or tokens.device != self.device:
             raise ValueError("DSpark drafts go to int64 [B, depth] on the head's device")
-        prev = anchors
         keyed = None if noise is None else (noise[0], noise[1], anchor_pos)
+        if self.tokens is not None:
+            scores = self.tokens.draft(base, anchors, tokens, noise=keyed, **(dict(residual=h, pre=pre) if confidence else {}))
+            return (tokens, scores) if confidence else tokens
+        base, prev, markov = base.view(b, dw.BLOCK, -1), anchors, self._sharded()
         for step in range(depth - 1 if confidence else depth):  # each token lands in its column, the next step's prev
             prev = markov.step(base[:, step], prev, keyed, offset=1 + step, out=tokens[:, step])
         if not confidence:
