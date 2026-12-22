@@ -107,8 +107,8 @@ def test_refuses_what_it_cannot_serve():
     x, gate, bias = operands(2)
     with pytest.raises(RuntimeError, match="BFloat16"):
         fused(x, gate.float(), bias)
-    with pytest.raises(RuntimeError, match="1..64 tokens"):
-        fused(*operands(65))
+    with pytest.raises(RuntimeError, match="1..80 tokens"):
+        fused(*operands(81))
 
 
 def bench(path):

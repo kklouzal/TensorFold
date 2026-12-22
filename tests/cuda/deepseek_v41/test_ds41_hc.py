@@ -121,8 +121,8 @@ def test_refuses_what_it_cannot_serve():
     v = realistic(2, 1)
     with pytest.raises(RuntimeError, match="contiguous"):
         native(dict(v, comb=v["comb"][:1]), True)
-    with pytest.raises(RuntimeError, match="1..64 tokens"):
-        native(realistic(65, 1), True)
+    with pytest.raises(RuntimeError, match="1..80 tokens"):
+        native(realistic(81, 1), True)
 
 
 def bench(path):
