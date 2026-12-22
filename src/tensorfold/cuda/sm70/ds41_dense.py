@@ -3,7 +3,7 @@
 Provenance: 1Cat-vLLM 4d57473d ``vllm/models/deepseek_v41/dense_tm.py`` (SmallM: same-input projections in one
 launch, split-K choice), ``quantization/gguf_dmv13_dense.py`` (plane layout and FP16 coefficient rounding) and
 ``csrc/sm70_turbomind/ops/gguf_dmv13_core.cuh`` (= ``onecat_dmv13_core.cuh``), plus the friend's overlay patch
-112 (9..32 rows in one weight pass, 2 or 4 8-row tiles; each row bit-identical to its 8-row dmv13 piece) and
+112 (9..32 rows in one weight pass, 2 to 4 8-row tiles; each row bit-identical to its 8-row dmv13 piece) and
 patch 184 (large M: dequantize + cuBLAS HGEMM). Kernels: ``ds41_dense.cu``.
 
 One resident copy per projection: the planes (Q8_0 8.5 bits/weight incl. its FP16 scale, Q5_K
@@ -40,7 +40,8 @@ import torch
 
 Q5K, Q8 = 1, 4                       # dmv13 plane formats
 FORMAT = {8: Q8, 13: Q5K}            # GGUF type -> plane format
-MAX_ROWS = 32                        # dense_rows: up to 4 8-row tiles per weight pass
+TILE = 8                             # rows per tensor-core tile: a pass costs its tiles, whatever rows they hold
+MAX_ROWS = 32                        # dense_rows: up to 4 tiles per weight pass
 # Paired row halves (one launch, weights streamed once) from this many rows: serving 2026-12-21 (ms/round vs two
 # passes) C12 (48-row verify) -0.8..-1.0%, C9 (36 rows) +0.45%, C10 (40) +0.1..+0.3%.
 PAIR_MIN_ROWS = 41
@@ -203,13 +204,13 @@ class Group:
         self.warps = 8 if self.split > 1 or (4 * tiles < 3 * TARGET_CTAS and groups >= 32) else 4
         # Tiles per CTA (tp) by 8-row tiles per pass (mt): two weight tiles share one CTA's activation loads. The
         # summation order is unchanged (bit-identical rows), so tp may differ by pass. At 4 warps and >=
-        # TARGET_CTAS tiles, tp 2 wins for 2- and 4-tile passes (16 rows: head 169 -> 135 us, engram_wkv 43 ->
+        # TARGET_CTAS tiles, tp 2 wins for 2- to 4-tile passes (16 rows: head 169 -> 135 us, engram_wkv 43 ->
         # 35, wq_b 12.9 -> 11.2; 32 rows ~ -30 %) and for 1-tile passes below 1.75 TARGET_CTAS tiles (wq_b,
         # engram_wkv); it loses with fewer tiles, and is mixed or slower for 1-tile passes with more. 1-tile passes
         # (<= 8 rows) keep tp 1: node profiles of serving decode (2026-12-04, 8x V100 ETP4) measured tp 2 slower
         # there (6 rows: wq_b 11.2 -> 15.9 us, engram_wkv 25.4 -> 30.0; 8 rows 13.7 -> 16.2, 28.7 -> 30.3).
         wide = self.warps == 4 and tiles >= TARGET_CTAS
-        self.tp = {1: 1, 2: 2 if wide else 1, 4: 2 if wide else 1}
+        self.tp = {1: 1, 2: 2 if wide else 1, 3: 2 if wide else 1, 4: 2 if wide else 1}
         self.tiles = tiles
         # split > 1: tp 1; two row-half slots per tile (33..64-row launches)
         scratch.reserve(2 * tiles * self.split * 256 * 4 if self.split > 1 else 0, 2 * tiles)
@@ -225,18 +226,20 @@ class Group:
     def _rows(self, x, outs):
         rows = x.shape[0]
         native = extension()
-        # PAIR_MIN_ROWS..64 rows: both 32-row passes in one launch, their CTAs paired per tile so the weights stream
-        # once; 33..PAIR_MIN_ROWS - 1 rows: two passes (32 + the rest). Every row has the same value either way.
+        # PAIR_MIN_ROWS..64 rows: two row halves of 3 or 4 tiles in one launch, their CTAs paired per weight tile so the
+        # weights stream once; 33..PAIR_MIN_ROWS - 1 rows: two passes (32 + the rest). Every row has the same value
+        # either way.
         start = 0
         while start < rows:
             count = min(rows - start, 2 * MAX_ROWS)
             if count > MAX_ROWS and count < PAIR_MIN_ROWS:
                 count = MAX_ROWS
-            mt = 1 if count <= 8 else 2 if count <= 16 else 4
+            halves = 2 if count > MAX_ROWS else 1
+            mt = -(-count // (TILE * halves))
             native.dense_rows(x[start:start + count], self._codes, self._high, self._scale,
                               [o[start:start + count] for o in outs], self._fmts, self.widths, self.k,
                               self.split, self.warps, self.scratch.ws, self.scratch.cnt, self.tp[mt], mt,
-                              2 if count > MAX_ROWS else 1)
+                              halves)
             start += count
 
     def _gemm(self, x, member, out=None):

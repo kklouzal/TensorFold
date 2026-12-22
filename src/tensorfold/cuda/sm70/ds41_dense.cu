@@ -18,7 +18,7 @@
 //     instead of 16. load_planes / decode_planes read it; decode_planes<Q8> is
 //     decode<Q8> with the step's scale taken from its half of the pair word, so
 //     every weight, and every product, is unchanged.
-//   * dense_rows: patch 112's kernel with MT in {1, 2, 4} (MT 1 is dmv13's
+//   * dense_rows: patch 112's kernel with MT in {1, 2, 3, 4} (MT 1 is dmv13's
 //     dense_mv order) and a K bound on the activation loads, so K % 128 != 0
 //     (K = 288) reads zero activations against zero padded planes instead of
 //     requiring DMV_FULLK's K % 128 == 0. Instances (warps, tp): (4, 1) and
@@ -267,7 +267,7 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
 
 // ---------------------------------------------------------------- dense_rows (patch 112 + K bound)
 // Activation staging per (row tile, K slot) in uint4: two 128-vector buffers, or one when two do not fit the 96 KiB
-// of shared memory (8 K slots x 4 row tiles). The next K-group's activations are prefetched in registers either
+// of shared memory (8 K slots x 3 or 4 row tiles). The next K-group's activations are prefetched in registers either
 // way; one buffer only adds a slot-local barrier before each store, and the MMA order (so every bit) is the same.
 template <int KW, int MT>
 constexpr int kXsVecs = static_cast<size_t>(MT) * KW * 256 * 16 + TAB_VECS * 16 + 64 <= 96 * 1024 ? 256 : 128;
@@ -384,15 +384,16 @@ __global__ void __launch_bounds__(32 * KW * TN)
   constexpr int W = KW * TN;
   extern __shared__ uint4 smem[];
   __shared__ int last;
-  // H == 2 (33..64 rows): CTAs 2 g and 2 g + 1 take rows [0, 32) and [32, M) of tile group g. Adjacent CTAs run
-  // together, so the second one's weight reads hit L2: one DRAM weight pass for both 32-row passes. Each row is the
-  // value of its own 32-row pass (rows are independent of the row count). wg: the CTA's split-K workspace slot.
-  // H is a template parameter so the one-pass instances compile exactly as without halves (no extra registers).
-  static_assert(H == 1 || (H == 2 && MT == 4), "dense_rows: two row halves need 4-tile passes");
+  // H == 2 (25..48 rows at 3 tiles, 33..64 at 4): CTAs 2 g and 2 g + 1 take rows [0, 8 MT) and [8 MT, M) of tile
+  // group g. Adjacent CTAs run together, so the second one's weight reads hit L2: one DRAM weight pass for both row
+  // halves. Each row is the value of its own pass (rows are independent of the row count). wg: the CTA's split-K
+  // workspace slot. H is a template parameter so the one-pass instances compile exactly as without halves (no extra
+  // registers).
+  static_assert(H == 1 || (H == 2 && MT >= 3), "dense_rows: two row halves need 3- or 4-tile passes");
   const int wg = blockIdx.x, rh = H == 2 ? wg & 1 : 0, tg = H == 2 ? wg >> 1 : wg, sp = blockIdx.y;
   if constexpr (H == 2) {
-    x += static_cast<long long>(rh) * 32 * ldx;
-    M -= rh * 32;
+    x += static_cast<long long>(rh) * 8 * MT * ldx;
+    M -= rh * 8 * MT;
   }
   int si = 0;
 #pragma unroll
@@ -404,7 +405,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
   Seg upper;                                     // H == 2: the segment with out moved down to this CTA's row half
   if constexpr (H == 2) {
     upper = own;
-    const long long rows = rh * 32LL * own.out_ld;  // out_ld counts FP32 elements when fp32_out
+    const long long rows = rh * 8LL * MT * own.out_ld;  // out_ld counts FP32 elements when fp32_out
     upper.out = fp32_out ? reinterpret_cast<half*>(reinterpret_cast<float*>(own.out) + rows) : own.out + rows;
   }
   const Seg& sg = H == 2 ? upper : own;
@@ -486,7 +487,7 @@ template <int KW, int TN, int FA, int FB, int MT>
 cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
                           float* ws, int* cnt, bool fp32_out, int tiles, int halves, cudaStream_t st,
                           Rows& outcome) {
-  if constexpr (MT == 4)
+  if constexpr (MT >= 3)
     if (halves == 2)
       return rows_launch<KW, TN, FA, FB, MT, 2>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, st,
                                                 outcome);
@@ -571,10 +572,13 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
   FMTS(8, 1, 1);
   FMTS(4, 1, 2);
   FMTS(8, 1, 2);
+  FMTS(4, 1, 3);
+  FMTS(8, 1, 3);
   FMTS(8, 1, 4);
   FMTS(4, 1, 4);
   FMTS(4, 2, 1);
   FMTS(4, 2, 2);
+  FMTS(4, 2, 3);
   FMTS(4, 2, 4);
 #undef FMTS
 #undef CFG

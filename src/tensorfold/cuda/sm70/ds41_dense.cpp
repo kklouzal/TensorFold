@@ -87,17 +87,17 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
                                 at::cuda::getCurrentCUDAStream()));
 }
 
-// out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1, 2, 4), or with halves 2 (mt 4)
-// 33..64 rows as two 32-row halves in one launch.
+// out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1..4), or with halves 2 (mt 3, 4)
+// 8 * mt + 1 .. 16 * mt rows as two row halves in one launch.
 void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                      std::vector<torch::Tensor> high, std::vector<torch::Tensor> scale,
                      std::vector<torch::Tensor> out, std::vector<int64_t> fmt,
                      std::vector<int64_t> n, int64_t K, int64_t split, int64_t warps,
                      torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt, int64_t halves) {
   const c10::cuda::CUDAGuard guard(x.device());
-  TORCH_CHECK(mt == 1 || mt == 2 || mt == 4, "ds41_dense: tiles must be 1, 2 or 4");
+  TORCH_CHECK(mt >= 1 && mt <= 4, "ds41_dense: tiles must be 1 to 4");
   const int M = static_cast<int>(x.size(0));
-  TORCH_CHECK(halves == 1 || (halves == 2 && mt == 4), "ds41_dense: two row halves need 4-tile passes");
+  TORCH_CHECK(halves == 1 || (halves == 2 && mt >= 3), "ds41_dense: two row halves need 3- or 4-tile passes");
   TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt * halves && (halves == 1 || M > 8 * mt),
               "ds41_dense: M must fit the tiles");
   TORCH_CHECK(x.is_cuda() && x.scalar_type() == torch::kFloat16 && x.stride(1) == 1 &&
