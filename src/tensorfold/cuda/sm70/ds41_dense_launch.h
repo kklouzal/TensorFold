@@ -11,6 +11,7 @@ namespace ds41_dense {
 
 constexpr int kTypeQ8_0 = 8, kTypeQ5_K = 13;  // GGUF types pack_planes admits
 constexpr int kQ5K = 1, kQ8 = 4;              // dmv13 plane formats (onecat_dmv13_core.cuh Fmt)
+constexpr int kE8 = 16;                       // 8-bit floats E4M3 in Q8_0's plane layout (decode_planes)
 constexpr int kMaxSegments = 4;               // dmv13 MAXSEG
 
 // One dense_rows segment (dmv13 Seg): its planes, output rows [M, n] of row stride out_ld (elements), first tile.

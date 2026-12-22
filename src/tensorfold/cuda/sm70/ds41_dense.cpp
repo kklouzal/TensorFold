@@ -12,9 +12,9 @@
 namespace {
 
 using namespace ds41_dense;
-constexpr int Q5K = kQ5K, Q8 = kQ8;
+constexpr int Q5K = kQ5K, Q8 = kQ8, E8 = kE8;
 
-bool fmt_ok(int64_t f) { return f == Q5K || f == Q8; }
+bool fmt_ok(int64_t f) { return f == Q5K || f == Q8 || f == E8; }
 
 void check_plane(const torch::Tensor& t, const char* what) {
   TORCH_CHECK(t.is_cuda() && t.scalar_type() == torch::kUInt8 && t.is_contiguous(),
@@ -24,10 +24,10 @@ void check_plane(const torch::Tensor& t, const char* what) {
 }
 
 int64_t plane_bytes(int64_t fmt, int64_t tiles, int64_t G, int which) {
-  // which: 0 codes, 1 high, 2 scale (gguf_dmv13_dense.pack layout; Q8_0: compact scale plane)
-  if (which == 0) return tiles * G * 4 * 32 * 16 * (fmt == Q8 ? 2 : 1);
+  // which: 0 codes, 1 high, 2 scale (gguf_dmv13_dense.pack layout; Q8_0, E8: compact scale plane)
+  if (which == 0) return tiles * G * 4 * 32 * 16 * (fmt == Q5K ? 1 : 2);
   if (which == 1) return fmt == Q5K ? tiles * G * 32 * 16 : 0;
-  return tiles * G * 32 * (fmt == Q8 ? 8 : 16);
+  return tiles * G * 32 * (fmt == Q5K ? 16 : 8);
 }
 
 }  // namespace
@@ -64,7 +64,7 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
                          torch::Tensor head, int64_t fmt, int64_t n, int64_t K, int64_t first_step,
                          int64_t tile0, torch::Tensor out) {
   const c10::cuda::CUDAGuard guard(codes.device());
-  TORCH_CHECK(fmt_ok(fmt), "ds41_dense: restore admits Q5_K / Q8_0 planes");
+  TORCH_CHECK(fmt_ok(fmt), "ds41_dense: restore admits Q5_K / Q8_0 / E8 planes");
   TORCH_CHECK(out.is_cuda() && out.scalar_type() == torch::kFloat16 && out.dim() == 2 &&
                   out.stride(1) == 1 && out.size(1) == K && out.stride(0) % 8 == 0 &&
                   reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0 && K % 32 == 0,
@@ -117,7 +117,7 @@ Projection projection(int M, const std::vector<torch::Tensor>& codes, const std:
   int tiles = 0;
   for (int i = 0; i < nseg; ++i) {
     Segment& s = segs[i];
-    TORCH_CHECK(fmt_ok(fmt[i]), "ds41_dense: segments are Q5_K / Q8_0 planes");
+    TORCH_CHECK(fmt_ok(fmt[i]), "ds41_dense: segments are Q5_K / Q8_0 / E8 planes");
     const int64_t T = (n[i] + 31) / 32;
     TORCH_CHECK(codes[i].numel() == plane_bytes(fmt[i], T, G, 0) &&
                     scale[i].numel() == plane_bytes(fmt[i], T, G, 2) &&

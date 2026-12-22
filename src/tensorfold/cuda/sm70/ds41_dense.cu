@@ -47,6 +47,10 @@ namespace ds41_dense {
 using namespace dmvns;
 
 constexpr int T_Q8_0 = 8, T_Q5_K = 13;
+constexpr int E8 = kE8;
+// The registers of a loaded K-group: E8 planes have Q8_0's layout.
+template <int FMT>
+using Loaded = Ld<FMT == E8 ? Q8 : FMT>;
 
 __device__ __forceinline__ int rowmap(int lane) {
   return ((lane >> 2) & 3) * 8 + (lane & 3) + ((lane & 16) ? 4 : 0);
@@ -152,9 +156,9 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
 // arithmetic on the loaded words here: the next group's loads stay in flight across the current group's MMAs).
 // Codes load as in load<Q8> (DMV_FULLK: the padded steps of the last group are zero planes).
 template <int FMT>
-__device__ __forceinline__ void load_planes(Ld<FMT>& L, const Seg& s, int t, int g, int S, int G,
+__device__ __forceinline__ void load_planes(Loaded<FMT>& L, const Seg& s, int t, int g, int S, int G,
                                             int lane) {
-  if constexpr (FMT == Q8) {
+  if constexpr (FMT == Q8 || FMT == E8) {
     const size_t tg = static_cast<size_t>(t) * G + g;
     const uint2 sc = __ldcs(reinterpret_cast<const uint2*>(s.scale) + tg * 32 + lane);
     L.sc = make_uint4(sc.x, sc.y, 0u, 0u);
@@ -169,8 +173,10 @@ __device__ __forceinline__ void load_planes(Ld<FMT>& L, const Seg& s, int t, int
 
 // decode<FMT> for load_planes' registers: Q8_0 is decode<Q8>'s arithmetic with step st's FP16 scale from the
 // low (even st) or high (odd st) half of its pair word, broadcast to both halves as lo2 / hi2 do.
+// E8 (the DSpark drafter's FP8 weights): a code byte s eeee mmm moves into the FP16 fields, which reads it as 2^-8
+// times its E4M3 value (subnormals too); the plane's scale, a power of two, holds the 2^8, so every weight is exact.
 template <int FMT>
-__device__ __forceinline__ void decode_planes(const Ld<FMT>& L, int st, uint32_t (&hw)[16],
+__device__ __forceinline__ void decode_planes(const Loaded<FMT>& L, int st, uint32_t (&hw)[16],
                                               const half2* lut) {
   if constexpr (FMT == Q8) {
     const uint32_t pair = st < 2 ? L.sc.x : L.sc.y;
@@ -184,6 +190,18 @@ __device__ __forceinline__ void decode_planes(const Ld<FMT>& L, int st, uint32_t
       asm("prmt.b32 %0, %1, %2, 0x4342;" : "=r"(b) : "r"(v), "r"(0x64646464u));
       hw[2 * c] = u32(__hmul2(__hsub2(h2(a), bias), s2));
       hw[2 * c + 1] = u32(__hmul2(__hsub2(h2(b), bias), s2));
+    }
+  } else if constexpr (FMT == E8) {
+    const uint32_t pair = st < 2 ? L.sc.x : L.sc.y;
+    const half2 s2 = (st & 1) ? hi2(pair) : lo2(pair);
+#pragma unroll
+    for (int c = 0; c < 8; ++c) {
+      const uint32_t v = word(L.c[st][c >> 2], c & 3);
+      uint32_t a, b;  // two codes each, in the high bytes of the halves
+      asm("prmt.b32 %0, %1, %2, 0x1404;" : "=r"(a) : "r"(v), "r"(0u));
+      asm("prmt.b32 %0, %1, %2, 0x3424;" : "=r"(b) : "r"(v), "r"(0u));
+      hw[2 * c] = u32(__hmul2(h2(lop_or(a >> 1, 0x3f803f80u, a & 0x80008000u)), s2));
+      hw[2 * c + 1] = u32(__hmul2(h2(lop_or(b >> 1, 0x3f803f80u, b & 0x80008000u)), s2));
     }
   } else {
     decode<FMT>(L, st, hw, lut);
@@ -227,7 +245,7 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
        it += static_cast<long long>(gridDim.x) * RESTORE_WARPS) {
     const int g = static_cast<int>(it % G);
     const int t = tile0 + static_cast<int>(it / G);
-    Ld<FMT> A;
+    Loaded<FMT> A;
     load_planes<FMT>(A, sg, t, g, S, G, lane);
     const int r = rowmap(lane);
 #pragma unroll
@@ -282,7 +300,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
   constexpr int XV = kXsVecs<KW, MT>;
   const int lane = threadIdx.x % 32;
   const int r = (lane & 3) + ((lane & 16) ? 4 : 0);
-  Ld<FMT> A;
+  Loaded<FMT> A;
   int g = g0 + kslot;
   uint4 X[MT][PARTS];
   auto xload = [&](int gg) {
@@ -320,7 +338,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
   xsync();
   int cur = 0;
   while (true) {
-    Ld<FMT> B;
+    Loaded<FMT> B;
     const int gn = g + KW;
     const bool more = gn < g1;
     if (more) {
@@ -510,7 +528,7 @@ __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g
                                             const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
                                             float (&acc)[MT][8]) {
   const int lane = threadIdx.x % 32, r = (lane & 3) + ((lane & 16) ? 4 : 0);
-  Ld<FMT> A;
+  Loaded<FMT> A;
   if (on) load_planes<FMT>(A, sg, t, g0, S, G, lane);
   constexpr int batch = 4, threads = 32 * kSpread;
   const int vecs = MT * GC * 128;  // [row tile][group][16 x 8 columns][8 rows]
@@ -530,7 +548,7 @@ __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g
   __syncthreads();
   if (!on) return;
   for (int i = 0; i < groups; ++i) {
-    Ld<FMT> B;
+    Loaded<FMT> B;
     if (i + 1 < groups) load_planes<FMT>(B, sg, t, g0 + i + 1, S, G, lane);
 #pragma unroll
     for (int st = 0; st < 4; ++st) {
@@ -680,7 +698,10 @@ cudaError_t launch_restore(const void* codes, const void* high, const void* scal
   const int threads = 32 * RESTORE_WARPS;
   const int blocks = static_cast<int>(
       std::min<long long>((items + RESTORE_WARPS - 1) / RESTORE_WARPS, 65535));
-  if (fmt == Q8)
+  if (fmt == E8)
+    restore_kernel<E8><<<blocks, threads, 0, stream>>>(sg, head, int(first_step), int(SB), int(tile0),
+                                                      int(tiles), rows, int(K), int(S), int(G), out, ld);
+  else if (fmt == Q8)
     restore_kernel<Q8><<<blocks, threads, 0, stream>>>(sg, head, int(first_step), int(SB), int(tile0),
                                                       int(tiles), rows, int(K), int(S), int(G), out, ld);
   else
@@ -718,7 +739,8 @@ cudaError_t launch_spread(const Segment* segments, int nseg, int main_tiles, con
   ONE(Q5K, Q5K, T); \
   ONE(Q8, Q8, T);   \
   ONE(Q5K, Q8, T);  \
-  ONE(Q8, Q5K, T);
+  ONE(Q8, Q5K, T);  \
+  ONE(E8, E8, T);
   FMTS(1);
   FMTS(2);
   FMTS(3);
@@ -744,7 +766,8 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
   CFG(A, B, Q5K, Q5K, T); \
   CFG(A, B, Q8, Q8, T);   \
   CFG(A, B, Q5K, Q8, T);  \
-  CFG(A, B, Q8, Q5K, T);
+  CFG(A, B, Q8, Q5K, T);  \
+  CFG(A, B, E8, E8, T);
   FMTS(4, 1, 1);
   FMTS(8, 1, 1);
   FMTS(4, 1, 2);
