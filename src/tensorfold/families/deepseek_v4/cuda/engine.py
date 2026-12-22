@@ -2541,7 +2541,7 @@ class FixedDraftDecoder(Decoder):
         # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
         self._draft_round_ms = None
-        self.drafted_rounds = RoundCosts()      # the same per vector width, for a group planned before its round ends
+        self.drafted_rounds = RoundCosts()      # the same per ``_verify_rows``, to plan a group before its round ends
         # Host counters for /stats: request admissions by outcome (full window, partial window, undrafted), lanes
         # of drafting requests that decoded in ordinary rounds, and window restarts announced to the ranks.
         self.draft_counts = {"admitted_full": 0, "admitted_partial_window": 0, "admitted_undrafted": 0,
@@ -2706,15 +2706,17 @@ class FixedDraftDecoder(Decoder):
                     # host time around it would count that group too and shrink the next one (``_stop``), cutting
                     # prefill throughput by about a fifth. Its end is recorded at the launch (``_fixed_round``), not
                     # after the collect's host decisions, which the device idles through.
+                    # A scored chunk's last group returns after the host read its scores (``DS41Engine._score_rows``):
+                    # queued before the collect, it would hold this vector's tokens for that whole group.
                     split = self.split
                     done += self._fixed_round(live, entries, None if timing is None else timing[1],
-                                              group=split is not None and not ordinary)
+                                              group=split is not None and not ordinary and split[1][3] is None)
                     if split is not None and self.split is not split:
                         filling = False             # this turn's group is launched (behind the verify)
                     if timing is not None:
-                        timing[1].synchronize()     # the event the collect waited for is behind it
+                        timing[1].synchronize()     # recorded ahead of any queued group: no wait for that group
                         self._draft_round_ms = timing[0].elapsed_time(timing[1])
-                        self.drafted_rounds.add(len(live), self._draft_round_ms)
+                        self.drafted_rounds.add(self._verify_rows(len(live)), self._draft_round_ms)
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
                 if ordinary:
@@ -2778,6 +2780,11 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
+    def _verify_rows(self, width) -> int:
+        """Verify rows of a ``width``-stream vector, its ``drafted_rounds`` bucket: the depth differs per width, so
+        ``RoundCosts``' bounds for a width not measured yet hold over rows, not over streams."""
+        return width * (self.e._draft_verify.depth_for(width) + 1)
+
     def _fixed_round(self, live, entries, end=None, group=False):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
         a timing event, is recorded behind the vector's device work and result copies, before the collect. ``group``:
@@ -2788,7 +2795,7 @@ class FixedDraftDecoder(Decoder):
         if end is not None:
             end.record()
         if group and not vector.full:
-            self._draft_round_ms = self.drafted_rounds.estimate(len(live))
+            self._draft_round_ms = self.drafted_rounds.estimate(self._verify_rows(len(live)))
             vector.grouped = True
             self._fill()                        # a paused chunk's group ends no stream
         return self._continue(vector)
@@ -2948,8 +2955,9 @@ class FixedDraftDecoder(Decoder):
                 raise RuntimeError(f"DeepSeek DSpark device decisions {committed} differ from the host's {counts}")
             counts = committed                 # a cancelled lane keeps what the device committed (s.fed below)
         else:
-            # The counts commit inside the next verify of these slots, or in an acknowledged commit before any
-            # other operation (``DS41Engine.announce``); publication needs only this vector's clean status rows.
+            # The counts commit inside the next verify of these slots, or in an acknowledged commit before any other
+            # operation but a paused prompt's next units (``DS41Engine.announce``); publication needs only this
+            # vector's clean status rows.
             owner.decide(vector.sequence, tuple((slot, n) for (slot, _, _), n in zip(entries, counts, strict=True)))
         for s, (slot, at, _), n, gone in zip(live, entries, counts, ended, strict=True):
             if not gone:
