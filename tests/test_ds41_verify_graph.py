@@ -76,8 +76,9 @@ def owners(device):
             out.copy_(values.index_select(0, tap_rows)[:, None].expand_as(out))
 
         @staticmethod
-        def end(step, tap_rows):
-            return torch.stack((step.ids, step.positions, step.ids + step.positions), 1).float()
+        def end(step, tap_rows, out=None):
+            logits = torch.stack((step.ids, step.positions, step.ids + step.positions), 1).float()
+            return logits if out is None else out.copy_(logits)
 
         @staticmethod
         def embed(ids):
@@ -2701,14 +2702,14 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     copies, longest = torch.full((parts.slots, 1 + COPY_TOKENS), -1) if copying else None, []
     follow = lambda slot, position, token: (7 * token + (not copying) * 3 * position + 5 * slot + 1) % 101
 
-    def end(step, rows):
+    def end(step, rows, out=None):
         slots = step.req_slot[step.token_req.long()].tolist()
         starts = step.qsl.tolist()
         lengths.update({slot: b - a for slot, a, b in zip(step.req_slot.tolist(), starts, starts[1:])})
         logits = torch.zeros(len(slots), 101)
         for row, fed in enumerate(zip(slots, step.positions.tolist(), step.ids.tolist())):
             logits[row, follow(*fed)] = 1.0
-        return logits
+        return logits if out is None else out.copy_(logits)
 
     def draft(anchors, positions, slots, embed, project, *, depth, noise=None, out=None, confidence=False):
         drafts = torch.zeros(len(anchors), depth, dtype=torch.int64)

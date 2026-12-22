@@ -107,6 +107,21 @@ def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, co
     tl.store(staged + 4 * STAGED_STRIDE + i, tl.load(staged + 2 * STAGED_STRIDE + i))
 
 
+@jit
+def _status_words(engram, first, second, third, out):
+    """``SpecShape._status_row``'s torch operations in one launch, for up to three C2 states (None: absent)."""
+    word = tl.load(engram).to(tl.int64)
+    bad, most = (word != 0).to(tl.int64), None
+    for state in (first, second, third):
+        if state is not None:
+            c2 = tl.load(state).to(tl.int64)
+            bad += (c2 != 0).to(tl.int64)
+            most = c2 if most is None else tl.maximum(most, c2)
+    tl.store(out, bad.to(tl.float32))
+    tl.store(out + 1, word.to(tl.float32))
+    tl.store(out + 2, (most if most is not None else word * 0).to(tl.float32))
+
+
 def shared_rows(confidence: torch.Tensor, live: torch.Tensor, budget: int) -> torch.Tensor:
     """How many rows each lane verifies (int64 [lanes], its anchor's included) when the vector verifies ``budget``
     drafts: the drafts likeliest to be kept. A draft is kept only if every draft before it is, so its chance is the
@@ -335,7 +350,9 @@ class SpecShape:
             torch.empty((bucket, depth), dtype=torch.int64, device=device),
             torch.empty((bucket, depth), dtype=torch.float32, device=device))
         even = [i * tokens // bucket for i in range(bucket + 1)]    # shared: a nominal split, rewritten by each frame
-        self._status = (target.hash_state.err, *(state.err for state in target.c2.values()))
+        self._status = (target.hash_state.err, *(state.err for state in target.c2.values()))     # one word each
+        if len(self._status) > 4:
+            raise ValueError("a DSpark verify frame reports the Engram and at most three C2 states")
         self.step = Step(
             ids=torch.empty(tokens, dtype=torch.int64, device=device),
             positions=torch.empty(tokens, dtype=torch.int64, device=device),
@@ -500,17 +517,15 @@ class SpecShape:
         try:
             state = target.begin(step)
             target.layers_with_draft_taps(state, target.units, indices, taps)
-            logits = target.end(state, slice(None))          # every verify row, in order (indices)
+            # every verify row, in order (indices), into the frame's own rows when they are its output's
+            logits = target.end(state, slice(None), out=None if self._outs is None or self.shared else self._outs[1])
         finally:
             target.index_context = prior
         # Only live slots can expose draft context. Scratch rows use distinct
         # physical destinations and retain the staged rotary positions.
         owners = slots.index_select(0, step.token_req) if self.shared else slots.repeat_interleave(self.rows)
         self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
-        packet = compact_packet(logits, self.engine.rank)
-        if self.shared:
-            packet = packet.index_select(0, self.row_of)
-        packet = torch.cat((packet, self._status_row()[None]))
+        packet = self._packet(logits)
         self.engine.comm.all_gather(packet, self.compact)
         if self._outs is None:
             return VerifyOutput(self.compact, drafts, logits.index_select(0, self.row_of) if self.shared else logits)
@@ -518,9 +533,24 @@ class SpecShape:
         self._outs[0].copy_(drafts)
         if self.shared:
             torch.index_select(logits, 0, self.row_of, out=self._outs[1])
-        else:
-            self._outs[1].copy_(logits)
         return VerifyOutput(self.compact, *self._outs)
+
+    def _packet(self, logits) -> torch.Tensor:
+        """This rank's compact packet of the output rows, then its status row: FP32 [bucket * rows + 1, 3]."""
+        if not on_triton_device(logits):
+            packet = compact_packet(logits, self.engine.rank)
+            if self.shared:
+                packet = packet.index_select(0, self.row_of)
+            return torch.cat((packet, self._status_row()[None]))
+        from tensorfold.cuda.tp_rows_triton import row_packet
+
+        packet = torch.empty(self.compact.shape[1:], dtype=torch.float32, device=logits.device)
+        if self.shared:
+            torch.index_select(row_packet(logits, self.engine.rank), 0, self.row_of, out=packet[:-1])
+        else:
+            row_packet(logits, self.engine.rank, packet[:-1])
+        _status_words[(1,)](*self._status, *(None,) * (4 - len(self._status)), packet[-1:])
+        return packet
 
     def _extend(self, drafts, confidence, positions, slots):
         """The head's drafts and confidences, continued by the lanes' staged copies (``extended_drafts``)."""

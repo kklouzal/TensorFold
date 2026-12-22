@@ -971,9 +971,9 @@ class Target:
                     columns.copy_(gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)])
         self.layers(st, stop, marks)
 
-    def end(self, st: dict, logits_rows: torch.Tensor | slice | None):
+    def end(self, st: dict, logits_rows: torch.Tensor | slice | None, out: torch.Tensor | None = None):
         """This rank's vocabulary-shard logits of ``logits_rows`` (int64 indices, ``slice(None)``: every row in order,
-        None: no logits)."""
+        None: no logits), in contiguous FP32 ``out`` when given."""
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
         if logits_rows is None:
@@ -985,4 +985,12 @@ class Target:
             rows = result
         else:
             rows = result.index_select(0, logits_rows)
-        return self._linear(rows, self.w.head).float()
+        from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND, Group
+
+        head = self.w.head
+        if isinstance(head, Group) and rows.shape[0] <= ROWS_BAND:      # dense_rows writes the FP16 values widened
+            if out is None:
+                out = torch.empty(rows.shape[0], head.widths[0], dtype=torch.float32, device=rows.device)
+            return head(rows, [out])[0]
+        logits = self._linear(rows, head).float()
+        return logits if out is None else out.copy_(logits)
