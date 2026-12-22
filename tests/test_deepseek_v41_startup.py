@@ -114,7 +114,6 @@ def test_auto_full_windows_owns_startup_when_expert_balancing_is_disabled(tmp_pa
 @pytest.mark.parametrize("degree,experts,width,offsets,blocks", [
     (1, 48, 2304, (0,), 9),
     (2, 96, 1152, (0, 128), 5),
-    (4, 192, 576, (0, 64, 128, 192), 3),
 ])
 def test_deepseek_expert_carriers_match_rank_ownership(degree, experts, width, offsets, blocks):
     from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader
@@ -181,7 +180,7 @@ def test_deepseek_permutation_keeps_gate_up_and_down_experts_in_the_same_slots(m
     width = intermediate // degree
     group_size = experts // (8 // degree)
     for rank in range(8):
-        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=degree, compact_expert_down=degree == 4)
+        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=degree)
         first = rank // degree * group_size
         cut = rank % degree * width
         order = permutation[first:first + group_size]
@@ -285,18 +284,15 @@ def test_compact_etp4_loader_selects_whole_rows_and_rank_cut(monkeypatch, kind, 
 
     staging = types.SimpleNamespace(copy_packed_rows=copy)
     for rank in range(8):
-        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=4, compact_expert_down=True)
+        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=4)
         result, codec, left = loader.expert_bank("down", Geometry(), down=True)
         row = 9 * block_bytes
-        assert loader.compact_expert_down and codec == kind and left == rank % 4 * 64
+        assert codec == kind and left == rank % 4 * 64
         assert tuple(result.shape) == (192, 5120, packed_bytes)
         assert calls[-2:] == [
             ("down", 64 + rank // 4 * 192 * 5120 * row, row, tuple(result.shape)),
             ("input", "output", kind, rank % 4 * 18),
         ]
-    for degree in (1, 2):
-        assert not Loader(gguf, 0, "meta", staging, expert_tensor_parallel_size=degree,
-                          compact_expert_down=True).compact_expert_down
 
 
 def test_compact_staging_keeps_row_boundaries_across_buffer_reuse(tmp_path, monkeypatch):

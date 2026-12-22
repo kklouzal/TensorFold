@@ -604,8 +604,7 @@ class DS41Engine:
             print(f"[tensorfold] rank {rank}: DEVELOPMENT SMOKE: {len(layers)} of {g.layers} layers loaded", flush=True)
         prebuild.wait()
         with clock.phase("weights"):
-            self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp,
-                            compact_expert_down=h64_text and layers is None, **placement_options)
+            self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp, **placement_options)
             torch.cuda.synchronize()
         if mapping is not None or (startup is not None and startup.mapper is not None):
             self.engram = engram.result()
@@ -617,8 +616,6 @@ class DS41Engine:
         shards.close()
         if startup is not None:
             startup.shards = None
-        if experiment and not self.w.compact_expert_down:
-            raise ValueError("experimental FP32 requires actual compact expert banks")
         # Image input (--vision): the vision router bias and a TP8 part of the mmproj tower on every rank (each rank
         # reads only its part). Every rank encodes in step (``_tower``), so each ends with the same span and a prompt
         # chunk's image rows need no broadcast. Loaded before the KV pool is sized, so the pool pays for it; the pool
@@ -712,7 +709,7 @@ class DS41Engine:
         ring_bytes_per_slot = g.layers * window_ring_bytes(rotorquant)
         # The decode graphs are captured after the KV pool exists, so their memory comes out of the free memory too
         # (GRAPH_BYTES + GRAPH_EACH_BYTES per captured key; see their measurements).
-        compact_128k = compact_profile and self.w.compact_expert_down and slab.per_rank == 2 << 30
+        compact_128k = compact_profile and slab.per_rank == 2 << 30
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(graph_keys) if capture else 0
         prompt_reserve = RESERVE[etp]
         funding = None
