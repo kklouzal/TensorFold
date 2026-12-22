@@ -398,7 +398,7 @@ def drawn(packet) -> list:
     out = []
     for token, bad, empty in packet.tolist():
         if bad:
-            out.append((None, ValueError("sampling scores contain NaN or positive infinity")))
+            out.append((None, ValueError("a rank's sampling scores contain NaN or positive infinity")))
         elif empty:
             out.append((None, ValueError("a complete vocabulary row needs at least one finite score")))
         else:
