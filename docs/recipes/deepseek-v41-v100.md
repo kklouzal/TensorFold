@@ -1620,7 +1620,10 @@ top-p boundary from a four-pass radix select with tied scores taken in token
 order (skipped when no row has a top-p cut, as with top-p 1.0), min-p, then
 the keyed Gumbel draw. GPU tests compare every draw with
 the host sampler, including ties, masked rows and eight simulated ranks. Those
-streams keep run-ahead decoding. Other policies keep the host sampler.
+streams keep run-ahead decoding. With top-k off, a reply's first token and the rows
+that a grammar, a penalty or probability output needs in full draw the same way on
+rank 0's GPU. Top-k policies, and a top-p too small for the device's exact arithmetic
+(below about 2^-51), keep the host sampler.
 
 `tests/cuda/deepseek_v41/test_dspark_reference.py` compares the DSpark head
 with the independent pure-torch oracle (`dspark_reference.py`) on one

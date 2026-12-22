@@ -629,9 +629,11 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
             prompts.append(e.layer_marks is not None)
             if e.layer_marks is not None:            # first-use stalls inflate the first forward's first units
                 e.layer_marks.append((0, [Event(t) for t in ([0, 900, 1800] if first else [0, 2, 4])]))
+    draws = []
     e._step, e._attach, e._detach = step, lambda slot, tokens: None, lambda slot: None
+    e._warm_draws = lambda: draws.append(len(prompts))
     e._warm()
-    assert prompts[0] is False and prompts.count(True) == 1
+    assert prompts[0] is False and prompts.count(True) == 1 and draws == [2]
     assert e.warm_unit_ms[1] == [2, 2]
 
 

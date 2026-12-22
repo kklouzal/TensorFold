@@ -737,7 +737,7 @@ class DS41Engine:
         from tensorfold.cuda.device_sampling import DeviceSampler
         from .graphs import DecodeGraphs, SlotPages
         self.sampler = DeviceSampler(self.comm, rank=rank, world=tp, shard=self.vocab // tp, device=device)
-        # rank 0: keyed draws of full gathered rows (grammar-masked verification rows)
+        # rank 0: keyed draws of complete rows (first tokens, masked or penalized rows, eager rounds)
         self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
@@ -946,6 +946,7 @@ class DS41Engine:
             self.layer_marks = None
             self._step([(0, rows, 1)], [self.geometry.bos], [0])
             self._detach(0)
+            self._warm_draws()
             if self.tower is not None:
                 self._warm_tower()
         torch.cuda.synchronize()
@@ -1621,16 +1622,21 @@ class DS41Engine:
 
     def _warm_draft_eager(self):
         """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
-        acceptance and draft-row gather, ``SpecShape.warm_eager``; the vocabulary-shard draw with and without a
-        nucleus cut, whose collectives every rank runs alike), so the first drafted or top_p < 1 rounds compile
-        nothing. Rank 0 also warms its full-row sampler (grammar-masked verification rows; one rank, no
-        collectives)."""
+        acceptance and draft-row gather, ``SpecShape.warm_eager``), so the first drafted rounds compile nothing."""
+        import torch
+
+        for shape in self._draft_verify.shapes:
+            shape.warm_eager()
+        torch.cuda.synchronize()
+
+    def _warm_draws(self):
+        """Every rank, at startup, with drafting or without: compile the keyed draws with and without a nucleus cut,
+        so no first sampled reply or top_p < 1 round compiles anything: the vocabulary-shard sampler (its collectives
+        run alike on every rank) and rank 0's full-row sampler (one rank, no collectives)."""
         import torch
         from tensorfold.engine.exact_sampling import Sampling
         from tensorfold.cuda.device_sampling import Policy, policy_values, row_words
 
-        for shape in self._draft_verify.shapes:
-            shape.warm_eager()
         dev = self.target.device
         # the policy rows follow the keyed lanes in one upload (``_sample_draft_rows``): 16-byte aligned or not.
         # Without a cut: an unsampled (zero) row; with one: a sampled row at top_p 0.5.
@@ -1648,7 +1654,6 @@ class DS41Engine:
                 positions = torch.zeros(1, dtype=torch.int64, device=dev)
                 for policy in policies:
                     sampler.sample(local, top, positions, policy)
-        torch.cuda.synchronize()
 
     def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None):
         payload = [v for e in entries for v in e] + list(ids) + list(logits_rows)
