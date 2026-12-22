@@ -91,6 +91,11 @@ GATHER_MAX = 5120          # elements per rank (one hidden row)
 HIER_BULK_MIN, HIER_BULK_MAX = 41 * 5120, 64 * 5120
 HIER_BULK_BYTES = HIER_BULK_MAX * 4
 HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce: its FP16 mailbox limit (docstring)
+# Fewest elements per rank for the row all-reduce by 128-byte lines (``NCCL.all_reduce_rows_hier128``) to a FP16 and an
+# FP32 sum; below, hier. In-graph, 200 W, 2026-12-22, us per call, hier / hier128: FP16 1 x 5120 6.9 / 9.7, 6 x 5120
+# 10.8 / 11.9, 8 x 5120 13.2 / 12.3, 24 x 5120 27.6 / 22.7, 32 x 5120 43.2 (NCCL 34.3) / 28.6, 48 x 5120 (hbulk 53.5) /
+# 40.1; FP32 8 x 5120 14.2 / 14.5, 12 x 5120 20.7 / 16.3.
+HIER128_MIN, HIER128_F32_MIN = 7 * 5120, 9 * 5120
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
 ETP1_LL_MAX = 11 * 5120    # outside them at ETP1
@@ -128,7 +133,8 @@ class Collectives:
     def path(self, n: int, dims: int) -> str:
         """The collective an FP16-rounded sum of ``n`` FP32 elements per rank ([n / dims, dims]) takes:
         hier128, hbulk, hier, gather, ll or nccl (module docstring)."""
-        if self.reduce and "sums" in ON and self.world.small_gather.hier128_units(n // dims, dims) > 0:
+        if (self.reduce and "sums" in ON and n >= HIER128_MIN
+                and self.world.small_gather.hier128_units(n // dims, dims) > 0):
             return "hier128"
         if (self.reduce and self.hier_bulk and HIER_BULK_MIN <= n <= HIER_BULK_MAX
                 and self.world.small_gather.hier_bulk_units(n // dims, dims) > 0):
@@ -145,7 +151,8 @@ class Collectives:
         """The collective an unrounded FP32 sum of [rows, dims] per rank takes: hier, ll or nccl (``path``'s element
         limits with the mailbox's FP32-output admission)."""
         n = rows * dims
-        if self.reduce and "sums" in ON and self.world.small_gather.hier128_units(rows, dims, True) > 0:
+        if (self.reduce and "sums" in ON and n >= HIER128_F32_MIN
+                and self.world.small_gather.hier128_units(rows, dims, True) > 0):
             return "hier128"
         if self.reduce and n <= self.hier_max and self.world.small_gather.hier_lines(rows, dims, True) > 0:
             return "hier"
@@ -228,10 +235,15 @@ class Collectives:
             return recv
         return self.sum_half(add_halves(a, b))
 
+    def sums_terms(self, rows: int, dims: int) -> bool:
+        """Whether ``sum_terms_pair`` serves [rows, dims]. It does where hier alone is a little faster too: adding up the
+        routes' rows is a launch of its own there (3 us)."""
+        return bool(self.reduce and "sums" in ON and self.world.small_gather.hier128_units(rows, dims) > 0)
+
     def sum_terms_pair(self, terms: torch.Tensor, weights: torch.Tensor, shared: torch.Tensor) -> torch.Tensor:
         """The cross-rank FP16 sum of the routed experts' rows (``Workspace.partials`` [rows * 6, dims], those with a
         nonzero ``weights`` [rows, 6]) and the shared expert's [rows, dims], in one launch. Each rank's partial is one
-        FP32 sum: ``sum_half_pair``'s also rounds the routed rows' sum to FP16. Where ``path`` is hier128."""
+        FP32 sum: ``sum_half_pair``'s also rounds the routed rows' sum to FP16. Where ``sums_terms``."""
         recv = torch.empty_like(shared)
         if not self.world.all_reduce_rows_hier128(terms, recv, shared, weights):
             raise RuntimeError(f"the 128-byte-line all-reduce refused {tuple(shared.shape)} after admitting it")

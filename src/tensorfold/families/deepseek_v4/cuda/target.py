@@ -61,6 +61,12 @@ SP_MIN = 1024
 # M3 115.9 -> 112.5, M4 135.2 -> 131.7, M8 217.0 -> 210.4, M16 357.0 -> 342.8, M24 501.7 -> 468.7,
 # M32 598.2 -> 573.6, M64 992.8 -> 955.9, M96 1519.9 -> 1487.2.
 SHARED_FORK_MIN = 3
+# Fewest rows whose qa_kv and wo_a projections take dense_spread (ds41_dense; every weight byte read once by CTAs that
+# meet) instead of dense_rows. One V100, 200 W, CUDA graphs, 2026-12-22, us, dense_rows / dense_spread: qa_kv (9.8 MB)
+# M16 19.9 / 19.9, M24 24.8 / 22.5, M32 33.8 / 26.2, M48 47.9 / 33.8, M64 65.2 / 42.1; wo_a (4.5 MB) M16 12.8 / 13.7,
+# M24 15.1 / 14.4, M32 19.1 / 16.6, M48 26.0 / 22.3, M64 31.5 / 27.0. wq_b, wo_b and the shared expert are faster with
+# dense_rows at every M (wq_b M64 29.9 / 32.5).
+SPREAD_QA_KV_MIN, SPREAD_WO_A_MIN = 17, 21
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -198,9 +204,9 @@ class Target:
         self.native_hc = "hc" in ON and w.layers[0].engram_wkv is None
         if "dense" in ON:
             for layer in w.layers:
-                for group in (layer.qa_kv, layer.wq_b, layer.wo_a, layer.wo_b):
+                for group, least in ((layer.qa_kv, SPREAD_QA_KV_MIN), (layer.wo_a, SPREAD_WO_A_MIN)):
                     if hasattr(group, "use_spread"):
-                        group.use_spread()
+                        group.use_spread(least)
         self.query_rows = {}                  # layer index -> its one-launch query and window rows (decode rows)
         if "query" in ON and layout.rotorquant:
             from tensorfold.cuda.sm70.ds41_query import QueryRows
@@ -734,8 +740,7 @@ class Target:
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
                                       fragment_down=self.w.compact_expert_down,
                                       fp32_sp_rows=padded_rows)
-        elif ("sums" in ON and shard is None and self.w.compact_expert_down and x.shape[0] <= 64
-                and self.c.path(x.numel(), x.shape[1]) == "hier128"):
+        elif (shard is None and self.w.compact_expert_down and x.shape[0] <= 64 and self.c.sums_terms(*x.shape)):
             # The cross-rank sum adds up the routes' rows itself.
             terms = self.route_rows.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                              ly.gate_up_type, ly.down_type, ly.down_left)

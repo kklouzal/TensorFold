@@ -250,7 +250,7 @@ class Group:
         self._high = [m.high for m in members]
         self._scale = [m.scale for m in members]
         self._fmts = [m.fmt for m in members]
-        self.spread_k = 0           # dense_spread's K-groups per CTA for up to ROWS_BAND rows; 0: dense_rows
+        self.spread_k, self.spread_min = 0, ROWS_BAND + 1     # dense_spread's K-groups per CTA, and from how many rows
 
     @property
     def nbytes(self) -> int:
@@ -261,10 +261,10 @@ class Group:
         groups, wide = -(-(self.k // 32) // 4), -(-self.tiles // SPREAD_TILES)
         return next(gc for gc in range(1, groups + 1) if wide * -(-groups // gc) <= TARGET_CTAS)
 
-    def use_spread(self) -> None:
-        """Take dense_spread for every row count of the dense_rows band. Its CTAs meet, so from then on this group's
-        calls may not run beside another meeting launch (ds41_meeting.cuh)."""
-        self.spread_k = self.spread_groups()
+    def use_spread(self, least: int) -> None:
+        """Take dense_spread for ``least`` .. ROWS_BAND rows. Its CTAs meet, so from then on this group's calls may not
+        run beside another meeting launch (ds41_meeting.cuh)."""
+        self.spread_k, self.spread_min = self.spread_groups(), least
         self.scratch.reserve(-(-(-(-(self.k // 32) // 4)) // self.spread_k) * self.tiles * SPREAD_PASSES[-1] * 256, 0)
 
     def spread(self, x, outs, gc):
@@ -336,7 +336,7 @@ class Group:
         if 1 <= rows <= max_rows:
             if outs is None:
                 outs = [torch.empty(rows, n, dtype=torch.float16, device=x.device) for n in self.widths]
-            if self.spread_k and rows <= TILE * SPREAD_PASSES[-1]:
+            if self.spread_min <= rows <= TILE * SPREAD_PASSES[-1]:
                 return self.spread(x, outs, self.spread_k)
             self._rows(x, outs)
             return outs
