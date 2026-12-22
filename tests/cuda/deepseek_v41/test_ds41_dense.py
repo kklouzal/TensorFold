@@ -11,7 +11,7 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device
                           reason="SM70 CUDA required")
 pytestmark = cuda
 
-MODEL = Path("/home/kklouzal/models/ds41-tf/config.json")
+MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
 
 
 def _q8_rows(rng, n, k):
@@ -166,7 +166,7 @@ def test_rows_band(specs):
     torch.manual_seed(0)
     x32 = torch.randn(64, k, dtype=torch.float16, device="cuda")
     full = group(x32)
-    for m in (1, 3, 8, 9, 16, 17, 24, 32, 33, 40, 41, 48, 64):
+    for m in (1, 3, 8, 9, 16, 17, 23, 24, 25, 32, 33, 40, 41, 48, 49, 64):
         outs = group(x32[:m].clone())
         for got, ref_all, w in zip(outs, full, weights):
             # every row equals its row in any other launch (1Cat dmv13 rows are batch invariant; patch 112)
@@ -181,14 +181,14 @@ def test_rows_band(specs):
                                    [(13, 288, 5120), (13, 288, 5120)], [(13, 512, 5120), (8, 96, 5120)]])
 def test_rows_band_fp32_outputs_are_the_fp16_outputs_widened(specs):
     """Caller-owned FP32 outputs (attention's wo_b partial, [5120, 1024] Q5_K first): each element is the FP16 output
-    widened, bit for bit, at every pass shape (1/2/4 tiles, 32-row passes), split and warps; padding past M and
+    widened, bit for bit, at every pass shape (1 to 4 tiles, paired halves of 3 and 4), split and warps; padding past M and
     past n untouched; the output row stride honoured."""
     group, _, _ = _group(specs, 7 + specs[0][1])
     k = specs[0][2]
     torch.manual_seed(1)
     x = torch.randn(64, k, dtype=torch.float16, device="cuda")
     x[0, :8] *= 4096.0                        # large partials: FP16 rounding of big values, possible overflow to inf
-    for m in (1, 3, 6, 8, 9, 12, 16, 17, 24, 32, 33, 40, 41, 48, 64):
+    for m in (1, 3, 6, 8, 9, 12, 16, 17, 23, 24, 25, 32, 33, 40, 41, 48, 49, 64):
         half = group(x[:m].clone())
         wide = [torch.full((m + 2, n + 64), float("nan"), dtype=torch.float32, device="cuda") for n in group.widths]
         outs = group(x[:m].clone(), [w[:m, :n] for w, n in zip(wide, group.widths)])
@@ -227,12 +227,12 @@ def test_launch_shape_no_less_accurate_than_legacy(specs):
     group, weights, _ = _group(specs, 100 + len(specs) + specs[0][1])
     legacy = dense.Group(group.members, group.scratch)
     legacy.split, legacy.warps, tp = _legacy_shape(group.tiles, group.k)
-    legacy.tp = {1: tp, 2: tp, 4: tp}
+    legacy.tp = {1: tp, 2: tp, 3: tp, 4: tp}
     torch.manual_seed(1)
     x = torch.randn(64, group.k, dtype=torch.float16, device="cuda")
     if (group.split, group.warps) == (legacy.split, legacy.warps):
         # tiles per CTA share activation loads only: the same FP32 summation order, the same bits
-        for m in (1, 6, 8, 16, 24, 32, 64):
+        for m in (1, 6, 8, 16, 24, 32, 48, 64):
             assert all(torch.equal(a, b) for a, b in zip(group(x[:m].clone()), legacy(x[:m].clone())))
     else:
         # another summation order: over all 64 rows (each row is the same in any row count, test_rows_band)

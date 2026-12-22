@@ -118,7 +118,7 @@ def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=Non
     The engine may supply its layer's [phase, expert] counts view and a device sample scalar.
     Captured rows use request slots to exclude padding: row t's slot is ``req_slot[t]`` (one row per request, the
     decode graph), or ``req_slot[token_req[t]]`` with ``token_req`` (int32 request row per token, -1 none: a DSpark
-    verify frame's depth + 1 rows per lane). Without ``req_slot`` every row counts (eager steps have no padding).
+    verify frame's anchor and drafts). Without ``req_slot`` every row counts (eager steps have no padding).
     """
     tokens, experts = logits.shape
     if logits.dtype != torch.float32 or bias.dtype != torch.float32 or top_k > 8 or not logits.is_contiguous():

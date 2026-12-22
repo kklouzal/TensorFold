@@ -19,7 +19,8 @@ Equations (upstream):
   (sqrtsoftplus, scale 1.5) + shared expert, partials summed in FP32. Output ``h = collapse_hc(hidden, pre)``
   (FP32, unnormalized); logits = TARGET head(fp16(norm(h))); all 5 rows are sampled: row j proposes the token at
   p+1+j. Markov: ``logits_j + W_head @ embed(prev_j)`` with prev_0 = a, prev_j = draft_{j-1}; greedy = argmax
-  (lowest index on ties). Confidence logit_j = ``w_conf . cat(h_j, embed(prev_j))``.
+  (lowest index on ties). Confidence logit_j = ``w_conf . cat(h_j, embed(prev_j))``: sigmoid(logit_j) estimates the
+  chance that draft j is kept given that the drafts before it are.
 TensorFold changes, recorded:
 - TP8 dense/attention (8 heads, 1 output group per rank) and ETP4 x EP2 experts instead of TP4; every cross-rank sum
   in FP32 (``Comm.sum``). On stage 0 with FP16 expert activations, the routed expert slots and shared branch
@@ -433,7 +434,8 @@ class DSparkHead:
                                                  gather, self.w.layout.world)
         return self._markov_sharded
 
-    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None, out=None):
+    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None, out=None,
+              confidence: bool = False):
         """Drafts int64 [B, depth] (positions p+1 .. p+depth; greedy, or keyed ``noise`` rows), graph-capturable.
 
         Depth is fixed for the graph and shared by every rank. The bidirectional forward and target head retain
@@ -443,6 +445,7 @@ class DSparkHead:
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
         the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
         ``out``: int64 [B, depth] (any strides) receives the tokens and is returned.
+        ``confidence``: return (tokens, FP32 [B, depth] confidence logits, rank 0's on every rank) instead.
         """
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
@@ -455,6 +458,9 @@ class DSparkHead:
             raise ValueError("DSpark drafts go to int64 [B, depth] on the head's device")
         prev = anchors
         keyed = None if noise is None else (noise[0], noise[1], anchor_pos)
-        for step in range(depth):     # each step's token lands in its column and is the next step's prev
+        for step in range(depth - 1 if confidence else depth):  # each token lands in its column, the next step's prev
             prev = markov.step(base[:, step], prev, keyed, offset=1 + step, out=tokens[:, step])
-        return tokens
+        if not confidence:
+            return tokens
+        return tokens, markov.last_step(base[:, depth - 1], prev, keyed, depth, tokens[:, depth - 1], h,
+                                        self.w.confidence, anchors, tokens)

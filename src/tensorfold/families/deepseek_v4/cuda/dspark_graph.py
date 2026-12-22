@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import numpy as np
@@ -36,7 +36,7 @@ class VerifyEntry:
 
 class VerifyOutput(NamedTuple):
     compact: torch.Tensor                    # [world, rows + 1, 3]: each rank's packet rows, then its status row
-    drafts: torch.Tensor
+    drafts: torch.Tensor                     # [lanes, depth]; -1: not verified (a shape that shares its rows)
     local_logits: torch.Tensor
     full_logits: torch.Tensor | None = None
     sampled: torch.Tensor | None = None      # device-sampled lanes' keyed tokens, their rows in vector order
@@ -52,6 +52,12 @@ MAX_END_TOKENS = 16
 # decode), which every capture's router reads (``Step.expert_sample``). Each frame's staging writes it: the frame's
 # host upload (``SpecShape._stage``) or, for a run-ahead successor, the acceptance launch from the decision upload.
 EXPERT_ROW = 7
+# A copying lane's drafts past the head's block (``_extend_lanes``): COPY_TOKENS of what may follow its text are staged
+# per slot at a time, and each such draft counts as kept with the chance COPY_CONFIDENCE is the logit of (0.925: 36
+# replayed coding-agent turns, 2026-12-22, one stream: of the copies whose first five tokens held, each later one held
+# with .92-.93).
+COPY_TOKENS = 128
+COPY_CONFIDENCE = 2.5
 
 
 @jit(do_not_specialize=["n_eos"])
@@ -101,6 +107,123 @@ def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, co
     tl.store(staged + 4 * STAGED_STRIDE + i, tl.load(staged + 2 * STAGED_STRIDE + i))
 
 
+def shared_rows(confidence: torch.Tensor, live: torch.Tensor, budget: int) -> torch.Tensor:
+    """How many rows each lane verifies (int64 [lanes], its anchor's included) when the vector verifies ``budget``
+    drafts: the drafts likeliest to be kept. A draft is kept only if every draft before it is, so its chance is the
+    product of the ``confidence`` sigmoids (FP32 [lanes, depth] logits; NaN counts as no chance) up to it, which never
+    rises along a lane: the choice is a prefix of every lane. Ties go to the earlier draft, then the lower lane; a lane
+    that is not ``live`` has no chance. The rule of ``_share_rows``, in torch operations: the greedy order of arXiv
+    2607.05147, 3.2.2, at a fixed row count."""
+    lanes, depth = confidence.shape
+    chance = torch.where(confidence == confidence, torch.sigmoid(confidence), 0.0).cumprod(1) * live[:, None]
+    order = chance.t().reshape(-1).sort(descending=True, stable=True).indices[:budget]
+    return 1 + torch.bincount(order % lanes, minlength=lanes)
+
+
+def chosen_size(confidence: torch.Tensor, live: torch.Tensor, sizes: tuple[int, ...], price: float) -> int:
+    """Which of the vector's verify row counts ``sizes`` (ascending) a frame runs: the one whose drafts (the likeliest,
+    ``shared_rows``) add the most expected tokens over ``price``, the tokens the lanes would have kept in the time one
+    more row takes. The first of equal ones."""
+    lanes = confidence.shape[0]
+    chance = torch.where(confidence == confidence, torch.sigmoid(confidence), 0.0).cumprod(1) * live[:, None]
+    worth = (chance.reshape(-1).sort(descending=True).values - price).cumsum(0)
+    values = [worth[size - lanes - 1].item() for size in sizes]
+    return values.index(max(values))
+
+
+@jit(do_not_specialize=["forced"])        # the warm-up's forced launches compile the kernel the captured frame runs
+def _share_rows(confidence, stride, drafts, staged, staged_stride, ids, positions, valid, token_req, qsl, row_of, kept,
+                sizes, flags, price, forced, SIZES: tl.constexpr, KP: tl.constexpr, LANES: tl.constexpr,
+                LP: tl.constexpr, DEPTH: tl.constexpr, SCRATCH: tl.constexpr):
+    """``chosen_size`` (of ``sizes`` int32 [SIZES]; ``forced`` >= 0: that one) and ``shared_rows`` for the whole vector
+    in one program, and the frame's row tensors from them: lane i's anchor and its chosen drafts at rows ``qsl[i]``
+    onward. ``flags`` [SIZES]: true at the chosen size. ``row_of[i * (DEPTH + 1) + j]``: the verify row of lane i's
+    block row j (its last row past its end); ``kept``: the drafts with -1 in place of those not verified, which ends
+    every acceptance rule there (no target token is negative)."""
+    i = tl.arange(0, LP)
+    at_size = tl.arange(0, KP)
+    lane = i < LANES
+    slot = tl.load(staged + 2 * staged_stride + i, lane, SCRATCH)
+    live = lane & (slot != SCRATCH)
+    budgets = tl.load(sizes + at_size, at_size < SIZES, LANES) - LANES
+    counts = lane[:, None].to(tl.int32) + tl.zeros([LP, KP], tl.int32)     # each lane's rows at each size
+    worth = tl.zeros([KP], tl.float32)
+    chance = live.to(tl.float32)
+    for j in tl.static_range(DEPTH):
+        c = tl.load(confidence + i * stride + j, lane, 0.0)
+        chance = chance * tl.where(c == c, 1.0 / (1.0 + tl.exp(-c)), 0.0)  # noqa: PLR0124
+        other = live.to(tl.float32)
+        ahead = tl.zeros([LP], tl.int32)
+        for k in tl.static_range(DEPTH):
+            d = tl.load(confidence + i * stride + k, lane, 0.0)
+            other = other * tl.where(d == d, 1.0 / (1.0 + tl.exp(-d)), 0.0)  # noqa: PLR0124
+            before = other[None, :] > chance[:, None]
+            if k < j:
+                before = before | (other[None, :] == chance[:, None])
+            if k == j:
+                before = before | ((other[None, :] == chance[:, None]) & (i[None, :] < i[:, None]))
+            ahead += tl.sum((before & lane[None, :]).to(tl.int32), 1)
+        verified = lane[:, None] & (ahead[:, None] < budgets[None, :])
+        counts += verified.to(tl.int32)
+        worth += tl.sum(tl.where(verified, chance[:, None] - price, 0.0), 0)
+    worth = tl.where(at_size < SIZES, worth, float("-inf"))
+    best = tl.min(tl.where(worth == tl.max(worth, 0), at_size, KP), 0)
+    chosen = at_size == tl.where(forced < 0, best, forced)
+    tl.store(flags + at_size, chosen, at_size < SIZES)
+    rows = tl.max(tl.where(chosen[None, :], counts, 0), 1)
+    # summed as FP32 (exact: at most 96 rows), because the Triton interpreter widens an int32 sum to int64 and would
+    # store it past the int32 ``qsl``
+    start = tl.sum(tl.where(i[None, :] < i[:, None], rows[None, :].to(tl.float32), 0.0), 1).to(tl.int32)
+    tl.store(qsl + i + 1, start + rows, lane)
+    first = tl.load(staged + staged_stride + i, lane, 0)
+    for j in tl.static_range(DEPTH + 1):
+        on = lane & (j < rows)
+        at = start + j
+        if j == 0:
+            token = tl.load(staged + i, lane, 0)
+        else:
+            token = tl.load(drafts + i * DEPTH + j - 1, lane, 0)
+            tl.store(kept + i * DEPTH + j - 1, tl.where(on, token, -1), lane)
+        tl.store(ids + at, token, on)
+        tl.store(positions + at, first + j, on)
+        tl.store(valid + at, live, on)
+        tl.store(token_req + at, i, on)
+        tl.store(row_of + i * (DEPTH + 1) + j, (start + tl.minimum(j, rows - 1)).to(tl.int64), lane)
+
+
+def extended_drafts(copies, slots, positions, drafts, confidence, depth: int):
+    """(drafts, confidence) of ``depth`` columns: the head's, then, on a lane whose staged continuation (``copies``
+    [slots, 1 + COPY_TOKENS]: the position of its first token, the tokens, -1 past them) holds every draft of the head
+    at its position, the tokens that follow them there, each with COPY_CONFIDENCE; elsewhere token 0 without a chance.
+    The rule of ``_extend_lanes``, in torch operations."""
+    own = drafts.shape[1]
+    row = copies[slots]
+    index = positions[:, None] - row[:, :1] + 1 + torch.arange(depth, device=drafts.device)
+    known = (index >= 0) & (index < COPY_TOKENS)
+    told = torch.where(known, row[:, 1:].gather(1, index.clamp(0, COPY_TOKENS - 1)), -1)
+    more = (told[:, :own] == drafts).all(1, keepdim=True) & (told[:, own:] >= 0)
+    return (torch.cat((drafts, torch.where(more, told[:, own:], 0)), 1),
+            torch.cat((confidence, torch.where(more, COPY_CONFIDENCE, float("-inf"))), 1))
+
+
+@jit
+def _extend_lanes(copies, copies_stride, slots, positions, drafts, confidence, stride, out_drafts, out_confidence, logit,
+                  OWN: tl.constexpr, DEPTH: tl.constexpr, TOKENS: tl.constexpr, DP: tl.constexpr):
+    """``extended_drafts`` for lane program_id(0)."""
+    i = tl.program_id(0)
+    j = tl.arange(0, DP)
+    row = copies + tl.load(slots + i) * copies_stride
+    index = tl.load(positions + i) - tl.load(row) + 1 + j
+    told = tl.load(row + 1 + index, (j < DEPTH) & (index >= 0) & (index < TOKENS), -1)
+    head = j < OWN
+    own = tl.load(drafts + i * OWN + j, head, 0)
+    agree = tl.min(tl.where(head, (told == own).to(tl.int32), 1), 0) != 0
+    more = agree & (told >= 0)
+    tl.store(out_drafts + i * DEPTH + j, tl.where(head, own, tl.where(more, told, 0)), j < DEPTH)
+    chance = tl.where(head, tl.load(confidence + i * stride + j, head, 0.0), tl.where(more, logit, float("-inf")))
+    tl.store(out_confidence + i * DEPTH + j, chance, j < DEPTH)
+
+
 class SpecShape:
     """One (bucket, depth, index context) for identical rank-ordered calls. The index context is one of the
     decode indexer's classes (``graphs.index_classes``) and bounds every verified row's end (position + rows).
@@ -122,23 +245,57 @@ class SpecShape:
 
     Depth zero here refreshes draft context. The normal no-drafter decode
     graph remains a separate owner.
+
+    ``copies``: the owner's table of staged continuations (``FixedVerifyOwner.stage_copy``).
+    ``depth`` may then pass the head's block: a lane's drafts continue with
+    its staged tokens where these agree with the whole block
+    (``extended_drafts``), and share the rows like the others.
+
+    ``tokens``: the frame's verify rows, by default every lane's anchor and
+    drafts. Fewer are shared among the lanes on the device, each frame anew:
+    the drafts the head thinks likeliest to be kept (``shared_rows``). What
+    the frame returns keeps the full [bucket, depth + 1] layout, with -1 for
+    a draft it did not verify. Which drafts are verified never changes a
+    token: each one is the target's own choice at its position (its maximum,
+    or the keyed draw of its seed and position). The ranking may therefore
+    read every draft's confidence; under rejection sampling, which tests
+    drafts against the drafter's probabilities, that would bias the reply.
+
+    ``menu``: (row counts below ``tokens``, ascending; the price of a row in
+    tokens). Each frame then verifies one of those counts or ``tokens``,
+    chosen on the device from the same confidences (``chosen_size``). A
+    captured frame holds one target forward per count, each the body of a
+    conditional graph node, and the device runs the chosen one: the host
+    neither waits for the choice nor learns it, and reads the same outputs.
     """
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
-                 use_prepared_embedding: bool = False):
+                 use_prepared_embedding: bool = False, tokens: int | None = None,
+                 menu: tuple[tuple[int, ...], float] | None = None, copies: torch.Tensor | None = None):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or bucket not in buckets(engine.streams) or index_context not in index_classes(engine.context)
-                or not 0 <= depth <= DRAFT_BLOCK):
+                or not 0 <= depth <= (DRAFT_BLOCK if copies is None else spec.max_rows - 1)):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
-        tokens = bucket * rows
+        tokens = bucket * rows if tokens is None else tokens
+        if type(tokens) is not int or not (bucket < tokens or not depth) or tokens > bucket * rows:
+            raise ValueError("a DSpark frame verifies every anchor, at least one draft and at most every draft")
         if tokens > min(DRAFT_RING, target.hash_state.max_tokens):
             raise ValueError("DSpark verify rows exceed the shape's scratch ring or target budget")
+        fewer, self.price = menu or ((), 0.0)
+        self.sizes = (*fewer, tokens)                 # the row counts a frame may verify
+        if (any(type(size) is not int for size in fewer) or fewer and not bucket < fewer[0]
+                or any(a >= b for a, b in zip(self.sizes, self.sizes[1:]))
+                or menu is not None and not (fewer and 0 < self.price < 1)):
+            raise ValueError("a DSpark row menu lists ascending counts between the anchors and the frame's rows, and a "
+                             "price of a row between 0 and 1 token")
         self.engine, self.target, self.head, self.spec = engine, target, head, spec
         self._embed = None if use_prepared_embedding or depth == 0 else target.embed
         self.bucket, self.depth, self.index_context = bucket, depth, index_context
-        self.rows = rows
+        self.rows, self.tokens = rows, tokens         # a lane's rows in the outputs; the frame's verify rows
+        self.copies = copies if depth > DRAFT_BLOCK else None
+        self.shared = tokens < bucket * rows or bool(fewer) or self.copies is not None
         self.scratch = engine.slots - 1
         self._page_table = engine.slot_pages.table
         device = target.device
@@ -156,8 +313,8 @@ class SpecShape:
         self.expert_sampled = getattr(target, "expert_usage", None) is not None
         staged_rows = EXPERT_ROW + self.expert_sampled
         self._host = np.empty((staged_rows, bucket), dtype=np.int64)
-        self._padding = np.array([engine.geometry.bos, 0, self.scratch, -1, self.scratch, 0, 0, 0][:staged_rows],
-                                 dtype=np.int64)[:, None]
+        self._padding = np.zeros((staged_rows, 1), dtype=np.int64)
+        self._padding[:5, 0] = engine.geometry.bos, 0, self.scratch, -1, self.scratch
         self._staged = torch.empty((staged_rows, bucket), dtype=torch.int64, device=device)
         self.commit_slots = torch.full((bucket,), self.scratch, dtype=torch.int32, device=device)
         self.offsets = torch.arange(rows, dtype=torch.int64, device=device)
@@ -165,15 +322,28 @@ class SpecShape:
         self.taps = torch.empty((tokens, len(DRAFT_TAP_LAYERS) * target.g.hidden), dtype=torch.float16, device=device)
         self.empty_drafts = torch.empty((bucket, 0), dtype=torch.int64, device=device)
         # Every rank's packet rows plus its status row (``status_row``), gathered in the same collective.
-        self.compact = torch.empty((engine.world, tokens + 1, 3), dtype=torch.float32, device=device)
+        self.compact = torch.empty((engine.world, bucket * rows + 1, 3), dtype=torch.float32, device=device)
+        # Shared rows: the verify row of each [bucket, rows] output row, and the drafts verified (-1: not verified).
+        # ``_sizes`` and ``_flags``: the row counts, and which of them a frame runs (``_share_rows``).
+        self.row_of = self.kept = self._sizes = self._flags = None
+        if self.shared:
+            self.row_of = torch.empty(bucket * rows, dtype=torch.int64, device=device)
+            self.kept = torch.empty((bucket, depth), dtype=torch.int64, device=device)
+            self._sizes = torch.tensor(self.sizes, dtype=torch.int32, device=device)
+            self._flags = torch.zeros(len(self.sizes), dtype=torch.bool, device=device)
+        self._extended = None if self.copies is None else (
+            torch.empty((bucket, depth), dtype=torch.int64, device=device),
+            torch.empty((bucket, depth), dtype=torch.float32, device=device))
+        even = [i * tokens // bucket for i in range(bucket + 1)]    # shared: a nominal split, rewritten by each frame
         self._status = (target.hash_state.err, *(state.err for state in target.c2.values()))
         self.step = Step(
             ids=torch.empty(tokens, dtype=torch.int64, device=device),
             positions=torch.empty(tokens, dtype=torch.int64, device=device),
             valid=torch.empty(tokens, dtype=torch.bool, device=device),
-            token_req=torch.arange(bucket, dtype=torch.int32, device=device).repeat_interleave(rows),
-            qsl=torch.arange(bucket + 1, dtype=torch.int32, device=device) * rows,
-            qsl_cpu=list(range(0, tokens + 1, rows)),
+            token_req=torch.tensor([i for i in range(bucket) for _ in range(even[i], even[i + 1])], dtype=torch.int32,
+                                   device=device),
+            qsl=torch.tensor(even, dtype=torch.int32, device=device),
+            qsl_cpu=even,
             num_reqs=bucket,
             req_slot=torch.full((bucket + 8,), self.scratch, dtype=torch.int32, device=device),
             block_table=torch.empty((bucket, engine.slot_pages.width), dtype=torch.int32, device=device),
@@ -183,7 +353,13 @@ class SpecShape:
             spec=spec if depth else None,
             expert_sample=self._staged[EXPERT_ROW, 0] if self.expert_sampled else None,
         )
-        spec.validate_step(target, self.step)  # even depth zero may settle a prior verify block
+        # One forward per row count, over the first rows of the same tensors.
+        self.steps = tuple(replace(
+            self.step, qsl_cpu=[i * size // bucket for i in range(bucket + 1)],
+            **{name: getattr(self.step, name)[:size] for name in ("ids", "positions", "valid", "token_req")})
+            for size in fewer) + (self.step,)
+        for step in self.steps:
+            spec.validate_step(target, step)   # even depth zero may settle a prior verify block
         self.graph = None
         self._graph_out = None
         self._outs = None       # (drafts, logits) buffers outside the shared capture pool (``capture``)
@@ -215,7 +391,7 @@ class SpecShape:
                 type(pending) is not VerifyCommit
                 or any(type(v) is not int for v in (pending.position, pending.rows, pending.accepted))
                 or not 0 <= pending.position
-                or not 2 <= pending.rows <= DRAFT_BLOCK + 1
+                or not 2 <= pending.rows <= self.spec.max_rows
                 or not 0 <= pending.accepted <= pending.rows
                 or pending.position + pending.rows > min(self.engine.context, len(pages) * BLOCK)
                 or pending.position + pending.accepted != pos
@@ -237,19 +413,29 @@ class SpecShape:
     def _head_logits(self, value):
         return self.target._linear(value, self.target.w.head).float()
 
-    def _body(self):
+    def _body(self, size: int | None = None, stream=None):
+        """The frame. ``size``: the row count to run by its index, whatever the confidences say. ``stream``: the stream
+        a captured frame's menu bodies run on (``_menu``)."""
         # Every sum of the frame, the drafter's and the target's, selects its path with the verify limit; the path is
         # chosen here, at capture, so replays keep it (collectives.py).
-        from .collectives import VERIFY_LL_MAX
+        from .collectives import HIER_MAX, VERIFY_LL_MAX
 
         coll = self.target.c
-        prior, coll.ll_max = coll.ll_max, VERIFY_LL_MAX
+        prior = coll.ll_max, coll.hier_max
+        coll.ll_max = VERIFY_LL_MAX
+        if len(self.steps) > 1:
+            coll.hier_max = HIER_MAX    # a menu's bodies cannot run NCCL, which ETP 2 and 1 take past 16 and 11 rows
         try:
-            return self._frame()
+            hidden = self.target.g.hidden
+            if len(self.steps) > 1 and coll.path(max(self.sizes) * hidden, hidden) == "nccl":
+                raise RuntimeError(f"the DSpark row menu {self.sizes} needs the small NVLink collectives for "
+                                   f"{max(self.sizes)} rows, which this host or its settings leave to NCCL; give "
+                                   "TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS one row count per width")
+            return self._frame(size, stream)
         finally:
-            coll.ll_max = prior
+            coll.ll_max, coll.hier_max = prior
 
-    def _frame(self):
+    def _frame(self, size, stream):
         target, step = self.target, self.step
         # The staged pending blocks commit first (scratch slots and count -1 skip), before this frame's snapshot,
         # backups and writes; any failure stays in the sticky status this run's packet reports.
@@ -257,41 +443,125 @@ class SpecShape:
         self.spec.commit(self.commit_slots, self._staged[3])
         anchors, positions, slots = self._staged[:3]
         step.req_slot[:self.bucket].copy_(slots)
-        # one launch each, into [bucket, rows] views of the step's row tensors
-        blocks = (self.bucket, self.rows)
-        torch.ne(slots[:, None].expand(blocks), self.scratch, out=step.valid.view(blocks))
-        if self.depth:
+        noise = self._staged[5], self._staged[6].view(torch.float64)
+        if self.shared:
+            drafts, confidence = self.head.draft(anchors, positions, slots, self._embed, self._head_logits,
+                                                 depth=min(self.depth, DRAFT_BLOCK), noise=noise, confidence=True)
+            if self.copies is not None:
+                drafts, confidence = self._extend(drafts, confidence, positions, slots)
+            drafts = self._share(drafts, confidence, size)
+        else:
+            # one launch each, into [bucket, rows] views of the step's row tensors
+            blocks = (self.bucket, self.rows)
+            torch.ne(slots[:, None].expand(blocks), self.scratch, out=step.valid.view(blocks))
             ids = step.ids.view(blocks)
             ids[:, 0].copy_(anchors)
             # the drafts land in the step's ids (row j + 1 of each block): they live, like compact, until the next frame
-            drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
-                                     noise=(self._staged[5], self._staged[6].view(torch.float64)), out=ids[:, 1:])
-        else:
-            drafts = self.empty_drafts
-            step.ids.copy_(anchors)
-        torch.add(positions[:, None], self.offsets, out=step.positions.view(blocks))
+            if not self.depth:
+                drafts = self.empty_drafts
+            else:
+                drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
+                                         noise=noise, out=ids[:, 1:])
+            torch.add(positions[:, None], self.offsets, out=step.positions.view(blocks))
         torch.index_select(self._page_table, 0, step.req_slot[:self.bucket], out=step.block_table)
+        return self._verify(step, drafts) if len(self.steps) == 1 else self._menu(drafts, stream)
 
+    def _menu(self, drafts, stream) -> VerifyOutput:
+        """Run the forward of the chosen row count. A captured frame holds them all, each in a conditional node: a
+        body is a capture of its own, which may not use a stream the enclosing capture used. The bodies run on
+        ``stream``, the one the other shapes are captured on, so they reuse those shapes' temporaries (the allocator
+        reuses a pool's blocks per stream); the target's second stream is theirs alone, the frame around them uses
+        neither."""
+        capturing = self._flags.is_cuda and torch.cuda.is_current_stream_capturing()
+        graph = torch.cuda.CUDAGraph.get_currently_capturing_graph() if capturing else None
+        output = None
+        for flag, step in zip(self._flags, self.steps, strict=True):
+            if graph is None:
+                if flag.item():
+                    output = self._verify(step, drafts)
+                continue
+            graph.begin_capture_to_if_node(flag)
+            try:
+                body = torch.cuda.current_stream()
+                stream.wait_stream(body)
+                with torch.cuda.stream(stream):
+                    output = self._verify(step, drafts)
+                body.wait_stream(stream)
+            finally:
+                graph.end_capture_to_conditional_node()
+        return output
+
+    def _verify(self, step, drafts) -> VerifyOutput:
+        target, slots = self.target, self._staged[2]
+        indices = self.row_indices[:step.ids.shape[0]]
+        taps = self.taps[:step.ids.shape[0]]
         prior = target.index_context
         target.index_context = self.index_context
         try:
             state = target.begin(step)
-            target.layers_with_draft_taps(state, target.units, self.row_indices, self.taps)
-            logits = target.end(state, slice(None))          # every verify row, in order (row_indices)
+            target.layers_with_draft_taps(state, target.units, indices, taps)
+            logits = target.end(state, slice(None))          # every verify row, in order (indices)
         finally:
             target.index_context = prior
         # Only live slots can expose draft context. Scratch rows use distinct
         # physical destinations and retain the staged rotary positions.
-        self.head.insert_context(slots.repeat_interleave(self.rows), self.taps, step.positions,
-                                 padding=(self.scratch, self.row_indices))
-        packet = torch.cat((compact_packet(logits, self.engine.rank), self._status_row()[None]))
+        owners = slots.index_select(0, step.token_req) if self.shared else slots.repeat_interleave(self.rows)
+        self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
+        packet = compact_packet(logits, self.engine.rank)
+        if self.shared:
+            packet = packet.index_select(0, self.row_of)
+        packet = torch.cat((packet, self._status_row()[None]))
         self.engine.comm.all_gather(packet, self.compact)
         if self._outs is None:
-            return VerifyOutput(self.compact, drafts, logits)
+            return VerifyOutput(self.compact, drafts, logits.index_select(0, self.row_of) if self.shared else logits)
         # Captured shapes share one pool, so a frame's outputs, read after later frames run, live in its own buffers.
         self._outs[0].copy_(drafts)
-        self._outs[1].copy_(logits)
+        if self.shared:
+            torch.index_select(logits, 0, self.row_of, out=self._outs[1])
+        else:
+            self._outs[1].copy_(logits)
         return VerifyOutput(self.compact, *self._outs)
+
+    def _extend(self, drafts, confidence, positions, slots):
+        """The head's drafts and confidences, continued by the lanes' staged copies (``extended_drafts``)."""
+        if not on_triton_device(drafts):
+            return extended_drafts(self.copies, slots, positions, drafts, confidence, self.depth)
+        _extend_lanes[(self.bucket,)](
+            self.copies, self.copies.stride(0), slots, positions, drafts.contiguous(), confidence, confidence.stride(0),
+            *self._extended, COPY_CONFIDENCE, OWN=drafts.shape[1], DEPTH=self.depth, TOKENS=COPY_TOKENS,
+            DP=triton.next_power_of_2(self.depth), num_warps=1)
+        return self._extended
+
+    def _share(self, drafts, confidence, size: int | None = None) -> torch.Tensor:
+        """Choose this frame's row count (``chosen_size``, or the one at index ``size``) and lay out its rows
+        (``shared_rows``) in the step's tensors; the verified drafts (``kept``)."""
+        staged = self._staged
+        if on_triton_device(staged):
+            step = self.step
+            _share_rows[(1,)](confidence, confidence.stride(0), drafts, staged, staged.stride(0), step.ids,
+                              step.positions, step.valid, step.token_req, step.qsl, self.row_of, self.kept,
+                              self._sizes, self._flags, float(self.price), -1 if size is None else size,
+                              SIZES=len(self.sizes), KP=triton.next_power_of_2(max(len(self.sizes), 2)),
+                              LANES=self.bucket, LP=triton.next_power_of_2(max(self.bucket, 2)),
+                              DEPTH=self.depth, SCRATCH=self.scratch, num_warps=4)
+            return self.kept
+        live = staged[2] != self.scratch
+        if size is None:
+            size = chosen_size(confidence, live, self.sizes, self.price) if len(self.sizes) > 1 else 0
+        self._flags.zero_()[size] = True
+        step = self.steps[size]
+        rows = shared_rows(confidence, live, self.sizes[size] - self.bucket)
+        start = rows.cumsum(0) - rows
+        lane = torch.arange(self.bucket).repeat_interleave(rows)
+        j = torch.arange(self.sizes[size]) - start[lane]
+        step.qsl[1:] = (start + rows).int()
+        step.token_req.copy_(lane)
+        step.ids.copy_(torch.cat((staged[0][:, None], drafts), 1)[lane, j])
+        step.positions.copy_(staged[1][lane] + j)
+        step.valid.copy_(live[lane])
+        torch.add(start[:, None], torch.minimum(self.offsets, rows[:, None] - 1), out=self.row_of.view(-1, self.rows))
+        self.kept.copy_(torch.where(self.offsets[1:] < rows[:, None], drafts, -1))
+        return self.kept
 
     def _status_row(self) -> torch.Tensor:
         """This rank's sticky target status after the commit and verify: [nonzero words, Engram, largest C2]."""
@@ -406,8 +676,9 @@ class SpecShape:
             lane_rows(staged[1], lanes[:k], compact, self.rows)
 
     @torch.inference_mode()
-    def capture(self, pool, stream) -> None:
-        """Capture a scratch-only frame using the target's warmed inference workspaces."""
+    def capture(self, pool, stream, outer=None) -> None:
+        """Capture a scratch-only frame using the target's warmed inference workspaces. A menu's frame is captured on
+        ``outer``, its forwards on ``stream`` (``_menu``)."""
         if self.graph is not None:
             raise RuntimeError("DSpark verify shape is already captured")
         self._stage(())
@@ -415,14 +686,16 @@ class SpecShape:
         with torch.cuda.stream(stream):
             # Warm with every slot masked to scratch (the commit skips them), so no
             # replayed kernel, the commit's restore included, compiles while live.
-            warm = self._body()
+            for size in range(len(self.sizes)):
+                warm = self._body(size)
             self._outs = (torch.empty_like(warm.drafts), torch.empty_like(warm.local_logits))
         torch.cuda.current_stream().wait_stream(stream)
         stream.synchronize()
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, pool=pool, stream=stream):
-            self._graph_out = self._body()
-        torch.cuda.current_stream().wait_stream(stream)
+        frame = stream if len(self.steps) == 1 else outer
+        with torch.cuda.graph(graph, pool=pool, stream=frame):
+            self._graph_out = self._body(stream=stream)
+        torch.cuda.current_stream().wait_stream(frame)
         self.graph = graph
 
 
@@ -452,9 +725,18 @@ class FixedVerifyOwner:
     context, then the context), and a frame replays its width's smallest class covering every row it verifies (``graphs.smallest_class``). A
     run-ahead frame's rows are staged on the device, so its class covers the furthest rows its lanes can reach
     (``ahead_end``), which rank 0 computes from the located positions and the frame carries to every rank.
+
+    ``copies`` (the shapes' own table, or None): what may follow each slot's text, which the host stages between
+    frames (``stage_copy``). A frame uses a slot's tokens only where the head's drafts agree with them, so stale ones
+    never change a token.
+
+    ``plain``: for widths whose menu has counts only copies can fill, the same width with the counts below those, at
+    every index class. A vector none of whose slots has staged tokens (``copying``, the same on every rank: the
+    stages precede the frame) runs that shape: each count of a menu costs a frame a conditional graph node, chosen
+    or not. Its outputs have the same layout, so nothing after a frame depends on which of the two ran it.
     """
 
-    def __init__(self, *shapes: SpecShape):
+    def __init__(self, *shapes: SpecShape, copies: torch.Tensor | None = None, plain: tuple[SpecShape, ...] = ()):
         if not shapes:
             raise ValueError("fixed DSpark verification needs a verify shape")
         if any(not s.depth for s in shapes):
@@ -463,17 +745,31 @@ class FixedVerifyOwner:
         self._widths = sorted({s.bucket for s in shapes})
         self.classes = sorted({s.index_context for s in shapes})
         widest = self._by_key.get((self._widths[-1], self.classes[-1]))
-        # Each vector width has its own depth (the stream-count schedule) at every index class; widths are
+        # Each vector width has its own depth and row counts, the same at every index class; widths are
         # consecutive from one, or one width serves every count up to it. Distinct keys, as many as widths x
         # classes, are exactly every (width, class) pair.
         if (len(self._by_key) != len(shapes) or len(shapes) != len(self._widths) * len(self.classes)
                 or len(self._widths) > 1 and self._widths != list(range(1, len(self._widths) + 1))
                 or any(s.spec is not widest.spec or s.head is not widest.head
-                       or s.depth != self._by_key[(s.bucket, self.classes[-1])].depth for s in shapes)):
+                       or (s.depth, s.sizes) != (self._by_key[(s.bucket, self.classes[-1])].depth,
+                                                 self._by_key[(s.bucket, self.classes[-1])].sizes)
+                       for s in shapes)):
             raise ValueError("DSpark catalogue requires consecutive widths at every index class and shared device "
                              "state")
+        if any(s.copies is not None and s.copies is not copies for s in shapes):
+            raise ValueError("DSpark verify shapes must read their owner's staged copies")
+        self._plain = {(s.bucket, s.index_context): s for s in plain}
+        if (len(self._plain) != len(plain) or len(plain) != len({s.bucket for s in plain}) * len(self.classes)
+                or any((full := self._by_key.get(key)) is None or s.spec is not full.spec or s.head is not full.head
+                       or s.copies is not full.copies or s.copies is None or s.depth != full.depth
+                       or len(s.sizes) >= len(full.sizes) or s.sizes != full.sizes[:len(s.sizes)]
+                       for key, s in self._plain.items())):
+            raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at every index "
+                             "class")
+        self.copies = copies
+        self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
         self.shape = widest
-        self.shapes = tuple(sorted(shapes, key=lambda s: (s.bucket, s.index_context)))
+        self.shapes = tuple(sorted((*shapes, *plain), key=lambda s: (s.bucket, s.index_context, s.tokens)))
         self.bucket, self.head = widest.bucket, widest.head
         self.depth = max(s.depth for s in shapes)             # the deepest vector: draft room and context checks
         self.next_sequence = 0
@@ -510,20 +806,36 @@ class FixedVerifyOwner:
         flag, self._expert_flag = self._expert_flag, 0
         return flag
 
+    def stage_copy(self, slot: int, position: int, tokens) -> None:
+        """Every rank: ``tokens`` (at most COPY_TOKENS) may follow ``slot``'s text from ``position`` on; none: nothing
+        may. Frames already enqueued read the tokens staged before (stream order)."""
+        if (self.copies is None or not 0 <= slot < self.shape.scratch or position < 0 or len(tokens) > COPY_TOKENS
+                or any(not 0 <= token < self.shape.engine.geometry.vocab for token in tokens)):
+            raise ValueError("invalid staged copy of a DSpark slot")
+        row = torch.full((1 + COPY_TOKENS,), -1, dtype=torch.int64)
+        row[0] = position
+        row[1:1 + len(tokens)] = torch.tensor(tokens, dtype=torch.int64)
+        row = row.pin_memory() if self.copies.is_cuda else row
+        self.copies[slot].copy_(row, non_blocking=True)
+        (self.copying.add if len(tokens) else self.copying.discard)(slot)
+
     def _width(self, count: int) -> int:
         return count if len(self._widths) > 1 else self._widths[0]
 
-    def _shape(self, count: int, end: int) -> SpecShape:
-        """The shape of a ``count``-stream vector whose rows end at most at ``end`` (position + rows): its width's
-        smallest index class covering them; refuses rows past every class."""
-        return self._by_key[(self._width(count), smallest_class(self.classes, end))]
+    def _shape(self, slots, end: int) -> SpecShape:
+        """The shape of a vector of ``slots`` whose rows end at most at ``end`` (position + rows): its width's
+        smallest index class covering them, without the counts for copies when no slot has any staged; refuses rows
+        past every class."""
+        key = self._width(len(slots)), smallest_class(self.classes, end)
+        return self._by_key[key] if not self.copying.isdisjoint(slots) else self._plain.get(key, self._by_key[key])
 
     def depth_for(self, count: int) -> int:
-        """Drafts per stream in a vector of ``count`` streams."""
+        """The most drafts of one stream in a vector of ``count`` streams."""
         return self._by_key[(self._width(count), self.classes[-1])].depth
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
+        outer = torch.cuda.Stream() if any(len(shape.steps) > 1 for shape in self.shapes) else None
         self.capture_bytes = [0] * len(self.shapes)    # device memory each shape's capture took, in ``shapes`` order
         # One verify frame runs at a time on one stream, and every frame's state that outlives it (inputs, staged
         # commits, compact packet, drafts and logits) is in buffers allocated outside capture. Their captures share
@@ -531,11 +843,11 @@ class FixedVerifyOwner:
         # the widest index class first.
         pool = torch.cuda.graph_pool_handle()
         for i in sorted(range(len(self.shapes)), reverse=True,
-                        key=lambda i: (self.shapes[i].rows * self.shapes[i].bucket, self.shapes[i].index_context)):
+                        key=lambda i: (self.shapes[i].tokens, self.shapes[i].index_context)):
             shape = self.shapes[i]
             torch.cuda.synchronize()
             before = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-            shape.capture(pool, stream)
+            shape.capture(pool, stream, outer)
             torch.cuda.synchronize()
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             self.capture_bytes[i] = before - after
@@ -583,7 +895,7 @@ class FixedVerifyOwner:
         known = self.ahead_end()
         if self.pending is None or type(end) is not int or end <= 0 or known is not None and end != known:
             raise ValueError("a DSpark run-ahead verify must cover its lanes' furthest rows")
-        return self._shape(len(self.pending[1]), end)
+        return self._shape(self.pending[1], end)
 
     def _accept(self, rooms, stops, eos, expert_flag=0):
         count = len(self.pending[1])
@@ -668,7 +980,8 @@ class FixedVerifyOwner:
                 or known is not None and entry.pending.position != known[entry.slot]
                 for entry in entries if entry.pending is not None):
             raise ValueError("a DSpark verify must carry exactly its pending vector's commits")
-        shape = self._shape(count, max(entry.position for entry in entries) + self.depth_for(count) + 1)
+        shape = self._shape([entry.slot for entry in entries],
+                            max(entry.position for entry in entries) + self.depth_for(count) + 1)
         output = shape.run(entries, expert_sample=self._take_expert_flag())
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape

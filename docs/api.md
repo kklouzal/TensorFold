@@ -240,10 +240,10 @@ It does not hold, and replies may differ (greedy ones included), when any of the
   independent up to 64 rows and run cuBLAS above; the FP16 indexer query/key and ratio-1 compressor projections run
   cuBLAS at every row count, whose tiling depends on M. The ratio-2 compressor projection changes kernels at 16 and
   256 rows. Compressed attention changes from gather + bmm to the fused kernel at 33 step tokens, and window
-  attention at 2. Decode graphs pad rows to their bucket. The DSpark
-  depth table and the verify-frame shape depend on the number of drafting streams. The per-row Triton/CUDA kernels
-  themselves are batch invariant (the decode MoE, the indexer score kernels, dense rows up to 64): what differs are
-  the row-count-dependent choices above.
+  attention at 2. Decode graphs pad rows to their bucket. The row count
+  of a DSpark verify frame depends on the number of drafting streams and, for some counts, on how confident all their
+  drafts are. The per-row Triton/CUDA kernels themselves are batch invariant (the decode MoE, the indexer score
+  kernels, dense rows up to 64): what differs are the row-count-dependent choices above.
 - **Drafting.** Verify rows are computed in multi-row frames and decode rows are not, so their scores are not bit
   identical. Each emitted token is still the target's own keyed draw (greedy: argmax) from its verify row, so drafting
   adds no drafter bias to the reply's distribution. A drafted reply can still differ from its `"draft": false` run

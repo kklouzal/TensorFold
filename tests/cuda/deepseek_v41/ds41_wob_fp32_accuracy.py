@@ -199,7 +199,7 @@ def _verdict(results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("out")
-    parser.add_argument("--config", default="/home/kklouzal/models/ds41-tf/config.json")
+    parser.add_argument("--config", default="/home/kklouzal/models/ds41-1214-tf/config.json")
     parser.add_argument("--layer", type=int, default=3)
     parser.add_argument("--reps", type=int, default=50, help="calls per timed round (0: accuracy only)")
     args = parser.parse_args()

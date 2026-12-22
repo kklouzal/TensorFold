@@ -12,7 +12,7 @@ CUDA_TP8 = True              # DeepSeek-V4.1 GGUF on eight V100s with TP8 attent
 KV_PERSIST_TP8 = True        # --tp 8: --kv-persist-dir writes and restores the host prefix tier (cuda.kv_persist)
 CUDA_DRAFT_METHODS = ("none", "dspark")
 CUDA_DRAFTER = ""            # CUDA DSpark requires an explicit local FT bundle or DSpark GGUF.
-DS41_CUDA_DSPARK_DEPTH = 5   # the deepest vector of the stream-count schedule (cuda.engine.DRAFT_DEPTHS)
+DS41_CUDA_DSPARK_DEPTH = 5   # the drafter's block: the drafts of each stream (cuda.engine.DRAFT_ROWS)
 ROTOR_KV_DTYPE = "rotorquant-iso64-norm4-h64"
 NATIVE_KV_DTYPE = "fp8-window+fp4-compressed"
 CUDA_KV_DTYPES = (NATIVE_KV_DTYPE, "bf16", ROTOR_KV_DTYPE)
@@ -73,7 +73,7 @@ def rope_parameters(model_dir: str | Path, yarn_factor: float | None = None):
 def check_cuda_dspark_depth(mtp_drafts: int | None, fixed_depth: int | None) -> None:
     if fixed_depth is None:
         if mtp_drafts not in (None, DS41_CUDA_DSPARK_DEPTH):
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark uses its stream-count depth schedule "
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark uses its stream-count schedule "
                              f"(--mtp-drafts {DS41_CUDA_DSPARK_DEPTH} or omitted)")
     elif mtp_drafts is not None:
         raise ValueError("--dspark-fixed-depth cannot be combined with --mtp-drafts")

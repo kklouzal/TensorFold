@@ -140,11 +140,15 @@ RANK_LOCAL_MIN = 1 << 16
 def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, out=None, k=512, hierarchy=None):
     """``select_gathered``'s selection without gathering the rows: each rank ranks its own shard (the top k of its
     share of every row, ``index_topk.index_topk_rows`` with ``local``; for the pool source also its top blocks of
-    the block maxima, ``mu_reindex.local_block_scores``), one all-gather assembles every rank's candidates (at most
-    k (+ the pool size) per row and rank, whatever the width), and every rank merges them (``merge_topk``). The
-    selection of a row is the top k under (orderable score desc, position asc), a strict total order, so it lies in
-    the union of the ranks' own top k: the result and the published pool are those of select_gathered, bit for bit.
-    The collective's shape depends only on the frame (rows, width, k, pool), so every rank issues the same one."""
+    the block maxima, ``mu_reindex.local_block_scores``), an all-gather assembles every rank's candidates (at most
+    k (+ the pool size) per row and rank, whatever the width), and every rank merges them (``merge_topk``).
+    Positions and blocks that exceed the small all-gather's mailbox (``comm.small_gather_bytes``) together, not each,
+    take one all-gather each (22 to 32 rows of the 1M class): NCCL's waits on an event, which the conditional graph
+    nodes of a row menu cannot run (``dspark_graph.SpecShape._menu``).
+    The selection of a row is the top k under (orderable score desc, position asc), a strict total order, so it lies
+    in the union of the ranks' own top k: the result and the published pool are those of select_gathered, bit for
+    bit. The collectives' shapes depend only on the frame (rows, width, k, pool) and the communicator's mailbox, so
+    every rank issues the same ones."""
     from .index_topk import candidate_columns, candidate_dtype, index_topk_rows, merge_topk
 
     tokens, part = shard.shape
@@ -162,20 +166,27 @@ def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, out=
         block_columns = candidate_columns(candidates.shape[1], bpart)
         if candidate_dtype(bpart) != torch.int32:
             raise ValueError("rank-local pool blocks are packed into int32 candidates")
-    send = torch.empty(tokens, columns * words + (block_columns if publish else 0), dtype=torch.int32, device=device)
-    mine = send[:, :columns * words].view(candidate_dtype(part))
-    index_topk_rows(mine, shard, positions, valid, ratio, columns, local=(rank, WORLD, BN, width))
+    lists = [columns * words] + ([block_columns] if publish else [])        # int32 columns of each candidate list
+    separate = 4 * tokens * max(lists) <= comm.small_gather_bytes < 4 * tokens * sum(lists)
+    operands = [torch.empty(tokens, wide, dtype=torch.int32, device=device)
+                for wide in (lists if separate else [sum(lists)])]
+    sends = operands if separate else operands[0].split(lists, 1)
+    index_topk_rows(sends[0].view(candidate_dtype(part)), shard, positions, valid, ratio, columns,
+                    local=(rank, WORLD, BN, width))
     if publish:
         scores, reach = local_block_scores(shard, positions, valid, ratio, width, rank, block, world=WORLD, group=BN)
-        index_topk_rows(send[:, columns * words:], scores, reach, valid, 1, block_columns,
+        index_topk_rows(sends[1], scores, reach, valid, 1, block_columns,
                         local=(rank, WORLD, BN // block, width // block))
-    gathered = torch.empty((WORLD,) + tuple(send.shape), dtype=torch.int32, device=device)
-    comm.all_gather(send, gathered)
+    gathered = []
+    for operand in operands:
+        gathered.append(torch.empty((WORLD,) + tuple(operand.shape), dtype=torch.int32, device=device))
+        comm.all_gather(operand, gathered[-1])
+    if not separate:
+        gathered = gathered[0].split(lists, 2)
     result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=device)
-    merge_topk(result, gathered[:, :, :columns * words].view(candidate_dtype(part)), positions, valid, ratio, width,
-               group=BN)
+    merge_topk(result, gathered[0].view(candidate_dtype(part)), positions, valid, ratio, width, group=BN)
     if publish:
-        merge_topk(candidates, gathered[:, :, columns * words:], reach, valid, 1, width // block, group=BN // block)
+        merge_topk(candidates, gathered[1], reach, valid, 1, width // block, group=BN // block)
     return result
 
 

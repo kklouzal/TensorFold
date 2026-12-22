@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_ds41_dense import ggml_fp32  # noqa: E402
 
 RANK, LAYERS = 3, 6
-MODEL = Path("/home/kklouzal/models/ds41-tf/config.json")
+MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
 DECODE = (1, 2, 3, 4, 5, 6, 7, 8, 16, 24, 32)
 PREFILL = (64, 128, 256, 512, 2048, 8192)
 # name -> (tensors, slice kind) ; same-input tensors form one group (one launch)
@@ -36,7 +36,7 @@ SPECS = {
     "wo_b": (("attn_output_b",), "row", L6),
     "sh_gu": (("ffn_gate_shexp", "ffn_up_shexp"), "column", L6),
     "sh_down": (("ffn_down_shexp",), "row", L6),
-    "engram_wkv": (("engram_wkv",), "column", (1, 14)),
+    "engram_wkv": (("engram_kv",), "column", (1, 14)),
     "head": (("output",), "column", (None,)),
 }
 

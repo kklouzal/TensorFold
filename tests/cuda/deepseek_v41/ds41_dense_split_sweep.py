@@ -6,6 +6,7 @@ The GPU steps need no checkpoint mount:
   python ds41_dense_split_sweep.py sweep OUT_DIR OUT.json [GROUP ...]  (one V100)
   python ds41_dense_split_sweep.py ab OUT_DIR OUT.json [ROUNDS]        (one V100)
   python ds41_dense_split_sweep.py synth OUT.json                      (one V100; random codes)
+  python ds41_dense_split_sweep.py tiles OUT.json [ROUNDS]             (one V100; random codes)
 
 ``extract`` copies the original GGUF row bytes of rank 0's slice of every dmv13 group (layers 0..5 for the per-layer
 groups, the two Engram layers, the head) to OUT_DIR (uint8 .npy files plus meta.json). ``sweep`` packs them to planes
@@ -15,7 +16,9 @@ replays of one graph run back to back). Each candidate's 16-row accuracy is reco
 weights dense_rows multiplies and of the ggml FP32 weights (rel L2, max abs and the count of outputs that are not
 the correctly rounded FP16 value). ``ab`` times the Group's launch shape against commit 83d6126a's (legacy_shape) in
 A B B A rounds and checks rows of shapes differing only in tp for bit equality. ``synth`` times tp 1 / 2 and warps
-4 / 8 at split 1 over a range of tile counts (random Q5_K / Q8_0 codes) to test the rule's tile thresholds.
+4 / 8 at split 1 over a range of tile counts (random Q5_K / Q8_0 codes) to test the rule's tile thresholds. ``tiles``
+times the row plans of 17..64 rows (3 against 4 row tiles, 32 rows and the rest against paired halves of 3 or 4) on
+the TP8 decode groups' shapes in mirrored rounds, checks that every plan gives the same bits, and sums one layer.
 """
 
 import json
@@ -27,7 +30,7 @@ import numpy as np
 
 RANK = 0
 TP = 8
-MODEL = Path("/home/kklouzal/models/ds41-tf/config.json")
+MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
 LAYERS = tuple(range(6))
 # group -> (tensors, slice kind, layers)
 SPECS = {
@@ -37,7 +40,7 @@ SPECS = {
     "wo_b": (("attn_output_b",), "row", LAYERS),
     "sh_gu": (("ffn_gate_shexp", "ffn_up_shexp"), "column", LAYERS),
     "sh_down": (("ffn_down_shexp",), "row", LAYERS),
-    "engram_wkv": (("engram_wkv",), "column", (1, 14)),
+    "engram_wkv": (("engram_kv",), "column", (1, 14)),
     "head": (("output",), "column", (None,)),
 }
 ROWS = (1, 6, 8, 16, 24, 32)
@@ -152,7 +155,7 @@ def build_groups(data_dir, op, scratch):
 
 def set_shape(groups, scratch, split, warps, tp):
     """Override the launch shape; ``tp`` an int (every pass) or {mt: tp}."""
-    tp = tp if isinstance(tp, dict) else {1: tp, 2: tp, 4: tp}
+    tp = tp if isinstance(tp, dict) else {1: tp, 2: tp, 3: tp, 4: tp}
     for g in groups:
         g.split, g.warps, g.tp = split, warps, dict(tp)
     g = groups[0]
@@ -317,6 +320,88 @@ def synth(out_path):
     Path(out_path).write_text(json.dumps(report, indent=1))
 
 
+# One decode layer's dense groups of a TP8 rank: (GGUF type, n, k) per projection; each runs once a layer.
+LAYER = {
+    "qa_kv": ((8, 1280, 5120), (8, 512, 5120)), "wq_b": ((13, 4096, 1280),), "wo_a": ((13, 1024, 4096),),
+    "wo_b": ((13, 5120, 1024),), "sh_gu": ((13, 288, 5120), (13, 288, 5120)), "sh_down": ((13, 5120, 288),),
+}
+
+
+def row_plans(rows, tp):
+    """{name: launches (first row, rows, row tiles, halves, weight tiles per CTA)} of ``rows`` rows; ``tp``: the
+    group's per row tile count."""
+    if rows <= 24:
+        plans = {"4 tiles": ((0, rows, 4, 1, tp[4]),), "3 tiles": ((0, rows, 3, 1, tp[4]),)}
+        if tp[4] == 2:
+            plans["3 tiles tp1"] = ((0, rows, 3, 1, 1),)
+        return plans
+    if rows <= 32:
+        return {"4 tiles": ((0, rows, 4, 1, tp[4]),)}
+    rest = -(-(rows - 32) // 8)
+    plans = {"two passes": ((0, 32, 4, 1, tp[4]), (32, rows - 32, rest, 1, tp[rest])),
+             "pair of 4": ((0, rows, 4, 2, tp[4]),)}
+    if rows <= 48:
+        plans["pair of 3"] = ((0, rows, 3, 2, tp[4]),)
+    return plans
+
+
+def tiles(out_path, rounds=2):
+    import torch
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from test_ds41_dense import _q5k_rows, _q8_rows
+    native = dense.prepare()
+    rng = np.random.default_rng(0)
+    grid = (17, 20, 24, 32, 33, 34, 36, 40, 41, 44, 48, 52, 64)
+    report = {"device": torch.cuda.get_device_name(), "rounds": rounds, "us": {}}
+    total = {}
+    for op, specs in LAYER.items():
+        scratch = dense.Scratch("cuda", restore_bytes=1 << 20)
+        raws = [torch.from_numpy((_q8_rows if gtype == 8 else _q5k_rows)(rng, n, -(-k // 256) * 256)).cuda()
+                for gtype, n, k in specs]
+        groups = []
+        while not groups or len(groups) * groups[0].nbytes < 48 << 20:     # copies cycled past the L2
+            members = []
+            for (gtype, n, k), raw in zip(specs, raws):
+                members.append(dense.Planes(dense.FORMAT[gtype], n, k, "cuda"))
+                members[-1].pack(raw, gtype, 0)
+            groups.append(dense.Group(members, scratch))
+
+        def run(group, x, outs, plan):
+            for first, count, mt, halves, tp in plan:
+                native.dense_rows(x[first:first + count], group._codes, group._high, group._scale,
+                                  [o[first:first + count] for o in outs], group._fmts, group.widths, group.k,
+                                  group.split, group.warps, scratch.ws, scratch.cnt, tp, mt, halves)
+
+        group = groups[0]
+        for rows in grid:
+            x = torch.randn(rows, group.k, dtype=torch.float16, device="cuda")
+            plans = row_plans(rows, group.tp)
+            got = {}
+            for name, plan in plans.items():
+                got[name] = [torch.empty(rows, n, dtype=torch.float16, device="cuda") for n in group.widths]
+                run(group, x, got[name], plan)
+            first = next(iter(got.values()))
+            assert all(torch.equal(a.view(torch.int16), b.view(torch.int16))
+                       for outs in got.values() for a, b in zip(outs, first)), (op, rows)
+            times = {name: [] for name in plans}
+            for name in (*plans, *reversed(plans)) * rounds:
+                times[name].append(timed(lambda i: run(groups[i % len(groups)], x, got[name], plans[name]))[0])
+            times = {name: float(np.median(v)) for name, v in times.items()}
+            report["us"].setdefault(op, {})[rows] = times
+            for name, us in times.items():
+                if name != "3 tiles tp1":
+                    total.setdefault(rows, {}).setdefault(name, 0.0)
+                    total[rows][name] += us
+            print(op, group.split, group.warps, group.tp, rows, " | ".join(f"{a} {b:.1f}" for a, b in times.items()),
+                  flush=True)
+        groups = group = raws = members = None
+        torch.cuda.empty_cache()
+    report["layer_us"] = total
+    for rows, times in total.items():
+        print("layer", rows, " | ".join(f"{a} {b:.1f}" for a, b in times.items()), flush=True)
+    Path(out_path).write_text(json.dumps(report, indent=1))
+
+
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
     sys.path.insert(0, str(Path(__file__).parent))
@@ -326,5 +411,7 @@ if __name__ == "__main__":
         sweep(sys.argv[2], sys.argv[3], tuple(sys.argv[4:]))
     elif sys.argv[1] == "ab":
         ab(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 2)
+    elif sys.argv[1] == "tiles":
+        tiles(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 2)
     else:
         synth(sys.argv[2])

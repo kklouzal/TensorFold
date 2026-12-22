@@ -70,3 +70,51 @@ def test_step_offsets_strided_prev_and_column_output():
     assert torch.equal(markov.local_packet(logits, prev), markov.local_packet(logits, prev.contiguous()))
     out = markov.step(logits, prev, (seeds, inverse, positions), offset=2, out=tokens[:, 2])
     assert out.data_ptr() == tokens[:, 2].data_ptr() and torch.equal(tokens[:, 2], expected[:, 1].long())
+
+
+def test_a_row_of_only_nan_scores_still_drafts_a_token_of_the_shard():
+    """The next step and the verify frame read embedding rows at the drafted id, so it must exist; other rows keep
+    their bits."""
+    g = torch.Generator(device="cuda").manual_seed(4)
+    vocab, rank, first, b = 16160, 256, 5 * 16160, 3
+    weight = (torch.randn((vocab, rank), generator=g, device="cuda") * 0.02).bfloat16()
+    embed = (torch.randn((129280, rank), generator=g, device="cuda") * 0.02).bfloat16()
+    markov = ShardedMarkov(weight, embed, first, None, 1)
+    logits, prev = torch.randn((b, vocab), generator=g, device="cuda") * 3, torch.tensor([5, 9, 11], device="cuda")
+    keyed = (torch.tensor([1, 2, 3], device="cuda"), torch.tensor([1.0, 1.0, 0.0], dtype=torch.float64, device="cuda"),
+             torch.tensor([10, 20, 30], device="cuda"))
+    for noise in (None, keyed):
+        clean = markov.local_packet(logits, prev, noise)
+        poisoned = logits.clone()
+        poisoned[1] = float("nan")
+        got = markov.local_packet(poisoned, prev, noise)
+        assert int(got[1, 1]) == first and torch.equal(got[[0, 2]], clean[[0, 2]])
+
+
+@pytest.mark.parametrize("rows", [5, 3])
+def test_the_last_step_carries_the_blocks_confidence_logits(rows):
+    """``last_step``: the same token as ``step``, and DeepSeek's confidence logit of every row (the unnormalized block
+    output beside the Markov embedding of the token before the draft) taken from rank 0's gathered words."""
+    g = torch.Generator(device="cuda").manual_seed(3)
+    vocab, rank, first, b, width = 16160, 256, 0, 3, 5120
+    weight = (torch.randn((vocab, rank), generator=g, device="cuda") * 0.02).bfloat16()
+    embed = (torch.randn((129280, rank), generator=g, device="cuda") * 0.02).bfloat16()
+    head = torch.randn((1, width + rank), generator=g, device="cuda") * 0.05
+    hidden = torch.randn((b * 5, width), generator=g, device="cuda")
+    logits = torch.randn((b, vocab), generator=g, device="cuda") * 3
+    anchors = torch.tensor([5, 9, 11], device="cuda")
+    tokens = torch.randint(0, 129280, (b, rows), generator=g, device="cuda")
+    noise = (torch.tensor([1, 2, 3], device="cuda"), torch.tensor([1.0, 0.0, 2.0], dtype=torch.float64, device="cuda"),
+             torch.tensor([10, 20, 30], device="cuda"))
+    previous = torch.cat((anchors[:, None], tokens[:, :-1]), 1)
+    want = torch.cat((hidden.view(b, 5, width)[:, :rows], embed[previous].float()), 2).double() @ head[0].double()
+    alone = ShardedMarkov(weight, embed, first, None, 1)
+    token = alone.step(logits, tokens[:, rows - 2], noise, offset=rows)
+    # eight ranks: only rank 0's confidences may count, and its maximum is the largest here
+    parts = lambda packet: torch.stack([packet] + [torch.full_like(packet, -9.0)] * 7)
+    for markov in (alone, ShardedMarkov(weight, embed, first, parts, 8)):
+        block = tokens.clone()
+        got = markov.last_step(logits, block[:, rows - 2], noise, rows, block[:, rows - 1], hidden, head, anchors,
+                               block)
+        assert got.shape == (b, rows) and (got.double() - want).abs().max() < 1e-3 * want.abs().max()
+        assert torch.equal(block[:, rows - 1], token) and torch.equal(block[:, :-1], tokens[:, :-1])

@@ -182,23 +182,26 @@ def kept_points(keep_slots: int) -> int:
 
 
 def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_bytes_per_slot, c2_sources, *,
-                     prompt_reserve, graph_fixed, graph_each, draft_graph_bytes=0, draft_state_bytes=None,
-                     min_lanes=1, windows=None):
+                     prompt_reserve, graph_fixed, graph_each, draft_graph_bytes=None, draft_state_bytes=None,
+                     windows=None):
     """Choose the most lanes (up to ``ceiling``) whose shared pool funds the guaranteed full windows and the stable
     prefix points. ``windows`` None guarantees a window per lane; N guarantees N concurrent full windows, and the
-    remaining lanes share the pool through admission reservations (prompt + max_tokens per request)."""
+    remaining lanes share the pool through admission reservations (prompt + max_tokens per request). DSpark serving's
+    ``draft_graph_bytes(lanes)`` and ``draft_state_bytes(slots)`` come out of the free memory too."""
     from .graphs import shape_keys
 
     window_pages = -(-context // layout.block_size)
     snapshot_raw = snapshot_bytes(ring_bytes_per_slot, c2_sources)
     snapshot_pages = -(-snapshot_raw // layout.page_bytes)
-    for lanes in range(ceiling, min_lanes - 1, -1):
+    for lanes in range(ceiling, 0, -1):
         keep = default_keep_slots(lanes) if keep_slots is None else keep_slots
         ring_bytes = (lanes + keep + 1) * ring_bytes_per_slot
         keys = shape_keys(lanes, context)
         graph_bytes = graph_fixed + graph_each * len(keys)
-        draft_state = draft_state_bytes(lanes + keep + 1) if draft_state_bytes is not None else 0
-        pages = (free_bytes - prompt_reserve - graph_bytes - ring_bytes - draft_graph_bytes - draft_state) // layout.page_bytes
+        drafting = draft_state_bytes is not None
+        draft_state = draft_state_bytes(lanes + keep + 1) if drafting else 0
+        draft_graph = draft_graph_bytes(lanes) if drafting else 0
+        pages = (free_bytes - prompt_reserve - graph_bytes - ring_bytes - draft_graph - draft_state) // layout.page_bytes
         points = kept_points(keep)
         guaranteed = lanes if windows is None else min(lanes, windows)
         if pages >= guaranteed * window_pages + points * snapshot_pages:
@@ -210,11 +213,10 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
                     "snapshot_raw_bytes": snapshot_raw, "snapshot_pages_each": snapshot_pages,
                     "ring_bytes": ring_bytes, "prompt_reserve_bytes": prompt_reserve,
                     "graph_allowance_bytes": graph_bytes, "graph_keys": keys}
-            if draft_state_bytes is not None:
-                plan.update(draft_state_bytes=draft_state, draft_graph_allowance_bytes=draft_graph_bytes)
+            if drafting:
+                plan.update(draft_state_bytes=draft_state, draft_graph_allowance_bytes=draft_graph)
             return plan
-    target = "one" if min_lanes == 1 else str(min_lanes)
-    raise ValueError(f"DeepSeek-V4.1 SM70 cannot fund {target} lane(s) with their guaranteed {context}-token window(s)")
+    raise ValueError(f"DeepSeek-V4.1 SM70 cannot fund one lane with its guaranteed {context}-token window")
 
 
 class HostSlab:

@@ -77,21 +77,23 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
     assert shared(need + 16_384 * 54_400, 16, 2)["guaranteed_windows"] == 2
     assert plan(need, 16)["funded_lanes"] < 16
 
-    draft_graph = 504 << 20
+    draft_graph = lambda lanes: (480 + 8 * lanes) << 20       # no vector is wider than the lanes
     draft_state = lambda slots: slots << 20
-    exact = fits(3, 0, 3) + draft_graph + draft_state(4)
+    exact = fits(3, 0, 3) + draft_graph(3) + draft_state(4)
 
     def draft_plan(free):
         return full_window_plan(free, 1_048_576, 32, 0, layout, ring_bytes, len(target.c2),
                                 prompt_reserve=3072 << 20, graph_fixed=128 << 20, graph_each=40 << 20,
-                                draft_graph_bytes=draft_graph, draft_state_bytes=draft_state, min_lanes=3)
+                                draft_graph_bytes=draft_graph, draft_state_bytes=draft_state)
 
     funded = draft_plan(exact)
     assert funded["funded_lanes"] == 3 and funded["window_pages_each"] == 16_384
     assert funded["draft_state_bytes"] == draft_state(4)
-    assert funded["draft_graph_allowance_bytes"] == draft_graph
-    with pytest.raises(ValueError, match="cannot fund 3"):
-        draft_plan(exact - 1)
+    assert funded["draft_graph_allowance_bytes"] == draft_graph(3)
+    narrower = draft_plan(exact - 1)
+    assert narrower["funded_lanes"] == 2 and narrower["draft_graph_allowance_bytes"] == draft_graph(2)
+    with pytest.raises(ValueError, match="cannot fund one"):
+        draft_plan(fits(1, 0, 1) + draft_graph(1) + draft_state(2) - 1)
 
 
 def _fill(target, slot, seed):
