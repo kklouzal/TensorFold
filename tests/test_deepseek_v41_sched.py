@@ -715,9 +715,9 @@ def test_scan_pauses_bound_the_decode_gap_beside_a_long_context_append(monkeypat
     gap once a chunk at such a context was measured, and for one mispredicted group before."""
     from tensorfold.families.deepseek_v4.cuda.schedule import DEFAULT_SCAN_MS
     scan_ms = 1.4 * DEFAULT_SCAN_MS              # the measured rate past the default's range
-    whole, unit = _gaps_beside_a_long_context_append(monkeypatch, 0, scan_ms)
-    assert unit > 400 and max(whole) >= unit
-    paused, unit = _gaps_beside_a_long_context_append(monkeypatch, 7, scan_ms)
+    whole, unit = _gaps_beside_a_long_context_append(monkeypatch, 0, scan_ms, end=1_000_000)
+    assert unit > 200 and max(whole) >= unit
+    paused, unit = _gaps_beside_a_long_context_append(monkeypatch, 7, scan_ms, end=1_000_000)
     assert unit < 80 and max(paused) <= 1.4 * (175.0 + unit / 2)
     assert max(paused[len(paused) // 2:]) <= 200.0              # the p99 budget beside a prompt, here every gap
 

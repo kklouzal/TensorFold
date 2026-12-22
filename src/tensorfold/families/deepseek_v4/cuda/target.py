@@ -63,9 +63,8 @@ SP_MIN = 1024
 SHARED_FORK_MIN = 3
 DRAFT_TAP_LAYERS = (37, 38, 39)
 # Index scans that may pause (``Target.scan_pauses``): prompt chunks of at least SP_MIN rows whose scan covers at least
-# SCAN_KEYS_MIN keys a row; below it a whole scan was under ~30 ms at 8192 rows with the former torch.mm scan (the bound
-# has not been derived again for ``ds41_index_scan``, which is estimated to need about a third of that).
-SCAN_KEYS_MIN = 65_536
+# SCAN_KEYS_MIN keys a row; below it a whole scan takes under ~33 ms at 8192 rows.
+SCAN_KEYS_MIN = 196_608
 
 
 @dataclass(frozen=True)

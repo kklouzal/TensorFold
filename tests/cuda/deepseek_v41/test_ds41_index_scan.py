@@ -46,7 +46,7 @@ def head_weights(g, rows, kind="random"):
     return w.cuda()
 
 
-@pytest.mark.parametrize("rounds", [1, 3, 8])
+@pytest.mark.parametrize("rounds", [1, 3, 16])
 @pytest.mark.parametrize("kind,weights", [("random", "random"), ("ties", "special"), ("zeros", "negative"), ("runs", "random")])
 def test_scores_and_block_maxima_equal_the_former_scan(kind, weights, rounds):
     g = torch.Generator().manual_seed(rounds)
@@ -119,7 +119,7 @@ def test_prompt_rows_select_and_publish_what_the_former_scan_did(monkeypatch, to
     positions = torch.arange(end - tokens, end, device="cuda")
     valid = torch.ones(tokens, dtype=torch.bool, device="cuda")
     valid[5::97] = False
-    monkeypatch.setattr(ops, "BLOCK_RANK_MIN", 0 if in_blocks else 1 << 30)
+    monkeypatch.setattr(ops, "block_rank_min", lambda rows: 0 if in_blocks else 1 << 30)
     lengths = [(p + 1) // ratio for p in range(end - tokens, end)]
     for rank in (0, 5):
         mine = torch.tensor([r for r in range(tokens) if r // 32 % WORLD == rank], dtype=torch.long, device="cuda")

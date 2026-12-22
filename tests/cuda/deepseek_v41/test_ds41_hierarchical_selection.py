@@ -145,9 +145,9 @@ def test_row_split_prefill_restores_candidate_rows_in_request_order():
     positions = torch.arange(first, first + tokens, device=DEVICE)
     valid = torch.ones(tokens, dtype=torch.bool, device=DEVICE)
     valid[31] = False
-    q = torch.zeros(tokens, 4, 128, dtype=torch.float16, device=DEVICE)
+    q = torch.zeros(tokens, 32 // world, 128, dtype=torch.float16, device=DEVICE)
     q[:, 0, 0] = 1
-    weights = torch.zeros(tokens, 4, dtype=q.dtype, device=DEVICE)
+    weights = torch.zeros(tokens, 32 // world, dtype=q.dtype, device=DEVICE)
     weights[:, 0] = 0.5
     keys = torch.zeros(width, 128, dtype=q.dtype, device=DEVICE)
     source = (torch.arange(width, device=DEVICE) // block).half().expand(tokens, -1).contiguous()

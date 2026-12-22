@@ -220,10 +220,6 @@ def select_compressed_positions(
 ROW_SPLIT_MIN = 128          # fewest prefill rows (patch 180's VLLM_LOCAL_DS41_PF_INDEX_MIN)
 _ROW_GROUP = 32              # rows per interleave group (causal balance)
 _ROW_TILE_BYTES = 64 << 20   # FP16 scores [rows, keys], or block maxima [rows, keys / 8], of one tile of a rank's rows
-# Visible keys above which a tile of prompt rows is ranked from its block maxima (``_rank_in_blocks``) instead of all
-# its scores: up to here a full 1,024-row tile of scores fits _ROW_TILE_BYTES. The break-even is an estimate until
-# tests/cuda/deepseek_v41/ds41_index_scan_bench.py has run on a V100.
-BLOCK_RANK_MIN = 32_768
 
 
 def complete(steps):
@@ -233,6 +229,14 @@ def complete(steps):
             next(steps)
         except StopIteration as done:
             return done.value
+
+
+def block_rank_min(rows):
+    """Visible keys above which a tile of ``rows`` prompt rows is ranked from its block maxima (``_rank_in_blocks``)
+    instead of all its scores: the extra steps cost ~0.2 ms a tile. Break-even on a V100
+    (tests/cuda/deepseek_v41/ds41_index_scan_bench.py, 2026-12-22): ~45K keys at 1,024 rows, ~65K at 256, ~150K at 64
+    and ~180K at 32."""
+    return 49_152 if rows > ROWS_MAX else 131_072
 
 
 def _select_pool(picked, q, weights, keys, positions, valid, ratio, candidates, block, *, pinned=True):
@@ -315,8 +319,8 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
     NCCL FP32 all-reduce: equal whenever the eight-term FP32 sum is exact, i.e. the partials span <= 13
     binades).
 
-    A tile of up to 1,024 rows is ranked from all its scores up to BLOCK_RANK_MIN visible keys, from its block maxima
-    above (``_rank_in_blocks``); the selections are the same. A consumer of the candidate pool (``hierarchy``) scores
+    A tile of up to 1,024 rows is ranked from all its scores up to ``block_rank_min`` visible keys, from its block
+    maxima above (``_rank_in_blocks``); the selections are the same. A consumer of the candidate pool (``hierarchy``) scores
     only its rows' pool slots (``_select_pool``), which wins at every context a pool exists for.
 
     A generator: it yields exactly ``pauses`` times, at row boundaries that divide the scan about evenly (the same
@@ -388,7 +392,7 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
             part += 1
         last = min(first + 1024, bounds[part])
         width = min(keys.shape[0], max(top_k, max(lengths[first:last])))
-        in_blocks = width > BLOCK_RANK_MIN
+        in_blocks = width > block_rank_min(last - first)
         columns = -(-width // ds41_index_scan.BLOCK) if in_blocks else width
         last = min(last, first + max(_ROW_GROUP, _ROW_TILE_BYTES // (columns * 2) // _ROW_GROUP * _ROW_GROUP))
         tile = slice(first, last)

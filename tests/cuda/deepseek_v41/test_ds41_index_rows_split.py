@@ -48,7 +48,7 @@ def test_row_split_selections_equal_the_tp8_reference(tokens, first, ratio, row_
         valid[2::17] = False
     want = _reference(q, w, keys, positions, valid, ratio)
     if in_blocks:                 # rank from block maxima however few keys are visible
-        monkeypatch.setattr(ops, "BLOCK_RANK_MIN", 0)
+        monkeypatch.setattr(ops, "block_rank_min", lambda rows: 0)
 
     picks = {}
 

@@ -4,11 +4,12 @@ layer (20).
 
   python ds41_index_scan_bench.py [OUT.json] [--quick]        (one V100, nothing else on it; a few minutes)
 
-Synthetic FP4 operands, one rank without communication: the former side is its scan and ranking alone, the new side the
-whole ``select_rows_steps`` with copies for collectives (its row packing included). Median ms of
-mirrored rounds (former, scores, blocks, blocks, scores, former): ``scores`` ranks whole score rows, ``blocks`` block
-maxima, ``shipped`` is the one BLOCK_RANK_MIN picks. MiB: the peak a call allocates. Every selection and pool is
-compared with the former's. Then the scan kernel alone by keys, rows and ``rounds``."""
+Synthetic FP4 operands, one rank without communication. The new side is the whole ``select_rows_steps`` with copies for
+collectives; ``packing`` is that without its scan and ranking, which the former scan needed too: ``former`` is its scan
+and ranking plus ``packing``. Median ms of mirrored rounds (former, packing, scores, blocks and back): ``scores`` ranks
+whole score rows, ``blocks`` block maxima, ``shipped`` is the one ``block_rank_min`` picks. MiB: the peak a call
+allocates. Every selection and pool is compared with the former's. Then the scan kernel alone by keys, rows and
+``rounds``."""
 
 import argparse
 import json
@@ -21,6 +22,8 @@ from tensorfold.cuda.sm70 import ds41_index_scan
 from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
 
 HEADS, BLOCKS, BLOCK = 32, 2048, 8
+ARMS = "former", "packing", "scores", "blocks"
+block_rank_min, rank_in_blocks = ops.block_rank_min, ops._rank_in_blocks        # what ships; ``select`` replaces them
 KEYS = (2_048, 8_192, 16_384, 24_576, 32_768, 49_152, 65_536, 131_072, 262_144, 524_288, 786_432, 1_048_576)
 ROWS = (32, 64, 256, 1024)           # a rank's rows of a 256-, 512-, 2,048- and 8,192-row chunk
 ROUNDS = 3
@@ -47,7 +50,8 @@ def timed(run, *args):
 def select(picked, q, w, keys, positions, valid, lengths, pool, route):
     """The rank's part of ``select_rows_steps``: a world of one rank whose collectives are copies."""
     gather = lambda send, recv: recv[0].copy_(send)
-    ops.BLOCK_RANK_MIN = {"scores": 1 << 30, "blocks": 0}[route]
+    ops.block_rank_min = lambda rows: 1 << 30 if route == "scores" else 0
+    ops._rank_in_blocks = (lambda *args: None) if route == "packing" else rank_in_blocks
     hierarchy = None if pool is None else (pool, BLOCK, True)
     picked.copy_(ops.select_rows_split(q, w, keys, positions, valid, 1, first_position=int(lengths[0]) - 1, rank=0,
                                        world=1, all_gather=gather, hierarchy=hierarchy))
@@ -59,7 +63,7 @@ def bench(rows, keys, publish):
     positions = torch.arange(n - rows, n, device="cuda")
     valid = torch.ones(rows, dtype=torch.bool, device="cuda")
     lengths = list(range(n - rows + 1, n + 1))
-    picked = {arm: torch.empty(rows, 512, dtype=torch.int32, device="cuda") for arm in ("former", "scores", "blocks")}
+    picked = {arm: torch.empty(rows, 512, dtype=torch.int32, device="cuda") for arm in ARMS}
     pools = {arm: torch.empty(rows, BLOCKS, dtype=torch.int32, device="cuda") if publish else None for arm in picked}
 
     def run(arm):
@@ -78,12 +82,15 @@ def bench(rows, keys, publish):
         torch.cuda.reset_peak_memory_stats()
         run(arm)
         peak[arm] = (torch.cuda.max_memory_allocated() - before) / 2**20
-        assert torch.equal(picked[arm], picked["former"]), (arm, rows, n, publish)
-        assert not publish or torch.equal(pools[arm], pools["former"]), (arm, rows, n)
-    for order in (("former", "scores", "blocks"), ("blocks", "scores", "former")) * ROUNDS:
+        if arm != "packing":
+            assert torch.equal(picked[arm], picked["former"]), (arm, rows, n, publish)
+            assert not publish or torch.equal(pools[arm], pools["former"]), (arm, rows, n)
+    for order in (ARMS, ARMS[::-1]) * ROUNDS:
         for arm in order:
             times[arm].append(timed(run, arm))
-    return {arm: statistics.median(t) for arm, t in times.items()}, peak
+    ms = {arm: statistics.median(t) for arm, t in times.items()}
+    ms["former"] += ms["packing"]
+    return ms, peak
 
 
 def main():
@@ -91,21 +98,20 @@ def main():
     parser.add_argument("out", nargs="?")
     parser.add_argument("--quick", action="store_true")
     args = parser.parse_args()
-    shipped_min = ops.BLOCK_RANK_MIN
     torch.manual_seed(0)
     sizes = KEYS[::3] if args.quick else KEYS
-    result = {"device": torch.cuda.get_device_name(0), "block_rank_min": shipped_min, "select": [], "kernel": []}
+    result = {"device": torch.cuda.get_device_name(0), "select": [], "kernel": []}
     with torch.inference_mode():
         for n in sizes:
             keys = fp4(n, 128)
             for rows in ROWS:
                 for publish in (False, True):
                     ms, peak = bench(rows, keys, publish)
-                    shipped = "blocks" if n > shipped_min else "scores"
+                    shipped = "blocks" if n > block_rank_min(rows) else "scores"
                     layer = "publish" if publish else "full"
                     result["select"].append({"keys": n, "rows": rows, "layer": layer, "ms": ms, "peak_mib": peak})
                     print(f"{n:>8} keys {rows:>5} rows {layer:>7}: former {ms['former']:8.3f} ms, scores "
-                          f"{ms['scores']:8.3f}, blocks {ms['blocks']:8.3f}; shipped {shipped} "
+                          f"{ms['scores']:8.3f}, blocks {ms['blocks']:8.3f} (packing {ms['packing']:.3f}); shipped {shipped} "
                           f"x{ms['former'] / ms[shipped]:.2f}{'' if ms[shipped] <= ms['former'] else ' SLOWER'}, "
                           f"MiB {peak['former']:.0f} -> {peak[shipped]:.0f}", flush=True)
         for n, rows in ((16_384, 32), (16_384, 1024), (262_144, 32), (262_144, 320), (786_432, 320)):
