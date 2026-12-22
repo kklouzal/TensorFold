@@ -75,15 +75,18 @@ def _forward(target, step, values, scores, spec=None, window_norm=None):
             state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
     column = torch.arange(512, device=DEVICE) / 512 - 0.5
     amplitude = 0.25 + step.positions.float()[:, None] / 64
+    windows = spec.windows(len(step.positions)) if spec is not None else None
     for layer, ring in enumerate(target.pool.rings):
         raw = ((amplitude + layer / 8) * column[None, :]).half()
         if window_norm is not None:
             raw = rms_norm(raw, window_norm, 1e-6)
         window = target.rotor.pack(raw, step.valid, layer) if target.rotor is not None else raw
         if spec is not None:
-            spec.backup_insert_ring(layer, step, window, step.valid)
+            windows[layer].copy_(window)
         else:
             mu_packed.insert_ring(ring, window, step.positions, step.valid, step.token_req, step.qsl, step.req_slot)
+    if spec is not None:
+        spec.backup_insert_rings(step, windows, step.valid)
 
 
 def _committed(target):

@@ -1,4 +1,4 @@
-"""One-launch H64 attention chains (kernels/rotor_rope.py, Speculation.backup_insert_ring) against the separate
+"""One-launch H64 attention chains (kernels/rotor_rope.py, Speculation.backup_insert_rings) against the separate
 kernels they replace, bit for bit.
 
 On SM70 the references are the production kernels: Triton ``apply_rope`` / ``rope_qdq``, the native ``rotate_h64``,
@@ -169,14 +169,13 @@ def _former_ring_backup(ring, backup, saved, positions, valid, token_req, qsl, r
 
 
 @pytest.mark.parametrize("words", (68, 256), ids=("h64", "fp16"))
-@pytest.mark.parametrize("layer", (0, 3))
-def test_backup_insert_ring_matches_backup_then_insert(words, layer):
+def test_backup_insert_rings_match_each_layers_backup_then_insert(words):
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
     from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, _ring_backup_insert
 
-    slots, ring_rows = 4, pk.RING
+    slots, ring_rows, layers = 4, pk.RING, 3
     block = 1 << (words - 1).bit_length()
-    generator = torch.Generator().manual_seed(500 + words + layer)
+    generator = torch.Generator().manual_seed(500 + words)
     # (slot, first position, rows): wrap inside a block, a full block, a scratch request, a negative position.
     requests = [(0, 126, 6), (2, 255, 4), (1, 0, MAX_ROWS), (slots, 0, 3), (3, -1, 2)]
     positions, token_req, qsl, req_slot = [], [], [0], []
@@ -196,26 +195,23 @@ def test_backup_insert_ring_matches_backup_then_insert(words, layer):
     qsl, req_slot = tensor(qsl, torch.int32), tensor(req_slot + [slots] * 4, torch.int32)
     valid = tensor([i % 7 != 4 for i in range(tokens)], torch.bool)
     insert_valid = tensor([i % 5 != 2 for i in range(tokens)], torch.bool)
-    ring = torch.randint(-2**31, 2**31 - 1, (slots + 1, ring_rows, words), generator=generator, dtype=torch.int32)
-    backup = torch.randint(-2**31, 2**31 - 1, (slots + 1, MAX_ROWS, words), generator=generator, dtype=torch.int32)
+    ring = torch.randint(-2**31, 2**31 - 1, (layers, slots + 1, ring_rows, words), generator=generator, dtype=torch.int32)
+    backup = torch.randint(-2**31, 2**31 - 1, (layers, slots + 1, MAX_ROWS, words), generator=generator, dtype=torch.int32)
     saved = torch.randint(-5, 300, (slots + 1, MAX_ROWS), generator=generator, dtype=torch.int64)
-    values = torch.randint(-2**31, 2**31 - 1, (tokens, words), generator=generator, dtype=torch.int32)
+    values = torch.randint(-2**31, 2**31 - 1, (layers, tokens, words), generator=generator, dtype=torch.int32)
     ring, backup, saved, values = (t.to(DEVICE) for t in (ring, backup, saved, values))
     expected = [t.clone() for t in (ring, backup, saved)]
     constants = {"S": slots, "REQUESTS": len(requests), "K": MAX_ROWS, "RING_ROWS": ring_rows, "ROW_WORDS": words,
-                 "BLOCK": block, "RECORD_POSITIONS": layer == 0}
-    _former_ring_backup[(tokens,)](expected[0], expected[1], expected[2], positions, valid, token_req, qsl,
-                                   req_slot, **constants)
-    if words == 68:
-        payload, width = values.view(torch.uint8), 272
-        expected_ring = expected[0].view(torch.uint8)
-    else:
-        payload, width = values.view(torch.float16), 512
-        expected_ring = expected[0].view(torch.float16)
-    pk.insert_ring(expected_ring.view(slots + 1, ring_rows, width), payload, positions, insert_valid, token_req,
-                   qsl, req_slot)
-    _ring_backup_insert[(tokens,)](ring, backup, saved, values, positions, valid, insert_valid, token_req, qsl,
-                                   req_slot, **constants)
+                 "BLOCK": block}
+    stored = torch.uint8 if words == 68 else torch.float16
+    for layer in range(layers):
+        _former_ring_backup[(tokens,)](expected[0][layer], expected[1][layer], expected[2], positions, valid, token_req,
+                                       qsl, req_slot, RECORD_POSITIONS=layer == 0, **constants)
+        pk.insert_ring(expected[0][layer].view(stored), values[layer].view(stored), positions, insert_valid,
+                       token_req, qsl, req_slot)
+    addresses = tensor([ring[layer].data_ptr() for layer in range(layers)], torch.int64)
+    _ring_backup_insert[(tokens, layers)](addresses, backup, saved, values, positions, valid, insert_valid, token_req,
+                                          qsl, req_slot, tokens, **constants)
     for actual, want in zip((ring, backup, saved), expected, strict=True):
         assert torch.equal(actual, want)
 

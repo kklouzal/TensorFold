@@ -31,16 +31,17 @@ _WORD_BYTES = 4
 
 
 @jit
-def _ring_backup_insert(ring, backup, saved, values, positions, valid, insert_valid, token_req, qsl, req_slot,
-                        S: tl.constexpr, REQUESTS: tl.constexpr, K: tl.constexpr, RING_ROWS: tl.constexpr,
-                        ROW_WORDS: tl.constexpr, BLOCK: tl.constexpr, RECORD_POSITIONS: tl.constexpr):
-    """Back up the stored ring row a verify row overwrites, then insert the row (``mu_packed._pk_ring_insert``'s
-    rule, as words: the same bytes).
+def _ring_backup_insert(addresses, backup, saved, values, positions, valid, insert_valid, token_req, qsl, req_slot,
+                        TOKENS, S: tl.constexpr, REQUESTS: tl.constexpr, K: tl.constexpr, RING_ROWS: tl.constexpr,
+                        ROW_WORDS: tl.constexpr, BLOCK: tl.constexpr):
+    """One (verify row, layer) of a forward: back up the stored ring row it overwrites, then insert the row
+    ``values[layer, row]`` (``mu_packed._pk_ring_insert``'s rule, as words: the same bytes).
 
     A row writes only the ring row it backed up: a verify request's rows hold distinct positions (at most
     K consecutive ones, K < RING_ROWS) and distinct live slots, so no other row reads or writes it.
     The barrier orders this row's backup reads before its ring writes across the program's threads."""
-    t = tl.program_id(0)
+    t, layer = tl.program_id(0), tl.program_id(1).to(tl.int64)
+    ring = tl.multiple_of(tl.load(addresses + layer).to(tl.pointer_type(tl.int32)), 16)
     r = tl.load(token_req + t).to(tl.int64)
     request = (r >= 0) & (r < REQUESTS)
     start = tl.load(qsl + r, request, 0).to(tl.int64)
@@ -49,12 +50,12 @@ def _ring_backup_insert(ring, backup, saved, values, positions, valid, insert_va
     j = t - start
     owned = request & (slot >= 0) & (slot < S) & (j >= 0) & (j < K)
     live = owned & (position >= 0) & tl.load(valid + t)
-    if RECORD_POSITIONS:
+    if layer == 0:
         tl.store(saved + slot * K + j, tl.where(live, position, -1), owned)
     col = tl.arange(0, BLOCK)
     copy = live & (col < ROW_WORDS)
     data = tl.load(ring + (slot * RING_ROWS + position % RING_ROWS) * ROW_WORDS + col, copy, 0)
-    tl.store(backup + (slot * K + j) * ROW_WORDS + col, data, copy)
+    tl.store(backup + ((layer * (S + 1) + slot) * K + j) * ROW_WORDS + col, data, copy)
     tl.debug_barrier()
     rr = tl.where(r >= 0, r, 0)
     inserted = (tl.load(insert_valid + t) != 0) & (r >= 0)
@@ -63,7 +64,7 @@ def _ring_backup_insert(ring, backup, saved, values, positions, valid, insert_va
     target = tl.load(req_slot + rr, inserted, S).to(tl.int64)
     ok = inserted & (position >= 0) & (target >= 0) & (target < S) & (position > last - RING_ROWS)
     write = ok & (col < ROW_WORDS)
-    row = tl.load(values + t.to(tl.int64) * ROW_WORDS + col, write, 0)
+    row = tl.load(values + (layer * TOKENS + t) * ROW_WORDS + col, write, 0)
     tl.store(ring + (target * RING_ROWS + position % RING_ROWS) * ROW_WORDS + col, row, write)
 
 
@@ -91,7 +92,8 @@ class Speculation(MuSpeculation):
     Each ring is a zero-copy view of its original storage. Its address is
     recorded once after the backing tensors are allocated. The pool may clear
     and write those tensors in place, and may not replace or resize them while
-    this owner is live. Forward calls back up layer zero before other layers.
+    this owner is live. A verify forward keeps its layers' window rows (``windows``) and stores them once, after its
+    last layer (``backup_insert_rings``): a layer's attention reads its own ring only, before that.
     ``max_rows``: the most rows a verify request holds (past MAX_ROWS only where copied drafts follow the head's); it sizes every
     slot's candidates and backups and the commit's launches.
     """
@@ -197,21 +199,25 @@ class Speculation(MuSpeculation):
             self.c2_states[index].partial, self.partials[index], self.positions[index],
             S=self.slots, J=self.J, D=C_DIM, BLOCK=C_DIM)
 
-    def backup_insert_ring(self, layer: int, step, values, valid) -> None:
-        """Copy the complete stored rows this layer's verify window ``values`` overwrites (layer zero also records the
-        positions), then ``mu_packed.insert_ring`` the rows valid in ``valid``, in one launch."""
-        from .kernels.mu_packed import _window_row_width
+    def windows(self, tokens: int) -> torch.Tensor:
+        """Uninitialized [layers, tokens, row] rows of the rings' type for one verify forward's windows."""
+        ring = self._target.pool.rings[0]
+        return torch.empty((len(self._rings), tokens, ring.shape[-1]), dtype=ring.dtype, device=ring.device)
 
-        tokens = step.positions.shape[0]
-        _window_row_width(self._target.pool.rings[layer], values, tokens)
-        if valid.shape != (tokens,) or valid.dtype != torch.bool or valid.device != values.device:
+    def backup_insert_rings(self, step, windows, valid) -> None:
+        """Copy the complete stored rows that a verify forward's ``windows`` (every layer's) overwrite and record
+        their positions, then ``mu_packed.insert_ring`` the rows valid in ``valid``, for all layers in one launch."""
+        tokens, ring = step.positions.shape[0], self._target.pool.rings[0]
+        if (windows.shape != (len(self._rings), tokens, ring.shape[-1]) or windows.dtype != ring.dtype
+                or windows.device != ring.device or not windows.is_contiguous()):
+            raise ValueError("DSpark ring insert requires every layer's window rows")
+        if valid.shape != (tokens,) or valid.dtype != torch.bool or valid.device != windows.device:
             raise ValueError("DSpark ring insert requires one bool flag per verify row")
         if tokens:
-            _ring_backup_insert[(tokens,)](
-                self._rings[layer], self._backup[layer], self._saved, values.contiguous().view(torch.int32),
-                step.positions, step.valid, valid, step.token_req, step.qsl, step.req_slot, S=self.slots,
-                REQUESTS=step.num_reqs, K=self.max_rows, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block,
-                RECORD_POSITIONS=layer == 0)
+            _ring_backup_insert[(tokens, len(self._rings))](
+                self._addresses, self._backup, self._saved, windows.view(torch.int32), step.positions, step.valid,
+                valid, step.token_req, step.qsl, step.req_slot, tokens, S=self.slots, REQUESTS=step.num_reqs,
+                K=self.max_rows, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
 
     def commit(self, slots: torch.Tensor, counts: torch.Tensor) -> None:
         """Commit accepted input counts for the slots' pending verify blocks."""

@@ -1,4 +1,4 @@
-"""H64 attention-chain fusion (kernels/rotor_rope.py, Speculation.backup_insert_ring) on one V100: CUDA-graph
+"""H64 attention-chain fusion (kernels/rotor_rope.py, Speculation.backup_insert_rings) on one V100: CUDA-graph
 timings of the former separate launches against the one-launch chains (development bench).
 
 Usage: python ds41_rotor_fusion_bench.py OUT.json BASE_SRC
@@ -23,6 +23,7 @@ import torch
 ROWS = (1, 6, 8, 16, 32)
 PROMPT_ROWS = (256, 2048)
 REPS = 40
+LAYERS = 40         # "rings": one verify forward's launch for all layers; "ring": the same launch for one layer
 dev = torch.device("cuda")
 
 
@@ -72,7 +73,10 @@ def chains(rows, fused):
     slots = torch.arange(rows, dtype=torch.int32, device=dev)
     ring = torch.zeros(scratch + 1, pk.RING, 272, dtype=torch.uint8, device=dev)
     words = ring.view(torch.int32)
-    backup = torch.zeros(scratch + 1, sp.MAX_ROWS, 68, dtype=torch.int32, device=dev)
+    backup = torch.zeros(LAYERS, scratch + 1, sp.MAX_ROWS, 68, dtype=torch.int32, device=dev)
+    rings = torch.zeros(LAYERS, *words.shape, dtype=torch.int32, device=dev)
+    addresses = torch.tensor([r.data_ptr() for r in rings], dtype=torch.int64, device=dev)
+    windows = torch.zeros(LAYERS, rows, 68, dtype=torch.int32, device=dev)
     saved = torch.zeros(scratch + 1, sp.MAX_ROWS, dtype=torch.int64, device=dev)
     # Verify frame layout: requests of up to 6 rows.
     per = 6
@@ -82,7 +86,7 @@ def chains(rows, fused):
     req_slot = torch.arange(requests, dtype=torch.int32, device=dev)
     packed = torch.zeros(rows, 272, dtype=torch.uint8, device=dev)
     ring_args = {"S": scratch, "REQUESTS": requests, "K": sp.MAX_ROWS, "RING_ROWS": pk.RING, "ROW_WORDS": 68,
-                 "BLOCK": 128, "RECORD_POSITIONS": False}
+                 "BLOCK": 128}
 
     def window_ring():
         return owner.pack(decode_window_rope(window, positions, table, weight, 1e-6), valid, 3,
@@ -93,9 +97,11 @@ def chains(rows, fused):
             "query": lambda: owner.rope_rotate(query, positions, table, valid, 3),
             "output": lambda: owner.unrotate_rope_qdq(output, positions, table, valid, 3),
             "window": lambda: owner.pack(decode_window_rope(window, positions, table, weight, 1e-6), valid, 3),
-            "ring": lambda: sp._ring_backup_insert[(rows,)](words, backup, saved, packed.view(torch.int32),
-                                                            positions, valid, valid, token_req, qsl, req_slot,
-                                                            **ring_args),
+            "ring": lambda: sp._ring_backup_insert[(rows, 1)](addresses, backup, saved, windows, positions, valid,
+                                                              valid, token_req, qsl, req_slot, rows, **ring_args),
+            "rings": lambda: sp._ring_backup_insert[(rows, LAYERS)](addresses, backup, saved, windows, positions,
+                                                                    valid, valid, token_req, qsl, req_slot, rows,
+                                                                    **ring_args),
         }
     else:
         out = {
@@ -103,7 +109,7 @@ def chains(rows, fused):
             "output": lambda: rope_qdq(owner.rotate(output, valid, 3, inverse=True), positions, table,
                                        inverse=True, group=32),
             "window": lambda: owner.pack(apply_rope(rms_norm(window, weight, 1e-6), positions, table), valid, 3),
-            "ring": lambda: (sp._ring_backup[(rows,)](words, backup, saved, positions, valid, token_req, qsl,
+            "ring": lambda: (sp._ring_backup[(rows,)](words, backup[0], saved, positions, valid, token_req, qsl,
                                                        req_slot, **ring_args),
                              pk.insert_ring(ring, packed, positions, valid, token_req, qsl, req_slot)),
         }

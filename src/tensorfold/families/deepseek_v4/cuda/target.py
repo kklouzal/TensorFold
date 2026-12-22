@@ -339,7 +339,11 @@ class Target:
         # RING-1 positions never alias the ring row being written here.
         ordinary_decode = step.single_token_slots and step.spec is None
         decode_ring = (ring, step.req_slot, step.valid) if rotor is None and ordinary_decode else None
-        h64_ring = None
+        h64_ring = kept = None
+        if step.spec is not None:       # this layer's window rows, which layers() stores after the last layer
+            if "verify_windows" not in shared:
+                shared["verify_windows"] = step.spec.windows(tokens)
+            kept = shared["verify_windows"][ly.index]
         if rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
@@ -353,7 +357,7 @@ class Target:
                 if normalized_window is None:
                     normalized_window = self._norm(kv_low, ly.kv_norm)
                 physical_window = qr_ops.apply_rope(normalized_window, positions, table)
-            window = rotor.pack(physical_window, valid, ly.index, decode_ring=h64_ring)
+            window = rotor.pack(physical_window, valid, ly.index, decode_ring=h64_ring, out=kept)
         elif decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring,
                               decode_norm=(ly.kv_norm, self.g.eps))
@@ -425,11 +429,11 @@ class Target:
             torch._assert_async(torch.isfinite(query).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention query")
             output = self._attend(query, step, cold["ring"], window_operand, ly.sink, **extra)
             torch._assert_async(torch.isfinite(output).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention output")
-        if decode_ring is None and h64_ring is None:
-            if step.spec is not None:
-                step.spec.backup_insert_ring(ly.index, step, window, valid)
-            else:
-                pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
+        if kept is not None:
+            if rotor is None:
+                kept.copy_(window)
+        elif decode_ring is None and h64_ring is None:
+            pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
         if fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
@@ -844,6 +848,9 @@ class Target:
                     state = None
                 else:
                     st["result"], _ = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, w.norm)
+            if u + 1 == self.units and "verify_windows" in shared:
+                step.spec.backup_insert_rings(step, shared.pop("verify_windows"),
+                                              step.valid if self.rotor_cache is None else shared["rotor_valid"])
             if events is not None:
                 events.append(torch.cuda.Event(enable_timing=True))
                 events[-1].record()
