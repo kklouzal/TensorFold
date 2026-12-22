@@ -235,16 +235,17 @@ def complete(steps):
             return done.value
 
 
-def _select_pool(picked, q, weights, keys, positions, valid, ratio, candidates, block):
+def _select_pool(picked, q, weights, keys, positions, valid, ratio, candidates, block, *, pinned=True):
     """The top-k of prompt rows with all heads inside the ascending key blocks ``candidates`` [rows, blocks] (-1
-    padded): only those keys are scored (``ds41_pool_scores``, the full scan's values)."""
+    padded): only those keys are scored (``ds41_pool_scores``, the full scan's values). ``pinned``: every row's
+    candidates hold its newest visible block, as the decoder pool does (``candidate_topk``)."""
     from tensorfold.cuda.sm70 import ds41_pool_scores
 
     for first in range(0, q.shape[0], 1024):
         rows = slice(first, first + 1024)
         pool, at = candidates[rows], positions[rows]
         scores = ds41_pool_scores.scores(q[rows], weights[rows], keys, pool, block, at, ratio)
-        candidate_topk(picked[rows], scores, at, valid[rows], ratio, keys.shape[0], pool, block)
+        candidate_topk(picked[rows], scores, at, valid[rows], ratio, keys.shape[0], pool, block, pinned=pinned)
 
 
 def _rank_in_blocks(picked, q, weights, keys, positions, valid, visible, width, ratio, candidates):
@@ -275,7 +276,7 @@ def _rank_in_blocks(picked, q, weights, keys, positions, valid, visible, width, 
         pooled = maxima.gather(1, candidates.clamp(min=0).long())
         candidate_topk(best, pooled, newest, valid, 1, maxima.shape[1], candidates, 1)
     del maxima
-    _select_pool(picked, q, weights, keys, positions, valid, ratio, best, ds41_index_scan.BLOCK)
+    _select_pool(picked, q, weights, keys, positions, valid, ratio, best, ds41_index_scan.BLOCK, pinned=False)
 
 
 def warm_rank_in_blocks(device, *, top_k=512, pool=2048):
