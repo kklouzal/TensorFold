@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cstdint>
 #include "ds41_dense_launch.h"
+#include "ds41_meeting.cuh"
 
 namespace dmvns {
 #include "onecat_dmv13_core.cuh"
@@ -494,6 +495,153 @@ cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K
   return rows_launch<KW, TN, FA, FB, MT, 1>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, st, outcome);
 }
 
+// ---------------------------------------------------------------- dense_spread
+// Up to 64 rows through one weight pass spread over the GPU: a CTA owns kSpread (8) tiles, one per warp, times GC
+// K-groups, stages its GC * 128 activation columns of every row in shared memory once, and then streams its weights
+// with no barrier. dense_rows' CTA owns one or two tiles over all (or a split) of K instead: every CTA reads all
+// activations, and fewer tiles than SMs leave SMs idle. The CTAs leave their partial sums in ws and meet
+// (ds41_meeting.cuh); then each adds its share of the outputs over the K chunks, in K order.
+// A row's value depends on GC alone, not on the row count. At most one meeting launch may be in flight per GPU: two
+// could each hold the SMs the other waits for.
+constexpr int kSpread = kSpreadTiles, kSpreadChunks = kSpreadMaxChunks;
+
+template <int FMT, int MT>
+__device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g0, int groups, int GC, int S, int G,
+                                            const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
+                                            float (&acc)[MT][8]) {
+  const int lane = threadIdx.x % 32, r = (lane & 3) + ((lane & 16) ? 4 : 0);
+  Ld<FMT> A;
+  if (on) load_planes<FMT>(A, sg, t, g0, S, G, lane);
+  constexpr int batch = 4, threads = 32 * kSpread;
+  const int vecs = MT * GC * 128;  // [row tile][group][16 x 8 columns][8 rows]
+  for (int v = threadIdx.x; v < vecs; v += batch * threads) {
+    uint4 q[batch];
+#pragma unroll
+    for (int b = 0; b < batch; ++b) {
+      const int at = v + b * threads, g = at / 128 % GC, row = at / (GC * 128) * 8 + at % 8;
+      const int col = (g0 + g) * 128 + at % 128 / 8 * 8;
+      q[b] = make_uint4(0, 0, 0, 0);
+      if (at < vecs && row < M && col < K) q[b] = __ldg(reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * ldx + col));
+    }
+#pragma unroll
+    for (int b = 0; b < batch; ++b)
+      if (v + b * threads < vecs) xs[v + b * threads] = q[b];
+  }
+  __syncthreads();
+  if (!on) return;
+  for (int i = 0; i < groups; ++i) {
+    Ld<FMT> B;
+    if (i + 1 < groups) load_planes<FMT>(B, sg, t, g0 + i + 1, S, G, lane);
+#pragma unroll
+    for (int st = 0; st < 4; ++st) {
+      uint32_t hw[16];
+      decode_planes<FMT>(A, st, hw, nullptr);
+#pragma unroll
+      for (int mt = 0; mt < MT; ++mt) {
+        const uint4* xp = xs + (mt * GC + i) * 128 + st * 32 + r;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          const uint4 a = xp[j * 8];
+          mma(acc[mt], a.x, a.y, hw[4 * j], hw[4 * j + 1]);
+          mma(acc[mt], a.z, a.w, hw[4 * j + 2], hw[4 * j + 3]);
+        }
+      }
+    }
+    A = B;
+  }
+}
+
+// Elements v and v + 1 (v even) of a warp's 256 accumulators of row tile mt: two neighbouring outputs of one token.
+__device__ __forceinline__ void write_pair(const Seg& sg, int mt, int t, int v, float2 val, int M, bool fp32_out) {
+  const int lv = v >> 3, i = v & 7, token = 8 * mt + ((i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1));
+  const int row = t * 32 + ((lv >> 2) & 3) * 8 + ((((lv >> 1) & 1) << 1) | ((i >> 2) << 2));
+  if (token >= M || row >= sg.n) return;
+  const half2 h = __floats2half2_rn(val.x, val.y);
+  const long long at = token * sg.out_ld + row;
+  if (row + 1 < sg.n) {
+    if (fp32_out) *reinterpret_cast<float2*>(reinterpret_cast<float*>(sg.out) + at) = __half22float2(h);
+    else *reinterpret_cast<half2*>(sg.out + at) = h;
+  } else if (fp32_out) {
+    reinterpret_cast<float*>(sg.out)[at] = __low2float(h);
+  } else {
+    sg.out[at] = __low2half(h);
+  }
+}
+
+template <int FA, int FB, int MT>
+__global__ void __launch_bounds__(32 * kSpread, 1)
+    dense_spread(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int GC, float* ws,
+                 int* meeting, bool fp32_out) {
+  extern __shared__ uint4 smem[];
+  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, tiles = segs.main_tiles;
+  const int tg = blockIdx.x * kSpread + warp, chunk = blockIdx.y, chunks = gridDim.y;
+  const auto segment = [&](int tile) {
+    int si = 0;
+#pragma unroll
+    for (int i = 1; i < MAXSEG; ++i)
+      if (i < segs.nseg && tile >= segs.s[i].tile0) si = i;
+    return si;
+  };
+  float acc[MT][8] = {};
+  {
+    const Seg& sg = segs.s[segment(tg)];
+    const int t = tg - sg.tile0, g0 = chunk * GC, groups = min(GC, G - g0);
+    const bool on = tg < tiles && t * 32 < sg.n;
+    if (FA == FB || sg.fmt == FA)
+      spread_body<FA, MT>(sg, t, on, g0, groups, GC, S, G, x, ldx, M, K, smem, acc);
+    else
+      spread_body<FB, MT>(sg, t, on, g0, groups, GC, S, G, x, ldx, M, K, smem, acc);
+    if (chunks == 1) {
+      if (on)
+#pragma unroll
+        for (int mt = 0; mt < MT; ++mt)
+#pragma unroll
+          for (int e = 0; e < 8; e += 2)
+            write_pair(sg, mt, t, lane * 8 + e, make_float2(acc[mt][e], acc[mt][e + 1]), M, fp32_out);
+      return;
+    }
+  }
+  const long long block = static_cast<long long>(tiles) * MT * 256;  // a chunk's partials [tile][row tile][lane][8]
+  if (tg < tiles) {
+    float4* to = reinterpret_cast<float4*>(ws + chunk * block + (static_cast<long long>(tg) * MT * 32 + lane) * 8);
+#pragma unroll
+    for (int mt = 0; mt < MT; ++mt) {
+      __stcg(to + mt * 64, make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]));
+      __stcg(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
+    }
+  }
+  ds41_meeting::meet(meeting, gridDim.x * gridDim.y);
+  const int all = gridDim.x * gridDim.y * 32 * kSpread;
+  for (int p = (chunk * gridDim.x + blockIdx.x) * 32 * kSpread + threadIdx.x; p < block / 2; p += all) {
+    float2 part[kSpreadChunks];
+#pragma unroll
+    for (int c = 0; c < kSpreadChunks; ++c)
+      if (c < chunks) part[c] = __ldcg(reinterpret_cast<const float2*>(ws + c * block) + p);
+    float2 sum = part[0];
+#pragma unroll
+    for (int c = 1; c < kSpreadChunks; ++c)
+      if (c < chunks) sum = make_float2(sum.x + part[c].x, sum.y + part[c].y);
+    const int tile = p / (MT * 128);
+    const Seg& sg = segs.s[segment(tile)];
+    write_pair(sg, p / 128 % MT, tile - sg.tile0, p % 128 * 2, sum, M, fp32_out);
+  }
+}
+
+template <int FA, int FB, int MT>
+cudaError_t spread_instance(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int GC, float* ws,
+                            int* meeting, bool fp32_out, cudaStream_t st, Rows& outcome) {
+  static const cudaError_t attribute = cudaFuncSetAttribute(
+      dense_spread<FA, FB, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, 95 * 1024);
+  if (attribute != cudaSuccess) {
+    outcome = Rows::kAttribute;
+    return attribute;
+  }
+  outcome = Rows::kLaunched;
+  dense_spread<FA, FB, MT><<<dim3((segs.main_tiles + kSpread - 1) / kSpread, (G + GC - 1) / GC), 32 * kSpread,
+                             spread_shared_bytes(MT, GC), st>>>(segs, x, ldx, M, K, S, G, GC, ws, meeting, fp32_out);
+  return cudaGetLastError();
+}
+
 static_assert(T_Q8_0 == kTypeQ8_0 && T_Q5_K == kTypeQ5_K && Q5K == kQ5K && Q8 == kQ8 && MAXSEG == kMaxSegments);
 
 }  // namespace ds41_dense
@@ -541,9 +689,7 @@ cudaError_t launch_restore(const void* codes, const void* high, const void* scal
   return cudaGetLastError();
 }
 
-cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
-                        int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
-                        int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome) {
+static Segs segments_of(const Segment* segments, int nseg, int main_tiles) {
   Segs segs{};
   segs.nseg = nseg;
   for (int i = 0; i < nseg; ++i) {
@@ -558,6 +704,37 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
     s.tile0 = segments[i].tile0;
   }
   segs.main_tiles = main_tiles;
+  return segs;
+}
+
+cudaError_t launch_spread(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
+                          int S, int G, int GC, int fa, int fb, int mt, float* ws, int* meeting, bool fp32_out,
+                          cudaStream_t stream, Rows& outcome) {
+  const Segs segs = segments_of(segments, nseg, main_tiles);
+#define ONE(X, Y, T)                    \
+  if (fa == X && fb == Y && mt == T)    \
+    return spread_instance<X, Y, T>(segs, x, ldx, M, K, S, G, GC, ws, meeting, fp32_out, stream, outcome);
+#define FMTS(T)      \
+  ONE(Q5K, Q5K, T); \
+  ONE(Q8, Q8, T);   \
+  ONE(Q5K, Q8, T);  \
+  ONE(Q8, Q5K, T);
+  FMTS(1);
+  FMTS(2);
+  FMTS(3);
+  FMTS(4);
+  FMTS(6);
+  FMTS(8);
+#undef FMTS
+#undef ONE
+  outcome = Rows::kUnsupported;
+  return cudaSuccess;
+}
+
+cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
+                        int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
+                        int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome) {
+  const Segs segs = segments_of(segments, nseg, main_tiles);
   const int tiles = main_tiles;
 #define CFG(A, B, X, Y, T)                                                                        \
   if (warps == A && tp == B && fa == X && fb == Y && mt == T)                                     \

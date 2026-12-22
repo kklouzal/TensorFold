@@ -44,6 +44,9 @@ TILE = 8                             # rows per tensor-core tile: a pass costs i
 MAX_ROWS = 32                        # dense_rows: up to 4 tiles per weight pass
 ROWS_BAND = 64                       # dense_rows up to here, restore + cuBLAS above (measured)
 TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default (= the V100's SM count)
+SPREAD_TILES = 8                     # dense_spread: weight tiles per CTA
+SPREAD_PASSES = (1, 2, 3, 4, 6, 8)   # its 8-row tiles per pass
+SPREAD_SHARED = 95 << 10             # shared memory of a CTA: 2 KiB per row tile and K-group
 RESTORE_BYTES = 40 << 20             # FP16 restore chunk of the GEMM band: every projection but the head in one
                                      # GEMM (engram_wkv 3200 x 6144 = 37.5 MiB)
 
@@ -56,7 +59,8 @@ def extension():
         raise RuntimeError("DeepSeek-V4.1 dmv13 dense projections require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_dense.cpp", here / "ds41_dense.cu"]
-    headers = [here / "ds41_dense_launch.h", here / "onecat_dmv13_core.cuh"]
+    headers = [here / "ds41_dense_launch.h", here / "onecat_dmv13_core.cuh", here / "ds41_meeting.cuh",
+               here / "ds41_meeting.h"]
     flags = ["-O3"]
     return load_extension("tf_ds41_dense_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
@@ -155,6 +159,7 @@ class Scratch:
         self.device = device
         self.ws = torch.zeros(0, dtype=torch.float32, device=device)
         self.cnt = torch.zeros(0, dtype=torch.int32, device=device)
+        self.meeting = torch.zeros(2, dtype=torch.int32, device=device)     # dense_spread's (ds41_meeting.cuh)
         self.restore = torch.empty(restore_bytes // 2, dtype=torch.float16, device=device)
 
     def borrow_restore(self, storage: torch.Tensor) -> None:
@@ -220,6 +225,19 @@ class Group:
     @property
     def nbytes(self) -> int:
         return sum(m.nbytes for m in self.members)
+
+    def spread_groups(self) -> int:
+        """K-groups per CTA with which dense_spread covers the projections in at most TARGET_CTAS CTAs."""
+        groups, wide = -(-(self.k // 32) // 4), -(-self.tiles // SPREAD_TILES)
+        return next(gc for gc in range(1, groups + 1) if wide * -(-groups // gc) <= TARGET_CTAS)
+
+    def spread(self, x, outs, gc):
+        """dense_rows' products for 1..64 rows in one launch of CTAs that meet (``gc`` K-groups each)."""
+        rows = x.shape[0]
+        mt = next(m for m in SPREAD_PASSES if TILE * m >= rows)
+        extension().dense_spread(x, self._codes, self._high, self._scale, outs, self._fmts, self.widths, self.k, gc,
+                                 mt, self.scratch.ws, self.scratch.meeting)
+        return outs
 
     def _rows(self, x, outs):
         rows = x.shape[0]
