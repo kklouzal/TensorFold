@@ -2689,7 +2689,7 @@ def test_the_row_table_gives_every_stream_five_drafts_and_shares_the_listed_rows
     assert engine.verify_shapes((5, 4, 3)) == ((1, 5, 6), (2, 4, 10), (3, 3, 12))
     monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "6,9,14")
     depths, bypass = engine.draft_schedule(None)
-    assert depths == (5, 5, 5) and bypass == (engine.DRAFT_BYPASS_WIDTH,) * 2
+    assert depths == (5, 5, 5) and bypass == (engine.DRAFT_BYPASS_WIDTH, engine.DRAFT_FILL_BYPASS_WIDTH)
     assert engine.verify_shapes(depths) == ((1, 5, 6), (2, 5, 9), (3, 5, 14))
     with pytest.raises(ValueError, match="fixed-depth"):
         engine.draft_schedule(3)
