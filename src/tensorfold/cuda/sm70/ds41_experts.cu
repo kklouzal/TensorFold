@@ -23,10 +23,7 @@
 namespace ds41_experts {
 namespace {
 
-#ifndef DS41_EXPERTS_THREADS
-#define DS41_EXPERTS_THREADS kThreads
-#endif
-constexpr int kLanes = DS41_EXPERTS_THREADS, kWarps = kLanes / 32;  // of a CTA
+constexpr int kWarps = kThreads / 32;  // of a CTA
 constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = kRows / kTileRows;  // gate / up
 constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
 constexpr uint32_t kAll = 0xffffffffu;
@@ -49,12 +46,12 @@ struct Shared {
 
 template <int T>
 __device__ __forceinline__ void stage_table(unsigned char* shared, const uint2* book) {
-  constexpr int kEntries = kTableBytes / 8, kRounds = (kEntries + kLanes - 1) / kLanes;  // the last may be a part of one
+  constexpr int kEntries = kTableBytes / 8, kRounds = (kEntries + kThreads - 1) / kThreads;  // the last may be a part of one
   uint2* const to = reinterpret_cast<uint2*>(shared);
   uint2 e[kRounds];  // all loads before the first store: one after the other they take 4 us
 #pragma unroll
   for (int k = 0; k < kRounds; ++k) {
-    const int i = min(k * kLanes + int(threadIdx.x), kEntries - 1);
+    const int i = min(k * kThreads + int(threadIdx.x), kEntries - 1);
     e[k] = __ldg(book + (T == kM ? i & 2047 : i / (T == kXXS ? 16 : 8)));
     if constexpr (T == kM) {  // the entry's delta (bit 11) added
       const uint32_t delta = i >> 11 ? 0xFEFEFEFFu : 0x01010101u;
@@ -63,7 +60,7 @@ __device__ __forceinline__ void stage_table(unsigned char* shared, const uint2* 
   }
 #pragma unroll
   for (int k = 0; k < kRounds; ++k)
-    if (k * kLanes + int(threadIdx.x) < kEntries) to[k * kLanes + threadIdx.x] = e[k];
+    if (k * kThreads + int(threadIdx.x) < kEntries) to[k * kThreads + threadIdx.x] = e[k];
 }
 
 template <int Offset>
@@ -72,14 +69,10 @@ __device__ __forceinline__ uint2 look(const unsigned char* shared, uint32_t at) 
 }
 
 // A load of what this launch wrote before a fence the reader has seen: an ordinary one, since the memory model excludes
-// __ldg's. (DS41_EXPERTS_LDG: a benchmark's variant, to see what that costs.)
+// __ldg's.
 template <class V>
 __device__ __forceinline__ V fresh(const V* p) {
-#ifdef DS41_EXPERTS_LDG
-  return __ldg(p);
-#else
   return *p;
-#endif
 }
 
 // ---- 32 weights a lane
@@ -443,7 +436,7 @@ __device__ __forceinline__ void quantize(const Args& a, int task) {
 struct PlanSpace {
   int routes[kMaxExperts], first[kMaxExperts], warp_routes[kWarps], warp_units[kWarps];
 };
-static_assert(kLanes >= kMaxExperts && kLanes >= kMaxRoutes && sizeof(PlanSpace) <= kTableBytes, "one CTA plans");
+static_assert(kThreads >= kMaxExperts && kThreads >= kMaxRoutes && sizeof(PlanSpace) <= kTableBytes, "one CTA plans");
 
 // The routes by expert, in units of up to kChunk; experts ascend. (A route's result does not depend on its place.)
 __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
@@ -478,7 +471,7 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
     a.units[2 * kMaxRoutes + u] = min(kChunk, mine - k * kChunk);
     a.done[u] = 0;
   }
-  if (t == kLanes - 1) a.count[0] = units, a.count[1] = a.count[2] = 0;
+  if (t == kThreads - 1) a.count[0] = units, a.count[1] = a.count[2] = 0;
   __syncthreads();
   if (expert >= 0) a.order[s->first[expert] + slot] = t;
 }
@@ -487,7 +480,7 @@ template <class S, int G, int D>
 __device__ __forceinline__ void stage(const Args& a, unsigned char* shared) {
   if constexpr (S::first != 0) {
     uint2* const to = reinterpret_cast<uint2*>(shared);
-    for (int i = threadIdx.x; i < 2048; i += kLanes) to[i] = __ldg(a.signs + (i >> 4));
+    for (int i = threadIdx.x; i < 2048; i += kThreads) to[i] = __ldg(a.signs + (i >> 4));
   }
   stage_table<G>(shared + S::template table<G>(), a.gate_book);
   if constexpr (G != D) stage_table<D>(shared + S::template table<D>(), a.down_book);
@@ -501,7 +494,7 @@ __device__ __forceinline__ int next(int32_t* tickets, int warps) {
 }
 
 template <int G, int D>
-__global__ __launch_bounds__(kLanes, 1) void experts(Args a) {
+__global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   using S = Shared<G, D>;
   extern __shared__ __align__(16) unsigned char shared[];
   const int warps = gridDim.x * kWarps, me = blockIdx.x * kWarps + (threadIdx.x >> 5);
@@ -572,7 +565,7 @@ cudaError_t prepare() {
 
 cudaError_t launch(const Args& a, int gate_type, int down_type, cudaStream_t stream) {
   return with_kernel(gate_type, down_type, [&](auto kernel, int bytes) {
-    kernel<<<sms(), kLanes, bytes, stream>>>(a);
+    kernel<<<sms(), kThreads, bytes, stream>>>(a);
     return cudaGetLastError();
   });
 }
