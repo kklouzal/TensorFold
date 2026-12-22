@@ -198,6 +198,7 @@ def test_block_maxima_rank_the_same_positions_and_pool_as_every_score(monkeypatc
     g = torch.Generator().manual_seed(levels)
     source = (torch.randint(-levels // 4, levels, (6, width), generator=g) / 8.0).half()
     source[1, 9992:] = -1.0
+    source[1, 9991] = levels             # the best key ends the last ranked block; the newest, partial one is not ranked
     source[2, 9000:] = levels
     source = source.repeat(-(-rows // 6), 1)[:rows].to(DEVICE)
     lengths = torch.tensor([10_000, 9_995, 9_003, 8_167, 601, 9_000], device=DEVICE).repeat(-(-rows // 6))[:rows]
