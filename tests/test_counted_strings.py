@@ -21,7 +21,9 @@ TOKENS = [b"</s>", *(bytes([i]) for i in range(256)), *(t if isinstance(t, bytes
     '","ab', '...":', '"}', '"]', b'"\x01', b"\x01:", b"a\x01", "\\\\", "\\n\\n", '\\"', '\\"\\"\\"', "\\u", "\\u00", "0041",
     "\\ud83d", "\\ude00", "\\ud83d\\ude00", "\\ud8", "3d\\u", "de0", "\\ud83dx", "</", "ab</", "parameter>", "parameter>\n<",
     b"parameter>\x01", b">\x01", b">\x80", b">\xe4", b"\xe4\xbd", b"\xa0a", '">ab', '>"', ">\n\n", "\n\n\n\nab", "\n</",
-    "</parameter>", DSML, DSML + " parameter", f"</{DSML} parameter>", "｜", "<" + DSML))]
+    "</parameter>", DSML, DSML + " parameter", f"</{DSML} parameter>", "｜", "<" + DSML, '","v":"', '{"v":"abcd', "1x",
+    '"}\n</parameter>\n<parameter=d>\nabcdef',
+    f'"}}</{DSML} parameter>\n<{DSML} parameter name="d" string="true">abcdef'))]
 
 
 @pytest.fixture(scope="module")
@@ -161,6 +163,16 @@ def test_overlapping_branches_keep_the_count_in_the_grammar(grammars):
         assert grammars.accepts(compiled, text) and not grammars.accepts(compiled, wrong)
 
 
+def test_one_token_may_end_a_json_string_and_open_a_raw_one(grammars):
+    token = TOKENS.index(b'"}\n</parameter>\n<parameter=d>\nabcdef')
+    for high in (5, 6):
+        plan = st.Plan(_tool(_object(o=_object(q={"type": "string", "maxLength": 99}),
+                                     d={"type": "string", "maxLength": high})), required=True, parallel=False)
+        matcher = grammar.matcher(xgr, grammars.compile(plan.spec))
+        assert matcher.accept_string('<tool_call>\n<function=f>\n<parameter=o>\n{"q": "x')
+        assert _bits(matcher)[token] == matcher.accept_token(token) == (high == 6)
+
+
 def test_a_requests_own_grammar_and_literals_never_count(grammars):
     own = grammar.Spec("grammar", 'root ::= "\\"" text\ntext ::= [a-z] text | "\\"\\x01:1,2;"', "guided_grammar")
     compiled = grammars.compile(own)
@@ -169,6 +181,11 @@ def test_a_requests_own_grammar_and_literals_never_count(grammars):
     tag = json.dumps({"type": "structural_tag", "format": {"type": "or", "elements": [
         {"type": "const_string", "value": mark}, {"type": "const_string", "value": 'x "\\"\\x01:0,1;"'}]}})
     assert counted.bounds(tag, tag=True) == ()
+    fake = counted.raw_text(0, 1, "end", ">", "end")                   # an annotation holds any data
+    data = [fake, {"type": "grammar", "grammar": counted.json_string(0, 1)}]
+    plan = strict_tools_v41.Plan(_tool(_object(o=_object(n={"type": "integer", "default": data}))), required=True,
+                                 parallel=False)
+    assert "\\u0001:0,1,62;" in plan.spec.text and counted.bounds(plan.spec.text, tag=True) == ()
 
 
 def test_other_ranks_count_from_the_packed_text(grammars):

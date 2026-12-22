@@ -8,8 +8,8 @@ masks stay cached (0.03 ms), and ``Matcher`` counts the characters and drops the
 
 ``json_string`` and ``raw_text`` write such strings. Each also offers one end that no reply can take, the string's own
 end followed by ``MARK`` and the bounds: a matcher that accepts this end is inside that string, which is how ``Matcher``
-finds where a string opens and what bounds it has. The grammar must have no second reading of a counted string (an
-overlapping ``anyOf`` branch): its writer keeps ``string_length`` for those.
+finds where a string opens and what bounds it has. All the readings of a reply that are open at a counted string must
+have the same bounds there (branches of an ``anyOf`` can differ): the writer keeps ``string_length`` for the others.
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-MARK = b"\x01"            # not in any JSON text; free text may hold it, but nothing follows a counted string's end with it
+MARK = b"\x01"            # not in any JSON text; free text may hold it, but never right after a counted string's end
 ROOM = 32                 # a string with more room than this admits every plain token of up to this many characters
 
-# the colon ends xgrammar's hexadecimal escape; a quote after a blank opens a literal, so no literal's text can hold this
+# the colon ends xgrammar's hexadecimal escape; a quote after a blank opens a literal, so no literal's text holds this
 _JSON = re.compile(r' "\\"\\x01:([0-9]+),([0-9]*);"')
 _RAW = re.compile(r"\x01:([0-9]+),([0-9]*),([0-9]+);\Z")
 
@@ -37,13 +37,12 @@ def json_string(low: int, high: int | None, *, null: bool = False) -> str:
             'escape ::= ["\\\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]')
 
 
-def raw_text(low: int, high: int | None, exclude: str, opener: str, end: str) -> dict[str, Any] | None:
+def raw_text(low: int, high: int | None, exclude: str, opener: str, end: str) -> dict[str, Any]:
     """The structural-tag format of ``low`` to ``high`` raw characters without ``exclude``, the characters left to
-    ``Matcher``. ``opener`` is the (ASCII) character before the text and ``end`` what follows it (``exclude``, or a
-    longer text that ends with it). None when ``end`` can overlap itself, which ``Matcher`` does not follow."""
+    ``Matcher``. ``opener`` is the (ASCII) character before the text and ``end`` what follows it: ``exclude``, or a
+    longer text that ends with it. A grammar has one ``end`` for each ``opener``."""
 
-    if end[0] in end[1:]:
-        return None
+    assert end[0] not in end[1:], "Matcher does not follow a delimiter that can overlap itself"
     text = {"type": "any_text", "excludes": [exclude]}
     mark = f'{end}{MARK.decode()}:{low},{"" if high is None else high},{ord(opener)};'
     return {"type": "or", "elements": [text, {"type": "sequence", "elements": [
@@ -73,7 +72,7 @@ def _json_bounds(ebnf: str) -> list[Bound]:
 
 def bounds(text: str, *, tag: bool) -> tuple[Bound, ...]:
     """The counted strings of a grammar (EBNF), or of a structural ``tag`` (JSON): there only ``raw_text``'s own
-    formats and embedded grammars count, never a request's literals that look like them."""
+    formats and embedded grammars count, never a request's literals or schemas that look like them."""
 
     if "\\x01:" not in text and "\\u0001:" not in text:
         return ()
@@ -86,7 +85,7 @@ def bounds(text: str, *, tag: bool) -> tuple[Bound, ...]:
         if isinstance(node, list):
             stack.extend(node)
             continue
-        if not isinstance(node, dict):
+        if not isinstance(node, dict) or node.get("type") == "json_schema":        # a schema's annotations are any data
             continue
         stack.extend(node.values())
         if node.get("type") == "grammar" and isinstance(node.get("grammar"), str):
@@ -153,14 +152,15 @@ class Vocabulary:
         ends = np.cumsum(sizes)
         self.chars = lead[ends] - lead[ends - sizes]
         self.long = np.flatnonzero(self.chars > ROOM)
-        self.fits = np.stack([self.packed(self.chars <= n) for n in range(ROOM + 2)])      # row n: at most n characters
+        # row n: at most n characters; the last ones are for tokens that begin inside an escape
+        self.fits = np.stack([self.packed(self.chars <= n) for n in range(ROOM + 5)])
         self._holding: dict[bytes, Any] = {}
         self._opening: dict[tuple[bytes, bytes], tuple[Any, ...]] = {}
         self._ending: dict[bytes, tuple[Any, ...]] = {}
         self.marks, self.quotes = self.holding(MARK), self.holding(b'"')
-        # a closing quote and what a counted string must check after it: another string, or ``MARK``
-        self.requotes = np.array([t for t in self.quotes.tolist()
-                                  if self.data[t].count(b'"') > 1 or MARK in self.data[t]], np.int64)
+        # a closing quote and what must be checked after it: ``MARK``, or another string (a raw one opens past a ">")
+        self.requotes = np.array([t for t in self.quotes.tolist() if self.data[t].count(b'"') > 1
+                                  or MARK in self.data[t] or b">" in self.data[t]], np.int64)
         # a backslash and no quote: such a token may hold fewer characters than it shows
         self.escapes = np.setdiff1d(self.holding(b"\\"), self.quotes)
         self.hexadecimal = np.array([i for i, t in enumerate(self.data) if t[:1] == b"u"], np.int64)
@@ -239,7 +239,7 @@ class Counted:
         import numpy as np
 
         self.compiled, self.bounds, self.vocabulary = compiled, found, vocabulary
-        self.openers = frozenset(b.opener for b in found)
+        self.openers = {b.opener: b.end for b in found}
         self.endings = {b.end: vocabulary.ending(b.end) for b in found if not b.json}
         self.opening = np.unique(np.concatenate([vocabulary.marks, *map(vocabulary.opening, found)]))
         # Free text ends with a tag, and every tag here with a word and ">" (<tool_call>, </parameter>): only a token
@@ -248,7 +248,7 @@ class Counted:
         self.leaving = np.array([t for t in self.opening.tolist() if tag.search(vocabulary.data[t])], np.int64)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _Inside:
     """A place in a counted string: ``count`` characters so far."""
 
@@ -402,10 +402,10 @@ class Matcher:
     def _opened(self, opener: bytes) -> Bound | None:
         """The counted string that begins here, right after ``opener``."""
 
-        for b in self.counted.bounds:
-            if b.opener == opener and self._takes(b.mark):
-                return None if self._takes(b.end + MARK + b"!") else b       # free text takes any mark
-        return None
+        marked = self.counted.openers[opener] + MARK
+        if not self._takes(marked) or self._takes(marked + b"!"):               # free text takes any mark
+            return None
+        return next((b for b in self.counted.bounds if b.opener == opener and self._takes(b.mark)), None)
 
     def _takes(self, text: bytes) -> bool:
         if not self.m.accept_string(text):
@@ -432,9 +432,11 @@ class Matcher:
                 self._check(row, v.requotes if at.count >= b.low else v.quotes, over)
             elif not at.escape:
                 self._limit(row, int(room), v.quotes)
-            elif len(at.escape) == 1 and not at.high:               # its letter was counted with its backslash
-                self._limit(row, int(room) + 1, v.quotes, v.hexadecimal)
-            else:                                                   # rare, and few tokens fit here
+            elif not at.high or len(at.escape) == 1:
+                # the rest of the escape was counted with its backslash, but not yet after a high surrogate
+                rest = 0 if at.high else 1 if len(at.escape) == 1 else 6 - len(at.escape)
+                self._limit(row, int(room) + rest, v.quotes, v.hexadecimal)
+            else:                             # rare: hexadecimal digits that make a low surrogate, or one more character
                 self._check(row, np.flatnonzero(np.unpackbits(row.view(np.uint8), bitorder="little")))
             return
         if at.due[0]:
@@ -461,8 +463,21 @@ class Matcher:
         row &= v.fits[room] | v.packed(some)
         self._check(row, some)
 
+    def _fits(self, token: int) -> bool:
+        """Whether the bounds admit a ``token`` that the grammar admits."""
+
+        if self.at is not None and self.at is not _ENDED:
+            data = self.counted.vocabulary.data[token]
+            at, i = _walk(self.at, data, 0)
+            if at is None or at is not _ENDED or i == len(data):
+                return at is not None
+        if not self.accept_token(token):
+            return False
+        self.rollback()
+        return True
+
     def _check(self, row, *ids) -> None:
-        """Clear the ``ids`` that ``row`` admits and this matcher refuses."""
+        """Clear the ``ids`` that ``row`` admits and the bounds do not."""
 
         import numpy as np
 
@@ -471,9 +486,7 @@ class Matcher:
             if not len(some):
                 continue
             for t in some[(words[some >> 5] >> (some & 31).astype(np.uint32)) & 1 != 0].tolist():
-                if self.accept_token(t):
-                    self.rollback()
-                else:
+                if not self._fits(t):
                     words[t >> 5] &= np.uint32(0xFFFFFFFF ^ (1 << (t & 31)))
 
 
