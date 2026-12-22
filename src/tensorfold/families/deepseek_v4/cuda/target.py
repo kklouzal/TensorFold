@@ -195,6 +195,7 @@ class Target:
         self.hc_pre0 = torch.eye(1, self.g.hc, dtype=torch.float32, device=device)
         # The meeting counters (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
         self.meeting = torch.zeros(2, dtype=torch.int32, device=device)
+        self.native_hc = "hc" in ON and w.layers[0].engram_wkv is None
         if "dense" in ON:
             for layer in w.layers:
                 for group in (layer.qa_kv, layer.wq_b, layer.wo_a, layer.wo_b):
@@ -628,8 +629,8 @@ class Target:
             more = dict(expert_counts=self.expert_usage.counts[:, ly.index], expert_sample=step.expert_sample,
                         req_slot=step.req_slot if step.single_token_slots or drafted else None,
                         token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
-        return ds41_route.route(x.contiguous(), ly.gate, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                len(self.local), meeting=self.meeting,
+        return ds41_route.route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale,
+                                self.local.start, len(self.local), meeting=self.meeting,
                                 expert_to_local=getattr(ly, "expert_to_local", None), **more)
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
@@ -658,7 +659,7 @@ class Target:
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
         routed = (self._route(ly, x, step) if "route" in ON and image is None and shard is None and x.shape[0] <= 64
-                  else None)
+                  and ly.gate_shift is not None else None)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
@@ -822,16 +823,16 @@ class Target:
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
         embedded, mix = hidden, None
         hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32, device=hidden.device)
-        if "hc" in ON and hidden.shape[0] <= 64 and self.w.layers[0].engram_wkv is None:
+        if self.native_hc and hidden.shape[0] <= 64:
             from tensorfold.cuda.sm70 import ds41_hc
 
             first = self.w.layers[0]
-            mix = ds41_hc.transition(hidden, embedded, None, None, None, first.attn_norm, self.meeting,
+            mix = ds41_hc.transition(hidden, embedded, None, first.attn_norm, self.meeting,
                                      first.hc["attn_fn"], first.hc["attn_scale"], first.hc["attn_base"])
             pre = None
         else:
             hidden.copy_(embedded[:, None].expand(-1, g.hc, -1))   # one widening copy
-            pre = self.hc_pre0.repeat(hidden.shape[0], 1)
+            pre = (self.hc_pre0.repeat(hidden.shape[0], 1),)
         shared = {"topk": None}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows
@@ -866,12 +867,16 @@ class Target:
         from .kernels.mhc import collapse_hc, expand_hc, hc_mixes
         from .kernels.mhc_fused import hc_transition
         w = self.w
-        native_hc = "hc" in ON and st["hidden"].shape[0] <= 64
+        # A boundary's mixes: (pre, post, comb), or the logits ds41_hc's next transition solves them from.
+        native_hc = self.native_hc and st["hidden"].shape[0] <= 64
         if native_hc:
             from tensorfold.cuda.sm70 import ds41_hc
 
-            def hc_transition(hidden, y, post, comb, pre, norm, *mix):
-                return ds41_hc.transition(hidden, y, post, comb, pre, norm, self.meeting, *mix)
+            transition = lambda hidden, y, mix, norm, *next_mix: ds41_hc.transition(hidden, y, mix, norm, self.meeting,
+                                                                                   *next_mix)
+        else:
+            transition = lambda hidden, y, mix, norm, *next_mix: hc_transition(hidden, y, mix[1], mix[2], mix[0], norm,
+                                                                               *next_mix)
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
         moe_step = step if step is not None and (
@@ -893,17 +898,17 @@ class Target:
                     hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard)
                     state = None
                 if state is None and native_hc:
-                    inputs, attn_mix = ds41_hc.transition(hidden, None, None, None, pre, ly.attn_norm, self.meeting,
-                                                          ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
+                    inputs, attn_mix = transition(hidden, None, pre, ly.attn_norm, ly.hc["attn_fn"],
+                                                  ly.hc["attn_scale"], ly.hc["attn_base"])
                 elif state is None:
                     attn_mix = hc_mixes(hidden, ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
-                    inputs = collapse_hc(hidden, pre, ly.attn_norm)
+                    inputs = collapse_hc(hidden, pre[0], ly.attn_norm)
                 else:
                     inputs, attn_mix = state
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
-                rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
-                                              ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
+                rows, ffn_mix = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
+                                           ly.hc["ffn_base"])
                 half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
@@ -912,20 +917,19 @@ class Target:
                     y = self.moe(ly, inputs, st["image"], shard, rows)
                 else:
                     y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
-                pre = ffn_mix[0]
+                pre = ffn_mix
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
-                    inputs, mix = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, following.attn_norm,
-                                                following.hc["attn_fn"], following.hc["attn_scale"],
-                                                following.hc["attn_base"])
-                    state = (inputs, mix)
+                    state = transition(hidden, y, ffn_mix, following.attn_norm, following.hc["attn_fn"],
+                                       following.hc["attn_scale"], following.hc["attn_base"])
                 elif following is not None:
                     # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
                     y = y if y.dtype == torch.float16 else y.half()
-                    hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
+                    _, post, comb = ds41_hc.mixes(ffn_mix) if native_hc else ffn_mix
+                    hidden = expand_hc(y, hidden, post, comb, inplace=True)
                     state = None
                 else:
-                    st["result"], _ = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, w.norm)
+                    st["result"], _ = transition(hidden, y, ffn_mix, w.norm)
             if u + 1 == self.units and "verify_windows" in shared:
                 step.spec.backup_insert_rings(step, shared.pop("verify_windows"),
                                               step.valid if self.rotor_cache is None else shared["rotor_valid"])

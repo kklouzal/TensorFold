@@ -35,7 +35,7 @@ class StageKernels:
     """One stage's packed projections, experts and gate."""
 
     def __init__(self, s: dw.Stage, pack, group):
-        from tensorfold.cuda.sm70 import ds41_draft_experts, ds41_route
+        from tensorfold.cuda.sm70 import ds41_draft_experts, ds41_gate, ds41_route
 
         self.wkv = pack(s.wkv)
         self.qa_kv = group([pack(s.wq_a), self.wkv])
@@ -44,8 +44,9 @@ class StageKernels:
         self.experts = ds41_draft_experts.Bank(s.exp_gate, s.exp_gate_scale, s.exp_up, s.exp_up_scale, s.exp_down,
                                                s.exp_down_scale)
         gate = s.gate.to(torch.bfloat16)
-        if not torch.equal(gate.float(), s.gate):
-            raise ValueError("the DSpark router gates must be BF16 values")
+        self.gate_shift = ds41_gate.fp16_shift(gate)
+        if self.gate_shift is None or not torch.equal(gate.float(), s.gate):
+            raise ValueError("the DSpark router gates must be BF16 values that one power of two brings into FP16")
         rest = ds41_route.EXPERTS - gate.shape[0]
         self.gate = torch.cat((gate, gate.new_zeros(rest, gate.shape[1])))
         self.gate_bias = torch.cat((s.gate_bias, s.gate_bias.new_full((rest,), float("-inf"))))
@@ -144,24 +145,23 @@ class Forward:
         from tensorfold.cuda.sm70 import ds41_route, onecat_ds41
 
         rows, first = x.shape[0], self.w.first_expert
-        local, weights = ds41_route.route(x, k.gate, k.gate_bias, dw.TOP_K, 1.5, first, len(self.w.layout.experts),
+        local, weights = ds41_route.route(x, k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, first, len(self.w.layout.experts),
                                           meeting=self.meeting)
         routed = k.experts(x, local, weights)
         shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
         return self.comm.sum_half_pair(routed, shared)
 
     def stage(self, s, k, hidden, boundary, slots, anchors):
-        """One stage over the residual ``hidden`` [B * 5, 4, 5120], updated in place. ``boundary``: (y, post, comb, pre),
-        the previous branch's output still to be added with its mixes (post, comb and pre None: a new residual of y);
-        returns this stage's."""
+        """One stage over the residual ``hidden`` [B * 5, 4, 5120], updated in place. ``boundary``: (y, mix), the previous
+        branch's output still to be added and its mixes' logits (None: a new residual of y); returns this stage's."""
         from tensorfold.cuda.sm70 import ds41_hc
 
-        y, post, comb, pre = boundary
+        y, mix = boundary
         for branch, norm in (("attn", s.attn_norm), ("ffn", s.ffn_norm)):
-            x, (pre, post, comb) = ds41_hc.transition(hidden, y, post, comb, pre, norm, self.meeting,
-                                                      *(s.hc[f"{branch}_{part}"] for part in ("fn", "scale", "base")))
+            x, mix = ds41_hc.transition(hidden, y, mix, norm, self.meeting,
+                                        *(s.hc[f"{branch}_{part}"] for part in ("fn", "scale", "base")))
             y = self._attention(s, k, x, slots, anchors) if branch == "attn" else self._experts(k, x)
-        return y, post, comb, pre
+        return y, mix
 
     def draft_rows(self, x, slots, anchors):
         """FP16 embeddings [B * 5, 5120] of the requests' rows at positions anchors[b] + j -> (the target head's FP16
@@ -169,8 +169,8 @@ class Forward:
         from tensorfold.cuda.sm70 import ds41_hc
 
         hidden = torch.empty(x.shape[0], 4, dw.HIDDEN, dtype=torch.float32, device=x.device)
-        boundary = x, None, None, None
+        boundary = x, None
         for s, k in zip(self.w.stages, self.packed.stages):
             boundary = self.stage(s, k, hidden, boundary, slots, anchors)
         head, _ = ds41_hc.transition(hidden, *boundary, self.w.norm, self.meeting)
-        return head, hidden, boundary[3]
+        return head, hidden, ds41_hc.mixes(boundary[1])[0].contiguous()

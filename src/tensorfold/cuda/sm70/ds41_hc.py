@@ -1,5 +1,7 @@
 """DeepSeek-V4.1 HC transition of up to ``MAX_TOKENS`` tokens in one launch on SM70 (``ds41_hc.cu``): the contract of
-``mhc_fused.hc_transition`` (in-place expand, the next boundary's mixes, the normalized FP16 collapse).
+``mhc_fused.hc_transition`` (in-place expand, the next boundary's mixes, the normalized FP16 collapse), except that a
+boundary's mixes travel as the 24 logits a token they are solved from: the transition that uses them solves them while its
+weights arrive.
 
 Each residual and coefficient value is read once: a CTA owns 64 columns of every token and of all 24 fn rows, and the
 80 CTAs meet once inside the kernel for the sums that span columns. A token's values do not depend on the tokens
@@ -40,17 +42,25 @@ def gate(device):
     return torch.zeros(2, dtype=torch.int32, device=device)
 
 
-def transition(residual, y, post, comb, pre, norm_weight, gate, fn=None, scale=None, base=None, *, norm_eps=1e-20,
-               hc_eps=1e-6, iters=20):
-    """In-place expand; returns (inputs_fp16, (pre, post, comb) or None). ``post``, ``comb`` and ``pre`` None: a new
-    residual, ``y`` in each of its four streams (its stored values are not read), collapsed with (1, 0, 0, 0).
-    ``y``, ``post`` and ``comb`` None: the residual as it is, collapsed with ``pre``."""
-    native, tokens, mix = extension(), residual.shape[0], fn is not None
+def transition(residual, y, mix, norm_weight, gate, fn=None, scale=None, base=None, *, norm_eps=1e-20, hc_eps=1e-6,
+               iters=20):
+    """In-place expand of ``y`` with the mixes of ``mix`` [M, 24], the previous transition's second result; returns
+    (inputs_fp16, the next ``mix`` or None without ``fn``). ``mix`` None: a new residual, ``y`` in each of its four streams
+    (its stored values are not read), collapsed with (1, 0, 0, 0). ``y`` None: the residual as it is, collapsed with
+    ``mix``'s pre-mix."""
+    native, tokens = extension(), residual.shape[0]
     empty = lambda *shape, dtype=torch.float32: torch.empty(shape, dtype=dtype, device=residual.device)
     out = empty(tokens, HIDDEN, dtype=torch.float16)
     squares = empty(tokens, native.BLOCKS)
-    parts = empty(tokens, native.BLOCKS, native.LINE) if mix else squares
-    following = (empty(tokens, 4), empty(tokens, 4), empty(tokens, 4, 4)) if mix else ()
-    native.transition(residual, y, post, comb, pre, norm_weight, fn, scale, base, out, list(following), parts,
-                      squares, gate, norm_eps, hc_eps, iters)
-    return out, (following if mix else None)
+    parts = squares if fn is None else empty(tokens, native.BLOCKS, native.LINE)
+    following = None if fn is None else empty(tokens, 24)
+    native.transition(residual, y, mix, norm_weight, fn, scale, base, out, following, parts, squares, gate, norm_eps,
+                      hc_eps, iters)
+    return out, following
+
+
+def mixes(mix, *, hc_eps=1e-6, iters=20):
+    """FP32 (pre [M, 4], post [M, 4], comb [M, 4, 4]) of ``mix``, for consumers other than ``transition``."""
+    out = torch.empty_like(mix)
+    extension().mixes(mix, out, hc_eps, iters)
+    return out[:, :4], out[:, 4:8], out[:, 8:].view(-1, 4, 4)

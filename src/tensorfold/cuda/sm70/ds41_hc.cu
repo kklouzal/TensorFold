@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 HC transition of up to 80 tokens in one launch (SM70), TensorFold-owned.
 //
+//   pre, post, comb = the boundary's mixes, solved from `mix`: sigmoids and 20 Sinkhorn normalizations
 //   n[s'] = sum_s comb[s][s'] r[s] + post[s'] y                       the new residual, stored over r
 //   out   = FP16(c * norm / sqrt(mean(c^2) + eps)), c = sum_s n[s] pre[s]
-//   next  = sinkhorn(fn n / rms(n) * scale + base)                    the next boundary's pre, post and comb
+//   next  = fn n / rms(n) * scale + base                              the next boundary's `mix`, [24]: 4, 4 and 4 x 4
 //
-// Without comb the residual starts as y in every stream; without y it stays as it is (n = r) and is only read.
+// Without mix the residual starts as y in every stream (pre = (1, 0, 0, 0)); without y it stays as it is and is only read.
 //
 // One CTA per 64 columns (80, one per SM) holds its columns of all 24 fn rows in registers, reads each residual value
-// once and is that value's only reader, so it stores the update in place. It leaves its partial sums in `parts` and
-// `squares` and meets the other CTAs (ds41_meeting.cuh): every one needs the token's collapsed norm, and CTA t computes
-// token t's mixes.
+// once and is that value's only reader, so it stores the update in place. Solving the mixes is a chain of about 3 us, as
+// long as the weights take to arrive: every CTA solves all tokens' (8 a warp) meanwhile, instead of one launch solving
+// them for the next. It leaves its partial sums in `parts` and `squares` and meets the other CTAs (ds41_meeting.cuh):
+// every one needs the token's collapsed norm, and CTA t sums up token t's next.
 //
 // Every sum is a fixed tree over columns and CTAs, with fused multiply-adds inside a lane: a token's values do not
 // depend on the tokens beside it.
@@ -27,6 +29,7 @@ constexpr int kTile = 8, kOwn = kTile / kWarps;      // tokens per pass; tokens 
 constexpr int kRows = kFnRows / kWarps;              // fn rows of a warp
 constexpr int kPitch = 33;                           // [output][33]: lane stores and tree reads free of bank conflicts
 constexpr int kLeaves = kTile * kFnRows * kPitch, kStates = kTile * kStreams * kColumns;
+constexpr int kSolved = 8 * kWarps;                  // tokens whose mixes the CTA solves at once, four lanes each
 
 __device__ __forceinline__ float rcp(float x) {
   float y;
@@ -64,7 +67,6 @@ __device__ __forceinline__ float leaf_tree(const float* leaf) {
 // A lane's two columns of the tokens its warp expands in one pass.
 struct Rows {
   float2 r[kOwn][kStreams], y[kOwn];
-  float4 comb[kOwn][kStreams], post[kOwn], pre[kOwn];
 };
 
 __device__ __forceinline__ void load_rows(const Args& a, int first, int col, Rows& v) {
@@ -75,36 +77,17 @@ __device__ __forceinline__ void load_rows(const Args& a, int first, int col, Row
     const int64_t at = int64_t(t) * kHidden + col;
     if (!a.y) {
       v.y[i] = make_float2(0.f, 0.f);
-      v.post[i] = make_float4(0.f, 0.f, 0.f, 0.f);
-#pragma unroll
-      for (int s = 0; s < kStreams; ++s) {
-        v.r[i][s] = *reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col);
-        v.comb[i][s] = make_float4(s == 0, s == 1, s == 2, s == 3);
-      }
-      v.pre[i] = reinterpret_cast<const float4*>(a.pre)[t];
-      continue;
-    }
-    if (a.y_fp32) {
+    } else if (a.y_fp32) {
       const float2 f = *reinterpret_cast<const float2*>(static_cast<const float*>(a.y) + at);
       v.y[i] = make_float2(__half2float(__float2half_rn(f.x)), __half2float(__float2half_rn(f.y)));
     } else {
       const __half2 h = *reinterpret_cast<const __half2*>(static_cast<const __half*>(a.y) + at);
       v.y[i] = make_float2(__low2float(h), __high2float(h));
     }
-    if (!a.comb) {  // the residual's stored values are not read
 #pragma unroll
-      for (int s = 0; s < kStreams; ++s) v.r[i][s] = make_float2(0.f, 0.f), v.comb[i][s] = make_float4(0.f, 0.f, 0.f, 0.f);
-      v.post[i] = make_float4(1.f, 1.f, 1.f, 1.f);
-      v.pre[i] = make_float4(1.f, 0.f, 0.f, 0.f);
-      continue;
-    }
-#pragma unroll
-    for (int s = 0; s < kStreams; ++s) {
-      v.r[i][s] = *reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col);
-      v.comb[i][s] = reinterpret_cast<const float4*>(a.comb)[t * kStreams + s];
-    }
-    v.post[i] = reinterpret_cast<const float4*>(a.post)[t];
-    v.pre[i] = reinterpret_cast<const float4*>(a.pre)[t];
+    for (int s = 0; s < kStreams; ++s)  // a new residual's stored values are not read
+      v.r[i][s] = a.mix ? *reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col)
+                        : make_float2(0.f, 0.f);
   }
 }
 
@@ -116,9 +99,42 @@ __device__ __forceinline__ float2 madd(float2 sum, float2 x, float k) {
 
 __device__ __forceinline__ float2 times(float2 x, float k) { return make_float2(__fmul_rn(x.x, k), __fmul_rn(x.y, k)); }
 
-// Token t's mixes, by one warp: the CTAs' partials (20 CTAs per lane, then the four lanes of a value group), then
-// the Sinkhorn iterations with one matrix row per lane 0..3.
-__device__ __forceinline__ void mixes(const Args& a, int t, int lane, float* value /* shared [32] */) {
+struct Mixes {      // of a token: [4], [4], [4][4] source, output
+  float4 pre, post, comb[4];
+};
+
+// The mixes of tokens first .. first + 7 by one warp: lanes 4 g + r solve row r of token first + g. All lanes take every
+// step (past the last token on its values), so the warp stays together.
+template <class Store>
+__device__ __forceinline__ void solve(const Args& a, int first, Store store) {
+  const int lane = threadIdx.x & 31, r = lane & 3, t = first + (lane >> 2);
+  const float* const from = a.mix + min(t, a.tokens - 1) * kFnRows;
+  const float p = from[r], q = from[4 + r];
+  const float4 m = *reinterpret_cast<const float4*>(from + 8 + 4 * r);
+  float v[4];
+  const float top = fmaxf(fmaxf(m.x, m.y), fmaxf(m.z, m.w));
+#pragma unroll
+  for (int c = 0; c < 4; ++c) v[c] = exp_of(__fsub_rn(at(m, c), top));
+#pragma unroll 1
+  for (int it = 0; it < a.iters; ++it) {
+    // The first pass normalizes the exponentials and then adds eps; the later ones add it to the row sum.
+    const float total = __fadd_rn(__fadd_rn(v[0], v[2]), __fadd_rn(v[1], v[3]));
+    const float row = rcp(it ? __fadd_rn(total, a.hc_eps) : total);
+#pragma unroll
+    for (int c = 0; c < 4; ++c) v[c] = it ? __fmul_rn(v[c], row) : __fmaf_rn(v[c], row, a.hc_eps);
+#pragma unroll
+    for (int c = 0; c < 4; ++c) {
+      float column = __fadd_rn(v[c], __shfl_xor_sync(0xffffffffu, v[c], 2));
+      column = __fadd_rn(column, __shfl_xor_sync(0xffffffffu, column, 1));
+      v[c] = __fmul_rn(v[c], rcp(__fadd_rn(column, a.hc_eps)));
+    }
+  }
+  if (t < a.tokens) store(t, r, __fadd_rn(sigmoid(p), a.hc_eps), __fmul_rn(2.f, sigmoid(q)), make_float4(v[0], v[1], v[2], v[3]));
+}
+
+// Token t's sums by one warp, the CTAs' partials in a tree (20 CTAs per lane, then the four lanes of a value group), and
+// from them the next boundary's `mix`.
+__device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
   const int quarter = lane & 3, group = lane >> 2;  // values 4 group .. + 3; 24 is the squares' sum
   float4 part[kBlocks / 4];
   const bool live = group < 7;
@@ -139,36 +155,14 @@ __device__ __forceinline__ void mixes(const Args& a, int t, int lane, float* val
     sum[v] = __fadd_rn(sum[v], __shfl_xor_sync(0xffffffffu, sum[v], 2));
     sum[v] = __fadd_rn(sum[v], __shfl_xor_sync(0xffffffffu, sum[v], 1));
   }
-  if (quarter == 0) *reinterpret_cast<float4*>(value + 4 * group) = make_float4(sum[0], sum[1], sum[2], sum[3]);
-  __syncwarp();
-  const int row_of = lane & 3;  // every lane iterates (groups of four alike), so the warp stays together
-  const float inv = rsqrtf(__fadd_rn(value[24] / (4 * kHidden), a.norm_eps));
-  const float p = __fmaf_rn(__fmul_rn(value[row_of], inv), a.scale[0], a.base[row_of]);
-  const float q = __fmaf_rn(__fmul_rn(value[4 + row_of], inv), a.scale[1], a.base[4 + row_of]);
-  if (lane < 4) a.next_pre[t * 4 + lane] = __fadd_rn(sigmoid(p), a.hc_eps);
-  if (lane < 4) a.next_post[t * 4 + lane] = __fmul_rn(2.f, sigmoid(q));
-  const float4 m = *reinterpret_cast<const float4*>(value + 8 + 4 * row_of);
-  const float s = a.scale[2];
-  float v[4];
+  const float inv = rsqrtf(__fadd_rn(__shfl_sync(0xffffffffu, sum[0], 24) / (4 * kHidden), a.norm_eps));
+  if (quarter != 0 || group >= 6) return;
+  const float scale = a.scale[min(group, 2)];
+  const float4 base = reinterpret_cast<const float4*>(a.base)[group];
+  float n[4];
 #pragma unroll
-  for (int c = 0; c < 4; ++c) v[c] = __fmaf_rn(__fmul_rn(at(m, c), inv), s, a.base[8 + 4 * row_of + c]);
-  const float top = fmaxf(fmaxf(v[0], v[1]), fmaxf(v[2], v[3]));
-#pragma unroll
-  for (int c = 0; c < 4; ++c) v[c] = exp_of(__fsub_rn(v[c], top));
-  for (int it = 0; it < a.iters; ++it) {
-    // The first pass normalizes the exponentials and then adds eps; the later ones add it to the row sum.
-    const float total = __fadd_rn(__fadd_rn(v[0], v[2]), __fadd_rn(v[1], v[3]));
-    const float row = rcp(it ? __fadd_rn(total, a.hc_eps) : total);
-#pragma unroll
-    for (int c = 0; c < 4; ++c) v[c] = it ? __fmul_rn(v[c], row) : __fmaf_rn(v[c], row, a.hc_eps);
-#pragma unroll
-    for (int c = 0; c < 4; ++c) {
-      float column = __fadd_rn(v[c], __shfl_xor_sync(0xffffffffu, v[c], 2));
-      column = __fadd_rn(column, __shfl_xor_sync(0xffffffffu, column, 1));
-      v[c] = __fmul_rn(v[c], rcp(__fadd_rn(column, a.hc_eps)));
-    }
-  }
-  if (lane < 4) reinterpret_cast<float4*>(a.next_comb)[t * 4 + lane] = make_float4(v[0], v[1], v[2], v[3]);
+  for (int v = 0; v < 4; ++v) n[v] = __fmaf_rn(__fmul_rn(sum[v], inv), scale, at(base, v));
+  reinterpret_cast<float4*>(a.next)[t * 6 + group] = make_float4(n[0], n[1], n[2], n[3]);
 }
 
 template <bool Mix>
@@ -177,7 +171,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
   float* states = smem;                                     // [8 tokens][4][64] this pass's new residual
   float* leaves = states + (Mix ? kStates : 0);             // [8 tokens][24][33] the lanes' dots
   float* collapsed = leaves + (Mix ? kLeaves : 0);          // [tokens][64]
-  __shared__ float value[32];
+  Mixes* mixes = reinterpret_cast<Mixes*>(collapsed + a.tokens * kColumns);
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int col = block * kColumns + 2 * lane;
 
@@ -192,6 +186,15 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
 
   Rows own;
   load_rows(a, kOwn * warp, col, own);
+  if (a.mix)
+#pragma unroll 1
+    for (int first = 8 * warp; first < a.tokens; first += kSolved)
+      solve(a, first, [&](int t, int r, float pre, float post, const float4& comb) {
+        reinterpret_cast<float*>(&mixes[t].pre)[r] = pre;
+        reinterpret_cast<float*>(&mixes[t].post)[r] = post;
+        mixes[t].comb[r] = comb;
+      });
+  __syncthreads();
   for (int first = 0; first < a.tokens; first += kTile) {
     const int count = min(kTile, a.tokens - first);
 #pragma unroll
@@ -200,13 +203,24 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
       if (t >= a.tokens) continue;
       float2 n[kStreams], c;
       float squares = 0.f;
+      Mixes m;
+      if (a.mix) {
+        m = mixes[t];
+      } else {
+        m.pre = make_float4(1.f, 0.f, 0.f, 0.f);
+      }
+      if (!a.mix || !a.y) {  // a new residual; the stored one as it is
+        m.post = make_float4(1.f, 1.f, 1.f, 1.f);
+#pragma unroll
+        for (int s = 0; s < kStreams; ++s) m.comb[s] = make_float4(s == 0, s == 1, s == 2, s == 3);
+      }
 #pragma unroll
       for (int o = 0; o < kStreams; ++o) {
-        n[o] = times(own.r[i][0], at(own.comb[i][0], o));
+        n[o] = times(own.r[i][0], at(m.comb[0], o));
 #pragma unroll
-        for (int s = 1; s < kStreams; ++s) n[o] = madd(n[o], own.r[i][s], at(own.comb[i][s], o));
-        n[o] = madd(n[o], own.y[i], at(own.post[i], o));
-        c = o ? madd(c, n[o], at(own.pre[i], o)) : times(n[o], own.pre[i].x);
+        for (int s = 1; s < kStreams; ++s) n[o] = madd(n[o], own.r[i][s], at(m.comb[s], o));
+        n[o] = madd(n[o], own.y[i], at(m.post, o));
+        c = o ? madd(c, n[o], at(m.pre, o)) : times(n[o], m.pre.x);
         squares = __fmaf_rn(n[o].y, n[o].y, __fmaf_rn(n[o].x, n[o].x, squares));
         if (a.y) *reinterpret_cast<float2*>(a.residual + (int64_t(t) * kStreams + o) * kHidden + col) = n[o];
         if constexpr (Mix) *reinterpret_cast<float2*>(states + (k * kStreams + o) * kColumns + 2 * lane) = n[o];
@@ -248,9 +262,8 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
 
   ds41_meeting::meet(a.gate, kBlocks);
 
-  // The mixes are the longest chain; warp 3 expands the fewest tokens.
   if constexpr (Mix)
-    if (warp == kWarps - 1 && block < a.tokens) mixes(a, block, lane, value);
+    if (warp == kWarps - 1 && block < a.tokens) sum_up(a, block, lane);
   for (int first = kOwn * warp; first < a.tokens; first += kTile)
 #pragma unroll
     for (int i = 0; i < kOwn; ++i) {
@@ -268,9 +281,26 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
     }
 }
 
+__global__ __launch_bounds__(32) void solve_only(Args a) {
+  solve(a, 8 * blockIdx.x, [&](int t, int r, float pre, float post, const float4& comb) {
+    a.next[t * kFnRows + r] = pre;
+    a.next[t * kFnRows + 4 + r] = post;
+    reinterpret_cast<float4*>(a.next)[t * 6 + 2 + r] = comb;
+  });
+}
+
+int64_t shared_of(bool mix, int tokens) {
+  return ((mix ? kStates + kLeaves : 0) + int64_t(tokens) * kColumns) * sizeof(float) + tokens * sizeof(Mixes);
+}
+
 }  // namespace
 
-int64_t shared_bytes(int tokens) { return (kStates + kLeaves + int64_t(tokens) * kColumns) * sizeof(float); }
+int64_t shared_bytes(int tokens) { return shared_of(true, tokens); }
+
+cudaError_t launch_mixes(const Args& a, cudaStream_t stream) {
+  solve_only<<<(a.tokens + 7) / 8, 32, 0, stream>>>(a);
+  return cudaGetLastError();
+}
 
 cudaError_t launch(const Args& a, cudaStream_t stream) {
   static const cudaError_t attribute = [] {
@@ -280,8 +310,8 @@ cudaError_t launch(const Args& a, cudaStream_t stream) {
                             : cudaFuncSetAttribute(transition<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, most);
   }();
   if (attribute != cudaSuccess) return attribute;
-  if (a.fn) transition<true><<<kBlocks, kThreads, shared_bytes(a.tokens), stream>>>(a);
-  else transition<false><<<kBlocks, kThreads, int64_t(a.tokens) * kColumns * sizeof(float), stream>>>(a);
+  if (a.fn) transition<true><<<kBlocks, kThreads, shared_of(true, a.tokens), stream>>>(a);
+  else transition<false><<<kBlocks, kThreads, shared_of(false, a.tokens), stream>>>(a);
   return cudaGetLastError();
 }
 

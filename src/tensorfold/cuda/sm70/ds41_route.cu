@@ -4,39 +4,27 @@
 //   g = x gate^T, score = sqrt(softplus(g)), key = score + bias; the `picks` largest keys (equal keys: the lowest
 //   expert id); weight = score / (sum of the picked scores + 1e-20) * scale; the picked ids through this group's map.
 //
-// One CTA per 48 experts x 512 columns (80, one per SM): each warp keeps its six experts' coefficients in registers
-// for every token, a lane multiplies 16 columns, and the lanes' sums of 8 tokens scatter over the warp as they add up.
-// The CTAs then meet (ds41_meeting.cuh) and CTA t routes token t from the ten column blocks' sums.
+// The gate's 3.9 MB from DRAM take most of the time, so everything else hides behind them: one CTA per 48 experts x 512
+// columns (80, one per SM); each of its warps keeps 8 experts x 256 columns in registers and multiplies all tokens with
+// them on the tensor cores, 8 at a time, with no barrier. The CTAs then meet (ds41_meeting.cuh) and CTA t routes token t
+// from the twenty column parts' sums.
 //
-// Every sum is a fixed tree over columns (fused multiply-adds inside a lane), so a token's routes do not depend on the
-// tokens beside it. Torch-free: tensor checks, device guard and stream are ds41_route.cpp's.
+// The gate is BF16; times 2^shift (ds41_gate.fp16_shift) it is exactly FP16, so every product is exact. The tensor cores'
+// FP32 accumulation truncates (ds41_gate.cu), so a fresh accumulator takes 32 columns and those sums add up rounded, in a
+// fixed tree: a token's routes do not depend on the tokens beside it. Torch-free: tensor checks, device guard and stream
+// are ds41_route.cpp's.
 #include "ds41_meeting.cuh"
 #include "ds41_route_launch.h"
 
 namespace ds41_route {
 namespace {
 
-constexpr int kWarps = kThreads / 32, kMine = kRowExperts / kWarps;  // experts a warp multiplies
-constexpr int kLane = kColumns / 32, kTile = 8;                       // columns a lane multiplies; tokens per pass
+constexpr int kLane = 64, kChunk = 32, kTile = 8;  // columns of a lane; of an accumulator; tokens per pass
+static_assert(kThreads / 32 * 4 * 8 * kLane == kRowExperts * kColumns, "the warps cover the CTA's experts and columns");
+static_assert(kParts == 2 * kColumnBlocks && kParts % 4 == 0, "a part per half of a CTA's columns");
 constexpr uint32_t kAll = 0xffffffffu;
 
 __device__ __forceinline__ uint32_t word(const uint4& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
-
-// Lane sums of 8 tokens to warp sums, token (lane >> 2, its bits reversed) in lanes 4 k .. 4 k + 3: the tree of lane
-// offsets 16, 8, 4, 2, 1 for every token.
-__device__ __forceinline__ float scatter_sum(float (&v)[kTile], int lane) {
-#pragma unroll
-  for (int n = kTile / 2, bit = 16; n; n >>= 1, bit >>= 1) {
-    const bool high = lane & bit;
-#pragma unroll
-    for (int i = 0; i < n; ++i) {
-      const float keep = high ? v[i + n] : v[i], send = high ? v[i] : v[i + n];
-      v[i] = __fadd_rn(keep, __shfl_xor_sync(kAll, send, bit));
-    }
-  }
-  v[0] = __fadd_rn(v[0], __shfl_xor_sync(kAll, v[0], 2));
-  return __fadd_rn(v[0], __shfl_xor_sync(kAll, v[0], 1));
-}
 
 __device__ __forceinline__ float exp_of(float x) {
   float y;
@@ -59,14 +47,19 @@ __device__ __forceinline__ void route(const Args& a, int t) {
   const int tid = threadIdx.x, lane = tid & 31;
 #pragma unroll
   for (int e = tid; e < kExperts; e += kThreads) {
-    const float* from = a.parts + int64_t(t) * kColumnBlocks * kExperts + e;
-    float part[kColumnBlocks];
+    const float* from = a.parts + int64_t(t) * kParts * kExperts + e;
+    float part[kParts];
 #pragma unroll
-    for (int b = 0; b < kColumnBlocks; ++b) part[b] = __ldcg(from + b * kExperts);
+    for (int b = 0; b < kParts; ++b) part[b] = __ldcg(from + b * kExperts);
     const float bias = a.bias[e];
+#pragma unroll
+    for (int n = kParts / 2; n >= kParts / 4; n /= 2)
+#pragma unroll
+      for (int b = 0; b < n; ++b) part[b] = __fadd_rn(part[b], part[b + n]);
     float g = part[0];
 #pragma unroll
-    for (int b = 1; b < kColumnBlocks; ++b) g = __fadd_rn(g, part[b]);
+    for (int b = 1; b < kParts / 4; ++b) g = __fadd_rn(g, part[b]);
+    g = __fmul_rn(g, a.drop);
     const float s = sqrtf(g > 20.f ? g : log1pf(exp_of(g)));
     score[e] = s;
     keys[e] = order(__fadd_rn(s, bias));
@@ -118,61 +111,81 @@ __device__ __forceinline__ void route(const Args& a, int t) {
   atomicAdd(reinterpret_cast<unsigned long long*>(a.counts + (phase - 1) * a.count_stride + id), 1ull);
 }
 
+// mma.m8n8k4: four 8 x 8 x 4 products per warp, one per group of lanes (lane >> 2 & 3). Lane l gives row own(l) of both
+// factors (a token's four columns, an expert's) and gets eight sums, d[e]: token (e & 2) | (l & 16 ? 4 : 0) | (l & 1),
+// expert (e & 5) | (l & 2) of the eight.
+__device__ __forceinline__ int own(int lane) { return (lane & 3) + ((lane & 16) ? 4 : 0); }
+__device__ __forceinline__ void mma(float (&d)[8], uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) {
+  asm("mma.sync.aligned.m8n8k4.row.col.f32.f16.f16.f32 "
+      "{%0, %1, %2, %3, %4, %5, %6, %7}, {%8, %9}, {%10, %11}, {%0, %1, %2, %3, %4, %5, %6, %7};"
+      : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7])
+      : "r"(a0), "r"(a1), "r"(b0), "r"(b1));
+}
+
+struct Row {  // a lane's columns of a token
+  uint4 v[kLane / 8];
+};
+__device__ __forceinline__ Row load_row(const Args& a, int token, int col) {
+  Row x;
+#pragma unroll
+  for (int i = 0; i < kLane / 8; ++i)
+    x.v[i] = token < a.tokens ? *reinterpret_cast<const uint4*>(a.x + int64_t(token) * kHidden + col + 8 * i)
+                              : make_uint4(0, 0, 0, 0);
+  return x;
+}
+
 __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
-  const int columns = block / kExpertBlocks, expert = block % kExpertBlocks * kRowExperts + warp * kMine;
-  const int col = columns * kColumns + lane * kLane;
-  uint4 w[kMine][kLane / 8];
-#pragma unroll
-  for (int e = 0; e < kMine; ++e)
-#pragma unroll
-    for (int i = 0; i < kLane / 8; ++i)
-      w[e][i] = *reinterpret_cast<const uint4*>(a.gate + int64_t(expert + e) * kHidden + col + 8 * i);
+  const int columns = block / kExpertBlocks, experts = block % kExpertBlocks * kRowExperts + (warp >> 1) * 8;
+  const int part = (warp & 1) * 4 + (lane >> 2 & 3);  // the CTA's columns, by warp of a pair and group of lanes
+  const int col = columns * kColumns + part * kLane;
 
-  // Warps start at different passes, so one's wait for its tokens overlaps another's arithmetic.
-  const int passes = (a.tokens + kTile - 1) / kTile;
-  for (int step = 0; step < passes; ++step) {
-    const int first = (step + warp) % passes * kTile, count = min(kTile, a.tokens - first);
-    float x[kTile][kLane];
+  uint4 g[kLane / 8];
 #pragma unroll
-    for (int k = 0; k < kTile; ++k) {
-      if (k >= count) break;
-      uint4 v[kLane / 8];
+  for (int i = 0; i < kLane / 8; ++i)
+    g[i] = *reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col + 8 * i);
+  Row x = load_row(a, own(lane), col);
+  uint32_t w[kLane / 2];  // the BF16 weights times 2^shift, which FP16 has exactly
 #pragma unroll
-      for (int i = 0; i < kLane / 8; ++i)
-        v[i] = *reinterpret_cast<const uint4*>(a.x + int64_t(first + k) * kHidden + col + 8 * i);
+  for (int i = 0; i < kLane / 2; ++i) {
+    const uint32_t pair = word(g[i / 4], i % 4);
+    const __half2 h = __floats2half2_rn(__fmul_rn(__uint_as_float(pair << 16), a.lift),
+                                        __fmul_rn(__uint_as_float(pair & 0xffff0000u), a.lift));
+    w[i] = *reinterpret_cast<const uint32_t*>(&h);
+  }
+
+  for (int first = 0; first < a.tokens; first += kTile) {
+    Row next;
+    if (first + kTile < a.tokens) next = load_row(a, first + kTile + own(lane), col);
+    float sum[kTile];
 #pragma unroll
-      for (int i = 0; i < kLane; ++i) {
-        const uint32_t pair = word(v[i / 8], i % 8 / 2);
-        x[k][i] = __half2float(__ushort_as_half(static_cast<unsigned short>(i & 1 ? pair >> 16 : pair)));
-      }
+    for (int chunk = 0; chunk < kLane / kChunk; ++chunk) {
+      float d[8] = {};
+#pragma unroll
+      for (int i = chunk * (kChunk / 2); i < (chunk + 1) * (kChunk / 2); i += 2)
+        mma(d, word(x.v[i / 4], i % 4), word(x.v[i / 4], i % 4 + 1), w[i], w[i + 1]);
+#pragma unroll
+      for (int e = 0; e < 8; ++e) sum[e] = chunk ? __fadd_rn(sum[e], d[e]) : d[e];
     }
-    float sums[kMine];
+    // Over the four groups of lanes: bit 2 of the lane keeps sums 4 .. 7 or 0 .. 3, bit 3 of those the pair 2 or 0.
+    const bool upper = lane & 4, right = lane & 8;
+    float half[4], two[2];
 #pragma unroll
-    for (int e = 0; e < kMine; ++e) {
-      float acc[kTile] = {};
+    for (int i = 0; i < 4; ++i)
+      half[i] = __fadd_rn(upper ? sum[i + 4] : sum[i], __shfl_xor_sync(kAll, upper ? sum[i] : sum[i + 4], 4));
 #pragma unroll
-      for (int i = 0; i < kLane; ++i) {
-        const uint32_t pair = word(w[e][i / 8], i % 8 / 2);
-        const float c = __uint_as_float(i & 1 ? pair & 0xffff0000u : pair << 16);
-#pragma unroll
-        for (int k = 0; k < kTile; ++k)
-          if (k < count) acc[k] = __fmaf_rn(x[k][i], c, acc[k]);
-      }
-      sums[e] = scatter_sum(acc, lane);
-    }
-    const int k = (lane >> 4 & 1) * 4 + (lane >> 3 & 1) * 2 + (lane >> 2 & 1);
-    if ((lane & 3) == 0 && k < count) {
-      float2* to = reinterpret_cast<float2*>(a.parts + (int64_t(first + k) * kColumnBlocks + columns) * kExperts + expert);
-#pragma unroll
-      for (int e = 0; e < kMine; e += 2) to[e / 2] = make_float2(sums[e], sums[e + 1]);
-    }
+    for (int i = 0; i < 2; ++i)
+      two[i] = __fadd_rn(right ? half[i + 2] : half[i], __shfl_xor_sync(kAll, right ? half[i] : half[i + 2], 8));
+    const int token = first + (right ? 2 : 0) + ((lane & 16) ? 4 : 0) + (lane & 1);
+    const int expert = experts + (upper ? 4 : 0) + (lane & 2);
+    if (token < a.tokens)
+      *reinterpret_cast<float2*>(a.parts + (int64_t(token) * kParts + 2 * columns + (warp & 1)) * kExperts + expert) =
+          make_float2(two[0], two[1]);
+    x = next;
   }
   ds41_meeting::meet(a.meeting, kBlocks);
   if (block < a.tokens) route(a, block);
 }
-
-static_assert(kMine == 6 && kLane == 16, "a warp's experts, a lane's columns");
 
 }  // namespace
 

@@ -12,13 +12,14 @@ constexpr int kColumns = 512, kColumnBlocks = kHidden / kColumns;       // a CTA
 constexpr int kRowExperts = 48, kExpertBlocks = kExperts / kRowExperts;  // a CTA's experts
 constexpr int kBlocks = kColumnBlocks * kExpertBlocks;                   // 80
 constexpr int kMaxTokens = kBlocks, kMaxPicks = 8;                       // a token routed by each CTA
-constexpr int kThreads = 256, kRegisters = 248;                           // a thread's registers (compiled: 245)
+constexpr int kParts = 2 * kColumnBlocks;                                // a token's partial sums per expert
+constexpr int kThreads = 384, kRegisters = 168;
 
 struct Args {
   const __half* x;             // [M][5120]
   const uint16_t* gate;        // [384][5120] BF16
   const float* bias;           // [384]
-  float* parts;                // [M][10][384] scratch
+  float* parts;                // [M][20][384] scratch
   int* local;                  // [M][picks]
   float* weights;              // [M][picks]
   int* meeting;                // [2] the meeting's counters
@@ -30,6 +31,7 @@ struct Args {
   int64_t count_stride;
   int first, count, scratch_slot, tokens, picks;
   float scale;
+  float lift, drop;            // 2^shift, with which every gate value is exactly FP16, and 2^-shift
 };
 
 cudaError_t launch(const Args& a, cudaStream_t stream);

@@ -29,7 +29,7 @@ constexpr int kLanes = DS41_EXPERTS_THREADS, kWarps = kLanes / 32;  // of a CTA
 constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = kRows / kTileRows;  // gate / up
 constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
 #ifndef DS41_EXPERTS_WIDE
-#define DS41_EXPERTS_WIDE 2
+#define DS41_EXPERTS_WIDE 4
 #endif
 constexpr int kWideRoutes = DS41_EXPERTS_WIDE;  // up to so many routes, a step's loads all go out before its arithmetic
 constexpr uint32_t kAll = 0xffffffffu;
@@ -84,8 +84,10 @@ __device__ __forceinline__ V fresh(const V* p) {
 
 // ---- 32 weights a lane
 struct Weights {
-  uint32_t w[8];     // signed bytes
-  float s0, s1;      // the scales of the first and the last 16
+  uint32_t w[8];     // signed bytes; signs apart: magnitude ^ sign
+  uint32_t sign[8];  // with the signs apart: bytes of 0 or -1, to subtract
+  float d;           // the scale: of all 32 (IQ2_XXS), else of k0 times the first 16 and k1 times the last 16
+  int k0, k1;
 };
 // What a lane loads of them. IQ2: words 0..2 hold the 8 code bytes from byte `shift / 8` on; IQ1_M: word 0 the low
 // codes, word 1 the high ones, scale the block's 8 bytes.
@@ -93,6 +95,15 @@ struct Raw {
   uint32_t code[3];
   uint2 scale;
 };
+
+// The IQ2 types' weights are magnitude and sign, (magnitude ^ sign) - sign by bytes: two instructions a word to subtract
+// here, or a second dot (with `sign`) in every route's sum. One route does the latter, more share the former.
+template <int T, int N>
+#ifdef DS41_EXPERTS_JOINT
+constexpr bool kSignsApart = false;
+#else
+constexpr bool kSignsApart = T != kM && N == 1;
+#endif
 
 __device__ __forceinline__ uint32_t negate_where(uint32_t magnitude, uint32_t mask) {
   return (magnitude ^ mask) + (mask & 0x01010101u);
@@ -102,45 +113,64 @@ __device__ __forceinline__ float half_bits(uint32_t bits) {
   return __half2float(__ushort_as_half(static_cast<unsigned short>(bits)));
 }
 
-template <int T, class S>
-__device__ __forceinline__ Weights decode(const unsigned char* shared, const Raw& r, int shift, int sub) {
+// A lane's copy of a table entry, as a byte offset. They come through a shuffle for the assembler not to know their
+// bits: it would keep the thread index instead and mask it again in every lookup, an instruction each.
+struct Copy {
+  uint32_t of8, of16;  // 8 and 16 copies of 8 bytes
+};
+__device__ __forceinline__ Copy table_copy() {
+  const int lane = threadIdx.x & 31;
+  return {__shfl_sync(kAll, (threadIdx.x & 7) * 8, lane), __shfl_sync(kAll, (threadIdx.x & 15) * 8, lane)};
+}
+
+template <int T, class S, int N>
+__device__ __forceinline__ Weights decode(const unsigned char* shared, const Copy& own, const Raw& r, int shift, int sub) {
   constexpr int kBook = S::template table<T>();
   Weights v;
   if constexpr (T == kM) {
+    // The entries' indices, code | high << 8: a byte of `low`, one of the halfword's nibbles and its two zero bytes.
     const uint32_t low = r.code[0], even = r.code[1] & 0x0F0Fu, odd = r.code[1] >> 4 & 0x0F0Fu;
-    const uint32_t a = __byte_perm(low, even, 0x5240), b = __byte_perm(low, odd, 0x5341);  // index = code | high << 8
-    const uint2 e0 = look<kBook>(shared, a << 3 & 0x7FF8), e1 = look<kBook>(shared, b << 3 & 0x7FF8);
-    const uint2 e2 = look<kBook>(shared, a >> 13 & 0x7FF8), e3 = look<kBook>(shared, b >> 13 & 0x7FF8);
+    const uint2* const book = reinterpret_cast<const uint2*>(shared + kBook);
+    const uint2 e0 = book[__byte_perm(low, even, 0x7740)], e1 = book[__byte_perm(low, odd, 0x7741)];
+    const uint2 e2 = book[__byte_perm(low, even, 0x7752)], e3 = book[__byte_perm(low, odd, 0x7753)];
     v.w[0] = e0.x, v.w[1] = e0.y, v.w[2] = e1.x, v.w[3] = e1.y;
     v.w[4] = e2.x, v.w[5] = e2.y, v.w[6] = e3.x, v.w[7] = e3.y;
-    const float d = half_bits((r.scale.x >> 12 & 0xF) | (r.scale.x >> 24 & 0xF0) | (r.scale.y >> 4 & 0xF00) |
-                              (r.scale.y >> 16 & 0xF000));
-    // Group `sub`'s two 3-bit scales: bits 6 * (sub & 1) of halfword sub / 2.
-    const uint32_t pair = (sub & 4 ? r.scale.y : r.scale.x) >> ((sub & 2) * 8 + (sub & 1) * 6);
-    v.s0 = __fmul_rn(d, float(int(2 * (pair & 7) + 1)));
-    v.s1 = __fmul_rn(d, float(int(2 * (pair >> 3 & 7) + 1)));
+    // The block's FP16 scale: the four halfwords' top nibbles, the first one's lowest.
+    const uint32_t tops = __byte_perm(r.scale.x, r.scale.y, 0x7531);
+    const uint32_t bytes = (tops >> 4 & ~0x00F000F0u) | (tops >> 8 & 0x00F000F0u);
+    v.d = half_bits(__byte_perm(bytes, 0, 0x4420));
+    // Group `sub`'s two 3-bit scales, bits 6 * (sub & 1) of halfword sub / 2, rotated to bits 1 .. 6: k = 2 scale + 1.
+    const uint32_t word = sub & 4 ? r.scale.y : r.scale.x;
+    const uint32_t pair = __funnelshift_r(word, word, (sub & 2) * 8 + (sub & 1) * 6 + 31);
+    v.k0 = (pair & 0xE) | 1;
+    v.k1 = (pair >> 3 & 0xE) | 1;
   } else {
     const uint32_t c0 = __funnelshift_r(r.code[0], r.code[1], shift), c1 = __funnelshift_r(r.code[1], r.code[2], shift);
-    const uint32_t copy = (threadIdx.x & 15) * 8, copy8 = (threadIdx.x & 7) * 8;
+    const uint32_t copy = own.of16, copy8 = own.of8;
     uint2 e[4], s[4];
     if constexpr (T == kXXS) {
       e[0] = look<kBook>(shared, (c0 << 7 & 0x7F80) | copy), e[1] = look<kBook>(shared, (c0 >> 1 & 0x7F80) | copy);
       e[2] = look<kBook>(shared, (c0 >> 9 & 0x7F80) | copy), e[3] = look<kBook>(shared, (c0 >> 17 & 0x7F80) | copy);
       s[0] = look<0>(shared, (c1 << 7 & 0x3F80) | copy), s[1] = look<0>(shared, (c1 & 0x3F80) | copy);
       s[2] = look<0>(shared, (c1 >> 7 & 0x3F80) | copy), s[3] = look<0>(shared, (c1 >> 14 & 0x3F80) | copy);
-      v.s0 = v.s1 = __fmul_rn(half_bits(r.scale.x), float(int(c1 >> 28) * 2 + 1));
+      v.d = __fmul_rn(half_bits(r.scale.x), float(int(c1 >> 28) * 2 + 1));
     } else {
       e[0] = look<kBook>(shared, (c0 << 6 & 0x7FC0) | copy8), e[1] = look<kBook>(shared, (c0 >> 10 & 0x7FC0) | copy8);
       e[2] = look<kBook>(shared, (c1 << 6 & 0x7FC0) | copy8), e[3] = look<kBook>(shared, (c1 >> 10 & 0x7FC0) | copy8);
       s[0] = look<0>(shared, (c0 >> 2 & 0x3F80) | copy), s[1] = look<0>(shared, (c0 >> 18 & 0x3F80) | copy);
       s[2] = look<0>(shared, (c1 >> 2 & 0x3F80) | copy), s[3] = look<0>(shared, (c1 >> 18 & 0x3F80) | copy);
-      const float d = half_bits(r.scale.x);
-      v.s0 = __fmul_rn(d, float(int(r.scale.y & 15) * 2 + 1));
-      v.s1 = __fmul_rn(d, float(int(r.scale.y >> 4) * 2 + 1));
+      v.d = half_bits(r.scale.x);
+      v.k0 = (r.scale.y << 1 & 0x1E) | 1;
+      v.k1 = (r.scale.y >> 3 & 0x1E) | 1;
     }
 #pragma unroll
     for (int o = 0; o < 4; ++o)
-      v.w[2 * o] = negate_where(e[o].x, s[o].x), v.w[2 * o + 1] = negate_where(e[o].y, s[o].y);
+      if constexpr (kSignsApart<T, N>) {
+        v.w[2 * o] = e[o].x ^ s[o].x, v.w[2 * o + 1] = e[o].y ^ s[o].y;
+        v.sign[2 * o] = s[o].x, v.sign[2 * o + 1] = s[o].y;
+      } else {
+        v.w[2 * o] = negate_where(e[o].x, s[o].x), v.w[2 * o + 1] = negate_where(e[o].y, s[o].y);
+      }
   }
   return v;
 }
@@ -150,17 +180,25 @@ struct Active {      // 32 activations of a lane
   float scale;
 };
 
-// sum + the dot of 32 weights with 32 activations. The integer dots are exact (|dot| <= 32 * 43 * 127 < 2^22).
-template <int T>
+// sum + the dot of 32 weights with 32 activations. The integer part is exact: half a dot is at most 16 * 44 * 127 in size,
+// so all 32 stay below 2^22 (kMagic's reach) by themselves and with IQ1_M's factors (at most 15), below 2^23 with
+// IQ2_XS's (at most 31).
+__device__ __forceinline__ int dot16(const uint32_t* w, const uint4& x, int sum) {
+  sum = __dp4a(int(w[0]), int(x.x), sum);
+  sum = __dp4a(int(w[1]), int(x.y), sum);
+  sum = __dp4a(int(w[2]), int(x.z), sum);
+  return __dp4a(int(w[3]), int(x.w), sum);
+}
+
+template <int T, int N>
 __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Active& x) {
-  int a = __dp4a(int(v.w[0]), int(x.low.x), kMagic), b = __dp4a(int(v.w[4]), int(x.high.x), T == kXXS ? 0 : kMagic);
-  a = __dp4a(int(v.w[1]), int(x.low.y), a), b = __dp4a(int(v.w[5]), int(x.high.y), b);
-  a = __dp4a(int(v.w[2]), int(x.low.z), a), b = __dp4a(int(v.w[6]), int(x.high.z), b);
-  a = __dp4a(int(v.w[3]), int(x.low.w), a), b = __dp4a(int(v.w[7]), int(x.high.w), b);
-  if constexpr (T == kXXS)
-    return __fmaf_rn(__fsub_rn(__int_as_float(a + b), kMagicValue), __fmul_rn(v.s0, x.scale), sum);
-  const float first = __fsub_rn(__int_as_float(a), kMagicValue), last = __fsub_rn(__int_as_float(b), kMagicValue);
-  return __fmaf_rn(__fmaf_rn(last, v.s1, __fmul_rn(first, v.s0)), x.scale, sum);
+  int a = dot16(v.w, x.low, T == kXXS ? kMagic : 0), b = dot16(v.w + 4, x.high, 0);
+  if constexpr (kSignsApart<T, N>) a -= dot16(v.sign, x.low, 0), b -= dot16(v.sign + 4, x.high, 0);
+  float dot;
+  if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(a + b), kMagicValue);
+  else if constexpr (T == kM) dot = __fsub_rn(__int_as_float(a * v.k0 + (b * v.k1 + kMagic)), kMagicValue);
+  else dot = float(a * v.k0 + b * v.k1);
+  return __fmaf_rn(dot, __fmul_rn(v.d, x.scale), sum);
 }
 
 // ---- gate and up: 4 rows of both, 160 groups, for N routes
@@ -170,11 +208,29 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
                                              const int (&route)[kChunk], float (&out)[kChunk]) {
   constexpr int kBytes = block_bytes(T), kStride = 20 * kBytes, kValues = 2 * kTileRows, kBatch = N > kWideRoutes ? kValues / 2 : kValues;
   const int lane = threadIdx.x & 31, sub = lane & 7, block = lane >> 3;
-  const long long at = (static_cast<long long>(expert) * kRows + row) * kStride + block * kBytes;
-  const unsigned char* const from[2] = {a.gate + at, a.up + at};
+  const Copy own = table_copy();
   // The IQ2 codes start 2 bytes into a block: even blocks' are 2 bytes off a word (all blocks are 2 mod 8 bytes long).
   const int shift = T == kM || block & 1 ? 0 : 16;
   const int codes = T == kM ? 4 * sub : 2 + 8 * sub - shift / 8, last = shift ? 8 : 4;
+  // Where a lane's parts of row 0 are in the current step: everything else is a constant away.
+  const long long at = (static_cast<long long>(expert) * kRows + row) * kStride + block * kBytes;
+  const unsigned char *code[2], *more[2], *scale[2], *fine[2];
+#pragma unroll
+  for (int m = 0; m < 2; ++m) {
+    const unsigned char* const b = (m ? a.up : a.gate) + at;
+    code[m] = b + codes;
+    more[m] = T == kM ? b + 32 + 2 * sub : b + codes + last;
+    scale[m] = T == kM ? b + 48 : b;
+    fine[m] = b + 66 + sub;
+  }
+  const uint4* q[N];
+  const float* d[N];
+#pragma unroll
+  for (int j = 0; j < N; ++j) {
+    const int token = route[j] / kPicks;
+    q[j] = a.xq + token * 320 + (lane >> 4) * 32 + (lane & 15);
+    d[j] = a.xd + token * 160 + lane;
+  }
   float sums[N][kValues];
 #pragma unroll
   for (int j = 0; j < N; ++j)
@@ -184,39 +240,37 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
   for (int step = 0; step < 5; ++step) {
     Active x[N];
 #pragma unroll
-    for (int j = 0; j < N; ++j) {
-      const int token = route[j] / kPicks, group = 32 * step + lane;
-      const uint4* q = a.xq + token * 320 + (group >> 4) * 32 + (group & 15);
-      x[j].low = fresh(q), x[j].high = fresh(q + 16);
-      x[j].scale = fresh(a.xd + token * 160 + group);
-    }
+    for (int j = 0; j < N; ++j) x[j].low = fresh(q[j]), x[j].high = fresh(q[j] + 16), x[j].scale = fresh(d[j]);
     // Loads go out together, computing starts after them: 8 rows, or twice 4 where the activations need the registers.
 #pragma unroll
     for (int part = 0; part < kValues; part += kBatch) {
       Raw raw[kBatch];
 #pragma unroll
       for (int i = 0; i < kBatch; ++i) {
-        const int k = part + i;
-        const unsigned char* const b = from[k & 1] + (k >> 1) * kStride + step * 4 * kBytes;
-        const uint32_t* const c = reinterpret_cast<const uint32_t*>(b + codes);
-        raw[i].code[0] = __ldg(c);
+        const int m = (part + i) & 1, down = (part + i) / 2 * kStride;
+        raw[i].code[0] = __ldg(reinterpret_cast<const uint32_t*>(code[m] + down));
         if constexpr (T == kM) {
-          raw[i].code[1] = __ldg(reinterpret_cast<const unsigned short*>(b + 32 + 2 * sub));
-          raw[i].scale = __ldg(reinterpret_cast<const uint2*>(b + 48));
+          raw[i].code[1] = __ldg(reinterpret_cast<const unsigned short*>(more[m] + down));
+          raw[i].scale = __ldg(reinterpret_cast<const uint2*>(scale[m] + down));
         } else {
-          raw[i].code[1] = __ldg(c + 1);
-          raw[i].code[2] = __ldg(reinterpret_cast<const uint32_t*>(b + codes + last));
-          raw[i].scale.x = __ldg(reinterpret_cast<const unsigned short*>(b));
-          if constexpr (T == kXS) raw[i].scale.y = __ldg(b + 66 + sub);
+          raw[i].code[1] = __ldg(reinterpret_cast<const uint32_t*>(code[m] + down + 4));
+          raw[i].code[2] = __ldg(reinterpret_cast<const uint32_t*>(more[m] + down));
+          raw[i].scale.x = __ldg(reinterpret_cast<const unsigned short*>(scale[m] + down));
+          if constexpr (T == kXS) raw[i].scale.y = __ldg(fine[m] + down);
         }
       }
 #pragma unroll
       for (int i = 0; i < kBatch; ++i) {
-        const Weights v = decode<T, S>(shared, raw[i], shift, sub);
+        const Weights v = decode<T, S, N>(shared, own, raw[i], shift, sub);
 #pragma unroll
-        for (int j = 0; j < N; ++j) sums[j][part + i] = add_dot<T>(sums[j][part + i], v, x[j]);
+        for (int j = 0; j < N; ++j) sums[j][part + i] = add_dot<T, N>(sums[j][part + i], v, x[j]);
       }
     }
+#pragma unroll
+    for (int m = 0; m < 2; ++m)
+      code[m] += 4 * kBytes, more[m] += 4 * kBytes, scale[m] += 4 * kBytes, fine[m] += 4 * kBytes;
+#pragma unroll
+    for (int j = 0; j < N; ++j) q[j] += 64, d[j] += 32;
   }
   // Lanes 4 k .. 4 k + 3 end with value k (its bits: lane bits 4, 3, 2).
 #pragma unroll
@@ -317,6 +371,7 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
                                           const int (&route)[kChunk]) {
   constexpr int kStride = down_bytes(T), kSteps = kDownTile / 2, kBatch = N > kWideRoutes ? kSteps / 2 : kSteps;
   const int lane = threadIdx.x & 31, side = lane >> 4, group = lane & 15, group2 = 16 + (lane & 1);
+  const Copy own = table_copy();
   const int step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
   const int source = a.left_groups + group, source2 = a.left_groups + group2;
   // Compact IQ2_XXS rows are 150 bytes: every other one starts 2 bytes off a word.
@@ -339,16 +394,16 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
         raw[i] = load_down<T>(rows + 2 * (part + i) * kStride, codes, group, source >> 3);
 #pragma unroll
       for (int i = 0; i < kBatch; ++i) {
-        const Weights v = decode<T, S>(shared, raw[i], shift, source & 7);
+        const Weights v = decode<T, S, N>(shared, own, raw[i], shift, source & 7);
 #pragma unroll
-        for (int j = 0; j < N; ++j) sums[j][part + i] = add_dot<T>(0.f, v, x[j]);
+        for (int j = 0; j < N; ++j) sums[j][part + i] = add_dot<T, N>(0.f, v, x[j]);
       }
     }
     const Raw raw2 = load_down<T>(rows + 2 * step2 * kStride, codes2, group2, source2 >> 3);
     Active y[N];
 #pragma unroll
     for (int j = 0; j < N; ++j) y[j] = load_active(a, route[j], group2);
-    const Weights v = decode<T, S>(shared, raw2, shift, source2 & 7);
+    const Weights v = decode<T, S, N>(shared, own, raw2, shift, source2 & 7);
 #pragma unroll
     for (int j = 0; j < N; ++j) {
 #pragma unroll
@@ -360,7 +415,7 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
           sums[j][i] = __fadd_rn(keep, __shfl_xor_sync(kAll, send, bit));
         }
       }
-      const float s = add_dot<T>(sums[j][0], v, y[j]), total = __fadd_rn(s, __shfl_xor_sync(kAll, s, 1));
+      const float s = add_dot<T, N>(sums[j][0], v, y[j]), total = __fadd_rn(s, __shfl_xor_sync(kAll, s, 1));
       if ((lane & 1) == 0)
         a.out[static_cast<long long>(route[j]) * kHidden + row + tile * kDownTile + 2 * step2 + side] =
             __float2half_rn(total);

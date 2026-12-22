@@ -9,7 +9,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from tensorfold.cuda.sm70 import ds41_hc, ds41_route
+from tensorfold.cuda.sm70 import ds41_gate, ds41_hc, ds41_route
 from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
@@ -30,9 +30,11 @@ def separate(x, gate, bias, first=0, count=E, **kw):
     return band.route_local(mhc.fp32_projection(x, gate), bias, PICKS, SCALE, first, count, **kw)
 
 
-def fused(x, gate, bias, first=0, count=E, meeting=None, **kw):
+def fused(x, gate, bias, first=0, count=E, meeting=None, shift=None, **kw):
+    """``shift``: the gate's, which a capture cannot read."""
+    shift = ds41_gate.fp16_shift(gate) if shift is None else shift
     meeting = ds41_hc.gate("cuda") if meeting is None else meeting
-    return ds41_route.route(x, gate, bias, PICKS, SCALE, first, count, meeting=meeting, **kw)
+    return ds41_route.route(x, gate, shift, bias, PICKS, SCALE, first, count, meeting=meeting, **kw)
 
 
 @pytest.mark.parametrize("spread", [0.2, 1.0, 5.0])
@@ -91,9 +93,10 @@ def test_local_ids_and_counts_are_the_separate_kernels_in_a_replayed_graph(place
               scratch_slot=5)
     want = separate(x, gate, bias, expert_counts=counts["s"][:, 1], **kw)
     ds41_route.prepare()
+    shift = ds41_gate.fp16_shift(gate)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        got = fused(x, gate, bias, meeting=meeting, expert_counts=counts["f"][:, 1], **kw)
+        got = fused(x, gate, bias, meeting=meeting, shift=shift, expert_counts=counts["f"][:, 1], **kw)
     counts["f"].zero_()
     for _ in range(20):
         graph.replay()
@@ -106,7 +109,7 @@ def test_local_ids_and_counts_are_the_separate_kernels_in_a_replayed_graph(place
 def test_refuses_what_it_cannot_serve():
     x, gate, bias = operands(2)
     with pytest.raises(RuntimeError, match="BFloat16"):
-        fused(x, gate.float(), bias)
+        fused(x, gate.float(), bias, shift=0)
     with pytest.raises(RuntimeError, match="1..80 tokens"):
         fused(*operands(81))
 
@@ -115,6 +118,7 @@ def bench(path):
     """us per call in a graph of 40 calls on 40 gates (157 MB: from HBM, as serving)."""
     calls, rows, meeting = 40, [], ds41_hc.gate("cuda")
     gates = [operands(1, i)[1] for i in range(calls)]
+    shifts = [ds41_gate.fp16_shift(gate) for gate in gates]
 
     def per_call(fn):
         for i in range(2):
@@ -137,8 +141,8 @@ def bench(path):
         x, _, bias = operands(m, m)
         row = {"m": m}
         for name, path_ in (("separate", separate), ("fused", fused), ("fused", fused), ("separate", separate)):
-            kw = {"meeting": meeting} if path_ is fused else {}
-            row[name] = min(row.get(name, 1e9), per_call(lambda i: path_(x, gates[i], bias, **kw)))
+            more = lambda i: {"meeting": meeting, "shift": shifts[i]} if path_ is fused else {}
+            row[name] = min(row.get(name, 1e9), per_call(lambda i: path_(x, gates[i], bias, **more(i))))
         print(json.dumps(row), flush=True)
         rows.append(row)
     with open(path, "w") as f:

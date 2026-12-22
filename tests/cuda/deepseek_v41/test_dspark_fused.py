@@ -115,25 +115,26 @@ def test_a_stage_follows_the_oracle(heads, anchor, seed):
             out, next_pre, keys = ref.stage(w, plain, hidden, pre, positions, window, valid)
             got = hidden.contiguous().clone()
             if plain.index:     # the oracle's state: nothing left to add
-                boundary = (torch.zeros_like(table), torch.zeros(dw.BLOCK, 4, device="cuda"),
-                            torch.eye(4, device="cuda").repeat(dw.BLOCK, 1, 1), pre.contiguous())
+                p = pre.double() - 1e-6
+                boundary = None, torch.cat((torch.log(p / (1 - p)), p.new_zeros(dw.BLOCK, 20)), 1).float()
             else:
-                boundary = table, None, None, None
+                boundary = table, None
                 got.fill_(float("nan"))
             boundary = forward.stage(s, k, got, boundary, int64(slot), int64(anchor))
             final, _ = ds41_hc.transition(got, *boundary, head.w.norm, forward.meeting)
+            got_pre = ds41_hc.mixes(boundary[1])[0]
             old, old_pre = raw._stage(plain, hidden.contiguous(), positions, pre, int64(slot), int64(anchor))
             errors = {name: (got_ - out).flatten(1).norm(dim=1) / (out - hidden).flatten(1).norm(dim=1)
                       for name, got_ in (("packed", got), ("former", old))}
             print(f"\nstage {plain.index} p={anchor}: " + ", ".join(
                 f"{name} {[f'{v:.1e}' for v in e.tolist()]}" for name, e in errors.items())
-                  + f"; pre-mix {[f'{v:.1e}' for v in rel(boundary[3], next_pre).tolist()]}")
+                  + f"; pre-mix {[f'{v:.1e}' for v in rel(got_pre, next_pre).tolist()]}")
             assert torch.isfinite(got).all() and torch.isfinite(final).all()
             third, fourth = keys.topk(4, -1).values[:, 2:].unbind(-1)
             clear = third - fourth > 2e-2       # no near tie: the same experts
             flips += int((~clear).sum())
             assert (errors["packed"][clear] <= STAGE_REL).all(), errors
-            assert (rel(boundary[3], next_pre)[clear] <= PRE_REL).all()
+            assert (rel(got_pre, next_pre)[clear] <= PRE_REL).all()
             assert (rel(final, ref.collapse(out, next_pre, w.norm))[clear] <= STAGE_REL).all()
             hidden, pre = out, next_pre
         assert flips <= 5

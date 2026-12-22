@@ -1,7 +1,7 @@
 """DeepSeek-V4.1 router of up to ``MAX_TOKENS`` decode rows in one launch on SM70 (``ds41_route.cu``): the gate
 projection (``mhc.fp32_projection``) and ``band.route_local`` in one kernel, whose 80 CTAs meet once inside it between
-the two. A token's routes do not depend on the tokens beside it. FP32 sums in a fixed tree with fused multiply-adds
-(not the separate kernels' bits); softplus through log1p, as torch.
+the two. A token's routes do not depend on the tokens beside it. Exact products on the tensor cores and FP32 sums in a
+fixed tree (not the separate kernels' bits); softplus through log1p, as torch.
 
 A call allocates its outputs and partials from the current stream's caching allocator and enqueues one kernel;
 graph-capturable once the extension is built (``prepare``). ``meeting``: the counter pair of the lane's meeting kernels
@@ -34,12 +34,13 @@ def prepare():
     return extension()
 
 
-def route(x, gate, bias, top_k, scale, first, count, *, meeting, expert_to_local=None, expert_counts=None,
+def route(x, gate, shift, bias, top_k, scale, first, count, *, meeting, expert_to_local=None, expert_counts=None,
           expert_sample=None, req_slot=None, token_req=None, scratch_slot=0):
-    """(local ids INT32, weights FP32) [M, top_k] of FP16 ``x`` [M, 5120]; the other operands as ``band.route_local``."""
+    """(local ids INT32, weights FP32) [M, top_k] of FP16 ``x`` [M, 5120]; ``shift``: ``ds41_gate.fp16_shift(gate)``
+    (not None); the other operands as ``band.route_local``."""
     native, tokens = extension(), x.shape[0]
     empty = lambda *shape, dtype=torch.float32: torch.empty(shape, dtype=dtype, device=x.device)
     local, weights = empty(tokens, top_k, dtype=torch.int32), empty(tokens, top_k)
-    native.route(x, gate, bias, empty(tokens, native.COLUMN_BLOCKS, EXPERTS), local, weights, meeting, scale, first,
-                 count, expert_to_local, expert_counts, expert_sample, req_slot, token_req, scratch_slot)
+    native.route(x, gate, bias, empty(tokens, native.PARTS, EXPERTS), local, weights, meeting, scale, first,
+                 count, expert_to_local, expert_counts, expert_sample, req_slot, token_req, scratch_slot, shift)
     return local, weights

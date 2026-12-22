@@ -42,7 +42,7 @@ struct Args {
 
 // gate_type (gate and up) and down_type: ggml 16, 17 or 29. The launch's blocks wait for each other: nothing that waits
 // for this launch, and no other launch whose blocks wait, may be running on the GPU.
-constexpr int kThreads = 512, kRegisters = 128, kMaxShared = 81920;  // of a block; one block runs on every SM
+constexpr int kThreads = 384, kRegisters = 168, kMaxShared = 81920;  // of a block; one block runs on every SM
 cudaError_t launch(const Args& args, int gate_type, int down_type, cudaStream_t stream);
 // Allows the kernels' shared memory; once per process and device, before the first launch.
 cudaError_t prepare();
