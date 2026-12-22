@@ -182,6 +182,7 @@ def test_commit_rejects_missing_and_out_of_range_counts_without_mutation():
 
 
 def test_captured_target_verify_uses_snapshots_before_h64_writes():
+    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
     from tensorfold.families.deepseek_v4.cuda.speculation import Speculation
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
@@ -190,13 +191,13 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.__dict__.update(vars(_target(slots, layers, True)))
     target.rotor_cache = target.rotor
     target.slots = slots + 1
-    target.query_rows = {}
+    target.query_rows, target.native_hc = {}, False
     target.g = SimpleNamespace(hc=4, eps=1e-6)
     target.hc_pre0 = torch.eye(1, 4, device=DEVICE)
     target.w = SimpleNamespace(layers=tuple(range(layers)))
     target.engram_trace = None
     target.c = SimpleNamespace(sum=lambda x: x, sum_half=lambda x: x)
-    target._norm = lambda x, _: x
+    target._norm = lambda x, weight: x if weight is None else rms_norm(x, weight, 1e-6)
     target._linear = lambda x, weight: x if weight is None else weight(x)
     target._fp32_linear = lambda x, *weights, shifts=(): [x if weight is None else weight(x) for weight in weights]
     target._attend = lambda query, *_args, **_kwargs: torch.zeros_like(query)
