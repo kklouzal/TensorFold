@@ -101,16 +101,16 @@ def _assert_exact(first, second):
 @pytest.mark.parametrize("rows", [6, 16], ids=["dspark", "copy"])
 @pytest.mark.parametrize("rotorquant", [False, True], ids=["fp16", "h64"])
 def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant, rows):
-    from tensorfold.families.deepseek_v4.cuda.speculation import Speculation
+    from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, Speculation
 
     slots, layers = 3, 2
     speculative = _target(slots, layers, rotorquant)
     reference = _target(slots, layers, rotorquant)
-    spec = Speculation(speculative)
+    spec = Speculation(speculative, max(MAX_ROWS, rows))
     rings = speculative.pool.rings
     payload = (spec.cand_n, spec.history, spec._addresses, spec._backup, spec._saved, *spec.partials, *spec.positions)
     row_bytes = 272 if rotorquant else 1024
-    assert spec.nbytes == Speculation.state_bytes(slots, layers, 1, row_bytes)
+    assert spec.nbytes == Speculation.state_bytes(slots, layers, 1, row_bytes, spec.max_rows)
     assert spec.nbytes == sum(tensor.nbytes for tensor in payload)
     assert tuple(view.data_ptr() for view in spec._rings) == tuple(ring.data_ptr() for ring in rings)
 

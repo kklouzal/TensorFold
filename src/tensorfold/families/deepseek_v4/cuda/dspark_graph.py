@@ -13,7 +13,6 @@ from tensorfold.cuda.tp_rows import compact_packet
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class
 from .kernels.triton_utils import jit, on_triton_device, tl, triton
-from .speculation import MAX_ROWS
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
 
 
@@ -135,7 +134,7 @@ class SpecShape:
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or bucket not in buckets(engine.streams) or index_context not in index_classes(engine.context)
-                or not int(given) <= depth <= (MAX_ROWS - 1 if given else DRAFT_BLOCK)):
+                or not int(given) <= depth <= (spec.max_rows - 1 if given else DRAFT_BLOCK)):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
         tokens = bucket * rows
@@ -225,7 +224,7 @@ class SpecShape:
                 type(pending) is not VerifyCommit
                 or any(type(v) is not int for v in (pending.position, pending.rows, pending.accepted))
                 or not 0 <= pending.position
-                or not 2 <= pending.rows <= MAX_ROWS
+                or not 2 <= pending.rows <= self.spec.max_rows
                 or not 0 <= pending.accepted <= pending.rows
                 or pending.position + pending.rows > min(self.engine.context, len(pages) * BLOCK)
                 or pending.position + pending.accepted != pos

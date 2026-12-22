@@ -15,7 +15,7 @@ from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw
 
 
 def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snapshot():
-    from tensorfold.families.deepseek_v4.cuda.speculation import Speculation
+    from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, Speculation
     from tensorfold.families.deepseek_v4.cuda.target import Step, Target
 
     events = []
@@ -41,7 +41,7 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
     target.embed = lambda ids: torch.empty(len(ids), 512, dtype=torch.float16)
     spec = Speculation.__new__(Speculation)
     spec._target = target
-    spec.slots = 2
+    spec.slots, spec.max_rows = 2, MAX_ROWS
     spec.hash_state = target.hash_state
     spec.snapshot_hash = lambda step: events.append(("snapshot", step))
     staged = Step(ids=torch.arange(4), positions=torch.tensor([127, 128, 0, 1]),

@@ -101,7 +101,7 @@ def owners(device):
                 events.append(("commit", slots.tolist(), counts.tolist()))
 
     spec = Spec()
-    spec.slots = scratch
+    spec.slots, spec.max_rows = scratch, 16
     spec._target = target
 
     class Head:
@@ -971,6 +971,9 @@ def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
     assert draft_graph_bytes(table, 1 << 20) == (5 * 32 + 5 * 24 + 16 * 9 + 264) << 20   # 32K and 1M: 688 MiB
     assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20)
     assert draft_graph_bytes(((1, 3),), 1 << 20) == (32 + 24 + 4 * 9 + 264) << 20        # one width, two classes
+    # a copy-ahead shape: one more width at both classes; its rows count only where they are the widest frame
+    assert draft_graph_bytes(table, 1 << 20, 15) == draft_graph_bytes(table, 1 << 20) + ((32 + 24) << 20)
+    assert draft_graph_bytes(((1, 3),), 1 << 20, 15) == (2 * (32 + 24) + 16 * 9 + 264) << 20
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -1410,6 +1413,19 @@ def test_experimental_draft_fill_bypass_width_environment(monkeypatch):
     monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", "0")
     with pytest.raises(ValueError, match="FILL_BYPASS_WIDTH must be an integer from 1 to 32"):
         draft_schedule(None)
+
+
+def test_experimental_copy_depth_environment(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.engine import copy_depth
+
+    key = "TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH"
+    monkeypatch.delenv(key, raising=False)
+    assert copy_depth() == 0
+    monkeypatch.setenv(key, "15")
+    assert copy_depth() == 15
+    monkeypatch.setenv(key, "16")
+    with pytest.raises(ValueError, match="must be an integer from 0 to 15"):
+        copy_depth()
 
 
 def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):

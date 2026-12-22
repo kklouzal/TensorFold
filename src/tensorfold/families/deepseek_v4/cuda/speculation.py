@@ -26,7 +26,7 @@ from .kernels.mu_state import MuSpeculation, _mu_c2_candidates, _mu_history_cand
 from .kernels.triton_utils import jit, tl
 
 
-MAX_ROWS = 16  # the anchor and up to 15 drafts (a copy-ahead vector; DSpark drafts at most five)
+MAX_ROWS = 8  # anchor and up to five drafts, with room for the power-of-two verify block
 _WORD_BYTES = 4
 
 
@@ -38,7 +38,7 @@ def _ring_backup_insert(ring, backup, saved, values, positions, valid, insert_va
     rule, as words: the same bytes).
 
     A row writes only the ring row it backed up: a verify request's rows hold distinct positions (at most
-    MAX_ROWS consecutive ones, MAX_ROWS < RING_ROWS) and distinct live slots, so no other row reads or writes it.
+    K consecutive ones, K < RING_ROWS) and distinct live slots, so no other row reads or writes it.
     The barrier orders this row's backup reads before its ring writes across the program's threads."""
     t = tl.program_id(0)
     r = tl.load(token_req + t).to(tl.int64)
@@ -92,13 +92,17 @@ class Speculation(MuSpeculation):
     recorded once after the backing tensors are allocated. The pool may clear
     and write those tensors in place, and may not replace or resize them while
     this owner is live. Forward calls back up layer zero before other layers.
+    ``max_rows``: the most rows a verify request holds (past MAX_ROWS only for copy-ahead vectors); it sizes every
+    slot's candidates and backups and the commit's launches.
     """
 
-    def __init__(self, target):
+    def __init__(self, target, max_rows: int = MAX_ROWS):
         hs, c2 = target.hash_state, target.c2
         rings = tuple(target.pool.rings)
         if not rings:
             raise ValueError("DSpark requires one window ring per target layer")
+        if not MAX_ROWS <= max_rows < RING:
+            raise ValueError("DSpark verify requests must hold a block and stay below the window ring")
         first = rings[0]
         dev = hs.history.device
         width = ROTOR_ROW if first.dtype == torch.uint8 else C_DIM
@@ -113,29 +117,30 @@ class Speculation(MuSpeculation):
         ):
             raise ValueError("DSpark window rings must be aligned and disjoint")
 
-        super().__init__(hs, c2.values(), slots=hs.slots, max_inputs=MAX_ROWS)
-        self._target = target
+        super().__init__(hs, c2.values(), slots=hs.slots, max_inputs=max_rows)
+        self._target, self.max_rows = target, max_rows
         self._c2_indices = {layer: index for index, layer in enumerate(c2)}
         # Copy storage words so FP16 values and the H64 scale tail retain their original bits.
         self._rings = tuple(ring.view(torch.int32) for ring in rings)
         self._row_words = self._rings[0].shape[-1]
         self._block = 1 << (self._row_words - 1).bit_length()
         self._addresses = torch.tensor(addresses, dtype=torch.int64, device=dev)
-        self._saved = torch.full((self.slots + 1, MAX_ROWS), -1, dtype=torch.int64, device=dev)
-        self._backup = torch.empty(len(rings), self.slots + 1, MAX_ROWS, self._row_words,
+        self._saved = torch.full((self.slots + 1, max_rows), -1, dtype=torch.int64, device=dev)
+        self._backup = torch.empty(len(rings), self.slots + 1, max_rows, self._row_words,
                                    dtype=torch.int32, device=dev)
 
     @staticmethod
-    def state_bytes(slots: int, layers: int, c2_layers: int, row_bytes: int) -> int:
+    def state_bytes(slots: int, layers: int, c2_layers: int, row_bytes: int, max_rows: int = MAX_ROWS) -> int:
         """Exact device payload for `slots` real slots plus the scratch slot."""
-        candidates = MAX_ROWS + 2
+        candidates = max_rows + 2
         per_slot = 8 + candidates * (4 * 8 + c2_layers * (2 * 512 * 4 + 8))
-        per_slot += MAX_ROWS * (8 + layers * row_bytes)
+        per_slot += max_rows * (8 + layers * row_bytes)
         return (slots + 1) * per_slot + layers * 8
 
     @property
     def nbytes(self) -> int:
-        return self.state_bytes(self.slots, len(self._rings), len(self._c2_indices), self._row_words * _WORD_BYTES)
+        return self.state_bytes(self.slots, len(self._rings), len(self._c2_indices), self._row_words * _WORD_BYTES,
+                                self.max_rows)
 
     def validate_step(self, target, step) -> None:
         """Check the static metadata before any target state work is enqueued.
@@ -155,7 +160,7 @@ class Speculation(MuSpeculation):
                 or not 0 < requests <= self.slots + 1
                 or len(offsets) != requests + 1 or offsets[0] != 0 or offsets[-1] != tokens
                 or any(type(offset) is not int for offset in offsets)
-                or any(not 1 <= stop - start <= MAX_ROWS for start, stop in zip(offsets, offsets[1:]))
+                or any(not 1 <= stop - start <= self.max_rows for start, stop in zip(offsets, offsets[1:]))
                 or (step.single_token_slots and requests != tokens)):
             raise ValueError("DSpark verify requests do not match the bounded token rows")
         device = self.hash_state.history.device
@@ -203,7 +208,7 @@ class Speculation(MuSpeculation):
             _ring_backup_insert[(tokens,)](
                 self._rings[layer], self._backup[layer], self._saved, values.contiguous().view(torch.int32),
                 step.positions, step.valid, valid, step.token_req, step.qsl, step.req_slot, S=self.slots,
-                REQUESTS=step.num_reqs, K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block,
+                REQUESTS=step.num_reqs, K=self.max_rows, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block,
                 RECORD_POSITIONS=layer == 0)
 
     def commit(self, slots: torch.Tensor, counts: torch.Tensor) -> None:
@@ -212,6 +217,6 @@ class Speculation(MuSpeculation):
         if not e:
             return
         super().commit(slots, counts, e)
-        _ring_restore[(e, len(self._rings), MAX_ROWS)](
+        _ring_restore[(e, len(self._rings), self.max_rows)](
             self._addresses, self._backup, self._saved, self.cand_n, slots, counts, S=self.slots,
-            K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
+            K=self.max_rows, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)

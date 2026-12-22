@@ -153,8 +153,9 @@ DRAFT_BYPASS_WIDTH = 13
 # 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
 FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
 # Copy-ahead (``copy_ahead.CopySource``): a stream drafting alone whose last COPY_MATCH tokens occurred before in its
-# prompt or reply takes COPY_DEPTH drafts from what followed them, in place of DSpark's (0: off).
-COPY_MATCH, COPY_DEPTH = 8, 0
+# prompt or reply takes COPY_DEPTH drafts (at most COPY_DEPTH_MAX: a 16-row frame) from what followed them, in place of
+# DSpark's (0: off).
+COPY_MATCH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 0, 15
 DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
 DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
 COPY_DEPTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH"
@@ -216,9 +217,7 @@ def draft_schedule(fixed_depth: int | None):
 
 def copy_depth() -> int:
     """Copy-ahead drafts per vector (0: off): ``COPY_DEPTH`` or its experiment variable, resolved once at startup."""
-    from .speculation import MAX_ROWS
-
-    depth = _experiment_count(COPY_DEPTH_ENV, 0, MAX_ROWS - 1)
+    depth = _experiment_count(COPY_DEPTH_ENV, 0, COPY_DEPTH_MAX)
     return COPY_DEPTH if depth is None else depth
 
 
@@ -690,18 +689,21 @@ class DS41Engine:
         if draft_weights is not None:
             from .dspark_weights import RING, STAGES
             from .kernels.kv_pack import ROTOR_ROW
-            from .speculation import Speculation
+            from .speculation import MAX_ROWS, Speculation
+
+            copies = copy_depth()
 
             def draft_state(physical_slots):
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
-                return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
+                return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW,
+                                                      max(MAX_ROWS, copies + 1))
 
             draft_shapes = tuple(enumerate(draft_depths, 1))
             if dspark_fixed_depth is not None:
                 rows = max(width * (depth + 1) for width, depth in draft_shapes)
                 width_limit = min(len(draft_shapes), rows // (dspark_fixed_depth + 1))
                 draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
-            draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context, copy_depth()),
+            draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context, copies),
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
             from .prefix import full_window_plan
@@ -839,7 +841,7 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes, copy_depth())
+                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes, copies)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:

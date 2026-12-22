@@ -19,7 +19,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int,
     from .dspark_graph import FixedVerifyOwner, SpecShape
     from .dspark_head import DSparkHead
     from .graphs import VERIFY_INDEX_CLASSES, index_classes
-    from .speculation import Speculation
+    from .speculation import MAX_ROWS, Speculation
 
     target = engine.target
     vocab_first = target.w.embed_first
@@ -33,7 +33,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int,
         raise ValueError("DSpark weights must match the loaded V4.1 target and this rank's head")
     head = DSparkHead(weights, slots=engine.slots, comm=engine.coll, device=target.device,
                      vocab_first=vocab_first, target_embed=target.embed, window_rope=target.window_rope)
-    spec = Speculation(target)
+    spec = Speculation(target, max(MAX_ROWS, copy_depth + 1))
     classes = index_classes(engine.context, VERIFY_INDEX_CLASSES)
     return FixedVerifyOwner(
         *(SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True)
