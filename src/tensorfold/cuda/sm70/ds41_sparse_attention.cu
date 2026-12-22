@@ -512,12 +512,13 @@ void launch(const Args& a, int tokens, cudaStream_t stream) {
 // ================ split attention: decode rows of RotorQuant H64 rings and pages (attend's contract, two launches)
 //
 // attend_kernel gives a token one CTA of four warps, so a step of fewer rows than the GPU has CTAs leaves most of it
-// idle and takes a CTA's latency however few the rows. Here a token spreads over W / 32 + 512 / (32 J) CTAs:
+// idle and takes a CTA's latency however few the rows. Here a token spreads over W / 32 + 8 CTAs:
 //   split_scores  one CTA per 32 keys: warp w takes coordinates [128 w, 128 w + 128). Writes the scores, the keys' row
 //                 addresses and, per tile, each head's largest score m_c, sum_c = sum exp(s - m_c) and each 64-value
 //                 half group's largest key scale (kStats floats).
-//   split_values  one CTA per 32 J output coordinates (one half group's scales): warp w takes keys [W w / 8, + W / 8).
-//                 m = max(sink, m_c) and den = sum_c exp(m_c - m) sum_c + exp(sink - m) come from the tiles.
+//   split_values  one CTA per 64 output coordinates (a half group, one scale a key): warp w takes keys
+//                 [W w / 8, + W / 8). m = max(sink, m_c) and den = sum_c exp(m_c - m) sum_c + exp(sink - m) come
+//                 from the tiles.
 // A key's value is centroid * scale. Both kernels keep the scale out of the tensor-core operand: the FP16 fragments
 // hold the 16 centroids times kSpread (two codes per lookup, no arithmetic), split_scores multiplies each half group's
 // FP32 partial by the key's scale, and split_values folds it into the probability, p * scale * 2^14 / 2^e / kSpread
@@ -526,8 +527,7 @@ void launch(const Args& a, int tokens, cudaStream_t stream) {
 // 0.19 * 2^-11, root mean square 0.12 * 2^-11; 0.65 and 0.40 at 1), so a product carries one FP16 rounding, that of the
 // probability, where attend_kernel's FP16(p) * FP16(centroid * scale) carries two; the 2^14 keeps small probabilities
 // out of the FP16 subnormals where FP16(p) loses them.
-// A token's result is a fixed function of its own rows (any batch, either J): sums are fixed trees over warps, tiles
-// and lanes.
+// A token's result is a fixed function of its own rows (any batch): sums are fixed trees over warps, tiles and lanes.
 constexpr int kTile = 32, kStats = 3 * kHeads, kHalfGroups = kDim / kRotorHalf;
 static_assert(kHalfGroups == kHeads, "a stats row is three groups of eight floats");
 
@@ -742,10 +742,10 @@ __device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, 
   out[first / 2 + pair] = __halves2half2(ds41_rotor::qdq_value(e, scale, inverse), ds41_rotor::qdq_value(o, scale, inverse));
 }
 
-template <int W, int J, bool TURN>
+template <int W, bool TURN>
 __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s, Turn turn) {
-  static_assert(!TURN || J == 2, "the output chain works on 64-value half groups");
-  constexpr int kPLd = W + 8, kKeys = W / kValueWarps, kSteps = kKeys / 4, kDims = 32 * J;
+  constexpr int J = 2;  // accumulators per lane, 32 output coordinates each
+  constexpr int kPLd = W + 8, kKeys = W / kValueWarps, kSteps = kKeys / 4;
   constexpr int kOperands = kHeads * kPLd * sizeof(half) + W * sizeof(uint64_t);
   constexpr int kPartials = kValueThreads * 8 * J * sizeof(float);
   __shared__ __align__(16) unsigned char smem[kOperands > kPartials ? kOperands : kPartials];
@@ -757,7 +757,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
   float* red = reinterpret_cast<float*>(smem);                                            // [warp][lane][8 J], after both
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
   const int64_t at = blockIdx.y;
-  const int first = blockIdx.x * kDims, group = first / kRotorHalf;  // output coordinates and their half group
+  const int first = blockIdx.x * kRotorHalf, group = first / kRotorHalf;  // output coordinates and their half group
 
   // Warp h: head h's softmax over the tiles (lane = tile).
   {
@@ -805,8 +805,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
 #pragma unroll
   for (int i = 0; i < kSteps; ++i) {
     const uint8_t* row = readable(a, rows[kKeys * warp + 4 * i + kr]) + first / 2 + 2 * J * (2 * qp + hh);
-    if constexpr (J == 2) codes[i] = load_scale_word(row);
-    else codes[i] = __ldg(reinterpret_cast<const uint16_t*>(row));
+    codes[i] = load_scale_word(row);
   }
   float o[J][8];
 #pragma unroll
@@ -857,17 +856,17 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
 }
 
 template <int W>
-void launch_split(const Args& a, uint8_t* work, int tokens, bool wide, const Turn& turn, cudaStream_t stream) {
+void launch_split(const Args& a, uint8_t* work, int tokens, const Turn& turn, cudaStream_t stream) {
   const Split s = split_views<W>(work, tokens);
   split_scores<W><<<dim3(W / kTile, tokens), kThreads, 0, stream>>>(a, s);
-  if (turn.table) split_values<W, 2, true><<<dim3(kDim / 64, tokens), kValueThreads, 0, stream>>>(a, s, turn);
-  else if (wide) split_values<W, 2, false><<<dim3(kDim / 64, tokens), kValueThreads, 0, stream>>>(a, s, turn);
-  else split_values<W, 1, false><<<dim3(kDim / 32, tokens), kValueThreads, 0, stream>>>(a, s, turn);
+  const dim3 blocks(kHalfGroups, tokens);
+  if (turn.table) split_values<W, true><<<blocks, kValueThreads, 0, stream>>>(a, s, turn);
+  else split_values<W, false><<<blocks, kValueThreads, 0, stream>>>(a, s, turn);
 }
 
-cudaError_t split_launch(const Args& a, uint8_t* work, int tokens, bool wide, const Turn& turn, cudaStream_t stream) {
-  if (a.topk) launch_split<kWindow + 512>(a, work, tokens, wide, turn, stream);
-  else launch_split<kWindow>(a, work, tokens, wide, turn, stream);
+cudaError_t split_launch(const Args& a, uint8_t* work, int tokens, const Turn& turn, cudaStream_t stream) {
+  if (a.topk) launch_split<kWindow + 512>(a, work, tokens, turn, stream);
+  else launch_split<kWindow>(a, work, tokens, turn, stream);
   return cudaGetLastError();
 }
 

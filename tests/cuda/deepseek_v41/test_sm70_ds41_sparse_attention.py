@@ -107,11 +107,11 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        fused(operands, kw, split=0)
+        fused(operands, kw, split=False)
     stream.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
-        actual = fused(operands, kw, split=0)
+        actual = fused(operands, kw, split=False)
 
     for scale in (1, -2):
         ring_bytes, ring_half = encode_rotor_rows(ring * scale)
@@ -152,7 +152,7 @@ def test_fused_rotor_paged_latent_matches_single_selected_key(source):
     topk[:, 0] = newest.int()
     topk[:, 1] = newest.int() + 1  # a causally future key must be masked
     kw = dict(cache=cache, block_table=table, layout=layout, source=source, topk=topk)
-    actual = fused((query, positions, step, req_slot, packed_ring, packed_window, sink), kw, split=0)
+    actual = fused((query, positions, step, req_slot, packed_ring, packed_window, sink), kw, split=False)
 
     expected = torch.zeros_like(actual)
     requests = step.token_req.tolist()
@@ -484,7 +484,7 @@ def test_split_attention_is_as_accurate_as_one_block_a_token(name, requests, sou
             args, kw, keys, unused = rotor_build(requests, source=source if compressed else 2, compressed=compressed,
                                                  qscale=qscale, seed=100 + seed)
             exact = exact_attention(args[0], args[6], keys, unused)[args[2].valid]
-            for path, got in (("split", fused(args, kw, split=64)), ("one CTA", fused(args, kw, split=0))):
+            for path, got in (("split", fused(args, kw, split=True)), ("one CTA", fused(args, kw, split=False))):
                 errors[path].append(((got[args[2].valid].double() - exact).norm(dim=2) / exact.norm(dim=2)).flatten())
         stats = {k: tuple(float(x) for x in (e.square().mean().sqrt(), e.quantile(0.5), e.quantile(0.99), e.max()))
                  for k, e in ((k, torch.cat(v)) for k, v in errors.items())}
@@ -498,9 +498,8 @@ def test_split_attention_is_as_accurate_as_one_block_a_token(name, requests, sou
 def test_split_attention_rows_do_not_depend_on_the_batch(name, requests, source, compressed, qscale):
     args, kw, _, _ = rotor_build(requests, source=source if compressed else 2, compressed=compressed, qscale=qscale,
                                  seed=7)
-    narrow, wide = (fused(args, kw, split=n) for n in (32, 64))
-    assert torch.equal(narrow.view(torch.int16), wide.view(torch.int16))
-    assert float(wide[~args[2].valid].abs().max() if (~args[2].valid).any() else 0) == 0.0
+    together = fused(args, kw, split=True)
+    assert float(together[~args[2].valid].abs().max() if (~args[2].valid).any() else 0) == 0.0
     # a row's value does not depend on the rows beside it: every request alone gives its rows' bits
     query, positions, step, req_slot, ring, window, sink = args
     for r in range(len(requests)):
@@ -509,8 +508,8 @@ def test_split_attention_rows_do_not_depend_on_the_batch(name, requests, source,
                                 qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
         mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
         got = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring, window[a:b].contiguous(),
-                     sink), mine)
-        assert torch.equal(got.view(torch.int16), wide[a:b].view(torch.int16)), r
+                     sink), mine, split=True)
+        assert torch.equal(got.view(torch.int16), together[a:b].view(torch.int16)), r
 
 
 def turned_exactly(rows, cs):
@@ -549,8 +548,8 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
         rotor_rope._rope_cs[(1,)](positions, table, cs, table.shape[0] - 1, len(positions), BLOCK=128,
                                   num_warps=4, enable_fp_fusion=False)
         exact, quantized = turned_exactly(exact_attention(query, sink, keys, unused), cs)
-        got = {"one launch": fused(args, kw, split=64, turn=(table, status, 5)),
-               "two": rotor_rope.rotate_rope_qdq(fused(args, kw, split=64), positions, table, live, status=status,
+        got = {"one launch": fused(args, kw, split=True, turn=(table, status, 5)),
+               "two": rotor_rope.rotate_rope_qdq(fused(args, kw, split=True), positions, table, live, status=status,
                                                  layer=5)}
         for path, rows in got.items():
             error[path] += float((rows[live].double() - exact[live]).square().sum() / exact[live].square().sum())
@@ -563,7 +562,7 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
                                     qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
             mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
             part = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring,
-                          window[a:b].contiguous(), sink), mine, split=64, turn=(table, status, 5))
+                          window[a:b].contiguous(), sink), mine, split=True, turn=(table, status, 5))
             assert torch.equal(part.view(torch.int16), got["one launch"][a:b].view(torch.int16)), r
     print(name, error, {k: v / values for k, v in unlike.items()})
     assert status.tolist() == [0, -2]
@@ -574,17 +573,17 @@ def test_split_attention_replays_with_new_rows_in_a_graph():
     args, kw, _, _ = rotor_build([(5000, 6), (300, 4)], seed=3)
     stream = torch.cuda.Stream()
     with torch.cuda.stream(stream):
-        fused(args, kw)
+        fused(args, kw, split=True)
     stream.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
-        actual = fused(args, kw)
+        actual = fused(args, kw, split=True)
     for seed in (3, 4):
         other, more, _, _ = rotor_build([(5000, 6), (300, 4)], seed=seed)
         for old, new in zip((*args[:2], *args[3:], args[2].valid, kw["cache"], kw["block_table"], kw["topk"]),
                             (*other[:2], *other[3:], other[2].valid, more["cache"], more["block_table"], more["topk"])):
             old.copy_(new)
-        want = fused(other, more)
+        want = fused(other, more, split=True)
         torch.cuda.synchronize()
         graph.replay()
         torch.cuda.synchronize()
@@ -677,8 +676,8 @@ def _graph_time(fn, reps=200):
 
 def bench_decode_graphs(out_path):
     """Decode-size steps (one-token requests, RotorQuant) of a compressed and a window-only layer inside CUDA graphs:
-    us per call of one CTA per token, the split kernels at 32 and 64 coordinates and with the
-    output chain inside (turned), and that chain's own launch (chain)."""
+    us per call of one CTA per token, the split kernels, those with the output chain inside (turned), and that chain's
+    own launch (chain)."""
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
     from tensorfold.families.deepseek_v4.cuda.kernels.rotor_rope import rotate_rope_qdq
 
@@ -688,9 +687,9 @@ def bench_decode_graphs(out_path):
         for m in (1, 2, 4, 6, 8, 12, 16, 24, 32, 40, 48, 52, 64):
             args, kw, _, _ = rotor_build([(4000 + 131 * r, 1) for r in range(m)], compressed=compressed)
             out = torch.empty_like(args[0])
-            calls = {name: lambda n=n: fused(args, kw, out=out, split=n) for name, n in
-                (("one_cta", 0), ("split32", 32), ("split64", 64))}
-            calls["turned"] = lambda: fused(args, kw, out=out, split=64, turn=(table, status, 5))
+            calls = {name: lambda split=split: fused(args, kw, out=out, split=split)
+                     for name, split in (("one_cta", False), ("split", True))}
+            calls["turned"] = lambda: fused(args, kw, out=out, split=True, turn=(table, status, 5))
             calls["chain"] = lambda: rotate_rope_qdq(out, args[1], table, args[2].valid, status=status, layer=5)
             row = {"m": m, "compressed": compressed}
             for _ in range(2):                          # both orders, the lower median of each

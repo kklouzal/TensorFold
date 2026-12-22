@@ -7,9 +7,10 @@
 // worker CTAs loops over the units' tiles: one launch grid for every routing (CUDA graphs) without a CTA per
 // possible route.
 //
-// Arithmetic: FP16 activations x exact weights (decode_step), FP32 accumulation in a fixed order per output; FP16 gate / up,
-// SwiGLU (limit 10) and per-route down rows as the reference (vLLM silu_and_mul_with_clamp), then the
-// route-weighted FP32 sum in route order, rounded once to FP16. A route's values do not depend on the other routes or their number.
+// Arithmetic: FP16 activations x exact weights (decode_step), FP32 accumulation in a fixed order per output; FP16
+// gate / up, SwiGLU (limit 10) and per-route down rows as the reference (vLLM silu_and_mul_with_clamp), then the
+// route-weighted FP32 sum in route order, rounded once to FP16. A route's values do not depend on the other routes or
+// their number.
 // Route ids are local expert indices. A route of weight 0 (another rank owns it) contributes nothing; ids outside the
 // bank trap.
 #include "ds41_draft_experts_launch.h"
@@ -32,7 +33,8 @@ struct Plan {
   short unit[kExperts + 1];                 // an expert's first unit
 };
 
-__device__ __forceinline__ void make_plan(Plan& p, const int* __restrict__ ids, const float* __restrict__ probs, int routes) {
+__device__ __forceinline__ void make_plan(Plan& p, const int* __restrict__ ids, const float* __restrict__ probs,
+                                          int routes) {
   const int t = threadIdx.x;
   if (t < routes) {
     const int e = __ldg(ids + t);

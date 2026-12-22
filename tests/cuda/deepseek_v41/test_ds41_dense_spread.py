@@ -72,7 +72,7 @@ def test_spread_is_as_accurate_as_dense_rows_and_row_wise(name, fmt):
     gc = g.spread_groups()
     reserve(g, gc)
     w = weights(g)
-    most = min(64, dense.SPREAD_SHARED // (2048 * gc) // 2 * 2 * 8)
+    most = min(64, (95 << 10) // (2048 * gc) // 2 * 2 * 8)       # shared memory: 2 KiB per row tile and K-group
     x = activations(most, g.k, 1)
     whole = g.spread(x, outputs(g, most), gc)
     old = g(x)

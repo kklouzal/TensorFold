@@ -37,7 +37,8 @@ void draft(const Tensor& base, const Tensor& weight, const Tensor& embed, const 
                   base.size(1) == kVocab && base.stride(1) == 1, "draft tokens: base must be FP32 [5 B, ", kVocab, "]");
   TORCH_CHECK(tokens.device() == device && tokens.scalar_type() == at::kLong && (steps == 1 || tokens.stride(1) == 1),
               "draft tokens: tokens must be INT64 [B, steps] with contiguous rows");
-  TORCH_CHECK(embed.dim() == 2 && first >= 0 && first + kVocab <= embed.size(0) && embed.size(0) <= 1 << 24, "draft tokens: this rank's rows");
+  TORCH_CHECK(embed.dim() == 2 && first >= 0 && first + kVocab <= embed.size(0) && embed.size(0) <= 1 << 24,
+              "draft tokens: this rank's rows");
   Args a{};
   a.base = base.data_ptr<float>();
   a.base_stride = base.stride(0);

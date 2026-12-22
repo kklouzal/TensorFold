@@ -104,7 +104,8 @@ __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g
       const int at = v + b * threads, g = at / 128 % GC, row = at / (GC * 128) * 8 + at % 8;
       const int col = (g0 + g) * 128 + at % 128 / 8 * 8;
       q[b] = make_uint4(0, 0, 0, 0);
-      if (at < vecs && row < M && col < K) q[b] = __ldg(reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * ldx + col));
+      if (at < vecs && row < M && col < K)
+        q[b] = __ldg(reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * ldx + col));
     }
     if constexpr (WEIGHTED) {
       const auto scaled = [](uint32_t pair, float a, float b) {

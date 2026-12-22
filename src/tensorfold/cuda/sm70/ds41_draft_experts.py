@@ -6,9 +6,10 @@ kernels divide the products by 2^8), so every weight is exact. Scales outside FP
 published drafters use 2^-16 .. 1.
 
 ``Bank.__call__`` enqueues three kernels on the current stream with grids fixed by the token count (graph-capturable once
-``prepare`` built the extension): FP16 x [M, 5120], INT32 local ids and FP32 weights [M, 3] (id -1: another rank's
-route) -> FP16 [M, 5120], the weighted FP32 sum of this rank's FP16 expert rows. A token's row does not depend on the
-other tokens. The caller retains operands until current-stream completion.
+``prepare`` built the extension): FP16 x [M, 5120], INT32 local ids in [0, 64) and FP32 weights [M, 3] (0: another
+rank's route, whatever its id; an id outside the range traps even so) -> FP16 [M, 5120], the weighted FP32 sum of this
+rank's FP16 expert rows. A token's row does not depend on the other tokens. The caller retains operands until
+current-stream completion.
 """
 
 from functools import lru_cache

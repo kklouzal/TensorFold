@@ -47,7 +47,6 @@ ROWS_BAND = 64                       # dense_rows up to here, restore + cuBLAS a
 TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default (= the V100's SM count)
 SPREAD_TILES = 8                     # dense_spread: weight tiles per CTA
 SPREAD_PASSES = (1, 2, 3, 4, 6, 8)   # its 8-row tiles per pass
-SPREAD_SHARED = 95 << 10             # shared memory of a CTA: 2 KiB per row tile and K-group
 RESTORE_BYTES = 40 << 20             # FP16 restore chunk of the GEMM band: every projection but the head in one
                                      # GEMM (engram_wkv 3200 x 6144 = 37.5 MiB)
 

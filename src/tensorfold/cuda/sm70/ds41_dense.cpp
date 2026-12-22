@@ -191,12 +191,17 @@ void ds41_dense_spread(torch::Tensor x, std::vector<torch::Tensor> codes, std::v
   TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt, "ds41_dense: M must fit the tiles");
   check_rows(x, K);
   const Projection p = projection(M, codes, high, scale, out, fmt, n, K, 1);
+  for (const torch::Tensor& o : out)   // the kernel stores two neighbouring columns at once
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(o.data_ptr()) % (2 * o.element_size()) == 0 &&
+                    (M == 1 || o.stride(0) % 2 == 0),
+                "ds41_dense: spread outputs start, and step from row to row, on a pair of columns");
   const int64_t chunks = GC >= 1 ? (p.G + GC - 1) / GC : 0, blocks = (p.tiles + kSpreadTiles - 1) / kSpreadTiles * chunks;
   TORCH_CHECK(chunks >= 1 && chunks <= kSpreadMaxChunks, "ds41_dense: 1..", kSpreadMaxChunks, " K chunks");
   TORCH_CHECK(ws.is_cuda() && ws.scalar_type() == torch::kFloat32 && ws.numel() >= spread_floats(p.tiles, chunks, mt),
               "ds41_dense: workspace too small");
   if (chunks > 1)
-    ds41_meeting::require_together(x.device().index(), blocks, kSpreadThreads, kSpreadRegisters, spread_shared_bytes(mt, GC));
+    ds41_meeting::require_together(x.device().index(), blocks, kSpreadThreads, kSpreadRegisters,
+                                   spread_shared_bytes(mt, GC));
   Rows outcome = Rows::kUnsupported;
   const cudaError_t error =
       launch_spread(p.segs, p.nseg, p.tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)),

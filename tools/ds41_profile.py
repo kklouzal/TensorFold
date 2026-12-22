@@ -89,7 +89,8 @@ def install_wrappers():
     from tensorfold.families.deepseek_v4.cuda import target as T, engram as E
     from tensorfold.families.deepseek_v4.cuda.kernels import (mu_packed, quant_rope, mhc, mhc_fused, router,
                                                               mu_state, norm, engram as kengram, attention_ops)
-    from tensorfold.cuda.sm70 import onecat_ds41, ds41_dense, ds41_decode_moe, ds41_lattice_moe
+    from tensorfold.cuda.sm70 import (onecat_ds41, ds41_dense, ds41_decode_moe, ds41_experts, ds41_hc,
+                                      ds41_lattice_moe, ds41_query, ds41_route)
     for name, label in [("begin", "begin"), ("end", "head"), ("attention", "attn"), ("_compress", "compress"),
                         ("_select", "indexer"), ("_attend", "attn.core"), ("moe", "moe"),
                         ("engram_layer", "engram"), ("embed", "embed"), ("_norm", "norm"), ("_linear", "linear")]:
@@ -105,11 +106,16 @@ def install_wrappers():
         _wrap(mhc, name, "hc")
     _wrap(mhc, "fp32_projection", "router.proj")
     _wrap(mhc_fused, "hc_transition", "hc")
+    for name in ("transition", "mixes"):
+        _wrap(ds41_hc, name, "hc")
+    _wrap(ds41_query.QueryRows, "__call__", "attn.query")
+    _wrap(ds41_route, "route", "router.proj")
     _wrap(router, "route_topk", "router.topk")
     _wrap(norm, "short_rms_norm", "norm")
     _wrap(onecat_ds41, "v41_experts", "routed")
     _wrap(onecat_ds41, "shared_swiglu", "shared.act")
     _wrap(ds41_decode_moe.Workspace, "experts", "routed")
+    _wrap(ds41_experts.Workspace, "partials", "routed")
     _wrap(ds41_lattice_moe, "experts", "routed")
     _wrap(ds41_dense.Group, "__call__", "linear")
     _wrap(E.HostEngram, "lookup", "engram.gather")
@@ -119,7 +125,8 @@ def install_wrappers():
     _wrap(mu_state.MuC2State, "__call__", "c2")
     _wrap(mu_state.MuC2State, "commit_all", "c2")
     _wrap(T.Collectives, "_all_reduce", "AR")
-    _wrap(T.Collectives, "_reduce_half", "comm")
+    for name in ("_reduce", "_reduce_half"):
+        _wrap(T.Collectives, name, "comm")
     _wrap(T.Collectives, "gather", "AGcat")
     original = T.Collectives._all_reduce
 

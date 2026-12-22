@@ -442,10 +442,8 @@ class DS41Engine:
         prebuild = Prebuild(clock)         # every native extension, built/loaded in parallel beside the startup
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
-            from .collectives import HIER_BULK_BYTES
             from tensorfold.cuda.sm70.ds41_draft_tokens import MAILBOX_LINES
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port,
-                                  hier_bulk_bytes=HIER_BULK_BYTES if etp == W.ETP else 0,
                                   hier128=(80, 5120) if etp == W.ETP else None,
                                   lines=MAILBOX_LINES if draft_root is not None else 0)
             self.coll = Collectives(self.comm, etp=etp)

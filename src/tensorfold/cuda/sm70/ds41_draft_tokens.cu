@@ -80,7 +80,9 @@ __device__ __forceinline__ uint4* confidence_lines(const Args& a, int peer, uint
 // The ranks' best pick of request b (one thread).
 __device__ __forceinline__ Pick exchange(const Args& a, uint32_t generation, int step, int b, Pick mine, bool& aborted) {
   const int half = a.world / 2, member = a.rank % half, first = a.rank - member, partner = (a.rank + half) % a.world;
-  const auto line = [&](Pick p) { return make_uint4(__float_as_uint(p.value), generation, static_cast<uint32_t>(p.id), generation); };
+  const auto line = [&](Pick p) {
+    return make_uint4(__float_as_uint(p.value), generation, static_cast<uint32_t>(p.id), generation);
+  };
   const auto pick = [](uint4 v) { return Pick{__uint_as_float(v.x), static_cast<int>(v.z)}; };
   for (int j = 0; j < half; ++j)
     if (j != member) store_line(step_lines(a, first + j, generation, step, member) + b, line(mine));
