@@ -127,7 +127,7 @@ def chosen_size(confidence: torch.Tensor, live: torch.Tensor, sizes: tuple[int, 
     return values.index(max(values))
 
 
-@jit
+@jit(do_not_specialize=["forced"])        # the warm-up's forced launches compile the kernel the captured frame runs
 def _share_rows(confidence, stride, drafts, staged, staged_stride, ids, positions, valid, token_req, qsl, row_of, kept,
                 sizes, flags, price, forced, SIZES: tl.constexpr, KP: tl.constexpr, LANES: tl.constexpr,
                 LP: tl.constexpr, DEPTH: tl.constexpr, SCRATCH: tl.constexpr):
