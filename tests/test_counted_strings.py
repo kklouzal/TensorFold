@@ -21,7 +21,7 @@ TOKENS = [b"</s>", *(bytes([i]) for i in range(256)), *(t if isinstance(t, bytes
     '","ab', '...":', '"}', '"]', b'"\x01', b"\x01:", b"a\x01", "\\\\", "\\n\\n", '\\"', '\\"\\"\\"', "\\u", "\\u00", "0041",
     "\\ud83d", "\\ude00", "\\ud83d\\ude00", "\\ud8", "3d\\u", "de0", "\\ud83dx", "</", "ab</", "parameter>", "parameter>\n<",
     b"parameter>\x01", b">\x01", b">\x80", b">\xe4", b"\xe4\xbd", b"\xa0a", '">ab', '>"', ">\n\n", "\n\n\n\nab", "\n</",
-    "</parameter>", DSML, DSML + " parameter", f"</{DSML} parameter>", "｜", "<" + DSML, '","v":"', '{"v":"abcd', "1x",
+    "</parameter>", DSML, DSML + " parameter", f"</{DSML} parameter>", "｜", "<" + DSML, '","v":"', '{"v":"abcd',
     '"}\n</parameter>\n<parameter=d>\nabcdef',
     f'"}}</{DSML} parameter>\n<{DSML} parameter name="d" string="true">abcdef'))]
 
@@ -40,11 +40,10 @@ def _tool(parameters):
 
 
 def _exact(monkeypatch, make):
-    """What ``make`` builds with every count in the grammar itself: today's form for overlapping branches."""
+    """What ``make`` builds with every count in the grammar itself."""
 
     with monkeypatch.context() as patch:
-        patch.setattr(st._Schema, "apart", lambda self: False)
-        patch.setattr(counted, "raw_text", lambda *args: None)
+        patch.setattr(st, "_loose", lambda schemas: True)
         return make()
 
 
@@ -70,7 +69,27 @@ def _schema(rng):
         a, _object(a=a, k={"type": "string", "enum": ["aa", 'aaa"b', "é"]}, b={"type": "array", "maxItems": 3, "items": b}),
         _object(r={"type": "array", "maxItems": 3, "items": {"anyOf": [
             _object(t={"const": "x"}, v=a), _object(t={"const": "xy"}, v=b, w=_string(rng))]}}),
-        _object(a={"anyOf": [{"type": "integer"}, a, _object(z=b)]}, b=_string(rng))])
+        _object(a={"anyOf": [{"type": "integer"}, a, _object(z=b)]}, b=_string(rng)), _unions(rng, a, b)])
+
+
+def _unions(rng, a, b):
+    """Branches that can begin alike: with the same bounds, other bounds, or none."""
+
+    c, other = _string(rng), rng.choice([_string(rng), {"enum": ["ab", "abc"]}, {},
+                                         {"type": "string", "pattern": "^a.*$"}])
+    part = _object(v=a, w={"type": "array", "maxItems": 2, "items": rng.choice([a, b])})
+    alike = {**json.loads(json.dumps(part)), "required": rng.choice([["v"], ["w"], []])}
+    if rng.random() < .3:
+        alike["properties"]["v"] = other
+    if rng.random() < .3:
+        alike["additionalProperties"] = rng.choice([True, a, b])
+    shared, node = {"$ref": "#/$defs/s"}, {"$ref": "#/$defs/n"}
+    schema = rng.choice([
+        _object(u={"anyOf": [part, alike]}, n=node, c=c),
+        _object(x={"anyOf": [shared, rng.choice([b, other])]}, n=node,
+                t={"anyOf": [_object(ok={"const": True}, v=a), _object(ok={"const": False}, v=c)]})])
+    schema["$defs"] = {"s": b, "n": {"anyOf": [{"type": "null"}, _object(v=rng.choice([a, shared]), next=node)]}}
+    return schema
 
 
 def _parameters(rng):
@@ -78,8 +97,8 @@ def _parameters(rng):
 
     schema = _object(a={**_string(rng), "type": "string"}, b={**_string(rng), "type": "string"},
                      c=_object(q=_string(rng), k={"const": rng.choice(["x", "\\x01:1,2;", '| "\\x01:1,2;"'])}),
-                     e={"enum": ["<x\x01:1,2,62;", "ok"]})
-    schema["required"] = rng.choice([["a", "c"], ["a", "b", "c", "e"]])
+                     d={**_string(rng), "type": "string"}, e={"enum": ["<x\x01:1,2,62;", "ok"]})
+    schema["required"] = rng.choice([["a", "c"], ["a", "b", "c", "d", "e"]])
     return schema
 
 
@@ -151,7 +170,7 @@ def test_a_raw_value_may_hold_part_of_its_delimiter(grammars):
         assert grammars.accepts(compiled, head + value + tail) == (3 <= len(value) <= 14), value
 
 
-def test_overlapping_branches_keep_the_count_in_the_grammar(grammars):
+def test_branches_with_other_bounds_keep_the_count_in_the_grammar(grammars):
     short, long = {"type": "string", "maxLength": 2}, {"type": "string", "minLength": 5}
     for schema, text, wrong in (
             ({"anyOf": [short, long]}, '"abcde"', '"abc"'),
@@ -161,6 +180,57 @@ def test_overlapping_branches_keep_the_count_in_the_grammar(grammars):
         compiled = grammars.compile(st.response_schema_spec(schema, "response_format"))
         assert not isinstance(compiled, counted.Counted)
         assert grammars.accepts(compiled, text) and not grammars.accepts(compiled, wrong)
+
+
+def _in_grammar(spec):
+    """How many strings the grammar itself counts (``strict_grammar.string_length``)."""
+
+    return spec.text.count("_body ::= ")
+
+
+def test_look_alike_branches_with_the_same_bounds_count_beside_the_grammar(grammars):
+    """Only the string that another reading bounds otherwise (or not) stays in the grammar, wherever it is shared."""
+
+    text, name = {"type": "string", "minLength": 1, "maxLength": 9}, {"type": "string", "maxLength": 4}
+    look = _object(ids={"type": "array", "items": name}, query=text)
+    alike = {"anyOf": [{**look, "required": ["ids"]}, {**look, "required": ["query"]},
+                       {**look, "additionalProperties": name}]}
+    apart = {"anyOf": [_object(ok={"const": True}, v=text), _object(ok={"const": False}, v=name)]}
+    schema = _object(a=alike, b=apart, c={"$ref": "#/$defs/n"})
+    schema["$defs"] = {"n": {"anyOf": [{"type": "null"}, _object(v=text, n={"$ref": "#/$defs/n"})]}, "s": dict(name)}
+    spec = st.response_schema_spec(schema, "response_format")
+    compiled = grammars.compile(spec)
+    assert isinstance(compiled, counted.Counted) and not _in_grammar(spec)
+    reply = '{"a": {"ids": ["abcd"], "query": "%s"}, "b": {"ok": false, "v": "%s"}, "c": {"v": "x", "n": null}}'
+    assert grammars.accepts(compiled, reply % ("a" * 9, "abcd"))
+    assert not grammars.accepts(compiled, reply % ("a" * 10, "abcd"))
+    assert not grammars.accepts(compiled, reply % ("a", "abcde"))
+    for other in ({"type": "string"}, {"enum": ["abcdef"]}, {"type": "string", "maxLength": 5}, {}):
+        schema["properties"]["d"] = {"anyOf": [{"$ref": "#/$defs/s"}, other]}
+        mixed = st.response_schema_spec(schema, "response_format")
+        assert _in_grammar(mixed) == 1 + ("maxLength" in other)
+        assert isinstance(grammars.compile(mixed), counted.Counted)
+
+
+def test_a_union_past_the_walks_budget_keeps_the_count_in_the_grammar(monkeypatch):
+    schema = {"anyOf": [_object(v={"type": "string", "maxLength": 3}), {"type": "null"}]}
+    assert not _in_grammar(st.response_schema_spec(schema, "response_format"))
+    monkeypatch.setattr(st, "MAX_VISITS", 3)
+    assert _in_grammar(st.response_schema_spec(schema, "response_format")) == 1
+
+
+@pytest.mark.parametrize("pattern,value", [("^é.*$", "é1"), (r"^C:\\\\.*$", r"C:\\x")])
+def test_a_pattern_that_can_run_past_its_string_keeps_the_count_in_the_grammar(grammars, pattern, value):
+    """xgrammar writes these patterns without JSON's quoting: their string may also be read as going on to the end."""
+
+    short, loose = {"type": "string", "maxLength": 2}, {"type": "string", "pattern": pattern}
+    compiled = grammars.compile(st.response_schema_spec(_object(p=loose, b=short), "response_format"))
+    assert grammars.accepts(compiled, f'{{"p": "{value}", "b": "yy"}}')
+    assert not grammars.accepts(compiled, f'{{"p": "{value}", "b": "yyyy"}}')
+    tag = strict_tools_v41.Plan(_tool(_object(o=_object(p=loose), b=short)), required=True, parallel=False).spec
+    assert not isinstance(grammars.compile(tag), counted.Counted)       # a later parameter, or a later tool's
+    plain = _object(p={"type": "string", "pattern": "^a.*$"}, b=short)
+    assert isinstance(grammars.compile(st.response_schema_spec(plain, "response_format")), counted.Counted)
 
 
 def test_one_token_may_end_a_json_string_and_open_a_raw_one(grammars):

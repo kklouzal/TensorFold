@@ -131,10 +131,10 @@ class Plan(xml.Plan):
         self.spec = Spec("tools", text, "tools")
 
     @staticmethod
-    def _strict(name, parameters, where):
-        tool, content, copied = xml.Plan._strict(name, parameters, where)
+    def _strict(name, parameters, where, loose):
+        tool, content, copied = xml.Plan._strict(name, parameters, where, loose)
         top = {"type": "object", **{key: value for key, value in parameters.items() if key != "$schema"}}
-        schema = xml._Schema(top, where)
+        schema = xml._Schema(top, where, loose=loose)
         schema.check()
         params = list(tool.params)
         for index, param in enumerate(params):

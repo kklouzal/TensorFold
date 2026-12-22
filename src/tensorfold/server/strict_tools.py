@@ -87,7 +87,9 @@ MAX_GRAMMAR_BYTES = 96 << 20
 # objects, compiled at 6,000), plain references at 20,000, anyOf references not yet at 21,000. A quarter of the
 # smallest: other builds (the GB10's ARM64) and stack sizes were not measured.
 MAX_SUBSCHEMAS = 2000
+MAX_VISITS = 20 * MAX_SUBSCHEMAS             # the most steps of ``_Schema.countable``: past them it counts nothing
 _LENGTHS = {"minLength", "maxLength"}
+_ANY: dict[str, Any] = {}                            # the schema of any JSON value
 _RANGES = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
 # keywords that constrain one JSON type: xgrammar 0.2.8 applies them only beside an explicit type
 _TYPED = {"pattern", "format", "multipleOf", "items", "minItems", "maxItems", "properties", "required",
@@ -258,8 +260,8 @@ class _Schema:
     ``$ref`` (``types``, ``raw``, ``json``) runs without recursion, each node or definition once, so shared and long ref
     chains cost linear time and cycles end."""
 
-    def __init__(self, root: dict[str, Any], where: str) -> None:
-        self.root, self.where = root, where
+    def __init__(self, root: dict[str, Any], where: str, *, loose: bool = False) -> None:
+        self.root, self.where, self.loose = root, where, loose       # loose: ``_loose`` of the whole request
         self.properties = self.chars = self.enums = 0
         self._unique = False
         self._special = False
@@ -599,7 +601,8 @@ class _Schema:
         string branches (``check`` refused constraints beside ``$ref``, ``anyOf``, ``enum`` or ``const``, and pattern
         beside format), each once; a schema that refers back to itself is refused. ``around``: the character
         before the value and the text after it, given when no other alternative may stand in the value's place; the
-        matcher then counts the length of a value that has only length bounds (``engine.counted``)."""
+        matcher then counts the length of a value that has only length bounds (``engine.counted``), unless the request's
+        patterns are ``loose``."""
 
         options: dict[str, dict[str, Any]] = {}     # by grammar text: the same alternative once, in schema order
         done: set[int] = set()
@@ -635,50 +638,94 @@ class _Schema:
                             raise _too_large()
                         options[key], only = option, n
         found = list(options.values())
-        if around is not None and len(found) == 1 and _LENGTHS & set(only):
+        if around is not None and not self.loose and len(found) == 1 and _LENGTHS & set(only):
             from tensorfold.engine.counted import raw_text
 
-            counted = raw_text(only.get("minLength", 0), only.get("maxLength"), delimiter, *around)
-            if counted is not None:
-                return counted
+            return raw_text(only.get("minLength", 0), only.get("maxLength"), delimiter, *around)
         return found[0] if len(found) == 1 else {"type": "or", "elements": found}
 
-    def apart(self) -> bool:
-        """Whether a value's first characters choose the branch of every ``anyOf`` here: their JSON types differ, or
-        they are objects whose first properties differ in name or in constant value; and whether no object admits
-        undeclared properties beside declared ones. No text then has two readings, so the matcher may count a string's
-        characters outside the grammar (``engine.counted``)."""
+    def countable(self) -> set[int]:
+        """The strings with length bounds, by id, whose characters the matcher may count outside the grammar
+        (``engine.counted``): wherever one is read, every schema that can read the same text has the same bounds.
 
-        def first(node: dict[str, Any]) -> tuple[str, frozenset[str]] | None:
-            seen: set[int] = set()
-            while "$ref" in node and id(node) not in seen:
-                seen.add(id(node))
-                node = self.resolve(node["$ref"], self.where)
-            name = next(iter(node.get("properties") or ()), None)
-            if name is None or name not in (node.get("required") or ()):
-                return None
-            literals = _literals(node["properties"][name])
-            if not literals or not all(isinstance(v, str) for values in literals for v in values):
-                return name, frozenset()
-            return name, frozenset.intersection(*map(frozenset, literals))
+        JSON text fixes its own nesting, so all the readings of a reply stand at one place of it, each in a schema of
+        its own. From the root on, this walks the sets of schemas that can stand at one place together: a union's
+        branches, then what those have for the items and for each property name. Objects part at a required first
+        property whose name or ``const``/``enum`` value differs. A property that an object does not declare is read by
+        its ``additionalProperties`` (xgrammar keeps the declared names out of those)."""
 
-        stack = [self.root]
-        while stack:
-            node = stack.pop()
-            stack.extend(sub for _, _, sub in _subschemas(node))
-            if node.get("properties") and node.get("additionalProperties", False) is not False:
-                return False
-            seen: dict[str, list[tuple[str, frozenset[str]] | None]] = {}
-            for branch in _branches(node):
-                kinds = {"number" if t == "integer" else t for t in self.types(branch)}
-                for kind in kinds:
-                    own = first(branch) if kind == "object" else None
-                    for other in seen.get(kind, ()):
-                        if own is None or other is None or own[0] == other[0] and not (
-                                own[1] and other[1] and own[1].isdisjoint(other[1])):
-                            return False
-                    seen.setdefault(kind, []).append(own)
-        return True
+        if self.loose:
+            return set()
+        found: set[int] = set()
+        mixed: set[int] = set()                     # read together with other bounds, or with none
+        seen: set[frozenset[int]] = set()
+        visits = 0
+
+        def leaves(nodes: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+            """What ``nodes`` come to, their refs and unions followed."""
+
+            nonlocal visits
+            stack, done, out = list(nodes), set(), {}
+            while stack and visits <= MAX_VISITS:
+                n = stack.pop()
+                visits += 1
+                if id(n) not in done:
+                    done.add(id(n))
+                    following = self._next(n)
+                    stack.extend(following)
+                    if not following:
+                        out[id(n)] = n
+            return out
+
+        def heads(n: dict[str, Any]) -> set[tuple[str | None, str | None]]:
+            """How an object may begin: (its first property's name, that one's value); None: anything."""
+
+            name = next(iter(n.get("properties") or ()), None)
+            if name is None or name not in (n.get("required") or ()):
+                return {(None, None)}
+            values: set[str] = set()
+            for leaf in leaves([n["properties"][name]]).values():
+                literals = _literals(leaf)
+                # one spelling for each value: no floats (1 and 1.0), and no integers past what a double holds
+                if not literals or not all(v is None or type(v) in (str, bool) or type(v) is int and abs(v) < 2 ** 53
+                                           for allowed in literals for v in allowed):
+                    return {(name, None)}
+                values |= set.intersection(*({_canonical(v) for v in allowed} for allowed in literals))
+            return {(name, v) for v in values} or {(name, None)}
+
+        places = [leaves([self.root])]
+        while places and visits <= MAX_VISITS:
+            place = places.pop()
+            if frozenset(place) in seen:
+                continue
+            seen.add(frozenset(place))
+            strings = [n for n in place.values() if "string" in _own_types(n)]
+            bounded = {id(n) for n in strings if _LENGTHS & set(n)}
+            found |= bounded
+            if len({None if _literals(n) or {"pattern", "format"} & set(n)
+                    else (n.get("minLength", 0), n.get("maxLength")) for n in strings}) > 1:
+                mixed |= bounded
+            places.append(leaves([n.get("items", _ANY) for n in place.values() if "array" in _own_types(n)]))
+            begun: dict[tuple[str | None, str | None], list[dict[str, Any]]] = {}
+            for n in place.values():
+                for head in heads(n) if "object" in _own_types(n) else ():
+                    begun.setdefault(head, []).append(n)
+            together = {}
+            for (name, value), objects in begun.items():
+                wider = {(name, None), (None, None)} - {(name, value)}
+                objects = objects + [n for head in wider for n in begun.get(head, ())]
+                visits += len(objects)
+                together[frozenset(map(id, objects))] = objects
+            for objects in together.values():
+                declared = [n.get("properties") or {} for n in objects]
+                # without either keyword xgrammar admits any object, with ``properties`` alone no other name
+                free = [n.get("additionalProperties", "properties" not in n) for n in objects]
+                free = [_ANY if extra is True else extra for extra in free]
+                for name in (*dict.fromkeys(name for own in declared for name in own), None):
+                    read = [own.get(name, extra) for own, extra in zip(declared, free)]
+                    visits += len(read)
+                    places.append(leaves([sub for sub in read if sub is not False]))
+        return found - mixed if visits <= MAX_VISITS else set()
 
     def json_format(self, node: dict[str, Any], where: str) -> dict[str, Any]:
         """JSON values, replacing finite uniqueness constraints with exact bounded owned EBNF rules.
@@ -692,8 +739,8 @@ class _Schema:
         from tensorfold.engine.counted import json_string
         from tensorfold.server.strict_grammar import string_length, unique_array
 
-        local = _Schema(node, where)
-        apart = local.apart()
+        local = _Schema(node, where, loose=self.loose)
+        countable = local.countable()
         source = _schema_json_text(node)
         marker = _namespace(source, "__tensorfold_constraint_")
         replacements: list[tuple[str, str]] = []
@@ -723,7 +770,7 @@ class _Schema:
                     special = special.replace("root ::= ", 'root ::= "null" | ', 1)
             if _LENGTHS & set(current) and "string" in _own_types(current):
                 low, high, null = current.get("minLength", 0), current.get("maxLength"), "null" in _own_types(current)
-                if apart:
+                if id(current) in countable:
                     special = json_string(low, high, null=null)
                 else:
                     special = string_length(low, high)
@@ -876,12 +923,57 @@ class _Schema:
 def response_schema_spec(root: dict[str, Any], where: str) -> Spec:
     """The checked strict response schema, using the same owned adapters as tools."""
     root = {key: value for key, value in root.items() if key != "$schema"}
-    schema = _Schema(root, where)
+    schema = _Schema(root, where, loose=_loose(root))
     schema.check()
     adapted = schema.json_format(root, where)
     if adapted["type"] == "grammar":
         return Spec("schema_grammar", adapted["grammar"], where)
     return Spec("json_schema", _schema_json_text(adapted["json_schema"]), where)
+
+
+def _loose(schemas: Any) -> bool:
+    """Whether a ``pattern`` in a request's ``schemas`` (unchecked) lets a JSON string run on over the text after it, so
+    that no string beside it may be counted outside the grammar (``_Schema.countable``).
+
+    xgrammar 0.2.9 keeps a pattern within its JSON string, except one with a non-ASCII character (``^é.*$``) or one that
+    needs a quote, a backslash or a control character: that one it writes as a regular expression of any text, bare
+    quotes included. Asked only when some string has length bounds."""
+
+    patterns, bounded, stack, seen = set(), False, [schemas], set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:                        # annotations may share their containers (``_schema_json_size``)
+            continue
+        if isinstance(node, (dict, list)):
+            seen.add(id(node))
+        if isinstance(node, dict):
+            bounded = bounded or not _LENGTHS.isdisjoint(node)
+            if isinstance(node.get("pattern"), str):
+                patterns.add(node["pattern"])
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    if not bounded:
+        return False
+    risky = []
+    for pattern in patterns:
+        try:
+            tree = _regex(pattern, "pattern")
+        except RequestError:
+            continue                                # the schema's own check refuses it
+        if any(_may_match(tree, char) for char in '"\x01'):     # a quote, or ``engine.counted.MARK``
+            risky.append({"type": "string", "pattern": pattern})
+    if not risky:
+        return False
+    if len(risky) > MAX_SUBSCHEMAS:
+        return True
+    try:
+        import xgrammar as xgr
+
+        text = str(xgr.Grammar.from_json_schema(json.dumps({"anyOf": risky})))
+    except (ImportError, RuntimeError, TypeError, ValueError):       # refused where the grammar itself is made
+        return True
+    return len(re.findall(r"^\w+ ::= Regex\(", text, re.MULTILINE)) < len(risky)
 
 
 def _unescape(part: str) -> str:
@@ -1123,6 +1215,7 @@ class Plan:
         self.tools: dict[str, Tool] = {}
         tags = []
         index = {id(t): k for k, t in reversed(list(enumerate(offered or ())))}    # a tool's first place in the request
+        loose = _loose(tools)
         copied = 0                                       # grammar characters of definitions copied into parameters
         emitted = 0
         for i, spec in enumerate(tools):
@@ -1137,7 +1230,7 @@ class Plan:
             if not isinstance(parameters, dict):
                 raise RequestError(f"{where}.parameters must be a JSON schema object")
             if strict_flag(spec, where):
-                tool, content, copies = self._strict(name, parameters, f"{where}.parameters")
+                tool, content, copies = self._strict(name, parameters, f"{where}.parameters", loose)
                 copied += copies
                 if copied > MAX_GRAMMAR_BYTES:
                     raise _too_large()
@@ -1167,7 +1260,7 @@ class Plan:
         self.spec = Spec("tools", text, "tools")
 
     @staticmethod
-    def _strict(name: str, parameters: dict[str, Any], where: str) -> tuple[Tool, dict[str, Any], int]:
+    def _strict(name: str, parameters: dict[str, Any], where: str, loose: bool) -> tuple[Tool, dict[str, Any], int]:
         """A strict tool, its parameters' grammar, and how many characters of its definitions that grammar copies."""
 
         if {"anyOf", "oneOf", "$ref", "enum", "const"} & set(parameters):
@@ -1175,7 +1268,7 @@ class Plan:
         if parameters.get("type", "object") != "object":
             raise _refuse(where, 'a strict tool\'s parameters must have type "object"')
         top = {"type": "object", **{k: v for k, v in parameters.items() if k != "$schema"}}
-        schema = _Schema(top, where)
+        schema = _Schema(top, where, loose=loose)
         schema.check()
         required = set(top.get("required") or ())
         params, parts, copied = [], [], 0

@@ -474,13 +474,6 @@ with local `$ref` to a subschema and recursion, and annotations (`title`, `descr
 `$comment`, `deprecated`, `readOnly`, `writeOnly`). Beyond OpenAI's subset, optional properties and `uniqueItems` on
 arrays over at most ten distinct string enum values are accepted for strict tools and strict response schemas. Such arrays use an exact grammar for the remaining
 enum values, preserve every ordering, and obey their item-count bounds. Arbitrary uniqueness constraints are refused.
-`minLength` and `maxLength` count decoded characters: an escape is one, and so is a surrogate pair written as two
-escapes. The server counts them beside the grammar, so a bounded string costs a token mask about what a free one does.
-A schema whose `anyOf`/`oneOf` branches can begin alike (two of one JSON type; objects count as apart when their first
-properties are required and differ in name or in `const`/`enum` value) or whose objects mix declared with free
-properties counts inside the grammar instead, as string-or-null raw XML values and Gemma 4's strings do. There every
-token of a bounded string can cost hundreds of milliseconds of CPU time on a large vocabulary, during which the
-server's other replies wait: prefer a leading `const` discriminator, or leave the bounds out.
 A call
 never adds parameters its tool does not declare; a nested object adds properties only as its `additionalProperties`
 allows (none when it is absent). HTTP 400 names the keyword and its path for anything else, including
@@ -494,6 +487,21 @@ semantics. Raw XML and Gemma strings count their actual characters and retain th
 must be non-negative integers in the pinned compiler's signed 32-bit range. Combining length with `pattern`/`format`,
 or with literal constraints, is refused until that intersection can be enforced. The Python-scalar XML profile also
 conservatively refuses nullable counted raw strings when their language may collide with its `None` null word.
+
+The server counts the characters of a bounded string beside the grammar, so its token masks take well under a
+millisecond (a few near a bound). Some strings are still counted inside the grammar, where each token can take hundreds
+of milliseconds of CPU time on a large vocabulary while the server's other replies wait:
+
+- a string that the same reply text can place in another branch of an `anyOf`/`oneOf` with other bounds, or with none.
+  Branches with the same bounds at the same place are fine, and so are branches of different JSON types and objects
+  that begin with a required property of another name or another `const`/`enum` value;
+- every string of a request in which a `pattern` holds a non-ASCII character, or needs a quote, a backslash or a control
+  character, and could go on past its own closing quote (`^é.*$`; `^é[a-z]*$` cannot);
+- string-or-null values in the XML markup, and the strings of Gemma 4's calls.
+
+There, give the branches the same bounds or a leading `const` property, or leave the bounds out. A schema whose unions
+take more than 40,000 steps to compare is counted inside the grammar whole.
+
 `oneOf` branches must be pairwise disjoint by JSON type (integer overlaps number), finite string/boolean/null values, or a common
 required property with disjoint string/boolean/null constants or enums. An unproved intersection is HTTP 400;
 `oneOf` never silently becomes `anyOf`. These new source adapters still require their pinned-container acceptance
