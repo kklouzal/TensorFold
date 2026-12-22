@@ -112,9 +112,14 @@ __device__ __forceinline__ uint32_t splat_scale(uint32_t code) {
 // The binding and packed row stride guarantee alignment. These cache bytes
 // are read-only during attention. Load four bytes directly so the compiler
 // sees the indirect memory access without a C++ typed alias of byte storage.
+// Stream: lines marked for early eviction, so that a decode layer's KV rows leave the kernels' machine code in L2.
+template <bool Stream = false>
 __device__ __forceinline__ uint32_t load_scale_word(const uint8_t* bytes) {
   uint32_t result;
-  asm volatile("ld.global.nc.b32 %0, [%1];" : "=r"(result) : "l"(__cvta_generic_to_global(bytes)) : "memory");
+  if constexpr (Stream)
+    asm volatile("ld.global.cs.b32 %0, [%1];" : "=r"(result) : "l"(__cvta_generic_to_global(bytes)) : "memory");
+  else
+    asm volatile("ld.global.nc.b32 %0, [%1];" : "=r"(result) : "l"(__cvta_generic_to_global(bytes)) : "memory");
   return result;
 }
 
@@ -128,10 +133,15 @@ __device__ __forceinline__ uint32_t rotor_pair(uint32_t codes, float scale, cons
 }
 
 // Each packed chunk covers 16 coordinates at an 8-byte-aligned byte address.
+template <bool Stream = false>
 __device__ __forceinline__ uint2 rotor_codes(const uint8_t* bytes) {
   uint2 result;
-  asm volatile("ld.global.nc.v2.b32 {%0, %1}, [%2];"
-               : "=r"(result.x), "=r"(result.y) : "l"(__cvta_generic_to_global(bytes)) : "memory");
+  if constexpr (Stream)
+    asm volatile("ld.global.cs.v2.b32 {%0, %1}, [%2];"
+                 : "=r"(result.x), "=r"(result.y) : "l"(__cvta_generic_to_global(bytes)) : "memory");
+  else
+    asm volatile("ld.global.nc.v2.b32 {%0, %1}, [%2];"
+                 : "=r"(result.x), "=r"(result.y) : "l"(__cvta_generic_to_global(bytes)) : "memory");
   return result;
 }
 
@@ -615,8 +625,8 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
   const uint8_t* row = readable(a, d);
   uint2 codes[8];  // this warp's 128 coordinates
 #pragma unroll
-  for (int i = 0; i < 8; ++i) codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
-  const uint32_t word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * warp);
+  for (int i = 0; i < 8; ++i) codes[i] = rotor_codes<true>(row + kRotorGroup / 2 * warp + 8 * i);
+  const uint32_t word = load_scale_word<true>(row + kCodeBytes + sizeof(uint32_t) * warp);
   float* stats = s.stats + (int64_t(blockIdx.y) * (W / kTile) + tile) * kStats;
   if (warp == 0) {
     used[bkey] = d != 0;
@@ -786,7 +796,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
 #pragma unroll
   for (int key = tid; key < W; key += kValueThreads) {
     const uint64_t d = rows[key];
-    const uint32_t word = load_scale_word(readable(a, d) + kCodeBytes + sizeof(uint32_t) * (group / 2));
+    const uint32_t word = load_scale_word<true>(readable(a, d) + kCodeBytes + sizeof(uint32_t) * (group / 2));
     const float weight =
         d ? __fmul_rn(__fmul_rn(tf_rq4::half_group_scale(__uint_as_float(word), group & 1), down), 1.f / kSpread) : 0.f;
     const float4* v = reinterpret_cast<const float4*>(s.scores + (at * W + key) * kHeads);
@@ -805,7 +815,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
 #pragma unroll
   for (int i = 0; i < kSteps; ++i) {
     const uint8_t* row = readable(a, rows[kKeys * warp + 4 * i + kr]) + first / 2 + 2 * J * (2 * qp + hh);
-    codes[i] = load_scale_word(row);
+    codes[i] = load_scale_word<true>(row);
   }
   float o[J][8];
 #pragma unroll

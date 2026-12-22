@@ -122,14 +122,14 @@ __device__ __forceinline__ void mma(float (&d)[8], uint32_t a0, uint32_t a1, uin
       : "r"(a0), "r"(a1), "r"(b0), "r"(b1));
 }
 
-struct Row {  // a lane's columns of a token
+struct Row {  // a lane's columns of a token: 8 of every 32 from ``col`` on, so that each load of a warp takes whole sectors
   uint4 v[kLane / 8];
 };
 __device__ __forceinline__ Row load_row(const Args& a, int token, int col) {
   Row x;
 #pragma unroll
   for (int i = 0; i < kLane / 8; ++i)
-    x.v[i] = token < a.tokens ? *reinterpret_cast<const uint4*>(a.x + int64_t(token) * kHidden + col + 8 * i)
+    x.v[i] = token < a.tokens ? *reinterpret_cast<const uint4*>(a.x + int64_t(token) * kHidden + col + 32 * i)
                               : make_uint4(0, 0, 0, 0);
   return x;
 }
@@ -137,13 +137,12 @@ __device__ __forceinline__ Row load_row(const Args& a, int token, int col) {
 __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int columns = block / kExpertBlocks, experts = block % kExpertBlocks * kRowExperts + (warp >> 1) * 8;
-  const int part = (warp & 1) * 4 + (lane >> 2 & 3);  // the CTA's columns, by warp of a pair and group of lanes
-  const int col = columns * kColumns + part * kLane;
+  const int col = columns * kColumns + (warp & 1) * (kColumns / 2) + (lane >> 2 & 3) * 8;
 
   uint4 g[kLane / 8];
 #pragma unroll
   for (int i = 0; i < kLane / 8; ++i)
-    g[i] = __ldcs(reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col + 8 * i));
+    g[i] = __ldcs(reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col + 32 * i));
   Row x = load_row(a, own(lane), col);
   uint32_t w[kLane / 2];  // the BF16 weights times 2^shift, which FP16 has exactly
 #pragma unroll
