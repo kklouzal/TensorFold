@@ -720,10 +720,15 @@ class FixedVerifyOwner:
 
     ``copies`` (the shapes' own table, or None): what may follow each slot's text, which the host stages between
     frames (``stage_copy``). A frame uses a slot's tokens only where the head's drafts agree with them, so stale ones
-    cost nothing and never change a token.
+    never change a token.
+
+    ``plain``: for widths whose menu has counts only copies can fill, the same width with the counts below those, at
+    every index class. A vector none of whose slots has staged tokens (``copying``, the same on every rank: the
+    stages precede the frame) runs that shape: each count of a menu costs a frame a conditional graph node, chosen
+    or not. Its outputs have the same layout, so nothing after a frame depends on which of the two ran it.
     """
 
-    def __init__(self, *shapes: SpecShape, copies: torch.Tensor | None = None):
+    def __init__(self, *shapes: SpecShape, copies: torch.Tensor | None = None, plain: tuple[SpecShape, ...] = ()):
         if not shapes:
             raise ValueError("fixed DSpark verification needs a verify shape")
         if any(not s.depth for s in shapes):
@@ -745,9 +750,18 @@ class FixedVerifyOwner:
                              "state")
         if any(s.copies is not None and s.copies is not copies for s in shapes):
             raise ValueError("DSpark verify shapes must read their owner's staged copies")
+        self._plain = {(s.bucket, s.index_context): s for s in plain}
+        if (len(self._plain) != len(plain) or len(plain) != len({s.bucket for s in plain}) * len(self.classes)
+                or any((full := self._by_key.get(key)) is None or s.spec is not full.spec or s.head is not full.head
+                       or s.copies is not full.copies or s.copies is None or s.depth != full.depth
+                       or len(s.sizes) >= len(full.sizes) or s.sizes != full.sizes[:len(s.sizes)]
+                       for key, s in self._plain.items())):
+            raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at every index "
+                             "class")
         self.copies = copies
+        self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
         self.shape = widest
-        self.shapes = tuple(sorted(shapes, key=lambda s: (s.bucket, s.index_context)))
+        self.shapes = tuple(sorted((*shapes, *plain), key=lambda s: (s.bucket, s.index_context, s.tokens)))
         self.bucket, self.head = widest.bucket, widest.head
         self.depth = max(s.depth for s in shapes)             # the deepest vector: draft room and context checks
         self.next_sequence = 0
@@ -795,14 +809,17 @@ class FixedVerifyOwner:
         row[1:1 + len(tokens)] = torch.tensor(tokens, dtype=torch.int64)
         row = row.pin_memory() if self.copies.is_cuda else row
         self.copies[slot].copy_(row, non_blocking=True)
+        (self.copying.add if len(tokens) else self.copying.discard)(slot)
 
     def _width(self, count: int) -> int:
         return count if len(self._widths) > 1 else self._widths[0]
 
-    def _shape(self, count: int, end: int) -> SpecShape:
-        """The shape of a ``count``-stream vector whose rows end at most at ``end`` (position + rows): its width's
-        smallest index class covering them; refuses rows past every class."""
-        return self._by_key[(self._width(count), smallest_class(self.classes, end))]
+    def _shape(self, slots, end: int) -> SpecShape:
+        """The shape of a vector of ``slots`` whose rows end at most at ``end`` (position + rows): its width's
+        smallest index class covering them, without the counts for copies when no slot has any staged; refuses rows
+        past every class."""
+        key = self._width(len(slots)), smallest_class(self.classes, end)
+        return self._by_key[key] if not self.copying.isdisjoint(slots) else self._plain.get(key, self._by_key[key])
 
     def depth_for(self, count: int) -> int:
         """The most drafts of one stream in a vector of ``count`` streams."""
@@ -870,7 +887,7 @@ class FixedVerifyOwner:
         known = self.ahead_end()
         if self.pending is None or type(end) is not int or end <= 0 or known is not None and end != known:
             raise ValueError("a DSpark run-ahead verify must cover its lanes' furthest rows")
-        return self._shape(len(self.pending[1]), end)
+        return self._shape(self.pending[1], end)
 
     def _accept(self, rooms, stops, eos, expert_flag=0):
         count = len(self.pending[1])
@@ -955,7 +972,8 @@ class FixedVerifyOwner:
                 or known is not None and entry.pending.position != known[entry.slot]
                 for entry in entries if entry.pending is not None):
             raise ValueError("a DSpark verify must carry exactly its pending vector's commits")
-        shape = self._shape(count, max(entry.position for entry in entries) + self.depth_for(count) + 1)
+        shape = self._shape([entry.slot for entry in entries],
+                            max(entry.position for entry in entries) + self.depth_for(count) + 1)
         output = shape.run(entries, expert_sample=self._take_expert_flag())
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape

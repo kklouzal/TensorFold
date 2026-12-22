@@ -100,12 +100,16 @@ DRAFT_GRAPH_HEADROOM_BYTES = 264 << 20
 
 def draft_graph_bytes(shapes, context):
     """The verify-capture allowance for ``shapes`` ((width, depth, rows, row menu or None), ...), each captured at every
-    verify index class of ``context``. Every smaller count of a menu adds a forward to each of its width's captures."""
+    verify index class of ``context``. Every smaller count of a menu adds a forward to each of its width's captures, and
+    a width with counts for copied drafts is captured without them too (``dspark_serving.own_rows``)."""
+    from .dspark_serving import own_rows
     from .graphs import VERIFY_INDEX_CLASSES, index_classes
 
     rows = max(count for _, _, count, _ in shapes)
     classes = len(index_classes(context, VERIFY_INDEX_CLASSES))
-    narrower = len(shapes) * (classes - 1) + classes * sum(len(menu[0]) for *_, menu in shapes if menu)
+    forwards = lambda menu: 1 + len(menu[0] if menu else ())
+    narrower = classes * sum(forwards(menu) + (forwards(own[1]) if (own := own_rows(width, depth, count, menu)) else 0)
+                             for width, depth, count, menu in shapes) - len(shapes)
     return (len(shapes) * DRAFT_GRAPH_WIDTH_BYTES + narrower * DRAFT_GRAPH_CLASS_BYTES + rows * DRAFT_GRAPH_ROW_BYTES
             + DRAFT_GRAPH_HEADROOM_BYTES)
 
@@ -2600,7 +2604,7 @@ class FixedDraftDecoder(Decoder):
     one while its successor (decided on the device) verifies."""
 
     vector = None              # the run-ahead vector in flight (``_Vector``), collected next turn
-    copied_slots = None        # slots whose staged copy may hold tokens (``_stage_copies``); None: copy-ahead is off
+    copied_slots = None        # the verifier's ``copying``: slots with staged tokens; None: copy-ahead is off
 
     def __init__(self, engine):
         super().__init__(engine)
@@ -2608,7 +2612,7 @@ class FixedDraftDecoder(Decoder):
         self.verify_rounds_by_active = [0] * (owner.bucket + 1)
         # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
-        self.copied_slots = None if getattr(owner, "copies", None) is None else set()
+        self.copied_slots = None if getattr(owner, "copies", None) is None else owner.copying
         self._draft_round_ms = None
         # Host counters for /stats: request admissions by outcome (full window, partial window, undrafted), lanes
         # of drafting requests that decoded in ordinary rounds, and window restarts announced to the ranks.
@@ -2857,8 +2861,8 @@ class FixedDraftDecoder(Decoder):
     def _stage_copies(self, live):
         """Before a vector of ``live``: on every rank, stage what may follow each stream's text (OP_DRAFT_COPY) where
         its last ``COPY_MATCH`` tokens occurred before (``CopySource``), unless the reply still follows the tokens
-        staged last and these reach past every draft of the next two vectors. A slot's tokens from an earlier stream
-        are forgotten first."""
+        staged last and these reach past every draft of the next two vectors. Tokens the reply no longer follows, or
+        an earlier stream's, are forgotten: vectors without any take the verifier's shapes without copies."""
         if self.copied_slots is None:           # copy-ahead is off
             return
         from .dspark_graph import COPY_TOKENS
@@ -2876,13 +2880,12 @@ class FixedDraftDecoder(Decoder):
                 continue
             found = source.drafts(COPY_TOKENS)
             if found is None:
-                if s.copied is not None or s.slot not in self.copied_slots:
+                if s.slot not in self.copied_slots:
                     s.copied = source.n, ()
                     continue
                 found = ()
-            self.e.announce(OP_DRAFT_COPY, s.slot, source.n, ids=found)
+            self.e.announce(OP_DRAFT_COPY, s.slot, source.n, ids=found)       # updates ``copied_slots``
             s.copied = source.n, found
-            (self.copied_slots.add if found else self.copied_slots.discard)(s.slot)
 
     def _fixed_round(self, live, entries, end=None):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,

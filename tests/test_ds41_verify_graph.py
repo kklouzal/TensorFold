@@ -1029,6 +1029,11 @@ def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
     # a menu: one more forward per smaller count at each class
     assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == (
         draft_graph_bytes(table, 1 << 20) + (2 * 2 * 24 << 20))
+    # a count for copied drafts: the same, and the width without it at each class
+    assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == (
+        draft_graph_bytes(table, 1 << 20) + (2 * 2 * 24 << 20))
+    assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20) == (
+        draft_graph_bytes(table, 1 << 20) + (2 * 2 * 24 << 20))
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -2607,11 +2612,14 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     """Three lanes decoded to their ends by the decoder, control frames, verify owner and shapes, over a target whose
     next token depends on its row's lane, position and input: right and wrong drafts, any confidences, end tokens, a
     vector that narrows as lanes end, and run-ahead successors decided on the device. The last table's streams copy:
-    each reply follows its prompt but for a few changed tokens."""
+    each reply follows its prompt but for a few changed tokens, and vectors with nothing staged take the shapes without
+    counts for copies."""
     import random
+    from collections import Counter
 
     from tensorfold.cuda.copy_ahead import CopySource
     from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.dspark_serving import own_rows
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, FixedDraftDecoder
 
     menus = [(rows[:-1], 0.3) if isinstance(rows, tuple) else None for rows in table]
@@ -2652,9 +2660,16 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
 
     target.end, head.draft, spec.commit = end, draft, commit
     head.note_rows, head.covers, head.masks = _RING_HEAD.note_rows, _RING_HEAD.covers, _RING_HEAD.masks
-    owner = FixedVerifyOwner(*(SpecShape(parts, head, spec, width, 15 if copying else 5, parts.context, tokens=rows,
-                                         menu=menu, copies=copies)
-                               for width, (rows, menu) in enumerate(zip(table, menus), 1)), copies=copies)
+    build = lambda widths: tuple(SpecShape(parts, head, spec, width, depth, parts.context, tokens=rows, menu=menu,
+                                           copies=copies) for width, depth, rows, menu in widths)
+    widths = [(width, 15 if copying else 5, *row) for width, row in enumerate(zip(table, menus), 1)]
+    plain = [(*width[:2], *own) for width in widths if (own := own_rows(*width)) is not None]
+    assert [(width, rows, menu) for width, _, rows, menu in plain] == (
+        [(1, 6, ((2,), 0.3)), (2, 7, ((4,), 0.3)), (3, 15, ((5,), 0.3))] if copying else [])
+    owner = FixedVerifyOwner(*build(widths), copies=copies, plain=build(plain))
+    ran = Counter()
+    for shape in owner.shapes:
+        shape._verify = lambda *args, shape=shape, run=shape._verify: ran.update([shape in owner._plain.values()]) or run(*args)
     assert all(shape.shared == (shape.tokens < 6 * shape.bucket or len(shape.sizes) > 1) for shape in owner.shapes)
     run_ahead = owner.verify_ahead
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
@@ -2674,7 +2689,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         decoder.verify_rounds_by_active, decoder.accepted_by_active = [0] * 4, [[]] + [
             [0] * (owner.depth + 1) for _ in range(3)]
         decoder.inflight = decoder.split = decoder.finishing = None
-        decoder.copied_slots = set() if copying else None
+        decoder.copied_slots = owner.copying if copying else None
         decoder.filling, decoder.streams, want = [], {}, {}
         for slot, room in ((0, 100), (2, 90), (3, 80)) if copying else ((0, 60), (2, 40), (3, 20)):
             prompt, first = [1] * rng.randint(2, 30), rng.randrange(101)
@@ -2699,6 +2714,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         longest.append(max(k for counts in decoder.accepted_by_active[1:] for k, n in enumerate(counts) if n))
     assert len(ahead) > 5
     assert max(longest) == 15 if copying else max(longest) <= 5
+    assert not copying or min(ran[True], ran[False]) > 5    # vectors with staged tokens and without
     if any(menus) and not copying:
         assert {entry[2][-1] for entry in events if entry[0] == "begin"} >= {2, 3, 4, 6, 9}
 
@@ -2770,13 +2786,17 @@ def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
         head.draft = lambda *args, confidence, plain=plain, **options: (plain(*args, **options), torch.full((1, 5), 3.0))
         copies = torch.full((engine.slots, 1 + COPY_TOKENS), -1)
         shape = SpecShape(engine, head, spec, 1, 15, engine.context, tokens=16, menu=((2, 6), 0.2), copies=copies)
-        owner = FixedVerifyOwner(shape, copies=copies)
+        own = SpecShape(engine, head, spec, 1, 15, engine.context, tokens=6, menu=((2,), 0.2), copies=copies)
+        owner = FixedVerifyOwner(shape, copies=copies, plain=(own,))
+        with pytest.raises(ValueError, match="first counts of its width's menu"):
+            FixedVerifyOwner(shape, copies=copies, plain=(shape,))
         peer = DS41Engine.__new__(DS41Engine)
         peer.rank, peer.world, peer.part, peer._draft_verify = rank, 2, None, owner
         peer.pipes = SimpleNamespace(send=send, broken=False)
         ranks.append((peer, owner, engine.target, events))
     leader, owner = ranks[0][:2]
     leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 1, ids=(0, 3, 11))
+    assert all(rank_owner.pending_shape.sizes == (2, 6) for _, rank_owner, *_ in ranks)       # nothing staged
     owner.decide(0, ((0, 2),))
     leader.announce(OP_DRAFT_COPY, 0, 6, ids=range(14, 34))          # the decided vector stays pending
     assert owner.pending == (0, (0,)) and owner.decided is not None
@@ -2785,6 +2805,7 @@ def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
         assert [e[1:] for e in events if e[0] == "commit"][-1] == ([0], [2]) and rank_owner.pending == (1, (0,))
         assert target.last.ids.tolist() == list(range(13, 29))
         assert target.last.positions.tolist() == list(range(5, 21))
+        assert rank_owner.pending_shape.sizes == (2, 6, 16) and rank_owner.copying == {0}
     for slot, position, tokens in ((5, 0, (1,)), (0, -1, (1,)), (0, 0, (101,)), (0, 0, (1,) * (COPY_TOKENS + 1))):
         with pytest.raises(ValueError, match="staged copy"):
             owner.stage_copy(slot, position, tokens)
@@ -2797,9 +2818,13 @@ def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earli
 
     sent, passage = [], list(range(200, 500))
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.copied_slots = set()
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(depth=15),
-                                announce=lambda op, *a, ids: sent.append((op, *a, list(ids))))
+    decoder.copied_slots = copying = set()                  # the verifier's, which its stages keep
+
+    def announce(op, slot, position, ids):
+        sent.append((op, slot, position, list(ids)))
+        (copying.add if ids else copying.discard)(slot)
+
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(depth=15), announce=announce)
 
     def stream(prompt, out):
         lane = Stream(prompt, 400, out=out)
@@ -2820,14 +2845,15 @@ def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earli
     decoder._stage_copies([lane])
     assert sent[1:] == [(OP_DRAFT_COPY, 1, 393, passage[91:219])]
     lane.out += [1, *passage[91:98]]                        # an inserted token: the copy moves by one
-    decoder._stage_copies([lane])
-    assert len(sent) == 2
+    for _ in range(2):
+        decoder._stage_copies([lane])
+    assert sent[2:] == [(OP_DRAFT_COPY, 1, 401, [])] and copying == set()       # forgotten once
     lane.out += passage[98:99]
     decoder._stage_copies([lane])
-    assert sent[2:] == [(OP_DRAFT_COPY, 1, 402, passage[99:227])] and decoder.copied_slots == {1}
+    assert sent[3:] == [(OP_DRAFT_COPY, 1, 402, passage[99:227])] and copying == {1}
     for _ in range(2):
         decoder._stage_copies([stream([1, 2, 3], [4])])     # the slot's next streams copy nothing
-    assert sent[3:] == [(OP_DRAFT_COPY, 1, 4, [])] and decoder.copied_slots == set()
+    assert sent[4:] == [(OP_DRAFT_COPY, 1, 4, [])] and copying == set()
 
 
 def test_an_image_prompts_copies_are_its_own_tokens_not_its_cache_ids():
