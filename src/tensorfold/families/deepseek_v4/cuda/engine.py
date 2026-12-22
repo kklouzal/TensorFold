@@ -60,7 +60,11 @@ OP_DRAFT_WINDOW = 37       # ids: (slot, start) pairs; each rank's draft head ma
 # counts in that run) at the index class covering d, their furthest row end (``FixedVerifyOwner.ahead_end``);
 # COMMIT_DEVICE (d=0) commits them and is acknowledged like OP_DRAFT_COMMIT_BATCH.
 OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE = 40, 41
-DRAFT_VECTOR_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE)
+# OP_DRAFT_VERIFY_BATCH for one stream whose drafts the host copied from its own text (``copy_ahead``): the entry's
+# (slot, position, anchor) and then its ``copy_depth`` drafts; the rest of the frame is the same.
+OP_DRAFT_VERIFY_COPY = 42
+DRAFT_VERIFY_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_COPY)
+DRAFT_VECTOR_OPS = (*DRAFT_VERIFY_OPS, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE)
 _OPS = (OP_STOP, OP_ATTACH, OP_DETACH, OP_STEP, OP_LAYERS, OP_TOWER, OP_EXPERT_PLACEMENT, OP_DRAFT_WINDOW,
         *DRAFT_VECTOR_OPS, *PREFIX_OPS)
 if len(set(_OPS)) != len(_OPS):
@@ -94,11 +98,12 @@ DRAFT_GRAPH_ROW_BYTES = 9 << 20
 DRAFT_GRAPH_HEADROOM_BYTES = 264 << 20
 
 
-def draft_graph_bytes(shapes, context):
-    """The verify-capture allowance for ``shapes`` ((width, depth, rows), ...), each captured at every verify index
-    class of ``context``."""
+def draft_graph_bytes(shapes, context, copies=0):
+    """The verify-capture allowance for ``shapes`` ((width, depth, rows), ...), and a one-stream copy-ahead shape of
+    ``copies`` drafts (0: none), each captured at every verify index class of ``context``."""
     from .graphs import VERIFY_INDEX_CLASSES, index_classes
 
+    shapes = (*shapes, (1, copies, copies + 1)) if copies else shapes
     rows = max(count for _, _, count in shapes)
     narrower = len(shapes) * (len(index_classes(context, VERIFY_INDEX_CLASSES)) - 1)
     return (len(shapes) * DRAFT_GRAPH_WIDTH_BYTES + narrower * DRAFT_GRAPH_CLASS_BYTES + rows * DRAFT_GRAPH_ROW_BYTES
@@ -148,9 +153,14 @@ DRAFT_BYPASS_WIDTH = 13
 # --dspark-fixed-depth calibration keeps its former bucket (the table 5,4,3,2,1: up to five streams per vector and
 # 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
 FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
+# Copy-ahead (``copy_ahead.CopySource``): a stream drafting alone whose last COPY_MATCH tokens occurred before in its
+# prompt or reply takes COPY_DEPTH drafts (at most COPY_DEPTH_MAX: a 16-row frame) from what followed them, in place of
+# DSpark's (0: off).
+COPY_MATCH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 0, 15
 DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
 DRAFT_ROWS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS"
 DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
+COPY_DEPTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH"
 DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
 
 
@@ -230,6 +240,12 @@ def draft_schedule(fixed_depth: int | None):
                              "with --dspark-fixed-depth")
         return depths, None
     return depths, (steady, filling or steady)
+
+
+def copy_depth() -> int:
+    """Copy-ahead drafts per vector (0: off): ``COPY_DEPTH`` or its experiment variable, resolved once at startup."""
+    depth = _experiment_count(COPY_DEPTH_ENV, 0, COPY_DEPTH_MAX)
+    return COPY_DEPTH if depth is None else depth
 
 
 def draft_blockers(s) -> tuple[str, ...]:
@@ -433,7 +449,8 @@ class DS41Engine:
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
-                        zlib.crc32(repr(verify_shapes(draft_depths)).encode()) if draft_depths else 0]
+                        zlib.crc32(repr(verify_shapes(draft_depths)).encode()) if draft_depths else 0,
+                        copy_depth() if draft_root is not None else 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -699,11 +716,14 @@ class DS41Engine:
         if draft_weights is not None:
             from .dspark_weights import RING, STAGES
             from .kernels.kv_pack import ROTOR_ROW
-            from .speculation import Speculation
+            from .speculation import MAX_ROWS, Speculation
+
+            copies = copy_depth()
 
             def draft_state(physical_slots):
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
-                return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
+                return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW,
+                                                      max(MAX_ROWS, copies + 1))
 
             draft_shapes = verify_shapes(draft_depths)
             if dspark_fixed_depth is not None:
@@ -711,7 +731,7 @@ class DS41Engine:
                 width_limit = min(len(draft_shapes), rows // (dspark_fixed_depth + 1))
                 draft_shapes = tuple((width, dspark_fixed_depth, width * (dspark_fixed_depth + 1))
                                      for width in range(1, width_limit + 1))
-            draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context),
+            draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context, copies),
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
             from .prefix import full_window_plan
@@ -849,7 +869,7 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes)
+                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes, copies)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
@@ -1322,8 +1342,8 @@ class DS41Engine:
         from tensorfold.cuda.device_sampling import WORDS
 
         verifier = getattr(self, "_draft_verify", None)
-        width = 3 if op == OP_DRAFT_VERIFY_BATCH else 2
-        verify = op == OP_DRAFT_VERIFY_BATCH
+        verify = op in DRAFT_VERIFY_OPS
+        width = 2 if not verify else 3 if op == OP_DRAFT_VERIFY_BATCH else 3 + getattr(verifier, "copy_depth", 0)
         if op in (OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE):
             if (verifier is None or verifier.pending is None or count != len(verifier.pending[1])
                     or op == OP_DRAFT_COMMIT_DEVICE and d != 0 or not 0 <= c <= 16 or len(ids) != 2 * count + c):
@@ -1331,13 +1351,15 @@ class DS41Engine:
             if op == OP_DRAFT_VERIFY_AHEAD:
                 verifier.ahead_shape(d)   # d: the rows' furthest end; rank 0 checks it before sending the frame
             return verifier, width
+        if op == OP_DRAFT_VERIFY_COPY and (width == 3 or count != 1 or c):
+            raise ValueError("a DeepSeek copy-ahead verify holds one stream decided on the device")
         if (verifier is None or not 1 <= count <= verifier.bucket or sequence < 0
                 or (not (0 <= c < (1 << count) and 0 <= d < (1 << count) and not c & d) if verify
                     else c != 0 or d != 0)
                 or len(ids) != count * width + (WORDS * d.bit_count() if verify else 0)
                 + (2 * len(verifier.pending[1]) if verify and verifier.pending is not None else 0)):
             raise ValueError("invalid DeepSeek DSpark control frame")
-        if op == OP_DRAFT_VERIFY_BATCH and self.part is not None:
+        if verify and self.part is not None:
             paused_slots = self.part[2]
             # A paused forward owns its activations and the KV/history
             # of these slots. The other slots' verify and commit may run
@@ -1353,7 +1375,7 @@ class DS41Engine:
 
         verifier, width = self._check_draft_vector(op, sequence, count, c, d, ids)
         rows = tuple(tuple(ids[i:i + width]) for i in range(0, count * width, width))
-        if op == OP_DRAFT_VERIFY_BATCH:
+        if op in DRAFT_VERIFY_OPS:
             from tensorfold.cuda.device_sampling import WORDS, lane_noise
 
             end = count * width + WORDS * d.bit_count()
@@ -1365,10 +1387,10 @@ class DS41Engine:
                 decisions = tuple(tuple(tail[i:i + 2]) for i in range(0, len(tail), 2))
                 verifier._check_decisions(verifier.pending[0], decisions)
                 carried = verifier.carried(decisions, {row[0]: row[1] for row in rows})
-            output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, pending=carried.get(row[0]),
-                                                                       noise=noise.get(i))
+            output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row[:3], pending=carried.get(row[0]),
+                                                                       noise=noise.get(i), given=row[3:] or None)
                                                            for i, row in enumerate(rows)))
-            lane_rows = verifier.depth_for(count) + 1 if c or d else 0     # verify rows per lane
+            lane_rows = verifier.depth_for(count) + 1 if c else 0     # verify rows per lane
             if d:
                 output = self._sample_draft_rows(output, verifier, count, d, words)
                 verifier.note_draws((d, tuple(words)), output.sampled)
@@ -1445,8 +1467,8 @@ class DS41Engine:
                 self._beside_vector(op, a)):
             # A decided vector settles inside the next verify when every slot continues there; otherwise its
             # acknowledged commit precedes this operation.
-            if op == OP_DRAFT_VERIFY_BATCH:
-                ids = list(ids)
+            if op in DRAFT_VERIFY_OPS:
+                ids = list(ids)         # a copy-ahead vector's drafts follow its one entry
                 if verifier.carries((ids[i], ids[i + 1]) for i in range(0, 3 * b, 3)):
                     tail = [v for row in verifier.decided[1] for v in row]
             if not tail:
@@ -1456,7 +1478,7 @@ class DS41Engine:
             payload.extend(tail)
             self._check_draft_vector(op, a, b, c, d, payload)
             observer = getattr(self, "expert_observer", None)
-            if observer is not None and op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_AHEAD):
+            if observer is not None and op in (*DRAFT_VERIFY_OPS, OP_DRAFT_VERIFY_AHEAD):
                 # As ``step``: polling history can fail, so the decode sample is chosen before peers enter the frame.
                 # Only rank 0 counts routes; the flag travels in no frame: the verifier stages it in the frame's own
                 # upload (no extra copy or launch).
@@ -1646,7 +1668,8 @@ class DS41Engine:
         if self.rank == 0:
             shapes = self._draft_verify.shapes
             print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
-                f"width {shape.bucket} depth {shape.depth} rows {shape.tokens} index {shape.index_context} {taken >> 20} MiB"
+                f"{'copy' if shape.given else 'width'} {shape.bucket} depth {shape.depth} rows {shape.tokens} "
+                f"index {shape.index_context} {taken >> 20} MiB"
                 for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
                 + f"; captures and warm-up {(captured_from - free) >> 20} MiB; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
@@ -2537,9 +2560,10 @@ class _Vector:
     """Rank 0's record of one verify vector from its launch to its collection. ``entries``: (slot, position, anchor)
     per lane (a run-ahead vector's: set when its predecessor is collected); ``host``/``event``: its packet, proposals
     and draws copied to pinned memory; ``accepted``: its device-decided counts, when its run-ahead successor
-    committed them (``VerifyOutput.accepted``); ``grouped``: a prompt group is queued behind it (``_fixed_round``)."""
+    committed them (``VerifyOutput.accepted``); ``grouped``: a prompt group is queued behind it (``_fixed_round``);
+    ``copied``: its drafts are a copy of the stream's earlier text."""
 
-    grouped = False
+    grouped = copied = False
 
     def __init__(self, live, entries, sequence, depth, device, full, sampled, output):
         self.live, self.entries, self.sequence = live, entries, sequence
@@ -2561,6 +2585,7 @@ class FixedDraftDecoder(Decoder):
     one while its successor (decided on the device) verifies."""
 
     vector = None              # the run-ahead vector in flight (``_Vector``), collected next turn
+    copy_accepted = (0,)       # copy-ahead vectors by accepted drafts; one entry: copy-ahead is off
 
     def __init__(self, engine):
         super().__init__(engine)
@@ -2568,6 +2593,7 @@ class FixedDraftDecoder(Decoder):
         self.verify_rounds_by_active = [0] * (owner.bucket + 1)
         # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
+        self.copy_accepted = [0] * (owner.copy_depth + 1)       # the same of copy-ahead vectors, not counted above
         self._draft_round_ms = None
         self.drafted_rounds = RoundCosts()      # the same per ``_verify_rows``, to plan a group before its round ends
         # Host counters for /stats: request admissions by outcome (full window, partial window, undrafted), lanes
@@ -2604,6 +2630,18 @@ class FixedDraftDecoder(Decoder):
                 s.draft_window_from = lo
         self._count("admitted_undrafted" if blockers else
                     "admitted_partial_window" if s.draft_stale else "admitted_full")
+        if s.draft_seed and len(self.copy_accepted) > 1:
+            from threading import Thread
+
+            from tensorfold.cuda.copy_ahead import CopySource
+            from tensorfold.families.gemma4.sm70.prefix import compact
+
+            # An image prompt's spans hold cache ids past the vocabulary (``vision.prefix_ids``), which no verify row
+            # takes: its own tokens. ``place`` made a text prompt's compact ids unless it keeps no prompt point.
+            ids = getattr(s, "prompt_ids", None) if s.vision is None else compact(s.vision.token_ids)
+            s.copies = CopySource(compact(s.prompt) if ids is None else ids, s.count, COPY_MATCH)
+            # numpy work outside the GIL, about 0.13 us per token; until it returns the stream copies nothing
+            Thread(target=s.copies.index, name="copy-index", daemon=True).start()
         if TRACE_DRAFT:
             s.dspark_admission = blockers
 
@@ -2737,14 +2775,16 @@ class FixedDraftDecoder(Decoder):
                     # A scored chunk's last group returns after the host read its scores (``DS41Engine._score_rows``):
                     # queued before the collect, it would hold this vector's tokens for that whole group.
                     split = self.split
+                    copied = self._copied(live[0]) if len(live) == 1 and not ordinary else None
                     done += self._fixed_round(live, entries, None if timing is None else timing[1],
-                                              group=split is not None and not ordinary and split[1][3] is None)
+                                              group=split is not None and not ordinary and split[1][3] is None,
+                                              copied=copied)
                     if split is not None and self.split is not split:
                         filling = False             # this turn's group is launched (behind the verify)
                     if timing is not None:
                         timing[1].synchronize()     # recorded ahead of any queued group: no wait for that group
                         self._draft_round_ms = timing[0].elapsed_time(timing[1])
-                        self.drafted_rounds.add(self._verify_rows(len(live)), self._draft_round_ms)
+                        self.drafted_rounds.add(self._verify_rows(len(live), copied is not None), self._draft_round_ms)
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
                 if ordinary:
@@ -2808,34 +2848,53 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
-    def _verify_rows(self, width) -> int:
+    def _verify_rows(self, width, copied=False) -> int:
         """Verify rows of a ``width``-stream vector, its ``drafted_rounds`` bucket: the depth differs per width, so
         ``RoundCosts``' bounds for a width not measured yet hold over rows, not over streams."""
-        return self.e._draft_verify.tokens_for(width)
+        owner = self.e._draft_verify
+        return owner.copy_depth + 1 if copied else owner.tokens_for(width)
 
-    def _fixed_round(self, live, entries, end=None, group=False):
+    def _copied(self, s):
+        """The copy-ahead drafts of ``s``, or None: its last ``COPY_MATCH`` tokens occurred before (``CopySource``), it
+        chooses its tokens on the device, and the vector's rows fit its context and pages."""
+        from .round_sampling import device_decided
+        from .target import BLOCK
+
+        source = getattr(s, "copies", None)
+        if source is None or not device_decided(s):
+            return None
+        e, n = self.e, len(s.prompt)
+        source.extend(s.out[source.n - n:])
+        depth = e._draft_verify.copy_depth
+        end = n + len(s.out) + depth            # the anchor is the last token
+        if end > e.context or end > len(e.target.pool.owned[s.slot]) * BLOCK:
+            return None
+        return source.drafts(depth)
+
+    def _fixed_round(self, live, entries, end=None, group=False, copied=None):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
         a timing event, is recorded behind the vector's device work and result copies, before the collect. ``group``:
         launch the paused prompt chunk's next group behind the vector, before the collect, so the device does not
         idle while the host decides and commits (the commit rides in the next verify). A vector with full rows keeps
-        the group for after its collect, whose grammar masks and draws would otherwise queue behind it."""
-        vector = self._launch_vector(live, entries)
+        the group for after its collect, whose grammar masks and draws would otherwise queue behind it. ``copied``: the
+        one stream's copy-ahead drafts (``_copied``), in place of DSpark's."""
+        vector = self._launch_vector(live, entries, copied)
         if end is not None:
             end.record()
         if group and not vector.full:
-            self._draft_round_ms = self.drafted_rounds.estimate(self._verify_rows(len(live)))
+            self._draft_round_ms = self.drafted_rounds.estimate(self._verify_rows(len(live), copied is not None))
             vector.grouped = True
             self._fill()                        # a paused chunk's group ends no stream
         return self._continue(vector)
 
-    def _launch_vector(self, live, entries):
+    def _launch_vector(self, live, entries, copied=None):
         from tensorfold.cuda.device_sampling import eligible, row_words
         from .dspark_serving import sampled_draftable
         from .round_sampling import unmasked
 
         e = self.e
         owner = e._draft_verify
-        sequence, depth = owner.next_sequence, owner.depth_for(len(entries))
+        sequence, depth = owner.next_sequence, owner.depth_for(len(entries)) if copied is None else len(copied)
         count = len(entries)
         # Lanes whose grammar (if any) is idle at the anchor choose on the device: sampled lanes draw keyed tokens
         # (``device_sampling``), greedy lanes read the compact packet. Lanes with an active grammar and other
@@ -2846,9 +2905,11 @@ class FixedDraftDecoder(Decoder):
                    if not device[i] and (not idle[i] or sampled_draftable(s.sampling)))
         sampled = sum(1 << i for i in range(count) if device[i])
         words = [w for s, on in zip(live, device) if on for w in row_words(s.sampling)]
-        output = e.announce(OP_DRAFT_VERIFY_BATCH, sequence, count, full, sampled,
-                            ids=[*(value for entry in entries for value in entry), *words])
-        return _Vector(tuple(live), tuple(entries), sequence, depth, device, full, sampled, output)
+        output = e.announce(OP_DRAFT_VERIFY_BATCH if copied is None else OP_DRAFT_VERIFY_COPY, sequence, count, full,
+                            sampled, ids=[*(value for entry in entries for value in entry), *(copied or ()), *words])
+        vector = _Vector(tuple(live), tuple(entries), sequence, depth, device, full, sampled, output)
+        vector.copied = copied is not None
+        return vector
 
     def _continue(self, vector):
         """Launch ``vector``'s run-ahead successor when its lanes can only continue, then collect ``vector``."""
@@ -2857,7 +2918,8 @@ class FixedDraftDecoder(Decoder):
         return self._collect_vector(vector)
 
     def _can_run_ahead_vector(self, vector) -> bool:
-        """``vector`` (uncollected) is the only work and each lane can only continue whatever it decides: every
+        """``vector`` (uncollected) is the only work, drafted by DSpark for streams that copy nothing (a copy-ahead
+        vector needs its predecessor's tokens on the host), and each lane can only continue whatever it decides: every
         live stream is one of its lanes, each decided on the device (greedy or keyed draws, its grammar absent or
         idle), not cancelled, with more room than a block and draft room for the successor's block; nothing fills.
         A lane whose grammar stops being idle in ``vector`` waits in the successor: it verifies there again from its
@@ -2876,6 +2938,8 @@ class FixedDraftDecoder(Decoder):
             return False
         lanes = {id(s) for s in vector.live}
         if any(id(s) not in lanes for s in self.streams.values() if not s.done):
+            return False
+        if vector.copied or len(vector.live) == 1 and self._copied(vector.live[0]) is not None:
             return False
         for s, (slot, at, _) in zip(vector.live, vector.entries, strict=True):
             end = at + vector.width                  # the successor's furthest anchor position
@@ -2995,8 +3059,11 @@ class FixedDraftDecoder(Decoder):
             if not gone:
                 s.fed = at + n                 # the anchor and accepted drafts are committed
                 owner.head.note_rows(slot, at, s.fed)   # their ring rows (the verify block's kept rows)
-        self.verify_rounds_by_active[count] += 1
-        histogram = self.accepted_by_active[count]
+        if vector.copied:
+            histogram = self.copy_accepted
+        else:
+            self.verify_rounds_by_active[count] += 1
+            histogram = self.accepted_by_active[count]
 
         finished = []
         for s, (chosen, error), drafts, gone in zip(live, resolved, proposals, ended, strict=True):

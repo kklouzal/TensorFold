@@ -134,6 +134,8 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
         if accepted is not None:
             draft_stats["accepted_by_active"] = {
                 str(active): list(counts) for active, counts in enumerate(accepted[1:], start=1)}
+        if len(copied := getattr(decoder, "copy_accepted", ())) > 1:
+            draft_stats["copy_accepted"] = list(copied)     # DeepSeek-V4.1 copy-ahead vectors by accepted drafts
         if (counts := getattr(decoder, "draft_counts", None)) is not None:
             draft_stats.update(counts)
         # DeepSeek-V4.1: steady and fill widths; Gemma 4 SM70: the fill width alone (its steady width is None)

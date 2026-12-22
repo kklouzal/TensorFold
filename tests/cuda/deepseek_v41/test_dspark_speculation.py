@@ -98,18 +98,19 @@ def _assert_exact(first, second):
         assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
 
 
+@pytest.mark.parametrize("rows", [6, 16], ids=["dspark", "copy"])
 @pytest.mark.parametrize("rotorquant", [False, True], ids=["fp16", "h64"])
-def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant):
-    from tensorfold.families.deepseek_v4.cuda.speculation import Speculation
+def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant, rows):
+    from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, Speculation
 
     slots, layers = 3, 2
     speculative = _target(slots, layers, rotorquant)
     reference = _target(slots, layers, rotorquant)
-    spec = Speculation(speculative)
+    spec = Speculation(speculative, max(MAX_ROWS, rows))
     rings = speculative.pool.rings
     payload = (spec.cand_n, spec.history, spec._addresses, spec._backup, spec._saved, *spec.partials, *spec.positions)
     row_bytes = 272 if rotorquant else 1024
-    assert spec.nbytes == Speculation.state_bytes(slots, layers, 1, row_bytes)
+    assert spec.nbytes == Speculation.state_bytes(slots, layers, 1, row_bytes, spec.max_rows)
     assert spec.nbytes == sum(tensor.nbytes for tensor in payload)
     assert tuple(view.data_ptr() for view in spec._rings) == tuple(ring.data_ptr() for ring in rings)
 
@@ -118,11 +119,11 @@ def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant)
     values = torch.randn(len(prompt.ids), 512, generator=generator).to(DEVICE)
     for target in (speculative, reference):
         _forward(target, prompt, values, values * 0.5)
-    verify = _step([(0, 127, 6), (1, 128, 6), (2, 255, 6), (slots, 0, 6)], slots, masked=(5,))
+    verify = _step([(0, 127, rows), (1, 128, rows), (2, 255, rows), (slots, 0, rows)], slots, masked=(rows - 1,))
     values = torch.randn(len(verify.ids), 512, generator=generator).to(DEVICE)
     _forward(speculative, verify, values, values * 0.5, spec)
-    short = _step([(0, 127, 3), (1, 128, 6)], slots)
-    keep = torch.tensor([0, 1, 2, 6, 7, 8, 9, 10, 11], device=DEVICE)
+    short = _step([(0, 127, 3), (1, 128, rows)], slots)
+    keep = torch.tensor([0, 1, 2, *range(rows, 2 * rows)], device=DEVICE)
     accepted = values[keep]
     _forward(reference, short, accepted, accepted * 0.5)
 
@@ -137,14 +138,14 @@ def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
         spec.commit(req_slots, counts)
-    counts.copy_(torch.tensor([3, 6, 0, 0], device=DEVICE, dtype=torch.int64))
+    counts.copy_(torch.tensor([3, rows, 0, 0], device=DEVICE, dtype=torch.int64))
     graph.replay()
     _assert_exact(_committed(speculative), _committed(reference))
     assert int(speculative.hash_state.err) == 0 and int(speculative.c2[3].err) == 0
     if rotorquant:
         assert torch.count_nonzero(rings[0][0, 127, 256:]).item() > 0
     # This continuation consumes the accepted C2 partial, including the cancelled slot's earlier partial.
-    resumed = _step([(0, 130, 2), (1, 134, 2), (2, 255, 2)], slots)
+    resumed = _step([(0, 130, 2), (1, 128 + rows, 2), (2, 255, 2)], slots)
     values = torch.randn(len(resumed.ids), 512, generator=generator).to(DEVICE)
     for target in (speculative, reference):
         _forward(target, resumed, values, values * 0.5)
