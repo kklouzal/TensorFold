@@ -281,14 +281,17 @@ def _rank_in_blocks(picked, q, weights, keys, positions, valid, visible, width, 
 
 def warm_rank_in_blocks(device, *, top_k=512, pool=2048):
     """Compile the ranking kernels of ``_rank_in_blocks`` (both row classes; a full layer at ratio 2, the publishing
-    layer at ratio 1) before serving: a start's short warm-up prompt never reaches them."""
+    layer at ratio 1) and of whole score rows at ratio 2 before serving: a start's short warm-up prompt has one row
+    class and no long context. (Whole rows at ratio 1 rank as block maxima do.)"""
     keys = torch.zeros(top_k, 128, dtype=torch.float16, device=device)
     for rows in (_ROW_GROUP, ROWS_MAX + _ROW_GROUP):
         q = torch.zeros(rows, 32, 128, dtype=torch.float16, device=device)
         valid = torch.ones(rows, dtype=torch.bool, device=device)
         picked = torch.empty(rows, top_k, dtype=torch.int32, device=device)
+        visible = torch.full((rows,), top_k, dtype=torch.int64, device=device)
+        topk = index_topk_rows if rows <= ROWS_MAX else index_topk
+        topk(picked, keys.new_zeros((rows, top_k)), visible * 2 - 1, valid, 2, top_k)
         for ratio, candidates in ((2, None), (1, picked.new_empty((rows, pool)))):
-            visible = torch.full((rows,), top_k, dtype=torch.int64, device=device)
             _rank_in_blocks(picked, q, q[:, :, 0].contiguous(), keys, visible * ratio - 1, valid, visible, top_k, ratio,
                             candidates)
 
@@ -317,7 +320,8 @@ def select_rows_steps(q, weights, keys, positions, valid, ratio, *, first_positi
     only its rows' pool slots (``_select_pool``), which wins at every context a pool exists for.
 
     A generator: it yields exactly ``pauses`` times, at row boundaries that divide the scan about evenly (the same
-    ones on every rank, between collectives, no kernel changed), so a caller may run other forwards there;
+    ones on every rank, between collectives; a pause ends a tile, which no row's arithmetic depends on), so a caller
+    may run other forwards there;
     its return value is the selections. A consumer that scores only pool slots never yields."""
     tokens, heads = q.shape[0], q.shape[1]
     if q.dtype != torch.float16 or q.shape[2] != 128 or weights.shape != (tokens, heads) or keys.shape[1] != 128:

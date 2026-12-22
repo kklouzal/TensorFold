@@ -1342,8 +1342,8 @@ serving yet: a prompt chunk of 1,024 rows or more may also pause at P - 1 points
 65,536 keys or more. Without it one attention unit is the smallest group, and at long context a single scan of an
 8,192-row chunk can exceed the 160 ms decode gap by itself. The group planner then also predicts the scans from the
 chunk's own context and their time per row and key (measured with 3 parts or more, else a fixed estimate); the unit
-costs otherwise know a chunk's rows only. A pause changes no kernel or row. Pausing more often gives decoding streams
-their intended share and so slows the prompt beside them.
+costs otherwise know a chunk's rows only. A pause changes no row's arithmetic. Pausing more often gives decoding
+streams their intended share and so slows the prompt beside them.
 
 `TENSORFOLD_DS41_SCHED_TRACE=1` prints each chunk's end and the time of every index layer.
 
