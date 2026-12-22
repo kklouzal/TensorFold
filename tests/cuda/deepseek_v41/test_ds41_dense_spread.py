@@ -14,7 +14,7 @@ from tensorfold.cuda.sm70 import ds41_dense as dense
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")
 # name -> (output widths, input width, formats) of one TP8 rank
-SHAPES = {"qa_kv": ((1536, 256), 5120), "wq_b": ((4096,), 1536), "wo_a": ((1024,), 4096), "wo_b": ((5120,), 1024),
+SHAPES = {"qa_kv": ((1280, 512), 5120), "wq_b": ((4096,), 1280), "wo_a": ((1024,), 4096), "wo_b": ((5120,), 1024),
           "sh_gu": ((288, 288), 5120), "sh_down": ((5120,), 288), "engram_wkv": ((3200,), 6144)}
 
 
