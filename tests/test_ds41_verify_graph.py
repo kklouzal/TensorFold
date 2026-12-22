@@ -1,5 +1,6 @@
 """DSpark graph-owner boundaries, with independent target and head witnesses."""
 
+import array
 import math
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
@@ -9,7 +10,8 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
-    FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput, refuse_poisoned,
+    COPY_CONFIDENCE, COPY_TOKENS, FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput, _extend_lanes,
+    extended_drafts, refuse_poisoned,
 )
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
@@ -1025,9 +1027,6 @@ def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
     assert draft_graph_bytes(table, 1 << 20) == (5 * 32 + 5 * 24 + 16 * 9 + 264) << 20   # 32K and 1M: 688 MiB
     assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20)
     assert draft_graph_bytes(((1, 3, 4, None),), 1 << 20) == (32 + 24 + 4 * 9 + 264) << 20    # one width, two classes
-    # a copy-ahead shape: one more width at both classes; its rows count only where they are the widest frame
-    assert draft_graph_bytes(table, 1 << 20, 15) == draft_graph_bytes(table, 1 << 20) + ((32 + 24) << 20)
-    assert draft_graph_bytes(((1, 3, 4, None),), 1 << 20, 15) == (2 * (32 + 24) + 16 * 9 + 264) << 20
     # a menu: one more forward per smaller count at each class
     assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == (
         draft_graph_bytes(table, 1 << 20) + (2 * 2 * 24 << 20))
@@ -1226,7 +1225,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
         decoder.finishing = (stream, ())
         return []
 
-    def fixed(live, entries, end=None, copied=None):
+    def fixed(live, entries, end=None):
         assert entries == tuple(s.sid for s in live)
         calls.append(("verify-and-commit", len(live)))
         return []
@@ -1469,17 +1468,27 @@ def test_experimental_draft_fill_bypass_width_environment(monkeypatch):
         draft_schedule(None)
 
 
-def test_experimental_copy_depth_environment(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import copy_depth
+def test_copied_drafts_deepen_the_narrow_widths_of_a_row_table(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import engine
 
-    key = "TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH"
-    monkeypatch.delenv(key, raising=False)
-    assert copy_depth() == 0
-    monkeypatch.setenv(key, "15")
-    assert copy_depth() == 15
-    monkeypatch.setenv(key, "16")
-    with pytest.raises(ValueError, match="must be an integer from 0 to 15"):
-        copy_depth()
+    monkeypatch.delenv(engine.COPY_DEPTH_ENV, raising=False)
+    monkeypatch.delenv(engine.DRAFT_ROWS_ENV, raising=False)
+    assert engine.copy_depth() == 0
+    monkeypatch.setenv(engine.COPY_DEPTH_ENV, "15")
+    with pytest.raises(ValueError, match="DRAFT_ROWS"):
+        engine.verify_shapes((5, 4))                        # copies take their rows from the shared ones
+    monkeypatch.setenv(engine.DRAFT_ROWS_ENV, "2/6/16@.2,12,18,24/64@.2,20/30@.2")
+    assert engine.verify_shapes(engine.draft_schedule(None)[0]) == (
+        (1, 15, 16, ((2, 6), 0.2)), (2, 15, 12, None), (3, 15, 18, None), (4, 15, 64, ((24,), 0.2)),
+        (5, 5, 30, ((20,), 0.2)))
+    for rows in ("6/17@.2", "16", "6,12,18,24,20/31@.2"):   # past every draft; without a menu; a width that copies not
+        monkeypatch.setenv(engine.DRAFT_ROWS_ENV, rows)
+        with pytest.raises(ValueError, match="row counts"):
+            engine.draft_schedule(None)
+    for depth in ("5", "16"):
+        monkeypatch.setenv(engine.COPY_DEPTH_ENV, depth)
+        with pytest.raises(ValueError, match="COPY_DEPTH must be"):
+            engine.copy_depth()
 
 
 def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
@@ -1501,7 +1510,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     decoder.streams, decoder.filling = {0: text}, [image]
     calls = []
     decoder._draft_entry = lambda s: s.sid
-    decoder._fixed_round = lambda active, entries, end=None, copied=None: (
+    decoder._fixed_round = lambda active, entries, end=None: (
         calls.append(("verify", active, entries)) or [])
     decoder._fill = lambda: calls.append(("prefill", decoder.filling[:])) or []
 
@@ -1567,7 +1576,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
         calls.append("finish_prompt")
         return []
 
-    def verify(live, entries, end=None, copied=None):
+    def verify(live, entries, end=None):
         assert live == (joining,) and entries == ((0, 12, 6),)
         assert end is decoder._draft_round_events[1]       # the round's device time ends at its launch
         calls.append("verify")
@@ -1597,7 +1606,7 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
     DRAFT_DEPTHS = (5, 4, 3, 2, 1)
     DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
     spec, head, ran, committed = SimpleNamespace(commit=lambda *_: None), object(), [], []
-    shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, tokens=b * (d + 1), sizes=(b * (d + 1),), given=False,
+    shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, tokens=b * (d + 1), sizes=(b * (d + 1),), copies=None,
                               spec=spec, head=head, index_context=64, scratch=7,
                               target=SimpleNamespace(device=torch.device("cpu")),
                               run=lambda entries, expert_sample=0, b=b: ran.append((b, len(entries))) or "output",
@@ -2403,7 +2412,7 @@ def test_a_timed_fixed_round_ends_its_device_time_at_the_launch_not_after_the_ho
 
     order = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder._launch_vector = lambda live, entries, copied=None: order.append("launch") or "vector"
+    decoder._launch_vector = lambda live, entries: order.append("launch") or "vector"
     decoder._continue = lambda vector: order.append(("collect and decide", vector)) or ["done"]
     end = SimpleNamespace(record=lambda: order.append("end"))
     assert decoder._fixed_round(("lane",), ((0, 1, 2),), end) == ["done"]
@@ -2594,13 +2603,16 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     assert decoder.accepted_by_active[3] == [1, 1, 1, 0] and [lane.drafted for lane in lanes] == [2, 0, 1]
 
 
-@pytest.mark.parametrize("table", [(3, 6, 11), (2, 3, 4), (6, 12, 18), ((2, 3, 6), 6, (4, 9, 15, 18))])
+@pytest.mark.parametrize("table", [(3, 6, 11), (2, 3, 4), (6, 12, 18), ((2, 3, 6), 6, (4, 9, 15, 18)),
+                                   ((2, 6, 16), (4, 7, 21), (5, 15, 28))])
 def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     """Three lanes decoded to their ends by the decoder, control frames, verify owner and shapes, over a target whose
     next token depends on its row's lane, position and input: right and wrong drafts, any confidences, end tokens, a
-    vector that narrows as lanes end, and run-ahead successors decided on the device."""
+    vector that narrows as lanes end, and run-ahead successors decided on the device. The last table's streams copy:
+    each reply follows its prompt but for a few changed tokens."""
     import random
 
+    from tensorfold.cuda.copy_ahead import CopySource
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, FixedDraftDecoder
 
@@ -2610,7 +2622,11 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     parts, head, spec, events = owners(device)
     target, lengths, ahead = parts.target, {}, []
     target.hash_state.max_tokens = 32
-    follow = lambda slot, position, token: (7 * token + 3 * position + 5 * slot + 1) % 101
+    target.pool.owned[3] = [12, 13, 14]                     # room for the longest prompt, reply and block
+    parts.slot_pages.set(3, target.pool.owned[3])
+    copying = table[0] == 16
+    copies, longest = torch.full((parts.slots, 1 + COPY_TOKENS), -1) if copying else None, []
+    follow = lambda slot, position, token: (7 * token + (not copying) * 3 * position + 5 * slot + 1) % 101
 
     def end(step, rows):
         slots = step.req_slot[step.token_req.long()].tolist()
@@ -2626,9 +2642,10 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         scores = torch.zeros(len(anchors), depth)
         for i, (token, position, slot) in enumerate(zip(anchors.tolist(), positions.tolist(), slots.tolist())):
             for j in range(depth):
-                right = rng.random() < 0.7
+                right = rng.random() < (0.95 if copying else 0.7)
                 token = follow(slot, position + j, token) if right else rng.randrange(101)
-                drafts[i, j], scores[i, j] = token, rng.choice((rng.gauss(right, 1.0), float("nan"), 0.0))
+                drafts[i, j], scores[i, j] = token, rng.choice(
+                    (rng.gauss(right, 1.0), float("nan"), 0.0) if not copying else (4.0, 5.0, 3.0))
         drafts = drafts if out is None else out.copy_(drafts)
         return (drafts, scores) if confidence else drafts
 
@@ -2637,8 +2654,9 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
 
     target.end, head.draft, spec.commit = end, draft, commit
     head.note_rows, head.covers, head.masks = _RING_HEAD.note_rows, _RING_HEAD.covers, _RING_HEAD.masks
-    owner = FixedVerifyOwner(*(SpecShape(parts, head, spec, width, 5, parts.context, tokens=rows, menu=menu)
-                               for width, (rows, menu) in enumerate(zip(table, menus), 1)))
+    owner = FixedVerifyOwner(*(SpecShape(parts, head, spec, width, 15 if copying else 5, parts.context, tokens=rows,
+                                         menu=menu, copies=copies)
+                               for width, (rows, menu) in enumerate(zip(table, menus), 1)), copies=copies)
     assert all(shape.shared == (shape.tokens < 6 * shape.bucket or len(shape.sizes) > 1) for shape in owner.shapes)
     run_ahead = owner.verify_ahead
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
@@ -2655,11 +2673,21 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     for _ in range(5):
         decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
         decoder.e, decoder.eos, decoder._broken = engine, (rng.randrange(101),), None
-        decoder.verify_rounds_by_active, decoder.accepted_by_active = [0] * 4, [[]] + [[0] * 6 for _ in range(3)]
+        decoder.verify_rounds_by_active, decoder.accepted_by_active = [0] * 4, [[]] + [
+            [0] * (owner.depth + 1) for _ in range(3)]
         decoder.inflight = decoder.split = decoder.finishing = None
+        decoder.copied_slots = set() if copying else None
         decoder.filling, decoder.streams, want = [], {}, {}
-        for slot, room in ((0, 60), (2, 40), (3, 20)):
-            lane = Stream([1] * rng.randint(2, 30), rng.randint(2, room), out=[rng.randrange(101)])
+        for slot, room in ((0, 100), (2, 90), (3, 80)) if copying else ((0, 60), (2, 40), (3, 20)):
+            prompt, first = [1] * rng.randint(2, 30), rng.randrange(101)
+            if copying:                     # the reply's own tokens, some changed, before the reply
+                prompt.append(first)
+                while len(prompt) < 70:
+                    prompt.append(follow(slot, 0, prompt[-1]) if rng.random() < 0.97 else rng.randrange(101))
+            lane = Stream(prompt, rng.randint(2, room), out=[first])
+            if copying:
+                lane.copies, lane.copied = CopySource(array.array("i", prompt), lane.count, 8), None
+                lane.copies.index()
             lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = slot, True, None, False
             decoder.streams[slot], reply = lane, lane.out[:]
             while len(reply) < lane.count and (len(reply) == 1 or reply[-1] not in decoder.eos):
@@ -2670,8 +2698,10 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
                 assert lane.error is None and lane.out == want.pop(lane.slot)
                 del decoder.streams[lane.slot]
         assert not want and decoder._settle() == [] and owner.pending is None     # a successor of the last end token
+        longest.append(max(k for counts in decoder.accepted_by_active[1:] for k, n in enumerate(counts) if n))
     assert len(ahead) > 5
-    if any(menus):
+    assert max(longest) == 15 if copying else max(longest) <= 5
+    if any(menus) and not copying:
         assert {entry[2][-1] for entry in events if entry[0] == "begin"} >= {2, 3, 4, 6, 9}
 
 
@@ -2696,169 +2726,127 @@ def test_the_row_table_gives_every_stream_five_drafts_and_shares_the_listed_rows
             engine.draft_schedule(None)
 
 
-def test_a_given_shape_verifies_the_hosts_drafts_without_the_draft_head():
-    engine, head, spec, events = owners(torch.device("cpu"))
-    copy = SpecShape(engine, head, spec, 1, 9, engine.context, given=True)      # past the draft head's block
-    given = tuple(range(20, 29))
-    output = copy.run((VerifyEntry(2, 40, 11, given=given),))
-    assert engine.target.last.ids.tolist() == [11, *given]
-    assert engine.target.last.positions.tolist() == list(range(40, 50))
-    assert output.drafts.tolist() == [list(given)] and not any(event[0] == "draft" for event in events)
-    assert head.rotary[2, 40:50].tolist() == list(range(40, 50))                 # the draft window stays current
-    for entry in (VerifyEntry(2, 40, 11), VerifyEntry(2, 40, 11, given=given[:-1]),
-                  VerifyEntry(2, 40, 11, given=(*given[:-1], 101))):
-        with pytest.raises(ValueError, match="takes host drafts"):
-            copy.run((entry,))
-    with pytest.raises(ValueError, match="takes host drafts"):
-        SpecShape(engine, head, spec, 1, 3, engine.context).run((VerifyEntry(2, 40, 11, given=(1, 2, 3)),))
-    for depth in (0, 16):
-        with pytest.raises(ValueError, match="admitted bucket, depth"):
-            SpecShape(engine, head, spec, 1, depth, engine.context, given=True)
+@pytest.mark.parametrize("depth", [9, 15])
+def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth):
+    from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+
+    copies = torch.full((5, 1 + COPY_TOKENS), -1)
+    text = list(range(20, 20 + COPY_TOKENS))
+    for slot, base in ((0, 100), (1, 100), (2, 100), (3, 100)):
+        copies[slot, 0], copies[slot, 1:] = base, torch.tensor(text)
+    copies[3, 1 + 12:] = -1                                 # 12 tokens staged
+    slots = torch.tensor([0, 1, 2, 3, 4, 0])
+    positions = torch.tensor([103, 103, 95, 99, 0, 97 + COPY_TOKENS])
+    drafts = torch.tensor([[24, 25, 26, 27, 28], [24, 25, 26, 27, 9], [16, 17, 18, 19, 20], [20, 21, 22, 23, 24],
+                           [1, 2, 3, 4, 5], [146, 147, 0, 0, 0]])
+    scores = torch.arange(30.0).view(6, 5) - 15
+    got, chance = extended_drafts(copies, slots, positions, drafts, scores, depth)
+    more = [text[9:4 + depth], [], [], text[5:min(depth, 12)], [], []]      # position 95: before the staged text
+    assert got.tolist() == [row + (tail + [0] * depth)[:depth - 5] for row, tail in zip(drafts.tolist(), more)]
+    assert chance[:, :5].equal(scores)
+    assert chance[:, 5:].tolist() == [([COPY_CONFIDENCE] * len(tail) + [float("-inf")] * depth)[:depth - 5]
+                                      for tail in more]
+    if not INTERPRET and not torch.cuda.is_available():
+        return
+    device = "cpu" if INTERPRET else "cuda"
+    out = torch.zeros(6, depth, dtype=torch.int64, device=device), torch.zeros(6, depth, device=device)
+    _extend_lanes[(6,)](copies.to(device), copies.stride(0),
+                        *(t.to(device) for t in (slots, positions, drafts, scores)), 5, *out, COPY_CONFIDENCE, OWN=5,
+                        DEPTH=depth, TOKENS=COPY_TOKENS, DP=16, num_warps=1)
+    assert out[0].tolist() == got.tolist() and out[1].tolist() == chance.tolist()
 
 
-def test_a_copied_vector_settles_in_the_next_verify_and_carries_its_predecessors_commit():
-    engine, head, spec, events = owners(torch.device("cpu"))
-    widths = [SpecShape(engine, head, spec, width, 3, engine.context) for width in (1, 2)]
-    copy = SpecShape(engine, head, spec, 1, 9, engine.context, given=True)
-    owner = FixedVerifyOwner(*widths, copies=(copy,))
-    assert owner.copy_depth == 9 and owner.depth == 3 and owner.shapes == (*widths, copy)
-    events.clear()
-    owner.verify_batch(0, (VerifyEntry(2, 40, 11),))
-    owner.decide(0, ((2, 4),))
-    pending = owner.carried(owner.decided[1], {2: 44})
-    owner.verify_batch(1, (VerifyEntry(2, 44, 12, pending=pending[2], given=tuple(range(9))),))
-    assert owner.pending_shape is copy and [e for e in events if e[0] == "commit"][-1] == ("commit", [2], [4])
-    owner.decide(1, ((2, 10),))             # every draft and the target's own token
-    pending = owner.carried(owner.decided[1], {2: 54})
-    owner.verify_batch(2, (VerifyEntry(2, 54, 13, pending=pending[2]), VerifyEntry(0, 5, 1)))
-    assert [e for e in events if e[0] == "commit"][-1] == ("commit", [2, 5], [10, -1])
-    with pytest.raises(ValueError, match="holds one stream"):
-        owner.verify_batch(3, tuple(VerifyEntry(slot, at, 1, pending=VerifyCommit(at, 4, 0), given=(1,) * 9)
-                                    for slot, at in ((2, 54), (0, 5))))
-    with pytest.raises(ValueError, match="one one-stream shape of host drafts"):
-        FixedVerifyOwner(*widths, copies=(widths[0],))
+def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
+    from tensorfold.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_DRAFT_COPY, OP_DRAFT_VERIFY_BATCH
 
-
-def test_a_copy_ahead_frame_runs_alike_on_every_rank_and_carries_its_predecessors_commit():
-    import array
-
-    from tensorfold.families.deepseek_v4.cuda.engine import (
-        _HEAD, DS41Engine, OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_COPY,
-    )
-
-    frames, ranks = [], []
+    ranks = []
 
     def send(frame):
-        frames.append(frame)
         payload = array.array("i")
         payload.frombytes(frame[_HEAD.size:])
         ranks[1][0]._run(*_HEAD.unpack_from(frame), list(payload))
 
     for rank in range(2):
         engine, head, spec, events = owners(torch.device("cpu"))
-        copy = SpecShape(engine, head, spec, 1, 9, engine.context, given=True)
-        owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context), copies=(copy,))
+        plain = head.draft
+        head.draft = lambda *args, confidence, plain=plain, **options: (plain(*args, **options), torch.full((1, 5), 3.0))
+        copies = torch.full((engine.slots, 1 + COPY_TOKENS), -1)
+        shape = SpecShape(engine, head, spec, 1, 15, engine.context, tokens=16, menu=((2, 6), 0.2), copies=copies)
+        owner = FixedVerifyOwner(shape, copies=copies)
         peer = DS41Engine.__new__(DS41Engine)
         peer.rank, peer.world, peer.part, peer._draft_verify = rank, 2, None, owner
         peer.pipes = SimpleNamespace(send=send, broken=False)
         ranks.append((peer, owner, engine.target, events))
     leader, owner = ranks[0][:2]
-    given = tuple(range(20, 29))
     leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 1, ids=(0, 3, 11))
     owner.decide(0, ((0, 2),))
-    leader.announce(OP_DRAFT_VERIFY_COPY, 1, 1, ids=(0, 5, 13, *given))
-    assert frames[1] == (_HEAD.pack(OP_DRAFT_VERIFY_COPY, 1, 1, 0, 0)
-                         + array.array("i", (0, 5, 13, *given, 0, 2)).tobytes())
-    owner.decide(1, ((0, 10),))
-    leader.announce(OP_DRAFT_VERIFY_BATCH, 2, 1, ids=(0, 15, 17))
+    leader.announce(OP_DRAFT_COPY, 0, 6, ids=range(14, 34))          # the decided vector stays pending
+    assert owner.pending == (0, (0,)) and owner.decided is not None
+    leader.announce(OP_DRAFT_VERIFY_BATCH, 1, 1, ids=(0, 5, 13))     # the head drafts 14, 15, ...
     for _, rank_owner, target, events in ranks:
-        assert [e[1:] for e in events if e[0] == "commit" and e[1][0] == 0] == [([0], [2]), ([0, 5, 5], [10, -1, -1])]
-        assert rank_owner.pending == (2, (0,)) and target.last.positions[:4].tolist() == [15, 16, 17, 18]
-    for count, full, ids in ((1, 0, (0, 15, 17, *given[1:])), (1, 1, (0, 15, 17, *given)), (2, 0, (0, 15, 17, *given))):
-        with pytest.raises(ValueError, match="copy-ahead verify|control frame"):
-            leader._check_draft_vector(OP_DRAFT_VERIFY_COPY, 3, count, full, 0, (*ids, 0, 1))
-    assert len(frames) == 3
+        assert [e[1:] for e in events if e[0] == "commit"][-1] == ([0], [2]) and rank_owner.pending == (1, (0,))
+        assert target.last.ids.tolist() == list(range(13, 29))
+        assert target.last.positions.tolist() == list(range(5, 21))
+    for slot, position, tokens in ((5, 0, (1,)), (0, -1, (1,)), (0, 0, (101,)), (0, 0, (1,) * (COPY_TOKENS + 1))):
+        with pytest.raises(ValueError, match="staged copy"):
+            owner.stage_copy(slot, position, tokens)
+
+
+def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earlier_streams():
+    from tensorfold.cuda.copy_ahead import CopySource
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_COPY
+
+    sent, passage = [], list(range(200, 500))
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.copied_slots = set()
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(depth=15),
+                                announce=lambda op, *a, ids: sent.append((op, *a, list(ids))))
+
+    def stream(prompt, out):
+        lane = Stream(prompt, 400, out=out)
+        lane.slot, lane.copied, lane.copies = 1, None, CopySource(array.array("i", prompt), 400, 8)
+        lane.copies.index()
+        return lane
+
+    lane = stream([7, *passage, 8], passage[:5])
+    decoder._stage_copies([lane])
+    assert sent == []                                       # five tokens repeat, not eight
+    lane.out += passage[5:10]
+    decoder._stage_copies([lane])
+    assert sent == [(OP_DRAFT_COPY, 1, 312, passage[10:138])]
+    lane.out += passage[10:90]                              # 48 staged tokens are left: three vectors of 16 rows
+    decoder._stage_copies([lane])
+    assert len(sent) == 1
+    lane.out += passage[90:91]
+    decoder._stage_copies([lane])
+    assert sent[1:] == [(OP_DRAFT_COPY, 1, 393, passage[91:219])]
+    lane.out += [1, *passage[91:98]]                        # an inserted token: the copy moves by one
+    decoder._stage_copies([lane])
+    assert len(sent) == 2
+    lane.out += passage[98:99]
+    decoder._stage_copies([lane])
+    assert sent[2:] == [(OP_DRAFT_COPY, 1, 402, passage[99:227])] and decoder.copied_slots == {1}
+    for _ in range(2):
+        decoder._stage_copies([stream([1, 2, 3], [4])])     # the slot's next streams copy nothing
+    assert sent[3:] == [(OP_DRAFT_COPY, 1, 4, [])] and decoder.copied_slots == set()
 
 
 def test_an_image_prompts_copies_are_its_own_tokens_not_its_cache_ids():
-    """The reply repeats the text before an image: the drafts run into the image's span, whose rows the prompt holds as
+    """The reply repeats the text before an image: the copy runs into the image's span, whose rows the prompt holds as
     ids past the vocabulary (``vision.prefix_ids``)."""
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
-    text, image = list(range(20, 30)), [5] * 4
+    text, image, sent = list(range(20, 30)), [5] * 4, []
     lane = Stream([*text, *range(200_000, 200_004), 7], 32, vision=SimpleNamespace(token_ids=(*text, *image, 7)),
                   out=list(text))
     lane.slot, lane.forced, lane.head, lane.pos = 0, None, None, 0
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.copy_accepted = [0] * 9
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, copy_depth=8), context=16384,
-                                target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})))
+    decoder.copied_slots = set()
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, depth=15),
+                                announce=lambda *args, ids: sent.append(ids))
     decoder._admitted(lane)
     lane.copies.index()                                 # its thread may still be running
-    assert decoder._copied(lane) == [*image, 7, *text[:3]]
-
-
-def test_a_stream_that_repeats_its_prompt_drafts_the_copy_and_returns_to_dspark():
-    """The reply is the prompt's 40-token passage, one token changed, then new text: DSpark runs ahead until the reply
-    repeats COPY_MATCH tokens, copies then take ``copy_depth`` drafts, and the changed token ends them."""
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import (
-        COPY_MATCH, FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
-        OP_DRAFT_VERIFY_COPY,
-    )
-
-    passage = list(range(200, 240))
-    reply = [*passage[:30], 999, *passage[31:40], *range(500, 530)]
-    prompt = [7, *passage, 8, 9]
-    script = [*prompt, *reply]
-    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.eos, decoder._broken = (99,), None
-    decoder.verify_rounds_by_active, decoder.accepted_by_active = [0, 0], [[], [0] * 4]
-    decoder.copy_accepted = [0] * 13
-    decoder.inflight = decoder.split = decoder.finishing = None
-    decoder.filling = []
-    lane = Stream(prompt, len(reply), out=reply[:1])
-    lane.slot, lane.draft_seed, lane.forced, lane.draft_stale, lane.head, lane.pos = 0, True, None, False, None, 0
-    ran, at = [], {}
-
-    def block(position, drafts, accepted=None):
-        at["position"] = position
-        rows = [script[q + 1] if q + 1 < len(script) else 98 for q in range(position, position + len(drafts) + 1)]
-        return VerifyOutput(clean(torch.tensor([[[1., float(t), 0.] for t in rows]])), torch.tensor([drafts]), None,
-                            accepted=accepted)
-
-    def announce(op, seq, count, c=0, d=0, *, ids):
-        ids = list(ids)
-        if op == OP_DRAFT_COMMIT_BATCH:
-            owner.pending = None
-            return None
-        owner.pending, owner.next_sequence, owner.decided = (seq, (0,)), seq + 1, None    # a carried commit settles
-        dspark = lambda q: [script[q + 1] if q + 1 < len(script) else 98, 0, 0]       # one right draft a block
-        if op == OP_DRAFT_VERIFY_AHEAD:
-            ran.append("ahead")
-            kept = min(2, ids[0])
-            return block(at["position"] + kept, dspark(at["position"] + kept), (torch.tensor([kept]), None))
-        assert ids[2] == script[ids[1]]
-        ran.append("copy" if op == OP_DRAFT_VERIFY_COPY else "dspark")
-        assert op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_COPY) and len(ids) == (15 if ran[-1] == "copy" else 3)
-        return block(ids[1], ids[3:] or dspark(ids[1]))
-
-    owner = SimpleNamespace(head=SimpleNamespace(note_rows=lambda *_: None, covers=lambda *_: True,
-                                                 masks=lambda *_: False),
-                            next_sequence=0, depth=3, bucket=1, depth_for=lambda _count: 3, copy_depth=12, pending=None,
-                            settle_rooms=None, locate=lambda positions: None, ahead_end=lambda: at["position"] + 8)
-    decoder.e = SimpleNamespace(_draft_verify=owner, context=16384, part=None, settle_draft=deferred(owner, announce),
-                                target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0, 1]})), announce=announce)
-    decoder._admitted(lane)
-    lane.copies.index()                              # its thread may still be running
-    decoder.streams = {0: lane}
-    done = []
-    while not done:
-        done = decoder.round()
-    assert done == [lane] and lane.out == reply and decoder.vector is None
-    first = ran.index("copy")
-    assert COPY_MATCH // 2 <= first <= COPY_MATCH and ran[:2] == ["dspark", "ahead"]
-    assert decoder.copy_accepted[12] >= 1 and sum(decoder.copy_accepted) == ran.count("copy")
-    assert "ahead" in ran[len(ran) - ran[::-1].index("copy"):]      # new text: DSpark runs ahead again
-    assert sum(decoder.accepted_by_active[1]) == decoder.verify_rounds_by_active[1] == len(ran) - ran.count("copy")
+    decoder._stage_copies([lane])
+    assert sent[0][:8] == [*image, 7, *text[:3]]

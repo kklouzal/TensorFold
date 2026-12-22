@@ -12,12 +12,12 @@ def sampled_draftable(sampling) -> bool:
     return sampling is not None and math.isfinite(sampling.temperature) and sampling.temperature > 0
 
 
-def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...], copy_depth: int = 0):
+def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...]):
     """Construct the shared head and rollback owner before capture and admission; ``shapes``: (vector width, most
     drafts per stream, verify rows of the vector, ``SpecShape``'s row menu or None) for consecutive widths from one,
-    each prepared at every verify index class of the context (``graphs.VERIFY_INDEX_CLASSES``). ``copy_depth``: host
-    drafts of a one-stream copy-ahead vector (0: none)."""
-    from .dspark_graph import FixedVerifyOwner, SpecShape
+    each prepared at every verify index class of the context (``graphs.VERIFY_INDEX_CLASSES``). A width whose streams
+    may draft past the head's block reads the owner's staged copies."""
+    from .dspark_graph import COPY_TOKENS, FixedVerifyOwner, SpecShape
     from .dspark_head import DSparkHead
     from .graphs import VERIFY_INDEX_CLASSES, index_classes
     from .speculation import MAX_ROWS, Speculation
@@ -34,14 +34,15 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
         raise ValueError("DSpark weights must match the loaded V4.1 target and this rank's head")
     head = DSparkHead(weights, slots=engine.slots, comm=engine.coll, device=target.device,
                      vocab_first=vocab_first, target_embed=target.embed, window_rope=target.window_rope)
-    spec = Speculation(target, max(MAX_ROWS, copy_depth + 1))
-    classes = index_classes(engine.context, VERIFY_INDEX_CLASSES)
+    rows = max(depth for _, depth, _, _ in shapes) + 1
+    spec = Speculation(target, max(MAX_ROWS, rows))
+    copies = (torch.full((engine.slots, 1 + COPY_TOKENS), -1, dtype=torch.int64, device=target.device)
+              if rows > dw.BLOCK + 1 else None)
     return FixedVerifyOwner(
         *(SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True, tokens=tokens,
-                    menu=menu)
-          for bucket, depth, tokens, menu in shapes for index_context in classes),
-        copies=tuple(SpecShape(engine, head, spec, 1, copy_depth, index_context, given=True)
-                     for index_context in classes if copy_depth))
+                    menu=menu, copies=copies)
+          for bucket, depth, tokens, menu in shapes
+          for index_context in index_classes(engine.context, VERIFY_INDEX_CLASSES)), copies=copies)
 
 
 def decide(choices, anchor, proposed, room, eos):
