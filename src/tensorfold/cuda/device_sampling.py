@@ -393,6 +393,19 @@ def lane_rows(staged, lanes, compact, width: int):
     return positions, top, index
 
 
+def drawn(packet) -> list:
+    """[(token, error)] of a ``DeviceSampler.packet`` (one host read if still on the device), ``sample_rows``' errors."""
+    out = []
+    for token, bad, empty in packet.tolist():
+        if bad:
+            out.append((None, ValueError("sampling scores contain NaN or positive infinity")))
+        elif empty:
+            out.append((None, ValueError("a complete vocabulary row needs at least one finite score")))
+        else:
+            out.append((token, None))
+    return out
+
+
 class DeviceSampler:
     """One rank's part of the keyed draw over its contiguous vocabulary shard (every rank, the same calls)."""
 
@@ -472,6 +485,18 @@ class DeviceSampler:
         _merge[(rows,)](self._gather(packet), tokens, WORLD=self.world, PW=triton.next_power_of_2(self.world),
                         num_warps=1)
         return tokens
+
+    def packet(self, rows, positions, samplings):
+        """Complete rows [n, vocab] held by one rank (a ``world`` 1 sampler), each drawn at its position under its own
+        ``eligible`` policy: int64 [n, 3] on the device (token, a NaN or +inf score, no finite score), queued without
+        a host wait; ``drawn`` reads it."""
+        n = rows.shape[0]
+        rows = rows.float().contiguous()
+        top = rows.max(-1).values
+        words = self.words([w for s in samplings for w in row_words(s)], n)
+        tokens = self.sample(rows, top, self.upload(positions), words)
+        bad = (torch.isnan(rows) | torch.isposinf(rows)).any(-1)
+        return torch.stack([tokens, bad.long(), (~torch.isfinite(top)).long()], 1)
 
     def top_k_policy(self, words, rows: int) -> TopK:
         """Host words [rows * TOP_K_WORDS] -> their ``TopK`` policy (one pinned staging copy, made once per distinct

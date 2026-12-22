@@ -134,7 +134,6 @@ def test_exact_need_limbs():
 
 def test_one_rank_full_rows_match_serial_draws_and_keep_row_errors():
     from tensorfold.cuda.sampling import sample_rows
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import _device_rows
 
     sampler = ds.DeviceSampler(None, rank=0, world=1, shard=129280, device="cuda")
     g = torch.Generator(device="cuda").manual_seed(8)
@@ -143,12 +142,12 @@ def test_one_rank_full_rows_match_serial_draws_and_keep_row_errors():
         rows[1, ::2] = float("-inf")                              # a grammar mask
         rows[2, :] = float("-inf")
         rows[2, 77] = 1.5                                         # one allowed token
-        got = _device_rows(sampler, rows.clone(), 500, policy)
+        got = ds.drawn(sampler.packet(rows.clone(), [501, 502, 503, 504], [policy] * 4))
         want = [sample_rows(rows[j:j + 1], [501 + j], policy)[0] for j in range(4)]
         assert [t for t, _ in got] == want and all(e is None for _, e in got)
     rows[3, :] = float("-inf")
     rows[0, 5] = float("nan")
-    got = _device_rows(sampler, rows, 500, POLICIES[0])
+    got = ds.drawn(sampler.packet(rows, [501, 502, 503, 504], [POLICIES[0]] * 4))
     assert "NaN" in str(got[0][1]) and "finite" in str(got[3][1]) and got[1][1] is None
 
 

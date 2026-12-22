@@ -2,7 +2,7 @@
 
 Positive-temperature streams with top_k off and no grammar, penalties, probabilities or forced reply draw on the
 device in a decode graph round (``device_sampling``: the host rule below, bit for bit, on each rank's vocabulary
-shard); their tokens land in the same wait. Eager rounds keep the host path for them.
+shard); their tokens land in the same wait. An eager round draws them from its full rows below.
 
 Plain greedy streams (no sampling, grammar, penalties, probabilities or forced reply) choose from the decode graph's
 compact packet (``tensorfold.cuda.tp_rows``), all-gathered in the graph (8 x [rows, 3] FP32) and copied to pinned
@@ -10,20 +10,19 @@ host memory behind it (``graphs.Shape``).
 
 Every other stream needs its full-vocabulary row (the round's eager gather after the graph): its grammar mask and
 penalties are applied when the round launches (their state already holds every decided token), then the rows'
-device work is queued by kind with ``tensorfold.cuda.sampling``'s stream packets (greedy and top-k groups:
-``_group_packet`` / ``_group_choose``, ``sample_streams``' exact path) and a batched top-k-off nucleus packet whose
-per-row arithmetic is ``nucleus_rows``' (one rank: FP64 scores centered on the row maximum, divided by the row's
-temperature, fixed-point masses, the top ``NUCLEUS`` candidates), so every choice keeps ``sample_rows``' bits. The
-packets reach the host in the same wait as the round (copied before the round's done event); only rare tie repairs
-and complete-support fallbacks read again. A failure is the stream's own (it fails alone, as ``_choose``)."""
+device work is queued by kind: greedy and top-k groups with ``tensorfold.cuda.sampling``'s stream packets
+(``_group_packet`` / ``_group_choose``, ``sample_streams``' exact path), top-k-off rows with rank 0's one-rank keyed
+draw (``DeviceSampler.packet``, as drafted verify rows and first tokens: without a top_p or min_p cut the host rule
+sorts and draws the whole vocabulary, about 45 ms a row). The packets reach the host in the same wait as the round
+(copied before the round's done event); only rare tie repairs, and a top_p too small for the device draw, read again.
+A failure is the stream's own (it fails alone, as ``_choose``)."""
 
 from __future__ import annotations
 
-import numpy as np
 import torch
 
-from tensorfold.cuda.sampling import (MARGIN, MASS, NUCLEUS, _draw_support, _group_choose, _group_packet, _shares,
-                                      _support, one_rank, score_flags, validate_rows)
+from tensorfold.cuda.sampling import MARGIN, _group_choose, _group_packet, sample_rows, validate_rows
+
 
 def unmasked(s) -> bool:
     """No grammar mask applies to the stream's next row: no grammar, or one idle at the chosen tokens."""
@@ -60,56 +59,17 @@ def needs_row(s, graph: bool = True) -> bool:
             and not (s.forced is not None and s.probabilities is None))
 
 
-class _Nucleus:
-    """``nucleus_rows`` (one rank, no ID map) over rows of several policies: the device part queued at once."""
-
-    def __init__(self, rows: torch.Tensor, temperatures):
-        width = rows.shape[1]
-        self.width = width
-        scores = rows.float().double()
-        top = scores.max(dim=-1, keepdim=True).values
-        # ``nucleus_rows`` divides by a Python scalar, which CUDA computes as a multiply by its FP64 reciprocal
-        # (div_true's CPU-scalar path): the same reciprocal per row keeps those bits
-        inverse = torch.tensor([1.0 / max(float(t), 1e-6) for t in temperatures], dtype=torch.float64).to(
-            rows.device, non_blocking=True)[:, None]
-        header = torch.cat([top.view(torch.int64), score_flags(scores).to(torch.int64)[:, None]], dim=1)
-        self.scaled = (scores - top) * inverse
-        self.mass = torch.floor(torch.exp(self.scaled) * MASS).to(torch.int64)
-        count = min(NUCLEUS, width)
-        vals, cols = torch.topk(self.scaled, count, dim=-1)
-        kept = self.mass.gather(1, cols)
-        shard = torch.full((rows.shape[0], 1), width, dtype=torch.int64, device=rows.device)
-        packed = torch.cat([header, vals.view(torch.int64), cols, kept, self.mass.sum(dim=-1, keepdim=True), shard],
-                           dim=1)
-        self.count = count
-        self.host = packed.to("cpu", non_blocking=True)
-
-    def choose(self, r: int, position: int, sampling) -> int:
-        words = self.host.numpy()[r:r + 1]
-        if words[:, 1].any():
-            raise ValueError("a rank's sampling scores contain NaN or positive infinity")
-        if self.width * int(MASS) > np.iinfo(np.int64).max:
-            raise ValueError("fixed-point vocabulary mass exceeds signed64")
-        if not np.isfinite(np.ascontiguousarray(words[:, 0]).view(np.float64)).all():
-            raise ValueError("a complete vocabulary row needs at least one finite score")
-        c, p = self.count, words[None, :, 2:]                  # [world 1, row, ...] as _shares returns
-        got = (np.ascontiguousarray(p[:, :, :c]).view(np.float64), p[:, :, c:2 * c], p[:, :, 2 * c:3 * c],
-               p[:, :, 3 * c], p[:, :, 3 * c + 1])
-        support = _support(got, sampling)
-        if support is None:                     # the nucleus runs past the candidates: the whole row
-            support = _support(_shares(one_rank, self.scaled[r:r + 1], self.mass[r:r + 1], int(got[4].max()), 0,
-                                       None), sampling)
-        return _draw_support(support, [position], sampling)[0][0]
-
-
 class RowSampling:
     """The full-row streams of one round: constructed at launch (queues the device work, no host wait), ``choose``
     after the round's done event. Members are row indices of the round's full logits; a forced stream's row is only
-    kept in ``scored`` (its probabilities sink), the caller takes the forced token."""
+    kept in ``scored`` (its probabilities sink), the caller takes the forced token. ``sampler``: rank 0's one-rank
+    full-vocabulary ``DeviceSampler``."""
 
-    def __init__(self, live, positions, rows: torch.Tensor, members):
+    def __init__(self, live, positions, rows: torch.Tensor, members, sampler):
+        from tensorfold.cuda.device_sampling import eligible
+
         self.errors, self.scored = {}, {}
-        greedy, topk, nucleus = [], {}, []
+        greedy, topk, keyed, self.host = [], {}, [], []
         width = rows.shape[1]
         for g in members:
             s = live[g]
@@ -126,7 +86,7 @@ class RowSampling:
                     if sampling is None or sampling.temperature <= 0:
                         greedy.append(g)
                     elif not sampling.top_k:
-                        nucleus.append(g)
+                        (keyed if eligible(sampling) else self.host).append(g)
                     else:
                         topk.setdefault(min(width, int(sampling.top_k) + MARGIN), []).append(g)
                 self.scored[g] = row
@@ -138,10 +98,11 @@ class RowSampling:
             starts = list(range(len(group) + 1))
             count, _, scores, packet, kept = _group_packet(stacked, starts, count, list(range(len(group))))
             self.groups.append((count, group, scores, packet.to("cpu", non_blocking=True), kept))
-        self.nucleus = None
-        if nucleus:
-            self.nucleus = (nucleus, _Nucleus(torch.cat([self.scored[g] for g in nucleus]),
-                                              [live[g].sampling.temperature for g in nucleus]))
+        self.keyed = None
+        if keyed:
+            packet = sampler.packet(torch.cat([self.scored[g] for g in keyed]), [positions[g] for g in keyed],
+                                    [live[g].sampling for g in keyed])
+            self.keyed = keyed, packet.to("cpu", non_blocking=True)
         self.live, self.positions = live, positions
 
     def choose(self) -> dict:
@@ -157,11 +118,15 @@ class RowSampling:
                     out[g] = got[0][0]
                 except Exception as error:      # noqa: BLE001
                     out[g] = error
-        if self.nucleus is not None:
-            group, nucleus = self.nucleus
-            for i, g in enumerate(group):
-                try:
-                    out[g] = nucleus.choose(i, self.positions[g], self.live[g].sampling)
-                except Exception as error:      # noqa: BLE001
-                    out[g] = error
+        if self.keyed is not None:
+            from tensorfold.cuda.device_sampling import drawn
+
+            group, packet = self.keyed
+            for g, (token, error) in zip(group, drawn(packet), strict=True):
+                out[g] = token if error is None else error
+        for g in self.host:
+            try:
+                out[g] = sample_rows(self.scored[g], [self.positions[g]], self.live[g].sampling)[0]
+            except Exception as error:          # noqa: BLE001
+                out[g] = error
         return out

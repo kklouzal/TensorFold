@@ -2358,7 +2358,7 @@ class Decoder(PrefixOwner):
         if compact is None:
             need = list(range(len(live)))
         positions = [entry[1] + 1 for entry in entries]
-        sampled = RowSampling(live, positions, rows, need) if need else None
+        sampled = RowSampling(live, positions, rows, need, e.full_sampler) if need else None
         done.record()
         self.inflight = (live, positions, compact, rows, sampled, t0, (started, done, self._bucket(len(entries))),
                          entries, tokens)
@@ -2457,8 +2457,10 @@ class Decoder(PrefixOwner):
 
     def _choose(self, s, row, position) -> int:
         """Sample (or force) a reply's first token, at ``position``, from one full-vocabulary row; advance
-        grammar/penalties."""
-        from tensorfold.cuda.sampling import sample_rows
+        grammar/penalties. Every decoding stream waits here too: a keyed policy draws on the device
+        (``DeviceSampler.packet``: ``sample_rows``' token without its whole-vocabulary sort on the host)."""
+        from tensorfold.cuda.device_sampling import drawn, eligible
+        from tensorfold.cuda.sampling import sample_rows, validate_rows
         if s.forced is not None:
             token = s.forced[0]
         else:
@@ -2467,7 +2469,13 @@ class Decoder(PrefixOwner):
                 s.constraint.mask(row)
             if s.history is not None:
                 row = s.history.apply(row, copy=s.constraint is None)
-            token = sample_rows(row, [position], s.sampling)[0]
+            if eligible(s.sampling):
+                validate_rows(row, [position], s.sampling)
+                (token, error), = drawn(self.e.full_sampler.packet(row, [position], [s.sampling]))
+                if error is not None:
+                    raise error
+            else:
+                token = sample_rows(row, [position], s.sampling)[0]
         if s.probabilities is not None:
             self._score(s, row, position - 1, token)
         if s.constraint is not None:
