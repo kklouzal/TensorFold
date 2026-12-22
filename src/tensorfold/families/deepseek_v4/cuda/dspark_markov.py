@@ -93,7 +93,8 @@ def _confidence_rows(hidden, weight, embed, anchors, tokens, token_stride, packe
 
 
 @jit
-def _markov_local(best_val, best_idx, first, packet, BLOCKS: tl.constexpr, PB: tl.constexpr, WORDS: tl.constexpr):
+def _markov_local(best_val, best_idx, first, packet, V: tl.constexpr, BLOCKS: tl.constexpr, PB: tl.constexpr,
+                  WORDS: tl.constexpr):
     b = tl.program_id(0)
     i = tl.arange(0, PB)
     valid = i < BLOCKS
@@ -101,9 +102,10 @@ def _markov_local(best_val, best_idx, first, packet, BLOCKS: tl.constexpr, PB: t
     idx = tl.load(best_idx + b * BLOCKS + i, valid, 2147483647)
     m = tl.max(val, 0)
     token = tl.min(tl.where(val == m, idx, 2147483647), 0)
-    # Only NaN scores leave no row equal to the maximum. The shard's first token stands in: the next draft step and
-    # the verify frame read embedding rows at this id, and the target verifies the draft like any other.
-    token = tl.where(token == 2147483647, 0, token)
+    # Only NaN scores leave no row of the shard equal to the maximum (a GPU's maximum skips NaN: the last tile's padding
+    # rows match then). The shard's first token stands in: the next draft step and the verify frame read embedding rows
+    # at this id, and the target verifies the draft like any other.
+    token = tl.where(token < V, token, 0)
     tl.store(packet + b * WORDS, m)
     tl.store(packet + b * WORDS + 1, (token + first).to(tl.float32))     # global ids < 2^24: exact in FP32
 
@@ -167,7 +169,7 @@ class ShardedMarkov:
                                                  offset, self.first, V=self.vocab, K=self.rank, ROWS=ROWS,
                                                  BLOCKS=self.blocks, num_warps=4)
         packet = torch.empty(b, 2 + extra, dtype=torch.float32, device=dev)
-        _markov_local[(b,)](best_val, best_idx, self.first, packet, BLOCKS=self.blocks,
+        _markov_local[(b,)](best_val, best_idx, self.first, packet, V=self.vocab, BLOCKS=self.blocks,
                             PB=triton.next_power_of_2(self.blocks), WORDS=2 + extra, num_warps=4)
         return packet
 
