@@ -1,7 +1,7 @@
 """Target.moe's forked shared expert (decode rows from SHARED_FORK_MIN below the lattice threshold) on one V100.
 
-Contract: the forked branch returns the inline path's bits (same kernels, add_halves(routed, shared)), eagerly and
-from a captured CUDA graph replayed with new inputs and routes. Synthetic weights at the lane's ETP4 x EP2 rank
+Contract: the forked branch returns the inline path's bits (same kernels and sum), eagerly and from a captured CUDA graph
+replayed with new inputs and routes: up to 64 rows with the routes' own rows in the sum, above with their total. Synthetic weights at the lane's ETP4 x EP2 rank
 shapes: random Q5_K shared rows (288 gate/up rows, a 288-column down slice), IQ2_XXS routed banks with compact
 down fragments, a BF16 router with a 384 -> 192 local placement. The cross-rank sum is the identity (one GPU).
 """
@@ -30,7 +30,7 @@ def iq2_xxs(shape, generator):
 def layer_and_owner():
     from tensorfold.cuda.sm70 import ds41_decode_moe as em
     from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import onecat_ds41
+    from tensorfold.cuda.sm70 import ds41_experts, onecat_ds41
     from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
@@ -60,11 +60,19 @@ def layer_and_owner():
         exp_gate=iq2_xxs((LOCAL, INTER, 20), generator).cuda(), exp_up=iq2_xxs((LOCAL, INTER, 20), generator).cuda(),
         exp_down=down.cuda(), gate_up_type=16, down_type=16, down_left=0, sh_gu=sh_gu, sh_down=sh_down,
         expert_groups_changed=False)
+    decode_moe = em.Workspace("cuda")
     owner = SimpleNamespace(
-        g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=em.Workspace("cuda"),
-        w=SimpleNamespace(compact_expert_down=True), c=SimpleNamespace(sum_half_pair=lambda a, b: add_halves(a, b)),
+        g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=decode_moe,
+        route_experts=ds41_experts.Workspace(decode_moe), w=SimpleNamespace(compact_expert_down=True),
+        c=SimpleNamespace(sums_terms=lambda rows, dims: rows <= 64, sum_terms_pair=sum_terms_pair, sum_half_pair=add_halves),
         _linear=Target._linear, shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     return layer, owner
+
+
+def sum_terms_pair(terms, weights, shared):
+    """One rank's ``Collectives.sum_terms_pair``."""
+    rows = torch.where(weights[..., None] != 0, terms.view(len(shared), 6, HIDDEN).float(), 0.0)
+    return (rows.sum(1) + shared.float()).half()
 
 
 def moe(owner, layer, x, *, inline):
