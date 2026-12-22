@@ -67,6 +67,10 @@ SHARED_FORK_MIN = 3
 # M24 15.1 / 14.4, M32 19.1 / 16.6, M48 26.0 / 22.3, M64 31.5 / 27.0. wq_b, wo_b and the shared expert are faster with
 # dense_rows at every M (wq_b M64 29.9 / 32.5).
 SPREAD_QA_KV_MIN, SPREAD_WO_A_MIN = 17, 21
+# Fewest rows that route with ds41_route's one launch instead of the gate projection and the router epilogue. One V100,
+# 200 W, CUDA graphs, 2026-12-22, us, separate / one launch: M1 12.0 / 14.2, M2 12.7 / 14.3, M4 16.4 / 14.7, M8 24.2 /
+# 15.6, M16 23.4 / 17.8, M32 34.9 / 23.7, M64 58.4 / 38.5.
+ROUTE_MIN = 3
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -664,7 +668,7 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        routed = (self._route(ly, x, step) if "route" in ON and image is None and shard is None and x.shape[0] <= 64
+        routed = (self._route(ly, x, step) if "route" in ON and image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64
                   and ly.gate_shift is not None else None)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)

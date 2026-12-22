@@ -169,7 +169,7 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
     t.w = SimpleNamespace(norm=0.75, layers=[
         SimpleNamespace(index=i, engram_wkv=object() if i in engram else None, ratio=i % 2, hc=hc(i),
                         attn_norm=1 + i / 10, ffn_norm=1 - i / 20) for i in range(layers)])
-    t.compressed_rope, t.window_rope = "compressed", "window"
+    t.compressed_rope, t.window_rope, t.native_hc = "compressed", "window", False
     t.attention = lambda ly, x, step, table, shared, shard: (log.append(("attention", ly.index, table)), x * (1 + ly.index / 9) + 1)[1]
     t.moe = lambda ly, x, image, shard, rows: (log.append(("moe", ly.index)), x * 0.5 - ly.index / 3)[1]
     t.engram_layer = lambda ly, hidden, hashes, valid, shard: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
@@ -181,7 +181,7 @@ def _run(t, stops):
     hidden = torch.randn(6, 4, 8, generator=g, dtype=torch.float64)
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
-    st = {"step": None, "hashes": None, "hidden": hidden, "pre": pre, "shared": {"topk": None}, "mix": None,
+    st = {"step": None, "hashes": None, "hidden": hidden, "pre": (pre,), "shared": {"topk": None}, "mix": None,
           "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None}
     for stop in stops:

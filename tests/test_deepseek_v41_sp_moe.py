@@ -167,7 +167,8 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
         return x.to(torch.float16)
 
     # Collectives.sum_half_pair off the hier paths: sum_half(add_halves(a, b))
-    sums = SimpleNamespace(sum_half=collective, sum_half_pair=lambda a, b: collective(band.add_halves(a, b)))
+    sums = SimpleNamespace(sums_terms=lambda *_: False, sum_half=collective,
+                           sum_half_pair=lambda a, b: collective(band.add_halves(a, b)))
     owner = SimpleNamespace(c=sums, g=SimpleNamespace(top_k=6, routed_scale=1.5),
                             local=range(192), w=SimpleNamespace(compact_expert_down=True),
                             decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x)
@@ -223,7 +224,8 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
                             gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: on("sh_gu", (y, y)),
                             sh_down=None,
                             expert_groups_changed=False)
-    owner = SimpleNamespace(c=SimpleNamespace(sum_half_pair=lambda a, b: on("sum", band.add_halves(a, b).half())),
+    owner = SimpleNamespace(c=SimpleNamespace(sums_terms=lambda *_: False,
+                                              sum_half_pair=lambda a, b: on("sum", band.add_halves(a, b).half())),
                             g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
                             w=SimpleNamespace(compact_expert_down=True), shared_stream=side,
                             decode_moe=SimpleNamespace(experts=lambda y, *_, **__: on("experts", y)),
