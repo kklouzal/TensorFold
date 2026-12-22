@@ -1,11 +1,12 @@
 """The packed DSpark head (``dspark_fused``) of one TP8 x ETP4 rank against the pure-torch oracle ``dspark_reference``.
 
 One GPU: every cross-rank sum is this rank's partial, in the head and in the oracle. The three-stage function is
-discontinuous (FP8 codes, top-3 routes), so each stage starts from the oracle's state; test_dspark_reference.py explains
-the bounds. Rows whose routed experts differ from the oracle's (a near tie) are counted, not bounded.
+discontinuous (FP8 codes, top-3 routes): the oracle against itself with only its summation order changed differs by up to
+0.1 relative L2 end to end, and by O(1) where a route flips. So each stage starts from the oracle's state. Rows whose
+routed experts differ from the oracle's (a near tie) are counted, not bounded.
 
 ``TENSORFOLD_DS41_DSPARK_ROOT``: a DSpark GGUF file or a bundle directory. As a script: OUTPUT.json gets the times of the
-draft forward and the context rows of the packed and the former head."""
+draft forward and the context rows."""
 
 import json
 import os
@@ -25,8 +26,10 @@ pytestmark = [
     pytest.mark.skipif(not ROOT.exists(), reason="TENSORFOLD_DS41_DSPARK_ROOT names no DSpark head"),
 ]
 # (median row, any row) of a case. A cut inside a stage (an FP8 code, an FP16 rounding) that falls the other way moves
-# single rows: on a V100 with the 1214 head up to 1.6e-2 here, and the former kernels' same row by the same amount; the
-# median row stays below 4.2e-3. The defects test_dspark_reference.py injects move every row, by 1.06e-2 or more.
+# single rows: on a V100 with the 1214 head up to 1.6e-2 here, and the separate kernels this head replaced moved the same
+# row by the same amount; the median row stays below 4.2e-3. A defect moves every row. Injected at p=4096 (2026-12-02):
+# experts x1.02 1.6e-2, post-mix x1.01 1.3e-2 (its smallest row 1.06e-2), two router probabilities swapped 3.3e-2, router
+# scale 1.4 for 1.5 5.3e-2, SwiGLU clamp 8 for 10 5.6e-2, a missing shared expert 0.53, the RoPE sign 1.1.
 STAGE_REL, PRE_REL, CONTEXT_REL = (5e-3, 2e-2), (1e-3, 5e-3), 1e-2
 
 
@@ -35,17 +38,11 @@ class OneRank:
 
     others = None
 
-    def sum(self, partial, dtype=None):
-        return partial.float().to(dtype or partial.dtype)
-
     def sum_half(self, partial):
         return partial
 
     def sum_half_pair(self, a, b):
         return (a.float() + b.float()).half()
-
-    def gather(self, part):
-        return torch.cat(list(self.gather_rank_major(part)), -1)
 
     def gather_rank_major(self, part):
         return torch.cat((part[None], self.others if self.others is not None else part[None].expand(7, -1, -1)))
@@ -57,22 +54,22 @@ def load(device="cuda"):
     return dw.load(ROOT / "ft", layout=dw.Layout(0, 8, 4), device=device, config_dir=ROOT / "official")
 
 
-def build(slots=16, packed=True):
+def build(slots=16):
+    """The packed head's device programs (``DSparkHead`` without its token step, which needs the eight ranks)."""
     from tensorfold.cuda.sm70 import ds41_dense
-    from tensorfold.families.deepseek_v4.cuda.dspark_fused import Weights
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
+    from tensorfold.families.deepseek_v4.cuda.dspark_fused import Forward, Weights
 
     w = load()
-    if packed:
-        w.packed = Weights(w, ds41_dense.Scratch("cuda", 0))
-        assert not w.packed.inexact
-    return DSparkHead(w, slots=slots, comm=OneRank(), device="cuda")
+    w.packed = Weights(w, ds41_dense.Scratch("cuda", 0))
+    assert not w.packed.inexact
+    ring = torch.zeros(slots, dw.STAGES, dw.RING, dw.HEAD_DIM, dtype=torch.float16, device="cuda")
+    return Forward(w, w.packed, OneRank(), ring, torch.zeros(slots, dtype=torch.int64, device="cuda"))
 
 
 @pytest.fixture(scope="module")
 def heads():
-    """The packed head, and the same weights unpacked for the oracle and the former kernels."""
-    return build(), build(packed=False)
+    """The packed head, and the same weights unpacked for the oracle."""
+    return build(), load()
 
 
 def fill(head, slot, anchor, seed):
@@ -109,12 +106,10 @@ def int64(*values):
 def test_a_stage_follows_the_oracle(heads, anchor, seed):
     from tensorfold.cuda.sm70 import ds41_hc
 
-    head, raw = heads
+    head, w = heads
     slot, table = seed, embeds(seed)
     windows, valid = fill(head, slot, anchor, seed)
-    fill(raw, slot, anchor, seed)
     positions = anchor + torch.arange(dw.BLOCK, device="cuda")
-    forward, w = head.fused, raw.w
     with torch.inference_mode():
         hidden, pre = ref.initial(table)
         flips = 0
@@ -127,20 +122,17 @@ def test_a_stage_follows_the_oracle(heads, anchor, seed):
             else:
                 boundary = table, None
                 got.fill_(float("nan"))
-            boundary = forward.stage(s, k, got, boundary, int64(slot), int64(anchor))
-            final, _ = ds41_hc.transition(got, *boundary, head.w.norm, forward.meeting)
+            boundary = head.stage(s, k, got, boundary, int64(slot), int64(anchor))
+            final, _ = ds41_hc.transition(got, *boundary, head.w.norm, head.meeting)
             got_pre = ds41_hc.mixes(boundary[1])[0]
-            old, old_pre = raw._stage(plain, hidden.contiguous(), positions, pre, int64(slot), int64(anchor))
-            errors = {name: (got_ - out).flatten(1).norm(dim=1) / (out - hidden).flatten(1).norm(dim=1)
-                      for name, got_ in (("packed", got), ("former", old))}
-            print(f"\nstage {plain.index} p={anchor}: " + ", ".join(
-                f"{name} {[f'{v:.1e}' for v in e.tolist()]}" for name, e in errors.items())
-                  + f"; pre-mix {[f'{v:.1e}' for v in rel(got_pre, next_pre).tolist()]}")
+            error = (got - out).flatten(1).norm(dim=1) / (out - hidden).flatten(1).norm(dim=1)
+            print(f"\nstage {plain.index} p={anchor}: {[f'{v:.1e}' for v in error.tolist()]}; "
+                  f"pre-mix {[f'{v:.1e}' for v in rel(got_pre, next_pre).tolist()]}")
             assert torch.isfinite(got).all() and torch.isfinite(final).all()
             third, fourth = keys.topk(4, -1).values[:, 2:].unbind(-1)
             clear = third - fourth > 2e-2       # no near tie: the same experts
             flips += int((~clear).sum())
-            assert follows(errors["packed"][clear], STAGE_REL), errors
+            assert follows(error[clear], STAGE_REL), error
             assert follows(rel(got_pre, next_pre)[clear], PRE_REL)
             assert follows(rel(final, ref.collapse(out, next_pre, w.norm))[clear], STAGE_REL)
             hidden, pre = out, next_pre
@@ -155,10 +147,10 @@ def test_a_request_is_independent_of_the_others(heads):
     table = torch.cat([embeds(i) for i in range(len(anchors))])
     slots, starts = torch.arange(len(anchors), device="cuda"), int64(*anchors)
     with torch.inference_mode():
-        whole = head.fused.draft_rows(table, slots, starts)
+        whole = head.draft_rows(table, slots, starts)
         for first, last in ((0, 1), (3, 5), (2, 10), (14, 15)):
             rows = slice(first * dw.BLOCK, last * dw.BLOCK)
-            part = head.fused.draft_rows(table[rows].contiguous(), slots[first:last], starts[first:last])
+            part = head.draft_rows(table[rows].contiguous(), slots[first:last], starts[first:last])
             for a, b in zip(part, whole):
                 assert torch.equal(a, b[rows])
 
@@ -167,21 +159,20 @@ def test_a_request_is_independent_of_the_others(heads):
 def test_context_rows_follow_the_oracle(heads, rows):
     from types import SimpleNamespace
 
-    head, raw = heads
+    head, w = heads
     g = torch.Generator("cuda").manual_seed(rows)
     taps = (torch.randn(rows, 3 * dw.HIDDEN, generator=g, device="cuda") * 0.1).half()
     slots = torch.arange(rows, device="cuda") % 3
     positions = 100000 + torch.arange(rows, device="cuda")
     scratch = 2, torch.arange(rows, device="cuda")
     others = torch.randn(7, 640, 3 * dw.HIDDEN, generator=g, device="cuda").half() * 0.01
-    every = torch.cat((raw.w.main_proj, *others))
-    want = ref.context_rows(SimpleNamespace(main_proj=every, main_norm=raw.w.main_norm, stages=raw.w.stages), taps,
-                            positions)
+    every = torch.cat((w.main_proj, *others))
+    want = ref.context_rows(SimpleNamespace(main_proj=every, main_norm=w.main_norm, stages=w.stages), taps, positions)
     head.ring.fill_(3.0)
     head.comm.others = torch.stack([ref.linear(taps, o) for o in others])
     try:
         with torch.inference_mode():
-            head.insert_context(slots, taps, positions, padding=scratch)
+            head.store_context(slots, taps, positions, padding=scratch)
     finally:
         head.comm.others = None
     at = torch.where(slots == 2, scratch[1], positions % dw.RING)
@@ -199,17 +190,17 @@ def test_a_captured_draft_follows_its_operands(heads):
     for i, anchor in enumerate(starts.tolist()):
         fill(head, i, anchor, i)
     with torch.inference_mode():
-        head.fused.draft_rows(table, slots, starts)
+        head.draft_rows(table, slots, starts)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
-            out = head.fused.draft_rows(table, slots, starts)
+            out = head.draft_rows(table, slots, starts)
         for turn in range(3):
             table.copy_(torch.cat([embeds(10 * turn + i) for i in range(3)]))
             starts.copy_(int64(5000 + turn, 128, 77))
             for i, anchor in enumerate(starts.tolist()):
                 fill(head, i, anchor, 10 * turn + i)
             graph.replay()
-            for a, b in zip(out, head.fused.draft_rows(table, slots, starts)):
+            for a, b in zip(out, head.draft_rows(table, slots, starts)):
                 assert torch.equal(a, b)
 
 
@@ -230,24 +221,17 @@ def bench(path):
 
     rows = []
     with torch.inference_mode():
-        for packed in (True, False):
-            head = build(packed=packed)
-            for requests in (1, 2, 4, 6, 8, 12, 16):
-                table = torch.cat([embeds(i) for i in range(requests)])
-                slots, starts = torch.arange(requests, device="cuda"), 5000 + 77 * torch.arange(requests, device="cuda")
-                taps = torch.randn(requests * 4, 3 * dw.HIDDEN, device="cuda").half() * 0.1
-                owners = slots.repeat_interleave(4)
-                at = (starts[:, None] + torch.arange(4, device="cuda")).flatten()
-                if packed:
-                    draft = lambda: head.fused.draft_rows(table, slots, starts)
-                else:
-                    draft = lambda: head.head_input(head.forward(starts, starts, slots, lambda ids: table))
-                rows.append({"packed": packed, "requests": requests, "draft_us": timed(draft),
-                             "context_us": timed(lambda: head.insert_context(owners, taps, at)),
-                             "MiB": round(torch.cuda.memory_allocated() / 2**20)})
-                print(rows[-1], flush=True)
-            del head, draft
-            torch.cuda.empty_cache()
+        head = build()
+        for requests in (1, 2, 4, 6, 8, 12, 16):
+            table = torch.cat([embeds(i) for i in range(requests)])
+            slots, starts = torch.arange(requests, device="cuda"), 5000 + 77 * torch.arange(requests, device="cuda")
+            taps = torch.randn(requests * 4, 3 * dw.HIDDEN, device="cuda").half() * 0.1
+            owners = slots.repeat_interleave(4)
+            at = (starts[:, None] + torch.arange(4, device="cuda")).flatten()
+            rows.append({"requests": requests, "draft_us": timed(lambda: head.draft_rows(table, slots, starts)),
+                         "context_us": timed(lambda: head.store_context(owners, taps, at)),
+                         "MiB": round(torch.cuda.memory_allocated() / 2**20)})
+            print(rows[-1], flush=True)
     with open(path, "w") as f:
         json.dump(rows, f)
 

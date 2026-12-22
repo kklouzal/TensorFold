@@ -1792,22 +1792,19 @@ def test_prefix_ops_that_refill_a_slot_clear_its_draft_window(op, slot_arg):
     assert reset == []
 
 
-def test_draft_head_window_masks_rows_before_a_restart():
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import WINDOW, DSparkHead
+def test_a_restarted_draft_window_starts_at_its_anchor_until_a_reset():
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     head = DSparkHead.__new__(DSparkHead)
-    head.fused = None
     head.device = torch.device("cpu")
     head.window_start = torch.zeros(4, dtype=torch.int64)
     head.coverage = {}
     head.ring = torch.ones(4, 3, 256, 1, dtype=torch.float16)
-    slots, anchors = torch.tensor([1, 2]), torch.tensor([200, 60])
-    at, live = head._window(slots, anchors)
-    assert at[0, 0] == 200 - WINDOW and live[0].all() and live[1].sum() == 60   # a short prompt: rows >= 0
-    head.restart_window([1], [190])
-    _, live = head._window(slots, anchors)
-    assert live[0].sum() == 10 and live[0, -10:].all() and live[1].sum() == 60
+    head.restart_window([1, 3], [190, 7])
+    assert head.window_start.tolist() == [0, 190, 0, 7] and head.masks(1, 189) and not head.masks(1, 190)
     head.reset_slot(1)
+    head.reset_slot(3)
+    assert not head.masks(1, 0)
     assert head.window_start.tolist() == [0, 0, 0, 0] and not head.ring[1].any()
 
 
@@ -2326,7 +2323,6 @@ def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
     from tensorfold.families.deepseek_v4.cuda.dspark_head import RING, WINDOW, DSparkHead
 
     head = DSparkHead.__new__(DSparkHead)
-    head.fused = None
     head.device = torch.device("cpu")
     head.window_start = torch.zeros(4, dtype=torch.int64)
     head.ring = torch.zeros(4, 1, RING, 1, dtype=torch.float16)

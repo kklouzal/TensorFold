@@ -1,13 +1,10 @@
-"""SM70 weight-streaming tensor-core GEMM for FP16 dense projections with 1..64 rows.
+"""SM70 weight-streaming tensor-core GEMM for FP16 dense projections with 1..32 rows.
 
 ``out[:rows] = x[:rows] @ w.T`` with FP32 accumulation and one rounding to the
 output dtype (FP16, or FP32 for tensor-parallel partials and logits).
-``matmul`` (1..32 rows) chains each warp's accumulator through the tensor core
-(FP32 sums aligned and truncated by the V100 tensor core); ``matmul_k16``
-(1..64 rows, FP32 output) multiplies every 16-K step into a fresh accumulator
-(exact FP16 products, one tensor-core sum) and adds those partials round-to-
-nearest in FP32, per K chunk and then across chunks (see dense_small.cu). Each
-weight element is read once per call regardless of the row count. Small-N
+Each warp's accumulator runs through the tensor core (FP32 sums aligned and
+truncated by the V100 tensor core). Each weight element is read once per call
+regardless of the row count. Small-N
 shapes split K across CTAs and reduce deterministically (fixed split order)
 through a caller-owned FP32 workspace and self-resetting int32 arrival
 counters; the launch plan depends only on (rows, N, K). Reduction
@@ -25,8 +22,7 @@ from pathlib import Path
 import torch
 
 POLICY = "sm70-small-m-wmma-stream-v1"
-MAX_ROWS = 32           # ``selected``'s measured band for the chained mode
-K16_MAX_ROWS = 64       # matmul_k16's row bound (rows 33..64: 48- and 64-row tiles)
+MAX_ROWS = 32
 CUDA_FLAGS = ("-O3", "--fmad=false")
 
 
@@ -94,12 +90,4 @@ class Workspace:
 def matmul(x, weight, out, workspace):
     """Caller checked ``selected``; native validation still rejects bad layouts."""
     extension().dense_small(x, weight, out, workspace.partials, workspace.counters)
-    return out
-
-
-def matmul_k16(x, weight, out, workspace):
-    """FP32 ``out = x @ weight.T`` with k16 accumulation: FP16 x [1..K16_MAX_ROWS, K % 8 == 0] (16-byte aligned rows),
-    contiguous 16-byte-aligned FP16 weight [N, K], FP32 out [rows, N] (contiguous columns). Native validation rejects
-    other layouts. Graph-capturable; ``workspace`` follows the module's stream-order contract."""
-    extension().dense_small_k16(x, weight, out, workspace.partials, workspace.counters)
     return out

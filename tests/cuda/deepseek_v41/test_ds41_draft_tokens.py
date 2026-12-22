@@ -3,8 +3,7 @@
 Every rank holds a shard of one synthetic vocabulary. The tokens are checked step by step against FP64 scores over the
 whole vocabulary (the kernel's own previous token as input): the chosen score is the largest up to FP32 rounding, the
 lowest id among equal ones, and all ranks agree; the confidences against FP64; captured replays with new inputs; and
-rows without a comparable score. ``python test_ds41_draft_tokens.py OUTPUT.json`` also times the launch against the
-separate step launches (``dspark_markov.ShardedMarkov``) at 1-16 requests.
+rows without a comparable score. ``python test_ds41_draft_tokens.py OUTPUT.json`` also times the launch at 1-16 requests.
 """
 
 import json
@@ -90,7 +89,6 @@ def worker(rank, world, port, replays, timings):
     from tensorfold.cuda.comm import NCCL
     from tensorfold.cuda.sm70 import ds41_draft_tokens as dt
     from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
-    from tensorfold.families.deepseek_v4.cuda.dspark_markov import ShardedMarkov
 
     os.environ.setdefault(small_gather.ENV, str(small_gather.MAX_CAPACITY))
     torch.cuda.set_device(0)
@@ -210,38 +208,26 @@ def worker(rank, world, port, replays, timings):
     del graph
 
     if timings:
-        markov = ShardedMarkov(weight[first:first + SHARD].clone(), embed, first, coll.gather_rank_major, world)
         report["us"] = {}
         for requests in (1, 2, 4, 6, 8, 12, 16):
             base, anchors, noise, residual, pre = inputs(requests, requests)
             local, keyed = shard(base), noise
             tokens = torch.empty((requests, BLOCK), dtype=torch.int64, device="cuda")
-            hidden = torch.einsum("rsd,rs->rd", residual, pre).contiguous()
-
-            def steps():
-                previous, rows = anchors, local.view(requests, BLOCK, -1)
-                for step in range(BLOCK - 1):
-                    previous = markov.step(rows[:, step], previous, keyed, offset=1 + step, out=tokens[:, step])
-                markov.last_step(rows[:, 4], previous, keyed, BLOCK, tokens[:, 4], hidden, confidence, anchors, tokens)
-
-            row = {}
-            for name, call in (("steps", steps), ("one", lambda: drafter.draft(local, anchors, tokens, noise=keyed,
-                                                                               residual=residual, pre=pre))):
+            call = lambda: drafter.draft(local, anchors, tokens, noise=keyed, residual=residual, pre=pre)
+            call()
+            captured = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(captured):
                 call()
-                captured = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(captured):
-                    call()
-                best = []
-                for _ in range(5):
-                    torch.cuda.synchronize()
-                    begin = time.perf_counter()
-                    for _ in range(200):
-                        captured.replay()
-                    torch.cuda.synchronize()
-                    best.append((time.perf_counter() - begin) / 200 * 1e6)
-                row[name] = round(sorted(best)[2], 1)
-                del captured
-            report["us"][requests] = row
+            best = []
+            for _ in range(5):
+                torch.cuda.synchronize()
+                begin = time.perf_counter()
+                for _ in range(200):
+                    captured.replay()
+                torch.cuda.synchronize()
+                best.append((time.perf_counter() - begin) / 200 * 1e6)
+            report["us"][requests] = round(sorted(best)[2], 1)
+            del captured
     torch.cuda.synchronize()
     report["digest"] = digest.hexdigest()
     comm.close()
@@ -255,5 +241,5 @@ if __name__ == "__main__":
         reports = _launch(300, True)
         Path(sys.argv[1]).write_text(json.dumps(reports))
         print("errors:", [e for r in reports for e in r["errors"]])
-        for requests, row in reports[0]["us"].items():
-            print(f"B{requests}: five steps {row['steps']} us, one launch {row['one']} us")
+        for requests, us in reports[0]["us"].items():
+            print(f"B{requests}: {us} us")

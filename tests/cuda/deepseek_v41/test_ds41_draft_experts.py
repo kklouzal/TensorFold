@@ -1,5 +1,5 @@
-"""The DSpark experts on tensor cores (``ds41_draft_experts``) against an FP64 product of the exact weights and the FP32
-kernels they replace (``mxfp4_ds41``). Run as a script for timings: OUTPUT.json."""
+"""The DSpark experts on tensor cores (``ds41_draft_experts``) against an FP64 product of the exact weights. Run as a script
+for timings: OUTPUT.json."""
 
 import json
 import sys
@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from tensorfold.cuda.sm70 import ds41_draft_experts as de
-from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
+from tensorfold.families.deepseek_v4.cuda import dspark_reference as ref
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="needs a V100")
@@ -37,25 +37,19 @@ def step(tokens, seed=0, hot=False):
 
 
 def exact(x, ids, probs, bank):
-    return mx.reference(x, routed(ids, probs), probs, *bank, dtype=torch.float64).double()
-
-
-def routed(ids, probs):
-    """The replaced kernels' ids: -1 for a route of another rank."""
-    return torch.where(probs > 0, ids, -1)
+    return ref.experts(x, torch.where(probs > 0, ids, -1), probs, *bank, dtype=torch.float64).double()
 
 
 @pytest.mark.parametrize("tokens,hot", [(1, False), (5, False), (5, True), (13, False), (40, True)])
-def test_rows_are_as_accurate_as_the_replaced_kernels(tokens, hot):
+def test_rows_follow_the_exact_product(tokens, hot):
     raw = banks()
     bank = de.Bank(*raw)
     x, ids, probs = step(tokens, hot=hot)
     want = exact(x, ids, probs, raw)
     new = bank(x, ids, probs).double()
-    old = mx.experts(x, routed(ids, probs), probs, *raw).double()
-    size = want.abs().mean()
-    errors = [float((got - want).abs().mean() / size) for got in (new, old)]
-    assert errors[0] <= max(1.05 * errors[1], 1e-4), errors
+    error = float((new - want).abs().mean() / want.abs().mean())
+    print(f"\n{tokens} tokens, hot {hot}: mean relative error {error:.2e}")
+    assert error <= 1e-4        # FP32 kernels with the same FP16 cuts differ from the FP64 sums by as much
     assert not new[(probs == 0).all(-1)].any()
 
 
@@ -101,20 +95,16 @@ def bench(path):
     for tokens in (5, 10, 20, 40, 60, 80):
         x, ids, probs = step(tokens)
         entry = {"tokens": tokens, "experts": int(ids[probs > 0].unique().numel())}
-        for name, call in (("new", lambda: bank(x, ids, probs)),
-                           ("old", lambda: mx.experts(x, routed(ids, probs), probs, *raw))):
-            for _ in range(5):
-                call()
-            times = []
-            for _ in range(7):
-                start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-                start.record()
-                for _ in range(50):
-                    call()
-                end.record()
-                end.synchronize()
-                times.append(start.elapsed_time(end) * 20)
-            entry[name] = round(sorted(times)[3], 1)
+        times = []
+        for _ in range(8):          # the first warms up
+            start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            start.record()
+            for _ in range(50):
+                bank(x, ids, probs)
+            end.record()
+            end.synchronize()
+            times.append(start.elapsed_time(end) * 20)
+        entry["us"] = round(sorted(times[1:])[3], 1)
         rows.append(entry)
         print(entry, flush=True)
     with open(path, "w") as f:

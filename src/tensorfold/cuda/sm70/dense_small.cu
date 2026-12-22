@@ -1,6 +1,6 @@
 // Weight-streaming tensor-core GEMM for small-row FP16 dense projections on SM70.
 //
-// out[r, n] = sum_k x[r, k] * w[n, k] for r < rows (<= 32 chained, <= 64 k16), w row-major [N, K].
+// out[r, n] = sum_k x[r, k] * w[n, k] for r < rows (<= 32), w row-major [N, K].
 // Each CTA streams a BN x (K slice) slab of w exactly once with 128-bit loads
 // (two register stages keep the next two BK chunks in flight during MMAs),
 // stages the matching x chunk, and accumulates in FP32 WMMA fragments. Small-N
@@ -10,15 +10,8 @@
 // The launch configuration is a pure function of (rows, N, K), so a
 // shape's reduction order is fixed; it differs from cuBLAS's order.
 //
-// Accumulation modes. Chained (dense_small, rows <= 32): each warp's WMMA
-// accumulator runs through its whole K slice inside the tensor core, whose
-// FP32 accumulation aligns and truncates (V100: not round-to-nearest). K16
-// (dense_small_k16, FP32 output, rows <= 64): every 16-K step multiplies into
-// a fresh zero accumulator (16 exact FP16 x FP16 products summed in the tensor
-// core); a BK chunk's 16-K partials are summed in an FP32 fragment with
-// round-to-nearest adds, and the chunk sum is added to the running FP32 sum.
-// The tensor core never carries the running sum, and the rounded adds form
-// two levels (within a chunk, across chunks) before the fixed-order split sum.
+// Each warp's WMMA accumulator runs through its whole K slice inside the tensor
+// core, whose FP32 accumulation aligns and truncates (V100: not round-to-nearest).
 #include <cuda_fp16.h>
 #include <mma.h>
 #include <cstdint>
@@ -29,7 +22,7 @@ namespace {
 using namespace tensorfold::dense_small;
 
 
-template <int MT, int WARPS, int BK, bool OUT_F32, bool K16>
+template <int MT, int WARPS, int BK, bool OUT_F32>
 __global__ __launch_bounds__(WARPS * 32)
 void small_gemm_kernel(const __half* __restrict__ x, int64_t ldx, const __half* __restrict__ w,
                        void* __restrict__ out, int64_t ldo, float* __restrict__ workspace,
@@ -40,7 +33,6 @@ void small_gemm_kernel(const __half* __restrict__ x, int64_t ldx, const __half* 
     constexpr int WV = BN * VPR / THREADS;
     constexpr int XV = (MT * VPR + THREADS - 1) / THREADS;
     static_assert(BN * VPR % THREADS == 0 && MT * BN <= SLAB, "weight chunk must split evenly over threads");
-    static_assert(!K16 || OUT_F32, "the k16 mode returns FP32 sums");
     constexpr int STAGE_BYTES = (BN + MT) * LD * 2, RESULT_BYTES = MT * BN * 4;
     // The FP32 result tile reuses the staging bytes after the last chunk's MMAs.
     __shared__ __align__(32) unsigned char smem[STAGE_BYTES > RESULT_BYTES ? STAGE_BYTES : RESULT_BYTES];
@@ -89,35 +81,14 @@ void small_gemm_kernel(const __half* __restrict__ x, int64_t ldx, const __half* 
     auto compute = [&]() {
         wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a;
         wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> b;
-        wmma::fragment<wmma::accumulator, 16, 16, 16, float> chunk[K16 ? MT / 16 : 1];
-        if constexpr (K16) {
-#pragma unroll
-            for (int m = 0; m < MT / 16; ++m) wmma::fill_fragment(chunk[m], 0.0f);
-        }
 #pragma unroll
         for (int kk = 0; kk < BK; kk += 16) {
             wmma::load_matrix_sync(b, sw + warp * 16 * LD + kk, LD);
 #pragma unroll
             for (int m = 0; m < MT / 16; ++m) {
                 wmma::load_matrix_sync(a, sx + m * 16 * LD + kk, LD);
-                if constexpr (K16) {
-                    wmma::fragment<wmma::accumulator, 16, 16, 16, float> step;
-                    wmma::fill_fragment(step, 0.0f);
-                    wmma::mma_sync(step, a, b, step);
-                    // Fragments of one type share their element mapping, so this is an elementwise FP32 add
-                    // (--fmad=false: add.rn, never contracted).
-#pragma unroll
-                    for (int i = 0; i < step.num_elements; ++i) chunk[m].x[i] += step.x[i];
-                } else {
-                    wmma::mma_sync(acc[m], a, b, acc[m]);
-                }
+                wmma::mma_sync(acc[m], a, b, acc[m]);
             }
-        }
-        if constexpr (K16) {
-#pragma unroll
-            for (int m = 0; m < MT / 16; ++m)
-#pragma unroll
-                for (int i = 0; i < acc[m].num_elements; ++i) acc[m].x[i] += chunk[m].x[i];
         }
     };
     // Two register stages: chunks c+1 and c+2 are in flight while c computes.
@@ -176,35 +147,30 @@ void small_gemm_kernel(const __half* __restrict__ x, int64_t ldx, const __half* 
     }
 }
 
-template <int MT, int WARPS, int BK, bool F32, bool K16>
+template <int MT, int WARPS, int BK, bool F32>
 void launch_tile(const Plan& p, const __half* x, int64_t ldx, const __half* w, void* out, int64_t ldo,
                  float* workspace, unsigned* counters, int rows, int n_total, int k_total, cudaStream_t stream) {
-    small_gemm_kernel<MT, WARPS, BK, F32, K16><<<dim3(p.tiles, p.splits), WARPS * 32, 0, stream>>>(
+    small_gemm_kernel<MT, WARPS, BK, F32><<<dim3(p.tiles, p.splits), WARPS * 32, 0, stream>>>(
         x, ldx, w, out, ldo, workspace, counters, rows, n_total, k_total, p.chunks_per_split, p.splits);
 }
 
-template <bool F32, bool K16>
+template <bool F32>
 void dispatch(const Plan& p, const __half* x, int64_t ldx, const __half* w, void* out, int64_t ldo, float* workspace,
               unsigned* counters, int rows, int n, int k, cudaStream_t stream) {
     const auto go = [&](auto tile) { tile(p, x, ldx, w, out, ldo, workspace, counters, rows, n, k, stream); };
-    if (p.mt == 16 && p.warps == 4) go(launch_tile<16, 4, 64, F32, K16>);
-    else if (p.mt == 16) go(launch_tile<16, 2, 128, F32, K16>);
-    else if (p.mt == 32 && p.warps == 4) go(launch_tile<32, 4, 64, F32, K16>);
-    else if (p.mt == 32) go(launch_tile<32, 2, 64, F32, K16>);
-    else if constexpr (K16) {         // the chained mode serves 1..32 rows (bindings' run)
-        if (p.mt == 48) go(launch_tile<48, 2, 64, F32, K16>);
-        else go(launch_tile<64, 2, 64, F32, K16>);
-    }
+    if (p.mt == 16 && p.warps == 4) go(launch_tile<16, 4, 64, F32>);
+    else if (p.mt == 16) go(launch_tile<16, 2, 128, F32>);
+    else if (p.warps == 4) go(launch_tile<32, 4, 64, F32>);
+    else go(launch_tile<32, 2, 64, F32>);
 }
 } // namespace
 
 namespace tensorfold::dense_small {
 
-void launch(const Plan& p, bool f32, bool k16, const __half* x, int64_t ldx, const __half* w, void* out, int64_t ldo,
-            float* workspace, unsigned* counters, int rows, int n_total, int k_total, cudaStream_t stream) {
-    if (k16) dispatch<true, true>(p, x, ldx, w, out, ldo, workspace, counters, rows, n_total, k_total, stream);
-    else if (f32) dispatch<true, false>(p, x, ldx, w, out, ldo, workspace, counters, rows, n_total, k_total, stream);
-    else dispatch<false, false>(p, x, ldx, w, out, ldo, workspace, counters, rows, n_total, k_total, stream);
+void launch(const Plan& p, bool f32, const __half* x, int64_t ldx, const __half* w, void* out, int64_t ldo, float* workspace,
+            unsigned* counters, int rows, int n_total, int k_total, cudaStream_t stream) {
+    if (f32) dispatch<true>(p, x, ldx, w, out, ldo, workspace, counters, rows, n_total, k_total, stream);
+    else dispatch<false>(p, x, ldx, w, out, ldo, workspace, counters, rows, n_total, k_total, stream);
 }
 
 }  // namespace tensorfold::dense_small

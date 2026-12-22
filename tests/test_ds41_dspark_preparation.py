@@ -9,22 +9,17 @@ from tensorfold.families.deepseek_v4.cuda import dspark_graph, dspark_head, dspa
 from tensorfold.families.deepseek_v4.cuda.weights import Geometry
 
 
-def test_head_borrows_existing_window_rope():
-    table = torch.zeros((16385, 64), dtype=torch.float32)
-    weights = SimpleNamespace(layout=dspark_weights.Layout(), markov_head=torch.zeros((1, 256)), first_expert=0,
-                              packed=None)
-    head = dspark_head.DSparkHead(weights, slots=2, device="cpu", window_rope=table)
-    assert head.rope is table
-    assert head.ring.shape == (2, dspark_weights.STAGES, dspark_weights.RING, dspark_weights.HEAD_DIM)
-    with pytest.raises(ValueError, match="FP32 window RoPE"):
-        dspark_head.DSparkHead(weights, slots=2, device="cpu", window_rope=table.half())
+def test_a_head_without_the_small_collectives_is_refused():
+    comm = SimpleNamespace(world=SimpleNamespace(small_gather=None))
+    with pytest.raises(RuntimeError, match="small NVLink collectives"):
+        dspark_head.DSparkHead(SimpleNamespace(), slots=2, comm=comm, device="cpu")
 
 
 def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
     device = torch.device("cpu")
     geometry = Geometry()
     target = SimpleNamespace(g=geometry, w=SimpleNamespace(embed_first=16160, layers=[None] * geometry.layers),
-                             device=device, embed=object(), window_rope=object())
+                             device=device, embed=object())
     engine = SimpleNamespace(target=target, context=131072, rank=1, world=8, slots=7, coll=object(),
                              _draft_verify=None)
     weights = SimpleNamespace(
@@ -50,7 +45,7 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
     assert engine._draft_verify is None
     assert created == {
         "head": [((weights,), {"slots": 7, "comm": engine.coll, "device": device,
-                               "vocab_first": 16160, "target_embed": target.embed, "window_rope": target.window_rope})],
+                               "vocab_first": 16160, "target_embed": target.embed})],
         "transaction": [((target, 8), {})],        # no copies: a slot's rollback state holds a DSpark block, no more
         # every width at each verify index class below the context, then the context
         "shape": [((engine, "head", "transaction", 3, 5, context),

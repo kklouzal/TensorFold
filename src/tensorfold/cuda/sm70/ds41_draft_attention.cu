@@ -7,7 +7,7 @@
 // store_kernel: the same kv chain for context rows (verified tokens), stored in the three stages' window rings.
 //
 // Arithmetic: products of FP16 values on tensor cores with FP32 sums in a fixed order per output, FP16 cuts of the kv
-// row, the rotated values, the probabilities and the output as in the reference (dspark_stage0.py). A request's rows
+// row, the rotated values, the probabilities and the output as in the oracle (dspark_reference.py). A request's rows
 // do not depend on the other requests. Built with --fmad=false (ds41_rotor_rope.cuh's helpers).
 #include "ds41_draft_attention_launch.h"
 #include "ds41_rotor_rope.cuh"

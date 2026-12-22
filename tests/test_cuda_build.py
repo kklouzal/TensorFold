@@ -839,5 +839,5 @@ def test_the_gpu_suite_skips_only_the_builds_own_refusal_of_a_lower_gpu(monkeypa
     assert all(_SM70_TARGET.search(path) for path in ("tests/cuda/test_sm70_routing.py",
                                                        "tests/cuda/test_flash_v100_forward.py",
                                                        "tests/cuda/deepseek_v41/test_kv_pack.py",
-                                                       "tests/cuda/test_ds41_markov_keyed.py"))
+                                                       "tests/cuda/test_ds41_candidate_scores.py"))
     assert _SM70_TARGET.search("tests/cuda/test_flashnext_forward.py") is None

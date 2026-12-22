@@ -107,12 +107,13 @@ def gathered_norm(parts, weight):
 class Forward:
     """The head's two device programs over its window ring [slots, 3, RING, 512] and window starts [slots]."""
 
-    def __init__(self, w: dw.DSparkWeights, packed: Weights, comm, ring, window_start, frequencies):
+    def __init__(self, w: dw.DSparkWeights, packed: Weights, comm, ring, window_start):
         from tensorfold.cuda.sm70 import ds41_hc
 
         prepare()
         self.w, self.packed, self.comm = w, packed, comm
-        self.ring, self.window_start, self.frequencies = ring, window_start, frequencies
+        self.ring, self.window_start = ring, window_start
+        self.frequencies = 1.0 / (10000.0 ** (torch.arange(0, 64, 2, dtype=torch.float32, device=ring.device) / 64))
         self.meeting = ds41_hc.gate(ring.device)
 
     def store_context(self, slots, taps, positions, padding=None):
@@ -165,7 +166,7 @@ class Forward:
 
     def draft_rows(self, x, slots, anchors):
         """FP16 embeddings [B * 5, 5120] of the requests' rows at positions anchors[b] + j -> (the target head's FP16
-        input [B * 5, 5120], the final FP32 residual [B * 5, 4, 5120], its FP32 pre-mix [B * 5, 4])."""
+        input [B * 5, 5120], the final FP32 residual [B * 5, 4, 5120], its mixes' logits (``ds41_hc.mixes``))."""
         from tensorfold.cuda.sm70 import ds41_hc
 
         hidden = torch.empty(x.shape[0], 4, dw.HIDDEN, dtype=torch.float32, device=x.device)
@@ -173,4 +174,4 @@ class Forward:
         for s, k in zip(self.w.stages, self.packed.stages):
             boundary = self.stage(s, k, hidden, boundary, slots, anchors)
         head, _ = ds41_hc.transition(hidden, *boundary, self.w.norm, self.meeting)
-        return head, hidden, ds41_hc.mixes(boundary[1])[0]
+        return head, hidden, boundary[1]
