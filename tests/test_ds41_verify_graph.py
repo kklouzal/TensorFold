@@ -2580,7 +2580,7 @@ def test_a_menus_sums_stay_on_the_mailboxes_at_every_etp(etp):
     target.hash_state.max_tokens = 32
     admits = lambda rows, dims, f32=False: rows
     target.c = coll = Collectives(SimpleNamespace(small_gather_bytes=1 << 18, small_gather=SimpleNamespace(
-        hier_lines=admits, reduce_lines=admits, hier_bulk_units=admits,
+        hier_lines=admits, reduce_lines=admits,
         hier128_units=admits if etp == 4 else lambda *_: 0)), etp=etp)
     head.draft = lambda *args, confidence=False, **options: (
         (plain(*args, **options), torch.zeros(4, 5)) if confidence else plain(*args, **options))
@@ -2590,7 +2590,8 @@ def test_a_menus_sums_stay_on_the_mailboxes_at_every_etp(etp):
     menu._stage(())
     for size in range(3):
         menu._body(size)
-    assert paths == ["hier128" if etp == 4 else "hier"] * 3 and (coll.ll_max, coll.hier_max) == limits and MENU_ROWS * 5120 <= HIER_MAX
+    assert paths == ["hier128" if etp == 4 else "hier"] * 3
+    assert (coll.ll_max, coll.hier_max) == limits and MENU_ROWS * 5120 <= HIER_MAX
     SpecShape(engine, head, spec, 4, 5, engine.context).run(())
     assert paths[3:] == ["hier128" if etp == 4 else "nccl"]
     coll.reduce = coll.small = False                    # no small collectives on this host, or switched off

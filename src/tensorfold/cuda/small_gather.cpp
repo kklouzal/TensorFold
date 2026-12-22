@@ -213,40 +213,6 @@ class SmallGather {
     record_launch_tail(launch_hier(q, unsigned(blocks), stream), stream, capture);
   }
 
-  // Hierarchical bulk mailbox (hier_bulk_kernel) for FP32 partials of up to `bytes` per rank, after connect_hier:
-  // per parity half stage-1 slots and one stage-2 slot of bytes / half, half stage-3 slots of half that, then the
-  // flags. Returns this rank's IPC handle; connect_hier_bulk maps the half-members' and the partner's.
-  py::bytes open_hier_bulk(int64_t bytes) {
-    const int half = world_ / 2;
-    TORCH_CHECK(hier_connected_ && hbulk_own_ == nullptr && bytes > 0 && bytes % (32 * half) == 0
-                    && bytes <= kMaxBulkBytes,
-                "hierarchical bulk all-reduce opens once after connect_hier with a positive capacity up to ",
-                kMaxBulkBytes, " bytes, a multiple of 32 x world / 2");
-    hbulk_s1_ = bytes / half;
-    hbulk_parity_bytes_ = (long long)half * hbulk_s1_ + hbulk_s1_ + (long long)half * (hbulk_s1_ / 2);
-    hbulk_flags_ = 2 * hbulk_parity_bytes_;
-    hbulk_capacity_ = bytes;
-    const size_t total = size_t(hbulk_flags_) + size_t(2) * 3 * (kMaxWorld / 2) * kMaxHierUnits * sizeof(uint32_t);
-    check(cudaMalloc(&hbulk_own_, total), "hierarchical bulk mailbox allocation");
-    check(cudaMemset(hbulk_own_, 0, total), "hierarchical bulk mailbox clear");
-    check(cudaDeviceSynchronize(), "hierarchical bulk mailbox clear");  // Zeroed before the handle is published.
-    hbulk_box_[rank_] = reinterpret_cast<unsigned char*>(hbulk_own_);
-    cudaIpcMemHandle_t value;
-    check(cudaIpcGetMemHandle(&value, hbulk_own_), "hierarchical bulk IPC export");
-    return py::bytes(reinterpret_cast<const char*>(&value), sizeof(value));
-  }
-
-  void connect_hier_bulk(const std::vector<py::bytes>& handles) {
-    TORCH_CHECK(hbulk_own_ != nullptr && !hbulk_connected_ && int(handles.size()) == world_,
-                "hierarchical bulk all-reduce connects once after open_hier_bulk with one handle per rank");
-    map_hier_peers(handles, hbulk_box_);
-    int per_sm = 0, sms = 0;
-    check(occupancy(Kernel::kHierBulk, &per_sm), "occupancy");
-    check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_), "SM count");
-    hbulk_blocks_ = std::max(1, per_sm * sms / 2);  // half the resident blocks (header: two communicators)
-    hbulk_connected_ = true;
-  }
-
   // Mailbox of 128-byte lines (hier128_kernel) for FP32 partials [rows, dims], after connect_hier: per parity half
   // stage-1 slots, one stage-2 slot and half stage-3 slots of half the lines, then the 64-bit generation and the
   // ticket. Returns this rank's IPC handle; connect_hier128 maps the half-members' and the partner's.
@@ -363,48 +329,6 @@ class SmallGather {
     q.world = world_;
     const long long blocks = std::min<long long>((units + 7) / 8, h128_blocks_[weights ? 2 : f32]);
     record_launch_tail(launch_hier128(q, f32, unsigned(blocks), stream), stream, capture);
-  }
-
-  // Units of a [rows, dims] hierarchical bulk all-reduce (0 when the shape is outside it): FP32 partials within the
-  // capacity, parts of whole 4-column vectors, each row's part split into segments of at most kThreads vectors.
-  int64_t hier_bulk_units(int64_t rows, int64_t dims) const {
-    const int half = world_ / 2;
-    if (!hbulk_connected_ || rows <= 0 || dims <= 0 || dims % (4 * half) != 0 || rows > hbulk_capacity_ / 4 / dims)
-      return 0;  // rows * dims * 4 within the capacity (a multiple of 4), without forming the product
-    const long long vecs = dims / half / 4, segments = (vecs + kThreads - 1) / kThreads;
-    return rows * segments <= kMaxHierUnits ? rows * segments : 0;
-  }
-
-  // send: FP32 [rows, dims] partials (16-byte aligned); recv: FP16 [rows, dims] (8-byte aligned), the sums of
-  // allreduce_hier. Caller checked hier_bulk_units.
-  // addend (non-zero): send and addend are FP16 [rows, dims] rows (8-byte aligned) whose FP32 sums are the partials.
-  void allreduce_hier_bulk(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value,
-                           int64_t addend) {
-    const long long units = hier_bulk_units(rows, dims);
-    TORCH_CHECK(connected_ && !released_ && units > 0 && send % (addend ? 8 : 16) == 0 && addend % 8 == 0
-                    && recv % 8 == 0, "hierarchical bulk all-reduce shape or alignment is not admitted");
-    auto stream = reinterpret_cast<cudaStream_t>(stream_value);
-    const auto capture = join_stream(stream);
-    HierBulkParams q{};
-    q.send = reinterpret_cast<const void*>(send);
-    q.addend = reinterpret_cast<const __half*>(addend);
-    q.recv = reinterpret_cast<__half*>(recv);
-    for (int r = 0; r < kMaxWorld; ++r) q.box[r] = hbulk_box_[r];
-    q.state = state_;
-    q.abort = abort_device_;
-    q.parity_bytes = hbulk_parity_bytes_;
-    q.flags = hbulk_flags_;
-    q.s1 = hbulk_s1_;
-    q.dims = int(dims);
-    q.part = int(dims / (world_ / 2));
-    const int vecs = q.part / 4;
-    q.segments = int(units / rows);
-    q.segment = (vecs + q.segments - 1) / q.segments;
-    q.units = int(units);
-    q.rank = rank_;
-    q.world = world_;
-    const long long blocks = std::min<long long>(units, hbulk_blocks_);
-    record_launch_tail(launch_hier_bulk(q, unsigned(blocks), stream), stream, capture);
   }
 
   // Lines one slot needs for a [rows, dims] all-reduce with FP16 (or, f32, FP32) sums (0 when the shape is
@@ -596,7 +520,6 @@ class SmallGather {
     if (tail_ != nullptr) keep(cudaEventDestroy(tail_));
     if (own_ != nullptr && !aborted_) keep(cudaFree(own_));  // Retained after abort (above).
     if (bulk_own_ != nullptr && !aborted_) keep(cudaFree(bulk_own_));
-    if (hbulk_own_ != nullptr && !aborted_) keep(cudaFree(hbulk_own_));
     if (h128_own_ != nullptr && !aborted_) keep(cudaFree(h128_own_));
     if (lines_own_ != nullptr && !aborted_) keep(cudaFree(lines_own_));
     if (state_ != nullptr) keep(cudaFree(state_));
@@ -604,7 +527,6 @@ class SmallGather {
     tail_ = nullptr;
     own_ = nullptr;
     bulk_own_ = nullptr;
-    hbulk_own_ = nullptr;
     h128_own_ = nullptr;
     lines_own_ = nullptr;
     state_ = nullptr;
@@ -694,11 +616,7 @@ class SmallGather {
   cudaStream_t tail_stream_ = nullptr;
   unsigned long long tail_capture_ = 0;
   bool has_tail_ = false, connected_ = false, released_ = false, aborted_ = false;
-  bool hier_connected_ = false, hbulk_connected_ = false;
-  void* hbulk_own_ = nullptr;
-  unsigned char* hbulk_box_[kMaxWorld] = {};
-  long long hbulk_s1_ = 0, hbulk_parity_bytes_ = 0, hbulk_flags_ = 0, hbulk_capacity_ = 0;
-  int hbulk_blocks_ = 1;
+  bool hier_connected_ = false;
   int hier_blocks_ = 1;
   void* h128_own_ = nullptr;
   unsigned char* h128_box_[kMaxWorld] = {};
@@ -740,11 +658,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("abort_flag", &SmallGather::abort_flag)
       .def("begin", &SmallGather::begin)
       .def("finish", &SmallGather::finish)
-      .def("open_hier_bulk", &SmallGather::open_hier_bulk)
-      .def("connect_hier_bulk", &SmallGather::connect_hier_bulk)
-      .def("hier_bulk_units", &SmallGather::hier_bulk_units)
-      .def("allreduce_hier_bulk", &SmallGather::allreduce_hier_bulk, py::arg("send"), py::arg("recv"), py::arg("rows"),
-           py::arg("dims"), py::arg("stream"), py::arg("addend") = 0)
       .def("open_bulk", &SmallGather::open_bulk, py::arg("bytes"), py::arg("wide") = false)
       .def("connect_bulk", &SmallGather::connect_bulk)
       .def("bulk_chunk_rows", &SmallGather::bulk_chunk_rows, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)

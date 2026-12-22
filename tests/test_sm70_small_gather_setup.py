@@ -44,12 +44,6 @@ def test_bulk_mailbox_bytes_at_the_default_on_the_v100_cube_mesh():
     assert small_gather.bulk_mailbox_bytes(8, 1638400, 3, wide=True) == 16384000 + 1280
 
 
-def test_hier_bulk_mailbox_bytes_at_the_ds41_capacity_on_eight_ranks():
-    # 96 x 5120 FP32 per rank: 2 x (4 stage-1 + 1 stage-2 slots of 491520 + 4 FP16 stage-3 of 245760) + flags
-    # 2 parities x 3 stages x 4 members x 256 units x 4 bytes.
-    assert small_gather.hier_bulk_mailbox_bytes(8, 96 * 5120 * 4) == 6881280 + 24576
-
-
 def test_hier128_mailbox_bytes_at_64_rows_on_eight_ranks():
     # 64 rows x 22 line pairs of 60 columns: slots of 2816 lines, 2 x (4 + 1 + 4 / 2) of them, and the 16-byte state.
     assert small_gather.hier128_mailbox_bytes(8, 64, 5120) == 2 * 7 * 2816 * 128 + 16

@@ -62,25 +62,6 @@ struct HierParams {
   long long lines;       // L = rows * part / 2
 };
 
-// hier_bulk_kernel's parameters (layout: small_gather.cu). kMaxHierUnits bounds a call's (row, segment) units
-// (one flag each per parity, stage and sender member).
-constexpr int kMaxHierUnits = 256;
-struct HierBulkParams {
-  const void* send;                // FP32 [rows, dims] partials, or with an addend FP16 rows (as HierParams)
-  const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials
-  __half* recv;                    // FP16 [rows, dims]
-  unsigned char* box[kMaxWorld];   // hierarchical bulk mailbox of this rank, its half-members and its partner
-  uint32_t* state;
-  const volatile int* abort;
-  long long parity_bytes;          // data bytes of one parity
-  long long flags;                 // byte offset of the flag array
-  long long s1;                    // bytes of one stage-1 slot (the capacity / (world / 2)); stage 3: s1 / 2
-  int dims, part;                  // part = dims / (world / 2)
-  int segments, segment;           // a row's part as `segments` units of `segment` 4-column vectors
-  int units;                       // rows * segments
-  int rank, world;
-};
-
 // hier128_kernel's parameters (layout: small_gather.cu).
 constexpr int kLineBytes = 128, kPairColumns = 60, kUnitPairs = 4;  // a warp's unit: 4 pairs of 128-byte lines
 constexpr int kTerms = 6;          // the FP16 rows a weighted send sums into each row
@@ -121,7 +102,7 @@ struct BulkParams {
   int order[kMaxWorld];
 };
 
-enum class Kernel { kGather, kAllreduce, kHier, kHierBulk, kHier128, kHier128F32, kHier128Terms, kBulk, kBulkF32 };
+enum class Kernel { kGather, kAllreduce, kHier, kHier128, kHier128F32, kHier128Terms, kBulk, kBulkF32 };
 
 // cudaOccupancyMaxActiveBlocksPerMultiprocessor of `kernel` at kThreads threads, no dynamic shared memory.
 cudaError_t occupancy(Kernel kernel, int* per_sm);
@@ -130,8 +111,6 @@ cudaError_t launch_gather(const Params& p, unsigned blocks, unsigned rows, cudaS
 cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned rows, cudaStream_t stream);
 // One launch of hier_allreduce_kernel, a grid (blocks, 1) of kThreads threads.
 cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t stream);
-// One launch of hier_bulk_kernel, a grid (blocks, 1) of kThreads threads.
-cudaError_t launch_hier_bulk(const HierBulkParams& q, unsigned blocks, cudaStream_t stream);
 // One launch of hier128_kernel<f32>, a grid (blocks, 1) of kThreads threads.
 cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cudaStream_t stream);
 // f32: bulk_allreduce_kernel<true> (FP32 sums), otherwise bulk_allreduce_kernel<false> (FP16 sums).
