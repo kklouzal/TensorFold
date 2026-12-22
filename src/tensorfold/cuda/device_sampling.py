@@ -394,7 +394,7 @@ def lane_rows(staged, lanes, compact, width: int):
 
 
 def drawn(packet) -> list:
-    """[(token, error)] of a ``DeviceSampler.packet`` (one host read if still on the device), ``sample_rows``' errors."""
+    """[(token, error)] of a ``DeviceSampler.packet`` (a host read if still on the device), ``sample_rows``' errors."""
     out = []
     for token, bad, empty in packet.tolist():
         if bad:
