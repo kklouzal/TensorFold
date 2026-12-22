@@ -419,7 +419,7 @@ __device__ __forceinline__ void quantize(const Args& a, int task) {
   const int lane = threadIdx.x & 31, row = task / 10, window = task % 10, group = window * 16 + (lane >> 1);
   const uint4* const from =
       reinterpret_cast<const uint4*>(a.x + static_cast<long long>(row) * kHidden + window * 512 + lane * 16);
-  const uint4 v0 = __ldg(from), v1 = __ldg(from + 1);
+  const uint4 v0 = __ldcs(from), v1 = __ldcs(from + 1);
   const uint32_t pair[8] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
   float v[16], most = 0.f;
 #pragma unroll

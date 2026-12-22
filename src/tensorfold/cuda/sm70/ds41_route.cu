@@ -139,18 +139,23 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
   const int columns = block / kExpertBlocks, experts = block % kExpertBlocks * kRowExperts + (warp >> 1) * 8;
   const int col = columns * kColumns + (warp & 1) * (kColumns / 2) + (lane >> 2 & 3) * 8;
 
-  uint4 g[kLane / 8];
-#pragma unroll
-  for (int i = 0; i < kLane / 8; ++i)
-    g[i] = __ldcs(reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col + 32 * i));
   Row x = load_row(a, own(lane), col);
   uint32_t w[kLane / 2];  // the BF16 weights times 2^shift, which FP16 has exactly
+  // Two waves: lines in flight cannot be evicted, and 3.9 MB of them at once would displace the layer's machine code.
+  const uint4* gate = reinterpret_cast<const uint4*>(a.gate + int64_t(experts + own(lane)) * kHidden + col);
 #pragma unroll
-  for (int i = 0; i < kLane / 2; ++i) {
-    const uint32_t pair = word(g[i / 4], i % 4);
-    const __half2 h = __floats2half2_rn(__fmul_rn(__uint_as_float(pair << 16), a.lift),
-                                        __fmul_rn(__uint_as_float(pair & 0xffff0000u), a.lift));
-    w[i] = *reinterpret_cast<const uint32_t*>(&h);
+  for (int wave = 0; wave < 2; ++wave) {
+    uint4 g[kLane / 16];
+#pragma unroll
+    for (int i = 0; i < kLane / 16; ++i) g[i] = __ldcs(gate + 4 * (wave * (kLane / 16) + i));
+#pragma unroll
+    for (int i = 0; i < kLane / 4; ++i) {
+      const uint32_t pair = word(g[i / 4], i % 4);
+      const __half2 h = __floats2half2_rn(__fmul_rn(__uint_as_float(pair << 16), a.lift),
+                                          __fmul_rn(__uint_as_float(pair & 0xffff0000u), a.lift));
+      w[wave * (kLane / 4) + i] = *reinterpret_cast<const uint32_t*>(&h);
+    }
+    asm volatile("" : "+l"(gate) : "r"(w[wave * (kLane / 4) + kLane / 4 - 1]));
   }
 
   for (int first = 0; first < a.tokens; first += kTile) {
