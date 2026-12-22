@@ -21,7 +21,7 @@ import array
 import os
 import struct
 import time
-from itertools import chain
+from itertools import chain, pairwise
 from pathlib import Path
 from typing import Any, Callable
 
@@ -2306,9 +2306,11 @@ class Decoder(PrefixOwner):
         e = self.e
         if not self.streams:
             return e.units
-        cost = self.costs.predict(rows)
+        cost, starts = self.costs.predict(rows), range(at, e.units)
         if self.scans is not None:
-            cost = [ms + scan for ms, scan in zip(cost, self.scans.predict(rows, self.timing[3]), strict=True)]
+            end = self.timing[3]
+            cost = [ms + scan for ms, scan in zip(cost, self.scans.predict(rows, end), strict=True)]
+            starts = self.scans.starts(rows, end, at)
         done = [(first, events) for first, events in self.timing[1] if events[-1].query()]
         if done:                                    # this chunk so far: measured / predicted (context, load)
             spent = sum(events[0].elapsed_time(events[-1]) for _, events in done)
@@ -2316,7 +2318,9 @@ class Decoder(PrefixOwner):
             if planned > 0:
                 cost = [c * spent / planned for c in cost]
         round_ms = self._prefill_round_ms()
-        stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
+        edges = [*starts, e.units]                  # a unit that runs nothing belongs to the one before it
+        stop = edges[layer_groups([sum(cost[a:b]) for a, b in pairwise(edges)],
+                                  group_target(self.GAP_MS, round_ms))[0]]
         if TRACE:
             print(f"[ds41 sched] rows {rows} units {at}-{stop} predicted {sum(cost[at:stop]):.1f} ms round "
                   f"{round_ms:.1f} ms streams {len(self.streams)}", flush=True)
