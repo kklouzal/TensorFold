@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from .collectives import Collectives
+from .experiment import ON
 from .weights import WORLD, ETP, Geometry, Weights
 
 if TYPE_CHECKING:
@@ -192,6 +193,13 @@ class Target:
         # The HC stream's first pre-mix row (1, 0, ..., 0), repeated per token by one copy kernel: a zero fill is a
         # memset node in decode graphs, and V100 serving traces (2026-12-03, 8x ETP4) idle 20-120 us around it.
         self.hc_pre0 = torch.eye(1, self.g.hc, dtype=torch.float32, device=device)
+        # The meeting counters (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
+        self.meeting = torch.zeros(2, dtype=torch.int32, device=device)
+        if "dense" in ON:
+            for layer in w.layers:
+                for group in (layer.qa_kv, layer.wq_b, layer.wo_a, layer.wo_b):
+                    if hasattr(group, "use_spread"):
+                        group.use_spread()
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -366,7 +374,9 @@ class Target:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
             window = rope_qdq(normalized_window, positions, table,
                               group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring)
-        decode_keys = (ordinary_decode and rotor is not None and cold is None
+        from tensorfold.cuda.sm70 import ds41_sparse_attention as sparse
+        turned = "attn" in ON and fused_rotor and tokens <= sparse.SPLIT_MAX    # the split kernels, output chain inside
+        decode_keys = (not turned and ordinary_decode and rotor is not None and cold is None
                        and ly.ratio != 0 and tokens < FUSED_MIN_COMPRESSED)
         if decode_keys and (ly.owns_kv or ly.has_indexer):
             # A source write or index selection ends the current compressed key lifetime.
@@ -420,7 +430,12 @@ class Target:
                 selection = shared.get("decode_key_selection")
                 reuse = selection is not None and selection[0] == ly.source and selection[1] is topk
                 extra.update(key_buffers=buffers, reuse_compressed=reuse)
-            output = self._attend(query, step, ring, window, ly.sink, **extra)
+            if turned:
+                output = sparse.attend(query.contiguous(), positions, step, step.req_slot, ring, window.contiguous(),
+                                       ly.sink, split=64, turn=(table, rotor.status, ly.index),
+                                       **{"source" if k == "layer" else k: v for k, v in extra.items()})
+            else:
+                output = self._attend(query, step, ring, window, ly.sink, **extra)
             if decode_keys and not reuse:
                 shared["decode_key_selection"] = (ly.source, topk)
         else:
@@ -435,7 +450,9 @@ class Target:
         elif decode_ring is None and h64_ring is None:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        if fused_rotor:
+        if turned:
+            pass
+        elif fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
@@ -586,6 +603,20 @@ class Target:
                          key_buffers=key_buffers, reuse_compressed=reuse_compressed)
 
     # ---- MoE
+    def _route(self, ly, x, step):
+        """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
+        from tensorfold.cuda.sm70 import ds41_route
+
+        g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
+        if counted:
+            drafted = step.spec is not None
+            more = dict(expert_counts=self.expert_usage.counts[:, ly.index], expert_sample=step.expert_sample,
+                        req_slot=step.req_slot if step.single_token_slots or drafted else None,
+                        token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
+        return ds41_route.route(x.contiguous(), ly.gate, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
+                                len(self.local), meeting=self.meeting,
+                                expert_to_local=getattr(ly, "expert_to_local", None), **more)
+
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
@@ -611,10 +642,14 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift)
+        routed = (self._route(ly, x, step) if "route" in ON and image is None and shard is None and x.shape[0] <= 64
+                  else None)
+        logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
-        if mask is None and shard is None:
+        if routed is not None:
+            local, weights = routed
+        elif mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
                 # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify
@@ -797,6 +832,11 @@ class Target:
         from .kernels.mhc import collapse_hc, expand_hc, hc_mixes
         from .kernels.mhc_fused import hc_transition
         w = self.w
+        if "hc" in ON and st["hidden"].shape[0] <= 64:
+            from tensorfold.cuda.sm70 import ds41_hc
+
+            def hc_transition(hidden, y, post, comb, pre, norm, *mix):
+                return ds41_hc.transition(hidden, y, post, comb, pre, norm, self.meeting, *mix)
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
         moe_step = step if step is not None and (

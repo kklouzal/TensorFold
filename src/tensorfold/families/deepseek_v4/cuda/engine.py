@@ -442,8 +442,10 @@ class DS41Engine:
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
             from .collectives import HIER_BULK_BYTES
+            from .experiment import ON
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port,
-                                  hier_bulk_bytes=HIER_BULK_BYTES if etp == W.ETP else 0)
+                                  hier_bulk_bytes=HIER_BULK_BYTES if etp == W.ETP else 0,
+                                  hier128=(64, 5120) if etp == W.ETP and "sums" in ON else None)
             self.coll = Collectives(self.comm, etp=etp)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
@@ -958,17 +960,19 @@ class DS41Engine:
         unit 1 alone and then, its measured progress scaled by those inflated predictions, every other unit in one
         group (``Decoder._stop``): a whole 4096-row chunk between two decode rounds."""
         import torch
-        from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
-                                          ds41_pool_scores, ds41_sparse_attention, onecat_ds41)
+        from tensorfold.cuda.sm70 import (ds41_gate, ds41_hc, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+                                          ds41_pool_scores, ds41_route, ds41_sparse_attention, onecat_ds41)
         from .kernels.attention_ops import warm_rank_in_blocks
         from .target import DECODE_MAX
         clock = self.timeline
         with clock.phase("warm-ext"):
             ds41_gate.prepare()
+            ds41_hc.prepare()
             ds41_index_scan.prepare()
             ds41_index_scores.prepare()
             ds41_lattice_moe.prepare()
             ds41_pool_scores.prepare()
+            ds41_route.prepare()
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()
         warm_started = time.perf_counter()

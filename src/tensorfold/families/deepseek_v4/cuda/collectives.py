@@ -57,6 +57,8 @@ from __future__ import annotations
 
 import torch
 
+from .experiment import ON
+
 from .kernels.triton_utils import jit, tl, triton
 from .weights import WORLD
 
@@ -125,7 +127,9 @@ class Collectives:
 
     def path(self, n: int, dims: int) -> str:
         """The collective an FP16-rounded sum of ``n`` FP32 elements per rank ([n / dims, dims]) takes:
-        hbulk, hier, gather, ll or nccl (module docstring)."""
+        hier128, hbulk, hier, gather, ll or nccl (module docstring)."""
+        if self.reduce and "sums" in ON and self.world.small_gather.hier128_units(n // dims, dims) > 0:
+            return "hier128"
         if (self.reduce and self.hier_bulk and HIER_BULK_MIN <= n <= HIER_BULK_MAX
                 and self.world.small_gather.hier_bulk_units(n // dims, dims) > 0):
             return "hbulk"
@@ -141,6 +145,8 @@ class Collectives:
         """The collective an unrounded FP32 sum of [rows, dims] per rank takes: hier, ll or nccl (``path``'s element
         limits with the mailbox's FP32-output admission)."""
         n = rows * dims
+        if self.reduce and "sums" in ON and self.world.small_gather.hier128_units(rows, dims, True) > 0:
+            return "hier128"
         if self.reduce and n <= self.hier_max and self.world.small_gather.hier_lines(rows, dims, True) > 0:
             return "hier"
         if self.reduce and n <= self.ll_max and self.world.small_gather.reduce_lines(rows, dims, True) > 0:
@@ -154,6 +160,10 @@ class Collectives:
             parts = torch.empty((WORLD, rows, dims), dtype=torch.float32, device=send.device)
             self.world.all_gather(send, parts)
             return rank_sum(parts, recv)
+        if path == "hier128":
+            if not self.world.all_reduce_rows_hier128(send, recv):
+                raise RuntimeError(f"the 128-byte-line all-reduce refused [{rows}, {dims}] after admitting it")
+            return recv
         if path == "hbulk":
             if not self.world.all_reduce_rows_hier_bulk(send, recv):
                 raise RuntimeError(f"the hierarchical bulk all-reduce refused [{rows}, {dims}] after admitting it")
@@ -180,7 +190,8 @@ class Collectives:
             path = self.path_f32(*rows.shape)
             if path != "nccl":
                 recv = torch.empty_like(rows)
-                reduce = self.world.all_reduce_rows_hier if path == "hier" else self.world.all_reduce_rows_ll
+                reduce = {"hier128": self.world.all_reduce_rows_hier128, "hier": self.world.all_reduce_rows_hier,
+                          "ll": self.world.all_reduce_rows_ll}[path]
                 if not reduce(rows, recv):
                     raise RuntimeError(f"the {path} FP32 row all-reduce refused {list(rows.shape)} after admitting it")
                 return recv.view(total.shape)
@@ -208,9 +219,10 @@ class Collectives:
             raise ValueError("sum_half_pair takes two partials of one [rows, dims] shape")
         rows, dims = a.shape
         path = self.path(a.numel(), dims)
-        if path in ("hier", "hbulk"):
+        if path in ("hier128", "hier", "hbulk"):
             recv = torch.empty(rows, dims, dtype=torch.float16, device=a.device)
-            reduce = self.world.all_reduce_rows_hier if path == "hier" else self.world.all_reduce_rows_hier_bulk
+            reduce = {"hier128": self.world.all_reduce_rows_hier128, "hier": self.world.all_reduce_rows_hier,
+                      "hbulk": self.world.all_reduce_rows_hier_bulk}[path]
             if not reduce(a, recv, b):
                 raise RuntimeError(f"the {path} row all-reduce refused [{rows}, {dims}] after admitting it")
             return recv
