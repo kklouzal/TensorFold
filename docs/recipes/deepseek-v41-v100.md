@@ -1314,38 +1314,33 @@ scores on the indexer's FP4 operands) instead of every visible key, so their tim
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
 heads with the keys on the tensor cores, combines the heads in registers and stops at each row's own visible length, so
 no per-head score reaches memory. Before, `torch.mm` wrote 32 FP16 scores per row and key (about 51 GB for 1,024 local
-rows at 786,432 keys) and a second kernel read them back. Up to 32,768 visible keys the kernel writes every score and
-the Top-512 ranks them. Above, it writes only the largest score of each block of 8 keys, the 512 best blocks are found
-from those, and only their 4,096 keys are scored again and ranked: at most 511 blocks can rank ahead of a selected
-position's block, so all 512 positions lie in them. Layer 20 also takes its published pool from the block maxima. The
-selections and pools are the former ones, ties included. A rank's prompt tile now holds at most 64 MiB of block maxima
-or scores (before: 64 MiB of head scores beside up to as much of combined scores).
+rows at 786,432 keys) and a second kernel read them back. Up to 49,152 visible keys (131,072 for a tile of at most 64
+rows) the kernel writes every score and the Top-512 ranks them. Above, it writes only the largest score of each block
+of 8 keys, the 512 best blocks are found from those, and only their 4,096 keys are scored again and ranked: at most 511
+blocks can rank ahead of a selected position's block, so all 512 positions lie in them. Layer 20 also takes its
+published pool from the block maxima. The selections and pools are the former ones, ties included
+(`tests/cuda/deepseek_v41/test_ds41_index_scan.py`: scores, block maxima, selections and pools bit for bit). A rank's
+prompt tile now holds at most 64 MiB of block maxima or scores (before: 64 MiB of head scores beside up to as much of
+combined scores).
 
-This scan has not run on a GPU yet: bit equality was checked on the CPU against the compiled kernel's PTX, and the
-timings, the 32,768-key limit and serving results are **pending**
-(`tests/cuda/deepseek_v41/test_ds41_index_scan.py`, `ds41_index_scan_bench.py`).
+One V100, one rank's selection of an 8,192-row chunk (1,024 rows on the rank), former scan and new
+(`ds41_index_scan_bench.py`, 2026-12-22, synthetic FP4 operands, equal selections, row packing included in both):
 
-One V100, one rank's selection of an 8,192-row chunk with the former scan (2026-12-22, synthetic FP4 operands, equal
-selections; the last column ranked layer 20's Top-512 inside its pool):
-
-| Visible keys | Pool layer, scan | Pool layer, pool only | Layer 20, scan | Layer 20, ranked in the pool |
+| Visible keys | Layers 2, 8, 14: former | new | Layer 20: former | new |
 |---:|---:|---:|---:|---:|
-| 17,000 | 12.5 ms | 6.7 ms | 11.4 ms | 16.3 ms |
-| 65,536 | 21.3 ms | 6.9 ms | 32.0 ms | 24.2 ms |
-| 262,144 | 81.5 ms | 7.7 ms | 134.0 ms | 88.3 ms |
-| 786,432 | 241.2 ms | 8.9 ms | 398.5 ms | 262.8 ms |
+| 8,192 | 3.2 ms | 2.1 ms | (no pool yet) | |
+| 65,536 | 31.4 ms | 12.2 ms | 25.4 ms | 12.7 ms |
+| 262,144 | 128.3 ms | 43.4 ms | 89.4 ms | 44.0 ms |
+| 786,432 | 377.1 ms | 128.3 ms | 264.8 ms | 129.3 ms |
+| 1,048,576 | 500.9 ms | 172.1 ms | 355.3 ms | 172.5 ms |
 
-### Pauses inside long index scans
+(Layers 2, 8 and 14 have one key per two positions: at most 524,288.) For the pool layers, the former scan took 12.5 ms
+at 17,000 keys and 241.2 ms at 786,432; scoring the pool takes 6.7 to 8.9 ms.
 
-`TENSORFOLD_DS41_EXPERIMENT_SCAN_PARTS=P` (1 to 16; 8 is the value to test), off unless set and not measured in
-serving yet: a prompt chunk of 1,024 rows or more may also pause at P - 1 points inside an index layer's scan of
-65,536 keys or more. Without it one attention unit is the smallest group, and at long context a single scan of an
-8,192-row chunk can exceed the 160 ms decode gap by itself. The group planner then also predicts the scans from the
-chunk's own context and their time per row and key (measured with 3 parts or more, else a fixed estimate); the unit
-costs otherwise know a chunk's rows only. A pause changes no row's arithmetic. Pausing more often gives decoding
-streams their intended share and so slows the prompt beside them.
-
-`TENSORFOLD_DS41_SCHED_TRACE=1` prints each chunk's end and the time of every index layer.
+An attention unit is the smallest group a prompt chunk can pause after, and layer 20's now fits the decode gap to about
+750K tokens of context (at 1M its scan takes 172 ms, so one gap in about fifteen is then longer than 200 ms). Pausing
+inside a scan as well (four parts a scan) was built and measured at about 750K tokens: prompt rate, decoding beside the
+prompt and token gaps were the same with and without it, so it was removed.
 
 ## Launch
 
