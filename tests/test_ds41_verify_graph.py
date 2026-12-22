@@ -56,7 +56,7 @@ def owners(device):
     class Target:
         units = 80
         index_context = context
-        c = SimpleNamespace(ll_max=16 * 5120)
+        c = SimpleNamespace(ll_max=16 * 5120, hier_max=16 * 5120)
         g = SimpleNamespace(hidden=2, head_dim=512)
         hash_state = SimpleNamespace(max_tokens=16, err=torch.zeros(1, dtype=torch.int32, device=device))
         c2 = {}
@@ -2543,6 +2543,32 @@ def test_a_menu_runs_the_row_count_worth_most_at_its_price():
     for menu in (((3,), 0.0), ((3,), 1.0), ((), 0.2), ((2,), 0.2), ((9, 5), 0.2), ((12,), 0.2)):
         with pytest.raises(ValueError, match="row menu"):
             SpecShape(engine, head, spec, 2, 5, engine.context, tokens=12, menu=menu)
+
+
+@pytest.mark.parametrize("etp", (4, 2, 1))
+def test_a_menus_sums_stay_on_the_mailboxes_at_every_etp(etp):
+    """The conditional graph nodes of a menu's forwards refuse NCCL, which ETP 2 and 1 take past 16 and 11 rows in
+    every other frame."""
+    from tensorfold.families.deepseek_v4.cuda.collectives import HIER_MAX, Collectives
+    from tensorfold.families.deepseek_v4.cuda.engine import MENU_ROWS
+
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    target, plain, begin, paths = engine.target, head.draft, engine.target.begin, []
+    target.hash_state.max_tokens = 32
+    admits = lambda rows, dims, f32=False: rows
+    target.c = coll = Collectives(SimpleNamespace(small_gather_bytes=1 << 18, small_gather=SimpleNamespace(
+        hier_lines=admits, reduce_lines=admits, hier_bulk_units=admits)), etp=etp)
+    head.draft = lambda *args, confidence=False, **options: (
+        (plain(*args, **options), torch.zeros(4, 5)) if confidence else plain(*args, **options))
+    target.begin = lambda step: paths.append(coll.path(step.ids.numel() * 5120, 5120)) or begin(step)
+    limits = coll.ll_max, coll.hier_max
+    menu = SpecShape(engine, head, spec, 4, 5, engine.context, tokens=24, menu=((12, 17), 0.2))
+    menu._stage(())
+    for size in range(3):
+        menu._body(size)
+    assert paths == ["hier"] * 3 and (coll.ll_max, coll.hier_max) == limits and MENU_ROWS * 5120 <= HIER_MAX
+    SpecShape(engine, head, spec, 4, 5, engine.context).run(())
+    assert paths[3:] == ["hier" if etp == 4 else "nccl"]
 
 
 def test_a_frame_with_shared_rows_returns_every_lane_in_the_full_layout():

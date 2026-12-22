@@ -16,7 +16,8 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
   ETP4, production drafting, server ms/round, window HS 2026-12-21): C1 -3.1..-3.5%, C2 -3.5..-4.0%, C4 -4.5..-4.7%,
   C16 ordinary -4.8..-4.9%, and C8 (32-row verify frames) -0.8..-1.0% with the 34-row limit (-0.2% at 24 rows);
   ETP1 / ETP2 serving was not measured, so there it keeps the LL path's measured row limits (11 / 16 rows, where it is
-  faster than LL in isolation). It applies inside DSpark verify frames too (``VERIFY_LL_MAX`` / ``ll_max`` bound only
+  faster than LL in isolation), except in the frames of a DSpark row menu, whose conditional graph nodes cannot run
+  NCCL (``SpecShape._body``). It applies inside DSpark verify frames too (``VERIFY_LL_MAX`` / ``ll_max`` bound only
   the LL path). Before it, ``HIER_BULK_MIN <= n <= HIER_BULK_MAX`` (41..64 x 5120, ETP4) takes the hierarchical bulk
   row all-reduce (``NCCL.all_reduce_rows_hier_bulk``: the same stages and bitwise the same sums as the hierarchical
   path, as plain 16-byte stores with one release/acquire flag per (row, segment) unit instead of LL lines, so about
@@ -104,7 +105,7 @@ class Collectives:
         # The LL path's element limit; DSpark verify frames select with VERIFY_LL_MAX (``SpecShape._body``, at
         # capture, so replays keep it). The same code on every rank: every rank selects alike.
         self.ll_max = ETP1_LL_MAX if etp == 1 else LL_MAX
-        self.hier_max = HIER_MAX if etp == 4 else self.ll_max    # fixed per ETP (verify frames swap only ll_max)
+        self.hier_max = HIER_MAX if etp == 4 else self.ll_max    # per ETP; HIER_MAX in a row menu's frames
         self.hier_bulk = etp == 4                                  # measured at ETP4 only (module docstring)
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)

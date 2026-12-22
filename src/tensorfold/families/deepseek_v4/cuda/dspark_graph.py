@@ -418,14 +418,17 @@ class SpecShape:
         a captured frame's menu bodies run on (``_menu``)."""
         # Every sum of the frame, the drafter's and the target's, selects its path with the verify limit; the path is
         # chosen here, at capture, so replays keep it (collectives.py).
-        from .collectives import VERIFY_LL_MAX
+        from .collectives import HIER_MAX, VERIFY_LL_MAX
 
         coll = self.target.c
-        prior, coll.ll_max = coll.ll_max, VERIFY_LL_MAX
+        prior = coll.ll_max, coll.hier_max
+        coll.ll_max = VERIFY_LL_MAX
+        if len(self.steps) > 1:
+            coll.hier_max = HIER_MAX    # a menu's bodies cannot run NCCL, which ETP 2 and 1 take past 16 and 11 rows
         try:
             return self._frame(size, stream)
         finally:
-            coll.ll_max = prior
+            coll.ll_max, coll.hier_max = prior
 
     def _frame(self, size, stream):
         target, step = self.target, self.step
