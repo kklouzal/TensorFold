@@ -523,6 +523,63 @@ def test_split_attention_rows_do_not_depend_on_the_batch(name, requests, source,
         assert torch.equal(got.view(torch.int16), wide[a:b].view(torch.int16)), r
 
 
+def turned_exactly(rows, cs):
+    """FP64 [T, 8, 512]: the inverse H64 basis and inverse RoPE of FP64 rows, and its FP8 QDQ groups of 32."""
+    x = rows
+    for low in (16, 4, 1):
+        a, b, c, d = x.reshape(*x.shape[:2], -1, 4, low).unbind(3)
+        x = torch.stack((a + b + c + d, -a + b + c - d, -a - b + c + d, -a + b - c + d), 3).reshape(rows.shape) * 0.5
+    even, odd = x[..., 448::2].clone(), x[..., 449::2].clone()
+    c, s = cs[:, None, :32].double(), cs[:, None, 32:].double()
+    x = x.clone()
+    x[..., 448::2], x[..., 449::2] = even * c + odd * s, odd * c - even * s
+    groups = x.unflatten(-1, (-1, 32))
+    scale = torch.exp2(torch.ceil(torch.log2(groups.abs().amax(-1, keepdim=True).clamp(min=1e-4) / 448)))
+    v = groups / scale
+    step = torch.exp2(torch.floor(torch.log2(v.abs().clamp(min=2.0 ** -6))) - 3)
+    return x, ((v / step).round() * step * scale).flatten(-2)
+
+
+@pytest.mark.parametrize("name,requests,source,compressed", SPLIT_CASES, ids=[c[0] for c in SPLIT_CASES])
+def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, source, compressed):
+    """The output chain inside split_values against ``rotate_rope_qdq`` of its FP16 output, positions within the RoPE
+    table and past it: error against the unquantized FP64 rows, and values quantized unlike the FP64 rows'."""
+    from tensorfold.families.deepseek_v4.cuda.kernels import rotor_rope
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+
+    table = rope_table(4096, device="cuda")
+    status = torch.tensor([0, -2], dtype=torch.int32, device="cuda")
+    error, unlike, values = {"one launch": 0.0, "two": 0.0}, {"one launch": 0, "two": 0}, 0
+    for seed in range(6):
+        args, kw, keys, unused = rotor_build(requests, source=source if compressed else 2, compressed=compressed,
+                                             qscale=4.0, seed=200 + seed)
+        query, positions, step, req_slot, ring, window, sink = args
+        live = step.valid
+        cs = torch.empty(len(positions), 64, dtype=torch.float32, device="cuda")
+        rotor_rope._rope_cs[(1,)](positions, table, cs, table.shape[0] - 1, len(positions), BLOCK=128,
+                                  num_warps=4, enable_fp_fusion=False)
+        exact, quantized = turned_exactly(exact_attention(query, sink, keys, unused), cs)
+        got = {"one launch": fused(args, kw, split=64, turn=(table, status, 5)),
+               "two": rotor_rope.rotate_rope_qdq(fused(args, kw, split=64), positions, table, live, status=status,
+                                                 layer=5)}
+        for path, rows in got.items():
+            error[path] += float((rows[live].double() - exact[live]).square().sum() / exact[live].square().sum())
+            unlike[path] += int((rows[live].double() != quantized[live]).sum())
+            assert float(rows[~live].abs().sum()) == 0.0
+        values += exact[live].numel()
+        for r in range(len(requests)):      # a row's bits do not depend on the rows beside it
+            a, b = int(step.qsl[r]), int(step.qsl[r + 1])
+            alone = SimpleNamespace(valid=live[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
+                                    qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
+            mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
+            part = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring,
+                          window[a:b].contiguous(), sink), mine, split=64, turn=(table, status, 5))
+            assert torch.equal(part.view(torch.int16), got["one launch"][a:b].view(torch.int16)), r
+    print(name, error, {k: v / values for k, v in unlike.items()})
+    assert status.tolist() == [0, -2]
+    assert error["one launch"] <= 1.001 * error["two"] and unlike["one launch"] <= unlike["two"]
+
+
 def test_split_attention_replays_with_new_rows_in_a_graph():
     args, kw, _, _ = rotor_build([(5000, 6), (300, 4)], seed=3)
     stream = torch.cuda.Stream()
@@ -630,8 +687,13 @@ def _graph_time(fn, reps=200):
 
 def bench_decode_graphs(out_path):
     """Decode-size steps (one-token requests, RotorQuant) of a compressed and a window-only layer inside CUDA graphs:
-    us per call of the gather + bmm path, one CTA per token and the split kernels at 32 and 64 coordinates."""
+    us per call of the gather + bmm path, one CTA per token, the split kernels at 32 and 64 coordinates and with the
+    output chain inside (turned), and that chain's own launch (chain)."""
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from tensorfold.families.deepseek_v4.cuda.kernels.rotor_rope import rotate_rope_qdq
+
     rows, centroids = [], rotor_centroids()
+    table, status = rope_table(16384, device="cuda"), torch.tensor([0, -2], dtype=torch.int32, device="cuda")
     for compressed in (True, False):
         for m in (1, 2, 4, 6, 8, 12, 16, 24, 32, 40, 48, 52, 64):
             args, kw, _, _ = rotor_build([(4000 + 131 * r, 1) for r in range(m)], compressed=compressed)
@@ -639,6 +701,8 @@ def bench_decode_graphs(out_path):
             calls = {"gather": lambda: gathered(args, kw, centroids), **{
                 name: lambda n=n: fused(args, kw, out=out, split=n) for name, n in
                 (("one_cta", 0), ("split32", 32), ("split64", 64))}}
+            calls["turned"] = lambda: fused(args, kw, out=out, split=64, turn=(table, status, 5))
+            calls["chain"] = lambda: rotate_rope_qdq(out, args[1], table, args[2].valid, status=status, layer=5)
             row = {"m": m, "compressed": compressed}
             for _ in range(2):                          # both orders, the lower median of each
                 for name in (*calls, *reversed(calls)):

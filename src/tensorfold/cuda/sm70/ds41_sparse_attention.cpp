@@ -22,7 +22,8 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-            int64_t last, int64_t compressed_row_bytes, bool decode_window, int64_t split_coordinates) {
+            int64_t last, int64_t compressed_row_bytes, bool decode_window, int64_t split_coordinates,
+            std::optional<torch::Tensor> rope_table, std::optional<torch::Tensor> status, int64_t layer) {
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
@@ -137,6 +138,17 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
     a.ratio_log = topk ? log2_of(ratio) : 0;
     a.rows_log = topk ? log2_of(block_size / ratio) : 0;
   }
+  Turn turn;
+  if (rope_table) {
+    require(split_coordinates == 64 && status.has_value(), "the output chain runs in the 64-coordinate split kernel");
+    require(rope_table->scalar_type() == torch::kFloat32 && rope_table->is_contiguous() && rope_table->dim() == 2 &&
+                rope_table->size(0) >= 2 && rope_table->size(1) == 64 && rope_table->device() == device,
+            "rope table FP32 [length + 1, 64]");
+    require(status->scalar_type() == torch::kInt32 && status->is_contiguous() && status->numel() == 2 &&
+                status->device() == device,
+            "status int32 [2]");
+    turn = {rope_table->data_ptr<float>(), rope_table->size(0) - 1, status->data_ptr<int>(), int(layer)};
+  }
   if (last == first) return;
   const c10::cuda::CUDAGuard guard(device);
   const int tokens = int(last - first);
@@ -144,7 +156,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   if (split_coordinates) {
     // Both launches are enqueued before the current-stream scratch is released.
     auto work = torch::empty({split_bytes(topk.has_value(), tokens)}, values.options().dtype(torch::kUInt8));
-    C10_CUDA_CHECK(split_launch(a, work.data_ptr<uint8_t>(), tokens, split_coordinates == 64, stream));
+    C10_CUDA_CHECK(split_launch(a, work.data_ptr<uint8_t>(), tokens, split_coordinates == 64, turn, stream));
   } else if (decode_window) {
     auto decoded = torch::empty({tokens, kDim}, values.options().dtype(torch::kFloat16));
     C10_CUDA_CHECK(decode_current_launch(values.data_ptr<uint8_t>(), reinterpret_cast<uint32_t*>(decoded.data_ptr()),
@@ -165,10 +177,11 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
                         torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
                         double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-                        int64_t last, int64_t compressed_row_bytes, bool decode_window, int64_t split_coordinates) {
+                        int64_t last, int64_t compressed_row_bytes, bool decode_window, int64_t split_coordinates,
+                        std::optional<torch::Tensor> rope_table, std::optional<torch::Tensor> status, int64_t layer) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last, compressed_row_bytes,
-                                decode_window, split_coordinates);
+                                decode_window, split_coordinates, rope_table, status, layer);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("attend", &ds41_sparse_attend); }

@@ -28,6 +28,7 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 
+#include "ds41_rotor_rope.cuh"
 #include "ds41_sparse_attention_launch.h"
 #include "rotorquant_q4.cuh"
 
@@ -683,14 +684,74 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
 
 constexpr int kValueWarps = 8, kValueThreads = 32 * kValueWarps;
 
-template <int W, int J>
-__global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s) {
+// One stage of the inverse H64 basis (tf_rq4::quaternion<LOW, true> without its * 0.5) on a head's 64 values, by the
+// warp: lane i + 16 p computes results 2 p and 2 p + 1 of quad i.
+template <int LOW>
+__device__ __forceinline__ float2 quad_stage(const float* x, int lane) {
+  const int i = lane & 15, base = i / LOW * (4 * LOW) + i % LOW;
+  const float p = x[base], b = x[base + LOW], c = x[base + 2 * LOW], d = x[base + 3 * LOW], n = -p;
+  return lane < 16 ? make_float2(__fadd_rn(__fadd_rn(__fadd_rn(p, b), c), d), __fsub_rn(__fadd_rn(__fadd_rn(n, b), c), d))
+                   : make_float2(__fadd_rn(__fadd_rn(__fsub_rn(n, b), c), d), __fadd_rn(__fsub_rn(__fadd_rn(n, b), c), d));
+}
+
+template <int LOW>
+__device__ __forceinline__ void quad_store(float* x, int lane, float2 v) {
+  const int i = lane & 15, base = i / LOW * (4 * LOW) + i % LOW + (lane < 16 ? 0 : 2 * LOW);
+  x[base] = v.x;
+  x[base + LOW] = v.y;
+}
+
+// rotate_rope_qdq (ds41_rotor_rope.cu) of head `warp`'s output values x[64], coordinates [first, first + 64), from
+// their FP32 sums instead of FP16 roundings. The last stage leaves lane i + 16 p the RoPE pair 2 i + p.
+__device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, int first, int64_t position, __half2* out) {
+  float2 v = quad_stage<16>(x, lane);
+  __syncwarp();
+  quad_store<16>(x, lane, v);
+  __syncwarp();
+  v = quad_stage<4>(x, lane);
+  __syncwarp();
+  quad_store<4>(x, lane, v);
+  __syncwarp();
+  v = quad_stage<1>(x, lane);
+  const int pair = 2 * (lane & 15) + (lane >> 4);
+  float e = __half2float(__float2half_rn(__fmul_rn(v.x, 0.125f))), o = __half2float(__float2half_rn(__fmul_rn(v.y, 0.125f)));
+  if (__any_sync(0xffffffffu, !isfinite(e) || !isfinite(o))) {
+    atomicOr(turn.status, 1);
+    atomicCAS(turn.status + 1, -2, turn.layer);
+    asm volatile("trap;");
+  }
+  if (first % kDim == kDim - kRotorHalf) {
+    float c, sn;
+    if (position < turn.length) {
+      c = turn.table[position * 64 + pair];
+      sn = turn.table[position * 64 + 32 + pair];
+    } else {
+      const float angle = __fmul_rn(float(position), turn.table[turn.length * 64 + pair]);
+      c = cosf(angle);
+      sn = sinf(angle);
+    }
+    const float even = __fadd_rn(__fmul_rn(e, c), __fmul_rn(o, sn)), odd = __fsub_rn(__fmul_rn(o, c), __fmul_rn(e, sn));
+    e = __half2float(__float2half_rn(even));
+    o = __half2float(__float2half_rn(odd));
+  }
+  float largest = fmaxf(fabsf(e), fabsf(o));  // of the 32-value QDQ group: lanes with this bit 3
+#pragma unroll
+  for (int step = 1; step <= 16; step <<= 1)
+    if (step != 8) largest = fmaxf(largest, __shfl_xor_sync(0xffffffffu, largest, step));
+  const float scale = ds41_rotor::qdq_scale(largest), inverse = ds41_rotor::qdq_inverse(scale);
+  out[first / 2 + pair] = __halves2half2(ds41_rotor::qdq_value(e, scale, inverse), ds41_rotor::qdq_value(o, scale, inverse));
+}
+
+template <int W, int J, bool TURN>
+__global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s, Turn turn) {
+  static_assert(!TURN || J == 2, "the output chain works on 64-value half groups");
   constexpr int kPLd = W + 8, kKeys = W / kValueWarps, kSteps = kKeys / 4, kDims = 32 * J;
   constexpr int kOperands = kHeads * kPLd * sizeof(half) + W * sizeof(uint64_t);
   constexpr int kPartials = kValueThreads * 8 * J * sizeof(float);
   __shared__ __align__(16) unsigned char smem[kOperands > kPartials ? kOperands : kPartials];
   __shared__ uint32_t pairs[256];
   __shared__ float soft[kHeads][2], top[1];
+  __shared__ float turned[TURN ? kHeads : 1][kRotorHalf];
   half* ps = reinterpret_cast<half*>(smem);                                               // [8][kPLd]
   uint64_t* rows = reinterpret_cast<uint64_t*>(smem + kHeads * kPLd * sizeof(half));      // [W]
   float* red = reinterpret_cast<float*>(smem);                                            // [warp][lane][8 J], after both
@@ -778,22 +839,35 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
     }
     const int head = (lane & 1) + (hh << 2) + (e & 2);
     const int dim = first + 4 * J * (2 * qp + ((e & 4) >> 2)) + 4 * j + (lane & 2);
-    *reinterpret_cast<__half2*>(a.out + ((a.first + at) * kHeads + head) * kDim + dim) =
-        __floats2half2_rn(__fmul_rn(v[0], up), __fmul_rn(v[1], up));
+    v[0] = __fmul_rn(v[0], up);
+    v[1] = __fmul_rn(v[1], up);
+    if constexpr (TURN) {
+      turned[head][dim - first] = v[0];
+      turned[head][dim - first + 1] = v[1];
+    } else {
+      *reinterpret_cast<__half2*>(a.out + ((a.first + at) * kHeads + head) * kDim + dim) = __floats2half2_rn(v[0], v[1]);
+    }
+  }
+  if constexpr (TURN) {
+    static_assert(kValueWarps == kHeads, "warp h turns head h");
+    __syncthreads();
+    turn_back(turn, turned[warp], lane, first, a.positions[a.first + at],
+              reinterpret_cast<__half2*>(a.out + ((a.first + at) * kHeads + warp) * kDim));
   }
 }
 
 template <int W>
-void launch_split(const Args& a, uint8_t* work, int tokens, bool wide, cudaStream_t stream) {
+void launch_split(const Args& a, uint8_t* work, int tokens, bool wide, const Turn& turn, cudaStream_t stream) {
   const Split s = split_views<W>(work, tokens);
   split_scores<W><<<dim3(W / kTile, tokens), kThreads, 0, stream>>>(a, s);
-  if (wide) split_values<W, 2><<<dim3(kDim / 64, tokens), kValueThreads, 0, stream>>>(a, s);
-  else split_values<W, 1><<<dim3(kDim / 32, tokens), kValueThreads, 0, stream>>>(a, s);
+  if (turn.table) split_values<W, 2, true><<<dim3(kDim / 64, tokens), kValueThreads, 0, stream>>>(a, s, turn);
+  else if (wide) split_values<W, 2, false><<<dim3(kDim / 64, tokens), kValueThreads, 0, stream>>>(a, s, turn);
+  else split_values<W, 1, false><<<dim3(kDim / 32, tokens), kValueThreads, 0, stream>>>(a, s, turn);
 }
 
-cudaError_t split_launch(const Args& a, uint8_t* work, int tokens, bool wide, cudaStream_t stream) {
-  if (a.topk) launch_split<kWindow + 512>(a, work, tokens, wide, stream);
-  else launch_split<kWindow>(a, work, tokens, wide, stream);
+cudaError_t split_launch(const Args& a, uint8_t* work, int tokens, bool wide, const Turn& turn, cudaStream_t stream) {
+  if (a.topk) launch_split<kWindow + 512>(a, work, tokens, wide, turn, stream);
+  else launch_split<kWindow>(a, work, tokens, wide, turn, stream);
   return cudaGetLastError();
 }
 
