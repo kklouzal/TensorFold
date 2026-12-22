@@ -42,10 +42,7 @@ Q5K, Q8 = 1, 4                       # dmv13 plane formats
 FORMAT = {8: Q8, 13: Q5K}            # GGUF type -> plane format
 TILE = 8                             # rows per tensor-core tile: a pass costs its tiles, whatever rows they hold
 MAX_ROWS = 32                        # dense_rows: up to 4 tiles per weight pass
-# Paired row halves (one launch, weights streamed once) from this many rows: serving 2026-12-21 (ms/round vs two
-# passes) C12 (48-row verify) -0.8..-1.0%, C9 (36 rows) +0.45%, C10 (40) +0.1..+0.3%.
-PAIR_MIN_ROWS = 41
-ROWS_BAND = 64                       # dense_rows (in 32-row passes) up to here, restore + cuBLAS above (measured)
+ROWS_BAND = 64                       # dense_rows up to here, restore + cuBLAS above (measured)
 TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default (= the V100's SM count)
 RESTORE_BYTES = 40 << 20             # FP16 restore chunk of the GEMM band: every projection but the head in one
                                      # GEMM (engram_wkv 3200 x 6144 = 37.5 MiB)
@@ -226,14 +223,11 @@ class Group:
     def _rows(self, x, outs):
         rows = x.shape[0]
         native = extension()
-        # PAIR_MIN_ROWS..64 rows: two row halves of 3 or 4 tiles in one launch, their CTAs paired per weight tile so the
-        # weights stream once; 33..PAIR_MIN_ROWS - 1 rows: two passes (32 + the rest). Every row has the same value
-        # either way.
+        # 33..64 rows: two row halves of 3 or 4 tiles in one launch, their CTAs paired per weight tile so the weights
+        # stream once. Every row has the same value in any plan.
         start = 0
         while start < rows:
             count = min(rows - start, 2 * MAX_ROWS)
-            if count > MAX_ROWS and count < PAIR_MIN_ROWS:
-                count = MAX_ROWS
             halves = 2 if count > MAX_ROWS else 1
             mt = -(-count // (TILE * halves))
             native.dense_rows(x[start:start + count], self._codes, self._high, self._scale,
