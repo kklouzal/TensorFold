@@ -698,8 +698,8 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
     if (F32) {
       float* const out = static_cast<float*>(q.recv) + row;
       auto store = [&](int j, const float4& x, const float4& y) {
-        if (in0) *reinterpret_cast<float4*>(out + j * q.part + c0) = tail ? make_float4(x.x, x.y, y.x, y.y) : x;
-        if (in1) *reinterpret_cast<float4*>(out + j * q.part + c1) = y;
+        if (in0) __stcs(reinterpret_cast<float4*>(out + j * q.part + c0), tail ? make_float4(x.x, x.y, y.x, y.y) : x);
+        if (in1) __stcs(reinterpret_cast<float4*>(out + j * q.part + c1), y);
       };
       if (live)
         for (int j = 0; j < half; ++j)
@@ -731,8 +731,8 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
     const unsigned long long y = tail ? generation
                                       : halves(sb.x, sb.y) | (unsigned long long)halves(sb.z, sb.w) << 32;
     auto store = [&](int j, unsigned long long x, unsigned long long y) {
-      if (in0) *reinterpret_cast<unsigned long long*>(out + j * q.part + c0) = x;
-      if (in1) *reinterpret_cast<unsigned long long*>(out + j * q.part + c1) = y;
+      if (in0) __stcs(reinterpret_cast<unsigned long long*>(out + j * q.part + c0), x);
+      if (in1) __stcs(reinterpret_cast<unsigned long long*>(out + j * q.part + c1), y);
     };
     if (live)
       for (int j = 0; j < half; ++j)

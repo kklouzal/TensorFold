@@ -323,7 +323,7 @@ __device__ __forceinline__ void write_tile(const Seg& sg, int mt, int t, int v, 
     const int token = 8 * mt + ((i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1));
     const int row = t * 32 + ((lv >> 2) & 3) * 8 + ((i & 1) | (((lv >> 1) & 1) << 1) | ((i >> 2) << 2));
     if (token < M && row < sg.n)
-      reinterpret_cast<float*>(sg.out)[token * sg.out_ld + row] = __half2float(__float2half_rn(val));
+      __stcs(reinterpret_cast<float*>(sg.out) + token * sg.out_ld + row, __half2float(__float2half_rn(val)));
     return;
   }
   Seg s = sg;
@@ -390,7 +390,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
     if (split == 1)
       write_tile(sg, mt, tbase + i, e, s, M, fp32_out);
     else
-      __stcg(ws + ((static_cast<size_t>(wg) * split + sp) * MT + mt) * TN * 256 + vv, s);
+      __stcs(ws + ((static_cast<size_t>(wg) * split + sp) * MT + mt) * TN * 256 + vv, s);
   }
   if (split == 1) return;
   __syncthreads();
@@ -511,8 +511,8 @@ __global__ void __launch_bounds__(32 * kSpread, 1)
     float4* to = reinterpret_cast<float4*>(ws + chunk * block + (static_cast<long long>(tg) * MT * 32 + lane) * 8);
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt) {
-      __stcg(to + mt * 64, make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]));
-      __stcg(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
+      __stcs(to + mt * 64, make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]));
+      __stcs(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
     }
   }
   ds41_meeting::meet(meeting);

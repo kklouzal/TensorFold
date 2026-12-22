@@ -625,8 +625,8 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
   const uint8_t* row = readable(a, d);
   uint2 codes[8];  // this warp's 128 coordinates
 #pragma unroll
-  for (int i = 0; i < 8; ++i) codes[i] = rotor_codes<true>(row + kRotorGroup / 2 * warp + 8 * i);
-  const uint32_t word = load_scale_word<true>(row + kCodeBytes + sizeof(uint32_t) * warp);
+  for (int i = 0; i < 8; ++i) codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
+  const uint32_t word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * warp);
   float* stats = s.stats + (int64_t(blockIdx.y) * (W / kTile) + tile) * kStats;
   if (warp == 0) {
     used[bkey] = d != 0;
@@ -688,8 +688,8 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
       stats[kHeads + 2 * warp + j] = total;
     }
   }
-  *reinterpret_cast<float2*>(s.scores + (int64_t(blockIdx.y) * W + tile * kTile + lane) * kHeads + 2 * warp) =
-      make_float2(score[0], score[1]);
+  __stcs(reinterpret_cast<float2*>(s.scores + (int64_t(blockIdx.y) * W + tile * kTile + lane) * kHeads + 2 * warp),
+         make_float2(score[0], score[1]));
 }
 
 constexpr int kValueWarps = 8, kValueThreads = 32 * kValueWarps;

@@ -185,15 +185,15 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg p
   float4* const to = reinterpret_cast<float4*>(a.work + chunk * block + (static_cast<long long>(tile) * MT * 32 + lane) * 8);
 #pragma unroll
   for (int mt = 0; mt < MT; ++mt) {
-    __stcg(to + mt * 64, make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]));
-    __stcg(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
+    __stcs(to + mt * 64, make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]));
+    __stcs(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
   }
   const int unit = index * kSpread + warp;
   if (unit < 2 * a.tokens) {
     const int token = unit >> 1;
     const float factor = unit & 1 ? rms_factor(a.kv + token * a.kv_stride, kWindow, a.eps)
                                   : __fmul_rn(rms_factor(a.low + token * a.low_stride, kLow, a.eps), a.low_scale);
-    if (lane == 0) __stcg(a.work + kChunks * block + (unit & 1) * kMaxTokens + token, factor);
+    if (lane == 0) __stcs(a.work + kChunks * block + (unit & 1) * kMaxTokens + token, factor);
   }
   ds41_meeting::meet(a.meeting);
   float* const x = reinterpret_cast<float*>(staged) + warp * kHalfGroup;

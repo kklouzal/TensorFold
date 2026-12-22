@@ -178,8 +178,8 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
     const int token = first + (right ? 2 : 0) + ((lane & 16) ? 4 : 0) + (lane & 1);
     const int expert = experts + (upper ? 4 : 0) + (lane & 2);
     if (token < a.tokens)
-      *reinterpret_cast<float2*>(a.parts + (int64_t(token) * kParts + 2 * columns + (warp & 1)) * kExperts + expert) =
-          make_float2(two[0], two[1]);
+      __stcs(reinterpret_cast<float2*>(a.parts + (int64_t(token) * kParts + 2 * columns + (warp & 1)) * kExperts + expert),
+             make_float2(two[0], two[1]));
     x = next;
   }
   ds41_meeting::meet(a.meeting);

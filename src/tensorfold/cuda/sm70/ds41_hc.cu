@@ -88,7 +88,7 @@ __device__ __forceinline__ void load_rows(const Args& a, int first, int col, Row
     }
 #pragma unroll
     for (int s = 0; s < kStreams; ++s)  // a new residual's stored values are not read
-      v.r[i][s] = a.mix ? *reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col)
+      v.r[i][s] = a.mix ? __ldcs(reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col))
                         : make_float2(0.f, 0.f);
   }
 }
@@ -253,7 +253,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
         n[o] = madd(n[o], own.y[i], at(m.post, o));
         c = o ? madd(c, n[o], at(m.pre, o)) : times(n[o], m.pre.x);
         squares = __fmaf_rn(n[o].y, n[o].y, __fmaf_rn(n[o].x, n[o].x, squares));
-        if (a.y) *reinterpret_cast<float2*>(a.residual + (int64_t(t) * kStreams + o) * kHidden + col) = n[o];
+        if (a.y) __stcs(reinterpret_cast<float2*>(a.residual + (int64_t(t) * kStreams + o) * kHidden + col), n[o]);
         if constexpr (Mix) *reinterpret_cast<float2*>(states + (k * kStreams + o) * kColumns + 2 * lane) = n[o];
       }
       *reinterpret_cast<float2*>(collapsed + t * kColumns + 2 * lane) = c;
@@ -287,7 +287,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
       }
       __syncthreads();
       for (int o = tid; o < count * kFnRows; o += kThreads)
-        a.parts[(int64_t(first + o / kFnRows) * kBlocks + block) * kLine + o % kFnRows] = leaf_tree(leaves + o * kPitch);
+        __stcs(a.parts + (int64_t(first + o / kFnRows) * kBlocks + block) * kLine + o % kFnRows, leaf_tree(leaves + o * kPitch));
     }
   }
 

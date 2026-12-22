@@ -307,8 +307,8 @@ __device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char*
 #pragma unroll
     for (int j = 0; j < kChunk; ++j)
       if (j < n)
-        a.projection[(static_cast<long long>(route[j]) * kBlocks + block) * 64 + (value & 1) * 32 + row % kBlockRows +
-                     (value >> 1)] = sums[j];
+        __stcs(a.projection + (static_cast<long long>(route[j]) * kBlocks + block) * 64 + (value & 1) * 32 +
+                   row % kBlockRows + (value >> 1), sums[j]);
   __threadfence();
   int last = 0;
   if (lane == 0) last = (atomicAdd(a.tiles + unit * kBlocks + block, 1u) & (kTilesPerBlock - 1)) == kTilesPerBlock - 1;
@@ -391,8 +391,8 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
       }
       const float s = add_dot<T>(sums[j][0], v, y[j]), total = __fadd_rn(s, __shfl_xor_sync(kAll, s, 1));
       if ((lane & 1) == 0)
-        a.out[static_cast<long long>(route[j]) * kHidden + row + tile * kDownTile + 2 * step2 + side] =
-            __float2half_rn(total);
+        __stcs(reinterpret_cast<unsigned short*>(a.out) + static_cast<long long>(route[j]) * kHidden + row +
+                   tile * kDownTile + 2 * step2 + side, __half_as_ushort(__float2half_rn(total)));
     }
   }
 }
