@@ -21,6 +21,7 @@ import array
 import os
 import struct
 import time
+import zlib
 from itertools import chain
 from pathlib import Path
 from typing import Any, Callable
@@ -94,11 +95,11 @@ DRAFT_GRAPH_HEADROOM_BYTES = 264 << 20
 
 
 def draft_graph_bytes(shapes, context):
-    """The verify-capture allowance for ``shapes`` ((width, depth), ...), each captured at every verify index class
-    of ``context``."""
+    """The verify-capture allowance for ``shapes`` ((width, depth, rows), ...), each captured at every verify index
+    class of ``context``."""
     from .graphs import VERIFY_INDEX_CLASSES, index_classes
 
-    rows = max(width * (depth + 1) for width, depth in shapes)
+    rows = max(count for _, _, count in shapes)
     narrower = len(shapes) * (len(index_classes(context, VERIFY_INDEX_CLASSES)) - 1)
     return (len(shapes) * DRAFT_GRAPH_WIDTH_BYTES + narrower * DRAFT_GRAPH_CLASS_BYTES + rows * DRAFT_GRAPH_ROW_BYTES
             + DRAFT_GRAPH_HEADROOM_BYTES)
@@ -148,6 +149,7 @@ DRAFT_BYPASS_WIDTH = 13
 # 12 verify rows) and drafts without a bypass width; the adopted values above were not measured there.
 FIXED_DEPTH_TABLE = (5, 4, 3, 2, 1)
 DRAFT_DEPTHS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS"
+DRAFT_ROWS_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS"
 DRAFT_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
 DRAFT_FILL_BYPASS_WIDTH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH"
 
@@ -175,6 +177,27 @@ def _experiment_draft_depths():
     return tuple(map(int, parts))
 
 
+def _experiment_draft_rows():
+    """TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS="r1,r2,...": the verify rows of a vector of 1, 2, ... streams (1 to 16
+    values; one row more than the streams up to 6 a stream), or None when unset. Every stream then has five drafts,
+    and the likeliest ones share the rows (``dspark_graph.shared_rows``) in place of a depth per width."""
+    value = os.environ.get(DRAFT_ROWS_ENV)
+    if value is None:
+        return None
+    parts = value.split(",")
+    if not 1 <= len(parts) <= 16 or any(not (part.isascii() and part.isdecimal() and width < int(part) <= 6 * width)
+                                        for width, part in enumerate(parts, 1)):
+        raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to 16 row counts, comma-separated: for a vector of w streams, "
+                         "from w + 1 to 6 w")
+    return tuple(map(int, parts))
+
+
+def verify_shapes(depths):
+    """(streams, most drafts per stream, verify rows) of each vector width of the ``draft_schedule`` depths."""
+    rows = _experiment_draft_rows() or [width * (depth + 1) for width, depth in enumerate(depths, 1)]
+    return tuple((width, depth, count) for (width, depth), count in zip(enumerate(depths, 1), rows, strict=True))
+
+
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -195,6 +218,10 @@ def draft_schedule(fixed_depth: int | None):
     long) is the steady one unless its own variable sets it, which needs a steady one."""
     depths, steady = (DRAFT_DEPTHS, DRAFT_BYPASS_WIDTH) if fixed_depth is None else (FIXED_DEPTH_TABLE, None)
     depths = _experiment_draft_depths() or depths
+    if (rows := _experiment_draft_rows()) is not None:
+        if fixed_depth is not None:
+            raise ValueError(f"{DRAFT_ROWS_ENV} does not apply to --dspark-fixed-depth")
+        depths = (max(DRAFT_DEPTHS),) * len(rows)
     steady = _experiment_count(DRAFT_BYPASS_WIDTH_ENV, 1, MAX_STREAMS) or steady
     filling = _experiment_count(DRAFT_FILL_BYPASS_WIDTH_ENV, 1, MAX_STREAMS)
     if steady is None:
@@ -406,7 +433,7 @@ class DS41Engine:
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
-                        sum(depth * 6 ** i for i, depth in enumerate(draft_depths))]
+                        zlib.crc32(repr(verify_shapes(draft_depths)).encode()) if draft_depths else 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -678,11 +705,12 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_shapes = tuple(enumerate(draft_depths, 1))
+            draft_shapes = verify_shapes(draft_depths)
             if dspark_fixed_depth is not None:
-                rows = max(width * (depth + 1) for width, depth in draft_shapes)
+                rows = max(count for _, _, count in draft_shapes)
                 width_limit = min(len(draft_shapes), rows // (dspark_fixed_depth + 1))
-                draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
+                draft_shapes = tuple((width, dspark_fixed_depth, width * (dspark_fixed_depth + 1))
+                                     for width in range(1, width_limit + 1))
             draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context),
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
@@ -1618,7 +1646,7 @@ class DS41Engine:
         if self.rank == 0:
             shapes = self._draft_verify.shapes
             print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
-                f"width {shape.bucket} depth {shape.depth} index {shape.index_context} {taken >> 20} MiB"
+                f"width {shape.bucket} depth {shape.depth} rows {shape.tokens} index {shape.index_context} {taken >> 20} MiB"
                 for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
                 + f"; captures and warm-up {(captured_from - free) >> 20} MiB; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
@@ -2783,7 +2811,7 @@ class FixedDraftDecoder(Decoder):
     def _verify_rows(self, width) -> int:
         """Verify rows of a ``width``-stream vector, its ``drafted_rounds`` bucket: the depth differs per width, so
         ``RoundCosts``' bounds for a width not measured yet hold over rows, not over streams."""
-        return width * (self.e._draft_verify.depth_for(width) + 1)
+        return self.e._draft_verify.tokens_for(width)
 
     def _fixed_round(self, live, entries, end=None, group=False):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
@@ -2913,6 +2941,10 @@ class FixedDraftDecoder(Decoder):
             if vector.full >> i & 1:
                 logits = vector.output.full_logits[full_at:full_at + width]
                 full_at += width
+            if drafts[-1] < 0:                  # the drafts this frame verified (``shared_rows``), and their rows
+                del drafts[drafts.index(-1):]
+                rows = rows[:len(drafts) + 1]
+                logits = None if logits is None else logits[:len(drafts) + 1]
             if not ended[i] and (s.cancel is None or not s.cancel.is_set()):
                 try:
                     room, eos = s.count - len(s.out), self._ends(s)
@@ -2974,12 +3006,12 @@ class FixedDraftDecoder(Decoder):
                 s.error, s.done, s.finished = error, True, time.perf_counter()
             elif chosen:                        # empty: a waiting lane, back at its anchor
                 kept = 0
-                while kept < min(len(chosen), depth) and chosen[kept] == drafts[kept]:
+                while kept < min(len(chosen), len(drafts)) and chosen[kept] == drafts[kept]:
                     kept += 1
                 histogram[kept] += 1
-                if len(chosen) <= depth and chosen[-1] == drafts[len(chosen) - 1]:
+                if len(chosen) <= len(drafts) and chosen[-1] == drafts[len(chosen) - 1]:
                     s.accepted += 1
-                s.counted(width)
+                s.counted(len(drafts) + 1)
                 s.take(chosen, self._ends(s))
             if s.done:
                 finished.append(s)

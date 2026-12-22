@@ -17,6 +17,7 @@ from tensorfold.cuda.device_sampling import _mix64  # the seeded draw hash, one 
 from .kernels.triton_utils import jit, tl, triton
 
 ROWS = 128
+CONFIDENCE_CHUNK = 512
 
 
 @jit
@@ -71,7 +72,28 @@ def _markov_rows_keyed(weight, embed, prev, prev_stride, logits, stride, best_va
 
 
 @jit
-def _markov_local(best_val, best_idx, first, packet, BLOCKS: tl.constexpr, PB: tl.constexpr):
+def _confidence_rows(hidden, weight, embed, anchors, tokens, token_stride, packet, WORDS: tl.constexpr,
+                     ROWS: tl.constexpr, D: tl.constexpr, K: tl.constexpr, CHUNK: tl.constexpr):
+    """Draft row j's confidence logit for request b into ``packet[b, 2 + j]``: DeepSeek's DSparkConfidenceHead,
+    ``weight . cat(h_j, embed(prev_j))`` in FP32 without a bias, over the unnormalized block output ``h_j`` and the
+    Markov embedding of the token before the draft (the anchor for j = 0)."""
+    b, j = tl.program_id(0), tl.program_id(1)
+    row = hidden + (b * ROWS + j) * D
+    c = tl.arange(0, CHUNK)
+    total = 0.0
+    for at in range(0, D, CHUNK):
+        total += tl.sum(tl.load(row + at + c) * tl.load(weight + at + c), 0)
+    prev = tl.load(anchors + b)
+    if j > 0:
+        prev = tl.load(tokens + b * token_stride + j - 1)
+    k = tl.arange(0, K)
+    e = (tl.load(embed + prev * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)     # BF16 bits (SM70)
+    total += tl.sum(e * tl.load(weight + D + k), 0)
+    tl.store(packet + b * WORDS + 2 + j, total)
+
+
+@jit
+def _markov_local(best_val, best_idx, first, packet, BLOCKS: tl.constexpr, PB: tl.constexpr, WORDS: tl.constexpr):
     b = tl.program_id(0)
     i = tl.arange(0, PB)
     valid = i < BLOCKS
@@ -79,30 +101,31 @@ def _markov_local(best_val, best_idx, first, packet, BLOCKS: tl.constexpr, PB: t
     idx = tl.load(best_idx + b * BLOCKS + i, valid, 2147483647)
     m = tl.max(val, 0)
     token = tl.min(tl.where(val == m, idx, 2147483647), 0)
-    tl.store(packet + b * 2, m)
-    tl.store(packet + b * 2 + 1, (token + first).to(tl.float32))     # global ids < 2^24: exact in FP32
+    tl.store(packet + b * WORDS, m)
+    tl.store(packet + b * WORDS + 1, (token + first).to(tl.float32))     # global ids < 2^24: exact in FP32
 
 
 @jit
-def _markov_tp8(every, tokens, out_stride, B: tl.constexpr):
+def _markov_tp8(every, tokens, out_stride, B: tl.constexpr, WORDS: tl.constexpr):
     b = tl.program_id(0)
     rank = tl.arange(0, 8)
-    value = tl.load(every + 2 * (rank * B + b))
+    value = tl.load(every + WORDS * (rank * B + b))
     nan = value != value
     maximum = tl.max(tl.where(nan, float("-inf"), value), 0)
     first = tl.min(tl.where(value == maximum, rank, 8), 0)
     # Torch max propagates NaN, so the old equality mask is all false and
     # its argmax selects rank zero, even when the NaN belongs to another rank.
     owner = tl.where(tl.sum(nan.to(tl.int32), 0) != 0, 0, first)
-    token = tl.load(every + 2 * (owner * B + b) + 1)
+    token = tl.load(every + WORDS * (owner * B + b) + 1)
     tl.store(tokens + b * out_stride, token.to(tl.int64))
 
 
 def merge_rank_major(every, out=None):
-    """Select one int64 ID per request from contiguous FP32 [8, B, 2] packets (into ``out`` int64 [B], any stride)."""
+    """Select one int64 ID per request from contiguous FP32 [8, B, 2 or more] packets, whose first two words are the
+    (maximum, global ID) (into ``out`` int64 [B], any stride)."""
     b = every.shape[1]
     tokens = torch.empty(b, dtype=torch.int64, device=every.device) if out is None else out
-    _markov_tp8[(b,)](every, tokens, tokens.stride(0), B=b, num_warps=1)
+    _markov_tp8[(b,)](every, tokens, tokens.stride(0), B=b, WORDS=every.shape[2], num_warps=1)
     return tokens
 
 
@@ -117,11 +140,11 @@ class ShardedMarkov:
         self.first, self.gather_rank_major, self.world = first, gather_rank_major, world
         self.blocks = triton.cdiv(self.vocab, ROWS)
 
-    def local_packet(self, logits, prev, noise=None, offset=0):
+    def local_packet(self, logits, prev, noise=None, offset=0, extra=0):
         """This rank's FP32 [B, 2] (local maximum, its lowest global index) of logits FP32 [B, V_local] (row stride
         ``logits.stride(0)``) plus the Markov bias of prev int64 [B] (any stride; the kernels read its embedding
         rows). ``noise``: (seeds int64 [B], inverse temperatures FP64 [B], positions int64 [B]): rows with a positive
-        inverse take the keyed Gumbel maximum at position + ``offset``."""
+        inverse take the keyed Gumbel maximum at position + ``offset``. ``extra``: unwritten words after the two."""
         b = prev.shape[0]
         dev = logits.device
         best_val = torch.empty(b, self.blocks, dtype=torch.float32, device=dev)
@@ -140,9 +163,9 @@ class ShardedMarkov:
                                                  logits.stride(0), best_val, best_idx, seeds, inverse, positions,
                                                  offset, self.first, V=self.vocab, K=self.rank, ROWS=ROWS,
                                                  BLOCKS=self.blocks, num_warps=4)
-        packet = torch.empty(b, 2, dtype=torch.float32, device=dev)
+        packet = torch.empty(b, 2 + extra, dtype=torch.float32, device=dev)
         _markov_local[(b,)](best_val, best_idx, self.first, packet, BLOCKS=self.blocks,
-                            PB=triton.next_power_of_2(self.blocks), num_warps=4)
+                            PB=triton.next_power_of_2(self.blocks), WORDS=2 + extra, num_warps=4)
         return packet
 
     def step(self, logits, prev, noise=None, offset=0, out=None):
@@ -152,6 +175,28 @@ class ShardedMarkov:
         if self.world == 1:
             return packet[:, 1].long() if out is None else out.copy_(packet[:, 1])
         return merge_rank_major(self.gather_rank_major(packet), out)
+
+    def last_step(self, logits, prev, noise, offset, out, hidden, weight, anchors, tokens):
+        """``step`` for a block's last draft row, whose gather also carries the block's confidence logits (one more
+        launch, no more collectives): -> FP32 [B, rows], a view of rank 0's on every rank, so a choice made from them
+        is the same everywhere. ``hidden``: FP32 [B * BLOCK, D] (``DSparkHead.forward``); ``weight``: FP32 [1, D + K];
+        ``tokens``: int64 [B, rows], whose earlier columns hold the drafts before this one."""
+        b, rows = tokens.shape
+        width = hidden.shape[1]
+        if (hidden.dtype != torch.float32 or not hidden.is_contiguous() or weight.dtype != torch.float32
+                or weight.shape != (1, width + self.rank) or width % CONFIDENCE_CHUNK or tokens.stride(1) != 1
+                or not anchors.is_contiguous()):
+            raise ValueError("DSpark confidences need the contiguous FP32 block output and their head")
+        packet = self.local_packet(logits, prev, noise, offset, extra=rows)
+        _confidence_rows[(b, rows)](hidden, weight, self.embed, anchors, tokens, tokens.stride(0), packet,
+                                    WORDS=2 + rows, ROWS=hidden.shape[0] // b, D=width, K=self.rank,
+                                    CHUNK=CONFIDENCE_CHUNK, num_warps=4)
+        if self.world == 1:
+            out.copy_(packet[:, 1])
+            return packet[:, 2:]
+        every = self.gather_rank_major(packet)
+        merge_rank_major(every, out)
+        return every[0, :, 2:]
 
     def bias(self, prev):
         """FP32 [B, V_local] Markov bias rows of prev int64 [B] (the sampling path)."""
