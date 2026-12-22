@@ -25,8 +25,6 @@ inline int block_bytes_of(int type) { return type == 16 ? 66 : type == 17 ? 74 :
 
 // Workspace bytes of the 576 (ETP4) / 1152 (ETP2) layout; any other width: the 2304 (ETP1) layout.
 int64_t workspace_bytes(int intermediate);
-// Byte offset in it of the routes' FP16 output rows [M * 6, 5120]: down's output, which combine sums.
-int64_t partial_offset(int intermediate);
 // {byte offset, entries of 8 bytes} in it of the IQ2_XXS, IQ2_XS and IQ1_M codebooks and the sign table.
 std::vector<std::pair<int64_t, int64_t>> tables(int intermediate);
 // The plan chunk of a (gate/up, down) variant pair, and whether a fragment down reader is built for a variant.

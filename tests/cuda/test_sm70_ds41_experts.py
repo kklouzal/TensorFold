@@ -1,8 +1,8 @@
 """DeepSeek-V4.1 single-launch decode experts (ds41_experts) on real checkpoint bytes.
 
-Checked: a route's row is as close to the FP64 result as the separate launches' (ds41_decode_moe.partials, whose
-activations carry the same INT8 rounding) for every pair of gate/up and down types and rank slice; it does not depend on
-the routes beside it; dropped routes write nothing; a captured CUDA graph replays new routing; bad ids and operands are
+Checked: the sum of a token's rows is as close to the FP64 result as the separate launches' (ds41_decode_moe.experts, whose
+activations carry the same INT8 rounding) for every pair of gate/up and down types and rank slice; a route's row does not
+depend on the routes beside it; dropped routes write nothing; a captured CUDA graph replays new routing; bad ids and operands are
 refused before a launch.
 """
 
@@ -41,8 +41,8 @@ def operands(lane, g, d, rank):
     return (gate, up, pack_down_fragments(down, d, left, False), g, d, left), (gate_ref, up_ref, down_ref)
 
 
-def error(rows, live, reference):
-    return ((rows.double() - reference)[live].norm() / reference[live].norm()).item()
+def error(rows, reference):
+    return ((rows.double() - reference).norm() / reference.norm()).item()
 
 
 @pytest.mark.parametrize("d", KINDS)
@@ -57,13 +57,13 @@ def test_as_accurate_as_the_separate_launches(lane, g, d):
             ids, p = routing(m, generator, hot=m % 2 == 0, local_share=0.6)
             ids[0, 0], p[0, 0] = LOCAL - 1, 0.25  # the banks' last rows
             live = p != 0
-            reference = exact(x, ids, p, weights)
-            old = separate.partials(x, ids, p, *banks).view(m, 6, 5120).clone()
-            new = one.partials(x, ids, p, *banks).view(m, 6, 5120)
-            was, now = error(old, live, reference), error(new, live, reference)
+            reference = exact(x, ids, p, weights).sum(1)
+            old = separate.experts(x, ids, p, *banks, fragment_down=True)
+            new = torch.where(live[..., None], one.partials(x, ids, p, *banks).view(m, 6, 5120).float(), 0.0).sum(1)
+            was, now = error(old, reference), error(new, reference)
             print(f"types {g} {d} rank {rank} M{m}: relative error {was:.4g} -> {now:.4g}")
             total += torch.tensor([was, now], dtype=torch.float64).square() * int(live.sum())
-            assert torch.isfinite(new[live]).all() and now <= was * 1.1, (g, d, rank, m)
+            assert torch.isfinite(new).all() and now <= was * 1.1, (g, d, rank, m)
     assert total[1] <= total[0] * 1.01, total   # one small case's rounding errors are a sample of the INT8 activations'
 
 

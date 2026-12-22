@@ -420,11 +420,6 @@ def test_down_fragments_bit_exact(ops, kind, rows):
                 result = torch.full_like(x, float("nan"))
                 fragments(em, ws, result, x, ids, p, (gate, up, fragment), kind, left, padded)
                 assert bits_equal(result, expected), (kind, left, m, padded)
-            # The routes' rows without the last sum: combine's sum of them (four partial sums, then those).
-            rows_of = ws.partials(x, ids, p, gate, up, alternatives[0][1], kind, kind, left).view(m, 6, 5120).float()
-            rows_of = torch.where(p[..., None] != 0, rows_of, 0.)
-            total = (rows_of[:, 0] + rows_of[:, 4]) + (rows_of[:, 1] + rows_of[:, 5]) + rows_of[:, 2] + rows_of[:, 3]
-            assert torch.equal(total.half(), expected), (kind, left, m)
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])

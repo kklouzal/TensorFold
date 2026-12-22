@@ -1,5 +1,5 @@
-"""DeepSeek-V4.1 routed experts of up to 64 decode rows in one launch on SM70 (``ds41_experts.cu``), ETP4: what
-``ds41_decode_moe.Workspace.partials`` computes, without its launch boundaries, reloaded activations and per-block table
+"""DeepSeek-V4.1 routed experts of up to 64 decode rows in one launch on SM70 (``ds41_experts.cu``), ETP4: the routes' rows
+that ``ds41_decode_moe.Workspace.experts`` sums, without its launch boundaries, reloaded activations and per-block table
 copies. INT8 activations and dots as there; the gate / up sums and the activation scales stay FP32 (rounded to FP16
 there), so the rows are not its bits. A route's row does not depend on the rows and routes beside it.
 
