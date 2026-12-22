@@ -14,8 +14,9 @@ inline void require_together(int device, int64_t blocks, int64_t threads, int64_
   const cudaDeviceProp* p = at::cuda::getDeviceProperties(device);
   int64_t fit = std::min(kThreads / threads, kRegisters / (threads * ((registers + 7) / 8 * 8)));
   if (shared) fit = std::min(fit, static_cast<int64_t>(p->sharedMemPerMultiprocessor) / (shared + kReserved));
-  TORCH_CHECK(blocks <= 1024 && p->multiProcessorCount * fit >= blocks, "a meeting of ", blocks, " blocks (", threads, " threads, ",
-              registers, " registers, ", shared, " shared bytes each) does not fit on ", p->multiProcessorCount, " SMs");
+  TORCH_CHECK(blocks <= 1024 && p->multiProcessorCount * fit >= blocks, "a meeting of ", blocks, " blocks (", threads,
+              " threads, ", registers, " registers, ", shared, " shared bytes each) does not fit on ",
+              p->multiProcessorCount, " SMs");
 }
 
 inline uint64_t* counter(at::Tensor& word, c10::Device device) {

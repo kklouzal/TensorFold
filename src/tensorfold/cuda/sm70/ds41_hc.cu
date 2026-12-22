@@ -153,7 +153,8 @@ __device__ __forceinline__ void solve(const Args& a, int first, const Logits& x,
     for (int c = 0; c < 4; ++c) v[c] = __fmul_rn(v[c], row);
     columns();
   }
-  if (t < a.tokens) store(t, r, __fadd_rn(sigmoid(p), a.hc_eps), __fmul_rn(2.f, sigmoid(q)), make_float4(v[0], v[1], v[2], v[3]));
+  if (t < a.tokens)
+    store(t, r, __fadd_rn(sigmoid(p), a.hc_eps), __fmul_rn(2.f, sigmoid(q)), make_float4(v[0], v[1], v[2], v[3]));
 }
 
 // Token t's sums by one warp, the CTAs' partials in a tree (20 CTAs per lane, then the four lanes of a value group), and
@@ -165,7 +166,8 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
   if (live)
 #pragma unroll
     for (int j = 0; j < kBlocks / 4; ++j)
-      part[j] = __ldcg(reinterpret_cast<const float4*>(a.parts + (int64_t(t) * kBlocks + quarter * (kBlocks / 4) + j) * kLine) + group);
+      part[j] = __ldcg(
+          reinterpret_cast<const float4*>(a.parts + (int64_t(t) * kBlocks + quarter * (kBlocks / 4) + j) * kLine) + group);
   float sum[4] = {};
   if (live)
 #pragma unroll

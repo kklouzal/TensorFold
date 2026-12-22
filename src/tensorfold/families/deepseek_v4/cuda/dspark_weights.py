@@ -20,7 +20,8 @@ restores this lane's byte order exactly), norms, gate, HC and the confidence hea
   and one E8M0 scale per 32 inputs. Kept as the original bytes until they are packed (``ds41_draft_experts``).
 - BF16 norms, the router gate and the confidence head: widened to FP32 (exact; upstream keeps them FP32).
   The Markov embedding and head stay in their exact BF16 (upstream rounds the embedding to FP16, which the audit
-  shows is lossy; ``MarkovGreedy`` reads the head's BF16 bits). HC (mHC) coefficients, sinks and gate biases are FP32.
+  shows is lossy; ``ds41_draft_tokens`` reads both tables' BF16 bits). HC (mHC) coefficients, sinks and gate biases
+  are FP32.
 - Unused: ``ffn.gate.bias_vl`` (vision routing bias; upstream ``draft_weight_name`` drops it).
 
 Layout (TP8 attention/dense like ``weights.py``): rank r holds 8 query heads (wq_b rows [4096 r, +4096), sinks

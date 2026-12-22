@@ -5,7 +5,7 @@ ds41_kern340 with its measured rule; provenance and licenses in ds41_lattice/PRO
 per call the routes are sorted on the device. Each projection then either runs ONE TurboMind sm70 HMMA grouped GEMM
 over every route of every local expert whose weight operand decodes the original IQ2_XXS / IQ2_XS / IQ1_M bytes in
 its load stage (ds41_lattice/gguf_rows.cuh: the exact lattice packets and stats the transcode would have written;
-gate|up from the whole GGUF rows, down from the compact ETP4 fragments or, without them, the whole GGUF blocks
+gate|up from the whole GGUF rows, down from the compact ETP4 fragments or, at ETP2/ETP1, the whole GGUF blocks
 covering the rank's K window [left, left + intermediate)), or, per tile of experts, transcodes the routed experts'
 rows into the canonical lattice bank (``gguf_prefill_transcode_sm70``) and runs one canonical grouped GEMM per tile.
 The direct GEMM has no per-call transcode (fixed) cost but repeats the decode for every 16/32-row M tile of an
@@ -50,7 +50,7 @@ FRAGMENT_VARIANT = {3: 0, 4: 1, 2: 2}      # canonical down variant -> fragment 
 DOWN_ROWS_VARIANT = 3                      # + FRAGMENT_VARIANT: the whole-block down row variant of that tiling
 # (projection, GGUF type) -> most routes per call (tokens x 6, both EP halves) for which a projection decodes the GGUF
 # bytes in its GEMM (None: always); above, it transcodes per tile. Projections: "gu" gate|up rows, "dn" compact ETP4
-# down fragments, "dr" whole-block down rows (ETP2/ETP1, ETP4 without fragments). One V100, 185 W, real rank banks of
+# down fragments, "dr" whole-block down rows (ETP2/ETP1). One V100, 185 W, real rank banks of
 # layers 20/22/23/24/27, uniform routing: gate|up and fragments (expert-fixed call 2, ETP4, A B B A): the direct GEMM
 # wins at <= 2048 rows (12,288 routes) for every projection and type, and at 8192 rows only for IQ1_M gate|up (10.49
 # vs 11.14 ms); at 4096 rows the rest tie or lose; 12,672 is the patch-340 rule's bucket edge above 12,288. Whole-block
@@ -253,7 +253,7 @@ class Workspace:
 
     def down_rows(self, down, kind, left):
         """Down: (row pointer, row bytes | left / 32 << 16) [E * 16] uint8 of the whole GGUF blocks covering input
-        columns [left, left + intermediate) (weights.Loader.expert_bank without compact fragments)."""
+        columns [left, left + intermediate) (weights.Loader.expert_bank at ETP2/ETP1)."""
         key = ("down rows", down.data_ptr(), tuple(down.shape), kind, left)
         found = self.direct.get(key)
         if found is None:

@@ -146,8 +146,8 @@ class Forward:
         from tensorfold.cuda.sm70 import ds41_route, onecat_ds41
 
         rows, first = x.shape[0], self.w.first_expert
-        local, weights = ds41_route.route(x, k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, first, len(self.w.layout.experts),
-                                          meeting=self.meeting)
+        local, weights = ds41_route.route(x, k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, first,
+                                          len(self.w.layout.experts), meeting=self.meeting)
         routed = k.experts(x, local, weights)
         shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
         return self.comm.sum_half_pair(routed, shared)
