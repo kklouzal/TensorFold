@@ -26,7 +26,7 @@ Index classes: buckets of at least ``CLASS_MIN`` streams are also captured with 
 holding every row's position + 1, so the indexer's per-rank FP32 scores, their 8-rank sum and the top-512 read
 cover the live lengths, not the context (every row's top-512 reads only its own (position + 1) // ratio scores
 either way). The cross-rank sum's collective follows the narrower size (``Collectives.path``). DSpark verify frames
-(``dspark_graph``) take ``VERIFY_INDEX_CLASSES`` below the context at every vector width (a verify frame is 6-16 rows).
+(``dspark_graph``) take ``VERIFY_INDEX_CLASSES`` below the context at every vector width.
 """
 
 from __future__ import annotations

@@ -740,7 +740,7 @@ class FixedVerifyOwner:
         self._widths = sorted({s.bucket for s in shapes})
         self.classes = sorted({s.index_context for s in shapes})
         widest = self._by_key.get((self._widths[-1], self.classes[-1]))
-        # Each vector width has its own depth (the stream-count schedule) at every index class; widths are
+        # Each vector width has its own depth and row counts, the same at every index class; widths are
         # consecutive from one, or one width serves every count up to it. Distinct keys, as many as widths x
         # classes, are exactly every (width, class) pair.
         if (len(self._by_key) != len(shapes) or len(shapes) != len(self._widths) * len(self.classes)

@@ -202,10 +202,11 @@ class Group:
         # Tiles per CTA (tp) by 8-row tiles per pass (mt): two weight tiles share one CTA's activation loads. The
         # summation order is unchanged (bit-identical rows), so tp may differ by pass. At 4 warps and >=
         # TARGET_CTAS tiles, tp 2 wins for 2- to 4-tile passes (16 rows: head 169 -> 135 us, engram_wkv 43 ->
-        # 35, wq_b 12.9 -> 11.2; 32 rows ~ -30 %) and for 1-tile passes below 1.75 TARGET_CTAS tiles (wq_b,
-        # engram_wkv); it loses with fewer tiles, and is mixed or slower for 1-tile passes with more. 1-tile passes
-        # (<= 8 rows) keep tp 1: node profiles of serving decode (2026-12-04, 8x V100 ETP4) measured tp 2 slower
-        # there (6 rows: wq_b 11.2 -> 15.9 us, engram_wkv 25.4 -> 30.0; 8 rows 13.7 -> 16.2, 28.7 -> 30.3).
+        # 35, wq_b 12.9 -> 11.2; 24 rows: wq_b 19.4 -> 13.8, wo_b 18.8 -> 13.6; 32 rows ~ -30 %) and for 1-tile
+        # passes below 1.75 TARGET_CTAS tiles (wq_b, engram_wkv); it loses with fewer tiles, and is mixed or
+        # slower for 1-tile passes with more. 1-tile passes (<= 8 rows) keep tp 1: node profiles of serving decode
+        # (2026-12-04, 8x V100 ETP4) measured tp 2 slower there (6 rows: wq_b 11.2 -> 15.9 us, engram_wkv 25.4 ->
+        # 30.0; 8 rows 13.7 -> 16.2, 28.7 -> 30.3).
         wide = self.warps == 4 and tiles >= TARGET_CTAS
         self.tp = {1: 1, 2: 2 if wide else 1, 3: 2 if wide else 1, 4: 2 if wide else 1}
         self.tiles = tiles
@@ -224,7 +225,8 @@ class Group:
         rows = x.shape[0]
         native = extension()
         # 33..64 rows: two row halves of 3 or 4 tiles in one launch, their CTAs paired per weight tile so the weights
-        # stream once. Every row has the same value in any plan.
+        # stream once (one layer's groups at 40 rows, V100: 145 us, against 165 in passes of 32 and 8 rows and 175 in
+        # halves of 4 tiles). Every row has the same value in any plan.
         start = 0
         while start < rows:
             count = min(rows - start, 2 * MAX_ROWS)
