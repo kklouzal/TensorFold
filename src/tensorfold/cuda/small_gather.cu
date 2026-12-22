@@ -524,6 +524,14 @@ __device__ __forceinline__ float2 floats(unsigned long long v) {
   return make_float2(__uint_as_float(uint32_t(v)), __uint_as_float(uint32_t(v >> 32)));
 }
 
+// Marks a line that has been read for the last time for early eviction from L2 (sm70/ds41_meeting.cuh). The caller must use
+// the result: the assembler drops a load whose value nobody uses.
+__device__ __forceinline__ uint32_t release_line(const unsigned char* at) {
+  uint32_t v;
+  asm volatile("ld.global.cs.u32 %0, [%1];" : "=r"(v) : "l"(at) : "memory");
+  return v;
+}
+
 // The warp's lines at[i] (null: none) of this call, sent by rank first + i / kPer; false once the communicator aborts.
 // Warp-synchronous.
 template <int kPer, int N>
@@ -615,6 +623,7 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
   const long long stage2 = parity + half * q.slot, stage3 = stage2 + q.slot;
   auto line = [&](int peer, long long index) { return q.box[peer] + index * kLineBytes + t * 16; };
   bool aborted = false;
+  uint32_t released = 0u;
   for (long long u = blockIdx.x * 8ll + (threadIdx.x >> 5); u < q.units; u += gridDim.x * 8ll) {
     const long long pair = u * kUnitPairs + g;
     const bool live = pair < q.pairs;  // the same for all 8 threads of a line
@@ -654,6 +663,18 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
     const unsigned char* at[2 * kHalf];
     ulonglong2 v[2 * kHalf];
     auto from_peer = [&](int j) { return live && j < half && j != member; };
+    auto release = [&] {  // the call's lines, all at once: the warp waits for them once
+      if (!live || !tail) return;
+      released |= release_line(line(q.rank, stage2 + l0)) | release_line(line(q.rank, stage2 + l1));
+#pragma unroll
+      for (int j = 0; j < kHalf; ++j)
+        if (from_peer(j)) {
+          const long long last = stage3 + j * (q.slot / 2);
+          released |= release_line(line(q.rank, parity + j * q.slot + l0)) |
+                      release_line(line(q.rank, parity + j * q.slot + l1)) | release_line(line(q.rank, last + (F32 ? l0 : l3)));
+          if (F32) released |= release_line(line(q.rank, last + l1));
+        }
+    };
     #pragma unroll
     for (int j = 0; j < kHalf; ++j) {
       const bool from = from_peer(j);
@@ -719,6 +740,7 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
           const float2 y0 = floats(v[2 * j + 1].x), y1 = floats(v[2 * j + 1].y);
           store(j, make_float4(x0.x, x0.y, x1.x, x1.y), make_float4(y0.x, y0.y, y1.x, y1.y));
         }
+      release();
       continue;
     }
     __half* const out = static_cast<__half*>(q.recv) + row;
@@ -747,7 +769,9 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
     #pragma unroll
     for (int j = 0; j < kHalf; ++j)
       if (from_peer(j)) store(j, z[j].x, z[j].y);
+    release();
   }
+  if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;  // never: it keeps the loads
   complete_call(q.state, generation, aborted);
 }
 
