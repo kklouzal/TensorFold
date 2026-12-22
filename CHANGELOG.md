@@ -9,7 +9,8 @@ GitHub has the full notes and the measurements behind them.
   stream drafts five tokens and the drafts the checkpoint's confidence head thinks likeliest to be kept take the rows,
   in place of one depth per stream count; for 1-3, 5 and 7 streams the device picks the row count each round. In rounds
   of up to four streams, a reply that repeats earlier text of its own request drafts on from it, up to 15 tokens.
-  Drafting now runs at every width up to 16 streams (before: up to 12). `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` and
+  On eight V100s decode is 6-12% faster at 6 and 8 streams in steady state, and replayed coding-agent turns run 6-9%
+  faster at 2 and 4 (medians). `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` and
   `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH` override the built-in table; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` is gone.
   `--parallel` below the table's widths works with DSpark (it was refused below 12). A reply's pages now hold a whole
   verify frame past its last token, so its last tokens draft too (before: the last 6 decoded one by one when prompt and
