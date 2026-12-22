@@ -30,6 +30,10 @@ GitHub has the full notes and the measurements behind them.
   frame's existing upload, and the once-a-minute counter snapshot no longer copies over the bus or resets the
   counters on the serving stream (one 240 KiB device copy there; the host copy runs on its own stream).
   CPU-tested; GPU runs pending.
+- **Prompt groups beside decoding: one slow layer no longer splits the rest.** A layer whose own time exceeds the
+  decode-gap target now runs as its own group; before, it pushed the planner toward a decode round after every layer
+  (DeepSeek-V4.1 past about 250K tokens of context: about 75 groups per chunk instead of 10 to 16), so a long prompt
+  beside live streams ran far slower than the 160 ms gap intends. CPU-tested; serving measurements pending.
 - **DeepSeek-V4.1: prompt rows of the pool layers score only their pool.** Past the candidate-pool cutoff, layers 24
   to 36 score each prompt row's 16,384 pool slots instead of every visible key, and layer 20 ranks inside the pool it
   chose, with the same selections: 241 to 9 ms and 398 to 263 ms per 8,192-row chunk at 786,432 keys on one V100.
