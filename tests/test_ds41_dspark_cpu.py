@@ -32,13 +32,13 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
             events.append(("commit", None))
 
     target = Target.__new__(Target)
-    target.g = SimpleNamespace(hc=4, hidden=512)
+    target.g = SimpleNamespace(hc=4)
     target.hc_pre0 = torch.eye(1, 4)
     target.slots = 3
     target.hash_state = Hash()
     target.rotor_cache, target.native_hc = object(), False
     target.engram_trace = None
-    target.embed = lambda ids, transition=False: torch.empty(len(ids), 512, dtype=torch.float16)
+    target.embed = lambda ids: torch.empty(len(ids), 512, dtype=torch.float16)
     spec = Speculation.__new__(Speculation)
     spec._target = target
     spec.slots, spec.max_rows = 2, MAX_ROWS

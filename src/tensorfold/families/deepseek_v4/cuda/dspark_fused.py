@@ -9,9 +9,9 @@ A stage: HC transition (``ds41_hc``: expand, the next mixes, the normalized coll
 expert, cross-rank sum. Every product is of FP16 activations and exact weights with FP32 sums, cut to FP16 between the
 kernels as in the target's layers. Drafts only decide which tokens the target verifies, never a token's value.
 
-Rows do not depend on the batch. Everything is enqueued on the current stream, the shared expert on a second one between a
-fork and a join (one stream order per head: the dense Scratch and the meeting counter are shared; the context rows have
-their own Scratch, so they may run beside other work of the target's), and is graph-capturable after ``prepare``.
+Rows do not depend on the batch. Everything is enqueued on the current stream (one stream order per head: the dense
+Scratch and the meeting counter are shared; the context rows have their own Scratch, so they may run beside other work of
+the target's) and is graph-capturable after ``prepare``.
 """
 
 from __future__ import annotations
@@ -122,7 +122,6 @@ class Forward:
         self.ring, self.window_start = ring, window_start
         self.frequencies = 1.0 / (10000.0 ** (torch.arange(0, 64, 2, dtype=torch.float32, device=ring.device) / 64))
         self.meeting = ds41_hc.gate(ring.device)
-        self.shared_stream = torch.cuda.Stream(ring.device)
 
     def store_context(self, slots, taps, positions, padding=None):
         """``DSparkHead.insert_context`` for contiguous FP16 taps [T, 15360]: a decode frame's rows in one launch after the
@@ -162,16 +161,8 @@ class Forward:
         rows, first = x.shape[0], self.w.first_expert
         local, weights = ds41_route.route(x, k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, first,
                                           len(self.w.layout.experts), meeting=self.meeting)
-        # The shared expert runs beside the routed ones, which leave SMs free: forked before them, joined before the sum.
-        # `x` is written before the fork; the branch's tensors are allocated on its stream and used again only by later
-        # work of that stream, which the next fork orders after this sum. The routed experts use no dense Group, so the
-        # Groups' Scratch keeps one user at a time.
-        main, side = torch.cuda.current_stream(), self.shared_stream
-        side.wait_stream(main)
-        with torch.cuda.stream(side):
-            shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
         routed = k.experts(x, local, weights)
-        main.wait_stream(side)
+        shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
         return self.comm.pending(routed, shared) or self.comm.sum_half_pair(routed, shared)
 
     def stage(self, s, k, hidden, boundary, slots, anchors):

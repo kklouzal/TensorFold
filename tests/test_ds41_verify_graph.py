@@ -92,7 +92,7 @@ def owners(device):
             return logits if out is None else out.copy_(logits)
 
         @staticmethod
-        def embed(ids, transition=False):
+        def embed(ids):
             return ids[:, None].half()
 
         @staticmethod

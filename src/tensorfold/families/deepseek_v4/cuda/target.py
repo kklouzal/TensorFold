@@ -74,7 +74,8 @@ ROUTE_MIN = 3
 # (ds41_attend_rows) instead of three. One V100, 200 W, CUDA graphs behind other weight reads, 2026-12-23, us, separate /
 # one launch: M6 36.5 / 38.4, M17 65.0 / 78.8, M24 93.1 / 89.4, M32 130.1 / 108.2, M40 151.2 / 141.6, M48 177.4 / 154.4,
 # M64 241.3 / 217.6. A layer without compressed keys is slower in one launch at every M (M6 29.6 / 33.0, M32 56.0 / 67.2).
-ATTEND_ROWS_MIN = 1
+# With one launch at every M, eight V100s' decode rounds were 2.0-3.2% longer at 1-4 streams.
+ATTEND_ROWS_MIN = 24
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -338,16 +339,10 @@ class Target:
         xf = x.float()
         return [torch.matmul(xf, w.float().t()) for w in weights]
 
-    def embed(self, ids, *, transition: bool = False):
+    def embed(self, ids):
         """Vocabulary-shard lookup: this rank decodes the rows of the ids it owns (others +0), one exact FP16 sum
-        over the 8 ranks (exactly one rank contributes each row). ``transition``: the rows go to an HC transition only,
-        which makes the sum (``_branch_sum``) where it can."""
+        over the 8 ranks (exactly one rank contributes each row)."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
-        if transition and self.native_hc and ids.shape[0] <= 64:
-            rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float32, device=ids.device)
-            if (later := self.c.pending(rows)) is not None:
-                dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
-                return later
         rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float16, device=ids.device)
         dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
         return self.c.exact_sum_half(rows)
@@ -865,17 +860,17 @@ class Target:
                                            step.token_req)
         if self.engram_trace is not None:
             self.engram_trace.write(hashes[valid].cpu().numpy().tobytes())
-        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
-        embedded, mix = self.embed(step.ids, transition=shard is None and step.image is None), None
+        hidden = self.embed(step.ids)
         if step.image is not None:        # the tower's FP16 span rows replace the image token's embedding
             if self.bias_vl is None:
                 raise RuntimeError("an image step on an engine without the vision router bias")
-            embedded.index_copy_(0, step.image_rows, step.features)
+            hidden.index_copy_(0, step.image_rows, step.features)
+        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
         if shard is not None:       # this rank's rows of the HC residual
-            embedded = shard.take(embedded)
+            hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
-        hidden = torch.empty((tokens if shard is None else shard.rows, g.hc, g.hidden), dtype=torch.float32,
-                             device=step.ids.device)
+        embedded, mix = hidden, None
+        hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32, device=hidden.device)
         if self.native_hc and hidden.shape[0] <= 64:
             from tensorfold.cuda.sm70 import ds41_hc
 

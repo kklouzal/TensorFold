@@ -345,7 +345,6 @@ class Group:
 
 
 def q5k_rows(table: torch.Tensor, ids: torch.Tensor, first: int, out: torch.Tensor) -> torch.Tensor:
-    """out[i] = FP16 decode of Q5_K row ``ids[i] - first`` of ``table`` when 0 <= ids[i] - first < rows, else +0; an FP32
-    ``out`` takes the same values."""
+    """out[i] = FP16 decode of Q5_K row ``ids[i] - first`` of ``table`` when 0 <= ids[i] - first < rows, else +0."""
     extension().q5k_rows(table, ids, int(first), out)
     return out

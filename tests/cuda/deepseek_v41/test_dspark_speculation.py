@@ -192,7 +192,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.rotor_cache = target.rotor
     target.slots = slots + 1
     target.decode_attention, target.native_hc = {}, False
-    target.g = SimpleNamespace(hc=4, hidden=512, eps=1e-6)
+    target.g = SimpleNamespace(hc=4, eps=1e-6)
     target.hc_pre0 = torch.eye(1, 4, device=DEVICE)
     target.w = SimpleNamespace(layers=tuple(range(layers)))
     target.engram_trace = None
@@ -201,7 +201,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target._linear = lambda x, weight: x if weight is None else weight(x)
     target._fp32_linear = lambda x, *weights, shifts=(): [x if weight is None else weight(x) for weight in weights]
     target._attend = lambda query, *_args, **_kwargs: torch.zeros_like(query)
-    target.embed = lambda ids, transition=False: torch.zeros((ids.numel(), 512), device=ids.device, dtype=torch.float16)
+    target.embed = lambda ids: torch.zeros((ids.numel(), 512), device=ids.device, dtype=torch.float16)
     target.end = lambda state, _: state["hashes"]
     reference = _target(slots, layers, True)
     generator = torch.Generator().manual_seed(19)
