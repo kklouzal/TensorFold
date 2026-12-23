@@ -1804,10 +1804,8 @@ stream uses the device greedy packet or keyed draw.
 DSpark verification keeps running ahead of the host whether a grammar is idle or
 active. Rank 0 computes the masks of the rows a grammar constrains, and every GPU
 applies its own vocabulary part of them to its own logits before the devices choose
-and accept tokens. A frame that lays its rows out on the device posts the drafts it
-verifies to host memory as it starts, so the masks are computed beside its forward.
-The frame of a lone stream with no copied text staged verifies all its drafts and
-does not post them: its masks are computed after the forward. A drafted token that starts
+and accept tokens. A frame posts the drafts it verifies to host memory
+as it starts, so the masks are computed beside its forward. A drafted token that starts
 the grammar (the thinking close or the tool-call opener) has the rows after it masked
 in the same frame. Only policies the devices cannot draw (top-k, a top-p too small
 for the device's exact arithmetic) still gather a stream's full verification rows

@@ -218,7 +218,7 @@ class SpecShape:
     conditional graph node, and the device runs the chosen one: the host
     neither waits for the choice nor learns it, and reads the same outputs.
 
-    ``posted`` (rank 0): where a frame whose rows are laid out on the device (shared) posts its drafts.
+    ``posted`` (rank 0): where a frame posts its drafts.
     """
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
@@ -248,8 +248,7 @@ class SpecShape:
         self.bucket, self.depth, self.index_context = bucket, depth, index_context
         self.rows, self.tokens = rows, tokens         # a lane's rows in the outputs; the frame's verify rows
         self.copies = copies if depth > DRAFT_BLOCK else None
-        self.shared = tokens < bucket * rows or bool(fewer) or self.copies is not None
-        self.posted = posted if self.shared else None
+        self.posted = posted if depth else None
         self.scratch = engine.slots - 1
         self._page_table = engine.slot_pages.table
         device = target.device
@@ -278,16 +277,16 @@ class SpecShape:
         self.packets = torch.empty((engine.world, ds41_round.packet_words(bucket * rows)), dtype=torch.float32,
                                    device=device)
         self._finish = ds41_round.Finish(tokens, device) if device.type == "cuda" else None
-        # Shared rows: the verify row of each [bucket, rows] output row (a lane's last one past its end), the drafts
+        # With drafts: the verify row of each [bucket, rows] output row (a lane's last one past its end), the drafts
         # verified (-1: not verified, which ends every acceptance rule there: no target token is negative), the verify
         # rows' slots, and which of the row counts a frame runs (``_share``).
         self.row_of = self.kept = self.owners = self._flags = None
-        if self.shared:
+        if depth:
             self.row_of = torch.empty(bucket * rows, dtype=torch.int64, device=device)
             self.kept = torch.empty((bucket, depth), dtype=torch.int64, device=device)
             self.owners = torch.empty(tokens, dtype=torch.int64, device=device)
             self._flags = torch.zeros(len(self.sizes), dtype=torch.bool, device=device)
-        even = [i * tokens // bucket for i in range(bucket + 1)]    # shared: a nominal split, rewritten by each frame
+        even = [i * tokens // bucket for i in range(bucket + 1)]    # with drafts: a nominal split, rewritten by each frame
         self._status = (target.hash_state.err, *(state.err for state in target.c2.values()))     # one word each
         if len(self._status) > 4:
             raise ValueError("a DSpark verify frame reports the Engram and at most three C2 states")
@@ -399,23 +398,14 @@ class SpecShape:
         self.spec.commit(self._staged[4], self._staged[3],
                          frame=(slots, step.req_slot[:self.bucket], self._page_table, step.block_table))
         noise = self._staged[5], self._staged[6].view(torch.float64)
-        if self.shared:
-            drafts, confidence = self.head.draft(anchors, positions, slots, self._embed, self._head_logits,
-                                                 depth=min(self.depth, DRAFT_BLOCK), noise=noise, confidence=True)
-            drafts = self._share(drafts, confidence, size)
+        if self.depth:
+            drafts = self._share(*self.head.draft(anchors, positions, slots, self._embed, self._head_logits,
+                                                  depth=min(self.depth, DRAFT_BLOCK), noise=noise), size)
         else:
-            # one launch each, into [bucket, rows] views of the step's row tensors
-            blocks = (self.bucket, self.rows)
-            torch.ne(slots[:, None].expand(blocks), self.scratch, out=step.valid.view(blocks))
-            ids = step.ids.view(blocks)
-            ids[:, 0].copy_(anchors)
-            # the drafts land in the step's ids (row j + 1 of each block): they live, like the packets, until the next frame
-            if not self.depth:
-                drafts = self.empty_drafts
-            else:
-                drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
-                                         noise=noise, out=ids[:, 1:])
-            torch.add(positions[:, None], self.offsets, out=step.positions.view(blocks))
+            drafts = self.empty_drafts
+            torch.ne(slots, self.scratch, out=step.valid)
+            step.ids.copy_(anchors)
+            step.positions.copy_(positions)
         return self._verify(step, drafts) if len(self.steps) == 1 else self._menu(drafts, stream)
 
     def _menu(self, drafts, stream) -> VerifyOutput:
@@ -459,7 +449,7 @@ class SpecShape:
             target.index_context = prior
         # Only live slots can expose draft context. Scratch rows use distinct
         # physical destinations and retain the staged rotary positions.
-        owners = self.owners[:len(indices)] if self.shared else slots.repeat_interleave(self.rows)
+        owners = self.owners[:len(indices)] if self.depth else slots
         self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
         self.engine.comm.all_gather(self._packet(step, logits), self.packets)
         return VerifyOutput(self.packets, drafts, logits if self._logits is None else self._logits, self.row_of)
@@ -481,7 +471,7 @@ class SpecShape:
                 logits[row].masked_fill_(~allowed[which[row]], float("-inf"))
         rows = (compact_packet(logits, self.engine.rank),
                 keyed_rows(logits, first_id, step.positions, noise[0][lane], noise[1].view(torch.float64)[lane]))
-        if self.shared:
+        if self.depth:
             rows = [part.index_select(0, self.row_of) for part in rows]
         return torch.cat((rows[0].flatten(), self._status_row(), rows[1].flatten()))
 

@@ -127,11 +127,11 @@ def owners(device):
         rotary = torch.full((slots, 256), -1, dtype=torch.int64, device=device)
 
         @staticmethod
-        def draft(anchors, positions, owner, embed, project, *, depth, noise=None, out=None):
+        def draft(anchors, positions, owner, embed, project, *, depth, noise=None):
             events.append(("draft", depth))
             target.draft_ll_max = target.c.ll_max
             tokens = project(embed(anchors)).long() + torch.arange(1, depth + 1, device=device)
-            return tokens if out is None else out.copy_(tokens)
+            return tokens, torch.zeros(tokens.shape, device=device)
 
         def insert_context(self, owners, out, pos, *, padding):
             slot, rows = padding
@@ -221,9 +221,9 @@ def test_verify_uses_the_installed_embedding_when_requested(monkeypatch):
     engine, head, spec, _ = owners(torch.device("cpu"))
     original = head.draft
 
-    def draft(anchors, positions, owners, embed, project, *, depth, noise=None, out=None):
+    def draft(anchors, positions, owners, embed, project, *, depth, noise=None):
         assert embed is None
-        return original(anchors, positions, owners, engine.target.embed, project, depth=depth, out=out)
+        return original(anchors, positions, owners, engine.target.embed, project, depth=depth)
 
     monkeypatch.setattr(head, "draft", draft)
     shape = SpecShape(engine, head, spec, 1, 3, engine.context, use_prepared_embedding=True)
@@ -363,8 +363,8 @@ def test_a_captured_menu_runs_the_row_count_its_confidences_choose():
             engine, head, spec, _ = owners(device)
             confidences = scores.to(device, copy=True)
             plain, end = head.draft, engine.target.end
-            head.draft = lambda *args, confidence=False, plain=plain, confidences=confidences, **options: (
-                (plain(*args, **options), confidences) if confidence else plain(*args, **options))
+            head.draft = lambda *args, plain=plain, confidences=confidences, **options: (
+                plain(*args, **options)[0], confidences)
             if device.type == "cuda":
                 side = torch.cuda.Stream()
 
@@ -2564,7 +2564,7 @@ def test_shared_rows_go_to_the_drafts_likeliest_to_be_kept_and_lay_out_the_frame
     rng = random.Random(5)
     for bucket, depth, tokens in ((3, 5, 12), (2, 5, 3), (3, 5, 16), (1, 5, 4), (2, 3, 6)):
         shape = SpecShape(engine, head, spec, bucket, depth, engine.context, tokens=tokens)
-        assert shape.shared and shape.rows == depth + 1 and shape.packets.shape == (8, (2 * bucket * (depth + 1) + 1) * 3)
+        assert shape.rows == depth + 1 and shape.packets.shape == (8, (2 * bucket * (depth + 1) + 1) * 3)
         for trial in range(60):
             pick = (lambda: rng.choice((-1.0, 0.0, 1.0, float("nan"), float("inf"), float("-inf")))) if trial % 3 == 0 \
                 else lambda: rng.gauss(0.5, 2.0)
@@ -2612,7 +2612,7 @@ def test_a_menu_runs_the_row_count_worth_most_at_its_price():
     for bucket, sizes, price in ((1, (2, 3, 4, 6), 0.24), (3, (5, 9, 14), 0.3), (2, (4, 12), 0.35), (3, (6, 18), 0.1)):
         engine.target.hash_state.max_tokens = 32
         shape = SpecShape(engine, head, spec, bucket, 5, engine.context, tokens=sizes[-1], menu=(sizes[:-1], price))
-        assert shape.shared and shape.sizes == sizes and [step.ids.numel() for step in shape.steps] == list(sizes)
+        assert shape.sizes == sizes and [step.ids.numel() for step in shape.steps] == list(sizes)
         for trial in range(60):
             level = rng.choice((-2, 0, 2, 4))
             scores = [[float("nan") if rng.random() < 0.05 else rng.gauss(level, 1.5) for _ in range(5)]
@@ -2653,14 +2653,12 @@ def test_a_menus_sums_stay_on_the_mailboxes_at_every_etp(etp):
     from tensorfold.families.deepseek_v4.cuda.engine import MENU_ROWS
 
     engine, head, spec, _ = owners(torch.device("cpu"))
-    target, plain, begin, paths = engine.target, head.draft, engine.target.begin, []
+    target, begin, paths = engine.target, engine.target.begin, []
     target.hash_state.max_tokens = 32
     admits = lambda rows, dims, f32=False: rows
     target.c = coll = Collectives(SimpleNamespace(small_gather_bytes=1 << 18, small_gather=SimpleNamespace(
         hier_lines=admits, reduce_lines=admits,
         hier128_units=admits if etp == 4 else lambda *_: 0)), etp=etp)
-    head.draft = lambda *args, confidence=False, **options: (
-        (plain(*args, **options), torch.zeros(4, 5)) if confidence else plain(*args, **options))
     target.begin = lambda step: paths.append(coll.path(step.ids.numel() * 5120, 5120)) or begin(step)
     limits = coll.ll_max, coll.hier_max
     menu = SpecShape(engine, head, spec, 4, 5, engine.context, tokens=24, menu=((12, 17), 0.2))
@@ -2681,12 +2679,11 @@ def test_a_frame_with_shared_rows_returns_every_lane_in_the_full_layout():
     engine, head, spec, events = owners(torch.device("cpu"))
     scores = torch.tensor([[3.0, 3.0, -4.0], [-5.0, 0.0, 0.0], [4.0, 4.0, 4.0]])
     plain = head.draft
-    head.draft = lambda *args, confidence=False, **options: (
-        (plain(*args, **options), scores) if confidence else plain(*args, **options))
+    head.draft = lambda *args, **options: (plain(*args, **options)[0], scores)
     shape = SpecShape(engine, head, spec, 3, 3, engine.context, tokens=8)        # three anchors, five drafts of nine
     output = shape.run((VerifyEntry(2, 126, 11), VerifyEntry(0, 40, 20), VerifyEntry(3, 5, 30)))
     step = engine.target.last
-    drafts = plain(torch.tensor([11, 20, 30]), None, None, lambda ids: ids[:, None].half(), lambda x: x, depth=3)
+    drafts, _ = plain(torch.tensor([11, 20, 30]), None, None, lambda ids: ids[:, None].half(), lambda x: x, depth=3)
     first, second, third = drafts.tolist()
     assert step.qsl.tolist() == [0, 3, 4, 8] and step.token_req.tolist() == [0, 0, 0, 1, 2, 2, 2, 2]
     assert step.ids.tolist() == [11, *first[:2], 20, 30, *third]
@@ -2844,7 +2841,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
             logits[row, follow(*fed)] = PEAK
         return logits if out is None else out.copy_(logits)
 
-    def draft(anchors, positions, slots, embed, project, *, depth, noise=None, out=None, confidence=False):
+    def draft(anchors, positions, slots, embed, project, *, depth, noise=None):
         drafts = torch.zeros(len(anchors), depth, dtype=torch.int64)
         scores = torch.zeros(len(anchors), depth)
         for i, (token, position, slot) in enumerate(zip(anchors.tolist(), positions.tolist(), slots.tolist())):
@@ -2853,8 +2850,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
                 token = follow(slot, position + j, token) if right else rng.randrange(VOCAB)
                 drafts[i, j], scores[i, j] = token, rng.choice(
                     (rng.gauss(right, 1.0), float("nan"), 0.0) if not copying else (4.0, 5.0, 3.0))
-        drafts = drafts if out is None else out.copy_(drafts)
-        return (drafts, scores) if confidence else drafts
+        return drafts, scores
 
     settle = spec.commit
 
@@ -2874,7 +2870,6 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     ran, settled = Counter(), []
     for shape in owner.shapes:
         shape._verify = lambda *args, shape=shape, run=shape._verify: ran.update([shape in owner._plain.values()]) or run(*args)
-    assert all(shape.shared == (shape.tokens < 6 * shape.bucket or len(shape.sizes) > 1) for shape in owner.shapes)
     masked, mask, run_ahead = [], owner.mask, owner.verify_ahead
     owner.mask = lambda *args: masked.append(args[0]) or mask(*args)
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
@@ -3019,7 +3014,7 @@ def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
     for rank in range(2):
         engine, head, spec, events = owners(torch.device("cpu"))
         plain = head.draft
-        head.draft = lambda *args, confidence, plain=plain, **options: (plain(*args, **options), torch.full((1, 5), 3.0))
+        head.draft = lambda *args, plain=plain, **options: (plain(*args, **options)[0], torch.full((1, 5), 3.0))
         copies = torch.full((engine.slots, 1 + COPY_TOKENS), -1)
         shape = SpecShape(engine, head, spec, 1, 15, engine.context, tokens=16, menu=((2, 6), 0.2), copies=copies)
         own = SpecShape(engine, head, spec, 1, 15, engine.context, tokens=6, menu=((2,), 0.2), copies=copies)
