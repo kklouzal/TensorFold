@@ -1,7 +1,7 @@
 """The native Engram row lookup (sm70/ds41_engram.cu) out of pinned host memory: bitwise llama.cpp's
 dequantize_block_iq4_nl, zeros for ids outside the table, tables that start inside a mapping, graph replay.
 
-Script mode, ``python test_ds41_engram_lookup.py OUT.json [CONFIG]``: times it on a model's own table (CONFIG: the model's
+Script mode, ``python test_ds41_engram_lookup.py OUT.json CONFIG``: times it on a model's own table (CONFIG: the model's
 config.json), registered as serving registers it, with one and with every visible GPU reading at the same
 time."""
 
@@ -92,7 +92,7 @@ def test_refuses_what_it_cannot_read():
             lookup(*bad)
 
 
-def main(out, config="/home/kklouzal/models/ds41-1214-tf/config.json"):
+def main(out, config):
     from tensorfold.cuda.sm70 import ds41_engram
     from tensorfold.families.deepseek_v4.cuda import engram
     from tensorfold.families.deepseek_v4.cuda.weights import Shards
