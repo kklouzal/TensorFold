@@ -43,18 +43,20 @@ int64_t block_bytes(int64_t type) { return type == 16 ? 66 : type == 17 ? 74 : 5
 int64_t down_bytes(int64_t type) { return type == 16 ? 150 : type == 17 ? 168 : 132; }
 int64_t entries(int64_t type) { return type == 16 ? 256 : type == 17 ? 512 : 2048; }
 
-void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weights, at::Tensor out, const at::Tensor& gate,
-             const at::Tensor& up, const at::Tensor& down, int64_t gate_type, int64_t down_type, int64_t left,
+void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weights, const at::Tensor& place, int64_t group,
+             at::Tensor kept, at::Tensor out, const at::Tensor& gate, const at::Tensor& up, const at::Tensor& down,
+             int64_t gate_type, int64_t down_type, int64_t left,
              const at::Tensor& gate_book, const at::Tensor& down_book, const at::Tensor& signs, at::Tensor scratch) {
   TORCH_CHECK(x.is_cuda() && x.dim() == 2 && gate.dim() == 3, "experts: x must be CUDA FP16 [M, 5120]");
   for (int64_t type : {gate_type, down_type})
     TORCH_CHECK(type == 16 || type == 17 || type == 29, "experts: IQ2_XXS, IQ2_XS or IQ1_M banks, not type ", type);
   TORCH_CHECK(left == 0 || left == 64 || left == 128 || left == 192, "experts: a rank's down slice starts at 0, 64, 128 or "
               "192 of a block, not ", left);
+  TORCH_CHECK(group == 0 || group == 1, "experts: EP group 0 or 1, not ", group);
   const auto device = x.device();
   const int64_t m = x.size(0), count = gate.size(0);
   TORCH_CHECK(m >= 1 && m <= kMaxTokens && count >= 1 && count <= kMaxExperts, "experts: 1..", kMaxTokens, " tokens and 1..",
-              kMaxExperts, " local experts, not ", m, " and ", count);
+              kMaxExperts, " experts in the banks, not ", m, " and ", count);
   TORCH_CHECK(scratch.device() == device && scratch.scalar_type() == at::kByte && scratch.is_contiguous() &&
                   scratch.numel() == kScratch.bytes && reinterpret_cast<uintptr_t>(scratch.data_ptr()) % 256 == 0,
               "experts: scratch must be the workspace's ", kScratch.bytes, " bytes");
@@ -63,6 +65,8 @@ void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weigh
   a.x = static_cast<const __half*>(read(x, at::kHalf, {m, kHidden}, device, "x"));
   a.ids = static_cast<const int32_t*>(read(ids, at::kInt, {m, kPicks}, device, "ids"));
   a.weights = static_cast<const float*>(read(weights, at::kFloat, {m, kPicks}, device, "weights"));
+  a.place = static_cast<const int32_t*>(read(place, at::kInt, {kMaxExperts}, device, "place"));
+  a.kept = static_cast<float*>(const_cast<void*>(read(kept, at::kFloat, {m, kPicks}, device, "kept")));
   a.out = static_cast<__half*>(const_cast<void*>(read(out, at::kHalf, {m * kPicks, kHidden}, device, "out")));
   a.gate = static_cast<const uint8_t*>(read(gate, at::kByte, {count, kRows, 20 * block_bytes(gate_type)}, device, "gate"));
   a.up = static_cast<const uint8_t*>(read(up, at::kByte, {count, kRows, 20 * block_bytes(gate_type)}, device, "up"));
@@ -72,6 +76,7 @@ void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weigh
   a.signs = table(signs, 128, device, "signs");
   a.tokens = static_cast<int>(m);
   a.experts = static_cast<int>(count);
+  a.group = static_cast<int>(group);
   a.left_groups = static_cast<int>(left / 32);
   a.units = reinterpret_cast<int32_t*>(s + kScratch.units);
   a.order = reinterpret_cast<int32_t*>(s + kScratch.order);

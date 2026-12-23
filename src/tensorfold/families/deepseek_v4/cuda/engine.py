@@ -378,7 +378,7 @@ class DS41Engine:
         from tensorfold.cuda.comm import open_comm
         from tensorfold.cuda.control_pipes import ControlPipes
         from .. import CUDA_KV_DTYPES, NATIVE_KV_DTYPE, ROTOR_KV_DTYPE
-        from . import weights as W
+        from . import expert_copies, weights as W
         from .engram import HostEngram
         from .collectives import Collectives
         from .target import Target
@@ -609,7 +609,12 @@ class DS41Engine:
             print(f"[tensorfold] rank {rank}: DEVELOPMENT SMOKE: {len(layers)} of {g.layers} layers loaded", flush=True)
         prebuild.wait()
         with clock.phase("weights"):
-            self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp, **placement_options)
+            # The balancer's history says which experts are worth a second copy.
+            copies = expert_copies.COPIES if etp == W.ETP and expert_balance_state is not None else 0
+            self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp, expert_copies=copies,
+                            **placement_options)
+            if copies:
+                expert_copies.renew(self, active_placement)
             torch.cuda.synchronize()
         if mapping is not None or (startup is not None and startup.mapper is not None):
             self.engram = engram.result()
