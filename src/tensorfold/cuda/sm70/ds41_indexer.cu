@@ -113,7 +113,7 @@ __global__ __launch_bounds__(kThreads, 2) void indexer(Args a) {
   const int visible = int((length + kChunk - 1) / kChunk);                    // blocks of 8 keys
   const int n = Pool && visible > a.pool_columns ? (a.pool_columns - 1) * kChunk + int(length - 1) % kChunk + 1 : int(length);
   const int all = n > a.k ? (n + kRanks * kGroup - 1) / (kRanks * kGroup) : 0;
-  const int parts = parts_of(all, a.parts, a.least), each = all ? each_of(all, parts) : 0;
+  const int parts = all ? parts_of(all, a.parts, a.least) : 0, each = all ? each_of(all, parts) : 0;
   const int groups = max(min(each, all - part * each), 0);
   const int32_t* const pages = a.table + request * a.table_stride;
   const scores::Lane at = scores::fragment();

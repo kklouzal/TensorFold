@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tensorfold.families.deepseek_v4.cuda import expert_live
 from tensorfold.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
 from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import PeerRefusal, Phase, Refusal, placement_digest
 from tensorfold.families.deepseek_v4.cuda.expert_transfer import (
@@ -66,6 +67,8 @@ def test_apply_rebuilds_the_combine_captures_with_cohort_wide_canonical_group_me
     assert local_expert_layout(within, owner=0, group_slots=move.group_slots) is not None
     stream = SimpleNamespace(synchronize=lambda: None)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _device: stream)
+    renewed = []                                                # the second copies follow the moved experts
+    monkeypatch.setattr(expert_live, "renew", lambda engine, placement: renewed.append((graph_actions[-1], placement)))
 
     for rank in range(8):
         def route_map(row, owner=rank // 4):
@@ -75,14 +78,14 @@ def test_apply_rebuilds_the_combine_captures_with_cohort_wide_canonical_group_me
                                   expert_groups_changed=False) for row in move.current]
         graph_actions = []
         engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs=object(), _experimental_w576_fp32=True,
-                                 w=SimpleNamespace(group=rank // 4, layers=layers, expert_copies=0),
+                                 w=SimpleNamespace(group=rank // 4, layers=layers, expert_copies=2),
                                  comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
         live = LiveExpertPlacement(engine, epoch=0, placement=move.current, operation=33)
         observed = []
 
         def capture():
             assert engine.graphs is None
-            assert graph_actions[-1] == "move"
+            assert graph_actions[-1] == "move" and renewed
             graph_actions.append("capture")
             observed.append([layer.expert_groups_changed for layer in layers])
             engine.graphs = object()
@@ -100,6 +103,7 @@ def test_apply_rebuilds_the_combine_captures_with_cohort_wide_canonical_group_me
                                                                   target_digest=placement_digest(proposed, etp=4)))
             live._apply_prepared(pending)
             assert live.epoch == epoch and live.placement == proposed
+            assert renewed.pop() == ("move", proposed) and not renewed
             assert [layer.expert_to_local.tolist() for layer in layers] == [route_map(row) for row in proposed]
         assert observed == [[True, *([False] * 39)], [False] * 40]
 

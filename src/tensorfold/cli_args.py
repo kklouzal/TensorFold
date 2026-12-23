@@ -404,7 +404,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                       help="override the DeepSeek-V4.1 rolling history and per-ETP placement JSON sidecar "
                            "(default expert-balance.json in the model directory, shared by every ETP degree)")
     cuda.add_argument("--no-expert-balance", action="store_true",
-                      help="disable live DeepSeek-V4.1 expert balancing and its persistent history")
+                      help="disable live DeepSeek-V4.1 expert balancing, its persistent history and, at ETP4, the second "
+                           "copies of busy experts that shorten decode rounds")
     cuda.add_argument("--expert-balance-sample-every", type=int, metavar="N",
                       help="sample one in N expert-routing forwards on average (default 64)")
     cuda.add_argument("--expert-balance-half-life", type=int, metavar="ROUTES",
