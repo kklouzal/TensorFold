@@ -829,6 +829,31 @@ def test_control_pipes_carry_operations_without_store_keys():
     assert peer.receive() is None and not peer.engine._abort_comm
 
 
+def test_a_command_can_hold_each_piped_peers_own_bytes():
+    from tensorfold.cuda.control_pipes import ControlPipes
+
+    store = BatchStore()
+    leader, *peers = [ControlPipes(store, rank, 3, timeout_s=3600, max_frame=300_000) for rank in range(3)]
+    try:
+        own = {1: b"a" * 200_000, 2: b"bc"}                 # more than a pipe holds; frames of unlike length
+        got = {}
+        threads = [threading.Thread(target=lambda peer=peer: got.update({peer.rank: [peer.receive(5) for _ in range(2)]}),
+                                    daemon=True) for peer in peers]
+        for thread in threads:
+            thread.start()
+        leader.send(own)
+        leader.send(b"for all")
+        for thread in threads:
+            thread.join(5)
+        assert got == {rank: [frame, b"for all"] for rank, frame in own.items()}
+        with pytest.raises(ValueError, match="transport envelope"):
+            leader.send({1: b"a", 2: b"b" * 300_001})
+        assert not leader.broken                            # refused before a byte reached any peer
+    finally:
+        for pipes in (leader, *peers):
+            pipes.close()
+
+
 def test_departed_leader_releases_a_waiting_piped_peer():
     _store, leader, peer = _piped_pair()
     leader.pipes.piped()
