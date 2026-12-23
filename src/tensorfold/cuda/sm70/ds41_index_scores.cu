@@ -80,11 +80,11 @@ struct Staged {
 };
 
 template <bool Candidates>
-__device__ __forceinline__ int row_blocks(const Args& a, int64_t t) {
+__device__ __forceinline__ int row_blocks(const Args& a, int64_t t, int rank) {
   if (Candidates) return (a.slots + kKeys - 1) / kKeys;
   // blocks j with (j * kWorld + rank) * kKeys < the row's length
   const int64_t length = a.valid[t] ? (a.positions[t] + 1) >> a.ratio_shift : 0;
-  const int64_t blocks = max(length - int64_t(a.rank) * kKeys + kWorld * kKeys - 1, int64_t(0)) / (kWorld * kKeys);
+  const int64_t blocks = max(length - int64_t(rank) * kKeys + kWorld * kKeys - 1, int64_t(0)) / (kWorld * kKeys);
   return int(min(blocks, int64_t(a.slots / kKeys)));
 }
 
@@ -103,7 +103,9 @@ __device__ __forceinline__ int4 assign(const Args& a, Staged& s) {
     int blocks[kPer], all = 0;
 #pragma unroll
     for (int i = 0; i < kPer; ++i) {
-      blocks[i] = lane + 32 * i < a.tokens ? row_blocks<Candidates>(a, lane + 32 * i) : 0;
+      blocks[i] = lane + 32 * i < a.tokens ? row_blocks<Candidates>(a, lane + 32 * i, a.rank) : 0;
+      if (!Candidates && a.used && program == 0 && lane + 32 * i < a.tokens)
+        a.used[lane + 32 * i] = row_blocks<Candidates>(a, lane + 32 * i, 0) * kKeys * int(sizeof(half));
       all += blocks[i];
     }
     const int each = kWarps * max((sum(all) + kWarps * a.share - 1) / (kWarps * a.share), 1);

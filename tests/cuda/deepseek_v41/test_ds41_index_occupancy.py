@@ -277,14 +277,15 @@ def test_candidate_topk_equals_the_former_selection(limit):
 class Recorder:
     """One rank's collectives: phase 1 records the rank's score all-gather operand (that gather returns zeros; the
     query gather's operands are known up front), phase 2 checks every operand against the record and returns every
-    rank's recorded operands. ``small_gather_bytes``: the serving communicator's mailbox."""
+    rank's recorded operands. ``gather_bytes``: the communicator's mailbox. What a row's ``used`` bytes leave out of the
+    gather arrives as infinities, which no selection may read."""
 
-    small_gather_bytes = 256 * 1024
+    gather_bytes = 256 * 1024
 
     def __init__(self, rank, record, calls, written):
         self.rank, self.record, self.calls, self.count, self.written = rank, record, calls, 0, written
 
-    def all_gather(self, send, recv):
+    def all_gather(self, send, recv, used=None):
         i = self.count
         self.count += 1
         self.calls.append((self.rank, i, tuple(send.shape), send.dtype))
@@ -298,6 +299,10 @@ class Recorder:
         assert torch.equal(torch.where(mask, bits(send), 0), torch.where(mask, bits(stack[self.rank]), 0)), \
             (self.rank, i)
         recv.copy_(torch.stack(stack))
+        if used is not None:
+            unread = 2 * torch.arange(send.shape[1], device=send.device) >= used[:, None]
+            assert not (mask & unread).any()
+            recv.masked_fill_(unread, float("inf"))
 
 
 def run_select_decode(q, w, pos, valid, req, cache, table, *, layout, ratio, width, hierarchy, former_rows):

@@ -213,6 +213,74 @@ class SmallGather {
     record_launch_tail(launch_hier(q, unsigned(blocks), stream), stream, capture);
   }
 
+  // Mailbox of gather128_kernel's lines for up to `bytes` per rank, after connect: `bytes` counts whole lines, and a row of
+  // a gather starts a line of its own. Returns this rank's IPC handle; connect_gather128 maps every rank it writes to.
+  py::bytes open_gather128(int64_t bytes) {
+    TORCH_CHECK(connected_ && g128_own_ == nullptr && bytes > 0 && bytes <= kMaxBulkBytes,
+                "the 128-byte-line gather opens once after connect with up to ", kMaxBulkBytes, " bytes");
+    g128_slot_ = (bytes + kLinePayload - 1) / kLinePayload;
+    const size_t lines = size_t(2) * world_ * g128_slot_, total = lines * kLineBytes + 2 * sizeof(uint64_t);
+    check(cudaMalloc(&g128_own_, total), "128-byte-line gather mailbox allocation");
+    check(cudaMemset(g128_own_, 0, total), "128-byte-line gather mailbox clear");
+    check(cudaDeviceSynchronize(), "128-byte-line gather mailbox clear");  // Zeroed before the handle is published.
+    g128_box_[rank_] = reinterpret_cast<unsigned char*>(g128_own_);
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(g128_own_) % kLineBytes == 0, "128-byte-line gather mailbox alignment");
+    g128_state_ = reinterpret_cast<uint64_t*>(g128_box_[rank_] + lines * kLineBytes);
+    cudaIpcMemHandle_t value;
+    check(cudaIpcGetMemHandle(&value, g128_own_), "128-byte-line gather IPC export");
+    return py::bytes(reinterpret_cast<const char*>(&value), sizeof(value));
+  }
+
+  void connect_gather128(const std::vector<py::bytes>& handles) {
+    TORCH_CHECK(g128_own_ != nullptr && !g128_connected_ && int(handles.size()) == world_,
+                "the 128-byte-line gather connects once after open_gather128 with one handle per rank");
+    map_peers(handles, g128_box_, [&](int peer) { return mailbox_[peer] != nullptr; });
+    int per_sm = 0, sms = 0;
+    check(occupancy(Kernel::kGather128, &per_sm), "occupancy");
+    check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_), "SM count");
+    g128_row_blocks_ = std::max(1, per_sm * sms / (2 * world_));  // half the resident blocks (header: two communicators)
+    g128_connected_ = true;
+  }
+
+  // Lines a rank sends at most of `rows` rows of row_bytes, 0 where gather128 does not take them.
+  int64_t gather128_lines(int64_t rows, int64_t row_bytes) const {
+    if (!g128_connected_ || rows <= 0 || rows > kMaxGatherRows || row_bytes <= 0 || row_bytes % 8 != 0
+        || row_bytes > g128_slot_ * kLinePayload)
+      return 0;
+    const int64_t lines = rows * ((row_bytes + kLinePayload - 1) / kLinePayload);
+    return lines <= g128_slot_ ? lines : 0;
+  }
+
+  // Every rank's [rows][row_bytes] into recv [world][rows][row_bytes], 8-byte aligned; send may be this rank's part of
+  // recv. used: 0, or INT32 [rows], the same on every rank: only the first used[r] bytes (a multiple of 8) of each row r
+  // are sent, and recv's others stay as they are. Caller checked gather128_lines.
+  void gather128(int64_t send, int64_t recv, int64_t rows, int64_t row_bytes, int64_t used, int64_t stream_value) {
+    const int64_t lines = gather128_lines(rows, row_bytes);
+    TORCH_CHECK(!released_ && lines > 0 && send % 8 == 0 && recv % 8 == 0 && used % 4 == 0,
+                "128-byte-line gather shape or alignment is not admitted");
+    auto stream = reinterpret_cast<cudaStream_t>(stream_value);
+    const auto capture = join_stream(stream);
+    Gather128Params p{};
+    p.send = reinterpret_cast<const unsigned char*>(send);
+    p.recv = reinterpret_cast<unsigned char*>(recv);
+    p.used = reinterpret_cast<const int*>(used);
+    p.state = g128_state_;
+    p.abort = abort_device_;
+    p.slot = g128_slot_;
+    p.rows = int(rows);
+    p.row_bytes = int(row_bytes);
+    p.rank = rank_;
+    p.world = world_;
+    p.direct = direct_;
+    for (int r = 0; r < kMaxWorld; ++r) {
+      p.box[r] = g128_box_[r];
+      p.order[r] = order_[r];
+      for (int k = 0; k < kSplit; ++k) p.forward[k][r] = forward_[k][r];
+    }
+    const long long blocks = std::min<long long>((lines + kThreads / 8 - 1) / (kThreads / 8), g128_row_blocks_);
+    record_launch_tail(launch_gather128(p, unsigned(blocks), stream), stream, capture);
+  }
+
   // Mailbox of 128-byte lines (hier128_kernel) for FP32 partials [rows, dims], after connect_hier: per parity half
   // stage-1 slots, one stage-2 slot and half stage-3 slots of half the lines, then the 64-bit generation and the
   // ticket. Returns this rank's IPC handle; connect_hier128 maps the half-members' and the partner's.
@@ -239,7 +307,7 @@ class SmallGather {
   void connect_hier128(const std::vector<py::bytes>& handles) {
     TORCH_CHECK(h128_own_ != nullptr && !h128_connected_ && int(handles.size()) == world_,
                 "hierarchical 128-byte-line all-reduce connects once after open_hier128 with one handle per rank");
-    map_hier_peers(handles, h128_box_);
+    map_peers(handles, h128_box_, [&](int peer) { return hier_peer(peer); });
     int sms = 0;
     check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_), "SM count");
     constexpr Kernel kernels[] = {Kernel::kHier128, Kernel::kHier128F32, Kernel::kHier128Terms};
@@ -270,7 +338,7 @@ class SmallGather {
   void connect_lines(const std::vector<py::bytes>& handles) {
     TORCH_CHECK(lines_own_ != nullptr && !lines_connected_ && int(handles.size()) == world_,
                 "a line mailbox connects once after open_lines with one handle per rank");
-    map_hier_peers(handles, lines_box_);
+    map_peers(handles, lines_box_, [&](int peer) { return hier_peer(peer); });
     lines_connected_ = true;
   }
 
@@ -413,17 +481,7 @@ class SmallGather {
   void connect_bulk(const std::vector<py::bytes>& handles) {
     TORCH_CHECK(bulk_own_ != nullptr && !bulk_connected_ && int(handles.size()) == world_,
                 "bulk all-reduce connects once after open_bulk with one handle per rank");
-    for (int peer = 0; peer < world_; ++peer) {
-      if (peer == rank_ || mailbox_[peer] == nullptr) continue;  // the ranks this rank writes
-      const std::string raw = handles[peer];
-      TORCH_CHECK(raw.size() == sizeof(cudaIpcMemHandle_t), "IPC handle size mismatch");
-      cudaIpcMemHandle_t value;
-      std::memcpy(&value, raw.data(), sizeof(value));
-      void* mapped = nullptr;
-      check(cudaIpcOpenMemHandle(&mapped, value, cudaIpcMemLazyEnablePeerAccess), "bulk IPC open");
-      bulk_box_[peer] = reinterpret_cast<unsigned char*>(mapped);
-      opened_.push_back(mapped);
-    }
+    map_peers(handles, bulk_box_, [&](int peer) { return mailbox_[peer] != nullptr; });
     int per_sm = 0, sms = 0;
     check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_), "SM count");
     check(occupancy(Kernel::kBulk, &per_sm), "occupancy");
@@ -536,6 +594,7 @@ class SmallGather {
     if (bulk_own_ != nullptr && !aborted_) keep(cudaFree(bulk_own_));
     if (h128_own_ != nullptr && !aborted_) keep(cudaFree(h128_own_));
     if (lines_own_ != nullptr && !aborted_) keep(cudaFree(lines_own_));
+    if (g128_own_ != nullptr && !aborted_) keep(cudaFree(g128_own_));
     if (state_ != nullptr) keep(cudaFree(state_));
     if (abort_host_ != nullptr) keep(cudaFreeHost(abort_host_));
     tail_ = nullptr;
@@ -543,6 +602,7 @@ class SmallGather {
     bulk_own_ = nullptr;
     h128_own_ = nullptr;
     lines_own_ = nullptr;
+    g128_own_ = nullptr;
     state_ = nullptr;
     abort_host_ = nullptr;
     check(first, "release");
@@ -554,18 +614,23 @@ class SmallGather {
     return (pairs + kUnitPairs - 1) / kUnitPairs;
   }
 
-  // Maps the half-members' and the partner's mailboxes of a hierarchical path into box.
-  void map_hier_peers(const std::vector<py::bytes>& handles, unsigned char* (&box)[kMaxWorld]) {
+  // The half-members and the partner of a hierarchical path.
+  bool hier_peer(int peer) const {
     const int half = world_ / 2, first = rank_ - rank_ % half;
+    return (peer >= first && peer < first + half) || peer == (rank_ + half) % world_;
+  }
+
+  // Maps the mailboxes of the other ranks this one writes into box.
+  template <class Writes>
+  void map_peers(const std::vector<py::bytes>& handles, unsigned char* (&box)[kMaxWorld], Writes writes) {
     for (int peer = 0; peer < world_; ++peer) {
-      const bool writes = peer != rank_ && ((peer >= first && peer < first + half) || peer == (rank_ + half) % world_);
-      if (!writes) continue;
+      if (peer == rank_ || !writes(peer)) continue;
       const std::string raw = handles[peer];
       TORCH_CHECK(raw.size() == sizeof(cudaIpcMemHandle_t), "IPC handle size mismatch");
       cudaIpcMemHandle_t value;
       std::memcpy(&value, raw.data(), sizeof(value));
       void* mapped = nullptr;
-      check(cudaIpcOpenMemHandle(&mapped, value, cudaIpcMemLazyEnablePeerAccess), "hierarchical all-reduce IPC open");
+      check(cudaIpcOpenMemHandle(&mapped, value, cudaIpcMemLazyEnablePeerAccess), "peer mailbox IPC open");
       box[peer] = reinterpret_cast<unsigned char*>(mapped);
       opened_.push_back(mapped);
     }
@@ -641,6 +706,11 @@ class SmallGather {
   void* lines_own_ = nullptr;
   unsigned char* lines_box_[kMaxWorld] = {};
   bool lines_connected_ = false;
+  void* g128_own_ = nullptr;
+  unsigned char* g128_box_[kMaxWorld] = {};
+  uint64_t* g128_state_ = nullptr;
+  long long g128_slot_ = 0, g128_row_blocks_ = 1;
+  bool g128_connected_ = false;
 };
 
 }  // namespace
@@ -667,6 +737,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("hier128_call", &SmallGather::hier128_call)
       .def("allreduce_hier128", &SmallGather::allreduce_hier128, py::arg("send"), py::arg("recv"), py::arg("rows"),
            py::arg("dims"), py::arg("stream"), py::arg("f32") = false, py::arg("addend") = 0, py::arg("weights") = 0)
+      .def("open_gather128", &SmallGather::open_gather128)
+      .def("connect_gather128", &SmallGather::connect_gather128)
+      .def("gather128_lines", &SmallGather::gather128_lines)
+      .def("gather128", &SmallGather::gather128)
       .def("open_lines", &SmallGather::open_lines)
       .def("connect_lines", &SmallGather::connect_lines)
       .def("lines_boxes", &SmallGather::lines_boxes)

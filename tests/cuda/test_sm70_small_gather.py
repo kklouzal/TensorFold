@@ -12,7 +12,8 @@ partials summed in rank order in FP32; the hierarchical all-reduce (FP16 and FP3
 with the same special values, and 11 x 5120 inside the graph) and the one on 128-byte lines (1-97 rows of
 5120/2816/32768, FP32 partials and FP16 pairs, inside the graph, and 38400 replayed calls with new values against the
 16-byte lines) against the halves' ordered sums; once from a fresh generation sequence with the FP16-only mailbox
-(FP32 sums refused) and once seeded just before the 32-bit generation wrap with the wide mailbox.
+(FP32 sums refused), once seeded just before the 32-bit generation wrap with the wide mailbox, and once with the gather on
+128-byte lines (rows sent in part, and 19200 replayed calls with new values against NCCL).
 ``TF_TEST_SMALL_GATHER_WORLD`` selects the rank count (default: all visible
 GPUs, at most 8); the visible GPUs must form a cohort with NVLink routes.
 """
@@ -52,15 +53,17 @@ pytestmark = pytest.mark.skipif(
     reason="needs at least two SM70 GPUs")
 
 
-@pytest.mark.parametrize("seed, wide", [(-1, 0), (0xFFFFFFFF - 3, 1)], ids=["fresh", "near-wrap-wide"])
-def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide):
+@pytest.mark.parametrize("seed, wide, gather128", [(-1, 0, 0), (0xFFFFFFFF - 3, 1, 0), (-1, 1, 64 * 69 * 120)],
+                         ids=["fresh", "near-wrap-wide", "gather128"])
+def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide, gather128):
     devices = _devices()
     world, port = len(devices), _port()
     bulk = 16 * world * (160 * 2560 * 4 // (16 * world))  # FP32 partials of up to 160 x 2560 rows per rank
     environment = {**os.environ, small_gather.ENV: str(small_gather.MAX_CAPACITY), small_gather.BULK_ENV: str(bulk),
                    "PYTHONUNBUFFERED": "1",
                    "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), os.environ.get("PYTHONPATH", "")])}
-    workers = [subprocess.Popen([sys.executable, str(WORKER), str(rank), str(world), str(port), str(seed), "200", str(wide)],
+    workers = [subprocess.Popen([sys.executable, str(WORKER), str(rank), str(world), str(port), str(seed), "200", str(wide),
+                                 str(gather128)],
                                 env={**environment, "CUDA_VISIBLE_DEVICES": devices[rank]},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                for rank in range(world)]
@@ -86,6 +89,7 @@ def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide):
                and report["graph_replays"] == 200 and report["reduced_shapes"] >= 5 for report in reports)
     if 2560 % (8 * world) == 0:
         assert all(report["bulk_shapes"] == 7 for report in reports)
+    assert all(report["used_shapes"] == (10 if gather128 else 0) for report in reports)
     # FP32 sums: refused without the wide mailbox; with it every shape up to the 160 x 2560 FP32 ceiling.
     expected = 0 if not wide else sum(rows * dims <= 160 * 2560 for dims in (2816, 5632)
                                       for rows in (1, 2, 5, 16, 40, 72, 73) if dims % (8 * world) == 0)
