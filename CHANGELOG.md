@@ -9,7 +9,8 @@ GitHub has the full notes and the measurements behind them.
   a request asks for; before, it only had its reply constrained. Text that spells any of the tokenizer's added tokens stays
   text: 40 of them (such as `<｜fim▁hole｜>` or `<|EOT|>`) used to become control tokens. Text that mentions
   `<｜deepseek_image｜>` no longer fails the request. Tool definitions show name, description and parameters without the
-  server's `strict` switch, and image grounding marks return to the model as it wrote them. Prompts with tools change
+  server's `strict` switch, and image grounding marks return to the model as it wrote them. `reasoning_effort: xhigh` now means 75, as in DeepSeek's
+  toolkit (it was 100; `max` stays 100). Prompts with tools change
   once, so their saved prefixes are recomputed once. [The prompt](docs/recipes/deepseek-v41-v100.md#the-prompt)
 - **DeepSeek-V4.1: a tool call no longer comes back as the reply's text over its spacing, its values or an unclosed quote.**
   The reader accepts any blanks between the call's generated tags, values that themselves spell whole call blocks, and a call

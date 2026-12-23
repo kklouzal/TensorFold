@@ -122,7 +122,7 @@ def test_system_prompt_and_thinking_effort_open_with_system_token():
     line = 'Reasoning Effort: {} (range 1-100, the higher the value, the more thorough the reasoning)\n\n'
     head = '<｜begin▁of▁sentence｜><｜System｜>'
     assert render(messages) == head + 'Be brief.<｜User｜>Hi<｜Assistant｜></think>'
-    for effort, budget in [(None, 75), ('low', 50), ('medium', 75), ('high', 75), ('xhigh', 100), ('max', 100),
+    for effort, budget in [(None, 75), ('low', 50), ('medium', 75), ('high', 75), ('xhigh', 75), ('max', 100),
                            (30, 30)]:
         assert render(messages, thinking=True, reasoning_effort=effort) == \
             head + line.format(budget) + 'Be brief.<｜User｜>Hi<｜Assistant｜><think>'

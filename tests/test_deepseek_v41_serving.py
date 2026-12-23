@@ -116,7 +116,7 @@ def test_the_server_renders_v41_prompts_with_deepseeks_encoder(model_dir):
         == head + line.format(50) + tail + "<think>"
     assert prompt_text(app, {"messages": chat, "chat_template_kwargs": {"thinking": False, "reasoning_effort": 50}}) \
         == head + tail + "</think>"
-    for effort, budget in (("low", 50), ("medium", 75), ("high", 75), ("xhigh", 100), ("max", 100), (1, 1),
+    for effort, budget in (("low", 50), ("medium", 75), ("high", 75), ("xhigh", 75), ("max", 100), (1, 1),
                            (100, 100), ("minimal", 50)):
         assert prompt_text(app, {"messages": chat, "reasoning_effort": effort}) == \
             head + line.format(budget) + tail + "<think>"

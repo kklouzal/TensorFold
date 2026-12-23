@@ -3,24 +3,23 @@
 V4.1 differs from V4 (prompts.py, unchanged): a leading system message and the thinking-mode
 "Reasoning Effort: N (range 1-100, ...)" line open with <｜System｜>; a later system message is
 its own turn; DSML tags are "<｜DSML｜ calls>" / " invoke" / " parameter". Efforts follow
-1Cat-vLLM's ``deepseek_v41`` tokenizer: low/high/max or an int 1-100 as the encoder takes them,
-medium 75, xhigh 100, none turns thinking off, unset is the encoder's default (high, 75).
-Tools join the first system message (one is added if needed), as DeepSeek's ``load_cases`` and
-the V4 wrapper attach them, and a requested reply format follows them under "## Response Format:". The text is
-``literal_prompts_v41``'s, which names its differences from DeepSeek's file. Images (``images=True``, the CUDA lane's vision frontend): each image part of a user
-message or tool result renders as one ``<｜deepseek_image｜>`` in block order, the message's parts joined with
-"\n\n" as in the official encoder; text-only prompts render exactly as without the switch.
+deepseek-recipe: low (50), high (75) and max (100) as the encoder names them, medium and xhigh as
+high, unset as high. An int 1-100 renders itself, and none turns thinking off.
+Tools join the first system message with text (one is added if needed), and a requested reply format
+follows them under "## Response Format:". The text is ``literal_prompts_v41``'s, which names its
+differences from DeepSeek's file. Images (``images=True``, the CUDA lane's vision frontend): each image
+part of a user message or tool result renders as one ``<｜deepseek_image｜>`` in block order, the message's
+parts joined with "\n\n" as in the official encoder; text-only prompts render exactly as without the switch.
 """
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from .prompts import DeepSeekTokenizer
 from .vendor.encoding_dsv41 import ASSISTANT_SP_TOKEN as ASSISTANT
 
-EFFORTS = {"low": "low", "medium": 75, "high": "high", "xhigh": 100, "max": "max"}
+EFFORTS = {"low": "low", "medium": 75, "high": "high", "xhigh": 75, "max": "max"}
 SOURCE = "TensorFold DeepSeek-V4.1 prompt 20261223 (DeepSeek-V4.1-Flash-1214 encoder bd194ea0)"
 
 
@@ -107,21 +106,16 @@ def rerendered_header(token_id: Any) -> Any:
     return header
 
 
-# What an image part becomes for the encoder: upstream's image_url block (its source is never read; the server
-# holds the decoded pixels), so the renderer places the placeholder exactly as for a checkpoint request.
-IMAGE_BLOCK = {"type": "image_url", "image_url": {"url": "tensorfold-image"}}
-
-
 def _blocks(value: Any, images: bool) -> Any:
-    """``value`` (a content list) checked: text and tool results, and with ``images`` also the server's image parts
-    (``{"type": "image"}`` from ``split_images``) as IMAGE_BLOCK copies; other values unchanged."""
+    """``value`` (a content list) checked: text and tool results, and with ``images`` also image parts, without their
+    source (the server holds the decoded images); other values unchanged."""
     if not isinstance(value, list):
         return value
     out = []
     for block in value:
         kind = block.get("type") if isinstance(block, dict) else None
         if images and kind in ("image", "image_url"):
-            out.append(copy.deepcopy(IMAGE_BLOCK))
+            out.append({"type": "image"})
             continue
         if kind not in ("text", "tool_result"):
             raise ValueError("DeepSeek-V4.1 prompts admit text, tool results" + (" and images" if images else
@@ -160,7 +154,9 @@ def _prepare(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None,
                 m[key] = _blocks(m[key], images)
         if m.get("role") == "assistant" and m.get("content") is None:
             m["content"] = ""
-        msgs.append(m)
+        # an empty system message shows nothing: no bare <｜System｜> (DeepSeek's production toolkit drops it too)
+        if m.get("role") != "system" or any(m.get(key) for key in _SYSTEM_SHOWS):
+            msgs.append(m)
     if tools or response_format is not None:
         if not msgs or msgs[0].get("role") != "system":
             msgs.insert(0, {"role": "system", "content": ""})
@@ -168,8 +164,6 @@ def _prepare(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None,
             msgs[0]["tools"] = [t if "function" in t else {"type": "function", "function": t} for t in tools]
         if response_format is not None:
             msgs[0]["response_format"] = response_format
-    # an empty system message shows nothing: no bare <｜System｜> (DeepSeek's production toolkit drops it too)
-    msgs = [m for m in msgs if m.get("role") != "system" or any(m.get(key) for key in _SYSTEM_SHOWS)]
     return msgs, thinking, effort
 
 

@@ -2448,14 +2448,16 @@ argument or tool definition spells is encoded as ordinary text, whether or not t
 the assistant's own replies: `<｜ref｜>`, `<｜box｜>`, `<｜point｜>`, `<｜polygon｜>` and their closers, which the model
 generates to mark places in an image, go back to it as the tokens it wrote.
 
+`reasoning_effort` sets one number in the prompt, as in the toolkit: `low` 50, `medium`, `high` (the default) and
+`xhigh` 75, `max` 100. An integer from 1 to 100 is written as it is.
+
 These differences from the toolkit remain:
 
-- `reasoning_effort: "xhigh"` renders 100 here and 75 there.
 - Text that spells a control token can split into one or a few more ordinary tokens here, for example a space before it
   that is not joined to its `<`. The text is the same.
 - The server's API has no `latest_reminder` role, and it takes images in user messages and tool results only.
 
-`tests/fixtures/deepseek_v41/recipe_prompts.json` holds the toolkit's prompts for 17 synthetic requests, and the tests
+`tests/fixtures/deepseek_v41/recipe_prompts.json` holds the toolkit's prompts for 18 synthetic requests, and the tests
 compare against them and against DeepSeek's file. Over about 55 synthetic conversations (2026-12-23) the token IDs equal
 the toolkit's apart from those differences. Rendering a synthetic tool conversation took 34-35 ms at 122K tokens (46 before)
 and 148 ms at 495K (205 before), on the V100 host's CPU while it was serving.
