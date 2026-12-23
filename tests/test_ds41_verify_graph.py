@@ -11,7 +11,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
-    COPY_CONFIDENCE, COPY_TOKENS, FixedVerifyOwner, Readback, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput,
+    COPY_CONFIDENCE, COPY_TOKENS, FixedVerifyOwner, PostedDrafts, Readback, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput,
     extended_drafts, refuse_poisoned,
 )
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
@@ -351,7 +351,8 @@ def test_captured_shape_replays_changed_live_slots_and_commits_once():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph required")
 def test_a_captured_menu_runs_the_row_count_its_confidences_choose():
     """Each replay of one graph runs the forward the eager CPU frame chooses, over any order of sizes, with captures of
-    other shapes in the same pool before and after it; every body has the target's second stream to itself."""
+    other shapes in the same pool before and after it; every body has the target's second stream to itself. A captured
+    frame's drafts reach the host as they are chosen."""
     import random
 
     menu, entries = ((4, 7), 0.3), [VerifyEntry(0, 65, 11), VerifyEntry(2, 14, 31), VerifyEntry(3, 9, 50)]
@@ -376,13 +377,15 @@ def test_a_captured_menu_runs_the_row_count_its_confidences_choose():
                     return end(step, rows, **options).add_((doubled - 2 * step.ids)[:, None])
 
                 engine.target.end = forked
-            shapes.append((SpecShape(engine, head, spec, 3, 3, engine.context, tokens=12, menu=menu), confidences))
+            posted = PostedDrafts(device) if device.type == "cuda" else None
+            shapes.append((SpecShape(engine, head, spec, 3, 3, engine.context, tokens=12, menu=menu, posted=posted), confidences))
             if device.type == "cuda":
                 pool, stream, outer = torch.cuda.graph_pool_handle(), torch.cuda.Stream(), torch.cuda.Stream()
                 around = [SpecShape(engine, head, spec, width, 3, engine.context) for width in (4, 2)]
                 around[0].capture(pool, stream, outer)
                 shapes[-1][0].capture(pool, stream, outer)
                 around[1].capture(pool, stream, outer)
+                posted.restart()
         for trial in range(40):
             scores = torch.tensor([[rng.gauss(rng.choice((-2, 0, 3)), 1.0) for _ in range(3)] for _ in range(3)])
             outputs = []
@@ -391,6 +394,10 @@ def test_a_captured_menu_runs_the_row_count_its_confidences_choose():
                 if shape.graph is not None and trial % 3 == 0:
                     around[trial % 2].run(entries[:2])          # its temporaries share the pool
                 output = shape.run(entries)
+                if shape.posted is not None:
+                    done = torch.cuda.Event()
+                    done.record()
+                    assert shape.posted.wait(done)[:9].tolist() == output.drafts.flatten().tolist()
                 flags = shape._flags.tolist()
                 rows = shape.sizes[flags.index(True)]               # a captured frame's logits live in the menu's buffer
                 outputs.append((flags, output.drafts.tolist(), output.local_logits[:rows].tolist(), output.compact.tolist()))
@@ -781,7 +788,7 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
     assert ranks[1][1]._pending_positions is None and echoes == []
     # Another operation first: the leader settles the run-ahead vector on every device under its rooms.
     owner.locate({0: 3 + len(want[0]), 2: 5})
-    owner.settle_rooms = (1, rooms, stops, (2,))
+    owner.settle_rooms = lambda: (1, rooms, stops, (2,))
     leader.settle_draft()
     assert _HEAD.unpack_from(frames[2])[:4] == (OP_DRAFT_COMMIT_DEVICE, 1, 2, 1) and echoes == [frames[2]]
     for _, rank_owner, events in ranks:
@@ -789,6 +796,55 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
     assert owner.device_settled[1][1] == 0
     with pytest.raises(ValueError, match="device-decision frame"):
         ranks[1][0]._run(OP_DRAFT_VERIFY_AHEAD, 2, 2, 1, 13, [30, 1, 0, 1, 2])
+
+
+def test_each_rank_masks_its_own_tokens_before_the_pending_vector_is_decided():
+    import array
+
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        _HEAD, DS41Engine, OP_DRAFT_MASK, OP_DRAFT_VERIFY_BATCH,
+    )
+
+    sent, ranks = [], []
+
+    def send(frame):
+        frame = frame[1] if isinstance(frame, dict) else frame
+        sent.append(frame)
+        payload = array.array("i")
+        payload.frombytes(frame[_HEAD.size:])
+        ranks[1]._run(*_HEAD.unpack_from(frame), payload)
+
+    for rank in range(2):
+        engine, head, spec, _ = owners(torch.device("cpu"))
+        engine.rank = rank
+        engine.target.end = lambda step, rows, out=None: torch.zeros(len(step.ids), 64)
+        leader = DS41Engine.__new__(DS41Engine)
+        leader.rank, leader.world, leader.part, leader.vocab = rank, 2, None, 128
+        leader._draft_verify = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
+        leader.pipes = SimpleNamespace(send=send, broken=False)
+        ranks.append(leader)
+    leader = ranks[0]
+    masks = np.zeros((2, 4), dtype=np.int32)            # 128 tokens: 7 and 70 for one row, 127 for another
+    masks[0, 0], masks[0, 2], masks[1, 3] = 1 << 7, 1 << 6, -(1 << 31)
+    index = [-1, 0, -1, -1, -1, -1, -1, 1]              # lane 0's second row, lane 1's last
+    with pytest.raises(ValueError, match="mask frame"):
+        leader.announce(OP_DRAFT_MASK, 0, 2, 2, ids=index, masks=masks)             # nothing is pending
+    leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 2, ids=(0, 3, 11, 2, 5, 12))
+    for bad, count in (([-1, 2, *index[2:]], 2), (index[:-1], 2), (index, 3)):
+        with pytest.raises(ValueError, match="mask frame"):
+            leader.announce(OP_DRAFT_MASK, 0, count, 2, ids=bad, masks=masks)
+    assert len(sent) == 1
+    leader.announce(OP_DRAFT_MASK, 0, 2, 2, ids=index, masks=masks)
+    assert len(sent[1]) == _HEAD.size + 4 * (len(index) + 4)                        # this rank's half of each mask
+    for rank, (first, second) in enumerate((([7], []), ([6], [63]))):
+        output = ranks[rank]._draft_verify._pending_output
+        rows = [(row == 0).nonzero()[:, 0].tolist() for row in output.local_logits[:8]]
+        assert rows == [[*range(64)], first, *[[*range(64)]] * 5, second]
+        got = output.compact[0, :8, :2].tolist()
+        assert got[1] == [0, 64 * rank + first[0]] and got[7][0] == (0 if second else -np.inf) and got[0] == [0, 64 * rank]
+    leader._draft_verify.decide(0, ((0, 1), (2, 1)))
+    with pytest.raises(ValueError, match="undecided"):
+        leader._draft_verify.mask(0, index, masks[:, :2].flatten())
 
 
 def test_verify_frames_carry_their_decode_sample_in_their_own_staged_upload():
@@ -1100,15 +1156,14 @@ def test_strict_dsml_speculation_masks_only_reachable_rows_and_commits_selected_
 
     from tensorfold.cuda.streams import Stream
     from tensorfold.engine.grammar import Grammars
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import decide_constrained
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
-    from tensorfold.cuda.tp_rows import compact_packet, greedy_tokens
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_MASK, FixedDraftDecoder, _Vector
+    from tensorfold.cuda.tp_rows import compact_packet
     from tensorfold.families.deepseek_v4.strict_tools_v41 import CLOSE, INVOKE_END, OPEN, Plan
 
     tools = [{"type": "function", "function": {"name": "now", "strict": True}}]
     plan = Plan(tools, required=False, parallel=False)
     header = plan.thinking_headers[0][len(OPEN):]
-    words = ["", "thinking\n", "</think>", OPEN, header, f"{INVOKE_END}\n{CLOSE}", "invalid"]
+    words = ["", "thinking\n", "</think>", OPEN, header, f"{INVOKE_END}\n{CLOSE}", *(f"invalid{i}" for i in range(26))]
     info = xgr.TokenizerInfo(words, xgr.VocabType.RAW, vocab_size=len(words), stop_token_ids=[0])
     grammars = Grammars(info)
     matcher = grammars.constraint(
@@ -1125,15 +1180,39 @@ def test_strict_dsml_speculation_masks_only_reachable_rows_and_commits_selected_
     matcher.advance([1])
     assert not matcher.active
 
+    decoder.eos, decoder._broken, decoder.vector = (0,), None, None
+    decoder.verify_rounds_by_active, decoder.accepted_by_active = [0] * 2, [[], [0] * 4]
+    request.slot, request.out = 0, [1]
+
+    def verified(logits, anchor, drafts):
+        """The tokens the lane chooses from its rows' ``logits``, in one vector."""
+        def announce(op, sequence, count, masks_sent, _d=0, *, ids, masks):
+            assert op == OP_DRAFT_MASK and (sequence, count, masks_sent) == (0, 1, len(masks))
+            for row, mask in enumerate(ids):
+                if mask >= 0:
+                    allowed = np.unpackbits(masks[mask:mask + 1].view(np.uint8), bitorder="little").astype(bool)
+                    logits[row].masked_fill_(~torch.from_numpy(allowed), float("-inf"))
+            return VerifyOutput(clean(compact_packet(logits, 0)[None]), torch.tensor([drafts]), logits)
+
+        owner = SimpleNamespace(head=_RING_HEAD, depth=3, pending=(0, (0,)), decided=None, device_settled=None,
+                                drafts=lambda event: None, decide=lambda *decision: None)
+        decoder.e = SimpleNamespace(_draft_verify=owner, readback=Readback("cpu"), announce=announce, vocab=len(words),
+                                    settle_draft=lambda: None)
+        output = VerifyOutput(clean(compact_packet(logits, 0)[None]), torch.tensor([drafts]), logits)
+        vector = _Vector((request,), ((0, 192, anchor),), 0, 3, (False,), 0, (False,), output, Readback("cpu"))
+        before = len(request.out)
+        decoder._mask(vector)
+        assert matcher.observed == len(request.out)            # speculative traversal rolled itself back
+        decoder._collect_vector(vector)
+        assert request.error is None
+        return request.out[before:]
+
     logits = torch.full((4, len(words)), float("-inf"))
     logits[0, 3] = logits[1, 4] = logits[2, 6] = 10.
     logits[2, 5] = 5.
     logits[3].fill_(float("nan"))  # follows an invalid proposal and is unreachable
-    choices = greedy_tokens(compact_packet(logits, 0).unsqueeze(0), 4)
-    chosen = decide_constrained(matcher, logits, choices, 1, [3, 4, 6], 8, (0,))
+    chosen = verified(logits, 1, [3, 4, 6])
     assert chosen == [3, 4, 5]
-    assert matcher.observed == 1 and not matcher.active    # speculative traversal rolled itself back
-    matcher.advance(chosen)
     assert matcher.active and not matcher.finished
     _, calls, complete = plan.parse_finished("".join(words[t] for t in chosen))
     assert complete and calls[0]["function"]["name"] == "now"
@@ -1141,29 +1220,34 @@ def test_strict_dsml_speculation_masks_only_reachable_rows_and_commits_selected_
     logits = torch.full((4, len(words)), float("-inf"))
     logits[0, 0] = 2.
     logits[1:].fill_(float("nan"))  # a terminating proposal has no child row
-    choices = greedy_tokens(compact_packet(logits, 0).unsqueeze(0), 4)
-    chosen = decide_constrained(matcher, logits, choices, 5, [0, 6, 6], 8, (0,))
-    assert chosen == [0]
-    matcher.advance(chosen)
-    assert matcher.finished
+    verified(logits, 5, [0, 6, 6])
+    assert matcher.finished and request.done
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lane(monkeypatch, cancel):
+def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lane(cancel):
     from threading import Event
 
     from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda import dspark_serving as serving
+    from tensorfold.engine.grammar import Window
     from tensorfold.families.deepseek_v4.cuda.engine import (
         FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH,
     )
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.eos = (99,)
+    decoder.eos, decoder.filling = (99,), [object()]        # a prompt fills: nothing runs ahead
     decoder.verify_rounds_by_active = [0] * 4
     decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent, emitted, advanced = [], [], []
-    first_constraint = SimpleNamespace(advance=lambda tokens: advanced.append((0, tokens)))
+    windows = []
+
+    def window(tokens, parents):
+        windows.append(tokens)
+        if cancel and len(windows) == 2:            # the last lane's client leaves while its masks are made
+            cancel_event.set()
+        return Window(tokens, list(parents))
+
+    first_constraint = SimpleNamespace(advance=lambda tokens: advanced.append((0, tokens)), window=window)
     cancel_event = Event()
     rejected = RuntimeError("a test grammar rejected a chosen token")
 
@@ -1172,37 +1256,26 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
         advanced.append((2, tokens))
         raise rejected
 
-    last_constraint = SimpleNamespace(advance=last_advance)
+    last_constraint = SimpleNamespace(advance=last_advance, window=window)
     streams = [Stream([1] * 10, 2, cancel=event, constraint=constraint, out=[slot + 5],
                       emit=lambda tokens, lane=slot: emitted.append((lane, sent[-1][0], tokens)))
                for slot, event, constraint in ((0, None, first_constraint), (1, None, None),
                                                 (2, cancel_event, last_constraint))]
     packets = clean(torch.tensor([[[1., float(index + 10), 0.] for index in range(12)]]))
-    full_logits = torch.arange(8, dtype=torch.float32).view(-1, 1)
-
-    def decision(constraint, logits, choices, anchor, drafts, room, eos):
-        assert room == 1 and eos == (99,)
-        if constraint is first_constraint:
-            assert logits.flatten().tolist() == [0., 1., 2., 3.] and anchor == 5
-            return [10]
-        assert constraint is last_constraint and anchor == 7
-        assert logits.flatten().tolist() == [4., 5., 6., 7.]
-        if cancel:
-            cancel_event.set()
-        return [18]
 
     def announce(op, sequence, count, grammar=0, sampled=0, *, ids):
         sent.append((op, sequence, count, grammar, tuple(ids)))
         if op == OP_DRAFT_VERIFY_BATCH:
-            return VerifyOutput(packets, torch.tensor([[10, 11, 12], [14, 15, 16], [18, 19, 20]]), None,
-                                full_logits=full_logits)
+            return VerifyOutput(packets, torch.tensor([[10, 11, 12], [14, 15, 16], [18, 19, 20]]), None)
 
-    monkeypatch.setattr(serving, "decide_constrained", decision)
-    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, depth_for=lambda _count: 3)
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, depth_for=lambda _count: 3, pending=(5, (0, 1, 2)),
+                            drafts=lambda event: None)
     decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, announce=announce, settle_draft=deferred(owner, announce))
     assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
-    assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0b101, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
-                    (OP_DRAFT_COMMIT_BATCH, 5, 3, 0, (0, 1, 1, 1, 2, 0))]
+    # no full rows; a grammar without a constrained row sends no masks
+    assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
+                    (OP_DRAFT_COMMIT_BATCH, 5, 3, 0, (0, 1, 1, 1, 2, 0 if cancel else 1))]
+    assert windows == [[5, 10, 11, 12], [7, 18, 19, 20]]
     assert advanced == ([(0, [10])] if cancel else [(0, [10]), (2, [18])])
     assert streams[-1].error is (None if cancel else rejected)
     assert emitted == [(0, OP_DRAFT_VERIFY_BATCH, [10]), (1, OP_DRAFT_VERIFY_BATCH, [14])]
@@ -2188,9 +2261,9 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
     assert decoder.accepted_by_active[1] == [0, 0, 4, 0]
 
 
-def _idle_grammar_lanes(fail_at=None):
+def _idle_grammar_lanes(fail_at=None, trigger=115):
     """A decoder over two lanes whose drafts are all the target's tokens (q + 100 after position q), and the frames it
-    sends: a free lane, and one whose idle grammar's trigger is 115 and whose ``advance`` fails at ``fail_at``."""
+    sends: a free lane, and one with an idle grammar whose ``advance`` fails at ``fail_at``."""
     from tensorfold.cuda.streams import Stream
     from tensorfold.engine.grammar import Window
     from tensorfold.families.deepseek_v4.cuda.engine import (
@@ -2198,7 +2271,7 @@ def _idle_grammar_lanes(fail_at=None):
     )
 
     class Grammar:
-        triggers, active, seen = (115,), False, ()
+        triggers, active, seen = (trigger,), False, ()
 
         def idle(self):
             return not self.active
@@ -2207,10 +2280,10 @@ def _idle_grammar_lanes(fail_at=None):
             if fail_at in tokens:
                 raise ValueError("the reply's grammar failed")
             self.seen = (*self.seen, *tokens)
-            self.active |= 115 in tokens
+            self.active |= trigger in tokens
 
         def window(self, tokens, parents):
-            assert self.active          # an idle lane's reachable rows never read the grammar
+            assert self.active or trigger in tokens[1:]     # nothing else of an idle lane reads the grammar
             return Window(tokens, parents)
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
@@ -2252,30 +2325,27 @@ def _idle_grammar_lanes(fail_at=None):
 
     owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=2, depth_for=lambda _count: 3,
                             pending=None, decided=None, settle_rooms=None, locate=lambda positions: None,
-                            ahead_end=lambda: max(at) + 8)
+                            ahead_end=lambda: max(at) + 8, drafts=lambda event: None)
     decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     return decoder, owner, free, ruled, sent
 
 
-def test_run_ahead_continues_under_an_idle_grammar_and_its_trigger_waits_one_round():
-    """Two lanes, one with an idle grammar: the device ends that lane's block at the trigger token, its row in the
-    successor already in flight commits nothing, and the next verify asks for its full rows at the trigger."""
+@pytest.mark.parametrize("trigger", [114, 115])
+def test_run_ahead_continues_through_a_grammars_trigger(trigger):
+    """Two lanes, one with an idle grammar whose trigger is the last token of its first block, which no draft was, or the
+    first draft of its second: from then on its rows are decided under the grammar, and every verify runs ahead."""
     from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH
 
-    decoder, _, free, ruled, sent = _idle_grammar_lanes()
-    # Round 1: blocks at 10, then at 14 ahead. Round 2: the ruled lane's block ends at 115 with its successor (15) in
-    # flight. Round 3: that lane waits while the free one moves on to 22; the next verify starts from 22 and 15.
-    for _ in range(3):
+    decoder, _, free, ruled, sent = _idle_grammar_lanes(trigger=trigger)
+    for _ in range(3):                      # blocks at 10, 14 and 18, each decided as its successor starts
         assert decoder.round() == []
-    ahead = [frame for frame in sent if frame[0] == OP_DRAFT_VERIFY_AHEAD]
-    # Bit 0: the model's end token; bit 1: the grammar's trigger, for the ruled lane only.
-    assert [frame[3][1::2][:2] for frame in ahead] == [(1, 3)] * len(ahead) and ahead[0][3][4:] == (99, 115)
-    assert [frame[0] for frame in sent] == [OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_AHEAD,
-                                            OP_DRAFT_VERIFY_BATCH]
-    assert sent[3][2] == 0b10 and sent[3][3][:6] == (0, 22, 122, 1, 15, 115)
-    assert free.out == [5, *range(111, 127)] and ruled.out == [5, *range(111, 120)]     # no token lost or repeated
+    assert [frame[0] for frame in sent] == [OP_DRAFT_VERIFY_BATCH, *[OP_DRAFT_VERIFY_AHEAD] * 3]
+    # (room, stops) of the free and the ruled lane, then the end tokens. Stop bit 0: the model's end token; bit 1: the
+    # trigger, for the ruled lane alone and only where its rows have no masks. A masked lane's room: its window's rows.
+    assert [frame[3] for frame in sent[1:]] == [(39, 1, 39, 3, 99, trigger), (35, 1, 4, 1, 99), (31, 1, 4, 1, 99)]
+    assert free.out == ruled.out == [5, *range(111, 123)]           # no token lost or repeated
     assert ruled.constraint.seen == tuple(ruled.out[1:])
 
 
@@ -2284,7 +2354,7 @@ def test_a_grammar_that_fails_on_its_chosen_tokens_ends_only_its_own_run_ahead_l
     assert decoder.round() == [ruled]
     assert "grammar failed" in str(ruled.error) and ruled.out == [5]        # nothing of the failed choice is published
     # The free lane keeps its tokens; in the successor already in flight the failed lane commits nothing.
-    assert free.out == [5, *range(111, 115)] and owner.settle_rooms[1] == (free.count - len(free.out), 0)
+    assert free.out == [5, *range(111, 115)] and owner.settle_rooms()[1] == (free.count - len(free.out), 0)
 
 
 def test_idle_strict_grammar_lane_uses_unmasked_choices_until_the_grammar_starts():
@@ -2652,7 +2722,7 @@ def test_a_frame_with_shared_rows_returns_every_lane_in_the_full_layout():
 
 
 def test_a_lane_is_decided_from_the_rows_its_vector_verified():
-    """Three lanes of one shared vector: two drafts verified and kept, none verified, and a grammar lane that must see
+    """Three lanes of one shared vector: two drafts verified and kept, none verified, and a grammar lane whose window has
     only its verified drafts."""
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, _Vector
@@ -2664,7 +2734,7 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
 
         def window(self, tokens, parents):
             seen.append(list(tokens))
-            return SimpleNamespace(tokens=tokens, rows=())
+            return SimpleNamespace(tokens=tokens, rows=(), bits=None)
 
         def advance(self, tokens):
             seen.append(list(tokens))
@@ -2676,20 +2746,68 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     for slot, lane in enumerate(lanes):
         lane.slot = slot
     lanes[2].constraint = Constraint()
-    owner = SimpleNamespace(head=_RING_HEAD, depth_for=lambda _count: 3, decided=None, device_settled=None)
+    owner = SimpleNamespace(head=_RING_HEAD, depth_for=lambda _count: 3, decided=None, device_settled=None,
+                            pending=(0, (0, 1, 2)), drafts=lambda event: None)
     owner.decide = lambda sequence, decisions: setattr(owner, "decided", decisions)
     decoder.e = SimpleNamespace(_draft_verify=owner, full_sampler=None)
     rows = torch.zeros(12, 3)
     rows[:, 0], rows[:, 1] = 1.0, torch.tensor([10., 11., 12., 12., 20., 20., 20., 20., 30., 31., 31., 31.])
     packets = clean(rows[None].expand(8, -1, -1).clone())
     drafts = torch.tensor([[10, 11, -1], [-1, -1, -1], [30, -1, -1]])
-    output = VerifyOutput(packets, drafts, None, full_logits=torch.zeros(4, 8))
-    vector = _Vector(tuple(lanes), ((0, 2, 5), (1, 2, 5), (2, 2, 5)), 0, 3, (False,) * 3, 0b100, (False,) * 3, output,
-                     Readback("cpu"))
+    vector = _Vector(tuple(lanes), ((0, 2, 5), (1, 2, 5), (2, 2, 5)), 0, 3, (False,) * 3, 0, (False,) * 3,
+                     VerifyOutput(packets, drafts, None), Readback("cpu"))
+    decoder._mask(vector)
     assert decoder._collect_vector(vector) == []
     assert [lane.out for lane in lanes] == [[5, 10, 11, 12], [5, 20], [5, 30, 31]]
     assert owner.decided == ((0, 3), (1, 1), (2, 2)) and seen == [[5, 30], [30, 31]]
     assert decoder.accepted_by_active[3] == [1, 1, 1, 0] and [lane.drafted for lane in lanes] == [2, 0, 1]
+
+
+VOCAB = 128
+
+
+class _Rule:
+    """A reply grammar over VOCAB tokens (``engine.grammar.Constraint``'s part in a verify round): idle until its trigger,
+    then two tokens in three are allowed, which ones depending on every token since."""
+
+    def __init__(self, trigger):
+        self.triggers, self.state = (trigger,), None
+
+    def idle(self):
+        return self.state is None
+
+    def after(self, state, token):
+        if state is None:
+            return 1 if token == self.triggers[0] else None
+        return (5 * state + token) % 97
+
+    @staticmethod
+    def allows(state, token):
+        return state is None or (state + token) % 3 > 0
+
+    def window(self, tokens, parents):
+        from tensorfold.engine.grammar import Window
+
+        assert list(parents) == list(range(-1, len(tokens) - 1))
+        window, state, rows, bits = Window([], []), self.state, [], []
+        for row, token in enumerate(tokens):
+            if row:
+                if not self.allows(state, token):
+                    break
+                state = self.after(state, token)
+            window.tokens.append(token)
+            window.parents.append(row - 1)
+            if state is not None:
+                rows.append(row)
+                bits.append(np.packbits([self.allows(state, t) for t in range(VOCAB)], bitorder="little").view(np.int32))
+        if rows:
+            window.rows, window.bits = rows, np.stack(bits)
+        return window
+
+    def advance(self, tokens):
+        for token in tokens:
+            assert self.allows(self.state, token)
+            self.state = self.after(self.state, token)
 
 
 @pytest.mark.parametrize("table", [(3, 6, 11), (2, 3, 4), (6, 12, 18), ((2, 3, 6), 6, (4, 9, 15, 18)),
@@ -2699,7 +2817,9 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     next token depends on its row's lane, position and input: right and wrong drafts, any confidences, end tokens, a
     vector that narrows as lanes end, and run-ahead successors decided on the device. The last table's streams copy:
     each reply follows its prompt but for a few changed tokens, and vectors with nothing staged take the shapes without
-    counts for copies. Every third reply is drawn at temperature 1 or 1.4: its tokens are the host rule's keyed draws."""
+    counts for copies. Every third reply is drawn at temperature 1 or 1.4: its tokens are the host rule's keyed draws.
+    Half the replies follow a grammar that is idle until its trigger, or active from the start: they are the serial
+    decoder's choices among the tokens it allows."""
     import random
     from collections import Counter
 
@@ -2714,19 +2834,19 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     table = [rows[-1] if menu else rows for rows, menu in zip(table, menus)]
     device, rng = torch.device("cpu"), random.Random(sum(table))
     parts, head, spec, events = owners(device)
-    target, lengths, ahead, drawn = parts.target, {}, [], Counter()
-    target.hash_state.max_tokens = 32
+    target, lengths, ahead, drawn, ruled = parts.target, {}, [], Counter(), Counter()
+    target.hash_state.max_tokens, parts.geometry.vocab = 32, VOCAB
     target.pool.owned[3] = [12, 13, 14]                     # room for the longest prompt, reply and block
     parts.slot_pages.set(3, target.pool.owned[3])
     copying = table[0] == 16
     copies, longest = torch.full((parts.slots, 1 + COPY_TOKENS), -1) if copying else None, []
-    follow = lambda slot, position, token: (7 * token + (not copying) * 3 * position + 5 * slot + 1) % 101
+    follow = lambda slot, position, token: (7 * token + (not copying) * 3 * position + 5 * slot + 1) % VOCAB
 
     def end(step, rows, out=None):
         slots = step.req_slot[step.token_req.long()].tolist()
         starts = step.qsl.tolist()
         lengths.update({slot: b - a for slot, a, b in zip(step.req_slot.tolist(), starts, starts[1:])})
-        logits = torch.zeros(len(slots), 101)
+        logits = torch.zeros(len(slots), VOCAB)
         for row, fed in enumerate(zip(slots, step.positions.tolist(), step.ids.tolist())):
             logits[row, follow(*fed)] = PEAK
         return logits if out is None else out.copy_(logits)
@@ -2737,7 +2857,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         for i, (token, position, slot) in enumerate(zip(anchors.tolist(), positions.tolist(), slots.tolist())):
             for j in range(depth):
                 right = rng.random() < (0.95 if copying else 0.7)
-                token = follow(slot, position + j, token) if right else rng.randrange(101)
+                token = follow(slot, position + j, token) if right else rng.randrange(VOCAB)
                 drafts[i, j], scores[i, j] = token, rng.choice(
                     (rng.gauss(right, 1.0), float("nan"), 0.0) if not copying else (4.0, 5.0, 3.0))
         drafts = drafts if out is None else out.copy_(drafts)
@@ -2762,28 +2882,35 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     for shape in owner.shapes:
         shape._verify = lambda *args, shape=shape, run=shape._verify: ran.update([shape in owner._plain.values()]) or run(*args)
     assert all(shape.shared == (shape.tokens < 6 * shape.bucket or len(shape.sizes) > 1) for shape in owner.shapes)
-    run_ahead = owner.verify_ahead
+    masked, mask, run_ahead = [], owner.mask, owner.verify_ahead
+    owner.mask = lambda *args: masked.append(1) or mask(*args)
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.part, engine.context, engine.target = 0, 1, None, parts.context, target
+    engine.vocab = VOCAB
     engine._draft_verify, engine.readback = owner, Readback(device)
     engine.pipes = SimpleNamespace(send=lambda frame: None, acknowledgments=lambda: [], broken=False)
-    for _ in range(5):
+    for _ in range(12):
         decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-        decoder.e, decoder.eos, decoder._broken = engine, (rng.randrange(101),), None
+        decoder.e, decoder.eos, decoder._broken = engine, (rng.randrange(VOCAB),), None
         decoder.verify_rounds_by_active, decoder.accepted_by_active = [0] * 4, [[]] + [
             [0] * (owner.depth + 1) for _ in range(3)]
         decoder.inflight = decoder.split = decoder.finishing = None
         decoder.copied_slots = owner.copying if copying else None
         decoder.filling, decoder.streams, want = [], {}, {}
         for slot, room in ((0, 100), (2, 90), (3, 80)) if copying else ((0, 60), (2, 40), (3, 20)):
-            prompt, first = [1] * rng.randint(2, 30), rng.randrange(101)
+            prompt, first = [1] * rng.randint(2, 30), rng.randrange(VOCAB)
             if copying:                     # the reply's own tokens, some changed, before the reply
                 prompt.append(first)
                 while len(prompt) < 70:
-                    prompt.append(follow(slot, 0, prompt[-1]) if rng.random() < 0.97 else rng.randrange(101))
+                    prompt.append(follow(slot, 0, prompt[-1]) if rng.random() < 0.97 else rng.randrange(VOCAB))
             policy = rng.choice((None, None, Sampling(rng.randrange(1 << 40), rng.choice((1.0, 1.4)), 0, 1.0)))
-            lane = Stream(prompt, rng.randint(2, room), policy, out=[first])
+            rule = rng.choice((None, _Rule(rng.randrange(VOCAB)), _Rule(first), _Rule(0)))
+            lane = Stream(prompt, rng.randint(2, room), policy, constraint=rule, out=[first])
+            grammar = None if rule is None else _Rule(rule.triggers[0])
+            for each in (rule, grammar):
+                if each is not None:
+                    each.advance([first])
             if copying:
                 lane.copies, lane.copied = CopySource(array.array("i", prompt), lane.count, 8), None
                 lane.copies.index()
@@ -2791,12 +2918,17 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
             decoder.streams[slot], reply = lane, lane.out[:]
             while len(reply) < lane.count and (len(reply) == 1 or reply[-1] not in decoder.eos):
                 at = len(lane.prompt) + len(reply) - 1
-                token = follow(slot, at, reply[-1])
+                row, ids = np.zeros(VOCAB, dtype=np.float32), np.arange(VOCAB)
+                row[follow(slot, at, reply[-1])] = PEAK
+                if grammar is not None:
+                    ids = ids[[grammar.allows(grammar.state, t) for t in range(VOCAB)]]
+                token = int(ids[row[ids].argmax()])
                 if policy is not None:
-                    row = np.zeros(101, dtype=np.float32)
-                    row[token] = PEAK
-                    token = choose(row, np.arange(101), at + 1, policy)
+                    token = int(choose(row[ids], ids, at + 1, policy))
                     drawn[token == follow(slot, at, reply[-1])] += 1
+                if grammar is not None:
+                    ruled[grammar.idle(), token == follow(slot, at, reply[-1])] += 1
+                    grammar.advance([token])
                 reply.append(token)
             want[slot] = reply
         while decoder.streams:
@@ -2806,6 +2938,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         assert not want and decoder._settle() == [] and owner.pending is None     # a successor of the last end token
         longest.append(max(k for counts in decoder.accepted_by_active[1:] for k, n in enumerate(counts) if n))
     assert len(ahead) > 5 and min(drawn[True], drawn[False]) > 5
+    assert masked and min(ruled[False, True], ruled[False, False], ruled[True, True]) > 5    # masks that mattered or not
     assert max(longest) == 15 if copying else max(longest) <= 5
     assert not copying or min(ran[True], ran[False]) > 5    # vectors with staged tokens and without
     if any(menus) and not copying:

@@ -5,6 +5,7 @@
 //   that value's global id and whether the row holds a NaN or +inf; for a lane with an inverse temperature the keyed draw,
 //   argmax of value * inverse - log(-log(uniform(seed, position + 1, id))) in FP64, the lowest id of equal ones; and the
 //   rank's status words. The packet lies in the frame's output layout: a lane's rows past its verified ones repeat its last.
+//   Once a grammar's masks are known it runs again, over the frame's logits with every other token of those rows at -inf.
 // accept: SpecShape.accept over the ranks' gathered packets, with the host's decision in the launch's arguments.
 // commit: the slots' states and window rings after the accepted rows of their pending blocks, and the next frame's request
 //   slots with their page tables.
@@ -69,9 +70,12 @@ __device__ __forceinline__ Found nothing() { return {-INFINITY, kNone, kNone, 0,
 __global__ void finish_kernel(const Finish a) {
   __shared__ Found warps[kThreads / 32];
   const int row = blockIdx.x / kParts, part = blockIdx.x % kParts, lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  if (row >= a.first[a.lanes]) return;
   const int columns = (a.width + kParts - 1) / kParts, end = min(a.width, (part + 1) * columns);
-  const float* const values = a.logits + static_cast<int64_t>(row) * a.width;
+  float* const values = a.logits + static_cast<int64_t>(row) * a.width;
   const int request = a.token_req[row];
+  const int mask = a.masks ? a.masks[request * a.block + row - a.first[request]] : -1;
+  const int* const allowed = mask < 0 ? nullptr : a.masks + a.lanes * a.block + static_cast<int64_t>(mask) * (a.width / 32);
   double inverse;
   {
     const int64_t bits = a.noise[a.lanes + request];
@@ -81,7 +85,8 @@ __global__ void finish_kernel(const Finish a) {
   const uint64_t key = draw ? noise_key(a.noise[request], a.positions[row] + 1) : 0;
   Found f = nothing();
   for (int c = part * columns + threadIdx.x; c < end; c += kThreads) {
-    const float v = values[c];
+    float v = values[c];
+    if (allowed && !(allowed[c >> 5] >> (c & 31) & 1)) values[c] = v = -INFINITY;
     Found one = nothing();
     if (v != v) one.nan = c, one.bad = 1;
     else {
@@ -316,6 +321,12 @@ __global__ void layout_kernel(const Layout a) {
   a.valid[at] = live;
   a.token_req[at] = lane;
   a.owners[at] = slot;
+  if (t == 0 && a.post) {
+    for (int i = 0; i < a.lanes; ++i)
+      for (int k = 0; k < a.depth; ++k) a.post[i * a.depth + k] = k + 1 < rows[i] ? draft[i][k] : -1;
+    __threadfence_system();
+    *static_cast<volatile int64_t*>(a.post + kPosted) = ++*a.frames;
+  }
 }
 static_assert(kMaxLanes * kMaxBlock == kThreads);
 

@@ -28,7 +28,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
     each prepared at every verify index class of the context (``graphs.VERIFY_INDEX_CLASSES``). A width whose streams
     may draft past the head's block reads the owner's staged copies, and has a second shape at each class for vectors
     without any (``own_rows``)."""
-    from .dspark_graph import COPY_TOKENS, FixedVerifyOwner, SpecShape
+    from .dspark_graph import COPY_TOKENS, FixedVerifyOwner, PostedDrafts, SpecShape
     from .dspark_head import DSparkHead
     from .graphs import VERIFY_INDEX_CLASSES, index_classes
     from .speculation import MAX_ROWS, Speculation
@@ -51,9 +51,10 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
               if rows > dw.BLOCK + 1 else None)
     plain = tuple((bucket, depth, *own) for bucket, depth, tokens, menu in shapes
                   if (own := own_rows(bucket, depth, tokens, menu)) is not None)
+    posted = PostedDrafts(target.device) if engine.rank == 0 and target.device.type == "cuda" else None
     build = lambda widths: tuple(
         SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True, tokens=tokens,
-                  menu=menu, copies=copies)
+                  menu=menu, copies=copies, posted=posted)
         for bucket, depth, tokens, menu in widths
         for index_context in index_classes(engine.context, VERIFY_INDEX_CLASSES))
     return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
@@ -119,17 +120,3 @@ def decide_unmasked(constraint, choices, anchor, proposed, room, eos):
     grammar then constrains it. A run-ahead round applies the same rule on the device
     (``FixedDraftDecoder._ends_table``)."""
     return decide(choices, anchor, proposed, room, (*eos, *constraint.triggers))
-
-
-def decide_constrained(constraint, logits, choices, anchor, proposed, room, eos):
-    """Read only reachable target choices in the reply grammar's current state."""
-    from tensorfold.cuda.tp_rows import compact_packet, greedy_tokens
-
-    window = constraint.window([anchor, *proposed], list(range(-1, len(proposed))))
-    # A linear proposal chain can only lose a suffix. The target has already
-    # evaluated all its rows, but only the retained prefix can be selected.
-    width = len(window.tokens)
-    if window.rows:
-        rows = constraint.mask(logits[:width], window)
-        choices = greedy_tokens(compact_packet(rows, 0).cpu().unsqueeze(0), width)
-    return decide(choices[:width], anchor, window.tokens[1:], room, eos)

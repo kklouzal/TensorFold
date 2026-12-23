@@ -55,6 +55,25 @@ def run_rank_local(monkeypatch, q, w, pos, valid, req, cache, table, *, layout, 
     return results, pools, calls
 
 
+def ordered_pool(shards, pos, valid, ratio):
+    """The published pool by its definition: the POOL blocks of highest score, the lower one of equal ones, the newest
+    position's block at +inf, ascending. A NaN ranks by its bits, the positive ones above +inf, as in the selection of
+    the keys; the former kernel's maximum dropped it."""
+    rows = shards.shape[1]
+    scores = shards.view(WORLD, rows, -1, BN).permute(1, 2, 0, 3).reshape(rows, -1)
+    length = torch.where(valid, (pos + 1) // ratio, 0).clamp(max=scores.shape[1])
+    bits = scores.view(torch.int16).long() & 0xFFFF
+    order = torch.where(bits >= 0x8000, 0xFFFF - bits, bits | 0x8000)
+    order[torch.arange(scores.shape[1], device=DEVICE) >= length[:, None]] = -1
+    blocks = order.view(rows, -1, CB).amax(-1)
+    newest = length > 0
+    blocks[newest, (length[newest] - 1) // CB] = 0xFC00
+    index = torch.arange(blocks.shape[1], device=DEVICE)
+    best = ((blocks << 20) - index).topk(POOL, dim=1).indices
+    return torch.where(blocks.gather(1, best) >= 0, best, 1 << 30).sort(1).values.int().masked_fill_(
+        torch.arange(POOL, device=DEVICE) >= (blocks >= 0).sum(1, keepdim=True), -1)
+
+
 @pytest.mark.parametrize("index_class", CLASSES)
 @pytest.mark.parametrize("ratio,mode", [(1, "random"), (2, "random"), (4, "random"), (1, "ties"), (2, "poison")])
 def test_select_decode_rank_local_equals_the_former_pipeline(monkeypatch, index_class, ratio, mode):
@@ -79,6 +98,8 @@ def test_select_decode_rank_local_equals_the_former_pipeline(monkeypatch, index_
             want, old_rows = oracle.select_decode(lq.view(rows, WORLD, 4, 128), lw.view(rows, WORLD, 4), pos, valid,
                                                   req, cache, table, layout=layout, source=0, ratio=ratio,
                                                   width=width, hierarchy=hier_old)
+            if publish and mode == "poison":
+                pool_old.copy_(ordered_pool(old_rows, pos, valid, ratio))
             hier_new = None if publish is None else (pool_new, CB, publish)
             results, pools, calls = run_rank_local(monkeypatch, lq, lw, pos, valid, req, cache, table, layout=layout,
                                                    ratio=ratio, width=width, hierarchy=hier_new, former_rows=old_rows)

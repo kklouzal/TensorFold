@@ -16,6 +16,7 @@ constexpr int kCommitParts = 8;            // the CTAs of a lane's commit
 constexpr int kLatent = 512;               // a C2 state's values, and its scores
 constexpr int kMaxSizes = 8;               // a frame's choice of row counts
 constexpr int kFrameDraw = -2;             // Accept::pick: the lane's tokens are the packet's keyed draws
+constexpr int kPosted = kMaxLanes * kMaxBlock;  // the most drafts a frame posts to the host
 
 // A part's best: the first NaN's column or -1, the first maximum's column, the keyed draw's score and token.
 struct Found {
@@ -27,16 +28,19 @@ struct Found {
 
 // Words [(lanes * block + 1 status row) * 3] (value, token, flag), then [lanes * block * 3] (score's bits, token).
 struct Finish {
-  const float* logits;       // [rows, width]
+  float* logits;             // [rows, width]; written only under masks
   const int* token_req;      // [rows]: a verify row's lane
   const int* first;          // [lanes + 1]: a lane's first verify row
   const int64_t* positions;  // [rows]
   const int64_t* noise;      // [2, lanes]: keyed seeds, inverse temperatures (FP64 bits; not above zero: no draw)
   const int* status[1 + kMaxStates];
+  const int* masks;          // null, or [lanes, block]: which of the masks behind it a row has, -1 none; then those masks,
+                             //   [.., width / 32]: a set bit allows column 32 * word + bit, every other one becomes -inf
   Found* found;              // [rows, kParts]
   int* arrived;              // [rows], zero between launches
   float* out;
-  int rows, lanes, block, width, first_id, words;
+  int rows;                  // at least first[lanes], the frame's: none of the rows past it is read
+  int lanes, block, width, first_id, words;
 };
 
 struct Accept {
@@ -92,6 +96,8 @@ struct Layout {
   int64_t* row_of;            // [lanes, depth + 1]
   int64_t* kept;              // [lanes, depth]
   bool* flags;                // [sizes]
+  int64_t* post;              // null, or pinned host memory [kPosted + 1]: `kept`, and last, once it is there, the frame's number:
+  int64_t* frames;            //   the frames so far, counted here
   float copy_logit, price;
   int size[kMaxSizes];        // ascending row counts, more than lanes each
   int sizes, forced, lanes, own, depth, copy_tokens;

@@ -194,15 +194,17 @@ class ControlPipes:
         return self.peers
 
     def send(self, payload):
+        """``payload`` to every piped peer; a dict holds each peer's own."""
         if self.broken:
             raise RuntimeError("tensor-parallel control pipes are broken; retire the cohort")
-        if len(payload) > self.max_frame:
+        apart = isinstance(payload, dict)
+        if any(len(own) > self.max_frame for own in (payload.values() if apart else (payload,))):
             raise ValueError("tensor-parallel control frame exceeds its configured transport envelope")
-        frame = _HEADER.pack(len(payload)) + payload
+        frame = None if apart else _HEADER.pack(len(payload)) + payload
         deadline = time.monotonic() + self.timeout_s
         try:
             for peer in sorted(self.piped()):
-                _write(self.writers[peer], frame, deadline)
+                _write(self.writers[peer], _HEADER.pack(len(payload[peer])) + payload[peer] if apart else frame, deadline)
         except BaseException:
             self.broken = True
             raise

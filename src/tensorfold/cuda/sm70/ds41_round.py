@@ -47,11 +47,13 @@ class Finish:
         self.found = torch.empty(rows * native.PARTS * native.FOUND_BYTES, dtype=torch.uint8, device=device)
         self.arrived = torch.zeros(rows, dtype=torch.int32, device=device)
 
-    def __call__(self, logits, token_req, first, positions, noise, status, out, *, block, first_id):
+    def __call__(self, logits, token_req, first, positions, noise, status, out, *, block, first_id, masks=None):
         """``logits`` FP32 [rows, width], the shard from token ``first_id``; ``token_req`` INT32 [rows] and ``first`` INT32
         [lanes + 1]: the rows' lanes and the lanes' first rows; ``positions`` INT64 [rows]; ``noise`` INT64 [2, lanes]: keyed
         seeds and inverse temperatures (FP64 bits; not above zero: no draw); ``status``: INT32 words, the Engram's first;
-        ``out`` FP32 [packet_words(lanes * block)]. A lane's output rows past its verify rows repeat its last one."""
+        ``out`` FP32 [packet_words(lanes * block)]. A lane's output rows past its verify rows repeat its last one.
+        ``masks`` INT32: [lanes * block] which mask a lane's row has (-1: none), then the masks, [width / 32] words each: a
+        row's tokens without their bit become -inf in ``logits`` first."""
         extension().finish(logits, token_req, first, positions, noise, list(status), self.found, self.arrived, out, block,
-                           first_id)
+                           first_id, masks)
         return out

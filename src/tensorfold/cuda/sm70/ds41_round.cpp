@@ -28,7 +28,8 @@ T* quads(const Tensor& t, const torch::Device& device, at::ScalarType type, at::
 cudaStream_t stream_of(const torch::Device& device) { return c10::cuda::getCurrentCUDAStream(device.index()).stream(); }
 
 void run_finish(const Tensor& logits, const Tensor& token_req, const Tensor& first, const Tensor& positions, const Tensor& noise,
-                const std::vector<Tensor>& status, Tensor found, Tensor arrived, Tensor out, int64_t block, int64_t first_id) {
+                const std::vector<Tensor>& status, Tensor found, Tensor arrived, Tensor out, int64_t block, int64_t first_id,
+                const std::optional<Tensor>& masks) {
   TORCH_CHECK(logits.is_cuda() && logits.dim() == 2 && first.dim() == 1, "DSpark round: CUDA logits [rows, width]");
   const auto device = logits.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -38,12 +39,17 @@ void run_finish(const Tensor& logits, const Tensor& token_req, const Tensor& fir
   TORCH_CHECK(width >= 1 && first_id >= 0 && first_id + width <= 1 << 24, "DSpark round: vocabulary ids are exact in FP32");
   TORCH_CHECK(!status.empty() && status.size() <= 1 + kMaxStates, "DSpark round: one Engram and up to ", kMaxStates, " C2 words");
   Finish a{};
-  a.logits = data<const float>(logits, device, at::kFloat, {rows, width}, "logits");
+  a.logits = data<float>(logits, device, at::kFloat, {rows, width}, "logits");
   a.token_req = data<const int>(token_req, device, at::kInt, {rows}, "the rows' lanes");
   a.first = data<const int>(first, device, at::kInt, {lanes + 1}, "the lanes' first rows");
   a.positions = data<const int64_t>(positions, device, at::kLong, {rows}, "positions");
   a.noise = data<const int64_t>(noise, device, at::kLong, {2, lanes}, "the lanes' seeds and inverse temperatures");
   for (const Tensor& word : status) a.status[a.words++] = data<const int>(word, device, at::kInt, {1}, "a status word");
+  if (masks) {
+    TORCH_CHECK(masks->dim() == 1 && width % 32 == 0 && masks->size(0) >= lanes * block &&
+                    (masks->size(0) - lanes * block) % (width / 32) == 0, "DSpark round: the rows' masks, and whole masks");
+    a.masks = data<const int>(*masks, device, at::kInt, {masks->size(0)}, "the rows' masks");
+  }
   TORCH_CHECK(arrived.dim() == 1 && arrived.size(0) >= rows, "DSpark round: a counter a row");
   a.arrived = data<int>(arrived, device, at::kInt, {arrived.size(0)}, "the rows' counters");
   a.found = reinterpret_cast<Found*>(quads<uint8_t>(
@@ -59,11 +65,12 @@ void run_finish(const Tensor& logits, const Tensor& token_req, const Tensor& fir
 
 using Copies = std::tuple<Tensor, double>;                         // the slots' staged continuations, their tokens' logit
 using Rows = std::tuple<Tensor, Tensor, Tensor, Tensor, Tensor>;   // ids, positions, valid, lanes, slots
+using Post = std::tuple<Tensor, Tensor>;                           // pinned host words, the device's count of frames
 
 // drafts and confidence: [lanes, the head's depth], row major with any lane stride; kept: [lanes, the frame's depth].
 void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optional<Copies>& copies, const Tensor& staged,
                 int64_t scratch, const std::vector<int64_t>& sizes, double price, int64_t forced, const Rows& frame, Tensor qsl,
-                Tensor row_of, Tensor kept, Tensor flags) {
+                Tensor row_of, Tensor kept, Tensor flags, const std::optional<Post>& post) {
   TORCH_CHECK(drafts.is_cuda() && drafts.dim() == 2 && confidence.dim() == 2 && staged.dim() == 2 && kept.dim() == 2,
               "DSpark layout: CUDA operands");
   const auto device = drafts.device();
@@ -108,6 +115,13 @@ void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optio
   a.row_of = data<int64_t>(row_of, device, at::kLong, {lanes * (depth + 1)}, "the output rows");
   a.kept = data<int64_t>(kept, device, at::kLong, {lanes, depth}, "the kept drafts");
   a.flags = data<bool>(flags, device, at::kBool, {count}, "the row counts' flags");
+  if (post) {
+    const auto& [host, frames] = *post;
+    TORCH_CHECK(host.is_cpu() && host.is_pinned() && host.scalar_type() == at::kLong && host.is_contiguous() &&
+                    host.numel() == kPosted + 1, "DSpark layout: pinned host memory of ", kPosted + 1, " words");
+    a.post = static_cast<int64_t*>(host.data_ptr());
+    a.frames = data<int64_t>(frames, device, at::kLong, {1}, "the count of frames");
+  }
   a.price = static_cast<float>(price);
   a.sizes = static_cast<int>(count);
   a.forced = static_cast<int>(forced);
@@ -236,5 +250,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("accept", &run_accept);
   m.def("commit", &run_commit);
   m.attr("PARTS") = kParts;
+  m.attr("POSTED") = kPosted;
   m.attr("FOUND_BYTES") = static_cast<int64_t>(sizeof(Found));
 }

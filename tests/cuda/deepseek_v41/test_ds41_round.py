@@ -98,6 +98,41 @@ def test_packet_holds_each_rows_maximum_and_keyed_draw(lanes, block, rows):
     assert not call.arrived.any()
 
 
+@pytest.mark.parametrize("counts,block", [([6], 6), ([2, 6, 1], 6), ([16], 16), ([5] * 16, 5)])
+def test_a_masked_row_is_chosen_from_its_allowed_tokens(counts, block):
+    """The packet of a frame prepared for more rows, again under masks: the rows a mask names lose every other token, in the
+    logits as well, and the rest of the packet is that of the frame alone."""
+    rng = random.Random(len(counts) * block)
+    most = len(counts) * block
+    call = ds41_round.Finish(most, "cuda")
+    for seed in range(4):
+        f = frame(counts, block, seed, rank=seed * 2, temperatures=[1.0, 0.0, 0.7][:len(counts)] if len(counts) < 4 else None)
+        filler = frame([block] * len(counts), block, 99)            # the rows past the frame's: whatever ran before
+        logits = torch.cat((f.logits, filler.logits[f.rows:]))
+        token_req = torch.cat((f.token_req, filler.token_req[f.rows:]))
+        positions = torch.cat((f.positions, filler.positions[f.rows:]))
+        untouched = logits[f.rows:].clone()
+        which, masks, keep = [-1] * most, [], torch.ones(f.rows, WIDTH, dtype=torch.bool, device="cuda")
+        for lane, count in enumerate(counts):
+            for j in range(count):
+                if rng.random() < 0.7:
+                    allowed = torch.rand(WIDTH, device="cuda") < rng.choice((0.5, 0.001, 0.0))
+                    allowed[rng.randrange(WIDTH)] = True
+                    which[lane * block + j] = len(masks)
+                    masks.append(np.packbits(allowed.cpu().numpy(), bitorder="little").view(np.int32))
+                    keep[int(f.first[lane]) + j] = allowed
+        if seed == 3:           # a broken value under a mask is no error of the row's
+            row = next((r for r in range(f.rows) if not keep[r].all()), None)
+            if row is not None:
+                logits[row, (~keep[row]).nonzero()[0]] = float("nan")
+        words = torch.from_numpy(np.concatenate((np.array(which, dtype=np.int32), *masks))).cuda()
+        f.logits = f.logits.masked_fill(~keep, float("-inf"))
+        call(logits, token_req, f.first, positions, f.noise, f.status, f.out, block=block, first_id=f.first_id, masks=words)
+        assert torch.equal(logits[:f.rows], f.logits) and torch.equal(logits[f.rows:], untouched)
+        check(f, f.out)
+    assert not call.arrived.any()
+
+
 def test_packets_replay_in_a_graph():
     call, f = ds41_round.Finish(24, "cuda"), frame([6, 6, 6, 6], 6, 1)
     finish(call, f)
