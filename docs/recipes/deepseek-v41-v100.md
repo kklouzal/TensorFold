@@ -496,7 +496,8 @@ one V100 with real rank-0 banks (EP2 x ETP4), it took 1.0-2.0 ms for gate|up and
 row count: 42-57% of the routed experts' GPU time at 512 rows.
 
 Now the GEMMs' weight operands (`ds41_lattice/gguf_rows.cuh`) can read the GGUF bytes directly: whole rows for
-gate|up and the compact ETP4 fragments for down. They write exactly the shared-memory packet and stats tiles that
+gate|up and the compact ETP4 fragments for down (since 2026-12-23 the same fields in the
+[order the GPU reads them](#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23)). They write exactly the shared-memory packet and stats tiles that
 the canonical bank would have supplied, so outputs are bit-identical. The in-GEMM decode repeats for every 16/32-row
 M tile, so the per-tile transcode stays faster above about 2,048 rows. `DIRECT_ROUTES` uses the direct GEMM up to
 12,672 routes (2,112 rows) for each projection and type, and always for IQ1_M gate|up, which is faster at every
