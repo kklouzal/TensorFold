@@ -74,7 +74,7 @@ ROUTE_MIN = 3
 # (ds41_attend_rows) instead of three. One V100, 200 W, CUDA graphs behind other weight reads, 2026-12-23, us, separate /
 # one launch: M6 36.5 / 38.4, M17 65.0 / 78.8, M24 93.1 / 89.4, M32 130.1 / 108.2, M40 151.2 / 141.6, M48 177.4 / 154.4,
 # M64 241.3 / 217.6. A layer without compressed keys is slower in one launch at every M (M6 29.6 / 33.0, M32 56.0 / 67.2).
-ATTEND_ROWS_MIN = 24
+ATTEND_ROWS_MIN = 1
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
