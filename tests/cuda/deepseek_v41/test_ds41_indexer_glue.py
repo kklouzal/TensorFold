@@ -232,7 +232,7 @@ class Gather:
     def __init__(self, rank, stacks, written):
         self.rank, self.stacks, self.written = rank, list(stacks), list(written)
 
-    def all_gather(self, send, recv):
+    def all_gather(self, send, recv, used=None):
         stack, written = self.stacks.pop(0), self.written.pop(0)
         want = stack[self.rank]
         if written is not None:

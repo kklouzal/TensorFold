@@ -1,10 +1,11 @@
 """One rank of tests/cuda/test_sm70_small_gather.py:
-``python small_gather_worker.py RANK WORLD PORT SEED REPLAYS WIDE``.
+``python small_gather_worker.py RANK WORLD PORT SEED REPLAYS WIDE GATHER128``.
 
 Runs with one visible GPU and TF_SMALL_GATHER_BYTES set by the parent; prints one
 JSON report line. SEED < 0 keeps the fresh generation sequence; otherwise every
 rank seeds the same last generation (near wrap) before its first gather. WIDE=1
-opens the bulk mailbox for FP32 sums too (``fp32_rows``) and checks all_reduce_rows_f32.
+opens the bulk mailbox for FP32 sums too (``fp32_rows``) and checks all_reduce_rows_f32. GATHER128 > 0 opens the
+gather on 128-byte lines for that many bytes: the gathers of multiples of 8 bytes then run on it.
 """
 
 import json
@@ -29,11 +30,12 @@ def fill(out, rank, salt):
 
 
 def main():
-    rank, world, port, seed, replays, wide = (int(value) for value in sys.argv[1:7])
+    rank, world, port, seed, replays, wide, gather128 = (int(value) for value in sys.argv[1:8])
     torch.cuda.set_device(0)
     device = torch.device("cuda", 0)
     comm = NCCL()
-    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, fp32_rows=bool(wide), hier128=HIER128)
+    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, fp32_rows=bool(wide), hier128=HIER128,
+              gather128=gather128)
     small = comm.small_gather
     report = {"rank": rank, "enabled": small is not None, "capacity": comm.small_gather_bytes, "errors": []}
     if small is None:
@@ -56,7 +58,7 @@ def main():
         return torch.equal(a.reshape(-1).view(torch.uint8), b.reshape(-1).view(torch.uint8))
 
     # Eager: bitwise equal to NCCL and the oracle, including in place and offset storage.
-    sizes = (8, 12, 16, 100, 4096, 51200, capacity, capacity + 8)
+    sizes = (8, 12, 16, 100, 128, 4096, 51200, capacity, capacity + 8, *([gather128, gather128 + 8] if gather128 else []))
     cases = 0
     for name in DTYPES:
         dtype = getattr(torch, name)
@@ -125,6 +127,32 @@ def main():
         report["errors"].append(f"graph: {int(bad)} mismatching gathers over {replays} replays")
     report["graph_replays"] = replays
     del graph
+
+    # Rows of which only the first bytes count: those arrive, the others stay as they were; every row empty is a call too.
+    used_shapes = 0
+    for rows, width in ((1, 128), (6, 4096), (32, 8192), (64, 8192), (48, 1024)) if gather128 else ():
+        generator = torch.Generator().manual_seed(rows + width)
+        for some in (True, False):
+            used = torch.randint(0, width // 128 + 1, (rows,), generator=generator, dtype=torch.int32) * 128 * some
+            used = used.to(device)
+            count = width // 2
+            send = torch.empty(rows, count, dtype=torch.float16, device=device)
+            fill(send, rank, rows)
+            want = torch.full((world, rows, count), 7.0, dtype=torch.float16, device=device)
+            sent = torch.arange(count, device=device) * 2 < used[:, None]
+            for peer in range(world):
+                full = torch.empty_like(send)
+                fill(full, peer, rows)
+                want[peer][sent] = full[sent]
+            got = torch.full_like(want, 7.0)
+            if small.gather128_lines(rows, width):
+                used_shapes += 1
+                comm.all_gather(send, got, used)
+                if not same(got, want):
+                    report["errors"].append(f"gather of used bytes {rows}x{width} {some}")
+            else:
+                report["errors"].append(f"gather of used bytes {rows}x{width} refused")
+    report["used_shapes"] = used_shapes
 
     # Row all-reduce: bitwise the gathered partials summed in rank order (FP32), rounded once to FP16;
     # eager at every admitted row count, then captured between gathers and replayed.
@@ -301,20 +329,19 @@ def main():
                 report["errors"].append(f"hier128 weighted all-reduce {rows}x5120")
         elif small.hier128_units(rows, 5120):
             report["errors"].append(f"hier128 weighted {rows}x5120 refused")
-    # A line torn on its way (flag before payload) shows as a difference from the 16-byte lines' sums: new values in
-    # every call, 32 calls a replay, 400 replays per shape.
+    # A line torn on its way (flag before payload) shows as a difference from the reference's result: new values in every
+    # call, 400 replays per shape.
     torn = torch.zeros((), dtype=torch.int64, device=device)
-    for rows in (1, 6, 32) if report["hier"] else ():
-        part = torch.rand(rows, 5120, device=device)
-        a = torch.empty(rows, 5120, dtype=torch.float16, device=device)
-        b = torch.empty_like(a)
+
+    def count_torn(part, a, b, calls, reference, lines):
+        bits = torch.int16 if a.dtype == torch.float16 else torch.int32
 
         def chaotic():
-            for _ in range(32):
+            for _ in range(calls):
                 part.mul_(997.13).add_(0.1 * rank + 0.01).frac_()
-                comm.all_reduce_rows_hier(part, a)
-                comm.all_reduce_rows_hier128(part, b)
-                torn.add_((a.view(torch.int16) != b.view(torch.int16)).any())
+                reference(part, a)
+                lines(part, b)
+                torn.add_((a.view(bits) != b.view(bits)).any())
 
         with torch.cuda.stream(side):
             chaotic()
@@ -326,8 +353,20 @@ def main():
             graph.replay()
         torch.cuda.synchronize()
         del graph
+
+    for rows in (1, 6, 32) if report["hier"] else ():          # against the 16-byte lines' sums
+        a = torch.empty(rows, 5120, dtype=torch.float16, device=device)
+        count_torn(torch.rand(rows, 5120, device=device), a, torch.empty_like(a), 32, comm.all_reduce_rows_hier,
+                   comm.all_reduce_rows_hier128)
     if int(torn):
         report["errors"].append(f"hier128: {int(torn)} of 38400 graph calls differ from the 16-byte lines")
+    torn.zero_()
+    for count in (1032, 4096, 65536) if gather128 else ():      # against NCCL's gather
+        a = torch.empty(world, count, device=device)
+        count_torn(torch.rand(count, device=device), a, torch.empty_like(a), 16,
+                   lambda part, out: gather(part, out, False), lambda part, out: gather(part, out, True))
+    if int(torn):
+        report["errors"].append(f"gather128: {int(torn)} of 19200 graph calls differ from NCCL's")
     part = torch.randn(5, 2560, device=device)
     got = torch.empty(5, 2560, dtype=torch.float16, device=device)
     want, mixed = oracle(part), torch.empty(world * 1001, dtype=torch.float16, device=device)

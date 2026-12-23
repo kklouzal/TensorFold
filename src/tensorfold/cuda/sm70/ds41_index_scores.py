@@ -37,12 +37,13 @@ def prepare():
     return extension()
 
 
-def shard(q, w, cache, table, positions, valid, token_req, out, *, ratio, block_size, offset, rank):
+def shard(q, w, cache, table, positions, valid, token_req, out, *, ratio, block_size, offset, rank, used=None):
     """out[t, j * 64 + i] = the score of key (j * 8 + rank) * 64 + i for the keys before row t's length
     (positions[t] + 1) // ratio; -inf there for a valid row without a request; other slots stay unwritten.
-    ``q`` [T, G, per, 128], ``w`` [T, G, per]: ``mu_reindex.query_heads``."""
+    ``q`` [T, G, per, 128], ``w`` [T, G, per]: ``mu_reindex.query_heads``. ``used`` (INT32 [T]) gets the bytes at the start
+    of each row that any rank fills, the same on every rank."""
     extension().scores(q, w, cache, table, positions, valid, token_req, None, out, ratio, block_size, offset, rank, 0,
-                       WAVE)
+                       WAVE, used)
     return out
 
 
@@ -50,5 +51,5 @@ def candidates(q, w, cache, table, positions, valid, token_req, cand, out, *, ra
     """out[t, c * block + i] = the score of key cand[t, c] * block + i; -inf at every slot without a key (candidate
     -1, past the row's length, dead row). ``cand`` may be a column-strided view."""
     extension().scores(q, w, cache, table, positions, valid, token_req, cand, out, ratio, block_size, offset, 0, block,
-                       WAVE)
+                       WAVE, None)
     return out
