@@ -17,6 +17,8 @@
 // With a sum the launch starts one step earlier, at y's partials: the row all-reduce over NVLink (small_gather_lines128.cuh),
 // a unit a warp, one or two warps in most CTAs. Its three hops are waits, so the weights and the residual arrive and the
 // other warps solve the mixes in the meantime; the CTAs meet when y is there. The sums are hier128_kernel's bits.
+// An SM's loads come back in the order of their issue, and a CTA's weights are 48 KB: requested first, they hold the
+// partials up, and with them every rank. So up to kFirstUnits units a CTA asks for them when its units' first lines are sent.
 //
 // Every sum is a fixed tree over columns and CTAs, with fused multiply-adds inside a lane: a token's values do not
 // depend on the tokens beside it.
@@ -207,6 +209,7 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
   reinterpret_cast<float4*>(a.next)[t * 6 + group] = make_float4(n[0], n[1], n[2], n[3]);
 }
 
+constexpr long long kFirstUnits = 2 * kBlocks;    // of more units the last ones' lines would hold the weights up instead
 // Terms: kNoSum, or the all-reduce's (hier128_kernel).
 constexpr int kNoSum = -1;
 template <bool Mix, int Terms>
@@ -248,10 +251,14 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   uint32_t released = 0u;
   if constexpr (kSum) {
     const long long unit = static_cast<long long>(warp) * kBlocks + block;
-    if (unit < q.units)
-      aborted = !tensorfold::small_gather::sum_unit<false, Terms>(q, unit, generation, released, load_operands);
-    else
+    const auto load_after_lines = [&] {
+      if (q.units <= kFirstUnits) __syncthreads();
       load_operands();
+    };
+    if (unit < q.units)
+      aborted = !tensorfold::small_gather::sum_unit<false, Terms>(q, unit, generation, released, load_after_lines);
+    else
+      load_after_lines();
   } else {
     load_operands();
     load_y(a, kOwn * warp, col, own);
