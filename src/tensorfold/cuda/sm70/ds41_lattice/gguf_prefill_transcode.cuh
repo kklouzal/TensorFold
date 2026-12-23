@@ -23,7 +23,7 @@
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <type_traits>
-#include "../ds41_down_fragments.cuh"
+#include "../ds41_expert_planes.cuh"
 
 namespace vllm::sm70_gguf::transcode {
 
@@ -274,10 +274,11 @@ struct GroupExact<16> {
     return from_fields(b + 2 + ((k0 % 256) / 32) * 8, b, packets, error);
   }
 
-  __device__ static uint32_t decode_fragment(const uint8_t* row, int column, int left,
-                                             uint16_t (&packets)[4], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<16>::group(row, column / 32, left / 32);
-    return from_fields(source.codes, source.block_scale, packets, error);
+  // From a bank in the planes' order (../ds41_expert_planes.cuh): column k0 of its rows, column left + k0 of the source.
+  template <class Planes>
+  __device__ static uint32_t decode(const Planes& bank, int row, int k0, int left,
+                                    uint16_t (&packets)[4], int* error) {
+    return from_fields(bank.code(row, k0 / 32), bank.scale(row, (left + k0) / 256), packets, error);
   }
 };
 
@@ -306,22 +307,19 @@ struct GroupExact<17> {
     return from_fields(b + 2 + 4 * sub, b, s, packets, error);
   }
 
-  __device__ static uint32_t decode_fragment(const uint8_t* row, int column, int left,
-                                             uint16_t (&packets)[2], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<17>::group(row, column / 32, left / 32);
-    const int half = column / 16 % 2;
-    const int s = (*source.local_scale >> (4 * half)) & 15;
-    return from_fields(source.codes + 4 * half, source.block_scale, s, packets, error);
+  template <class Planes>
+  __device__ static uint32_t decode(const Planes& bank, int row, int k0, int left,
+                                    uint16_t (&packets)[2], int* error) {
+    const int group = k0 / 32, half = k0 / 16 % 2;
+    const int s = (*bank.fine(row, group) >> (4 * half)) & 15;
+    return from_fields(bank.code(row, group) + 4 * half, bank.scale(row, (left + k0) / 256), s, packets, error);
   }
 };
 
 template <>
 struct GroupExact<29> {
-  __device__ static uint16_t from_fields(const uint8_t* low_codes, int high_codes,
-                                        const uint8_t* scales, int sub, uint16_t (&packets)[2], int* error) {
-    const uint16_t bits = (u16(scales) >> 12) | ((u16(scales + 2) >> 8) & 0x00f0) |
-                          ((u16(scales + 4) >> 4) & 0x0f00) | (u16(scales + 6) & 0xf000);
-    const int local = (u16(scales + 2 * (sub / 4)) >> (3 * (sub % 4))) & 7;
+  __device__ static uint16_t from_fields(const uint8_t* low_codes, int high_codes, uint16_t bits, int local,
+                                        uint16_t (&packets)[2], int* error) {
 #pragma unroll
     for (int q = 0; q < 2; ++q) {
       const int high = (high_codes >> (4 * q)) & 15;
@@ -337,15 +335,21 @@ struct GroupExact<29> {
                                     uint16_t (&packets)[2], int* error) {
     const uint8_t* b = row + (k0 / 256) * 56;
     const int sub = (k0 % 256) / 16;
-    return from_fields(b + 2 * sub, b[32 + sub], b + 48, sub, packets, error);
+    const uint8_t* scales = b + 48;
+    const uint16_t bits = (u16(scales) >> 12) | ((u16(scales + 2) >> 8) & 0x00f0) |
+                          ((u16(scales + 4) >> 4) & 0x0f00) | (u16(scales + 6) & 0xf000);
+    const int local = (u16(scales + 2 * (sub / 4)) >> (3 * (sub % 4))) & 7;
+    return from_fields(b + 2 * sub, b[32 + sub], bits, local, packets, error);
   }
 
-  __device__ static uint16_t decode_fragment(const uint8_t* row, int column, int left,
-                                             uint16_t (&packets)[2], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<29>::group(row, column / 32, left / 32);
-    const int half = column / 16 % 2;
-    return from_fields(source.low_codes + 2 * half, source.high_codes[half], source.scale_block,
-                       2 * source.source_subgroup + half, packets, error);
+  template <class Planes>
+  __device__ static uint16_t decode(const Planes& bank, int row, int k0, int left,
+                                    uint16_t (&packets)[2], int* error) {
+    const int group = k0 / 32, half = k0 / 16 % 2;
+    const uint2 scales = *reinterpret_cast<const uint2*>(bank.scale(row, (left + k0) / 256));
+    const int locals = int(tensorfold::ds41_planes::iq1_fine(scales, (left + k0) / 32 % 8));
+    return from_fields(bank.code(row, group) + 2 * half, bank.fine(row, group)[half], uint16_t(scales.x),
+                       (locals >> (3 * half)) & 7, packets, error);
   }
 };
 
@@ -420,15 +424,23 @@ struct Group<42> {  // Q2_0: 64-value blocks, value = code * d - d
   }
 };
 
+// TensorFold: where a bank's weights are. rows: whole-block GGUF rows. gate_up, down: the planes' order
+// (../ds41_expert_planes.cuh), of gate and up or of an ETP4 rank's down fragments.
+enum class Source { rows, gate_up, down };
+
+template <int Type, Source From>
+using PlanesOf = std::conditional_t<From == Source::down, tensorfold::ds41_planes::DownPlanes<Type>,
+                                    tensorfold::ds41_planes::GateUpPlanes<Type>>;
+
 // Persistent: the CTAs walk (expert, pack) items for the first `*count`
 // entries of `experts`; the count stays on the device so a launch can cover
 // a residency-dependent subset (e.g. only cold experts, with few CTAs that
 // stream pinned host memory over PCIe without taking SMs from the GEMM).
 // src0/src1: contiguous expert banks with a shared `expert_stride` in
-// bytes. Rows have `src_stride` bytes. src1 selects gate/up interleaving.
+// bytes. Rows have `src_stride` bytes. gate_up interleaves src0 and src1.
 // Output columns cover source columns
 // [k_offset, k_offset + k). dst_w/dst_s: stacked canonical banks.
-template <int Type, bool Exact = false, bool Fragment = false>
+template <int Type, Source From>
 __global__ void __launch_bounds__(kThreads)
     transcode_kernel(uint8_t* __restrict__ dst_w, uint8_t* __restrict__ dst_s,
                      int64_t w_stride, int64_t s_stride,
@@ -439,13 +451,11 @@ __global__ void __launch_bounds__(kThreads)
                      const int32_t* __restrict__ count, int packs, int n_out,
                      int k, int k_offset, int src_stride, int* error) {
   using F = Format<Type>;
-  static_assert(!Fragment || Exact, "down fragments require exact lattice packets");
   using Packet = PacketOf<Type>;
   constexpr int octets = F::kGroup / 8;
   extern __shared__ __align__(16) uint8_t smem[];
-  const bool interleave = !Fragment && src1 != nullptr;
-  const int sources = interleave ? 2 : 1;
-  const int rows = kPack / sources;
+  constexpr int sources = From == Source::gate_up ? 2 : 1;
+  constexpr int rows = kPack / sources;
   const int groups = k / F::kGroup;
   const int active = __ldg(count);
   if (active < 0 || active > slots || active > experts_n) {
@@ -461,14 +471,26 @@ __global__ void __launch_bounds__(kThreads)
     }
     const int pack = work % packs;
     __syncthreads();  // the previous item is done with the staged rows
-    // Stage the pack's source rows (contiguous) with 8-byte loads.
+    // Stage the pack's source rows with 8-byte loads: contiguous rows, or their part of each plane (whole tiles, staged
+    // as a bank of just those).
     for (int s = 0; s < sources; ++s) {
-      const auto* base = reinterpret_cast<const uint64_t*>(
-          (s ? src1 : src0) + int64_t(expert) * expert_stride +
-          int64_t(pack) * rows * src_stride);
-      auto* stage = reinterpret_cast<uint64_t*>(smem + s * rows * src_stride);
-      const int words = rows * src_stride / 8;
-      for (int i = threadIdx.x; i < words; i += kThreads) stage[i] = base[i];
+      const uint8_t* bank = (s ? src1 : src0) + int64_t(expert) * expert_stride;
+      uint8_t* stage = smem + s * rows * src_stride;
+      const auto copy = [](uint8_t* to, const uint8_t* from, int bytes) {
+        for (int i = threadIdx.x; i < bytes / 8; i += kThreads)
+          reinterpret_cast<uint64_t*>(to)[i] = reinterpret_cast<const uint64_t*>(from)[i];
+      };
+      if constexpr (From == Source::rows) {
+        copy(stage, bank + int64_t(pack) * rows * src_stride, rows * src_stride);
+      } else {
+        using Planes = PlanesOf<Type, From>;
+        constexpr int tiles = rows / Planes::kTileRows;
+        static_assert(rows % Planes::kTileRows == 0);
+#pragma unroll
+        for (int p = 0; p < Planes::kPlanes; ++p)
+          copy(stage + Planes::at(p, tiles), bank + Planes::at(p, packs * tiles) + int64_t(pack) * tiles * Planes::tile_bytes(p),
+               tiles * Planes::tile_bytes(p));
+      }
     }
     __syncthreads();
     auto* weight = reinterpret_cast<Packet*>(dst_w + expert * w_stride);
@@ -476,17 +498,15 @@ __global__ void __launch_bounds__(kThreads)
         reinterpret_cast<typename F::Stat*>(dst_s + expert * s_stride);
     for (int item = threadIdx.x; item < groups * kPack; item += kThreads) {
       const int lane = item % kPack, g = item / kPack;
-      const int source = interleave ? lane % 2 : 0;
-      const int r = interleave ? lane / 2 : lane;
-      const uint8_t* row = smem + (source * rows + r) * src_stride;
+      const uint8_t* stage = smem + lane % sources * rows * src_stride;
+      const int r = lane / sources;
       Packet packets[octets];
       typename F::Stat stat;
-      if constexpr (Fragment)
-        stat = GroupExact<Type>::decode_fragment(row, g * F::kGroup, k_offset, packets, error);
-      else if constexpr (Exact)
-        stat = GroupExact<Type>::decode(row, k_offset + g * F::kGroup, packets, error);
+      if constexpr (From == Source::rows)
+        stat = GroupExact<Type>::decode(stage + r * src_stride, k_offset + g * F::kGroup, packets, error);
       else
-        stat = Group<Type>::decode(row, k_offset + g * F::kGroup, packets, error);
+        stat = GroupExact<Type>::decode(PlanesOf<Type, From>(stage, rows / PlanesOf<Type, From>::kTileRows), r,
+                                        g * F::kGroup, k_offset, packets, error);
 #pragma unroll
       for (int q = 0; q < octets; ++q)
         weight[(int64_t(pack) * (k / 8) + g * octets + q) * kPack + lane] =

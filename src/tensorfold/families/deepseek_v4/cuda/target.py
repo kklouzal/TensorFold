@@ -774,7 +774,6 @@ class Target:
             shared_out = self._linear(hidden, ly.sh_down)
             send = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                            ly.gate_up_type, ly.down_type, ly.down_left,
-                                           fragment_down=self.w.compact_expert_down,
                                            shared=shared_out, round_routed=round_routed)
             return self.c.sum_half(send)
         padded_rows = None
@@ -783,9 +782,7 @@ class Target:
                     and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens):
                 padded_rows = shard.size * 8
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
-                                      fragment_down=self.w.compact_expert_down,
-                                      fp32_sp_rows=padded_rows)
+                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice, fp32_sp_rows=padded_rows)
         elif (shard is None and self.w.compact_expert_down and x.shape[0] <= 64 and self.c.sums_terms(*x.shape)):
             # The cross-rank sum adds up the routes' rows itself.
             terms = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
@@ -797,8 +794,7 @@ class Target:
             return self._branch_sum(terms, shared_out, weights)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                          ly.gate_up_type, ly.down_type, ly.down_left,
-                                          fragment_down=self.w.compact_expert_down)
+                                          ly.gate_up_type, ly.down_type, ly.down_left)
         if fork:
             main.wait_stream(side)
             return self.c.sum_half_pair(out, shared_out)

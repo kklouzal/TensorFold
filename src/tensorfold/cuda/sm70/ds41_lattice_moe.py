@@ -3,17 +3,17 @@
 Vendored from the friend's 1Cat-vLLM production path (base 4d57473d, overlay patches 140 ds41_pf_moe + 340
 ds41_kern340 with its measured rule; provenance and licenses in ds41_lattice/PROVENANCE and THIRD_PARTY_NOTICES):
 per call the routes are sorted on the device. Each projection then either runs ONE TurboMind sm70 HMMA grouped GEMM
-over every route of every local expert whose weight operand decodes the original IQ2_XXS / IQ2_XS / IQ1_M bytes in
+over every route of every local expert whose weight operand decodes the original IQ2_XXS / IQ2_XS / IQ1_M fields in
 its load stage (ds41_lattice/gguf_rows.cuh: the exact lattice packets and stats the transcode would have written;
-gate|up from the whole GGUF rows, down from the compact ETP4 fragments or, at ETP2/ETP1, the whole GGUF blocks
-covering the rank's K window [left, left + intermediate)), or, per tile of experts, transcodes the routed experts'
+gate|up and ETP4's down fragments in the planes' order of ds41_expert_planes, down at ETP2/ETP1 from the whole GGUF
+blocks covering the rank's K window [left, left + intermediate)), or, per tile of experts, transcodes the routed experts'
 rows into the canonical lattice bank (``gguf_prefill_transcode_sm70``) and runs one canonical grouped GEMM per tile.
 The direct GEMM has no per-call transcode (fixed) cost but repeats the decode for every 16/32-row M tile of an
 expert, so ``DIRECT_ROUTES`` (measured) picks it up to a route count per projection and type. Tile variant +
 swizzle per patch 340's rule; between the projections the clamped SwiGLU (FP16 hidden); the token output is the FP32
 sum of its routes in top-k order, rounded to FP16.
 
-Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP rank's original GGUF expert bytes, FP16 x [M, 5120], int32
+Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP rank's GGUF expert weights, FP16 x [M, 5120], int32
 local ids in [0, E) and FP32 probabilities [M, 6]; probability-0 routes (other EP half) contribute nothing); the
 output is the same FP16 [M, 5120] partial. Ids are the caller's invariant (Target.moe), not validated here.
 TensorFold uses EP2 x ETP4, EP4 x ETP2 or EP8 x ETP1. Probability-0 routes sort behind a sentinel expert and
@@ -45,11 +45,11 @@ LIMIT = 10.0
 # GGUF type -> (canonical group, stats bytes per group and column) (patch 140 LATTICE).
 LATTICE = {16: (32, 4), 17: (16, 4), 29: (16, 2)}
 BLOCK = {16: 66, 17: 74, 29: 56}           # GGUF block bytes (256 values)
-COMPACT = {16: 150, 17: 168, 29: 132}      # compact ETP4 down fragment row bytes (ds41_down_fragments.cuh)
+COMPACT = {16: 150, 17: 168, 29: 132}      # ETP4 down fragment row bytes (ds41_down_fragment_pack.h)
 FRAGMENT_VARIANT = {3: 0, 4: 1, 2: 2}      # canonical down variant -> fragment variant of the same CTA M / K
 DOWN_ROWS_VARIANT = 3                      # + FRAGMENT_VARIANT: the whole-block down row variant of that tiling
 # (projection, GGUF type) -> most routes per call (tokens x 6, both EP halves) for which a projection decodes the GGUF
-# bytes in its GEMM (None: always); above, it transcodes per tile. Projections: "gu" gate|up rows, "dn" compact ETP4
+# fields in its GEMM (None: always); above, it transcodes per tile. Projections: "gu" gate|up rows, "dn" ETP4
 # down fragments, "dr" whole-block down rows (ETP2/ETP1). One V100, 185 W, real rank banks of
 # layers 20/22/23/24/27, uniform routing: gate|up and fragments (expert-fixed call 2, ETP4, A B B A): the direct GEMM
 # wins at <= 2048 rows (12,288 routes) for every projection and type, and at 8192 rows only for IQ1_M gate|up (10.49
@@ -108,7 +108,7 @@ def extension():
                                        "gguf_prefill_transcode_sm70.cu")),
                _VENDOR / "turbomind" / "kernels" / "gemm" / "kernel.cu"]
     headers = sorted(p for p in _VENDOR.rglob("*") if p.suffix in (".h", ".cuh"))
-    headers += [_HERE / "ds41_down_fragments.cuh", _HERE / "ds41_lattice_moe_launch.h"]
+    headers += [_HERE / "ds41_expert_planes.cuh", _HERE / "ds41_lattice_moe_launch.h"]
     # The friend's kern340/src/build.sh flags (default FMA contraction, like his build); TurboMind uses the CUDA
     # half/bfloat16 operators that Torch's extension defaults disable.
     flags = ["-O3", "-std=c++20", "--expt-relaxed-constexpr", "--expt-extended-lambda", "-DENABLE_SM70_TURBOMIND=1",
@@ -213,41 +213,39 @@ class Workspace:
     # The direct GEMMs' tables are keyed by the banks' storage: the banks are the loader's immutable tensors
     # (expert movement rewrites their bytes in place, never their addresses); a table keeps its banks alive.
     def rows(self, gate, up, kind):
-        """Gate|up: (gate row pointer, row bytes) [E * 16] uint8 and int64 [E] up row bases."""
+        """Gate|up: (gate bank pointer, rows / 4) [E * 16] uint8 and int64 [E] up banks, each in the planes' order."""
         key = ("rows", gate.data_ptr(), up.data_ptr(), tuple(gate.shape), kind)
         found = self.direct.get(key)
         if found is None:
             experts_n, rows, row_bytes = gate.shape
             if (gate.dtype != torch.uint8 or up.dtype != torch.uint8 or up.shape != gate.shape
                     or not gate.is_contiguous() or not up.is_contiguous() or row_bytes != HIDDEN // 256 * BLOCK[kind]
-                    or gate.data_ptr() % 8 or up.data_ptr() % 8 or row_bytes % 8 or rows != self.intermediate):
-                raise ValueError("lattice GGUF-row gate|up requires contiguous 8-byte aligned uint8 "
+                    or gate.data_ptr() % 8 or up.data_ptr() % 8 or rows != self.intermediate):
+                raise ValueError("lattice gate|up requires contiguous 8-byte aligned uint8 "
                                  f"[E, {self.intermediate}, 5120 / 256 * block] banks")
             experts = torch.arange(experts_n, dtype=torch.int64, device=gate.device)
             table = torch.empty(experts_n, 2, dtype=torch.int64, device=gate.device)
             table[:, 0] = gate.data_ptr() + experts * gate.stride(0)
-            table[:, 1] = row_bytes
+            table[:, 1] = rows // 4
             second = up.data_ptr() + experts * up.stride(0)
             found = self.direct[key] = (table.view(torch.uint8).flatten(), second, gate, up)
         return found[:2]
 
     def fragments(self, down, kind, left):
-        """Down: (fragment row pointer, row bytes | left / 32 << 16) [E * 16] uint8 of compact ETP4 fragments."""
+        """Down: (bank pointer, left / 32) [E * 16] uint8 of ETP4 fragments in the planes' order."""
         key = ("fragments", down.data_ptr(), tuple(down.shape), kind, left)
         found = self.direct.get(key)
         if found is None:
             experts_n, rows, row_bytes = down.shape
-            # Aligned 8-byte loads stay inside an 8-byte aligned bank whose size is a multiple of 8.
             if (down.dtype != torch.uint8 or not down.is_contiguous() or rows != HIDDEN
-                    or row_bytes not in (COMPACT[kind], (COMPACT[kind] + 15) // 16 * 16) or down.data_ptr() % 8
-                    or down.numel() % 8 or type(left) is not int or left not in (0, 64, 128, 192)
+                    or row_bytes != COMPACT[kind] or down.data_ptr() % 8 or type(left) is not int or left not in (0, 64, 128, 192)
                     or self.intermediate != ROWS):
-                raise ValueError("lattice compact down requires contiguous 8-byte aligned uint8 [E, 5120, compact "
-                                 "row bytes] ETP4 fragments of a 0/64/128/192 input cut")
+                raise ValueError("lattice ETP4 down requires contiguous 8-byte aligned uint8 [E, 5120, packed row "
+                                 "bytes] fragments of a 0/64/128/192 input cut")
             experts = torch.arange(experts_n, dtype=torch.int64, device=down.device)
             table = torch.empty(experts_n, 2, dtype=torch.int64, device=down.device)
             table[:, 0] = down.data_ptr() + experts * down.stride(0)
-            table[:, 1] = row_bytes | (left // 32) << 16
+            table[:, 1] = left // 32
             found = self.direct[key] = (table.view(torch.uint8).flatten(), down)
         return found[0]
 
@@ -258,6 +256,7 @@ class Workspace:
         found = self.direct.get(key)
         if found is None:
             experts_n, rows, row_bytes = down.shape
+            # Aligned 8-byte loads stay inside an 8-byte aligned bank whose size is a multiple of 8.
             if (down.dtype != torch.uint8 or not down.is_contiguous() or rows != HIDDEN or row_bytes % BLOCK[kind]
                     or row_bytes >= 1 << 16 or down.data_ptr() % 8 or down.numel() % 8 or type(left) is not int
                     or left < 0 or left % 64 or left + self.intermediate > row_bytes // BLOCK[kind] * 256):
@@ -282,33 +281,30 @@ def check_banks(gate_up=(), fragments=(), down_rows=()):
     down_rows: (down, kind, left, intermediate), only the input cut's groups (the ones the transcode decodes)."""
     error = None
     ext = extension()
-    rows = [(b, kind, 0, HIDDEN) for gate, up, kind in gate_up for b in (gate, up)] + list(down_rows)
-    for bank, kind, left, columns in rows + [(down, kind, left, None) for down, kind, left in fragments]:
+    banks = [(b, "gate_up", kind, 0, HIDDEN) for gate, up, kind in gate_up for b in (gate, up)]
+    banks += [(down, "down", kind, left, ROWS) for down, kind, left in fragments]
+    for bank, source, kind, left, columns in banks + [(b, "rows", *rest) for b, *rest in down_rows]:
         if error is None:
             error = torch.zeros(1, dtype=torch.int32, device=bank.device)
-        if columns is None:
-            ext.check_fragments(bank, kind, left, error)
-        else:
-            ext.check_rows(bank, kind, left, columns, error)
+        ext.check(bank, source, kind, left, columns, error)
     if error is not None and int(error.item()):
         raise RuntimeError("DeepSeek-V4.1 lattice prefill experts: an FP16 block scale overflowed")
 
 
 def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None,
-            fragment_down=False, fp32_sp_rows=None, transcoded=False):
+            fp32_sp_rows=None, transcoded=False):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
-    module docstring). With fragment_down, the ETP4 down bank holds compact fragments of the original GGUF rows,
-    otherwise the whole GGUF blocks covering the input cut [left, left + intermediate). transcoded: both projections
+    module docstring). Gate, up and (ETP4) the down fragments are in the planes' order (``ds41_expert_planes``); at ETP2 and
+    ETP1 down holds the whole GGUF blocks covering the input cut [left, left + intermediate). transcoded: both projections
     per tile through the canonical bank (the test oracle)."""
     tokens = x.shape[0]
-    if fp32_sp_rows is not None and (out is not None or not fragment_down or not 1024 <= tokens <= 8192
+    if fp32_sp_rows is not None and (out is not None or gate.shape[1] != ROWS or not 1024 <= tokens <= 8192
                                      or type(fp32_sp_rows) is not int or fp32_sp_rows != (tokens + 7) // 8 * 8):
-        raise ValueError("a padded FP32 SP output requires the compact ETP4 grouped prefill path")
+        raise ValueError("a padded FP32 SP output requires the ETP4 grouped prefill path")
     if gate_type not in LATTICE or down_type not in LATTICE:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
     experts_n, inter = gate.shape[0], gate.shape[1]
-    if fragment_down and inter != ROWS:
-        raise ValueError("down fragments require ETP4")
+    fragments = inter == ROWS
     routes = tokens * TOP
     if (inter != workspace.intermediate or x.shape[1] != HIDDEN or ids.shape != (tokens, TOP)
             or down.shape[:2] != (experts_n, HIDDEN)):
@@ -326,7 +322,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     ext.rows(order, rows, inverse, TOP)
     weights = probabilities.reshape(-1).contiguous()
 
-    def tiles(key, kind, n, k, k_offset, src0, src1, source, indices, result, transcode):
+    def tiles(key, kind, n, k, k_offset, bank, src0, src1, source, indices, result):
         """Per tile of experts: transcode the routed experts' rows into the canonical bank, one grouped GEMM."""
         tile = workspace.tile
         plan = [(first, min(tile, experts_n - first)) for first in range(0, experts_n, tile)]
@@ -338,9 +334,9 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
         bank_w, bank_s, wbytes, sbytes, wt, st = workspace.table(key, kind, n, k)
         variant, swizzle = pick(kind, n, k, routes)
         for index, (first, count) in enumerate(plan):
-            transcode(bank_w, bank_s, wbytes, sbytes, src0[first:first + count],
-                      None if src1 is None else src1[first:first + count], lists[index],
-                      counts[index:index + 1], CTAS, kind, n, k, k_offset, workspace.error)
+            ext.transcode(bank_w, bank_s, wbytes, sbytes, bank, src0[first:first + count],
+                          None if src1 is None else src1[first:first + count], lists[index],
+                          counts[index:index + 1], CTAS, kind, n, k, k_offset, workspace.error)
             ext.lattice_gemm(result, source, offsets[first:first + count + 1], wt[:count * 16], st[:count * 16],
                              kind, n, count, group, indices, variant, swizzle)
 
@@ -350,7 +346,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
 
     proj = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
     if not direct("gu", gate_type):
-        tiles("gu", gate_type, 2 * inter, HIDDEN, 0, gate, up, x.contiguous(), rows, proj, ext.transcode)
+        tiles("gu", gate_type, 2 * inter, HIDDEN, 0, "gate_up", gate, up, x.contiguous(), rows, proj)
     else:
         table, second = workspace.rows(gate, up, gate_type)
         variant, swizzle = pick_direct("gu", gate_type, 2 * inter, HIDDEN, routes)
@@ -360,9 +356,10 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     ext.swiglu(proj, weights, order, valid, hidden, LIMIT)
     del proj
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
-    if direct("dn" if fragment_down else "dr", down_type):
-        variant, swizzle = pick_direct("dn" if fragment_down else "dr", down_type, HIDDEN, inter, routes)
-        if fragment_down:
+    projection = "dn" if fragments else "dr"
+    if direct(projection, down_type):
+        variant, swizzle = pick_direct(projection, down_type, HIDDEN, inter, routes)
+        if fragments:
             table, variant = workspace.fragments(down, down_type, int(left)), FRAGMENT_VARIANT[variant]
         else:
             table = workspace.down_rows(down, down_type, int(left))
@@ -370,8 +367,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
         ext.lattice_gemm_down(down_rows, hidden, offsets, table, down_type, experts_n, LATTICE[down_type][0], variant,
                               swizzle)
     else:
-        tiles("dn", down_type, HIDDEN, inter, int(left), down, None, hidden, None, down_rows,
-              ext.transcode_down_fragments if fragment_down else ext.transcode)
+        tiles("dn", down_type, HIDDEN, inter, int(left), "down" if fragments else "rows", down, None, hidden, None, down_rows)
     if fp32_sp_rows is not None:
         # Allocate the collective send at combine, after the larger gate/up operands retire.
         send = torch.empty((fp32_sp_rows, HIDDEN), dtype=torch.float32, device=device)

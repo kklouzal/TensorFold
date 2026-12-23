@@ -71,6 +71,7 @@ def iq2_xxs(shape, generator, device="cuda"):
 
 def routed_bank(generator, cpu_generator):
     from tensorfold.cuda.sm70 import ds41_decode_moe as em
+    from tensorfold.cuda.sm70.ds41_expert_planes import store
     ext = em.extension()
     gate = iq2_xxs((LOCAL, INTER, HIDDEN // 256), generator)
     up = iq2_xxs((LOCAL, INTER, HIDDEN // 256), generator)
@@ -79,7 +80,7 @@ def routed_bank(generator, cpu_generator):
     for e in range(0, LOCAL, 16):       # whole source rows (9 blocks of the 2304 inputs), ETP slice 0
         source = iq2_xxs((16, HIDDEN, 2304 // 256), cpu_generator, "cpu").contiguous()
         ext.pack_down_fragments(source.view(-1), down[e:e + 16].view(-1), 16, 0)
-    return gate, up, down.cuda()
+    return store(gate, 16), store(up, 16), store(down.cuda(), 16, down=True)
 
 
 def graph_us(graph, reps=7):
@@ -140,7 +141,7 @@ def main(planes_dir, out_path):
         return route_local(fp32_projection(x, gates[i % 6]), biases[i % 6], TOP, 1.5, 0, LOCAL)
 
     def routed(i, x, local, weights):
-        return ws.experts(x, local, weights, *banks[i % BANKS], 16, 16, 0, fragment_down=True)
+        return ws.experts(x, local, weights, *banks[i % BANKS], 16, 16, 0)
 
     def layer(i, x, side):
         if side is not None:

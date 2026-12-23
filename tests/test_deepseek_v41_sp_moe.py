@@ -74,8 +74,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         calls = []
         sends = []
 
-        def experts(values, local, weights, *_, fragment_down=False, fp32_sp_rows=None):
-            assert fragment_down is fp32_sp
+        def experts(values, local, weights, *_, fp32_sp_rows=None):
             assert fp32_sp_rows == (shard.size * 8 if retained else None)
             calls.append((local, weights))
             routed = weights.sum(-1, keepdim=True).expand_as(values)
@@ -154,8 +153,7 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
     monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda _, up: up)
     sends = []
 
-    def experts(x, *args, fragment_down, shared=None, round_routed=None):
-        assert fragment_down
+    def experts(x, *args, shared=None, round_routed=None):
         if fused:
             assert round_routed is tag and shared is row
             return x.float() + shared.float()

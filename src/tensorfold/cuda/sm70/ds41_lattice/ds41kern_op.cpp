@@ -125,9 +125,9 @@ void checked_gemm_down(torch::Tensor out, torch::Tensor input, torch::Tensor off
   const int64_t m = input.size(0), k = input.size(1);
   const bool fragments = variant < 3;
   TORCH_CHECK(num_experts > 0 && num_experts <= INT_MAX && m <= INT_MAX &&
-                  (k == 576 || (!fragments && (k == 1152 || k == 2304))) && out.size(0) == m && out.size(1) == 5120 &&
+                  (fragments ? k == 576 : k == 1152 || k == 2304) && out.size(0) == m && out.size(1) == 5120 &&
                   offsets.numel() == num_experts + 1 && table.numel() == num_experts * 16,
-              "ds41kern down: [m, 576] or (rows) [m, 1152 / 2304] -> [m, 5120] with per-expert tables");
+              "ds41kern down: (fragments) [m, 576] or (rows) [m, 1152 / 2304] -> [m, 5120] with per-expert tables");
   TORCH_CHECK(swizzle >= 0 && swizzle <= 7, "ds41kern down: swizzle");
   if (m == 0) return;
   const at::cuda::OptionalCUDAGuard device_guard(device_of(input));

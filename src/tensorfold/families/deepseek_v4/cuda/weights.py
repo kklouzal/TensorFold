@@ -502,8 +502,11 @@ class Loader:
 
     # --- routed experts
     def expert_bank(self, name, geometry: Geometry, *, down: bool, expert_ids=None):
-        """Original bytes of this rank's gate/up rows; of its down rows the compact fragments of its input columns at ETP4
-        (``ds41_down_fragments.cuh``), else the whole blocks that cover them."""
+        """This rank's gate/up rows, and of its down rows the packed fragments of its input columns at ETP4
+        (``ds41_down_fragment_pack.h``), both in the planes' order (``ds41_expert_planes``); else down's whole GGUF blocks
+        that cover its input columns."""
+        from tensorfold.cuda.sm70 import ds41_expert_planes
+
         torch = self.torch
         t = self.s.tensors[name]
         kind = t.ggml_type
@@ -548,6 +551,7 @@ class Loader:
                         self.staging.copy_packed_rows(t.path, t.offset + source * expert_bytes, row,
                                                       out[slot:slot + count], pack)
                         slot += count
+                ds41_expert_planes.store(out, kind, down=True)      # after the copies, on their stream
             else:
                 whole = torch.empty((local, out_rows, row), dtype=torch.uint8, device=self.device)
                 spans = [(t.offset + source * expert_bytes, count * expert_bytes) for source, count in runs]
@@ -563,6 +567,7 @@ class Loader:
                 experts = range(first, first + local) if expert_ids is None else expert_ids
                 spans = [(t.offset + (e * out_rows + self.e * share) * row, share * row) for e in experts]
             self.staging.copy(t.path, spans, out)
+            ds41_expert_planes.store(out, kind)
             left = 0
         return out, kind, left
 
@@ -637,7 +642,7 @@ class Weights:
 
     @property
     def compact_expert_down(self) -> bool:
-        """Whether the experts' down rows are compact fragments (``Loader.expert_bank``)."""
+        """Whether the experts' down rows are packed ETP4 fragments (``Loader.expert_bank``)."""
         return self.expert_tensor_parallel_size == ETP
 
     @property

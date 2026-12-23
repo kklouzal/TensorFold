@@ -17,6 +17,7 @@
 // Sums are FP32 along fixed trees over columns, so a row's result does not depend on the rows beside it. The gate / up
 // sums and the activation scales stay FP32 (the reference rounds them to FP16 in between).
 #include "ds41_experts_launch.h"
+#include "ds41_expert_planes.cuh"
 #include "ds41_meeting.cuh"
 
 #include <cuda_fp16.h>
@@ -33,33 +34,11 @@ constexpr float kMagicValue = 12582912.f;
 
 enum : int { kXXS = 16, kXS = 17, kM = 29 };
 
-// ---- the banks' order: an expert's rows as planes, so that a load takes 16 bytes a lane from whole lines (ds41_experts.py's
-// planes() makes it of the GGUF rows). i, j count rows, l lanes.
-// gate and up, a tile of 4 rows and a step of 4 blocks b of 8 groups, l = 8 b + group:
-//   codes [tile][step], IQ2: [i 2][l][j 2] of 8 bytes; IQ1_M: [l][i 4] of the 4 low ones
-//   second [tile][step], IQ2_XS: [l][i 4] of the group's scale byte; IQ1_M: [l][i 4] of the 2 high codes
-//   scales [tile][step][b][i 4] of 2 bytes (IQ1_M: 8, the FP16 scale and the 16 of 3 bits, which GGUF mixes)
-template <int T>
-struct RowPlanes {
-  static constexpr int codes = T == kM ? 512 : 1024, second = T == kM ? 256 : T == kXS ? 128 : 0, scales = T == kM ? 128 : 32;  // bytes a step
-  static constexpr int64_t second_at = int64_t(kTiles) * 5 * codes, scales_at = second_at + int64_t(kTiles) * 5 * second;
-  static constexpr int64_t bytes = scales_at + int64_t(kTiles) * 5 * scales;
-};
-// down, a tile of 16 rows 2 step + side (step 0 .. 7), l = 16 side + group of the first 16, or 16 side + 2 step + group - 16:
-//   codes [tile], IQ2: [i 4][l][j 2] of 8 bytes, step 2 i + j; IQ1_M: [i 2][l][j 4] of 4, step 4 i + j
-//   scales [tile][side][b 3][step] of 2 bytes (IQ1_M: 8)
-//   second [tile][l][step], IQ2_XS: a byte; IQ1_M: 2
-//   last [tile][l], last_second [tile][l]: codes and second of the last two groups
-template <int T>
-struct DownPlanes {
-  static constexpr int codes = T == kM ? 1024 : 2048, scales = T == kM ? 384 : 96, second = T == kM ? 512 : T == kXS ? 256 : 0;  // bytes a tile
-  static constexpr int last = codes / 8, last_second = second / 8, tiles = kHidden / kDownTile;
-  static constexpr int64_t scales_at = int64_t(tiles) * codes, second_at = scales_at + int64_t(tiles) * scales;
-  static constexpr int64_t last_at = second_at + int64_t(tiles) * second, last_second_at = last_at + int64_t(tiles) * last;
-  static constexpr int64_t bytes = last_second_at + int64_t(tiles) * last_second;
-};
-static_assert(RowPlanes<kXXS>::bytes == kRows * 1320 && RowPlanes<kXS>::bytes == kRows * 1480 && RowPlanes<kM>::bytes == kRows * 1120);
-static_assert(DownPlanes<kXXS>::bytes == kHidden * 150 && DownPlanes<kXS>::bytes == kHidden * 168 && DownPlanes<kM>::bytes == kHidden * 132);
+// The banks' order (ds41_expert_planes.cuh). Its loads here: 16 bytes a lane l of the step's (gate, up) or tile's (down) planes.
+using tensorfold::ds41_planes::DownPlanes;
+using tensorfold::ds41_planes::GateUpPlanes;
+using tensorfold::ds41_planes::kCodeStride;
+static_assert(GateUpPlanes<kM>::kTileRows == kTileRows && DownPlanes<kM>::kTileRows == kDownTile);
 
 __device__ __forceinline__ uint32_t word(const uint4& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
 __device__ __forceinline__ uint32_t word(const uint2& v, int i) { return i == 0 ? v.x : v.y; }
@@ -263,17 +242,17 @@ __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Acti
 template <int T, class S, int N>
 __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char* shared, int expert, int row,
                                              const int (&route)[kChunk], float (&out)[kChunk]) {
-  using P = RowPlanes<T>;
+  using P = GateUpPlanes<T>;
   constexpr int kValues = 2 * kTileRows, kLoads = T == kM ? 1 : 2;
   const int lane = threadIdx.x & 31, sub = lane & 7, block = lane >> 3, step0 = row / kTileRows * 5;
   const Lane own = lane_constants(a);
   const unsigned char *codes[2], *second[2], *scales[2];
 #pragma unroll
   for (int m = 0; m < 2; ++m) {
-    const unsigned char* const b = (m ? a.up : a.gate) + expert * P::bytes;
-    codes[m] = b + step0 * P::codes + lane * 16;
-    second[m] = b + P::second_at + step0 * P::second + lane * (P::second / 32);
-    scales[m] = b + P::scales_at + step0 * P::scales + block * (P::scales / 4);
+    const unsigned char* const b = (m ? a.up : a.gate) + expert * P::at(P::kPlanes, kTiles);
+    codes[m] = b + step0 * P::codes + lane * kCodeStride;
+    second[m] = b + P::at(P::kSecond, kTiles) + step0 * P::second + lane * (P::second / 32);
+    scales[m] = b + P::at(P::kScales, kTiles) + step0 * P::scales + block * (P::scales / 4);
   }
   const uint4* q[N];
   const float* d[N];
@@ -420,7 +399,7 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
   const Lane own = lane_constants(a);
   const int step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
   const int source = a.left_groups + group, source2 = a.left_groups + group2;
-  const unsigned char* const bank = a.down + expert * P::bytes;
+  const unsigned char* const bank = a.down + expert * P::at(P::kPlanes, P::kTiles);
   Active x[N];
 #pragma unroll
   for (int j = 0; j < N; ++j) x[j] = load_active(a, route[j], group);
@@ -430,11 +409,11 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
     float sums[N][kSteps];
     uint4 code[kLoads], wide[4], halves;
     uint2 bytes;
-    const unsigned char* const scales = bank + P::scales_at + at * P::scales + side * (P::scales / 2);
+    const unsigned char* const scales = bank + P::at(P::kScales, P::kTiles) + at * P::scales + side * (P::scales / 2);
 #pragma unroll
-    for (int i = 0; i < kLoads; ++i) code[i] = __ldcs(reinterpret_cast<const uint4*>(bank + at * P::codes + lane * 16) + 32 * i);
+    for (int i = 0; i < kLoads; ++i) code[i] = __ldcs(reinterpret_cast<const uint4*>(bank + at * P::codes + lane * kCodeStride) + 32 * i);
     const uint4* const own_scales = reinterpret_cast<const uint4*>(scales + (source >> 3) * 8 * kScaleBytes);
-    const unsigned char* const seconds = bank + P::second_at + at * P::second + lane * (P::second / 32);
+    const unsigned char* const seconds = bank + P::at(P::kSecond, P::kTiles) + at * P::second + lane * (P::second / 32);
     if constexpr (T == kM) {
       halves = __ldcs(reinterpret_cast<const uint4*>(seconds));
 #pragma unroll
@@ -445,8 +424,8 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
     }
     Raw last;  // of the last groups
     last.upper = false, last.at = 0;
-    const unsigned char* const last_codes = bank + P::last_at + at * P::last + lane * (P::last / 32);
-    const unsigned char* const last_second = bank + P::last_second_at + at * P::last_second + lane * (P::last_second / 32);
+    const unsigned char* const last_codes = bank + P::at(P::kLast, P::kTiles) + at * P::last + lane * (P::last / 32);
+    const unsigned char* const last_second = bank + P::at(P::kLastSecond, P::kTiles) + at * P::last_second + lane * (P::last_second / 32);
     const unsigned char* const last_scale = scales + ((source2 >> 3) * 8 + step2) * kScaleBytes;
     if constexpr (T == kM) {
       last.c0 = __ldcs(reinterpret_cast<const uint32_t*>(last_codes));

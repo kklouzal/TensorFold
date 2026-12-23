@@ -680,7 +680,7 @@ class DS41Engine:
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
                                                       intermediate=g.moe_inter // etp)
-            # The prefill GEMMs decode the loaded GGUF bytes directly; validate them once.
+            # The prefill GEMMs decode the loaded GGUF fields directly; validate them once.
             down = [(ly.exp_down, ly.down_type, ly.down_left) for ly in self.w.layers]
             ds41_lattice_moe.check_banks(
                 gate_up=[(ly.exp_gate, ly.exp_up, ly.gate_up_type) for ly in self.w.layers],

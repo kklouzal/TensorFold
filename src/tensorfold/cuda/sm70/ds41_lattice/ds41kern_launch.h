@@ -14,8 +14,8 @@ namespace ds41kern {
 
 constexpr int kMaxDevices = 16;
 constexpr int kVariants = 5;      // canonical-bank variants
-constexpr int kRowVariants = 2;   // GGUF-row gate|up variants
-constexpr int kDownVariants = 6;  // GGUF down variants (0-2 compact fragments, 3-5 whole-block rows)
+constexpr int kRowVariants = 2;   // gate|up variants that decode the GGUF fields
+constexpr int kDownVariants = 6;  // GGUF down variants (0-2 ETP4 fragments, 3-5 whole-block rows)
 
 enum class Status : int { kOk = 0, kNotBuilt, kLaunchFailed };
 
@@ -25,13 +25,13 @@ Status lattice_gemm(int device, int64_t decoder, int64_t variant, int64_t swizzl
                     const int* a_indices, const int* offsets, const void* weight_ptrs, const void* stats_ptrs,
                     void* out, int out_stride, cudaStream_t stream);
 
-// The gate|up GEMM over the original GGUF expert rows: FP32 out[m, n]; second: int64 [E] up row bases.
+// The gate|up GEMM over the experts' GGUF fields: FP32 out[m, n]; second: int64 [E] up banks.
 Status lattice_gemm_rows(int device, int64_t decoder, int64_t variant, int64_t swizzle, int m, int n, int k,
                          int num_experts, int group_size, const void* input, int input_stride, const int* a_indices,
                          const int* offsets, const void* rows, const int64_t* second, void* out, int out_stride,
                          cudaStream_t stream);
 
-// The down GEMM straight from the GGUF bytes: FP16 out[m, 5120] of contiguous input [m, k].
+// The down GEMM straight from the GGUF fields: FP16 out[m, 5120] of contiguous input [m, k].
 Status lattice_gemm_down(int device, int64_t decoder, int64_t variant, int64_t swizzle, int m, int k,
                          int num_experts, int group_size, const void* input, const int* offsets, const void* table,
                          void* out, cudaStream_t stream);

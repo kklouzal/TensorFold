@@ -41,14 +41,14 @@ struct Padded<Sm70_s884<A, TA, U, B, TB, V, oc, Tc, ro, ga>> {
 template <int Type, int Group>
 Kernel* make_variant(int v);
 
-// TensorFold: gate|up straight from the original GGUF rows (gguf_rows.cuh), FP32 output, the tilings of the
+// TensorFold: gate|up straight from the experts' GGUF fields (gguf_rows.cuh), FP32 output, the tilings of the
 // canonical variants 0 (16x128x32) and 1 (32x128x64) at the same indices.
 
 template <int Type, int Group>
 Kernel* make_row_variant(int v);
 
-// TensorFold: down straight from the GGUF bytes, FP16 output, at the tilings 16x128x32 (canonical variant 3),
-// 32x128x64 (variant 4) and 32x128x32 (variant 2's M/K at N 128): 0-2 from the compact ETP4 fragments (gguf_rows.cuh
+// TensorFold: down straight from the GGUF fields, FP16 output, at the tilings 16x128x32 (canonical variant 3),
+// 32x128x64 (variant 4) and 32x128x32 (variant 2's M/K at N 128): 0-2 from the ETP4 fragments (gguf_rows.cuh
 // FragmentIterator), 3-5 from whole-block rows with an input offset (RowsIterator, ETP2/ETP1).
 
 template <int Type, int Group>

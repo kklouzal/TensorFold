@@ -13,7 +13,7 @@ import sys
 import pytest
 import torch
 
-from test_sm70_ds41_decode_moe import pack_down_fragments, routing
+from test_sm70_ds41_decode_moe import ordered, routing
 from test_sm70_onecat_ds41 import LOCAL, Carriers, bits_equal, pytestmark  # noqa: F401
 
 KINDS = (16, 17, 29)
@@ -42,7 +42,7 @@ def operands(lane, g, d, rank):
     _, _, carriers = lane
     (gate, up, _), (gate_ref, up_ref, _), left = carriers[g].rank(rank)
     (_, _, down), (_, _, down_ref), _ = carriers[d].rank(rank)
-    return (gate, up, pack_down_fragments(down, d, left, False), g, d, left), (gate_ref, up_ref, down_ref)
+    return (*ordered((gate, up, down), g, d, left), g, d, left), (gate_ref, up_ref, down_ref)
 
 
 def error(rows, reference):
@@ -62,7 +62,7 @@ def test_as_accurate_as_the_separate_launches(lane, g, d):
             ids[0, 0], p[0, 0] = LOCAL - 1, 0.25  # the banks' last rows
             live = p != 0
             reference = exact(x, ids, p, weights).sum(1)
-            old = separate.experts(x, ids, p, *banks, fragment_down=True)
+            old = separate.experts(x, ids, p, *banks)
             new = torch.where(live[..., None], one.partials(x, ids, p, *banks).view(m, 6, 5120).float(), 0.0).sum(1)
             was, now = error(old, reference), error(new, reference)
             print(f"types {g} {d} rank {rank} M{m}: relative error {was:.4g} -> {now:.4g}")
