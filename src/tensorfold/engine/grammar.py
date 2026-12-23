@@ -803,7 +803,7 @@ class Constraint(AnswerBoundary):
         if window.rows == list(range(rows.shape[0])):
             rows.masked_fill_(~allowed, float("-inf"))
         else:
-            index = torch.tensor(window.rows, device=dev)
+            index = torch.tensor(window.rows).to(dev, non_blocking=True)     # no wait for the forward it follows
             rows[index] = rows[index].masked_fill(~allowed, float("-inf"))
         return logits
 

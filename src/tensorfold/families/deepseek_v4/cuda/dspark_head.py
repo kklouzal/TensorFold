@@ -126,8 +126,8 @@ class DSparkHead:
     def restart_window(self, slots, starts):
         """Proposals for each slot read only ring rows at or after its start position (a resumed stream's anchor, or
         the first row a newly admitted prompt's window may read). Rows already written from ``start`` on stay covered."""
-        self.window_start[torch.tensor(slots, dtype=torch.int64, device=self.device)] = torch.tensor(
-            starts, dtype=torch.int64, device=self.device)
+        rows, first = torch.tensor([slots, starts], dtype=torch.int64).to(self.device, non_blocking=True)
+        self.window_start[rows] = first
         for slot, start in zip(slots, starts):
             old = self.coverage.get(slot)
             if old is not None and old[0] <= start <= old[1]:

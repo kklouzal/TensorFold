@@ -160,7 +160,7 @@ class Pool:
         width, dtype = (ROTOR_ROW, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
         self.rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device)
                       for _ in range(geometry.layers)]
-        self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
+        self.free = list(range(pages - 1, -1, -1))    # a stack: every rank frees and takes the same pages in turn
         self.owned: dict[int, list[int]] = {}
 
     def token_bytes(self) -> int:
@@ -171,14 +171,14 @@ class Pool:
         have = self.owned.setdefault(slot, [])
         if need > len(have) + len(self.free):
             raise MemoryError(f"KV pool exhausted: {need - len(have)} more pages needed, {len(self.free)} free")
-        while len(have) < need:
-            have.append(self.free.pop())
+        if need > len(have):
+            first = len(self.free) - (need - len(have))
+            have += reversed(self.free[first:])
+            del self.free[first:]
         return have
 
     def detach(self, slot: int) -> None:
-        for page in reversed(self.owned.pop(slot, [])):
-            self.free.append(page)
-        self.free.sort(reverse=True)
+        self.free += reversed(self.owned.pop(slot, []))
 
     def reset_ring(self, slot: int) -> None:
         for ring in self.rings:
