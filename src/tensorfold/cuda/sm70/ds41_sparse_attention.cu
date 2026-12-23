@@ -29,7 +29,7 @@
 #include <cstdint>
 
 #include "ds41_rotor_rope.cuh"
-#include "ds41_sparse_attention_launch.h"
+#include "ds41_sparse_attention.cuh"
 #include "rotorquant_q4.cuh"
 
 namespace ds41_sparse_attention {
@@ -47,37 +47,6 @@ struct Geo {
 static_assert(Geo<640>::kShared + kRotorTable * sizeof(float) <= 48 * 1024,
               "no dynamic shared-memory opt-in needed");
 static_assert(Geo<640>::kBuf % 16 == 0 && Geo<128>::kBuf % 16 == 0, "aligned reduction / descriptor areas");
-
-__device__ __forceinline__ void mma_rc(float (&d)[8], uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) {
-  asm volatile(
-      "mma.sync.aligned.m8n8k4.row.col.f32.f16.f16.f32 "
-      "{%0, %1, %2, %3, %4, %5, %6, %7}, {%8, %9}, {%10, %11}, "
-      "{%0, %1, %2, %3, %4, %5, %6, %7};"
-      : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7])
-      : "r"(a0), "r"(a1), "r"(b0), "r"(b1));
-}
-
-__device__ __forceinline__ void mma_rr(float (&d)[8], uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) {
-  asm volatile(
-      "mma.sync.aligned.m8n8k4.row.row.f32.f16.f16.f32 "
-      "{%0, %1, %2, %3, %4, %5, %6, %7}, {%8, %9}, {%10, %11}, "
-      "{%0, %1, %2, %3, %4, %5, %6, %7};"
-      : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7])
-      : "r"(a0), "r"(a1), "r"(b0), "r"(b1));
-}
-
-// tl.exp / '/' as Triton emits them for _sink_softmax (FP32).
-__device__ __forceinline__ float ex2_approx(float x) {
-  float y;
-  asm("ex2.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
-  return y;
-}
-
-__device__ __forceinline__ float div_full(float a, float b) {
-  float y;
-  asm("div.full.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b));
-  return y;
-}
 
 // E4M3 byte -> FP16 bits (exact: 4-bit exponent, 3-bit mantissa fit FP16).
 __device__ __forceinline__ uint32_t e4m3_half_bits(uint32_t b) {
@@ -109,20 +78,6 @@ __device__ __forceinline__ uint32_t splat_scale(uint32_t code) {
   return bits | (bits << 16);
 }
 
-// The binding and packed row stride guarantee alignment. These cache bytes
-// are read-only during attention. Load four bytes directly so the compiler
-// sees the indirect memory access without a C++ typed alias of byte storage.
-// Stream: the row's last read in a decode layer, evict-first (ds41_meeting.cuh).
-template <bool Stream = false>
-__device__ __forceinline__ uint32_t load_scale_word(const uint8_t* bytes) {
-  uint32_t result;
-  if constexpr (Stream)
-    asm volatile("ld.global.cs.b32 %0, [%1];" : "=r"(result) : "l"(__cvta_generic_to_global(bytes)) : "memory");
-  else
-    asm volatile("ld.global.nc.b32 %0, [%1];" : "=r"(result) : "l"(__cvta_generic_to_global(bytes)) : "memory");
-  return result;
-}
-
 // QK processes four coordinates at a time. PV uses four of the same groups
 // to form its contiguous 16-coordinate fragment.
 __device__ __forceinline__ uint32_t rotor_pair(uint32_t codes, float scale, const float* centroids) {
@@ -130,14 +85,6 @@ __device__ __forceinline__ uint32_t rotor_pair(uint32_t codes, float scale, cons
   const float hi = __fmul_rn(centroids[(codes >> 4) & 15u], scale);
   const half2 pair = __floats2half2_rn(lo, hi);
   return uint32_t(__half_as_ushort(__low2half(pair))) | (uint32_t(__half_as_ushort(__high2half(pair))) << 16);
-}
-
-// Each packed chunk covers 16 coordinates at an 8-byte-aligned byte address.
-__device__ __forceinline__ uint2 rotor_codes(const uint8_t* bytes) {
-  uint2 result;
-  asm volatile("ld.global.nc.v2.b32 {%0, %1}, [%2];"
-               : "=r"(result.x), "=r"(result.y) : "l"(__cvta_generic_to_global(bytes)) : "memory");
-  return result;
 }
 
 __device__ __forceinline__ float rotor_scale(const uint8_t* row, int dim) {
@@ -297,39 +244,6 @@ __device__ __forceinline__ void pv_steps(const uint64_t* desc, int key0, const h
   }
 }
 
-struct Token {
-  int64_t t, r, position, s0, start, slot;
-  bool live;
-};
-
-template <bool Rotor>
-__device__ __forceinline__ Token token_of(const Args& a, int64_t t) {
-  Token k;
-  k.t = t;
-  k.r = a.token_req[t];
-  k.position = a.positions[t];
-  k.live = a.valid[t] != 0 && k.r >= 0;
-  if constexpr (Rotor) {
-    if (!k.live || k.position < 0 || k.position == INT64_MAX || k.r >= a.requests)
-      return {k.t, k.r, k.position, 0, 0, a.slots, false};
-  }
-  const int64_t rr = k.r >= 0 ? k.r : 0;
-  k.s0 = a.qsl[rr];
-  if constexpr (Rotor) {
-    if (k.s0 < 0 || k.s0 > t)
-      return {k.t, k.r, k.position, 0, 0, a.slots, false};
-  }
-  k.start = a.positions[k.s0];
-  if constexpr (Rotor) {
-    // The current-row offset is nonnegative and no later than this token.
-    if (k.start < 0 || k.position < k.start || k.position - k.start > k.t - k.s0)
-      return {k.t, k.r, k.position, 0, 0, a.slots, false};
-  }
-  k.slot = k.live ? a.req_slot[rr] : a.slots;
-  if (k.slot < 0 || k.slot > a.slots) k.slot = a.slots;
-  return k;
-}
-
 __device__ __forceinline__ void load_query(const Args& a, int64_t t, half* qs) {
   for (int i = threadIdx.x; i < kHeads * kDim / 8; i += kThreads) {
     const int h = i / (kDim / 8), c = (i % (kDim / 8)) * 8;
@@ -340,7 +254,6 @@ __device__ __forceinline__ void load_query(const Args& a, int64_t t, half* qs) {
 
 // C element e (0..7) of a lane: head crow + ((e & 2) ? 2 : 0), key cbase + (e & 4) + (e & 1).
 __device__ __forceinline__ int slot_of(int e) { return (e >> 1) & 1; }
-constexpr float kLog2e = 1.44269502162933349609375f;  // 0x3FB8AA3B, Triton's tl.exp
 
 // C element (head, dim) of P.K accumulator o[j][e] for this lane.
 __device__ __forceinline__ int out_head(int lane, int e) { return (lane & 1) + ((lane >> 4) << 2) + (e & 2); }

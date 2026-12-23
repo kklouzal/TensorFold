@@ -80,8 +80,8 @@ constexpr int kSpread = kSpreadTiles, kSpreadChunks = kSpreadMaxChunks;
 
 
 // WEIGHTED: the activations are FP16(x * weight), weight FP32 [K]; GC * 128 must divide the CTA's 256 threads, so that a
-// thread stages one block of eight columns.
-template <int FMT, int MT, bool WEIGHTED = false>
+// thread stages one block of eight columns. WRITTEN: this launch wrote x before a meeting (ds41_meeting.cuh).
+template <int FMT, int MT, bool WEIGHTED = false, bool WRITTEN = false>
 __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g0, int groups, int GC, int S, int G,
                                             const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
                                             float (&acc)[MT][8], const float* __restrict__ weight = nullptr) {
@@ -104,8 +104,10 @@ __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g
       const int at = v + b * threads, g = at / 128 % GC, row = at / (GC * 128) * 8 + at % 8;
       const int col = (g0 + g) * 128 + at % 128 / 8 * 8;
       q[b] = make_uint4(0, 0, 0, 0);
-      if (at < vecs && row < M && col < K)
-        q[b] = __ldg(reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * ldx + col));
+      if (at < vecs && row < M && col < K) {
+        const uint4* from = reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * ldx + col);
+        q[b] = WRITTEN ? *from : __ldg(from);
+      }
     }
     if constexpr (WEIGHTED) {
       const auto scaled = [](uint32_t pair, float a, float b) {
@@ -142,6 +144,23 @@ __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g
       }
     }
     A = B;
+  }
+}
+
+// Elements v and v + 1 (v even) of a warp's 256 accumulators of row tile mt: two neighbouring outputs of one token.
+__device__ __forceinline__ void write_pair(const Seg& sg, int mt, int t, int v, float2 val, int M, bool fp32_out) {
+  const int lv = v >> 3, i = v & 7, token = 8 * mt + ((i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1));
+  const int row = t * 32 + ((lv >> 2) & 3) * 8 + ((((lv >> 1) & 1) << 1) | ((i >> 2) << 2));
+  if (token >= M || row >= sg.n) return;
+  const half2 h = __floats2half2_rn(val.x, val.y);
+  const long long at = token * sg.out_ld + row;
+  if (row + 1 < sg.n) {
+    if (fp32_out) *reinterpret_cast<float2*>(reinterpret_cast<float*>(sg.out) + at) = __half22float2(h);
+    else *reinterpret_cast<half2*>(sg.out + at) = h;
+  } else if (fp32_out) {
+    reinterpret_cast<float*>(sg.out)[at] = __low2float(h);
+  } else {
+    sg.out[at] = __low2half(h);
   }
 }
 

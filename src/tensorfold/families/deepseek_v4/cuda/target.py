@@ -209,10 +209,14 @@ class Target:
             for group, least in ((layer.qa_kv, SPREAD_QA_KV_MIN), (layer.wo_a, SPREAD_WO_A_MIN)):
                 if hasattr(group, "use_spread"):
                     group.use_spread(least)
-        self.query_rows = {}                  # layer index -> its one-launch query and window rows (decode rows)
+        # layer index -> its decode rows' attention in two launches: up to the scores' operands, and from them to the
+        # hidden rows' partial sums (an indexer layer selects its keys in between)
+        self.decode_attention = {}
         if layout.rotorquant:
+            from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
-            self.query_rows = {ly.index: QueryRows(ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps) for ly in w.layers}
+            self.decode_attention = {ly.index: (QueryRows(ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps),
+                                                AttendRows(ly.wo_a, ly.wo_b)) for ly in w.layers}
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -332,7 +336,7 @@ class Target:
         positions = step.positions
         # Decode rows of RotorQuant pages: the norms, wq_b, the query's RoPE + basis and the packed window row in one
         # launch.
-        fused = (self.query_rows.get(ly.index) if shard is None and x.shape[0] <= 64
+        fused = (self.decode_attention.get(ly.index) if shard is None and x.shape[0] <= 64
                  and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
             tokens = x.shape[0]
@@ -377,8 +381,8 @@ class Target:
             valid = shared["rotor_valid"]
             # An ordinary graph's frame reads the current value from ``window`` too, so its rings take it here.
             stored = ordinary_decode and step.pack_window_ring
-            query, window = fused(q_low, kv_low, positions, table, valid, status=rotor.status, layer=ly.index, window=kept,
-                                  ring=(ring, step.req_slot) if stored else None)
+            query, window = fused[0](q_low, kv_low, positions, table, valid, status=rotor.status, layer=ly.index,
+                                     window=kept, ring=(ring, step.req_slot) if stored else None)
         elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
@@ -394,8 +398,6 @@ class Target:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
             window = rope_qdq(normalized_window, positions, table,
                               group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring)
-        from tensorfold.cuda.sm70 import ds41_sparse_attention as sparse
-        turned = fused_rotor and tokens <= sparse.SPLIT_MAX    # the split kernels, output chain inside
         extra = {}
         if ly.ratio:
             if ly.owns_kv:
@@ -434,9 +436,9 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
-        if cold is None:
-            if turned:
-                extra["turn"] = table, rotor.status, ly.index
+        if fused is not None:
+            partial = fused[1](query, step, ring, window, ly.sink, (table, rotor.status, ly.index), **extra)
+        elif cold is None:
             output = self._attend(query, step, ring, window, ly.sink, **extra)
         else:
             # This cold path uses an FP8 window and E2M1 compact attention operands.
@@ -449,10 +451,10 @@ class Target:
                 kept.copy_(window)
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
+        if fused is not None:
+            return self.c.sum_half(partial)     # FP32 on the NCCL path: hc_transition rounds it as it loads
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        if turned:
-            pass
-        elif fused_rotor:
+        if fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
@@ -579,12 +581,11 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, turn=None):
+                topk=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
-        gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities.
-        ``turn``: the output rotated and quantized inside the fused kernel's split launch (its ``attend``)."""
-        if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
+        gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities."""
+        if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
@@ -595,7 +596,7 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window, split=turn is not None, turn=turn)
+                                decode_window=decode_window)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
