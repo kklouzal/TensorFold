@@ -200,6 +200,9 @@ def test_direct_tables_reject_unaligned_banks(lat):
     down = torch.empty(2 * 5120 * 150 + 2, dtype=torch.uint8, device="cuda")[2:].view(2, 5120, 150)
     with pytest.raises(ValueError, match="aligned"):
         workspace.fragments(down, 16, 0)
+    for banks in (dict(gate_up=[(shifted, shifted, 16)]), dict(fragments=[(down, 16, 0)])):
+        with pytest.raises(RuntimeError, match="aligned"):
+            lat.check_banks(**banks)
     with pytest.raises(ValueError, match="cut"):
         workspace.fragments(compact_down(16, 2, generator).cuda(), 16, 32)
     etp2 = lat.Workspace(torch.device("cuda"), tile=2, intermediate=1152)
