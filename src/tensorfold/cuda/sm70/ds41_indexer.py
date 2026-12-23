@@ -14,8 +14,13 @@ from pathlib import Path
 
 import torch
 
-# CTAs of a row at most, and groups (512 keys of a row) that one gets before a row takes another.
-PARTS, LEAST = 4, 2
+# CTAs of a row at most, and groups (512 keys of a row) that one gets before a row takes another. Eight V100s, 200 W, CUDA
+# graphs, 2026-12-23, us a call behind weight reads, four launches / one with 4, 2 / with 8, 2:
+#   8K keys whole     6 rows 32.6 / 19.3 / 19.2, 22 rows 35.8 / 22.1 / 22.6, 44 rows 46.3 / 29.6 / 29.5
+#   30K keys whole    6 rows 41.2 / 28.6 / 21.2, 22 rows 67.3 / 38.8 / 37.5, 44 rows 97.0 / 58.6 / 58.7
+#   pool of 8K keys   6 rows 38.4 / 22.1 / 20.0, 22 rows 56.9 / 28.9 / 28.1, 44 rows 76.7 / 41.8 / 41.8
+#   with pool, 30K    6 rows 44.5 / 53.4 / 37.8, 22 rows 110.1 / 78.9 / 68.8, 44 rows 173.2 / 108.5 / 108.6
+PARTS, LEAST = 8, 2
 CUDA_FLAGS = ("-O3", "--fmad=false", "--expt-relaxed-constexpr")
 
 
