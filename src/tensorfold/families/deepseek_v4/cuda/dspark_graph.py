@@ -39,9 +39,9 @@ class VerifyEntry:
 
 class VerifyOutput(NamedTuple):
     packets: torch.Tensor                    # FP32 [world, words]: every rank's packet (``ds41_round.packet_words``)
-    drafts: torch.Tensor                     # [lanes, depth]; -1: not verified (a shape that shares its rows)
+    drafts: torch.Tensor                     # [lanes, depth]; -1: not verified
     local_logits: torch.Tensor               # this rank's shard of the verified rows
-    row_of: torch.Tensor | None = None       # the verified row of each [lanes, depth + 1] output row; None: the same
+    row_of: torch.Tensor | None = None       # each [lanes, depth + 1] output row's verified row; None: no drafts
     full_logits: torch.Tensor | None = None
     sampled: torch.Tensor | None = None      # the tokens drawn after the frame (``note_draws``), in vector order
     # rank 0 after a run-ahead launch: the preceding vector's device-committed counts (pinned host) and the event
