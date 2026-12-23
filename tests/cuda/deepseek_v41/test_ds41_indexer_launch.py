@@ -18,7 +18,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[3]
 K = 1024
-ROWS = (1, 5, 6, 11, 16, 22, 33, 40, 44)
+ROWS = (1, 5, 6, 11, 16, 22, 33, 40, 44, 50, 51, 64)
 PARTS = ((1, 1), (2, 3), (4, 1), (4, 2), (8, 1))        # (most, least)
 
 
@@ -120,8 +120,11 @@ def check(comm, rank):
                     f.run(False)
                     f.kind = "pool"
                 name = f"{mode} {kind} {index_class // K}K/{ratio} {rows} rows {lengths[:3]}"
-                if not ds41_indexer.admitted(comm, rows, f.width if kind != "pool" else 2048 * 8):
-                    errors.append(f"{name}: not admitted")
+                # More than 50 whole rows of 32,768 keys do not fit in the gather's mailbox: the four launches serve them.
+                fits = rows <= 50 or kind == "pool" or ratio == 2
+                if ds41_indexer.admitted(comm, rows, f.width if kind != "pool" else 2048 * 8) != fits:
+                    errors.append(f"{name}: admission is not {fits}")
+                if not fits:
                     continue
                 pools = [torch.full_like(f.pool, -7) for _ in range(2)] if kind == "publish" else [None, None]
                 want = f.run(False, pools[0])
