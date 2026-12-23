@@ -212,7 +212,7 @@ struct Staged {
 // Output columns cover source columns
 // [k_offset, k_offset + k). dst_w/dst_s: stacked canonical banks.
 template <int Type, Source From>
-__global__ void __launch_bounds__(kThreads, From == Source::down ? 6 : 2)
+__global__ void __launch_bounds__(kThreads, From == Source::down ? 8 : 2)
     transcode_kernel(uint8_t* __restrict__ dst_w, uint8_t* __restrict__ dst_s,
                      int64_t w_stride, int64_t s_stride,
                      const uint8_t* __restrict__ src0,
@@ -250,21 +250,13 @@ __global__ void __launch_bounds__(kThreads, From == Source::down ? 6 : 2)
           *reinterpret_cast<uint64_t*>(smem + stage + i) = *reinterpret_cast<const uint64_t*>(from + i);
       } else {
         using Planes = PlanesOf<Type, From>;
-        constexpr int tiles = rows / Planes::kTileRows, round = kThreads * 8;
-        static_assert(rows % Planes::kTileRows == 0);
-        constexpr auto rounds = [](int plane) { return (tiles * Planes::tile_bytes(plane) + round - 1) / round; };
-        uint2 v[Planes::kPlanes][rounds(Planes::kCodes)];  // the codes are the largest plane
-        const auto each = [&](auto f) {
+        constexpr int tiles = rows / Planes::kTileRows;
 #pragma unroll
-          for (int p = 0; p < Planes::kPlanes; ++p)
-#pragma unroll
-            for (int q = 0; q < rounds(p); ++q)
-              if (const int i = threadIdx.x * 8 + q * round; i < tiles * Planes::tile_bytes(p)) f(p, i, v[p][q]);
-        };
-        each([&](int p, int i, uint2& w) {
-          w = *reinterpret_cast<const uint2*>(bank + Planes::at(p, packs * tiles) + int64_t(pack) * tiles * Planes::tile_bytes(p) + i);
-        });
-        each([&](int p, int i, uint2& w) { *reinterpret_cast<uint2*>(smem + staged(stage + int(Planes::at(p, tiles)) + i)) = w; });
+        for (int p = 0; p < Planes::kPlanes; ++p) {
+          const uint8_t* from = bank + Planes::at(p, packs * tiles) + int64_t(pack) * tiles * Planes::tile_bytes(p);
+          for (int i = threadIdx.x * 8; i < tiles * Planes::tile_bytes(p); i += kThreads * 8)
+            *reinterpret_cast<uint64_t*>(smem + staged(stage + int(Planes::at(p, tiles)) + i)) = *reinterpret_cast<const uint64_t*>(from + i);
+        }
       }
     }
     __syncthreads();
