@@ -139,8 +139,9 @@ class Forward:
         values = ds41_draft_attention.attend(queries, kv, s.kv_norm, s.sink, self.frequencies, self.ring[:, s.index],
                                              slots, anchors, self.window_start, eps=EPS)
         latent, = k.wo_a(values, max_rows=rows)
-        out, = k.wo_b(latent, max_rows=rows)
-        return self.comm.sum_half(out)
+        partial = torch.empty(rows, dw.HIDDEN, dtype=torch.float32, device=x.device)
+        k.wo_b(latent, [partial], max_rows=rows)
+        return self.comm.pending(partial) or self.comm.sum_half(partial)
 
     def _experts(self, k, x):
         from tensorfold.cuda.sm70 import ds41_route, onecat_ds41
@@ -150,7 +151,7 @@ class Forward:
                                           len(self.w.layout.experts), meeting=self.meeting)
         routed = k.experts(x, local, weights)
         shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
-        return self.comm.sum_half_pair(routed, shared)
+        return self.comm.pending(routed, shared) or self.comm.sum_half_pair(routed, shared)
 
     def stage(self, s, k, hidden, boundary, slots, anchors):
         """One stage over the residual ``hidden`` [B * 5, 4, 5120], updated in place. ``boundary``: (y, mix), the previous

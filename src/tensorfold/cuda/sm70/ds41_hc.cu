@@ -14,22 +14,28 @@
 // them for the next. It leaves its partial sums in `parts` and `squares` and meets the other CTAs (ds41_meeting.cuh):
 // every one needs the token's collapsed norm, and CTA t sums up token t's next.
 //
+// With a sum the launch starts one step earlier, at y's partials: the row all-reduce over NVLink (small_gather_lines128.cuh),
+// a unit a warp, one or two warps in most CTAs. Its three hops are waits, so the weights and the residual arrive and the
+// other warps solve the mixes in the meantime; the CTAs meet when y is there. The sums are hier128_kernel's bits.
+//
 // Every sum is a fixed tree over columns and CTAs, with fused multiply-adds inside a lane: a token's values do not
 // depend on the tokens beside it.
 //
 // Torch-free: tensor checks, device guard and stream are ds41_hc.cpp's.
+#include "../small_gather_lines128.cuh"
 #include "ds41_hc_launch.h"
 #include "ds41_meeting.cuh"
 
 namespace ds41_hc {
 namespace {
 
+using tensorfold::small_gather::Hier128Params;
+
 constexpr int kWarps = kThreads / 32;
 constexpr int kTile = 8, kOwn = kTile / kWarps;      // tokens per pass; tokens a warp expands
 constexpr int kRows = kFnRows / kWarps;              // fn rows of a warp
 constexpr int kPitch = 33;                           // [output][33]: lane stores and tree reads free of bank conflicts
 constexpr int kLeaves = kTile * kFnRows * kPitch, kStates = kTile * kStreams * kColumns;
-constexpr int kSolved = 8 * kWarps;                  // tokens whose mixes the CTA solves at once, four lanes each
 
 // Without .ftz the assembler guards each of these against subnormal numbers with six instructions, a third of solve's loop.
 // The reciprocals' operands are at least eps or 1, and an exponential that small vanishes in the sum it is added to.
@@ -71,7 +77,7 @@ struct Rows {
   float2 r[kOwn][kStreams], y[kOwn];
 };
 
-__device__ __forceinline__ void load_rows(const Args& a, int first, int col, Rows& v) {
+__device__ __forceinline__ void load_y(const Args& a, int first, int col, Rows& v) {
 #pragma unroll
   for (int i = 0; i < kOwn; ++i) {
     const int t = first + i;
@@ -87,6 +93,15 @@ __device__ __forceinline__ void load_rows(const Args& a, int first, int col, Row
       const __half2 h = *reinterpret_cast<const __half2*>(&word);
       v.y[i] = make_float2(__low2float(h), __high2float(h));
     }
+  }
+}
+
+__device__ __forceinline__ void load_residual(const Args& a, int first, int col, Rows& v) {
+#pragma unroll
+  for (int i = 0; i < kOwn; ++i) {
+    const int t = first + i;
+    if (t >= a.tokens) continue;
+    const int64_t at = int64_t(t) * kHidden + col;
 #pragma unroll
     for (int s = 0; s < kStreams; ++s)  // a new residual's stored values are not read
       v.r[i][s] = a.mix ? __ldcs(reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col))
@@ -192,8 +207,11 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
   reinterpret_cast<float4*>(a.next)[t * 6 + group] = make_float4(n[0], n[1], n[2], n[3]);
 }
 
-template <bool Mix>
-__global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
+// Terms: kNoSum, or the all-reduce's (hier128_kernel).
+constexpr int kNoSum = -1;
+template <bool Mix, int Terms>
+__global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q) {
+  constexpr bool kSum = Terms != kNoSum;
   extern __shared__ __align__(16) float smem[];
   float* states = smem;                                     // [8 tokens][4][64] this pass's new residual
   float* leaves = states + (Mix ? kStates : 0);             // [8 tokens][24][33] the lanes' dots
@@ -202,31 +220,60 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int col = block * kColumns + 2 * lane;
 
+  // Eights of tokens go to `solvers` warps in turn: to all, or to the last ones, which have no unit of the sum.
+  int solver = warp, solvers = kWarps;
+  uint64_t generation = 0;
+  if constexpr (kSum) {
+    generation = tensorfold::small_gather::call_generation(q.state);
+    solver = kWarps - 1 - warp;
+    solvers = kWarps - static_cast<int>((q.units + kBlocks - 1) / kBlocks);
+  }
+  const bool solves = a.mix && solver < solvers;
   // The logits first: loads come back in order, and behind the weights solving could only start when those are in.
   Logits logits;
-  if (a.mix && 8 * warp < a.tokens) logits = load_logits(a, 8 * warp);
-  float2 w[kRows][kStreams];
-  if constexpr (Mix)
-#pragma unroll
-    for (int r = 0; r < kRows; ++r)
-#pragma unroll
-      for (int s = 0; s < kStreams; ++s)
-        w[r][s] = __ldcs(reinterpret_cast<const float2*>(a.fn + (int64_t(warp * kRows + r) * kStreams + s) * kHidden + col));
-  const float2 norm = *reinterpret_cast<const float2*>(a.norm + col);
-
+  if (solves && 8 * solver < a.tokens) logits = load_logits(a, 8 * solver);
+  float2 w[kRows][kStreams], norm;
   Rows own;
-  load_rows(a, kOwn * warp, col, own);
-  if (a.mix)
+  const auto load_operands = [&] {
+    if constexpr (Mix)
+#pragma unroll
+      for (int r = 0; r < kRows; ++r)
+#pragma unroll
+        for (int s = 0; s < kStreams; ++s)
+          w[r][s] = __ldcs(reinterpret_cast<const float2*>(a.fn + (int64_t(warp * kRows + r) * kStreams + s) * kHidden + col));
+    norm = *reinterpret_cast<const float2*>(a.norm + col);
+    load_residual(a, kOwn * warp, col, own);
+  };
+  bool aborted = false;
+  uint32_t released = 0u;
+  if constexpr (kSum) {
+    const long long unit = static_cast<long long>(warp) * kBlocks + block;
+    if (unit < q.units)
+      aborted = !tensorfold::small_gather::sum_unit<false, Terms>(q, unit, generation, released, load_operands);
+    else
+      load_operands();
+  } else {
+    load_operands();
+    load_y(a, kOwn * warp, col, own);
+  }
+  if (solves)
 #pragma unroll 1
-    for (int first = 8 * warp; first < a.tokens; first += kSolved) {
-      if (first >= kSolved) logits = load_logits(a, first);
-      solve(a, first, logits, [&](int t, int r, float pre, float post, const float4& comb) {
+    for (int k = solver; 8 * k < a.tokens; k += solvers) {
+      if (k != solver) logits = load_logits(a, 8 * k);
+      solve(a, 8 * k, logits, [&](int t, int r, float pre, float post, const float4& comb) {
         reinterpret_cast<float*>(&mixes[t].pre)[r] = pre;
         reinterpret_cast<float*>(&mixes[t].post)[r] = post;
         mixes[t].comb[r] = comb;
       });
     }
-  __syncthreads();
+  if constexpr (kSum) {
+    ds41_meeting::meet(a.gate);
+    // Every CTA has read the call's generation. After an abort there are no more calls.
+    if (block == 0 && tid == 0 && !aborted) q.state[0] = generation;
+    load_y(a, kOwn * warp, col, own);
+  } else {
+    __syncthreads();
+  }
   for (int first = 0; first < a.tokens; first += kTile) {
     const int count = min(kTile, a.tokens - first);
 #pragma unroll
@@ -265,7 +312,10 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
         if (lane == 0) a.parts[(int64_t(t) * kBlocks + block) * kLine + kFnRows] = all;
       }
     }
-    if (first + kTile < a.tokens) load_rows(a, first + kTile + kOwn * warp, col, own);
+    if (first + kTile < a.tokens) {
+      load_y(a, first + kTile + kOwn * warp, col, own);
+      load_residual(a, first + kTile + kOwn * warp, col, own);
+    }
     if constexpr (Mix) {
       __syncthreads();
       float2 n[kTile][kStreams];
@@ -311,6 +361,8 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a) {
       *reinterpret_cast<__half2*>(a.out + int64_t(t) * kHidden + col) =
           __floats2half2_rn(__fmul_rn(__fmul_rn(c.x, inv), norm.x), __fmul_rn(__fmul_rn(c.y, inv), norm.y));
     }
+  if constexpr (kSum)  // never: it keeps the loads
+    if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;
 }
 
 // Into `next`, one after another: pre [M][4], post [M][4], comb [M][4][4].
@@ -335,17 +387,36 @@ cudaError_t launch_mixes(const Args& a, cudaStream_t stream) {
   return cudaGetLastError();
 }
 
-cudaError_t launch(const Args& a, cudaStream_t stream) {
+// f(kernel) of the instantiation for `fn` or none and the sum's terms.
+template <class F>
+cudaError_t with_kernel(bool mix, int terms, F f) {
+  using tensorfold::small_gather::kTerms;
+  switch (terms) {
+    case kNoSum: return mix ? f(transition<true, kNoSum>) : f(transition<false, kNoSum>);
+    case 0: return mix ? f(transition<true, 0>) : f(transition<false, 0>);
+    case kTerms: return mix ? f(transition<true, kTerms>) : f(transition<false, kTerms>);
+  }
+  return cudaErrorInvalidValue;
+}
+
+cudaError_t launch(const Args& a, const Hier128Params* sum, cudaStream_t stream) {
   static const cudaError_t attribute = [] {
-    const int most = static_cast<int>(shared_bytes(kMaxTokens));
-    const cudaError_t e = cudaFuncSetAttribute(transition<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, most);
-    return e != cudaSuccess ? e
-                            : cudaFuncSetAttribute(transition<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, most);
+    for (int terms : {kNoSum, 0, tensorfold::small_gather::kTerms})
+      for (bool mix : {false, true}) {
+        const cudaError_t e = with_kernel(mix, terms, [](auto kernel) {
+          return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                      static_cast<int>(shared_bytes(kMaxTokens)));
+        });
+        if (e != cudaSuccess) return e;
+      }
+    return cudaSuccess;
   }();
   if (attribute != cudaSuccess) return attribute;
-  if (a.fn) transition<true><<<kBlocks, kThreads, shared_of(true, a.tokens), stream>>>(a);
-  else transition<false><<<kBlocks, kThreads, shared_of(false, a.tokens), stream>>>(a);
-  return cudaGetLastError();
+  const int terms = !sum ? kNoSum : sum->weights ? tensorfold::small_gather::kTerms : 0;
+  return with_kernel(a.fn != nullptr, terms, [&](auto kernel) {
+    kernel<<<kBlocks, kThreads, shared_of(a.fn != nullptr, a.tokens), stream>>>(a, sum ? *sum : Hier128Params{});
+    return cudaGetLastError();
+  });
 }
 
 }  // namespace ds41_hc

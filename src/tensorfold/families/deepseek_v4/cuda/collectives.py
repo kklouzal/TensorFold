@@ -90,6 +90,26 @@ VERIFY_LL_MAX = 11 * 5120  # inside them
 ETP1_LL_MAX = 11 * 5120    # outside them at ETP1
 
 
+class PendingSum:
+    """A cross-rank FP16 sum of [rows, dims] over 128-byte lines that the next HC transition's launch makes
+    (``ds41_hc.transition``), or ``now`` does. It keeps the operands until then. Every rank does the same with it."""
+
+    def __init__(self, world, send, *more):
+        self.world, self.operands = world, (send, *more)
+        rows = more[0] if more else send
+        self.rows = torch.empty(rows.shape, dtype=torch.float16, device=rows.device)
+
+    def call(self):
+        send, *more = self.operands
+        return self.world.rows_hier128_call(send, self.rows, *more)
+
+    def now(self) -> torch.Tensor:
+        send, *more = self.operands
+        if not self.world.all_reduce_rows_hier128(send, self.rows, *more):
+            raise RuntimeError(f"the hier128 row all-reduce refused {list(self.rows.shape)} after admitting it")
+        return self.rows
+
+
 class Collectives:
     """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
 
@@ -208,6 +228,14 @@ class Collectives:
         nonzero ``weights`` [rows, 6]) and the shared expert's [rows, dims], in one launch. Each rank's partial is one
         FP32 sum: ``sum_half_pair``'s also rounds the routed rows' sum to FP16. Where ``sums_terms``."""
         return self._reduce("hier128", terms, torch.empty_like(shared), shared, weights)
+
+    def pending(self, partial: torch.Tensor, *more) -> PendingSum | None:
+        """The sum of FP32 ``partial`` [rows, dims], of ``sum_half_pair(partial, b)`` or of ``sum_terms_pair(partial, shared,
+        weights)`` as a ``PendingSum``; None where 128-byte lines do not take the shape."""
+        rows, dims = (more[0] if more else partial).shape
+        if not self.reduce or self.world.small_gather.hier128_units(rows, dims) == 0:
+            return None
+        return PendingSum(self.world, partial, *more)
 
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in

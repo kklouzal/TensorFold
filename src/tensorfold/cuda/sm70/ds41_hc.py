@@ -12,6 +12,7 @@ partials from the current stream's caching allocator and enqueues one kernel;
 graph-capturable once the extension is built (``prepare``). The caller retains operands until current-stream completion.
 """
 
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 
@@ -29,7 +30,9 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 HC transition requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_hc.cpp", here / "ds41_hc.cu"]
-    headers = [here / "ds41_hc_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
+    headers = [here / "ds41_hc_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h",
+               *(here.parent / name for name in ("small_gather_launch.h", "small_gather_lines.cuh",
+                                                 "small_gather_lines128.cuh"))]
     return load_extension("tf_ds41_hc_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
@@ -47,15 +50,18 @@ def transition(residual, y, mix, norm_weight, gate, fn=None, scale=None, base=No
     """In-place expand of ``y`` with the mixes of ``mix`` [M, 24], the previous transition's second result; returns
     (inputs_fp16, the next ``mix`` or None without ``fn``). ``mix`` None: a new residual, ``y`` in each of its four streams
     (its stored values are not read), collapsed with (1, 0, 0, 0). ``y`` None: the residual as it is, collapsed with
-    ``mix``'s pre-mix."""
+    ``mix``'s pre-mix. ``y`` a cross-rank sum not made yet (``Collectives.pending``): the launch makes it (the same bits)
+    while its weights arrive; it then holds the GPU until every peer has launched the same sum."""
     native, tokens = extension(), residual.shape[0]
     empty = lambda *shape, dtype=torch.float32: torch.empty(shape, dtype=dtype, device=residual.device)
     out = empty(tokens, HIDDEN, dtype=torch.float16)
     squares = empty(tokens, native.BLOCKS)
     parts = squares if fn is None else empty(tokens, native.BLOCKS, native.LINE)
     following = None if fn is None else empty(tokens, 24)
-    native.transition(residual, y, mix, norm_weight, fn, scale, base, out, following, parts, squares, gate, norm_eps,
-                      hc_eps, iters)
+    call = getattr(y, "call", None)
+    with nullcontext() if call is None else call() as parameters:
+        native.transition(residual, None if call else y, mix, norm_weight, fn, scale, base, out, following, parts, squares,
+                          gate, norm_eps, hc_eps, iters, parameters)
     return out, following
 
 

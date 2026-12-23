@@ -65,4 +65,16 @@ __device__ __forceinline__ bool wait_line(const uint4* address, uint32_t generat
   return true;
 }
 
+// Every block's view of the call's generation: state[0] + 1, skipping 0 and keeping parity alternating (small_gather.cu).
+template <class T>
+__device__ __forceinline__ T call_generation(const T* state) {
+  __shared__ T shared_generation;
+  if (threadIdx.x == 0) {
+    const T next = *reinterpret_cast<const volatile T*>(state) + 1u;
+    shared_generation = next == 0u ? 2u : next;
+  }
+  __syncthreads();
+  return shared_generation;
+}
+
 }  // namespace tensorfold::small_gather

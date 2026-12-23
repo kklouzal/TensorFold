@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from .collectives import Collectives
+from .collectives import Collectives, PendingSum
 from .weights import WORLD, ETP, Geometry, Weights
 
 if TYPE_CHECKING:
@@ -454,7 +454,7 @@ class Target:
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         if fused is not None:
-            return self.c.sum_half(partial)     # FP32 on the NCCL path: hc_transition rounds it as it loads
+            return self._branch_sum(partial)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
         if fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
@@ -603,6 +603,16 @@ class Target:
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
 
+    def _branch_sum(self, partial, *more):
+        """The cross-rank sum of a branch's decode rows (``Collectives.pending``'s operands): a ``PendingSum``, which the HC
+        transition that adds the branch makes in its own launch, where both can; else the summed rows."""
+        if self.native_hc and (later := self.c.pending(partial, *more)) is not None:
+            return later
+        if not more:
+            return self.c.sum_half(partial)     # FP32 on the NCCL path: hc_transition rounds it as it loads
+        shared, *weights = more
+        return self.c.sum_terms_pair(partial, *weights, shared) if weights else self.c.sum_half_pair(partial, shared)
+
     # ---- MoE
     def _route(self, ly, x, step):
         """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
@@ -727,7 +737,7 @@ class Target:
                 main.wait_stream(side)
             else:
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-            return self.c.sum_terms_pair(terms, weights, shared_out)
+            return self._branch_sum(terms, shared_out, weights)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left,
@@ -914,7 +924,7 @@ class Target:
                                        following.hc["attn_scale"], following.hc["attn_base"])
                 elif following is not None:
                     # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
-                    y = y if y.dtype == torch.float16 else y.half()
+                    y = y.now() if isinstance(y, PendingSum) else y if y.dtype == torch.float16 else y.half()
                     _, post, comb = ds41_hc.mixes(ffn_mix) if native_hc else ffn_mix
                     hidden = expand_hc(y, hidden, post, comb, inplace=True)
                     state = None

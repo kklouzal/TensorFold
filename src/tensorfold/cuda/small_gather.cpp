@@ -284,7 +284,7 @@ class SmallGather {
   int64_t abort_flag() const { return reinterpret_cast<int64_t>(abort_device_); }
 
   unsigned long long begin(int64_t stream) {
-    TORCH_CHECK(lines_connected_ && !released_, "the line mailbox is not connected");
+    TORCH_CHECK((lines_connected_ || h128_connected_) && !released_, "no mailbox of another module's kernels is connected");
     return join_stream(reinterpret_cast<cudaStream_t>(stream));
   }
 
@@ -300,17 +300,15 @@ class SmallGather {
     return units * (f32 ? 16 : 8) <= h128_slot_ ? units : 0;
   }
 
-  // allreduce_hier's sums over 128-byte lines; send 16-byte aligned (FP16 rows with an addend: 8), recv FP16 8-byte
-  // or, with f32, FP32 16-byte aligned. weights: 0, or FP32 [rows, kTerms] for a send of kTerms FP16 rows per row
-  // (Hier128Params; FP16 recv and an addend). Caller checked hier128_units.
-  void allreduce_hier128(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value, bool f32,
-                         int64_t addend, int64_t weights) {
+  // One call of the hierarchical all-reduce over 128-byte lines: allreduce_hier's sums; send 16-byte aligned (FP16 rows
+  // with an addend: 8), recv FP16 8-byte or, with f32, FP32 16-byte aligned. weights: 0, or FP32 [rows, kTerms] for a
+  // send of kTerms FP16 rows per row (Hier128Params; FP16 recv and an addend). Caller checked hier128_units.
+  Hier128Params hier128_params(int64_t send, int64_t recv, int64_t rows, int64_t dims, bool f32, int64_t addend,
+                               int64_t weights) const {
     const long long units = hier128_units(rows, dims, f32);
     TORCH_CHECK(connected_ && !released_ && units > 0 && send % (addend ? 8 : 16) == 0 && addend % 8 == 0
                     && recv % (f32 ? 16 : 8) == 0 && (weights == 0 || (weights % 4 == 0 && addend != 0 && !f32)),
                 "hierarchical 128-byte-line all-reduce shape or alignment is not admitted");
-    auto stream = reinterpret_cast<cudaStream_t>(stream_value);
-    const auto capture = join_stream(stream);
     Hier128Params q{};
     q.send = reinterpret_cast<const void*>(send);
     q.weights = reinterpret_cast<const float*>(weights);
@@ -327,8 +325,23 @@ class SmallGather {
     q.pairs = rows * q.row_pairs;
     q.rank = rank_;
     q.world = world_;
-    const long long blocks = std::min<long long>((units + 7) / 8, h128_blocks_[weights ? 2 : f32]);
+    return q;
+  }
+
+  void allreduce_hier128(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value, bool f32,
+                         int64_t addend, int64_t weights) {
+    const Hier128Params q = hier128_params(send, recv, rows, dims, f32, addend, weights);
+    auto stream = reinterpret_cast<cudaStream_t>(stream_value);
+    const auto capture = join_stream(stream);
+    const long long blocks = std::min<long long>((q.units + 7) / 8, h128_blocks_[weights ? 2 : f32]);
     record_launch_tail(launch_hier128(q, f32, unsigned(blocks), stream), stream, capture);
+  }
+
+  // The parameters of such a call, for a kernel of another module that makes it (sm70/ds41_hc.cu): its launch goes
+  // between begin(stream) and finish(stream, begin's result), in place of one allreduce_hier128.
+  py::bytes hier128_call(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t addend, int64_t weights) const {
+    const Hier128Params q = hier128_params(send, recv, rows, dims, false, addend, weights);
+    return py::bytes(reinterpret_cast<const char*>(&q), sizeof(q));
   }
 
   // Lines one slot needs for a [rows, dims] all-reduce with FP16 (or, f32, FP32) sums (0 when the shape is
@@ -650,6 +663,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("open_hier128", &SmallGather::open_hier128)
       .def("connect_hier128", &SmallGather::connect_hier128)
       .def("hier128_units", &SmallGather::hier128_units, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
+      .def("hier128_call", &SmallGather::hier128_call)
       .def("allreduce_hier128", &SmallGather::allreduce_hier128, py::arg("send"), py::arg("recv"), py::arg("rows"),
            py::arg("dims"), py::arg("stream"), py::arg("f32") = false, py::arg("addend") = 0, py::arg("weights") = 0)
       .def("open_lines", &SmallGather::open_lines)
