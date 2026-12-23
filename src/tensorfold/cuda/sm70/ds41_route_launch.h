@@ -5,6 +5,8 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 
+#include "ds41_dense_launch.h"
+
 namespace ds41_route {
 
 constexpr int kHidden = 5120, kExperts = 384;
@@ -34,6 +36,22 @@ struct Args {
   float lift, drop;            // 2^shift, with which every gate value is exactly FP16, and 2^-shift
 };
 
-cudaError_t launch(const Args& a, cudaStream_t stream);
+// This rank's eighth of the shared expert, in the same launch: hidden = swiglu(x gate^T, x up^T), out = hidden down^T.
+constexpr int kInner = 288, kSharedTokens = 64;            // its hidden values; the tokens the launch takes it for
+constexpr int kInnerBlocks = kBlocks / 2;                  // the CTAs from this one on make them, those before it the rows
+constexpr int kChunkColumns = 256, kChunks = kHidden / kChunkColumns;              // columns of a gate / up CTA
+constexpr int kGateTiles = kInner / 32, kUpTile0 = (kGateTiles + 1) / 2 * 2;       // tiles of gate and of up; up's first in products
+constexpr int kProductTiles = 2 * kUpTile0, kDownTiles = kHidden / 32;
+constexpr int64_t kProductFloats = int64_t(kChunks) * kProductTiles * (kSharedTokens / 8) * 256;
+constexpr int kSharedBytes = kSharedTokens * kInner * 2 + 3 * kExperts * 4;        // shared memory of a CTA
+struct SharedPart {
+  ds41_dense::Segment gate, up;  // Q5_K planes [kInner, kHidden]
+  ds41_dense::Segment down;      // Q5_K planes [kHidden, kInner]; its out [tokens][kHidden] (null: no shared expert)
+  float* products;               // [kChunks][kProductTiles][kSharedTokens / 8][256] scratch
+  __half* hidden;                // [tokens][kInner] scratch
+  uint64_t* meetings;            // [2]: two more meetings' counters, of this launch's kind only
+};
+
+cudaError_t launch(const Args& a, const SharedPart& shared, cudaStream_t stream);
 
 }  // namespace ds41_route

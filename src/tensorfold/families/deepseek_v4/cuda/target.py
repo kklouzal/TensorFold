@@ -70,6 +70,9 @@ SPREAD_QA_KV_MIN, SPREAD_WO_A_MIN = 17, 21
 # 200 W, CUDA graphs, 2026-12-22, us, separate / one launch: M1 12.0 / 14.2, M2 12.7 / 14.3, M4 16.4 / 14.7, M8 24.2 /
 # 15.6, M16 23.4 / 17.8, M32 34.9 / 23.7, M64 58.4 / 38.5.
 ROUTE_MIN = 3
+# The router's launch makes the shared expert's rows too (ds41_route.SharedExpert) up to this many decode rows: from 40 the
+# fork beside the router is 2-3 us a layer faster (test_ds41_shared_fork.py's timings).
+SHARED_ROUTE_MAX = 32
 # Fewest decode rows of a compressed layer whose attention, output basis, wo_a and wo_b run in one launch
 # (ds41_attend_rows) instead of three. One V100, 200 W, CUDA graphs behind other weight reads, 2026-12-23, us, separate /
 # one launch: M6 36.5 / 38.4, M17 65.0 / 78.8, M24 93.1 / 89.4, M32 130.1 / 108.2, M40 151.2 / 141.6, M48 177.4 / 154.4,
@@ -262,6 +265,11 @@ class Target:
             from tensorfold.cuda.sm70 import ds41_experts
 
             self.route_experts = ds41_experts.Workspace(self.decode_moe)
+        # layer index -> its shared expert as the router's launch makes it (``_route``), where its planes suit
+        from tensorfold.cuda.sm70.ds41_route import SharedExpert
+        meetings = torch.zeros(2, dtype=torch.int64, device=device)
+        self.shared_experts = {ly.index: SharedExpert(ly.sh_gu, ly.sh_down, meetings) for ly in w.layers
+                               if SharedExpert.admits(ly.sh_gu, ly.sh_down)}
         # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
@@ -671,8 +679,9 @@ class Target:
         return self.c.sum_terms_pair(partial, *weights, shared) if weights else self.c.sum_half_pair(partial, shared)
 
     # ---- MoE
-    def _route(self, ly, x, step):
-        """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
+    def _route(self, ly, x, step, shared=None):
+        """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route), and with ``shared`` the
+        shared expert's rows: (local, weights[, rows])."""
         from tensorfold.cuda.sm70 import ds41_route
 
         g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
@@ -683,7 +692,7 @@ class Target:
                         token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
         return ds41_route.route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale,
                                 self.local.start, len(self.local), meeting=self.meeting,
-                                expert_to_local=getattr(ly, "expert_to_local", None), **more)
+                                expert_to_local=getattr(ly, "expert_to_local", None), shared=shared, **more)
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
@@ -696,22 +705,27 @@ class Target:
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
-        # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
+        fused_route = image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64 and ly.gate_shift is not None
+        # Decode rows that route in one launch: it makes the shared expert's rows as well, where its planes suit.
+        beside = (self.shared_experts.get(ly.index) if fused_route and not fused_shared and x.shape[0] <= SHARED_ROUTE_MAX
+                  else None)
+        # Other decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
         # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
         # (one forward stream at a time, as the dense Scratch already requires): x was written on the current stream
         # before the fork and is released by the caller after the join; the branch's tensors are allocated on
         # shared_stream and, once freed, reused only by shared_stream work that a later fork orders after this
         # layer's cross-rank sum. Between fork and join the main stream launches no ds41_dense Group (router and
         # experts only), so the Groups' shared Scratch still has one user at a time.
-        fork = (shard is None and not fused_shared
+        fork = (shard is None and not fused_shared and beside is None
                 and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
         if fork:
             main, side = torch.cuda.current_stream(), self.shared_stream
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        routed = (self._route(ly, x, step) if image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64
-                  and ly.gate_shift is not None else None)
+        routed = self._route(ly, x, step, beside) if fused_route else None
+        if beside is not None:
+            *routed, shared_out = routed
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
@@ -792,7 +806,7 @@ class Target:
                                                 ly.gate_up_type, ly.down_type, ly.down_left)
             if fork:
                 main.wait_stream(side)
-            else:
+            elif beside is None:
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
             return self._branch_sum(terms, shared_out, weights)
         else:  # EM3 expert-major decode is graph-capturable.
@@ -801,6 +815,7 @@ class Target:
                                           fragment_down=self.w.compact_expert_down)
         if fork:
             main.wait_stream(side)
+        if fork or beside is not None:
             return self.c.sum_half_pair(out, shared_out)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:

@@ -5,6 +5,7 @@
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <optional>
+#include <tuple>
 #include "ds41_meeting.h"
 #include "ds41_route_launch.h"
 
@@ -19,11 +20,27 @@ void* storage(const at::Tensor& t, at::ScalarType type, at::IntArrayRef shape, c
   return t.data_ptr();
 }
 
+using Planes = std::tuple<at::Tensor, at::Tensor, at::Tensor>;  // Q5_K codes, high, scale (ds41_dense.Planes)
+// The shared expert's gate, up and down, its rows (an output), products and hidden values (scratch), two counters.
+using Shared = std::tuple<Planes, Planes, Planes, at::Tensor, at::Tensor, at::Tensor, at::Tensor>;
+
+ds41_dense::Segment segment(const Planes& planes, c10::Device device, int64_t n, int64_t k, const char* name) {
+  const auto& [codes, high, scale] = planes;
+  const int64_t vectors = n / 32 * ((k + 127) / 128) * 32;  // 16-byte ones of a plane that has one a lane and K-group
+  ds41_dense::Segment to{};
+  to.codes = storage(codes, at::kByte, {vectors * 4 * 16}, device, name);
+  to.high = storage(high, at::kByte, {vectors * 16}, device, name);
+  to.scale = storage(scale, at::kByte, {vectors * 16}, device, name);
+  to.n = static_cast<int>(n);
+  to.fmt = ds41_dense::kQ5K;
+  return to;
+}
+
 void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, at::Tensor parts, at::Tensor local,
            at::Tensor weights, at::Tensor meeting, double scale, int64_t first, int64_t count,
            const std::optional<at::Tensor>& expert_to_local, const std::optional<at::Tensor>& counts,
            const std::optional<at::Tensor>& sample, const std::optional<at::Tensor>& slots,
-           const std::optional<at::Tensor>& requests, int64_t scratch_slot, int64_t shift) {
+           const std::optional<at::Tensor>& requests, int64_t scratch_slot, int64_t shift, const std::optional<Shared>& shared) {
   TORCH_CHECK(x.is_cuda() && x.dim() == 2 && local.dim() == 2, "router: x must be CUDA FP16 [M, 5120]");
   const auto device = x.device();
   const int64_t m = x.size(0), picks = local.size(1);
@@ -74,9 +91,22 @@ void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, 
   TORCH_CHECK(shift >= -100 && shift <= 100, "router: shift outside [-100, 100]");
   a.lift = std::ldexp(1.f, static_cast<int>(shift));
   a.drop = std::ldexp(1.f, -static_cast<int>(shift));
-  ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, 0);
+  SharedPart part{};
+  if (shared) {
+    const auto& [shared_gate, shared_up, shared_down, rows, products, hidden, meetings] = *shared;
+    TORCH_CHECK(m <= kSharedTokens, "router: the shared expert of at most ", kSharedTokens, " tokens, not ", m);
+    part.gate = segment(shared_gate, device, kInner, kHidden, "the shared gate's planes");
+    part.up = segment(shared_up, device, kInner, kHidden, "the shared up's planes");
+    part.down = segment(shared_down, device, kHidden, kInner, "the shared down's planes");
+    part.down.out = storage(rows, at::kHalf, {m, kHidden}, device, "the shared rows");
+    part.down.out_ld = kHidden;
+    part.products = static_cast<float*>(storage(products, at::kFloat, {kProductFloats}, device, "the shared products"));
+    part.hidden = static_cast<__half*>(storage(hidden, at::kHalf, {m, kInner}, device, "the shared hidden values"));
+    part.meetings = static_cast<uint64_t*>(storage(meetings, at::kLong, {2}, device, "the shared part's counters"));
+  }
+  ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, kSharedBytes);
   const c10::cuda::CUDAGuard guard(device);
-  C10_CUDA_CHECK(launch(a, at::cuda::getCurrentCUDAStream()));
+  C10_CUDA_CHECK(launch(a, part, at::cuda::getCurrentCUDAStream()));
 }
 
 }  // namespace
@@ -84,4 +114,5 @@ void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("route", &route);
   m.attr("PARTS") = kParts;
+  m.attr("PRODUCTS") = kProductFloats;
 }
