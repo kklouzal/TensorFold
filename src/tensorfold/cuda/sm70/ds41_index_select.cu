@@ -16,106 +16,18 @@
 //
 // In a merge a taken candidate's place is what its own list takes before it, plus what the other seven take from earlier
 // key blocks. Its key block belongs to its list alone, so a table of those sums by key block answers the second.
+#include "ds41_index_select.cuh"
 #include "ds41_index_select_launch.h"
-#include "ds41_meeting.cuh"
 
 namespace ds41_index_select {
 namespace {
 
-constexpr int kWarps = kThreads / 32, kBins = 256;
-constexpr uint32_t kAll = 0xffffffffu;
-constexpr uint32_t kInfinity = 0xFC00u;  // ordered(+inf)
+constexpr int kWarps = kThreads / 32;
 
-struct Space {
-  int own[2][kBins], all[kBins];                 // a CTA's histograms and the row's
-  int warps[kWarps][2];
-  int digit, left, above, at;                    // pick()'s
-  int live, before[2];
-  int lists[kWarps];
-  __align__(16) uint32_t copies[kBins / 2][32];  // two bins a word, by lane; then the merge's sums
+struct Shares {
+  Space<kThreads> s;
+  Copies copies;                                 // then the merge's sums
 };
-
-__device__ __forceinline__ uint32_t ordered(uint32_t half) { return half >= 0x8000u ? 0xFFFFu - half : half | 0x8000u; }
-
-__device__ __forceinline__ int warp_sum(int x) {
-#pragma unroll
-  for (int k = 16; k; k >>= 1) x += __shfl_xor_sync(kAll, x, k);
-  return x;
-}
-
-// Exclusive sums of two counts in thread order.
-__device__ __forceinline__ void scan(Space& s, int& a, int& b) {
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  int x = a, y = b;
-#pragma unroll
-  for (int k = 1; k < 32; k <<= 1) {
-    const int u = __shfl_up_sync(kAll, x, k), v = __shfl_up_sync(kAll, y, k);
-    if (lane >= k) x += u, y += v;
-  }
-  if (lane == 31) s.warps[warp][0] = x, s.warps[warp][1] = y;
-  __syncthreads();
-  x -= a, y -= b;
-#pragma unroll
-  for (int w = 0; w < kWarps; ++w)
-    if (w < warp) x += s.warps[w][0], y += s.warps[w][1];
-  __syncthreads();
-  a = x, b = y;
-}
-
-__device__ __forceinline__ void clear(Space& s) {
-#pragma unroll
-  for (int i = 0; i < kBins / 2 * 32 / kThreads; ++i) s.copies[0][i * kThreads + threadIdx.x] = 0;
-  __syncthreads();
-}
-__device__ __forceinline__ void count(Space& s, uint32_t digit) {
-  atomicAdd(&s.copies[digit >> 1][threadIdx.x & 31], digit & 1 ? 1u << 16 : 1u);
-}
-__device__ __forceinline__ void reduce(Space& s, int* to) {
-  __syncthreads();
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  static_assert(kWarps * 16 == kBins, "16 bins a warp");
-  int v[16];
-#pragma unroll
-  for (int i = 0; i < 8; ++i) {
-    const uint32_t pair = s.copies[warp * 8 + i][lane];
-    v[2 * i] = pair & 0xFFFF, v[2 * i + 1] = pair >> 16;
-  }
-#pragma unroll
-  for (int n = 8, bit = 16; n; n >>= 1, bit >>= 1) {
-    const bool high = lane & bit;
-#pragma unroll
-    for (int i = 0; i < n; ++i) v[i] = (high ? v[i + n] : v[i]) + __shfl_xor_sync(kAll, high ? v[i] : v[i + n], bit);
-  }
-  const int total = v[0] + __shfl_xor_sync(kAll, v[0], 1);
-  if (!(lane & 1)) to[warp * 16 + (lane >> 1)] = total;
-  __syncthreads();
-}
-
-// digit: the bin with the want-th largest score of `all`; left: how many of that bin are wanted; above, at: how many of
-// `own` lie above it and in it.
-__device__ __forceinline__ void pick(Space& s, const int* all, const int* own, int want) {
-  const int bin = threadIdx.x, lane = bin & 31, warp = bin >> 5;
-  int a = 0, o = 0;
-  if (bin < kBins) {
-    a = all[bin], o = own[bin];
-    const int as = warp_sum(a), os = warp_sum(o);
-    if (lane == 0) s.warps[warp][0] = as, s.warps[warp][1] = os;
-  }
-  __syncthreads();
-  if (bin < kBins) {
-    int x = a, y = o;
-#pragma unroll
-    for (int k = 1; k < 32; k <<= 1) {
-      const int u = __shfl_down_sync(kAll, x, k), v = __shfl_down_sync(kAll, y, k);
-      if (lane + k < 32) x += u, y += v;
-    }
-#pragma unroll
-    for (int w = 1; w < kBins / 32; ++w)
-      if (w > warp) x += s.warps[w][0], y += s.warps[w][1];
-    if (x >= want && x - a < want) s.digit = bin, s.left = want - (x - a), s.above = y - o, s.at = o;
-  }
-  __syncthreads();
-}
 
 __device__ __forceinline__ int64_t positions(const Row& row, int r) {
   return row.valid[r] ? min(max((row.positions[r] + 1) / row.ratio, int64_t(0)), row.width) : 0;
@@ -163,7 +75,9 @@ __device__ __forceinline__ Scores<Blocks> load(const Rank& a, int r, int chunk, 
 }
 
 template <bool Blocks>
-__device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int least, Space& s) {
+__device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int least, Shares& shares) {
+  Space<kThreads>& s = shares.s;
+  Copies& copies = shares.copies;
   constexpr int kEach = Scores<Blocks>::kEach;
   const int t = threadIdx.x;
   const int64_t length = positions(a.row, r);
@@ -203,79 +117,14 @@ __device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int lea
   if (part >= parts) return;
   const int each = (chunks + parts * kThreads - 1) / (parts * kThreads);   // chunks of a thread
   const int first = (part * kThreads + t) * each, stop = min(first + each, chunks);
-  int* const histograms = a.histograms + r * 2 * kBins;
-  uint64_t* const word = a.words + r;
-
-  // The k-th largest score, 8 bits at a time.
-  uint32_t high = 0;
-  int want = a.k, above = 0;
-#pragma unroll
-  for (int pass = 0; pass < 2; ++pass) {
-    clear(s);
-#pragma unroll 1
-    for (int c = first; c < stop; ++c) {
-      const Scores<Blocks> v = load<Blocks>(a, r, c, newest);
-#pragma unroll
-      for (int i = 0; i < kEach; ++i)
-        if (c * kEach + i < n && (pass == 0 || v.of[i] >> 8 == high)) count(s, pass ? v.of[i] & 0xFF : v.of[i] >> 8);
-    }
-    reduce(s, s.own[pass]);
-    if (parts > 1) {
-      if (t < kBins && s.own[pass][t]) atomicAdd(histograms + pass * kBins + t, s.own[pass][t]);
-      ds41_meeting::meet(word, parts, part == 0);
-      if (t < kBins) {
-        s.all[t] = histograms[pass * kBins + t];
-        if (pass && part == 0) histograms[t] = 0;   // every part has read the first pass's
-      }
-      __syncthreads();
-    }
-    pick(s, parts > 1 ? s.all : s.own[pass], s.own[pass], want);
-    want = s.left, above += s.above;
-    if (pass == 0) high = s.digit;
-    __syncthreads();
-  }
-  const uint32_t least_taken = high << 8 | uint32_t(s.digit);
-  int greater = 0, equal = 0;                    // taken for sure, and tied, before this thread's
-#pragma unroll 1
-  for (int c = first; c < stop; ++c) {
-    const Scores<Blocks> v = load<Blocks>(a, r, c, newest);
-#pragma unroll
-    for (int i = 0; i < kEach; ++i)
-      if (c * kEach + i < n) greater += v.of[i] > least_taken, equal += v.of[i] == least_taken;
-  }
-  const bool some = greater | equal;
-  scan(s, greater, equal);
-  if (parts > 1) {
-    int* const counts = a.counts + int64_t(r) * kMaxParts * 2;
-    if (t == 0) counts[2 * part] = above, counts[2 * part + 1] = s.at;
-    ds41_meeting::meet(word, parts, part == 0);
-    if (part == 0 && t < kBins) histograms[kBins + t] = 0;
-    if (t < 32) {
-      int g = 0, e = 0;
-      if (t < part) g = counts[2 * t], e = counts[2 * t + 1];
-      g = warp_sum(g), e = warp_sum(e);
-      if (t == 0) s.before[0] = g, s.before[1] = e;
-    }
-    __syncthreads();
-    greater += s.before[0], equal += s.before[1];
-  }
-  if (!some) return;
-#pragma unroll 1
-  for (int c = first; c < stop; ++c) {
-    const Scores<Blocks> v = load<Blocks>(a, r, c, newest);
-#pragma unroll
-    for (int i = 0; i < kEach; ++i) {
-      const int at = c * kEach + i;
-      if (at >= n || v.of[i] < least_taken) continue;
-      const bool more = v.of[i] > least_taken;
-      if (more || equal < want) put(a, r, greater + min(equal, want), v.of[i], index(at));
-      greater += more, equal += !more;
-    }
-  }
+  const Shared shared{a.histograms + r * 2 * kBins, a.counts + int64_t(r) * kMaxParts * 2, a.words + r};
+  select<kThreads, kEach>(s, copies, shared, a.k, n, part, parts, first, stop,
+                          [&](int c) { return load<Blocks>(a, r, c, newest); },
+                          [&](int slot, int c, int i, uint32_t score) { put(a, r, slot, score, index(c * kEach + i)); });
 }
 
 __global__ __launch_bounds__(kThreads, 2) void rank(RankArgs a) {
-  __shared__ Space s;
+  __shared__ Shares s;
   int cta = blockIdx.x;
   const int first = a.rows * a.job[0].parts, j = cta >= first;
   if (j) cta -= first;
@@ -305,7 +154,9 @@ __device__ __forceinline__ Candidate candidate(const Merge& a, int r, int list, 
   return c;
 }
 
-__device__ __forceinline__ void merge_row(const Merge& a, int r, Space& s) {
+__device__ __forceinline__ void merge_row(const Merge& a, int r, Shares& shares) {
+  Space<kThreads>& s = shares.s;
+  Copies& copies = shares.copies;
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
   int n = int(positions(a.row, r));
   if (a.row.blocks) n = (n + kChunk - 1) / kChunk;
@@ -324,13 +175,13 @@ __device__ __forceinline__ void merge_row(const Merge& a, int r, Space& s) {
   int want = a.k;
 #pragma unroll
   for (int pass = 0; pass < 2; ++pass) {
-    clear(s);
+    clear<kThreads>(copies);
 #pragma unroll 1
     for (int i = first; i < stop; ++i) {
       const Candidate c = candidate(a, r, list, i, live);
-      if (pass == 0 || c.score >> 8 == high) count(s, pass ? c.score & 0xFF : c.score >> 8);
+      if (pass == 0 || c.score >> 8 == high) count(copies, pass ? c.score & 0xFF : c.score >> 8);
     }
-    reduce(s, s.own[pass]);
+    reduce<kThreads>(copies, s.own[pass]);
     pick(s, s.own[pass], s.own[pass], want);
     want = s.left;
     if (pass == 0) high = s.digit;
@@ -339,7 +190,7 @@ __device__ __forceinline__ void merge_row(const Merge& a, int r, Space& s) {
   const uint32_t least_taken = high << 8 | uint32_t(s.digit);
 
   // What each list takes from a run of kLists key blocks, two lists a word: greater << 8 | equal, at most a block's 64.
-  uint32_t* const table = s.copies[0];
+  uint32_t* const table = copies.of[0];
   for (int i = t; i < groups * 4; i += kThreads) table[i] = 0;
   __syncthreads();
   uint32_t mine = 0;                             // of this thread: greater << 16 | equal
@@ -430,15 +281,15 @@ __device__ __forceinline__ void merge_row(const Merge& a, int r, Space& s) {
 
 __global__ __launch_bounds__(kThreads, 1) void merge(MergeArgs a) {
   extern __shared__ __align__(16) unsigned char shared[];
-  merge_row(a.job[blockIdx.x / a.rows], blockIdx.x % a.rows, *reinterpret_cast<Space*>(shared));
+  merge_row(a.job[blockIdx.x / a.rows], blockIdx.x % a.rows, *reinterpret_cast<Shares*>(shared));
 }
 
-constexpr int64_t kHead = sizeof(Space) - sizeof(Space::copies);
+constexpr int64_t kHead = sizeof(Shares) - sizeof(Copies);
 }  // namespace
 
-int64_t rank_shared_bytes() { return sizeof(Space); }
+int64_t rank_shared_bytes() { return sizeof(Shares); }
 int64_t merge_shared_bytes(const MergeArgs& a) {
-  int64_t most = sizeof(Space::copies);
+  int64_t most = sizeof(Copies);
   for (int j = 0; j < a.jobs; ++j) {
     const Merge& m = a.job[j];
     const int64_t n = m.row.blocks ? m.row.width / kChunk : m.row.width, groups = n / (m.group * kLists);

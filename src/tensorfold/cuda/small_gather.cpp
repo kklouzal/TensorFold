@@ -260,26 +260,26 @@ class SmallGather {
                 "128-byte-line gather shape or alignment is not admitted");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
     const auto capture = join_stream(stream);
-    Gather128Params p{};
+    Gather128Params p = gather128_routes();
     p.send = reinterpret_cast<const unsigned char*>(send);
     p.recv = reinterpret_cast<unsigned char*>(recv);
     p.used = reinterpret_cast<const int*>(used);
-    p.state = g128_state_;
-    p.abort = abort_device_;
-    p.slot = g128_slot_;
     p.rows = int(rows);
     p.row_bytes = int(row_bytes);
-    p.rank = rank_;
-    p.world = world_;
-    p.direct = direct_;
-    for (int r = 0; r < kMaxWorld; ++r) {
-      p.box[r] = g128_box_[r];
-      p.order[r] = order_[r];
-      for (int k = 0; k < kSplit; ++k) p.forward[k][r] = forward_[k][r];
-    }
     const long long blocks = std::min<long long>((lines + kThreads / 8 - 1) / (kThreads / 8), g128_row_blocks_);
     record_launch_tail(launch_gather128(p, unsigned(blocks), stream), stream, capture);
   }
+
+  // The mailbox, its state and its routes for a kernel of another module that makes a gather's exchange itself
+  // (sm70/ds41_indexer.cu): one generation, at most gather128_slot() lines of 128 bytes in a slot, a line from every rank to
+  // every other, and the generation completed at its end. Its launch goes between begin(stream) and finish(stream, begin's
+  // result).
+  py::bytes gather128_call() const {
+    TORCH_CHECK(g128_connected_ && !released_, "the 128-byte-line gather is not connected");
+    const Gather128Params p = gather128_routes();
+    return py::bytes(reinterpret_cast<const char*>(&p), sizeof(p));
+  }
+  int64_t gather128_slot() const { return g128_connected_ ? g128_slot_ : 0; }
 
   // Mailbox of 128-byte lines (hier128_kernel) for FP32 partials [rows, dims], after connect_hier: per parity half
   // stage-1 slots, one stage-2 slot and half stage-3 slots of half the lines, then the 64-bit generation and the
@@ -352,7 +352,7 @@ class SmallGather {
   int64_t abort_flag() const { return reinterpret_cast<int64_t>(abort_device_); }
 
   unsigned long long begin(int64_t stream) {
-    TORCH_CHECK((lines_connected_ || h128_connected_) && !released_, "no mailbox of another module's kernels is connected");
+    TORCH_CHECK((lines_connected_ || h128_connected_ || g128_connected_) && !released_, "no mailbox of another module's kernels is connected");
     return join_stream(reinterpret_cast<cudaStream_t>(stream));
   }
 
@@ -656,6 +656,22 @@ class SmallGather {
     tail_capture_ = capture;
   }
 
+  Gather128Params gather128_routes() const {
+    Gather128Params p{};
+    p.state = g128_state_;
+    p.abort = abort_device_;
+    p.slot = g128_slot_;
+    p.rank = rank_;
+    p.world = world_;
+    p.direct = direct_;
+    for (int r = 0; r < kMaxWorld; ++r) {
+      p.box[r] = g128_box_[r];
+      p.order[r] = order_[r];
+      for (int k = 0; k < kSplit; ++k) p.forward[k][r] = forward_[k][r];
+    }
+    return p;
+  }
+
   void fill_base_params(Params& p) const {
     p.capacity = capacity_lines_;
     for (int r = 0; r < kMaxWorld; ++r) p.mailbox[r] = mailbox_[r];
@@ -741,6 +757,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("connect_gather128", &SmallGather::connect_gather128)
       .def("gather128_lines", &SmallGather::gather128_lines)
       .def("gather128", &SmallGather::gather128)
+      .def("gather128_call", &SmallGather::gather128_call)
+      .def("gather128_slot", &SmallGather::gather128_slot)
       .def("open_lines", &SmallGather::open_lines)
       .def("connect_lines", &SmallGather::connect_lines)
       .def("lines_boxes", &SmallGather::lines_boxes)

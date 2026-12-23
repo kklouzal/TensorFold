@@ -1,0 +1,250 @@
+"""The decode indexer in one launch (``ds41_indexer``) against the four launches of ``index_shard.select_decode``: the same
+positions and the same published pool on every rank, over key and query kinds, row counts, lengths and CTAs a row, eager and
+in graphs whose queries and lengths change every call. Needs the V100 cube mesh (8 GPUs).
+
+``python test_ds41_indexer_launch.py OUTPUT.json``: us per call in CUDA graphs, behind weight reads."""
+
+import itertools
+import json
+import os
+import socket
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parents[3]
+K = 1024
+ROWS = (1, 5, 6, 11, 16, 22, 33, 40, 44)
+PARTS = ((1, 1), (2, 3), (4, 1), (4, 2), (8, 1))        # (most, least)
+
+
+def run_ranks(*mode, world=8):
+    from tensorfold.cuda import small_gather
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    devices = visible.split(",") if visible else [str(i) for i in range(world)]
+    paths = [str(ROOT / "src"), str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]
+    environment = {**os.environ, small_gather.ENV: str(small_gather.MAX_CAPACITY), "PYTHONPATH": os.pathsep.join(paths)}
+    ranks = [subprocess.Popen([sys.executable, __file__, "rank", str(r), str(world), str(port), *mode],
+                              env={**environment, "CUDA_VISIBLE_DEVICES": devices[r]}, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) for r in range(world)]
+    reports = []
+    try:
+        for r, rank in enumerate(ranks):
+            out, err = rank.communicate(timeout=900)
+            assert rank.returncode == 0, f"rank {r}: {err[-4000:]}"
+            reports.append(json.loads(out.strip().splitlines()[-1]))
+    finally:
+        for rank in ranks:
+            rank.kill()
+    return reports
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 8 or torch.cuda.get_device_capability() != (7, 0), reason="8 SM70 GPUs")
+def test_one_launch_selects_what_four_do():
+    reports = run_ranks("check")
+    if not reports[0]["lines"]:
+        pytest.skip("the visible GPUs have no 128-byte-line gather")
+    assert [r["errors"] for r in reports] == [[]] * len(reports)
+    assert all(r["clean"] and r["cases"] == reports[0]["cases"] > 1000 and r["calls"] == 3 * 2 * 50 * 20 for r in reports)
+
+
+class Frame:
+    """A frame's operands for ``select_decode`` and its two forms. ``kind``: "rows"; "publish" (whole rows, and their pool);
+    "pool" (the slots of the pool that ``published`` made for these rows)."""
+
+    def __init__(self, comm, rank, selection, made, rows, index_class, ratio, kind, lengths, seed):
+        from test_ds41_index_scores_grid import operands, positions_of
+
+        from tensorfold.families.deepseek_v4.cuda.kernels import index_shard
+
+        self.shard, self.comm, self.rank, self.selection = index_shard, comm, rank, selection
+        self.layout, self.cache = made
+        self.kind, self.ratio, self.width = kind, ratio, index_class // ratio
+        q, w, self.table, self.valid, self.req = operands(rows, index_class, seed)     # the same on every rank
+        self.packed = torch.cat([q[:, rank].flatten(1), w[:, rank]], 1).contiguous()
+        self.pos = positions_of(lengths, ratio)
+        self.pool = torch.empty(rows, 2048, dtype=torch.int32, device="cuda")
+
+    def run(self, one, pool=None, most=None, least=None):
+        from tensorfold.cuda.sm70 import ds41_indexer
+
+        hierarchy = None if self.kind == "rows" else (self.pool if pool is None else pool, 8, self.kind == "publish")
+        keep = ds41_indexer.admitted, ds41_indexer.select
+        if not one:
+            ds41_indexer.admitted = lambda *a, **k: False
+        elif most:
+            ds41_indexer.admitted = lambda *a: keep[0](*a, most=most, least=least)
+            ds41_indexer.select = lambda *a, **k: keep[1](*a, **k, most=most, least=least)
+        try:
+            return self.shard.select_decode(self.packed, self.pos, self.valid, self.req, self.cache, self.table,
+                                            layout=self.layout, source=0, ratio=self.ratio, width=self.width, rank=self.rank,
+                                            comm=self.comm, selection=self.selection, hierarchy=hierarchy)
+        finally:
+            ds41_indexer.admitted, ds41_indexer.select = keep
+
+
+def lengths_of(rows, most, seed):
+    """Equal ones, and mixed frames around every edge: none, k, a pool block, a key block, a group of the ranks' blocks."""
+    edges = [0, 1, 511, 512, 513, 519, 520, 521, 1024, 1025, 1535, 4095, most // 3, most // 2 + 5, most - 1, most]
+    yield [min(8 * K, most) - 3 * i for i in range(rows)]
+    yield [most - 7 * i for i in range(rows)]
+    yield [min(edges[(seed + 5 * r) % len(edges)], most) for r in range(rows)]
+
+
+def check(comm, rank):
+    from test_ds41_index_scores_grid import KEYS, keys_for
+
+    from tensorfold.cuda.sm70 import ds41_indexer
+    from tensorfold.cuda.sm70.ds41_index_select import Selection
+
+    errors, cases, calls, selection = [], 0, 0, Selection("cuda")
+    forms = (("rows", 32 * K, 2), ("publish", 32 * K, 1), ("rows", 32 * K, 1), ("pool", 32 * K, 1), ("pool", 1024 * K, 1))
+    for mode in KEYS:
+        made = {ratio: keys_for(ratio, mode, 11 * ratio) for ratio in (1, 2)}
+        for (kind, index_class, ratio), rows in itertools.product(forms, ROWS):
+            for lengths in lengths_of(rows, index_class // ratio, cases):
+                cases += 1
+                positions = [n * ratio + (r % ratio if n else 0) for r, n in enumerate(lengths)]
+                f = Frame(comm, rank, selection, made[ratio], rows, index_class, ratio, kind, positions, cases)
+                if kind == "pool":
+                    f.kind = "publish"
+                    f.run(False)
+                    f.kind = "pool"
+                name = f"{mode} {kind} {index_class // K}K/{ratio} {rows} rows {lengths[:3]}"
+                if not ds41_indexer.admitted(comm, rows, f.width if kind != "pool" else 2048 * 8):
+                    errors.append(f"{name}: not admitted")
+                    continue
+                pools = [torch.full_like(f.pool, -7) for _ in range(2)] if kind == "publish" else [None, None]
+                want = f.run(False, pools[0])
+                for most, least in ((None, None), PARTS[cases % len(PARTS)]):
+                    got = f.run(True, pools[1], most, least)
+                    if not torch.equal(want, got):
+                        errors.append(f"{name}, parts {most}/{least}: {int((want != got).any(1).sum())} rows differ")
+                    if pools[0] is not None and not torch.equal(*pools):
+                        errors.append(f"{name}, parts {most}/{least}: pools differ")
+    # New queries and lengths in every call of a graph, both forms on the same ones.
+    wrong, side = torch.zeros((), dtype=torch.int64, device="cuda"), torch.cuda.Stream()
+    made = {ratio: keys_for(ratio, "random", ratio) for ratio in (1, 2)}
+    for (kind, index_class, ratio), rows in itertools.product(forms[:2] + forms[3:4], (6, 44)):
+        most = index_class // ratio
+        f = Frame(comm, rank, selection, made[ratio], rows, index_class, ratio, kind,
+                  [(most - 300 * i) * ratio for i in range(rows)], 12)
+        if kind == "pool":
+            f.kind = "publish"
+            f.run(False)
+            f.kind = "pool"
+
+        def body():
+            for _ in range(20):
+                f.packed.copy_(f.packed.roll(1, 0) if rows > 1 else f.packed)
+                f.packed[:, 512:] += 0.01
+                if kind != "pool":      # a pool belongs to its rows' lengths
+                    f.pos.copy_((f.pos + 977 * ratio) % (most * ratio))
+                pools = [torch.empty_like(f.pool) for _ in range(2)] if kind == "publish" else [None, None]
+                want, got = f.run(False, pools[0]), f.run(True, pools[1])
+                wrong.add_((want != got).any())
+                if pools[0] is not None:
+                    wrong.add_((pools[0] != pools[1]).any())
+        with torch.cuda.stream(side):
+            body()
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=side):
+            body()
+        for _ in range(50):
+            graph.replay()
+            calls += 20
+        torch.cuda.synchronize()
+        del graph
+    if int(wrong):
+        errors.append(f"{int(wrong)} results of {calls} graph calls differ")
+    clean = not selection.scratch[4 * 160:4 * 160 + 2 * 160 * 512].any() and not (selection.scratch[:640].view(torch.int64) % 1024).any()
+    return {"errors": errors[:20], "cases": cases, "calls": calls, "clean": bool(clean)}
+
+
+def bench(comm, rank):
+    """us per call: the median replay of 40 in a graph, each behind 20 MB of weights read by a projection, less those reads
+    alone; both orders, the lower median."""
+    from test_ds41_dense_spread import planes
+    from test_ds41_index_scores_grid import keys_for
+
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70.ds41_index_select import Selection
+
+    selection, scratch, found = Selection("cuda"), dense.Scratch("cuda", 0), []
+    reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], scratch)
+    small = torch.randn(1, 5120, device="cuda").half()
+
+    def timed(*calls):
+        for fn in calls * 2:
+            fn()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            for _ in range(40):
+                for fn in calls:
+                    fn()
+        times = []
+        for _ in range(12):
+            a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            a.record()
+            graph.replay()
+            b.record()
+            b.synchronize()
+            times.append(a.elapsed_time(b) * 1e3 / 40)
+        return statistics.median(times)
+
+    def reads():
+        reader(small)
+        reader(small)
+
+    made = {ratio: keys_for(ratio, "random", ratio) for ratio in (1, 2)}
+    base = timed(reads)
+    for kind, ratio in (("rows", 2), ("pool", 1), ("publish", 1)):
+        for tokens, rows in itertools.product((4 * K, 8 * K, 30 * K), (1, 6, 11, 16, 22, 33, 44)):
+            f = Frame(comm, rank, selection, made[ratio], rows, 32 * K, ratio, kind, [tokens - i for i in range(rows)], 12)
+            if kind == "pool":
+                f.kind = "publish"
+                f.run(False)
+                f.kind = "pool"
+            row = {"kind": kind, "tokens": tokens, "rows": rows}
+            forms = {"four": lambda: f.run(False)}
+            for most, least in ((2, 2), (4, 1), (4, 2), (4, 4), (8, 1), (8, 2)):
+                forms[f"one {most}/{least}"] = lambda most=most, least=least: f.run(True, None, most, least)
+            for name in (*forms, *reversed(forms)):
+                us = round(timed(reads, forms[name]) - base, 1)
+                row[name] = min(row.get(name, us), us)
+            found.append(row)
+            if rank == 0:
+                print(json.dumps(row), file=sys.stderr, flush=True)
+    return {"us": found}
+
+
+def rank_main(rank, world, port, mode):
+    from tensorfold.cuda.comm import NCCL
+    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import GATHER_BYTES
+
+    comm = NCCL()
+    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120), gather128=GATHER_BYTES)
+    lines = comm.small_gather is not None and comm.small_gather.gather128_slot() > 0
+    report = {"lines": lines, **({"check": check, "bench": bench}[mode](comm, rank) if lines else {})}
+    torch.cuda.synchronize()
+    comm.close()
+    print(json.dumps(report), flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "rank":
+        rank_main(*map(int, sys.argv[2:5]), sys.argv[5])
+    else:
+        reports = run_ranks("bench")
+        for row in reports[0]["us"]:
+            print(json.dumps(row))
+        Path(sys.argv[1]).write_text(json.dumps(reports, indent=1))

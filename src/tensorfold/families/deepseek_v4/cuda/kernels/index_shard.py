@@ -108,12 +108,23 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
     tokens = packed.shape[0]
     heads = packed.shape[1] // 129
     device = packed.device
+    from tensorfold.cuda.sm70 import ds41_indexer
+
+    reads = hierarchy is not None and not hierarchy[2]      # a consumer layer of the pool: its rows are the pool's slots
+    slots = hierarchy[0].shape[1] * hierarchy[1] if reads else width
+    if (reads or width < RANK_LOCAL_MIN) and ds41_indexer.admitted(comm, tokens, slots):
+        _ratio, _rows, _c, offset = layout.regions[source]
+        pool = _pool(hierarchy, publish=not reads)
+        result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=device)
+        return ds41_indexer.select(packed, positions, valid, token_req, cache, block_table, result, comm=comm,
+                                   scratch=selection.scratch, ratio=ratio, block_size=layout.block_size, offset=offset,
+                                   width=width, pool=pool if reads else None, blocks=None if reads else pool)
     # 1. queries and head weights of all 32 heads (global head 4 r + i), one FP16 gather, read in place
     gathered = torch.empty((WORLD,) + tuple(packed.shape), dtype=torch.float16, device=device)
     comm.all_gather(packed, gathered)
     q_all = gathered[:, :, :heads * 128].unflatten(2, (heads, 128)).permute(1, 0, 2, 3)   # [T, WORLD, heads, 128]
     w_all = gathered[:, :, heads * 128:].permute(1, 0, 2)                                 # [T, WORLD, heads]
-    if hierarchy is not None and not hierarchy[2]:
+    if reads:
         return _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_table, layout=layout,
                                   source=source, ratio=ratio, width=width, rank=rank, comm=comm, selection=selection,
                                   out=out, k=k, hierarchy=hierarchy)
