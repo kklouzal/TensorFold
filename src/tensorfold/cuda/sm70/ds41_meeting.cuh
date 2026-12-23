@@ -32,9 +32,10 @@ namespace ds41_meeting {
 
 constexpr unsigned long long kTurn = 1024;
 
-// Synchronizing accesses of the GPU's memory model (PTX ISA 8.9 and 8.10; sm_70). What a thread did before it releases a
-// value, and what other threads did before a barrier it then left, is seen after a load that acquires this value or a later
-// sum of it, and past a barrier behind that load. A release waits for this thread's stores and loads under way; an
+// Synchronizing accesses of the GPU's memory model (PTX ISA 8.8 and 8.9; sm_70). What a thread did before it releases a
+// value, and what other threads did before a barrier that it left first, is seen after a load that acquires this value or a
+// later sum of it, and past a barrier behind that load: leaving __syncthreads or __syncwarp is ordered after the other
+// threads' calls (CUDA programming guide, 5.4.4: "strongly happens before"), and that order is transitive. A release waits for this thread's stores and loads under way; an
 // acquiring load waits for nothing but itself, where __threadfence() waits for all: 0.17 us a meeting.
 __device__ __forceinline__ unsigned long long add_release(uint64_t* at, unsigned long long v) {
   unsigned long long before;
