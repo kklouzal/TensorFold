@@ -75,7 +75,7 @@ def test_apply_rebuilds_the_combine_captures_with_cohort_wide_canonical_group_me
                                   expert_groups_changed=False) for row in move.current]
         graph_actions = []
         engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs=object(), _experimental_w576_fp32=True,
-                                 w=SimpleNamespace(group=rank // 4, layers=layers),
+                                 w=SimpleNamespace(group=rank // 4, layers=layers, expert_copies=0),
                                  comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
         live = LiveExpertPlacement(engine, epoch=0, placement=move.current, operation=33)
         observed = []

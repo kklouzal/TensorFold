@@ -501,10 +501,10 @@ class Loader:
         return self.dense(name, cols=(self.t * n, n))
 
     # --- routed experts
-    def expert_bank(self, name, geometry: Geometry, *, down: bool, expert_ids=None):
+    def expert_bank(self, name, geometry: Geometry, *, down: bool, expert_ids=None, spare: int = 0):
         """This rank's gate/up rows, and of its down rows the packed fragments of its input columns at ETP4
         (``ds41_down_fragment_pack.h``), both in the planes' order (``ds41_expert_planes``); else down's whole GGUF blocks
-        that cover its input columns."""
+        that cover its input columns. ``spare`` slots behind them stay unwritten (ETP4: ``expert_copies``)."""
         from tensorfold.cuda.sm70 import ds41_expert_planes
 
         torch = self.torch
@@ -518,6 +518,8 @@ class Loader:
             raise ValueError(f"{name}: expert tensor shape {t.shape} does not match {(geometry.experts, *rows)}")
         experts, out_rows, k = t.shape
         local = experts // (TP // self.etp)
+        if spare and self.etp != ETP:
+            raise ValueError("spare expert slots require ETP4")
         first = self.g * local
         row = k // block * size                     # bytes of one output row of one expert
         if down:
@@ -538,20 +540,20 @@ class Loader:
                 ext = ds41_decode_moe.extension()
                 width = ext.compact_down_row_bytes(kind)
                 start_group = self.e * share // 32
-                out = torch.empty((local, out_rows, width), dtype=torch.uint8, device=self.device)
+                out = torch.empty((local + spare, out_rows, width), dtype=torch.uint8, device=self.device)
 
                 def pack(source, destination):
                     ext.pack_down_fragments(source, destination, kind, start_group)
 
                 if expert_ids is None:
-                    self.staging.copy_packed_rows(t.path, t.offset + first * expert_bytes, row, out, pack)
+                    self.staging.copy_packed_rows(t.path, t.offset + first * expert_bytes, row, out[:local], pack)
                 else:
                     slot = 0
                     for source, count in runs:
                         self.staging.copy_packed_rows(t.path, t.offset + source * expert_bytes, row,
                                                       out[slot:slot + count], pack)
                         slot += count
-                ds41_expert_planes.store(out, kind, down=True)      # after the copies, on their stream
+                ds41_expert_planes.store(out[:local], kind, down=True)  # after the copies, on their stream
             else:
                 whole = torch.empty((local, out_rows, row), dtype=torch.uint8, device=self.device)
                 spans = [(t.offset + source * expert_bytes, count * expert_bytes) for source, count in runs]
@@ -559,15 +561,15 @@ class Loader:
                 out = whole[:, :, b0 * size:(b0 + blocks) * size].contiguous()
         else:
             share = out_rows // self.etp
-            out = torch.empty((local, share, row), dtype=torch.uint8, device=self.device)
+            out = torch.empty((local + spare, share, row), dtype=torch.uint8, device=self.device)
             if share == out_rows:
                 runs = ((first, local),) if expert_ids is None else _expert_runs(expert_ids)
                 spans = [(t.offset + source * out_rows * row, count * out_rows * row) for source, count in runs]
             else:
                 experts = range(first, first + local) if expert_ids is None else expert_ids
                 spans = [(t.offset + (e * out_rows + self.e * share) * row, share * row) for e in experts]
-            self.staging.copy(t.path, spans, out)
-            ds41_expert_planes.store(out, kind)
+            self.staging.copy(t.path, spans, out[:local])
+            ds41_expert_planes.store(out[:local], kind)
             left = 0
         return out, kind, left
 
@@ -601,9 +603,11 @@ class Layer:
     gate_up_type: int = 0
     down_type: int = 0
     down_left: int = 0
-    exp_gate: object = None
+    exp_gate: object = None        # the EP group's own experts
     exp_up: object = None
     exp_down: object = None
+    exp_banks: tuple = ()          # (gate, up, down) with the slots of the copies behind them (expert_copies)
+    exp_place: object = None       # ETP4: int32[E], the experts' slots in exp_banks (ds41_experts.placed)
     sh_gate: object = None
     sh_up: object = None
     sh_down: object = None         # [5120, 288]
@@ -634,6 +638,7 @@ class Weights:
     engram_offsets: object
     engram_multipliers: object
     expert_tensor_parallel_size: int = ETP
+    expert_copies: int = 0         # slots of each bank for copies of the other EP group's experts
     dense_scratch: object = None   # ds41_dense.Scratch of every dmv13 group; its restore chunk is borrowed (Target)
 
     @property
@@ -654,7 +659,8 @@ class Weights:
 
 def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | None = None, *,
          expert_tensor_parallel_size: int | None = None,
-         expert_placement: tuple[tuple[int, ...], ...] | None = None, canonical_maps: bool = False) -> Weights:
+         expert_placement: tuple[tuple[int, ...], ...] | None = None, canonical_maps: bool = False,
+         expert_copies: int = 0) -> Weights:
     from .staging import Staging
 
     if expert_placement is not None:
@@ -667,14 +673,15 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
     staging = Staging(open_fd=shards.duplicate_file) if shards.bound_files else Staging()
     try:
         loader = Loader(shards, rank, device, staging, expert_tensor_parallel_size=expert_tensor_parallel_size)
-        return _load(loader, shards, geometry, rank, device, layers, expert_placement, canonical_maps)
+        return _load(loader, shards, geometry, rank, device, layers, expert_placement, canonical_maps, expert_copies)
     finally:
         staging.close()
 
 
-def _load(L, shards, geometry, rank, device, layers, expert_placement=None, canonical_maps=False):
+def _load(L, shards, geometry, rank, device, layers, expert_placement=None, canonical_maps=False, expert_copies=0):
     import torch
     from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70.ds41_experts import placed
     from tensorfold.cuda.sm70.ds41_gate import fp16_shift
     g = geometry
     f32 = torch.float32
@@ -729,7 +736,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, cano
         ly.gate = L.fp32_coefficients(p + "ffn_gate_inp.weight")
         ly.gate_shift = fp16_shift(ly.gate)
         ly.gate_bias = L.floating(p + "exp_probs_b.bias", f32)
-        placement = {}
+        placement = {"spare": expert_copies}
         if expert_placement is not None:
             row = expert_placement[i]
             ly.expert_groups_changed = expert_groups_changed(row, group_slots=group_slots)
@@ -737,11 +744,16 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, cano
             if layout is not None:
                 placement["expert_ids"], local = layout
                 ly.expert_to_local = torch.tensor(local, dtype=torch.int32, device=device)
-        ly.exp_gate, ly.gate_up_type, _ = L.expert_bank(p + "ffn_gate_exps.weight", g, down=False, **placement)
-        ly.exp_up, up_type, _ = L.expert_bank(p + "ffn_up_exps.weight", g, down=False, **placement)
+        gate, ly.gate_up_type, _ = L.expert_bank(p + "ffn_gate_exps.weight", g, down=False, **placement)
+        up, up_type, _ = L.expert_bank(p + "ffn_up_exps.weight", g, down=False, **placement)
         if up_type != ly.gate_up_type:
             raise ValueError(f"{p}: gate/up expert formats differ")
-        ly.exp_down, ly.down_type, ly.down_left = L.expert_bank(p + "ffn_down_exps.weight", g, down=True, **placement)
+        down, ly.down_type, ly.down_left = L.expert_bank(p + "ffn_down_exps.weight", g, down=True, **placement)
+        ly.exp_banks, own = (gate, up, down), gate.shape[0] - expert_copies
+        ly.exp_gate, ly.exp_up, ly.exp_down = (bank[:own] for bank in ly.exp_banks)
+        if L.etp == ETP:
+            ids = placement.get("expert_ids", range(L.g * own, (L.g + 1) * own))
+            ly.exp_place = placed({expert: slot for slot, expert in enumerate(ids)}).to(device)
         sh_gate, sh_up = L.column_planes(p + "ffn_gate_shexp.weight"), L.column_planes(p + "ffn_up_shexp.weight")
         ly.sh_gate, ly.sh_up, ly.sh_gu = group(sh_gate), group(sh_up), group(sh_gate, sh_up)
         ly.sh_down = group(L.row_planes(p + "ffn_down_shexp.weight"))
@@ -765,7 +777,8 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, cano
     embed = _embedding_shard(shards, L.t * vocab, vocab, device)
     head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
     return Weights(geometry=g, rank=rank, layers=out, embed=embed,
-                   expert_tensor_parallel_size=L.etp, embed_first=L.t * vocab, head=head, dense_scratch=scratch,
+                   expert_tensor_parallel_size=L.etp, expert_copies=expert_copies, embed_first=L.t * vocab, head=head,
+                   dense_scratch=scratch,
                    norm=L.floating("output_norm.weight", f32),
                    engram_token_map=L.integers("engram_token_map.weight"),
                    engram_primes=L.integers("engram_primes.weight"),

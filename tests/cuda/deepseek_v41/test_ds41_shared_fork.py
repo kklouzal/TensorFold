@@ -61,11 +61,13 @@ def layer_and_owner():
         exp_gate=store(iq2_xxs((LOCAL, INTER, 20), generator).cuda(), 16),
         exp_up=store(iq2_xxs((LOCAL, INTER, 20), generator).cuda(), 16), exp_down=store(down.cuda(), 16, down=True), gate_up_type=16, down_type=16, down_left=0, sh_gu=sh_gu, sh_down=sh_down,
         expert_groups_changed=False)
+    layer.exp_banks = layer.exp_gate, layer.exp_up, layer.exp_down
+    layer.exp_place = ds41_experts.placed({expert: slot for expert, slot in enumerate(placement.tolist()) if slot >= 0}).cuda()
     decode_moe = em.Workspace("cuda")
     owner = Target.__new__(Target)
     owner.__dict__.update(
-        g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=decode_moe, native_hc=False,
-        route_experts=ds41_experts.Workspace(decode_moe), w=SimpleNamespace(compact_expert_down=True),
+        g=SimpleNamespace(top_k=6, routed_scale=1.5, experts=EXPERTS), local=range(LOCAL), decode_moe=decode_moe, native_hc=False,
+        route_experts=ds41_experts.Workspace(decode_moe), w=SimpleNamespace(compact_expert_down=True, group=0),
         c=SimpleNamespace(sums_terms=lambda rows, dims: rows <= 64, sum_terms_pair=sum_terms_pair, sum_half_pair=add_halves),
         shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     return layer, owner
