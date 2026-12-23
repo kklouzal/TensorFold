@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass
 from itertools import chain
 
+from .expert_copies import renew
 from .expert_rebalance_cuda import PreparedMovement, prepare_movement
 from .expert_rebalance_wire import (
     PeerRefusal,
@@ -145,6 +146,8 @@ class LiveExpertPlacement:
             layer.expert_groups_changed = moved_groups
             _, local = local_expert_layout(row, owner=engine.w.group, group_slots=group_slots, canonical_map=True)
             layer.expert_to_local.copy_(torch.tensor(local, dtype=torch.int32, device=engine.comm.device))
+        if engine.w.expert_copies:
+            renew(engine, pending.plan.proposed)
         if recapture:
             # All ranks must finish paired P2P work before entering the capture collectives.
             engine.comm.barrier()
