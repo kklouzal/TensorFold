@@ -90,8 +90,10 @@ struct Raw {
   uint2 scale;
 };
 
+// Four magnitudes, none of them 0, negated where the mask's byte is 0xFF. Their negatives are one addition: no byte carries,
+// since ~m is at most 0xFE. (An exclusive or and the ones to add would be three instructions, not two.)
 __device__ __forceinline__ uint32_t negate_where(uint32_t magnitude, uint32_t mask) {
-  return (magnitude ^ mask) + (mask & 0x01010101u);
+  return (magnitude & ~mask) | ((0x01010101u + ~magnitude) & mask);
 }
 
 __device__ __forceinline__ float half_bits(uint32_t bits) {
@@ -172,9 +174,9 @@ __device__ __forceinline__ int dot16(const uint32_t* w, const uint4& x, int sum)
 
 template <int T>
 __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Active& x) {
-  int a = dot16(v.w, x.low, T == kXXS ? kMagic : 0), b = dot16(v.w + 4, x.high, 0);
+  const int a = dot16(v.w, x.low, T == kXXS ? kMagic : 0), b = dot16(v.w + 4, x.high, T == kXXS ? a : 0);
   float dot;
-  if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(a + b), kMagicValue);
+  if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(b), kMagicValue);
   else if constexpr (T == kM) dot = __fsub_rn(__int_as_float(a * v.k0 + (b * v.k1 + kMagic)), kMagicValue);
   else dot = float(a * v.k0 + b * v.k1);
   return __fmaf_rn(dot, __fmul_rn(v.d, x.scale), sum);
