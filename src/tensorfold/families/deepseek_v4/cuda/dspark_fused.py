@@ -4,8 +4,8 @@ Weights: every dense projection as exact 8-bit planes (``ds41_dense`` E8: the pu
 checkpoint fine-tuned off that grid is rounded to it, counted in ``Weights.inexact``), the experts as ``ds41_draft_experts``
 banks, the router gates padded to ``ds41_route``'s expert count with a bias of -inf.
 
-A stage: HC transition (``ds41_hc``: expand, the next mixes, the normalized collapse), attention (projections,
-``ds41_draft_attention``, output projections, cross-rank sum), HC transition, router and experts beside the shared
+A stage: HC transition (``ds41_hc``: expand, the next mixes, the normalized collapse), attention
+(``ds41_draft_rows``: one launch, then the cross-rank sum), HC transition, router and experts beside the shared
 expert, cross-rank sum. Every product is of FP16 activations and exact weights with FP32 sums, cut to FP16 between the
 kernels as in the target's layers. Drafts only decide which tokens the target verifies, never a token's value.
 
@@ -25,21 +25,21 @@ MAX_CONTEXT_ROWS = 1024      # context rows of one call (dense_rows passes; deco
 
 
 def prepare():
-    from tensorfold.cuda.sm70 import ds41_dense, ds41_draft_attention, ds41_draft_experts, ds41_hc, ds41_route
+    from tensorfold.cuda.sm70 import ds41_dense, ds41_draft_attention, ds41_draft_experts, ds41_draft_rows, ds41_hc, ds41_route
 
-    for module in (ds41_dense, ds41_draft_attention, ds41_draft_experts, ds41_hc, ds41_route):
+    for module in (ds41_dense, ds41_draft_attention, ds41_draft_experts, ds41_draft_rows, ds41_hc, ds41_route):
         module.prepare()
 
 
 class StageKernels:
     """One stage's packed projections, experts and gate."""
 
-    def __init__(self, s: dw.Stage, pack, group):
-        from tensorfold.cuda.sm70 import ds41_draft_experts, ds41_gate, ds41_route
+    def __init__(self, s: dw.Stage, pack, group, scratch):
+        from tensorfold.cuda.sm70 import ds41_draft_experts, ds41_draft_rows, ds41_gate, ds41_route
 
         self.wkv = pack(s.wkv)
-        self.qa_kv = group([pack(s.wq_a), self.wkv])
-        self.wq_b, self.wo_a, self.wo_b = (group([pack(w)]) for w in (s.wq_b, s.wo_a[0], s.wo_b))
+        self.attention = ds41_draft_rows.AttentionRows(
+            (pack(s.wq_a), self.wkv, pack(s.wq_b), pack(s.wo_a[0]), pack(s.wo_b)), s.q_norm, s.kv_norm, s.sink, EPS, scratch)
         self.shared_in, self.shared_down = group([pack(s.sh_gate), pack(s.sh_up)]), group([pack(s.sh_down)])
         self.experts = ds41_draft_experts.Bank(s.exp_gate, s.exp_gate_scale, s.exp_up, s.exp_up_scale, s.exp_down,
                                                s.exp_down_scale)
@@ -57,7 +57,7 @@ class Weights:
     are packed."""
 
     def __init__(self, w: dw.DSparkWeights, scratch):
-        from tensorfold.cuda.sm70 import ds41_dense
+        from tensorfold.cuda.sm70 import ds41_dense, ds41_draft_rows
 
         if w.layout.world != 8:
             raise ValueError("the packed DSpark head is a TP8 x ETP4 rank's")
@@ -73,13 +73,15 @@ class Weights:
 
         self.stages = []
         for s in w.stages:
-            self.stages.append(StageKernels(s, pack, group))
+            self.stages.append(StageKernels(s, pack, group, scratch))
             for name in ("wq_a", "wkv", "wq_b", "wo_a", "wo_b", "sh_gate", "sh_up", "sh_down", "gate", "gate_bias",
                          "exp_gate", "exp_gate_scale", "exp_up", "exp_up_scale", "exp_down", "exp_down_scale"):
                 setattr(s, name, None)
         self.main_proj = group([pack(w.main_proj)])
         w.main_proj = None
         self.context_kv = group([s.wkv for s in self.stages])
+        self.context = ds41_draft_rows.ContextRows([s.wkv for s in self.stages], w.main_norm, [s.kv_norm for s in w.stages], EPS,
+                                                   scratch)
 
 
 @jit
@@ -117,30 +119,22 @@ class Forward:
         self.meeting = ds41_hc.gate(ring.device)
 
     def store_context(self, slots, taps, positions, padding=None):
-        """``DSparkHead.insert_context`` for contiguous FP16 taps [T, 15360]."""
-        from tensorfold.cuda.sm70 import ds41_draft_attention
+        """``DSparkHead.insert_context`` for contiguous FP16 taps [T, 15360]: a decode frame's rows in one launch after the
+        gather, a prompt window's (more rows) by the GEMMs of the dense kernels."""
+        from tensorfold.cuda.sm70 import ds41_draft_attention, ds41_draft_rows
 
         part, = self.packed.main_proj(taps, max_rows=MAX_CONTEXT_ROWS)
-        states = gathered_norm(self.comm.gather_rank_major(part), self.w.main_norm)
+        parts = self.comm.gather_rank_major(part)
+        if taps.shape[0] <= ds41_draft_rows.CONTEXT_ROWS:
+            self.packed.context(parts, self.frequencies, self.ring, slots.contiguous(), positions.contiguous(), padding=padding)
+            return
+        states = gathered_norm(parts, self.w.main_norm)
         rows = self.packed.context_kv(states, max_rows=MAX_CONTEXT_ROWS)
         ds41_draft_attention.store(rows, [s.kv_norm for s in self.w.stages], self.frequencies, self.ring,
                                    slots.contiguous(), positions.contiguous(), padding=padding, eps=EPS)
 
     def _attention(self, s, k, x, slots, anchors):
-        from tensorfold.cuda.sm70 import ds41_draft_attention
-
-        from .kernels.norm import _short_rms
-        rows = x.shape[0]
-        latent, kv = k.qa_kv(x, max_rows=rows)
-        q = torch.empty_like(latent)
-        _short_rms[(rows,)](latent, s.q_norm, q, H=dw.Q_LORA, EPS=EPS, BLOCK=triton.next_power_of_2(dw.Q_LORA),
-                            num_warps=4, enable_fp_fusion=False)
-        queries, = k.wq_b(q, max_rows=rows)
-        values = ds41_draft_attention.attend(queries, kv, s.kv_norm, s.sink, self.frequencies, self.ring[:, s.index],
-                                             slots, anchors, self.window_start, eps=EPS)
-        latent, = k.wo_a(values, max_rows=rows)
-        partial = torch.empty(rows, dw.HIDDEN, dtype=torch.float32, device=x.device)
-        k.wo_b(latent, [partial], max_rows=rows)
+        partial = k.attention(x, self.frequencies, self.ring[:, s.index], slots, anchors, self.window_start)
         return self.comm.pending(partial) or self.comm.sum_half(partial)
 
     def _experts(self, k, x):

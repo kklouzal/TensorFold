@@ -57,6 +57,66 @@ void run_finish(const Tensor& logits, const Tensor& token_req, const Tensor& fir
   C10_CUDA_CHECK(finish(a, stream_of(device)));
 }
 
+using Copies = std::tuple<Tensor, double>;                         // the slots' staged continuations, their tokens' logit
+using Rows = std::tuple<Tensor, Tensor, Tensor, Tensor, Tensor>;   // ids, positions, valid, lanes, slots
+
+// drafts and confidence: [lanes, the head's depth], row major with any lane stride; kept: [lanes, the frame's depth].
+void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optional<Copies>& copies, const Tensor& staged,
+                int64_t scratch, const std::vector<int64_t>& sizes, double price, int64_t forced, const Rows& frame, Tensor qsl,
+                Tensor row_of, Tensor kept, Tensor flags) {
+  TORCH_CHECK(drafts.is_cuda() && drafts.dim() == 2 && confidence.dim() == 2 && staged.dim() == 2 && kept.dim() == 2,
+              "DSpark layout: CUDA operands");
+  const auto device = drafts.device();
+  const c10::cuda::CUDAGuard guard(device);
+  const int64_t lanes = drafts.size(0), own = drafts.size(1), depth = kept.size(1), count = static_cast<int64_t>(sizes.size());
+  TORCH_CHECK(lanes >= 1 && lanes <= kMaxLanes && own >= 1 && own <= depth && depth < kMaxBlock && (own == depth || copies),
+              "DSpark layout: ", lanes, " lanes of ", own, " and ", depth, " drafts");
+  TORCH_CHECK(count >= 1 && count <= kMaxSizes && forced < count, "DSpark layout: row counts");
+  Layout a{};
+  for (int64_t s = 0; s < count; ++s) {
+    TORCH_CHECK(sizes[s] > (s ? sizes[s - 1] : lanes) && sizes[s] <= lanes * (depth + 1), "DSpark layout: ascending row counts");
+    a.size[s] = static_cast<int>(sizes[s]);
+  }
+  const auto lane_rows = [&](const Tensor& t, at::ScalarType type, const char* name) {
+    TORCH_CHECK(t.device() == device && t.scalar_type() == type && t.size(0) == lanes && t.size(1) == own &&
+                    (t.stride(1) == 1 || own == 1) && t.stride(0) >= own, "DSpark layout: ", name);
+    return t.data_ptr();
+  };
+  a.drafts = static_cast<const int64_t*>(lane_rows(drafts, at::kLong, "drafts"));
+  a.confidence = static_cast<const float*>(lane_rows(confidence, at::kFloat, "confidences"));
+  a.draft_stride = drafts.stride(0);
+  a.confidence_stride = confidence.stride(0);
+  if (copies) {
+    const auto& [rows, logit] = *copies;
+    TORCH_CHECK(rows.dim() == 2 && rows.size(0) > scratch && rows.size(1) >= 2, "DSpark layout: a continuation a slot");
+    a.copies = data<const int64_t>(rows, device, at::kLong, rows.sizes(), "the staged continuations");
+    a.copies_stride = rows.size(1);
+    a.copy_tokens = static_cast<int>(rows.size(1) - 1);
+    a.copy_logit = static_cast<float>(logit);
+  }
+  TORCH_CHECK(staged.size(0) >= 3, "DSpark layout: the staged frame");
+  a.staged = data<const int64_t>(staged, device, at::kLong, {staged.size(0), lanes}, "the staged frame");
+  a.scratch = scratch;
+  const auto& [ids, positions, valid, token_req, owners] = frame;
+  const int64_t most = sizes.back();
+  a.ids = data<int64_t>(ids, device, at::kLong, {most}, "ids");
+  a.positions = data<int64_t>(positions, device, at::kLong, {most}, "positions");
+  a.valid = data<bool>(valid, device, at::kBool, {most}, "valid");
+  a.token_req = data<int>(token_req, device, at::kInt, {most}, "the rows' lanes");
+  a.owners = data<int64_t>(owners, device, at::kLong, {most}, "the rows' slots");
+  a.qsl = data<int>(qsl, device, at::kInt, {lanes + 1}, "the lanes' first rows");
+  a.row_of = data<int64_t>(row_of, device, at::kLong, {lanes * (depth + 1)}, "the output rows");
+  a.kept = data<int64_t>(kept, device, at::kLong, {lanes, depth}, "the kept drafts");
+  a.flags = data<bool>(flags, device, at::kBool, {count}, "the row counts' flags");
+  a.price = static_cast<float>(price);
+  a.sizes = static_cast<int>(count);
+  a.forced = static_cast<int>(forced);
+  a.lanes = static_cast<int>(lanes);
+  a.own = static_cast<int>(own);
+  a.depth = static_cast<int>(depth);
+  C10_CUDA_CHECK(layout(a, stream_of(device)));
+}
+
 void fill(int (&to)[kMaxLanes], const std::vector<int64_t>& from, size_t lanes, const char* name) {
   TORCH_CHECK(from.size() == lanes, "DSpark round: one of the ", name, " a lane");
   for (size_t i = 0; i < lanes; ++i) {
@@ -172,6 +232,7 @@ void run_commit(const Tensor& slots, const Tensor& counts, const std::optional<F
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("finish", &run_finish);
+  m.def("layout", &run_layout);
   m.def("accept", &run_accept);
   m.def("commit", &run_commit);
   m.attr("PARTS") = kParts;

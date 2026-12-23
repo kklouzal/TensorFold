@@ -134,7 +134,7 @@ class Speculation(MuSpeculation):
         The caller owns the device query offsets and token mapping, with
         distinct live slots (scratch may repeat): qsl_cpu's, or rewritten by
         each frame to another split of the same rows that gives every request
-        1 to max_rows of them (``dspark_graph._share_rows``).
+        1 to max_rows of them (``dspark_graph.SpecShape._share``).
         It stages valid positions, token IDs and page-table storage on this
         stream and settles the block before another use of a pending slot.
         """

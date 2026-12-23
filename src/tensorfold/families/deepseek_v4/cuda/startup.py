@@ -75,6 +75,7 @@ EXTENSIONS = ("tensorfold.cuda.small_gather", "tensorfold.cuda.sm70.ds41_dense",
               "tensorfold.cuda.sm70.ds41_hc", "tensorfold.cuda.sm70.ds41_query", "tensorfold.cuda.sm70.ds41_compress",
               "tensorfold.cuda.sm70.ds41_attend_rows", "tensorfold.cuda.sm70.ds41_route",
               "tensorfold.cuda.sm70.ds41_draft_attention", "tensorfold.cuda.sm70.ds41_draft_experts",
+              "tensorfold.cuda.sm70.ds41_draft_rows",
               "tensorfold.cuda.sm70.ds41_draft_tokens", "tensorfold.cuda.sm70.ds41_engram",
               "tensorfold.cuda.sm70.ds41_experts", "tensorfold.cuda.sm70.ds41_round")
 

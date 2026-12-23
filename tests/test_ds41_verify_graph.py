@@ -12,7 +12,7 @@ torch = pytest.importorskip("torch")
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
     COPY_CONFIDENCE, COPY_TOKENS, FixedVerifyOwner, Readback, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput,
-    _extend_lanes, extended_drafts, refuse_poisoned,
+    extended_drafts, refuse_poisoned,
 )
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
@@ -2494,7 +2494,7 @@ def _serial_rows(confidence, live, budget):
 
 
 def test_shared_rows_go_to_the_drafts_likeliest_to_be_kept_and_lay_out_the_frame():
-    """The kernel (on CUDA or under the Triton interpreter; torch operations on the CPU) against the serial rule: ties,
+    """The layout launch (torch operations on the CPU) against the serial rule: ties,
     NaN and infinite confidences, scratch lanes, and every row tensor of the frame."""
     import random
 
@@ -2535,6 +2535,7 @@ def test_shared_rows_go_to_the_drafts_likeliest_to_be_kept_and_lay_out_the_frame
                 assert step.positions[at:at + n].tolist() == [base[1][i] + j for j in range(n)]
                 assert step.token_req[at:at + n].tolist() == [i] * n
                 assert step.valid[at:at + n].tolist() == [live[i]] * n
+                assert shape.owners[at:at + n].tolist() == [slots[i]] * n
                 assert kept[i].tolist() == block[1:] + [-1] * (depth + 1 - n)
                 assert shape.row_of[i * (depth + 1):(i + 1) * (depth + 1)].tolist() == [
                     at + min(j, n - 1) for j in range(depth + 1)]
@@ -2542,7 +2543,7 @@ def test_shared_rows_go_to_the_drafts_likeliest_to_be_kept_and_lay_out_the_frame
 
 
 def test_a_menu_runs_the_row_count_worth_most_at_its_price():
-    """The kernel and the torch operations against the rule itself, over dead lanes and NaN confidences; a forced count
+    """The layout launch (torch operations on the CPU) against the rule itself, over dead lanes and NaN confidences; a forced count
     overrides it."""
     import random
 
@@ -2827,8 +2828,6 @@ def test_the_row_table_gives_every_stream_five_drafts_and_shares_the_listed_rows
 
 @pytest.mark.parametrize("depth", [9, 15])
 def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth):
-    from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
-
     copies = torch.full((5, 1 + COPY_TOKENS), -1)
     text = list(range(20, 20 + COPY_TOKENS))
     for slot, base in ((0, 100), (1, 100), (2, 100), (3, 100)):
@@ -2845,14 +2844,29 @@ def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth)
     assert chance[:, :5].equal(scores)
     assert chance[:, 5:].tolist() == [([COPY_CONFIDENCE] * len(tail) + [float("-inf")] * depth)[:depth - 5]
                                       for tail in more]
-    if not INTERPRET and not torch.cuda.is_available():
-        return
-    device = "cpu" if INTERPRET else "cuda"
-    out = torch.zeros(6, depth, dtype=torch.int64, device=device), torch.zeros(6, depth, device=device)
-    _extend_lanes[(6,)](copies.to(device), copies.stride(0),
-                        *(t.to(device) for t in (slots, positions, drafts, scores)), 5, *out, COPY_CONFIDENCE, OWN=5,
-                        DEPTH=depth, TOKENS=COPY_TOKENS, DP=16, num_warps=1)
-    assert out[0].tolist() == got.tolist() and out[1].tolist() == chance.tolist()
+    # a frame lays the lanes' rows out from them, on the device and on the host
+    devices = [torch.device("cpu")] + [torch.device("cuda", 0)] * torch.cuda.is_available()
+    laid = []
+    for device in devices:
+        engine, head, spec, _ = owners(device)
+        engine.target.hash_state.max_tokens = 24
+        table = torch.full((engine.slots, 1 + COPY_TOKENS), -1, device=device)
+        table[:4] = copies[:4].to(device)
+        shape = SpecShape(engine, head, spec, 3, depth, engine.context, tokens=24, menu=((7, 14), 0.3), copies=table)
+        laid.append([])
+        for lanes in ([0, 1, 3], [3, 0, 2], [5, 2, 0], [4, 1, 0]):
+            shape._staged.zero_()
+            shape._staged[1] = positions[lanes]
+            shape._staged[2] = torch.where(slots[lanes] == 4, shape.scratch, slots[lanes])
+            for size in (None, 0, 1, 2):
+                for level in (-3.0, 3.0):
+                    kept = shape._share(drafts[lanes].to(device), (scores[lanes] % 2 + level).to(device), size)
+                    count, step = shape.sizes[shape._flags.tolist().index(True)], shape.step
+                    rows = (step.ids, step.positions, step.valid, step.token_req, shape.owners)
+                    laid[-1].append([kept.tolist(), shape._flags.tolist(), step.qsl.tolist(), shape.row_of.tolist(),
+                                     *(t[:count].tolist() for t in rows)])
+        assert max(sum(token >= 0 for token in lane) for kept, *_ in laid[-1] for lane in kept) > 5
+    assert all(rows == laid[0] for rows in laid)
 
 
 def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():

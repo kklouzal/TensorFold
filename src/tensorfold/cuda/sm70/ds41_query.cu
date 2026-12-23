@@ -36,23 +36,6 @@ constexpr int64_t kHeadProducts = head_floats(MT);
 template <int MT>
 constexpr int64_t kIndexProducts = index_floats(MT);
 
-// 1 / rms of `count` FP16 values that this launch wrote, by one warp.
-__device__ __forceinline__ float rms_factor(const __half* row, int count, float eps) {
-  float sum = 0.f;
-#pragma unroll 4
-  for (int i = 0; i < count / 256; ++i) {
-    const uint4 v = reinterpret_cast<const uint4*>(row)[i * 32 + (threadIdx.x & 31)];
-    const uint32_t word[4] = {v.x, v.y, v.z, v.w};
-#pragma unroll
-    for (int k = 0; k < 4; ++k) {
-      const float2 x = __half22float2(*reinterpret_cast<const __half2*>(word + k));
-      sum = __fmaf_rn(x.x, x.x, sum);
-      sum = __fmaf_rn(x.y, x.y, sum);
-    }
-  }
-  return rsqrtf(__fadd_rn(__fdiv_rn(warp_reduce<false>(sum), float(count)), eps));
-}
-
 __device__ __forceinline__ void fail(const Args& a, int errors) {
   atomicOr(a.status, errors);
   atomicCAS(a.status + 1, -2, a.layer);
@@ -166,20 +149,6 @@ __device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int 
     }
     __stcs(reinterpret_cast<float4*>(products) + p, sum);
   }
-}
-
-// A copy field by field: a reference to either would put both on the stack.
-__device__ __forceinline__ dmvns::Seg select(bool first, const dmvns::Seg& a, const dmvns::Seg& b) {
-  dmvns::Seg to;
-  to.codes = first ? a.codes : b.codes;
-  to.high = first ? a.high : b.high;
-  to.scale = first ? a.scale : b.scale;
-  to.out = first ? a.out : b.out;
-  to.out_ld = first ? a.out_ld : b.out_ld;
-  to.n = first ? a.n : b.n;
-  to.fmt = first ? a.fmt : b.fmt;
-  to.tile0 = first ? a.tile0 : b.tile0;
-  return to;
 }
 
 // low and kv of every token: qa (tiles below kLowTiles) and kv, products and then sums.

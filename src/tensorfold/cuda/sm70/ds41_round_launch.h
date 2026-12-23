@@ -14,6 +14,7 @@ constexpr int kParts = 16;                 // the CTAs of a verify row's vocabul
 constexpr int kPacketWords = 3;            // a row's words in either half of a packet
 constexpr int kCommitParts = 8;            // the CTAs of a lane's commit
 constexpr int kLatent = 512;               // a C2 state's values, and its scores
+constexpr int kMaxSizes = 8;               // a frame's choice of row counts
 constexpr int kFrameDraw = -2;             // Accept::pick: the lane's tokens are the packet's keyed draws
 
 // A part's best: the first NaN's column or -1, the first maximum's column, the keyed draw's score and token.
@@ -74,7 +75,30 @@ struct Commit {
   int lanes, states, slot_count, J, layers, ring_rows, row_quads, page_count;
 };
 
+struct Layout {
+  const int64_t* drafts;      // [lanes, draft_stride], and the logits of their chances: the head's `own` a lane
+  const float* confidence;    // [lanes, confidence_stride]
+  int64_t draft_stride, confidence_stride;
+  const int64_t* copies;      // null (own == depth), or [slots + 1, copies_stride]: the position of a staged continuation's first
+  int64_t copies_stride;      //   token, and its copy_tokens tokens, -1 past them; each of them that counts, by copy_logit
+  const int64_t* staged;      // [3 .., lanes]: anchors, positions, slots
+  int64_t scratch;            // the slot of a lane that is not live
+  int64_t* ids;               // the frame's rows: [the most rows] each
+  int64_t* positions;
+  bool* valid;
+  int* token_req;
+  int64_t* owners;            // their lanes' slots
+  int* qsl;                   // [lanes + 1], of which the first stays 0
+  int64_t* row_of;            // [lanes, depth + 1]
+  int64_t* kept;              // [lanes, depth]
+  bool* flags;                // [sizes]
+  float copy_logit, price;
+  int size[kMaxSizes];        // ascending row counts, more than lanes each
+  int sizes, forced, lanes, own, depth, copy_tokens;
+};
+
 cudaError_t finish(const Finish& a, cudaStream_t stream);
+cudaError_t layout(const Layout& a, cudaStream_t stream);
 cudaError_t accept(const Accept& a, cudaStream_t stream);
 cudaError_t commit(const Commit& a, cudaStream_t stream);
 

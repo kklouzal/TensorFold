@@ -38,6 +38,9 @@ class OneRank:
 
     others = None
 
+    def pending(self, *partials):       # the next transition's launch does not make the sum
+        return None
+
     def sum_half(self, partial):
         return partial
 
@@ -155,7 +158,7 @@ def test_a_request_is_independent_of_the_others(heads):
                 assert torch.equal(a, b[rows])
 
 
-@pytest.mark.parametrize("rows", [1, 6, 40, 128])
+@pytest.mark.parametrize("rows", [1, 6, 13, 24, 40, 64, 128])
 def test_context_rows_follow_the_oracle(heads, rows):
     from types import SimpleNamespace
 

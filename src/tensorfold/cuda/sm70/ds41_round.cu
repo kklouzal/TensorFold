@@ -230,10 +230,103 @@ __global__ void commit_kernel(const Commit a) {
         a.backup[((static_cast<int64_t>(layer) * (a.slot_count + 1) + slot) * rows + j) * quads + at % quads];
   }
 }
+// The rows of a frame from its lanes' drafts (dspark_graph.shared_rows, chosen_size and extended_drafts state the rules): the
+// continuation of drafts that a staged copy tells, every draft's chance and its rank among all of them, the row count worth
+// most, and the frame's row tensors, by one CTA: thread (lane, j).
+__global__ void layout_kernel(const Layout a) {
+  __shared__ int64_t draft[kMaxLanes][kMaxBlock];
+  __shared__ float factor[kMaxLanes][kMaxBlock], chance[kMaxLanes][kMaxBlock], worth[kMaxSizes];
+  __shared__ int ahead[kMaxLanes][kMaxBlock], differs[kMaxLanes], rows[kMaxLanes], start[kMaxLanes], chosen;
+  const int t = threadIdx.x, lane = t / kMaxBlock, j = t % kMaxBlock;
+  const bool mine = lane < a.lanes, there = mine && j < a.depth, own = j < a.own;
+  const int64_t slot = mine ? a.staged[2 * a.lanes + lane] : a.scratch, first = mine ? a.staged[a.lanes + lane] : 0;
+  const bool live = slot != a.scratch;
+  if (j == 0) differs[lane] = 0;
+  __syncthreads();
+  int64_t token = there && own ? a.drafts[lane * a.draft_stride + j] : 0, told = -1;
+  float logit = there && own ? a.confidence[lane * a.confidence_stride + j] : 0.f;
+  if (a.copies && there) {
+    const int64_t* const row = a.copies + slot * a.copies_stride;
+    const int64_t at = first - row[0] + 1 + j;
+    if (at >= 0 && at < a.copy_tokens) told = row[1 + at];
+    if (own && told != token) differs[lane] = 1;
+  }
+  __syncthreads();
+  if (there && !own) {
+    const bool more = !differs[lane] && told >= 0;
+    token = more ? told : 0;
+    logit = more ? a.copy_logit : -INFINITY;
+  }
+  draft[lane][j] = token;
+  factor[lane][j] = logit == logit ? 1.f / (1.f + expf(-logit)) : 0.f;
+  __syncthreads();
+  float own_chance = live ? 1.f : 0.f;
+  for (int k = 0; k <= j; ++k) own_chance *= factor[lane][k];
+  chance[lane][j] = own_chance;
+  __syncthreads();
+  int before = 0;
+  if (there)
+    for (int i = 0; i < a.lanes; ++i)
+      for (int k = 0; k < a.depth; ++k)
+        before += chance[i][k] > own_chance || (chance[i][k] == own_chance && (k < j || (k == j && i < lane)));
+  ahead[lane][j] = before;
+  __syncthreads();
+  if (t < a.sizes) {
+    float sum = 0.f;
+    for (int k = 0; k < a.depth; ++k)
+      for (int i = 0; i < a.lanes; ++i)
+        if (ahead[i][k] < a.size[t] - a.lanes) sum += chance[i][k] - a.price;
+    worth[t] = sum;
+  }
+  __syncthreads();
+  if (t == 0) {
+    int best = 0;
+    for (int s = 1; s < a.sizes; ++s)
+      if (worth[s] > worth[best]) best = s;
+    chosen = a.forced < 0 ? best : a.forced;
+  }
+  __syncthreads();
+  if (t < a.sizes) a.flags[t] = t == chosen;
+  if (j == 0 && mine) {
+    int count = 1;
+    for (int k = 0; k < a.depth; ++k) count += ahead[lane][k] < a.size[chosen] - a.lanes;
+    rows[lane] = count;
+  }
+  __syncthreads();
+  if (t == 0)
+    for (int i = 0, at = 0; i < a.lanes; ++i) {
+      start[i] = at;
+      at += rows[i];
+    }
+  __syncthreads();
+  if (!mine || j > a.depth) return;
+  const bool on = j < rows[lane];
+  const int at = start[lane] + j;
+  if (j == 0) {
+    a.qsl[lane + 1] = start[lane] + rows[lane];
+    token = a.staged[lane];
+  } else {
+    token = draft[lane][j - 1];
+    a.kept[lane * a.depth + j - 1] = on ? token : -1;
+  }
+  a.row_of[lane * (a.depth + 1) + j] = on ? at : start[lane] + rows[lane] - 1;
+  if (!on) return;
+  a.ids[at] = token;
+  a.positions[at] = first + j;
+  a.valid[at] = live;
+  a.token_req[at] = lane;
+  a.owners[at] = slot;
+}
+static_assert(kMaxLanes * kMaxBlock == kThreads);
+
 }  // namespace
 
 cudaError_t finish(const Finish& a, cudaStream_t stream) {
   finish_kernel<<<a.rows * kParts, kThreads, 0, stream>>>(a);
+  return cudaGetLastError();
+}
+cudaError_t layout(const Layout& a, cudaStream_t stream) {
+  layout_kernel<<<1, kThreads, 0, stream>>>(a);
   return cudaGetLastError();
 }
 cudaError_t accept(const Accept& a, cudaStream_t stream) {

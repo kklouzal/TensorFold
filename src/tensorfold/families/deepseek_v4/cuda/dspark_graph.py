@@ -13,7 +13,7 @@ from tensorfold.cuda.tp_rows import compact_packet
 
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class
-from .kernels.triton_utils import jit, on_triton_device, tl, triton
+from .kernels.triton_utils import on_triton_device
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
 
 
@@ -97,7 +97,7 @@ MAX_END_TOKENS = 16
 # decode), which every capture's router reads (``Step.expert_sample``). Each frame's staging writes it: the frame's
 # host upload (``SpecShape._stage``) or, for a run-ahead successor, the acceptance launch.
 EXPERT_ROW = 7
-# A copying lane's drafts past the head's block (``_extend_lanes``): COPY_TOKENS of what may follow its text are staged
+# A copying lane's drafts past the head's block (``extended_drafts``): COPY_TOKENS of what may follow its text are staged
 # per slot at a time, and each such draft counts as kept with the chance COPY_CONFIDENCE is the logit of (0.925: 36
 # replayed coding-agent turns, 2026-12-22, one stream: of the copies whose first five tokens held, each later one held
 # with .92-.93).
@@ -110,8 +110,8 @@ def shared_rows(confidence: torch.Tensor, live: torch.Tensor, budget: int) -> to
     drafts: the drafts likeliest to be kept. A draft is kept only if every draft before it is, so its chance is the
     product of the ``confidence`` sigmoids (FP32 [lanes, depth] logits; NaN counts as no chance) up to it, which never
     rises along a lane: the choice is a prefix of every lane. Ties go to the earlier draft, then the lower lane; a lane
-    that is not ``live`` has no chance. The rule of ``_share_rows``, in torch operations: the greedy order of arXiv
-    2607.05147, 3.2.2, at a fixed row count."""
+    that is not ``live`` has no chance. The rule of ``ds41_round``'s layout, in torch operations: the greedy order
+    of arXiv 2607.05147, 3.2.2, at a fixed row count."""
     lanes, depth = confidence.shape
     chance = torch.where(confidence == confidence, torch.sigmoid(confidence), 0.0).cumprod(1) * live[:, None]
     order = chance.t().reshape(-1).sort(descending=True, stable=True).indices[:budget]
@@ -129,71 +129,11 @@ def chosen_size(confidence: torch.Tensor, live: torch.Tensor, sizes: tuple[int, 
     return values.index(max(values))
 
 
-@jit(do_not_specialize=["forced"])        # the warm-up's forced launches compile the kernel the captured frame runs
-def _share_rows(confidence, stride, drafts, staged, staged_stride, ids, positions, valid, token_req, qsl, row_of, kept,
-                sizes, flags, price, forced, SIZES: tl.constexpr, KP: tl.constexpr, LANES: tl.constexpr,
-                LP: tl.constexpr, DEPTH: tl.constexpr, SCRATCH: tl.constexpr):
-    """``chosen_size`` (of ``sizes`` int32 [SIZES]; ``forced`` >= 0: that one) and ``shared_rows`` for the whole vector
-    in one program, and the frame's row tensors from them: lane i's anchor and its chosen drafts at rows ``qsl[i]``
-    onward. ``flags`` [SIZES]: true at the chosen size. ``row_of[i * (DEPTH + 1) + j]``: the verify row of lane i's
-    block row j (its last row past its end); ``kept``: the drafts with -1 in place of those not verified, which ends
-    every acceptance rule there (no target token is negative)."""
-    i = tl.arange(0, LP)
-    at_size = tl.arange(0, KP)
-    lane = i < LANES
-    slot = tl.load(staged + 2 * staged_stride + i, lane, SCRATCH)
-    live = lane & (slot != SCRATCH)
-    budgets = tl.load(sizes + at_size, at_size < SIZES, LANES) - LANES
-    counts = lane[:, None].to(tl.int32) + tl.zeros([LP, KP], tl.int32)     # each lane's rows at each size
-    worth = tl.zeros([KP], tl.float32)
-    chance = live.to(tl.float32)
-    for j in tl.static_range(DEPTH):
-        c = tl.load(confidence + i * stride + j, lane, 0.0)
-        chance = chance * tl.where(c == c, 1.0 / (1.0 + tl.exp(-c)), 0.0)  # noqa: PLR0124
-        other = live.to(tl.float32)
-        ahead = tl.zeros([LP], tl.int32)
-        for k in tl.static_range(DEPTH):
-            d = tl.load(confidence + i * stride + k, lane, 0.0)
-            other = other * tl.where(d == d, 1.0 / (1.0 + tl.exp(-d)), 0.0)  # noqa: PLR0124
-            before = other[None, :] > chance[:, None]
-            if k < j:
-                before = before | (other[None, :] == chance[:, None])
-            if k == j:
-                before = before | ((other[None, :] == chance[:, None]) & (i[None, :] < i[:, None]))
-            ahead += tl.sum((before & lane[None, :]).to(tl.int32), 1)
-        verified = lane[:, None] & (ahead[:, None] < budgets[None, :])
-        counts += verified.to(tl.int32)
-        worth += tl.sum(tl.where(verified, chance[:, None] - price, 0.0), 0)
-    worth = tl.where(at_size < SIZES, worth, float("-inf"))
-    best = tl.min(tl.where(worth == tl.max(worth, 0), at_size, KP), 0)
-    chosen = at_size == tl.where(forced < 0, best, forced)
-    tl.store(flags + at_size, chosen, at_size < SIZES)
-    rows = tl.max(tl.where(chosen[None, :], counts, 0), 1)
-    # summed as FP32 (exact: at most 96 rows), because the Triton interpreter widens an int32 sum to int64 and would
-    # store it past the int32 ``qsl``
-    start = tl.sum(tl.where(i[None, :] < i[:, None], rows[None, :].to(tl.float32), 0.0), 1).to(tl.int32)
-    tl.store(qsl + i + 1, start + rows, lane)
-    first = tl.load(staged + staged_stride + i, lane, 0)
-    for j in tl.static_range(DEPTH + 1):
-        on = lane & (j < rows)
-        at = start + j
-        if j == 0:
-            token = tl.load(staged + i, lane, 0)
-        else:
-            token = tl.load(drafts + i * DEPTH + j - 1, lane, 0)
-            tl.store(kept + i * DEPTH + j - 1, tl.where(on, token, -1), lane)
-        tl.store(ids + at, token, on)
-        tl.store(positions + at, first + j, on)
-        tl.store(valid + at, live, on)
-        tl.store(token_req + at, i, on)
-        tl.store(row_of + i * (DEPTH + 1) + j, (start + tl.minimum(j, rows - 1)).to(tl.int64), lane)
-
-
 def extended_drafts(copies, slots, positions, drafts, confidence, depth: int):
     """(drafts, confidence) of ``depth`` columns: the head's, then, on a lane whose staged continuation (``copies``
     [slots, 1 + COPY_TOKENS]: the position of its first token, the tokens, -1 past them) holds every draft of the head
     at its position, the tokens that follow them there, each with COPY_CONFIDENCE; elsewhere token 0 without a chance.
-    The rule of ``_extend_lanes``, in torch operations."""
+    The rule of ``ds41_round``'s layout, in torch operations."""
     own = drafts.shape[1]
     row = copies[slots]
     index = positions[:, None] - row[:, :1] + 1 + torch.arange(depth, device=drafts.device)
@@ -202,24 +142,6 @@ def extended_drafts(copies, slots, positions, drafts, confidence, depth: int):
     more = (told[:, :own] == drafts).all(1, keepdim=True) & (told[:, own:] >= 0)
     return (torch.cat((drafts, torch.where(more, told[:, own:], 0)), 1),
             torch.cat((confidence, torch.where(more, COPY_CONFIDENCE, float("-inf"))), 1))
-
-
-@jit
-def _extend_lanes(copies, copies_stride, slots, positions, drafts, confidence, stride, out_drafts, out_confidence, logit,
-                  OWN: tl.constexpr, DEPTH: tl.constexpr, TOKENS: tl.constexpr, DP: tl.constexpr):
-    """``extended_drafts`` for lane program_id(0)."""
-    i = tl.program_id(0)
-    j = tl.arange(0, DP)
-    row = copies + tl.load(slots + i) * copies_stride
-    index = tl.load(positions + i) - tl.load(row) + 1 + j
-    told = tl.load(row + 1 + index, (j < DEPTH) & (index >= 0) & (index < TOKENS), -1)
-    head = j < OWN
-    own = tl.load(drafts + i * OWN + j, head, 0)
-    agree = tl.min(tl.where(head, (told == own).to(tl.int32), 1), 0) != 0
-    more = agree & (told >= 0)
-    tl.store(out_drafts + i * DEPTH + j, tl.where(head, own, tl.where(more, told, 0)), j < DEPTH)
-    chance = tl.where(head, tl.load(confidence + i * stride + j, head, 0.0), tl.where(more, logit, float("-inf")))
-    tl.store(out_confidence + i * DEPTH + j, chance, j < DEPTH)
 
 
 class SpecShape:
@@ -322,17 +244,15 @@ class SpecShape:
         self.packets = torch.empty((engine.world, ds41_round.packet_words(bucket * rows)), dtype=torch.float32,
                                    device=device)
         self._finish = ds41_round.Finish(tokens, device) if device.type == "cuda" else None
-        # Shared rows: the verify row of each [bucket, rows] output row, and the drafts verified (-1: not verified).
-        # ``_sizes`` and ``_flags``: the row counts, and which of them a frame runs (``_share_rows``).
-        self.row_of = self.kept = self._sizes = self._flags = None
+        # Shared rows: the verify row of each [bucket, rows] output row (a lane's last one past its end), the drafts
+        # verified (-1: not verified, which ends every acceptance rule there: no target token is negative), the verify
+        # rows' slots, and which of the row counts a frame runs (``_share``).
+        self.row_of = self.kept = self.owners = self._flags = None
         if self.shared:
             self.row_of = torch.empty(bucket * rows, dtype=torch.int64, device=device)
             self.kept = torch.empty((bucket, depth), dtype=torch.int64, device=device)
-            self._sizes = torch.tensor(self.sizes, dtype=torch.int32, device=device)
+            self.owners = torch.empty(tokens, dtype=torch.int64, device=device)
             self._flags = torch.zeros(len(self.sizes), dtype=torch.bool, device=device)
-        self._extended = None if self.copies is None else (
-            torch.empty((bucket, depth), dtype=torch.int64, device=device),
-            torch.empty((bucket, depth), dtype=torch.float32, device=device))
         even = [i * tokens // bucket for i in range(bucket + 1)]    # shared: a nominal split, rewritten by each frame
         self._status = (target.hash_state.err, *(state.err for state in target.c2.values()))     # one word each
         if len(self._status) > 4:
@@ -448,8 +368,6 @@ class SpecShape:
         if self.shared:
             drafts, confidence = self.head.draft(anchors, positions, slots, self._embed, self._head_logits,
                                                  depth=min(self.depth, DRAFT_BLOCK), noise=noise, confidence=True)
-            if self.copies is not None:
-                drafts, confidence = self._extend(drafts, confidence, positions, slots)
             drafts = self._share(drafts, confidence, size)
         else:
             # one launch each, into [bucket, rows] views of the step's row tensors
@@ -507,7 +425,7 @@ class SpecShape:
             target.index_context = prior
         # Only live slots can expose draft context. Scratch rows use distinct
         # physical destinations and retain the staged rotary positions.
-        owners = slots.index_select(0, step.token_req) if self.shared else slots.repeat_interleave(self.rows)
+        owners = self.owners[:len(indices)] if self.shared else slots.repeat_interleave(self.rows)
         self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
         self.engine.comm.all_gather(self._packet(step, logits), self.packets)
         return VerifyOutput(self.packets, drafts, logits if self._logits is None else self._logits, self.row_of)
@@ -527,29 +445,21 @@ class SpecShape:
             rows = [part.index_select(0, self.row_of) for part in rows]
         return torch.cat((rows[0].flatten(), self._status_row(), rows[1].flatten()))
 
-    def _extend(self, drafts, confidence, positions, slots):
-        """The head's drafts and confidences, continued by the lanes' staged copies (``extended_drafts``)."""
-        if not on_triton_device(drafts):
-            return extended_drafts(self.copies, slots, positions, drafts, confidence, self.depth)
-        _extend_lanes[(self.bucket,)](
-            self.copies, self.copies.stride(0), slots, positions, drafts.contiguous(), confidence, confidence.stride(0),
-            *self._extended, COPY_CONFIDENCE, OWN=drafts.shape[1], DEPTH=self.depth, TOKENS=COPY_TOKENS,
-            DP=triton.next_power_of_2(self.depth), num_warps=1)
-        return self._extended
-
     def _share(self, drafts, confidence, size: int | None = None) -> torch.Tensor:
-        """Choose this frame's row count (``chosen_size``, or the one at index ``size``) and lay out its rows
-        (``shared_rows``) in the step's tensors; the verified drafts (``kept``)."""
+        """Continue the head's drafts by the lanes' staged copies (``extended_drafts``), choose this frame's row count
+        (``chosen_size``, or the one at index ``size``) and lay out its rows (``shared_rows``) in the step's tensors; the
+        verified drafts (``kept``)."""
         staged = self._staged
-        if on_triton_device(staged):
+        if staged.is_cuda:
             step = self.step
-            _share_rows[(1,)](confidence, confidence.stride(0), drafts, staged, staged.stride(0), step.ids,
-                              step.positions, step.valid, step.token_req, step.qsl, self.row_of, self.kept,
-                              self._sizes, self._flags, float(self.price), -1 if size is None else size,
-                              SIZES=len(self.sizes), KP=triton.next_power_of_2(max(len(self.sizes), 2)),
-                              LANES=self.bucket, LP=triton.next_power_of_2(max(self.bucket, 2)),
-                              DEPTH=self.depth, SCRATCH=self.scratch, num_warps=4)
+            ds41_round.extension().layout(
+                drafts, confidence, None if self.copies is None else (self.copies, COPY_CONFIDENCE), staged, self.scratch,
+                self.sizes, self.price, -1 if size is None else size,
+                (step.ids, step.positions, step.valid, step.token_req, self.owners), step.qsl, self.row_of, self.kept, self._flags)
             return self.kept
+        # The host path (CPU tensors), the same rules in torch operations.
+        if self.copies is not None:
+            drafts, confidence = extended_drafts(self.copies, staged[2], staged[1], drafts, confidence, self.depth)
         live = staged[2] != self.scratch
         if size is None:
             size = chosen_size(confidence, live, self.sizes, self.price) if len(self.sizes) > 1 else 0
@@ -564,6 +474,7 @@ class SpecShape:
         step.ids.copy_(torch.cat((staged[0][:, None], drafts), 1)[lane, j])
         step.positions.copy_(staged[1][lane] + j)
         step.valid.copy_(live[lane])
+        self.owners[:len(lane)] = staged[2][lane]
         torch.add(start[:, None], torch.minimum(self.offsets, rows[:, None] - 1), out=self.row_of.view(-1, self.rows))
         self.kept.copy_(torch.where(self.offsets[1:] < rows[:, None], drafts, -1))
         return self.kept
