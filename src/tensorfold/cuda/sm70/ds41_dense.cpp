@@ -220,15 +220,16 @@ void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch:
   TORCH_CHECK(ids.is_cuda() && ids.scalar_type() == torch::kInt64 && ids.dim() == 1 &&
                   ids.is_contiguous(),
               "ds41_dense: ids must be contiguous CUDA int64 [T]");
-  TORCH_CHECK(out.is_cuda() && out.scalar_type() == torch::kFloat16 && out.dim() == 2 &&
+  const bool wide = out.scalar_type() == torch::kFloat32;
+  TORCH_CHECK(out.is_cuda() && (wide || out.scalar_type() == torch::kFloat16) && out.dim() == 2 &&
                   out.is_contiguous() && out.size(0) == ids.size(0) && out.size(1) % 256 == 0 &&
                   table.size(1) == out.size(1) / 256 * 176,
-              "ds41_dense: out must be contiguous FP16 [T, cols] matching the table rows");
+              "ds41_dense: out must be contiguous FP16 or FP32 [T, cols] matching the table rows");
   const int T = static_cast<int>(ids.size(0));
   if (T == 0) return;
   TORCH_CHECK(T <= 65535, "ds41_dense: at most 65535 tokens per lookup");
   C10_CUDA_CHECK(launch_q5k_rows(table.data_ptr<uint8_t>(), table.size(1), table.size(0), ids.data_ptr<int64_t>(),
-                                 first, T, static_cast<int>(out.size(1)), reinterpret_cast<__half*>(out.data_ptr()),
+                                 first, T, static_cast<int>(out.size(1)), out.data_ptr(), wide,
                                  at::cuda::getCurrentCUDAStream()));
 }
 

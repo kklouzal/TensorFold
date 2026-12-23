@@ -301,6 +301,8 @@ def test_q5k_rows_vocab_shard():
             assert torch.equal(out[i], ref[token - 100])
         else:
             assert bool((out[i] == 0).all()) and not bool(torch.signbit(out[i]).any())
+    wide = dense.q5k_rows(table, ids, 100, torch.empty(7, 5120, device="cuda"))
+    assert torch.equal(wide.view(torch.int32), out.float().view(torch.int32))
 
 
 @pytest.mark.skipif(not MODEL.exists(), reason="DeepSeek-V4.1 lane model absent")

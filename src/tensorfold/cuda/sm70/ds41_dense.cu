@@ -658,18 +658,24 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
 
 using namespace ds41_dense;
 
-// Vocabulary-shard Q5_K lookup: out[i] = decode(table[ids[i] - first]) if owned, else +0.
+// Vocabulary-shard Q5_K lookup: out[i] = decode(table[ids[i] - first]), rounded to FP16, if owned, else +0.
+template <class Value>
 __global__ void q5k_rows_kernel(const uint8_t* __restrict__ table, long long row_bytes, int rows,
                                 const int64_t* __restrict__ ids, long long first, int cols,
-                                half* __restrict__ out) {
+                                Value* __restrict__ out) {
+  constexpr bool kWide = sizeof(Value) == sizeof(float);  // the FP16 values as FP32
   const int token = blockIdx.y;
   const long long local = ids[token] - first;
   const bool own = local >= 0 && local < rows;
-  half2* o = reinterpret_cast<half2*>(out + static_cast<long long>(token) * cols);
+  Value* const row = out + static_cast<long long>(token) * cols;
+  const auto put = [&](int pair, half2 v) {
+    if constexpr (kWide) reinterpret_cast<float2*>(row)[pair] = __half22float2(v);
+    else reinterpret_cast<half2*>(row)[pair] = v;
+  };
   // each thread decodes 2 consecutive values of one 256-value super-block
   for (int p = blockIdx.x * blockDim.x + threadIdx.x; p < cols / 2; p += gridDim.x * blockDim.x) {
     if (!own) {
-      o[p] = __halves2half2(__ushort_as_half(0), __ushort_as_half(0));
+      put(p, __halves2half2(__ushort_as_half(0), __ushort_as_half(0)));
       continue;
     }
     const int k = 2 * p, blk = k / 256, in = k % 256, j = in / 32, l = in % 32;
@@ -686,17 +692,22 @@ __global__ void q5k_rows_kernel(const uint8_t* __restrict__ table, long long row
       const int q = ((j & 1) ? (qs[l + e] >> 4) : (qs[l + e] & 0xF)) | (((qh[l + e] >> j) & 1) << 4);
       v[e] = d1 * static_cast<float>(q) - m1;  // ggml dequantize_row_q5_K
     }
-    o[p] = __floats2half2_rn(v[0], v[1]);
+    put(p, __floats2half2_rn(v[0], v[1]));
   }
 }
 
 namespace ds41_dense {
 
 cudaError_t launch_q5k_rows(const uint8_t* table, int64_t row_bytes, int64_t rows, const int64_t* ids, int64_t first,
-                            int T, int cols, __half* out, cudaStream_t stream) {
+                            int T, int cols, void* out, bool wide, cudaStream_t stream) {
   const int threads = 256;
   const dim3 grid((cols / 2 + threads - 1) / threads, T);
-  q5k_rows_kernel<<<grid, threads, 0, stream>>>(table, row_bytes, static_cast<int>(rows), ids, first, cols, out);
+  if (wide)
+    q5k_rows_kernel<<<grid, threads, 0, stream>>>(table, row_bytes, static_cast<int>(rows), ids, first, cols,
+                                                  static_cast<float*>(out));
+  else
+    q5k_rows_kernel<<<grid, threads, 0, stream>>>(table, row_bytes, static_cast<int>(rows), ids, first, cols,
+                                                  static_cast<half*>(out));
   return cudaGetLastError();
 }
 
