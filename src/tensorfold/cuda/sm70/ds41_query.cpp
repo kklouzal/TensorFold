@@ -39,9 +39,12 @@ ds41_dense::Segment segment(const Planes& planes, const torch::Device& device, i
   return to;
 }
 
-void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b, Tensor low, const Tensor& low_weight, double low_scale, const Tensor& kv_weight, double eps, const Tensor& positions,
-         const Tensor& valid, const Tensor& table, Tensor query, Tensor window, std::optional<Tensor> ring,
-         const std::optional<Tensor>& slots, Tensor work, Tensor meeting, Tensor status, int64_t layer) {
+using Index = std::tuple<Tensor, Tensor, Tensor>;             // index query projection, head weights, output
+
+void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b, Tensor low, const Tensor& low_weight,
+         double low_scale, const Tensor& kv_weight, double eps, const Tensor& positions, const Tensor& valid, const Tensor& table, Tensor query, Tensor window, std::optional<Tensor> ring,
+         const std::optional<Tensor>& slots, Tensor work, Tensor meeting, Tensor status, int64_t layer,
+         const std::optional<Index>& index) {
   TORCH_CHECK(x.is_cuda() && x.dim() == 2, "query rows: CUDA operands");
   const auto device = x.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -86,6 +89,14 @@ void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b
   a.status = data<int>(status, device, at::kInt, {2}, "status");
   a.tokens = static_cast<int>(tokens);
   a.layer = static_cast<int>(layer);
+  if (index) {
+    const auto& [weight, heads, out] = *index;
+    a.index_weight = data<const __half>(weight, device, at::kHalf, {kIndex, kLow}, "the index query projection");
+    a.head_weight = data<const __half>(heads, device, at::kHalf, {kIndexHeads, kHidden}, "the indexer's head weights");
+    a.index = data<__half>(out, device, at::kHalf, {tokens, kIndex + kIndexHeads}, "the index query");
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(a.index_weight) % 16 == 0 && reinterpret_cast<uintptr_t>(a.head_weight) % 16 == 0 &&
+                    reinterpret_cast<uintptr_t>(a.index) % 4 == 0, "query rows: the index operands' alignment");
+  }
   ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(mt));
   ds41_dense::Rows outcome = ds41_dense::Rows::kUnsupported;
   const cudaError_t error = launch(a, segment(qa, device, kLow, kHidden, "wq_a"), segment(kv, device, kWindow, kHidden, "wkv"),

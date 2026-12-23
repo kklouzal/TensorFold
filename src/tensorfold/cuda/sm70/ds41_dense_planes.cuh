@@ -79,17 +79,14 @@ __device__ __forceinline__ void decode_planes(const Loaded<FMT>& L, int st, uint
 constexpr int kSpread = kSpreadTiles, kSpreadChunks = kSpreadMaxChunks;
 
 
-// WEIGHTED: the activations are FP16(x * weight), weight FP32 [K]; GC * 128 must divide the CTA's 256 threads, so that a
-// thread stages one block of eight columns. WRITTEN: this launch wrote x before a meeting (ds41_meeting.cuh).
-template <int FMT, int MT, bool WEIGHTED = false, bool WRITTEN = false>
-__device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g0, int groups, int GC, int S, int G,
-                                            const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
-                                            float (&acc)[MT][8], const float* __restrict__ weight = nullptr) {
-  const int lane = threadIdx.x % 32, r = (lane & 3) + ((lane & 16) ? 4 : 0);
-  Loaded<FMT> A;
-  if (on) load_planes<FMT>(A, sg, t, g0, S, G, lane);
+// The activations of K-groups [g0, g0 + GC) into xs, [row tile][group][16 x 8 columns][8 rows]: zeros past M and K.
+// WEIGHTED: FP16(x * weight), weight FP32 [K]; GC * 128 must divide the CTA's 256 threads, so that a thread stages one
+// block of eight columns. WRITTEN: this launch wrote x before a meeting (ds41_meeting.cuh).
+template <int MT, bool WEIGHTED, bool WRITTEN>
+__device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
+                                           const float* __restrict__ weight) {
   constexpr int batch = 4, threads = 32 * kSpread;
-  const int vecs = MT * GC * 128;  // [row tile][group][16 x 8 columns][8 rows]
+  const int vecs = MT * GC * 128;
   float by[8] = {};
   if constexpr (WEIGHTED) {
     const int first = (g0 + threadIdx.x / 128 % GC) * 128 + threadIdx.x % 128 / 8 * 8;
@@ -123,6 +120,16 @@ __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g
     for (int b = 0; b < batch; ++b)
       if (v + b * threads < vecs) xs[v + b * threads] = q[b];
   }
+}
+
+template <int FMT, int MT, bool WEIGHTED = false, bool WRITTEN = false>
+__device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g0, int groups, int GC, int S, int G,
+                                            const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
+                                            float (&acc)[MT][8], const float* __restrict__ weight = nullptr) {
+  const int lane = threadIdx.x % 32, r = (lane & 3) + ((lane & 16) ? 4 : 0);
+  Loaded<FMT> A;
+  if (on) load_planes<FMT>(A, sg, t, g0, S, G, lane);
+  stage_rows<MT, WEIGHTED, WRITTEN>(g0, GC, x, ldx, M, K, xs, weight);
   __syncthreads();
   if (!on) return;
   for (int i = 0; i < groups; ++i) {

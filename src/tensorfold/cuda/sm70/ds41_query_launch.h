@@ -15,6 +15,8 @@ constexpr int kLowTiles = kLow / 32, kRowTiles = (kLow + kWindow) / 32, kRowGrou
 constexpr int kRowStage = 4, kRowChunks = kRowGroups / kRowStage, kRowWide = kRowTiles / ds41_dense::kSpreadTiles;
 static_assert(kRowGroups % kRowStage == 0 && kRowTiles % ds41_dense::kSpreadTiles == 0 && kRowWide * kRowChunks <= kBlocks);
 inline int64_t shared_bytes(int64_t mt) { return mt * (kRowStage > kStage ? kRowStage : kStage) * 128 * 16; }
+constexpr int kIndexHeads = 4, kIndexDim = 128, kIndex = kIndexHeads * kIndexDim, kIndexTiles = kIndex / 32;
+static_assert(kIndexTiles == kWide && kBlocks - kRowWide * kRowChunks == kRowChunks);
 constexpr int kThreads = 256, kRegisters = 200;             // compiled: at most this many registers a thread
 static_assert(kThreads == ds41_dense::kSpreadThreads && kGroups % kStage == 0);
 
@@ -38,13 +40,20 @@ struct Args {
   uint64_t* meeting;        // ds41_meeting.cuh
   int* status;              // [2]: error bits, first layer (rotorquant_q4.cu)
   int tokens, layer;
+  // An indexer layer's (else null): this rank's index query projection [kIndex][kLow] and head weights [kIndexHeads][kHidden],
+  // and each token's index query and head weights, [tokens][kIndex + kIndexHeads].
+  const __half* index_weight;
+  const __half* head_weight;
+  __half* index;
 };
-// The window rows' unnormalized values [tokens][512], then the products of either projection and the rows' RMS factors.
+// The window rows' unnormalized values [tokens][512], then the products of either projection, the rows' RMS factors and the
+// products of the head weights and of the index query.
 constexpr int64_t kValueFloats = int64_t(kMaxTokens) * kWindow / 2;
-inline int64_t work_floats(int64_t mt) {
-  const int64_t rows = ds41_dense::spread_floats(kRowTiles, kRowChunks, mt), out = ds41_dense::spread_floats(kTiles, kChunks, mt);
-  return kValueFloats + (rows > out ? rows : out) + 2 * kMaxTokens;
-}
+static_assert(kTiles * kChunks > kRowTiles * kRowChunks);
+constexpr int64_t factor_floats(int64_t mt) { return kValueFloats + kTiles * kChunks * mt * 256; }
+constexpr int64_t head_floats(int64_t mt) { return factor_floats(mt) + 2 * kMaxTokens; }
+constexpr int64_t index_floats(int64_t mt) { return head_floats(mt) + kRowChunks * mt * 256; }
+constexpr int64_t work_floats(int64_t mt) { return index_floats(mt) + kIndexTiles * kChunks * mt * 256; }
 
 // 1 <= tokens <= 8 mt, mt 1, 2, 3, 4, 6 or 8. Planes (their outs are unused): qa [1280][5120], kv [512][5120], wq_b
 // [4096][1280], each Q5_K or Q8_0. kUnsupported: no instance; kAttribute: its shared memory was refused.

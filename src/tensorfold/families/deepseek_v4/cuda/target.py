@@ -215,8 +215,10 @@ class Target:
         if layout.rotorquant:
             from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
-            self.decode_attention = {ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps),
-                                                AttendRows(ly.wo_a, ly.wo_b)) for ly in w.layers}
+            self.decode_attention = {
+                ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
+                                     (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
+                           AttendRows(ly.wo_a, ly.wo_b)) for ly in w.layers}
         from tensorfold.cuda.sm70 import ds41_index_select
         self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
@@ -334,6 +336,7 @@ class Target:
         rows and their row-wise projections are gathered (``_prompt_rows``)."""
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
+        from .kernels import index_shard
         from .kernels.rope_qdq import rope_qdq
         positions = step.positions
         # Decode rows of RotorQuant pages: from the input rows to the query in the basis and the packed window row in one
@@ -342,12 +345,12 @@ class Target:
                  and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
             tokens = x.shape[0]
+            qr = normalized_window = head = compressed = index_query = None
             if fused is None:
                 q_low, kv_low = ly.qa_kv(x)
                 qr = self._norm(q_low, ly.q_norm)
-            normalized_window = head = compressed = None
         else:
-            tokens = shard.tokens
+            tokens, index_query = shard.tokens, None
             qr, normalized_window, head, compressed = self._prompt_rows(ly, x, shard)
             x = None        # every later use of the input rows reads the gathered projections
         query = self._linear(qr, ly.wq_b).view(tokens, -1, 512) if fused is None else None
@@ -384,9 +387,11 @@ class Target:
             valid = shared["rotor_valid"]
             # An ordinary graph's frame reads the current value from ``window`` too, so its rings take it here.
             stored = ordinary_decode and step.pack_window_ring
-            query, window, q_low = fused[0](x, positions, table, valid, status=rotor.status, layer=ly.index, window=kept,
-                                            ring=(ring, step.req_slot) if stored else None)
-            qr = self._norm(q_low, ly.q_norm) if ly.has_indexer else None
+            if ly.has_indexer:
+                index_query = index_shard.query_buffer(tokens, ly.idx_proj.shape[0], x.device)
+            query, window = fused[0](x, positions, table, valid, status=rotor.status, layer=ly.index, window=kept,
+                                     ring=(ring, step.req_slot) if stored else None,
+                                     index=index_query[0] if ly.has_indexer else None)
         elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
@@ -430,7 +435,7 @@ class Target:
                 pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
             if ly.has_indexer:
-                shared["topk"] = self._select(ly, x, qr, step, table, shared, head)
+                shared["topk"] = self._select(ly, x, qr, step, table, shared, head, index_query)
             if cold is None:
                 extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                              topk=shared["topk"])
@@ -531,14 +536,15 @@ class Target:
             state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
         return latent
 
-    def _select(self, ly, x, qr, step, table, shared, head=None):
+    def _select(self, ly, x, qr, step, table, shared, head=None, index_query=None):
         """Top-512 compressed positions per token, with the checkpoint's decoder candidate pool. ``head``: this
-        rank's head weights of every row gathered by ``_prompt_rows`` (prompt rows; ``x`` is then None)."""
+        rank's head weights of every row gathered by ``_prompt_rows`` (prompt rows; ``x`` is then None).
+        ``index_query``: the rows' ``index_shard.query_buffer``, which the query launch filled from ``x``."""
         from .kernels import index_shard
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
-        tokens = qr.shape[0]
-        query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
+        tokens = step.positions.shape[0]
+        heads = ly.idx_proj.shape[0]
         width = self.index_context // ly.ratio
         hierarchy = None
         block = self.g.candidate_block
@@ -554,26 +560,31 @@ class Target:
             if extent > blocks * block:
                 publish = ly.index == candidate_source
                 if publish:
-                    shared["index_candidates"] = torch.empty((tokens, blocks), dtype=torch.int32, device=query.device)
+                    shared["index_candidates"] = torch.empty((tokens, blocks), dtype=torch.int32,
+                                                             device=step.positions.device)
                 candidates = shared["index_candidates"]
                 if ly.index == self.g.index_sources[-1]:
                     del shared["index_candidates"]
                 hierarchy = candidates, block, publish
-        if (not step.prefill and step.decode_index is None
-                and index_shard.eligible(query.shape[1], WORLD, width)):
+        query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128) if index_query is None else None
+        if not step.prefill and step.decode_index is None and index_shard.eligible(heads, WORLD, width):
             # decode rows: every rank scores all 32 heads over its 1/8 of the key blocks (K4, index_shard). One row
             # also takes it: the head-sharded scores pad 4 heads to a 16-head tile over every key and all-reduce a
             # full-width FP32 row, 15.5 vs 14.1 ms per token at 4K and 19.8 vs 15.5 ms at 512K (2026-11-28).
             # The query and head weights are written straight into the all-gather operand.
-            packed, query_out, weights_out = index_shard.query_buffer(tokens, query.shape[1], query.device)
-            rope_qdq(query, step.positions, table, fp4=True, group=32, out=query_out)
-            index_shard.head_weights(x, ly.idx_proj, out=weights_out)
-            return index_shard.select_decode(packed, step.positions, step.valid, step.token_req,
+            if index_query is None:
+                index_query = index_shard.query_buffer(tokens, heads, query.device)
+                rope_qdq(query, step.positions, table, fp4=True, group=32, out=index_query[1])
+                index_shard.head_weights(x, ly.idx_proj, out=index_query[2])
+            return index_shard.select_decode(index_query[0], step.positions, step.valid, step.token_req,
                                              self.pool.cache, step.block_table, layout=self.pool.layout,
                                              source=ly.source, ratio=ly.ratio, width=width, rank=self.w.rank,
                                              comm=self.c.world, selection=self.selection, hierarchy=hierarchy)
-        query = rope_qdq(query, step.positions, table, fp4=True, group=32)
-        weights = index_shard.head_weights(x, ly.idx_proj) if head is None else head
+        if index_query is None:
+            query = rope_qdq(query, step.positions, table, fp4=True, group=32)
+            weights = index_shard.head_weights(x, ly.idx_proj) if head is None else head
+        else:
+            query, weights = index_query[1].contiguous(), index_query[2].contiguous()
         return pk.select_positions(query, weights, step.positions, step, self.pool.cache, step.block_table,
                                    layout=self.pool.layout, source=ly.source, ratio=ly.ratio,
                                    width=width, all_reduce=self._sum_half,
