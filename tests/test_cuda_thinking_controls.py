@@ -108,6 +108,14 @@ def test_the_effort_reaches_the_template(tmp_path, fields, names, want, stream):
     assert status == 200 and rendered(engine) == want
 
 
+def test_a_jinja_template_still_receives_the_response_format_its_client_passes(tmp_path):
+    """Only a renderer that writes the request's own ``response_format`` (DeepSeek-V4.1) drops that template argument."""
+    engine = ChainEngine()
+    app = app_for(tmp_path, engine, names=QWEN + "{{ response_format }};", thinking=False)
+    status, _ = ask(app, max_tokens=2, chat_template_kwargs={"response_format": "yaml"}, response_format={"type": "text"})
+    assert status == 200 and Tokens().decode(engine.prompts[0]).startswith("yaml;")
+
+
 @pytest.mark.parametrize("default", [False, True])
 @pytest.mark.parametrize("kwargs, want", [
     ({"thinking": True}, True), ({"thinking": False}, False),                 # DeepSeek-V4 clients (pi) send this

@@ -650,6 +650,25 @@ class V41ChatTemplate:
         return normalize_messages(messages, allow_images=images, preserve_text_parts=True, merge_leading=False,
                                   part_separator="\n\n")
 
+    @staticmethod
+    def prompt_order(messages: list[Any]) -> list[Any]:
+        """``messages`` with each turn's tool results in the order of its calls, where DeepSeek's encoder writes them.
+        The server reads a request's images in message order and gives them to the prompt's placeholders in turn, so an
+        image request is put in this order first: otherwise results sent in another order swap their images."""
+
+        at = [i for i, message in enumerate(messages) if isinstance(message, dict) and message.get("role") == "tool"]
+        if len(at) < 2 or not all(isinstance(message, dict) for message in messages):
+            return messages
+        turns = native.sort_tool_results_by_call_order(native.merge_tool_messages(
+            [{**{key: message[key] for key in ("role", "task", "tool_calls", "tool_call_id") if key in message},
+              "content": i} for i, message in enumerate(messages)]))
+        order = [block["content"] for turn in turns for block in turn.get("content_blocks", ())
+                 if block["type"] == "tool_result"]
+        out = list(messages)
+        for i, source in zip(at, order, strict=True):
+            out[i] = messages[source]
+        return out
+
     def remember_reply(self, messages, content, calls, reasoning, *, conversation: bytes | None = None) -> None:
         """Keep a finished reply's reasoning for ``render``'s recall (``ReasoningMemory``). ``conversation`` is the
         digest ``render``'s ``conversation`` callback gave for these same ``messages``; without it they are
@@ -684,9 +703,9 @@ class V41ChatTemplate:
                max_render_bytes: int | None = None, add_generation_prompt: bool = True, render_credit=None,
                render_time=None, conversation=None) -> Any:
         """The prompt (a ``RenderedPrompt``); ``extra`` (chat_template_kwargs) gives ``reasoning_effort`` and the
-        server's ``response_format``, its other keys are unread. ``conversation``, when given, is called with the messages' reasoning-recall digest
-        (``remember_reply``'s ``conversation``). Refusals raise jinja2's ``TemplateError``, as the Jinja renderer's
-        do (HTTP 400)."""
+        server's ``response_format``, its other keys are unread. ``conversation``, when given, is called with the
+        messages' reasoning-recall digest (``remember_reply``'s ``conversation``). Refusals raise jinja2's
+        ``TemplateError``, as the Jinja renderer's do (HTTP 400)."""
 
         from jinja2.exceptions import TemplateError
 
@@ -729,6 +748,6 @@ class V41ChatTemplate:
 
 def chat_template(model_dir: str | Path, *, template_file=None, template_name=None) -> V41ChatTemplate:
     if template_file is not None or template_name is not None:
-        raise ValueError("DeepSeek-V4.1 prompts are rendered by DeepSeek's own V4.1 encoder, whose DSML the server "
-                         "reads tool calls in: drop --chat-template and --chat-template-name")
+        raise ValueError("DeepSeek-V4.1 prompts are rendered by TensorFold's own version of DeepSeek's encoder, whose "
+                         "DSML the server reads tool calls in: drop --chat-template and --chat-template-name")
     return V41ChatTemplate(model_dir)

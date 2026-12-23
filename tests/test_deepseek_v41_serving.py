@@ -382,6 +382,32 @@ def test_a_requested_reply_format_is_shown_to_the_model_and_measured(model_dir):
         assert prompt_text(app, {**chat, **same}) == plain
 
 
+def test_messages_and_responses_requests_show_the_model_their_format_and_instructions(model_dir):
+    """Both APIs reach the prompt a chat request does: the format on the first system message, instructions in turn."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.cuda.server import App
+    from tensorfold.server import anthropic_translate, responses_translate
+    from tensorfold.server.responses import Store
+    from tensorfold.token_metadata import load_tokenizer
+
+    app = App(Structured(load_tokenizer(model_dir)), model_dir, "ds41")
+    schema = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"], "additionalProperties": False}
+
+    def expected(*system):
+        return native.encode_messages([{"role": "system", "content": text} for text in system]
+                                      + [{"role": "user", "content": "Go"}], thinking_mode="chat").replace(
+            system[0], system[0] + "\n\n" + native.response_format_template.format(schema=json.dumps(schema)))
+
+    messages = anthropic_translate.translate({
+        "model": "m", "max_tokens": 8, "system": [{"type": "text", "text": "One."}, {"type": "text", "text": "Two."}],
+        "messages": [{"role": "user", "content": "Go"}], "output_config": {"format": {"type": "json_schema", "schema": schema}}})
+    assert prompt_text(app, messages) == expected("One.\n\nTwo.")
+    responses = responses_translate.translate({
+        "model": "m", "instructions": "One.", "input": [{"role": "developer", "content": "Two."}, {"role": "user", "content": "Go"}],
+        "text": {"format": {"type": "json_schema", "name": "r", "schema": schema}}}, Store())
+    assert prompt_text(app, responses.chat) == expected("One.", "Two.")
+
+
 def test_leading_instructions_stay_separate_turns_after_the_tools(model_dir):
     """A client's second, changing instruction follows the tool schemas, so the prefix before it stays reusable."""
     app = app_for(model_dir)
@@ -1035,7 +1061,7 @@ def test_strict_dsml_token_count_and_completion_use_same_native_prompt(model_dir
 
 
 def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
-    """--vision: each image part renders as one trusted placeholder (request text spelling it is refused) and the
+    """--vision: each image part renders as one trusted placeholder (request text spelling it stays text) and the
     frontend expands it to the image's span; the prompt-cache ids of a span follow the image's pixels."""
     pytest.importorskip("PIL")
     import base64
@@ -1175,6 +1201,44 @@ def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch
     assert V.prefix_ids(counted.vision, 1000) == V.prefix_ids(whole.vision, 1000)
     with pytest.raises(ValueError, match="another App"):
         frontend.bind_encoder(app.template, app.tok, object())
+
+
+def test_each_image_stays_in_its_own_tool_result_whatever_order_the_results_come_in(model_dir, monkeypatch):
+    """The encoder writes a turn's results in the order of its calls; their images move with them."""
+    pytest.importorskip("PIL")
+    import base64
+    import io
+    from copy import deepcopy
+    from itertools import permutations
+
+    from PIL import Image
+
+    app, _ = _vision_app(model_dir, monkeypatch, real=False)
+    sizes = {"a": (100, 300), "b": (300, 100), "c": (500, 400)}
+
+    def result(name):
+        buf = io.BytesIO()
+        Image.new("RGB", sizes[name], "red").save(buf, format="PNG")
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        return {"role": "tool", "tool_call_id": name, "content": [{"type": "text", "text": f"file {name}"},
+                                                                  {"type": "image_url", "image_url": {"url": url}}]}
+
+    def body(results):
+        calls = [{**CALL, "id": name} for name in sizes]
+        return {"messages": [{"role": "user", "content": "Go"}, {"role": "assistant", "content": "", "tool_calls": calls},
+                             *results, {"role": "user", "content": "And?"}], "tools": TOOLS, "max_tokens": 8}
+
+    in_order = app.prepare(body([result(name) for name in sizes]), True)
+    hashes = in_order.vision.image_hashes
+    assert len(set(hashes)) == 3
+    for order in permutations(sizes):
+        request = body([result(name) for name in order])
+        before = deepcopy(request)
+        got = app.prepare(request, True)
+        assert list(got.prompt) == list(in_order.prompt) and got.vision.image_hashes == hashes and request == before
+    # a steering message between two results keeps its place, as in the encoder
+    mixed = body([result("c"), {"role": "user", "content": "Wait"}, result("a"), result("b")])
+    assert app.prepare(mixed, True).vision.image_hashes == hashes
 
 
 def test_image_frontend_refuses_a_tokenizer_with_another_placeholder_id(model_dir):

@@ -2431,7 +2431,7 @@ investigation.
 TensorFold renders DeepSeek-V4.1's prompts itself, by default and without a flag: `prompts_v41.py` and
 `literal_prompts_v41.py`, an adaptation of the encoder that DeepSeek publishes with Flash 1214 (`encoding/encoding.py`,
 SHA-256 `bd194ea0...`, bundled unmodified). The checkpoint's `chat_template.jinja` is not used; DeepSeek ships it for
-reference only. `/v1/models` and `/stats` name the renderer and its SHA-256.
+reference only. The startup log names the renderer and its SHA-256; `/v1/tokenize` returns that as `chat_template_sha256`.
 
 Against that file it follows DeepSeek's production toolkit, [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe)
 0.2.0, where the two differ:
@@ -2455,15 +2455,23 @@ These differences from the toolkit remain:
 
 - Text that spells a control token can split into one or a few more ordinary tokens here, for example a space before it
   that is not joined to its `<`. The text is the same.
+- Keys a client adds to a tool's function, other than `strict`, are shown after its parameters; the toolkit shows none.
+- A `strict: true` tool's parameters are shown as the client wrote them; the toolkit writes the schema's keys in its own
+  order and refuses a schema with an optional property.
+- The eight image marks above are tokens in a tool call's arguments too, as in DeepSeek's file; the toolkit writes them
+  there as text.
+- Thinking without `tools` in the request keeps the reasoning of replies after the last user message (the tool calls of
+  the current turn), as DeepSeek's file does; the toolkit drops all of it.
 - The server's API has no `latest_reminder` role, and it takes images in user messages and tool results only.
 
-`tests/fixtures/deepseek_v41/recipe_prompts.json` holds the toolkit's prompts for 18 synthetic requests, and the tests
+`tests/fixtures/deepseek_v41/recipe_prompts.json` holds the toolkit's prompts for 20 synthetic requests, and the tests
 compare against them and against DeepSeek's file. Over about 55 synthetic conversations (2026-12-23) the token IDs equal
 the toolkit's apart from those differences. Rendering a synthetic tool conversation took 34-35 ms at 122K tokens (46 before)
 and 148 ms at 495K (205 before), on the V100 host's CPU while it was serving.
 
-Upgrading changes the text of every prompt with tools whose client sends `strict` or omits a description. Saved
-prefixes of those conversations no longer match past the first tool: each recomputes its prompt once.
+Upgrading changes the text of every prompt with tools whose client sends `strict`, omits a description or orders a
+tool's keys differently, and of every prompt with a `response_format`. Saved prefixes of those conversations no longer
+match past the first such place: each recomputes its prompt once.
 
 ## Image input (`--vision`)
 
@@ -2476,7 +2484,8 @@ messages and tool results. The model directory's `config.json` names the mmproj 
 ```
 
 - Prompts: each image part renders as one `<｜deepseek_image｜>` (id 129264) in block order, the message's parts joined
-  with `\n\n`. Request text that spells the placeholder is ordinary text. Each placeholder
+  with `\n\n`. Request text that spells the placeholder is ordinary text. Tool results sent in another order than
+  their calls are put in the calls' order, each with its own images. Each placeholder
   expands to the image's span, `[START] ([IMAGE] * w + [NEWLINE]) * h + [END]`, at most 1024 tokens per image
   (upstream's resize plan, Pillow `ImageOps.pad` with grey 127). Unlike the friend's server, EXIF orientation is
   applied before the plan. Images, text and replies share the context across the submitted history.

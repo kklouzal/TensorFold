@@ -112,7 +112,7 @@ def _render_message(o, index, messages, thinking_mode, drop_thinking, reasoning_
         prompt += o.system_msg_template.format(content=content or '')
         if tools:
             prompt += trusted('\n\n') + o.render_tools(tools)
-        if response_format:
+        if response_format is not None:         # {} too: a schema that any JSON value satisfies
             prompt += trusted('\n\n') + o.response_format_template.format(schema=o.to_json(response_format))
     elif role == 'user':
         prompt += o.USER_SP_TOKEN

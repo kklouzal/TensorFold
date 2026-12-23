@@ -48,8 +48,8 @@ def check(model_dir: str | Path) -> None:
 
 
 def cuda_chat_template(model_dir: str | Path, *, template_file=None, template_name=None):
-    """The CUDA server's prompt renderer: DeepSeek-V4.1's own encoder and DSML call grammar (serving_v41); the
-    checkpoint's Jinja template (None) otherwise."""
+    """The CUDA server's prompt renderer: TensorFold's version of DeepSeek-V4.1's encoder and its DSML call grammar
+    (serving_v41); the checkpoint's Jinja template (None) otherwise."""
     from tensorfold.families import read_config
 
     if read_config(model_dir).get("model_type") != V41:
