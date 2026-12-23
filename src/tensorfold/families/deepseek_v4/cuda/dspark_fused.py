@@ -148,6 +148,8 @@ class Forward:
         values = ds41_draft_attention.attend(queries, kv, s.kv_norm, s.sink, self.frequencies, self.ring[:, s.index],
                                              slots, anchors, self.window_start, eps=EPS)
         latent, = k.wo_a(values, max_rows=rows)
+        if (later := self.comm.ahead(k.wo_b, latent)) is not None:
+            return later
         partial = torch.empty(rows, dw.HIDDEN, dtype=torch.float32, device=x.device)
         k.wo_b(latent, [partial], max_rows=rows)
         return self.comm.pending(partial) or self.comm.sum_half(partial)

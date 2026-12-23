@@ -60,7 +60,9 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_dense.cpp", here / "ds41_dense.cu"]
     headers = [here / "ds41_dense_launch.h", here / "ds41_dense_planes.cuh",
-               here / "onecat_dmv13_core.cuh", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
+               here / "onecat_dmv13_core.cuh", here / "ds41_meeting.cuh", here / "ds41_meeting.h",
+               *(here.parent / name for name in ("small_gather_launch.h", "small_gather_lines.cuh",
+                                                 "small_gather_lines128.cuh"))]
     flags = ["-O3"]
     return load_extension("tf_ds41_dense_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
@@ -273,6 +275,20 @@ class Group:
         extension().dense_spread(x, self._codes, self._high, self._scale, outs, self._fmts, self.widths, self.k, gc,
                                  mt, self.scratch.ws, self.scratch.meeting)
         return outs
+
+    def sends(self, rows: int) -> bool:
+        """Whether ``ahead`` takes ``rows`` rows: a single projection in dense_rows' unsplit shape of 4 warps a tile."""
+        return (len(self.members) == 1 and self.split == 1 and self.warps == 4 and self.tiles >= TARGET_CTAS
+                and self.widths[0] % (2 * 32) == 0 and 1 <= rows <= MAX_ROWS and rows < self.spread_min)
+
+    def ahead(self, x, later):
+        """dense_rows' FP16 products of ``x`` as the partials of a cross-rank sum (``Collectives.ahead``), sent to the ranks
+        that add them up as they are made. The sum's own launch follows in this stream."""
+        x, (member,) = self._input(x), self.members
+        mt = -(-x.shape[0] // TILE)
+        with later.call() as parameters:
+            extension().dense_ahead(x, member.codes, member.high, member.scale, member.fmt, member.n, self.k, self.warps,
+                                    self.tp[mt], mt, parameters)
 
     def _rows(self, x, outs):
         rows = x.shape[0]

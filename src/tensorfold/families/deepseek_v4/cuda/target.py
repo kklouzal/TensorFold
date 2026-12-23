@@ -500,6 +500,8 @@ class Target:
         from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND, Group
         if tokens <= ROWS_BAND:
             if isinstance(ly.wo_b, Group):
+                if self.native_hc and fused is not None and (later := self.c.ahead(ly.wo_b, projected)) is not None:
+                    return later
                 # dense_rows writes the FP16-rounded partial widened to FP32: the bits the sum's .float() made of the
                 # FP16 partial, without that pass
                 partial = torch.empty(tokens, ly.wo_b.widths[0], dtype=torch.float32, device=projected.device)

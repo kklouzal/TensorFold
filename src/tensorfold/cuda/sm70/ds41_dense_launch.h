@@ -7,6 +7,8 @@
 #include <cuda_runtime_api.h>
 #include <cstdint>
 
+#include "../small_gather_launch.h"
+
 namespace ds41_dense {
 
 constexpr int kTypeQ8_0 = 8, kTypeQ5_K = 13;  // GGUF types pack_planes admits
@@ -47,6 +49,12 @@ enum class Rows { kLaunched, kUnsupported, kAttribute };
 cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
                         int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome);
+
+// One unsplit projection of n = q.dims rows (a multiple of 32 tp), M <= 8 mt: its FP16 products are the partials of the
+// call q (Hier128Params with a null send) and go into its first hop's lines; segment.out is not used.
+cudaError_t launch_ahead(const Segment& segment, const __half* x, int ldx, int M, int K, int S, int G, int64_t warps,
+                         int64_t tp, int64_t mt, const tensorfold::small_gather::Hier128Params& q, cudaStream_t stream,
+                         Rows& outcome);
 
 // dense_spread: M <= 8 mt rows (mt 1, 2, 3, 4, 6, 8), 8 tiles x GC K-groups per CTA; ws holds spread_floats floats;
 // meeting: ds41_meeting.cuh's counter. The CTAs (tiles / 8 x G / GC) must fit on the GPU together.

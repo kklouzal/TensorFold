@@ -36,6 +36,7 @@
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <cstdint>
+#include "../small_gather_lines128.cuh"
 #include "ds41_dense_planes.cuh"
 #include "ds41_meeting.cuh"
 
@@ -331,6 +332,27 @@ __device__ __forceinline__ void write_tile(const Seg& sg, int mt, int t, int v, 
   write_out(s, t, v, val, M - 8 * mt);
 }
 
+// The warps' sums of a CTA in shared memory, and their total for tile i, row tile mt and element e, in K order.
+template <int KW, int TN, int MT>
+__device__ __forceinline__ void share_sums(float* red, const float (&acc)[MT][8]) {
+  constexpr int W = KW * TN;
+  const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  __syncthreads();
+#pragma unroll
+  for (int mt = 0; mt < MT; ++mt)
+#pragma unroll
+    for (int e = 0; e < 8; ++e) red[(mt * W + warp) * 256 + lane * 8 + e] = acc[mt][e];
+  __syncthreads();
+}
+
+template <int KW, int TN>
+__device__ __forceinline__ float shared_sum(const float* red, int mt, int i, int e) {
+  float s = 0.f;
+#pragma unroll
+  for (int k = 0; k < KW; ++k) s += red[(mt * KW * TN + k * TN + i) * 256 + e];
+  return s;
+}
+
 template <int KW, int TN, int FA, int FB, int MT, int H>
 __global__ void __launch_bounds__(32 * KW * TN)
     dense_rows(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int split,
@@ -353,8 +375,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
 #pragma unroll
   for (int i = 1; i < MAXSEG; ++i)
     if (i < segs.nseg && tg >= segs.s[i].tile0) si = i;
-  const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
-  const int tin = warp % TN, kslot = warp / TN;
+  const int warp = threadIdx.x / 32, tin = warp % TN, kslot = warp / TN;
   const Seg& own = segs.s[si];
   Seg upper;                                     // H == 2: the segment with out moved down to this CTA's row half
   if constexpr (H == 2) {
@@ -374,19 +395,12 @@ __global__ void __launch_bounds__(32 * KW * TN)
     body_rows<FA, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
   else
     body_rows<FB, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
-  __syncthreads();
   float* red = reinterpret_cast<float*>(smem);
-#pragma unroll
-  for (int mt = 0; mt < MT; ++mt)
-#pragma unroll
-    for (int e = 0; e < 8; ++e) red[(mt * W + warp) * 256 + lane * 8 + e] = acc[mt][e];
-  __syncthreads();
+  share_sums<KW, TN, MT>(red, acc);
   const int tbase = (tg - sg.tile0) * TN;
   for (int v = threadIdx.x; v < MT * TN * 256; v += 32 * W) {
     const int mt = v / (TN * 256), vv = v % (TN * 256), i = vv / 256, e = vv % 256;
-    float s = 0.f;
-#pragma unroll
-    for (int k = 0; k < KW; ++k) s += red[(mt * W + k * TN + i) * 256 + e];
+    const float s = shared_sum<KW, TN>(red, mt, i, e);
     if (split == 1)
       write_tile(sg, mt, tbase + i, e, s, M, fp32_out);
     else
@@ -417,13 +431,18 @@ __global__ void __launch_bounds__(32 * KW * TN)
   if (threadIdx.x == 0) cnt[wg] = 0;
 }
 
+template <int KW, int MT>
+constexpr size_t kStagedBytes = static_cast<size_t>(MT) * KW * kXsVecs<KW, MT> * 16 + TAB_VECS * 16;
+template <int KW, int TN, int MT>
+constexpr size_t kSumBytes = static_cast<size_t>(MT) * KW * TN * 256 * 4;
+template <int KW, int TN, int MT>       // of a CTA's shared memory: the staged activations, then the sums
+constexpr size_t kRowsShared = kStagedBytes<KW, MT> > kSumBytes<KW, TN, MT> ? kStagedBytes<KW, MT> : kSumBytes<KW, TN, MT>;
+
 template <int KW, int TN, int FA, int FB, int MT, int H>
 cudaError_t rows_launch(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
                         float* ws, int* cnt, bool fp32_out, int tiles, cudaStream_t st, Rows& outcome) {
   constexpr int W = KW * TN;
-  constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * kXsVecs<KW, MT> * 16 + TAB_VECS * 16;
-  constexpr size_t red_bytes = static_cast<size_t>(MT) * W * 256 * 4;
-  constexpr size_t smem = xs_bytes > red_bytes ? xs_bytes : red_bytes;
+  constexpr size_t smem = kRowsShared<KW, TN, MT>;
   static_assert(smem + 64 <= 96 * 1024, "dense_rows shared memory");
   static const cudaError_t attribute = cudaFuncSetAttribute(
       dense_rows<KW, TN, FA, FB, MT, H>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
@@ -446,6 +465,63 @@ cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K
       return rows_launch<KW, TN, FA, FB, MT, 2>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, st,
                                                 outcome);
   return rows_launch<KW, TN, FA, FB, MT, 1>(segs, x, ldx, M, K, S, G, split, ws, cnt, fp32_out, tiles, st, outcome);
+}
+
+// ---------------------------------------------------------------- dense_ahead
+// dense_rows' products of one unsplit projection whose FP16 rows are a cross-rank sum's partials: every CTA sends its tiles
+// to the ranks that add their columns up (small_gather_lines128.cuh, send_ahead) and stores nothing. The call that makes
+// the sum follows in the same stream.
+template <int KW, int TN, int F, int MT>
+__global__ void __launch_bounds__(32 * KW * TN)
+    dense_ahead(Seg sg, const half* __restrict__ x, int ldx, int M, int K, int S, int G,
+                tensorfold::small_gather::Hier128Params q) {
+  using namespace tensorfold::small_gather;
+  extern __shared__ uint4 smem[];
+  const uint64_t generation = next_generation(q.state);
+  const int warp = threadIdx.x / 32, tin = warp % TN;
+  float acc[MT][8] = {};
+  body_rows<F, KW, TN, MT>(sg, blockIdx.x * TN + tin, true, warp / TN, tin, 0, G, S, G, x, ldx, M, K, smem,
+                           reinterpret_cast<half2*>(smem + MT * KW * kXsVecs<KW, MT>), acc);
+  float* red = reinterpret_cast<float*>(smem);
+  share_sums<KW, TN, MT>(red, acc);
+  const auto quad = [&](int i, int n) {  // columns 4 (n % 8) .. + 3 of row n / 8 of tile i, FP16; write_tile's mapping
+    const int row = n / 8;
+    if (row >= M) return 0ull;
+    float v[4];
+#pragma unroll
+    for (int c = 0; c < 4; ++c) {
+      const int col = n % 8 * 4 + c;
+      const int lane = (row & 1) | (((col >> 1) & 1) << 1) | ((col >> 3) << 2) | ((row & 4) << 2);
+      v[c] = shared_sum<KW, TN>(red, row / 8, i, lane * 8 + ((col & 1) | (row & 2) | (((col >> 2) & 1) << 2)));
+    }
+    const half2 a = __floats2half2_rn(v[0], v[1]), b = __floats2half2_rn(v[2], v[3]);
+    return static_cast<unsigned long long>(*reinterpret_cast<const uint32_t*>(&b)) << 32 | *reinterpret_cast<const uint32_t*>(&a);
+  };
+  const int lines = static_cast<int>(ahead_lines(M)), threads = 8 * lines, t = threadIdx.x % 8;
+  for (int first = 0; first < TN * threads; first += 32 * KW * TN) {
+    const int at = first + threadIdx.x;
+    const bool on = at < TN * threads;       // the same for a line's 8 threads
+    const int i = at / threads, l = at % threads / 8;
+    const unsigned long long a = on ? quad(i, l * kLineQuads + 2 * t) : 0ull;
+    const unsigned long long b = on && t < 7 ? quad(i, l * kLineQuads + 2 * t + 1) : 0ull;
+    __syncwarp();
+    if (on) send_ahead(q, generation, blockIdx.x * TN + i, lines, l, t, a, b);
+  }
+}
+
+template <int KW, int TN, int F, int MT>
+cudaError_t ahead_instance(const Seg& sg, const half* x, int ldx, int M, int K, int S, int G,
+                           const tensorfold::small_gather::Hier128Params& q, cudaStream_t st, Rows& outcome) {
+  static_assert(kRowsShared<KW, TN, MT> + 64 <= 96 * 1024, "dense_ahead shared memory");
+  static const cudaError_t attribute = cudaFuncSetAttribute(
+      dense_ahead<KW, TN, F, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(kRowsShared<KW, TN, MT>));
+  if (attribute != cudaSuccess) {
+    outcome = Rows::kAttribute;
+    return attribute;
+  }
+  outcome = Rows::kLaunched;
+  dense_ahead<KW, TN, F, MT><<<sg.n / 32 / TN, 32 * KW * TN, kRowsShared<KW, TN, MT>, st>>>(sg, x, ldx, M, K, S, G, q);
+  return cudaGetLastError();
 }
 
 // ---------------------------------------------------------------- dense_spread
@@ -652,6 +728,24 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
   FMTS(4, 2, 4);
 #undef FMTS
 #undef CFG
+  outcome = Rows::kUnsupported;
+  return cudaSuccess;
+}
+
+cudaError_t launch_ahead(const Segment& segment, const __half* x, int ldx, int M, int K, int S, int G, int64_t warps,
+                         int64_t tp, int64_t mt, const tensorfold::small_gather::Hier128Params& q, cudaStream_t stream,
+                         Rows& outcome) {
+  const Seg sg = segments_of(&segment, 1, segment.n / 32).s[0];
+#define ONE(A, B, F, T)                                     \
+  if (warps == A && tp == B && segment.fmt == F && mt == T) \
+    return ahead_instance<A, B, F, T>(sg, x, ldx, M, K, S, G, q, stream, outcome);
+#define FMTS(A, B, T) ONE(A, B, Q5K, T) ONE(A, B, Q8, T) ONE(A, B, E8, T)
+  FMTS(4, 1, 1)
+  FMTS(4, 2, 2)
+  FMTS(4, 2, 3)
+  FMTS(4, 2, 4)
+#undef FMTS
+#undef ONE
   outcome = Rows::kUnsupported;
   return cudaSuccess;
 }

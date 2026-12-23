@@ -211,7 +211,7 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
 }
 
 constexpr long long kFirstUnits = 2 * kBlocks;    // of more units the last ones' lines would hold the weights up instead
-// Terms: kNoSum, or the all-reduce's (hier128_kernel).
+// Terms: kNoSum, the all-reduce's (hier128_kernel), or kAhead: the attention's last projection has sent the partials.
 constexpr int kNoSum = -1;
 template <bool Mix, int Terms>
 __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q) {
@@ -229,7 +229,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   int solver = warp, solvers = kWarps;
   uint64_t generation = 0;
   const int half = q.world / 2;
-  const bool split = q.units <= kBlocks;      // a CTA's first `half` warps share its unit's stage 1
+  const bool split = Terms != tensorfold::small_gather::kAhead && q.units <= kBlocks;  // a CTA's first `half` warps share its unit's stage 1
   if constexpr (kSum) {
     solver = kWarps - 1 - warp;
     solvers = kWarps - (split ? half : static_cast<int>((q.units + kBlocks - 1) / kBlocks));
@@ -262,10 +262,10 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     if (unit < q.units && (!split || warp == 0)) {
       aborted = !tensorfold::small_gather::sum_unit<false, Terms, false>(q, unit, next, released, load_after_lines, split);
     } else {
-      if (unit < q.units && warp < half)
-        tensorfold::small_gather::send_partial<Terms>(q, unit, (q.rank + warp) % half, next);
-      else
-        next();
+      if constexpr (Terms >= 0)
+        if (unit < q.units && warp < half)
+          tensorfold::small_gather::send_partial<Terms>(q, unit, (q.rank + warp) % half, next);
+      if (generation == 0) next();
       load_after_lines();
     }
   } else {
@@ -431,8 +431,10 @@ cudaError_t launch_mixes(const Args& a, cudaStream_t stream) {
 // f(kernel) of the instantiation for `fn` or none and the sum's terms.
 template <class F>
 cudaError_t with_kernel(bool mix, int terms, F f) {
+  using tensorfold::small_gather::kAhead;
   using tensorfold::small_gather::kTerms;
   switch (terms) {
+    case kAhead: return mix ? f(transition<true, kAhead>) : f(transition<false, kAhead>);
     case kNoSum: return mix ? f(transition<true, kNoSum>) : f(transition<false, kNoSum>);
     case 0: return mix ? f(transition<true, 0>) : f(transition<false, 0>);
     case kTerms: return mix ? f(transition<true, kTerms>) : f(transition<false, kTerms>);
@@ -442,7 +444,7 @@ cudaError_t with_kernel(bool mix, int terms, F f) {
 
 cudaError_t launch(const Args& a, const Hier128Params* sum, cudaStream_t stream) {
   static const cudaError_t attribute = [] {
-    for (int terms : {kNoSum, 0, tensorfold::small_gather::kTerms})
+    for (int terms : {kNoSum, 0, tensorfold::small_gather::kTerms, tensorfold::small_gather::kAhead})
       for (bool mix : {false, true}) {
         const cudaError_t e = with_kernel(mix, terms, [](auto kernel) {
           return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
@@ -453,7 +455,7 @@ cudaError_t launch(const Args& a, const Hier128Params* sum, cudaStream_t stream)
     return cudaSuccess;
   }();
   if (attribute != cudaSuccess) return attribute;
-  const int terms = !sum ? kNoSum : sum->weights ? tensorfold::small_gather::kTerms : 0;
+  const int terms = !sum ? kNoSum : !sum->send ? tensorfold::small_gather::kAhead : sum->weights ? tensorfold::small_gather::kTerms : 0;
   return with_kernel(a.fn != nullptr, terms, [&](auto kernel) {
     kernel<<<kBlocks, kThreads, shared_of(a.fn != nullptr, a.tokens), stream>>>(a, sum ? *sum : Hier128Params{});
     return cudaGetLastError();

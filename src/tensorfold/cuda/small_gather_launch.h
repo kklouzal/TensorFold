@@ -65,8 +65,16 @@ struct HierParams {
 // hier128_kernel's parameters (layout: small_gather.cu).
 constexpr int kLineBytes = 128, kPairColumns = 60, kUnitPairs = 4;  // a warp's unit: 4 pairs of 128-byte lines
 constexpr int kTerms = 6;          // the FP16 rows a weighted send sums into each row
+// Partials sent ahead of the call (small_gather_lines128.cuh): a tile's columns, a line's quads of 4 FP16 columns, and the
+// lines of a tile's rows.
+constexpr int kTileColumns = 32, kLineQuads = 15;
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+constexpr long long ahead_lines(long long rows) { return (rows * (kTileColumns / 4) + kLineQuads - 1) / kLineQuads; }
 struct Hier128Params {
   const void* send;                // FP32 [rows, dims] partials, or with an addend FP16 rows (as HierParams)
+                                   // null (hier128_ahead's calls): another kernel sends the partials' lines (send_ahead)
   const float* weights;            // null, or [rows, kTerms]: send is FP16 [rows * kTerms, dims], and row t's partial the
                                    // FP32 sum of its rows with a nonzero weight, then the addend (FP16 sums only)
   const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials

@@ -341,8 +341,18 @@ class SmallGather {
   // between begin(stream) and finish(stream, begin's result), in place of one allreduce_hier128. It takes the sums from the
   // mailbox (sum_unit's kLand false): there is no recv.
   py::bytes hier128_call(int64_t send, int64_t rows, int64_t dims, int64_t addend, int64_t weights) const {
+    TORCH_CHECK(send != 0 || (addend == 0 && weights == 0 && hier128_ahead(rows, dims)),
+                "hierarchical 128-byte-line all-reduce: no partials, or a shape that cannot be sent ahead");
     const Hier128Params q = hier128_params(send, 0, rows, dims, false, addend, weights);
     return py::bytes(reinterpret_cast<const char*>(&q), sizeof(q));
+  }
+
+  // Whether a kernel can send such a call's partials ahead (small_gather_lines128.cuh, send_ahead); the call is then
+  // hier128_call(0, rows, dims, 0, 0), once for that kernel's launch and once for the launch that makes the sum.
+  bool hier128_ahead(int64_t rows, int64_t dims) const {
+    if (hier128_units(rows, dims, false) == 0) return false;
+    const long long part = dims / (world_ / 2);
+    return part % kTileColumns == 0 && part / kTileColumns * ahead_lines(rows) <= h128_slot_;
   }
 
   // Lines one slot needs for a [rows, dims] all-reduce with FP16 (or, f32, FP32) sums (0 when the shape is
@@ -664,6 +674,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("open_hier128", &SmallGather::open_hier128)
       .def("connect_hier128", &SmallGather::connect_hier128)
       .def("hier128_units", &SmallGather::hier128_units, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
+      .def("hier128_ahead", &SmallGather::hier128_ahead)
       .def("hier128_call", &SmallGather::hier128_call)
       .def("allreduce_hier128", &SmallGather::allreduce_hier128, py::arg("send"), py::arg("recv"), py::arg("rows"),
            py::arg("dims"), py::arg("stream"), py::arg("f32") = false, py::arg("addend") = 0, py::arg("weights") = 0)

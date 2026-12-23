@@ -697,6 +697,19 @@ class NCCL:
                                      0 if weights is None else weights.data_ptr())
             small.finish(stream, capture)
 
+    @contextmanager
+    def rows_hier128_ahead(self, rows: int, dims: int):
+        """``rows_hier128_call`` of FP16 partials [rows, dims] that a kernel sends to the ranks adding them up as it makes them
+        (``small_gather.hier128_ahead``): the parameters for one launch inside the context, first that kernel's and then, in
+        the same stream with no other call of this mailbox between them, the one that makes the sum."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("rows_hier128_ahead: communicator admission is closed")
+            small, stream = self.small_gather, torch._C._cuda_getCurrentRawStream(self.device.index)
+            capture = small.begin(stream)
+            yield small.hier128_call(0, rows, dims, 0, 0)
+            small.finish(stream, capture)
+
     def all_reduce_half(self, send: torch.Tensor, recv: torch.Tensor) -> bool:
         """Sum every rank's FP32 [rows, dims] partials in place, then round once to FP16 into recv.
 

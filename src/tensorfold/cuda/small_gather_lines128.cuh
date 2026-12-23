@@ -83,6 +83,32 @@ __device__ __forceinline__ bool take_lines(const unsigned char* const (&at)[N], 
   return true;
 }
 
+// Stage 1 ahead of a call's launch: the kernel that makes the partials sends them as its CTAs finish them, and the call
+// goes on from there (sum_unit with kAhead). Its hop then passes under the launch boundary and the call's first loads. A
+// member's stage-1 slot is laid out by what such a CTA owns, a tile of kTileColumns columns of all rows: FP16 partials,
+// kLineQuads quads of 4 columns beside each line's flag, row after row, ahead_lines(rows) lines a tile. The rank's own
+// partials go through its own slot.
+// Slots, generations and their reuse are the call's: the sender runs after the rank's previous call and before this one in
+// the same stream order, and only the call's launch advances the generation.
+constexpr int kAhead = -2;      // in place of a call's terms
+
+// Line l of the part's tile `tile` in member's slot of a mailbox.
+__device__ __forceinline__ unsigned char* ahead_line(const Hier128Params& q, uint64_t generation, int peer, int member,
+                                                     int tile, long long lines, int l) {
+  const int half = q.world / 2;
+  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
+  return q.box[peer] + (parity + member * q.slot + tile * lines + l) * kLineBytes;
+}
+
+// The 16 bytes of thread t < 8 of line l of the rows' tile `tile`: quads kLineQuads * l + 2 t and the next one, for t == 7
+// the flag. The line's 8 threads call it together.
+__device__ __forceinline__ void send_ahead(const Hier128Params& q, uint64_t generation, int tile, long long lines, int l,
+                                           int t, unsigned long long x, unsigned long long y) {
+  const int half = q.world / 2, member = q.rank % half, tiles = q.part / kTileColumns;
+  store16(ahead_line(q, generation, q.rank - member + tile / tiles, member, tile % tiles, lines, l) + t * 16, x,
+          t == 7 ? generation : y);
+}
+
 // The stored words of four partial columns, loaded for every half-member before any is used: with 5 blocks at 6 rows, a
 // loop that waited for one member's columns before it loaded the next's would last four DRAM latencies.
 template <int Terms>
@@ -221,9 +247,108 @@ __device__ __forceinline__ void send_partial(const Hier128Params& q, long long u
   if (at.live) send_pair(q, at, generation, q.rank - member + j, parity + member * q.slot, a, b);
 }
 
+// The sum over this rank's half of the partials that a kernel sent ahead, in the unit's two quads of columns; false once the
+// communicator aborts. A thread watches the flags of the lines its own quads are in; the rank's own lines are there.
+__device__ __forceinline__ bool take_ahead(const Hier128Params& q, const UnitPlace& at, uint64_t generation, float4& a,
+                                           float4& b) {
+  constexpr int kHalf = kMaxWorld / 2;
+  const int half = q.world / 2, member = q.rank % half;
+  const long long lines = ahead_lines(q.pairs / q.row_pairs);
+  const int row = static_cast<int>(at.token) * (kTileColumns / 4);
+  const int quad0 = row + at.c0 % kTileColumns / 4, quad1 = row + at.c1 % kTileColumns / 4;
+  // A quad's line in member 0's slot; the others' are q.slot lines apart.
+  const unsigned char* const line0 = ahead_line(q, generation, q.rank, 0, at.c0 / kTileColumns, lines, quad0 / kLineQuads);
+  const unsigned char* const line1 = ahead_line(q, generation, q.rank, 0, at.c1 / kTileColumns, lines, quad1 / kLineQuads);
+  const auto word = [&](const unsigned char* line, int j, int byte) {
+    return *reinterpret_cast<const volatile unsigned long long*>(line + j * q.slot * kLineBytes + byte);
+  };
+  unsigned long long low[kHalf], high[kHalf], since = 0ull;
+  for (uint32_t spins = 1;; ++spins) {
+    int missing = -1;
+#pragma unroll
+    for (int j = 0; j < kHalf; ++j) {
+      const bool from = j < half && j != member;
+      low[j] = from && at.in0 ? word(line0, j, kLineBytes - 8) : generation;
+      high[j] = from && at.in1 ? word(line1, j, kLineBytes - 8) : generation;
+    }
+#pragma unroll
+    for (int j = 0; j < kHalf; ++j)
+      if (low[j] != generation || high[j] != generation) missing = j;
+    if (!__any_sync(0xffffffffu, missing >= 0)) break;
+    if ((spins & 1023u) == 0u) {
+      const bool stop = missing >= 0 && !keep_spinning(q.abort, since, q.rank, q.rank - member + missing, uint32_t(generation));
+      if (__any_sync(0xffffffffu, stop)) return false;
+    }
+  }
+#pragma unroll
+  for (int j = 0; j < kHalf; ++j) {
+    low[j] = j < half && at.in0 ? word(line0, j, quad0 % kLineQuads * 8) : 0ull;
+    high[j] = j < half && at.in1 ? word(line1, j, quad1 % kLineQuads * 8) : 0ull;
+  }
+#pragma unroll
+  for (int j = 0; j < kHalf; ++j) {  // member order
+    if (j >= half) continue;
+    const float4 x = widened(make_uint2(uint32_t(low[j]), uint32_t(low[j] >> 32)));
+    const float4 y = widened(make_uint2(uint32_t(high[j]), uint32_t(high[j] >> 32)));
+    a = j ? plus(a, x) : x;
+    b = j ? plus(b, y) : y;
+  }
+  if (at.tail) b.x = a.z, b.y = a.w;
+  return true;
+}
+
+// Stage 1 of a unit whose partials are in memory: a rank's columns for every half-member sent, the others' for this rank's
+// taken, and the half's sums; false once the communicator aborts.
+template <int Terms, class Generation, class Meanwhile>
+__device__ __forceinline__ bool sum_half(const Hier128Params& q, const UnitPlace& here, Generation next, Meanwhile meanwhile,
+                                         bool split, uint64_t& generation, float4& sa, float4& sb) {
+  constexpr int kHalf = kMaxWorld / 2;
+  const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
+  const unsigned used = used_terms<Terms>(q, here);
+  Partial<Terms> parts[kHalf];
+#pragma unroll
+  for (int j = 0; j < kHalf; ++j) parts[j] = load_partial<Terms>(q, here, j, split ? j == member : j < half);
+  generation = next();
+  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
+  float4 a = {}, b = {};
+#pragma unroll
+  for (int j = 0; j < kHalf; ++j) {
+    if (j >= half || (split && j != member)) continue;
+    float4 x, y;
+    partial_value<Terms>(q, here, parts[j], used, x, y);
+    if (j == member) a = x, b = y;
+    else if (here.live) send_pair(q, here, generation, first_rank + j, parity + member * q.slot, x, y);
+  }
+  meanwhile();
+  const unsigned char* at[2 * kHalf];
+  ulonglong2 v[2 * kHalf];
+#pragma unroll
+  for (int j = 0; j < kHalf; ++j) {
+    const bool from = here.live && j < half && j != member;
+    at[2 * j] = from ? line_at(q, here, q.rank, parity + j * q.slot + here.l0) : nullptr;
+    at[2 * j + 1] = from ? line_at(q, here, q.rank, parity + j * q.slot + here.l1) : nullptr;
+  }
+  if (!take_lines<2>(at, v, here.tail, generation, q.abort, q.rank, first_rank)) return false;
+#pragma unroll
+  for (int j = 0; j < kHalf; ++j) {  // member order
+    if (j >= half) continue;
+    float4 x = a, y = b;
+    if (j != member) {
+      const float2 x0 = floats(v[2 * j].x), x1 = floats(v[2 * j].y);
+      const float2 y0 = floats(v[2 * j + 1].x), y1 = floats(v[2 * j + 1].y);
+      x = make_float4(x0.x, x0.y, x1.x, x1.y);
+      y = make_float4(y0.x, y0.y, y1.x, y1.y);
+    }
+    sa = j ? plus(sa, x) : x;
+    sb = j ? plus(sb, y) : y;
+  }
+  return true;
+}
+
 // Unit u of a call, by one warp: false once the communicator aborts (its rows are then undefined). next() is the call's
 // generation; a warp that loads it does so behind the partials, not one memory latency before them. meanwhile() runs when the
-// warp has sent its stage-1 lines and before it waits for its peers' first. `released` keeps the loads that mark the
+// warp has sent its first lines (stage 1's; with Terms kAhead, whose stage 1 another kernel has sent, stage 2's) and before
+// it waits for the next hop's. `released` keeps the loads that mark the
 // consumed lines for eviction: the kernel must use it.
 // kLand false (FP16 sums): the unit ends when it has sent its stage-3 lines, one to its own mailbox too; the launch's warps
 // take the sums from the lines themselves (sum_place), whose flags show each one's arrival.
@@ -240,27 +365,17 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
   const bool tail = here.tail, live = here.live, in0 = here.in0, in1 = here.in1;
   const long long l0 = here.l0, l1 = here.l1, l3 = here.l3, row = here.token * q.dims;
   const int c0 = here.c0, c1 = here.c1;
-  const unsigned used = used_terms<Terms>(q, here);
-  Partial<Terms> parts[kHalf];
-#pragma unroll
-  for (int j = 0; j < kHalf; ++j) parts[j] = load_partial<Terms>(q, here, j, split ? j == member : j < half);
-  const uint64_t generation = next();
+  uint64_t generation;
+  float4 sa = {}, sb = {};
+  if constexpr (Terms == kAhead) {
+    generation = next();
+    if (!take_ahead(q, here, generation, sa, sb)) return false;
+  } else if (!sum_half<Terms>(q, here, next, meanwhile, split, generation, sa, sb)) {
+    return false;
+  }
   const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
   const long long stage2 = parity + half * q.slot, stage3 = stage2 + q.slot;
   auto line = [&](int peer, long long index) { return line_at(q, here, peer, index); };
-  // Stage 1
-  float4 a = {}, b = {};
-#pragma unroll
-  for (int j = 0; j < kHalf; ++j) {
-    if (j >= half || (split && j != member)) continue;
-    float4 x, y;
-    partial_value<Terms>(q, here, parts[j], used, x, y);
-    if (j == member) a = x, b = y;
-    else if (live) send_pair(q, here, generation, first_rank + j, parity + member * q.slot, x, y);
-  }
-  meanwhile();
-  const unsigned char* at[2 * kHalf];
-  ulonglong2 v[2 * kHalf];
   auto from_peer = [&](int j) { return live && j < half && j != member; };
   auto release = [&] {  // the call's lines, all at once: the warp waits for them once
     if (!live || !tail) return;
@@ -269,37 +384,15 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
     for (int j = 0; j < kHalf; ++j)
       if (from_peer(j)) {
         const long long last = stage3 + j * (q.slot / 2);
-        released |= release_line(line(q.rank, parity + j * q.slot + l0)) | release_line(line(q.rank, parity + j * q.slot + l1));
+        if (Terms != kAhead)
+          released |= release_line(line(q.rank, parity + j * q.slot + l0)) | release_line(line(q.rank, parity + j * q.slot + l1));
         if (kLand) released |= release_line(line(q.rank, last + (F32 ? l0 : l3)));
         if (F32) released |= release_line(line(q.rank, last + l1));
       }
   };
-  #pragma unroll
-  for (int j = 0; j < kHalf; ++j) {
-    const bool from = from_peer(j);
-    at[2 * j] = from ? line(q.rank, parity + j * q.slot + l0) : nullptr;
-    at[2 * j + 1] = from ? line(q.rank, parity + j * q.slot + l1) : nullptr;
-  }
-  if (!take_lines<2>(at, v, tail, generation, q.abort, q.rank, first_rank)) return false;
-  float4 sa = a, sb = b;
-  #pragma unroll
-  for (int j = 0; j < kHalf; ++j) {  // member order
-    if (j >= half) continue;
-    float4 x = a, y = b;
-    if (j != member) {
-      const float2 x0 = floats(v[2 * j].x), x1 = floats(v[2 * j].y);
-      const float2 y0 = floats(v[2 * j + 1].x), y1 = floats(v[2 * j + 1].y);
-      x = make_float4(x0.x, x0.y, x1.x, x1.y);
-      y = make_float4(y0.x, y0.y, y1.x, y1.y);
-    }
-    if (j == 0) { sa = x; sb = y; }
-    else {
-      sa = make_float4(sa.x + x.x, sa.y + x.y, sa.z + x.z, sa.w + x.w);
-      sb = make_float4(sb.x + y.x, sb.y + y.y, sb.z + y.z, sb.w + y.w);
-    }
-  }
   // Stage 2; half 0 first
   if (live) send_pair(q, here, generation, partner, stage2, sa, sb);
+  if constexpr (Terms == kAhead) meanwhile();
   const unsigned char* const other[2] = {live ? line(q.rank, stage2 + l0) : nullptr,
                                          live ? line(q.rank, stage2 + l1) : nullptr};
   ulonglong2 w[2];
@@ -325,6 +418,8 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
       for (int j = 0; j < half; ++j)
         if (j != member) send_pair(q, here, generation, first_rank + j, stage3 + member * (q.slot / 2), sa, sb);
     store(member, sa, sb);
+    const unsigned char* at[2 * kHalf] = {};
+    ulonglong2 v[2 * kHalf];
     #pragma unroll
     for (int j = 0; j < kHalf; ++j)
       if (from_peer(j)) {
