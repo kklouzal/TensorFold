@@ -13,10 +13,15 @@
 //  * the warp that finishes the last tile of 32 gate / up rows turns them into down's activations, and down's tiles of
 //    an expert start when its 18 blocks are in: no launch boundary, and no barrier for all experts, in between.
 //
+// With a SharedPart the launch computes the shared expert as well (Q5_K planes on the tensor cores, ds41_dense.cu). Its gate
+// and up need no route: while CTA 0 plans, the other CTAs, else idle like the weights' DRAM, make their products by chunks of
+// the columns. After the meeting warps add those up to the hidden values, and down's tiles are the first of the down items.
+//
 // Sums are FP32 along fixed trees over columns, so a row's result does not depend on the rows beside it. The gate / up
 // sums and the activation scales stay FP32 (the reference rounds them to FP16 in between).
 #include "ds41_experts_launch.h"
 #include "ds41_meeting.cuh"
+#include "ds41_row_ops.cuh"
 
 #include <cuda_fp16.h>
 
@@ -415,6 +420,135 @@ __device__ __forceinline__ void down_tiles(const Args& a, const unsigned char* s
   else down_item<T, S, 4>(a, shared, expert, item * kDownItem, route);
 }
 
+// ---- the shared expert (SharedPart)
+struct SharedKernel {  // its launch's copy
+  dmvns::Seg gate, up, down;
+  float* products;
+  __half* hidden;
+};
+constexpr int kChunkGroups = kHidden / 128 / kChunks;                                   // dmv13's K-groups of 128 columns
+constexpr int kSharedSteps = kInner / 32, kSharedGroups = (kSharedSteps + 3) / 4;       // down's columns by 32 and by 128
+constexpr int kHiddenBlocks = (kInner + 63) / 64, kSharedDownTiles = kHidden / 32;
+using Planes = dmvns::Ld<ds41_dense::kQ5K>;
+
+// 32 columns, which the lane's weights w cover for its output, of its token in each of N row tiles; from: null past the tokens.
+template <int N>
+__device__ __forceinline__ void add_shared_step(float (&acc)[N][8], const uint4* const (&from)[N], int at, const uint32_t (&w)[16]) {
+#pragma unroll
+  for (int n = 0; n < N; ++n) {
+    uint4 x[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) x[j] = from[n] ? fresh(from[n] + at + j) : make_uint4(0u, 0u, 0u, 0u);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) ds41_rows::add_columns(acc[n], x[j], make_uint4(w[4 * j], w[4 * j + 1], w[4 * j + 2], w[4 * j + 3]));
+  }
+}
+
+// The products of a tile of gate (number below kGateTiles) or up with a chunk of the columns, for row tiles first .. first + N - 1.
+template <int N>
+__device__ __forceinline__ void shared_products(const Args& a, const SharedKernel& s, int number, int chunk, int first) {
+  const int lane = threadIdx.x & 31;
+  const bool low = number < kGateTiles;
+  const int tile = low ? number : number - kGateTiles;
+  const dmvns::Seg from = ds41_rows::select(low, s.gate, s.up);
+  const uint4* x[N];
+#pragma unroll
+  for (int n = 0; n < N; ++n) {
+    const int token = 8 * (first + n) + ds41_rows::tile_token(lane);
+    x[n] = token < a.tokens ? reinterpret_cast<const uint4*>(a.x + token * kHidden + chunk * kChunkGroups * 128) : nullptr;
+  }
+  float acc[N][8] = {};
+  Planes now;
+  dmvns::load<ds41_dense::kQ5K>(now, from, tile, chunk * kChunkGroups, kHidden / 32, kHidden / 128, lane);
+#pragma unroll 1
+  for (int g = 0; g < kChunkGroups; ++g) {
+    Planes next;
+    if (g + 1 < kChunkGroups)
+      dmvns::load<ds41_dense::kQ5K>(next, from, tile, chunk * kChunkGroups + g + 1, kHidden / 32, kHidden / 128, lane);
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+      uint32_t w[16];
+      dmvns::decode<ds41_dense::kQ5K>(now, step, w, nullptr);
+      add_shared_step<N>(acc, x, (g * 4 + step) * 4, w);
+    }
+    now = next;
+  }
+  constexpr int kRowTiles = kMaxTokens / 8;
+  float4* const to = reinterpret_cast<float4*>(
+      s.products + ((static_cast<long long>(chunk) * kProductTiles + (low ? tile : kUpTile0 + tile)) * kRowTiles + first) * 256) + 2 * lane;
+#pragma unroll
+  for (int n = 0; n < N; ++n) {
+    __stcs(to + n * 64, make_float4(acc[n][0], acc[n][1], acc[n][2], acc[n][3]));
+    __stcs(to + n * 64 + 1, make_float4(acc[n][4], acc[n][5], acc[n][6], acc[n][7]));
+  }
+}
+
+// Two row tiles at a time: the pass `p` of the tokens.
+constexpr int passes(int tokens) { return (tokens + 15) / 16; }
+
+// A CTA's part of all products: one chunk of the columns, which its warps' tiles share.
+__device__ __forceinline__ void shared_gate_up(const Args& a, const SharedKernel& s, int block, int blocks) {
+  const int chunk = block % kChunks, owners = (blocks - chunk + kChunks - 1) / kChunks;
+#pragma unroll 1
+  for (int item = block / kChunks + (threadIdx.x >> 5) * owners; item < 2 * kGateTiles * passes(a.tokens); item += owners * kWarps) {
+    const int number = item % (2 * kGateTiles), first = item / (2 * kGateTiles) * 2;
+    if (a.tokens <= 8 * (first + 1)) shared_products<1>(a, s, number, chunk, first);
+    else shared_products<2>(a, s, number, chunk, first);
+  }
+}
+
+// Hidden values 64 b .. 64 b + 63 of a token.
+__device__ __forceinline__ void shared_hidden(const Args& a, const SharedKernel& s, int token, int b) {
+  const int column = 64 * b + 2 * (threadIdx.x & 31);
+  if (column < kInner) {
+    const float2 gate = ds41_rows::sum_products<kMaxTokens / 8, kChunks, kProductTiles>(s.products, token, b);
+    const float2 up = ds41_rows::sum_products<kMaxTokens / 8, kChunks, kProductTiles>(s.products, token, kUpTile0 / 2 + b);
+    *reinterpret_cast<__half2*>(s.hidden + token * kInner + column) =
+        __floats2half2_rn(swiglu(gate.x, up.x, 1.f), swiglu(gate.y, up.y, 1.f));
+  }
+  __threadfence();
+  __syncwarp();  // every lane has stored and fenced before lane 0 counts the block
+  if ((threadIdx.x & 31) == 0) atomicAdd(a.count + 3, 1);
+}
+
+// 32 output columns of row tiles first .. first + N - 1.
+template <int N>
+__device__ __forceinline__ void shared_down(const Args& a, const SharedKernel& s, int tile, int first) {
+  const int lane = threadIdx.x & 31;
+  Planes now;
+  dmvns::load<ds41_dense::kQ5K>(now, s.down, tile, 0, kSharedSteps, kSharedGroups, lane);
+  if (lane == 0)
+    while (*static_cast<volatile int*>(a.count + 3) != a.tokens * kHiddenBlocks) {
+    }
+  __threadfence();
+  __syncwarp();
+  const uint4* x[N];
+#pragma unroll
+  for (int n = 0; n < N; ++n) {
+    const int token = 8 * (first + n) + ds41_rows::tile_token(lane);
+    x[n] = token < a.tokens ? reinterpret_cast<const uint4*>(s.hidden + token * kInner) : nullptr;
+  }
+  float acc[N][8] = {};
+#pragma unroll 1
+  for (int g = 0; g < kSharedGroups; ++g) {
+    Planes next;
+    if (g + 1 < kSharedGroups) dmvns::load<ds41_dense::kQ5K>(next, s.down, tile, g + 1, kSharedSteps, kSharedGroups, lane);
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+      if (g * 4 + step >= kSharedSteps) break;
+      uint32_t w[16];
+      dmvns::decode<ds41_dense::kQ5K>(now, step, w, nullptr);
+      add_shared_step<N>(acc, x, (g * 4 + step) * 4, w);
+    }
+    now = next;
+  }
+#pragma unroll
+  for (int n = 0; n < N; ++n)
+#pragma unroll
+    for (int i = 0; i < 8; i += 2)
+      ds41_dense::write_pair(s.down, first + n, tile, lane * 8 + i, make_float2(acc[n][i], acc[n][i + 1]), a.tokens, false);
+}
+
 // ---- before the meeting: x as INT8 (512 columns a warp), the plan (CTA 0)
 __device__ __forceinline__ void quantize(const Args& a, int task) {
   const int lane = threadIdx.x & 31, row = task / 10, window = task % 10, group = window * 16 + (lane >> 1);
@@ -476,7 +610,7 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
     a.units[2 * kMaxRoutes + u] = min(kChunk, mine - k * kChunk);
     a.done[u] = 0;
   }
-  if (t == kThreads - 1) a.count[0] = units, a.count[1] = a.count[2] = 0;
+  if (t == kThreads - 1) a.count[0] = units, a.count[1] = a.count[2] = a.count[3] = 0;
   __syncthreads();
   if (expert >= 0) a.order[s->first[expert] + slot] = t;
 }
@@ -499,7 +633,7 @@ __device__ __forceinline__ int next(int32_t* tickets, int warps) {
 }
 
 template <int G, int D>
-__global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
+__global__ __launch_bounds__(kThreads, 1) void experts(Args a, SharedKernel s) {
   using S = Shared<G, D>;
   extern __shared__ __align__(16) unsigned char shared[];
   const int warps = gridDim.x * kWarps, me = blockIdx.x * kWarps + (threadIdx.x >> 5);
@@ -511,18 +645,30 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
     for (int task = blockIdx.x - 1 + (threadIdx.x >> 5) * (gridDim.x - 1); task < a.tokens * 10;
          task += (gridDim.x - 1) * kWarps)
       quantize(a, task);
+    if (s.down.out) shared_gate_up(a, s, blockIdx.x - 1, gridDim.x - 1);
   }
   ds41_meeting::meet(a.word);
+  if (s.down.out)  // from the last CTA on: CTA 0 still has its codebooks to stage
+#pragma unroll 1
+    for (int item = warps - 1 - me; item < a.tokens * kHiddenBlocks; item += warps)
+      shared_hidden(a, s, item / kHiddenBlocks, item % kHiddenBlocks);
   if (blockIdx.x == 0) {
     stage<S, G, D>(a, shared);
     __syncthreads();
   }
-  const int units = a.count[0];
+  const int units = a.count[0], common = s.down.out ? kSharedDownTiles * passes(a.tokens) : 0;
 #pragma unroll 1
   for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles);
 #pragma unroll 1
-  for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
-    down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
+  for (int t = me; t < common + units * kDownItems; t = next(a.count + 2, warps)) {
+    if (t < common) {
+      const int tile = t % kSharedDownTiles, first = t / kSharedDownTiles * 2;
+      if (a.tokens <= 8 * (first + 1)) shared_down<1>(a, s, tile, first);
+      else shared_down<2>(a, s, tile, first);
+    } else {
+      down_tiles<D, S>(a, shared, (t - common) / kDownItems, (t - common) % kDownItems);
+    }
+  }
 }
 
 int sms() {
@@ -555,6 +701,18 @@ cudaError_t with_kernel(int gate_type, int down_type, F f) {
   return cudaErrorInvalidValue;
 }
 
+dmvns::Seg planes_of(const ds41_dense::Segment& from) {
+  dmvns::Seg to{};
+  to.codes = static_cast<const uint4*>(from.codes);
+  to.high = static_cast<const uint4*>(from.high);
+  to.scale = static_cast<const uint4*>(from.scale);
+  to.out = static_cast<__half*>(from.out);
+  to.out_ld = from.out_ld;
+  to.n = from.n;
+  to.fmt = from.fmt;
+  return to;
+}
+
 }  // namespace
 
 cudaError_t prepare() {
@@ -568,9 +726,10 @@ cudaError_t prepare() {
   return cudaSuccess;
 }
 
-cudaError_t launch(const Args& a, int gate_type, int down_type, cudaStream_t stream) {
+cudaError_t launch(const Args& a, const SharedPart& shared, int gate_type, int down_type, cudaStream_t stream) {
+  const SharedKernel s{planes_of(shared.gate), planes_of(shared.up), planes_of(shared.down), shared.products, shared.hidden};
   return with_kernel(gate_type, down_type, [&](auto kernel, int bytes) {
-    kernel<<<sms(), kThreads, bytes, stream>>>(a);
+    kernel<<<sms(), kThreads, bytes, stream>>>(a, s);
     return cudaGetLastError();
   });
 }

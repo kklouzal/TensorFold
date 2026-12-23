@@ -262,6 +262,8 @@ class Target:
             from tensorfold.cuda.sm70 import ds41_experts
 
             self.route_experts = ds41_experts.Workspace(self.decode_moe)
+            # layer index -> its shared expert as the launch of those rows computes it beside them, or None
+            self.shared_planes = {ly.index: ds41_experts.shared_planes(ly.sh_gu, ly.sh_down) for ly in w.layers}
         # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
@@ -696,14 +698,19 @@ class Target:
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
-        # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
+        # Decode rows whose cross-rank sum adds up the routes' rows itself: the routed experts' launch makes the shared
+        # expert's rows too, where its planes suit.
+        terms = (shard is None and not fused_shared and self.w.compact_expert_down and x.shape[0] <= 64
+                 and self.c.sums_terms(*x.shape))
+        inside = self.shared_planes[ly.index] if terms else None
+        # Other decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
         # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
         # (one forward stream at a time, as the dense Scratch already requires): x was written on the current stream
         # before the fork and is released by the caller after the join; the branch's tensors are allocated on
         # shared_stream and, once freed, reused only by shared_stream work that a later fork orders after this
         # layer's cross-rank sum. Between fork and join the main stream launches no ds41_dense Group (router and
         # experts only), so the Groups' shared Scratch still has one user at a time.
-        fork = (shard is None and not fused_shared
+        fork = (shard is None and not fused_shared and inside is None
                 and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
         if fork:
             main, side = torch.cuda.current_stream(), self.shared_stream
@@ -786,15 +793,16 @@ class Target:
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
                                       fragment_down=self.w.compact_expert_down,
                                       fp32_sp_rows=padded_rows)
-        elif (shard is None and self.w.compact_expert_down and x.shape[0] <= 64 and self.c.sums_terms(*x.shape)):
-            # The cross-rank sum adds up the routes' rows itself.
-            terms = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                                ly.gate_up_type, ly.down_type, ly.down_left)
-            if fork:
+        elif terms:
+            rows = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
+                                               ly.gate_up_type, ly.down_type, ly.down_left, shared=inside)
+            if inside is not None:
+                rows, shared_out = rows
+            elif fork:
                 main.wait_stream(side)
             else:
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-            return self._branch_sum(terms, shared_out, weights)
+            return self._branch_sum(rows, shared_out, weights)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left,

@@ -7,6 +7,8 @@
 
 #include <cstdint>
 
+#include "ds41_dense_launch.h"
+
 namespace ds41_experts {
 
 constexpr int kRows = 576, kHidden = 5120, kDownGroups = 18;  // ETP4: an expert's gate / up rows a rank holds
@@ -29,7 +31,7 @@ struct Args {
   int left_groups;         // the down fragment's first group in its block (0, 2, 4, 6)
   // scratch
   int32_t *units, *order;  // [3][kMaxRoutes]: a unit's expert, first index into order, routes; [kMaxRoutes]
-  int32_t* count;          // [3]: units, and the tickets handed out for gate / up tiles and down items
+  int32_t* count;          // [4]: units, the tickets handed out for gate / up tiles and down items, SharedPart's hidden blocks done
   int32_t* done;           // [kMaxRoutes]: a unit's finished gate / up blocks
   uint32_t* tiles;         // [kMaxRoutes][kBlocks]: finished tiles, 8 a block and launch, never reset; 0 before the first
   uint64_t* word;          // the launches' meeting (ds41_meeting.cuh)
@@ -40,10 +42,23 @@ struct Args {
   float* down_d;           // [kMaxRoutes][kScaleStride]: their scales / 8
 };
 
+// This rank's eighth of the shared expert, in the same launch: hidden = swiglu(x gate^T, x up^T), out = hidden down^T.
+constexpr int kInner = 288;                                                    // its hidden values
+constexpr int kGateTiles = kInner / 32, kUpTile0 = (kGateTiles + 1) / 2 * 2;   // tiles of gate and of up; up's first product tile
+constexpr int kProductTiles = 2 * kUpTile0, kChunks = 20;                      // 256 of the 5120 columns a chunk
+struct SharedPart {
+  ds41_dense::Segment gate, up;  // Q5_K planes [kInner, kHidden]
+  ds41_dense::Segment down;      // Q5_K planes [kHidden, kInner]; its out [tokens][kHidden] (null: no shared expert)
+  // scratch
+  float* products;               // [kChunks][kProductTiles][kMaxTokens / 8][256]
+  __half* hidden;                // [kMaxTokens][kInner]
+};
+constexpr int64_t kProductFloats = int64_t(kChunks) * kProductTiles * (kMaxTokens / 8) * 256;
+
 // gate_type (gate and up) and down_type: ggml 16, 17 or 29. The launch's blocks wait for each other: nothing that waits
 // for this launch, and no other launch whose blocks wait, may be running on the GPU.
 constexpr int kThreads = 384, kRegisters = 168, kMaxShared = 81920;  // of a block; one block runs on every SM
-cudaError_t launch(const Args& args, int gate_type, int down_type, cudaStream_t stream);
+cudaError_t launch(const Args& args, const SharedPart& shared, int gate_type, int down_type, cudaStream_t stream);
 // Allows the kernels' shared memory; once per process and device, before the first launch.
 cudaError_t prepare();
 
