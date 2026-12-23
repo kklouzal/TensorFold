@@ -32,21 +32,49 @@ namespace ds41_meeting {
 
 constexpr unsigned long long kTurn = 1024;
 
+// Synchronizing accesses of the GPU's memory model (PTX ISA 8.9 and 8.10; sm_70). What a thread did before it releases a
+// value, and what other threads did before a barrier it then left, is seen after a load that acquires this value or a later
+// sum of it, and past a barrier behind that load. A release waits for this thread's stores and loads under way; an
+// acquiring load waits for nothing but itself, where __threadfence() waits for all: 0.17 us a meeting, and the time that
+// weights sent for before it still need.
+__device__ __forceinline__ unsigned long long add_release(uint64_t* at, unsigned long long v) {
+  unsigned long long before;
+  asm volatile("atom.add.release.gpu.global.u64 %0, [%1], %2;" : "=l"(before) : "l"(__cvta_generic_to_global(at)), "l"(v) : "memory");
+  return before;
+}
+__device__ __forceinline__ unsigned add_release(void* at, unsigned v) {
+  unsigned before;
+  asm volatile("atom.add.release.gpu.global.u32 %0, [%1], %2;" : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
+  return before;
+}
+__device__ __forceinline__ unsigned add_acq_rel(void* at, unsigned v) {
+  unsigned before;
+  asm volatile("atom.add.acq_rel.gpu.global.u32 %0, [%1], %2;" : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
+  return before;
+}
+__device__ __forceinline__ unsigned long long load_acquire(const uint64_t* at) {
+  unsigned long long v;
+  asm volatile("ld.acquire.gpu.global.u64 %0, [%1];" : "=l"(v) : "l"(__cvta_generic_to_global(at)) : "memory");
+  return v;
+}
+__device__ __forceinline__ unsigned load_acquire(const int32_t* at) {
+  unsigned v;
+  asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(__cvta_generic_to_global(at)) : "memory");
+  return v;
+}
+
 // The halves of a meeting of `blocks` CTAs, one of them `first`, with a word of their own, for a CTA with work in between:
 // arrive returns what thread 0 has to pass to await. A CTA that needs nothing of the others may leave out await.
 __device__ __forceinline__ unsigned long long arrive(uint64_t* word, unsigned blocks, bool first) {
   __syncthreads();  // this CTA's stores precede its arrival
   if (threadIdx.x) return 0;
-  __threadfence();
-  return (atomicAdd(reinterpret_cast<unsigned long long*>(word), first ? kTurn - (blocks - 1) : 1ull) / kTurn + 1) * kTurn;
+  return (add_release(word, first ? kTurn - (blocks - 1) : 1ull) / kTurn + 1) * kTurn;
 }
 
-__device__ __forceinline__ void await(uint64_t* word, unsigned long long all) {
-  if (threadIdx.x == 0) {
-    while (*reinterpret_cast<volatile unsigned long long*>(word) < all) {
+__device__ __forceinline__ void await(const uint64_t* word, unsigned long long all) {
+  if (threadIdx.x == 0)
+    while (load_acquire(word) < all) {
     }
-    __threadfence();
-  }
   __syncthreads();
 }
 

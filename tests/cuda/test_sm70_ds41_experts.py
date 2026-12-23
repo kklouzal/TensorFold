@@ -3,8 +3,12 @@
 Checked: the sum of a token's rows is as close to the FP64 result as the separate launches' (ds41_decode_moe.experts, whose
 activations carry the same INT8 rounding) for every pair of gate/up and down types and rank slice; a route's row does not
 depend on the routes beside it; dropped routes write nothing; a captured CUDA graph replays new routing; bad ids and operands are
-refused before a launch.
+refused before a launch. ``python test_sm70_ds41_experts.py OUTPUT.json`` times the launch.
 """
+
+import json
+import statistics
+import sys
 
 import pytest
 import torch
@@ -131,3 +135,44 @@ def test_refusals(lane):
                        ((x, ids, p, gate, up[:-1], down, g, d, left), "up")):
         with pytest.raises((RuntimeError, KeyError), match=match):
             one.partials(*bad)
+
+
+def bench(path):
+    """us a launch in CUDA graphs of 40, each with routes of its own to half of 384 experts (random bytes: 0.4 GB of them, so
+    that the weights come from HBM), by the types of gate / up and down."""
+    from tensorfold.cuda.sm70 import ds41_decode_moe, ds41_experts
+
+    one, local, calls, found = ds41_experts.Workspace(ds41_decode_moe.Workspace("cuda")), 192, 40, []
+    generator = torch.Generator().manual_seed(1)
+    raw = lambda *shape: torch.randint(256, shape, dtype=torch.uint8, device="cuda")
+    for g, d in ((29, 29), (16, 29), (17, 29), (16, 16)):
+        side = 20 * {16: 66, 17: 74, 29: 56}[g]
+        banks = raw(local, 576, side), raw(local, 576, side), raw(local, 5120, {16: 150, 17: 168, 29: 132}[d]), g, d, 0
+        for m in (3, 6, 8, 12, 16, 24, 32, 48, 64):
+            x = torch.randn(m, 5120, generator=generator).half().cuda()
+            routes = []
+            for _ in range(calls):
+                picks = torch.stack([torch.randperm(2 * local, generator=generator)[:6] for _ in range(m)])
+                routes.append((picks.clamp(max=local - 1).int().cuda(), (torch.full((m, 6), 0.2) * (picks < local)).cuda()))
+            one.partials(x, *routes[0], *banks)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                for ids, p in routes:
+                    one.partials(x, ids, p, *banks)
+            times = []
+            for _ in range(11):
+                a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                a.record()
+                graph.replay()
+                b.record()
+                b.synchronize()
+                times.append(a.elapsed_time(b) * 1e3 / calls)
+            found.append({"types": [g, d], "rows": m, "us": round(statistics.median(times), 2)})
+            print(json.dumps(found[-1]), flush=True)
+        del banks
+    with open(path, "w") as f:
+        json.dump({"device": torch.cuda.get_device_name(), "launches": found}, f, indent=1)
+
+
+if __name__ == "__main__":
+    bench(sys.argv[1])
