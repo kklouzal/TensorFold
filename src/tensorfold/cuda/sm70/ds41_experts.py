@@ -40,7 +40,8 @@ def planes(bank, kind, down=False):
             parts = [by_group(rows[..., :32], 4), by_group(rows[..., 32:48], 2), rows[..., 48:].permute(0, 1, 3, 4, 2, 5)]
         else:
             codes = rows[..., 2:66].reshape(e, 144, 2, 2, 5, 4, 8, 8).permute(0, 1, 4, 2, 5, 6, 3, 7)
-            parts = [codes, by_group(rows[..., 66:], 1), rows[..., :2].permute(0, 1, 3, 4, 2, 5)]
+            fine = [by_group(rows[..., 66:], 1)] if kind == 17 else []
+            parts = [codes, *fine, rows[..., :2].permute(0, 1, 3, 4, 2, 5)]
     else:
         rows = rows.view(e, 320, 8, 2, -1)                          # tile, step, side, byte
         scale, fine = (8, 2) if kind == 29 else (2, 1)
