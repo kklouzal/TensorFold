@@ -29,9 +29,6 @@ constexpr int kWarps = kThreads / 32;  // of a CTA
 constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = kRows / kTileRows;  // gate / up
 constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
 constexpr uint32_t kAll = 0xffffffffu;
-// Up to so many units, those of one route compute gate / up without a loop: 1.8 % shorter launches at 13 units, 0.5 % at 21; from
-// about 35 on the longer code costs more than it saves.
-constexpr int kFewUnits = 24;
 constexpr int kMagic = 0x4B400000;            // 1.5 * 2^23: an integer added to these bits is that float plus the integer
 constexpr float kMagicValue = 12582912.f;
 
@@ -173,13 +170,14 @@ __device__ __forceinline__ float half_bits(uint32_t bits) { return half_of(bits,
 // lookups a word, in each such byte of a word. They come through a shuffle for the assembler not to know their bits: it
 // would keep the thread index instead and mask it again in every lookup, an instruction each.
 struct Lane {
-  uint32_t signs, book;
+  uint32_t signs, book, one;
 };
 template <int T, class S>
-__device__ __forceinline__ Lane lane_constants() {
+__device__ __forceinline__ Lane lane_constants(const Args& a) {
   const int lane = threadIdx.x & 31;
   const uint32_t copy = S::template half<T>() | (lane & (T == kM ? 1 : T == kXS ? 15 : 31)) * 4;
-  return {__shfl_sync(kAll, uint32_t(lane) * 4, lane), __shfl_sync(kAll, copy * (T == kM ? 0x01010101u : T == kXS ? 0x00010001u : 1u), lane)};
+  return {__shfl_sync(kAll, uint32_t(lane) * 4, lane), __shfl_sync(kAll, copy * (T == kM ? 0x01010101u : T == kXS ? 0x00010001u : 1u), lane),
+          static_cast<uint32_t>(min(a.tokens, 1))};
 }
 
 template <int T, class S>
@@ -219,7 +217,7 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
         s[2 * m] = sign(c, 9), s[2 * m + 1] = sign(c, 25);
       }
       v.d = scale;
-      v.k0 = ~((r.at ? r.fine >> (8 * r.at - 1) : r.fine << 1) & 0x1E), v.k1 = ~(r.fine >> (8 * r.at + 3) & 0x1E);
+      v.k0 = ((r.at ? r.fine >> (8 * r.at - 1) : r.fine << 1) & 0x1E) | own.one, v.k1 = ~(r.fine >> (8 * r.at + 3) & 0x1E);
     }
 #pragma unroll
     for (int o = 0; o < 4; ++o) weights_of<T>(e[o] | s[o], v.w[2 * o], v.w[2 * o + 1]);
@@ -248,20 +246,19 @@ __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Acti
   float dot;
   if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(b), kMagicValue);
   else if constexpr (T == kM) dot = __fsub_rn(kMagicValue, __int_as_float(a * v.k0 + (b * v.k1 + kMagic)));
-  else dot = -float(a * v.k0 + b * v.k1);
+  else dot = __fsub_rn(__int_as_float(a * v.k0 + kMagic), __int_as_float(b * v.k1 + kMagic));
   return __fmaf_rn(dot, __fmul_rn(v.d, x.scale), sum);
 }
 
 // ---- gate and up: 4 rows of both, 160 groups, for N routes
 // Lanes hold groups 32 step + lane. value[j][2 r + m]: route j, row r, matrix m.
-// Unroll: the steps' loop, 1 or all 5.
-template <int T, class S, int N, int Unroll = 1>
+template <int T, class S, int N>
 __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char* shared, int expert, int row,
                                              const int (&route)[kChunk], float (&out)[kChunk]) {
   using P = GateUpPlanes<T>;
   constexpr int kValues = 2 * kTileRows, kLoads = T == kM ? 1 : 2;
   const int lane = threadIdx.x & 31, sub = lane & 7, block = lane >> 3, step0 = row / kTileRows * 5;
-  const Lane own = lane_constants<T, S>();
+  const Lane own = lane_constants<T, S>(a);
   const unsigned char *codes[2], *second[2], *scales[2];
 #pragma unroll
   for (int m = 0; m < 2; ++m) {
@@ -283,7 +280,8 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
   for (int j = 0; j < N; ++j)
 #pragma unroll
     for (int k = 0; k < kValues; ++k) sums[j][k] = 0.f;
-#pragma unroll (Unroll)
+  constexpr int kUnroll = N == 1 ? 5 : 1;  // without a loop units of one route take fewer instructions
+#pragma unroll (kUnroll)
   for (int step = 0; step < 5; ++step) {
     Active x[N];
 #pragma unroll
@@ -380,15 +378,14 @@ __device__ __forceinline__ void finish_block(const Args& a, int first, int n, in
 }
 
 template <int T, class S>
-__device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile, bool few) {
+__device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile) {
   const int lane = threadIdx.x & 31, row = tile * kTileRows;
   const int expert = a.units[unit], first = a.units[kMaxRoutes + unit], n = a.units[2 * kMaxRoutes + unit];
   int route[kChunk];
 #pragma unroll
   for (int j = 0; j < kChunk; ++j) route[j] = a.order[first + min(j, n - 1)];
   float sums[kChunk];
-  if (n == 1 && few) gate_up_sums<T, S, 1, 5>(a, shared, expert, row, route, sums);
-  else if (n == 1) gate_up_sums<T, S, 1>(a, shared, expert, row, route, sums);
+  if (n == 1) gate_up_sums<T, S, 1>(a, shared, expert, row, route, sums);
   else if (n == 2) gate_up_sums<T, S, 2>(a, shared, expert, row, route, sums);
   else if (n == 3) gate_up_sums<T, S, 3>(a, shared, expert, row, route, sums);
   else gate_up_sums<T, S, 4>(a, shared, expert, row, route, sums);
@@ -423,7 +420,7 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
   using P = DownPlanes<T>;
   constexpr int kSteps = kDownTile / 2, kLoads = P::codes / 512, kScaleBytes = P::scales / 48;
   const int lane = threadIdx.x & 31, side = lane >> 4, group = lane & 15, group2 = 16 + (lane & 1);
-  const Lane own = lane_constants<T, S>();
+  const Lane own = lane_constants<T, S>(a);
   const int step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
   const int source = a.left_groups + group, source2 = a.left_groups + group2;
   const unsigned char* const bank = a.down + expert * P::at(P::kPlanes, P::kTiles);
@@ -626,8 +623,7 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   }
   const int units = a.count[0];
 #pragma unroll 1
-  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps))
-    gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles, units <= kFewUnits);
+  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles);
 #pragma unroll 1
   for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
     down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
