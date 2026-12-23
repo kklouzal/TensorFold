@@ -48,11 +48,13 @@ GitHub has the full notes and the measurements behind them.
   legal tokens; they are now offered.) A string that another `anyOf` branch can read with other bounds, or with none, is
   still counted in the grammar; so are string-or-null raw XML values, Gemma 4's strings, and all strings beside a
   `pattern` that can run past its closing quote ([length bounds](docs/api.md#strict-function-tools)).
-- **DeepSeek-V4.1: DSpark runs ahead while a reply grammar is idle.** Requests with strict tools or a response format
-  now let the next verification launch before the host has read the current one while their grammar constrains
-  nothing (thinking), as requests without a grammar do. A grammar that fails on its chosen tokens now ends its
-  request with the error; before, a drafted reply went on without following it. On eight V100s a strict-tools request
-  at 8K context decodes 5.9% shorter rounds alone and 12.2% shorter rounds with four streams, level with no tools.
+- **DeepSeek-V4.1: DSpark runs ahead under a reply grammar.** Requests with strict tools or a response format now let
+  the next verification launch before the host has read the current one, as requests without a grammar do. While the
+  grammar constrains tokens, its masks are applied on every GPU, which then choose the tokens; the speed of that part
+  is not measured yet. A grammar that fails on its chosen tokens now ends its request with the error; before, a drafted
+  reply went on without following it. On eight V100s, with run-ahead only while the grammar constrains nothing
+  (thinking), a strict-tools request at 8K context decodes 5.9% shorter rounds alone and 12.2% shorter rounds with four
+  streams, level with no tools.
 - **DeepSeek-V4.1: expert balancing samples DSpark verify frames.** Live expert balancing now counts decode routes
   in DSpark verification (every verified row, padding lanes excluded), at the same one-in-64 rate as other forwards.
   Before, only ordinary decode rounds were sampled, so a drafting server balanced its experts from prefill alone.
@@ -73,8 +75,8 @@ GitHub has the full notes and the measurements behind them.
   four sessions at 100K finish 17% sooner. The 12-cell 8K matrix is level in decode and 1.2% faster in prefill.
   [Drafting beside a long prompt](docs/recipes/deepseek-v41-v100.md#drafting-beside-a-long-prompt-2026-12-22)
 - **DeepSeek-V4.1: more tokens are drawn on the device.** With top-k off, a reply's first token after its prompt and
-  the rows a grammar masks are now drawn by the keyed device sampler from the gathered logits, instead of a host draw
-  over the full vocabulary. The draws are the same function of seed and position.
+  the decode rows a grammar masks are now drawn by the keyed device sampler from the gathered logits, instead of a host
+  draw over the full vocabulary. The draws are the same function of seed and position.
 - **DeepSeek-V4.1: decode index scores on the tensor cores.** The scores every decode row takes against its visible
   index keys run on Volta's tensor cores with identical bits (median 8x faster in the single-GPU bench, no cell
   slower). On eight V100s decode rounds are 7-14% shorter at 256K context, 17% at 704K and 1-4% at 8K-64K.
