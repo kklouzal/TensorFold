@@ -41,6 +41,9 @@ class OneRank:
     def pending(self, *partials):       # the next transition's launch does not make the sum
         return None
 
+    def ahead(self, group, x):          # nor does the projection send its partials
+        return None
+
     def sum_half(self, partial):
         return partial
 
