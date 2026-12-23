@@ -168,6 +168,19 @@ def request_spec(body: dict[str, Any]) -> Spec | None:
     return None
 
 
+def shown_format(body: dict[str, Any]) -> dict[str, Any] | None:
+    """What a prompt that states the reply's format shows for a body ``request_spec`` accepted: the JSON schema as the
+    client wrote it, or ``{"type": "json_object"}``; None for plain text and the extensions (``guided_*``,
+    ``structured_outputs``), which constrain the reply without changing the prompt."""
+
+    rf = body.get("response_format") or {}
+    if rf.get("type") == "json_object":
+        return {"type": "json_object"}
+    if rf.get("type") == "json_schema":
+        return json.loads(_schema_text(rf["json_schema"]["schema"], "response_format json_schema.schema"))
+    return None
+
+
 def _message(exc: Exception) -> str:
     """xgrammar's error without its timestamp and source location."""
 

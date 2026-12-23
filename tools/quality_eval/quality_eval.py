@@ -68,7 +68,7 @@ def tokenize(args) -> None:
     tok.backend_tokenizer.no_truncation()
     template = None
     if getattr(args, "deepseek_v41", False):
-        # DeepSeek-V4.1 is served through DeepSeek's own V4.1 encoder (families/deepseek_v4/prompts_v41), not Jinja.
+        # DeepSeek-V4.1 is served through TensorFold's version of its encoder (families/deepseek_v4/prompts_v41), not Jinja.
         from tensorfold.families.deepseek_v4.prompts_v41 import DeepSeekV41Tokenizer
         v41 = DeepSeekV41Tokenizer(tok)
         render_prompt_ids = lambda _tok, messages, enable_thinking, add_generation_prompt: v41.apply_chat_template(

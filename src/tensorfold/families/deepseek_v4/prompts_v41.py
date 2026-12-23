@@ -1,27 +1,26 @@
-"""DeepSeek-V4.1-Flash (``deepseek_v41``) chat prompts through DeepSeek's own V4.1 encoder.
+"""DeepSeek-V4.1-Flash (``deepseek_v41``) chat prompts: TensorFold's version of DeepSeek's own V4.1 encoder.
 
 V4.1 differs from V4 (prompts.py, unchanged): a leading system message and the thinking-mode
 "Reasoning Effort: N (range 1-100, ...)" line open with <｜System｜>; a later system message is
 its own turn; DSML tags are "<｜DSML｜ calls>" / " invoke" / " parameter". Efforts follow
-1Cat-vLLM's ``deepseek_v41`` tokenizer: low/high/max or an int 1-100 as the encoder takes them,
-medium 75, xhigh 100, none turns thinking off, unset is the encoder's default (high, 75).
-Tools join the first system message (one is added if needed), as DeepSeek's ``load_cases`` and
-the V4 wrapper attach them. Images (``images=True``, the CUDA lane's vision frontend): each image part of a user
-message or tool result renders as one ``<｜deepseek_image｜>`` in block order, the message's parts joined with
-"\n\n" (the official encoder's ``process_image_messages``); text-only prompts render exactly as without the switch.
+deepseek-recipe: low (50), high (75) and max (100) as the encoder names them, medium and xhigh as
+high, unset as high. An int 1-100 renders itself, and none turns thinking off.
+Tools join the first system message with text (one is added if needed), and a requested reply format
+follows them under "## Response Format:". The text is ``literal_prompts_v41``'s, which names its
+differences from DeepSeek's file. Images (``images=True``, the CUDA lane's vision frontend): each image
+part of a user message or tool result renders as one ``<｜deepseek_image｜>`` in block order, the message's
+parts joined with "\n\n" as in the official encoder; text-only prompts render exactly as without the switch.
 """
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from .prompts import DeepSeekTokenizer
 from .vendor.encoding_dsv41 import ASSISTANT_SP_TOKEN as ASSISTANT
-from .vendor.encoding_dsv41 import encode_messages
 
-EFFORTS = {"low": "low", "medium": 75, "high": "high", "xhigh": 100, "max": "max"}
-SOURCE = "DeepSeek-V4.1 native Python encoder 13231c59"
+EFFORTS = {"low": "low", "medium": 75, "high": "high", "xhigh": 75, "max": "max"}
+SOURCE = "TensorFold DeepSeek-V4.1 prompt 20261223 (DeepSeek-V4.1-Flash-1214 encoder bd194ea0)"
 
 
 def message_points(token_id: Any) -> Any:
@@ -107,21 +106,16 @@ def rerendered_header(token_id: Any) -> Any:
     return header
 
 
-# What an image part becomes for the encoder: upstream's image_url block (its source is never read; the server
-# holds the decoded pixels), so ``process_image_messages`` places the placeholder exactly as for a checkpoint request.
-IMAGE_BLOCK = {"type": "image_url", "image_url": {"url": "tensorfold-image"}}
-
-
 def _blocks(value: Any, images: bool) -> Any:
-    """``value`` (a content list) checked: text and tool results, and with ``images`` also the server's image parts
-    (``{"type": "image"}`` from ``split_images``) as IMAGE_BLOCK copies; other values unchanged."""
+    """``value`` (a content list) checked: text and tool results, and with ``images`` also image parts, without their
+    source (the server holds the decoded images); other values unchanged."""
     if not isinstance(value, list):
         return value
     out = []
     for block in value:
         kind = block.get("type") if isinstance(block, dict) else None
         if images and kind in ("image", "image_url"):
-            out.append(copy.deepcopy(IMAGE_BLOCK))
+            out.append({"type": "image"})
             continue
         if kind not in ("text", "tool_result"):
             raise ValueError("DeepSeek-V4.1 prompts admit text, tool results" + (" and images" if images else
@@ -132,9 +126,13 @@ def _blocks(value: Any, images: bool) -> Any:
     return out
 
 
+_SYSTEM_SHOWS = ("content", "content_blocks", "tools", "response_format", "task")
+
+
 def _prepare(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, thinking: bool,
-             reasoning_effort: Any, images: bool = False) -> tuple[list[dict[str, Any]], bool, Any]:
-    """Copied messages with tools attached, the thinking switch and the encoder's effort."""
+             reasoning_effort: Any, images: bool = False,
+             response_format: Any = None) -> tuple[list[dict[str, Any]], bool, Any]:
+    """Copied messages with tools and the reply's format attached, the thinking switch and the encoder's effort."""
 
     if thinking and reasoning_effort is not None:
         if reasoning_effort == "none":
@@ -148,86 +146,103 @@ def _prepare(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None,
             raise ValueError(f"DeepSeek-V4.1 reasoning_effort must be none, low, medium, high, xhigh, max or an "
                              f"integer 1-100, not {reasoning_effort!r}")
     effort = reasoning_effort if thinking else None
-    msgs = [copy.deepcopy(m) for m in messages]
-    for m in msgs:
+    msgs = []
+    for m in messages:
+        m = dict(m)         # its values are only read here; the origin view copies them (``request_values``)
         for key in ("content", "content_blocks"):
             if isinstance(m.get(key), list):
                 m[key] = _blocks(m[key], images)
         if m.get("role") == "assistant" and m.get("content") is None:
             m["content"] = ""
-    if tools:
+        # an empty system message shows nothing: no bare <｜System｜> (DeepSeek's production toolkit drops it too)
+        if m.get("role") != "system" or any(m.get(key) for key in _SYSTEM_SHOWS):
+            msgs.append(m)
+    if tools or response_format is not None:
         if not msgs or msgs[0].get("role") != "system":
             msgs.insert(0, {"role": "system", "content": ""})
-        msgs[0]["tools"] = [t if "function" in t else {"type": "function", "function": t} for t in tools]
+        if tools:
+            msgs[0]["tools"] = [t if "function" in t else {"type": "function", "function": t} for t in tools]
+        if response_format is not None:
+            msgs[0]["response_format"] = response_format
     return msgs, thinking, effort
 
 
 def render(messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None = None, thinking: bool = False,
-           reasoning_effort: Any = None) -> str:
-    """The V4.1 prompt text for OpenAI-style messages."""
+           reasoning_effort: Any = None, response_format: Any = None) -> str:
+    """The V4.1 prompt text for OpenAI-style messages. ``response_format``: what the prompt says about the reply's
+    format, a JSON schema or ``{"type": "json_object"}`` (``engine.grammar.shown_format``)."""
+    from tensorfold.server.prompt_origin import request_values
+    from .literal_prompts_v41 import encode
 
-    msgs, thinking, effort = _prepare(messages, tools, thinking, reasoning_effort)
-    return encode_messages(msgs, thinking_mode="thinking" if thinking else "chat", reasoning_effort=effort)
+    msgs, thinking, effort = _prepare(messages, tools, thinking, reasoning_effort, response_format=response_format)
+    return "".join((encode(request_values(msgs), thinking_mode="thinking" if thinking else "chat",
+                           reasoning_effort=effort),))
 
 
 def _generation(text: Any, messages: list[dict[str, Any]], thinking: bool, add_generation_prompt: bool,
                 suffix: Any) -> Any:
-    """The encoder adds the reply prefix after a last user/system turn itself; without a generation prompt it
-    goes, and after a last assistant turn a generation prompt adds it (as the V4 wrapper does)."""
+    """The encoder adds the reply prefix after a last user/later system turn itself; without a generation prompt it
+    goes, and after a last assistant turn or a system prompt alone a generation prompt adds it."""
 
     prefix = ASSISTANT + ("<think>" if thinking else "</think>")
-    last = messages[-1].get("role") if messages else None
-    if add_generation_prompt and last == "assistant":
+    last = messages[-1].get("role") if messages else "system"
+    opened = last != "assistant" and not (last == "system" and len(messages) < 2)
+    if add_generation_prompt and not opened:
         text += suffix(prefix)
-    elif not add_generation_prompt and last != "assistant" and text.endswith(prefix):
+    elif not add_generation_prompt and opened and text.endswith(prefix):
         text = text[:-len(prefix)]
     return text
 
 
 def render_literals(messages: list[dict[str, Any]], protection: Any, *, tools: list[dict[str, Any]] | None = None,
                     thinking: bool = False, reasoning_effort: Any = None, add_generation_prompt: bool = True,
-                    max_bytes: int | None = None, images: bool = False) -> Any:
+                    max_bytes: int | None = None, images: bool = False, response_format: Any = None) -> Any:
     """The V4.1 prompt as a ``RenderedPrompt``: encoder-written controls trusted, request strings data
     (``protection``: the tokenizer's ``PromptLiterals``; ``max_bytes`` bounds the request values it reads). With
-    ``images`` each image part is one trusted ``<｜deepseek_image｜>`` (the vision frontend expands it)."""
+    ``images`` each image part is one trusted ``<｜deepseek_image｜>`` (the vision frontend expands it).
+    ``response_format`` as in ``render``."""
     from tensorfold.server.prompt_literals import RenderedPrompt
     from tensorfold.server.prompt_origin import trusted
     from .literal_prompts_v41 import encode
 
-    msgs, thinking, effort = _prepare(messages, tools, thinking, reasoning_effort, images)
+    msgs, thinking, effort = _prepare(messages, tools, thinking, reasoning_effort, images, response_format)
     values, _ = protection.protect(msgs, **({"max_bytes": max_bytes} if max_bytes is not None else {}))
     text = encode(values, thinking_mode="thinking" if thinking else "chat", reasoning_effort=effort)
-    return RenderedPrompt(_generation(text, messages, thinking, add_generation_prompt, trusted), protection.literals)
+    return RenderedPrompt(_generation(text, msgs, thinking, add_generation_prompt, trusted), protection.literals)
 
 
 class DeepSeekV41Tokenizer(DeepSeekTokenizer):
-    """The checkpoint's tokenizer with ``apply_chat_template`` rendered by DeepSeek's V4.1 encoder."""
+    """The checkpoint's tokenizer with ``apply_chat_template`` rendered as the server renders it."""
 
-    def render_prompt_literals(self, messages, tools=None, add_generation_prompt=True,
-                               enable_thinking=False, thinking_mode=None, reasoning_effort=None, renderer=None, **_):
-        """Keep Python encoder authority while tracking semantic input origins."""
+    _literals = None        # this tokenizer's PromptLiterals, built once
+
+    def _protection(self, renderer=None):
         import json
         from tensorfold.server.prompt_literals import PromptEncodingError, PromptLiterals, native_tokenizer
         from .literal_prompts_v41 import reserved_tokens
 
+        if renderer is None and self._literals is not None:
+            return self._literals
         backend = native_tokenizer(self._inner)
         if backend is None:
             raise PromptEncodingError("DeepSeek tokenizer does not expose ordinary literal encoding")
+        source, reserved = [SOURCE], reserved_tokens(backend)
+        if renderer is not None:
+            return renderer.protection(backend, source, reserved)
+        self._literals = PromptLiterals(json.loads(backend.to_str()), source, reserved)
+        return self._literals
+
+    def render_prompt_literals(self, messages, tools=None, add_generation_prompt=True,
+                               enable_thinking=False, thinking_mode=None, reasoning_effort=None, renderer=None, **_):
+        """Keep Python encoder authority while tracking semantic input origins."""
         thinking = thinking_mode == "thinking" if thinking_mode is not None else bool(enable_thinking)
-        source = [SOURCE]
-        reserved = reserved_tokens(backend)
-        protection = (renderer.protection(backend, source, reserved) if renderer is not None else
-                      PromptLiterals(json.loads(backend.to_str()), source, reserved))
-        return render_literals(messages, protection, tools=tools, thinking=thinking, reasoning_effort=reasoning_effort,
-                               add_generation_prompt=add_generation_prompt)
+        return render_literals(messages, self._protection(renderer), tools=tools, thinking=thinking,
+                               reasoning_effort=reasoning_effort, add_generation_prompt=add_generation_prompt)
 
     def apply_chat_template(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
                             add_generation_prompt: bool = True, tokenize: bool = True, enable_thinking: bool = False,
                             thinking_mode: str | None = None, reasoning_effort: Any = None, **_: Any) -> Any:
-        thinking = thinking_mode == "thinking" if thinking_mode is not None else bool(enable_thinking)
-        msgs, thinking, effort = _prepare(messages, tools, thinking, reasoning_effort)
-        text = encode_messages(msgs, thinking_mode="thinking" if thinking else "chat", reasoning_effort=effort)
-        text = _generation(text, messages, thinking, add_generation_prompt, str)
-        if not tokenize:
-            return text
-        return list(self._inner.encode(text, add_special_tokens=False))
+        text = self.render_prompt_literals(messages, tools=tools, add_generation_prompt=add_generation_prompt,
+                                           enable_thinking=enable_thinking, thinking_mode=thinking_mode,
+                                           reasoning_effort=reasoning_effort)
+        return self._protection().encode(self._inner, text) if tokenize else "".join((text,))

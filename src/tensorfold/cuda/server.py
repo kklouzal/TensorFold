@@ -1056,6 +1056,11 @@ class App:
         loop_guard = thinking_loop_guard(body.get("thinking_loop_guard"), getattr(self, "thinking_loop_guard", False))
         loop_guard = loop_guard and chat and thinking
         spec = grammar.request_spec(body)
+        if getattr(self.template, "shows_response_format", False):
+            shown = grammar.shown_format(body)
+            kwargs.pop("response_format", None)     # the request's own field, never a template argument
+            if shown is not None:
+                kwargs["response_format"] = shown
         if for_generation and (spec is not None or tools and strict_tools.wanted(tools)):
             reason = self._retained_constraint_refusal()
             if reason is not None:
@@ -1135,7 +1140,8 @@ class App:
             if images:
                 retire = (self.vision.requests.close_if_unclaimed
                           if getattr(self.vision, "is_media_runtime", False) else None)
-                rendered = prepare_images(self.vision, body["messages"],
+                in_order = getattr(self.template, "prompt_order", None)     # a renderer that moves tool results
+                rendered = prepare_images(self.vision, body["messages"] if in_order is None else in_order(body["messages"]),
                                           lambda messages: render(messages, allow_images=True,
                                                                   allow_audio=bool(getattr(self.vision, 'audio', False))),
                                           context_limit=self._context_limit() if for_generation else None,

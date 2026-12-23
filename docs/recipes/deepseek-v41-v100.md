@@ -2426,6 +2426,53 @@ margin. Overall early-decode perplexity was 3.8711 and 3.8727, with the paired d
 equivalence criterion. Early decode in the long-prompt band is inconclusive. The long-prefill loss is under
 investigation.
 
+## The prompt
+
+TensorFold renders DeepSeek-V4.1's prompts itself, by default and without a flag: `prompts_v41.py` and
+`literal_prompts_v41.py`, an adaptation of the encoder that DeepSeek publishes with Flash 1214 (`encoding/encoding.py`,
+SHA-256 `bd194ea0...`, bundled unmodified). The checkpoint's `chat_template.jinja` is not used; DeepSeek ships it for
+reference only. The startup log names the renderer and its SHA-256; `/v1/tokenize` returns that as `chat_template_sha256`.
+
+Against that file it follows DeepSeek's production toolkit, [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe)
+0.2.0, where the two differ:
+
+| | DeepSeek's file | TensorFold |
+|---|---|---|
+| A tool's definition | every key the client sent, in its order | name, description (`""` if absent), parameters (`{}` if absent), then other keys; `strict` is not shown |
+| `response_format` | the whole field | the JSON schema, or `{"type": "json_object"}` |
+| Text that spells `<｜deepseek_image｜>` | refused | ordinary text |
+| An empty system message, thinking off or after the first | a bare `<｜System｜>` | nothing |
+
+Both keep request text away from control tokens. Every added token of the tokenizer that a message, tool result,
+argument or tool definition spells is encoded as ordinary text, whether or not this format uses it. The exception is
+the assistant's own replies: `<｜ref｜>`, `<｜box｜>`, `<｜point｜>`, `<｜polygon｜>` and their closers, which the model
+generates to mark places in an image, go back to it as the tokens it wrote.
+
+`reasoning_effort` sets one number in the prompt, as in the toolkit: `low` 50, `medium`, `high` (the default) and
+`xhigh` 75, `max` 100. An integer from 1 to 100 is written as it is.
+
+These differences from the toolkit remain:
+
+- Text that spells a control token can split into one or a few more ordinary tokens here, for example a space before it
+  that is not joined to its `<`. The text is the same.
+- Keys a client adds to a tool's function, other than `strict`, are shown after its parameters; the toolkit shows none.
+- A `strict: true` tool's parameters are shown as the client wrote them; the toolkit writes the schema's keys in its own
+  order and refuses a schema with an optional property.
+- The eight image marks above are tokens in a tool call's arguments too, as in DeepSeek's file; the toolkit writes them
+  there as text.
+- Thinking without `tools` in the request keeps the reasoning of replies after the last user message (the tool calls of
+  the current turn), as DeepSeek's file does; the toolkit drops all of it.
+- The server's API has no `latest_reminder` role, and it takes images in user messages and tool results only.
+
+`tests/fixtures/deepseek_v41/recipe_prompts.json` holds the toolkit's prompts for 20 synthetic requests, and the tests
+compare against them and against DeepSeek's file. Over about 55 synthetic conversations (2026-12-23) the token IDs equal
+the toolkit's apart from those differences. Rendering a synthetic tool conversation took 34-35 ms at 122K tokens (46 before)
+and 148 ms at 495K (205 before), on the V100 host's CPU while it was serving.
+
+Upgrading changes the text of every prompt with tools whose client sends `strict`, omits a description or orders a
+tool's keys differently, and of every prompt with a `response_format`. Saved prefixes of those conversations no longer
+match past the first such place: each recomputes its prompt once.
+
 ## Image input (`--vision`)
 
 `--vision` serves OpenAI `image_url` content parts (data URLs; public HTTPS URLs also with `--vision-urls`) in user
@@ -2436,8 +2483,9 @@ messages and tool results. The model directory's `config.json` names the mmproj 
 "vision_bias_file": "/models/ds41-gsq-rco/exp_probs_b_vl.f32"
 ```
 
-- Prompts: DeepSeek's V4.1 encoder renders each image part as one `<｜deepseek_image｜>` (id 129264) in block order,
-  the message's parts joined with `\n\n`. Request text that spells the placeholder is refused. Each placeholder
+- Prompts: each image part renders as one `<｜deepseek_image｜>` (id 129264) in block order, the message's parts joined
+  with `\n\n`. Request text that spells the placeholder is ordinary text. Tool results sent in another order than
+  their calls are put in the calls' order, each with its own images. Each placeholder
   expands to the image's span, `[START] ([IMAGE] * w + [NEWLINE]) * h + [END]`, at most 1024 tokens per image
   (upstream's resize plan, Pillow `ImageOps.pad` with grey 127). Unlike the friend's server, EXIF orientation is
   applied before the plan. Images, text and replies share the context across the submitted history.

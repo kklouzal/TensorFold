@@ -18,6 +18,8 @@ TOOLS = [{"type": "function", "function": {"name": "weather", "description": "Fo
     "type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}}}}},
          {"type": "function", "function": {"name": "files::read", "parameters": {
              "type": "object", "properties": {"path": {"type": "string"}}}}}]
+SHOWN = [{**tool, "function": {"name": tool["function"]["name"], "description": tool["function"].get("description", ""),
+                               "parameters": tool["function"]["parameters"]}} for tool in TOOLS]   # as prompts write them
 CALL = {"id": "c1", "type": "function", "function": {"name": "weather", "arguments": '{"city": "Paris", "days": 3}'}}
 BLOCK = ('<｜DSML｜ calls>\n<｜DSML｜ invoke name="weather">\n'
          '<｜DSML｜ parameter name="city" string="true">Paris "<b>"</｜DSML｜ parameter>\n'
@@ -79,6 +81,13 @@ class Compact(Scripted):
         return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
 
 
+class Structured(Scripted):
+    """``Scripted`` admitting structured output; its scripted reply already follows the grammar."""
+
+    def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
+        return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
+
+
 def app_for(model_dir, reply="", step=1, **options):
     from tensorfold.cuda.server import App
     from tensorfold.token_metadata import load_tokenizer
@@ -96,7 +105,7 @@ def test_the_server_renders_v41_prompts_with_deepseeks_encoder(model_dir):
 
     app = app_for(model_dir, default_thinking=True)            # the CLI's default (--thinking)
     assert isinstance(app.template, V41ChatTemplate)
-    assert app.template.provenance()["source"].startswith("DeepSeek-V4.1 native Python encoder")
+    assert app.template.provenance()["source"].startswith("TensorFold DeepSeek-V4.1 prompt")
     chat = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}]
     line = "Reasoning Effort: {} (range 1-100, the higher the value, the more thorough the reasoning)\n\n"
     head = native.bos_token + native.SYSTEM_SP_TOKEN
@@ -107,7 +116,7 @@ def test_the_server_renders_v41_prompts_with_deepseeks_encoder(model_dir):
         == head + line.format(50) + tail + "<think>"
     assert prompt_text(app, {"messages": chat, "chat_template_kwargs": {"thinking": False, "reasoning_effort": 50}}) \
         == head + tail + "</think>"
-    for effort, budget in (("low", 50), ("medium", 75), ("high", 75), ("xhigh", 100), ("max", 100), (1, 1),
+    for effort, budget in (("low", 50), ("medium", 75), ("high", 75), ("xhigh", 75), ("max", 100), (1, 1),
                            (100, 100), ("minimal", 50)):
         assert prompt_text(app, {"messages": chat, "reasoning_effort": effort}) == \
             head + line.format(budget) + tail + "<think>"
@@ -137,10 +146,6 @@ def test_construction_prepares_the_grammar_compiler_and_json_object_grammar(mode
     from tensorfold.cuda.server import App
     from tensorfold.engine import grammar
     from tensorfold.token_metadata import load_tokenizer
-
-    class Structured(Scripted):
-        def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
-            return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
 
     app = App(Structured(load_tokenizer(model_dir)), model_dir, "ds41")
     built = app.grammars
@@ -322,7 +327,7 @@ def test_v41_replay_metadata_retains_both_routes_without_changing_official_promp
         reference = messages
         if advertised:
             body["tools"] = TOOLS
-            reference = [{"role": "system", "content": "", "tools": TOOLS}, *messages]
+            reference = [{"role": "system", "content": "", "tools": SHOWN}, *messages]
         expected = native.encode_messages(reference, thinking_mode="thinking")
         results = app.tokenize(body)
         assert results["prompt"] == expected
@@ -349,6 +354,72 @@ def test_tools_tool_history_and_late_system_render_as_the_encoder_does(model_dir
     # request text spelling a control token stays text: only the encoder's own controls are control ids
     ids = app.prepare_for_count(body, True).prompt
     assert ids.count(app.tok.token_to_id(native.USER_SP_TOKEN)) == expected.count(native.USER_SP_TOKEN) - 1
+
+
+def test_a_requested_reply_format_is_shown_to_the_model_and_measured(model_dir):
+    """The prompt states ``response_format`` as DeepSeek's encoder does; extensions that only constrain do not."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.cuda.server import App
+    from tensorfold.token_metadata import load_tokenizer
+
+    app = App(Structured(load_tokenizer(model_dir), '{"code": "ok"}'), model_dir, "ds41")
+    schema = {"type": "object", "properties": {"code": {"type": "string", "enum": ["ok", "duplicate"]}},
+              "required": ["code"], "additionalProperties": False}
+    chat = {"messages": [{"role": "system", "content": "Review it."}, {"role": "user", "content": "Go"}], "max_tokens": 64}
+    plain = prompt_text(app, chat)
+    title = "\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n"
+    for wanted, shown in (({"type": "json_schema", "json_schema": {"name": "r", "strict": True, "schema": schema}}, schema),
+                          ({"type": "json_schema", "json_schema": {"name": "r", "schema": json.dumps(schema)}}, schema),
+                          ({"type": "json_object"}, {"type": "json_object"})):
+        body = {**chat, "response_format": wanted}
+        expected = plain.replace("Review it.", "Review it." + title + json.dumps(shown))
+        assert prompt_text(app, body) == expected
+        assert app.tokenize({**body, "return_prompt": True})["prompt"] == expected
+        assert json.loads(app.run(body, True, lambda d: True)["content"]) == {"code": "ok"}
+        assert app.tok.decode(app.engine.prompts[-1], skip_special_tokens=False) == expected
+    for same in ({"response_format": {"type": "text"}}, {"response_format": None}, {"guided_json": schema},
+                 {"structured_outputs": {"json": schema}}, {"chat_template_kwargs": {"response_format": schema}}):
+        assert prompt_text(app, {**chat, **same}) == plain
+
+
+def test_messages_and_responses_requests_show_the_model_their_format_and_instructions(model_dir):
+    """Both APIs reach the prompt a chat request does: the format on the first system message, instructions in turn."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.cuda.server import App
+    from tensorfold.server import anthropic_translate, responses_translate
+    from tensorfold.server.responses import Store
+    from tensorfold.token_metadata import load_tokenizer
+
+    app = App(Structured(load_tokenizer(model_dir)), model_dir, "ds41")
+    schema = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"], "additionalProperties": False}
+
+    def expected(*system):
+        return native.encode_messages([{"role": "system", "content": text} for text in system]
+                                      + [{"role": "user", "content": "Go"}], thinking_mode="chat").replace(
+            system[0], system[0] + "\n\n" + native.response_format_template.format(schema=json.dumps(schema)))
+
+    messages = anthropic_translate.translate({
+        "model": "m", "max_tokens": 8, "system": [{"type": "text", "text": "One."}, {"type": "text", "text": "Two."}],
+        "messages": [{"role": "user", "content": "Go"}], "output_config": {"format": {"type": "json_schema", "schema": schema}}})
+    assert prompt_text(app, messages) == expected("One.\n\nTwo.")
+    responses = responses_translate.translate({
+        "model": "m", "instructions": "One.", "input": [{"role": "developer", "content": "Two."}, {"role": "user", "content": "Go"}],
+        "text": {"format": {"type": "json_schema", "name": "r", "schema": schema}}}, Store())
+    assert prompt_text(app, responses.chat) == expected("One.", "Two.")
+
+
+def test_leading_instructions_stay_separate_turns_after_the_tools(model_dir):
+    """A client's second, changing instruction follows the tool schemas, so the prefix before it stays reusable."""
+    app = app_for(model_dir)
+    def body(second):
+        return {"messages": [{"role": "system", "content": [{"type": "text", "text": "One."}, {"type": "text", "text": "Two."}]},
+                             {"role": "developer", "content": second}, {"role": "user", "content": "Go"}], "tools": TOOLS}
+    a, b = (prompt_text(app, body(second)) for second in ("Today is Monday.", "It is Tuesday."))
+    assert a == native.encode_messages([{"role": "system", "content": "One.\n\nTwo.", "tools": SHOWN},
+                                        {"role": "system", "content": "Today is Monday."},
+                                        {"role": "user", "content": "Go"}], thinking_mode="chat")
+    shared = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
+    assert "You MUST strictly follow the above defined tool name" in a[:shared]
 
 
 def test_images_and_template_overrides_are_refused(model_dir):
@@ -508,7 +579,7 @@ def test_multipart_tool_results_match_official_prompt_and_do_not_mutate_history(
             {"type": "text", "text": "Alpha"}, {"type": "text", "text": "Beta"}]},
     ]
     original = deepcopy(messages)
-    expected = native.encode_messages([{"role": "system", "content": "", "tools": TOOLS}, *messages],
+    expected = native.encode_messages([{"role": "system", "content": "", "tools": SHOWN}, *messages],
                                       thinking_mode="thinking")
     assert "First\n\nSecond" in expected
     assert "<tool_result>Alpha\n\nBeta</tool_result>\n\n<tool_result>Gamma</tool_result>" in expected
@@ -990,7 +1061,7 @@ def test_strict_dsml_token_count_and_completion_use_same_native_prompt(model_dir
 
 
 def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
-    """--vision: each image part renders as one trusted placeholder (request text spelling it is refused) and the
+    """--vision: each image part renders as one trusted placeholder (request text spelling it stays text) and the
     frontend expands it to the image's span; the prompt-cache ids of a span follow the image's pixels."""
     pytest.importorskip("PIL")
     import base64
@@ -1031,8 +1102,8 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     text = app.tok.decode(list(red.prompt[:a]) + [image_id] + list(red.prompt[b:]), skip_special_tokens=False)
     assert text == (native.bos_token + native.USER_SP_TOKEN + "What is it?\n\n" + native.IMAGE_PLACEHOLDER +
                     native.ASSISTANT_SP_TOKEN + native.thinking_end_token)
-    with pytest.raises(RequestError):
-        prepared("red", text="What is " + native.IMAGE_PLACEHOLDER + "?")
+    spelled = prepared("red", text="What is " + native.IMAGE_PLACEHOLDER + "?")       # its text, not a second image
+    assert len(spelled.vision.blocks) == 1 and spelled.prompt.count(image_id) == span
     vocab = 1000
     keys = V.prefix_ids(vision, vocab)
     assert keys[:a] == list(red.prompt[:a]) and keys[b:] == list(red.prompt[b:])
@@ -1130,6 +1201,44 @@ def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch
     assert V.prefix_ids(counted.vision, 1000) == V.prefix_ids(whole.vision, 1000)
     with pytest.raises(ValueError, match="another App"):
         frontend.bind_encoder(app.template, app.tok, object())
+
+
+def test_each_image_stays_in_its_own_tool_result_whatever_order_the_results_come_in(model_dir, monkeypatch):
+    """The encoder writes a turn's results in the order of its calls; their images move with them."""
+    pytest.importorskip("PIL")
+    import base64
+    import io
+    from copy import deepcopy
+    from itertools import permutations
+
+    from PIL import Image
+
+    app, _ = _vision_app(model_dir, monkeypatch, real=False)
+    sizes = {"a": (100, 300), "b": (300, 100), "c": (500, 400)}
+
+    def result(name):
+        buf = io.BytesIO()
+        Image.new("RGB", sizes[name], "red").save(buf, format="PNG")
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        return {"role": "tool", "tool_call_id": name, "content": [{"type": "text", "text": f"file {name}"},
+                                                                  {"type": "image_url", "image_url": {"url": url}}]}
+
+    def body(results):
+        calls = [{**CALL, "id": name} for name in sizes]
+        return {"messages": [{"role": "user", "content": "Go"}, {"role": "assistant", "content": "", "tool_calls": calls},
+                             *results, {"role": "user", "content": "And?"}], "tools": TOOLS, "max_tokens": 8}
+
+    in_order = app.prepare(body([result(name) for name in sizes]), True)
+    hashes = in_order.vision.image_hashes
+    assert len(set(hashes)) == 3
+    for order in permutations(sizes):
+        request = body([result(name) for name in order])
+        before = deepcopy(request)
+        got = app.prepare(request, True)
+        assert list(got.prompt) == list(in_order.prompt) and got.vision.image_hashes == hashes and request == before
+    # a steering message between two results keeps its place, as in the encoder
+    mixed = body([result("c"), {"role": "user", "content": "Wait"}, result("a"), result("b")])
+    assert app.prepare(mixed, True).vision.image_hashes == hashes
 
 
 def test_image_frontend_refuses_a_tokenizer_with_another_placeholder_id(model_dir):

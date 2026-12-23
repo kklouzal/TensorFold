@@ -7,6 +7,7 @@ JSON serialized request values remain wholly data. No vendor globals mutate.
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from string import Formatter
 
 from tensorfold.server.prompt_origin import OriginText, as_origin, origin_concat, trusted
@@ -14,17 +15,27 @@ from . import rendering
 from .vendor import encoding_dsv4 as native
 
 
+@lru_cache(maxsize=64)      # the encoders' own templates, about twenty in all; the values are immutable
+def _pieces(template):
+    """A template's text pieces (trusted) and field names in order."""
+    pieces = []
+    for literal, name, spec, conversion in Formatter().parse(template):
+        # All pinned encoder templates use simple named fields only.
+        if spec or conversion:
+            raise ValueError('unsupported native DeepSeek template format field')
+        if literal:
+            pieces.append((trusted(literal), None))
+        if name is not None:
+            pieces.append((None, name))
+    return tuple(pieces)
+
+
 class _Template(str):
     def format(self, **values):
-        parts = []
-        for literal, name, spec, conversion in Formatter().parse(self):
-            parts.append(trusted(literal))
-            if name is not None:
-                # All pinned encoder templates use simple named fields only.
-                if spec or conversion or name not in values:
-                    raise ValueError('unsupported native DeepSeek template format field')
-                parts.append(as_origin(values[name]))
-        return origin_concat(parts)
+        try:
+            return origin_concat([values[name] if name is not None else literal for literal, name in _pieces(self)])
+        except KeyError:
+            raise ValueError('unsupported native DeepSeek template format field') from None
 
 
 class _NativeOrigin:
@@ -35,9 +46,10 @@ class _NativeOrigin:
     def __getattr__(self, name):
         value = getattr(self._native, name)
         if isinstance(value, str):
-            return _Template(value) if '{' in value else trusted(value)
-        if name == 'DS_TASK_SP_TOKENS':
-            return {key: trusted(value) for key, value in value.items()}
+            value = _Template(value) if '{' in value else trusted(value)
+        elif name == 'DS_TASK_SP_TOKENS':
+            value = {key: trusted(value) for key, value in value.items()}
+        self.__dict__[name] = value         # one view serves one render: later reads find it directly
         return value
 
     @staticmethod

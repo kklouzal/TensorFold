@@ -342,14 +342,15 @@ background-only client (a batch extractor, say) gets one id that always yields, 
 ## Messages and tools
 
 Developer messages use system-message semantics. Only leading system and developer messages merge, in order,
-into one leading system message. Later system and developer messages stay in place; when the template cannot
+into one leading system message (DeepSeek-V4.1's format has several system turns: each stays its own, and tools and
+the reply format join the first). Later system and developer messages stay in place; when the template cannot
 render a later system message, the server renders it as a user message. Text content parts concatenate
-in order. Caller messages are not mutated.
+in order (DeepSeek-V4.1: joined with a blank line). Caller messages are not mutated.
 Changing earlier rendered tokens can reduce prefix reuse.
 
-DeepSeek-V4.1 CUDA Chat Completions keeps user and tool-result text parts
-separate for its native encoder, which joins the parts with blank lines. It
-accepts an explicit function namespace and returns it alongside the bare
+DeepSeek-V4.1 prompts are TensorFold's version of DeepSeek's own encoder, built
+in and used by default ([what it changes](recipes/deepseek-v41-v100.md#the-prompt)).
+It accepts an explicit function namespace and returns it alongside the bare
 function name. Existing qualified names such as `files::read` still round
 trip as qualified names. For unconstrained replies, the actual generated
 thinking and DSML control tokens establish framing, including after prose
@@ -401,6 +402,11 @@ envelope fix in drafted, serial and concurrent decoding. The server stops the en
 tools uses their grammar instead (below), which also holds the arguments.
 
 ## Structured output
+
+DeepSeek-V4.1 also reads the requested format: its prompt states a `response_format` schema as the client wrote it
+(or `{"type": "json_object"}`) at the end of the first system message, as DeepSeek's encoder does, so the model knows
+the fields and allowed values while it thinks. `/v1/tokenize` counts that text. Other models, and the `guided_*` and
+`structured_outputs` fields on every model, only constrain the reply: describe the format in the messages.
 
 Supported model/backend configurations enforce `response_format` (`{"type": "json_schema", "json_schema": {"schema": ...}}`
 or `{"type": "json_object"}`) and vLLM's `guided_json`, `guided_regex`, `guided_choice`, `guided_grammar` (EBNF) and

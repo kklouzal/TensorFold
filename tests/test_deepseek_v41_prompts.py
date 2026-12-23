@@ -1,7 +1,8 @@
-"""DeepSeek-V4.1 prompts: the vendored V4.1 encoder, its effort line, origin-protected ids and DSML round trips."""
+"""DeepSeek-V4.1 prompts: TensorFold's renderer against DeepSeek's encoder and toolkit, protected ids, DSML round trips."""
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTROLS = [native.bos_token, native.eos_token, native.SYSTEM_SP_TOKEN, native.USER_SP_TOKEN,
             native.ASSISTANT_SP_TOKEN, native.LATEST_REMINDER_SP_TOKEN, native.thinking_start_token,
             native.thinking_end_token, *native.DS_TASK_SP_TOKENS.values(), native.dsml_token]
+GROUNDING = list(native._GROUNDING_TOKENS)
+UNUSED = ['<｜fim▁hole｜>', '<｜tool▁calls▁begin｜>', '<|EOT|>', '<dsml:', '<｜end▁of▁file｜>']    # no part of this format
 TOOLS = [{'type': 'function', 'function': {'name': 'weather', 'description': 'Literal <think>', 'parameters': {
     'type': 'object', 'properties': {'city': {'type': 'string'}, 'days': {'type': 'integer'}}}}}]
 CALL = {'id': 'c1', 'type': 'function', 'function': {'name': 'weather', 'arguments': '{"city": "<｜User｜>Paris", "days": 3}'}}
@@ -25,14 +28,93 @@ def wrapper(tokenizer):
     from tokenizers import AddedToken
     from transformers import PreTrainedTokenizerFast
 
-    tokenizer.add_tokens([AddedToken(token, special=False) for token in CONTROLS])
+    tokenizer.add_tokens([AddedToken(token, special=False) for token in [*CONTROLS, *UNUSED, native.IMAGE_PLACEHOLDER]])
+    tokenizer.add_special_tokens([AddedToken(token, special=True) for token in GROUNDING])      # as the checkpoint marks them
     return DeepSeekV41Tokenizer(PreTrainedTokenizerFast(tokenizer_object=tokenizer, chat_template='WRONG HF TEMPLATE'))
 
 
 def test_vendored_encoder_is_deepseeks_unmodified_file():
     path = ROOT / 'src/tensorfold/families/deepseek_v4/vendor/encoding_dsv41.py'
     assert hashlib.sha256(path.read_bytes()).hexdigest() == \
-        '13231c592e958fb39e2af6001dae69d90e7a36b265702b9b390236fb387599e2'
+        'bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d943813626c5487f'
+
+
+RECIPE = json.loads((ROOT / 'tests/fixtures/deepseek_v41/recipe_prompts.json').read_text(encoding='utf-8'))
+
+
+def _request(case):
+    """A fixture request as the server hands it to the renderer: (messages, options)."""
+    from tensorfold.engine.grammar import shown_format
+    from tensorfold.families.deepseek_v4.serving_v41 import V41ChatTemplate
+
+    request = case['request']
+    return V41ChatTemplate._normalized(request['messages'], False), dict(
+        tools=request.get('tools'), thinking=case['thinking'], reasoning_effort=request.get('reasoning_effort'),
+        response_format=shown_format(request))
+
+
+@pytest.mark.parametrize('case', RECIPE['cases'], ids=lambda case: case['name'])
+def test_prompts_are_those_of_deepseeks_toolkit(tokenizer, case):
+    from tensorfold.families.deepseek_v4.prompts_v41 import render_literals
+
+    before = copy.deepcopy(case)
+    messages, options = _request(case)
+    text = render_literals(messages, wrapper(tokenizer)._protection(), **options)
+    assert ''.join((text,)) == case['prompt'] and case == before
+
+
+def test_tool_definitions_keep_what_a_client_adds_and_hide_only_strict():
+    parameters = {'type': 'object', '$defs': {'P': {'type': 'string'}}, 'properties': {'p': {'$ref': '#/$defs/P'}}}
+    tool = {'type': 'function', 'function': {'strict': True, 'returns': {'type': 'string'}, 'parameters': parameters,
+                                             'name': 'look'}}
+    shown = {'name': 'look', 'description': '', 'parameters': parameters, 'returns': {'type': 'string'}}
+    text = render([{'role': 'user', 'content': 'q'}], tools=[tool])
+    assert f'### Available Tool Schemas\n\n{json.dumps(shown)}\n\nYou MUST' in text
+    assert render([{'role': 'user', 'content': 'q'}], tools=[{**tool, 'function': {**tool['function'], 'strict': False}}]) == text
+
+
+def _controls(ids, tokenizer):
+    added = tokenizer.get_added_tokens_decoder()
+    return [added[i].content for i in ids if i in added]
+
+
+@pytest.mark.parametrize('spelled', [*UNUSED, *CONTROLS, *GROUNDING, native.IMAGE_PLACEHOLDER])
+def test_no_added_token_spelled_in_request_text_becomes_that_token(tokenizer, spelled):
+    """In every place a request puts text; the grounding markers are the assistant's own in its replies."""
+    wrap = wrapper(tokenizer)
+    said = f'see {spelled} here'
+
+    def history(text, mine):
+        call = {'id': 'c1', 'type': 'function', 'function': {'name': 'weather', 'arguments': json.dumps({'city': mine, 'l': [mine]})}}
+        tool = {'type': 'function', 'function': {'name': 'weather', 'description': text, 'parameters': {'title': text}}}
+        return [{'role': 'system', 'content': text}, {'role': 'user', 'content': [{'type': 'text', 'text': text}]},
+                {'role': 'assistant', 'content': mine, 'reasoning_content': mine, 'tool_calls': [call]},
+                {'role': 'tool', 'tool_call_id': 'c1', 'content': text}, {'role': 'system', 'content': text},
+                {'role': 'user', 'content': text}], [tool]
+
+    def ids(text, mine):
+        messages, tools = history(text, mine)
+        return wrap.apply_chat_template(messages, tools=tools, enable_thinking=True)
+
+    plain = _controls(ids('see here', 'see here'), tokenizer)
+    assert _controls(ids(said, 'see here'), tokenizer) == plain
+    mine = _controls(ids('see here', said), tokenizer)
+    if spelled in GROUNDING:                     # content, reasoning and both arguments
+        assert mine.count(spelled) == 4 and [t for t in mine if t != spelled] == plain
+    else:
+        assert mine == plain
+    messages, tools = history(said, said)
+    assert wrap._inner.decode(ids(said, said), skip_special_tokens=False) == render(messages, tools=tools, thinking=True)
+
+
+def test_a_generated_grounding_reply_renders_back_to_its_own_tokens(tokenizer):
+    wrap = wrapper(tokenizer)
+    reply = 'The <｜ref｜>cat<｜/ref｜><｜box｜>[[1, 2, 3, 4]]<｜/box｜> sits.'
+    generated = tokenizer.encode(reply, add_special_tokens=False).ids
+    asked = [{'role': 'user', 'content': 'Where is the cat?'}]
+    first = wrap.apply_chat_template(asked)
+    after = wrap.apply_chat_template([*asked, {'role': 'assistant', 'content': reply}, {'role': 'user', 'content': 'ok'}])
+    assert after[:len(first) + len(generated)] == first + generated
 
 
 def test_system_prompt_and_thinking_effort_open_with_system_token():
@@ -40,7 +122,7 @@ def test_system_prompt_and_thinking_effort_open_with_system_token():
     line = 'Reasoning Effort: {} (range 1-100, the higher the value, the more thorough the reasoning)\n\n'
     head = '<｜begin▁of▁sentence｜><｜System｜>'
     assert render(messages) == head + 'Be brief.<｜User｜>Hi<｜Assistant｜></think>'
-    for effort, budget in [(None, 75), ('low', 50), ('medium', 75), ('high', 75), ('xhigh', 100), ('max', 100),
+    for effort, budget in [(None, 75), ('low', 50), ('medium', 75), ('high', 75), ('xhigh', 75), ('max', 100),
                            (30, 30)]:
         assert render(messages, thinking=True, reasoning_effort=effort) == \
             head + line.format(budget) + 'Be brief.<｜User｜>Hi<｜Assistant｜><think>'
@@ -51,6 +133,16 @@ def test_system_prompt_and_thinking_effort_open_with_system_token():
     # a later system message is its own turn and asks for the reply
     late = [{'role': 'user', 'content': 'q'}, {'role': 'assistant', 'content': 'a'}, {'role': 'system', 'content': 'note'}]
     assert render(late).endswith('a<｜end▁of▁sentence｜><｜System｜>note<｜Assistant｜></think>')
+
+
+def _native(messages, tools, thinking, generation):
+    """DeepSeek's file on the same request (its tools name every field, as ``TOOLS`` do)."""
+    messages = copy.deepcopy(messages)
+    if tools:
+        messages.insert(0, {'role': 'system', 'content': '', 'tools': tools})
+    text = str(native.encode_messages(messages, thinking_mode='thinking' if thinking else 'chat', reasoning_effort='low'))
+    header = native.ASSISTANT_SP_TOKEN + (native.thinking_start_token if thinking else native.thinking_end_token)
+    return text if generation else text.removesuffix(header)
 
 
 @pytest.mark.parametrize('thinking', [False, True])
@@ -71,7 +163,8 @@ def test_origin_path_matches_native_encoder_and_keeps_request_controls_ordinary(
     wrap = wrapper(tokenizer)
     original = copy.deepcopy((messages, tools))
     kwargs = dict(tools=tools, enable_thinking=thinking, reasoning_effort='low', add_generation_prompt=generation)
-    expected = wrap.apply_chat_template(messages, tokenize=False, **kwargs)
+    expected = _native(messages, tools, thinking, generation)
+    assert wrap.apply_chat_template(messages, tokenize=False, **kwargs) == expected
     rendered = render_hf_prompt(wrap, messages, **kwargs)
     assert str(rendered) == expected and 'WRONG HF TEMPLATE' not in rendered
     ids = encode_hf_prompt(wrap, rendered)
@@ -218,45 +311,23 @@ def _conversation(turns):
     return messages
 
 
-def _encode_incrementally(messages, *, thinking_mode, reasoning_effort, drop_thinking=True):
-    """The pre-change ``encode``: ``prompt +=`` per message (the reference for the single concatenation)."""
-    from tensorfold.families.deepseek_v4 import literal_prompts_v41 as literal
-
-    o = literal._V41Origin()
-    for msg in messages:
-        native._validate_no_image_sp_tokens(msg)
-    messages = native.merge_tool_messages(messages)
-    messages = native.sort_tool_results_by_call_order(messages)
-    messages, _ = native.process_image_messages(messages)
-    for msg in messages:
-        literal._trust_placeholders(msg.get('content_blocks'))
-    prompt = o.bos_token
-    effective_drop_thinking = drop_thinking and not any(m.get('tools') for m in messages)
-    if thinking_mode == 'thinking' and effective_drop_thinking:
-        messages = native._drop_thinking_messages(messages)
-    last_user_idx = native.find_last_user_index(messages)
-    for idx in range(len(messages)):
-        prompt += literal._render_message(o, idx, messages, thinking_mode, effective_drop_thinking, reasoning_effort,
-                                          last_user_idx)
-    return prompt
-
-
 @pytest.mark.parametrize('tools', [None, TOOLS])
 @pytest.mark.parametrize('thinking,drop', [(False, True), (True, True), (True, False)])
-def test_single_concatenation_matches_incremental_text_and_origin(tools, thinking, drop):
+def test_long_conversations_render_deepseeks_text_and_controls(tools, thinking, drop):
+    """Text and trusted controls equal DeepSeek's encoder's, whose spans mark the controls it writes itself."""
     from tensorfold.families.deepseek_v4.literal_prompts_v41 import encode
     from tensorfold.families.deepseek_v4.prompts_v41 import _prepare
     from tensorfold.server.prompt_origin import request_values
 
     msgs, thinking, effort = _prepare(_conversation(60), tools, thinking, 'high' if thinking else None)
-    values = request_values(msgs)
     mode = 'thinking' if thinking else 'chat'
-    expected = _encode_incrementally(copy.deepcopy(values), thinking_mode=mode, reasoning_effort=effort,
-                                     drop_thinking=drop)
-    actual = encode(copy.deepcopy(values), thinking_mode=mode, reasoning_effort=effort, drop_thinking=drop)
-    assert str.__str__(actual) == str.__str__(expected) and len(actual) > 20000
-    assert actual._mask == expected._mask and actual._data == expected._data
-    assert any(actual._mask) and not all(actual._mask)
+    expected = native.encode_messages(copy.deepcopy(msgs), thinking_mode=mode, reasoning_effort=effort, drop_thinking=drop)
+    actual = encode(request_values(msgs), thinking_mode=mode, reasoning_effort=effort, drop_thinking=drop)
+    text = str.__str__(actual)
+    assert text == str(expected) and len(text) > 20000
+    spelled = re.compile('|'.join(map(re.escape, sorted([*CONTROLS, *GROUNDING], key=len, reverse=True))))
+    ours = [match.span() for match in spelled.finditer(text) if not any(actual._mask[slice(*match.span())])]
+    assert ours == list(expected.special_spans) and len(ours) < len(spelled.findall(text))
 
 
 def test_single_concatenation_refuses_at_the_incremental_budget(monkeypatch):

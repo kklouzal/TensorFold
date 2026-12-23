@@ -1,19 +1,51 @@
-"""Origin boundary for DeepSeek's V4.1 Python encoder; the vendored module stays authoritative.
+"""TensorFold's DeepSeek-V4.1 prompt: the family's default and only renderer.
 
-Owned adaptation of ``encode_messages``/``render_message`` from DeepSeek-V4.1-Flash's MIT
-``encoding/encoding.py`` (vendor/encoding_dsv41.py; LICENSES/DeepSeek-MIT.txt). The body
-follows upstream statement for statement; only string construction goes through the origin
-view, so encoder-written controls stay trusted and request strings stay data. Its
-preprocessing helpers run unchanged. The last-user index is a pure function of the
-message list the loop renders, so it is computed once instead of once per message.
+Owned adaptation of ``encode_messages``/``render_message`` from DeepSeek-V4.1-Flash-1214's MIT
+``encoding/encoding.py`` (vendor/encoding_dsv41.py, unmodified; LICENSES/DeepSeek-MIT.txt). The body follows
+upstream statement for statement; string construction goes through the origin view, so encoder-written controls
+stay trusted and request strings stay data. The last-user index is a pure function of the message list the loop
+renders, so it is computed once instead of once per message.
+
+Where it differs from that file it renders what DeepSeek's production toolkit does (deepseek-recipe 0.2.0):
+
+  * a tool shows its name, description ("" without one) and parameters ({} without them), in that order.
+    ``strict`` asks the server for constrained arguments and is not shown; other keys a client adds follow;
+  * request text that spells ``<｜deepseek_image｜>`` is text (the file refuses the request);
+  * a system message with nothing to show renders nothing (``prompts_v41._prepare``).
+
+The toolkit shows no grounding markers as controls in tool arguments; the file does, and so does this renderer.
 """
 from __future__ import annotations
 
 import json
 
-from tensorfold.server.prompt_origin import MAX_ORIGIN_CHARS, OriginText, PromptEncodingError, origin_concat, trusted
+from tensorfold.server.prompt_origin import (MAX_ORIGIN_CHARS, OriginText, PromptEncodingError, as_origin,
+                                             origin_concat, trusted)
 from .literal_prompts import _NativeOrigin, _Template
 from .vendor import encoding_dsv41 as native
+
+
+_UNSHOWN = frozenset(('name', 'description', 'parameters', 'strict'))
+
+
+def _shown_tool(function):
+    """A tool's definition as the model reads it (the module's first difference)."""
+    description, parameters = function.get('description'), function.get('parameters')
+    return {'name': function['name'], 'description': '' if description is None else description,
+            'parameters': {} if parameters is None else parameters,
+            **{key: value for key, value in function.items() if key not in _UNSHOWN}}
+
+
+def _assistant_text(text):
+    """Assistant text as data, except the eight grounding markers (ref, box, point, polygon): the model generates
+    them as control tokens and its reply comes back spelled out (upstream's ``_assistant_content``)."""
+    if '<｜' not in text:
+        return text
+    parts, at = [], 0
+    for match in native._GROUNDING_PATTERN.finditer(text):
+        parts += (text[at:match.start()], trusted(match.group()))
+        at = match.end()
+    return origin_concat((*parts, text[at:])) if parts else text
 
 
 class _V41Origin(_NativeOrigin):
@@ -22,7 +54,7 @@ class _V41Origin(_NativeOrigin):
 
     def render_tools(self, tools):
         return _Template(native.TOOLS_TEMPLATE).format(
-            tool_schemas=self.join('\n', [self.to_json(tool) for tool in tools]),
+            tool_schemas=self.join('\n', [self.to_json(_shown_tool(tool)) for tool in tools]),
             dsml_token=self.dsml_token, tc_block_name=self.tool_calls_block_name,
             tool_call_tag_name=self.tool_call_tag_name, tool_parameter_tag_name=self.tool_parameter_tag_name,
             thinking_start_token=self.thinking_start_token, thinking_end_token=self.thinking_end_token)
@@ -43,8 +75,10 @@ class _V41Origin(_NativeOrigin):
         template = _Template('<{dsml_token}{tool_parameter_tag_name} name="{key}" string="{is_str}">'
                              '{value}</{dsml_token}{tool_parameter_tag_name}>')
         parts = [template.format(dsml_token=self.dsml_token, tool_parameter_tag_name=self.tool_parameter_tag_name,
-                                 key=OriginText(key), is_str=trusted('true' if isinstance(value, str) else 'false'),
-                                 value=OriginText(value) if isinstance(value, str) else self.to_json(value))
+                                 key=_assistant_text(OriginText(key)),
+                                 is_str=trusted('true' if isinstance(value, str) else 'false'),
+                                 value=_assistant_text(OriginText(value) if isinstance(value, str)
+                                                       else self.to_json(value)))
                  for key, value in arguments.items()]
         return self.join('\n', parts)
 
@@ -78,7 +112,7 @@ def _render_message(o, index, messages, thinking_mode, drop_thinking, reasoning_
         prompt += o.system_msg_template.format(content=content or '')
         if tools:
             prompt += trusted('\n\n') + o.render_tools(tools)
-        if response_format:
+        if response_format is not None:         # {} too: a schema that any JSON value satisfies
             prompt += trusted('\n\n') + o.response_format_template.format(schema=o.to_json(response_format))
     elif role == 'user':
         prompt += o.USER_SP_TOKEN
@@ -119,8 +153,8 @@ def _render_message(o, index, messages, thinking_mode, drop_thinking, reasoning_
                        for tc in tool_calls]
             tc_content += trusted('\n\n') + o.tool_calls_template.format(
                 dsml_token=o.dsml_token, tool_calls=o.join('\n', tc_list), tc_block_name=o.tool_calls_block_name)
-        summary_content = content or ''
-        rc = reasoning_content or ''
+        summary_content = _assistant_text(as_origin(content or ''))
+        rc = _assistant_text(as_origin(reasoning_content or ''))
         prev_has_task = index - 1 >= 0 and messages[index - 1].get('task') is not None
         if thinking_mode == 'thinking' and not prev_has_task:
             if not drop_thinking or index > last_user_idx:
@@ -152,30 +186,39 @@ def _render_message(o, index, messages, thinking_mode, drop_thinking, reasoning_
     return prompt
 
 
-def _trust_placeholders(blocks):
-    """The placeholder text blocks ``process_image_messages`` put where image blocks were are the encoder's own
-    control text: trusted, so each encodes as the image token. Request strings are OriginText data and upstream
-    refuses the placeholder inside them, so only the encoder's own (plain ``str``) blocks are affected."""
-    for block in blocks or ():
-        if not isinstance(block, dict):
-            continue
-        text = block.get('text')
-        if (block.get('type') == 'text' and type(text) is str and text == native.IMAGE_PLACEHOLDER):
-            block['text'] = trusted(native.IMAGE_PLACEHOLDER)
-        elif block.get('type') == 'tool_result' and isinstance(block.get('content'), list):
-            _trust_placeholders(block['content'])
+def _place_images(blocks):
+    """``blocks`` with each image part as the encoder's own (trusted) placeholder, in tool results too. Request text
+    that spells the placeholder is data and stays text."""
+    placed = []
+    for block in blocks:
+        if native._is_image_block(block):
+            block = {'type': 'text', 'text': trusted(native.IMAGE_PLACEHOLDER)}
+        elif isinstance(block, dict) and block.get('type') == 'tool_result' and isinstance(block.get('content'), list):
+            block = {**block, 'content': _place_images(block['content'])}
+        placed.append(block)
+    return placed
+
+
+def _place_message_images(o, messages):
+    """Upstream's ``process_image_messages`` for messages this call owns, without its refusal of spelled placeholders
+    and its image records (the server holds the decoded images)."""
+    for msg in messages:
+        if isinstance(msg.get('content'), list) and 'content_blocks' not in msg:
+            msg['content_blocks'] = msg.pop('content')
+        if msg.get('content_blocks'):
+            msg['content_blocks'] = _place_images(msg['content_blocks'])
+            if not isinstance(msg.get('content'), str):
+                msg['content'] = o.join('\n\n', [block.get('text', '') for block in msg['content_blocks']
+                                                 if isinstance(block, dict) and block.get('type') == 'text'])
 
 
 def encode(messages, *, thinking_mode, reasoning_effort, drop_thinking=True):
-    """``encode_messages`` of the vendored encoder (no context, BOS added), with output origins."""
+    """``encode_messages`` of the vendored encoder (no context, BOS added) with this module's differences and output
+    origins. ``messages`` are request values (``prompt_origin.request_values``)."""
     o = _V41Origin()
-    for msg in messages:
-        native._validate_no_image_sp_tokens(msg)
-    messages = native.merge_tool_messages(messages)
+    messages = native.merge_tool_messages(messages)      # copies: the caller's messages stay as they are
     messages = native.sort_tool_results_by_call_order(messages)
-    messages, _ = native.process_image_messages(messages)
-    for msg in messages:
-        _trust_placeholders(msg.get('content_blocks'))
+    _place_message_images(o, messages)
     parts = [o.bos_token]
     effective_drop_thinking = drop_thinking and not any(m.get('tools') for m in messages)
     if thinking_mode == 'thinking' and effective_drop_thinking:
@@ -195,8 +238,6 @@ def encode(messages, *, thinking_mode, reasoning_effort, drop_thinking=True):
 
 
 def reserved_tokens(backend):
-    values = [native.bos_token, native.eos_token, native.thinking_start_token, native.thinking_end_token,
-              native.SYSTEM_SP_TOKEN, native.USER_SP_TOKEN, native.ASSISTANT_SP_TOKEN,
-              native.LATEST_REMINDER_SP_TOKEN, native.IMAGE_PLACEHOLDER, *native.DS_TASK_SP_TOKENS.values(),
-              native.dsml_token]
-    return [value for value in values if backend.token_to_id(value) is not None]
+    """Every added token's spelling: in request text each is ordinary text, as in both of DeepSeek's encoders, whether
+    or not this prompt format uses it (fill-in-the-middle, file, search and earlier tool-call markers included)."""
+    return [token.content for token in backend.get_added_tokens_decoder().values()]
