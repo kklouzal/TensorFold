@@ -2211,6 +2211,10 @@ class App:
                                                             finished=normal_tool_end(), positions=answer_positions[0])
                         calls_complete = family_calls.complete(answer_raw[0], answer_positions[0],
                                                                finished=normal_tool_end())
+                        if family_calls.opener in content:      # the reason only: never the reply's words
+                            reason = family_calls.text_reason(answer_raw[0], tools, answer_positions[0],
+                                                              finished=normal_tool_end())
+                            print(f"[tensorfold] {request_id} kept a tool-call block as text: {reason}", flush=True)
                     elif tools and prepared.grammar is None:
                         if not gemma:
                             text = normalize_qwen_tool_markup(text, finished=normal_tool_end())

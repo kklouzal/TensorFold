@@ -356,9 +356,15 @@ thinking and DSML control tokens establish framing, including after prose
 with an unmatched quote or fence. Ordinary token sequences that spell the
 same delimiters stay text, including inside tool arguments. Both the outer
 call block and the inner invoke and parameter delimiters require generated
-control tokens. A call obscured by a prose quote or fence is read
-only when the model ends the reply normally with that block. A closed
-example stays text. Tool-call recovery requires an offered tool.
+control tokens. Blanks between two of those tags carry nothing: one newline,
+several, spaces or none read the same, and argument values keep every byte.
+A call after an unmatched prose quote or fence, with or without a blank line
+between them, is read only when the model ends the reply normally with that
+block. A closed example stays text, and so does a mention of the tag. Tool-call
+recovery requires an offered tool. When a reply keeps a call block as text, the
+server log names the reason and none of the reply's words:
+`kept a tool-call block as text:` `literal` (the tags are ordinary tokens),
+`cut` (the block never closed), `malformed`, `unoffered` or `quoted`.
 
 New function-tool definitions require a string name containing a non-whitespace
 character. Invalid definitions are rejected before rendering or generation on

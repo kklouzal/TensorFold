@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from bisect import bisect_left
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -35,6 +36,8 @@ _PARAMETER_END = f"/{native.dsml_token}{native.tool_parameter_tag_name}"
 _TAG_SUFFIXES = tuple(name + following
                      for name in (native.tool_calls_block_name, native.tool_call_tag_name,
                                   native.tool_parameter_tag_name) for following in (" ", ">"))
+_INVOKE = f"<{native.dsml_token}{native.tool_call_tag_name} "
+_BLANKS = re.compile(r"\s*")
 EFFORTS = frozenset(prompts_v41.EFFORTS)   # the effort names the encoder hears
 # the renderer's identity (chat_template_sha256, provenance): every module that turns a request into prompt ids,
 # from message normalization through the origin-tracking encoder (literal_prompts' origin view and templates) to
@@ -79,6 +82,29 @@ class _GeneratedBlock(str):
                 return at
             start = at + 1
         return -1
+
+
+def _framed(block: _GeneratedBlock) -> _GeneratedBlock:
+    """``block`` with one newline between its generated tags, the only framing DeepSeek's parser reads. A sampled
+    reply may write other blanks there, or none: they carry nothing. Values, and anything but blanks between two
+    tags (which the parser refuses), keep their bytes."""
+
+    gaps = []
+    for tag, following in zip(block.tags, block.tags[1:]):
+        if block[tag - 1] == "<" and block.startswith(native.tool_parameter_tag_name, tag + len(native.dsml_token)):
+            continue                                     # a parameter's value follows its opener
+        end = following - (1 if block[following - 1] == "<" else 2)
+        start = tag + len(block[tag:end].rstrip())
+        if block[start - 1] == ">" and block[start:end] != "\n":
+            gaps.append((start, end))
+    if not gaps:
+        return block
+    parts, offsets, cursor, moved = [], [], 0, 0
+    for start, end in (*gaps, (len(block), len(block))):
+        parts.append(block[cursor:start])
+        offsets.extend(offset + moved for offset in block.offsets if cursor <= offset < start)
+        cursor, moved = end, moved + start + 1 - end
+    return _GeneratedBlock("\n".join(parts), offsets)
 
 
 def decode_block(block: str) -> list[tuple[str, dict[str, Any]]] | None:
@@ -159,6 +185,19 @@ def _call(name, arguments, known):
     return result
 
 
+def _quoted(text: str, frame: MarkupRegion, finished: bool) -> MarkupRegion | None:
+    """The frame of a generated opener that the prose lexer reads as quoted or as code, or None once it is text for
+    good. An unmatched quote or fence before a call hides it from the lexer, so the reply's end decides: a call ends
+    it, while an example's closing quote or fence, or more prose, follows the block. Until then the block is held."""
+
+    at = _BLANKS.match(text, frame.payload_start).end()
+    if not _INVOKE.startswith(text[at:at + len(_INVOKE)]):          # a mention of the tag, not a call
+        return None
+    if frame.complete and _BLANKS.match(text, frame.end).end() < len(text):
+        return None
+    return frame if finished else replace(frame, end=len(text), complete=False)
+
+
 def _blocks(text: str, finished: bool, positions=None):
     if positions is not None:
         end = 0
@@ -172,19 +211,11 @@ def _blocks(text: str, finished: bool, positions=None):
                 if unquoted is None:
                     unquoted = {region.start for region in _blocks(text, finished)}
                 opaque = start not in unquoted
-                if opaque and not text.endswith("\n\n", 0, start):
-                    continue
             frame = _call_end(text, start, OPENER, CLOSER, False, repeated=False, finished=finished)
             if frame.complete and frame.payload_end + 2 not in positions:
                 continue
-            if opaque:
-                # A closed quoted example may contain authentic tokens. Wait
-                # for native finality before overriding the prose lexer and
-                # require the block to end the reply, as the official parser does.
-                if not finished:
-                    frame = replace(frame, end=len(text), complete=False)
-                elif frame.complete and text[frame.end:].strip():
-                    continue
+            if opaque and (frame := _quoted(text, frame, finished)) is None:
+                continue
             yield frame
             end = frame.end
         return
@@ -237,10 +268,6 @@ class Frames:
                     if unquoted is None:
                         unquoted = {region.start for region in _blocks(text, finished)}
                     opaque = self.opaque[start] = start not in unquoted
-                if opaque and not text.endswith("\n\n", 0, start):
-                    if final:
-                        self.read = positions[:index + 1]
-                    continue
             payload = start + len(OPENER)
             searched = self.open[1] if self.open[0] == start else payload
             if text.find(CLOSER, max(payload, searched - len(CLOSER) + 1)) >= 0:
@@ -248,12 +275,11 @@ class Frames:
             else:
                 frame = MarkupRegion("call", start, length, OPENER, CLOSER, payload, length, False)
                 self.open = (start, length)
-            if frame.complete and frame.payload_end + 2 not in positions:
+            if (frame.complete and frame.payload_end + 2 not in positions
+                    or opaque and (frame := _quoted(text, frame, False)) is None):
                 if final:
                     self.read = positions[:index + 1]
                 continue
-            if opaque:
-                frame = replace(frame, end=length, complete=False)
             frames.append(frame)
             end = frame.end
             final = final and frame.complete
@@ -270,8 +296,8 @@ class Frames:
 def _decode_region(text, region, positions):
     block = text[region.start:region.end]
     if positions is not None:
-        block = _GeneratedBlock(block, (offset - region.start for offset in positions
-                                        if region.start <= offset < region.end))
+        block = _framed(_GeneratedBlock(block, (offset - region.start for offset in positions
+                                                if region.start <= offset < region.end)))
     return decode_block(block)
 
 
@@ -354,6 +380,25 @@ def complete(text, positions, *, finished):
     return all(frame.complete for frame in _blocks(text, finished, positions))
 
 
+def text_reason(text, tools, positions, *, finished) -> str:
+    """Why a finished answer keeps a ``<｜DSML｜ calls>`` opener as text, for the server's log: ``literal`` (spelled
+    with ordinary tokens), ``cut`` (the block never closed), ``malformed``, ``unoffered`` (a tool the request does
+    not offer) or ``quoted`` (an example or a mention in quotes or code)."""
+
+    if not any(text.startswith(OPENER, offset - 1) for offset in positions):
+        return "literal"
+    known = _known(tools)
+    for region in _blocks(text, finished, positions):
+        if not region.complete:
+            return "cut"
+        found = _decode_region(text, region, positions)
+        if not found:
+            return "malformed"
+        if any(name.lower() not in known for name, _ in found):
+            return "unoffered"
+    return "quoted"
+
+
 class CallStreamer:
     """A streamed reply's calls as OpenAI deltas, each block's once it closes and parses (the final parser's calls)."""
 
@@ -395,6 +440,8 @@ class Calls:
 
     parse = staticmethod(parse)
     hide = staticmethod(hide)
+    opener = OPENER
+    text_reason = staticmethod(text_reason)
     streamer = CallStreamer
     frames = Frames              # a streamed reply's incremental frame reader (``hide`` and ``streamer.feed``)
     controls = (native.thinking_end_token, native.dsml_token)
