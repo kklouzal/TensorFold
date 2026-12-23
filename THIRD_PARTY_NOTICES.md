@@ -198,10 +198,12 @@ The former MLX engine drafted with the MTP layer from that checkpoint's last sha
 `families/deepseek_v4/convert.py`.
 
 `src/tensorfold/families/deepseek_v4/vendor/encoding_dsv41.py` is the unmodified `encoding/encoding.py` of
-[deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) (revision 08c8657,
-SHA-256 `13231c592e958fb39e2af6001dae69d90e7a36b265702b9b390236fb387599e2`), MIT License, Copyright (c) 2023 DeepSeek. `families/deepseek_v4/literal_prompts_v41.py`
+[deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) (revision 1589eba,
+SHA-256 `bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d943813626c5487f`), MIT License, Copyright (c) 2023 DeepSeek. `families/deepseek_v4/literal_prompts_v41.py`
 is a maintained adaptation of its `encode_messages` and `render_message` that routes string construction through
-prompt-origin values and resolves the last-user index once; the encoder's helpers and templates are used unchanged.
+prompt-origin values and resolves the last-user index once; its header states the other changes, and the encoder's
+other helpers and its templates are used unchanged. `tests/fixtures/deepseek_v41/recipe_prompts.json` is output of
+[deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe) 0.2.0, MIT License, Copyright (c) 2026 DeepSeek.
 
 `deploy/gb10/gemma4-chat-template-google-4d7ae498.jinja` is the unmodified `chat_template.jinja` of
 [google/gemma-4-26B-A4B-it](https://huggingface.co/google/gemma-4-26B-A4B-it) (revision 4d7ae49), published by Google

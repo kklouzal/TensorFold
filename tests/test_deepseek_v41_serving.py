@@ -18,6 +18,8 @@ TOOLS = [{"type": "function", "function": {"name": "weather", "description": "Fo
     "type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}}}}},
          {"type": "function", "function": {"name": "files::read", "parameters": {
              "type": "object", "properties": {"path": {"type": "string"}}}}}]
+SHOWN = [{**tool, "function": {"name": tool["function"]["name"], "description": tool["function"].get("description", ""),
+                               "parameters": tool["function"]["parameters"]}} for tool in TOOLS]   # as prompts write them
 CALL = {"id": "c1", "type": "function", "function": {"name": "weather", "arguments": '{"city": "Paris", "days": 3}'}}
 BLOCK = ('<｜DSML｜ calls>\n<｜DSML｜ invoke name="weather">\n'
          '<｜DSML｜ parameter name="city" string="true">Paris "<b>"</｜DSML｜ parameter>\n'
@@ -79,6 +81,13 @@ class Compact(Scripted):
         return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
 
 
+class Structured(Scripted):
+    """``Scripted`` admitting structured output; its scripted reply already follows the grammar."""
+
+    def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
+        return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
+
+
 def app_for(model_dir, reply="", step=1, **options):
     from tensorfold.cuda.server import App
     from tensorfold.token_metadata import load_tokenizer
@@ -96,7 +105,7 @@ def test_the_server_renders_v41_prompts_with_deepseeks_encoder(model_dir):
 
     app = app_for(model_dir, default_thinking=True)            # the CLI's default (--thinking)
     assert isinstance(app.template, V41ChatTemplate)
-    assert app.template.provenance()["source"].startswith("DeepSeek-V4.1 native Python encoder")
+    assert app.template.provenance()["source"].startswith("TensorFold DeepSeek-V4.1 prompt")
     chat = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}]
     line = "Reasoning Effort: {} (range 1-100, the higher the value, the more thorough the reasoning)\n\n"
     head = native.bos_token + native.SYSTEM_SP_TOKEN
@@ -137,10 +146,6 @@ def test_construction_prepares_the_grammar_compiler_and_json_object_grammar(mode
     from tensorfold.cuda.server import App
     from tensorfold.engine import grammar
     from tensorfold.token_metadata import load_tokenizer
-
-    class Structured(Scripted):
-        def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
-            return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
 
     app = App(Structured(load_tokenizer(model_dir)), model_dir, "ds41")
     built = app.grammars
@@ -322,7 +327,7 @@ def test_v41_replay_metadata_retains_both_routes_without_changing_official_promp
         reference = messages
         if advertised:
             body["tools"] = TOOLS
-            reference = [{"role": "system", "content": "", "tools": TOOLS}, *messages]
+            reference = [{"role": "system", "content": "", "tools": SHOWN}, *messages]
         expected = native.encode_messages(reference, thinking_mode="thinking")
         results = app.tokenize(body)
         assert results["prompt"] == expected
@@ -349,6 +354,46 @@ def test_tools_tool_history_and_late_system_render_as_the_encoder_does(model_dir
     # request text spelling a control token stays text: only the encoder's own controls are control ids
     ids = app.prepare_for_count(body, True).prompt
     assert ids.count(app.tok.token_to_id(native.USER_SP_TOKEN)) == expected.count(native.USER_SP_TOKEN) - 1
+
+
+def test_a_requested_reply_format_is_shown_to_the_model_and_measured(model_dir):
+    """The prompt states ``response_format`` as DeepSeek's encoder does; extensions that only constrain do not."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.cuda.server import App
+    from tensorfold.token_metadata import load_tokenizer
+
+    app = App(Structured(load_tokenizer(model_dir), '{"code": "ok"}'), model_dir, "ds41")
+    schema = {"type": "object", "properties": {"code": {"type": "string", "enum": ["ok", "duplicate"]}},
+              "required": ["code"], "additionalProperties": False}
+    chat = {"messages": [{"role": "system", "content": "Review it."}, {"role": "user", "content": "Go"}], "max_tokens": 64}
+    plain = prompt_text(app, chat)
+    title = "\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n"
+    for wanted, shown in (({"type": "json_schema", "json_schema": {"name": "r", "strict": True, "schema": schema}}, schema),
+                          ({"type": "json_schema", "json_schema": {"name": "r", "schema": json.dumps(schema)}}, schema),
+                          ({"type": "json_object"}, {"type": "json_object"})):
+        body = {**chat, "response_format": wanted}
+        expected = plain.replace("Review it.", "Review it." + title + json.dumps(shown))
+        assert prompt_text(app, body) == expected
+        assert app.tokenize({**body, "return_prompt": True})["prompt"] == expected
+        assert json.loads(app.run(body, True, lambda d: True)["content"]) == {"code": "ok"}
+        assert app.tok.decode(app.engine.prompts[-1], skip_special_tokens=False) == expected
+    for same in ({"response_format": {"type": "text"}}, {"response_format": None}, {"guided_json": schema},
+                 {"structured_outputs": {"json": schema}}, {"chat_template_kwargs": {"response_format": schema}}):
+        assert prompt_text(app, {**chat, **same}) == plain
+
+
+def test_leading_instructions_stay_separate_turns_after_the_tools(model_dir):
+    """A client's second, changing instruction follows the tool schemas, so the prefix before it stays reusable."""
+    app = app_for(model_dir)
+    def body(second):
+        return {"messages": [{"role": "system", "content": [{"type": "text", "text": "One."}, {"type": "text", "text": "Two."}]},
+                             {"role": "developer", "content": second}, {"role": "user", "content": "Go"}], "tools": TOOLS}
+    a, b = (prompt_text(app, body(second)) for second in ("Today is Monday.", "It is Tuesday."))
+    assert a == native.encode_messages([{"role": "system", "content": "One.\n\nTwo.", "tools": SHOWN},
+                                        {"role": "system", "content": "Today is Monday."},
+                                        {"role": "user", "content": "Go"}], thinking_mode="chat")
+    shared = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
+    assert "You MUST strictly follow the above defined tool name" in a[:shared]
 
 
 def test_images_and_template_overrides_are_refused(model_dir):
@@ -508,7 +553,7 @@ def test_multipart_tool_results_match_official_prompt_and_do_not_mutate_history(
             {"type": "text", "text": "Alpha"}, {"type": "text", "text": "Beta"}]},
     ]
     original = deepcopy(messages)
-    expected = native.encode_messages([{"role": "system", "content": "", "tools": TOOLS}, *messages],
+    expected = native.encode_messages([{"role": "system", "content": "", "tools": SHOWN}, *messages],
                                       thinking_mode="thinking")
     assert "First\n\nSecond" in expected
     assert "<tool_result>Alpha\n\nBeta</tool_result>\n\n<tool_result>Gamma</tool_result>" in expected
@@ -1031,8 +1076,8 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     text = app.tok.decode(list(red.prompt[:a]) + [image_id] + list(red.prompt[b:]), skip_special_tokens=False)
     assert text == (native.bos_token + native.USER_SP_TOKEN + "What is it?\n\n" + native.IMAGE_PLACEHOLDER +
                     native.ASSISTANT_SP_TOKEN + native.thinking_end_token)
-    with pytest.raises(RequestError):
-        prepared("red", text="What is " + native.IMAGE_PLACEHOLDER + "?")
+    spelled = prepared("red", text="What is " + native.IMAGE_PLACEHOLDER + "?")       # its text, not a second image
+    assert len(spelled.vision.blocks) == 1 and spelled.prompt.count(image_id) == span
     vocab = 1000
     keys = V.prefix_ids(vision, vocab)
     assert keys[:a] == list(red.prompt[:a]) and keys[b:] == list(red.prompt[b:])
