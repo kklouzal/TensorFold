@@ -2,7 +2,8 @@
 ds41_route) or forked (from SHARED_FORK_MIN rows below the lattice threshold).
 
 Contract in the router's launch: as close to the FP64 rows as the separate launches'; a row's bits do not depend on the rows
-beside it; the routes keep the bits they have without it; a captured graph replays new inputs.
+beside it; the routes keep the bits they have without it; a captured graph replays new inputs. ``python
+test_ds41_shared_fork.py OUTPUT.json`` times ``moe`` with the shared expert in that launch, forked and inline.
 
 Contract of the fork: the forked branch returns the inline path's bits (same kernels and sum), eagerly and from a captured CUDA graph
 replayed with new inputs and routes: up to 64 rows with the routes' own rows in the sum, above with their total. Synthetic weights at the lane's ETP4 x EP2 rank
@@ -10,6 +11,9 @@ shapes: random Q5_K shared rows (288 gate/up rows, a 288-column down slice), IQ2
 down fragments, a BF16 router with a 384 -> 192 local placement. The cross-rank sum is the identity (one GPU).
 """
 
+import json
+import statistics
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -32,6 +36,10 @@ def iq2_xxs(shape, generator):
 
 @pytest.fixture(scope="module")
 def layer_and_owner():
+    return build()
+
+
+def build():
     from tensorfold.cuda.sm70 import ds41_decode_moe as em
     from tensorfold.cuda.sm70 import ds41_dense as dense
     from tensorfold.cuda.sm70 import ds41_experts, onecat_ds41
@@ -191,3 +199,58 @@ def test_moe_with_the_shared_expert_in_the_routers_launch(layer_and_owner, besid
                 without.setattr(owner, "shared_experts", {})
                 forked = moe(owner, layer, x, inline=False)
             assert (replayed.double() - forked.double()).norm() <= 2e-3 * forked.double().norm()
+
+
+def bench(path):
+    """us a ``moe`` in CUDA graphs of 40 calls: one expert bank, each call its own router and shared expert."""
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70 import ds41_gate, ds41_hc, ds41_route
+
+    layer, owner = build()
+    calls, rng, scratch, layers = 40, np.random.default_rng(7), layer.sh_gu.scratch, []
+    owner.meeting, owner.shared_experts = ds41_hc.gate("cuda"), {}
+    meetings, beside = torch.zeros(2, dtype=torch.int64, device="cuda"), {}
+
+    def planes(n, k, raw):
+        p = dense.Planes(dense.Q5K, n, k, "cuda")
+        p.pack(torch.from_numpy(raw).cuda(), 13, 0)
+        return p
+
+    for i in range(calls):
+        own = SimpleNamespace(**vars(layer))
+        own.index, own.gate = i, layer.gate[torch.randperm(EXPERTS, device="cuda")].contiguous()
+        own.gate_shift = ds41_gate.fp16_shift(own.gate)
+        own.sh_gu = dense.Group([planes(SHARED, HIDDEN, _q5k_rows(rng, SHARED, HIDDEN)) for _ in range(2)], scratch)
+        own.sh_down = dense.Group([planes(HIDDEN, SHARED, _q5k_rows(rng, HIDDEN, 512))], scratch)
+        beside[i] = ds41_route.SharedExpert(own.sh_gu, own.sh_down, meetings)
+        layers.append(own)
+    found = []
+    for rows in (3, 4, 6, 8, 12, 16, 17, 24, 32, 40, 48, 64):
+        x = (torch.randn(rows, HIDDEN, generator=torch.Generator().manual_seed(rows)) * 0.5).half().cuda()
+        row = {"rows": rows}
+        for name in ("router", "fork", "inline", "inline", "fork", "router"):
+            owner.shared_experts = beside if name == "router" else {}
+            call = lambda i: moe(owner, layers[i], x, inline=name == "inline")
+            for i in range(2):
+                call(i)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                for i in range(calls):
+                    call(i)
+            times = []
+            for _ in range(11):
+                a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                a.record()
+                graph.replay()
+                b.record()
+                b.synchronize()
+                times.append(a.elapsed_time(b) * 1e3 / calls)
+            row[name] = min(row.get(name, 1e9), round(statistics.median(times), 2))
+        print(json.dumps(row), flush=True)
+        found.append(row)
+    with open(path, "w") as f:
+        json.dump({"device": torch.cuda.get_device_name(), "us": found}, f, indent=1)
+
+
+if __name__ == "__main__":
+    bench(sys.argv[1])
