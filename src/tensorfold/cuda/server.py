@@ -1046,6 +1046,7 @@ class App:
             fields["enable_thinking"] = fixed
         kwargs.pop("enable_thinking", None)
         kwargs.pop("reasoning_effort", None)
+        kwargs.pop("response_format", None)     # the request's own field below, never a template argument
         thinking = bool(fields.get("enable_thinking", self.default_thinking))
         effort = heard_effort(fields.get("reasoning_effort"), getattr(self, "reasoning_effort", None), levels)
         if thinking and effort:
@@ -1056,6 +1057,10 @@ class App:
         loop_guard = thinking_loop_guard(body.get("thinking_loop_guard"), getattr(self, "thinking_loop_guard", False))
         loop_guard = loop_guard and chat and thinking
         spec = grammar.request_spec(body)
+        if getattr(self.template, "shows_response_format", False):
+            shown = grammar.shown_format(body)
+            if shown is not None:
+                kwargs["response_format"] = shown
         if for_generation and (spec is not None or tools and strict_tools.wanted(tools)):
             reason = self._retained_constraint_refusal()
             if reason is not None:

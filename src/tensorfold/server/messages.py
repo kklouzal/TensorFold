@@ -56,8 +56,12 @@ _VISUAL = ("image_url", "image", "video_url", "video")      # a video part reach
 
 def normalize_messages(messages: list[dict[str, Any]], *, late_system: str = "system",
                        allow_images: bool = False, allow_audio: bool = False,
-                       audio_placeholders: bool = False, preserve_text_parts: bool = False) -> list[dict[str, Any]]:
-    """Merge leading instructions as system text and retain later instructions as ``late_system`` so earlier conversation tokens stay unchanged."""
+                       audio_placeholders: bool = False, preserve_text_parts: bool = False,
+                       merge_leading: bool = True, part_separator: str = "") -> list[dict[str, Any]]:
+    """Merge leading instructions as system text and retain later instructions as ``late_system`` so earlier conversation tokens stay unchanged.
+
+    For a model whose format has several system turns, ``merge_leading=False`` keeps each leading instruction its own
+    system message. ``part_separator`` joins the text parts of a message that becomes one string."""
 
     if not isinstance(messages, list) or not messages:
         raise RequestError("messages must be a non-empty list")
@@ -97,14 +101,14 @@ def normalize_messages(messages: list[dict[str, Any]], *, late_system: str = "sy
                     raise RequestError("a text content part must contain a text string")
                 text.append(part["text"])
             if not preserve_text_parts or role not in _IMAGE_ROLES:
-                content = "".join(text)
+                content = part_separator.join(text)
         elif content is None:
             content = ""
         elif not isinstance(content, str):
             raise RequestError("message content must be text or an array of text parts")
         item = message if content is message.get("content") else {**message, "content": content}
         if role in ("system", "developer"):
-            if not out:
+            if merge_leading and not out:
                 instructions.append(item)
                 continue
             if role != late_system:

@@ -1,8 +1,8 @@
 """DeepSeek-V4.1-Flash on the CUDA OpenAI server: prompts and tool calls in DeepSeek's own V4.1 format.
 
 ``V41ChatTemplate`` stands where the server holds a checkpoint's Jinja template (``cuda.chat_template.ChatTemplate``,
-same methods): it renders through DeepSeek's V4.1 encoder (``prompts_v41``; the checkpoint's Jinja export is not
-that authority), and ``calls`` reads the replies' DSML blocks::
+same methods): it renders TensorFold's version of DeepSeek's V4.1 encoder (``prompts_v41``; the checkpoint's Jinja
+export is not that authority), and ``calls`` reads the replies' DSML blocks::
 
     <｜DSML｜ calls>
     <｜DSML｜ invoke name="NAME">
@@ -588,8 +588,8 @@ class ReasoningMemory:
 
 
 class V41ChatTemplate:
-    """DeepSeek-V4.1 prompts for the CUDA server, by DeepSeek's V4.1 encoder (``cuda.chat_template.ChatTemplate``'s
-    methods). Tools join the first system message, as DeepSeek's ``load_cases`` attaches them."""
+    """DeepSeek-V4.1 prompts for the CUDA server (``prompts_v41``; ``cuda.chat_template.ChatTemplate``'s methods).
+    Tools join the first system message, as DeepSeek's ``load_cases`` attaches them."""
 
     options = (None, None)           # no --chat-template selection: the encoder is the only renderer
     calls = Calls
@@ -599,6 +599,7 @@ class V41ChatTemplate:
     # The 1017 card recommends temperature 1.0 for minimal inference.
     default_temperature = 1.0
     segment_opener = native.USER_SP_TOKEN
+    shows_response_format = True     # ``extra["response_format"]`` is written into the prompt (``grammar.shown_format``)
 
     @staticmethod
     def strict_tool_plan(tools, *, required, parallel, offered):
@@ -626,11 +627,20 @@ class V41ChatTemplate:
         self._route = _Route(_Source("deepseek_v41", _DESCRIPTION, SOURCE, sha), _Probe(self), EFFORTS, "system", sha)
         self.reasoning = ReasoningMemory()
 
+    @staticmethod
+    def _normalized(messages: Any, images: bool) -> list[dict[str, Any]]:
+        """The request's messages as DeepSeek's encoder takes them: each system message its own turn, a message's text
+        parts joined with a blank line, image parts only where the server's vision frontend asks for them."""
+        from tensorfold.server.messages import normalize_messages
+
+        return normalize_messages(messages, allow_images=images, preserve_text_parts=True, merge_leading=False,
+                                  part_separator="\n\n")
+
     def remember_reply(self, messages, content, calls, reasoning, *, conversation: bytes | None = None) -> None:
         """Keep a finished reply's reasoning for ``render``'s recall (``ReasoningMemory``). ``conversation`` is the
         digest ``render``'s ``conversation`` callback gave for these same ``messages``; without it they are
         normalized and hashed here."""
-        from tensorfold.server.messages import RequestError, normalize_messages
+        from tensorfold.server.messages import RequestError
 
         if not reasoning:
             return
@@ -638,7 +648,7 @@ class V41ChatTemplate:
             if not isinstance(messages, list) or not messages:
                 return
             try:
-                history = normalize_messages(messages, allow_images=True, preserve_text_parts=True)
+                history = self._normalized(messages, True)
             except RequestError:
                 return                   # a history ``render`` refuses is never recalled either
             conversation = ReasoningMemory.conversation(history)
@@ -659,21 +669,18 @@ class V41ChatTemplate:
                extra: dict[str, Any] | None = None, allow_images: bool = False, allow_audio: bool = False,
                max_render_bytes: int | None = None, add_generation_prompt: bool = True, render_credit=None,
                render_time=None, conversation=None) -> Any:
-        """The prompt (a ``RenderedPrompt``); ``extra`` (chat_template_kwargs) gives ``reasoning_effort``, its other
-        keys are unread. ``conversation``, when given, is called with the messages' reasoning-recall digest
+        """The prompt (a ``RenderedPrompt``); ``extra`` (chat_template_kwargs) gives ``reasoning_effort`` and the
+        server's ``response_format``, its other keys are unread. ``conversation``, when given, is called with the messages' reasoning-recall digest
         (``remember_reply``'s ``conversation``). Refusals raise jinja2's ``TemplateError``, as the Jinja renderer's
         do (HTTP 400)."""
 
         from jinja2.exceptions import TemplateError
 
-        from tensorfold.server.messages import normalize_messages
         from tensorfold.server.prompt_literals import MAX_RENDER_BYTES, PromptEncodingError
 
         if allow_audio:
             raise TemplateError("DeepSeek-V4.1 takes no audio inputs")
-        # leading instructions merged; later system turns kept; image parts only where the server's vision frontend
-        # asks (``allow_images``: it expands each image's one placeholder)
-        messages = normalize_messages(messages, allow_images=bool(allow_images), preserve_text_parts=True)
+        messages = self._normalized(messages, bool(allow_images))
         messages, digest = self.reasoning.restore(messages)
         if conversation is not None:
             conversation(digest)
@@ -689,7 +696,7 @@ class V41ChatTemplate:
             text = render_literals(messages, self.literals, tools=tools or None, thinking=bool(enable_thinking),
                                    reasoning_effort=(extra or {}).get("reasoning_effort"),
                                    add_generation_prompt=add_generation_prompt, max_bytes=limit,
-                                   images=bool(allow_images))
+                                   images=bool(allow_images), response_format=(extra or {}).get("response_format"))
             if render_credit is not None:
                 render_credit(len(text), 1)
             if len(str.__str__(text).encode("utf-8")) > limit:
