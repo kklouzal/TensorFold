@@ -223,6 +223,7 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
 // values, before the token's norm is known: times the norm weights and a power of two of the token's and the CTA's own, rounded
 // once to FP16; the norm and the power go into the FP32 sums.
 constexpr int kEights = kExperts / kWarps / 8, kWave = 3, kOperandRow = kColumns;
+constexpr int operand_rows(int tokens) { return (tokens + 7) / 8 * 8; }  // a product reads eight, whatever is in them
 
 // The CTAs' partial sums of a value in a fixed tree.
 __device__ __forceinline__ float blocks_sum(const float (&v)[kBlocks]) {
@@ -267,7 +268,7 @@ struct Gate {
     }
     return after;
   }
-  // Tokens first .. first + 7: operands [tokens][64], up [tokens] the powers of two that the products lack.
+  // Tokens first .. first + 7: operands [operand_rows][64], up [tokens] the powers of two that the products lack.
   __device__ __forceinline__ void multiply(const Routes& a, int block, int first, const __half* operands, const float* up) const {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const uint4* const at =
@@ -398,7 +399,7 @@ struct SharedExpert {
       a.hidden[t * kSharedWidth + at] = __float2half_rn(__fmul_rn(__fmul_rn(g, sigmoid(g)), w));
     }
   }
-  // staged [tokens][288] halves; sums [2 tiles][4][32][8].
+  // staged [operand_rows][288] halves; sums [2 tiles][4][32][8].
   __device__ __forceinline__ void project(const Shared& a, int block, int tokens, __half* staged, float* sums) const {
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     for (int i = tid; i < tokens * kSharedWidth / 8; i += kThreads)
@@ -454,8 +455,8 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   float* collapsed = leaves + (Mix ? kLeaves : 0);          // [tokens][64]
   Mixes* mixes = reinterpret_cast<Mixes*>(collapsed + a.tokens * kColumns);
   uint4* fields = reinterpret_cast<uint4*>(mixes + a.tokens);  // the shared expert's gate / up
-  __half* operands = reinterpret_cast<__half*>(fields) + (kWithShared ? kFieldBytes / 2 : 0);  // [tokens][64] the router's
-  float* up = reinterpret_cast<float*>(operands + a.tokens * kOperandRow);  // [tokens]
+  __half* operands = reinterpret_cast<__half*>(fields) + (kWithShared ? kFieldBytes / 2 : 0);  // [operand_rows][64] the router's
+  float* up = reinterpret_cast<float*>(operands + operand_rows(a.tokens) * kOperandRow);        // [tokens]
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int col = block * kColumns + 2 * lane;
 
@@ -698,7 +699,7 @@ __global__ __launch_bounds__(32) void solve_only(Args a) {
 
 int64_t shared_of(bool mix, int tokens, After after) {
   return ((mix ? kStates + kLeaves : 0) + int64_t(tokens) * kColumns) * sizeof(float) + tokens * sizeof(Mixes) +
-         (after != kNothing ? tokens * (kOperandRow * sizeof(__half) + sizeof(float)) : 0) +
+         (after != kNothing ? operand_rows(tokens) * kOperandRow * sizeof(__half) + tokens * sizeof(float) : 0) +
          (after == kRouterShared ? kFieldBytes : 0);
 }
 // What a launch holds behind its meeting: the routes' arrays, the shared expert's sums and staged hidden values.
