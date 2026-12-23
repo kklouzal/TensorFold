@@ -70,6 +70,11 @@ SPREAD_QA_KV_MIN, SPREAD_WO_A_MIN = 17, 21
 # 200 W, CUDA graphs, 2026-12-22, us, separate / one launch: M1 12.0 / 14.2, M2 12.7 / 14.3, M4 16.4 / 14.7, M8 24.2 /
 # 15.6, M16 23.4 / 17.8, M32 34.9 / 23.7, M64 58.4 / 38.5.
 ROUTE_MIN = 3
+# Fewest decode rows of a compressed layer whose attention, output basis, wo_a and wo_b run in one launch
+# (ds41_attend_rows) instead of three. One V100, 200 W, CUDA graphs behind other weight reads, 2026-12-23, us, separate /
+# one launch: M6 36.5 / 38.4, M17 65.0 / 78.8, M24 93.1 / 89.4, M32 130.1 / 108.2, M40 151.2 / 141.6, M48 177.4 / 154.4,
+# M64 241.3 / 217.6. A layer without compressed keys is slower in one launch at every M (M6 29.6 / 33.0, M32 56.0 / 67.2).
+ATTEND_ROWS_MIN = 24
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -209,8 +214,8 @@ class Target:
             for group, least in ((layer.qa_kv, SPREAD_QA_KV_MIN), (layer.wo_a, SPREAD_WO_A_MIN)):
                 if hasattr(group, "use_spread"):
                     group.use_spread(least)
-        # layer index -> its decode rows' attention in two launches: up to the scores' operands, and from them to the
-        # hidden rows' partial sums (an indexer layer selects its keys in between)
+        # layer index -> its decode rows' attention: up to the scores' operands in one launch, and from them to the hidden
+        # rows' partial sums in another (ATTEND_ROWS_MIN; an indexer layer selects its keys in between)
         self.decode_attention = {}
         if layout.rotorquant:
             from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
@@ -218,7 +223,7 @@ class Target:
             self.decode_attention = {
                 ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
                                      (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
-                           AttendRows(ly.wo_a, ly.wo_b)) for ly in w.layers}
+                           AttendRows(ly.wo_a, ly.wo_b) if ly.ratio else None) for ly in w.layers}
         from tensorfold.cuda.sm70 import ds41_index_select
         self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
@@ -350,7 +355,7 @@ class Target:
         from .kernels.rope_qdq import rope_qdq
         positions = step.positions
         # Decode rows of RotorQuant pages: from the input rows to the query in the basis and the packed window row in one
-        # launch, and from these to the partial sums in another.
+        # launch.
         fused = (self.decode_attention.get(ly.index) if shard is None and x.shape[0] <= 64
                  and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
@@ -457,9 +462,12 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
-        if fused is not None:
+        one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
+        if one_launch:
             partial = fused[1](query, step, ring, window, ly.sink, (table, rotor.status, ly.index), **extra)
         elif cold is None:
+            if fused is not None:
+                extra["turn"] = table, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
         else:
             # This cold path uses an FP8 window and E2M1 compact attention operands.
@@ -472,10 +480,12 @@ class Target:
                 kept.copy_(window)
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
-        if fused is not None:
+        if one_launch:
             return self._branch_sum(partial)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        if fused_rotor:
+        if fused is not None:
+            pass                        # turned in the attention's launch
+        elif fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
@@ -489,7 +499,7 @@ class Target:
                 ly.wo_b(projected, [partial])
             else:
                 partial = self._linear(projected, ly.wo_b)
-            return self.c.sum_half(partial)     # FP32 on the NCCL path: hc_transition rounds it as it loads
+            return self._branch_sum(partial) if fused is not None else self.c.sum_half(partial)
         # The GEMM band (prompt rows; SP_MIN > ROWS_BAND): cuBLAS writes the FP32 partial from its FP32 accumulator
         # straight into the cross-rank sum's send buffer (no FP16 rounding of the partial, no widening pass).
         if shard is not None:
@@ -622,11 +632,12 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None):
+                topk=None, turn=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
-        gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities."""
-        if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
+        gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities.
+        ``turn``: the output rotated and quantized inside the fused kernel's split launch (its ``attend``)."""
+        if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
@@ -637,7 +648,7 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window)
+                                decode_window=decode_window, split=turn is not None, turn=turn)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
