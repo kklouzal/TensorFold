@@ -284,6 +284,9 @@ strict-tools requests while they think; no cell is slower
 Verification now also runs ahead while a grammar constrains tokens: rounds under a strict JSON schema are 16-22% shorter at 1-4
 streams, and other decode rounds about 4%
 ([measurements](docs/recipes/deepseek-v41-v100.md#fuller-launches-and-masks-beside-the-forward-2026-12-23)).
+Lighter memory ordering in the decode kernels and 128-byte NVLink lines for the decode indexer's gathers then took another
+0.8-1.5% off a decode round at 1-16 streams (8K prompts, eight V100s at 200 W), with identical results
+([measurements](docs/recipes/deepseek-v41-v100.md#lighter-ordering-and-wider-gathers-2026-12-23)).
 The same day the server took over counting `minLength`/`maxLength` strings from the reply grammar: a token mask inside
 one fell from about 0.4 s (JSON) and 16 s (a raw DSML value) to a median of 0.03-0.2 ms (CPU, one core, this
 model's 129,280 tokens), a wait that had held up every running reply. Served from commit `bd0bff7f` on eight V100s, a strict JSON schema
