@@ -210,7 +210,8 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
     if constexpr (T == kXXS) {
 #pragma unroll
       for (int o = 0; o < 4; ++o) e[o] = look(shared, permute(c0, own.book, 0x5504 + 0x10 * o)), s[o] = sign(c1, 7 * o);
-      v.d = __fmul_rn(scale, float(int(c1 >> 28) * 2 + 1));
+      // times 2 k + 1, k the 4 highest bits: 1 + k / 16 has them below its exponent
+      v.d = __fmul_rn(scale, __fmaf_rn(__int_as_float((c1 >> 9 & 0x780000u) | 0x3F800000u), 32.f, -31.f));
     } else {
 #pragma unroll
       for (int m = 0; m < 2; ++m) {
@@ -234,8 +235,8 @@ struct Active {      // 32 activations of a lane
 };
 
 // sum + the dot of 32 weights with 32 activations. The integer part is exact: half a dot is at most 16 * 44 * 127 in size,
-// so all 32 stay below 2^22 (kMagic's reach) by themselves and with IQ1_M's factors (at most 15), below 2^23 with
-// IQ2_XS's (at most 31).
+// so all 32 stay below 2^22 (kMagic's reach) by themselves and with IQ1_M's factors (at most 15), either half with IQ2_XS's
+// (at most 31); both halves' sum is an integer below 2^24.
 __device__ __forceinline__ int dot16(const uint32_t* w, const uint4& x, int sum) {
   sum = __dp4a(int(w[0]), int(x.x), sum);
   sum = __dp4a(int(w[1]), int(x.y), sum);
@@ -249,7 +250,7 @@ __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Acti
   float dot;
   if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(b), kMagicValue);
   else if constexpr (T == kM) dot = __fsub_rn(__int_as_float(a * v.k0 + (b * v.k1 + kMagic)), kMagicValue);
-  else dot = float(a * v.k0 + b * v.k1);
+  else dot = __fsub_rn(__int_as_float(a * v.k0 + kMagic), __int_as_float(kMagic - b * v.k1));
   return __fmaf_rn(dot, __fmul_rn(v.d, x.scale), sum);
 }
 
