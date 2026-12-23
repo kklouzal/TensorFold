@@ -906,3 +906,120 @@ wt-heads/wt-prod-fabea365	fabea365eaa5e8899f9f1930364c57f72caaf9fa	2026-12-20	me
 wt-heads/wt-q4df-base	2c7b084015c181b0e6304d76450fa12aa43d2002	2026-12-11	archived	Re-pin owner_preparation.py enclosure source after the HC4 D2048 native-family gate (37b1d7de)
 wt-heads/wt-sample-k9	8ecff0207fdf4f7bd2d2d7a22f8c55863be9d850	2026-11-21	patch-equivalent	DS41 K9 fix: batched nucleus scaling multiplies by the FP64 reciprocal, as nucleus_rows' Python-scalar divide does on CUDA
 wt-heads/wt-sched-c1	507088ba8ef773924148bdb650f70aac9ce75e51	2026-11-21	patch-equivalent	deepseek_v4: prompt layer groups cut at half-layer units (attention / experts), every round, from a per-unit cost model
+claude/counted-strings-20261222	7696abf3e95ef50eec83257c0a88adfd88c0dac1	2026-12-22	merged	API docs: which leading constants tell union branches apart
+claude/ds41-ahead-20261223	e6b3ae788613da9bab30b03838b10025a9047d2d	2026-12-23	archived	ds41_attend_rows sends its partials ahead: from 24 rows of compressed layers the sum's first hop passes under the launch boundary
+claude/ds41-attend-held-20261223	a447d7865977c95b356cfb4d5518cf7716cdf773	2026-12-23	archived	WIP attention launch sends for the output projections' weights a stage ahead
+claude/ds41-attend-held-order-20261223	b6ff11a039e6367b40a428882283a3fee5dba58b	2026-12-23	archived	Merge branch 'claude/ds41-order-20261223' into claude/ds41-attend-held-order-20261223
+claude/ds41-block6-20261223	c54659fa5d150fedd8f5e06e3050b1939b10d4bf	2026-12-23	archived	DSpark head tests: as many requests as the transition takes at six drafts
+claude/ds41-boundaries-20261222	d6350d2406b947e7bd7ffe0cb971c1ceebb4516c	2026-12-22	merged	Engram lookup timing: the model's config is an argument
+claude/ds41-confidence-rows-20261222	0395809b67ecbf8957d96f51ee68da79543815f4	2026-12-22	merged	deepseek v4.1: a drafter row of only NaN scores never drafts a padding row
+claude/ds41-copy-ahead-20261222	3ab0b9b9f5361b6e906e031a2e38b10ea8a3a13d	2026-12-21	merged	Review: size the verify rollback state by the configured copy depth
+claude/ds41-copy-hints-20261222	6666842e1791544e4f22b20442355ed140a0bf29	2026-12-22	merged	DeepSeek-V4.1 DSpark: rounds from 13 requests stay ordinary; the confirmation run's numbers
+claude/ds41-device-depth-20261222	9fd36e0c542607f7e1a4cc1f6a928c71a6e0b8d4	2026-12-22	merged	Review: document row menus, copy-ahead drafts and their memory
+claude/ds41-draft-launches-20261223	3d5b1c8e9bbb5e1ae9ef5bd9a938152ce5f187c4	2026-12-23	merged	The embedding's sum inside the first transition, the drafter's shared expert beside its routed ones
+claude/ds41-evict-review-20261222	eb0598560da3a533888d681653776003261b249e	2026-12-22	merged	DeepSeek-V4.1: drop eviction hints that compile to nothing
+claude/ds41-expert-copies-20261223	2508f6b20305b9edc8fbed7bf38bd28622a289b2	2026-12-23	merged	deepseek-v41: both EP groups hold the busiest experts, and each round splits them
+claude/ds41-expert-copies4-20261223	c1c22ec643d0f74b160bec7fbcc3bc25b9fa6edc	2026-12-23	archived	test: four copies
+claude/ds41-expert-nibbles-20261223	653908d2b8e9177c16dfcbe52b67407c5436cc42	2026-12-23	archived	deepseek-v41: 4-byte codebook entries in the experts' shared memory
+claude/ds41-expert-ops-20261223	e87c25954fc73aabab1479d4c1f9477340d5dd33	2026-12-23	patch-equivalent	deepseek-v41: shorter scale decoding for the experts' IQ1_M and IQ2_XS weights
+claude/ds41-expert-ops2-20261223	388250538d020151545de7d808e4c4d6c034c78f	2026-12-23	archived	Merge the expert operations; negatives in the table
+claude/ds41-expert-planes-20261223	94c70c284fcc923ee1b35d7935f6a3468ba618e2	2026-12-23	archived	Planes: IQ1_M's FP16 scale whole, before its 3-bit scales
+claude/ds41-few-units-20261223	8b0f756236b619be42af14872b073914d9aeacda	2026-12-23	merged	Revert "deepseek-v41: units of one route compute gate / up without a loop at every size"
+claude/ds41-fill-20261222	a58f9caeb0ce0c1278ec9e8c5641acc7d253fba0	2026-12-21	merged	DS41: no prompt group made of a scan's empty parts; document the prompt experiments
+claude/ds41-fill-ahead-20261222	53888b778fcaaf6c1565f8494a37d702705bac00	2026-12-21	merged	Review: no scored group before the collect; size queued groups by verify rows
+claude/ds41-gather128-20261223	547f2800c9dae6049f660a5929fc9f4f6e32f2de	2026-12-23	merged	Gather worker: rows of used bytes only where the communicator has that gather
+claude/ds41-held-weights-20261223	2868676912ff7ffa4da75d8360f88fe8c9fba4c6	2026-12-23	archived	WIP query launch sends for its weights before its meetings
+claude/ds41-held-weights-order-20261223	12240408b43d0a08d23f879e0d672ff58981ca9a	2026-12-23	archived	WIP the arriving warp has no loads under way
+claude/ds41-indexer-one-launch-20261223	a621e38a52612b9df05d8a0aa10dee3b878c9a64	2026-12-23	merged	ds41_indexer: up to eight CTAs a row
+claude/ds41-ixt-20261222	c529272ac8da1f7dcd663fa6e87fb3becaeb7b91	2026-12-21	merged	Docs: DeepSeek-V4.1 index scores on the tensor cores (GPU checks pending)
+claude/ds41-kernels-review-20261222	71567e04fb86db3c62fd8dd45a161e630b858aca	2026-12-22	merged	DS41 V100: stale comments, long lines and profiler names
+claude/ds41-launches-review-20261223	d12425494e998abc69d77a130bcc8dff53e86a87	2026-12-23	merged	deepseek-v41: comments name the one-launch indexer and the second stream's two users
+claude/ds41-layer-exchange-20261223	5a85b426004194fae60eed3084041d8cb228d0fd	2026-12-23	archived	Merge branch 'claude/ds41-shared-inside-20261223' into claude/ds41-layer-exchange-20261223
+claude/ds41-lighter-20261223	572783b0c8808fdfee11033c450ccdee0cca94ae	2026-12-23	merged	WIP meeting line lengths
+claude/ds41-lighter-rounds-20261223	e5f31b40f5bc48121a73282a6d2d09a5f9f06f9e	2026-12-23	merged	Document the lighter decode ordering and the 128-byte gathers with their measurements
+claude/ds41-longctx-20261222	945cb3b7580c6b062212532de95b3127a1aea6b1	2026-12-22	merged	DeepSeek-V4.1: draft beside a long prompt with up to five admitted requests
+claude/ds41-merged-attention-20261223	04067e0491d40928dd68fb7ee128f74620855dda	2026-12-23	merged	experiment: compressed layers' attention in one launch from 1 row
+claude/ds41-order-20261223	18a17d8db336b3f7a862c4f3764a8b3943897e21	2026-12-23	archived	WIP time the experts' launch
+claude/ds41-pauses-20261223	6f8b128eec5d6a89fc26bf42f040bb98c6fc51ad	2026-12-23	merged	docs: round times beside a long prompt
+claude/ds41-planes-and-copies-20261223	17bd5f7350513a3c14571900925de3b6838e72f0	2026-12-23	merged	deepseek-v41: say which forwards use the second copies and what then depends on the other rows
+claude/ds41-planes-copies-20261223	fc96ef80c66b01983a4c0077058bd0e619dcaeb0	2026-12-23	merged	Merge the copies of the busiest experts onto the planes
+claude/ds41-planes-copies4-20261223	4adc30008404800dd95366c496dca850373c9a9d	2026-12-23	archived	experiment: four copies
+claude/ds41-planes-review-20261223	a2d7480a1c53034e4cbb039f673566e36f67e3ba	2026-12-23	merged	deepseek-v41: the overflow check of expert banks refuses misaligned ones
+claude/ds41-planes-unrolled-20261223	ae4cecf5769d02aada68023099c44ff547cb561f	2026-12-23	merged	docs: the prefill GEMMs read the experts' planes
+claude/ds41-review-20261223	9b53cb42387380b62a7fbf1952fecc5aaa044e8e	2026-12-22	merged	ds41: unused constants and comments that no longer match
+claude/ds41-review-lighter-20261223	9a6d1bbc711024157ff6ff192fd15938aa20db55	2026-12-23	archived	Docs: shared expert in the router's launch, gathers on 128-byte lines, lighter ordering
+claude/ds41-review4-20261223	03c0708bfacaf92d4786fe11082e3e5741d49e36	2026-12-23	merged	docs: DS41 verify rounds run ahead under an active grammar
+claude/ds41-review5-20261223	7a140238d1dc38da2fdcf8338a460902ac153762	2026-12-23	merged	DS41 HC transition: the lines-per-CTA assertion compiles without relaxed constexpr
+claude/ds41-round-experts-20261223	62ab98fd389d8e6050ff5c93697fba1891f581ec	2026-12-23	merged	Merge the copies of the busiest experts onto the lighter rounds
+claude/ds41-round-launches-2-20261223	61d3e9573df28742561ce8f73c2755309bbd2f7c	2026-12-23	merged	docs: the decode indexer in one launch, the release's measurements
+claude/ds41-round-launches-20261223	67b3a5e682bae95d0206c7a7237fcd154cb37739	2026-12-23	archived	Merge claude/ds41-planes-and-copies-20261223: the experts' planes and second copies
+claude/ds41-round-speed-20261223	43861c5833f944f0397581727ea4102ef5140f9e	2026-12-23	archived	Merge branch 'claude/ds41-expert-ops-20261223' into claude/ds41-round-speed-20261223
+claude/ds41-route-shared-20261223	074476786ebad1260b48f1db811c2ab3dfedddb0	2026-12-23	archived	WIP time the layer's experts with the shared one in the router's launch
+claude/ds41-route-shared-lighter-20261223	83c01a33dda0b43e4a49327c83362b1646f25b7c	2026-12-23	archived	Merge branch 'claude/ds41-lighter-20261223' into claude/ds41-route-shared-lighter-20261223
+claude/ds41-route-shared-order-20261223	b87b6b2ee87a0a6f056e9d71d30c6356a6d7ac4e	2026-12-23	archived	WIP shared expert in the router's launch up to 32 rows
+claude/ds41-scan-20261222	e057c11e1c74cbe0854bf49934d0fa7d5d7b28ab	2026-12-21	merged	DeepSeek-V4.1: test block ranking where the newest block is not ranked
+claude/ds41-shared-inside-20261223	58e1ca35206c2646cb770672978bcc0b8282a757	2026-12-23	archived	ds41_experts makes the shared expert's rows as well
+claude/ds41-table-offsets-20261223	cbd22bc94e2b20d1a09defb4a7e81719b02e738b	2026-12-23	merged	deepseek-v41: books in half pages with converted sums; one-route units of small launches without a loop
+claude/ds41-transition-routes-20261223	e0c8617c619d49ccd1c7ee0581c30a68ae616f42	2026-12-23	archived	deepseek-v41: the transition before the experts makes the routes too, its gate weights coming in while it waits for the peers
+claude/ds41-transition-shared-20261223	c493149eda4d1e3e2d17ecf901c2da76b8b244f4	2026-12-23	archived	ds41_hc: room for the eight rows a product reads
+claude/ds41-weight-planes-20261223	71bfc7ea48c243feaec103096925e8f509bcf83c	2026-12-23	merged	deepseek-v41: the transcode stages plane after plane, in 32 registers: 8 thread blocks an SM
+remotes/origin/claude/counted-strings-20261222	7696abf3e95ef50eec83257c0a88adfd88c0dac1	2026-12-22	merged	API docs: which leading constants tell union branches apart
+remotes/origin/claude/ds41-boundaries-20261222	d6350d2406b947e7bd7ffe0cb971c1ceebb4516c	2026-12-22	merged	Engram lookup timing: the model's config is an argument
+remotes/origin/claude/ds41-copy-hints-20261222	6666842e1791544e4f22b20442355ed140a0bf29	2026-12-22	merged	DeepSeek-V4.1 DSpark: rounds from 13 requests stay ordinary; the confirmation run's numbers
+remotes/origin/claude/ds41-lighter-rounds-20261223	e5f31b40f5bc48121a73282a6d2d09a5f9f06f9e	2026-12-23	merged	Document the lighter decode ordering and the 128-byte gathers with their measurements
+remotes/origin/claude/ds41-longctx-20261222	945cb3b7580c6b062212532de95b3127a1aea6b1	2026-12-22	merged	DeepSeek-V4.1: draft beside a long prompt with up to five admitted requests
+remotes/origin/claude/ds41-pauses-20261223	6f8b128eec5d6a89fc26bf42f040bb98c6fc51ad	2026-12-23	merged	docs: round times beside a long prompt
+remotes/origin/claude/ds41-round-launches-2-20261223	61d3e9573df28742561ce8f73c2755309bbd2f7c	2026-12-23	merged	docs: the decode indexer in one launch, the release's measurements
+wt-heads/e0	9005ab76986d341d25e3c29bc66a5f2c51a62ae2	2026-12-23	archived	WIP experts' launch, variant e0
+wt-heads/e1	e6d89d5cf17e84075807699fb04253b2606ae7d3	2026-12-23	archived	WIP experts' launch, variant e1
+wt-heads/e2	30fd08917445831721d5ec56d573691e7e309a95	2026-12-23	archived	WIP experts' launch, variant e2
+wt-heads/e3	b72722679073c68bfc9f1e3704af4a990c1a4ab8	2026-12-23	archived	WIP experts' launch, variant e3
+wt-heads/e4	c0bad64ec40dbec46472dca0a82eab3c44902057	2026-12-23	archived	WIP experts' launch, variant e4
+wt-heads/e5	41bc2c00a0e0fbf32cea1374f0bb26a1b730c27e	2026-12-23	archived	WIP experts' launch, variant e5
+wt-heads/e6	f1dbfc8ab0a0e4365e54a19f56f8ca5b80e3edae	2026-12-23	archived	WIP experts' launch, variant e6: e2 with 16-row down items
+wt-heads/e7	b2c349741ffd1fc722882d17687df87282157983	2026-12-23	archived	WIP experts' launch, variant e7: e5 with 16-row down items
+wt-heads/wt-ahead	0f0d9d7f9f6be89ad76dc9da1c2ab3c3533dd0f0	2026-12-23	archived	ds41_dense: the ahead launch's parameter block is declared, not included
+wt-heads/wt-allx	f9fb0591e6eb503a5c6cbbf1a302eefd4bacc717	2026-12-23	archived	experiment only: switch the candidates off by TFX_OFF
+wt-heads/wt-au2	b747875b4f5534eb66226ee5f3aac723e7fe6916	2026-12-23	archived	experiment: IQ2_XS sums without conversions
+wt-heads/wt-combo	a89552d8ce0b46a2e5917073e4dfd72e94b9ae34	2026-12-22	merged	small_gather: the release is measured
+wt-heads/wt-finx	4edaf7f19b10828ffcbb90e29fbd3c3cd42a7fae	2026-12-23	archived	Merge the final sources
+wt-heads/wt-fr	ffd2ed3fdb4562e49a6207a27b945c4fd6d91e8e	2026-12-23	merged	deepseek-v41: leave out the drafter's fork, the embedding's pending sum and the merged attention below 24 rows
+wt-heads/wt-h1	5e7dd8b947dc6132a44d63ca4d26a073a405d311	2026-12-23	merged	DS41 HC transition: the sum's partials load before the weights
+wt-heads/wt-la	649c7e5278a7ed81cdf4fbc6996d25bf73f26abc	2026-12-23	archived	experiment: weights of the next step asked for ahead (1 route)
+wt-heads/wt-la2	b241febeaed6e8c43ffb02f9372fe9313a0e5052	2026-12-23	archived	experiment: up to 2 routes
+wt-heads/wt-n0	96a36573f7605a3496447371666eb8b1a039de6e	2026-12-23	merged	DS41 tests: a prepared shape is told where it posts its drafts
+wt-heads/wt-n1	030c4da8bca299c945060ca10e020c7dfd948484	2026-12-23	merged	DS41 HC transition: the columns' CTAs take the sum from its lines as they arrive
+wt-heads/wt-n2	3371627119440e539ad9f2f5d360f5a4b965fee1	2026-12-23	merged	DS41 HC transition: the place of the sums is worked out while their lines are on the way
+wt-heads/wt-p1	f9b7c17b5b2e2c50188a06dc9dd9eab6b96e408f	2026-12-22	merged	Decode attention from the queries to the hidden rows' partial sums in one launch
+wt-heads/wt-p10	64b42357d925ab21d08db96de1cabb072c8431af	2026-12-22	merged	DS41: a meeting of one CTA an SM may use all the shared memory a launch admits
+wt-heads/wt-p11	9c11e8fa8f4e4df551e69060990f0cf9470111f9	2026-12-22	merged	DS41: verify rounds under an active grammar run ahead
+wt-heads/wt-p12	379722eeca7176d522976e2c21c9071d6c18609b	2026-12-23	merged	DS41 draft head: separate attention and expert launches again; the context store stays one launch
+wt-heads/wt-p13	f2a2d52b3d8a750118d12cc414ce676c95c485a6	2026-12-23	merged	Revert "DS41: a decode layer's router, shared expert and routed experts in one launch (ds41_moe)"
+wt-heads/wt-p14	0a94f20daf5a6be116e8462398db1f1ba5353f66	2026-12-23	archived	WIP: wt-p14, an unfinished measurement tree of 2026-12-23, kept as it was
+wt-heads/wt-p15	4264dad519a85dc3a61cac7800957c3be50741f9	2026-12-23	patch-equivalent	WIP: wt-p15, an unfinished measurement tree of 2026-12-23, kept as it was
+wt-heads/wt-p2	d35879b042faee35c4da788410519e1c005e9b02	2026-12-22	merged	The query launch starts from the attention's input rows
+wt-heads/wt-p3	4932e3db8e187c6c8753048682c9c1992e487f5f	2026-12-22	merged	The compressor's decode rows go from the attention's inputs to the pages in one launch
+wt-heads/wt-p4	ff357d9c658437084ba098177acb85a607a2f509	2026-12-22	merged	DS41: the work between two verify frames in three launches, rank 0's results read back beside the forward
+wt-heads/wt-p5	17670ee5ddf567657109d632929af0347185bb82	2026-12-22	merged	draft head: attention, experts and context store in one launch each; a frame's row layout in one launch
+wt-heads/wt-p6	4fd8c05385e088c2631d8dc5bd44fe1325e1869f	2026-12-22	merged	ds41_moe: the shared expert is cut over all eight ranks
+wt-heads/wt-p7	9b21e13f91c7caf23f109984b2188e11316de541	2026-12-22	merged	DS41: a decode frame computes its rows' RoPE cosines and sines once
+wt-heads/wt-p8	5c1125b52fe811420ddd2cf38f3c8ca31472e61f	2026-12-22	merged	DS41: a transition fetches the next launch's weights while the peers' sums arrive
+wt-heads/wt-p9	8281df78770c28fcf89a9a6790a3f31d3e711a63	2026-12-22	merged	Merge branch 'claude/ds41-review-20261223' (review: superseded index kernels, padded candidate lists)
+wt-heads/wt-phase	2dea3301eec28503377e479108fe729de02e90aa	2026-12-23	archived	Merge commit '3371627119440e539ad9f2f5d360f5a4b965fee1' into HEAD
+wt-heads/wt-prod-00ddb46b	00ddb46bf4fd4b094f365266d572ec1a7c0e2f77	2026-12-23	merged	Merge pull request #120 from kklouzal/claude/ds41-pauses-20261223
+wt-heads/wt-prod-44b8aeb7	44b8aeb7441d3a7ff7951e18ff58e0217f69a0b8	2026-12-23	merged	Merge pull request #121 from kklouzal/claude/ds41-lighter-rounds-20261223
+wt-heads/wt-prod-471e06a8	471e06a86a66cf27f60e3a60131e286fcadcbc9e	2026-12-22	merged	Merge pull request #118 from kklouzal/claude/ds41-copy-hints-20261222
+wt-heads/wt-prod-5aa899d3	5aa899d300bcf4d389889eed96aeec2dec9dd1f1	2026-12-21	merged	DSpark stage 0 through the fused stage kernels for up to 8 requests
+wt-heads/wt-prod-8e26b279	8e26b2795373105dc1da0bd29c602bef8f03f6b6	2026-12-22	merged	Merge pull request #116 from kklouzal/claude/ds41-longctx-20261222
+wt-heads/wt-prod-95d34ef3	95d34ef359e9ac52868790779f5a51ff36debca0	2026-12-21	merged	README/recipe: verify-round expert usage and Markov grid (window B5, tests)
+wt-heads/wt-prod-99cdbc82	99cdbc8242317a54732ed787fd5daeb5fe8782d9	2026-12-22	merged	Merge pull request #119 from kklouzal/claude/ds41-boundaries-20261222
+wt-heads/wt-prod-bd0bff7f	bd0bff7f885d0fd0c1e216badff3e5fb6843cb35	2026-12-22	merged	Merge pull request #117 from kklouzal/claude/counted-strings-20261222
+wt-heads/wt-prod-f4f7e425	f4f7e4257742b8e3d6e1e4ed53b3056fee4f9a2a	2026-12-23	merged	Merge pull request #122 from kklouzal/claude/ds41-round-launches-2-20261223
+wt-heads/wt-switch	a89552d8ce0b46a2e5917073e4dfd72e94b9ae34	2026-12-22	merged	small_gather: the release is measured
+wt-heads/wt-t5	54539730d1e39fb67f11f5264a4b120003c4f164	2026-12-23	patch-equivalent	experiment: plane after plane, 8 blocks a core
+wt-heads/wt-tick	f4c8a4304d3b9b298a7ab9600212485926baa402	2026-12-23	archived	WIP: wt-tick, an unfinished measurement tree of 2026-12-23, kept as it was
+wt-heads/wt-tl	74c519c79fc1a0cc7492c18127c031030c3943ba	2026-12-23	archived	experiment: in-kernel log
+wt-heads/wt-tl2	0e3f37a8ad8aad5e8e6bd771341726cc5d4e956e	2026-12-23	archived	experiment: log on ahead 1
+wt-heads/wt-tl3	ccdcea87a251721bd609defd0d3e2875d5106910	2026-12-23	archived	WIP: wt-tl3, an unfinished measurement tree of 2026-12-23, kept as it was
+wt-heads/wt-tq	f6732a154f2116c34bf2d6eff78f2c857404b63d	2026-12-23	archived	WIP: wt-tq, an unfinished measurement tree of 2026-12-23, kept as it was
+wt-heads/wt-un	2c99f29431ef17f6c92f20f9dbb71e8f8b1f6dfa	2026-12-23	archived	Merge branch 'claude/ds41-table-offsets-20261223' into HEAD
