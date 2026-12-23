@@ -19,6 +19,10 @@ head dots than the padded head-sharded kernel. The rank's queries and head weigh
 (``mu_reindex.query_heads``): no packing or reordering copies. From RANK_LOCAL_MIN positions per row (the long
 context classes) the shards are not gathered: each rank ranks its own shard and the ranks gather and merge only
 their candidates (``select_rank_local``), with the same selection.
+
+Where the rows fit on the device together and their queries and scores in the gather's mailbox (up to 50 rows of 32,768
+keys, 64 of at most 16,384 keys or pool slots), one launch does all of this instead, with the same result
+(``ds41_indexer``).
 """
 
 import torch
@@ -103,8 +107,8 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
                   rank, comm, selection, out=None, k=512, hierarchy=None):
     """Top-k compressed positions [T, k] int32 (ascending, -1 padded) of decode rows from this rank's indexer
     heads: ``packed`` (``query_buffer``) holds the queries [T, 4, 128] FP16 (after RoPE + FP4 QDQ) and weights
-    [T, 4] FP16; ``comm.all_gather`` is the 8-rank gather (every rank calls this with the same shapes);
-    ``selection``: ``ds41_index_select.Selection``."""
+    [T, 4] FP16; ``comm`` makes the 8-rank gathers (every rank calls this with the same shapes, and so takes the same
+    path: ``ds41_indexer``'s one launch, or the steps below); ``selection``: ``ds41_index_select.Selection``."""
     tokens = packed.shape[0]
     heads = packed.shape[1] // 129
     device = packed.device
