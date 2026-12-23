@@ -10,8 +10,8 @@
 //  * CTA t routes token t and the others turn x into INT8; CTA 0 waits for them, plans the experts' work and says so;
 //    meanwhile every CTA stages the codebooks and multiplies its part of the shared gate and up;
 //  * each warp takes the plan's tiles on its own: gate / up, then down, the shared expert's down among the first.
-// A last warp sums up what others left, as in ds41_experts.cu: 64 hidden values of the shared expert when their products (4
-// tiles, 2 for the last 32 values, x 20 chunks of the columns) are in.
+// A last warp sums up what others left, as in ds41_experts.cu: 64 hidden values of the shared expert when their 80 products
+// (4 tiles x 20 chunks of the columns) are in.
 //
 // Waits: for the meeting; CTA 0's for the others' arrival after it; every warp's for the plan, and a down tile's for the hidden
 // values. Every CTA arrives before it waits for either, and no product waits for anything, so all of them end once the CTAs
@@ -40,50 +40,46 @@ __device__ __forceinline__ void wait_for(const int32_t* word, int value) {
   __syncwarp();
 }
 
-// ---- the shared expert's gate and up: 4 or 5 tiles x 256 columns a CTA, a warp a tile
-constexpr int kStep = kBlocks / kChunks;
-static_assert(kStep * kChunks == kBlocks && 2 * kGateTiles <= kStep * kWarps, "a warp has one tile at most");
+// ---- the shared expert's gate and up: 9 tiles x 256 columns a CTA, a warp a tile
+constexpr int kStep = kBlocks / kChunks, kTiles = kUpGateTiles / kStep;
+static_assert(kStep * kChunks == kBlocks && kTiles * kStep == kUpGateTiles && kTiles <= kWarps, "the CTAs' shares are whole");
 constexpr int staged_bytes(int mt) { return mt * kGroups * 128 * 16; }
 
 __device__ __forceinline__ float shared_swiglu(float gate, float up) {
   return ds41_experts::swiglu(__half2float(__float2half_rn(gate)), __half2float(__float2half_rn(up)), 1.f);
 }
 
-// Hidden values 64 b .. 64 b + 63 of every token, zero past the last.
+// Hidden values 64 b .. 64 b + 63 of every token.
 template <int MT>
 __device__ __forceinline__ void hidden_block(const Args& a, int b) {
-  const int column = 64 * b + 2 * (threadIdx.x & 31);
   for (int t = 0; t < a.route.tokens; ++t) {
-    float2 value = make_float2(0.f, 0.f);
-    if (column < kInner) {
-      const float2 gate = ds41_rows::sum_products<MT, kChunks, kProductTiles>(a.products, t, b);
-      const float2 up = ds41_rows::sum_products<MT, kChunks, kProductTiles>(a.products, t, kUpTile0 / 2 + b);
-      value = make_float2(shared_swiglu(gate.x, up.x), shared_swiglu(gate.y, up.y));
-    }
-    *reinterpret_cast<__half2*>(a.hidden + t * kHiddenStride + column) = __floats2half2_rn(value.x, value.y);
+    const float2 gate = ds41_rows::sum_products<MT, kChunks, kUpGateTiles>(a.products, t, b);
+    const float2 up = ds41_rows::sum_products<MT, kChunks, kUpGateTiles>(a.products, t, kUpTile0 / 2 + b);
+    *reinterpret_cast<__half2*>(a.hidden + t * kHiddenStride + 64 * b + 2 * (threadIdx.x & 31)) =
+        __floats2half2_rn(shared_swiglu(gate.x, up.x), shared_swiglu(gate.y, up.y));
   }
 }
 
 template <int MT>
 __device__ __forceinline__ void shared_gate_up(const Args& a, const Seg& gate, const Seg& up, uint4* staged) {
-  const int chunk = blockIdx.x % kChunks, warp = threadIdx.x >> 5, number = blockIdx.x / kChunks + warp * kStep;
-  const bool on = number < 2 * kGateTiles, low = number < kGateTiles;
-  const int tile = low ? number : number - kGateTiles, b = tile / 2;      // of its matrix; the hidden values' block
+  constexpr int kArrivals = 4 * kChunks;
+  const int chunk = blockIdx.x % kChunks, warp = threadIdx.x >> 5, tile = blockIdx.x / kChunks + warp * kStep;
+  const bool on = warp < kTiles, low = tile < kUpTile0;
   float acc[MT][8] = {};
   {
     const Seg from = ds41_rows::select(low, gate, up);
     ds41_dense::spread_body<ds41_dense::kQ5K, MT, false, false, kThreads>(
-        from, tile, on, chunk * kGroups, kGroups, kGroups, kHidden / 32, kHidden / 128, a.route.x, kHidden,
+        from, low ? tile : tile - kUpTile0, on, chunk * kGroups, kGroups, kGroups, kHidden / 32, kHidden / 128, a.route.x, kHidden,
         a.route.tokens, kHidden, staged, acc);
   }
   if (!on) return;
-  ds41_rows::put_products<MT>(a.products, product_floats(MT) / kChunks, chunk, low ? tile : kUpTile0 + tile, acc);
+  ds41_rows::put_products<MT>(a.products, product_floats(MT) / kChunks, chunk, tile, acc);
   __threadfence();
   __syncwarp();  // every lane has stored and fenced before lane 0 counts the products
-  const int arrivals = 2 * kChunks * (2 * b + 1 < kGateTiles ? 2 : 1);
+  const int b = (low ? tile : tile - kUpTile0) / 2;
   int before = 0;
   if ((threadIdx.x & 31) == 0) before = atomicAdd(a.arrived + b, 1);
-  if (__shfl_sync(kAll, before, 0) != arrivals - 1) return;
+  if (__shfl_sync(kAll, before, 0) != kArrivals - 1) return;
   __threadfence();
   hidden_block<MT>(a, b);
   __threadfence();
@@ -97,7 +93,7 @@ __device__ __forceinline__ void shared_gate_up(const Args& a, const Seg& gate, c
 // ---- its down: 32 output columns of every token by one warp
 template <int MT>
 __device__ __forceinline__ void shared_down(const Args& a, const Seg& down, int tile) {
-  constexpr int kSteps = kInner / 32;
+  constexpr int kSteps = 4 * kDownGroups;
   const int lane = threadIdx.x & 31, row = ds41_rows::tile_token(lane);
   dmvns::Ld<ds41_dense::kQ5K> now;
   dmvns::load<ds41_dense::kQ5K>(now, down, tile, 0, kSteps, kDownGroups, lane);
