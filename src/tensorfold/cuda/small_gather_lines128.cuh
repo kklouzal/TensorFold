@@ -18,7 +18,8 @@
 //   per parity  stage 1 [member]  slot lines, stage 2  slot lines, stage 3 [member]  slot / 2 lines
 // Generations are 64-bit, start at 1 and never wrap, so consumed lines need no clearing: a stale flag is older.
 // Reuse ordering: a rank writes a slot of parity g again in its call g + 2 of this mailbox, after its call g + 1
-// received a line from the slot's owner, which had then finished call g. Progress: as hier_allreduce_kernel, by unit.
+// received a line from the slot's owner, which had then finished call g. (Its own stage-3 slot, which only sum_unit without
+// kLand writes, it alone reads, in stream order.) Progress: as hier_allreduce_kernel, by unit.
 #pragma once
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -284,7 +285,8 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
     for (int j = 0; j < kHalf; ++j)
       if (from_peer(j)) {
         const long long last = stage3 + j * (q.slot / 2);
-        released |= release_line(line(q.rank, parity + j * q.slot + l0)) | release_line(line(q.rank, parity + j * q.slot + l1));
+        released |= release_line(line(q.rank, parity + j * q.slot + l0)) |
+                    release_line(line(q.rank, parity + j * q.slot + l1));
         if (kLand) released |= release_line(line(q.rank, last + (F32 ? l0 : l3)));
         if (F32) released |= release_line(line(q.rank, last + l1));
       }
