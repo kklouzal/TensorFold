@@ -103,13 +103,6 @@ class Planes:
     def nbytes(self) -> int:
         return self.codes.numel() + self.high.numel() + self.scale.numel() + self.head.numel()
 
-    def leading(self, groups: int, of: int) -> list[tuple[torch.Tensor, int, int]]:
-        """(plane, run, stride): the bytes of every tile's first ``groups`` K-groups of each ``of``, for
-        ``ds41_hc.transition``'s ``ahead``."""
-        count = self.tiles * -(-(self.k // 32) // 4)
-        return [(plane, plane.numel() // count * groups, plane.numel() // count * of)
-                for plane in (self.codes, self.high, self.scale) if plane.numel()]
-
     def _blocks(self, first_step: int) -> tuple[int, int]:
         """(first, count) Q5_K super-blocks covering column steps [first_step, +k / 32)."""
         first = first_step // 8

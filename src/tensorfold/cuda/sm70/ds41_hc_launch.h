@@ -15,15 +15,6 @@ constexpr int kMaxTokens = kBlocks;                          // a token's sums a
 constexpr int kThreads = 256, kRegisters = 176;              // a CTA's threads, a thread's registers (compiled: 169)
 constexpr int kLine = 32;                                    // floats of a CTA's partials per token
 
-// Memory that the launches after this one read first: `runs` runs of `lines` x kFetch bytes, `stride` bytes apart. The
-// transition asks the L2 cache for it while it waits: a hint, never an access.
-struct Ahead {
-  const char* at;
-  int64_t stride;
-  int runs, lines;
-};
-constexpr int kAhead = 8, kFetch = 64;                       // a miss brings in two of a line's four 32-byte sectors
-
 struct Args {
   float* residual;       // [M][4][5120], updated in place
   const void* y;         // [M][5120] FP16, or FP32 rounded to FP16 as it is loaded; null: the residual stays as it is
@@ -42,8 +33,6 @@ struct Args {
   int tokens, iters;
   float norm_eps, hc_eps;
   bool y_fp32;
-  Ahead ahead[kAhead];
-  int aheads;
 };
 
 int64_t shared_bytes(int tokens);

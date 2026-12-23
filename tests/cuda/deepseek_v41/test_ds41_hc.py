@@ -168,24 +168,6 @@ def test_graph_replays_and_repeats():
     assert gate.item() % 1024 == 0
 
 
-def test_what_is_fetched_ahead_changes_no_bit():
-    """Up to eight tensors of the launches to come, whole or the start of every stride, some of them a run long."""
-    v, gate = realistic(6, 4), ds41_hc.gate("cuda")
-    weights = torch.zeros(5 << 20, dtype=torch.uint8, device="cuda")
-    ahead = [(weights, 1 << 20, 1 << 20), (weights, 4096, 16384), (weights[:64], 64, 64), (weights[:16448], 64, 16384)] * 2
-    for mix in (True, False):
-        want, residual = native(v, mix), v["residual"].clone()
-        a = {k: x for k, x in operands(v).items() if mix or k not in ("fn", "scale", "base")}
-        out, following = ds41_hc.transition(residual, gate=gate, ahead=ahead, **a)
-        got = [out, residual, *(ds41_hc.mixes(following) if mix else ())]
-        assert all(torch.equal(bits(n), bits(w)) for n, w in zip(got, want))
-    a = operands(v)
-    for bad, why in ((ahead + ahead[:1], "at most 8"), ([(weights, 96, 128)], "whole 64 bytes"), ([(weights, 128, 64)], "runs"),
-                     ([(weights[:32], 64, 64)], "runs"), ([(weights.view(-1, 128).T, 64, 64)], "contiguous")):
-        with pytest.raises(RuntimeError, match=why):
-            ds41_hc.transition(v["residual"].clone(), gate=gate, ahead=bad, **a)
-
-
 def test_refuses_what_it_cannot_serve():
     v = realistic(2, 1)
     for bad, why in ((dict(v, mix=v["mix"][:1]), "contiguous"), (dict(v, y=None, mix=None), "without y"),

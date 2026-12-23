@@ -7,8 +7,6 @@
 #include <cstring>
 #include <optional>
 #include <string>
-#include <tuple>
-#include <vector>
 #include "ds41_hc_launch.h"
 #include "ds41_meeting.h"
 
@@ -39,7 +37,7 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
                 const at::Tensor& norm, const std::optional<at::Tensor>& fn, const std::optional<at::Tensor>& scale,
                 const std::optional<at::Tensor>& base, at::Tensor out, std::optional<at::Tensor> next, at::Tensor parts,
                 at::Tensor squares, at::Tensor gate, double norm_eps, double hc_eps, int64_t iters,
-                const std::optional<std::string>& sum, const std::vector<std::tuple<at::Tensor, int64_t, int64_t>>& ahead) {
+                const std::optional<std::string>& sum) {
   TORCH_CHECK(residual.is_cuda() && residual.dim() == 3, "HC transition: residual must be CUDA FP32 [M, 4, 5120]");
   const auto device = residual.device();
   const int64_t m = residual.size(0);
@@ -81,15 +79,6 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
     a.parts = write(parts, {m, kBlocks, kLine}, device, "parts");
   }
   a.norm_eps = static_cast<float>(norm_eps);
-  TORCH_CHECK(ahead.size() <= kAhead, "HC transition: at most ", kAhead, " tensors ahead");
-  for (const auto& [t, run, stride] : ahead) {
-    const int64_t bytes = static_cast<int64_t>(t.nbytes());
-    TORCH_CHECK(t.device() == device && t.is_contiguous() && run >= kFetch && run % kFetch == 0 && run <= stride &&
-                    bytes >= run && bytes <= (int64_t{1} << 30),
-                "HC transition: what is ahead must be contiguous on the residual's device, in runs of whole ", kFetch, " bytes");
-    a.ahead[a.aheads++] = {static_cast<const char*>(t.data_ptr()), stride, static_cast<int>((bytes - run) / stride + 1),
-                           static_cast<int>(run / kFetch)};
-  }
   ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(static_cast<int>(m)));
   const c10::cuda::CUDAGuard guard(device);
   C10_CUDA_CHECK(launch(a, sum ? &call : nullptr, at::cuda::getCurrentCUDAStream()));

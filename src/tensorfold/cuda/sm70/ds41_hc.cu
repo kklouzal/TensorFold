@@ -18,8 +18,6 @@
 // a unit a warp, one or two warps in most CTAs. Its three hops are waits, so the weights and the residual arrive and the
 // other warps solve the mixes in the meantime; the CTAs meet when y is there. The sums are hier128_kernel's bits.
 //
-// The weights of the launches to come (`ahead`) go to the L2 cache meanwhile.
-//
 // Every sum is a fixed tree over columns and CTAs, with fused multiply-adds inside a lane: a token's values do not
 // depend on the tokens beside it.
 //
@@ -209,15 +207,6 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
   reinterpret_cast<float4*>(a.next)[t * 6 + group] = make_float4(n[0], n[1], n[2], n[3]);
 }
 
-// Thread `share` of `shares` asks for its part of a.ahead. PTX's prefetch returns nothing to wait for.
-__device__ __forceinline__ void fetch_ahead(const Args& a, int share, int shares) {
-  for (int i = 0; i < a.aheads; ++i) {
-    const Ahead& from = a.ahead[i];
-    for (int unit = share; unit < from.runs * from.lines; unit += shares)
-      asm volatile("prefetch.global.L2 [%0];" ::"l"(from.at + unit / from.lines * from.stride + unit % from.lines * kFetch));
-  }
-}
-
 // Terms: kNoSum, or the all-reduce's (hier128_kernel).
 constexpr int kNoSum = -1;
 template <bool Mix, int Terms>
@@ -267,9 +256,6 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     load_operands();
     load_y(a, kOwn * warp, col, own);
   }
-  // Behind this launch's own loads, by the warps that have no unit of the sum: the device's memory would idle until the
-  // peers' rows are in.
-  if (solver < solvers) fetch_ahead(a, (block * solvers + solver) * 32 + lane, kBlocks * solvers * 32);
   if (solves)
 #pragma unroll 1
     for (int k = solver; 8 * k < a.tokens; k += solvers) {
