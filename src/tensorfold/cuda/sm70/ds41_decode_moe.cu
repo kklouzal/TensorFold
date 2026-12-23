@@ -420,12 +420,13 @@ __device__ __forceinline__ void gate_up_body(
   constexpr int kTiles = Width / Planes::kTileRows;
   const int64_t at = expert * Planes::at(Planes::kPlanes, kTiles);
   const PlaneRow<Type, Planes> g{Planes(gate + at, kTiles), row}, v{Planes(up + at, kTiles), row};
+  constexpr int kUnroll = Type == 17 ? 1 : 2;  // 2 spills IQ2_XS registers of a 16-warp CTA, reloaded in the loop
   float ga[C][P], ua[C][P];
 #pragma unroll
   for (int j = 0; j < C; ++j)
 #pragma unroll
     for (int k = 0; k < P; ++k) ga[j][k] = ua[j][k] = 0.f;
-#pragma unroll 2
+#pragma unroll (kUnroll)
   for (int i = 0; i < 10; ++i) {
 #pragma unroll
     for (int k = 0; k < P; ++k) {

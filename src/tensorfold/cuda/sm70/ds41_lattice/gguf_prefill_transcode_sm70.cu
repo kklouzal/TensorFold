@@ -31,6 +31,7 @@ cudaError_t transcode_type(int grid, size_t smem, cudaStream_t stream, uint8_t* 
                            const int32_t* count, int packs, int n_out, int k, int k_offset, int src_stride,
                            int32_t* error) {
   auto kernel = transcode_kernel<Type, From>;
+  if (From != Source::rows) smem = staged(int(smem));
   if (smem > 48 * 1024) {
     const cudaError_t status = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
     if (status != cudaSuccess) return status;
@@ -59,8 +60,8 @@ __global__ void __launch_bounds__(kThreads)
     if constexpr (From == Source::rows)
       GroupExact<Type>::decode(bank + int64_t(row) * row_bytes, left + g * F::kGroup, packets, error);
     else
-      GroupExact<Type>::decode(PlanesOf<Type, From>(bank, rows / PlanesOf<Type, From>::kTileRows), row, g * F::kGroup,
-                               left, packets, error);
+      GroupExact<Type>::decode(InPlace{}, PlanesOf<Type, From>(bank, rows / PlanesOf<Type, From>::kTileRows), row,
+                               g * F::kGroup, left, packets, error);
   }
 }
 

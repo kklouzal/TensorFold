@@ -47,9 +47,7 @@ struct Format<29> {  // IQ1_M
   using Stat = uint16_t;
 };
 
-__device__ __forceinline__ float f16(const uint8_t* p) {
-  return __half2float(__ushort_as_half(uint16_t(p[0]) | (uint16_t(p[1]) << 8)));
-}
+__device__ __forceinline__ float f16(uint16_t bits) { return __half2float(__ushort_as_half(bits)); }
 
 // Round to FP16 like torch's .half(); flag finite values that overflow.
 __device__ __forceinline__ uint16_t to_f16(float value, int* error) {
@@ -76,54 +74,54 @@ __device__ __forceinline__ uint16_t iq2_packet(int index, uint32_t signs) {
 // 11..13 of both packets; its stats are d alone). decode() writes the 16-bit packets of a group's octets and returns
 // its stats word; IQ2_XS puts its two codes' high index bits at bits 16 and 18. The error flag is
 // raised if the group's largest decodable weight (d * (2s+1)/8 * 43, IQ1_M d * (2s+1) * 1.125) overflows FP16.
+// The second decode() reads a bank in the planes' order (../ds41_expert_planes.cuh): column k0 of its rows, column left + k0
+// of the source. load<V>(address) reads a field there, which is aligned.
 template <int Type>
 struct GroupExact;
 
 template <>
 struct GroupExact<16> {
-  __device__ static uint32_t from_fields(const uint8_t* codes, const uint8_t* scale_bits,
+  __device__ static uint32_t from_fields(uint32_t indices, uint32_t meta, uint16_t d,
                                         uint16_t (&packets)[4], int* error) {
-    const uint32_t indices = u32(codes);
-    const uint32_t meta = u32(codes + 4);
 #pragma unroll
     for (int q = 0; q < 4; ++q)
       packets[q] = iq2_packet((indices >> (8 * q)) & 255, (meta >> (7 * q)) & 127);
     const uint32_t s = meta >> 28;
-    const float scale = f16(scale_bits) * (0.5f + float(s)) * 0.25f;
+    const float scale = f16(d) * (0.5f + float(s)) * 0.25f;
     to_f16(scale, error);
     to_f16(scale * 43.f, error);
-    return uint32_t(u16(scale_bits)) | (s << 24);
+    return uint32_t(d) | (s << 24);
   }
 
   __device__ static uint32_t decode(const uint8_t* row, int k0,
                                     uint16_t (&packets)[4], int* error) {
     const uint8_t* b = row + (k0 / 256) * 66;
-    return from_fields(b + 2 + ((k0 % 256) / 32) * 8, b, packets, error);
+    const uint8_t* codes = b + 2 + ((k0 % 256) / 32) * 8;
+    return from_fields(u32(codes), u32(codes + 4), u16(b), packets, error);
   }
 
-  // From a bank in the planes' order (../ds41_expert_planes.cuh): column k0 of its rows, column left + k0 of the source.
-  template <class Planes>
-  __device__ static uint32_t decode(const Planes& bank, int row, int k0, int left,
+  template <class Load, class Planes>
+  __device__ static uint32_t decode(const Load& load, const Planes& bank, int row, int k0, int left,
                                     uint16_t (&packets)[4], int* error) {
-    return from_fields(bank.code(row, k0 / 32), bank.scale(row, (left + k0) / 256), packets, error);
+    const uint2 codes = load.template at<uint2>(bank.code(row, k0 / 32));
+    return from_fields(codes.x, codes.y, load.template at<uint16_t>(bank.scale(row, (left + k0) / 256)), packets, error);
   }
 };
 
 template <>
 struct GroupExact<17> {
-  __device__ static uint32_t from_fields(const uint8_t* codes, const uint8_t* scale_bits,
-                                        int s, uint16_t (&packets)[2], int* error) {
+  __device__ static uint32_t from_fields(uint32_t codes, uint16_t d, int s, uint16_t (&packets)[2], int* error) {
     uint32_t high = 0;
 #pragma unroll
     for (int q = 0; q < 2; ++q) {
-      const uint16_t code = u16(codes + 2 * q);
+      const uint32_t code = (codes >> (16 * q)) & 0xffff;
       packets[q] = iq2_packet(code & 255, code >> 9);
-      high |= uint32_t((code >> 8) & 1) << (2 * q);
+      high |= ((code >> 8) & 1) << (2 * q);
     }
-    const float scale = f16(scale_bits) * (0.5f + float(s)) * 0.25f;
+    const float scale = f16(d) * (0.5f + float(s)) * 0.25f;
     to_f16(scale, error);
     to_f16(scale * 43.f, error);
-    return uint32_t(u16(scale_bits)) | (high << 16) | (uint32_t(s) << 24);
+    return uint32_t(d) | (high << 16) | (uint32_t(s) << 24);
   }
 
   __device__ static uint32_t decode(const uint8_t* row, int k0,
@@ -131,28 +129,29 @@ struct GroupExact<17> {
     const uint8_t* b = row + (k0 / 256) * 74;
     const int sub = (k0 % 256) / 16;
     const int s = (b[66 + sub / 2] >> (4 * (sub % 2))) & 15;
-    return from_fields(b + 2 + 4 * sub, b, s, packets, error);
+    return from_fields(u32(b + 2 + 4 * sub), u16(b), s, packets, error);
   }
 
-  template <class Planes>
-  __device__ static uint32_t decode(const Planes& bank, int row, int k0, int left,
+  template <class Load, class Planes>
+  __device__ static uint32_t decode(const Load& load, const Planes& bank, int row, int k0, int left,
                                     uint16_t (&packets)[2], int* error) {
     const int group = k0 / 32, half = k0 / 16 % 2;
-    const int s = (*bank.fine(row, group) >> (4 * half)) & 15;
-    return from_fields(bank.code(row, group) + 4 * half, bank.scale(row, (left + k0) / 256), s, packets, error);
+    const int s = (load.template at<uint8_t>(bank.fine(row, group)) >> (4 * half)) & 15;
+    return from_fields(load.template at<uint32_t>(bank.code(row, group) + 4 * half),
+                       load.template at<uint16_t>(bank.scale(row, (left + k0) / 256)), s, packets, error);
   }
 };
 
 template <>
 struct GroupExact<29> {
-  __device__ static uint16_t from_fields(const uint8_t* low_codes, int high_codes, uint16_t bits, int local,
+  __device__ static uint16_t from_fields(uint32_t low_codes, uint32_t high_codes, uint16_t bits, int local,
                                         uint16_t (&packets)[2], int* error) {
 #pragma unroll
     for (int q = 0; q < 2; ++q) {
-      const int high = (high_codes >> (4 * q)) & 15;
-      packets[q] = uint16_t(low_codes[q] | ((high & 7) << 8) | (local << 11) | ((high >> 3) << 15));
+      const uint32_t high = (high_codes >> (4 * q)) & 15;
+      packets[q] = uint16_t(((low_codes >> (8 * q)) & 255) | ((high & 7) << 8) | (local << 11) | ((high >> 3) << 15));
     }
-    const float scale = __half2float(__ushort_as_half(bits)) * float(2 * local + 1);
+    const float scale = f16(bits) * float(2 * local + 1);
     to_f16(scale, error);
     to_f16(scale * 1.125f, error);
     return bits;
@@ -166,17 +165,18 @@ struct GroupExact<29> {
     const uint16_t bits = (u16(scales) >> 12) | ((u16(scales + 2) >> 8) & 0x00f0) |
                           ((u16(scales + 4) >> 4) & 0x0f00) | (u16(scales + 6) & 0xf000);
     const int local = (u16(scales + 2 * (sub / 4)) >> (3 * (sub % 4))) & 7;
-    return from_fields(b + 2 * sub, b[32 + sub], bits, local, packets, error);
+    return from_fields(u16(b + 2 * sub), b[32 + sub], bits, local, packets, error);
   }
 
-  template <class Planes>
-  __device__ static uint16_t decode(const Planes& bank, int row, int k0, int left,
+  template <class Load, class Planes>
+  __device__ static uint16_t decode(const Load& load, const Planes& bank, int row, int k0, int left,
                                     uint16_t (&packets)[2], int* error) {
     const int group = k0 / 32, half = k0 / 16 % 2;
-    const uint2 scales = *reinterpret_cast<const uint2*>(bank.scale(row, (left + k0) / 256));
+    const uint2 scales = load.template at<uint2>(bank.scale(row, (left + k0) / 256));
     const int locals = int(tensorfold::ds41_planes::iq1_fine(scales, (left + k0) / 32 % 8));
-    return from_fields(bank.code(row, group) + 2 * half, bank.fine(row, group)[half], uint16_t(scales.x),
-                       (locals >> (3 * half)) & 7, packets, error);
+    return from_fields(load.template at<uint16_t>(bank.code(row, group) + 2 * half),
+                       load.template at<uint8_t>(bank.fine(row, group) + half), uint16_t(scales.x), (locals >> (3 * half)) & 7,
+                       packets, error);
   }
 };
 
@@ -187,6 +187,21 @@ enum class Source { rows, gate_up, down };
 template <int Type, Source From>
 using PlanesOf = std::conditional_t<From == Source::down, tensorfold::ds41_planes::DownPlanes<Type>,
                                     tensorfold::ds41_planes::GateUpPlanes<Type>>;
+
+// Planes in shared memory: byte i of what is staged is at staged(i). In the planes' order the 32 rows of a pack have a group's
+// codes in two memory banks; 8 bytes more every 256 put them in all 32, two rows to a bank.
+__host__ __device__ __forceinline__ constexpr int staged(int i) { return i + (i >> 8 << 3); }
+
+// Loads of GroupExact::decode: from the bank itself, and from its staged copy.
+struct InPlace {
+  template <class V>
+  __device__ __forceinline__ V at(const uint8_t* p) const { return *reinterpret_cast<const V*>(p); }
+};
+struct Staged {
+  const uint8_t* smem;
+  template <class V>
+  __device__ __forceinline__ V at(const uint8_t* p) const { return *reinterpret_cast<const V*>(smem + staged(int(p - smem))); }
+};
 
 // Persistent: the CTAs walk (expert, pack) items for the first `*count`
 // entries of `experts`; the count stays on the device so a launch can cover
@@ -230,10 +245,11 @@ __global__ void __launch_bounds__(kThreads)
     // as a bank of just those).
     for (int s = 0; s < sources; ++s) {
       const uint8_t* bank = (s ? src1 : src0) + int64_t(expert) * expert_stride;
-      uint8_t* stage = smem + s * rows * src_stride;
-      const auto copy = [](uint8_t* to, const uint8_t* from, int bytes) {
-        for (int i = threadIdx.x; i < bytes / 8; i += kThreads)
-          reinterpret_cast<uint64_t*>(to)[i] = reinterpret_cast<const uint64_t*>(from)[i];
+      const int stage = s * rows * src_stride;
+      const auto copy = [&](int to, const uint8_t* from, int bytes) {
+        for (int i = threadIdx.x * 8; i < bytes; i += kThreads * 8)
+          *reinterpret_cast<uint64_t*>(smem + (From == Source::rows ? to + i : staged(to + i))) =
+              *reinterpret_cast<const uint64_t*>(from + i);
       };
       if constexpr (From == Source::rows) {
         copy(stage, bank + int64_t(pack) * rows * src_stride, rows * src_stride);
@@ -243,7 +259,7 @@ __global__ void __launch_bounds__(kThreads)
         static_assert(rows % Planes::kTileRows == 0);
 #pragma unroll
         for (int p = 0; p < Planes::kPlanes; ++p)
-          copy(stage + Planes::at(p, tiles), bank + Planes::at(p, packs * tiles) + int64_t(pack) * tiles * Planes::tile_bytes(p),
+          copy(stage + int(Planes::at(p, tiles)), bank + Planes::at(p, packs * tiles) + int64_t(pack) * tiles * Planes::tile_bytes(p),
                tiles * Planes::tile_bytes(p));
       }
     }
@@ -260,7 +276,7 @@ __global__ void __launch_bounds__(kThreads)
       if constexpr (From == Source::rows)
         stat = GroupExact<Type>::decode(stage + r * src_stride, k_offset + g * F::kGroup, packets, error);
       else
-        stat = GroupExact<Type>::decode(PlanesOf<Type, From>(stage, rows / PlanesOf<Type, From>::kTileRows), r,
+        stat = GroupExact<Type>::decode(Staged{smem}, PlanesOf<Type, From>(stage, rows / PlanesOf<Type, From>::kTileRows), r,
                                         g * F::kGroup, k_offset, packets, error);
 #pragma unroll
       for (int q = 0; q < octets; ++q)

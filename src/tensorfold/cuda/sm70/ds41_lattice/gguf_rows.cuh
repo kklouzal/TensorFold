@@ -312,6 +312,7 @@ struct Chunks: ChunkStats<Type> {
   using ChunkStats<Type>::kStats;
   uint32_t w0[N]{}, w1[N]{}, fine[Type == 17 ? N : 1]{};
 
+  // IQ2_XS without a `second`: the caller loads fine.
   __device__ void load(int j, const uint8_t* code, const uint8_t* second)
   {
     if constexpr (Type == 29) {
@@ -321,7 +322,8 @@ struct Chunks: ChunkStats<Type> {
     else {
       const uint2 v = __ldg(reinterpret_cast<const uint2*>(code));
       w0[j] = v.x, w1[j] = v.y;
-      if constexpr (Type == 17) fine[j] = __ldg(second);
+      if constexpr (Type == 17)
+        if (second) fine[j] = __ldg(second);
     }
   }
 
@@ -400,7 +402,14 @@ struct GateUpIterator {
     const uint8_t* const code = bank_.code(row_, 8 * block);
     const uint8_t* const second = bank_.fine(row_, 8 * block);
     PRAGMA_UNROLL
-    for (int j = 0; j < 8; ++j) f.block.load(j, code + j * kCodeStride, second + j * (GateUpPlanes<Type>::second / 32));
+    for (int j = 0; j < 8; ++j)
+      f.block.load(j, code + j * kCodeStride, Type == 17 ? nullptr : second + j * (GateUpPlanes<Type>::second / 32));
+    if constexpr (Type == 17) {  // a word a chunk, of its tile's four rows: two loads instead of eight
+      const uint4* const words = reinterpret_cast<const uint4*>(second - row_ % GateUpPlanes<Type>::kTileRows);
+      const uint4 low = __ldg(words), high = __ldg(words + 1);
+      f.block.fine[0] = low.x, f.block.fine[1] = low.y, f.block.fine[2] = low.z, f.block.fine[3] = low.w;
+      f.block.fine[4] = high.x, f.block.fine[5] = high.y, f.block.fine[6] = high.z, f.block.fine[7] = high.w;
+    }
     f.scale = load_scale<Type>(bank_.scale(row_, block));
   }
 
@@ -415,6 +424,11 @@ struct GateUpIterator {
   __device__ void Store(Fragments& f, Stat* stats_tile)
   {
     const int local = store_stage_++ % kStagesPerBlock;
+    if constexpr (Type == 17)
+      if (local == 0) {
+        PRAGMA_UNROLL
+        for (int j = 0; j < 8; ++j) f.block.fine[j] >>= row_ % GateUpPlanes<Type>::kTileRows * 8;
+      }
     uint16_t p[kChunks][4]{};
     Stat s[kChunks][kStats]{};
     switch (local) {
