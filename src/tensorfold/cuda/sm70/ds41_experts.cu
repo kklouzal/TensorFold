@@ -217,8 +217,11 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
     for (int k = 0; k < kValues; ++k) sums[j][k] = 0.f;
 #pragma unroll 1
   for (int step = 0; step < 5; ++step) {
+    Active x[N];
+#pragma unroll
+    for (int j = 0; j < N; ++j) x[j].low = fresh(q[j]), x[j].high = fresh(q[j] + 16), x[j].scale = fresh(d[j]);
     // The rows' loads go out together and computing starts after them. (Sending each one's successor out while computing
-    // was slower: 3-28%.) The activations' follow: in the first step their addresses wait for the routes.
+    // was slower: 3-28%.)
     Raw raw[kValues];
 #pragma unroll
     for (int i = 0; i < kValues; ++i) {
@@ -234,9 +237,6 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
         if constexpr (T == kXS) raw[i].scale.y = __ldcs(fine[m] + down);
       }
     }
-    Active x[N];
-#pragma unroll
-    for (int j = 0; j < N; ++j) x[j].low = fresh(q[j]), x[j].high = fresh(q[j] + 16), x[j].scale = fresh(d[j]);
 #pragma unroll
     for (int i = 0; i < kValues; ++i) {
       const Weights v = decode<T, S>(shared, own, raw[i], shift, sub);
@@ -290,14 +290,10 @@ __device__ __forceinline__ void finish_block(const Args& a, const int (&route)[k
 }
 
 // The next piece of work: a launch's warps start with one each, the rest goes to whoever is free. Asked for when the warp has
-// this one's result in registers, so that the answer is there when it is stored; not earlier, or a warp keeps for itself
-// what another could have begun.
-__device__ __forceinline__ int next(int32_t* tickets) {
-  return threadIdx.x & 31 ? 0 : atomicAdd(tickets, 1);  // for lane 0; `ticket` tells the others
-}
+// this one's result in registers, so that the answer is there when it is stored.
+__device__ __forceinline__ int next(int32_t* tickets) { return threadIdx.x & 31 ? 0 : atomicAdd(tickets, 1); }
 __device__ __forceinline__ int ticket(int mine) { return gridDim.x * kWarps + __shfl_sync(kAll, mine, 0); }
 
-// Returns the warp's next tile.
 template <int T, class S>
 __device__ __forceinline__ int gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile) {
   const int lane = threadIdx.x & 31, row = tile * kTileRows;
@@ -355,62 +351,44 @@ __device__ __forceinline__ Active load_active(const Args& a, int route, int grou
   return {fresh(q), fresh(q + 1), fresh(a.down_d + route * kScaleStride + group)};
 }
 
-// What a lane loads of an item's weight rows, 16 at a time.
-template <int T>
-struct DownRows {
-  static constexpr int kStride = down_bytes(T), kSteps = kDownTile / 2;
-  const unsigned char* from;
-  int side, group, group2, step2, source, source2, shift, codes, codes2;
-  Raw raw[kSteps], raw2;
-
-  __device__ __forceinline__ DownRows(const Args& a, int expert, int row) {
-    const int lane = threadIdx.x & 31;
-    side = lane >> 4, group = lane & 15, group2 = 16 + (lane & 1);
-    step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
-    source = a.left_groups + group, source2 = a.left_groups + group2;
-    // Compact IQ2_XXS rows are 150 bytes: every other one starts 2 bytes off a word.
-    shift = T == kXXS && side ? 16 : 0, codes = (T == kM ? 24 + 4 * group : 8 * group) - shift / 8;
-    codes2 = (T == kM ? 24 + 4 * group2 : 8 * group2) - shift / 8;
-    from = a.down + (static_cast<long long>(expert) * kHidden + row + side) * kStride;
-  }
-  __device__ __forceinline__ void load(int tile) {
-    const unsigned char* const rows = from + tile * kDownTile * kStride;
-#pragma unroll
-    for (int i = 0; i < kSteps; ++i) raw[i] = load_down<T>(rows + 2 * i * kStride, codes, group, source >> 3);
-  }
-  __device__ __forceinline__ void load_last(int tile) {
-    raw2 = load_down<T>(from + (tile * kDownTile + 2 * step2) * kStride, codes2, group2, source2 >> 3);
-  }
-};
-
 template <int T, class S, int N>
-__device__ __forceinline__ int down_item(const Args& a, const unsigned char* shared, DownRows<T>& rows, int row,
+__device__ __forceinline__ int down_item(const Args& a, const unsigned char* shared, int expert, int row,
                                           const int (&route)[kChunk]) {
-  constexpr int kSteps = DownRows<T>::kSteps, kDownTiles = kDownItem / kDownTile;
-  constexpr bool kRoom = N <= 2;  // the registers hold the next rows beside this tile's last activations
-  const int lane = threadIdx.x & 31;
+  constexpr int kStride = down_bytes(T), kSteps = kDownTile / 2;
   int following = 0;
+  const int lane = threadIdx.x & 31, side = lane >> 4, group = lane & 15, group2 = 16 + (lane & 1);
   const Copy own = table_copy();
+  const int step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
+  const int source = a.left_groups + group, source2 = a.left_groups + group2;
+  // Compact IQ2_XXS rows are 150 bytes: every other one starts 2 bytes off a word.
+  const int shift = T == kXXS && side ? 16 : 0, codes = (T == kM ? 24 + 4 * group : 8 * group) - shift / 8;
+  const int codes2 = (T == kM ? 24 + 4 * group2 : 8 * group2) - shift / 8;
+  const unsigned char* const from =
+      a.down + (static_cast<long long>(expert) * kHidden + row + side) * kStride;
   Active x[N];
 #pragma unroll
-  for (int j = 0; j < N; ++j) x[j] = load_active(a, route[j], rows.group);
+  for (int j = 0; j < N; ++j) x[j] = load_active(a, route[j], group);
 #pragma unroll 1
-  for (int tile = 0; tile < kDownTiles; ++tile) {
-    if (kRoom) rows.load_last(tile);
+  for (int tile = 0; tile < kDownItem / kDownTile; ++tile) {
+    const unsigned char* const rows = from + tile * kDownTile * kStride;
     float sums[N][kSteps];
+    Raw raw[kSteps];
+#pragma unroll
+    for (int i = 0; i < kSteps; ++i) raw[i] = load_down<T>(rows + 2 * i * kStride, codes, group, source >> 3);
 #pragma unroll
     for (int i = 0; i < kSteps; ++i) {
-      const Weights v = decode<T, S>(shared, own, rows.raw[i], rows.shift, rows.source & 7);
+      const Weights v = decode<T, S>(shared, own, raw[i], shift, source & 7);
 #pragma unroll
       for (int j = 0; j < N; ++j) sums[j][i] = add_dot<T>(0.f, v, x[j]);
     }
-    if (!kRoom) rows.load_last(tile);
+    const Raw raw2 = load_down<T>(rows + 2 * step2 * kStride, codes2, group2, source2 >> 3);
     Active y[N];
 #pragma unroll
-    for (int j = 0; j < N; ++j) y[j] = load_active(a, route[j], rows.group2);
-    const Weights v = decode<T, S>(shared, own, rows.raw2, rows.shift, rows.source2 & 7);
+    for (int j = 0; j < N; ++j) y[j] = load_active(a, route[j], group2);
+    const Weights v = decode<T, S>(shared, own, raw2, shift, source2 & 7);
+    if (tile == kDownItem / kDownTile - 1) following = next(a.count + 2);
 #pragma unroll
-    for (int j = 0; j < N; ++j)
+    for (int j = 0; j < N; ++j) {
 #pragma unroll
       for (int n = kSteps / 2, bit = 8; n; n >>= 1, bit >>= 1) {
         const bool high = lane & bit;
@@ -420,26 +398,18 @@ __device__ __forceinline__ int down_item(const Args& a, const unsigned char* sha
           sums[j][i] = __fadd_rn(keep, __shfl_xor_sync(kAll, send, bit));
         }
       }
-    if (tile + 1 == kDownTiles) following = next(a.count + 2);
-    else if (kRoom) rows.load(tile + 1);
-#pragma unroll
-    for (int j = 0; j < N; ++j) {
       const float s = add_dot<T>(sums[j][0], v, y[j]), total = __fadd_rn(s, __shfl_xor_sync(kAll, s, 1));
       if ((lane & 1) == 0)
         __stcs(reinterpret_cast<unsigned short*>(a.out) + static_cast<long long>(route[j]) * kHidden + row +
-                   tile * kDownTile + 2 * rows.step2 + rows.side, __half_as_ushort(__float2half_rn(total)));
+                   tile * kDownTile + 2 * step2 + side, __half_as_ushort(__float2half_rn(total)));
     }
-    if (!kRoom && tile + 1 < kDownTiles) rows.load(tile + 1);
   }
   return ticket(following);
 }
 
-// Returns the warp's next item.
 template <int T, class S>
 __device__ __forceinline__ int down_tiles(const Args& a, const unsigned char* shared, int unit, int item) {
   const int expert = a.units[unit], first = a.units[kMaxRoutes + unit], n = a.units[2 * kMaxRoutes + unit];
-  DownRows<T> rows(a, expert, item * kDownItem);
-  rows.load(0);  // the first weights come while the unit's hidden values are finished
   int route[kChunk];
 #pragma unroll
   for (int j = 0; j < kChunk; ++j) route[j] = a.order[first + min(j, n - 1)];
@@ -447,10 +417,10 @@ __device__ __forceinline__ int down_tiles(const Args& a, const unsigned char* sh
     while (ds41_meeting::load_acquire(a.done + unit) != kBlocks) {
     }
   __syncwarp();
-  if (n == 1) return down_item<T, S, 1>(a, shared, rows, item * kDownItem, route);
-  if (n == 2) return down_item<T, S, 2>(a, shared, rows, item * kDownItem, route);
-  if (n == 3) return down_item<T, S, 3>(a, shared, rows, item * kDownItem, route);
-  return down_item<T, S, 4>(a, shared, rows, item * kDownItem, route);
+  if (n == 1) return down_item<T, S, 1>(a, shared, expert, item * kDownItem, route);
+  if (n == 2) return down_item<T, S, 2>(a, shared, expert, item * kDownItem, route);
+  if (n == 3) return down_item<T, S, 3>(a, shared, expert, item * kDownItem, route);
+  return down_item<T, S, 4>(a, shared, expert, item * kDownItem, route);
 }
 
 // ---- before the meeting: x as INT8 (512 columns a warp), the plan (CTA 0)
@@ -552,7 +522,8 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
 #pragma unroll 1
   for (int t = me; t < units * kTiles;) t = gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles);
 #pragma unroll 1
-  for (int t = me; t < units * kDownItems;) t = down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
+  for (int t = me; t < units * kDownItems;)
+    t = down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
 }
 
 int sms() {
