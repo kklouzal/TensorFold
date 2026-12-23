@@ -36,8 +36,8 @@ TensorFold changes to the vendored files ("modified" rows below):
   two-argument Store), otherwise unchanged.
 - experts' weights as planes (2026-12-23): gate|up and the ETP4 down fragments lie in the order of
   ../ds41_expert_planes.cuh. gguf_rows.cuh, transcode_kernel<Type, Source> and the overflow check (one check_kernel) take
-  the addresses from there; whole-block GGUF rows remain a Source (down at ETP2 / ETP1). The kernel's non-exact encodings,
-  which nothing launched, are no longer instantiable. Packets and statistics are unchanged.
+  the addresses from there; whole-block GGUF rows remain a Source (down at ETP2 / ETP1). The other encodings of the
+  transcode header, which nothing launched, are removed. Packets and statistics are unchanged.
 - torch-free kernel sources (2026-12-07, C2): ds41kern_op.cu and gguf_prefill_transcode_sm70.cu keep the kernels,
   kernel cache and launches on raw pointers and include no torch headers; their tensor checks (same conditions,
   order and messages), device guards and streams moved to ds41kern_op.cpp / gguf_prefill_transcode_sm70.cpp (new

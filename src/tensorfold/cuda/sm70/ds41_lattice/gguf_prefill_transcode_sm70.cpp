@@ -52,7 +52,7 @@ void launch(int type, Source from, torch::Tensor& dst_w, torch::Tensor& dst_s, i
             const torch::Tensor& experts, const torch::Tensor& count,
             int64_t ctas, int64_t n_out, int64_t k, int64_t k_offset,
             int64_t src_stride, torch::Tensor& error) {
-  // The device header's Format<type>::kGroup, sizeof / alignof(PacketOf<type>) and sizeof / alignof(Stat).
+  // The device header's Format<type>::kGroup, the packets' and stats words' bytes (and alignment).
   const TranscodeFormat format = transcode_format(type);
   const size_t packet = format.packet_bytes, stat = format.stat_bytes;
   const int64_t groups = k / format.group;

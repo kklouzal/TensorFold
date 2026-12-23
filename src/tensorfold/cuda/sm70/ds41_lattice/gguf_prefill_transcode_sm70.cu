@@ -16,8 +16,7 @@ template <int Type>
 constexpr bool same_format() {
   using F = Format<Type>;
   constexpr launch::TranscodeFormat format = launch::transcode_format(Type);
-  return format.group == F::kGroup && format.packet_bytes == sizeof(PacketOf<Type>) &&
-         format.packet_bytes == alignof(PacketOf<Type>) && format.stat_bytes == sizeof(typename F::Stat) &&
+  return format.group == F::kGroup && format.packet_bytes == sizeof(uint16_t) && format.stat_bytes == sizeof(typename F::Stat) &&
          format.stat_bytes == alignof(typename F::Stat);
 }
 static_assert(same_format<16>() && same_format<17>() && same_format<29>());
@@ -56,7 +55,7 @@ __global__ void __launch_bounds__(kThreads)
     const int64_t at = item / groups;
     const int g = int(item % groups), row = int(at % rows);
     const uint8_t* const bank = src + at / rows * rows * row_bytes;
-    PacketOf<Type> packets[F::kGroup / 8];
+    uint16_t packets[F::kGroup / 8];
     if constexpr (From == Source::rows)
       GroupExact<Type>::decode(bank + int64_t(row) * row_bytes, left + g * F::kGroup, packets, error);
     else
