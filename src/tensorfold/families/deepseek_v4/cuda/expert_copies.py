@@ -9,7 +9,7 @@ another order. Prompts and every other path use the groups' own experts only.
 
 from itertools import chain
 
-COPIES = 2
+COPIES = 4
 
 
 def busiest(shares, placement, *, group_slots: int):
