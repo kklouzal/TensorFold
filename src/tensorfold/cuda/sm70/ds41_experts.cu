@@ -46,6 +46,18 @@ struct Shared {
 
 template <int T>
 __device__ __forceinline__ void stage_table(unsigned char* shared, const uint2* book) {
+  if constexpr (T == kXXS) {  // 8 copies of an entry and its negative
+    uint4* const to = reinterpret_cast<uint4*>(shared);
+    constexpr int kRounds = (2048 + kThreads - 1) / kThreads;
+    uint2 e[kRounds];
+#pragma unroll
+    for (int k = 0; k < kRounds; ++k) e[k] = __ldg(book + min(k * kThreads + int(threadIdx.x), 2047) / 8);
+#pragma unroll
+    for (int k = 0; k < kRounds; ++k)
+      if (k * kThreads + int(threadIdx.x) < 2048)
+        to[k * kThreads + threadIdx.x] = make_uint4(e[k].x, e[k].y, 0x01010101u + ~e[k].x, 0x01010101u + ~e[k].y);
+    return;
+  }
   constexpr int kEntries = kTableBytes / 8, kRounds = (kEntries + kThreads - 1) / kThreads;  // the last may be a part of one
   uint2* const to = reinterpret_cast<uint2*>(shared);
   uint2 e[kRounds];  // all loads before the first store: one after the other they take 4 us
@@ -103,11 +115,12 @@ __device__ __forceinline__ float half_bits(uint32_t bits) {
 // A lane's copy of a table entry, as a byte offset. They come through a shuffle for the assembler not to know their
 // bits: it would keep the thread index instead and mask it again in every lookup, an instruction each.
 struct Copy {
-  uint32_t of8, of16;  // 8 and 16 copies of 8 bytes
+  uint32_t of8, of16, wide;  // 8 and 16 copies of 8 bytes, 8 of 16
 };
 __device__ __forceinline__ Copy table_copy() {
   const int lane = threadIdx.x & 31;
-  return {__shfl_sync(kAll, (threadIdx.x & 7) * 8, lane), __shfl_sync(kAll, (threadIdx.x & 15) * 8, lane)};
+  return {__shfl_sync(kAll, (threadIdx.x & 7) * 8, lane), __shfl_sync(kAll, (threadIdx.x & 15) * 8, lane),
+          __shfl_sync(kAll, (threadIdx.x & 7) * 16, lane)};
 }
 
 template <int T, class S>
@@ -136,11 +149,15 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Cop
     const uint32_t copy = own.of16, copy8 = own.of8;
     uint2 e[4], s[4];
     if constexpr (T == kXXS) {
-      e[0] = look<kBook>(shared, (c0 << 7 & 0x7F80) | copy), e[1] = look<kBook>(shared, (c0 >> 1 & 0x7F80) | copy);
-      e[2] = look<kBook>(shared, (c0 >> 9 & 0x7F80) | copy), e[3] = look<kBook>(shared, (c0 >> 17 & 0x7F80) | copy);
+      uint4 b[4];
+      const auto wide = [&](uint32_t at) { return *reinterpret_cast<const uint4*>(shared + kBook + (at & 0x7F80 | own.wide)); };
+      b[0] = wide(c0 << 7), b[1] = wide(c0 >> 1), b[2] = wide(c0 >> 9), b[3] = wide(c0 >> 17);
       s[0] = look<0>(shared, (c1 << 7 & 0x3F80) | copy), s[1] = look<0>(shared, (c1 & 0x3F80) | copy);
       s[2] = look<0>(shared, (c1 >> 7 & 0x3F80) | copy), s[3] = look<0>(shared, (c1 >> 14 & 0x3F80) | copy);
       v.d = __fmul_rn(half_bits(r.scale.x), float(int(c1 >> 28) * 2 + 1));
+#pragma unroll
+      for (int o = 0; o < 4; ++o)
+        v.w[2 * o] = (b[o].x & ~s[o].x) | (b[o].z & s[o].x), v.w[2 * o + 1] = (b[o].y & ~s[o].y) | (b[o].w & s[o].y);
     } else {
       e[0] = look<kBook>(shared, (c0 << 6 & 0x7FC0) | copy8), e[1] = look<kBook>(shared, (c0 >> 10 & 0x7FC0) | copy8);
       e[2] = look<kBook>(shared, (c1 << 6 & 0x7FC0) | copy8), e[3] = look<kBook>(shared, (c1 >> 10 & 0x7FC0) | copy8);
@@ -150,9 +167,10 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Cop
       v.k0 = (r.scale.y << 1 & 0x1E) | 1;
       v.k1 = (r.scale.y >> 3 & 0x1E) | 1;
     }
+    if constexpr (T != kXXS)
 #pragma unroll
-    for (int o = 0; o < 4; ++o)
-      v.w[2 * o] = negate_where(e[o].x, s[o].x), v.w[2 * o + 1] = negate_where(e[o].y, s[o].y);
+      for (int o = 0; o < 4; ++o)
+        v.w[2 * o] = negate_where(e[o].x, s[o].x), v.w[2 * o + 1] = negate_where(e[o].y, s[o].y);
   }
   return v;
 }
