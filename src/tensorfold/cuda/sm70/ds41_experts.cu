@@ -9,7 +9,8 @@
 //    and from then on every warp takes tiles of work on its own, of a size that suits five experts as well as sixty;
 //  * a warp keeps its activations in registers while it goes down several weight rows, and its partial sums until the
 //    end of the tile, where one shuffle a sum adds them up across the lanes;
-//  * every lane has its own copy of the codebook entries (16 a table), so 32 lookups take two clocks;
+//  * the lookups share the SM's memory pipe with every load: an entry is 4 bytes for 8 weights, a nibble each, of which a byte
+//    permute makes the weights; with a copy for each lane (IQ2_XXS and the signs) 32 lookups take one clock;
 //  * the warp that finishes the last tile of 32 gate / up rows turns them into down's activations, and down's tiles of
 //    an expert start when its 18 blocks are in: no launch boundary, and no barrier for all experts, in between.
 //
@@ -34,38 +35,84 @@ enum : int { kXXS = 16, kXS = 17, kM = 29 };
 constexpr int block_bytes(int type) { return type == kXXS ? 66 : type == kXS ? 74 : 56; }
 constexpr int down_bytes(int type) { return type == kXXS ? 150 : type == kXS ? 168 : 132; }  // ds41_down_fragments.cuh
 
-// ---- codebooks in shared memory: a 16 KB sign table (the IQ2 types) and 32 KB for each type in use
-constexpr int kTableBytes = 32768, kSignBytes = 16384;
+// ---- codebooks in shared memory: 8 weights a word, a nibble each. Bits 0 and 1 are the value and bit 2 the sign (IQ2) or
+// the delta's sign (IQ1_M): the number of a byte in two words of the type's values.
+constexpr int kSignBytes = 16384;                                         // 128 entries, 32 copies
+constexpr int table_bytes(int type) { return type == kM ? 16384 : 32768; }  // 4096; IQ2_XXS 256 and 32 copies, IQ2_XS 512 and 16
 template <int G, int D>
 struct Shared {
   static constexpr int first = G != kM || D != kM ? kSignBytes : 0;
-  static constexpr int bytes = first + (G == D ? 1 : 2) * kTableBytes;
+  static constexpr int bytes = first + table_bytes(G) + (G == D ? 0 : table_bytes(D));
   template <int T>
-  static constexpr int table() { return T == G ? first : first + kTableBytes; }
+  static constexpr int table() { return T == G ? first : first + table_bytes(G); }
 };
 
+// The low nibbles of 8 bytes, bits 4 k .. 4 k + 3 byte k's.
+__device__ __forceinline__ uint32_t nibbles(uint2 bytes) {
+  const auto half = [](uint32_t v) {
+    v &= 0x0F0F0F0Fu;
+    v = (v | v >> 4) & 0x00FF00FFu;
+    return (v | v >> 8) & 0xFFFFu;
+  };
+  return half(bytes.x) | half(bytes.y) << 16;
+}
+
+// Entry i of the type's table: its book has the magnitudes 8, 25 and 43 or, of IQ1_M, 128 - 8, 128 and 128 + 8.
 template <int T>
-__device__ __forceinline__ void stage_table(unsigned char* shared, const uint2* book) {
-  constexpr int kEntries = kTableBytes / 8, kRounds = (kEntries + kThreads - 1) / kThreads;  // the last may be a part of one
-  uint2* const to = reinterpret_cast<uint2*>(shared);
-  uint2 e[kRounds];  // all loads before the first store: one after the other they take 4 us
+__device__ __forceinline__ uint32_t entry_of(const uint2* book, int i) {
+  const uint2 e = __ldg(book + (T == kM ? i & 2047 : i));
+  if constexpr (T == kM) return nibbles(make_uint2(e.x >> 3 & 0x03030303u, e.y >> 3 & 0x03030303u)) | (i >> 11 ? 0x44444444u : 0u);
+  else return nibbles(make_uint2(e.x >> 4, e.y >> 4));
+}
+
+// Bytes of low, high (numbers 0 .. 7) by the selector's four low nibbles, whose bit 3 must be 0 (it would fill the byte with
+// its sign): __byte_perm masks the selector, an instruction.
+__device__ __forceinline__ uint32_t bytes_by_nibble(uint32_t low, uint32_t high, uint32_t selector) {
+  uint32_t v;
+  asm("prmt.b32 %0, %1, %2, %3;" : "=r"(v) : "r"(low), "r"(high), "r"(selector));
+  return v;
+}
+
+// The 8 weights of an entry (IQ2: or'ed with its signs) as bytes. IQ1_M's are its value and the entry's delta, 1 or -1.
+template <int T>
+__device__ __forceinline__ void weights_of(uint32_t entry, uint32_t& low, uint32_t& high) {
+  constexpr auto bytes = [](int a, int b, int c, int d) {
+    return uint32_t(a & 255) | uint32_t(b & 255) << 8 | uint32_t(c & 255) << 16 | uint32_t(d & 255) << 24;
+  };
+  constexpr uint32_t plain = T == kM ? bytes(1, 9, 0, -7) : bytes(8, 25, 43, 0);
+  constexpr uint32_t other = T == kM ? bytes(-1, 7, 0, -9) : bytes(-8, -25, -43, 0);
+  low = bytes_by_nibble(plain, other, entry), high = bytes_by_nibble(plain, other, entry >> 16);
+}
+
+// ENTRIES words with COPIES of each side by side. All loads before the first store: one after the other they take 4 us.
+template <int ENTRIES, int COPIES, class F>
+__device__ __forceinline__ void stage_words(unsigned char* shared, F entry) {
+  constexpr int kStores = ENTRIES * COPIES / 4, kRounds = (kStores + kThreads - 1) / kThreads;  // the last may be a part of one
+  uint4 v[kRounds];
 #pragma unroll
   for (int k = 0; k < kRounds; ++k) {
-    const int i = min(k * kThreads + int(threadIdx.x), kEntries - 1);
-    e[k] = __ldg(book + (T == kM ? i & 2047 : i / (T == kXXS ? 16 : 8)));
-    if constexpr (T == kM) {  // the entry's delta (bit 11) added
-      const uint32_t delta = i >> 11 ? 0xFEFEFEFFu : 0x01010101u;
-      e[k] = make_uint2((e[k].x + delta) ^ 0x80808080u, (e[k].y + delta) ^ 0x80808080u);
+    const int i = min(k * kThreads + int(threadIdx.x), kStores - 1);
+    if constexpr (COPIES == 1) {
+      v[k] = make_uint4(entry(4 * i), entry(4 * i + 1), entry(4 * i + 2), entry(4 * i + 3));
+    } else {
+      const uint32_t e = entry(i / (COPIES / 4));
+      v[k] = make_uint4(e, e, e, e);
     }
   }
 #pragma unroll
   for (int k = 0; k < kRounds; ++k)
-    if (k * kThreads + int(threadIdx.x) < kEntries) to[k * kThreads + threadIdx.x] = e[k];
+    if (k * kThreads + int(threadIdx.x) < kStores) reinterpret_cast<uint4*>(shared)[k * kThreads + threadIdx.x] = v[k];
+}
+
+template <int T>
+__device__ __forceinline__ void stage_table(unsigned char* shared, const uint2* book) {
+  constexpr int kEntries = T == kXXS ? 256 : T == kXS ? 512 : 4096;
+  stage_words<kEntries, table_bytes(T) / 4 / kEntries>(shared, [=](int i) { return entry_of<T>(book, i); });
 }
 
 template <int Offset>
-__device__ __forceinline__ uint2 look(const unsigned char* shared, uint32_t at) {
-  return *reinterpret_cast<const uint2*>(shared + Offset + at);
+__device__ __forceinline__ uint32_t look(const unsigned char* shared, uint32_t at) {
+  return *reinterpret_cast<const uint32_t*>(shared + Offset + at);
 }
 
 // A load of what this launch wrote before a meeting or a release that the reader has acquired: an ordinary one, since the
@@ -90,12 +137,6 @@ struct Raw {
   uint2 scale;
 };
 
-// Four magnitudes, none of them 0, negated where the mask's byte is 0xFF. Their negatives are one addition: no byte carries,
-// since ~m is at most 0xFE. (An exclusive or and the ones to add would be three instructions, not two.)
-__device__ __forceinline__ uint32_t negate_where(uint32_t magnitude, uint32_t mask) {
-  return (magnitude & ~mask) | ((0x01010101u + ~magnitude) & mask);
-}
-
 // The FP16 number of the lower 16 bits.
 __device__ __forceinline__ float half_bits(uint32_t bits) {
   __half2 pair;
@@ -107,12 +148,12 @@ __device__ __forceinline__ float half_bits(uint32_t bits) {
 // bits: it would keep the thread index instead and mask it again in every lookup, an instruction each. And a 1 it does not
 // know: (x & constant) | 1 is one instruction with it and two with a second constant.
 struct Lane {
-  uint32_t of8, of16;  // 8 and 16 copies of 8 bytes
+  uint32_t of32, of16;  // 32 and 16 copies
   uint32_t one;
 };
 __device__ __forceinline__ Lane lane_constants(const Args& a) {
   const int lane = threadIdx.x & 31;
-  return {__shfl_sync(kAll, (threadIdx.x & 7) * 8, lane), __shfl_sync(kAll, (threadIdx.x & 15) * 8, lane),
+  return {__shfl_sync(kAll, (threadIdx.x & 31) * 4, lane), __shfl_sync(kAll, (threadIdx.x & 15) * 4, lane),
           static_cast<uint32_t>(min(a.tokens, 1))};
 }
 
@@ -123,11 +164,11 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
   if constexpr (T == kM) {
     // The entries' indices, code | high << 8: a byte of `low`, one of the halfword's nibbles and its two zero bytes.
     const uint32_t low = r.code[0], even = r.code[1] & 0x0F0Fu, odd = r.code[1] >> 4 & 0x0F0Fu;
-    const uint2* const book = reinterpret_cast<const uint2*>(shared + kBook);
-    const uint2 e0 = book[__byte_perm(low, even, 0x7740)], e1 = book[__byte_perm(low, odd, 0x7741)];
-    const uint2 e2 = book[__byte_perm(low, even, 0x7752)], e3 = book[__byte_perm(low, odd, 0x7753)];
-    v.w[0] = e0.x, v.w[1] = e0.y, v.w[2] = e1.x, v.w[3] = e1.y;
-    v.w[4] = e2.x, v.w[5] = e2.y, v.w[6] = e3.x, v.w[7] = e3.y;
+    const uint32_t* const book = reinterpret_cast<const uint32_t*>(shared + kBook);
+    const uint32_t e[4] = {book[__byte_perm(low, even, 0x7740)], book[__byte_perm(low, odd, 0x7741)],
+                           book[__byte_perm(low, even, 0x7752)], book[__byte_perm(low, odd, 0x7753)]};
+#pragma unroll
+    for (int o = 0; o < 4; ++o) weights_of<T>(e[o], v.w[2 * o], v.w[2 * o + 1]);
     // The block's FP16 scale: the four halfwords' top nibbles, the first one's lowest (bytes 1, 5 and 3, 7 of the eight).
     const uint32_t first = __byte_perm(r.scale.x, r.scale.y, 0x7351), second = __byte_perm(r.scale.x, r.scale.y, 0x5173);
     v.d = half_bits(second ^ ((second ^ first >> 4) & 0x0F0F0F0Fu));
@@ -138,8 +179,8 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
     v.k1 = (pair >> 3 & 0xE) | own.one;
   } else {
     const uint32_t c0 = __funnelshift_r(r.code[0], r.code[1], shift), c1 = __funnelshift_r(r.code[1], r.code[2], shift);
-    const uint32_t copy = own.of16, copy8 = own.of8;
-    uint2 e[4], s[4];
+    const uint32_t copy = own.of32, copy16 = own.of16;
+    uint32_t e[4], s[4];
     if constexpr (T == kXXS) {
       e[0] = look<kBook>(shared, (c0 << 7 & 0x7F80) | copy), e[1] = look<kBook>(shared, (c0 >> 1 & 0x7F80) | copy);
       e[2] = look<kBook>(shared, (c0 >> 9 & 0x7F80) | copy), e[3] = look<kBook>(shared, (c0 >> 17 & 0x7F80) | copy);
@@ -147,8 +188,8 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
       s[2] = look<0>(shared, (c1 >> 7 & 0x3F80) | copy), s[3] = look<0>(shared, (c1 >> 14 & 0x3F80) | copy);
       v.d = __fmul_rn(half_bits(r.scale.x), float(int(c1 >> 28) * 2 + 1));
     } else {
-      e[0] = look<kBook>(shared, (c0 << 6 & 0x7FC0) | copy8), e[1] = look<kBook>(shared, (c0 >> 10 & 0x7FC0) | copy8);
-      e[2] = look<kBook>(shared, (c1 << 6 & 0x7FC0) | copy8), e[3] = look<kBook>(shared, (c1 >> 10 & 0x7FC0) | copy8);
+      e[0] = look<kBook>(shared, (c0 << 6 & 0x7FC0) | copy16), e[1] = look<kBook>(shared, (c0 >> 10 & 0x7FC0) | copy16);
+      e[2] = look<kBook>(shared, (c1 << 6 & 0x7FC0) | copy16), e[3] = look<kBook>(shared, (c1 >> 10 & 0x7FC0) | copy16);
       s[0] = look<0>(shared, (c0 >> 2 & 0x3F80) | copy), s[1] = look<0>(shared, (c0 >> 18 & 0x3F80) | copy);
       s[2] = look<0>(shared, (c1 >> 2 & 0x3F80) | copy), s[3] = look<0>(shared, (c1 >> 18 & 0x3F80) | copy);
       v.d = half_bits(r.scale.x);
@@ -156,8 +197,7 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
       v.k1 = (r.scale.y >> 3 & 0x1E) | own.one;
     }
 #pragma unroll
-    for (int o = 0; o < 4; ++o)
-      v.w[2 * o] = negate_where(e[o].x, s[o].x), v.w[2 * o + 1] = negate_where(e[o].y, s[o].y);
+    for (int o = 0; o < 4; ++o) weights_of<T>(e[o] | s[o], v.w[2 * o], v.w[2 * o + 1]);
   }
   return v;
 }
@@ -446,7 +486,7 @@ __device__ __forceinline__ void quantize(const Args& a, int task) {
 struct PlanSpace {
   int routes[kMaxExperts], first[kMaxExperts], warp_routes[kWarps], warp_units[kWarps];
 };
-static_assert(kThreads >= kMaxExperts && kThreads >= kMaxRoutes && sizeof(PlanSpace) <= kTableBytes, "one CTA plans");
+static_assert(kThreads >= kMaxExperts && kThreads >= kMaxRoutes && sizeof(PlanSpace) <= table_bytes(kM), "one CTA plans");
 
 // The routes by expert, in units of up to kChunk; experts ascend. (A route's result does not depend on its place.)
 __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
@@ -488,10 +528,11 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
 
 template <class S, int G, int D>
 __device__ __forceinline__ void stage(const Args& a, unsigned char* shared) {
-  if constexpr (S::first != 0) {
-    uint2* const to = reinterpret_cast<uint2*>(shared);
-    for (int i = threadIdx.x; i < 2048; i += kThreads) to[i] = __ldg(a.signs + (i >> 4));
-  }
+  if constexpr (S::first != 0)  // bytes of ones where a weight is negative
+    stage_words<128, 32>(shared, [&](int i) {
+      const uint2 mask = __ldg(a.signs + i);
+      return nibbles(make_uint2(mask.x & 0x04040404u, mask.y & 0x04040404u));
+    });
   stage_table<G>(shared + S::template table<G>(), a.gate_book);
   if constexpr (G != D) stage_table<D>(shared + S::template table<D>(), a.down_book);
 }
