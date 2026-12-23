@@ -1299,6 +1299,58 @@ placements held admissions for 0.1 s each and left the round times unchanged.
 Drafting at 13-16 streams (40 to 52 verify rows) was tried again on these kernels. Steady decode was 11-22% faster at 14 and
 16 streams, but 16 closed-loop sessions took 0.1-0.3% longer in the mean of two visits, so ordinary rounds stay from 13.
 
+## Fuller launches, and masks beside the forward (2026-12-23)
+
+The kernels of the previous section still met at boundaries where the GPU idled: two or three launches for a layer's
+attention, separate ones for every step of the compressor and of an indexer layer's selection, the cross-GPU sum apart from
+the transition that adds it, and a chain of small tensor operations between two verify frames. For up to 64 decode rows
+these now run as follows:
+
+| Kernel | Does, in one launch | Before |
+|---|---|---|
+| `ds41_query` | from the attention's input rows to the query in the basis, the window row, an indexer layer's index query and head weights | the input projections, the index query's projection, norm and RoPE, and the head weights each apart |
+| `ds41_attend_rows` (from 24 rows, compressed layers) | from the query to the hidden rows' partial sums | 3 launches |
+| `ds41_index_select` | a rank's scores to its candidates; in a second launch, the ranks' candidates to the top k | several each |
+| `ds41_compress` | the compressor's projections, pooling, norms, RotorQuant row and index key, into the pages | a launch for each |
+| `ds41_hc` | also makes the cross-GPU sum of the branch it adds, and reads the summed rows where they arrive | 2 launches |
+| `ds41_round` | a frame's packet of maxima, keyed draws and status; the acceptance; the commit with the next frame's rows | tensor operations |
+
+A frame computes its rows' RoPE cosines and sines once for all layers.
+
+Verify rounds now also run ahead while a reply grammar constrains tokens. A frame posts the drafts it verifies to host memory
+before its forward starts; rank 0 computes the grammar's masks from them while the GPUs compute, sends every rank its own
+tokens' bits, and the packet launch runs again under them. The rounds under a grammar then are as long as others.
+
+Tried and not kept: the router, shared expert and routed experts in one launch, and the draft head's attention and experts
+in one launch each. Repeated alone they were 3-5 us faster; in a whole pass they were slower, because a launch repeated by
+itself finds its code and weights in the caches.
+
+**Serving** (source `030c4da8`, in the second visits of the 16-session and 20K-prompt rows its successor `33716271`, whose
+scores are the same to the bit, against `99cdbc82`; eight V100s at 200 W, ETP4, RotorQuant Q4, 1,048,576-token context; two
+visits of each build where marked *):
+
+| | change |
+|---|---|
+| decode of all streams together, 8K prompts at 1-16 requests, greedy and sampled * | +1.6 to +22.9%, geometric mean +4.6% |
+| prefill, same cells * | +0.2 to +1.1%, geometric mean +0.9% |
+| time of a steady decode round, 1 / 2 / 4 / 8 / 12 / 16 streams, sampled | 13.2 / 14.6 / 19.4 / 30.1 / 36.9 / 18.9 ms to 12.2 / 13.9 / 18.7 / 29.0 / 35.4 / 18.1 ms |
+| time of a round under a strict JSON schema, 1 / 2 / 4 streams, sampled | 14.8 / 17.1 / 22.3 ms to 11.9 / 13.4 / 18.7 ms |
+| tokens a second under a strict JSON schema, 1 / 2 / 4 streams, greedy and sampled | +22 to +77% (replies differ, and so do the drafts kept) |
+| replayed coding-agent turns, two at a time | 1.08x the speed (median) |
+| summed turn time of 2 / 6 / 12 / 16 sessions, 8K contexts (12: one visit) * | -4 / -2 / -2 / -2% |
+| the same, 100K contexts (12: one visit) * | -8 / -9 / -5 / -2% |
+| rounds of four 64K streams beside a 20K prompt * | 121.0 to 119.4 ms; largest gap 181 ms (former 181) |
+
+With one 20K prompt beside four streams the tokens a second varied by 40% between visits of either build: sampled replies keep
+between 2.3 and 3.5 tokens a round there, so the row above compares the rounds.
+
+A worst case of two cold 1,048,576-token prompts, a 131K-token score and four images left 1,648 MiB free on the fullest GPU.
+
+Quality, teacher-forced on corpus-v1 with both builds under one expert placement: the prefill scores are identical at 4,497 of
+4,522 positions (+0.0002 nats a token), and the decode NLL changed by -0.0057 (95% interval -0.0118 to -0.0003). Scores of one build
+under two expert placements differ at almost every position (rms 0.26 nats, mean -0.0065, interval -0.0143 to +0.0021): the
+placement decides which GPU adds up which experts, and so the rounding of the sums. Compare builds under one placement.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
