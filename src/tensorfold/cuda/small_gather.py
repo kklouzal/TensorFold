@@ -93,6 +93,12 @@ def hier128_mailbox_bytes(world: int, rows: int, dims: int) -> int:
     return 2 * ((half + 1) * slot + half * (slot // 2)) * 128 + 16
 
 
+def gather128_mailbox_bytes(world: int, capacity: int) -> int:
+    """Device bytes of one rank's mailbox for gathers of up to ``capacity`` bytes a rank on 128-byte lines of 120 payload
+    bytes: two parities x world slots, then 16 bytes of state (small_gather.cpp ``open_gather128``)."""
+    return 2 * world * -(-capacity // 120) * 128 + 16
+
+
 def mailbox_bytes(world: int, capacity: int) -> int:
     """Device bytes one rank allocates for one communicator (two parities x world slots of 16-byte lines)."""
     return 4 * world * capacity
@@ -277,7 +283,7 @@ def store_prefix(key: str, nonce: str) -> str:
 
 
 def open_small_gather(store, key: str, rank: int, world: int, capacity: int, nonce: str, bulk: int = 0,
-                      wide: bool = False, hier128: tuple[int, int] | None = None, lines: int = 0):
+                      wide: bool = False, hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0):
     """Collective over the Store: every rank returns a connected native SmallGather, or every rank None.
 
     The owner calls ``gather(send_ptr, recv_ptr, bytes, stream)`` for 0 < bytes <=
@@ -285,7 +291,8 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
     its device fence. ``wide`` opens the bulk mailbox with FP32 phase-2 slots (``bulk_mailbox_bytes``).
     ``hier128`` = (rows, dims) opens the mailbox of 128-byte lines for that many FP32 partials
     (``hier128_mailbox_bytes``) when the cohort qualifies for the hierarchical all-reduce; ``lines`` > 0, on such a
-    cohort, one of that many 16-byte lines for another module's kernel (``SmallGather.lines_boxes``).
+    cohort, one of that many 16-byte lines for another module's kernel (``SmallGather.lines_boxes``). ``gather128`` > 0
+    opens the mailbox for gathers of that many bytes a rank on 128-byte lines (``gather128_mailbox_bytes``).
     A rank whose local setup raises first publishes failure
     markers for every key its peers still await (they then return None without
     waiting for the Store timeout) and re-raises.
@@ -294,12 +301,13 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
     shape = f"{capacity}/{bulk}" + ("/wide" if bulk and wide else "")
     shape += "/lines{}x{}".format(*hier128) if hier128 else ""
     shape += f"/peer{lines}" if lines else ""
+    shape += f"/gather{gather128}" if gather128 else ""
     store.set(prefix + f"capacity/{rank}", shape)
     if any(store.get(prefix + f"capacity/{r}").decode() != shape for r in range(world)):
         raise RuntimeError(f"the ranks were started with different {ENV}, {BULK_ENV} or line mailbox capacities")
     native = None
     # Keys peers await, with failure markers.
-    pending = {"topology": "failed", "handle": b"", "bulk": b"", "h128": b"", "lines": b"", "ok": "0"}
+    pending = {"topology": "failed", "handle": b"", "bulk": b"", "h128": b"", "lines": b"", "g128": b"", "ok": "0"}
 
     def publish(name, value):
         store.set(prefix + f"{name}/{rank}", value)
@@ -371,6 +379,16 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
                 ok = False
         elif hier and lines:
             publish("lines", b"")
+        if ok and gather128:
+            publish("g128", native.open_gather128(gather128))
+            handles = [store.get(prefix + f"g128/{r}") for r in range(world)]
+            try:
+                native.connect_gather128(handles)
+            except RuntimeError as error:
+                print(f"[tensorfold] rank {rank} cannot map gather mailbox peers: {error}", flush=True)
+                ok = False
+        elif gather128:
+            publish("g128", b"")
         publish("ok", "1" if ok else "0")
         if all(store.get(prefix + f"ok/{r}") == b"1" for r in range(world)):
             result, native = native, None
