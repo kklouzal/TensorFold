@@ -53,7 +53,7 @@ class Workspace:
         ``router``: (gate BF16 [384, 5120], bias, ``ds41_gate.fp16_shift`` of the gate, routed scale, first and number of the
         local experts, their map or None), and ``counts`` .. ``scratch_slot``, as in ``ds41_route.route``; ``banks``: (gate, up,
         down, gate_type, down_type, left) as in ``ds41_decode_moe.Workspace.experts`` with fragment_down; ``shared``: the shared
-        expert's gate, up [576, 5120] and down [5120, 576], Q5_K ``ds41_dense.Planes``."""
+        expert's gate, up [288, 5120] and down [5120, 288], Q5_K ``ds41_dense.Planes``."""
         native, tokens, out = extension(), x.shape[0], {"device": x.device}
         local = torch.empty(tokens, TOP, dtype=torch.int32, **out)
         weights = torch.empty(tokens, TOP, dtype=torch.float32, **out)

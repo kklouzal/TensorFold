@@ -41,7 +41,7 @@ def exact_shared(layer, x):
 @pytest.mark.parametrize("down", KINDS)
 @pytest.mark.parametrize("gate", KINDS)
 def test_the_separate_launches_routes_and_rows(gate, down):
-    layer, owner = layer_and_target(gate, down, shared=INTER, seed=gate + 3 * down)
+    layer, owner = layer_and_target(gate, down, seed=gate + 3 * down)
     was = now = 0.0
     for count in (1, 2, 3, 5, 6, 8, 9, 16, 23, 24, 33, 48, 64):
         x = rows_of(count, count)
@@ -67,7 +67,7 @@ def test_the_separate_launches_routes_and_rows(gate, down):
 
 
 def test_a_replayed_graph_follows_its_rows_and_counts_their_routes():
-    layer, owner = layer_and_target(29, 17, shared=INTER, seed=11)
+    layer, owner = layer_and_target(29, 17, seed=11)
     owner.slots = 6
     owner.expert_usage = SimpleNamespace(counts=torch.zeros(2, 3, EXPERTS, dtype=torch.int64, device="cuda"))
     ints = lambda *v: torch.tensor(v, dtype=torch.int32, device="cuda")
@@ -95,7 +95,7 @@ def test_a_replayed_graph_follows_its_rows_and_counts_their_routes():
 
 
 def test_refuses_what_it_cannot_serve():
-    layer, owner = layer_and_target(16, 29, shared=INTER, seed=2)
+    layer, owner = layer_and_target(16, 29, seed=2)
     router = (layer.gate, layer.gate_bias, layer.gate_shift, 1.5, 0, 192, layer.expert_to_local)
     banks = (layer.exp_gate, layer.exp_up, layer.exp_down, 16, 29, 0)
     shared, x = (*layer.sh_gu.members, *layer.sh_down.members), rows_of(2, 1)
@@ -107,16 +107,16 @@ def test_refuses_what_it_cannot_serve():
                        ((x, router, banks, (shared[0], shared[2], shared[1])), "Q5_K planes")):
         with pytest.raises(RuntimeError, match=match):
             owner.mixture(*bad)
-    small, _ = layer_and_target(16, 29, seed=2)
+    wide, _ = layer_and_target(16, 29, shared=INTER, seed=2)
     with pytest.raises(RuntimeError, match="Q5_K planes"):
-        owner.mixture(x, router, banks, (*small.sh_gu.members, *small.sh_down.members))
+        owner.mixture(x, router, banks, (*wide.sh_gu.members, *wide.sh_down.members))
 
 
 def bench(path):
     """Target.moe without its cross-rank sum: the separate launches, the shared expert's beside the others, and the one."""
     result = {"device": torch.cuda.get_device_name(), "us": []}
     for kinds in ((29, 29), (16, 29), (16, 16)):
-        layer, owner = layer_and_target(*kinds, shared=INTER, seed=1)
+        layer, owner = layer_and_target(*kinds, seed=1)
         owner._branch_sum = lambda *parts: parts
         for count in (1, 2, 3, 5, 6, 8, 12, 16, 24, 32, 40, 48, 64):
             graphs, x = {}, rows_of(count, count)
