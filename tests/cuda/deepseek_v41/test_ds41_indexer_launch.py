@@ -53,7 +53,8 @@ def test_one_launch_selects_what_four_do():
     if not reports[0]["lines"]:
         pytest.skip("the visible GPUs have no 128-byte-line gather")
     assert [r["errors"] for r in reports] == [[]] * len(reports)
-    assert all(r["clean"] and r["cases"] == reports[0]["cases"] > 1000 and r["calls"] == 3 * 2 * 50 * 20 for r in reports)
+    assert [r["clean"] for r in reports] == [True] * len(reports)       # the launch leaves the shared scratch as it found it
+    assert {(r["cases"], r["calls"]) for r in reports} == {(5 * 5 * len(ROWS) * 3, 3 * 2 * 50 * 20)}      # key modes, forms, rows, lengths
 
 
 class Frame:
