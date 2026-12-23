@@ -701,8 +701,8 @@ class Target:
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
-        # Decode rows whose cross-rank sum adds up the routes' rows itself: ds41_experts takes the routes to all experts and
-        # finds this group's.
+        # Up to 64 rows whose cross-rank sum adds up the routes' rows itself: ds41_experts takes the routes to all experts
+        # (``local`` keeps the global ids) and finds this group's.
         added = (not fused_shared and shard is None and self.w.compact_expert_down and x.shape[0] <= 64
                  and self.c.sums_terms(*x.shape))
         first, count, expert_to_local = ((0, g.experts, None) if added else
@@ -728,7 +728,7 @@ class Target:
         if routed is not None:
             local, weights = routed
         elif mask is None and shard is None:
-            # The router epilogue maps global IDs to this group's local experts.
+            # The router epilogue maps global IDs to this group's local experts (``added``: to themselves).
             if step is not None and step.expert_sample is not None:
                 # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify
                 # frame (req_slot[row]); a lane's anchor and drafts in a drafted one (req_slot[token_req[row]]).

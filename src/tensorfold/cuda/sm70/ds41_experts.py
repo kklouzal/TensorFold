@@ -17,7 +17,7 @@ from pathlib import Path
 
 import torch
 
-HIDDEN, TOP, MAX_ROWS, EXPERTS, MAX_TWICE = 5120, 6, 64, 384, 8
+HIDDEN, TOP, MAX_ROWS, EXPERTS, MAX_TWICE, SLOT_BITS = 5120, 6, 64, 384, 8, 10     # as in ds41_experts_launch.h
 CUDA_FLAGS = ("-O3", "--fmad=false", "--expt-relaxed-constexpr")
 
 
@@ -65,5 +65,5 @@ def placed(slots, twice=()):
     if len(twice) > MAX_TWICE or len(set(twice)) != len(twice) or any(expert not in slots for expert in twice):
         raise ValueError(f"at most {MAX_TWICE} different experts of this rank's banks can be in both groups'")
     number = {expert: k + 1 for k, expert in enumerate(twice)}
-    return torch.tensor([slots[expert] + 1 | number.get(expert, 0) << 10 if expert in slots else 0
+    return torch.tensor([slots[expert] + 1 | number.get(expert, 0) << SLOT_BITS if expert in slots else 0
                          for expert in range(EXPERTS)], dtype=torch.int32)

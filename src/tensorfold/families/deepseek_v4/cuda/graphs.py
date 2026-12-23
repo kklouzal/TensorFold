@@ -16,8 +16,9 @@ one shared memory pool; never lazily.
 Padding rows (B real streams in a larger bucket) are position-0 tokens of the scratch slot (the last slot) whose
 block-table row is all -1: the hash/C2 commits and the ring insert skip the scratch slot (slot < S), the packed KV
 inserts and index/attention reads skip page -1, so padding writes no state and real rows never read padding rows
-(every cross-row operation is per token row or per request). The window ring and C2/hash state of the scratch slot
-stay at their reset values.
+(every cross-row operation is per token row or per request; only the split of the experts that both EP groups hold,
+``expert_copies``, counts every row's routes, and padding rows are the same in every round). The window ring and
+C2/hash state of the scratch slot stay at their reset values.
 
 Buckets: the friend's vLLM FULL_DECODE_ONLY capture sizes (1..16, 24, 32) up to --parallel, plus --parallel.
 

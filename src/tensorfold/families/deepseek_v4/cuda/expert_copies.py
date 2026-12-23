@@ -3,8 +3,9 @@
 A layer's experts are split between two EP groups, and a round waits for the group that has more to compute. With few rows
 that is chance, which no placement evens out. So each rank holds, behind its own experts, copies of the ``COPIES`` busiest
 ones of its partner, the rank of the other group with the same slice of every expert, and ``ds41_experts`` gives each expert
-that both groups hold to one of them, anew for each batch. The function is the same; a token's experts are added up in
-another order. Prompts and every other path use the groups' own experts only.
+that both groups hold to one of them, anew for each batch. The function is the same, but the order in which a token's
+experts are added up, and so the rounding, depends on the rows beside it and on the copies. Forwards of more than 64 rows
+and sums that NCCL makes use the groups' own experts only.
 """
 
 from itertools import chain, islice
