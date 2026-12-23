@@ -17,7 +17,7 @@ static_assert(kRowGroups % kRowStage == 0 && kRowTiles % ds41_dense::kSpreadTile
 inline int64_t shared_bytes(int64_t mt) { return mt * (kRowStage > kStage ? kRowStage : kStage) * 128 * 16; }
 constexpr int kIndexHeads = 4, kIndexDim = 128, kIndex = kIndexHeads * kIndexDim, kIndexTiles = kIndex / 32;
 static_assert(kIndexTiles == kWide && kBlocks - kRowWide * kRowChunks == kRowChunks);
-constexpr int kThreads = 256, kRegisters = 200;             // compiled: at most this many registers a thread
+constexpr int kThreads = 256, kRegisters = 256;             // compiled: at most this many registers a thread
 static_assert(kThreads == ds41_dense::kSpreadThreads && kGroups % kStage == 0);
 
 struct Args {

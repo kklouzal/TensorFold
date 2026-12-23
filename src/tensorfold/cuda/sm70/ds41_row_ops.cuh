@@ -100,22 +100,32 @@ __device__ __forceinline__ dmvns::Seg select(bool first, const dmvns::Seg& a, co
   return to;
 }
 
-// 1 / rms of `count` FP16 values that this launch wrote, by one warp.
-__device__ __forceinline__ float rms_factor(const __half* row, int count, float eps) {
-  float sum = 0.f;
-#pragma unroll 4
-  for (int i = 0; i < count / 256; ++i) {
-    const uint4 v = reinterpret_cast<const uint4*>(row)[i * 32 + (threadIdx.x & 31)];
-    const uint32_t word[4] = {v.x, v.y, v.z, v.w};
+// Up to 256 N FP16 values that this launch wrote, in a warp's registers.
+template <int N>
+struct RowWords {
+  uint4 word[N];
+  __device__ __forceinline__ void fetch(const __half* row, int count) {
 #pragma unroll
-    for (int k = 0; k < 4; ++k) {
-      const float2 x = __half22float2(*reinterpret_cast<const __half2*>(word + k));
-      sum = __fmaf_rn(x.x, x.x, sum);
-      sum = __fmaf_rn(x.y, x.y, sum);
-    }
+    for (int i = 0; i < N; ++i)
+      if (i < count / 256) word[i] = reinterpret_cast<const uint4*>(row)[i * 32 + (threadIdx.x & 31)];
   }
-  return rsqrtf(__fadd_rn(__fdiv_rn(warp_reduce<false>(sum), float(count)), eps));
-}
+  // 1 / rms of the `count` values.
+  __device__ __forceinline__ float rms_factor(int count, float eps) const {
+    float sum = 0.f;
+#pragma unroll
+    for (int i = 0; i < N; ++i) {
+      if (i >= count / 256) break;
+      const uint32_t pair[4] = {word[i].x, word[i].y, word[i].z, word[i].w};
+#pragma unroll
+      for (int k = 0; k < 4; ++k) {
+        const float2 x = __half22float2(*reinterpret_cast<const __half2*>(pair + k));
+        sum = __fmaf_rn(x.x, x.x, sum);
+        sum = __fmaf_rn(x.y, x.y, sum);
+      }
+    }
+    return rsqrtf(__fadd_rn(__fdiv_rn(warp_reduce<false>(sum), float(count)), eps));
+  }
+};
 
 // ---- a row's 64 values v = (value 2 lane, value 2 lane + 1)
 
