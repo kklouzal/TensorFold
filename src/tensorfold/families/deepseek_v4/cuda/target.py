@@ -264,7 +264,8 @@ class Target:
             from tensorfold.cuda.sm70 import ds41_experts
 
             self.route_experts = ds41_experts.Workspace(self.decode_moe)
-        # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
+        # The decode MoE's shared-expert branch (``moe``), and a verify frame's context rows beside the head
+        # (``dspark_graph.SpecShape._verify``), each joined before the next fork; created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
         # canonical-bank workspace is the caller's (allocated before the KV pool is sized).

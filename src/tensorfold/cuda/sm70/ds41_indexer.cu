@@ -22,7 +22,7 @@
 //
 // Progress: all CTAs are resident together (the bindings check it) on every rank. A part sends before it waits, passes the
 // lines of its NVLink neighbours on without waiting for relayed ones (a warp waits for one source), and meets its row's other
-// parts after its last wait for a peer.
+// parts after its last wait for a peer. Every part with groups comes to every meeting of its row, after an abort too.
 #include "ds41_index_scores.cuh"
 #include "ds41_index_select.cuh"
 #include "ds41_indexer_launch.h"
@@ -165,11 +165,13 @@ __global__ __launch_bounds__(kThreads, 2) void indexer(Args a) {
       const uint32_t w = uint32_t(v[0].x >> 16 * h) & 0xFFFFu;
       local.queries.w[source * kOwnHeads + h] = w | w << 16;
     }
-  if (__syncthreads_or(aborted)) return;
+  // An abort (the teardown of the communicator: outputs undefined, no later call) may end the waits of one part of a row and
+  // not another's, which would then wait for it without end. So an aborted part leaves out the rest of the exchange only.
+  aborted = __syncthreads_or(aborted);
 
   // Chunk q of a rank's slots of this part, in `held`.
   const auto place = [&](int q, int rank) { return Pool ? q * kRanks + rank : (q / 8 * kRanks + rank) * 8 + q % 8; };
-  if (groups) {
+  if (groups && !aborted) {
     const bool lifted = scores::lift_groups<kThreads>(local.queries, subnormal);
 #pragma unroll 1
     for (int tile = warp; tile < 2 * groups; tile += kWarps) {
@@ -220,14 +222,14 @@ __global__ __launch_bounds__(kThreads, 2) void indexer(Args a) {
           if (j == 7) released |= release_line(from[i]);
         }
       }
-    if (__syncthreads_or(aborted)) return;
+    aborted = __syncthreads_or(aborted);
   }
 
   int32_t* const out = a.out + row * a.out_stride;
   const auto index = [&](int chunk) { return Pool ? pool[chunk] * kChunk : chunk * kChunk; };
   const int begin = part * each * kRanks * (kGroup / kChunk), end = min(begin + groups * kRanks * (kGroup / kChunk), (n + kChunk - 1) / kChunk);
   const int mine = (groups * kRanks * (kGroup / kChunk) + kThreads - 1) / kThreads, first = begin + t * mine, stop = min(first + mine, end);
-  const selection::Shared shared{a.histograms + row * 2 * selection::kBins, a.counts + row * kCountParts * 2, a.words + row};
+  const selection::Shared shared{a.histograms + row * 2 * selection::kBins, a.counts + row * selection::kMaxParts * 2, a.words + row};
   const auto chunk = [&](int c) {
     const uint4 x = held[c - begin];
     const uint32_t w[4] = {x.x, x.y, x.z, x.w};
@@ -267,7 +269,7 @@ __global__ __launch_bounds__(kThreads, 2) void indexer(Args a) {
 
   // The call's end: every block read the generation before it takes its ticket.
   __syncthreads();
-  if (t == 0 && ds41_meeting::add_acq_rel(reinterpret_cast<uint32_t*>(p.state + 1), 1u) == gridDim.x - 1) {
+  if (t == 0 && !aborted && ds41_meeting::add_acq_rel(reinterpret_cast<uint32_t*>(p.state + 1), 1u) == gridDim.x - 1) {
     p.state[1] = 0u;
     p.state[0] = generation;
   }

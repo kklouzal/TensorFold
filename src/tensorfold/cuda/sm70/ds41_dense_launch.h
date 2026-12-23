@@ -58,7 +58,8 @@ cudaError_t launch_spread(const Segment* segments, int nseg, int main_tiles, con
                           int S, int G, int GC, int fa, int fb, int mt, float* ws, uint64_t* meeting, bool fp32_out,
                           cudaStream_t stream, Rows& outcome);
 
-// Vocabulary-shard Q5_K lookup: out [T, cols] FP16 (`wide`: the same values as FP32) of the ids' rows table [rows, row_bytes] owned from `first`.
+// Vocabulary-shard Q5_K lookup: out [T, cols] FP16 (`wide`: the same values as FP32) of the ids' rows; table [rows, row_bytes]
+// holds the rows owned from `first`.
 cudaError_t launch_q5k_rows(const uint8_t* table, int64_t row_bytes, int64_t rows, const int64_t* ids, int64_t first,
                             int T, int cols, void* out, bool wide, cudaStream_t stream);
 

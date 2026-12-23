@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "../small_gather_launch.h"
+#include "ds41_index_select_launch.h"
 
 namespace ds41_indexer {
 
@@ -35,10 +36,9 @@ struct Args {
   int tokens, parts, least;             // CTAs of a row; groups that one gets before a row takes another
   int row_lines;                        // lines a row's scores take in a slot
   int* histograms;          // [tokens][2][256], zero between launches
-  int* counts;              // [tokens][kCountParts][2]
+  int* counts;              // [tokens][ds41_index_select::kMaxParts][2]
   uint64_t* words;          // [tokens]: the parts' meetings
 };
-constexpr int kCountParts = 32;         // ds41_index_select's scratch
 
 constexpr int lines_of(int groups) { return (groups * (kGroup / kChunk) + kLineChunks - 1) / kLineChunks; }
 constexpr int each_of(int groups, int parts) { return (groups + parts - 1) / parts; }
