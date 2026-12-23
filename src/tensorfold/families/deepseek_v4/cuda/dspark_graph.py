@@ -436,21 +436,32 @@ class SpecShape:
     def _verify(self, step, drafts) -> VerifyOutput:
         target, slots = self.target, self._staged[2]
         indices = self.row_indices[:step.ids.shape[0]]
+        # Only live slots can expose draft context. Scratch rows use distinct
+        # physical destinations and retain the staged rotary positions.
+        owners = self.owners[:len(indices)] if self.depth else slots
         taps = self.taps[:step.ids.shape[0]]
         prior = target.index_context
         target.index_context = self.index_context
         try:
             state = target.begin(step)
             target.layers_with_draft_taps(state, target.units, indices, taps)
+            # The drafter's context rows are made beside the target's head: both read what the layers left, and no Group of
+            # theirs shares a Scratch. The branch's tensors are allocated on its stream, whose next fork comes after the join.
+            # One V100, 200 W, CUDA graphs, 2026-12-23, us, after the head / beside it: 1 lane of 6 rows 140 / 132, 2 of 6
+            # 171 / 154, 4 of 6 220 / 202, 8 of 3 217 / 201, 8 of 5 364 / 348.
+            main = side = None
+            if taps.is_cuda:
+                main, side = torch.cuda.current_stream(), target.shared_stream
+                side.wait_stream(main)
+            with torch.cuda.stream(side):
+                self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
             # every verify row, in order (indices); captured shapes share one pool, so a frame's logits, read after later
             # frames run, live in its own buffer, as the packets and drafts do
             logits = target.end(state, slice(None), out=None if self._logits is None else self._logits[:len(indices)])
         finally:
             target.index_context = prior
-        # Only live slots can expose draft context. Scratch rows use distinct
-        # physical destinations and retain the staged rotary positions.
-        owners = self.owners[:len(indices)] if self.depth else slots
-        self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
+        if side is not None:
+            main.wait_stream(side)
         self.engine.comm.all_gather(self._packet(step, logits), self.packets)
         return VerifyOutput(self.packets, drafts, logits if self._logits is None else self._logits, self.row_of)
 
