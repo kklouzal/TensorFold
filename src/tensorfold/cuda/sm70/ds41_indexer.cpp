@@ -16,7 +16,7 @@ using namespace ds41_indexer;
 
 namespace {
 
-constexpr int64_t kScratchRows = 160, kScratch = 2 * kScratchRows * (2 + 2 * 256 + 2 * kCountParts);  // ds41_index_select's
+constexpr int64_t kScratchRows = ds41_index_select::kMaxRows, kScratch = ds41_index_select::kScratch;
 
 int log2_exact(int64_t x, const char* what) {
   TORCH_CHECK(x >= 1 && x <= (1 << 20) && std::has_single_bit(uint64_t(x)), "ds41_indexer: ", what, " must be a power of two");
@@ -85,11 +85,13 @@ void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at
               offset + (block_size / ratio) * ds41_index_scores::kRowBytes <= cache.size(1), "ds41_indexer: key region outside the page");
   TORCH_CHECK(width >= 1 && width <= table.size(1) << a.row_shift, "ds41_indexer: rows longer than their pages");
   TORCH_CHECK(on(out, at::kInt) && out.dim() == 2 && out.size(0) == tokens && out.stride(1) == 1 && out.size(1) >= 1 &&
-              out.size(1) <= 2048, "ds41_indexer: out is INT32 [T, k]");
+              out.size(1) <= ds41_index_select::kMaxK, "ds41_indexer: out is INT32 [T, k]");
   for (const auto* x : {&pool, &blocks})
     TORCH_CHECK(!*x || (on(**x, at::kInt) && (*x)->dim() == 2 && (*x)->size(0) == tokens && (*x)->stride(1) == 1 && (*x)->size(1) >= 1),
                 "ds41_indexer: a pool is INT32 [T, blocks]");
   TORCH_CHECK(!(pool && blocks), "ds41_indexer: a row that reads a pool publishes none");
+  // A row of at most k keys is not scored, so its blocks are not ranked: they must fit.
+  TORCH_CHECK(!blocks || blocks->size(1) * kChunk >= out.size(1), "ds41_indexer: a published pool holds k keys at least");
   TORCH_CHECK(on(scratch, at::kInt) && scratch.numel() == kScratch && scratch.is_contiguous() && aligned(scratch, 8) && tokens <= kScratchRows,
               "ds41_indexer: scratch");
   const c10::cuda::CUDAGuard guard(packed.device());

@@ -12,8 +12,6 @@ using namespace ds41_index_select;
 
 namespace {
 
-constexpr int64_t kScratch = 2 * kMaxRows * (2 + 2 * 256 + 2 * kMaxParts);  // INT32: words, histograms, counts
-
 bool on(const at::Tensor& x, const at::Tensor& like, at::ScalarType type) {
   return x.device() == like.device() && x.scalar_type() == type;
 }

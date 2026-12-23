@@ -784,8 +784,8 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, cano
     embed = _embedding_shard(shards, L.t * vocab, vocab, device)
     head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
     return Weights(geometry=g, rank=rank, layers=out, embed=embed,
-                   expert_tensor_parallel_size=L.etp, expert_copies=len(expert_copies[0][L.g]) if expert_copies else 0, embed_first=L.t * vocab, head=head,
-                   dense_scratch=scratch,
+                   expert_tensor_parallel_size=L.etp, expert_copies=len(expert_copies[0][L.g]) if expert_copies else 0,
+                   embed_first=L.t * vocab, head=head, dense_scratch=scratch,
                    norm=L.floating("output_norm.weight", f32),
                    engram_token_map=L.integers("engram_token_map.weight"),
                    engram_primes=L.integers("engram_primes.weight"),
