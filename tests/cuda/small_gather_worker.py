@@ -329,20 +329,19 @@ def main():
                 report["errors"].append(f"hier128 weighted all-reduce {rows}x5120")
         elif small.hier128_units(rows, 5120):
             report["errors"].append(f"hier128 weighted {rows}x5120 refused")
-    # A line torn on its way (flag before payload) shows as a difference from the 16-byte lines' sums: new values in
-    # every call, 32 calls a replay, 400 replays per shape.
+    # A line torn on its way (flag before payload) shows as a difference from the reference's result: new values in every
+    # call, 400 replays per shape.
     torn = torch.zeros((), dtype=torch.int64, device=device)
-    for rows in (1, 6, 32) if report["hier"] else ():
-        part = torch.rand(rows, 5120, device=device)
-        a = torch.empty(rows, 5120, dtype=torch.float16, device=device)
-        b = torch.empty_like(a)
+
+    def count_torn(part, a, b, calls, reference, lines):
+        bits = torch.int16 if a.dtype == torch.float16 else torch.int32
 
         def chaotic():
-            for _ in range(32):
+            for _ in range(calls):
                 part.mul_(997.13).add_(0.1 * rank + 0.01).frac_()
-                comm.all_reduce_rows_hier(part, a)
-                comm.all_reduce_rows_hier128(part, b)
-                torn.add_((a.view(torch.int16) != b.view(torch.int16)).any())
+                reference(part, a)
+                lines(part, b)
+                torn.add_((a.view(bits) != b.view(bits)).any())
 
         with torch.cuda.stream(side):
             chaotic()
@@ -354,31 +353,18 @@ def main():
             graph.replay()
         torch.cuda.synchronize()
         del graph
+
+    for rows in (1, 6, 32) if report["hier"] else ():          # against the 16-byte lines' sums
+        a = torch.empty(rows, 5120, dtype=torch.float16, device=device)
+        count_torn(torch.rand(rows, 5120, device=device), a, torch.empty_like(a), 32, comm.all_reduce_rows_hier,
+                   comm.all_reduce_rows_hier128)
     if int(torn):
         report["errors"].append(f"hier128: {int(torn)} of 38400 graph calls differ from the 16-byte lines")
     torn.zero_()
-    for count in (1032, 4096, 65536) if gather128 else ():      # the same, against NCCL's gather
-        part = torch.rand(count, device=device)
+    for count in (1032, 4096, 65536) if gather128 else ():      # against NCCL's gather
         a = torch.empty(world, count, device=device)
-        b = torch.empty_like(a)
-
-        def chaotic():
-            for _ in range(16):
-                part.mul_(997.13).add_(0.1 * rank + 0.01).frac_()
-                gather(part, a, False)
-                gather(part, b, True)
-                torn.add_((a.view(torch.int32) != b.view(torch.int32)).any())
-
-        with torch.cuda.stream(side):
-            chaotic()
-        torch.cuda.synchronize()
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, stream=side):
-            chaotic()
-        for _ in range(400):
-            graph.replay()
-        torch.cuda.synchronize()
-        del graph
+        count_torn(torch.rand(count, device=device), a, torch.empty_like(a), 16,
+                   lambda part, out: gather(part, out, False), lambda part, out: gather(part, out, True))
     if int(torn):
         report["errors"].append(f"gather128: {int(torn)} of 19200 graph calls differ from NCCL's")
     part = torch.randn(5, 2560, device=device)

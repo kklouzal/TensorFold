@@ -5,10 +5,12 @@ Contract in the router's launch: as close to the FP64 rows as the separate launc
 beside it; the routes keep the bits they have without it; a captured graph replays new inputs. ``python
 test_ds41_shared_fork.py OUTPUT.json`` times ``moe`` with the shared expert in that launch, forked and inline.
 
-Contract of the fork: the forked branch returns the inline path's bits (same kernels and sum), eagerly and from a captured CUDA graph
-replayed with new inputs and routes: up to 64 rows with the routes' own rows in the sum, above with their total. Synthetic weights at the lane's ETP4 x EP2 rank
-shapes: random Q5_K shared rows (288 gate/up rows, a 288-column down slice), IQ2_XXS routed banks with compact
-down fragments, a BF16 router with a 384 -> 192 local placement. The cross-rank sum is the identity (one GPU).
+Contract of the fork: the forked branch returns the inline path's bits (same kernels and sum), eagerly and from a captured
+CUDA graph replayed with new inputs and routes: up to 64 rows with the routes' own rows in the sum, above with their total.
+
+Synthetic weights at the lane's ETP4 x EP2 rank shapes: random Q5_K shared rows (288 gate/up rows, a 288-column down
+slice), IQ2_XXS routed banks with compact down fragments, a BF16 router with a 384 -> 192 local placement. The cross-rank
+sum is the identity (one GPU).
 """
 
 import json
@@ -234,7 +236,7 @@ def bench(path):
         row = {"rows": rows}
         for name in ("router", "fork", "inline", "inline", "fork", "router"):
             owner.shared_experts = beside if name == "router" else {}
-            call = lambda i: moe(owner, layers[i], x, inline=name == "inline")
+            call = lambda i, x=x, inline=name == "inline": moe(owner, layers[i], x, inline=inline)
             for i in range(2):
                 call(i)
             graph = torch.cuda.CUDAGraph()
