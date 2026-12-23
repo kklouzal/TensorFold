@@ -13,12 +13,17 @@
 //  * the warp that finishes the last tile of 32 gate / up rows turns them into down's activations, and down's tiles of
 //    an expert start when its 18 blocks are in: no launch boundary, and no barrier for all experts, in between.
 //
+// A round waits for the EP group with more work. Some experts are in both groups' banks: the launch gives each of them to one
+// group for this batch, so that the busier group has the least work, and tells which routes it computed (kept).
+//
 // Sums are FP32 along fixed trees over columns, so a row's result does not depend on the rows beside it. The gate / up
 // sums and the activation scales stay FP32 (the reference rounds them to FP16 in between).
 #include "ds41_experts_launch.h"
 #include "ds41_meeting.cuh"
 
 #include <cuda_fp16.h>
+
+#include <climits>
 
 namespace ds41_experts {
 namespace {
@@ -438,22 +443,63 @@ __device__ __forceinline__ void quantize(const Args& a, int task) {
 
 struct PlanSpace {
   int routes[kMaxExperts], first[kMaxExperts], warp_routes[kWarps], warp_units[kWarps];
+  int load[2], twice[kMaxTwice], best;  // the work of the experts that one group holds; of each one that both do; the choice
 };
-static_assert(kThreads >= kMaxExperts && kThreads >= kMaxRoutes && sizeof(PlanSpace) <= kTableBytes, "one CTA plans");
+constexpr int kChoices = 1 << kMaxTwice;
+static_assert(kThreads >= kMaxExperts && kThreads >= kMaxRoutes && kThreads >= kChoices && sizeof(PlanSpace) <= kTableBytes,
+              "one CTA plans");
+static_assert(kMaxExperts < 1 << kSlotBits);
 
-// The routes by expert, in units of up to kChunk; experts ascend. (A route's result does not depend on its place.)
+// The work of n of an expert's routes, 2 a unit and 3 a route: launches of 3 to 64 rows take 0.8 to 1.8 us a unit and 1.7 to
+// 2.7 us a route (V100, 200 W, by the types).
+__device__ __forceinline__ int work(int n) { return 2 * ((n + kChunk - 1) / kChunk) + 3 * n; }
+
+// Which group computes each expert that both hold: bit k is number k's. All choices are tried, and the one whose busier
+// group has the least work is taken, the first of several: every rank finds the same.
+__device__ __forceinline__ int choose(const Args& a, PlanSpace* s, int all, int place) {
+  const int t = threadIdx.x, lane = t & 31, own = place & ((1 << kSlotBits) - 1), number = (place >> kSlotBits) - 1;
+  if (t < kMaxTwice) s->twice[t] = 0;
+  if (t < 2) s->load[t] = 0;
+  if (t == 0) s->best = INT_MAX;
+  __syncthreads();
+  int mine = 0, other = 0;
+  if (number >= 0) s->twice[number] = work(all);
+  else if (own) mine = work(all);
+  else other = work(all);
+#pragma unroll
+  for (int k = 16; k; k >>= 1) mine += __shfl_xor_sync(kAll, mine, k), other += __shfl_xor_sync(kAll, other, k);
+  if (lane == 0) atomicAdd(s->load + a.group, mine), atomicAdd(s->load + 1 - a.group, other);
+  __syncthreads();
+  int first = s->load[0], second = s->load[1];
+#pragma unroll
+  for (int k = 0; k < kMaxTwice; ++k) (t >> k & 1 ? second : first) += s->twice[k];
+  int best = t < kChoices ? max(first, second) * kChoices + t : INT_MAX;
+#pragma unroll
+  for (int k = 16; k; k >>= 1) best = min(best, __shfl_xor_sync(kAll, best, k));
+  if (lane == 0) atomicMin(&s->best, best);
+  __syncthreads();
+  return s->best & (kChoices - 1);
+}
+
+// This group's routes by expert, in units of up to kChunk; experts ascend. (A route's result does not depend on its place.)
 __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
   if (t < kMaxExperts) s->routes[t] = 0;
+  const int place = t < kMaxExperts ? a.place[t] : 0;
   __syncthreads();
   int expert = -1, slot = 0;
   if (t < a.tokens * kPicks && a.weights[t] != 0.f) {
     expert = a.ids[t];
-    if (expert < 0 || expert >= a.experts) asm volatile("trap;");
+    if (expert < 0 || expert >= kMaxExperts) asm volatile("trap;");
     slot = atomicAdd(s->routes + expert, 1);
   }
   __syncthreads();
-  const int mine = t < kMaxExperts ? s->routes[t] : 0, pieces = (mine + kChunk - 1) / kChunk;
+  const int all = t < kMaxExperts ? s->routes[t] : 0;
+  const int own = place & ((1 << kSlotBits) - 1), number = (place >> kSlotBits) - 1;
+  if (own > a.experts || number >= kMaxTwice) asm volatile("trap;");
+  const int choice = choose(a, s, all, place);
+  const bool here = own && (number < 0 || (choice >> number & 1) == a.group);
+  const int mine = here ? all : 0, pieces = (mine + kChunk - 1) / kChunk;
   int routes = mine, units = pieces;
 #pragma unroll
   for (int k = 1; k < 32; k <<= 1) {
@@ -466,17 +512,19 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
   for (int w = 0; w < kWarps; ++w)
     if (w < warp) routes += s->warp_routes[w], units += s->warp_units[w];
   const int first = routes - mine;
-  if (t < kMaxExperts) s->first[t] = first;
+  if (t < kMaxExperts) s->first[t] = here ? first : -1;
   for (int k = 0; k < pieces; ++k) {
     const int u = units - pieces + k;
-    a.units[u] = t;
+    a.units[u] = own - 1;
     a.units[kMaxRoutes + u] = first + k * kChunk;
     a.units[2 * kMaxRoutes + u] = min(kChunk, mine - k * kChunk);
     a.done[u] = 0;
   }
   if (t == kThreads - 1) a.count[0] = units, a.count[1] = a.count[2] = 0;
   __syncthreads();
-  if (expert >= 0) a.order[s->first[expert] + slot] = t;
+  const int at = expert >= 0 ? s->first[expert] : -1;
+  if (at >= 0) a.order[at + slot] = t;
+  if (t < a.tokens * kPicks) a.kept[t] = at >= 0 ? a.weights[t] : 0.f;
 }
 
 template <class S, int G, int D>
