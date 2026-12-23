@@ -86,9 +86,7 @@ __device__ __forceinline__ float2 sum_products(const float* products, int token,
   return total<CHUNKS>(part);
 }
 
-// ---- projections of a CTA's 8 warps, whose products meet in `products` [CHUNKS][TILES][MT][256]
-
-// A copy field by field: a reference to either would put both on the stack.
+// One of two projections, copied field by field: a reference to either would put both on the stack.
 __device__ __forceinline__ dmvns::Seg select(bool first, const dmvns::Seg& a, const dmvns::Seg& b) {
   dmvns::Seg to;
   to.codes = first ? a.codes : b.codes;
@@ -100,37 +98,6 @@ __device__ __forceinline__ dmvns::Seg select(bool first, const dmvns::Seg& a, co
   to.fmt = first ? a.fmt : b.fmt;
   to.tile0 = first ? a.tile0 : b.tile0;
   return to;
-}
-
-// This CTA's products, its share of TILES tiles x CHUNKS chunks of the K columns, of E8 planes: tiles below second.tile0 are
-// `first`'s (one projection: the same twice). staged: MT x K / 128 / CHUNKS x 128 activations.
-template <int MT, int TILES, int K, int CHUNKS, bool WEIGHTED, bool WRITTEN>
-__device__ __forceinline__ void project(const dmvns::Seg& first, const dmvns::Seg& second, const __half* x, int ldx, int tokens,
-                                        uint4* staged, float* products, const float* weight = nullptr) {
-  constexpr int wide = TILES / ds41_dense::kSpread, groups = K / 128, stage = groups / CHUNKS;
-  static_assert(wide * ds41_dense::kSpread == TILES && stage * CHUNKS == groups, "the CTAs' shares are whole");
-  const int chunk = blockIdx.x / wide, tile = blockIdx.x % wide * ds41_dense::kSpread + (threadIdx.x >> 5);
-  if (chunk >= CHUNKS) return;
-  const dmvns::Seg from = select(tile < second.tile0, first, second);
-  float acc[MT][8] = {};
-  ds41_dense::spread_body<ds41_dense::kE8, MT, WEIGHTED, WRITTEN>(from, tile - from.tile0, true, chunk * stage, stage, stage, K / 32,
-                                                                  groups, x, ldx, tokens, K, staged, acc, weight);
-  put_products<MT>(products, static_cast<long long>(TILES) * MT * 256, chunk, tile, acc);
-}
-
-// This CTA's share of their sums over the chunks, FP16 values, into the planes' outputs.
-template <int MT, int TILES, int CHUNKS>
-__device__ __forceinline__ void collect(const dmvns::Seg& first, const dmvns::Seg& second, const float* products, int tokens,
-                                        bool fp32_out) {
-  constexpr long long block = static_cast<long long>(TILES) * MT * 256;
-  for (int p = blockIdx.x * blockDim.x + threadIdx.x; p < block / 2; p += gridDim.x * blockDim.x) {
-    float2 part[CHUNKS];
-#pragma unroll
-    for (int c = 0; c < CHUNKS; ++c) part[c] = __ldcs(reinterpret_cast<const float2*>(products + c * block) + p);
-    const int tile = p / (MT * 128);
-    const dmvns::Seg to = select(tile < second.tile0, first, second);
-    ds41_dense::write_pair(to, p / 128 % MT, tile - to.tile0, p % 128 * 2, total<CHUNKS>(part), tokens, fp32_out);
-  }
 }
 
 // 1 / rms of `count` FP16 values that this launch wrote, by one warp.

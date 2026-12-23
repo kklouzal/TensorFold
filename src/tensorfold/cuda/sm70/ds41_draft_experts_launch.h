@@ -18,26 +18,10 @@ constexpr int64_t kGateUpScales = int64_t(kGateUpTiles) * kGateUpGroups * 32 * 4
 constexpr int64_t kDownCodes = int64_t(kDownTiles) * kDownSteps * 32 * 16;
 constexpr int64_t kDownScales = int64_t(kDownTiles) * kDownGroups * 32 * 4;
 
-constexpr int kBlocks = 80, kThreads = 256, kRegisters = 256, kSharedBytes = 48 * 1024;   // a CTA takes an SM's registers
-constexpr int64_t kPartFloats = int64_t(kGateUpTiles) * 4 * 256;       // a unit's products of gate and up: quarters of the inputs
-// The most units of a rank's routes.
-constexpr int64_t units(int64_t routes) {
-  return routes < kExperts + routes / kRows ? routes : kExperts + routes / kRows;
-}
-
-struct Args {
-  const __half* x;              // [tokens][5120]
-  const int* ids;               // [tokens][3]
-  const float* probs;           // [tokens][3]
-  const uint8_t *gate_up, *gate_up_scales, *down, *down_scales;   // [64 experts] of the planes above
-  float* parts;                 // [units(3 tokens)][kPartFloats]
-  __half* inner;                // [3 tokens][576]
-  __half* rows;                 // [3 tokens][5120]
-  __half* out;                  // [tokens][5120]
-  uint64_t* meeting;            // ds41_meeting.cuh
-  int tokens;
-};
-
-cudaError_t launch(const Args& args, cudaStream_t stream);
+cudaError_t launch_gate_up(__half* inner, const __half* x, const int* ids, const float* probs, int tokens,
+                           const uint8_t* codes, const uint8_t* scales, int workers, cudaStream_t stream);
+cudaError_t launch_down(__half* rows, const __half* inner, const int* ids, const float* probs, int tokens,
+                        const uint8_t* codes, const uint8_t* scales, int workers, cudaStream_t stream);
+cudaError_t launch_combine(__half* out, const __half* rows, const float* probs, int tokens, cudaStream_t stream);
 
 }  // namespace ds41_draft_experts

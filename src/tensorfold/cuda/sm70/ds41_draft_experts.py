@@ -5,8 +5,8 @@ kernels' order: E2M1 codes unchanged, each E8M0 scale 2^(s - 127) rewritten as t
 kernels divide the products by 2^8), so every weight is exact. Scales outside FP16's normal range are refused; the
 published drafters use 2^-16 .. 1.
 
-``Bank.__call__`` enqueues one kernel on the current stream (graph-capturable once ``prepare`` built the extension), whose blocks
-meet (``ds41_meeting.cuh``): no other launch with a meeting may run beside it. FP16 x [M, 5120], INT32 local ids in [0, 64) and FP32 weights [M, 3] (0: another
+``Bank.__call__`` enqueues three kernels on the current stream with grids fixed by the token count (graph-capturable once
+``prepare`` built the extension): FP16 x [M, 5120], INT32 local ids in [0, 64) and FP32 weights [M, 3] (0: another
 rank's route, whatever its id; an id outside the range traps even so) -> FP16 [M, 5120], the weighted FP32 sum of this
 rank's FP16 expert rows. A token's row does not depend on the other tokens. The caller retains operands until
 current-stream completion.
@@ -30,8 +30,8 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 draft experts require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_draft_experts.cpp", here / "ds41_draft_experts.cu"]
-    headers = [here / name for name in ("ds41_draft_experts_launch.h", "ds41_meeting.cuh", "ds41_meeting.h")]
-    return load_extension("tf_ds41_draft_experts_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
+    return load_extension("tf_ds41_draft_experts_", sources, [here / "ds41_draft_experts_launch.h"],
+                          seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
 def prepare():
@@ -70,18 +70,15 @@ class Bank:
             raise ValueError("draft expert banks are 64 experts' ETP4 slices")
         self.gate_up, self.gate_up_scale = planes(torch.cat((gate, up), 1), torch.cat((gate_scale, up_scale), 1))
         self.down, self.down_scale = planes(down, down_scale)
-        self.meeting = torch.zeros(1, dtype=torch.int64, device=gate.device)
 
     @property
     def nbytes(self):
         return sum(t.numel() for t in (self.gate_up, self.gate_up_scale, self.down, self.down_scale))
 
     def __call__(self, x, ids, probs):
-        native, tokens, device = extension(), x.shape[0], x.device
-        parts = torch.empty(native.units(tokens * TOP), native.PART_FLOATS, dtype=torch.float32, device=device)
+        tokens, device = x.shape[0], x.device
         inner = torch.empty(tokens * TOP, INNER, dtype=torch.float16, device=device)
         rows = torch.empty(tokens * TOP, HIDDEN, dtype=torch.float16, device=device)
         out = torch.empty(tokens, HIDDEN, dtype=torch.float16, device=device)
-        native.experts(x, ids, probs, self.gate_up, self.gate_up_scale, self.down, self.down_scale, parts, inner, rows, out,
-                       self.meeting)
+        extension().experts(x, ids, probs, self.gate_up, self.gate_up_scale, self.down, self.down_scale, inner, rows, out)
         return out

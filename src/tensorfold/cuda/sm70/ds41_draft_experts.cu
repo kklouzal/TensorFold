@@ -3,34 +3,27 @@
 // tensor cores, for one rank's 64 experts (ETP4 slices) and up to 80 tokens of 3 routes.
 //
 // Expert-major: a rank's routes are grouped by expert into units of up to 8 routes (one tensor-core tile), so a
-// unit reads its expert's weights once. Every CTA derives the same plan from the route ids (make_plan).
+// unit reads its expert's weights once. Every CTA derives the same plan from the route ids (make_plan). A fixed number of
+// worker CTAs loops over the units' tiles: one launch grid for every routing (CUDA graphs) without a CTA per
+// possible route.
 //
-// One launch of 80 CTAs, one per SM, that meet (ds41_meeting.cuh) between its steps: the products of gate and up, their
-// sums and SwiGLU, the products of down, and the tokens' sums. The weights of a step are cut into cells, about 80 KB each, of
-// which every CTA streams an equal run (stream): the loads of the next K-groups, and the next cell's activations, are on
-// their way while a warp multiplies.
-//
-// Arithmetic: FP16 activations x exact weights (decode_step), FP32 accumulation in a fixed order per output (gate and up:
-// eighths of the inputs, two by two, then in order); FP16 gate / up, SwiGLU (limit 10) and per-route down rows as the
-// reference (vLLM silu_and_mul_with_clamp), then the route-weighted FP32 sum in route order, rounded once to FP16. A route's
-// values do not depend on the other routes or their number.
+// Arithmetic: FP16 activations x exact weights (decode_step), FP32 accumulation in a fixed order per output; FP16
+// gate / up, SwiGLU (limit 10) and per-route down rows as the reference (vLLM silu_and_mul_with_clamp), then the
+// route-weighted FP32 sum in route order, rounded once to FP16. A route's values do not depend on the other routes or
+// their number.
 // Route ids are local expert indices. A route of weight 0 (another rank owns it) contributes nothing; ids outside the
 // bank trap.
 #include "ds41_draft_experts_launch.h"
-#include "ds41_meeting.cuh"
 
 namespace ds41_draft_experts {
 namespace {
 
-constexpr int kWarps = 8;
-constexpr int kRun = 5, kAhead = 2;             // a warp's K-groups in a cell, and those on their way
-// gate / up: a cell is a quarter of the inputs of two gate and two up tiles, two warps a tile, which take alternate K-groups
-constexpr int kPairs = kInner / 64, kQuarters = kGateUpGroups / (2 * kRun), kPairTiles = 4;
-constexpr int kGateUpCells = kPairs * kQuarters, kGateUpRows = kHidden / kQuarters / 8 * kRows;
-// down: a cell is eight tiles, a warp each
-constexpr int kDownCells = kDownTiles / kWarps, kDownRows = kInner / 8 * kRows;
-static_assert(kQuarters * 2 * kRun == kGateUpGroups && kDownGroups == kRun && kDownCells * kWarps == kDownTiles);
-static_assert(kPartFloats == int64_t(kPairs) * kPairTiles * kQuarters * 256 && kGateUpRows >= kDownRows);
+constexpr int kWarps = 8, kThreads = 32 * kWarps;
+constexpr int kPairTiles = 2;  // gate tiles (and as many up tiles) of one gate / up work item, two warps each
+constexpr int kGateUpItems = kInner / 32 / kPairTiles;
+constexpr int kDownPasses = 2;  // consecutive down tiles of one warp
+constexpr int kDownItems = kDownTiles / (kWarps * kDownPasses);
+static_assert(kGateUpItems * kPairTiles * 32 == kInner && kDownItems * kWarps * kDownPasses == kDownTiles);
 
 // The routes of every expert in ascending order, cut into units of kRows. Shared memory; the same in every CTA.
 struct Plan {
@@ -145,15 +138,15 @@ __device__ __forceinline__ void load_group(Group& g, const uint4* __restrict__ c
     if (4 * group + st < steps) g.codes[st] = __ldcs(codes + (4 * group + st) * 32 + lane);
 }
 
-// acc += the staged activations [step][4 x 8 inputs][8 rows] of K-group ``at`` times the weights of the tile's ``group``.
-__device__ __forceinline__ void multiply(float (&acc)[8], const Group& g, const uint4* staged, int at, int group, int steps,
+// acc += the staged activations [step][4 x 8 inputs][8 rows] of ``group`` times its weights.
+__device__ __forceinline__ void multiply(float (&acc)[8], const Group& g, const uint4* staged, int group, int steps,
                                          int lane) {
 #pragma unroll
   for (int st = 0; st < 4; ++st) {
     if (4 * group + st >= steps) break;
     uint32_t w[16];
     decode_step(g.codes[st], (g.scales >> (8 * st)) & 255u, w);
-    const uint4* a = staged + (4 * at + st) * 32 + act_row(lane);
+    const uint4* a = staged + (4 * group + st) * 32 + act_row(lane);
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const uint4 v = a[j * 8];
@@ -163,59 +156,26 @@ __device__ __forceinline__ void multiply(float (&acc)[8], const Group& g, const 
   }
 }
 
-struct Place {        // a warp's K-groups in a cell: ``base + local + STRIDE k`` of the tile, k < kRun, whose activations are
-  int64_t tile;       // staged at ``local + STRIDE k``
-  int base, local;
-};
-
-// The cells of the plan's units (CELLS each) that are this CTA's, over tiles of STEPS steps. ``place(cell)``: this warp's;
-// ``fetch(cell, i)``: the thread's i-th vector of the cell's activations, ROWS in all; ``finish(cell, acc)``: the
-// warp's sums, called by all threads, which have met when it returns to the staged rows.
-template <int CELLS, int STEPS, int STRIDE, int ROWS, class PlaceOf, class Fetch, class Finish>
-__device__ __forceinline__ void stream(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales, int units,
-                                       uint4* staged, PlaceOf place, Fetch fetch, Finish finish) {
-  constexpr int loads = (ROWS + kThreads - 1) / kThreads;
-  const int lane = threadIdx.x % 32, t = threadIdx.x, cells = units * CELLS;
-  const int first = blockIdx.x * cells / kBlocks, end = (blockIdx.x + 1) * cells / kBlocks;
-  if (first >= end) return;
-  const auto load = [&](Group& g, const Place& p, int k) {
-    load_group(g, reinterpret_cast<const uint4*>(codes) + p.tile * STEPS * 32,
-               reinterpret_cast<const uint32_t*>(scales) + p.tile * ((STEPS + 3) / 4) * 32, p.base + p.local + STRIDE * k, STEPS, lane);
-  };
-  const auto put = [&](const uint4(&v)[loads], uint4* to) {
+// A unit's rows of ``source`` [.., 32 steps] in multiply()'s order; rows past the unit are zero.
+template <bool ByToken>
+__device__ __forceinline__ void stage(uint4* staged, const half* __restrict__ source, int columns, const Plan& p,
+                                      const Unit& u) {
+  constexpr int batch = 4;
+  const int total = columns;  // (columns / 8) pieces x 8 rows
+  for (int i = threadIdx.x; i < total; i += batch * kThreads) {
+    uint4 v[batch];
 #pragma unroll
-    for (int i = 0; i < loads; ++i)
-      if (i * kThreads + t < ROWS) to[i * kThreads + t] = v[i];
-  };
-  Group g[kRun];
-  uint4 rows[loads];
-  Place at = place(first);
-#pragma unroll
-  for (int k = 0; k < kAhead; ++k) load(g[k], at, k);
-#pragma unroll
-  for (int i = 0; i < loads; ++i) rows[i] = fetch(first, i * kThreads + t);
-  put(rows, staged);
-  __syncthreads();
-  for (int cell = first; cell < end; ++cell) {
-    const bool more = cell + 1 < end;
-    const uint4* const now = staged + (cell - first) % 2 * ROWS;
-    Place next = at;
-    if (more) {
-      next = place(cell + 1);
-#pragma unroll
-      for (int i = 0; i < loads; ++i) rows[i] = fetch(cell + 1, i * kThreads + t);
+    for (int b = 0; b < batch; ++b) {
+      const int at = i + b * kThreads, r = at % 8;
+      v[b] = make_uint4(0, 0, 0, 0);
+      if (at < total && r < u.size) {
+        const int route = p.order[u.first + r];
+        v[b] = __ldg(reinterpret_cast<const uint4*>(source + int64_t(ByToken ? route / kTop : route) * columns) + at / 8);
+      }
     }
-    float acc[8] = {};
 #pragma unroll
-    for (int k = 0; k < kRun; ++k) {
-      if (k + kAhead < kRun) load(g[k + kAhead], at, k + kAhead);
-      else if (more) load(g[k + kAhead - kRun], next, k + kAhead - kRun);
-      multiply(acc, g[k], now, at.local + STRIDE * k, at.base + at.local + STRIDE * k, STEPS, lane);
-    }
-    finish(cell, acc);
-    if (more) put(rows, staged + (cell + 1 - first) % 2 * ROWS);
-    __syncthreads();
-    at = next;
+    for (int b = 0; b < batch; ++b)
+      if (i + b * kThreads < total) staged[i + b * kThreads] = v[b];
   }
 }
 
@@ -226,108 +186,142 @@ __device__ __forceinline__ half swiglu(float g, float u) {
   return __float2half_rn(act * up);
 }
 
-// out [tokens, 5120] FP16. parts [units][kPartFloats], inner [routes, 576] and rows [routes, 5120] are workspace.
-__global__ void __launch_bounds__(kThreads, 1) experts_kernel(Args a) {
-  __shared__ uint4 staged[2 * kGateUpRows];
-  __shared__ float other[kPairTiles][256];
+// inner [routes, 576] = SwiGLU(gate x, up x) for this rank's routes; other rows are not written.
+__global__ void __launch_bounds__(kThreads, 1)
+    gate_up_kernel(half* __restrict__ inner, const half* __restrict__ x, const int* __restrict__ ids,
+                   const float* __restrict__ probs, int routes,
+                   const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales) {
+  extern __shared__ uint4 staged[];  // [kHidden]
   __shared__ Plan plan;
-  const int t = threadIdx.x, lane = t % 32, warp = t / 32, routes = a.tokens * kTop;
-  make_plan(plan, a.ids, a.probs, routes);
-  const int units = plan.unit[kExperts];
-
-  const auto quarter_of = [](int cell) { return cell % kQuarters; };
-  stream<kGateUpCells, kGateUpSteps, 2, kGateUpRows>(
-      a.gate_up, a.gate_up_scales, units, staged,
-      [&](int cell) {
-        const int pair = cell % kGateUpCells / kQuarters;
-        return Place{int64_t(unit_of(plan, cell / kGateUpCells).expert) * kGateUpTiles + (warp >> 2) * (kInner / 32) + pair * 2 +
-                         ((warp >> 1) & 1),
-                     quarter_of(cell) * 2 * kRun, warp & 1};
-      },
-      [&](int cell, int i) {
-        const Unit u = unit_of(plan, cell / kGateUpCells);
-        const int r = i % kRows;
-        if (r >= u.size) return make_uint4(0u, 0u, 0u, 0u);
-        return __ldg(reinterpret_cast<const uint4*>(a.x + int64_t(plan.order[u.first + r] / kTop) * kHidden) +
-                     quarter_of(cell) * (kHidden / kQuarters / 8) + i / kRows);
-      },
-      [&](int cell, const float(&acc)[8]) {
-        if (warp & 1)
-#pragma unroll
-          for (int e = 0; e < 8; ++e) other[warp >> 1][lane * 8 + e] = acc[e];
-        __syncthreads();
-        if (warp & 1) return;
-        const float* const more = other[warp >> 1] + lane * 8;
-        float4* const to = reinterpret_cast<float4*>(a.parts + int64_t(cell / kGateUpCells) * kPartFloats) +
-                           ((cell % kGateUpCells / kQuarters * kPairTiles + (warp >> 1)) * kQuarters + quarter_of(cell)) * 64 + lane * 2;
-        __stcs(to, make_float4(acc[0] + more[0], acc[1] + more[1], acc[2] + more[2], acc[3] + more[3]));
-        __stcs(to + 1, make_float4(acc[4] + more[4], acc[5] + more[5], acc[6] + more[6], acc[7] + more[7]));
-      });
-  ds41_meeting::meet(a.meeting);
-
-  for (int i = blockIdx.x * kThreads + t; i < units * (kInner / 32) * 256; i += kBlocks * kThreads) {
-    const int tile = i / 256 % (kInner / 32), v = i % 256, row = out_token(v / 8, v % 8);
-    const Unit u = unit_of(plan, i / 256 / (kInner / 32));
-    if (row >= u.size) continue;
-    const float* const from = a.parts + int64_t(i / 256 / (kInner / 32)) * kPartFloats + (tile / 2 * kPairTiles + tile % 2) * kQuarters * 256 + v;
-    float gate = 0.f, up = 0.f;
-#pragma unroll
-    for (int q = 0; q < kQuarters; ++q) {
-      gate += __ldcs(from + q * 256);
-      up += __ldcs(from + (2 * kQuarters + q) * 256);
+  float* sums = reinterpret_cast<float*>(staged);  // [warp][256], after the products
+  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+  make_plan(plan, ids, probs, routes);
+  const int items = plan.unit[kExperts] * kGateUpItems;
+  for (int item = blockIdx.x; item < items; item += gridDim.x) {
+    const Unit u = unit_of(plan, item / kGateUpItems);
+    const int pair = item % kGateUpItems;
+    // warps 0..3: the gate tiles, 4..7: the up tiles; a tile's two warps take alternate K-groups
+    const int tile = u.expert * kGateUpTiles + (warp >> 2) * (kInner / 32) + pair * kPairTiles + ((warp >> 1) & 1);
+    const uint4* c = reinterpret_cast<const uint4*>(codes) + int64_t(tile) * kGateUpSteps * 32;
+    const uint32_t* s = reinterpret_cast<const uint32_t*>(scales) + int64_t(tile) * kGateUpGroups * 32;
+    Group g;
+    load_group(g, c, s, warp & 1, kGateUpSteps, lane);
+    stage<true>(staged, x, kHidden, plan, u);
+    __syncthreads();
+    float acc[8] = {};
+    for (int at = warp & 1; at < kGateUpGroups; at += 2) {
+      Group next;
+      if (at + 2 < kGateUpGroups) load_group(next, c, s, at + 2, kGateUpSteps, lane);
+      multiply(acc, g, staged, at, kGateUpSteps, lane);
+      g = next;
     }
-    a.inner[int64_t(plan.order[u.first + row]) * kInner + tile * 32 + out_row(v / 8, v % 8)] = swiglu(gate * kUnshift, up * kUnshift);
-  }
-  ds41_meeting::meet(a.meeting);
-
-  stream<kDownCells, kDownSteps, 1, kDownRows>(
-      a.down, a.down_scales, units, staged,
-      [&](int cell) {
-        return Place{int64_t(unit_of(plan, cell / kDownCells).expert) * kDownTiles + cell % kDownCells * kWarps + warp, 0, 0};
-      },
-      [&](int cell, int i) {
-        const Unit u = unit_of(plan, cell / kDownCells);
-        const int r = i % kRows;
-        if (i >= kDownRows || r >= u.size) return make_uint4(0u, 0u, 0u, 0u);
-        return reinterpret_cast<const uint4*>(a.inner + int64_t(plan.order[u.first + r]) * kInner)[i / kRows];
-      },
-      [&](int cell, const float(&acc)[8]) {
-        const Unit u = unit_of(plan, cell / kDownCells);
-        const int tile = cell % kDownCells * kWarps + warp;
+    __syncthreads();
 #pragma unroll
-        for (int e = 0; e < 8; e += 2) {
+    for (int e = 0; e < 8; ++e) sums[(warp * 32 + lane) * 8 + e] = acc[e];
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+      const int v = threadIdx.x + i * kThreads, t = v / 256, at = v % 256, l = at / 8, e = at % 8;
+      const int row = out_token(l, e), n = (pair * kPairTiles + t) * 32 + out_row(l, e);
+      const float gate = sums[2 * t * 256 + at] + sums[(2 * t + 1) * 256 + at];
+      const float up = sums[(4 + 2 * t) * 256 + at] + sums[(5 + 2 * t) * 256 + at];
+      if (row < u.size) inner[int64_t(plan.order[u.first + row]) * kInner + n] = swiglu(gate * kUnshift, up * kUnshift);
+    }
+    __syncthreads();
+  }
+}
+static_assert(kPairTiles == 2 && kWarps == 8);
+
+// rows [routes, 5120] FP16 = down . inner for this rank's routes; other rows are not written.
+__global__ void __launch_bounds__(kThreads, 2)
+    down_kernel(half* __restrict__ rows, const half* __restrict__ inner, const int* __restrict__ ids,
+                const float* __restrict__ probs, int routes,
+                const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales) {
+  __shared__ Plan plan;
+  __shared__ uint4 staged[kInner];
+  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+  make_plan(plan, ids, probs, routes);
+  const int items = plan.unit[kExperts] * kDownItems;
+  for (int item = blockIdx.x; item < items; item += gridDim.x) {
+    const Unit u = unit_of(plan, item / kDownItems);
+    const int first = item % kDownItems * kWarps * kDownPasses + warp;  // this warp's tiles: first, first + kWarps
+    const auto load = [&](Group& g, int at) {
+      const int64_t tile = int64_t(u.expert) * kDownTiles + first + at / kDownGroups * kWarps;
+      load_group(g, reinterpret_cast<const uint4*>(codes) + tile * kDownSteps * 32,
+                 reinterpret_cast<const uint32_t*>(scales) + tile * kDownGroups * 32, at % kDownGroups, kDownSteps, lane);
+    };
+    Group g;
+    load(g, 0);
+    stage<false>(staged, inner, kInner, plan, u);
+    __syncthreads();
+    float acc[8] = {};
+    for (int at = 0; at < kDownPasses * kDownGroups; ++at) {
+      Group next;
+      if (at + 1 < kDownPasses * kDownGroups) load(next, at + 1);
+      multiply(acc, g, staged, at % kDownGroups, kDownSteps, lane);
+      g = next;
+      if (at % kDownGroups == kDownGroups - 1) {
+        const int tile = first + at / kDownGroups * kWarps;
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
           const int row = out_token(lane, e);
           if (row < u.size)
-            *reinterpret_cast<half2*>(a.rows + int64_t(plan.order[u.first + row]) * kHidden + tile * 32 + out_row(lane, e)) =
-                __floats2half2_rn(acc[e] * kUnshift, acc[e + 1] * kUnshift);
+            rows[int64_t(plan.order[u.first + row]) * kHidden + tile * 32 + out_row(lane, e)] =
+                __float2half_rn(acc[e] * kUnshift);
+          acc[e] = 0.f;
         }
-        __syncthreads();
-      });
-  ds41_meeting::meet(a.meeting);
+      }
+    }
+    __syncthreads();
+  }
+}
 
-  for (int i = blockIdx.x * kThreads + t; i < a.tokens * (kHidden / 4); i += kBlocks * kThreads) {
-    const int token = i / (kHidden / 4), at = i % (kHidden / 4);
+// out [tokens, 5120] FP16: this rank's routes' rows times their weights, in route order.
+__global__ void combine_kernel(half* __restrict__ out, const half* __restrict__ rows, const float* __restrict__ probs,
+                               int tokens) {
+  const int token = blockIdx.y;
+  float weight[kTop];
+#pragma unroll
+  for (int r = 0; r < kTop; ++r) weight[r] = __ldg(probs + token * kTop + r);
+  for (int at = (blockIdx.x * blockDim.x + threadIdx.x); at < kHidden / 4; at += gridDim.x * blockDim.x) {
     float4 sum = make_float4(0.f, 0.f, 0.f, 0.f);
 #pragma unroll
     for (int r = 0; r < kTop; ++r) {
-      const float weight = __ldg(a.probs + token * kTop + r);
-      if (weight == 0.f) continue;  // possibly unwritten rows
-      const uint2 v = __ldcs(reinterpret_cast<const uint2*>(a.rows + int64_t(token * kTop + r) * kHidden) + at);
-      const float2 p = __half22float2(as_half2(v.x)), q = __half22float2(as_half2(v.y));
-      sum.x += p.x * weight;
-      sum.y += p.y * weight;
-      sum.z += q.x * weight;
-      sum.w += q.y * weight;
+      if (weight[r] == 0.f) continue;  // possibly unwritten rows
+      const half2* p = reinterpret_cast<const half2*>(rows + int64_t(token * kTop + r) * kHidden + 4 * at);
+      const uint2 v = __ldg(reinterpret_cast<const uint2*>(p));
+      const float2 a = __half22float2(as_half2(v.x)), b = __half22float2(as_half2(v.y));
+      sum.x += a.x * weight[r];
+      sum.y += a.y * weight[r];
+      sum.z += b.x * weight[r];
+      sum.w += b.y * weight[r];
     }
-    reinterpret_cast<uint2*>(a.out + int64_t(token) * kHidden)[at] =
+    reinterpret_cast<uint2*>(out + int64_t(token) * kHidden)[at] =
         make_uint2(bits(__floats2half2_rn(sum.x, sum.y)), bits(__floats2half2_rn(sum.z, sum.w)));
   }
 }
 
 }  // namespace
 
-cudaError_t launch(const Args& args, cudaStream_t stream) {
-  experts_kernel<<<kBlocks, kThreads, 0, stream>>>(args);
+cudaError_t launch_gate_up(__half* inner, const __half* x, const int* ids, const float* probs, int tokens,
+                           const uint8_t* codes, const uint8_t* scales, int workers, cudaStream_t stream) {
+  static const cudaError_t attribute =
+      cudaFuncSetAttribute(gate_up_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kHidden * 16);
+  if (attribute != cudaSuccess) return attribute;
+  gate_up_kernel<<<min(workers, tokens * kTop * kGateUpItems), kThreads, kHidden * 16, stream>>>(
+      inner, x, ids, probs, tokens * kTop, codes, scales);
+  return cudaGetLastError();
+}
+
+cudaError_t launch_down(__half* rows, const __half* inner, const int* ids, const float* probs, int tokens,
+                        const uint8_t* codes, const uint8_t* scales, int workers, cudaStream_t stream) {
+  down_kernel<<<min(2 * workers, tokens * kTop * kDownItems), kThreads, 0, stream>>>(rows, inner, ids, probs,
+                                                                                    tokens * kTop, codes, scales);
+  return cudaGetLastError();
+}
+
+cudaError_t launch_combine(__half* out, const __half* rows, const float* probs, int tokens, cudaStream_t stream) {
+  combine_kernel<<<dim3(5, tokens), 256, 0, stream>>>(out, rows, probs, tokens);
   return cudaGetLastError();
 }
 
