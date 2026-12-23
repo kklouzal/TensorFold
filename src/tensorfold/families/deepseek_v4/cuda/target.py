@@ -217,6 +217,8 @@ class Target:
             from tensorfold.cuda.sm70.ds41_query import QueryRows
             self.decode_attention = {ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps),
                                                 AttendRows(ly.wo_a, ly.wo_b)) for ly in w.layers}
+        from tensorfold.cuda.sm70 import ds41_index_select
+        self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -569,7 +571,7 @@ class Target:
             return index_shard.select_decode(packed, step.positions, step.valid, step.token_req,
                                              self.pool.cache, step.block_table, layout=self.pool.layout,
                                              source=ly.source, ratio=ly.ratio, width=width, rank=self.w.rank,
-                                             comm=self.c.world, hierarchy=hierarchy)
+                                             comm=self.c.world, selection=self.selection, hierarchy=hierarchy)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
         weights = index_shard.head_weights(x, ly.idx_proj) if head is None else head
         return pk.select_positions(query, weights, step.positions, step, self.pool.cache, step.block_table,

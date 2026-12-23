@@ -23,6 +23,7 @@ import torch
 from test_ds41_index_occupancy import Recorder, adverse_lengths, adverse_scores, frame, generator
 from test_ds41_indexer_glue import gather_operands, written_shards
 
+from tensorfold.cuda.sm70.ds41_index_select import Selection
 from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import index_topk as itk
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex
@@ -152,12 +153,14 @@ def run_rank_local(monkeypatch, q, w, pos, valid, req, cache, table, *, layout, 
             mine = None if hierarchy is None else (hierarchy[0].clone(), hierarchy[1], hierarchy[2])
             results.append(ish.select_decode(packed[rank], pos, valid, req, cache, table, layout=layout, source=0,
                                              ratio=ratio, width=width, rank=rank,
-                                             comm=Recorder(rank, record, calls, None), hierarchy=mine))
+                                             comm=Recorder(rank, record, calls, None), selection=Selection(DEVICE),
+                                             hierarchy=mine))
             pools.append(None if mine is None else mine[0])
     monkeypatch.setattr(ish, "shard_scores", shard_scores)
     return results, pools, calls
 
 
+@pytest.mark.skipif(INTERPRET, reason="the selection is a CUDA kernel")
 @pytest.mark.parametrize("index_class", CLASSES)
 @pytest.mark.parametrize("ratio,mode", [(1, "random"), (2, "random"), (4, "random"), (1, "ties"), (2, "poison")])
 def test_select_decode_rank_local_equals_the_former_pipeline(monkeypatch, index_class, ratio, mode):

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from tensorfold.cuda.sm70.ds41_index_select import Selection
 from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops, index_shard, mu_packed, mu_reindex, mu_topk
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -123,6 +124,7 @@ def test_mixed_selector_writes_candidate_rows_back_in_step_order(monkeypatch):
     assert torch.equal(output.cpu(), picks)
 
 
+@pytest.mark.skipif(DEVICE == "cpu", reason="the selection is a CUDA kernel")
 def test_position_sharded_reindex_uses_globally_gathered_scores():
     blocks, block, width, ranks = 128, 8, 1536, 8
     from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import BN
@@ -130,10 +132,13 @@ def test_position_sharded_reindex_uses_globally_gathered_scores():
     valid = torch.ones(2, dtype=torch.bool, device=DEVICE)
     source = (torch.arange(width, device=DEVICE) // block).half().expand(2, -1).contiguous()
     later = -source
-    candidates = torch.empty(2, blocks, dtype=torch.int32, device=DEVICE)
-    for scores, publish in ((source, True), (later, False)):
-        rows = scores.view(2, -1, ranks, BN).permute(2, 0, 1, 3).reshape(ranks, 2, -1)
-        got = index_shard.select_gathered(rows, positions, valid, 1, hierarchy=(candidates, block, publish))
+    candidates, selection = torch.empty(2, blocks, dtype=torch.int32, device=DEVICE), Selection(DEVICE)
+    rows = source.view(2, -1, ranks, BN).permute(2, 0, 1, 3).reshape(ranks, 2, -1)
+    index_shard.select_gathered(rows, positions, valid, 1, selection=selection, hierarchy=(candidates, block, True))
+    slots = later.view(2, -1, block)[torch.arange(2, device=DEVICE)[:, None], candidates.long().clamp(min=0)]
+    got = selection.rank(torch.empty(2, 512, dtype=torch.int32, device=DEVICE),
+                         slots.view(2, -1, ranks, block).permute(2, 0, 1, 3).reshape(ranks, 2, -1), positions, valid, 1,
+                         width, group=block, pool=candidates)
     expected, picks = _reference(source.cpu(), later.cpu(), positions.cpu(), valid.cpu(), blocks, block)
     assert torch.equal(candidates.cpu(), expected)
     assert torch.equal(got.cpu(), picks)

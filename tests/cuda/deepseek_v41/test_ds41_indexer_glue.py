@@ -13,6 +13,7 @@ import pytest
 import torch
 from test_ds41_index_shard import build
 
+from tensorfold.cuda.sm70.ds41_index_select import Selection
 from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex, mu_topk
 from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import candidate_topk, index_topk, index_topk_parallel
@@ -93,6 +94,7 @@ def test_rank_major_topk_reads_the_shards_in_place(rows, part):
             assert torch.equal(got, want), (topk.__name__, ratio)
 
 
+@pytest.mark.skipif(INTERPRET, reason="the selection is a CUDA kernel")
 def test_rank_major_publish_and_consume_match_the_position_order_copy():
     rows, part, blocks, block = 4, 256, 64, 8
     width = WORLD * part
@@ -119,7 +121,11 @@ def test_rank_major_publish_and_consume_match_the_position_order_copy():
             full = old_position_order(shards)
             compact = torch.where(live, full.gather(1, position.clamp(0, width - 1)), float("-inf")).half()
             assert torch.equal(want, old_candidate_rank(compact, positions, valid, 1, width, want_cand, block, 128))
-        ish.select_gathered(shards, positions, valid, 1, out=got, hierarchy=(got_cand, block, publish))
+        if publish:
+            ish.select_gathered(shards, positions, valid, 1, selection=Selection(DEVICE), out=got,
+                                hierarchy=(got_cand, block, publish))
+        else:
+            Selection(DEVICE).rank(got, compact, positions, valid, 1, width, group=block, pool=got_cand)
         assert torch.equal(got, want) and torch.equal(got_cand, want_cand)
         published = want_cand.clone()
 
@@ -281,6 +287,7 @@ def old_select_decode(q, w, pos, valid, req, cache, table, *, layout, ratio, wid
     return result, (gathered, rows)
 
 
+@pytest.mark.skipif(INTERPRET, reason="the selection is a CUDA kernel")
 @pytest.mark.parametrize("mode", ["plain", "publish", "consume"])
 def test_select_decode_equals_the_former_pipeline(mode):
     ratio = 2 if mode == "plain" else 1
@@ -300,7 +307,8 @@ def test_select_decode_equals_the_former_pipeline(mode):
         mine = None if hierarchy is None else (pool.clone(), block, mode == "publish")
         written = (None, None if mode == "consume" else written_shards(pos, valid, req, ratio, width))
         got = ish.select_decode(packed[rank], pos, valid, req, cache, table, layout=layout, source=0, ratio=ratio,
-                                width=width, rank=rank, comm=Gather(rank, stacks, written), k=k, hierarchy=mine)
+                                width=width, rank=rank, comm=Gather(rank, stacks, written), selection=Selection(DEVICE),
+                                k=k, hierarchy=mine)
         assert torch.equal(got, want), (mode, rank)
         if mode == "publish":
             assert torch.equal(mine[0], hierarchy[0])

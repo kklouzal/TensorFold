@@ -9,6 +9,7 @@ import torch
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from test_ds41_index_shard import build  # noqa: E402
 
+from tensorfold.cuda.sm70.ds41_index_select import Selection
 from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
@@ -43,10 +44,10 @@ for rows, length, width, RATIO in ((1, 16384, 16384, 2), (32, 16384, 16384, 2), 
         pk.index_scores(q4, w4, cache, table, pos, valid, req, layout=layout, layer=0, out=part)
         index_topk(sel, part.half(), pos, valid, RATIO, 512)
 
-    shards = torch.empty(8, rows, width // 8, dtype=torch.float16, device="cuda")
+    shards, select = torch.empty(8, rows, width // 8, dtype=torch.float16, device="cuda"), Selection("cuda")
 
     def new():
         ish.shard_scores(q, w, cache, table, pos, valid, req, shards[0], layout=layout, source=0, rank=0)
-        ish.select_gathered(shards, pos, valid, RATIO, out=sel)
+        ish.select_gathered(shards, pos, valid, RATIO, selection=select, out=sel)
     print(f"rows {rows} length {length} width {width}: head-sharded scores+topk {graph_us(old):.1f} us, "
           f"position-sharded {graph_us(new):.1f} us", flush=True)

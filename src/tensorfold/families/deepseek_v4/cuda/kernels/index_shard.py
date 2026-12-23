@@ -12,10 +12,9 @@ round, ReLU, x weight, FP16 round; on the tensor cores, ``cuda/sm70/ds41_index_s
 FP32 and rounds once to FP16 (the head-sharded path sums 4 heads per rank, then the 8 rank partials, in FP32, and
 rounds once: the same values, summed in another order).
 An FP16 all-gather of the [rows, width / 8] shards (a quarter of the FP32 all-reduce's bytes per rank) gives
-every rank the whole row in rank-major block order, and the head-sharded path's own selection (``mu_topk.topk``:
-index_topk / index_topk_parallel) picks the top k, reading the rank-major shards in place
-(``index_topk.score_rows``). Each rank unpacks 1/8 of the keys and runs 4x fewer head dots than the padded
-head-sharded kernel. The rank's queries and head weights are written straight into the gather operand
+every rank the whole row in rank-major block order, and one launch picks the top k, reading the rank-major shards in
+place (``ds41_index_select``: ``index_topk``'s order and output). Each rank unpacks 1/8 of the keys and runs 4x fewer
+head dots than the padded head-sharded kernel. The rank's queries and head weights are written straight into the gather operand
 (``query_buffer``) and the kernels read the gathered per-rank head groups through strides
 (``mu_reindex.query_heads``): no packing or reordering copies. From RANK_LOCAL_MIN positions per row (the long
 context classes) the shards are not gathered: each rank ranks its own shard and the ranks gather and merge only
@@ -24,7 +23,6 @@ their candidates (``select_rank_local``), with the same selection.
 
 import torch
 
-from . import mu_topk
 from .triton_utils import jit, on_triton_device, tl, triton
 
 WORLD = 8
@@ -99,10 +97,11 @@ def query_buffer(tokens, heads, device):
 
 
 def select_decode(packed, positions, valid, token_req, cache, block_table, *, layout, source, ratio, width,
-                  rank, comm, out=None, k=512, hierarchy=None):
+                  rank, comm, selection, out=None, k=512, hierarchy=None):
     """Top-k compressed positions [T, k] int32 (ascending, -1 padded) of decode rows from this rank's indexer
     heads: ``packed`` (``query_buffer``) holds the queries [T, 4, 128] FP16 (after RoPE + FP4 QDQ) and weights
-    [T, 4] FP16; ``comm.all_gather`` is the 8-rank gather (every rank calls this with the same shapes)."""
+    [T, 4] FP16; ``comm.all_gather`` is the 8-rank gather (every rank calls this with the same shapes);
+    ``selection``: ``ds41_index_select.Selection``."""
     tokens = packed.shape[0]
     heads = packed.shape[1] // 129
     device = packed.device
@@ -113,19 +112,19 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
     w_all = gathered[:, :, heads * 128:].permute(1, 0, 2)                                 # [T, WORLD, heads]
     if hierarchy is not None and not hierarchy[2]:
         return _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_table, layout=layout,
-                                  source=source, ratio=ratio, width=width, rank=rank, comm=comm, out=out, k=k,
-                                  hierarchy=hierarchy)
+                                  source=source, ratio=ratio, width=width, rank=rank, comm=comm, selection=selection,
+                                  out=out, k=k, hierarchy=hierarchy)
     # 2. this rank's key blocks, all heads
     shard = torch.empty(tokens, width // WORLD, dtype=torch.float16, device=device)
     shard_scores(q_all, w_all, cache, block_table, positions, valid, token_req, shard, layout=layout, source=source,
                  rank=rank)
     if width >= RANK_LOCAL_MIN:
-        return select_rank_local(shard, positions, valid, ratio, width, rank=rank, comm=comm, out=out, k=k,
-                                 hierarchy=hierarchy)
-    # 3. every rank: the whole rows (rank-major blocks, read in place), then the head-sharded path's selection
+        return select_rank_local(shard, positions, valid, ratio, width, rank=rank, comm=comm, selection=selection,
+                                 out=out, k=k, hierarchy=hierarchy)
+    # 3. every rank: the whole rows (rank-major blocks, read in place), then their selection
     rows = torch.empty((WORLD,) + tuple(shard.shape), dtype=torch.float16, device=device)
     comm.all_gather(shard, rows)
-    return select_gathered(rows, positions, valid, ratio, out=out, k=k, hierarchy=hierarchy)
+    return select_gathered(rows, positions, valid, ratio, selection=selection, out=out, k=k, hierarchy=hierarchy)
 
 
 # Index widths (compressed positions per row) from which select_decode selects from rank-local candidates
@@ -137,11 +136,21 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 RANK_LOCAL_MIN = 1 << 16
 
 
-def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, out=None, k=512, hierarchy=None):
+def _pool(hierarchy, publish=True):
+    """The decoder candidate pool that a layer publishes (or reads), or None."""
+    from tensorfold.cuda.sm70.ds41_index_select import BLOCK
+
+    if hierarchy is None:
+        return None
+    if hierarchy[1] != BLOCK or hierarchy[2] != publish:
+        raise ValueError(f"the decoder candidate pool has blocks of {BLOCK} positions, which one layer publishes")
+    return hierarchy[0]
+
+
+def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, selection, out=None, k=512, hierarchy=None):
     """``select_gathered``'s selection without gathering the rows: each rank ranks its own shard (the top k of its
-    share of every row, ``index_topk.index_topk_rows`` with ``local``; for the pool source also its top blocks of
-    the block maxima, ``mu_reindex.local_block_scores``), an all-gather assembles every rank's candidates (at most
-    k (+ the pool size) per row and rank, whatever the width), and every rank merges them (``merge_topk``).
+    share of every row; for the pool source also its top blocks by their largest score), an all-gather assembles every
+    rank's candidates (at most k (+ the pool size) per row and rank, whatever the width), and every rank merges them.
     Positions and blocks that exceed the small all-gather's mailbox (``comm.small_gather_bytes``) together, not each,
     take one all-gather each (22 to 32 rows of the 1M class): NCCL's waits on an event, which the conditional graph
     nodes of a row menu cannot run (``dspark_graph.SpecShape._menu``).
@@ -149,34 +158,27 @@ def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, out=
     in the union of the ranks' own top k: the result and the published pool are those of select_gathered, bit for
     bit. The collectives' shapes depend only on the frame (rows, width, k, pool) and the communicator's mailbox, so
     every rank issues the same ones."""
-    from .index_topk import candidate_columns, candidate_dtype, index_topk_rows, merge_topk
+    from tensorfold.cuda.sm70 import ds41_index_select
+
+    from .index_topk import candidate_columns, candidate_dtype
 
     tokens, part = shard.shape
     device = shard.device
     columns = candidate_columns(k, part)
     words = 2 if candidate_dtype(part) == torch.int64 else 1        # int32 words per position candidate
-    publish = hierarchy is not None
-    if publish:
-        from .mu_reindex import local_block_scores
-
-        candidates, block, _ = hierarchy
-        if BN % block or width % block:
-            raise ValueError("the decoder candidate pool's blocks must split the key blocks")
-        bpart = part // block
-        block_columns = candidate_columns(candidates.shape[1], bpart)
-        if candidate_dtype(bpart) != torch.int32:
+    pool = _pool(hierarchy)
+    lists = [columns * words]                                       # int32 columns of each candidate list
+    if pool is not None:
+        blocks = part // ds41_index_select.BLOCK
+        lists.append(candidate_columns(pool.shape[1], blocks))
+        if candidate_dtype(blocks) != torch.int32:
             raise ValueError("rank-local pool blocks are packed into int32 candidates")
-    lists = [columns * words] + ([block_columns] if publish else [])        # int32 columns of each candidate list
     separate = 4 * tokens * max(lists) <= comm.small_gather_bytes < 4 * tokens * sum(lists)
     operands = [torch.empty(tokens, wide, dtype=torch.int32, device=device)
                 for wide in (lists if separate else [sum(lists)])]
     sends = operands if separate else operands[0].split(lists, 1)
-    index_topk_rows(sends[0].view(candidate_dtype(part)), shard, positions, valid, ratio, columns,
-                    local=(rank, WORLD, BN, width))
-    if publish:
-        scores, reach = local_block_scores(shard, positions, valid, ratio, width, rank, block, world=WORLD, group=BN)
-        index_topk_rows(sends[1], scores, reach, valid, 1, block_columns,
-                        local=(rank, WORLD, BN // block, width // block))
+    selection.rank(sends[0].view(candidate_dtype(part)), shard, positions, valid, ratio, width, group=BN, world=WORLD,
+                   rank=rank, blocks=None if pool is None else sends[1])
     gathered = []
     for operand in operands:
         gathered.append(torch.empty((WORLD,) + tuple(operand.shape), dtype=torch.int32, device=device))
@@ -184,41 +186,31 @@ def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, out=
     if not separate:
         gathered = gathered[0].split(lists, 2)
     result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=device)
-    merge_topk(result, gathered[0].view(candidate_dtype(part)), positions, valid, ratio, width, group=BN)
-    if publish:
-        merge_topk(candidates, gathered[1], reach, valid, 1, width // block, group=BN // block)
-    return result
+    return ds41_index_select.merge(result, gathered[0].view(candidate_dtype(part)), positions, valid, ratio, width,
+                                   group=BN, blocks=None if pool is None else gathered[1], blocks_out=pool)
 
 
-def select_gathered(rows, positions, valid, ratio, *, out=None, k=512, hierarchy=None):
+def select_gathered(rows, positions, valid, ratio, *, selection, out=None, k=512, hierarchy=None):
     """Top-k [T, k] of the all-gathered shards rows [WORLD, T, width / WORLD] (rank-major key blocks of BN
-    positions: the selection reads them in place, ``index_topk.score_rows``)."""
-    tokens = rows.shape[1]
+    positions: the selection reads them in place), and the pool a source layer publishes."""
+    tokens, part = rows.shape[1:]
     result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=rows.device)
-    if hierarchy is not None:
-        from .mu_reindex import select_ranked
-
-        candidates, block, publish = hierarchy
-        return select_ranked(result, rows, positions, valid, ratio, mu_topk.topk,
-                             candidates=candidates, block=block, publish=publish, group=BN)
-    return mu_topk.topk(result, rows, positions, valid, ratio, k, group=BN)
+    return selection.rank(result, rows, positions, valid, ratio, WORLD * part, group=BN, blocks=_pool(hierarchy))
 
 
 def _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_table, *, layout, source, ratio, width,
-                       rank, comm, out, k, hierarchy):
+                       rank, comm, selection, out, k, hierarchy):
     """A consumer layer of the decoder candidate pool: score only the pool's slots. Rank r scores the candidate
     blocks c with c % 8 == r for all 32 heads (``mu_reindex.candidate_scores`` over the strided view
     ``candidates[:, r::8]``: ``shard_scores``' per-key arithmetic, FP32 head sum, one FP16 round; -inf at dead
     slots and rows), one FP16 all-gather assembles the compact slots rank-major (candidate block c is block c // 8
-    of shard c % 8), and ``index_topk.candidate_topk`` (``mu_reindex.select_ranked``'s compact ranker) picks the top
-    k from them in place. The compact scores equal those ``select_ranked`` compacts from the full row (dead slots
+    of shard c % 8), and the selection picks the top k from them in place. The compact scores equal those ``select_ranked`` compacts from the full row (dead slots
     -inf), so the selection is the same; each rank scores 1/8 of the pool instead of 1/8 of every visible key.
     The pool's live blocks are a prefix (ascending ids, -1 padded), so interleaving gives every rank an eighth of
     them whatever the context, and the kernel skips the dots of the dead blocks."""
-    from .index_topk import candidate_topk
     from .mu_reindex import candidate_scores
 
-    candidates, block, _ = hierarchy
+    candidates, block = _pool(hierarchy, publish=False), hierarchy[1]
     tokens, blocks = candidates.shape
     if blocks % WORLD:
         raise ValueError("the decoder candidate pool must split evenly over the ranks")
@@ -229,4 +221,4 @@ def _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_t
     rows = torch.empty((WORLD, tokens, per * block), dtype=torch.float16, device=q_all.device)
     comm.all_gather(shard, rows)
     result = out if out is not None else torch.empty((tokens, k), dtype=torch.int32, device=q_all.device)
-    return candidate_topk(result, rows, positions, valid, ratio, width, candidates, block, group=block)
+    return selection.rank(result, rows, positions, valid, ratio, width, group=block, pool=candidates)
