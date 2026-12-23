@@ -49,19 +49,20 @@ COMPACT = {16: 150, 17: 168, 29: 132}      # ETP4 down fragment row bytes (ds41_
 FRAGMENT_VARIANT = {3: 0, 4: 1, 2: 2}      # canonical down variant -> fragment variant of the same CTA M / K
 DOWN_ROWS_VARIANT = 3                      # + FRAGMENT_VARIANT: the whole-block down row variant of that tiling
 # (projection, GGUF type) -> most routes per call (tokens x 6, both EP halves) for which a projection decodes the GGUF
-# fields in its GEMM (None: always); above, it transcodes per tile. Projections: "gu" gate|up rows, "dn" ETP4
-# down fragments, "dr" whole-block down rows (ETP2/ETP1). One V100, 185 W, real rank banks of
-# layers 20/22/23/24/27, uniform routing. Gate|up rows and fragments in the planes' order (200 W, ETP4, 192 random experts,
-# 2026-12-23, ms a layer's experts with fragments direct / transcoded, two visits, the slower direct one): IQ1_M 7.93 / 8.06
-# at 3584 rows, 9.07 / 9.20 at 4096, 10.88 / 10.86 at 5120; IQ2_XXS 8.05 / 8.16, 9.44 / 9.50, 11.14 / 11.05; IQ2_XS 8.57 /
-# 8.76, 9.81 / 9.88, 11.70 / 11.79 -> to 3584 rows. Gate|up direct / transcoded: IQ2_XXS 9.50 / 10.02 at 4096, 12.84 / 13.08
-# at 6144, 16.44 / 16.66 at 8192 -> always; IQ2_XS 9.88 / 10.34 at 4096, 11.79 / 12.03 at 5120, 13.93 / 13.98 at 6144, 17.51
-# / 17.25 at 8192 -> to 5120 rows. Whole-block down rows, in GGUF order (prefill2 calls 1-2, ETP4/ETP2/ETP1 cuts, full layers in rotated mirrored rounds against the same layer
-# with the down limit at 12,672): direct is faster at 2560 and 3072 rows for every type (~2.5% of the layer), and at
-# 4096 for IQ2_XXS / IQ1_M (IQ2_XS ties or loses); at 6144 IQ1_M loses ~1%. rotor-prompt call 1 (full layers, 4
-# rotated mirrored rounds, direct / current policy): IQ1_M whole-block down direct is faster at 4608
-# rows (ETP2/ETP1 layers 20/24: 0.986-0.993), mixed at 5120 (0.993-1.002), slower at 5632 (1.002-1.006); IQ2_XXS down
-# is mixed at 4608 (0.996 / 1.003) -> down rows 29 direct to 4608 rows, 16 keeps 4096.
+# fields in its GEMM (None: always); above, it transcodes per tile. Projections: "gu" gate|up rows, "dn" ETP4 down
+# fragments, "dr" whole-block down rows (ETP2/ETP1). One V100, 185 W, real rank banks of layers 20/22/23/24/27,
+# uniform routing. Gate|up rows and fragments in the planes' order (200 W, ETP4, 192 random experts, 2026-12-23, ms a
+# layer's experts with fragments direct / transcoded, two visits, the slower direct one): IQ1_M 7.93 / 8.06 at 3584
+# rows, 9.07 / 9.20 at 4096, 10.88 / 10.86 at 5120; IQ2_XXS 8.05 / 8.16, 9.44 / 9.50, 11.14 / 11.05; IQ2_XS 8.57 /
+# 8.76, 9.81 / 9.88, 11.70 / 11.79 -> to 3584 rows. Gate|up direct / transcoded: IQ2_XXS 9.50 / 10.02 at 4096, 12.84 /
+# 13.08 at 6144, 16.44 / 16.66 at 8192 -> always; IQ2_XS 9.88 / 10.34 at 4096, 11.79 / 12.03 at 5120, 13.93 / 13.98 at
+# 6144, 17.51 / 17.25 at 8192 -> to 5120 rows. Whole-block down rows, in GGUF order (prefill2 calls 1-2,
+# ETP4/ETP2/ETP1 cuts, full layers in rotated mirrored rounds against the same layer with the down limit at 12,672):
+# direct is faster at 2560 and 3072 rows for every type (~2.5% of the layer), and at 4096 for IQ2_XXS / IQ1_M (IQ2_XS
+# ties or loses); at 6144 IQ1_M loses ~1%. rotor-prompt call 1 (full layers, 4 rotated mirrored rounds, direct /
+# current policy): IQ1_M whole-block down direct is faster at 4608 rows (ETP2/ETP1 layers 20/24: 0.986-0.993), mixed
+# at 5120 (0.993-1.002), slower at 5632 (1.002-1.006); IQ2_XXS down is mixed at 4608 (0.996 / 1.003) -> down rows 29
+# direct to 4608 rows, 16 keeps 4096.
 DIRECT_ROUTES = {("gu", 16): None, ("gu", 17): 5120 * TOP, ("gu", 29): None,
                  ("dn", 16): 3584 * TOP, ("dn", 17): 3584 * TOP, ("dn", 29): 3584 * TOP,
                  ("dr", 16): 4096 * TOP, ("dr", 17): 3072 * TOP, ("dr", 29): 4608 * TOP}
