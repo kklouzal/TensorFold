@@ -229,7 +229,7 @@ __global__ __launch_bounds__(kThreads, 2) void indexer(Args a) {
   const auto index = [&](int chunk) { return Pool ? pool[chunk] * kChunk : chunk * kChunk; };
   const int begin = part * each * kRanks * (kGroup / kChunk), end = min(begin + groups * kRanks * (kGroup / kChunk), (n + kChunk - 1) / kChunk);
   const int mine = (groups * kRanks * (kGroup / kChunk) + kThreads - 1) / kThreads, first = begin + t * mine, stop = min(first + mine, end);
-  const selection::Shared shared{a.histograms + row * 2 * selection::kBins, a.counts + row * kCountParts * 2, a.words + row};
+  const selection::Shared shared{a.histograms + row * 2 * selection::kBins, a.counts + row * selection::kMaxParts * 2, a.words + row};
   const auto chunk = [&](int c) {
     const uint4 x = held[c - begin];
     const uint32_t w[4] = {x.x, x.y, x.z, x.w};
