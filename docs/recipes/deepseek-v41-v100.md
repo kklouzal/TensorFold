@@ -1339,7 +1339,7 @@ visits of each build where marked *):
 | replayed coding-agent turns, two at a time | 1.08x the speed (median) |
 | summed turn time of 2 / 6 / 12 / 16 sessions, 8K contexts (12: one visit) * | -4 / -2 / -2 / -2% |
 | the same, 100K contexts (12: one visit) * | -8 / -9 / -5 / -2% |
-| rounds of four 64K streams beside a 20K prompt * | 121.0 to 119.4 ms; largest gap 181 ms (former 181) |
+| rounds of four 64K streams beside a 20K prompt * | 121.0 to 119.5 ms; largest gap 180 ms (former 181) |
 
 With one 20K prompt beside four streams the tokens a second varied by 40% between visits of either build: sampled replies keep
 between 2.3 and 3.5 tokens a round there, so the row above compares the rounds.
