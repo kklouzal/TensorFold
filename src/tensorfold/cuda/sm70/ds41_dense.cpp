@@ -8,6 +8,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "../small_gather_launch.h"
 #include "ds41_dense_launch.h"
 #include "ds41_meeting.h"
 

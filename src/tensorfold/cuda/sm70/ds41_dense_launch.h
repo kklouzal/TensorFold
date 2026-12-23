@@ -7,7 +7,9 @@
 #include <cuda_runtime_api.h>
 #include <cstdint>
 
-#include "../small_gather_launch.h"
+namespace tensorfold::small_gather {
+struct Hier128Params;       // ../small_gather_launch.h
+}
 
 namespace ds41_dense {
 
