@@ -88,8 +88,8 @@ void rank(const at::Tensor& scores, const at::Tensor& positions, const at::Tenso
   C10_CUDA_CHECK(launch(a, at::cuda::getCurrentCUDAStream()));
 }
 
-// lists [8, rows, columns]: every rank's rank(world = 8) result; out INT32 [rows, k], columns <= k. blocks / blocks_out:
-// the same of the maxima of each 8 scores.
+// lists [8, rows, columns]: every rank's rank(world = 8) result, k columns, or fewer that hold its whole share; out INT32
+// [rows, k]. blocks / blocks_out: the same of the maxima of each 8 scores.
 void merge(const at::Tensor& lists, const at::Tensor& positions, const at::Tensor& valid, int64_t ratio, int64_t width,
            int64_t group, at::Tensor out, const std::optional<at::Tensor>& blocks, const std::optional<at::Tensor>& blocks_out) {
   TORCH_CHECK(lists.is_cuda() && lists.dim() == 3 && blocks.has_value() == blocks_out.has_value(),
@@ -114,7 +114,9 @@ void merge(const at::Tensor& lists, const at::Tensor& positions, const at::Tenso
     to.columns = int(from.size(2)), to.group = int(block);
     TORCH_CHECK(on(o, lists, at::kInt), "ds41_index_select: out is INT32");
     to.out = static_cast<int32_t*>(destination(o, lists, rows, to.k, to.out_stride));
-    TORCH_CHECK(to.columns == std::min<int64_t>(to.k, scores / kLists), "ds41_index_select: a rank sends its own top k");
+    // rank() pads a list past the rank's own scores; the kernel reads no further than those
+    TORCH_CHECK(to.columns <= to.k && to.columns >= std::min<int64_t>(to.k, scores / kLists),
+                "ds41_index_select: a rank sends its own top k");
   }
   const c10::cuda::CUDAGuard guard(lists.device());
   C10_CUDA_CHECK(launch(a, at::cuda::getCurrentCUDAStream()));

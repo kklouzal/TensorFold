@@ -105,7 +105,7 @@ def test_whole_rows_and_their_blocks(selection, width, kind, least):
 
 @pytest.mark.parametrize("least", [256, 4096])
 @pytest.mark.parametrize("kind", ["smooth", "ties", "zeros", "bits"])
-@pytest.mark.parametrize("width", [8192, 1 << 16, 1 << 19, 1 << 20])
+@pytest.mark.parametrize("width", [8192, 1 << 16, 129 * 512, 98304, 1 << 19, 1 << 20])
 def test_ranks_shares_and_their_merge(selection, width, kind, least):
     from tensorfold.cuda.sm70.ds41_index_select import merge
     from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import candidate_columns, candidate_dtype
