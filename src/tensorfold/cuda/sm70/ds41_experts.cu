@@ -29,6 +29,10 @@ constexpr int kWarps = kThreads / 32;  // of a CTA
 constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = kRows / kTileRows;  // gate / up
 constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
 constexpr uint32_t kAll = 0xffffffffu;
+#ifndef TF_AHEAD
+#define TF_AHEAD 1
+#endif
+constexpr int kAheadRoutes = TF_AHEAD;
 constexpr int kMagic = 0x4B400000;            // 1.5 * 2^23: an integer added to these bits is that float plus the integer
 constexpr float kMagicValue = 12582912.f;
 
@@ -267,28 +271,35 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
   for (int j = 0; j < N; ++j)
 #pragma unroll
     for (int k = 0; k < kValues; ++k) sums[j][k] = 0.f;
-#pragma unroll 1
-  for (int step = 0; step < 5; ++step) {
+  // A step's loads go out together. With few routes, when the weights bound the launch, there are two steps' registers: one
+  // step is on its way while the other is computed. With more routes there is no room for that.
+  constexpr bool kAhead = N <= kAheadRoutes;
+  struct Step {
     Active x[N];
-#pragma unroll
-    for (int j = 0; j < N; ++j) x[j].low = fresh(q[j]), x[j].high = fresh(q[j] + 16), x[j].scale = fresh(d[j]);
-    // The rows' loads go out together and computing starts after them. (Sending each one's successor out while computing
-    // was slower: 3-28%.)
     uint4 code[2][kLoads], wide[2][2];
     uint2 more[2], scale[2];
+  };
+  const auto load = [&](Step& s, int step) {
+#pragma unroll
+    for (int j = 0; j < N; ++j)
+      s.x[j].low = fresh(q[j] + 64 * step), s.x[j].high = fresh(q[j] + 64 * step + 16), s.x[j].scale = fresh(d[j] + 32 * step);
 #pragma unroll
     for (int m = 0; m < 2; ++m) {
+      const unsigned char *const c = codes[m] + step * P::codes, *const f = second[m] + step * P::second, *const e = scales[m] + step * P::scales;
 #pragma unroll
-      for (int i = 0; i < kLoads; ++i) code[m][i] = __ldcs(reinterpret_cast<const uint4*>(codes[m] + 512 * i));
+      for (int i = 0; i < kLoads; ++i) s.code[m][i] = __ldcs(reinterpret_cast<const uint4*>(c + 512 * i));
       if constexpr (T == kM) {
-        more[m] = __ldcs(reinterpret_cast<const uint2*>(second[m]));
-        wide[m][0] = __ldcs(reinterpret_cast<const uint4*>(scales[m]));
-        wide[m][1] = __ldcs(reinterpret_cast<const uint4*>(scales[m]) + 1);
+        s.more[m] = __ldcs(reinterpret_cast<const uint2*>(f));
+        s.wide[m][0] = __ldcs(reinterpret_cast<const uint4*>(e));
+        s.wide[m][1] = __ldcs(reinterpret_cast<const uint4*>(e) + 1);
       } else {
-        scale[m] = __ldcs(reinterpret_cast<const uint2*>(scales[m]));
-        if constexpr (T == kXS) more[m].x = __ldcs(reinterpret_cast<const uint32_t*>(second[m]));
+        s.scale[m] = __ldcs(reinterpret_cast<const uint2*>(e));
+        if constexpr (T == kXS) s.more[m].x = __ldcs(reinterpret_cast<const uint32_t*>(f));
       }
     }
+  };
+  const auto compute = [&](const Step& s) {
+    const auto& [x, code, wide, more, scale] = s;
 #pragma unroll
     for (int i = 0; i < kValues; ++i) {
       const int m = i & 1, r = i >> 1;
@@ -307,11 +318,27 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
 #pragma unroll
       for (int j = 0; j < N; ++j) sums[j][i] = add_dot<T>(sums[j][i], v, x[j]);
     }
-#pragma unroll
-    for (int m = 0; m < 2; ++m)
-      codes[m] += P::codes, second[m] += P::second, scales[m] += P::scales;
-#pragma unroll
-    for (int j = 0; j < N; ++j) q[j] += 64, d[j] += 32;
+  };
+  Step even;
+  load(even, 0);
+  if constexpr (kAhead) {
+    Step odd;
+    load(odd, 1);
+#pragma unroll 1
+    for (int step = 2;; step += 2) {
+      compute(even);
+      if (step > 4) break;
+      load(even, step);
+      compute(odd);
+      if (step < 4) load(odd, step + 1);
+    }
+  } else {
+#pragma unroll 1
+    for (int step = 1;; ++step) {
+      compute(even);
+      if (step > 4) break;
+      load(even, step);
+    }
   }
   // Lanes 4 k .. 4 k + 3 end with value k (its bits: lane bits 4, 3, 2).
 #pragma unroll
@@ -400,15 +427,21 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
   const int step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
   const int source = a.left_groups + group, source2 = a.left_groups + group2;
   const unsigned char* const bank = a.down + expert * P::at(P::kPlanes, P::kTiles);
-  Active x[N];
+  constexpr bool kAhead = N <= kAheadRoutes;  // both tiles' weights are asked for at once, see gate_up_sums
+  Active x[N], y[N];
 #pragma unroll
-  for (int j = 0; j < N; ++j) x[j] = load_active(a, route[j], group);
-#pragma unroll 1
-  for (int tile = 0; tile < kDownItem / kDownTile; ++tile) {
-    const int at = row / kDownTile + tile;
-    float sums[N][kSteps];
+  for (int j = 0; j < N; ++j) {
+    x[j] = load_active(a, route[j], group);
+    if constexpr (kAhead) y[j] = load_active(a, route[j], group2);
+  }
+  struct Tile {
     uint4 code[kLoads], wide[4], halves;
     uint2 bytes;
+    Raw last;  // of the last groups
+  };
+  const auto load = [&](Tile& t, int tile) {
+    auto& [code, wide, halves, bytes, last] = t;
+    const int at = row / kDownTile + tile;
     const unsigned char* const scales = bank + P::at(P::kScales, P::kTiles) + at * P::scales + side * (P::scales / 2);
 #pragma unroll
     for (int i = 0; i < kLoads; ++i) code[i] = __ldcs(reinterpret_cast<const uint4*>(bank + at * P::codes + lane * kCodeStride) + 32 * i);
@@ -422,7 +455,6 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
       halves = __ldcs(own_scales);
       if constexpr (T == kXS) bytes = __ldcs(reinterpret_cast<const uint2*>(seconds));
     }
-    Raw last;  // of the last groups
     last.upper = false, last.at = 0;
     const unsigned char* const last_codes = bank + P::at(P::kLast, P::kTiles) + at * P::last + lane * (P::last / 32);
     const unsigned char* const last_second = bank + P::at(P::kLastSecond, P::kTiles) + at * P::last_second + lane * (P::last_second / 32);
@@ -437,6 +469,10 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
       last.pair = __ldcs(reinterpret_cast<const unsigned short*>(last_scale));
       if constexpr (T == kXS) last.fine = __ldcs(last_second);
     }
+  };
+  const auto compute = [&](const Tile& t, int tile) {
+    const auto& [code, wide, halves, bytes, last] = t;
+    float sums[N][kSteps];
 #pragma unroll
     for (int i = 0; i < kSteps; ++i) {
       Raw raw;
@@ -454,9 +490,9 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
 #pragma unroll
       for (int j = 0; j < N; ++j) sums[j][i] = add_dot<T>(0.f, v, x[j]);
     }
-    Active y[N];
+    if constexpr (!kAhead)
 #pragma unroll
-    for (int j = 0; j < N; ++j) y[j] = load_active(a, route[j], group2);
+      for (int j = 0; j < N; ++j) y[j] = load_active(a, route[j], group2);
     const Weights v = decode<T, S>(shared, own, last, source2 & 7);
 #pragma unroll
     for (int j = 0; j < N; ++j) {
@@ -473,6 +509,22 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
       if ((lane & 1) == 0)
         __stcs(reinterpret_cast<unsigned short*>(a.out) + static_cast<long long>(route[j]) * kHidden + row +
                    tile * kDownTile + 2 * step2 + side, __half_as_ushort(__float2half_rn(total)));
+    }
+  };
+  static_assert(kDownItem == 2 * kDownTile);
+  Tile first;
+  load(first, 0);
+  if constexpr (kAhead) {
+    Tile second;
+    load(second, 1);
+    compute(first, 0);
+    compute(second, 1);
+  } else {
+#pragma unroll 1
+    for (int tile = 0;; ++tile) {
+      compute(first, tile);
+      if (tile) break;
+      load(first, 1);
     }
   }
 }
