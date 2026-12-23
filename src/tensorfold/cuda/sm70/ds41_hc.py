@@ -20,8 +20,9 @@ import torch
 
 HIDDEN, MAX_TOKENS = 5120, 80
 SHARED_WIDTH = 288          # a rank's hidden values of the shared expert that a transition can make
-ROUTER_ROWS = 32            # most rows whose routes a transition makes sooner than ds41_route's launch behind it
-SHARED_ROWS = 32            # most rows whose shared expert it makes sooner than ds41_dense's launches (at most 32)
+import os  # experiment only
+ROUTER_ROWS = 0 if "router" in os.environ.get("TFX_OFF", "") else 32            # most rows whose routes a transition makes sooner than ds41_route's launch behind it
+SHARED_ROWS = 0 if "shared" in os.environ.get("TFX_OFF", "") else 32            # most rows whose shared expert it makes sooner than ds41_dense's launches (at most 32)
 CUDA_FLAGS = ("-O3", "--fmad=false", "--expt-relaxed-constexpr")
 
 
