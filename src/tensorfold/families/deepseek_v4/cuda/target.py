@@ -75,6 +75,9 @@ ROUTE_MIN = 3
 # one launch: M6 36.5 / 38.4, M17 65.0 / 78.8, M24 93.1 / 89.4, M32 130.1 / 108.2, M40 151.2 / 141.6, M48 177.4 / 154.4,
 # M64 241.3 / 217.6. A layer without compressed keys is slower in one launch at every M (M6 29.6 / 33.0, M32 56.0 / 67.2).
 ATTEND_ROWS_MIN = 24
+# Of the four K-groups that a CTA of a decode layer's first launch streams one after another (ds41_query), those that the
+# transition before it asks the L2 cache for while the peers' sums arrive (2.4 MB each; the cache holds 6).
+AHEAD_QUERY_GROUPS = 1
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -224,6 +227,11 @@ class Target:
                 ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
                                      (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
                            AttendRows(ly.wo_a, ly.wo_b) if ly.ratio else None) for ly in w.layers}
+        # layer index -> what the HC transition before its decode attention, and before its experts, fetches to the L2 cache
+        # while it waits for the peers: the start of what the next launch streams.
+        self.ahead = {ly.index: ([part for m in ly.qa_kv.members for part in m.leading(AHEAD_QUERY_GROUPS, 4)],
+                                 [(ly.gate, ly.gate.nbytes, ly.gate.nbytes)])
+                      for ly in w.layers if ly.index in self.decode_attention}
         from tensorfold.cuda.sm70 import ds41_index_select
         self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
@@ -951,11 +959,13 @@ class Target:
         if native_hc:
             from tensorfold.cuda.sm70 import ds41_hc
 
-            transition = lambda hidden, y, mix, norm, *next_mix: ds41_hc.transition(hidden, y, mix, norm, self.meeting,
-                                                                                   *next_mix)
+            def transition(hidden, y, mix, norm, *next_mix, before=None, experts=False):
+                """``before``: the layer whose attention, or with ``experts`` whose experts, come next."""
+                ahead = () if before is None or before.index not in self.ahead else self.ahead[before.index][experts]
+                return ds41_hc.transition(hidden, y, mix, norm, self.meeting, *next_mix, ahead=ahead)
         else:
-            transition = lambda hidden, y, mix, norm, *next_mix: hc_transition(hidden, y, mix[1], mix[2], mix[0], norm,
-                                                                               *next_mix)
+            def transition(hidden, y, mix, norm, *next_mix, before=None, experts=False):
+                return hc_transition(hidden, y, mix[1], mix[2], mix[0], norm, *next_mix)
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
         moe_step = step if step is not None and (
@@ -978,7 +988,7 @@ class Target:
                     state = None
                 if state is None and native_hc:
                     inputs, attn_mix = transition(hidden, None, pre, ly.attn_norm, ly.hc["attn_fn"],
-                                                  ly.hc["attn_scale"], ly.hc["attn_base"])
+                                                  ly.hc["attn_scale"], ly.hc["attn_base"], before=ly)
                 elif state is None:
                     attn_mix = hc_mixes(hidden, ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
                     inputs = collapse_hc(hidden, pre[0], ly.attn_norm)
@@ -987,7 +997,7 @@ class Target:
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
                 rows, ffn_mix = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
-                                           ly.hc["ffn_base"])
+                                           ly.hc["ffn_base"], before=ly, experts=True)
                 half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
@@ -1000,7 +1010,7 @@ class Target:
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
                     state = transition(hidden, y, ffn_mix, following.attn_norm, following.hc["attn_fn"],
-                                       following.hc["attn_scale"], following.hc["attn_base"])
+                                       following.hc["attn_scale"], following.hc["attn_base"], before=following)
                 elif following is not None:
                     # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
                     y = y.now() if isinstance(y, PendingSum) else y if y.dtype == torch.float16 else y.half()

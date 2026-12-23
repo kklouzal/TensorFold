@@ -46,12 +46,13 @@ def gate(device):
 
 
 def transition(residual, y, mix, norm_weight, gate, fn=None, scale=None, base=None, *, norm_eps=1e-20, hc_eps=1e-6,
-               iters=20):
+               iters=20, ahead=()):
     """In-place expand of ``y`` with the mixes of ``mix`` [M, 24], the previous transition's second result; returns
     (inputs_fp16, the next ``mix`` or None without ``fn``). ``mix`` None: a new residual, ``y`` in each of its four streams
     (its stored values are not read), collapsed with (1, 0, 0, 0). ``y`` None: the residual as it is, collapsed with
     ``mix``'s pre-mix. ``y`` a cross-rank sum not made yet (``Collectives.pending``): the launch makes it (the same bits)
-    while its weights arrive; it then holds the GPU until every peer has launched the same sum."""
+    while its weights arrive; it then holds the GPU until every peer has launched the same sum. ``ahead``: up to 8 (tensor,
+    run, stride) that the next launches read, fetched to the L2 cache meanwhile: the first ``run`` bytes of every ``stride``."""
     native, tokens = extension(), residual.shape[0]
     empty = lambda *shape, dtype=torch.float32: torch.empty(shape, dtype=dtype, device=residual.device)
     out = empty(tokens, HIDDEN, dtype=torch.float16)
@@ -61,7 +62,7 @@ def transition(residual, y, mix, norm_weight, gate, fn=None, scale=None, base=No
     call = getattr(y, "call", None)
     with nullcontext() if call is None else call() as parameters:
         native.transition(residual, None if call else y, mix, norm_weight, fn, scale, base, out, following, parts, squares,
-                          gate, norm_eps, hc_eps, iters, parameters)
+                          gate, norm_eps, hc_eps, iters, parameters, ahead)
     return out, following
 
 

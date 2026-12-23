@@ -1,7 +1,8 @@
 """ds41_hc.transition of a sum it makes itself (``Collectives.pending``) against the sum's own launch and the transition of
 its rows: the same bits, eager and in graphs whose operands change every call. Needs the V100 cube mesh (8 GPUs).
 
-``python test_ds41_sum_transition.py OUTPUT.json``: us per boundary in CUDA graphs, one launch and two."""
+``python test_ds41_sum_transition.py OUTPUT.json``: us per boundary in CUDA graphs, one launch and two; ``... OUTPUT.json
+ahead``: us of a boundary and the launch after it, by what of that launch's weights the boundary fetches to the L2 cache."""
 
 import json
 import os
@@ -118,40 +119,84 @@ def check(c, rank):
     return {"errors": errors, "cases": cases, "calls": calls, "met": int(gate.item()) % 1024 == 0}
 
 
-def bench(c, rank):
-    """us per boundary: the median replay of 40 in a graph, each behind 20 MB of weights read by a projection (what a layer
-    reads between two boundaries, at least), less those reads alone; both orders, the lower median."""
+def timed(*calls):
+    """us of the calls one after another: the median replay of 40 times them in a graph."""
+    for _ in range(2):
+        for fn in calls:
+            fn()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        for _ in range(40):
+            for fn in calls:
+                fn()
+    times = []
+    for _ in range(15):
+        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        a.record()
+        graph.replay()
+        b.record()
+        b.synchronize()
+        times.append(a.elapsed_time(b) * 1e3 / 40)
+    return statistics.median(times)
+
+
+def weight_reads():
+    """A call that reads 20 MB of weights by a projection: what a layer reads between two boundaries, at least."""
     from test_ds41_dense_spread import planes
 
     from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import ds41_hc
 
-    gate, scratch, found = ds41_hc.gate("cuda"), dense.Scratch("cuda", 0), []
-    reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], scratch)
+    reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], dense.Scratch("cuda", 0))
     small = torch.randn(1, 5120, device="cuda").half()
-
-    def timed(*calls):
-        for _ in range(2):
-            for fn in calls:
-                fn()
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
-            for _ in range(40):
-                for fn in calls:
-                    fn()
-        times = []
-        for _ in range(15):
-            a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            a.record()
-            graph.replay()
-            b.record()
-            b.synchronize()
-            times.append(a.elapsed_time(b) * 1e3 / 40)
-        return statistics.median(times)
 
     def reads():
         reader(small)
         reader(small)
+    return reads
+
+
+def ahead(c, rank):
+    """us of a boundary and the launch after it behind other reads, less those: the decode layer's first launch and its
+    mixture of experts, nothing or the start of their weights fetched by the boundary. Forms in turn, there and back."""
+    import test_ds41_query as query
+    from test_ds41_shared_fork import layer_and_target
+
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70 import ds41_hc, ds41_query
+
+    gate, reads, found = ds41_hc.gate("cuda"), weight_reads(), []
+    parts = query.layer(dense.Q5K, 0, index=True)
+    first, latch, rope = ds41_query.QueryRows(*parts[:4], query.EPS, parts[4]), query.status(), query.table()
+    layer, owner = layer_and_target(29, 29, seed=1)
+    weights = {0: ()}
+    for groups in (1, 2, 4):
+        weights[groups] = [part for m in parts[0].members for part in m.leading(groups, 4)]
+    router = layer.gate.nbytes
+    fetched = {"query": weights, "experts": {0: (), 0.5: [(layer.gate, router // 32 // 64 * 64, router // 16)],
+                                             1: [(layer.gate, router, router)]}}
+    base = timed(reads)
+    for rows in (1, 2, 4, 6, 8, 11, 16, 22, 32, 44):
+        residual, rest = boundary(rows, rows)
+        x, positions, valid = query.inputs(rows, rows)
+        turns = ds41_query.rope_rows(positions, (rope, rope))[0]
+        after = {"query": lambda: first(x, positions, turns, valid, status=latch, layer=0),
+                 "experts": lambda: owner._mixture(layer, x, None)}
+        more = sums(rows, rank, rows)["weighted"]
+        for name, forms in fetched.items():
+            row = {"rows": rows, "next": name}
+            for part in (*forms, *reversed(forms)):
+                us = timed(reads, lambda: ds41_hc.transition(residual, c.pending(*more), gate=gate, ahead=forms[part], **rest),
+                           after[name]) - base
+                row.setdefault(str(part), []).append(round(us, 2))
+            found.append(row)
+    return {"us": found}
+
+
+def bench(c, rank):
+    """us per boundary behind other reads, less those; both orders, the lower."""
+    from tensorfold.cuda.sm70 import ds41_hc
+
+    gate, reads, found = ds41_hc.gate("cuda"), weight_reads(), []
     for rows in (1, 6, 11, 16, 22, 33, 44, 64):
         residual, rest = boundary(rows, rows)
         for name, more in sums(rows, rank, rows).items():
@@ -178,7 +223,7 @@ def rank_main(rank, world, port, mode):
     comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120))
     c = Collectives(comm)
     lines = comm.small_gather is not None and comm.small_gather.hier128_units(80, 5120) > 0
-    report = {"lines": lines, **({"check": check, "bench": bench}[mode](c, rank) if lines else {})}
+    report = {"lines": lines, **({"check": check, "bench": bench, "ahead": ahead}[mode](c, rank) if lines else {})}
     torch.cuda.synchronize()
     comm.close()
     print(json.dumps(report), flush=True)
@@ -188,7 +233,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "rank":
         rank_main(*map(int, sys.argv[2:5]), sys.argv[5])
     else:
-        reports = run_ranks("bench")
+        reports = run_ranks(*(sys.argv[2:] or ("bench",)))
         for row in reports[0]["us"]:
             print(json.dumps(row))
         Path(sys.argv[1]).write_text(json.dumps(reports, indent=1))
