@@ -559,6 +559,21 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
   if (expert >= 0) a.order[s->first[expert] + slot] = t;
 }
 
+constexpr int kLogWarps = 1280, kLogEntries = 64;
+__device__ unsigned long long tick_log[kLogWarps * kLogEntries];
+// entry: time << 8 | kind; a warp's first entry is its count
+struct Log {
+  int warp, n;
+  __device__ __forceinline__ void add(int kind) {
+    if ((threadIdx.x & 31) == 0 && n < kLogEntries) {
+      unsigned long long t;
+      asm volatile("mov.u64 %0, %globaltimer;" : "=l"(t));
+      tick_log[warp * kLogEntries + n] = t << 8 | kind;
+    }
+    ++n;
+  }
+};
+
 template <class S, int G, int D>
 __device__ __forceinline__ void stage(const Args& a, unsigned char* shared) {
   if constexpr (S::first != 0)  // bytes of ones where a weight is negative
@@ -582,6 +597,8 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   using S = Shared<G, D>;
   extern __shared__ __align__(16) unsigned char shared[];
   const int warps = gridDim.x * kWarps, me = blockIdx.x * kWarps + (threadIdx.x >> 5);
+  Log log{me, 0};
+  log.add(1);
   if (blockIdx.x == 0) {
     plan(a, reinterpret_cast<PlanSpace*>(shared));
   } else {  // a task a CTA before a second for any
@@ -591,17 +608,30 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
          task += (gridDim.x - 1) * kWarps)
       quantize(a, task);
   }
+  log.add(2);
   ds41_meeting::meet(a.word);
+  log.add(3);
   if (blockIdx.x == 0) {
     stage<S, G, D>(a, shared);
     __syncthreads();
   }
   const int units = a.count[0];
 #pragma unroll 1
-  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles);
+  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles), log.add(4);
+  log.add(5);
 #pragma unroll 1
   for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
+  {
+    if ((threadIdx.x & 31) == 0)
+      while (ds41_meeting::load_acquire(a.done + t / kDownItems) != kBlocks) {
+      }
+    __syncwarp();
+    log.add(6);
     down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
+    log.add(7);
+  }
+  __syncwarp();
+  log.add(8);
 }
 
 int sms() {
@@ -635,6 +665,9 @@ cudaError_t with_kernel(int gate_type, int down_type, F f) {
 }
 
 }  // namespace
+
+cudaError_t ticks(unsigned long long* to) { return cudaMemcpyFromSymbol(to, tick_log, sizeof(unsigned long long) * kLogWarps * kLogEntries); }
+cudaError_t clear() { static unsigned long long zero[kLogWarps * kLogEntries] = {}; return cudaMemcpyToSymbol(tick_log, zero, sizeof(zero)); }
 
 cudaError_t prepare() {
   for (int g : {kXXS, kXS, kM})

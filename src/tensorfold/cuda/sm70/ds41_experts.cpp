@@ -96,5 +96,11 @@ void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weigh
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("experts", &experts);
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({1280, 64}, at::kLong);
+    C10_CUDA_CHECK(ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(clear());
+    return out;
+  });
   m.attr("SCRATCH_BYTES") = kScratch.bytes;
 }
