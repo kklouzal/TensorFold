@@ -2885,7 +2885,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     assert [(width, rows, menu) for width, _, rows, menu in plain] == (
         [(1, 6, ((2,), 0.3)), (2, 7, ((4,), 0.3)), (3, 15, ((5,), 0.3))] if copying else [])
     owner = FixedVerifyOwner(*build(widths), copies=copies, plain=build(plain))
-    ran = Counter()
+    ran, settled = Counter(), []
     for shape in owner.shapes:
         shape._verify = lambda *args, shape=shape, run=shape._verify: ran.update([shape in owner._plain.values()]) or run(*args)
     assert all(shape.shared == (shape.tokens < 6 * shape.bucket or len(shape.sizes) > 1) for shape in owner.shapes)
@@ -2941,6 +2941,10 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
                 reply.append(token)
             want[slot] = reply
         while decoder.streams:
+            if rng.random() < 0.2:                          # another operation: it settles a successor in flight first
+                settled.append(owner.pending is not None and owner.decided is None)
+                engine.settle_draft()
+                assert owner.pending is None
             for lane in decoder.round():
                 assert lane.error is None and lane.out == want.pop(lane.slot)
                 del decoder.streams[lane.slot]
@@ -2948,6 +2952,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
         longest.append(max(k for counts in decoder.accepted_by_active[1:] for k, n in enumerate(counts) if n))
     assert len(ahead) > 5 and min(drawn[True], drawn[False]) > 5
     assert min(ruled[False, True], ruled[False, False], ruled[True, True]) > 5      # masks that mattered or not
+    assert any(settled)
     assert {*masked} & {*gathered}                          # vectors with masks and a lane that reads its full rows
     assert max(longest) == 15 if copying else max(longest) <= 5
     assert not copying or min(ran[True], ran[False]) > 5    # vectors with staged tokens and without
