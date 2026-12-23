@@ -96,18 +96,17 @@ class PendingSum:
 
     def __init__(self, world, send, *more):
         self.world, self.operands = world, (send, *more)
-        rows = more[0] if more else send
-        self.rows = torch.empty(rows.shape, dtype=torch.float16, device=rows.device)
 
     def call(self):
-        send, *more = self.operands
-        return self.world.rows_hier128_call(send, self.rows, *more)
+        return self.world.rows_hier128_call(*self.operands)
 
     def now(self) -> torch.Tensor:
         send, *more = self.operands
-        if not self.world.all_reduce_rows_hier128(send, self.rows, *more):
-            raise RuntimeError(f"the hier128 row all-reduce refused {list(self.rows.shape)} after admitting it")
-        return self.rows
+        like = more[0] if more else send
+        rows = torch.empty(like.shape, dtype=torch.float16, device=like.device)
+        if not self.world.all_reduce_rows_hier128(send, rows, *more):
+            raise RuntimeError(f"the hier128 row all-reduce refused {list(rows.shape)} after admitting it")
+        return rows
 
 
 class Collectives:

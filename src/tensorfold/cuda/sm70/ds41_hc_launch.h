@@ -18,7 +18,7 @@ constexpr int kLine = 32;                                    // floats of a CTA'
 struct Args {
   float* residual;       // [M][4][5120], updated in place
   const void* y;         // [M][5120] FP16, or FP32 rounded to FP16 as it is loaded; null: the residual stays as it is
-                         // (of `mix` only the pre-mix counts). With a sum its FP16 rows (Hier128Params::recv)
+                         // (of `mix` only the pre-mix counts). Unused with a sum
   const float* mix;      // [M][24] the previous transition's `next`; null: the residual starts as y in every stream
                          // (its stored values unread, pre = (1, 0, 0, 0))
   const float* norm;     // [5120]

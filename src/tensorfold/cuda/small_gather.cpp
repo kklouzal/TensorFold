@@ -338,9 +338,10 @@ class SmallGather {
   }
 
   // The parameters of such a call, for a kernel of another module that makes it (sm70/ds41_hc.cu): its launch goes
-  // between begin(stream) and finish(stream, begin's result), in place of one allreduce_hier128.
-  py::bytes hier128_call(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t addend, int64_t weights) const {
-    const Hier128Params q = hier128_params(send, recv, rows, dims, false, addend, weights);
+  // between begin(stream) and finish(stream, begin's result), in place of one allreduce_hier128. It takes the sums from the
+  // mailbox (sum_unit's kLand false): there is no recv.
+  py::bytes hier128_call(int64_t send, int64_t rows, int64_t dims, int64_t addend, int64_t weights) const {
+    const Hier128Params q = hier128_params(send, 0, rows, dims, false, addend, weights);
     return py::bytes(reinterpret_cast<const char*>(&q), sizeof(q));
   }
 

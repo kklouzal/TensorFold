@@ -135,54 +135,128 @@ __device__ __forceinline__ float4 quad_value(const Hier128Params& q, const Quad<
   return on ? plus(sum, widened(v.addend)) : make_float4(0.f, 0.f, 0.f, 0.f);
 }
 
-// Unit u of a call, by one warp: false once the communicator aborts (its rows are then undefined). meanwhile() runs when the
-// warp has sent its stage-1 lines and before it waits for its peers' first. `released` keeps the loads that mark the
-// consumed lines for eviction: the kernel must use it.
-template <bool F32, int Terms, class Meanwhile>
-__device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, uint64_t generation, uint32_t& released,
-                                         Meanwhile meanwhile) {
-  constexpr int kHalf = kMaxWorld / 2;
-  const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
-  const int partner = (q.rank + half) % q.world;
+// Where a call's FP16 sums arrive, as stage-3 lines in the rank's mailbox: the line with column `col` of row 0 (row t's is
+// t * row_pairs lines on) and the column's byte in it; the line's flag is its last 8 bytes.
+struct SumPlace {
+  const unsigned char* line;
+  int byte;
+};
+
+__device__ __forceinline__ SumPlace sum_place(const Hier128Params& q, uint64_t generation, int col) {
+  const int half = q.world / 2, member = col / q.part, x = col % q.part, c = x % kPairColumns, high = c >> 5;
+  const long long at = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2)) + (half + 1) * q.slot +
+                       member * (q.slot / 2) + x / kPairColumns;
+  return {q.box[q.rank] + at * kLineBytes, ((c & 31) >> 2) * 16 + high * 8 + (c & 3) * 2};
+}
+
+// A thread's place in unit u: its line pair, and the row and the columns of a half-member's part that it holds of it.
+struct UnitPlace {
+  int t;                   // of the line's 8 threads
+  bool tail, live, in0, in1;
+  long long l0, l1, l3;    // the pair's stage-1/2 lines, its stage-3 line
+  long long token;
+  int c0, c1;
+};
+
+__device__ __forceinline__ UnitPlace unit_place(const Hier128Params& q, long long u) {
   const int g = threadIdx.x >> 3 & 3, t = threadIdx.x & 7;
   const bool tail = t == 7;
-  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
-  const long long stage2 = parity + half * q.slot, stage3 = stage2 + q.slot;
-  auto line = [&](int peer, long long index) { return q.box[peer] + index * kLineBytes + t * 16; };
   const long long pair = u * kUnitPairs + g;
   const bool live = pair < q.pairs;  // the same for all 8 threads of a line
-  const long long l0 = 8 * u + g, l1 = l0 + 4, l3 = 4 * u + g;
-  const long long t0 = pair / q.row_pairs, row = t0 * q.dims;
   const int c0 = int(pair % q.row_pairs) * kPairColumns + 4 * t, c1 = c0 + 32;
-  const bool in0 = live && c0 < q.part, in1 = live && !tail && c1 < q.part;
+  return {t, tail, live, live && c0 < q.part, live && !tail && c1 < q.part, 8 * u + g, 8 * u + 4 + g, 4 * u + g,
+          pair / q.row_pairs, c0, c1};
+}
+
+__device__ __forceinline__ unsigned char* line_at(const Hier128Params& q, const UnitPlace& at, int peer, long long index) {
+  return q.box[peer] + index * kLineBytes + at.t * 16;
+}
+
+__device__ __forceinline__ void send_pair(const Hier128Params& q, const UnitPlace& at, uint64_t generation, int peer,
+                                          long long slot, const float4& a, const float4& b) {
+  store16(line_at(q, at, peer, slot + at.l0), bits(a.x, a.y), at.tail ? generation : bits(a.z, a.w));
+  store16(line_at(q, at, peer, slot + at.l1), bits(b.x, b.y), at.tail ? generation : bits(b.z, b.w));
+}
+
+template <int Terms>
+struct Partial {
+  Quad<Terms> low, high;
+};
+
+// This rank's partial of half-member j's part: loaded, then as the pair's two quads.
+template <int Terms>
+__device__ __forceinline__ Partial<Terms> load_partial(const Hier128Params& q, const UnitPlace& at, int j, bool on) {
+  return {load_quad<Terms>(q, at.token, j * q.part + at.c0, at.in0 && on),
+          load_quad<Terms>(q, at.token, j * q.part + at.c1, at.in1 && on)};
+}
+
+template <int Terms>
+__device__ __forceinline__ unsigned used_terms(const Hier128Params& q, const UnitPlace& at) {
   unsigned used = 0;
 #pragma unroll
   for (int k = 0; k < Terms; ++k)
-    if (live && q.weights[t0 * Terms + k] != 0.f) used |= 1u << k;
-  Quad<Terms> low[kHalf], high[kHalf];
+    if (at.live && q.weights[at.token * Terms + k] != 0.f) used |= 1u << k;
+  return used;
+}
+
+template <int Terms>
+__device__ __forceinline__ void partial_value(const Hier128Params& q, const UnitPlace& at, const Partial<Terms>& v,
+                                              unsigned used, float4& a, float4& b) {
+  a = quad_value<Terms>(q, v.low, used, at.in0);
+  b = quad_value<Terms>(q, v.high, used, at.in1);
+  if (at.tail) { b.x = a.z; b.y = a.w; }
+}
+
+// Unit u's stage-1 lines for half-member j (not this rank's) alone, by a warp beside the unit's (sum_unit's `split`).
+template <int Terms, class Generation>
+__device__ __forceinline__ void send_partial(const Hier128Params& q, long long u, int j, Generation next) {
+  const int half = q.world / 2, member = q.rank % half;
+  const UnitPlace at = unit_place(q, u);
+  const unsigned used = used_terms<Terms>(q, at);
+  const Partial<Terms> v = load_partial<Terms>(q, at, j, true);
+  const uint64_t generation = next();
+  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
+  float4 a, b;
+  partial_value<Terms>(q, at, v, used, a, b);
+  if (at.live) send_pair(q, at, generation, q.rank - member + j, parity + member * q.slot, a, b);
+}
+
+// Unit u of a call, by one warp: false once the communicator aborts (its rows are then undefined). next() is the call's
+// generation; a warp that loads it does so behind the partials, not one memory latency before them. meanwhile() runs when the
+// warp has sent its stage-1 lines and before it waits for its peers' first. `released` keeps the loads that mark the
+// consumed lines for eviction: the kernel must use it.
+// kLand false (FP16 sums): the unit ends when it has sent its stage-3 lines, one to its own mailbox too; the launch's warps
+// take the sums from the lines themselves (sum_place), whose flags show each one's arrival.
+// split: other warps send the unit's stage-1 lines (send_partial). A warp that adds up kTerms rows for every half-member
+// needs some 2 us for its instructions alone.
+template <bool F32, int Terms, bool kLand = true, class Generation, class Meanwhile>
+__device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Generation next, uint32_t& released,
+                                         Meanwhile meanwhile, bool split = false) {
+  static_assert(kLand || !F32, "lines are left to the launch only for FP16 sums");
+  constexpr int kHalf = kMaxWorld / 2;
+  const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
+  const int partner = (q.rank + half) % q.world;
+  const UnitPlace here = unit_place(q, u);
+  const bool tail = here.tail, live = here.live, in0 = here.in0, in1 = here.in1;
+  const long long l0 = here.l0, l1 = here.l1, l3 = here.l3, row = here.token * q.dims;
+  const int c0 = here.c0, c1 = here.c1;
+  const unsigned used = used_terms<Terms>(q, here);
+  Partial<Terms> parts[kHalf];
 #pragma unroll
-  for (int j = 0; j < kHalf; ++j) {
-    low[j] = load_quad<Terms>(q, t0, j * q.part + c0, in0 && j < half);
-    high[j] = load_quad<Terms>(q, t0, j * q.part + c1, in1 && j < half);
-  }
-  auto partial = [&](const Quad<Terms>& x, const Quad<Terms>& y, float4& a, float4& b) {
-    a = quad_value<Terms>(q, x, used, in0);
-    b = quad_value<Terms>(q, y, used, in1);
-    if (tail) { b.x = a.z; b.y = a.w; }
-  };
-  auto send_pair = [&](int peer, long long at, const float4& a, const float4& b) {
-    store16(line(peer, at + l0), bits(a.x, a.y), tail ? generation : bits(a.z, a.w));
-    store16(line(peer, at + l1), bits(b.x, b.y), tail ? generation : bits(b.z, b.w));
-  };
+  for (int j = 0; j < kHalf; ++j) parts[j] = load_partial<Terms>(q, here, j, split ? j == member : j < half);
+  const uint64_t generation = next();
+  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
+  const long long stage2 = parity + half * q.slot, stage3 = stage2 + q.slot;
+  auto line = [&](int peer, long long index) { return line_at(q, here, peer, index); };
   // Stage 1
   float4 a = {}, b = {};
 #pragma unroll
   for (int j = 0; j < kHalf; ++j) {
-    if (j >= half) continue;
+    if (j >= half || (split && j != member)) continue;
     float4 x, y;
-    partial(low[j], high[j], x, y);
+    partial_value<Terms>(q, here, parts[j], used, x, y);
     if (j == member) a = x, b = y;
-    else if (live) send_pair(first_rank + j, parity + member * q.slot, x, y);
+    else if (live) send_pair(q, here, generation, first_rank + j, parity + member * q.slot, x, y);
   }
   meanwhile();
   const unsigned char* at[2 * kHalf];
@@ -195,8 +269,8 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, ui
     for (int j = 0; j < kHalf; ++j)
       if (from_peer(j)) {
         const long long last = stage3 + j * (q.slot / 2);
-        released |= release_line(line(q.rank, parity + j * q.slot + l0)) |
-                    release_line(line(q.rank, parity + j * q.slot + l1)) | release_line(line(q.rank, last + (F32 ? l0 : l3)));
+        released |= release_line(line(q.rank, parity + j * q.slot + l0)) | release_line(line(q.rank, parity + j * q.slot + l1));
+        if (kLand) released |= release_line(line(q.rank, last + (F32 ? l0 : l3)));
         if (F32) released |= release_line(line(q.rank, last + l1));
       }
   };
@@ -225,7 +299,7 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, ui
     }
   }
   // Stage 2; half 0 first
-  if (live) send_pair(partner, stage2, sa, sb);
+  if (live) send_pair(q, here, generation, partner, stage2, sa, sb);
   const unsigned char* const other[2] = {live ? line(q.rank, stage2 + l0) : nullptr,
                                          live ? line(q.rank, stage2 + l1) : nullptr};
   ulonglong2 w[2];
@@ -249,7 +323,7 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, ui
     };
     if (live)
       for (int j = 0; j < half; ++j)
-        if (j != member) send_pair(first_rank + j, stage3 + member * (q.slot / 2), sa, sb);
+        if (j != member) send_pair(q, here, generation, first_rank + j, stage3 + member * (q.slot / 2), sa, sb);
     store(member, sa, sb);
     #pragma unroll
     for (int j = 0; j < kHalf; ++j)
@@ -284,6 +358,15 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, ui
   if (live)
     for (int j = 0; j < half; ++j)
       if (j != member) store16(line(first_rank + j, stage3 + member * (q.slot / 2) + l3), x, y);
+  if constexpr (!kLand) {  // that a whole line arrives at once is NCCL's for NVLink: here its flag follows the other words
+    unsigned char* const mine = line(q.rank, stage3 + member * (q.slot / 2) + l3);
+    if (live && !tail) store16(mine, x, y);
+    __threadfence();
+    __syncwarp();
+    if (live && tail) store16(mine, x, y);
+    release();
+    return true;
+  }
   store(member, x, y);
   const unsigned char* last[kHalf];
   ulonglong2 z[kHalf];

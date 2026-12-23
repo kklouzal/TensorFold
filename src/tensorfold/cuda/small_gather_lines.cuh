@@ -65,14 +65,18 @@ __device__ __forceinline__ bool wait_line(const uint4* address, uint32_t generat
   return true;
 }
 
-// Every block's view of the call's generation: state[0] + 1, skipping 0 and keeping parity alternating (small_gather.cu).
+// The call's generation: state[0] + 1, skipping 0 and keeping parity alternating (small_gather.cu).
+template <class T>
+__device__ __forceinline__ T next_generation(const T* state) {
+  const T next = *reinterpret_cast<const volatile T*>(state) + 1u;
+  return next == 0u ? 2u : next;
+}
+
+// Every block's view of it.
 template <class T>
 __device__ __forceinline__ T call_generation(const T* state) {
   __shared__ T shared_generation;
-  if (threadIdx.x == 0) {
-    const T next = *reinterpret_cast<const volatile T*>(state) + 1u;
-    shared_generation = next == 0u ? 2u : next;
-  }
+  if (threadIdx.x == 0) shared_generation = next_generation(state);
   __syncthreads();
   return shared_generation;
 }

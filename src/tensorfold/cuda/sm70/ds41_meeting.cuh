@@ -20,7 +20,7 @@
 // ds41_meeting.h). A CTA before the meeting waits for nothing, and other streams' kernels that hold SMs meanwhile finish
 // without this launch, so the wait ends. No other launch that meets may be running: each could hold SMs the other needs.
 // ds41_hc.cu's CTAs with a unit of a cross-GPU sum wait for the peers' first: those launches meet alike, and a unit waits
-// for no CTA of its own GPU, so theirs ends as well unless another stream's kernel there waits for this GPU (a second
+// for no CTA of its own GPU (its CTAs wait for units, before they meet), so theirs ends as well unless another stream's kernel there waits for this GPU (a second
 // communicator's: the lane has one, on one stream).
 #pragma once
 #include <cuda_runtime.h>
