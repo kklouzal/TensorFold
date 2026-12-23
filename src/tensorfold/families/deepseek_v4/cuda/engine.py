@@ -610,11 +610,9 @@ class DS41Engine:
         prebuild.wait()
         with clock.phase("weights"):
             # The balancer's history says which experts are worth a second copy.
-            copies = expert_copies.COPIES if etp == W.ETP and expert_balance_state is not None else 0
-            self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp, expert_copies=copies,
-                            **placement_options)
-            if copies:
-                expert_copies.renew(self, active_placement)
+            if etp == W.ETP and expert_balance_state is not None:
+                placement_options["expert_copies"] = expert_copies.choose(self, active_placement)
+            self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp, **placement_options)
             torch.cuda.synchronize()
         if mapping is not None or (startup is not None and startup.mapper is not None):
             self.engram = engram.result()

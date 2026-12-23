@@ -46,7 +46,7 @@ def test_every_rank_gets_the_same_split_and_its_partners_bytes(monkeypatch):
             return [chosen[0]]
 
         weights = SimpleNamespace(rank=rank, group=group, local_experts=range(SLOTS), expert_tensor_parallel_size=4, layers=layers)
-        engines.append(SimpleNamespace(w=weights, _gather_ints=gather, comm=SimpleNamespace(
+        engines.append(SimpleNamespace(w=weights, rank=rank, _gather_ints=gather, comm=SimpleNamespace(
             device="cpu", exchange=exchange, check=lambda: None)))
     engines[0].expert_observer = SimpleNamespace(history=history)
     for engine in engines:
