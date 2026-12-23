@@ -29,6 +29,36 @@ def extension():
     return load_extension("tf_ds41_experts_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
+def planes(bank, kind, down=False):
+    """``bank``, UINT8 [experts, rows, row bytes] of GGUF type ``kind`` (gate or up rows; ``down``: compact fragments), in the
+    order of the kernel's loads (ds41_experts.cu, RowPlanes and DownPlanes): the same bytes and shape."""
+    e, rows = bank.shape[0], bank.contiguous()
+    if not down:
+        rows = rows.view(e, 144, 4, 5, 4, -1)                       # tile, row, step, block, byte
+        by_group = lambda part, size: part.reshape(e, 144, 4, 5, 4, 8, size).permute(0, 1, 3, 4, 5, 2, 6)
+        if kind == 29:
+            parts = [by_group(rows[..., :32], 4), by_group(rows[..., 32:48], 2), rows[..., 48:].permute(0, 1, 3, 4, 2, 5)]
+        else:
+            codes = rows[..., 2:66].reshape(e, 144, 2, 2, 5, 4, 8, 8).permute(0, 1, 4, 2, 5, 6, 3, 7)
+            parts = [codes, by_group(rows[..., 66:], 1), rows[..., :2].permute(0, 1, 3, 4, 2, 5)]
+    else:
+        rows = rows.view(e, 320, 8, 2, -1)                          # tile, step, side, byte
+        scale, fine = (8, 2) if kind == 29 else (2, 1)
+        size = 4 if kind == 29 else 8
+        heads, codes, more = ((rows[..., :24], rows[..., 24:96], rows[..., 96:]) if kind == 29 else
+                              (rows[..., 144:150], rows[..., :144], rows[..., 150:]))
+        codes = codes.reshape(e, 320, 8, 2, 18, size)
+        wide = codes[..., :16, :].reshape(e, 320, 8 * size // 16, 16 // size, 2, 16, size).permute(0, 1, 2, 4, 5, 3, 6)
+        parts = [wide, heads.reshape(e, 320, 8, 2, 3, scale).permute(0, 1, 3, 4, 2, 5)]
+        last = [codes[..., 16:, :].permute(0, 1, 3, 2, 4, 5)]
+        if kind != 16:
+            more = more.reshape(e, 320, 8, 2, 18, fine)
+            parts.append(more[..., :16, :].permute(0, 1, 3, 4, 2, 5))
+            last.append(more[..., 16:, :].permute(0, 1, 3, 2, 4, 5))
+        parts += last
+    return torch.cat([part.reshape(e, -1) for part in parts], 1).view(bank.shape)
+
+
 class Workspace:
     """One device's scratch (construct before graph capture)."""
 
