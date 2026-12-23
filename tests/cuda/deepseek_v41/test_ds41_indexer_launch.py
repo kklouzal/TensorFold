@@ -157,6 +157,7 @@ def check(comm, rank):
                 wrong.add_((want != got).any())
                 if pools[0] is not None:
                     wrong.add_((pools[0] != pools[1]).any())
+        side.wait_stream(torch.cuda.current_stream())      # the frame's operands, and its pool's calls on the same mailbox
         with torch.cuda.stream(side):
             body()
         torch.cuda.synchronize()
