@@ -29,9 +29,6 @@ constexpr int kWarps = kThreads / 32;  // of a CTA
 constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = kRows / kTileRows;  // gate / up
 constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
 constexpr uint32_t kAll = 0xffffffffu;
-// Up to so many units, those of one route compute gate / up without a loop: 1.8 % shorter launches at 13 units, 0.5 % at 21; from
-// about 35 on the longer code costs more than it saves.
-constexpr int kFewUnits = 24;
 constexpr int kMagic = 0x4B400000;            // 1.5 * 2^23: an integer added to these bits is that float plus the integer
 constexpr float kMagicValue = 12582912.f;
 
@@ -254,8 +251,7 @@ __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Acti
 
 // ---- gate and up: 4 rows of both, 160 groups, for N routes
 // Lanes hold groups 32 step + lane. value[j][2 r + m]: route j, row r, matrix m.
-// Unroll: the steps' loop, 1 or all 5.
-template <int T, class S, int N, int Unroll = 1>
+template <int T, class S, int N>
 __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char* shared, int expert, int row,
                                              const int (&route)[kChunk], float (&out)[kChunk]) {
   using P = GateUpPlanes<T>;
@@ -283,7 +279,8 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
   for (int j = 0; j < N; ++j)
 #pragma unroll
     for (int k = 0; k < kValues; ++k) sums[j][k] = 0.f;
-#pragma unroll (Unroll)
+  constexpr int kUnroll = N == 1 ? 5 : 1;  // without a loop units of one route take fewer instructions
+#pragma unroll (kUnroll)
   for (int step = 0; step < 5; ++step) {
     Active x[N];
 #pragma unroll
@@ -380,15 +377,14 @@ __device__ __forceinline__ void finish_block(const Args& a, int first, int n, in
 }
 
 template <int T, class S>
-__device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile, bool few) {
+__device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile) {
   const int lane = threadIdx.x & 31, row = tile * kTileRows;
   const int expert = a.units[unit], first = a.units[kMaxRoutes + unit], n = a.units[2 * kMaxRoutes + unit];
   int route[kChunk];
 #pragma unroll
   for (int j = 0; j < kChunk; ++j) route[j] = a.order[first + min(j, n - 1)];
   float sums[kChunk];
-  if (n == 1 && few) gate_up_sums<T, S, 1, 5>(a, shared, expert, row, route, sums);
-  else if (n == 1) gate_up_sums<T, S, 1>(a, shared, expert, row, route, sums);
+  if (n == 1) gate_up_sums<T, S, 1>(a, shared, expert, row, route, sums);
   else if (n == 2) gate_up_sums<T, S, 2>(a, shared, expert, row, route, sums);
   else if (n == 3) gate_up_sums<T, S, 3>(a, shared, expert, row, route, sums);
   else gate_up_sums<T, S, 4>(a, shared, expert, row, route, sums);
@@ -626,8 +622,7 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   }
   const int units = a.count[0];
 #pragma unroll 1
-  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps))
-    gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles, units <= kFewUnits);
+  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles);
 #pragma unroll 1
   for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
     down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
