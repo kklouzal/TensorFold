@@ -450,7 +450,8 @@ class SpecShape:
             # One V100, 200 W, CUDA graphs, 2026-12-23, us, after the head / beside it: 1 lane of 6 rows 140 / 132, 2 of 6
             # 171 / 154, 4 of 6 220 / 202, 8 of 3 217 / 201, 8 of 5 364 / 348.
             main = side = None
-            if taps.is_cuda:
+            import os
+            if taps.is_cuda and "beside" not in os.environ.get("TFX_OFF", ""):
                 main, side = torch.cuda.current_stream(), target.shared_stream
                 side.wait_stream(main)
             with torch.cuda.stream(side):

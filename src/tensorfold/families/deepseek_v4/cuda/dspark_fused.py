@@ -162,6 +162,11 @@ class Forward:
         rows, first = x.shape[0], self.w.first_expert
         local, weights = ds41_route.route(x, k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, first,
                                           len(self.w.layout.experts), meeting=self.meeting)
+        import os
+        if "fork" in os.environ.get("TFX_OFF", ""):
+            routed = k.experts(x, local, weights)
+            shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
+            return self.comm.pending(routed, shared) or self.comm.sum_half_pair(routed, shared)
         # The shared expert runs beside the routed ones, which leave SMs free: forked before them, joined before the sum.
         # `x` is written before the fork; the branch's tensors are allocated on its stream and used again only by later
         # work of that stream, which the next fork orders after this sum. The routed experts use no dense Group, so the
