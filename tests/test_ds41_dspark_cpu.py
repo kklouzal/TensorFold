@@ -258,9 +258,9 @@ def test_a_draft_scores_every_row_and_stops_its_tokens_at_the_depth(monkeypatch)
         got, scored = state.draft(anchors, positions, slots, None, head, depth=depth)
         assert scored is chances and got.dtype == torch.int64 and got.tolist() == [list(range(depth))] * b
     assert state.draft(anchors, positions, slots, None, head, depth=2, noise=noise)[0][:, 1].tolist() == [1] * b
-    assert [shape for shape, _ in calls] == [(b, d) for d in (1, 2, 3, 4, 5, 2)]
+    assert [shape for shape, _ in calls] == [(b, d) for d in (*range(1, dw.BLOCK + 1), 2)]
     assert calls[-1][1] == (*noise, positions) and calls[0][1] is None
     for depth in (0, -1, dw.BLOCK + 1, True, 3.0, None):
         with pytest.raises(ValueError, match="DSpark draft depth must be an integer"):
             state.draft(anchors, positions, slots, None, head, depth=depth)
-    assert len(calls) == 6
+    assert len(calls) == dw.BLOCK + 1

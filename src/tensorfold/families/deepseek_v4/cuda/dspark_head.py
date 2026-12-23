@@ -16,7 +16,7 @@ Equations (upstream):
   unfused order (attention collapse uses the previous sub-layer's pre-mix); attention is non-causal over the 128
   window rows p-128..p-1 plus the 5 query KVs (own sinks, MQA latent 512, scale 512^-0.5); MoE = 128 experts top-3
   (sqrtsoftplus, scale 1.5) + shared expert, partials summed in FP32. Output ``h = collapse_hc(hidden, pre)``
-  (FP32, unnormalized); logits = TARGET head(fp16(norm(h))); all 5 rows are sampled: row j proposes the token at
+  (FP32, unnormalized); logits = TARGET head(fp16(norm(h))); all rows are sampled: row j proposes the token at
   p+1+j. Markov: ``logits_j + W_head @ embed(prev_j)`` with prev_0 = a, prev_j = draft_{j-1}; greedy = argmax
   (lowest index on ties). Confidence logit_j = ``w_conf . cat(h_j, embed(prev_j))``: sigmoid(logit_j) estimates the
   chance that draft j is kept given that the drafts before it are.
@@ -26,7 +26,7 @@ TensorFold changes, recorded:
 - Window: a per-slot ring [slots, 3, 256, 512] FP16 indexed by position mod 256 instead of the paged draft cache
   (same rows; reads p-128..p-1 only). Rows of rejected positions may stay in the ring: they lie at >= p and are
   never read before being overwritten.
-- Requests are batched: B requests x 5 rows in one pass; a row does not depend on the requests beside it.
+- Requests are batched: B requests x ``BLOCK`` rows in one pass; a row does not depend on the requests beside it.
 - Markov embedding in its exact BF16 (upstream rounds it to FP16: 1 flushed, ~350 rounded values, see the audit).
 - TP8 vocabulary: the target head is vocabulary-sharded (rank r: rows [V/8 r, +V/8)), so the Markov head is too; the
   sequential steps and the ranks' maxima (lowest index on ties) are one launch (``ds41_draft_tokens``). ``main_proj``

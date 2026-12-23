@@ -13,7 +13,7 @@ from pathlib import Path
 
 import torch
 
-MAX_REQUESTS, BLOCK = 16, 5
+MAX_REQUESTS, BLOCK = 16, 6
 MAILBOX_LINES = 2 * (BLOCK * 5 * MAX_REQUESTS + 3 * MAX_REQUESTS) + 1       # kMailboxLines, needed before the build
 CUDA_FLAGS = ("-O3",)
 
@@ -57,9 +57,9 @@ class Tokens:
         self.words = torch.zeros(extension().WORDS, dtype=torch.int32, device=weight.device)
 
     def draft(self, base, anchors, out, *, noise=None, residual=None, pre=None):
-        """Writes the drafts of B requests into ``out`` INT64 [B, steps] (contiguous rows). ``base`` FP32 [5 B, 16160],
+        """Writes the drafts of B requests into ``out`` INT64 [B, steps] (contiguous rows). ``base`` FP32 [BLOCK B, 16160],
         ``anchors`` INT64 [B]; ``noise``: (seeds INT64 [B], inverse temperatures FP64 [B], anchor positions INT64 [B]).
-        With ``residual`` FP32 [5 B, 4, 5120] and ``pre`` [5 B, 4]: returns rank 0's confidence logits FP32 [B, steps]."""
+        With ``residual`` FP32 [BLOCK B, 4, 5120] and ``pre`` [BLOCK B, 4]: returns rank 0's confidence logits FP32 [B, steps]."""
         native, device = extension(), base.device
         stream = torch._C._cuda_getCurrentRawStream(device.index)
         seeds, inverse, positions = (None, None, None) if noise is None else (n.contiguous() for n in noise)

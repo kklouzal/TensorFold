@@ -7,11 +7,11 @@
 
 namespace ds41_draft_attention {
 
-constexpr int kDim = 512, kHeads = 8, kBlock = 5, kWindow = 128, kMaxRequests = 16, kStages = 3;
+constexpr int kDim = 512, kHeads = 8, kBlock = 6, kWindow = 128, kMaxRequests = 16, kStages = 3;
 
 struct Args {
-  const __half* queries;        // [requests * 5, 8 * 512]
-  const __half* kv;             // [requests * 5, 512], before its norm
+  const __half* queries;        // [requests * kBlock, 8 * 512]
+  const __half* kv;             // [requests * kBlock, 512], before its norm
   const float* kv_norm;         // [512]
   const float* sink;            // [8]
   const float* frequencies;     // [32]
@@ -22,7 +22,7 @@ struct Args {
   const int64_t* anchors;       // [requests]: row j of a request stands at anchor + j
   const int64_t* window_start;  // [slots]: rows of earlier positions are masked
   float scale, eps;
-  __half* out;                  // [requests * 5, 8 * 512]
+  __half* out;                  // [requests * kBlock, 8 * 512]
 };
 
 struct Store {

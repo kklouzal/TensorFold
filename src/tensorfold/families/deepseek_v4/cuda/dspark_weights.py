@@ -60,7 +60,8 @@ O_GROUPS = 8
 O_LORA = 1024
 VOCAB = 129280
 MARKOV_RANK = 256
-BLOCK = 5
+TRAINED_BLOCK = 5
+BLOCK = 6               # the rows a request drafts: one more than the head was trained with, placed the same way
 RING = 256
 NOISE = 128799
 TAPS = (37, 38, 39)
@@ -197,7 +198,7 @@ def check_gguf_metadata(metadata) -> None:
             a + "rope.dimension_count": 64, a + "expert_count": EXPERTS, a + "expert_used_count": TOP_K,
             a + "expert_shared_count": 1, a + "expert_weights_norm": True, a + "expert_gating_func": 4,
             a + "hyper_connection.count": 4, a + "hyper_connection.sinkhorn_iterations": 20,
-            a + "hyper_connection.single_pass": True, a + "block_size": BLOCK, a + "target_layers": TAPS,
+            a + "hyper_connection.single_pass": True, a + "block_size": TRAINED_BLOCK, a + "target_layers": TAPS,
             a + "has_confidence_head": True}
     # Absent keys take llama.cpp's defaults (common/speculative.cpp): the anchor is sampled and the noise token masks.
     defaults = {a + "sample_from_anchor": True, "tokenizer.ggml.mask_token_id": NOISE}
@@ -482,7 +483,7 @@ def check_config(directory: str | Path) -> dict:
            c.get("dspark_markov_rank"), c.get("dspark_noise_token_id"), c["num_attention_heads"], c["head_dim"],
            c["q_lora_rank"], c["o_groups"], c["o_lora_rank"], c["vocab_size"], c["sliding_window"], c["hc_mult"],
            c.get("num_nextn_predict_layers"), c["swiglu_limit"], c["routed_scaling_factor"])
-    want = (HIDDEN, INTER, EXPERTS, TOP_K, TAPS, BLOCK, MARKOV_RANK, NOISE, HEADS, HEAD_DIM, Q_LORA, O_GROUPS, O_LORA,
+    want = (HIDDEN, INTER, EXPERTS, TOP_K, TAPS, TRAINED_BLOCK, MARKOV_RANK, NOISE, HEADS, HEAD_DIM, Q_LORA, O_GROUPS, O_LORA,
             VOCAB, 128, 4, STAGES, 10.0, 1.5)
     if got != want:
         raise ValueError(f"DSpark head geometry {got} differs from the admitted V4.1 DSpark contract {want}")

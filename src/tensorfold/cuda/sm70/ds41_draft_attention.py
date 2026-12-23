@@ -1,5 +1,5 @@
 """DeepSeek-V4.1 DSpark draft attention in one launch on SM70 (``ds41_draft_attention.cu``): from the q_b and kv
-projections of B requests' 5 rows to the rotated, FP8-quantized attention output, the output projection's operand.
+projections of B requests' ``BLOCK`` rows to the rotated, FP8-quantized attention output, the output projection's operand.
 
 ``attend`` allocates its output from the current stream's caching allocator and enqueues one kernel (graph-capturable
 once ``prepare`` built the extension). Every window row a request may read must exist in its ring; rows at positions
@@ -34,7 +34,7 @@ def prepare():
 
 
 def attend(queries, kv, kv_norm, sink, frequencies, ring, slots, anchors, window_start, *, scale=512 ** -0.5, eps=1e-20):
-    """FP16 [5 B, 4096] of FP16 ``queries`` [5 B, 4096] and ``kv`` [5 B, 512] (before its RMS norm) over ``ring`` FP16
+    """FP16 [BLOCK B, 4096] of FP16 ``queries`` [BLOCK B, 4096] and ``kv`` [BLOCK B, 512] (before its RMS norm) over ``ring`` FP16
     [slots, rows, 512] (one stage's window; position p at row p mod rows), INT64 ``slots`` and ``anchors`` [B]."""
     out = torch.empty_like(queries)
     extension().attend(queries, kv, kv_norm, sink, frequencies, ring, slots, anchors, window_start, scale, eps, out)

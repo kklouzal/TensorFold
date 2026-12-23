@@ -163,7 +163,7 @@ class Forward:
         return self.comm.pending(routed, shared) or self.comm.sum_half_pair(routed, shared)
 
     def stage(self, s, k, hidden, boundary, slots, anchors):
-        """One stage over the residual ``hidden`` [B * 5, 4, 5120], updated in place. ``boundary``: (y, mix), the previous
+        """One stage over the residual ``hidden`` [B * BLOCK, 4, 5120], updated in place. ``boundary``: (y, mix), the previous
         branch's output still to be added and its mixes' logits (None: a new residual of y); returns this stage's."""
         from tensorfold.cuda.sm70 import ds41_hc
 
@@ -175,8 +175,8 @@ class Forward:
         return y, mix
 
     def draft_rows(self, x, slots, anchors):
-        """FP16 embeddings [B * 5, 5120] of the requests' rows at positions anchors[b] + j -> (the target head's FP16
-        input [B * 5, 5120], the final FP32 residual [B * 5, 4, 5120], its mixes' logits (``ds41_hc.mixes``))."""
+        """FP16 embeddings [B * BLOCK, 5120] of the requests' rows at positions anchors[b] + j -> (the target head's FP16
+        input [B * BLOCK, 5120], the final FP32 residual [B * BLOCK, 4, 5120], its mixes' logits (``ds41_hc.mixes``))."""
         from tensorfold.cuda.sm70 import ds41_hc
 
         hidden = torch.empty(x.shape[0], 4, dw.HIDDEN, dtype=torch.float32, device=x.device)

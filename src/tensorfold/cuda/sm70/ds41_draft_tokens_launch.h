@@ -6,7 +6,7 @@
 
 namespace ds41_draft_tokens {
 
-constexpr int kHidden = 5120, kStreams = 4, kRank = 256, kVocab = 16160, kBlock = 5;  // kVocab: this rank's rows
+constexpr int kHidden = 5120, kStreams = 4, kRank = 256, kVocab = 16160, kBlock = 6;  // kVocab: this rank's rows
 constexpr int kMaxRequests = 16, kMaxWorld = 8, kHalf = kMaxWorld / 2;
 constexpr int kThreads = 512, kWarps = kThreads / 32, kWarpRows = 13;
 constexpr int kRows = kWarps * kWarpRows;                          // vocabulary rows of a worker CTA
@@ -22,7 +22,7 @@ constexpr int kParityLines = kBlock * kStepLines + kConfidenceLines * kMaxReques
 constexpr int64_t kMailboxLines = 2 * kParityLines + 1;
 
 struct Args {
-  const float* base;            // [requests * 5][stride]: this rank's logits, its kVocab rows
+  const float* base;            // [requests * kBlock][stride]: this rank's logits, its kVocab rows
   int64_t base_stride;
   const uint16_t* weight;       // [kVocab][256] BF16
   const uint16_t* embed;        // [vocabulary][256] BF16
@@ -32,8 +32,8 @@ struct Args {
   const int64_t* positions;     // [requests]
   int64_t* tokens;              // [requests][token_stride], steps written
   int64_t token_stride;
-  const float* residual;        // [requests * 5][4][5120], null: no confidences
-  const float* pre;             // [requests * 5][4]
+  const float* residual;        // [requests * kBlock][4][5120], null: no confidences
+  const float* pre;             // [requests * kBlock][4]
   const float* confidence;      // [5120 + 256]
   float* confidences;           // [requests][steps]
   float* best;                  // [kWorkers][16] pairs (value, id) and [kBlock * 16][kChunks] partial sums: scratch

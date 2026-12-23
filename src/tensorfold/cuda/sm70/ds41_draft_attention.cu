@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 DSpark draft attention (SM70), everything between the q_b / kv projections and the output projection
-// in one launch: the kv rows' RMS norm, RoPE and FP8 QDQ; the queries' RoPE; the scores of a request's 5 rows against
-// its 128 window rows and its own 5 kv rows (non-causal), softmax with the head's sink; the values; their inverse
+// in one launch: the kv rows' RMS norm, RoPE and FP8 QDQ; the queries' RoPE; the scores of a request's rows against
+// its 128 window rows and its own kv rows (non-causal), softmax with the head's sink; the values; their inverse
 // RoPE and FP8 QDQ. One CTA per (request, head).
 //
 // store_kernel: the same kv chain for context rows (verified tokens), stored in the three stages' window rings.
@@ -112,7 +112,7 @@ __device__ __forceinline__ void finish_kv(half2 (&v)[N], const Turn<N>& turn, co
 }
 
 __global__ void __launch_bounds__(kThreads, 2) attend_kernel(Args a) {
-  __shared__ uint4 query[kDim];                 // [64 pieces of 8 dims][8 rows], rows past 4 zero
+  __shared__ uint4 query[kDim];                 // [64 pieces of 8 dims][8 rows], rows past the block zero
   __shared__ __align__(16) half own[kBlock][kDim];      // the request's kv rows
   __shared__ uint4 keys[kChunk][kDim / 8];      // window rows of one chunk; before: the scores' partial sums
   __shared__ uint4 probability[kPieces * 8];    // [pieces of 8 keys][8 rows]
@@ -151,7 +151,7 @@ __global__ void __launch_bounds__(kThreads, 2) attend_kernel(Args a) {
     __syncthreads();
   }
 
-  // Scores: warp sums of 32 window keys x 256 dims and of the 5 own keys x 64 dims.
+  // Scores: warp sums of 32 window keys x 256 dims and of the own keys x 64 dims.
   float acc[8] = {}, mine[8] = {};
   for (int p = 0; p < span; p += batch) {
     uint4 next[batch];
@@ -266,7 +266,7 @@ __global__ void __launch_bounds__(kThreads, 2) attend_kernel(Args a) {
     }
     __syncthreads();
   }
-  float* value = reinterpret_cast<float*>(keys);  // [5][512]
+  float* value = reinterpret_cast<float*>(keys);  // [kBlock][512]
 #pragma unroll
   for (int d = 0; d < 2; ++d)
 #pragma unroll

@@ -18,7 +18,7 @@ import pytest
 import torch
 
 ROOT = Path(__file__).resolve().parents[3]
-BLOCK, RANK, SHARD, HIDDEN = 5, 256, 16160, 5120
+BLOCK, RANK, SHARD, HIDDEN = 6, 256, 16160, 5120
 MASK = (1 << 64) - 1
 
 
@@ -144,7 +144,7 @@ def worker(rank, world, port, replays, timings):
 
     shard = lambda base: base[:, first:first + SHARD].contiguous()
     for requests in (1, 2, 3, 5, 8, 12, 16):
-        for steps in (1, 2, 3, 5):
+        for steps in (1, 2, 3, 5, BLOCK):
             base, anchors, noise, residual, pre = inputs(requests, 100 * requests + steps)
             for keyed in (False, True):
                 for confident in (False, True):
@@ -180,7 +180,7 @@ def worker(rank, world, port, replays, timings):
     # Captured, replayed with new inputs beside a gather on the same communicator.
     live = [inputs(3, 900 + i) for i in range(4)]
     held = [t.clone() for t in (shard(live[0][0]), live[0][1], *live[0][2], live[0][3], live[0][4])]
-    out, coll = torch.empty((3, 5), dtype=torch.int64, device="cuda"), Collectives(comm)
+    out, coll = torch.empty((3, BLOCK), dtype=torch.int64, device="cuda"), Collectives(comm)
 
     def body():
         scores = drafter.draft(held[0], held[1], out, noise=tuple(held[2:5]), residual=held[5], pre=held[6])
