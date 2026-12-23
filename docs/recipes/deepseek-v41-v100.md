@@ -501,7 +501,7 @@ gate|up and the compact ETP4 fragments for down (since 2026-12-23 the same field
 the canonical bank would have supplied, so outputs are bit-identical. The in-GEMM decode repeats for every 16/32-row
 M tile, so the per-tile transcode stays faster above about 2,048 rows. `DIRECT_ROUTES` uses the direct GEMM up to
 12,672 routes (2,112 rows) for each projection and type, and always for IQ1_M gate|up, which is faster at every
-measured size (IQ2 gate|up later moved to 3,072 rows; see the RoPE section of 2026-12-06). One canonical bank now serves both projections,
+measured size (these limits have moved up since: see the RoPE section of 2026-12-06 and the order of 2026-12-23). One canonical bank now serves both projections,
 so the ETP4 workspace drops from 540 to 360 MiB per GPU (ETP2/ETP1 workspaces likewise hold one bank instead of
 two). The banks the GEMMs decode directly are checked once at
 load for FP16 overflow, the transcode's per-call check.
@@ -1350,7 +1350,8 @@ A worst case of two cold 1,048,576-token prompts, a 131K-token score and four im
 Quality, teacher-forced on corpus-v1 with both builds under one expert placement: the prefill scores are identical at 4,497 of
 4,522 positions (+0.0002 nats a token), and the decode NLL changed by -0.0057 (95% interval -0.0118 to -0.0003). Scores of one build
 under two expert placements differ at almost every position (rms 0.26 nats, mean -0.0065, interval -0.0143 to +0.0021): the
-placement decides which GPU adds up which experts, and so the rounding of the sums. Compare builds under one placement.
+placement decides which GPU adds up which experts, and so the rounding of the sums. Compare builds under one placement, and
+since the [second copies](#a-second-copy-of-the-busiest-experts-2026-12-23) with the same balance state file.
 
 ## Lighter ordering, and wider gathers (2026-12-23)
 
@@ -2040,6 +2041,9 @@ with ETP1, ETP2, or ETP4. Each layer lists all 384 logical expert IDs exactly
 once in physical slot order. Each consecutive group of 48, 96, or 192 IDs
 belongs to one expert-parallel group for ETP1, ETP2, or ETP4, respectively.
 The ranks in a group keep their original tensor-parallel cuts of those experts.
+With live balancing at ETP4, a group also holds copies of the other group's two
+busiest experts of each layer ([second copies](#a-second-copy-of-the-busiest-experts-2026-12-23)),
+which no plan names.
 
 The plan carries `version`, `checkpoint`, `etp`, and `placement` fields.
 `checkpoint` binds the local GGUF files and model configuration. Rank 0 reads
@@ -2085,8 +2089,8 @@ they paused (their KV and DSpark state do not depend on the placement). Earlier
 builds waited for every running request to finish first (126 s in one
 production rebalance, 113 s of it waiting). The apply keeps the decode and
 DSpark verify graphs: with live balancing every layer loads a route map,
-canonical slots included, and the apply rewrites the expert banks and those maps
-in place, where the captures read them. Only the experimental W576 combine still
+canonical slots included, and the apply rewrites the expert banks, the second
+copies and those maps in place, where the captures read them. Only the experimental W576 combine still
 recaptures (about 9 s), when an expert enters or leaves its canonical group. The
 commit log line gives the hold and move times, and the recapture time if there
 was one. Builds before this one also recaptured when a group's slots became or
@@ -2147,10 +2151,10 @@ that startup option to load the committed sidecar placement. If supplied,
 the explicit plan must agree with this ETP's saved placement, and startup
 does not rebalance it.
 Use `--no-expert-balance` to disable balancing. This also disables history
-collection and loading of a saved placement.
+collection, loading of a saved placement and the second copies.
 
 The scheduler holds new admissions and fences at a round boundary (above). The workers keep the cached prefixes (KV under
-the old placement differs only by reduction order), move the packed expert banks, and rebuild the enabled decode graph
+the old placement differs only by reduction order), move the packed expert banks, exchange the new second copies, and rebuild the enabled decode graph
 catalogue only when the placement changes what it selects (above). Admission resumes after all eight ranks confirm the placement and
 the new epoch is saved in the state file. A failed post-mutation transaction
 retires the cohort. ETP4 completed the native transition with the generic
