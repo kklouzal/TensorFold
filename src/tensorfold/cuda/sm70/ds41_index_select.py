@@ -1,6 +1,6 @@
 """The DeepSeek-V4.1 decode indexer's selection on SM70 (``ds41_index_select.cu``): the top k of every row's scores as
-ascending indices, -1 padded, under (score descending, index ascending). ``index_topk.index_topk_rows`` and ``merge_topk``
-have the same outputs, in three launches and one of one program a row.
+ascending indices, -1 padded, under (score descending, index ascending). ``index_topk.index_topk_rows`` has the same output
+for whole rows and the pool's slots, in three launches.
 
 ``Selection`` holds the scratch of rows split over CTAs; one stream at a time uses it. A call enqueues one kernel, allocates
 nothing and is graph-capturable. The caller retains operands until current-stream completion.

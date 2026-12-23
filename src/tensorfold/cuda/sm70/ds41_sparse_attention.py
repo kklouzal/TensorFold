@@ -27,7 +27,6 @@ import torch
 SCALE = 512 ** -0.5
 CURRENT_WINDOW_MIN = 1024
 CURRENT_WINDOW_MAX = 8192
-SPLIT_MAX = 64          # most rows of the split kernels (RotorQuant rings)
 
 
 @lru_cache(maxsize=1)

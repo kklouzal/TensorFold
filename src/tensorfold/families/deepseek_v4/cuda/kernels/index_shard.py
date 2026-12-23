@@ -128,8 +128,8 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 
 
 # Index widths (compressed positions per row) from which select_decode selects from rank-local candidates
-# (select_rank_local) instead of all-gathering the whole score rows. Single-GPU bench 2026-12-05
-# (ds41_rank_local_topk_bench, gathers estimated): at the 32K class (widths 16,384 / 32,768) the gathered rows are
+# (select_rank_local) instead of all-gathering the whole score rows. Single-GPU bench 2026-12-05 of the Triton kernels
+# that ds41_index_select replaced (gathers estimated): at the 32K class (widths 16,384 / 32,768) the gathered rows are
 # 4-8 KiB per row and rank, as small as the candidates, and the dense top-k is faster than the local top-k + merge;
 # at the 1M class (524,288 / 1,048,576) the gather shrinks 21-64x and the round (kernels + estimated gathers) is
 # 0.1-3.6 ms faster at 1-32 rows, except 1 row at 30-40K positions (equal within 20 us).
@@ -147,6 +147,17 @@ def _pool(hierarchy, publish=True):
     return hierarchy[0]
 
 
+def candidate_columns(k, part):
+    """Candidates a rank sends of its top k over a share of ``part`` scores: k, or the share's scores where they are fewer,
+    padded to a power of two (the merge splits a list evenly over its threads)."""
+    return min(k, triton.next_power_of_2(part))
+
+
+def candidate_dtype(part):
+    """A candidate is its score above its index in the share: INT32 up to 2^16 scores, else INT64."""
+    return torch.int32 if part <= 1 << 16 else torch.int64
+
+
 def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, selection, out=None, k=512, hierarchy=None):
     """``select_gathered``'s selection without gathering the rows: each rank ranks its own shard (the top k of its
     share of every row; for the pool source also its top blocks by their largest score), an all-gather assembles every
@@ -159,8 +170,6 @@ def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, sele
     bit. The collectives' shapes depend only on the frame (rows, width, k, pool) and the communicator's mailbox, so
     every rank issues the same ones."""
     from tensorfold.cuda.sm70 import ds41_index_select
-
-    from .index_topk import candidate_columns, candidate_dtype
 
     tokens, part = shard.shape
     device = shard.device
@@ -204,10 +213,11 @@ def _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_t
     blocks c with c % 8 == r for all 32 heads (``mu_reindex.candidate_scores`` over the strided view
     ``candidates[:, r::8]``: ``shard_scores``' per-key arithmetic, FP32 head sum, one FP16 round; -inf at dead
     slots and rows), one FP16 all-gather assembles the compact slots rank-major (candidate block c is block c // 8
-    of shard c % 8), and the selection picks the top k from them in place. The compact scores equal those ``select_ranked`` compacts from the full row (dead slots
-    -inf), so the selection is the same; each rank scores 1/8 of the pool instead of 1/8 of every visible key.
-    The pool's live blocks are a prefix (ascending ids, -1 padded), so interleaving gives every rank an eighth of
-    them whatever the context, and the kernel skips the dots of the dead blocks."""
+    of shard c % 8), and the selection picks the top k from them in place. The compact scores equal those
+    ``select_ranked`` compacts from the full row (dead slots -inf), so the selection is the same; each rank scores 1/8
+    of the pool instead of 1/8 of every visible key. The pool's live blocks are a prefix (ascending ids, -1 padded),
+    so interleaving gives every rank an eighth of them whatever the context, and the kernel skips the dots of the dead
+    blocks."""
     from .mu_reindex import candidate_scores
 
     candidates, block = _pool(hierarchy, publish=False), hierarchy[1]

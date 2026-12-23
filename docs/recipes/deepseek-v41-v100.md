@@ -322,8 +322,8 @@ This build was integrated on `claude/integ-f-20261205`. Every result below is 8x
 * **Shared-expert fork.** From 3 rows, `Target.moe` runs the shared expert on a side stream beside the router
   and routed experts, joining before the routed + shared add and the one 8-rank sum. The bits are unchanged. One GPU saved
   3.4-48 us per layer.
-* **Fused acceptance and sampling.** `SpecShape.accept` is one Triton launch (`_accept_lanes`) instead of a
-  37-kernel torch chain. Without a top-p cut, the keyed draw skips the radix select and its all-gathers; the draws
+* **Fused acceptance and sampling.** `SpecShape.accept` is one launch (then Triton, since superseded by
+  `ds41_round`) instead of a 37-kernel torch chain. Without a top-p cut, the keyed draw skips the radix select and its all-gathers; the draws
   are the same. A microbenchmark measured acceptance at 136 -> 24 us and the draft draw at 106 -> 28 us.
 * **Low-latency all-reduce limits.** The limit is 16 rows outside verify frames at ETP4 and ETP2, 11 rows at
   ETP1, and 11 inside frames.
@@ -427,14 +427,15 @@ or 256 KiB (the ratio-1 pool source) per row and rank. Four such NCCL gathers to
 
 The selection is the top 512 under (score descending, position ascending). That is a strict total order, so the
 result lies in the union of every rank's own top 512. From `index_shard.RANK_LOCAL_MIN` (65,536 positions per row,
-so only the context class) each rank now:
+so only the context class) each rank now (these Triton kernels are since superseded by the two launches of
+`ds41_index_select`, with the same outputs):
 
-* ranks its own shard (`index_topk_rows(..., local=)`);
-* for the pool source, also takes its own block maxima and top 2,048 blocks (`mu_reindex.local_block_scores`).
+* ranks its own shard;
+* for the pool source, also takes its own block maxima and top 2,048 blocks.
 
 One int32 all-gather then moves at most 512 candidates per row and rank, plus 2,048 for the pool source: 2 KiB
 instead of 128 KiB, and 12 KiB instead of 256 KiB. Each candidate packs its orderable score and shard index.
-Every rank merges the candidates (`index_topk.merge_topk`):
+Every rank merges the candidates:
 
 * two byte passes find the threshold score;
 * per-key-block counts of candidates above and at the threshold give each one its output slot, with the dense
@@ -444,7 +445,7 @@ Pool consumers already gathered a fixed 16,384 slots and are unchanged. The 8K a
 rows: their gather is only 4-8 KiB per row and rank, and the dense top-k is faster there.
 
 Selections, their order and the published pool are bit-identical to the gathered path, which is kept as the test
-oracle (`test_ds41_rank_local_topk.py`). The GPU tests cover:
+oracle (`test_ds41_rank_local_topk.py`, `test_ds41_index_select.py`). The GPU tests cover:
 
 * ties across rank boundaries, all-equal rows, +-0, +-inf, NaN of both signs and subnormals;
 * rows of 0..K+1 and width-edge lengths, invalid rows and padding rows;
@@ -452,7 +453,7 @@ oracle (`test_ds41_rank_local_topk.py`). The GPU tests cover:
 * all 8 ranks with recorded collectives: the same calls, order, shapes and dtypes on every rank;
 * CUDA-graph replays.
 
-Single-V100 bench, per rank (`ds41_rank_local_topk_bench.py`, `gpu3`). Selection kernels for 3 full layers plus the
+Single-V100 bench of the Triton kernels, per rank (`gpu3`). Selection kernels for 3 full layers plus the
 source, in us; all-gathers estimated from bytes, since one GPU cannot run them:
 
 | 1M class | 1 row | 6 rows | 16 rows | 32 rows |
