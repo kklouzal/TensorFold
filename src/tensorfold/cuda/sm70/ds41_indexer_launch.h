@@ -41,11 +41,23 @@ struct Args {
 constexpr int kCountParts = 32;         // ds41_index_select's scratch
 
 constexpr int lines_of(int groups) { return (groups * (kGroup / kChunk) + kLineChunks - 1) / kLineChunks; }
+constexpr int each_of(int groups, int parts) { return (groups + parts - 1) / parts; }
+// The CTAs that share a row's groups (> 0): up to `parts`, one per `least` groups, and only those that get any when the first
+// ones take each_of (9 groups for 4: 3, 3, 3), since the parts wait for each other.
 constexpr int parts_of(int groups, int parts, int least) {
   const int most = (groups + least - 1) / least;
-  return most < parts ? most : parts;
+  return each_of(groups, each_of(groups, most < parts ? most : parts));
 }
-constexpr int each_of(int groups, int parts) { return (groups + parts - 1) / parts; }
+constexpr bool every_part_has_groups() {
+  for (int groups = 1; groups <= 64; ++groups)
+    for (int parts = 1; parts <= 16; ++parts)
+      for (int least = 1; least <= 16; ++least) {
+        const int used = parts_of(groups, parts, least), each = each_of(groups, used);
+        if (used < 1 || used > parts || groups <= (used - 1) * each || groups > used * each) return false;
+      }
+  return true;
+}
+static_assert(every_part_has_groups(), "a part without groups would never meet the others");
 
 constexpr int kMostShared = 95 * 1024;
 // Shared memory of a CTA whose row has up to `groups` groups.
