@@ -130,7 +130,7 @@ def main():
 
     # Rows of which only the first bytes count: those arrive, the others stay as they were; every row empty is a call too.
     used_shapes = 0
-    for rows, width in (1, 128), (6, 4096), (32, 8192), (64, 8192), (48, 1024) if gather128 else ():
+    for rows, width in ((1, 128), (6, 4096), (32, 8192), (64, 8192), (48, 1024)) if gather128 else ():
         generator = torch.Generator().manual_seed(rows + width)
         for some in (True, False):
             used = torch.randint(0, width // 128 + 1, (rows,), generator=generator, dtype=torch.int32) * 128 * some
