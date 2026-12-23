@@ -38,7 +38,7 @@ enum : int { kXXS = 16, kXS = 17, kM = 29 };
 // gate and up, a tile of 4 rows and a step of 4 blocks b of 8 groups, l = 8 b + group:
 //   codes [tile][step], IQ2: [i 2][l][j 2] of 8 bytes; IQ1_M: [l][i 4] of the 4 low ones
 //   second [tile][step], IQ2_XS: [l][i 4] of the group's scale byte; IQ1_M: [l][i 4] of the 2 high codes
-//   scales [tile][step][b][i 4] of 2 bytes (IQ1_M: 8)
+//   scales [tile][step][b][i 4] of 2 bytes (IQ1_M: 8, the FP16 scale and the 16 of 3 bits, which GGUF mixes)
 template <int T>
 struct RowPlanes {
   static constexpr int codes = T == kM ? 512 : 1024, second = T == kM ? 256 : T == kXS ? 128 : 0, scales = T == kM ? 128 : 32;  // bytes a step
@@ -160,7 +160,7 @@ struct Weights {
   int k0, k1;
 };
 // What they are made of. IQ2: codes c0, c1 (8 bytes); the scale is a half of `pair`; IQ2_XS: the group's scale byte is `fine`'s
-// number `at`. IQ1_M: c0 the low codes, a half of c1 the high ones, `block` the block's 8 bytes. `upper`: which half.
+// number `at`. IQ1_M: c0 the low codes, a half of c1 the high ones, `block` the block's scales. `upper`: which half.
 struct Raw {
   uint32_t c0, c1, pair, fine;
   uint2 block;
@@ -201,12 +201,10 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
                            book[__byte_perm(low, even, r.upper ? 0x4472 : 0x7752)], book[__byte_perm(low, odd, r.upper ? 0x4473 : 0x7753)]};
 #pragma unroll
     for (int o = 0; o < 4; ++o) weights_of<T>(e[o], v.w[2 * o], v.w[2 * o + 1]);
-    // The block's FP16 scale: the four halfwords' top nibbles, the first one's lowest (bytes 1, 5 and 3, 7 of the eight).
-    const uint32_t first = __byte_perm(r.block.x, r.block.y, 0x7351), second = __byte_perm(r.block.x, r.block.y, 0x5173);
-    v.d = half_bits(second ^ ((second ^ first >> 4) & 0x0F0F0F0Fu));
-    // Group `sub`'s two 3-bit scales, bits 6 * (sub & 1) of halfword sub / 2, rotated to bits 1 .. 6: k = 2 scale + 1.
-    const uint32_t word = sub & 4 ? r.block.y : r.block.x;
-    const uint32_t pair = __funnelshift_r(word, word, (sub & 2) * 8 + (sub & 1) * 6 + 31);
+    // The block's 8 bytes: its FP16 scale, then the 3-bit scales of its 16 half groups. Group `sub`'s two, bits 16 + 6 sub on,
+    // go to bits 1 .. 6: k = 2 scale + 1.
+    v.d = half_of(r.block.x, false);
+    const uint32_t pair = __funnelshift_r(sub >= 3 ? r.block.y : r.block.x, r.block.y, 15 + 6 * sub);
     v.k0 = (pair & 0xE) | own.one;
     v.k1 = (pair >> 3 & 0xE) | own.one;
   } else {
