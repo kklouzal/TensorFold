@@ -300,6 +300,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         tensorfold::small_gather::sum_place(q, generation, block * kColumns + (lane & 1) * (kColumns - 1)).line +
         int64_t(t) * q.row_pairs * kLineBytes + (kLineBytes - 8);
     const int source = q.rank - q.rank % (q.world / 2) + block * kColumns / q.part;
+    mine = tensorfold::small_gather::sum_place(q, generation, col);
     unsigned long long since = 0ull;
     for (uint32_t spins = 1; !aborted; ++spins) {
       const bool missing = t < a.tokens && *reinterpret_cast<const volatile unsigned long long*>(flag) != generation;
@@ -308,7 +309,6 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         aborted = __any_sync(0xffffffffu, missing && !tensorfold::small_gather::keep_spinning(q.abort, since, q.rank, source,
                                                                                                 uint32_t(generation)));
     }
-    mine = tensorfold::small_gather::sum_place(q, generation, col);
     load_sums(kOwn * warp);
   }
   __syncthreads();
