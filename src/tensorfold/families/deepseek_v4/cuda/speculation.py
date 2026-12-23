@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import torch
 
+from tensorfold.cuda.sm70 import ds41_round
+
 from .kernels.kv_pack import C_DIM, ROTOR_ROW
 from .kernels.mu_packed import RING
 from .kernels.mu_state import MuSpeculation, _mu_c2_candidates, _mu_history_candidates, _mu_snapshot_lengths
@@ -66,24 +68,6 @@ def _ring_backup_insert(addresses, backup, saved, values, positions, valid, inse
     write = ok & (col < ROW_WORDS)
     row = tl.load(values + (layer * TOKENS + t) * ROW_WORDS + col, write, 0)
     tl.store(ring + (target * RING_ROWS + position % RING_ROWS) * ROW_WORDS + col, row, write)
-
-
-@jit
-def _ring_restore(addresses, backup, saved, lengths, slots, counts, S: tl.constexpr,
-                  K: tl.constexpr, RING_ROWS: tl.constexpr, ROW_WORDS: tl.constexpr, BLOCK: tl.constexpr):
-    request, layer, j = tl.program_id(0), tl.program_id(1), tl.program_id(2)
-    slot = tl.load(slots + request).to(tl.int64)
-    count = tl.load(counts + request).to(tl.int64)
-    live = (slot >= 0) & (slot < S) & (count >= 0)
-    n = tl.load(lengths + slot, live, 0)
-    rejected = live & (j >= count) & (j < n) & (n <= K)
-    position = tl.load(saved + slot * K + j, rejected, -1)
-    if position >= 0:
-        ring = tl.multiple_of(tl.load(addresses + layer).to(tl.pointer_type(tl.int32)), 16)
-        col = tl.arange(0, BLOCK)
-        row = (layer * (S + 1) + slot) * K + j
-        data = tl.load(backup + row * ROW_WORDS + col, col < ROW_WORDS, 0)
-        tl.store(ring + (slot * RING_ROWS + position % RING_ROWS) * ROW_WORDS + col, data, col < ROW_WORDS)
 
 
 class Speculation(MuSpeculation):
@@ -224,12 +208,12 @@ class Speculation(MuSpeculation):
                 valid, step.token_req, step.qsl, step.req_slot, tokens, S=self.slots, REQUESTS=step.num_reqs,
                 K=self.max_rows, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
 
-    def commit(self, slots: torch.Tensor, counts: torch.Tensor) -> None:
-        """Commit accepted input counts for the slots' pending verify blocks."""
-        e = slots.shape[0]
-        if not e:
-            return
-        super().commit(slots, counts, e)
-        _ring_restore[(e, len(self._rings), self.max_rows)](
-            self._addresses, self._backup, self._saved, self.cand_n, slots, counts, S=self.slots,
-            K=self.max_rows, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
+    def commit(self, slots: torch.Tensor, counts: torch.Tensor, frame=None) -> None:
+        """Commit accepted input counts for the slots' pending verify blocks (int64 both), in one launch. ``frame``: the
+        next frame's (int64 slots, its int32 request slots to write, every slot's page table, its requests' to write)."""
+        hs = self.hash_state
+        ds41_round.extension().commit(
+            slots, counts, frame, (hs.history, self.history, self.cand_n, hs.err),
+            [(state.partial, state.committed, kept, positions, state.err)
+             for state, kept, positions in zip(self.c2_states, self.partials, self.positions, strict=True)],
+            (self._addresses, self._backup, self._saved, RING))

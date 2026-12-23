@@ -8,6 +8,7 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
+from tensorfold.cuda.sm70 import ds41_round
 from tensorfold.cuda.tp_rows import compact_packet
 
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
@@ -35,22 +36,66 @@ class VerifyEntry:
 
 
 class VerifyOutput(NamedTuple):
-    compact: torch.Tensor                    # [world, rows + 1, 3]: each rank's packet rows, then its status row
+    packets: torch.Tensor                    # FP32 [world, words]: every rank's packet (``ds41_round.packet_words``)
     drafts: torch.Tensor                     # [lanes, depth]; -1: not verified (a shape that shares its rows)
-    local_logits: torch.Tensor
+    local_logits: torch.Tensor               # this rank's shard of the verified rows
+    row_of: torch.Tensor | None = None       # the verified row of each [lanes, depth + 1] output row; None: the same
     full_logits: torch.Tensor | None = None
-    sampled: torch.Tensor | None = None      # device-sampled lanes' keyed tokens, their rows in vector order
+    sampled: torch.Tensor | None = None      # the tokens drawn after the frame (``note_draws``), in vector order
     # rank 0 after a run-ahead launch: the preceding vector's device-committed counts (pinned host) and the event
-    # after which they and that vector's outputs have landed
+    # after which they have landed
     accepted: tuple[torch.Tensor, object] | None = None
 
+    @property
+    def compact(self) -> torch.Tensor:
+        return packet_rows(self.packets)
 
-# End tokens a device decision compares against (the AHEAD / COMMIT_DEVICE frames carry at most 16): a fixed block,
-# with the count unspecialized, so one startup compile per shape serves every end-token list.
+    def lane_logits(self, lanes, rows: int) -> torch.Tensor:
+        """The output rows of the ascending ``lanes`` of ``rows`` each, in order."""
+        source = self.local_logits if self.row_of is None else self.row_of
+        first, count = lanes[0], len(lanes)
+        if lanes[-1] - first == count - 1:
+            chosen = source[first * rows:(first + count) * rows]
+        else:
+            chosen = torch.cat([source[i * rows:(i + 1) * rows] for i in lanes])
+        return chosen if self.row_of is None else self.local_logits.index_select(0, chosen)
+
+
+def packet_rows(packets: torch.Tensor) -> torch.Tensor:
+    """The ranks' greedy rows and status row [world, rows + 1, 3] of ``VerifyOutput.packets``."""
+    return packets[:, :(packets.shape[1] + ds41_round.WORDS) // 2].unflatten(1, (-1, ds41_round.WORDS))
+
+
+def packet_draws(packets: np.ndarray) -> np.ndarray:
+    """The keyed draw of every output row from the landed ``VerifyOutput.packets``: the first rank's of the highest score."""
+    drawn = packets[:, (packets.shape[1] + ds41_round.WORDS) // 2:].reshape(len(packets), -1, ds41_round.WORDS)
+    rank = np.ascontiguousarray(drawn[:, :, :2]).view(np.float64)[:, :, 0].argmax(0)
+    return drawn[rank, np.arange(drawn.shape[1]), 2].astype(np.int64)
+
+
+def keyed_rows(logits: torch.Tensor, first_id: int, positions, seeds, inverse) -> torch.Tensor:
+    """The draws half of a packet (``ds41_round.Finish``) of CPU ``logits``: per row argmax of value * inverse temperature
+    - log(-log(uniform(seed, position + 1, id))) in FP64, as FP32 words [rows, 3]."""
+    from tensorfold.engine.exact_sampling import uniform
+
+    values, ids = logits.double().numpy(), np.arange(first_id, first_id + logits.shape[1])
+    out = np.zeros((len(values), ds41_round.WORDS), dtype=np.float32)
+    score = np.full(len(values), -np.inf)
+    for i, (position, seed, scale) in enumerate(zip(positions.tolist(), seeds.tolist(), inverse.tolist(), strict=True)):
+        if scale > 0:
+            noisy = values[i] * scale - np.log(-np.log(uniform(seed, position + 1, ids)))
+            noisy[np.isnan(noisy)] = -np.inf
+            best = int(noisy.argmax())
+            score[i], out[i, 2] = noisy[best], ids[best] if noisy[best] > -np.inf else 0
+    out[:, :2] = score[:, None].view(np.float32)
+    return torch.from_numpy(out)
+
+
+# End tokens a device decision compares against (the AHEAD / COMMIT_DEVICE frames carry at most 16).
 MAX_END_TOKENS = 16
 # Rank 0 with expert balancing stages one more frame row: its column 0 is the frame's expert-sample flag (0 off, 2
 # decode), which every capture's router reads (``Step.expert_sample``). Each frame's staging writes it: the frame's
-# host upload (``SpecShape._stage``) or, for a run-ahead successor, the acceptance launch from the decision upload.
+# host upload (``SpecShape._stage``) or, for a run-ahead successor, the acceptance launch.
 EXPERT_ROW = 7
 # A copying lane's drafts past the head's block (``_extend_lanes``): COPY_TOKENS of what may follow its text are staged
 # per slot at a time, and each such draft counts as kept with the chance COPY_CONFIDENCE is the logit of (0.925: 36
@@ -58,75 +103,6 @@ EXPERT_ROW = 7
 # with .92-.93).
 COPY_TOKENS = 128
 COPY_CONFIDENCE = 2.5
-
-
-@jit(do_not_specialize=["n_eos"])
-def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, counts, expert_sample, n_eos,
-                  RANK_STRIDE, DRAFT_STRIDE, STAGED_STRIDE, ROWS: tl.constexpr, RP: tl.constexpr, WORLD: tl.constexpr,
-                  EP: tl.constexpr, SAMPLED: tl.constexpr, FLAG_ROW: tl.constexpr):
-    """``SpecShape.accept`` for lane program_id(0): one launch for every lane (its torch ops, value for value).
-    With ``expert_sample`` (rank 0's staged frame has the flag row), lane 0 also stages the next run's flag."""
-    i = tl.program_id(0)
-    if expert_sample is not None:  # noqa: SIM102 - a compile-time specialization around a runtime branch
-        if i == 0:
-            tl.store(staged + FLAG_ROW * STAGED_STRIDE, tl.load(expert_sample))
-    j = tl.arange(0, RP)
-    live = j < ROWS
-    at = compact + (i * ROWS + j) * 3
-    best = tl.load(at, live, 0.0)
-    token = tl.load(at + 1, live, 0.0)
-    bad = tl.load(at + 2, live, 0.0) != 0
-    # argmax over the ranks: the first maximum, a NaN above any number (x != x: the NaN test without libdevice,
-    # absent under the interpreter)
-    for r in tl.static_range(1, WORLD):
-        value = tl.load(at + r * RANK_STRIDE, live, 0.0)
-        take = (value > best) | ((value != value) & (best == best))  # noqa: PLR0124
-        best = tl.where(take, value, best)
-        token = tl.where(take, tl.load(at + r * RANK_STRIDE + 1, live, 0.0), token)
-        bad = bad | (tl.load(at + r * RANK_STRIDE + 2, live, 0.0) != 0)
-    error = live & (bad | (best != best) | (tl.abs(best) == float("inf")))  # noqa: PLR0124
-    tokens = token.to(tl.int64)
-    if SAMPLED:
-        pick = tl.load(picks + i)
-        tokens = tl.where(pick >= 0, tl.load(sampled + pick * ROWS + j, live & (pick >= 0), 0), tokens)
-    room = tl.load(rooms + i)
-    head = j < ROWS - 1
-    e = tl.arange(0, EP)
-    on = (e < n_eos) & (((tl.load(stops + i) >> e) & 1) != 0)      # the end tokens that end this lane
-    ends = tl.max(((tokens[:, None] == tl.load(eos + e, on, 0)[None, :]) & on[None, :]).to(tl.int32), 1) != 0
-    go = head & (tokens == tl.load(drafts + i * DRAFT_STRIDE + j, head, 0)) & (j + 1 < room)
-    go = tl.where(ends, j < 0, go)
-    chosen = 1 + tl.min(tl.where(go | (j >= ROWS - 1), ROWS - 1, j), 0)     # 1 + the leading continued rows
-    failed = (tl.max((error & (j < chosen)).to(tl.int32), 0) != 0) | (room <= 0)
-    count = tl.where(failed, 0, chosen).to(tl.int64)
-    tl.store(counts + i, count)
-    anchor = tl.sum(tl.where(j == chosen - 1, tokens, 0), 0)
-    tl.store(staged + i, tl.where(failed, tl.load(staged + i), anchor))
-    tl.store(staged + STAGED_STRIDE + i, tl.load(staged + STAGED_STRIDE + i) + count)
-    tl.store(staged + 3 * STAGED_STRIDE + i, count)
-    tl.store(staged + 4 * STAGED_STRIDE + i, tl.load(staged + 2 * STAGED_STRIDE + i))
-
-
-@jit
-def _status_words(engram, first, second, third, out):
-    """``SpecShape._status_row``'s torch operations in one launch, for up to three C2 states (None: absent)."""
-    word = tl.load(engram).to(tl.int64)
-    bad, most = (word != 0).to(tl.int64), word * 0
-    if first is not None:
-        c2 = tl.load(first).to(tl.int64)
-        bad += (c2 != 0).to(tl.int64)
-        most = c2
-    if second is not None:
-        c2 = tl.load(second).to(tl.int64)
-        bad += (c2 != 0).to(tl.int64)
-        most = tl.maximum(most, c2)
-    if third is not None:
-        c2 = tl.load(third).to(tl.int64)
-        bad += (c2 != 0).to(tl.int64)
-        most = tl.maximum(most, c2)
-    tl.store(out, bad.to(tl.float32))
-    tl.store(out + 1, word.to(tl.float32))
-    tl.store(out + 2, most.to(tl.float32))
 
 
 def shared_rows(confidence: torch.Tensor, live: torch.Tensor, budget: int) -> torch.Tensor:
@@ -338,13 +314,14 @@ class SpecShape:
         self._padding = np.zeros((staged_rows, 1), dtype=np.int64)
         self._padding[:5, 0] = engine.geometry.bos, 0, self.scratch, -1, self.scratch
         self._staged = torch.empty((staged_rows, bucket), dtype=torch.int64, device=device)
-        self.commit_slots = torch.full((bucket,), self.scratch, dtype=torch.int32, device=device)
         self.offsets = torch.arange(rows, dtype=torch.int64, device=device)
         self.row_indices = torch.arange(tokens, dtype=torch.int64, device=device)
         self.taps = torch.empty((tokens, len(DRAFT_TAP_LAYERS) * target.g.hidden), dtype=torch.float16, device=device)
         self.empty_drafts = torch.empty((bucket, 0), dtype=torch.int64, device=device)
-        # Every rank's packet rows plus its status row (``status_row``), gathered in the same collective.
-        self.compact = torch.empty((engine.world, bucket * rows + 1, 3), dtype=torch.float32, device=device)
+        # Every rank's packet: its maxima, status row (``_status_row``) and keyed draws, in one collective.
+        self.packets = torch.empty((engine.world, ds41_round.packet_words(bucket * rows)), dtype=torch.float32,
+                                   device=device)
+        self._finish = ds41_round.Finish(tokens, device) if device.type == "cuda" else None
         # Shared rows: the verify row of each [bucket, rows] output row, and the drafts verified (-1: not verified).
         # ``_sizes`` and ``_flags``: the row counts, and which of them a frame runs (``_share_rows``).
         self.row_of = self.kept = self._sizes = self._flags = None
@@ -386,7 +363,7 @@ class SpecShape:
             spec.validate_step(target, step)   # even depth zero may settle a prior verify block
         self.graph = None
         self._graph_out = None
-        self._outs = None       # (drafts, logits) buffers outside the shared capture pool (``capture``)
+        self._logits = None     # the frame's logits outside the shared capture pool (``capture``)
 
     def _stage(self, entries, expert_sample=0):
         if expert_sample not in (0, 2) or expert_sample and not self.expert_sampled:
@@ -462,11 +439,11 @@ class SpecShape:
     def _frame(self, size, stream):
         target, step = self.target, self.step
         # The staged pending blocks commit first (scratch slots and count -1 skip), before this frame's snapshot,
-        # backups and writes; any failure stays in the sticky status this run's packet reports.
-        self.commit_slots.copy_(self._staged[4])
-        self.spec.commit(self.commit_slots, self._staged[3])
+        # backups and writes; any failure stays in the sticky status this run's packet reports. The same launch reads the
+        # frame's slots and their page tables.
         anchors, positions, slots = self._staged[:3]
-        step.req_slot[:self.bucket].copy_(slots)
+        self.spec.commit(self._staged[4], self._staged[3],
+                         frame=(slots, step.req_slot[:self.bucket], self._page_table, step.block_table))
         noise = self._staged[5], self._staged[6].view(torch.float64)
         if self.shared:
             drafts, confidence = self.head.draft(anchors, positions, slots, self._embed, self._head_logits,
@@ -480,14 +457,13 @@ class SpecShape:
             torch.ne(slots[:, None].expand(blocks), self.scratch, out=step.valid.view(blocks))
             ids = step.ids.view(blocks)
             ids[:, 0].copy_(anchors)
-            # the drafts land in the step's ids (row j + 1 of each block): they live, like compact, until the next frame
+            # the drafts land in the step's ids (row j + 1 of each block): they live, like the packets, until the next frame
             if not self.depth:
                 drafts = self.empty_drafts
             else:
                 drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
                                          noise=noise, out=ids[:, 1:])
             torch.add(positions[:, None], self.offsets, out=step.positions.view(blocks))
-        torch.index_select(self._page_table, 0, step.req_slot[:self.bucket], out=step.block_table)
         return self._verify(step, drafts) if len(self.steps) == 1 else self._menu(drafts, stream)
 
     def _menu(self, drafts, stream) -> VerifyOutput:
@@ -524,40 +500,32 @@ class SpecShape:
         try:
             state = target.begin(step)
             target.layers_with_draft_taps(state, target.units, indices, taps)
-            # every verify row, in order (indices), into the frame's own rows when they are its output's
-            logits = target.end(state, slice(None), out=None if self._outs is None or self.shared else self._outs[1])
+            # every verify row, in order (indices); captured shapes share one pool, so a frame's logits, read after later
+            # frames run, live in its own buffer, as the packets and drafts do
+            logits = target.end(state, slice(None), out=None if self._logits is None else self._logits[:len(indices)])
         finally:
             target.index_context = prior
         # Only live slots can expose draft context. Scratch rows use distinct
         # physical destinations and retain the staged rotary positions.
         owners = slots.index_select(0, step.token_req) if self.shared else slots.repeat_interleave(self.rows)
         self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
-        packet = self._packet(logits)
-        self.engine.comm.all_gather(packet, self.compact)
-        if self._outs is None:
-            return VerifyOutput(self.compact, drafts, logits.index_select(0, self.row_of) if self.shared else logits)
-        # Captured shapes share one pool, so a frame's outputs, read after later frames run, live in its own buffers.
-        self._outs[0].copy_(drafts)
-        if self.shared:
-            torch.index_select(logits, 0, self.row_of, out=self._outs[1])
-        return VerifyOutput(self.compact, *self._outs)
+        self.engine.comm.all_gather(self._packet(step, logits), self.packets)
+        return VerifyOutput(self.packets, drafts, logits if self._logits is None else self._logits, self.row_of)
 
-    def _packet(self, logits) -> torch.Tensor:
-        """This rank's compact packet of the output rows, then its status row: FP32 [bucket * rows + 1, 3]."""
-        if not on_triton_device(logits):
-            packet = compact_packet(logits, self.engine.rank)
-            if self.shared:
-                packet = packet.index_select(0, self.row_of)
-            return torch.cat((packet, self._status_row()[None]))
-        from tensorfold.cuda.tp_rows_triton import row_packet
-
-        packet = torch.empty(self.compact.shape[1:], dtype=torch.float32, device=logits.device)
+    def _packet(self, step, logits) -> torch.Tensor:
+        """This rank's packet of the output rows (``ds41_round.packet_words``): their maxima, its status row, and the keyed
+        draws of the lanes with a staged inverse temperature."""
+        first_id, noise = self.engine.rank * logits.shape[1], self._staged[5:7]
+        if self._finish is not None:
+            out = torch.empty(self.packets.shape[1], dtype=torch.float32, device=logits.device)
+            return self._finish(logits, step.token_req, step.qsl, step.positions, noise, self._status, out,
+                                block=self.rows, first_id=first_id)
+        lane = step.token_req.long()
+        rows = (compact_packet(logits, self.engine.rank),
+                keyed_rows(logits, first_id, step.positions, noise[0][lane], noise[1].view(torch.float64)[lane]))
         if self.shared:
-            torch.index_select(row_packet(logits, self.engine.rank), 0, self.row_of, out=packet[:-1])
-        else:
-            row_packet(logits, self.engine.rank, packet[:-1])
-        _status_words[(1,)](*self._status, *(None,) * (4 - len(self._status)), packet[-1:])
-        return packet
+            rows = [part.index_select(0, self.row_of) for part in rows]
+        return torch.cat((rows[0].flatten(), self._status_row(), rows[1].flatten()))
 
     def _extend(self, drafts, confidence, positions, slots):
         """The head's drafts and confidences, continued by the lanes' staged copies (``extended_drafts``)."""
@@ -629,36 +597,43 @@ class SpecShape:
         self.graph.replay()
         return self._graph_out
 
-    def accept(self, output: VerifyOutput, sampled, picks, rooms, stops, eos, count: int,
-               expert_sample=None) -> torch.Tensor:
-        """Every rank, on the device, after this shape's last run ``output`` over ``count`` live lanes: each lane's
-        committed input count exactly as rank 0's ``dspark_serving.decide`` chooses it from the same gathered packet
-        and device draws. A row's token is the first maximal rank's ID, or the lane's keyed draw (``sampled``,
-        lane-major rows of the keyed lanes; ``picks`` [count]: a lane's index among them, -1 for none); a NaN/+inf
-        flag or a non-finite maximum errors a reached row; a row continues to the next while its token is the next
-        draft, is not one of the lane's end tokens (``eos[e]`` for each bit e of its ``stops``) and the count stays
+    def accept(self, output: VerifyOutput, sampled, picks, rooms, stops, eos, expert_sample: int = 0) -> torch.Tensor:
+        """Every rank, on the device, after this shape's last run ``output`` over ``len(rooms)`` live lanes: each lane's
+        committed input count exactly as rank 0's ``dspark_serving.decide`` chooses it from the same gathered packets
+        and device draws. A row's token is the first maximal rank's ID (``picks``: a lane's is -1), the frame's keyed
+        draw (``ds41_round.FRAME_DRAW``) or the lane's rows of ``sampled`` (its index among the lanes that have some); a
+        NaN/+inf flag or a non-finite maximum errors a reached row; a row continues to the next while its token is the
+        next draft, is not one of the lane's end tokens (``eos[e]`` for each bit e of its ``stops``) and the count stays
         below the lane's ``rooms``. An erroring lane, or a room of zero (a lane that ended, was cancelled or waits),
-        commits nothing and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are int64 device vectors.
+        commits nothing and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are the host's integers.
 
         Stages the counts as this shape's pending commit and the next anchors and positions as its entries (slots
-        and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts [count].
-        ``expert_sample`` (a one-element int64 device vector, required exactly when the frame has the flag row) is
-        staged as the next run's expert-sample flag, so a run-ahead successor never replays its predecessor's."""
-        n, staged, compact, drafts = count, self._staged, output.compact, output.drafts
-        if (expert_sample is not None) != self.expert_sampled:
-            raise ValueError("DSpark acceptance stages an expert-sample flag exactly on rank 0 with expert balancing")
-        if on_triton_device(staged):
-            return self._accept_device(compact, drafts, staged, sampled, picks, rooms, stops, eos, n, expert_sample)
+        and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts.
+        ``expert_sample`` is staged as the next run's expert-sample flag where the frame has the flag row, so a
+        run-ahead successor never replays its predecessor's."""
+        n, staged, drafts = len(rooms), self._staged, output.drafts
+        if len(eos) > MAX_END_TOKENS:
+            raise ValueError(f"DSpark acceptance compares at most {MAX_END_TOKENS} end tokens")
+        if expert_sample and not self.expert_sampled:
+            raise ValueError("DSpark acceptance stages an expert-sample flag only on rank 0 with expert balancing")
+        if staged.is_cuda:
+            counts = torch.empty(n, dtype=torch.int64, device=staged.device)
+            ds41_round.extension().accept(output.packets, drafts, sampled, staged, counts, list(rooms), list(picks),
+                                          list(stops), list(eos), EXPERT_ROW if self.expert_sampled else -1, expert_sample)
+            return counts
         # The host path (CPU tensors), the same rule in torch operations.
-        packet = compact[:, :n * self.rows]
+        picks, rooms, stops, eos = (torch.tensor(values, dtype=torch.int64) for values in (picks, rooms, stops, eos))
+        packet = output.compact[:, :n * self.rows]
         rank = packet[:, :, 0].argmax(0)                      # the first maximal rank, as greedy_tokens chooses
         best = packet.gather(0, rank.view(1, -1, 1).expand(1, -1, 3))[0]
         tokens = best[:, 1].long().view(n, self.rows)
         error = (packet[:, :, 2].ne(0).any(0) | ~torch.isfinite(best[:, 0])).view(n, self.rows)
+        drawn = torch.from_numpy(packet_draws(output.packets.numpy()))[:n * self.rows].view(n, self.rows)
+        tokens = torch.where(picks[:, None] == ds41_round.FRAME_DRAW, drawn, tokens)
         if sampled is not None:
             tokens[picks >= 0] = sampled.view(-1, self.rows)
         head = tokens[:, :-1]
-        on = (stops[:, None] >> torch.arange(eos.numel(), device=eos.device) & 1).bool()
+        on = (stops[:, None] >> torch.arange(eos.numel()) & 1).bool()
         ends = ((head[:, :, None] == eos) & on[:, None]).any(-1)
         go = (head == drafts[:n]) & ~ends & (self.offsets[1:] < rooms[:, None])
         chosen = 1 + go.long().cumprod(1).sum(1)
@@ -668,49 +643,20 @@ class SpecShape:
         staged[1, :n] += counts
         staged[3, :n] = counts
         staged[4, :n] = staged[2, :n]
-        if expert_sample is not None:
-            staged[EXPERT_ROW, 0] = expert_sample[0]
-        return counts
-
-    def _accept_device(self, compact, drafts, staged, sampled, picks, rooms, stops, eos, n, expert_sample=None):
-        """``accept``'s one launch (``_accept_lanes``) over ``staged``, this shape's frame or a scratch copy."""
-        if not compact.is_contiguous() or drafts.stride(1) != 1 or not staged.is_contiguous():
-            raise ValueError("DSpark acceptance needs the shape's contiguous packet, drafts and staged frame")
-        if eos.numel() > MAX_END_TOKENS:
-            raise ValueError(f"DSpark acceptance compares at most {MAX_END_TOKENS} end tokens")
-        counts = torch.empty(n, dtype=torch.int64, device=staged.device)
-        _accept_lanes[(n,)](compact, drafts, rooms, stops, picks, eos, counts if sampled is None else sampled,
-                            staged, counts, expert_sample, eos.numel(), compact.stride(0), drafts.stride(0),
-                            staged.stride(0),
-                            ROWS=self.rows, RP=triton.next_power_of_2(self.rows), WORLD=compact.shape[0],
-                            EP=MAX_END_TOKENS, SAMPLED=sampled is not None, FLAG_ROW=EXPERT_ROW,
-                            num_warps=1)
+        if self.expert_sampled:
+            staged[EXPERT_ROW, 0] = expert_sample
         return counts
 
     @torch.inference_mode()
     def warm_eager(self) -> None:
-        """Startup, after ``capture``: compile the eager Triton work between this shape's replays (``accept``
-        with and without keyed lanes, any end-token count; ``device_sampling.lane_rows`` at every keyed lane count)
-        on scratch copies of its buffers, so no serving round compiles."""
+        """Startup: compile the eager Triton work between this shape's replays (``device_sampling.lane_rows`` at every
+        count of lanes drawn after the frame), so no serving round compiles."""
         from tensorfold.cuda.device_sampling import lane_rows
 
-        if self._outs is None or not on_triton_device(self._staged):
-            return
-        n, dev = self.bucket, self._staged.device
-        compact, drafts, staged = torch.zeros_like(self.compact), torch.zeros_like(self._outs[0]), torch.zeros_like(
-            self._staged)
-        lanes = torch.zeros(n, dtype=torch.int64, device=dev)
-        # rank 0's run-ahead flag: a 16-byte aligned element of the decision upload (``FixedVerifyOwner._accept``)
-        flag = torch.zeros(2, dtype=torch.int64, device=dev)[:1] if self.expert_sampled else None
-        # ``_accept`` slices rooms, stops, picks and end tokens from one upload, so with an odd lane count stops and
-        # end tokens start 8 bytes off a 16-byte boundary: Triton specializes pointers on that alignment, so the warm
-        # launches both layouts.
-        odd = torch.zeros(2 * n + 2, dtype=torch.int64, device=dev)
-        for stops, eos in ((lanes, odd[:1]), (odd[1:n + 1], odd[n + 1:n + 2])):
-            for sampled in (None, torch.zeros(n * self.rows, dtype=torch.int64, device=dev)):
-                self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, stops, eos, n, flag)
-        for k in range(1, n + 1):
-            lane_rows(staged[1], lanes[:k], compact, self.rows)
+        if on_triton_device(self._staged):
+            lanes = torch.zeros(self.bucket, dtype=torch.int64, device=self._staged.device)
+            for k in range(1, self.bucket + 1):
+                lane_rows(self._staged[1], lanes[:k], packet_rows(self.packets), self.rows)
 
     @torch.inference_mode()
     def capture(self, pool, stream, outer=None) -> None:
@@ -725,7 +671,8 @@ class SpecShape:
             # replayed kernel, the commit's restore included, compiles while live.
             for size in range(len(self.sizes)):
                 warm = self._body(size)
-            self._outs = (torch.empty_like(warm.drafts), torch.empty_like(warm.local_logits))
+            self._logits = torch.empty((self.tokens, warm.local_logits.shape[1]), dtype=torch.float32,
+                                       device=self._staged.device)
         torch.cuda.current_stream().wait_stream(stream)
         stream.synchronize()
         graph = torch.cuda.CUDAGraph()
@@ -734,6 +681,28 @@ class SpecShape:
             self._graph_out = self._body(stream=stream)
         torch.cuda.current_stream().wait_stream(frame)
         self.graph = graph
+
+
+class Readback:
+    """Rank 0's copies of a round's results to pinned host memory, on a stream of their own: the forward's, whose peers
+    wait for this rank at the next cross-rank sum, goes on beside them."""
+
+    def __init__(self, device):
+        self.stream = torch.cuda.Stream(device) if torch.device(device).type == "cuda" else None
+
+    def __call__(self, *tensors):
+        """The host tensors and the event after which they have landed (None on the CPU), behind the current stream's work.
+        The caller keeps the tensors from being overwritten until then."""
+        if self.stream is None:
+            return [t.clone() for t in tensors], None
+        self.stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(self.stream):
+            host = [t.to("cpu", non_blocking=True) for t in tensors]
+            event = torch.cuda.Event()
+            event.record()
+        for t in tensors:
+            t.record_stream(self.stream)
+        return host, event
 
 
 def refuse_poisoned(compact) -> None:
@@ -815,7 +784,8 @@ class FixedVerifyOwner:
         self._pending_positions: dict[int, int] | None = {}   # None: staged on the device (a run-ahead vector)
         self._pending_output: VerifyOutput | None = None
         self.draws: tuple[int, tuple[int, ...]] = (0, ())     # the pending vector's keyed lanes (mask, words)
-        self._sampled = None                                 # their device draws (``note_draws``)
+        self._sampled = None                                 # the tokens of those drawn after the frame (``note_draws``)
+        self.readback = None        # rank 0: the event after which the pending vector's outputs may be overwritten
         # rank 0: (sequence, ((slot, count), ...)) decided for ``pending``, not yet announced
         self.decided: tuple[int, tuple[tuple[int, int], ...]] | None = None
         # rank 0: (sequence, rooms, stops, end tokens) that settle the pending run-ahead vector on the device
@@ -823,12 +793,10 @@ class FixedVerifyOwner:
         self.settle_rooms: tuple[int, tuple[int, ...], tuple[int, ...], tuple[int, ...]] | None = None
         # rank 0: (sequence, counts) a ``commit_device`` committed
         self.device_settled: tuple[int, tuple[int, ...]] | None = None
-        self._host_slots = np.full(widest.bucket, widest.scratch, dtype=np.int32)
+        self._host_slots = np.full(widest.bucket, widest.scratch, dtype=np.int64)
         self._host_counts = np.full(widest.bucket, -1, dtype=np.int64)
         self._slots = torch.from_numpy(self._host_slots).to(widest.target.device, copy=True)
         self._counts = torch.from_numpy(self._host_counts).to(widest.target.device, copy=True)
-        # Warm the separately aligned serving ABI with no live destination.
-        widest.spec.commit(self._slots, self._counts)
         self._expert_flag = 0       # the next frame's decode-route sample (host only; every shape shares the target)
 
     def stage_expert_sample(self, flag: int) -> None:
@@ -912,8 +880,8 @@ class FixedVerifyOwner:
         return all(positions.get(slot) == self._pending_positions[slot] + count for slot, count in self.decided[1])
 
     def note_draws(self, draws, sampled) -> None:
-        """Every rank, after a verify with keyed lanes: their (mask, words) and device draws (a run-ahead verify
-        keeps them: the same lanes draw again)."""
+        """Every rank, after a verify with keyed lanes: their (mask, words) and the tokens of those with a nucleus or
+        min-p cut, which draw after the frame, else None (a run-ahead verify keeps them: the same lanes draw again)."""
         self.draws, self._sampled = draws, sampled
 
     def ahead_end(self) -> int | None:
@@ -935,33 +903,36 @@ class FixedVerifyOwner:
         return self._shape(self.pending[1], end)
 
     def _accept(self, rooms, stops, eos, expert_flag=0):
+        from tensorfold.cuda.device_sampling import WORDS, whole_row
+
         count = len(self.pending[1])
         shape = self.pending_shape
         if len(rooms) != count or len(stops) != count:
             raise ValueError("a DSpark device decision must cover the pending vector's lanes")
-        device = shape.target.device
-        picks = [-1] * count                    # each keyed lane's index among the keyed lanes
-        keyed = [i for i in range(count) if self.draws[0] >> i & 1]
-        for k, i in enumerate(keyed):
-            picks[i] = k
-        # one staged upload: rooms, stops, picks, end tokens, and on rank 0 with expert balancing the next run's
-        # expert-sample flag at an even index (a 16-byte aligned element: the one specialization warm_eager compiles)
-        n, e = count, len(eos)
-        flag = [0] * ((3 * n + e) % 2) + [expert_flag] if shape.expert_sampled else []
-        values = torch.tensor([*rooms, *stops, *picks, *eos, *flag], dtype=torch.int64)
-        values = values.pin_memory() if device.type == "cuda" else values
-        values = values.to(device, non_blocking=True)
-        if keyed and (self._sampled is None or self._sampled.numel() != len(keyed) * shape.rows):
-            raise ValueError("a DSpark device decision needs one keyed draw per row of each keyed lane")
-        return shape, shape.accept(self._pending_output, self._sampled if keyed else None, values[2 * n:3 * n],
-                                   values[:n], values[n:2 * n], values[3 * n:3 * n + e], count,
-                                   values[-1:] if flag else None)
+        (keyed, words), picks, k, later = self.draws, [-1] * count, 0, 0
+        for i in range(count):
+            if keyed >> i & 1:
+                if whole_row(words[k * WORDS:(k + 1) * WORDS]):
+                    picks[i] = ds41_round.FRAME_DRAW
+                else:
+                    picks[i], later = later, later + 1
+                k += 1
+        if later and (self._sampled is None or self._sampled.numel() != later * shape.rows):
+            raise ValueError("a DSpark device decision needs one keyed draw per row of each lane drawn after the frame")
+        return shape, shape.accept(self._pending_output, self._sampled if later else None, picks, rooms, stops, eos,
+                                   expert_flag)
 
-    def verify_ahead(self, sequence: int, rooms, stops, eos, end: int, *, snapshot: bool = False) -> VerifyOutput:
+    def _landed(self) -> None:
+        """Before anything overwrites a frame's outputs: behind the host's copies of the pending ones."""
+        if self.readback is not None:
+            torch.cuda.current_stream().wait_event(self.readback)
+            self.readback = None
+
+    def verify_ahead(self, sequence: int, rooms, stops, eos, end: int, *, snapshot=None) -> VerifyOutput:
         """Every rank: decide the pending vector on the device (``SpecShape.accept``), then verify the same lanes'
         next blocks at the index class covering ``end`` (``ahead_shape``); that run's first kernels commit the
-        decided counts. ``snapshot`` (rank 0): copy the counts to pinned host memory before the run reuses the
-        outputs, behind one event (``VerifyOutput.accepted``)."""
+        decided counts. ``snapshot`` (rank 0): what copies the counts to the host (``Readback``), behind an event
+        (``VerifyOutput.accepted``)."""
         if self.pending is None or self.decided is not None or type(sequence) is not int \
                 or sequence != self.next_sequence:
             raise ValueError("a DSpark run-ahead verify needs the undecided pending vector and the next sequence")
@@ -969,16 +940,14 @@ class FixedVerifyOwner:
         # the acceptance launch stages the successor's own sample flag before the frame is copied to it
         shape, counts = self._accept(rooms, stops, eos, self._take_expert_flag())
         accepted = None
-        if snapshot:
-            event = torch.cuda.Event() if counts.is_cuda else None
-            host = counts.to("cpu", non_blocking=True)
-            if event is not None:
-                event.record()
+        if snapshot is not None:
+            (host,), event = snapshot(counts)
             accepted = host, event
         if successor is not shape:
             # The same width at another class: it replays the frame ``accept`` staged (anchors, positions, slots,
             # commits and keyed noise), stream-ordered after it.
             successor._staged.copy_(shape._staged)
+        self._landed()
         output = successor.replay()
         self.pending = sequence, self.pending[1]
         self.pending_shape = successor
@@ -1019,6 +988,7 @@ class FixedVerifyOwner:
             raise ValueError("a DSpark verify must carry exactly its pending vector's commits")
         shape = self._shape([entry.slot for entry in entries],
                             max(entry.position for entry in entries) + self.depth_for(count) + 1)
+        self._landed()
         output = shape.run(entries, expert_sample=self._take_expert_flag())
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape

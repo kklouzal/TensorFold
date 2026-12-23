@@ -5,13 +5,14 @@ import math
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
-    COPY_CONFIDENCE, COPY_TOKENS, FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput, _extend_lanes,
-    extended_drafts, refuse_poisoned,
+    COPY_CONFIDENCE, COPY_TOKENS, FixedVerifyOwner, Readback, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput,
+    _extend_lanes, extended_drafts, refuse_poisoned,
 )
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
@@ -20,9 +21,19 @@ from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pyt
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False, masks=lambda *args: False)
 
 
-def clean(compact):
-    """A fake gathered packet plus every rank's clean status row (SpecShape appends it)."""
-    return torch.cat((compact, torch.zeros((compact.shape[0], 1, 3))), 1)
+def clean(compact, drawn=None):
+    """Fake gathered packets (``ds41_round.packet_words``) of greedy rows [world, rows, 3], every rank's clean status row and
+    ``drawn`` keyed tokens, which the last rank holds (none: token 0)."""
+    draws = torch.zeros_like(compact)
+    if drawn is not None:
+        score = torch.full(compact.shape[:2], -1.0, dtype=torch.float64)
+        score[-1] = 0.5
+        draws[:, :, :2] = score[:, :, None].contiguous().view(torch.float32)
+        draws[-1, :, 2] = torch.tensor(drawn, dtype=torch.float32)
+    return torch.cat((compact, torch.zeros((compact.shape[0], 1, 3)), draws), 1).flatten(1)
+
+
+PEAK = 6.0      # the logit of a fake target's one likely token of 101, the others' 0
 
 
 def deferred(owner, announce):
@@ -98,7 +109,11 @@ def owners(device):
                 raise ValueError("DSpark verify state belongs to another target")
             assert step.spec in (self, None)
 
-        def commit(self, slots, counts):
+        def commit(self, slots, counts, frame=None):
+            if frame is not None:
+                following, requests, pages, tables = frame
+                requests.copy_(following)
+                torch.index_select(pages, 0, following, out=tables)
             # A capture records the real commit kernels; reading device values there would synchronize the capture.
             if slots.device.type != "cuda" or not torch.cuda.is_current_stream_capturing():
                 events.append(("commit", slots.tolist(), counts.tolist()))
@@ -288,12 +303,12 @@ def test_capture_prewarms_only_scratch_with_live_commit_buffers(monkeypatch):
 
     original = spec.commit
 
-    def commit(slots, counts):
-        assert slots is shape.commit_slots and slots.dtype == torch.int32
+    def commit(slots, counts, frame):
+        assert slots.data_ptr() == shape._staged[4].data_ptr() and slots.dtype == torch.int64
         assert counts.data_ptr() == shape._staged[3].data_ptr() and counts.dtype == torch.int64
         assert slots.stride() == counts.stride() == (1,)
         commits.append((active[-1] if active else current, slots.tolist(), counts.tolist()))
-        original(slots, counts)
+        original(slots, counts, frame)
 
     monkeypatch.setattr(spec, "commit", commit)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: current)
@@ -388,7 +403,6 @@ def test_fixed_vector_owner_settles_once_and_omits_scratch_from_commit(active):
     engine, head, spec, events = owners(torch.device("cpu"))
     shape = SpecShape(engine, head, spec, 3, 3, engine.context)
     owner = FixedVerifyOwner(shape)
-    assert events.pop() == ("commit", [5, 5, 5], [-1, -1, -1])
     slots = (0, 2, 3)[:active]
     entries = tuple(VerifyEntry(slot, 3, 11 + slot) for slot in slots)
     owner.verify_batch(0, entries)
@@ -555,6 +569,7 @@ def test_continuing_vector_commits_inside_the_next_verify_and_an_ending_one_sett
         owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
         leader = DS41Engine.__new__(DS41Engine)
         leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.readback = None if rank else Readback("cpu")
         leader.pipes = SimpleNamespace(send=send, acknowledge=echoes.append, acknowledgments=lambda: echoes[-1:],
                                        broken=False)
         ranks.append((leader, owner, events))
@@ -619,9 +634,11 @@ def _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows):
 
 
 def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
-    """``SpecShape.accept`` (the fused kernel on CUDA or under the Triton interpreter, torch ops on the CPU) against
-    the plain host rule: rank ties, NaN/+inf maxima and flags, each lane's own end tokens, rooms, keyed lanes."""
+    """``SpecShape.accept`` (the native launch on CUDA, torch ops on the CPU) against the plain host rule: rank ties,
+    NaN/+inf maxima and flags, each lane's own end tokens, rooms, lanes drawn in the frame and after it."""
     import random
+
+    from tensorfold.cuda.sm70.ds41_round import FRAME_DRAW
 
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
     engine, head, spec, _ = owners(device)
@@ -633,7 +650,7 @@ def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
         for trial in range(150):
             n = rng.randint(1, bucket)
             compact = [[[float(rng.choice((0, 1, 2, 3))), float(rng.randrange(12)),
-                         float(rng.random() < 0.03)] for _ in range(bucket * rows + 1)] for _ in range(8)]
+                         float(rng.random() < 0.03)] for _ in range(bucket * rows)] for _ in range(8)]
             for _ in range(rng.choice((0, 0, 1, 2))):
                 compact[rng.randrange(8)][rng.randrange(n * rows)][0] = rng.choice(special)
             eos = rng.sample(range(12), rng.choice((0, 1, 2, 3)))
@@ -652,63 +669,59 @@ def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
                 row[cut:] = [-1] * len(row[cut:])
             staged = [[rng.randrange(100) for _ in range(bucket)] for _ in range(7)]
             shape._staged.copy_(torch.tensor(staged))
-            picks = [keyed.index(i) if i in keyed else -1 for i in range(n)]
+            later = [i for i in keyed if rng.random() < 0.5]       # drawn after the frame
+            picks = [later.index(i) if i in later else FRAME_DRAW if i in keyed else -1 for i in range(n)]
             vector = lambda v: torch.tensor(v, dtype=torch.int64, device=device)
-            output = VerifyOutput(torch.tensor(compact, device=device), vector(drafts), None)
-            counts = shape.accept(output, vector([t for i in keyed for t in sampled[i]]) if keyed else None,
-                                  vector(picks), vector(rooms), vector(stops), vector(eos), n)
+            drawn = [t for i in range(bucket) for t in (sampled[i] if i in keyed else [0] * rows)]
+            output = VerifyOutput(clean(torch.tensor(compact), drawn).to(device), vector(drafts), None)
+            counts = shape.accept(output, vector([t for i in later for t in sampled[i]]) if later else None, picks, rooms,
+                                  stops, eos)
             want, want_staged = _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows)
             assert counts.tolist() == want, (bucket, depth, trial)
             assert shape._staged.tolist() == want_staged, (bucket, depth, trial)
 
 
 @pytest.mark.parametrize("expert_sampled", (False, True))
-def test_startup_eager_warm_writes_only_scratch_copies_and_end_tokens_are_bounded(expert_sampled):
-    """``SpecShape.warm_eager`` (the device kernels on CUDA or under the Triton interpreter; nothing on the CPU)
-    leaves the shape's staged frame, packet and output buffers as they were (rank 0's flag row included); the device
-    acceptance refuses more end tokens than its fixed block compares."""
+def test_startup_eager_warm_keeps_the_frame_and_acceptance_bounds_its_operands(expert_sampled):
+    """``SpecShape.warm_eager`` (a Triton launch on CUDA or under the interpreter) leaves the shape's staged frame and
+    packets as they were (rank 0's flag row included); an acceptance refuses more end tokens than its launch compares and
+    a sample flag its frame has no row for."""
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import MAX_END_TOKENS
-    from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import on_triton_device
 
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
     engine, head, spec, _ = owners(device)
     if expert_sampled:
         engine.target.expert_usage = object()
     shape = SpecShape(engine, head, spec, 3, 3, engine.context)
-    shape.warm_eager()                                  # not captured: no buffers to copy
-    shape._outs = (torch.zeros((shape.bucket, shape.depth), dtype=torch.int64, device=device),
-                   torch.zeros((shape.bucket * shape.rows, 4), device=device))
     rows = shape._staged.shape[0]
     assert rows == 7 + expert_sampled
     shape._staged.copy_(torch.arange(rows * shape.bucket).view(rows, shape.bucket))
-    shape.compact.fill_(1.5)
-    live = (shape._staged, shape.compact, *shape._outs)
+    shape.packets.fill_(1.5)
+    live = (shape._staged, shape.packets)
     before = [t.clone() for t in live]
     shape.warm_eager()
     assert all(torch.equal(a, b) for a, b in zip(before, live, strict=True))
-    if on_triton_device(shape._staged):
-        n = shape.bucket
-        lanes = torch.zeros(n, dtype=torch.int64, device=device)
-        output = VerifyOutput(shape.compact, shape._outs[0], None)
-        with pytest.raises(ValueError, match=f"at most {MAX_END_TOKENS} end tokens"):
-            shape.accept(output, None, lanes - 1, lanes, lanes,
-                         torch.zeros(MAX_END_TOKENS + 1, dtype=torch.int64, device=device), n,
-                         lanes[:1] if expert_sampled else None)
-    with pytest.raises(ValueError, match="exactly on rank 0"):
-        shape.accept(VerifyOutput(shape.compact, shape._outs[0], None), None, *[torch.zeros(3, dtype=torch.int64,
-                     device=device)] * 4, 3, None if expert_sampled else torch.zeros(1, dtype=torch.int64,
-                                                                                    device=device))
+    output = VerifyOutput(shape.packets, torch.zeros((shape.bucket, shape.depth), dtype=torch.int64, device=device), None)
+    lanes = [0] * shape.bucket
+    with pytest.raises(ValueError, match=f"at most {MAX_END_TOKENS} end tokens"):
+        shape.accept(output, None, [-1] * shape.bucket, lanes, lanes, [0] * (MAX_END_TOKENS + 1))
+    if not expert_sampled:
+        with pytest.raises(ValueError, match="only on rank 0"):
+            shape.accept(output, None, [-1] * shape.bucket, lanes, lanes, [], 2)
 
 
-def test_device_decision_needs_one_keyed_draw_per_row_of_each_keyed_lane():
+def test_device_decision_needs_one_keyed_draw_per_row_of_each_lane_drawn_after_the_frame():
+    from tensorfold.cuda.device_sampling import row_words
+    from tensorfold.engine.exact_sampling import Sampling
+
     engine, head, spec, _ = owners(torch.device("cpu"))
     owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
     owner.verify_batch(0, tuple(VerifyEntry(slot, 3, 11 + slot) for slot in (0, 2)))
-    rows = owner.pending_shape.rows
-    owner.note_draws((0b10, ()), torch.zeros(rows - 1, dtype=torch.int64))     # lane 1 keyed, one draw short
+    rows, words = owner.pending_shape.rows, tuple(row_words(Sampling(3, temperature=1.0, top_k=0, top_p=0.9)))
+    owner.note_draws((0b10, words), torch.zeros(rows - 1, dtype=torch.int64))      # lane 1 cut, one draw short
     with pytest.raises(ValueError, match="one keyed draw per row"):
         owner.commit_device(0, (30, 30), (0, 0), (2,))
-    owner.note_draws((0b10, ()), None)
+    owner.note_draws((0b10, words), None)
     with pytest.raises(ValueError, match="one keyed draw per row"):
         owner.commit_device(0, (30, 30), (0, 0), (2,))
 
@@ -735,6 +748,7 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
         owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
         leader = DS41Engine.__new__(DS41Engine)
         leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.readback = None if rank else Readback("cpu")
         leader.eos = (2,)
         leader.pipes = SimpleNamespace(send=send, acknowledge=echoes.append, acknowledgments=lambda: echoes[-1:],
                                        broken=False)
@@ -852,6 +866,7 @@ def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
         owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
         leader = DS41Engine.__new__(DS41Engine)
         leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.readback = None if rank else Readback("cpu")
         leader.eos = (2,)
         leader.expert_observer = Observer() if rank == 0 else None
         leader.pipes = SimpleNamespace(send=send, acknowledge=echoes.append, acknowledgments=lambda: echoes[-1:],
@@ -886,7 +901,7 @@ def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
     )
 
     local_logits = torch.arange(12, dtype=torch.float32).reshape(-1, 1)
-    result = VerifyOutput(torch.empty((8, 12, 3)), torch.empty((3, 3), dtype=torch.long), local_logits)
+    result = VerifyOutput(clean(torch.empty((8, 12, 3))), torch.empty((3, 3), dtype=torch.long), local_logits)
     frames, gathers, checked = [], [], []
 
     def verify(sequence, entries):
@@ -960,7 +975,7 @@ def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
         events.clear()
         output = owner.verify_batch(sequence, tuple(VerifyEntry(slot, at, 11) for slot, at in lanes))
         shape = owner.pending_shape
-        assert (shape.bucket, shape.index_context) == (len(lanes), wanted) and output.compact is shape.compact
+        assert (shape.bucket, shape.index_context) == (len(lanes), wanted) and output.packets is shape.packets
         assert [event[1] for event in events if event[0] == "begin"] == [wanted]
         assert engine.target.index_context == engine.context
         owner.commit_batch(sequence, tuple((slot, 0) for slot, _ in lanes))
@@ -1012,7 +1027,7 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
     events.clear()
     output = owner.verify_ahead(2, (30,), (0,), (99,), 8193)
     # The wider class replays the frame the narrower shape's ``accept`` staged.
-    assert owner.pending_shape is wide and output.compact is wide.compact
+    assert owner.pending_shape is wide and output.packets is wide.packets
     assert wide._staged.tolist() == narrow._staged.tolist() and wide._staged[:5, 0].tolist() == [2, 8186, 0, 1, 0]
     assert wide.step.positions.tolist() == [8186, 8187, 8188, 8189]
     assert events[0] == ("commit", [0], [1]) and [e[1] for e in events if e[0] == "begin"] == [16_384]
@@ -1052,7 +1067,7 @@ def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_
         stream.draft_seed = True
     # Row 2/3 are not reachable on the first stream due to the cap. The
     # second stream cancels after the vector starts, before any commit.
-    compact = clean(torch.tensor([[[1., 10., 0.], [1., 11., 0.], [0., 0., 1.], [0., 0., 1.],
+    packets = clean(torch.tensor([[[1., 10., 0.], [1., 11., 0.], [0., 0., 1.], [0., 0., 1.],
                                    [1., 12., 0.], [1., 13., 0.], [1., 14., 0.], [1., 15., 0.]]]))
 
     def announce(op, seq, count, grammar=0, sampled=0, *, ids):
@@ -1060,10 +1075,10 @@ def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_
         sent.append((op, seq, count, tuple(ids)))
         if op == OP_DRAFT_VERIFY_BATCH:
             cancel.set()
-            return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [12, 13, 14]]))
+            return VerifyOutput(packets, torch.tensor([[10, 11, 12], [12, 13, 14]]), None)
 
     owner = SimpleNamespace(head=_RING_HEAD, next_sequence=7, depth=3, bucket=3, depth_for=lambda _count: 3)
-    decoder.e = SimpleNamespace(_draft_verify=owner, context=32, settle_draft=deferred(owner, announce),
+    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=32, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     lanes = [first, second]
@@ -1161,7 +1176,7 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
                       emit=lambda tokens, lane=slot: emitted.append((lane, sent[-1][0], tokens)))
                for slot, event, constraint in ((0, None, first_constraint), (1, None, None),
                                                 (2, cancel_event, last_constraint))]
-    compact = clean(torch.tensor([[[1., float(index + 10), 0.] for index in range(12)]]))
+    packets = clean(torch.tensor([[[1., float(index + 10), 0.] for index in range(12)]]))
     full_logits = torch.arange(8, dtype=torch.float32).view(-1, 1)
 
     def decision(constraint, logits, choices, anchor, drafts, room, eos):
@@ -1178,14 +1193,12 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
     def announce(op, sequence, count, grammar=0, sampled=0, *, ids):
         sent.append((op, sequence, count, grammar, tuple(ids)))
         if op == OP_DRAFT_VERIFY_BATCH:
-            return SimpleNamespace(
-                compact=compact, drafts=torch.tensor([[10, 11, 12], [14, 15, 16], [18, 19, 20]]),
-                full_logits=full_logits,
-            )
+            return VerifyOutput(packets, torch.tensor([[10, 11, 12], [14, 15, 16], [18, 19, 20]]), None,
+                                full_logits=full_logits)
 
     monkeypatch.setattr(serving, "decide_constrained", decision)
     owner = SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, depth_for=lambda _count: 3)
-    decoder.e = SimpleNamespace(_draft_verify=owner, announce=announce, settle_draft=deferred(owner, announce))
+    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, announce=announce, settle_draft=deferred(owner, announce))
     assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0b101, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
                     (OP_DRAFT_COMMIT_BATCH, 5, 3, 0, (0, 1, 1, 1, 2, 0))]
@@ -1324,8 +1337,8 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
             owner.pending = sequence
             calls.append(("verify", sequence, ids[:3]))
             target = list(range(ids[2] + 1, ids[2] + 7))
-            return SimpleNamespace(compact=clean(packet(target)), drafts=torch.tensor([[90, 91, 92, 93, 94]]),
-                                   sampled=torch.tensor(target) if sampled else None)
+            return VerifyOutput(clean(packet(target)), torch.tensor([[90, 91, 92, 93, 94]]), None,
+                                sampled=torch.tensor(target) if sampled else None)
         assert op == OP_DRAFT_COMMIT_BATCH and owner.pending == sequence and ids == (first.slot, 1)
         calls.append(("commit", sequence))
         if commit_fails and sequence == 1:
@@ -1342,6 +1355,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         return []
 
     decoder.e = SimpleNamespace(graphs=SimpleNamespace(sizes=(1, 2)), _draft_verify=owner, announce=announce,
+                                readback=Readback("cpu"),
                                 step=step, context=64, target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})),
                                 prompt_rows=8192,
                                 settle_draft=deferred(owner, announce))
@@ -2070,7 +2084,9 @@ def test_sampled_verify_honors_filters_room_and_end_tokens(cpu_effective_rows):
         decide_sampled(Sampling(1, temperature=1.0, top_k=0, top_p=1.0), logits[:3], 7, [0, 0, 0], 40, 8, ())
 
 
-def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_tokens():
+@pytest.mark.parametrize("top_p", (0.95, 1.0))
+def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_tokens(top_p):
+    """The lane with a nucleus cut draws after the frame, the other one in it."""
     from tensorfold.cuda.streams import Stream
     from tensorfold.engine.exact_sampling import Sampling
     from tensorfold.cuda.device_sampling import WORDS, row_words
@@ -2083,23 +2099,24 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
     decoder.verify_rounds_by_active = [0] * 4
     decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent = []
-    policy = Sampling(3, temperature=1.0, top_k=0, top_p=0.95)
+    policy = Sampling(3, temperature=1.0, top_k=0, top_p=top_p)
     greedy = Stream([1] * 10, 8, out=[5])
     sampled = Stream([1] * 10, 8, policy, out=[6])
     for slot, stream in enumerate((greedy, sampled)):
         stream.slot, stream.draft_seed = slot, True
-    compact = clean(torch.tensor([[[1., 10., 0.], [1., 11., 0.], [1., 12., 0.], [1., 13., 0.],
-                                   [1., 1., 0.], [1., 1., 0.], [1., 1., 0.], [1., 1., 0.]]]))
+    packets = clean(torch.tensor([[[1., 10., 0.], [1., 11., 0.], [1., 12., 0.], [1., 13., 0.],
+                                   [1., 1., 0.], [1., 1., 0.], [1., 1., 0.], [1., 1., 0.]]]),
+                    [0] * 8 if top_p < 1 else [0, 0, 0, 0, 4, 4, 9, 3])
 
     def announce(op, seq, count, grammar=0, lanes=0, *, ids):
         sent.append((op, seq, count, grammar, lanes, tuple(ids)))
         if op == OP_DRAFT_VERIFY_BATCH:
             # the sampled lane's device draws: rows 0 and 1 match drafts 4, 4; row 2 draws 9, not the draft 2
-            return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [4, 4, 2]]),
-                                   sampled=torch.tensor([4, 4, 9, 3]))
+            return VerifyOutput(packets, torch.tensor([[10, 11, 12], [4, 4, 2]]), None,
+                                sampled=torch.tensor([4, 4, 9, 3]) if top_p < 1 else None)
 
     owner = SimpleNamespace(head=_RING_HEAD, next_sequence=4, depth=3, bucket=3, depth_for=lambda _count: 3)
-    decoder.e = SimpleNamespace(_draft_verify=owner, context=64, settle_draft=deferred(owner, announce),
+    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     lanes = [greedy, sampled]
@@ -2157,7 +2174,7 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
                             pending=None, settle_rooms=None, locate=lambda positions: located.append(positions),
                             ahead_end=lambda: device["at"] + 2 * 4)
     located = []
-    decoder.e = SimpleNamespace(_draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
+    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})), announce=announce)
     assert decoder.round() == [] and decoder.round() == [] and decoder.round() == []
     assert decoder.round() == [lane]
@@ -2235,7 +2252,7 @@ def _idle_grammar_lanes(fail_at=None):
     owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=2, depth_for=lambda _count: 3,
                             pending=None, decided=None, settle_rooms=None, locate=lambda positions: None,
                             ahead_end=lambda: max(at) + 8)
-    decoder.e = SimpleNamespace(_draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
+    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     return decoder, owner, free, ruled, sent
@@ -2488,7 +2505,7 @@ def test_shared_rows_go_to_the_drafts_likeliest_to_be_kept_and_lay_out_the_frame
     rng = random.Random(5)
     for bucket, depth, tokens in ((3, 5, 12), (2, 5, 3), (3, 5, 16), (1, 5, 4), (2, 3, 6)):
         shape = SpecShape(engine, head, spec, bucket, depth, engine.context, tokens=tokens)
-        assert shape.shared and shape.rows == depth + 1 and shape.compact.shape == (8, bucket * (depth + 1) + 1, 3)
+        assert shape.shared and shape.rows == depth + 1 and shape.packets.shape == (8, (2 * bucket * (depth + 1) + 1) * 3)
         for trial in range(60):
             pick = (lambda: rng.choice((-1.0, 0.0, 1.0, float("nan"), float("inf"), float("-inf")))) if trial % 3 == 0 \
                 else lambda: rng.gauss(0.5, 2.0)
@@ -2617,15 +2634,15 @@ def test_a_frame_with_shared_rows_returns_every_lane_in_the_full_layout():
     assert output.drafts.tolist() == [[*first[:2], -1], [-1] * 3, third]
     # each output row reads its verify row; a lane's rows past its end repeat its last one and are never reached
     ids = [11, *first[:2], first[1], *[20] * 4, 30, *third]
-    assert output.local_logits[:, 0].tolist() == [float(t) for t in ids] and output.compact.shape == (8, 13, 3)
+    assert output.lane_logits([0, 1, 2], 4)[:, 0].tolist() == [float(t) for t in ids]
+    assert output.lane_logits([0, 2], 4)[:, 0].tolist() == [float(t) for t in ids[:4] + ids[8:]]
+    assert output.compact.shape == (8, 13, 3) and output.packets.shape == (8, 75)
     assert head.rotary[2, [126, 127, 128]].tolist() == [126, 127, 128] and head.rotary[0, 40] == 40
     # acceptance stops where the verified drafts do, whatever the rows past them hold
-    compact = torch.zeros(8, 13, 3)
+    compact = torch.zeros(8, 12, 3)
     tokens = [*first[:2], 7, 7, 1, 1, 1, 1, *third, 9]
-    compact[:, :12, 1] = torch.tensor(tokens, dtype=torch.float32)
-    lanes = lambda *v: torch.tensor(v)
-    counts = shape.accept(VerifyOutput(compact, output.drafts, None), None, lanes(-1, -1, -1), lanes(9, 9, 9),
-                          lanes(0, 0, 0), torch.empty(0, dtype=torch.int64), 3)
+    compact[:, :, 1] = torch.tensor(tokens, dtype=torch.float32)
+    counts = shape.accept(VerifyOutput(clean(compact), output.drafts, None), None, [-1] * 3, [9] * 3, [0] * 3, [])
     assert counts.tolist() == [3, 1, 4] and shape._staged[0].tolist() == [7, 1, 9]
     for tokens in (3, 13, True):
         with pytest.raises(ValueError, match="at least one draft and at most every draft"):
@@ -2662,10 +2679,11 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     decoder.e = SimpleNamespace(_draft_verify=owner, full_sampler=None)
     rows = torch.zeros(12, 3)
     rows[:, 0], rows[:, 1] = 1.0, torch.tensor([10., 11., 12., 12., 20., 20., 20., 20., 30., 31., 31., 31.])
-    compact = clean(rows[None].expand(8, -1, -1).clone())
+    packets = clean(rows[None].expand(8, -1, -1).clone())
     drafts = torch.tensor([[10, 11, -1], [-1, -1, -1], [30, -1, -1]])
-    output = VerifyOutput(compact, drafts, None, full_logits=torch.zeros(4, 8))
-    vector = _Vector(tuple(lanes), ((0, 2, 5), (1, 2, 5), (2, 2, 5)), 0, 3, (False,) * 3, 0b100, False, output)
+    output = VerifyOutput(packets, drafts, None, full_logits=torch.zeros(4, 8))
+    vector = _Vector(tuple(lanes), ((0, 2, 5), (1, 2, 5), (2, 2, 5)), 0, 3, (False,) * 3, 0b100, (False,) * 3, output,
+                     Readback("cpu"))
     assert decoder._collect_vector(vector) == []
     assert [lane.out for lane in lanes] == [[5, 10, 11, 12], [5, 20], [5, 30, 31]]
     assert owner.decided == ((0, 3), (1, 1), (2, 2)) and seen == [[5, 30], [30, 31]]
@@ -2679,9 +2697,11 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     next token depends on its row's lane, position and input: right and wrong drafts, any confidences, end tokens, a
     vector that narrows as lanes end, and run-ahead successors decided on the device. The last table's streams copy:
     each reply follows its prompt but for a few changed tokens, and vectors with nothing staged take the shapes without
-    counts for copies."""
+    counts for copies. Every third reply is drawn at temperature 1 or 1.4: its tokens are the host rule's keyed draws."""
     import random
     from collections import Counter
+
+    from tensorfold.engine.exact_sampling import Sampling, choose
 
     from tensorfold.cuda.copy_ahead import CopySource
     from tensorfold.cuda.streams import Stream
@@ -2692,7 +2712,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     table = [rows[-1] if menu else rows for rows, menu in zip(table, menus)]
     device, rng = torch.device("cpu"), random.Random(sum(table))
     parts, head, spec, events = owners(device)
-    target, lengths, ahead = parts.target, {}, []
+    target, lengths, ahead, drawn = parts.target, {}, [], Counter()
     target.hash_state.max_tokens = 32
     target.pool.owned[3] = [12, 13, 14]                     # room for the longest prompt, reply and block
     parts.slot_pages.set(3, target.pool.owned[3])
@@ -2706,7 +2726,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         lengths.update({slot: b - a for slot, a, b in zip(step.req_slot.tolist(), starts, starts[1:])})
         logits = torch.zeros(len(slots), 101)
         for row, fed in enumerate(zip(slots, step.positions.tolist(), step.ids.tolist())):
-            logits[row, follow(*fed)] = 1.0
+            logits[row, follow(*fed)] = PEAK
         return logits if out is None else out.copy_(logits)
 
     def draft(anchors, positions, slots, embed, project, *, depth, noise=None, out=None, confidence=False):
@@ -2721,8 +2741,11 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         drafts = drafts if out is None else out.copy_(drafts)
         return (drafts, scores) if confidence else drafts
 
-    def commit(slots, counts):
+    settle = spec.commit
+
+    def commit(slots, counts, frame=None):
         assert all(count <= lengths[slot] for slot, count in zip(slots.tolist(), counts.tolist()) if count >= 0)
+        settle(slots, counts, frame)
 
     target.end, head.draft, spec.commit = end, draft, commit
     head.note_rows, head.covers, head.masks = _RING_HEAD.note_rows, _RING_HEAD.covers, _RING_HEAD.masks
@@ -2741,14 +2764,8 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.part, engine.context, engine.target = 0, 1, None, parts.context, target
-    engine._draft_verify = owner
+    engine._draft_verify, engine.readback = owner, Readback(device)
     engine.pipes = SimpleNamespace(send=lambda frame: None, acknowledgments=lambda: [], broken=False)
-
-    def announce(*args, **options):         # the host's copy of a frame's outputs, which the next frame reuses
-        output = DS41Engine.announce(engine, *args, **options)
-        return output and output._replace(compact=output.compact.clone(), drafts=output.drafts.clone())
-
-    engine.announce = announce
     for _ in range(5):
         decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
         decoder.e, decoder.eos, decoder._broken = engine, (rng.randrange(101),), None
@@ -2763,14 +2780,22 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
                 prompt.append(first)
                 while len(prompt) < 70:
                     prompt.append(follow(slot, 0, prompt[-1]) if rng.random() < 0.97 else rng.randrange(101))
-            lane = Stream(prompt, rng.randint(2, room), out=[first])
+            policy = rng.choice((None, None, Sampling(rng.randrange(1 << 40), rng.choice((1.0, 1.4)), 0, 1.0)))
+            lane = Stream(prompt, rng.randint(2, room), policy, out=[first])
             if copying:
                 lane.copies, lane.copied = CopySource(array.array("i", prompt), lane.count, 8), None
                 lane.copies.index()
             lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = slot, True, None, False
             decoder.streams[slot], reply = lane, lane.out[:]
             while len(reply) < lane.count and (len(reply) == 1 or reply[-1] not in decoder.eos):
-                reply.append(follow(slot, len(lane.prompt) + len(reply) - 1, reply[-1]))
+                at = len(lane.prompt) + len(reply) - 1
+                token = follow(slot, at, reply[-1])
+                if policy is not None:
+                    row = np.zeros(101, dtype=np.float32)
+                    row[token] = PEAK
+                    token = choose(row, np.arange(101), at + 1, policy)
+                    drawn[token == follow(slot, at, reply[-1])] += 1
+                reply.append(token)
             want[slot] = reply
         while decoder.streams:
             for lane in decoder.round():
@@ -2778,7 +2803,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
                 del decoder.streams[lane.slot]
         assert not want and decoder._settle() == [] and owner.pending is None     # a successor of the last end token
         longest.append(max(k for counts in decoder.accepted_by_active[1:] for k, n in enumerate(counts) if n))
-    assert len(ahead) > 5
+    assert len(ahead) > 5 and min(drawn[True], drawn[False]) > 5
     assert max(longest) == 15 if copying else max(longest) <= 5
     assert not copying or min(ran[True], ran[False]) > 5    # vectors with staged tokens and without
     if any(menus) and not copying:

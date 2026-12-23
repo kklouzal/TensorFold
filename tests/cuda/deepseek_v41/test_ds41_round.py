@@ -180,10 +180,10 @@ def speculation(slots=5, layers=7, max_rows=8, words=68, seed=0):
     return s
 
 
-def commit(s, slots, counts, frame=(None, None)):
+def commit(s, slots, counts, frame=None):
     k = s.kept
     ds41_round.extension().commit(
-        slots, counts, *frame, (k.hash_state.history, k.history, k.cand_n, k.hash_state.err),
+        slots, counts, frame, (k.hash_state.history, k.history, k.cand_n, k.hash_state.err),
         [(c.partial, c.committed, p, at, c.err) for c, p, at in zip(k.c2_states, k.partials, k.positions)],
         (s.addresses, s.backup, s.saved, 128))
 
@@ -213,11 +213,15 @@ def test_commit_is_the_state_kernels_and_restores_rejected_ring_rows(words):
                 if slot < 5 and count >= 0 and kept[slot] <= 8 and position >= 0:
                     for layer, ring in enumerate(rings):
                         ring[slot, position % 128] = s.backup[layer, slot, j]
-        requests, following = torch.full((lanes + 3,), 77, dtype=torch.int32, device="cuda"), ints([9 - i for i in range(lanes)])
-        commit(s, ints(slots), ints(counts), (following, requests[:lanes]) if trial % 2 else (None, None))
+        requests, following = torch.full((lanes + 3,), 77, dtype=torch.int32, device="cuda"), [(3 * i + trial) % 6 for i in range(lanes)]
+        width = rng.choice((1, 700, 2048, 5000))
+        pages = torch.randint(-1, 1 << 30, (6, width), dtype=torch.int32, device="cuda")
+        tables = torch.full((lanes, width), -7, dtype=torch.int32, device="cuda")
+        commit(s, ints(slots), ints(counts), (ints(following), requests[:lanes], pages, tables) if trial % 2 else None)
         assert all(torch.equal(a, b) for a, b in zip(live, want)), trial
         assert all(torch.equal(a, b) for a, b in zip(s.rings, rings)), trial
-        assert requests.tolist() == ([9 - i for i in range(lanes)] + [77] * 3 if trial % 2 else [77] * (lanes + 3))
+        assert requests.tolist() == (following + [77] * 3 if trial % 2 else [77] * (lanes + 3))
+        assert torch.equal(tables, pages[following]) if trial % 2 else (tables == -7).all()
 
 
 def timed(fn, calls=16):
@@ -242,10 +246,12 @@ def bench(path):
         call, s = ds41_round.Finish(rows, "cuda"), speculation(slots=16, layers=40, seed=1)
         s.kept.cand_n.fill_(6)
         slots, counts = ints(list(range(lanes))), ints([3] * lanes)
+        pages = torch.zeros(17, 512, dtype=torch.int32, device="cuda")
+        following = slots, torch.empty(lanes, dtype=torch.int32, device="cuda"), pages, pages[:lanes].clone()
         packets = torch.zeros(WORLD, ds41_round.packet_words(lanes * block), device="cuda")
         staged, out = torch.zeros(8, lanes, dtype=torch.int64, device="cuda"), torch.empty(lanes, dtype=torch.int64, device="cuda")
         drafts, accept = torch.zeros(lanes, block - 1, dtype=torch.int64, device="cuda"), ds41_round.extension().accept
-        row = {"lanes": lanes, "rows": rows, "finish": timed(lambda: finish(call, f)), "commit": timed(lambda: commit(s, slots, counts)),
+        row = {"lanes": lanes, "rows": rows, "finish": timed(lambda: finish(call, f)), "commit": timed(lambda: commit(s, slots, counts, following)),
                "accept": timed(lambda: accept(packets, drafts, None, staged, out, [99] * lanes, [-2] * lanes, [1] * lanes, [1], 7, 0))}
         print(json.dumps(row), flush=True)
         found.append(row)

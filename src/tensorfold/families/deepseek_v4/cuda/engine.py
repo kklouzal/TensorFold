@@ -23,7 +23,7 @@ import re
 import struct
 import time
 import zlib
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Callable
 
@@ -775,10 +775,12 @@ class DS41Engine:
         self.part = None                    # a paused prompt forward (state, logits rows, slots), same on all ranks
         self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
         from tensorfold.cuda.device_sampling import DeviceSampler
+        from .dspark_graph import Readback
         from .graphs import DecodeGraphs, SlotPages
         self.sampler = DeviceSampler(self.comm, rank=rank, world=tp, shard=self.vocab // tp, device=device)
         # rank 0: keyed draws of complete rows (first tokens, masked or penalized rows, eager rounds)
         self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
+        self.readback = Readback(device) if rank == 0 else None
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
@@ -1379,25 +1381,18 @@ class DS41Engine:
             output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, pending=carried.get(row[0]),
                                                                        noise=noise.get(i))
                                                            for i, row in enumerate(rows)))
-            lane_rows = verifier.depth_for(count) + 1 if c else 0     # verify rows per lane
             if d:
                 output = self._sample_draft_rows(output, verifier, count, d, words)
                 verifier.note_draws((d, tuple(words)), output.sampled)
             if c:
-                if c == (1 << count) - 1:
-                    local = output.local_logits[:count * lane_rows]
-                else:
-                    import torch
-
-                    local = torch.cat([output.local_logits[i * lane_rows:(i + 1) * lane_rows]
-                                       for i in range(count) if c & (1 << i)], dim=0)
-                full = self.coll.gather(local)
+                full = self.coll.gather(output.lane_logits([i for i in range(count) if c >> i & 1],
+                                                           verifier.depth_for(count) + 1))
                 if self.rank == 0:
                     output = output._replace(full_logits=full)
             return output
         if op == OP_DRAFT_VERIFY_AHEAD:
             rooms, stops, eos = ids[0:2 * count:2], ids[1:2 * count:2], ids[2 * count:]
-            output = verifier.verify_ahead(sequence, rooms, stops, eos, d, snapshot=self.rank == 0)
+            output = verifier.verify_ahead(sequence, rooms, stops, eos, d, snapshot=self.readback)
             lanes, words = verifier.draws
             if lanes:
                 output = self._sample_draft_rows(output, verifier, count, lanes, list(words))
@@ -1413,21 +1408,28 @@ class DS41Engine:
         return None
 
     def _sample_draft_rows(self, output, verifier, count, lanes, words):
-        """Every rank: the keyed draw of each row of the ``lanes`` bitmask's lanes (row j of a lane at position
-        p samples p + 1 + j, the serial decoder's key; p as staged on the device, a run-ahead lane's included), from
-        the vector's local logits and gathered packet."""
-        from tensorfold.cuda.device_sampling import WORDS, Policy, lane_rows, nucleus_cut, policy_values
+        """Every rank: the keyed draw of each row of the ``lanes`` bitmask's lanes that have a nucleus or min-p cut (the
+        frame drew the others'; row j of a lane at position p samples p + 1 + j, the serial decoder's key; p as staged on
+        the device, a run-ahead lane's included), from the vector's local logits and gathered packets."""
+        from tensorfold.cuda.device_sampling import WORDS, Policy, lane_rows, nucleus_cut, policy_values, whole_row
 
         shape = verifier.pending_shape
         width = shape.rows
-        chosen = [i for i in range(count) if lanes >> i & 1]
-        k, rows = len(chosen), len(chosen) * width
-        per_row = [w for i in range(k) for _ in range(width) for w in words[i * WORDS:(i + 1) * WORDS]]
+        lane_words = zip((i for i in range(count) if lanes >> i & 1),
+                         (words[at:at + WORDS] for at in range(0, len(words), WORDS)), strict=True)
+        cut = [(i, own) for i, own in lane_words if not whole_row(own)]
+        if not cut:
+            return output
+        chosen = [i for i, _ in cut]
+        k, rows = len(cut), len(cut) * width
+        per_row = [w for _, own in cut for _ in range(width) for w in own]
         staged = self.sampler.upload([*chosen, *policy_values(per_row, rows)])     # one copy: lanes, policy
         positions, top, index = lane_rows(shape._staged[1], staged[:k], output.compact, width)
-        # the lanes' rows, lane-major: already contiguous when the lanes are the vector's first k
-        local = (output.local_logits[:rows] if chosen[-1] == k - 1
-                 else output.local_logits.index_select(0, index))
+        local = output.local_logits
+        if output.row_of is not None:
+            local = local.index_select(0, output.row_of.index_select(0, index))
+        else:       # lane-major: already contiguous when the lanes are the vector's first k
+            local = local[:rows] if chosen[-1] == k - 1 else local.index_select(0, index)
         tokens = self.sampler.sample(local, top, positions, Policy(staged[k:].view(rows, 5), nucleus_cut(per_row)))
         return output._replace(sampled=tokens)
 
@@ -1669,8 +1671,8 @@ class DS41Engine:
                                f"{prompt_reserve >> 20} MiB required for prompt transients")
 
     def _warm_draft_eager(self):
-        """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
-        acceptance and draft-row gather, ``SpecShape.warm_eager``), so the first drafted rounds compile nothing."""
+        """Every rank, at startup: compile the eager Triton work between verify replays (each shape's draft-row gather,
+        ``SpecShape.warm_eager``), so the first drafted rounds compile nothing."""
         import torch
 
         for shape in self._draft_verify.shapes:
@@ -2548,23 +2550,18 @@ class Decoder(PrefixOwner):
 
 class _Vector:
     """Rank 0's record of one verify vector from its launch to its collection. ``entries``: (slot, position, anchor)
-    per lane (a run-ahead vector's: set when its predecessor is collected); ``host``/``event``: its packet, proposals
-    and draws copied to pinned memory; ``accepted``: its device-decided counts, when its run-ahead successor
-    committed them (``VerifyOutput.accepted``)."""
+    per lane (a run-ahead vector's: set when its predecessor is collected); ``device``: the lanes decided on the device
+    with keyed draws; ``cut``: those of them drawn after the frame (``FixedVerifyOwner.note_draws``);
+    ``host``/``event``: its packets, proposals and those draws copied to pinned memory by ``readback``; ``accepted``: its
+    device-decided counts, when its run-ahead successor committed them (``VerifyOutput.accepted``)."""
 
-    def __init__(self, live, entries, sequence, depth, device, full, sampled, output):
+    def __init__(self, live, entries, sequence, depth, device, full, cut, output, readback):
         self.live, self.entries, self.sequence = live, entries, sequence
         self.depth, self.width = depth, depth + 1
-        self.device, self.full, self.sampled, self.output = device, full, sampled, output
+        self.device, self.full, self.cut, self.output = device, full, cut, output
         self.accepted = None
-        tensors = (output.compact, output.drafts[:len(live)], *((output.sampled,) if sampled else ()))
-        self.host = [t.to("cpu", non_blocking=True) for t in tensors]      # pinned for a device source
-        self.event = None
-        if output.compact.is_cuda:
-            import torch
-
-            self.event = torch.cuda.Event()
-            self.event.record()
+        self.host, self.event = readback(output.packets, output.drafts[:len(live)],
+                                         *((output.sampled,) if output.sampled is not None else ()))
 
 
 class FixedDraftDecoder(Decoder):
@@ -2762,7 +2759,7 @@ class FixedDraftDecoder(Decoder):
                     # after the collect's host decisions, which the device idles through.
                     done += self._fixed_round(live, entries, None if timing is None else timing[1])
                     if timing is not None:
-                        timing[1].synchronize()     # behind the event the collect waited for: no device work left
+                        timing[1].synchronize()     # the forward ended before the copies the collect waited for
                         self._draft_round_ms = timing[0].elapsed_time(timing[1])
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
@@ -2866,7 +2863,7 @@ class FixedDraftDecoder(Decoder):
         return self._continue(vector)
 
     def _launch_vector(self, live, entries):
-        from tensorfold.cuda.device_sampling import eligible, row_words
+        from tensorfold.cuda.device_sampling import eligible, row_words, whole_row
         from .dspark_serving import sampled_draftable
         from .round_sampling import unmasked
 
@@ -2882,10 +2879,16 @@ class FixedDraftDecoder(Decoder):
         full = sum(1 << i for i, s in enumerate(live)
                    if not device[i] and (not idle[i] or sampled_draftable(s.sampling)))
         sampled = sum(1 << i for i in range(count) if device[i])
-        words = [w for s, on in zip(live, device) if on for w in row_words(s.sampling)]
+        words = [row_words(s.sampling) if on else () for s, on in zip(live, device)]
         output = e.announce(OP_DRAFT_VERIFY_BATCH, sequence, count, full, sampled,
-                            ids=[*(value for entry in entries for value in entry), *words])
-        return _Vector(tuple(live), tuple(entries), sequence, depth, device, full, sampled, output)
+                            ids=[*(value for entry in entries for value in entry), *(w for row in words for w in row)])
+        cut = tuple(bool(row) and not whole_row(row) for row in words)
+        return self._record(_Vector(tuple(live), tuple(entries), sequence, depth, device, full, cut, output, e.readback))
+
+    def _record(self, vector):
+        """``vector``, whose outputs the next frame may not overwrite before its copies have landed."""
+        self.e._draft_verify.readback = vector.event
+        return vector
 
     def _continue(self, vector):
         """Launch ``vector``'s run-ahead successor when its lanes can only continue, then collect ``vector``."""
@@ -2946,14 +2949,14 @@ class FixedDraftDecoder(Decoder):
         output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(ends), end,
                             ids=[*(v for pair in rooms for v in pair), *ends])
         vector.accepted = output.accepted
-        return _Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.sampled,
-                       output._replace(accepted=None))
+        return self._record(_Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.cut,
+                                    output._replace(accepted=None), e.readback))
 
     def _collect_vector(self, vector):
         """Wait for ``vector``'s landed results, decide each lane on the host and publish. A vector whose commit
         ran on the device (its run-ahead successor, or ``OP_DRAFT_COMMIT_DEVICE``) must have decided every
         uncancelled lane exactly so; otherwise the counts commit in the next verify or an acknowledged commit."""
-        from .dspark_graph import refuse_poisoned
+        from .dspark_graph import packet_draws, packet_rows, refuse_poisoned
         from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
         from .round_sampling import unmasked
         from tensorfold.cuda.tp_rows import greedy_tokens
@@ -2963,10 +2966,11 @@ class FixedDraftDecoder(Decoder):
         live, entries, count, depth, width = vector.live, vector.entries, len(vector.live), vector.depth, vector.width
         if vector.event is not None:
             vector.event.synchronize()
-        compact, proposals = vector.host[0], vector.host[1].tolist()
+        compact, proposals = packet_rows(vector.host[0]), vector.host[1].tolist()
         refuse_poisoned(compact)               # every rank's status after this vector and its carried commit
         choices = greedy_tokens(compact[:, :count * width], count * width)
-        drawn = iter(vector.host[2].tolist()) if vector.sampled else None
+        draws = packet_draws(vector.host[0].numpy()).tolist() if any(vector.device) else None
+        later = iter(vector.host[2].tolist()) if any(vector.cut) else None
         ended = [s.done for s in live]         # a lane that ended before this run-ahead vector was collected
         resolved = []
         full_at = 0
@@ -2974,7 +2978,8 @@ class FixedDraftDecoder(Decoder):
             chosen = error = None
             rows = choices[i * width:(i + 1) * width]
             if vector.device[i]:                # the packet's NaN/+inf/finite errors stay with each row
-                rows = [(next(drawn), error) for _, error in rows]
+                own = islice(later, width) if vector.cut[i] else draws[i * width:(i + 1) * width]
+                rows = [(token, error) for token, (_, error) in zip(own, rows, strict=True)]
             logits = None
             if vector.full >> i & 1:
                 logits = vector.output.full_logits[full_at:full_at + width]

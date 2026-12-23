@@ -76,6 +76,9 @@ def _bits(x: float) -> int:
     return struct.unpack("<q", struct.pack("<d", x))[0]
 
 
+_NO_FLOOR = _split(_bits(-math.inf))         # min_log's words without a min-p cut
+
+
 def eligible(sampling) -> bool:
     """A policy this sampler draws: positive finite temperature, top_k off, a top_p it can represent exactly."""
     if (sampling is None or not math.isfinite(sampling.temperature) or sampling.temperature <= 0
@@ -116,6 +119,11 @@ def policy_values(words, rows: int) -> list[int]:
 def nucleus_cut(words) -> bool:
     """Whether any row's words carry a top_p numerator (a nucleus cut the radix select must find)."""
     return any(words[r + 4] or words[r + 5] for r in range(0, len(words), WORDS))
+
+
+def whole_row(words) -> bool:
+    """Whether one row's words draw from its whole vocabulary: no nucleus cut and no min-p cut."""
+    return not (words[4] or words[5]) and tuple(words[7:9]) == _NO_FLOOR
 
 
 class Policy(NamedTuple):
@@ -382,8 +390,8 @@ def lane_rows(staged, lanes, compact, width: int):
     verify row i * width + j at anchor position staged[i] (int64 [bucket]), drawn at staged[i] + 1 + j. ->
     (positions int64, top FP32: the row's maximum over the gathered packet ``compact`` [world, rows, 3],
     index int64: its verify row), each [k * width], in one launch."""
-    if compact.dtype != torch.float32 or compact.dim() != 3 or not compact.is_contiguous():
-        raise ValueError("draft row sampling needs the contiguous gathered FP32 packet")
+    if compact.dtype != torch.float32 or compact.dim() != 3 or compact.stride()[1:] != (3, 1):
+        raise ValueError("draft row sampling needs the gathered FP32 packet's contiguous rows")
     rows = lanes.numel() * width
     positions = torch.empty(rows, dtype=torch.int64, device=lanes.device)
     index = torch.empty(rows, dtype=torch.int64, device=lanes.device)
