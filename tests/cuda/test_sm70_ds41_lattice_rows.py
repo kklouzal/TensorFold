@@ -98,8 +98,8 @@ def test_gguf_byte_experts_match_transcoded_oracle(lat, gate_kind, down_kind, le
     lat.check_banks(gate_up=[(gate, up, gate_kind)], fragments=[(down, down_kind, left)])
     # Both gate|up tilings, all three down tilings (<= 3456, <= 6528 and more routes) and the policy's transcode side
     # of both projections.
-    assert 2048 * 6 <= lat.DIRECT_ROUTES[("dn", down_kind)] < 2200 * 6
-    for m in (128, 300, 1024, 1200, 2048, 2200, 3200):
+    assert 3200 * 6 <= lat.DIRECT_ROUTES[("dn", down_kind)] < 3700 * 6
+    for m in (128, 300, 1024, 1200, 2048, 2200, 3200, 3700):
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         ids, p = routes(m, experts, generator)
         ids[0, 0], p[0, 0] = experts - 1, 0.5
@@ -127,7 +127,7 @@ def test_whole_block_down_matches_transcoded_oracle(lat, monkeypatch, gate_kind,
     """ETP2 (both 1152-column cuts) and ETP1: gate|up rows and the whole GGUF down blocks
     covering [left, left + inter), forced direct and as the policy sets them, bitwise equal to the transcoded oracle
     (one canonical tile of every local expert, as the engine sizes it below ETP4)."""
-    assert lat.DIRECT_ROUTES[("dr", down_kind)] < 4700 * 6 and lat.DIRECT_ROUTES[("gu", 16)] < 3200 * 6
+    assert lat.DIRECT_ROUTES[("dr", down_kind)] < 4700 * 6 and lat.DIRECT_ROUTES[("gu", 17)] < 5200 * 6
     generator = torch.Generator().manual_seed(7200 + 10 * gate_kind + down_kind + left + inter)
     experts = 12
     blocks = -(-(left + inter) // 256)
@@ -136,7 +136,7 @@ def test_whole_block_down_matches_transcoded_oracle(lat, monkeypatch, gate_kind,
     down = gguf_rows(down_kind, (experts, 5120, blocks), generator).cuda()
     workspace = lat.Workspace(torch.device("cuda"), tile=experts, intermediate=inter)
     lat.check_banks(gate_up=[(gate, up, gate_kind)], down_rows=[(down, down_kind, left, inter)])
-    for m in (128, 700, 2200, 3200, 4200, 4700):   # both sides of every gate|up and down-row limit
+    for m in (128, 700, 2200, 3200, 4200, 4700, 5200):   # both sides of every gate|up and down-row limit
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         ids, p = routes(m, experts, generator)
         ids[0, 0], p[0, 0] = experts - 1, 0.5
