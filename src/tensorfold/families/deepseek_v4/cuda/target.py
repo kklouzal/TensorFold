@@ -70,6 +70,9 @@ SPREAD_QA_KV_MIN, SPREAD_WO_A_MIN = 17, 21
 # 200 W, CUDA graphs, 2026-12-22, us, separate / one launch: M1 12.0 / 14.2, M2 12.7 / 14.3, M4 16.4 / 14.7, M8 24.2 /
 # 15.6, M16 23.4 / 17.8, M32 34.9 / 23.7, M64 58.4 / 38.5.
 ROUTE_MIN = 3
+# The router's launch makes the shared expert's rows too (ds41_route.SharedExpert) up to this many decode rows: from 40 the
+# fork beside the router is 2-3 us a layer faster (test_ds41_shared_fork.py's timings).
+SHARED_ROUTE_MAX = 32
 # Fewest decode rows of a compressed layer whose attention, output basis, wo_a and wo_b run in one launch
 # (ds41_attend_rows) instead of three. One V100, 200 W, CUDA graphs behind other weight reads, 2026-12-23, us, separate /
 # one launch: M6 36.5 / 38.4, M17 65.0 / 78.8, M24 93.1 / 89.4, M32 130.1 / 108.2, M40 151.2 / 141.6, M48 177.4 / 154.4,
@@ -704,7 +707,8 @@ class Target:
         fused_shared = round_routed is not None and ly.expert_groups_changed
         fused_route = image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64 and ly.gate_shift is not None
         # Decode rows that route in one launch: it makes the shared expert's rows as well, where its planes suit.
-        beside = self.shared_experts.get(ly.index) if fused_route and not fused_shared else None
+        beside = (self.shared_experts.get(ly.index) if fused_route and not fused_shared and x.shape[0] <= SHARED_ROUTE_MAX
+                  else None)
         # Other decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
         # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
         # (one forward stream at a time, as the dense Scratch already requires): x was written on the current stream

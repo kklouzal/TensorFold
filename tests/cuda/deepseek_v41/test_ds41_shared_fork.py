@@ -176,6 +176,7 @@ def test_router_refuses_more_shared_rows(beside):
 @pytest.mark.parametrize("rows", (3, 6, 24, 48, 64))
 def test_moe_with_the_shared_expert_in_the_routers_launch(layer_and_owner, beside, rows):
     from tensorfold.cuda.sm70 import ds41_gate
+    from tensorfold.families.deepseek_v4.cuda import target
 
     layer, owner = layer_and_owner
     shared, meeting, _ = beside
@@ -185,6 +186,7 @@ def test_moe_with_the_shared_expert_in_the_routers_launch(layer_and_owner, besid
         patch.setattr(layer, "gate_shift", ds41_gate.fp16_shift(layer.gate))
         patch.setattr(owner, "meeting", meeting, raising=False)
         patch.setattr(owner, "shared_experts", {0: shared}, raising=False)
+        patch.setattr(target, "SHARED_ROUTE_MAX", 64)      # above it the target forks
         moe(owner, layer, x, inline=False)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
@@ -205,7 +207,9 @@ def bench(path):
     """us a ``moe`` in CUDA graphs of 40 calls: one expert bank, each call its own router and shared expert."""
     from tensorfold.cuda.sm70 import ds41_dense as dense
     from tensorfold.cuda.sm70 import ds41_gate, ds41_hc, ds41_route
+    from tensorfold.families.deepseek_v4.cuda import target
 
+    target.SHARED_ROUTE_MAX = 64
     layer, owner = build()
     calls, rng, scratch, layers = 40, np.random.default_rng(7), layer.sh_gu.scratch, []
     owner.meeting, owner.shared_experts = ds41_hc.gate("cuda"), {}
