@@ -15,7 +15,6 @@ import torch
 CUDA_FLAGS = ("-O3",)
 WORDS = 3              # a row's FP32 words in either half of a packet (``packet_words``)
 FRAME_DRAW = -2        # an acceptance's pick: the lane's tokens are the packets' keyed draws
-MAX_LANES = MAX_BLOCK = 16
 
 
 @lru_cache(maxsize=1)

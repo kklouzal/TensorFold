@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// One meeting of every CTA of a launch, inside the kernel (ds41_hc.cu, ds41_route.cu, ds41_query.cu, ds41_experts.cu,
-// ds41_dense.cu, ds41_index_select.cu).
+// One meeting of every CTA of a launch, inside the kernel.
 //
 // meet(word), called once by all threads of each CTA of the launch (at most kTurn): returns when every CTA has called it,
 // and global stores made before any CTA's call are then visible to all loads, whatever their cache operator (a hint), but

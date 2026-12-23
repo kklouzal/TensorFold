@@ -2855,7 +2855,8 @@ class FixedDraftDecoder(Decoder):
 
     def _fixed_round(self, live, entries, end=None):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
-        a timing event, is recorded behind the vector's device work and result copies, before the collect."""
+        a timing event, is recorded behind the vector's device work (its results are copied beside the forward's
+        stream, ``Readback``), before the collect."""
         self._stage_copies(live)
         vector = self._launch_vector(live, entries)
         if end is not None:
