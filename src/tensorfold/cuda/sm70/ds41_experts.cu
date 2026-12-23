@@ -284,7 +284,8 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
   for (int j = 0; j < N; ++j)
 #pragma unroll
     for (int k = 0; k < kValues; ++k) sums[j][k] = 0.f;
-#pragma unroll 1
+  constexpr int kUnroll = N == 1 ? 5 : 1;
+#pragma unroll (kUnroll)
   for (int step = 0; step < 5; ++step) {
     Active x[N];
 #pragma unroll
