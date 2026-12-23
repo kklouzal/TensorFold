@@ -199,7 +199,7 @@ Status lattice_gemm_rows(int device, int64_t decoder, int64_t variant, int64_t s
 }
 
 // TensorFold: down GEMM straight from the GGUF fields: out[m, 5120] FP16 of the sorted hidden rows input [m, k].
-// Variants 0-2 (k = 576, ETP4): the rank's fragments in the planes' order (gguf_rows.cuh FragmentIterator), table:
+// Variants 0-2 (k = 576, ETP4): the rank's fragments in the planes' order (gguf_rows.cuh DownIterator), table:
 // per-expert (bank pointer, left / 32) [E * 16]. 3-5 (k = 1152 / 2304, ETP2 / ETP1): whole-block GGUF rows covering
 // columns [left, left + k), left a multiple of 64 (RowsIterator), table: (rows pointer, row bytes | left / 32 << 16). The
 // caller (ds41_lattice_moe.Workspace.fragments / down_rows) guarantees 8-byte aligned [5120, row bytes] banks whose total

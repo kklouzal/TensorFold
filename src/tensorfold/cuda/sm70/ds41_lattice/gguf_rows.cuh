@@ -8,10 +8,9 @@
 // and the K order are the canonical path's and the products are bitwise equal.
 //
 // Each thread owns one output column (CTA_N == threads). Gate|up and ETP4 down banks hold the GGUF fields as planes
-// (../ds41_expert_planes.cuh): the thread loads the fields of a 256-value block (gate|up) or of six 32-value chunks (down;
-// the block scales once) with one load a field, and a warp's loads share whole lines. ETP2/ETP1 down reads whole-block
-// GGUF rows as 8-byte aligned words, realigned at the stage that first consumes them. Each stage's CTA_K / 32 chunks are
-// decoded from registers. Gate|up: column 2r is row r of the first source (the per-expert table pointer), 2r + 1 row r of
+// (../ds41_expert_planes.cuh): a stage loads its CTA_K / 32 chunks' fields and their block's scales with one load a field,
+// and a warp's loads share whole lines. ETP2/ETP1 down reads whole-block GGUF rows as 8-byte aligned words, realigned at the
+// stage that first consumes them. Each stage's chunks are decoded from registers. Gate|up: column 2r is row r of the first source (the per-expert table pointer), 2r + 1 row r of
 // the second (the per-expert index table, resolved by the kIndexed mode), the interleave of TurboMind's canonical gate|up
 // banks; ETP2/ETP1 down starts at the input window's first column (left, a multiple of CTA_K). The stats operand has no
 // loads of its own: the weight iterator stores the stats tile through the mainloop's paired Store (mainloop_sm70.h).
@@ -19,7 +18,7 @@
 // Preconditions (checked by the host op and ds41_lattice_moe.Workspace): bank bases 8-byte aligned and bank sizes
 // multiples of 8 bytes (an aligned word holding a byte of the bank lies inside it), row bytes < 65536, K a multiple
 // of 256 (gate|up), the ETP2/ETP1 window inside the down rows' whole blocks with left a multiple of 64, or the
-// 576-value ETP4 window (fragments), whole tiles.
+// 576-value ETP4 window (planes), whole tiles.
 #pragma once
 
 #include <cstdint>
@@ -302,172 +301,32 @@ struct RowsIterator {
 using tensorfold::ds41_planes::DownPlanes;
 using tensorfold::ds41_planes::GateUpPlanes;
 using tensorfold::ds41_planes::iq1_fine;
-using tensorfold::ds41_planes::kCodeStride;
 
-// The fields of N chunks: IQ2 codes in w0, w1 (IQ2_XS: the two 4-bit sub-scales in fine); IQ1_M low index bytes in w0,
-// nibble bytes in w1.
-template <int Type, int N>
-struct Chunks: ChunkStats<Type> {
+// Every stage fetches its own chunks and their block's scale. (A whole block at a time takes so many registers that an SM
+// holds two CTAs of the 32x128x64 tiles instead of three.)
+//
+// Gate|up (kIndexed): column 2r is row r of the per-expert table's bank, 2r + 1 row r of the per-expert index table's
+// (resolve() supplies it through MatrixParam::idxs); the table's stride is the bank's tiles (rows / 4).
+// Down at ETP4 (kBlocked): column n is row n of the per-expert table's bank, the 18 chunks of the rank's 576-column input
+// window; the table's stride is the chunks before it in the first source block (even: a stage lies in one block).
+template <int Type, class Planes, int CTA_N, int CTA_K, int THREADS>
+struct PlanesIterator: ChunkStats<Type> {
   using typename ChunkStats<Type>::Stat;
   using ChunkStats<Type>::kStats;
-  uint32_t w0[N]{}, w1[N]{}, fine[Type == 17 ? N : 1]{};
-
-  // IQ2_XS without a `second`: the caller loads fine.
-  __device__ void load(int j, const uint8_t* code, const uint8_t* second)
-  {
-    if constexpr (Type == 29) {
-      w0[j] = __ldg(reinterpret_cast<const uint32_t*>(code));
-      w1[j] = __ldg(reinterpret_cast<const uint16_t*>(second));
-    }
-    else {
-      const uint2 v = __ldg(reinterpret_cast<const uint2*>(code));
-      w0[j] = v.x, w1[j] = v.y;
-      if constexpr (Type == 17)
-        if (second) fine[j] = __ldg(second);
-    }
-  }
-
-  // Chunk J, its block's scale words (planes: IQ2 the FP16 scale; IQ1_M the scale and the sixteen local scales) and
-  // `group` (0..7), its 32-value group in that block.
-  template <int J>
-  __device__ void decode(uint2 scale, int group, uint16_t (&p)[4], Stat (&s)[kStats]) const
-  {
-    if constexpr (Type == 16) iq2_xxs(w0[J], w1[J], scale.x, p, s);
-    if constexpr (Type == 17) iq2_xs(w0[J], w1[J], fine[J], scale.x, p, s);
-    if constexpr (Type == 29) iq1_m(w0[J], w1[J], iq1_fine(scale, group), scale.x & 0xffffu, p, s);
-  }
-};
-
-template <int Type>
-__device__ __forceinline__ uint2 load_scale(const uint8_t* at)
-{
-  if constexpr (Type == 29)
-    return __ldg(reinterpret_cast<const uint2*>(at));
-  else
-    return uint2{__ldg(reinterpret_cast<const uint16_t*>(at)), 0};
-}
-
-// Gate|up: column 2r is row r of the per-expert table's bank, 2r + 1 row r of the per-expert index table's (kIndexed:
-// resolve() supplies it through MatrixParam::idxs). The table's stride is the bank's tiles (rows / 4).
-template <int Type, int CTA_N, int CTA_K, int THREADS>
-struct GateUpIterator {
-  using Block = Chunks<Type, 8>;
-  using Stat = typename Block::Stat;
+  static constexpr bool kGateUp = std::is_same_v<Planes, GateUpPlanes<Type>>;
   static constexpr int kChunks = CTA_K / 32;
-  static constexpr int kStagesPerBlock = 256 / CTA_K;
-  static constexpr int kStats = Block::kStats;
   static_assert(CTA_N == THREADS && (CTA_K == 32 || CTA_K == 64));
 
-  static constexpr Striding kMode = Striding::kIndexed;
+  static constexpr Striding kMode = kGateUp ? Striding::kIndexed : Striding::kBlocked;
   struct ThreadMap {
     static constexpr int kAccessC = 1;
   };
   using Policy = cache_policy::Default;
+  // IQ2: codes in w0, w1, the block's FP16 scale, the IQ2_XS chunks' two 4-bit sub-scales in fine. IQ1_M: low index bytes in
+  // w0, nibble bytes in w1, the block's scale and sixteen local scales.
   struct Fragments {
-    Block block;
-    uint2 scale{};
-  };
-
-  get_pointer_type<uint2_t> smem_data_;
-  bool g_mask{true};
-
-  GateUpPlanes<Type> bank_;
-  int row_;
-  int fetch_stage_;
-  int store_stage_;
-  bool active_;
-
-  __device__ GateUpIterator(const MatrixData& mat, int2 offset, int2 extent):
-      smem_data_{(char*)nullptr},
-      bank_(static_cast<const uint8_t*>((offset.x + int(threadIdx.x)) & 1 ? static_cast<const void*>(mat.idxs)
-                                                                          : static_cast<const void*>(mat.ptr.ptr)),
-            mat.ptr.stride)
-  {
-    row_ = (offset.x + int(threadIdx.x)) >> 1;
-    active_ = int(threadIdx.x) < extent.x;
-    fetch_stage_ = store_stage_ = offset.y / CTA_K;
-  }
-
-  __device__ void ClearSmem() {}
-
-  __device__ void Advance() {}
-
-  // A block's fields at its first stage only (the mainloop fetches stage s before storing it and stores stage s - 1
-  // before fetching s, so the previous block is consumed).
-  __device__ void Fetch(Fragments& f, bool mask)
-  {
-    const int stage = fetch_stage_++;
-    if (stage % kStagesPerBlock || !(mask && active_)) return;
-    const int block = stage / kStagesPerBlock;
-    const uint8_t* const code = bank_.code(row_, 8 * block);
-    const uint8_t* const second = bank_.fine(row_, 8 * block);
-    PRAGMA_UNROLL
-    for (int j = 0; j < 8; ++j)
-      f.block.load(j, code + j * kCodeStride, Type == 17 ? nullptr : second + j * (GateUpPlanes<Type>::second / 32));
-    if constexpr (Type == 17) {  // a word a chunk, of its tile's four rows: two loads instead of eight
-      const uint4* const words = reinterpret_cast<const uint4*>(second - row_ % GateUpPlanes<Type>::kTileRows);
-      const uint4 low = __ldg(words), high = __ldg(words + 1);
-      f.block.fine[0] = low.x, f.block.fine[1] = low.y, f.block.fine[2] = low.z, f.block.fine[3] = low.w;
-      f.block.fine[4] = high.x, f.block.fine[5] = high.y, f.block.fine[6] = high.z, f.block.fine[7] = high.w;
-    }
-    f.scale = load_scale<Type>(bank_.scale(row_, block));
-  }
-
-  template <int Local>
-  __device__ static void decode(const Fragments& f, uint16_t (&p)[kChunks][4], Stat (&s)[kChunks][kStats])
-  {
-    f.block.template decode<Local * kChunks>(f.scale, Local * kChunks, p[0], s[0]);
-    if constexpr (kChunks == 2) f.block.template decode<Local * kChunks + 1>(f.scale, Local * kChunks + 1, p[1], s[1]);
-  }
-
-  // Paired Store: the stage's packets into the weight tile and its stats into the stats tile.
-  __device__ void Store(Fragments& f, Stat* stats_tile)
-  {
-    const int local = store_stage_++ % kStagesPerBlock;
-    if constexpr (Type == 17)
-      if (local == 0) {
-        PRAGMA_UNROLL
-        for (int j = 0; j < 8; ++j) f.block.fine[j] >>= row_ % GateUpPlanes<Type>::kTileRows * 8;
-      }
-    uint16_t p[kChunks][4]{};
-    Stat s[kChunks][kStats]{};
-    switch (local) {
-      case 0: decode<0>(f, p, s); break;
-      case 1: decode<1>(f, p, s); break;
-      case 2: decode<2>(f, p, s); break;
-      case 3: decode<3>(f, p, s); break;
-      case 4: if constexpr (kStagesPerBlock > 4) decode<4>(f, p, s); break;
-      case 5: if constexpr (kStagesPerBlock > 5) decode<5>(f, p, s); break;
-      case 6: if constexpr (kStagesPerBlock > 6) decode<6>(f, p, s); break;
-      default: if constexpr (kStagesPerBlock > 7) decode<7>(f, p, s); break;
-    }
-    store_tiles<CTA_N, CTA_K>(smem_data_.ptr_, stats_tile, p, s);
-  }
-};
-
-constexpr int kRunChunks = 6;  // down chunks per refill (18 = 3 runs; 6 = 6 stages of K32, 3 of K64)
-
-// Down at ETP4: column n is row n of the per-expert table's bank, the 18 chunks (32 values each) of the rank's
-// 576-column input window; chunk o is group left / 32 + o of the window's three source blocks. The table's stride is
-// left / 32.
-template <int Type, int CTA_N, int CTA_K, int THREADS>
-struct FragmentIterator {
-  using Run = Chunks<Type, kRunChunks>;
-  using Planes = DownPlanes<Type>;
-  using Stat = typename Run::Stat;
-  static constexpr int kChunks = CTA_K / 32;
-  static constexpr int kStagesPerRun = kRunChunks / kChunks;
-  static constexpr int kStats = Run::kStats;
-  static_assert(CTA_N == THREADS && (CTA_K == 32 || CTA_K == 64));
-
-  static constexpr Striding kMode = Striding::kBlocked;
-  struct ThreadMap {
-    static constexpr int kAccessC = 1;
-  };
-  using Policy = cache_policy::Default;
-  struct Fragments {
-    Run run;
-    uint2 scales[3]{};
+    uint32_t w0[kChunks]{}, w1[kChunks]{}, fine[Type == 17 ? kChunks : 1]{};
+    std::conditional_t<Type == 29, uint2, uint16_t> scale{};
   };
 
   get_pointer_type<uint2_t> smem_data_;
@@ -475,18 +334,29 @@ struct FragmentIterator {
 
   Planes bank_;
   int row_;
-  int left_groups_;
+  int before_{};  // chunks of the first source block before the window
   int fetch_stage_;
   int store_stage_;
   bool active_;
 
-  __device__ FragmentIterator(const MatrixData& mat, int2 offset, int2 extent):
-      smem_data_{(char*)nullptr}, bank_(static_cast<const uint8_t*>(mat.ptr.ptr))
+  __device__ PlanesIterator(const MatrixData& mat, int2 offset, int2 extent):
+      smem_data_{(char*)nullptr}, bank_(bank(mat, offset.x + int(threadIdx.x)))
   {
-    row_ = offset.x + int(threadIdx.x);
-    left_groups_ = mat.ptr.stride;
+    const int column = offset.x + int(threadIdx.x);
+    row_ = kGateUp ? column >> 1 : column;
+    if constexpr (!kGateUp) before_ = mat.ptr.stride;
     active_ = int(threadIdx.x) < extent.x;
     fetch_stage_ = store_stage_ = offset.y / CTA_K;
+  }
+
+  __device__ static Planes bank(const MatrixData& mat, int column)
+  {
+    if constexpr (kGateUp)
+      return Planes(static_cast<const uint8_t*>(column & 1 ? static_cast<const void*>(mat.idxs)
+                                                          : static_cast<const void*>(mat.ptr.ptr)),
+                    mat.ptr.stride);
+    else
+      return Planes(static_cast<const uint8_t*>(mat.ptr.ptr));
   }
 
   __device__ void ClearSmem() {}
@@ -495,48 +365,46 @@ struct FragmentIterator {
 
   __device__ void Fetch(Fragments& f, bool mask)
   {
-    const int stage = fetch_stage_++;
+    const int first = fetch_stage_++ * kChunks;
     if (!(mask && active_)) return;
-    if (stage == 0) {
-      PRAGMA_UNROLL
-      for (int b = 0; b < 3; ++b) f.scales[b] = load_scale<Type>(bank_.scale(row_, b));
+    PRAGMA_UNROLL
+    for (int j = 0; j < kChunks; ++j) {
+      const uint8_t* const code = bank_.code(row_, first + j);
+      if constexpr (Type == 29) {
+        f.w0[j] = __ldg(reinterpret_cast<const uint32_t*>(code));
+        f.w1[j] = __ldg(reinterpret_cast<const uint16_t*>(bank_.fine(row_, first + j)));
+      }
+      else {
+        const uint2 v = __ldg(reinterpret_cast<const uint2*>(code));
+        f.w0[j] = v.x, f.w1[j] = v.y;
+        if constexpr (Type == 17) f.fine[j] = __ldg(bank_.fine(row_, first + j));
+      }
     }
-    if (stage % kStagesPerRun == 0) {
-      const int first = stage * kChunks;
-      PRAGMA_UNROLL
-      for (int j = 0; j < kRunChunks; ++j) f.run.load(j, bank_.code(row_, first + j), bank_.fine(row_, first + j));
-    }
+    f.scale = __ldg(reinterpret_cast<const decltype(f.scale)*>(bank_.scale(row_, (before_ + first) / 8)));
   }
 
-  template <int Local>
-  __device__ void decode(const Fragments& f, int first, uint16_t (&p)[kChunks][4], Stat (&s)[kChunks][kStats]) const
-  {
-    const auto chunk = [&]<int J>(int source, uint16_t (&packets)[4], Stat (&stats)[kStats]) {
-      const int block = source / 8;
-      const uint2 scale = block == 0 ? f.scales[0] : block == 1 ? f.scales[1] : f.scales[2];
-      f.run.template decode<J>(scale, source % 8, packets, stats);
-    };
-    chunk.template operator()<Local * kChunks>(left_groups_ + first, p[0], s[0]);
-    if constexpr (kChunks == 2) chunk.template operator()<Local * kChunks + 1>(left_groups_ + first + 1, p[1], s[1]);
-  }
-
+  // Paired Store: the stage's packets into the weight tile and its stats into the stats tile.
   __device__ void Store(Fragments& f, Stat* stats_tile)
   {
-    const int stage = store_stage_++;
-    const int first = stage * kChunks;
+    const int first = store_stage_++ * kChunks;
     uint16_t p[kChunks][4]{};
     Stat s[kChunks][kStats]{};
-    switch (stage % kStagesPerRun) {
-      case 0: decode<0>(f, first, p, s); break;
-      case 1: decode<1>(f, first, p, s); break;
-      case 2: decode<2>(f, first, p, s); break;
-      case 3: if constexpr (kStagesPerRun > 3) decode<3>(f, first, p, s); break;
-      case 4: if constexpr (kStagesPerRun > 4) decode<4>(f, first, p, s); break;
-      default: if constexpr (kStagesPerRun > 5) decode<5>(f, first, p, s); break;
+    PRAGMA_UNROLL
+    for (int j = 0; j < kChunks; ++j) {
+      if constexpr (Type == 16) iq2_xxs(f.w0[j], f.w1[j], f.scale, p[j], s[j]);
+      if constexpr (Type == 17) iq2_xs(f.w0[j], f.w1[j], f.fine[j], f.scale, p[j], s[j]);
+      if constexpr (Type == 29)
+        iq1_m(f.w0[j], f.w1[j], iq1_fine(f.scale, (before_ + first + j) % 8), f.scale.x & 0xffffu, p[j], s[j]);
     }
     store_tiles<CTA_N, CTA_K>(smem_data_.ptr_, stats_tile, p, s);
   }
 };
+
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using GateUpIterator = PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS>;
+
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using DownIterator = PlanesIterator<Type, DownPlanes<Type>, CTA_N, CTA_K, THREADS>;
 
 // ---- operands ----------------------------------------------------------------------------------------------------
 
@@ -598,6 +466,6 @@ template <int Type, int Group>
 using DownRowConfig = ConfigFor<Type, Group, Operand_B_From<Type, RowsIterator>, half>;
 
 template <int Type, int Group>
-using FragmentConfig = ConfigFor<Type, Group, Operand_B_From<Type, FragmentIterator>, half>;
+using FragmentConfig = ConfigFor<Type, Group, Operand_B_From<Type, DownIterator>, half>;
 
 }  // namespace ds41kern::rows

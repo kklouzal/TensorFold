@@ -23,7 +23,7 @@ struct Args {
   const int32_t* ids;      // [tokens][kPicks]: local experts; a route of weight 0 is no route, its id is not read
   const float* weights;    // [tokens][kPicks]
   __half* out;             // [tokens * kPicks][kHidden]: the routes' output rows (those of weight 0 are left as they are)
-  const uint8_t *gate, *up, *down;  // GGUF rows [experts][kRows][20 blocks]; compact fragments [experts][kHidden]
+  const uint8_t *gate, *up, *down;  // planes (ds41_expert_planes.cuh) of [experts][kRows] and [experts][kHidden] rows
   const uint2 *gate_book, *down_book, *signs;  // ds41_decode_moe's tables of the two types
   int tokens, experts;
   int left_groups;         // the down fragment's first group in its block (0, 2, 4, 6)
