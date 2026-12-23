@@ -32,20 +32,26 @@ namespace ds41_meeting {
 
 constexpr unsigned long long kTurn = 1024;
 
-// The same of `blocks` CTAs of a launch, one of them `first`, with a word of their own.
-__device__ __forceinline__ void meet(uint64_t* word, unsigned blocks, bool first) {
+// The halves of a meeting of `blocks` CTAs, one of them `first`, with a word of their own, for a CTA with work in between:
+// arrive returns what thread 0 has to pass to await. A CTA that needs nothing of the others may leave out await.
+__device__ __forceinline__ unsigned long long arrive(uint64_t* word, unsigned blocks, bool first) {
   __syncthreads();  // this CTA's stores precede its arrival
+  if (threadIdx.x) return 0;
+  __threadfence();
+  return (atomicAdd(reinterpret_cast<unsigned long long*>(word), first ? kTurn - (blocks - 1) : 1ull) / kTurn + 1) * kTurn;
+}
+
+__device__ __forceinline__ void await(uint64_t* word, unsigned long long all) {
   if (threadIdx.x == 0) {
-    __threadfence();
-    const unsigned long long before =
-        atomicAdd(reinterpret_cast<unsigned long long*>(word), first ? kTurn - (blocks - 1) : 1ull);
-    const unsigned long long all = (before / kTurn + 1) * kTurn;
     while (*reinterpret_cast<volatile unsigned long long*>(word) < all) {
     }
     __threadfence();
   }
   __syncthreads();
 }
+
+// The same of `blocks` CTAs of a launch, one of them `first`, with a word of their own.
+__device__ __forceinline__ void meet(uint64_t* word, unsigned blocks, bool first) { await(word, arrive(word, blocks, first)); }
 
 __device__ __forceinline__ void meet(uint64_t* word) {
   meet(word, gridDim.x * gridDim.y * gridDim.z, blockIdx.x == 0 && blockIdx.y == 0 && blockIdx.z == 0);
