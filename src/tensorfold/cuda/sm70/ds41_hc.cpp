@@ -94,7 +94,14 @@ void mixes(const at::Tensor& mix, at::Tensor out, double hc_eps, int64_t iters) 
 
 }  // namespace
 
+cudaError_t ds41_phase_dump(void* out, unsigned* at);
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("phases", [] {
+    std::string bytes(40u << 17, char(0));
+    unsigned at = 0;
+    C10_CUDA_CHECK(ds41_phase_dump(bytes.data(), &at));
+    return pybind11::make_tuple(at, pybind11::bytes(bytes));
+  });
   m.def("transition", &transition);
   m.def("mixes", &mixes);
   m.attr("BLOCKS") = kBlocks;

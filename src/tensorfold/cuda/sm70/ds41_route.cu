@@ -135,6 +135,7 @@ __device__ __forceinline__ Row load_row(const Args& a, int token, int col) {
 }
 
 __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
+  ds41_phase::begin();
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int columns = block / kExpertBlocks, experts = block % kExpertBlocks * kRowExperts + (warp >> 1) * 8;
   const int col = columns * kColumns + (warp & 1) * (kColumns / 2) + (lane >> 2 & 3) * 8;
@@ -189,6 +190,7 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
   }
   ds41_meeting::meet(a.meeting);
   if (block < a.tokens) route(a, block);
+  ds41_phase::end();
 }
 
 }  // namespace
@@ -199,3 +201,5 @@ cudaError_t launch(const Args& a, cudaStream_t stream) {
 }
 
 }  // namespace ds41_route
+
+cudaError_t ds41_phase_dump(void* out, unsigned* at) { return ds41_phase::dump(out, at); }

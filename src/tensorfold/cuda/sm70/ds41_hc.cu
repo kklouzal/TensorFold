@@ -215,6 +215,7 @@ constexpr long long kFirstUnits = 2 * kBlocks;    // of more units the last ones
 constexpr int kNoSum = -1;
 template <bool Mix, int Terms>
 __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q) {
+  ds41_phase::begin();
   constexpr bool kSum = Terms != kNoSum;
   const bool adds = kSum || a.y;
   extern __shared__ __align__(16) float smem[];
@@ -404,6 +405,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     }
   if constexpr (kSum)  // never: it keeps the loads
     if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;
+  ds41_phase::end();
 }
 
 // Into `next`, one after another: pre [M][4], post [M][4], comb [M][4][4].
@@ -461,3 +463,5 @@ cudaError_t launch(const Args& a, const Hier128Params* sum, cudaStream_t stream)
 }
 
 }  // namespace ds41_hc
+
+cudaError_t ds41_phase_dump(void* out, unsigned* at) { return ds41_phase::dump(out, at); }

@@ -500,6 +500,7 @@ __device__ __forceinline__ int next(int32_t* tickets, int warps) {
 
 template <int G, int D>
 __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
+  ds41_phase::begin();
   using S = Shared<G, D>;
   extern __shared__ __align__(16) unsigned char shared[];
   const int warps = gridDim.x * kWarps, me = blockIdx.x * kWarps + (threadIdx.x >> 5);
@@ -523,6 +524,7 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
 #pragma unroll 1
   for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
     down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
+  ds41_phase::end();
 }
 
 int sms() {
@@ -576,3 +578,5 @@ cudaError_t launch(const Args& a, int gate_type, int down_type, cudaStream_t str
 }
 
 }  // namespace ds41_experts
+
+cudaError_t ds41_phase_dump(void* out, unsigned* at) { return ds41_phase::dump(out, at); }

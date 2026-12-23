@@ -124,7 +124,14 @@ void rope_rows(const Tensor& positions, const Tensor& first, const Tensor& secon
 }
 }  // namespace
 
+cudaError_t ds41_phase_dump(void* out, unsigned* at);
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("phases", [] {
+    std::string bytes(40u << 17, char(0));
+    unsigned at = 0;
+    C10_CUDA_CHECK(ds41_phase_dump(bytes.data(), &at));
+    return pybind11::make_tuple(at, pybind11::bytes(bytes));
+  });
   m.attr("ROW_BYTES") = kRowBytes;
   m.def("work_floats", &work_floats);
   m.def("run", &run);

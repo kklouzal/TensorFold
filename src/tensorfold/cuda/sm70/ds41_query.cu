@@ -203,6 +203,7 @@ static_assert(kRowStage * 128 * 16 >= kSpread * 256 * int(sizeof(float)), "matri
 
 template <int FMT, int MT>
 __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg qa, dmvns::Seg kv, dmvns::Seg planes) {
+  ds41_phase::begin();
   extern __shared__ uint4 staged[];  // shared_bytes(MT): the activations of a CTA's K-groups, then its blocks' values
   project_rows<MT>(a, qa, kv, staged);
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, chunk = blockIdx.y;
@@ -234,6 +235,7 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
     else index_block<MT>(a, row - a.tokens, u % windows);
     __syncwarp();
   }
+  ds41_phase::end();
 }
 
 template <int FMT, int MT>
@@ -303,3 +305,5 @@ cudaError_t launch(const Args& a, const ds41_dense::Segment& qa, const ds41_dens
 }
 
 }  // namespace ds41_query
+
+cudaError_t ds41_phase_dump(void* out, unsigned* at) { return ds41_phase::dump(out, at); }

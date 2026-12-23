@@ -65,4 +65,13 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
 }
 }  // namespace
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("run", &run); }
+cudaError_t ds41_phase_dump(void* out, unsigned* at);
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("phases", [] {
+    std::string bytes(40u << 17, char(0));
+    unsigned at = 0;
+    C10_CUDA_CHECK(ds41_phase_dump(bytes.data(), &at));
+    return pybind11::make_tuple(at, pybind11::bytes(bytes));
+  });
+  m.def("run", &run);
+}

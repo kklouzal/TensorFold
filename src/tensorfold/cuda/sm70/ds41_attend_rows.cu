@@ -372,6 +372,7 @@ __device__ __forceinline__ void sums(const dmvns::Seg& planes, const float* part
 template <int W, int FA, int FB, int MT>
 __global__ void __launch_bounds__(kThreads, 2)
     attend_rows(Args a, Work s, Turn turn, dmvns::Seg wo_a, dmvns::Seg wo_b, uint64_t* meeting, int tokens) {
+  ds41_phase::begin();
   constexpr int kArea = kThreads * 16 * sizeof(float) > MT * 128 * 16 ? kThreads * 16 * sizeof(float) : MT * 128 * 16;
   __shared__ __align__(16) unsigned char area[kArea];
   __shared__ uint32_t pairs[256];
@@ -393,6 +394,7 @@ __global__ void __launch_bounds__(kThreads, 2)
   products<FB, MT, kHiddenTiles, kHiddenChunks>(wo_b, s.latent, tokens, staged, s.partial);
   ds41_meeting::meet(meeting);
   sums<MT, kHiddenTiles, kHiddenChunks>(wo_b, s.partial, tokens, true);
+  ds41_phase::end();
 }
 
 dmvns::Seg planes_of(const ds41_dense::Segment& from, void* out, int64_t out_ld, int n) {
@@ -451,3 +453,5 @@ cudaError_t launch(const Args& a, const Turn& turn, void* work, const ds41_dense
 }
 
 }  // namespace ds41_attend_rows
+
+cudaError_t ds41_phase_dump(void* out, unsigned* at) { return ds41_phase::dump(out, at); }
