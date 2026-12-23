@@ -317,7 +317,8 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
       } else {
         const uint4& both = code[m][r >> 1];
         raw.c0 = r & 1 ? both.z : both.x, raw.c1 = r & 1 ? both.w : both.y;
-        raw.pair = word(scale[m], r >> 1), raw.fine = more[m].x;
+        raw.pair = word(scale[m], r >> 1);
+        if constexpr (T == kXS) raw.fine = more[m].x;
       }
       const Weights v = decode<T, S>(shared, own, raw, sub);
 #pragma unroll
@@ -475,7 +476,8 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
       } else {
         const uint4& both = code[i >> 1];
         raw.c0 = i & 1 ? both.z : both.x, raw.c1 = i & 1 ? both.w : both.y;
-        raw.pair = word(halves, i >> 1), raw.fine = word(bytes, i >> 2);
+        raw.pair = word(halves, i >> 1);
+        if constexpr (T == kXS) raw.fine = word(bytes, i >> 2);
       }
       const Weights v = decode<T, S>(shared, own, raw, source & 7);
 #pragma unroll
