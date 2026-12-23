@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The decode indexer's selection on SM70, TensorFold-owned: each row's top k scores under (score descending, index
-// ascending), as ascending indices padded with -1. The output of index_topk.py's index_topk_rows and merge_topk.
+// ascending), as ascending indices padded with -1. The output of index_topk.py's index_topk_rows.
 //
 //   rank   rows of scores: whole ones, a rank's share of them, or the decoder pool's slots; for the pool's source layer
 //          also the rows of its blocks' maxima, by CTAs of the same launch

@@ -2,8 +2,8 @@
 block maxima, and the merge of every rank's candidates, with ties, infinities, NaN and lengths around every edge; rows
 split over CTAs; graph replays with changing scores.
 
-``python test_ds41_index_select.py OUTPUT.json``: us in CUDA graphs behind weight reads, these launches and the Triton
-chains they replace."""
+``python test_ds41_index_select.py OUTPUT.json``: us in CUDA graphs behind weight reads, these launches and, for whole rows
+and the pool's slots, the Triton chain (``index_topk``)."""
 
 import json
 import statistics
@@ -108,6 +108,7 @@ def test_whole_rows_and_their_blocks(selection, width, kind, least):
 @pytest.mark.parametrize("width", [8192, 1 << 16, 1 << 19, 1 << 20])
 def test_ranks_shares_and_their_merge(selection, width, kind, least):
     from tensorfold.cuda.sm70.ds41_index_select import merge
+    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import candidate_columns, candidate_dtype
 
     part = width // WORLD
     for rows, ratio in ((1, 1), (6, 2), (13, 1), (32, 2)):
@@ -115,9 +116,10 @@ def test_ranks_shares_and_their_merge(selection, width, kind, least):
         positions, valid = frame(lengths_of(rows, width, 512, 3 * rows), ratio)
         lengths, want, pool = expected(scores, positions, valid, ratio, 512)
         shards = shards_of(scores)
-        dtype, shift = (torch.int32, 16) if part <= 1 << 16 else (torch.int64, 32)
+        dtype = candidate_dtype(part)
+        shift = 16 if dtype == torch.int32 else 32
         lists = torch.full((WORLD, rows, 512), -9, dtype=dtype, device="cuda")
-        blocks = torch.full((WORLD, rows, min(POOL, part // BLOCK)), -9, dtype=torch.int32, device="cuda")
+        blocks = torch.full((WORLD, rows, candidate_columns(POOL, part // BLOCK)), -9, dtype=torch.int32, device="cuda")
         mine = torch.arange(width, device="cuda").view(-1, WORLD, KEYS)
         for r in range(WORLD):
             selection.rank(lists[r], shards[r], positions, valid, ratio, width, world=WORLD, rank=r, blocks=blocks[r],
@@ -194,7 +196,8 @@ def main(output):
     from tensorfold.cuda.sm70 import ds41_dense as dense
     from tensorfold.cuda.sm70.ds41_index_select import Selection, merge
     from tensorfold.families.deepseek_v4.cuda.kernels import index_topk as itk
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex, mu_topk
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_topk
+    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import candidate_dtype
 
     select, found = Selection("cuda"), []
     reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], dense.Scratch("cuda", 0))
@@ -251,36 +254,22 @@ def main(output):
             width = (1 << 20) // ratio
             whole, p = shards_of(make(rows, width, "smooth", 3)), at(tokens)
             part = width // WORLD
-            lists = torch.empty(WORLD, rows, 512, dtype=itk.candidate_dtype(part), device="cuda")
+            lists = torch.empty(WORLD, rows, 512, dtype=candidate_dtype(part), device="cuda")
             blocks = torch.empty(WORLD, rows, POOL, dtype=torch.int32, device="cuda")
             for r in range(WORLD):
                 select.rank(lists[r], whole[r], p, valid, ratio, width, world=WORLD, rank=r, blocks=blocks[r])
             mine, shares = torch.empty_like(lists[0]), torch.empty_like(blocks[0])
             local = dict(world=WORLD, rank=0)
             compare(f"share, {tokens} at ratio {ratio}", rows, {
-                "old": lambda: itk.index_topk_rows(mine, whole[0], p, valid, ratio, 512, local=(0, WORLD, KEYS, width)),
                 **{f"new {k}": lambda k=k: select.rank(mine, whole[0], p, valid, ratio, width, least=k, **local) for k in leasts}})
             compare(f"merge, {tokens} at ratio {ratio}", rows, {
-                "old": lambda: itk.merge_topk(out, lists, p, valid, ratio, width, group=KEYS),
                 "new": lambda: merge(out, lists, p, valid, ratio, width)})
             if ratio > 1:
                 continue
-
-            def old_blocks():
-                itk.index_topk_rows(mine, whole[0], p, valid, 1, 512, local=(0, WORLD, KEYS, width))
-                maxima, reach = mu_reindex.local_block_scores(whole[0], p, valid, 1, width, 0, BLOCK, world=WORLD, group=KEYS)
-                itk.index_topk_rows(shares, maxima, reach, valid, 1, POOL, local=(0, WORLD, KEYS // BLOCK, width // BLOCK))
-                return reach
-            reach = old_blocks()
             compare(f"share and pool, {tokens}", rows, {
-                "old": old_blocks,
                 **{f"new {k}": lambda k=k: select.rank(mine, whole[0], p, valid, 1, width, blocks=shares, least=k, **local) for k in leasts}})
-
-            def old_merge():
-                itk.merge_topk(out, lists, p, valid, 1, width, group=KEYS)
-                itk.merge_topk(published, blocks, reach, valid, 1, width // BLOCK, group=KEYS // BLOCK)
             compare(f"merge and pool, {tokens}", rows, {
-                "old": old_merge, "new": lambda: merge(out, lists, p, valid, 1, width, blocks=blocks, blocks_out=published)})
+                "new": lambda: merge(out, lists, p, valid, 1, width, blocks=blocks, blocks_out=published)})
     Path(output).write_text(json.dumps(found, indent=1))
 
 
