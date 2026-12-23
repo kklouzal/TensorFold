@@ -703,6 +703,19 @@ class NCCL:
                                      0 if weights is None else weights.data_ptr())
             small.finish(stream, capture)
 
+    @contextmanager
+    def gather128_call(self):
+        """The mailbox and routes of the all-gather over 128-byte lines (``Gather128Params``' bytes), lent to exactly one launch
+        of another module's kernel (``sm70.ds41_indexer``) on the current stream inside the context, which makes its exchange
+        there in at most ``small_gather.gather128_slot()`` lines a slot. Every rank does the same for the same call."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("gather128_call: communicator admission is closed")
+            small, stream = self.small_gather, torch._C._cuda_getCurrentRawStream(self.device.index)
+            capture = small.begin(stream)
+            yield small.gather128_call()
+            small.finish(stream, capture)
+
     def all_reduce_half(self, send: torch.Tensor, recv: torch.Tensor) -> bool:
         """Sum every rank's FP32 [rows, dims] partials in place, then round once to FP16 into recv.
 

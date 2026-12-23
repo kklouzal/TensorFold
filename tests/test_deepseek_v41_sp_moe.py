@@ -74,8 +74,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         calls = []
         sends = []
 
-        def experts(values, local, weights, *_, fragment_down=False, fp32_sp_rows=None):
-            assert fragment_down is fp32_sp
+        def experts(values, local, weights, *_, fp32_sp_rows=None):
             assert fp32_sp_rows == (shard.size * 8 if retained else None)
             calls.append((local, weights))
             routed = weights.sum(-1, keepdim=True).expand_as(values)
@@ -149,13 +148,12 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
                             gate_up_type=16, down_type=16, down_left=0, sh_down=None, sh_gu=lambda x: (x, x),
                             expert_groups_changed=moved)
     monkeypatch.setattr(mhc, "fp32_projection", lambda *_, **__: None)
-    monkeypatch.setattr(band, "route_local", lambda *_: (None, None))
+    monkeypatch.setattr(band, "route_local", lambda *_, **__: (None, None))
     monkeypatch.setattr(band, "add_halves", lambda a, b: a.float() + b.float())
     monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda _, up: up)
     sends = []
 
-    def experts(x, *args, fragment_down, shared=None, round_routed=None):
-        assert fragment_down
+    def experts(x, *args, shared=None, round_routed=None):
         if fused:
             assert round_routed is tag and shared is row
             return x.float() + shared.float()
@@ -217,7 +215,7 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: main)
     monkeypatch.setattr(torch.cuda, "stream", On)
     monkeypatch.setattr(mhc, "fp32_projection", lambda *_, **__: on("router", None))
-    monkeypatch.setattr(band, "route_local", lambda *_: (None, None))
+    monkeypatch.setattr(band, "route_local", lambda *_, **__: (None, None))
     monkeypatch.setattr(band, "add_halves", lambda a, b: on("add", a.float() * 2 + b.float()))
     monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: on("swiglu", gate))
     layer = SimpleNamespace(gate=None, gate_shift=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None,

@@ -1,15 +1,28 @@
-// CPU packing of raw GGUF down rows into the SM70 ETP4 fragment layout.
+// CPU packing of raw GGUF down rows into the SM70 ETP4 fragment layout: of a rank's 18 groups of 32 weights, from three
+// source blocks, only their own fields. ds41_expert_planes.py orders the packed rows on the device.
+//   IQ2_XXS, IQ2_XS: 18 x 8 code bytes, 3 FP16 block scales (IQ2_XS: and 18 bytes of two 4-bit group scales).
+//   IQ1_M: 3 x 8 block scale bytes, 18 x 4 low index bytes, 18 x 2 bytes of high index bits and signs.
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
-
-#include "ds41_down_fragments.cuh"
 
 namespace tensorfold::ds41_down_fragments {
 
 constexpr int source_blocks = 9;
+constexpr int groups_per_block = 8;
+constexpr int blocks_per_carrier = 3;
+constexpr int groups_per_fragment = 18;
+
+template <int Type>
+struct Layout {
+  static_assert(Type == 16 || Type == 17 || Type == 29);
+
+  static constexpr int original_block_bytes = Type == 16 ? 66 : Type == 17 ? 74 : 56;
+  static constexpr int compact_row_bytes = Type == 16 ? 150 : Type == 17 ? 168 : 132;
+};
 
 namespace detail {
 

@@ -378,7 +378,7 @@ class DS41Engine:
         from tensorfold.cuda.comm import open_comm
         from tensorfold.cuda.control_pipes import ControlPipes
         from .. import CUDA_KV_DTYPES, NATIVE_KV_DTYPE, ROTOR_KV_DTYPE
-        from . import weights as W
+        from . import expert_copies, weights as W
         from .engram import HostEngram
         from .collectives import Collectives
         from .target import Target
@@ -609,6 +609,9 @@ class DS41Engine:
             print(f"[tensorfold] rank {rank}: DEVELOPMENT SMOKE: {len(layers)} of {g.layers} layers loaded", flush=True)
         prebuild.wait()
         with clock.phase("weights"):
+            # The balancer's history says which experts are worth a second copy.
+            if etp == W.ETP and expert_balance_state is not None:
+                placement_options["expert_copies"] = expert_copies.choose(self, active_placement)
             self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp, **placement_options)
             torch.cuda.synchronize()
         if mapping is not None or (startup is not None and startup.mapper is not None):
@@ -680,7 +683,7 @@ class DS41Engine:
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
                                                       intermediate=g.moe_inter // etp)
-            # The prefill GEMMs decode the loaded GGUF bytes directly; validate them once.
+            # The prefill GEMMs decode the loaded GGUF fields directly; validate them once.
             down = [(ly.exp_down, ly.down_type, ly.down_left) for ly in self.w.layers]
             ds41_lattice_moe.check_banks(
                 gate_up=[(ly.exp_gate, ly.exp_up, ly.gate_up_type) for ly in self.w.layers],

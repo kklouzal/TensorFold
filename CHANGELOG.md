@@ -5,6 +5,13 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: decode rounds are 6% shorter at 1-2 streams, 9% at 4 and 8% at 8-16.** The routed experts'
+  weights lie on the GPU in the order its kernels read them, unchanged bit for bit; an indexer layer selects its keys in one
+  launch instead of four; and at ETP4 with live balancing each expert group also holds the other group's two busiest experts of
+  every layer, so that a round's experts split more evenly. The copies take 174 MB a GPU (the KV pool is 2.1% smaller), and
+  with them a reply's rounding depends on the requests beside it: `--no-expert-balance` keeps
+  [the former reproducibility](docs/api.md#reproducibility-on-deepseek-v41-cuda). Prompts are not slower.
+  [Measurements](docs/recipes/deepseek-v41-v100.md#the-decode-indexer-in-one-launch-2026-12-23)
 - **DeepSeek-V4.1 on V100: decode rounds are another 0.8-1.5% shorter at 1-16 streams, with identical results.** Decode
   kernels order their memory with release and acquire operations instead of full fences, and the decode indexer's gathers
   use 128-byte NVLink lines and send only the scores a row has (a 9.0 MB mailbox a GPU).

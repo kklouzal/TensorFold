@@ -428,7 +428,8 @@ or 256 KiB (the ratio-1 pool source) per row and rank. Four such NCCL gathers to
 The selection is the top 512 under (score descending, position ascending). That is a strict total order, so the
 result lies in the union of every rank's own top 512. From `index_shard.RANK_LOCAL_MIN` (65,536 positions per row,
 so only the context class) each rank now (these Triton kernels are since superseded by the two launches of
-`ds41_index_select`, with the same outputs):
+`ds41_index_select`, and for pools at any length by [`ds41_indexer`](#the-decode-indexer-in-one-launch-2026-12-23), with the same
+outputs):
 
 * ranks its own shard;
 * for the pool source, also takes its own block maxima and top 2,048 blocks.
@@ -496,11 +497,12 @@ one V100 with real rank-0 banks (EP2 x ETP4), it took 1.0-2.0 ms for gate|up and
 row count: 42-57% of the routed experts' GPU time at 512 rows.
 
 Now the GEMMs' weight operands (`ds41_lattice/gguf_rows.cuh`) can read the GGUF bytes directly: whole rows for
-gate|up and the compact ETP4 fragments for down. They write exactly the shared-memory packet and stats tiles that
+gate|up and the compact ETP4 fragments for down (since 2026-12-23 the same fields in the
+[order the GPU reads them](#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23)). They write exactly the shared-memory packet and stats tiles that
 the canonical bank would have supplied, so outputs are bit-identical. The in-GEMM decode repeats for every 16/32-row
 M tile, so the per-tile transcode stays faster above about 2,048 rows. `DIRECT_ROUTES` uses the direct GEMM up to
 12,672 routes (2,112 rows) for each projection and type, and always for IQ1_M gate|up, which is faster at every
-measured size (IQ2 gate|up later moved to 3,072 rows; see the RoPE section of 2026-12-06). One canonical bank now serves both projections,
+measured size (these limits have moved up since: see the RoPE section of 2026-12-06 and the order of 2026-12-23). One canonical bank now serves both projections,
 so the ETP4 workspace drops from 540 to 360 MiB per GPU (ETP2/ETP1 workspaces likewise hold one bank instead of
 two). The banks the GEMMs decode directly are checked once at
 load for FP16 overflow, the transcode's per-call check.
@@ -656,7 +658,8 @@ The same runs closed three limits that prefill2 had left unmeasured:
   against 184 us at 289 rows, 175 against 252 at 353). Not adopted: in serving, those bands changed every token's
   logits in the 9 of 16 quality documents whose prompts fall in them (prefill KL 1.5e-2, NLL +0.0067 inconclusive,
   per-document swings up to +0.17) for at most about 1 ms per short prompt. The gate keeps the sgemm below 384 rows.
-* Gate|up for IQ2_XXS / IQ2_XS reads the GGUF bytes directly up to 3,072 rows (was 2,112). The full layer was 2-6%
+* Gate|up for IQ2_XXS / IQ2_XS reads the GGUF fields directly up to 3,072 rows (was 2,112;
+  [more since](#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23)). The full layer was 2-6%
   faster at 2,560 and 3,072 rows at ETP4, ETP2 and ETP1, and tied at 4,096.
 * IQ1_M whole-block down rows (ETP2 / ETP1) read the GGUF bytes directly up to 4,608 rows (was 4,096). The layer
   was 0.7-1.4% faster at 4,608 rows, mixed at 5,120 and slower at 5,632. IQ2_XXS stays at 4,096 (mixed at 4,608).
@@ -1310,7 +1313,7 @@ these now run as follows:
 |---|---|---|
 | `ds41_query` | from the attention's input rows to the query in the basis, the window row, an indexer layer's index query and head weights | the input projections, the index query's projection, norm and RoPE, and the head weights each apart |
 | `ds41_attend_rows` (from 24 rows, compressed layers) | from the query to the hidden rows' partial sums | 3 launches |
-| `ds41_index_select` | a rank's scores to its candidates; in a second launch, the ranks' candidates to the top k | several each |
+| `ds41_index_select` | a rank's scores to its candidates; in a second launch, the ranks' candidates to the top k ([one launch for all since](#the-decode-indexer-in-one-launch-2026-12-23), but for whole rows of the 1M class) | several each |
 | `ds41_compress` | the compressor's projections, pooling, norms, RotorQuant row and index key, into the pages | a launch for each |
 | `ds41_hc` | also makes the cross-GPU sum of the branch it adds, and reads the summed rows where they arrive | 2 launches |
 | `ds41_round` | a frame's packet of maxima, keyed draws and status; the acceptance; the commit with the next frame's rows | tensor operations |
@@ -1349,14 +1352,16 @@ A worst case of two cold 1,048,576-token prompts, a 131K-token score and four im
 Quality, teacher-forced on corpus-v1 with both builds under one expert placement: the prefill scores are identical at 4,497 of
 4,522 positions (+0.0002 nats a token), and the decode NLL changed by -0.0057 (95% interval -0.0118 to -0.0003). Scores of one build
 under two expert placements differ at almost every position (rms 0.26 nats, mean -0.0065, interval -0.0143 to +0.0021): the
-placement decides which GPU adds up which experts, and so the rounding of the sums. Compare builds under one placement.
+placement decides which GPU adds up which experts, and so the rounding of the sums. Compare builds under one placement, and
+since the [second copies](#a-second-copy-of-the-busiest-experts-2026-12-23) with the same balance state file.
 
 ## Lighter ordering, and wider gathers (2026-12-23)
 
 * **Lighter ordering.** Kernels whose blocks meet or count finished tiles (`ds41_meeting.cuh`, the experts, the split dense
   products) order their memory with release and acquire operations instead of full fences, and the merged attention
   launch loads its output weights before it waits for the other blocks.
-* **Gathers on 128-byte lines.** The decode indexer's gathers of up to 529,920 bytes a rank (64 rows of the 32,768-position
+* **Gathers on 128-byte lines.** (Most selections [make them inside their one launch](#the-decode-indexer-in-one-launch-2026-12-23)
+  since, on the same mailbox.) The decode indexer's gathers of up to 529,920 bytes a rank (64 rows of the 32,768-position
   class, or the 1M class's candidates of 43 rows) use the small all-gather's NVLink routes with 128-byte lines, 120 bytes of
   them payload, where the former 16-byte lines held 8 bytes of payload and larger gathers went through NCCL. Of a row's scores
   only the bytes of its visible key blocks are sent (`ds41_index_scores` writes the counts). The mailbox takes 9.0 MB (8.6 MiB)
@@ -1383,6 +1388,111 @@ a new 8K prompt) and at most 0.5% lower. The greedy tokens after an appended pro
 Tried and not kept: the shared expert's rows made by the router's launch instead of a second stream's. The launches alone
 were shorter, but the rounds were 0.5% longer (1.8% at 2 streams, 0.7% at 16): the second stream already ran beside the
 routed experts.
+
+## Expert weights in the order the GPU reads them (2026-12-23)
+
+The routed experts' kernel takes about a sixth of a decode round at one stream and three tenths at eight (its time alone
+against the round's). It read the GGUF bytes as the file has them: a block of 256 weights holds its scales, codes and sign
+bits side by side, so every load fetched a few bytes from each of many cache lines, and most of the unpacking was shifting
+fields into place. The loader now puts the same fields, bit for bit, in the order of
+the kernel's loads (`ds41_expert_planes`): codes, second scales and block scales in planes of their own, a warp's 32 loads
+of 16 bytes in whole lines. No weight changes, and none takes more or fewer bits.
+
+With the planes, a weight's way to its product got shorter (`ds41_experts.cu`):
+
+* a lookup's address is one byte permute of a code word, because the codebooks and the signs' tables lie in half pages of the
+  block's shared memory;
+* the codebooks hold a nibble a weight, expanded by a second byte permute: half the traffic on the shared memory's pipe;
+* the integer sums of IQ1_M and IQ2_XXS blocks become FP32 by an addition to a constant, not a conversion;
+* in launches of up to 24 units, one of a single route runs a path without a loop. Used at every size, that path made the
+  kernel 0.3% slower at 16-22 rows and 0.6-0.9% from 33 (eight GPUs, both orders).
+
+Every reader of the banks takes its addresses from the same header: the 65-128 row kernel, the prefill GEMMs and their
+transcode, and the check for FP16 overflow at load. ETP2 and ETP1 keep down's rows as the file has them. Expert outputs of
+every kernel are bit for bit the former ones, and the greedy tokens of the prompt cells below were the same.
+
+On top of the planes, the shorter way to a product took another 2.6-2.9% off the decode kernel over 6-44 rows (two windows,
+four and six GPUs, paired by GPU). The prefill GEMMs read the planes directly up to larger prompts than before: ETP4 down
+fragments to 3,584 rows (was 2,112), IQ2_XS gate|up to 5,120 and IQ2_XXS gate|up always (both were 3,072). A layer's experts
+are 1-6% faster in between, with the same bits.
+
+## A second copy of the busiest experts (2026-12-23)
+
+A layer's 384 experts are split between two EP groups, and a round waits for the group with more to compute. With 6 to 40
+rows that is mostly chance, which no placement evens out. At ETP4 with live balancing on, each group now also holds copies of
+the other group's two busiest experts of every layer (`expert_copies`, chosen from the decode routes counted so far). The
+experts' launch counts the frame's routes, tries every way to give the experts that both hold to one group or the other, and
+takes the one whose busier group has the least work; both groups find the same one without exchanging anything.
+
+The copies are read from the file at startup and exchanged between the groups when a new placement commits. They take
+174 MB a GPU, and the KV pool is 2.1% smaller (163,173 pages of 54,400 bytes, was 166,643). A token's experts are now added up
+in an order that depends on the other rows of the frame, so its rounding does as well ([reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda)). Forwards of more than
+64 rows, prompts included, use the groups' own experts only, and so does a server with `--no-expert-balance`.
+
+Tried and not kept: four copies. The rounds were another 0.2% shorter for twice the memory.
+
+Rounds of the two changes one after the other (eight V100s at 200 W, ETP4, RotorQuant Q4, 1,048,576-token context, 8K prompts,
+greedy and sampled replies of the same prompts; the planes in two visits and against two visits of production `44b8aeb7`,
+the copies in one; two standard errors):
+
+| streams | planes | with the copies on top |
+|---|---|---|
+| 1 | -1.5% (0.1) | -0.4% |
+| 2 | -2.7% (0.2) | -1.1% |
+| 4 | -5.4% (0.2) | -1.6% |
+| 8 | -6.4% (0.2) | -0.9% |
+| 16 | -5.2% (0.2) | -1.4% |
+| all | -3.7% | -1.0% (0.2) |
+
+## The decode indexer in one launch (2026-12-23)
+
+An indexer layer's selection took four launches: exchange the queries, score an eighth of every row's keys, exchange the
+scores, take the top k. For decode rows one launch does it all (`ds41_indexer`): a row has up to eight blocks, each with its
+share of the keys, which wait inside the kernel for the peers' lines and then take the k largest together. Whole rows of the
+32,768-position class take it (up to 50 rows at ratio 1, 64 at ratio 2), the pool that they publish, and pools at any context
+length. Whole rows of the 1M class keep the separate launches. The selections are the same to the bit. Also new: the context
+rows that the drafter stores after a verify frame are made beside the target's output head, on a second stream.
+
+Kernel times of a selection (eight V100s at 200 W, microseconds in CUDA graphs behind weight reads, four launches / one):
+
+| keys | 6 rows | 22 rows | 44 rows |
+|---|---|---|---|
+| 8K, whole rows | 32.6 / 19.2 | 35.8 / 22.6 | 46.3 / 29.5 |
+| 30K, whole rows | 41.2 / 21.2 | 67.3 / 37.5 | 97.0 / 58.7 |
+| pool of 8K | 38.4 / 20.0 | 56.9 / 28.1 | 76.7 / 41.8 |
+| 30K, whole rows that publish a pool | 44.5 / 37.8 | 110.1 / 68.8 | 173.2 / 108.6 |
+
+**Whole rounds.** Four candidates were switched on and off in eight server runs (a half fraction of the 16 combinations; the
+planes and the copies in all of them), with the same 8K prompts, greedy and sampled, and an adjustment for the tokens a round
+yields. Change of a round's time over 1-8 streams, two standard errors:
+
+| candidate | change | kept |
+|---|---|---|
+| the indexer in one launch | -1.8% (0.2): -2.3, -1.8, -1.7, -0.8, -1.7% at 1, 2, 4, 8, 16 streams | yes |
+| the drafter's context rows beside the head | 0.0% (0.2) | yes (6-24 us shorter in its bench) |
+| the merged attention launch below 24 rows too | +2.3% (0.2) | no |
+| the drafter's shared expert on a second stream, with the embedding's sum in the first transition | -0.2% (0.2) | no, not shown |
+
+**All of this section and the two before it** against production `44b8aeb7`, one run each (8K prompts, 1,048,576-token
+context, ETP4, RotorQuant Q4, 200 W; greedy and sampled replies pooled):
+
+| streams | ms a round | tok/s | tokens a stream's round |
+|---|---|---|---|
+| 1 | -5.6% | +0.7% | -4.9% |
+| 2 | -6.1% | +6.4% | -0.1% |
+| 4 | -8.9% | +9.7% | -0.1% |
+| 8 | -7.9% | +11.6% | +2.7% |
+| 16 | -7.9% | +8.5% | 0.0% |
+
+The replies are not the same texts, so their drafts are accepted differently; the time of a round is the fair measure.
+Prompts of the release's build, beside production once: 0.0-2.2% faster alone (8K and 64K, cold and appended), 1.4-5.1% faster
+beside four decoding streams, whose rounds a second changed by -1.8% to +1.5%. The 99th percentile of the gaps between tokens
+beside a prompt rose in three of four cells, by 5-13% (at most 179 ms in two windows). Greedy replies after 8K and 64K prompts
+were the same token for token. A start from a warm page cache takes 52-57 s (was 50 s).
+
+Tried and not kept as well: the router, or the router and the shared expert, inside the transition before them. The router was
+slower there at every row count up to 22 (28.5 against 27.2 us with the transition at 6 rows, 41.3 against 35.8 at 11), and the
+shared expert added more than it does today beside the routed experts.
 
 ## FastRUA fixed-depth screening
 
@@ -2039,6 +2149,9 @@ with ETP1, ETP2, or ETP4. Each layer lists all 384 logical expert IDs exactly
 once in physical slot order. Each consecutive group of 48, 96, or 192 IDs
 belongs to one expert-parallel group for ETP1, ETP2, or ETP4, respectively.
 The ranks in a group keep their original tensor-parallel cuts of those experts.
+With live balancing at ETP4, a group also holds copies of the other group's two
+busiest experts of each layer ([second copies](#a-second-copy-of-the-busiest-experts-2026-12-23)),
+which no plan names.
 
 The plan carries `version`, `checkpoint`, `etp`, and `placement` fields.
 `checkpoint` binds the local GGUF files and model configuration. Rank 0 reads
@@ -2084,8 +2197,8 @@ they paused (their KV and DSpark state do not depend on the placement). Earlier
 builds waited for every running request to finish first (126 s in one
 production rebalance, 113 s of it waiting). The apply keeps the decode and
 DSpark verify graphs: with live balancing every layer loads a route map,
-canonical slots included, and the apply rewrites the expert banks and those maps
-in place, where the captures read them. Only the experimental W576 combine still
+canonical slots included, and the apply rewrites the expert banks, the second
+copies and those maps in place, where the captures read them. Only the experimental W576 combine still
 recaptures (about 9 s), when an expert enters or leaves its canonical group. The
 commit log line gives the hold and move times, and the recapture time if there
 was one. Builds before this one also recaptured when a group's slots became or
@@ -2146,10 +2259,10 @@ that startup option to load the committed sidecar placement. If supplied,
 the explicit plan must agree with this ETP's saved placement, and startup
 does not rebalance it.
 Use `--no-expert-balance` to disable balancing. This also disables history
-collection and loading of a saved placement.
+collection, loading of a saved placement and the second copies.
 
 The scheduler holds new admissions and fences at a round boundary (above). The workers keep the cached prefixes (KV under
-the old placement differs only by reduction order), move the packed expert banks, and rebuild the enabled decode graph
+the old placement differs only by reduction order), move the packed expert banks, exchange the new second copies, and rebuild the enabled decode graph
 catalogue only when the placement changes what it selects (above). Admission resumes after all eight ranks confirm the placement and
 the new epoch is saved in the state file. A failed post-mutation transaction
 retires the cohort. ETP4 completed the native transition with the generic

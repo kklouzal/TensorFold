@@ -32,9 +32,13 @@ TensorFold changes to the vendored files ("modified" rows below):
   fragments, or whole-block rows of the rank's input window) instantiations over the TensorFold-owned operand
   iterators in gguf_rows.cuh (new file, not vendored), and ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu
   define them; ds41kern_op.cu adds the lattice_gemm_rows / lattice_gemm_down launch ops and their variant-name
-  entry points; gguf_prefill_transcode_sm70.cu adds the bank-only FP16 overflow checks (check_rows over a column
-  window / check_fragments); mainloop_sm70.h's Store hands the stats tile to a weight iterator that writes it (a
-  two-argument Store), otherwise unchanged.
+  entry points; gguf_prefill_transcode_sm70.cu adds the bank-only FP16 overflow check; mainloop_sm70.h's Store hands
+  the stats tile to a weight iterator that writes it (a two-argument Store), otherwise unchanged.
+- experts' weights as planes (2026-12-23): gate|up and the ETP4 down fragments lie in the order of
+  ../ds41_expert_planes.cuh. gguf_rows.cuh, transcode_kernel<Type, Source> (before: <Type, Exact>) and the overflow
+  check (one check_kernel) take the addresses from there; whole-block GGUF rows remain a Source (down at ETP2 / ETP1).
+  The other encodings of the transcode header, which nothing launched, are removed. Packets and statistics are
+  unchanged.
 - torch-free kernel sources (2026-12-07, C2): ds41kern_op.cu and gguf_prefill_transcode_sm70.cu keep the kernels,
   kernel cache and launches on raw pointers and include no torch headers; their tensor checks (same conditions,
   order and messages), device guards and streams moved to ds41kern_op.cpp / gguf_prefill_transcode_sm70.cpp (new

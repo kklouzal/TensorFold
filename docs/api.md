@@ -229,8 +229,8 @@ when the request runs the same kernels on the same row shapes again. That holds 
 
 - the same request sent again alone (one stream, C1) to the same server, with the same prompt, seed, sampling
   settings, `draft` setting and prefix-cache state (for example cold both times, or both resuming the same kept
-  prefix), on the same expert placement. The kernels use no floating-point atomics, and the collectives' order is
-  fixed by shape.
+  prefix), with no expert rebalance in between. The kernels use no floating-point atomics, and the collectives' order
+  is fixed by shape.
 
 It does not hold, and replies may differ (greedy ones included), when any of these change:
 
@@ -242,16 +242,18 @@ It does not hold, and replies may differ (greedy ones included), when any of the
   256 rows. Compressed attention changes from gather + bmm to the fused kernel at 33 step tokens, and window
   attention at 2. Decode graphs pad rows to their bucket. The row count
   of a DSpark verify frame depends on the number of drafting streams and, for some counts, on how confident all their
-  drafts are. The per-row Triton/CUDA kernels themselves are batch invariant (the decode MoE, the indexer score
-  kernels, dense rows up to 64): what differs are the row-count-dependent choices above.
+  drafts are. At ETP 4 with expert balancing on, both EP groups hold some experts, and a step of up to 64 rows gives
+  each of them to the group with less to do, which depends on all rows' routes; it decides the order in which a token's
+  experts are added up. The per-row Triton/CUDA kernels themselves are batch invariant (an expert's output, the indexer
+  score kernels, dense rows up to 64): what differs are the row-count-dependent choices above.
 - **Drafting.** Verify rows are computed in multi-row frames and decode rows are not, so their scores are not bit
   identical. Each emitted token is still the target's own keyed draw (greedy: argmax) from its verify row, so drafting
   adds no drafter bias to the reply's distribution. A drafted reply can still differ from its `"draft": false` run
   wherever a draw or argmax sits at a near tie.
 - **Prefix-cache state.** A resumed prefix holds the KV its first run wrote (reply tokens' KV from decode or verify
   rows), and a cold prompt recomputes it with prefill kernels on other chunk shapes.
-- **Expert placement.** A live rebalance (at most once an hour) or a restart on another placement sums the experts
-  in another order.
+- **Expert placement.** A live rebalance (at most once an hour) sums the experts in another order, and so can a restart:
+  on another placement, or at ETP 4 with other experts held twice, which each start chooses from the routes counted so far.
 
 The differences are rounding-level (FP16/FP32 sums in another order or by another kernel); teacher-forced quality
 and draft acceptance are measured, not assumed to match across them. A `--parallel` background request that yields

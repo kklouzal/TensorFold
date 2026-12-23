@@ -2,18 +2,20 @@
 
 Checked: the sum of a token's rows is as close to the FP64 result as the separate launches' (ds41_decode_moe.experts, whose
 activations carry the same INT8 rounding) for every pair of gate/up and down types and rank slice; a route's row does not
-depend on the routes beside it; dropped routes write nothing; a captured CUDA graph replays new routing; bad ids and operands are
-refused before a launch. ``python test_sm70_ds41_experts.py OUTPUT.json`` times the launch.
+depend on the routes beside it; dropped routes write nothing; a captured CUDA graph replays new routing; two EP groups that both
+hold some experts compute each route once, by the split whose busier group has the least work; bad operands are refused
+before a launch. ``python test_sm70_ds41_experts.py OUTPUT.json`` times the launch.
 """
 
 import json
 import statistics
 import sys
+from functools import cache
 
 import pytest
 import torch
 
-from test_sm70_ds41_decode_moe import pack_down_fragments, routing
+from test_sm70_ds41_decode_moe import ordered, routing
 from test_sm70_onecat_ds41 import LOCAL, Carriers, bits_equal, pytestmark  # noqa: F401
 
 KINDS = (16, 17, 29)
@@ -42,7 +44,20 @@ def operands(lane, g, d, rank):
     _, _, carriers = lane
     (gate, up, _), (gate_ref, up_ref, _), left = carriers[g].rank(rank)
     (_, _, down), (_, _, down_ref), _ = carriers[d].rank(rank)
-    return (gate, up, pack_down_fragments(down, d, left, False), g, d, left), (gate_ref, up_ref, down_ref)
+    return (*ordered((gate, up, down), g, d, left), g, d, left), (gate_ref, up_ref, down_ref)
+
+
+@cache
+def one_group():
+    """The place of the experts 0 .. LOCAL - 1 for a group that holds them all."""
+    from tensorfold.cuda.sm70.ds41_experts import placed
+
+    return placed({expert: expert for expert in range(LOCAL)}).cuda()
+
+
+def every(one, x, ids, p, banks):
+    """The routes' rows of such a group."""
+    return one.partials(x, ids, p, one_group(), 0, *banks)[0]
 
 
 def error(rows, reference):
@@ -62,8 +77,8 @@ def test_as_accurate_as_the_separate_launches(lane, g, d):
             ids[0, 0], p[0, 0] = LOCAL - 1, 0.25  # the banks' last rows
             live = p != 0
             reference = exact(x, ids, p, weights).sum(1)
-            old = separate.experts(x, ids, p, *banks, fragment_down=True)
-            new = torch.where(live[..., None], one.partials(x, ids, p, *banks).view(m, 6, 5120).float(), 0.0).sum(1)
+            old = separate.experts(x, ids, p, *banks)
+            new = torch.where(live[..., None], every(one, x, ids, p, banks).view(m, 6, 5120).float(), 0.0).sum(1)
             was, now = error(old, reference), error(new, reference)
             print(f"types {g} {d} rank {rank} M{m}: relative error {was:.4g} -> {now:.4g}")
             total += torch.tensor([was, now], dtype=torch.float64).square() * int(live.sum())
@@ -79,13 +94,13 @@ def test_a_route_does_not_depend_on_the_others(lane, kind):
     for m in (6, 33, 64):
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         ids, p = routing(m, generator, hot=True, local_share=0.8)
-        together = one.partials(x, ids, p, *banks).view(m, 6, 5120).clone()
+        together = every(one, x, ids, p, banks).view(m, 6, 5120).clone()
         for token in (0, m // 2, m - 1):
-            alone = one.partials(*(t[token:token + 1].clone() for t in (x, ids, p)), *banks)
+            alone = every(one, *(t[token:token + 1].clone() for t in (x, ids, p)), banks)
             live = p[token] != 0
             assert bits_equal(alone[live], together[token][live]), (kind, m, token)
         for _ in range(20):  # whichever warps take the work
-            assert bits_equal(one.partials(x, ids, p, *banks)[(p != 0).flatten()], together[p != 0])
+            assert bits_equal(every(one, x, ids, p, banks)[(p != 0).flatten()], together[p != 0])
 
 
 def test_dropped_routes_write_nothing_and_zero_input_gives_zero(lane):
@@ -95,11 +110,11 @@ def test_dropped_routes_write_nothing_and_zero_input_gives_zero(lane):
     x = torch.randn(9, 5120, generator=generator).half().cuda()
     ids, p = routing(9, generator)
     one.rows.fill_(7)
-    rows = one.partials(x, ids, p, *banks).view(9, 6, 5120)
+    rows = every(one, x, ids, p, banks).view(9, 6, 5120)
     assert (rows[p == 0] == 7).all() and (one.rows[54:] == 7).all() and not (rows[p != 0] == 7).all(-1).any()
     one.rows.fill_(7)
-    assert (one.partials(x, ids, torch.zeros_like(p), *banks) == 7).all()
-    assert not one.partials(torch.zeros_like(x), ids, torch.full_like(p, 0.5), *banks).any()
+    assert (every(one, x, ids, torch.zeros_like(p), banks) == 7).all()
+    assert not every(one, torch.zeros_like(x), ids, torch.full_like(p, 0.5), banks).any()
 
 
 def test_a_graph_replays_new_routing(lane):
@@ -108,10 +123,10 @@ def test_a_graph_replays_new_routing(lane):
     banks, _ = operands(lane, 17, 16, 2)
     x = torch.randn(16, 5120, generator=generator).half().cuda()
     ids, p = routing(16, generator)
-    one.partials(x, ids, p, *banks)
+    every(one, x, ids, p, banks)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        rows = one.partials(x, ids, p, *banks)
+        rows = every(one, x, ids, p, banks)
     for hot in (True, False, True):
         fresh_ids, fresh_p = routing(16, generator, hot=hot)
         x.copy_(torch.randn(16, 5120, generator=generator).half()), ids.copy_(fresh_ids), p.copy_(fresh_p)
@@ -119,30 +134,82 @@ def test_a_graph_replays_new_routing(lane):
             graph.replay()
         torch.cuda.synchronize()
         replayed = rows[(p != 0).flatten()].clone()
-        assert bits_equal(replayed, one.partials(x, ids, p, *banks)[(p != 0).flatten()])
+        assert bits_equal(replayed, every(one, x, ids, p, banks)[(p != 0).flatten()])
+
+
+def work(routes):
+    """The launch's estimate of an expert's work (ds41_experts.cu)."""
+    return 2 * -(-routes // 4) + 3 * routes
+
+
+@pytest.mark.parametrize("twice", (0, 1, 2, 5))
+def test_two_groups_compute_each_route_once_in_the_best_split(lane, twice):
+    from tensorfold.cuda.sm70.ds41_experts import placed
+
+    _, one, _ = lane
+    generator = torch.Generator().manual_seed(twice)
+    (gate, up, down, *kinds), _ = operands(lane, 16, 17, 2)
+    names = torch.randperm(384, generator=generator)[:LOCAL].tolist()                  # the model's ids of the test's experts
+    split = LOCAL // 2, LOCAL - LOCAL // 2
+    held = [names[:split[0]], names[split[0]:]]
+    copied = [held[1][:(twice + 1) // 2], held[0][:twice // 2]]
+    both = [*copied[0], *copied[1]]
+    for m in (1, 2, 3, 6, 16, 40, 64):
+        for hot in (False, True):
+            x = torch.randn(m, 5120, generator=generator).half().cuda()
+            slots, p = routing(m, generator, hot=hot, local_share=0.9)
+            whole = every(one, x, slots, p, (gate, up, down, *kinds)).clone()
+            ids, routes = torch.tensor(names, dtype=torch.int32, device="cuda")[slots.long()], [0] * 384
+            for expert in ids[p != 0].tolist():
+                routes[expert] += 1
+            fixed = [sum(work(routes[e]) for e in group if e not in both) for group in held]
+            best = min(max(fixed[g] + sum(work(routes[e]) for k, e in enumerate(both) if choice >> k & 1 == g)
+                           for g in (0, 1)) for choice in range(1 << twice))
+            kept, seen = [], []
+            for group in (0, 1):
+                mine = [*held[group], *copied[group]]
+                order = torch.tensor([names.index(expert) for expert in mine], device="cuda")
+                place = placed({expert: slot for slot, expert in enumerate(mine)}, twice=both).cuda()
+                rows, took = one.partials(x, ids, p, place, group, gate[order], up[order], down[order], *kinds)
+                assert bits_equal(rows[(took != 0).flatten()], whole[(took != 0).flatten()]), (m, hot, group)
+                kept.append(took.clone())
+                counts = torch.bincount(ids[took != 0].long(), minlength=384).tolist()
+                assert all(n in (0, routes[expert]) for expert, n in enumerate(counts))     # an expert is one group's
+                seen.append(sum(map(work, counts)))
+            assert torch.equal(kept[0] + kept[1], p) and not ((kept[0] != 0) & (kept[1] != 0)).any()
+            assert max(seen) == best, (m, hot, seen, best)
 
 
 def test_refusals(lane):
+    from tensorfold.cuda.sm70.ds41_experts import placed
+
     _, one, _ = lane
     (gate, up, down, g, d, left), _ = operands(lane, 16, 16, 1)
+    place = one_group()
     x = torch.zeros(2, 5120, dtype=torch.float16, device="cuda")
     ids, p = torch.zeros(2, 6, dtype=torch.int32, device="cuda"), torch.zeros(2, 6, device="cuda")
-    for bad, match in (((x, ids.long(), p, gate, up, down, g, d, left), "ids"),
-                       ((x, ids, p.half(), gate, up, down, g, d, left), "weights"),
-                       ((x, ids, p, gate, up, down, g, 29, left), "down"),
-                       ((x, ids, p, gate, up, down, 12, d, left), "12"),
-                       ((x, ids, p, gate, up, down, g, d, 32), "slice"),
-                       ((x, ids, p, gate, up[:-1], down, g, d, left), "up")):
+    for bad, match in (((x, ids.long(), p, place, 0, gate, up, down, g, d, left), "ids"),
+                       ((x, ids, p.half(), place, 0, gate, up, down, g, d, left), "weights"),
+                       ((x, ids, p, place[:-1], 0, gate, up, down, g, d, left), "place"),
+                       ((x, ids, p, place, 2, gate, up, down, g, d, left), "group"),
+                       ((x, ids, p, place, 0, gate, up, down, g, 29, left), "down"),
+                       ((x, ids, p, place, 0, gate, up, down, 12, d, left), "12"),
+                       ((x, ids, p, place, 0, gate, up, down, g, d, 32), "slice"),
+                       ((x, ids, p, place, 0, gate, up[:-1], down, g, d, left), "up")):
         with pytest.raises((RuntimeError, KeyError), match=match):
             one.partials(*bad)
+    for twice in (range(9), (1, 1), (LOCAL,)):
+        with pytest.raises(ValueError, match="different experts"):
+            placed({expert: expert for expert in range(LOCAL)}, twice)
 
 
 def bench(path):
-    """us a launch in CUDA graphs of 40, each with routes of its own to half of 384 experts (random bytes: 0.4 GB of them, so
-    that the weights come from HBM), by the types of gate / up and down."""
+    """us a launch in CUDA graphs of 40, each with routes of its own to 384 experts of which the group holds half (random bytes:
+    0.4 GB of them, so that the weights come from HBM), by the types of gate / up and down."""
     from tensorfold.cuda.sm70 import ds41_decode_moe, ds41_experts
 
     one, local, calls, found = ds41_experts.Workspace(ds41_decode_moe.Workspace("cuda")), 192, 40, []
+    place = ds41_experts.placed({expert: expert for expert in range(local)}).cuda(), 0
     generator = torch.Generator().manual_seed(1)
     raw = lambda *shape: torch.randint(256, shape, dtype=torch.uint8, device="cuda")
     for g, d in ((29, 29), (16, 29), (17, 29), (16, 16)):
@@ -153,12 +220,12 @@ def bench(path):
             routes = []
             for _ in range(calls):
                 picks = torch.stack([torch.randperm(2 * local, generator=generator)[:6] for _ in range(m)])
-                routes.append((picks.clamp(max=local - 1).int().cuda(), (torch.full((m, 6), 0.2) * (picks < local)).cuda()))
-            one.partials(x, *routes[0], *banks)
+                routes.append((picks.int().cuda(), torch.full((m, 6), 0.2).cuda()))
+            one.partials(x, *routes[0], *place, *banks)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
                 for ids, p in routes:
-                    one.partials(x, ids, p, *banks)
+                    one.partials(x, ids, p, *place, *banks)
             times = []
             for _ in range(11):
                 a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)

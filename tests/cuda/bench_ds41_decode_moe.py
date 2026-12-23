@@ -25,6 +25,7 @@ import torch
 
 HERE = __file__.rsplit("/", 1)[0]
 sys.path[:0] = [HERE, HERE.rsplit("/", 1)[0]]  # tests/cuda (the oracle module), tests (its fixtures)
+from test_sm70_ds41_decode_moe import ordered  # noqa: E402
 from test_sm70_onecat_ds41 import bank, checkpoint  # noqa: E402
 
 from tensorfold.cuda.sm70 import ds41_decode_moe as em, onecat_ds41 as dec  # noqa: E402
@@ -133,7 +134,8 @@ gu_t = {}  # (type, m) -> {(v, c): ms}
 dn_t = {}
 for kind, reps in (("g", rep_gate), ("d", rep_down)):
     for t, layer in sorted(reps.items()):
-        (gate, up, down), gt, dt, left = banks(layer, 1)
+        raw, gt, dt, left = banks(layer, 1)
+        gate, up, down = ordered(raw, gt, dt, left)
         for m in MS:
             acc = {}
             for seed in (1, 2):
@@ -157,7 +159,7 @@ for kind, reps in (("g", rep_gate), ("d", rep_down)):
             best = min(table.items(), key=lambda kv: kv[1])
             results["sweep"][f"{kind}{t}@{m}"] = {f"{v}@{c}": ms for (v, c), ms in table.items()}
             log(f"{kind}{t} layer {layer} M{m}: best {best[0]} {best[1] * 1e3:.1f} us")
-        gate = up = down = None  # release the banks (a del here trips closure-scope lint)
+        raw = gate = up = down = None  # release the banks (a del here trips closure-scope lint)
         torch.cuda.empty_cache()
 
 
@@ -195,7 +197,8 @@ for pair in PAIRS:
 log("e2e layers", test_layers)
 for layer in test_layers:
     for half in (0, 1):
-        (gate, up, down), gt, dt, left = banks(layer, half)
+        raw, gt, dt, left = banks(layer, half)
+        gate, up, down = ordered(raw, gt, dt, left)
         for m in E2E_MS:
             x, ids, p, routes, distinct = routing(layer, m, half, 777000 + 1000 * layer + 10 * m + half)
             out_p = torch.empty_like(x)
@@ -203,7 +206,7 @@ for layer in test_layers:
             def run_pieces():
                 for at in range(0, m, 6):
                     end = min(at + 6, m)
-                    out_p[at:end] = dec.v41_experts(x[at:end], ids[at:end], p[at:end], gate, up, down, gt, dt, left)
+                    out_p[at:end] = dec.v41_experts(x[at:end], ids[at:end], p[at:end], *raw, gt, dt, left)
 
             out_f, out_s = torch.empty_like(x), torch.empty_like(x)
             t_p = graph_ms(run_pieces)
@@ -220,7 +223,7 @@ for layer in test_layers:
             log(f"layer {layer} {gt}/{dt} half {half} M{m} routes {routes} distinct {distinct}: pieces "
                 f"{t_p * 1e3:.1f}/{t_p2 * 1e3:.1f} us | EM3 friend {t_f * 1e3:.1f} | EM3 swept {t_s * 1e3:.1f} | "
                 f"bit-equal {same}")
-        gate = up = down = None  # release the banks (a del here trips closure-scope lint)
+        raw = gate = up = down = None  # release the banks (a del here trips closure-scope lint)
         torch.cuda.empty_cache()
 # (the crossover with the grouped prefill op lives in tests/cuda/test_sm70_ds41_lattice_moe.py: the lattice path
 #  replaced ds41_prefill_moe)

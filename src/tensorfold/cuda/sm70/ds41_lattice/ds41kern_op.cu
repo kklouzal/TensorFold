@@ -167,10 +167,10 @@ Status lattice_gemm(int device, int64_t decoder, int64_t variant, int64_t swizzl
   return result == 0 ? Status::kOk : Status::kLaunchFailed;
 }
 
-// TensorFold: gate|up GEMM over the original GGUF expert rows (gguf_rows.cuh): out[m, n] FP32, n = 2 * rows
-// interleaved (2r gate row r, 2r + 1 up row r). rows: per-expert (pointer, row bytes) table [E * 16] of the gate rows
-// [rows, row_bytes]; second: int64 [E] up row bases. The caller (ds41_lattice_moe.Workspace.rows) guarantees the
-// bases are 8-byte aligned contiguous [rows, k / 256 * block] rows of `decoder`'s format that outlive the call.
+// TensorFold: gate|up GEMM over the experts' GGUF fields (gguf_rows.cuh GateUpIterator): out[m, n] FP32, n = 2 * rows
+// interleaved (2r gate row r, 2r + 1 up row r). rows: per-expert (pointer, rows / 4) table [E * 16] of the gate banks;
+// second: int64 [E] up banks. The caller (ds41_lattice_moe.Workspace.rows) guarantees 8-byte aligned [rows,
+// k / 256 * block] banks of `decoder`'s format in the planes' order (ds41_expert_planes.cuh) that outlive the call.
 Status lattice_gemm_rows(int device, int64_t decoder, int64_t variant, int64_t swizzle, int m, int n, int k,
                          int num_experts, int group_size, const void* input, int input_stride, const int* a_indices,
                          const int* offsets, const void* rows, const int64_t* second, void* out, int out_stride,
@@ -198,12 +198,12 @@ Status lattice_gemm_rows(int device, int64_t decoder, int64_t variant, int64_t s
   return result == 0 ? Status::kOk : Status::kLaunchFailed;
 }
 
-// TensorFold: down GEMM straight from the GGUF bytes: out[m, 5120] FP16 of the sorted hidden rows input [m, k].
-// table: per-expert (rows pointer, row bytes | left / 32 << 16) [E * 16]. Variants 0-2: compact ETP4 fragments
-// (gguf_rows.cuh FragmentIterator, k = 576); 3-5: whole-block GGUF rows covering columns [left, left + k) (k = 576 /
-// 1152 / 2304 at ETP4 / ETP2 / ETP1, left a multiple of 64). The caller (ds41_lattice_moe.Workspace.fragments /
-// down_rows) guarantees 8-byte aligned [5120, row bytes] banks whose total size is a multiple of 8 bytes and that
-// cover the window, outliving the call.
+// TensorFold: down GEMM straight from the GGUF fields: out[m, 5120] FP16 of the sorted hidden rows input [m, k].
+// Variants 0-2 (k = 576, ETP4): the rank's fragments in the planes' order (gguf_rows.cuh DownIterator), table:
+// per-expert (bank pointer, left / 32) [E * 16]. 3-5 (k = 1152 / 2304, ETP2 / ETP1): whole-block GGUF rows covering
+// columns [left, left + k), left a multiple of 64 (RowsIterator), table: (rows pointer, row bytes | left / 32 << 16). The
+// caller (ds41_lattice_moe.Workspace.fragments / down_rows) guarantees 8-byte aligned [5120, row bytes] banks whose total
+// size is a multiple of 8 bytes and that cover the window, outliving the call.
 Status lattice_gemm_down(int device, int64_t decoder, int64_t variant, int64_t swizzle, int m, int k,
                          int num_experts, int group_size, const void* input, const int* offsets, const void* table,
                          void* out, cudaStream_t stream) {

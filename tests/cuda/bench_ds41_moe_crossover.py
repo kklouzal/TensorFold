@@ -23,6 +23,7 @@ import torch
 
 HERE = __file__.rsplit("/", 1)[0]
 sys.path[:0] = [HERE, HERE.rsplit("/", 1)[0]]
+from test_sm70_ds41_decode_moe import ordered  # noqa: E402
 from test_sm70_onecat_ds41 import bank, checkpoint  # noqa: E402
 
 from tensorfold.cuda.sm70 import ds41_decode_moe as em, ds41_lattice_moe as lat  # noqa: E402
@@ -65,7 +66,8 @@ def banks(layer, half):
     db = size[tensors[2].ggml_type]
     out = [torch.from_numpy(np.ascontiguousarray(a)).cuda()
            for a in (g[:, s * 576:(s + 1) * 576], u[:, s * 576:(s + 1) * 576], d[:, :, first * db:(first + 3) * db])]
-    return out, tensors[0].ggml_type, tensors[2].ggml_type, s * 576 - 256 * first
+    gt, dt, left = tensors[0].ggml_type, tensors[2].ggml_type, s * 576 - 256 * first
+    return ordered(out, gt, dt, left), gt, dt, left
 
 
 def routing(layer, m, half, seed):

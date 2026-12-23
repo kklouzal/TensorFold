@@ -37,6 +37,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))     # this checkout's source, not an installed copy
 from tensorfold.cuda.sm70 import ds41_lattice_moe as lat
+from tensorfold.cuda.sm70.ds41_expert_planes import store
 
 DEV = torch.device("cuda")
 ROUNDS = int(os.environ.get("BENCH_ROUNDS", "3"))
@@ -163,10 +164,9 @@ def save(results, out_path):
 
 
 def layer_call(x, ids, p, gate, up, frag, gt, dt, left, ws, out):
-    """The full layer's routed experts on one input (production call shape: compact fragments, caller output)."""
+    """The full layer's routed experts on one input (production call shape: down fragments, caller output)."""
     def run(transcoded=False):
-        return lat.experts(x, ids, p, gate, up, frag, gt, dt, left, ws, fragment_down=True, out=out,
-                           transcoded=transcoded)
+        return lat.experts(x, ids, p, gate, up, frag, gt, dt, left, ws, out=out, transcoded=transcoded)
     return run
 
 
@@ -177,7 +177,7 @@ def main(data, out_path):
     for layer in LAYERS:
         torch.cuda.empty_cache()
         (gate, up, down), gt, dt, local, left = banks(data, layer)
-        frag = pack_down_fragments(down, dt, left)
+        gate, up, frag = store(gate, gt), store(up, gt), store(pack_down_fragments(down, dt, left), dt, down=True)
         ws = lat.Workspace(DEV)
         lat.check_banks(gate_up=[(gate, up, gt)], fragments=[(frag, dt, left)])
         sizes = sorted(set(GU_ROWS[gt]) | set(DN_ROWS))

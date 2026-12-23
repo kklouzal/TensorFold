@@ -16,19 +16,22 @@ template <int Type>
 constexpr bool same_format() {
   using F = Format<Type>;
   constexpr launch::TranscodeFormat format = launch::transcode_format(Type);
-  return format.group == F::kGroup && format.packet_bytes == sizeof(PacketOf<Type>) &&
-         format.packet_bytes == alignof(PacketOf<Type>) && format.stat_bytes == sizeof(typename F::Stat) &&
+  return format.group == F::kGroup && format.packet_bytes == sizeof(uint16_t) && format.stat_bytes == sizeof(typename F::Stat) &&
          format.stat_bytes == alignof(typename F::Stat);
 }
 static_assert(same_format<16>() && same_format<17>() && same_format<29>());
 
-template <int Type, bool Fragment>
+static_assert(int(launch::Source::rows) == int(Source::rows) && int(launch::Source::gate_up) == int(Source::gate_up) &&
+              int(launch::Source::down) == int(Source::down));
+
+template <int Type, Source From>
 cudaError_t transcode_type(int grid, size_t smem, cudaStream_t stream, uint8_t* dst_w, uint8_t* dst_s,
                            int64_t w_stride, int64_t s_stride, const uint8_t* src0, const uint8_t* src1,
                            int64_t expert_stride, int experts_n, int slots, const int32_t* experts,
                            const int32_t* count, int packs, int n_out, int k, int k_offset, int src_stride,
                            int32_t* error) {
-  auto kernel = transcode_kernel<Type, true, Fragment>;
+  auto kernel = transcode_kernel<Type, From>;
+  if (From != Source::rows) smem = staged(int(smem));
   if (smem > 48 * 1024) {
     const cudaError_t status = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
     if (status != cudaSuccess) return status;
@@ -38,72 +41,65 @@ cudaError_t transcode_type(int grid, size_t smem, cudaStream_t stream, uint8_t* 
   return cudaGetLastError();
 }
 
-// TensorFold: the exact transcode's FP16 overflow check (GroupExact's error flag) over the groups of columns
-// [left, left + columns) of whole-block GGUF expert rows [E, rows, row bytes], without writing banks: the GGUF-row
-// GEMMs (gguf_rows.cuh) decode the same fields in their main loop, so their weights are validated once (at load)
-// instead of per call.
-template <int Type>
+// TensorFold: the exact transcode's FP16 overflow check (GroupExact's error flag) over the groups of source columns
+// [left, left + groups * kGroup) of expert banks [E, rows, row bytes], without writing canonical banks: the GEMMs of
+// gguf_rows.cuh decode the same fields in their main loop, so their weights are validated once (at load) instead of per
+// call.
+template <int Type, Source From>
 __global__ void __launch_bounds__(kThreads)
-    check_rows_kernel(const uint8_t* __restrict__ src, int64_t rows, int64_t row_bytes, int left, int groups,
-                      int* error) {
+    check_kernel(const uint8_t* __restrict__ src, int64_t experts, int rows, int row_bytes, int left, int groups,
+                 int* error) {
   using F = Format<Type>;
-  const int64_t items = rows * groups;
+  constexpr int parts = From == Source::rows ? 1 : 32 / F::kGroup;  // groups an item
+  const int each = groups / parts;
+  const int64_t items = experts * rows * each;
   for (int64_t item = int64_t(blockIdx.x) * kThreads + threadIdx.x; item < items;
        item += int64_t(gridDim.x) * kThreads) {
-    const int64_t row = item / groups;
-    const int g = int(item % groups);
-    PacketOf<Type> packets[F::kGroup / 8];
-    GroupExact<Type>::decode(src + row * row_bytes, left + g * F::kGroup, packets, error);
+    const int64_t at = item / each;
+    const int g = int(item % each), row = int(at % rows);
+    const uint8_t* const bank = src + at / rows * rows * row_bytes;
+    uint16_t packets[parts * F::kGroup / 8];
+    if constexpr (From == Source::rows) {
+      GroupExact<Type>::decode(bank + int64_t(row) * row_bytes, left + g * F::kGroup, packets, error);
+    } else {
+      typename F::Stat stats[parts];
+      GroupExact<Type>::decode(InPlace{}, PlanesOf<Type, From>(bank, rows / PlanesOf<Type, From>::kTileRows), row, g,
+                               left / 32 + g, packets, stats, error);
+    }
   }
 }
 
-// The same over compact ETP4 down fragments [E, 5120, row bytes] of a `left` input cut (GroupExact decode_fragment).
-template <int Type>
-__global__ void __launch_bounds__(kThreads)
-    check_fragments_kernel(const uint8_t* __restrict__ src, int64_t rows, int64_t row_bytes, int left, int* error) {
-  using F = Format<Type>;
-  constexpr int groups = 576 / F::kGroup;
-  const int64_t items = rows * groups;
-  for (int64_t item = int64_t(blockIdx.x) * kThreads + threadIdx.x; item < items;
-       item += int64_t(gridDim.x) * kThreads) {
-    const int64_t row = item / groups;
-    const int g = int(item % groups);
-    PacketOf<Type> packets[F::kGroup / 8];
-    GroupExact<Type>::decode_fragment(src + row * row_bytes, g * F::kGroup, left, packets, error);
-  }
+template <class Run>
+cudaError_t of_type(int type, launch::Source from, Run run) {
+  const auto with = [&]<int Type>() {
+    switch (from) {
+      case launch::Source::rows: return run.template operator()<Type, Source::rows>();
+      case launch::Source::gate_up: return run.template operator()<Type, Source::gate_up>();
+      default: return run.template operator()<Type, Source::down>();
+    }
+  };
+  return type == 16 ? with.template operator()<16>() : type == 17 ? with.template operator()<17>() : with.template operator()<29>();
 }
 }  // namespace
 
 namespace tensorfold::ds41_lattice {
 
-cudaError_t transcode(int type, bool fragment, int grid, size_t smem, cudaStream_t stream, uint8_t* dst_w,
+cudaError_t transcode(int type, Source from, int grid, size_t smem, cudaStream_t stream, uint8_t* dst_w,
                       uint8_t* dst_s, int64_t w_stride, int64_t s_stride, const uint8_t* src0, const uint8_t* src1,
                       int64_t expert_stride, int experts_n, int slots, const int32_t* experts, const int32_t* count,
                       int packs, int n_out, int k, int k_offset, int src_stride, int32_t* error) {
-#define TRANSCODE(TYPE, FRAGMENT)                                                                                   \
-  transcode_type<TYPE, FRAGMENT>(grid, smem, stream, dst_w, dst_s, w_stride, s_stride, src0, src1, expert_stride, \
-                                 experts_n, slots, experts, count, packs, n_out, k, k_offset, src_stride, error)
-  switch (type) {
-    case 16: return fragment ? TRANSCODE(16, true) : TRANSCODE(16, false);
-    case 17: return fragment ? TRANSCODE(17, true) : TRANSCODE(17, false);
-    default: return fragment ? TRANSCODE(29, true) : TRANSCODE(29, false);
-  }
-#undef TRANSCODE
+  return of_type(type, from, [&]<int Type, ::Source From>() {
+    return transcode_type<Type, From>(grid, smem, stream, dst_w, dst_s, w_stride, s_stride, src0, src1, expert_stride,
+                                      experts_n, slots, experts, count, packs, n_out, k, k_offset, src_stride, error);
+  });
 }
 
-cudaError_t check_rows(int type, int grid, cudaStream_t stream, const uint8_t* src, int64_t rows, int64_t row_bytes,
-                       int left, int groups, int32_t* error) {
-  auto kernel = type == 16 ? check_rows_kernel<16> : type == 17 ? check_rows_kernel<17> : check_rows_kernel<29>;
-  kernel<<<grid, kThreads, 0, stream>>>(src, rows, row_bytes, left, groups, error);
-  return cudaGetLastError();
-}
-
-cudaError_t check_fragments(int type, int grid, cudaStream_t stream, const uint8_t* src, int64_t rows,
-                            int64_t row_bytes, int left, int32_t* error) {
-  auto kernel =
-      type == 16 ? check_fragments_kernel<16> : type == 17 ? check_fragments_kernel<17> : check_fragments_kernel<29>;
-  kernel<<<grid, kThreads, 0, stream>>>(src, rows, row_bytes, left, error);
-  return cudaGetLastError();
+cudaError_t check(int type, Source from, int grid, cudaStream_t stream, const uint8_t* src, int64_t experts, int rows,
+                  int row_bytes, int left, int groups, int32_t* error) {
+  return of_type(type, from, [&]<int Type, ::Source From>() {
+    check_kernel<Type, From><<<grid, kThreads, 0, stream>>>(src, experts, rows, row_bytes, left, groups, error);
+    return cudaGetLastError();
+  });
 }
 
 }  // namespace tensorfold::ds41_lattice

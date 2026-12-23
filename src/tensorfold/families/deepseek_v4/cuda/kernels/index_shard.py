@@ -19,6 +19,10 @@ head dots than the padded head-sharded kernel. The rank's queries and head weigh
 (``mu_reindex.query_heads``): no packing or reordering copies. From RANK_LOCAL_MIN positions per row (the long
 context classes) the shards are not gathered: each rank ranks its own shard and the ranks gather and merge only
 their candidates (``select_rank_local``), with the same selection.
+
+Where the rows fit on the device together and their queries and scores in the gather's mailbox (up to 50 rows of 32,768
+keys, 64 of at most 16,384 keys or pool slots), one launch does all of this instead, with the same result
+(``ds41_indexer``).
 """
 
 import torch
@@ -103,17 +107,28 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
                   rank, comm, selection, out=None, k=512, hierarchy=None):
     """Top-k compressed positions [T, k] int32 (ascending, -1 padded) of decode rows from this rank's indexer
     heads: ``packed`` (``query_buffer``) holds the queries [T, 4, 128] FP16 (after RoPE + FP4 QDQ) and weights
-    [T, 4] FP16; ``comm.all_gather`` is the 8-rank gather (every rank calls this with the same shapes);
-    ``selection``: ``ds41_index_select.Selection``."""
+    [T, 4] FP16; ``comm`` makes the 8-rank gathers (every rank calls this with the same shapes, and so takes the same
+    path: ``ds41_indexer``'s one launch, or the steps below); ``selection``: ``ds41_index_select.Selection``."""
     tokens = packed.shape[0]
     heads = packed.shape[1] // 129
     device = packed.device
+    from tensorfold.cuda.sm70 import ds41_indexer
+
+    reads = hierarchy is not None and not hierarchy[2]      # a consumer layer of the pool: its rows are the pool's slots
+    slots = hierarchy[0].shape[1] * hierarchy[1] if reads else width
+    if (reads or width < RANK_LOCAL_MIN) and ds41_indexer.admitted(comm, tokens, slots):
+        _ratio, _rows, _c, offset = layout.regions[source]
+        pool = _pool(hierarchy, publish=not reads)
+        result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=device)
+        return ds41_indexer.select(packed, positions, valid, token_req, cache, block_table, result, comm=comm,
+                                   scratch=selection.scratch, ratio=ratio, block_size=layout.block_size, offset=offset,
+                                   width=width, pool=pool if reads else None, blocks=None if reads else pool)
     # 1. queries and head weights of all 32 heads (global head 4 r + i), one FP16 gather, read in place
     gathered = torch.empty((WORLD,) + tuple(packed.shape), dtype=torch.float16, device=device)
     comm.all_gather(packed, gathered)
     q_all = gathered[:, :, :heads * 128].unflatten(2, (heads, 128)).permute(1, 0, 2, 3)   # [T, WORLD, heads, 128]
     w_all = gathered[:, :, heads * 128:].permute(1, 0, 2)                                 # [T, WORLD, heads]
-    if hierarchy is not None and not hierarchy[2]:
+    if reads:
         return _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_table, layout=layout,
                                   source=source, ratio=ratio, width=width, rank=rank, comm=comm, selection=selection,
                                   out=out, k=k, hierarchy=hierarchy)

@@ -1,10 +1,11 @@
 """DeepSeek-V4.1 expert-major decode MoE (ds41_decode_moe, the friend's patch 240 EM3) on real checkpoint bytes.
 
-Contract checked: every output row equals the 6-row path's (onecat_ds41.v41_experts in pieces of 6) bit for
-bit, for every gate/up and down variant, every TP slice (left 0/64/128/192), M 1..130 (pieces of 64), with
-non-local routes passed as id 0 / probability 0 (Target.moe's form) and hot-expert routing; rows are batch
-invariant; a captured CUDA graph replays new routing exactly. The wider ETP2 and ETP1 banks have their own
-full-width FP32 oracle and an exact IQ2_XXS down reduction oracle at selected columns.
+Contract checked: every output row equals the 6-row path's (onecat_ds41.v41_experts in pieces of 6, which reads the
+GGUF rows; the operator reads the same fields in the order of ds41_expert_planes) bit for bit, for every gate/up and
+down variant, every TP slice (left 0/64/128/192), M 1..130 (pieces of 64), with non-local routes passed as id 0 /
+probability 0 (Target.moe's form) and hot-expert routing; rows are batch invariant; a captured CUDA graph replays new
+routing exactly. The wider ETP2 and ETP1 banks have their own full-width FP32 oracle and an exact IQ2_XXS down
+reduction oracle at selected columns.
 """
 
 import numpy as np
@@ -22,6 +23,36 @@ def ops():
 
     onecat_ds41.prepare()
     return ds41_decode_moe, ds41_decode_moe.Workspace("cuda"), onecat_ds41
+
+
+def pack_down_fragments(down, kind, left):
+    """Independent test packer, outside the measured operator: an ETP4 rank's 18 groups of its three GGUF blocks."""
+    blocks = down.reshape(*down.shape[:-1], 3, down.shape[-1] // 3)
+    low, high = [], []
+    for ordinal in range(left // 32, left // 32 + 18):
+        block, sub = divmod(ordinal, 8)
+        row = blocks[:, :, block]
+        if kind == 29:
+            low.append(row[:, :, 4 * sub:4 * sub + 4])
+            high.append(row[:, :, 32 + 2 * sub:34 + 2 * sub])
+        else:
+            low.append(row[:, :, 2 + 8 * sub:10 + 8 * sub])
+            if kind == 17:
+                high.append(row[:, :, 66 + sub:67 + sub])
+    if kind == 29:
+        return torch.cat([blocks[..., 48:56].flatten(-2), *low, *high], dim=-1)
+    return torch.cat([*low, blocks[..., :2].flatten(-2), *high], dim=-1)
+
+
+def ordered(banks, gate_kind, down_kind, left):
+    """GGUF rows (gate, up, down) as weights.Loader leaves them on the device: gate and up, and an ETP4 rank's down fragments,
+    in the planes' order; wider shards' down rows as they are."""
+    from tensorfold.cuda.sm70.ds41_expert_planes import planes
+
+    gate, up, down = banks
+    if gate.shape[1] == 576:
+        down = planes(pack_down_fragments(down, down_kind, left), down_kind, down=True)
+    return planes(gate, gate_kind), planes(up, gate_kind), down
 
 
 def pieces(dec, x, ids, p, banks, kind, left):
@@ -71,15 +102,7 @@ def test_iq2_xxs_exact_final_bank_reads(ops):
     probabilities[0, 0] = 1
     expected = pieces(reference, x, ids, probabilities, banks, 16, 192)
     assert torch.isfinite(expected).all()
-    actual = workspace.experts(x, ids, probabilities, *banks, 16, 16, 192)
-    assert bits_equal(actual, expected)
-    gate, up, down = banks
-    compact = pack_down_fragments(down, 16, 192, False)
-    actual = workspace.experts(x, ids, probabilities, gate, up, compact, 16, 16, 192, fragment_down=True)
-    assert bits_equal(actual, expected)
-    padded = pack_down_fragments(down, 16, 192, True)
-    actual.fill_(float("nan"))
-    fragments(em, workspace, actual, x, ids, probabilities, (gate, up, padded), 16, 192, True)
+    actual = workspace.experts(x, ids, probabilities, *ordered(banks, 16, 16, 192), 16, 16, 192)
     assert bits_equal(actual, expected)
 
 
@@ -90,11 +113,14 @@ def test_schedule_bit_exact_against_pieces(ops, kind):
     generator = torch.Generator().manual_seed(700 + kind)
     for r in range(4):
         banks, weights, left = carriers.rank(r)
+        fast = ordered(banks, kind, kind, left)
         for m in (*range(1, 34), 40, 48, 64, 65, 100, 130):
             x = torch.randn(m, 5120, generator=generator).half().cuda()
             ids, p = routing(m, generator, hot=m % 3 == 0)
+            if m % 4 == 1:
+                ids[0, 0], p[0, 0] = LOCAL - 1, 0.25  # the banks' last rows
             expected = pieces(dec, x, ids, p, banks, kind, left)
-            out = ws.experts(x, ids, p, *banks, kind, kind, left)
+            out = ws.experts(x, ids, p, *fast, kind, kind, left)
             assert bits_equal(out, expected), (kind, r, m)
             if m in (1, 6, 32) and r in (0, 3):
                 ref = fp32_reference(x, ids, p, weights)
@@ -102,7 +128,7 @@ def test_schedule_bit_exact_against_pieces(ops, kind):
                 print(f"type {kind} rank {r} M{m}: rel_l2 vs FP32 {(diff.norm() / ref.norm()).item():.4g} "
                       f"max_abs {diff.abs().max().item():.4g} (bit-equal to the 6-row path)")
             # Batch invariance: row 0 alone equals row 0 of the batch.
-            assert bits_equal(ws.experts(x[:1], ids[:1], p[:1], *banks, kind, kind, left), out[:1])
+            assert bits_equal(ws.experts(x[:1], ids[:1], p[:1], *fast, kind, kind, left), out[:1])
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
@@ -112,16 +138,17 @@ def test_every_variant_bit_exact(ops, kind):
     gate_up, down = variant_table(em)
     generator = torch.Generator().manual_seed(800 + kind)
     banks, _, left = carriers.rank(1)
+    fast = ordered(banks, kind, kind, left)
     for m in (1, 7, 32, 64):
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         ids, p = routing(m, generator, hot=m == 32)
         expected = pieces(dec, x, ids, p, banks, kind, left)
         for g in gate_up:
             schedule = {f"g{kind}": [(1, g)], f"d{kind}": [(1, 4)]}
-            assert bits_equal(ws.experts(x, ids, p, *banks, kind, kind, left, schedule=schedule), expected), (m, g)
+            assert bits_equal(ws.experts(x, ids, p, *fast, kind, kind, left, schedule=schedule), expected), (m, g)
         for d in down:
             schedule = {f"g{kind}": [(1, 4)], f"d{kind}": [(1, d)]}
-            assert bits_equal(ws.experts(x, ids, p, *banks, kind, kind, left, schedule=schedule), expected), (m, d)
+            assert bits_equal(ws.experts(x, ids, p, *fast, kind, kind, left, schedule=schedule), expected), (m, d)
 
 
 def test_dropped_routes_and_all_dropped(ops):
@@ -130,10 +157,11 @@ def test_dropped_routes_and_all_dropped(ops):
     generator = torch.Generator().manual_seed(29)
     x = torch.randn(9, 5120, generator=generator).half().cuda()
     ids, p = routing(9, generator)
-    base = ws.experts(x, ids, p, *banks, 29, 29, left)
+    fast = ordered(banks, 29, 29, left)
+    base = ws.experts(x, ids, p, *fast, 29, 29, left)
     moved = torch.where(p == 0, (ids + 3) % LOCAL, ids).to(torch.int32)
-    assert bits_equal(base, ws.experts(x, moved, p, *banks, 29, 29, left))
-    none = ws.experts(x, ids, torch.zeros_like(p), *banks, 29, 29, left)
+    assert bits_equal(base, ws.experts(x, moved, p, *fast, 29, 29, left))
+    none = ws.experts(x, ids, torch.zeros_like(p), *fast, 29, 29, left)
     assert not none.view(torch.int16).any()  # +0 everywhere, like the 6-row path's
     assert bits_equal(none, pieces(dec, x, ids, torch.zeros_like(p), banks, 29, left))
 
@@ -141,6 +169,7 @@ def test_dropped_routes_and_all_dropped(ops):
 def test_graph_replay_with_new_routing(ops):
     em, ws, dec = ops
     banks, _, left = Carriers(16).rank(0)
+    fast = ordered(banks, 16, 16, left)
     generator = torch.Generator().manual_seed(16)
     m = 24
     x = torch.randn(m, 5120, generator=generator).half().cuda()
@@ -149,11 +178,11 @@ def test_graph_replay_with_new_routing(ops):
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        ws.experts(x, ids, p, *banks, 16, 16, left, out=out)  # warm (persistent grids query occupancy once)
+        ws.experts(x, ids, p, *fast, 16, 16, left, out=out)  # warm (persistent grids query occupancy once)
     torch.cuda.current_stream().wait_stream(stream)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        ws.experts(x, ids, p, *banks, 16, 16, left, out=out)
+        ws.experts(x, ids, p, *fast, 16, 16, left, out=out)
     for hot in (False, True, False):
         new_ids, new_p = routing(m, generator, hot=hot)
         x.copy_(torch.randn(m, 5120, generator=generator).half())
@@ -236,15 +265,16 @@ def test_etp2_raw_expert_slices_and_127_rows(ops, kind):
     for rank in range(2):
         banks, reference, left = etp2_banks(carriers, rank)
         assert left == rank * 128
+        fast = ordered(banks, kind, kind, left)
         x = torch.randn(127, 5120, generator=generator).half().cuda()
         ids, p = routing(127, generator, hot=True)
         ids[-1, 0] = LOCAL - 1  # the last expert and output row end exactly at the bank boundary
         p[-1, 0] = 0.25
-        result = ws.experts(x, ids, p, *banks, kind, kind, left)
+        result = ws.experts(x, ids, p, *fast, kind, kind, left)
         assert torch.isfinite(result).all()
         for row in (0, 63, 64, 126):
             one = slice(row, row + 1)
-            assert bits_equal(result[one], ws.experts(x[one], ids[one], p[one], *banks, kind, kind, left))
+            assert bits_equal(result[one], ws.experts(x[one], ids[one], p[one], *fast, kind, kind, left))
         # Preserve the maintained oracle's threshold for a gross defect.
         raw = fp32_reference(x[-1:], ids[-1:], p[-1:], reference)
         assert (result[-1:].float() - raw).norm() / raw.norm() < 0.1
@@ -265,7 +295,7 @@ def test_etp2_q8_group_workspace_replays_changed_routes(ops):
     assert em.extension().workspace_bytes() == default.buffer.numel()
     assert default.buffer.numel() - ws.buffer.numel() == 635904
     banks, _, left = etp2_banks(Carriers(16), 1)
-    assert_wide_graph_replay(ws, banks, left, torch.Generator().manual_seed(112))
+    assert_wide_graph_replay(ws, ordered(banks, 16, 16, left), left, torch.Generator().manual_seed(112))
 
 
 def assert_wide_graph_replay(ws, banks, left, generator):
@@ -304,6 +334,7 @@ def test_etp1_raw_expert_banks(ops, kind):
     size = BYTES[kind]
     assert [a.shape for a in raw] == [(48, 2304, 20 * size), (48, 2304, 20 * size), (48, 5120, 9 * size)]
     banks = [torch.from_numpy(np.array(a, copy=True, order="C")).cuda() for a in raw]
+    fast = ordered(banks, kind, kind, 0)
 
     generator = torch.Generator().manual_seed(2304 + kind)
     x = torch.randn(127, 5120, generator=generator).half().cuda()
@@ -313,11 +344,11 @@ def test_etp1_raw_expert_banks(ops, kind):
     active = (0, 20, 47)
     ids[-1].copy_(torch.tensor([*active, 0, 0, 0], dtype=torch.int32))
     p[-1].copy_(torch.tensor([0.25, 0.25, 0.25, 0, 0, 0], dtype=torch.float32))
-    result = ws.experts(x, ids, p, *banks, kind, kind, 0)
+    result = ws.experts(x, ids, p, *fast, kind, kind, 0)
     assert torch.isfinite(result).all() and not result[-2].view(torch.int16).any()
     for r in (0, 63, 64, 126):
         row = slice(r, r + 1)
-        assert bits_equal(result[row], ws.experts(x[row], ids[row], p[row], *banks, kind, kind, 0))
+        assert bits_equal(result[row], ws.experts(x[row], ids[row], p[row], *fast, kind, kind, 0))
 
     weights = []
     for a in raw:
@@ -336,33 +367,7 @@ def test_etp1_raw_expert_banks(ops, kind):
         short = banks[2][:1, :, :-size].contiguous()
         with pytest.raises(RuntimeError, match="matching workspace and left"):
             ws.experts(x[:1], ids[:1], p[:1], banks[0][:1], banks[1][:1], short, kind, kind, 0)
-        assert_wide_graph_replay(ws, banks, 0, generator)
-
-
-def pack_down_fragments(down, kind, left, padded):
-    """Independent test packer, outside the measured operator."""
-    blocks = down.reshape(*down.shape[:-1], 3, down.shape[-1] // 3)
-    low, high = [], []
-    for ordinal in range(left // 32, left // 32 + 18):
-        block, sub = divmod(ordinal, 8)
-        row = blocks[:, :, block]
-        if kind == 29:
-            low.append(row[:, :, 4 * sub:4 * sub + 4])
-            high.append(row[:, :, 32 + 2 * sub:34 + 2 * sub])
-        else:
-            low.append(row[:, :, 2 + 8 * sub:10 + 8 * sub])
-            if kind == 17:
-                high.append(row[:, :, 66 + sub:67 + sub])
-    if kind == 29:
-        scales = blocks[..., 48:56].flatten(-2)
-        fields = [scales, *low, *high]
-    else:
-        scales = blocks[..., :2].flatten(-2)
-        fields = [*low, scales, *high]
-    if padded:
-        count = -sum(field.shape[-1] for field in fields) % 16
-        fields.append(torch.full((*down.shape[:2], count), 0xA5, dtype=down.dtype, device=down.device))
-    return torch.cat(fields, dim=-1)
+        assert_wide_graph_replay(ws, fast, 0, generator)
 
 
 @pytest.mark.parametrize("kind,size", [(16, 66), (17, 74), (29, 56)])
@@ -379,7 +384,7 @@ def test_host_down_fragment_export_matches_independent_packer(ops, kind, size):
     for cut in range(4):
         first_block, left = divmod(18 * cut, 8)
         window = raw[:, :, first_block:first_block + 3].contiguous().flatten(-2)
-        expected = pack_down_fragments(window, kind, left * 32, False)
+        expected = pack_down_fragments(window, kind, left * 32)
         ext.pack_down_fragments(source, destination, kind, 18 * cut)
         assert torch.equal(destination.view_as(expected), expected)
         assert torch.equal(source, raw.flatten())
@@ -392,74 +397,74 @@ def test_host_down_fragment_export_matches_independent_packer(ops, kind, size):
         ext.pack_down_fragments(source, source[:destination.numel()], kind, 0)
 
 
-def fragments(em, ws, out, x, ids, probabilities, banks, kind, left, padded):
-    m = x.shape[0]
-    em.extension().experts_fragments(
-        ws.buffer, out, x, ids, probabilities, *banks, kind, kind, left,
-        em.pick("g", kind, m), em.pick("d", kind, m), padded,
-    )
+@pytest.mark.parametrize("kind,rank", [(16, 0), (17, 3), (29, 1)])
+def test_expert_planes_hold_the_gguf_fields(kind, rank):
+    """ds41_expert_planes against its header's text: every field of a few rows, found where the text puts it."""
+    from tensorfold.cuda.sm70.ds41_expert_planes import planes, store
 
+    (gate, _, down), _, left = Carriers(kind).rank(rank)
+    size, group_bytes = BYTES[kind], 4 if kind == 29 else 8
 
-@pytest.mark.parametrize("kind,rows", [(16, (1, 2, 32)), (17, (1, 6, 8, 16, 24)), (29, (1, 32))])
-def test_down_fragments_bit_exact(ops, kind, rows):
-    em, ws, dec = ops
-    carriers = Carriers(kind)
-    generator = torch.Generator().manual_seed(900 + kind)
-    for rank in range(4):
-        banks, _, left = carriers.rank(rank)
-        gate, up, down = banks
-        alternatives = [(padded, pack_down_fragments(down, kind, left, padded)) for padded in (False, True)]
-        for m in rows:
-            x = torch.randn(m, 5120, generator=generator).half().cuda()
-            ids, p = routing(m, generator, hot=m > 1)
-            # Always exercise the last row of the final bank.
-            ids[0, 0], p[0, 0] = LOCAL - 1, 0.25
-            expected = pieces(dec, x, ids, p, banks, kind, left)
-            assert bits_equal(ws.experts(x, ids, p, *banks, kind, kind, left), expected)
-            for padded, fragment in alternatives:
-                result = torch.full_like(x, float("nan"))
-                fragments(em, ws, result, x, ids, p, (gate, up, fragment), kind, left, padded)
-                assert bits_equal(result, expected), (kind, left, m, padded)
+    def fields(raw, blocks, first):
+        """(codes [groups, bytes], second [groups, bytes], scale words [blocks, 4], fine scales [blocks, 16]) of a GGUF row."""
+        b = raw.view(blocks, size).int()
+        if kind == 29:
+            words = b[:, 48::2] | b[:, 49::2] << 8
+            whole = sum((words[:, k] >> 12) << 4 * k for k in range(4))
+            fine = torch.stack([words[:, k // 4] >> 3 * (k % 4) & 7 for k in range(16)], 1)
+            return b[:, :32].reshape(-1, 4)[first:], b[:, 32:48].reshape(-1, 2)[first:], whole, fine
+        second = b[:, 66:].reshape(-1, 1)[first:] if kind == 17 else None
+        return b[:, 2:66].reshape(-1, 8)[first:], second, b[:, 0] | b[:, 1] << 8, None
 
+    def scale_at(bank, at):
+        value = bank[at:at + (8 if kind == 29 else 2)].int()
+        whole = int(value[0] | value[1] << 8)
+        bits = sum(int(v) << 8 * k for k, v in enumerate(value.tolist()))
+        return whole, [bits >> 16 + 3 * k & 7 for k in range(16)] if kind == 29 else None
 
-@pytest.mark.parametrize("kind", [16, 17, 29])
-def test_down_fragments_captured_replay(ops, kind):
-    em, ws, dec = ops
-    banks, _, left = Carriers(kind).rank(3)
-    gate, up, down = banks
-    generator = torch.Generator().manual_seed(1000 + kind)
-    m = 8
-    x = torch.randn(m, 5120, generator=generator).half().cuda()
-    ids, p = routing(m, generator)
-    for padded in (False, True):
-        fragment_banks = gate, up, pack_down_fragments(down, kind, left, padded)
-        result = torch.empty_like(x)
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            fragments(em, ws, result, x, ids, p, fragment_banks, kind, left, padded)
-        torch.cuda.current_stream().wait_stream(stream)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
-            fragments(em, ws, result, x, ids, p, fragment_banks, kind, left, padded)
-        for hot, all_dropped in ((True, False), (False, True)):
-            new_ids, new_p = routing(m, generator, hot=hot)
-            x.copy_(torch.randn(m, 5120, generator=generator).half())
-            ids.copy_(new_ids)
-            p.copy_(new_p)
-            if all_dropped:
-                p.zero_()
-            graph.replay()
-            torch.cuda.synchronize()
-            assert bits_equal(result, pieces(dec, x, ids, p, banks, kind, left))
+    def check(bank, wanted, groups, code_at, second_at, scale_position):
+        codes, second, scales, fine = wanted
+        for g in groups:
+            at = code_at(g)
+            assert torch.equal(bank[at:at + group_bytes].int(), codes[g]), g
+            if second is not None:
+                at = second_at(g)
+                assert torch.equal(bank[at:at + second.shape[1]].int(), second[g]), g
+        for b in range(len(scales)):
+            whole, small = scale_at(bank, scale_position(b))
+            assert whole == int(scales[b]) and (fine is None or small == fine[b].tolist()), b
+
+    code, more, scale = {16: (1024, 0, 32), 17: (1024, 128, 32), 29: (512, 256, 128)}[kind]     # bytes a step
+    tiles = gate.shape[1] // 4
+    bank = planes(gate, kind)
+    assert bank.shape == gate.shape
+    for row in (0, 5, 574, 575):
+        i, step = row % 4, lambda g: row // 4 * 5 + g // 32
+        check(bank[LOCAL - 1].flatten(), fields(gate[LOCAL - 1, row], 20, 0), range(160),
+              lambda g: step(g) * code + g % 32 * 16 + (4 * i if kind == 29 else i // 2 * 512 + i % 2 * 8),
+              lambda g: tiles * 5 * code + step(g) * more + (g % 32 * 4 + i) * (more // 128),
+              lambda b: tiles * 5 * (code + more) + step(8 * b) * scale + (b % 4 * 4 + i) * (scale // 16))
+
+    code, more, scale = {16: (2048, 0, 96), 17: (2048, 256, 96), 29: (1024, 512, 384)}[kind]    # bytes a tile
+    bank = planes(pack_down_fragments(down, kind, left), kind, down=True)
+    for row in (0, 9, 5118, 5119):
+        tile, side, step = row // 16, row % 2, row % 16 // 2
+        lanes = lambda g: 16 * side + (g if g < 16 else 2 * step + g - 16)
+        check(bank[LOCAL - 1].flatten(), fields(down[LOCAL - 1, row], 3, left // 32), range(18),
+              lambda g: (tile * code + lanes(g) * 16 + (step // 4 * 512 + step % 4 * 4 if kind == 29 else step // 2 * 512 + step % 2 * 8)
+                         if g < 16 else 320 * (code + scale + more) + tile * code // 8 + lanes(g) * group_bytes),
+              lambda g: (320 * (code + scale) + tile * more + (lanes(g) * 8 + step) * (more // 256)
+                         if g < 16 else 320 * (code + scale + more + code // 8) + tile * more // 8 + lanes(g) * (more // 256)),
+              lambda b: 320 * code + tile * scale + (24 * side + 8 * b + step) * (scale // 48))
+    many = gate.repeat(3, 1, 1)
+    assert torch.equal(store(many.clone(), kind), planes(many, kind))
 
 
 @pytest.mark.parametrize("kind,rank,m", [(16, 0, 1), (17, 2, 8), (29, 3, 32)])
-def test_down_fragments_fp32_shared_capture_changes_rounding_mode(ops, kind, rank, m):
+def test_fp32_shared_capture_changes_rounding_mode(ops, kind, rank, m):
     _, ws, dec = ops
     banks, _, left = Carriers(kind).rank(rank)
-    gate, up, down = banks
-    fragment_banks = gate, up, pack_down_fragments(down, kind, left, False)
+    fast = ordered(banks, kind, kind, left)
     generator = torch.Generator().manual_seed(1731 + kind)
     x = torch.randn(m, 5120, generator=generator).half().cuda()
     shared = torch.randn(m, 5120, generator=generator).half().cuda()
@@ -467,8 +472,7 @@ def test_down_fragments_fp32_shared_capture_changes_rounding_mode(ops, kind, ran
     flag = torch.ones(1, dtype=torch.int64, device="cuda")
 
     def launch():
-        return ws.experts(x, ids, p, *fragment_banks, kind, kind, left,
-                          fragment_down=True, shared=shared, round_routed=flag)
+        return ws.experts(x, ids, p, *fast, kind, kind, left, shared=shared, round_routed=flag)
 
     # The stock reference rounds each weighted route to FP16 before the warp's sums. Isolate each route using
     # the independent six-row raw path, then accumulate its represented value with explicit FP32 operations.
@@ -506,14 +510,13 @@ def test_down_fragments_fp32_shared_capture_changes_rounding_mode(ops, kind, ran
             assert bits_equal(out[-1], torch.zeros_like(out[-1]) + shared[-1].float())
 
     with pytest.raises(RuntimeError, match="int64 round flag"):
-        ws.experts(x, ids, p, *fragment_banks, kind, kind, left,
-                   fragment_down=True, shared=shared, round_routed=flag.float())
+        ws.experts(x, ids, p, *fast, kind, kind, left, shared=shared, round_routed=flag.float())
 
 
-def test_down_fragments_reject_bad_component_inputs(ops):
+def test_bad_component_inputs_are_refused(ops):
     em, ws, _ = ops
-    (gate, up, down), _, left = Carriers(29).rank(0)
-    fragment = pack_down_fragments(down, 29, left, False)
+    banks, _, left = Carriers(29).rank(0)
+    gate, up, down = ordered(banks, 29, 29, left)
     x = torch.zeros(1, 5120, device="cuda", dtype=torch.float16)
     ids, p = routing(1, torch.Generator().manual_seed(1300))
     result = torch.empty_like(x)
@@ -523,11 +526,11 @@ def test_down_fragments_reject_bad_component_inputs(ops):
     send = backing[:out_bytes].view(torch.float32).view_as(x)
     shared = backing[out_bytes:].view(torch.float16).view_as(x).zero_()
     flag = torch.ones(1, dtype=torch.int64, device="cuda")
-    launch = em.extension().experts_fragments_shared
+    launch = em.extension().experts_shared
     variants = em.pick("g", 29, 1), em.pick("d", 29, 1)
 
     def fused(out, probabilities, shared_rows, round_flag):
-        launch(ws.buffer, out, x, ids, probabilities, gate, up, fragment, 29, 29, left, *variants,
+        launch(ws.buffer, out, x, ids, probabilities, gate, up, down, 29, 29, left, *variants,
                shared_rows, round_flag)
 
     # Each invalid operand retains a legal dtype/shape but overlaps at a different address.
@@ -550,26 +553,12 @@ def test_down_fragments_reject_bad_component_inputs(ops):
 
     # Adjacent typed views of one allocation are disjoint and remain usable.
     fused(send, p, shared, flag)
-    fragments(em, ws, result, x, ids, p, (gate, up, fragment), 29, left, False)
+    ws.experts(x, ids, p, gate, up, down, 29, 29, left, out=result)
     assert bits_equal(send, result.float() + shared.float())
 
-    with pytest.raises(RuntimeError, match="row width or alignment"):
-        fragments(em, ws, result, x, ids, p, (gate, up, fragment[..., :-2].contiguous()), 29, left, False)
-    with pytest.raises(RuntimeError, match="row width or alignment"):
-        fragments(em, ws, result, x, ids, p, (gate, up, fragment), 29, left, True)
-    unaligned = torch.empty(fragment.numel() + 1, dtype=torch.uint8, device="cuda")[1:].view_as(fragment)
-    with pytest.raises(RuntimeError, match="row width or alignment"):
-        fragments(em, ws, result, x, ids, p, (gate, up, unaligned), 29, left, False)
+    unaligned = torch.empty(down.numel() + 1, dtype=torch.uint8, device="cuda")[1:].view_as(down)
+    for bad in (down[..., :-2].contiguous(), unaligned, banks[2]):
+        with pytest.raises(RuntimeError, match="down must be aligned"):
+            ws.experts(x, ids, p, gate, up, bad, 29, 29, left)
     with pytest.raises(RuntimeError, match="left offset"):
-        fragments(em, ws, result, x, ids, p, (gate, up, fragment), 29, 32, False)
-    with pytest.raises(RuntimeError, match="scheduled ordinary variant"):
-        em.extension().experts_fragments(
-            ws.buffer, result, x, ids, p, gate, up, fragment, 29, 29, left, em.pick("g", 29, 1), 0, False,
-        )
-    for width in (1152, 2304):
-        wide = em.Workspace("cuda", intermediate=width)
-        gate_wide = torch.empty((1, width, gate.shape[2]), dtype=torch.uint8, device="cuda")
-        with pytest.raises(RuntimeError, match="fragments require ETP4"):
-            em.extension().experts_fragments(
-                wide.buffer, result, x, ids, p, gate_wide, gate_wide, fragment[:1], 29, 29, 0, 4, 4, False,
-            )
+        ws.experts(x, ids, p, gate, up, down, 29, 29, 32)

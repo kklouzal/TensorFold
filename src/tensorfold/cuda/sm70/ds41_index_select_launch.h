@@ -14,6 +14,7 @@ constexpr int kChunk = 8;                          // consecutive scores in one 
 constexpr int kMaxParts = 32, kMaxRows = 160;      // CTAs of a row; rows of a launch
 constexpr int kMaxK = 2048, kLists = 8;
 constexpr int kMaxGroups = 2048;                   // runs of kLists key blocks in a merged row
+constexpr int64_t kScratch = 2 * kMaxRows * (2 + 2 * 256 + 2 * kMaxParts);  // INT32: two jobs' words, histograms, counts
 
 // A row of one job: `width` scores, the first n of which are ranked (n from positions and valid, read on the device).
 struct Row {

@@ -14,7 +14,7 @@
 // per lane where it fits: R; window activation layout: L; 0.125 folded into the activation scale: S, exact in
 // FP32's normal range; IQ1_M folded 4096-entry table: F; persistent CTAs: P). See his notes kept below.
 //
-// TensorFold changes (ETP4/ETP2/ETP1 original GGUF carriers, any E <= 1024 local experts;
+// TensorFold changes (ETP4/ETP2/ETP1 banks of the GGUF fields, any E <= 1024 local experts;
 // Target.moe passes non-local routes as id 0 with probability 0):
 //  * routes with probability exactly 0 are dropped by the plan (no unit), skipped by the non-fused SwiGLU
 //    and by combine. In the 6-row path such a route contributes exactly +-0 to a sum that starts at +0.f
@@ -25,6 +25,7 @@
 //  * one host op runs a whole layer on a caller-owned fixed workspace (workspace_bytes for 64 rows): no
 //    allocation, no host synchronization, launch grids fixed by M (units are counted on the device) ->
 //    capturable in CUDA graphs; the persistent grids query the occupancy once per process (one device type);
+//  * gate, up and ETP4's down rows are read in the planes' order (ds41_expert_planes.cuh): the same fields;
 //  * Q8_1 / quantize_q8_1_warp / sign_mask / the codebooks come from onecat_ds41_dp4a.cuh (the same
 //    upstream text); the non-fused gate/up variants use v41_swiglu_q8's arithmetic over all M x 6 routes.
 //
@@ -63,7 +64,7 @@
 #include <vector>
 #include "ds41_decode_moe_launch.h"
 #include "onecat_ds41_dp4a.cuh"
-#include "ds41_down_fragments.cuh"
+#include "ds41_expert_planes.cuh"
 
 namespace tensorfold::ds41_decode_moe {
 using tensorfold::onecat_ds41::Q8_1;
@@ -113,34 +114,64 @@ __global__ void build_signs(uint2* out) {
   out[i] = make_uint2(sign_mask(s & 15), sign_mask(s >> 4));
 }
 
-// ---- one 32-weight group ----------------------------------------------------
-__device__ __forceinline__ void ld8(const uint8_t* p, uint32_t& w0, uint32_t& w1) {
-  // An aligned eight-byte read can end at the final IQ2_XXS carrier row.
-  const uintptr_t a = reinterpret_cast<uintptr_t>(p);
-  const uint32_t* q = reinterpret_cast<const uint32_t*>(a & ~uintptr_t(3));
-  const uint32_t sh = uint32_t(a & 3) * 8;
-  const uint32_t x0 = __ldg(q), x1 = __ldg(q + 1);
-  const uint32_t x2 = sh ? __ldg(q + 2) : 0;
-  w0 = __funnelshift_r(x0, x1, sh);
-  w1 = __funnelshift_r(x1, x2, sh);
-}
+// ---- one 32-weight group's fields ----------------------------------------------
 __device__ __forceinline__ uint32_t ld16(const uint8_t* p) {
   return __ldg(reinterpret_cast<const unsigned short*>(p));
 }
-__device__ __forceinline__ void ld8_bounded(const uint8_t* p, uint32_t& w0, uint32_t& w1) {
-  // The leading pair can include two bytes from the current block's
-  // header. Read exactly through p+7, even at the final IQ2_XXS row.
-  const uintptr_t a = reinterpret_cast<uintptr_t>(p);
-  const uint32_t* q = reinterpret_cast<const uint32_t*>(a & ~uintptr_t(3));
-  const uint32_t x0 = __ldg(q), x1 = __ldg(q + 1);
-  if (a & 2) {
-    w0 = __funnelshift_r(x0, x1, 16);
-    w1 = __funnelshift_r(x1, ld16(p + 6), 16);
-  } else {
-    w0 = x0;
-    w1 = x1;
-  }
+__device__ __forceinline__ uint32_t ld32(const uint8_t* p) {
+  return __ldg(reinterpret_cast<const uint32_t*>(p));
 }
+
+struct Fields {
+  uint32_t w0, w1;  // IQ2: the 8 code bytes; IQ1_M: 4 low index bytes, 2 bytes of high index bits and signs
+  uint32_t scale;   // the block's FP16 scale
+  uint32_t fine;    // IQ2_XS: two 4-bit scales; IQ1_M: two 3-bit ones, 3 bits each (IQ2_XXS: in w1)
+};
+
+// A row of a bank in the planes' order: gate and up, and down at ETP4 (the group of the rank's 18; `left_groups` before it
+// in the first block).
+template <int Type, class Planes>
+struct PlaneRow {
+  Planes bank;
+  int row, left_groups = 0;
+  __device__ __forceinline__ Fields group(int g) const {
+    const int source = g + left_groups;
+    const uint8_t* const scale = bank.scale(row, source >> 3);
+    if constexpr (Type == 29) {
+      const uint2 s = __ldg(reinterpret_cast<const uint2*>(scale));
+      return {ld32(bank.code(row, g)), ld16(bank.fine(row, g)), s.x & 0xffff, tensorfold::ds41_planes::iq1_fine(s, source & 7)};
+    } else {
+      const uint2 w = __ldg(reinterpret_cast<const uint2*>(bank.code(row, g)));
+      return {w.x, w.y, ld16(scale), Type == 17 ? uint32_t(__ldg(bank.fine(row, g))) : 0};
+    }
+  }
+};
+// A row of whole GGUF blocks (down at ETP2 and ETP1).
+template <int Type>
+struct GgufRow {
+  const uint8_t* row;
+  int left_groups;
+  __device__ __forceinline__ Fields group(int g) const {
+    const int source = g + left_groups, sub = source & 7;
+    const uint8_t* const b = row + (source >> 3) * block_bytes<Type>();
+    if constexpr (Type == 29) {
+      const uint2 sc = __ldg(reinterpret_cast<const uint2*>(b + 48));
+      const uint32_t s0 = sc.x & 0xffff, s1 = sc.x >> 16, s2 = sc.y & 0xffff, s3 = sc.y >> 16;
+      const uint32_t s = (sub >> 1) == 0 ? s0 : (sub >> 1) == 1 ? s1 : (sub >> 1) == 2 ? s2 : s3;
+      return {ld32(b + 4 * sub), ld16(b + 32 + 2 * sub), (s0 >> 12) | ((s1 >> 8) & 0xf0) | ((s2 >> 4) & 0xf00) | (s3 & 0xf000),
+              (s >> (6 * (sub & 1))) & 63};
+    } else {
+      // Codes start 2 bytes into a block of even size. Exactly their 8 bytes, even in the bank's final row.
+      const uint8_t* const p = b + 2 + 8 * sub;
+      const uint8_t* const q = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(p) & ~uintptr_t(3));
+      const uint32_t x0 = ld32(q), x1 = ld32(q + 4);
+      Fields f{x0, x1, ld16(b), Type == 17 ? uint32_t(__ldg(b + 66 + sub)) : 0};
+      if (reinterpret_cast<uintptr_t>(p) & 2) f.w0 = __funnelshift_r(x0, x1, 16), f.w1 = __funnelshift_r(x1, ld16(p + 6), 16);
+      return f;
+    }
+  }
+};
+
 __device__ __forceinline__ uint32_t apply_sign(uint32_t magnitude, uint32_t mask) {
   // == __vsub4(magnitude ^ mask, mask) for magnitude bytes in 1..127.
   return (magnitude ^ mask) + (mask & 0x01010101U);
@@ -150,41 +181,16 @@ __device__ __forceinline__ uint32_t apply_sign(uint32_t magnitude, uint32_t mask
 // book / signs: this lane's copy (base + (lane & (copies - 1))); entry e at [e * copies].
 // F (IQ1_M): book is the 4096-entry folded table (entry = final words).
 
-template <int Type, int RG = 1, int SR = 1, int F = 0, bool Bounded = false, DownStorage Storage = DownStorage::raw>
+template <int Type, int RG = 1, int SR = 1, int F = 0>
 struct Group {
   uint32_t w[8];
   float d;
   int m0, m1;
 
-  __device__ __forceinline__ Group(const uint8_t* row, int group, const uint2* book,
-                                   const uint2* signs, int left_groups = 0) {
-    using Fragment = tensorfold::ds41_down_fragments::Layout<Type>;
-    const uint8_t* b = nullptr;
-    const int source_group = group + left_groups;
-    if constexpr (Storage == DownStorage::raw) {
-      b = row + (source_group >> 3) * block_bytes<Type>();
-    }
+  __device__ __forceinline__ Group(const Fields& f, const uint2* book, const uint2* signs) {
+    d = __half2float(__ushort_as_half(uint16_t(f.scale)));
     if constexpr (Type == 29) {
-      uint32_t qs, qh;
-      uint2 sc;
-      int sub;
-      if constexpr (Storage == DownStorage::raw) {
-        sub = source_group & 7;
-        qs = __ldg(reinterpret_cast<const uint32_t*>(b + 4 * sub));
-        qh = ld16(b + 32 + 2 * sub);
-        sc = __ldg(reinterpret_cast<const uint2*>(b + 48));
-      } else {
-        const auto fragment = Fragment::group(row, group, left_groups);
-        sub = fragment.source_subgroup;
-        qs = __ldg(reinterpret_cast<const uint32_t*>(fragment.low_codes));
-        qh = ld16(fragment.high_codes);
-        if constexpr (Storage == DownStorage::padded) {
-          sc = __ldg(reinterpret_cast<const uint2*>(fragment.scale_block));
-        } else {
-          const auto* scale = reinterpret_cast<const uint32_t*>(fragment.scale_block);
-          sc = make_uint2(__ldg(scale), __ldg(scale + 1));
-        }
-      }
+      const uint32_t qs = f.w0, qh = f.w1;
       if constexpr (F) {
         // index(octet) = qs byte | qh nibble << 8: bytes (qs0, n0, qs2, n2), (qs1, n1, qs3, n3).
         const uint32_t a = qh & 0x0F0FU, c = (qh >> 4) & 0x0F0FU;
@@ -204,59 +210,28 @@ struct Group {
           w[2 * octet + 1] = (e.y + bias) ^ 0x80808080U;
         }
       }
-      const uint32_t s0 = sc.x & 0xffff, s1 = sc.x >> 16, s2 = sc.y & 0xffff, s3 = sc.y >> 16;
-      const uint16_t bits = uint16_t((s0 >> 12) | ((s1 >> 8) & 0xf0) | ((s2 >> 4) & 0xf00) |
-                                     (s3 & 0xf000));
-      d = __half2float(__ushort_as_half(bits));
-      const uint32_t s = (sub >> 1) == 0 ? s0 : (sub >> 1) == 1 ? s1 : (sub >> 1) == 2 ? s2 : s3;
-      const int shift = 6 * (sub & 1);
-      m0 = 2 * int((s >> shift) & 7) + 1;
-      m1 = 2 * int((s >> (shift + 3)) & 7) + 1;
+      m0 = 2 * int(f.fine & 7) + 1;
+      m1 = 2 * int(f.fine >> 3) + 1;
+    } else if constexpr (Type == 16) {
+#pragma unroll
+      for (int octet = 0; octet < 4; ++octet) {
+        const uint2 e = book[((f.w0 >> (8 * octet)) & 255) * RG];
+        const uint2 s = signs[((f.w1 >> (7 * octet)) & 127) * SR];
+        w[2 * octet] = apply_sign(e.x, s.x);
+        w[2 * octet + 1] = apply_sign(e.y, s.y);
+      }
+      m0 = m1 = 1 + 2 * int(f.w1 >> 28);
     } else {
-      uint32_t w0, w1;
-      const uint8_t* local_scale = nullptr;
-      if constexpr (Storage == DownStorage::raw) {
-        const int sub = source_group & 7;
-        if constexpr (Bounded)
-          ld8_bounded(b + 2 + 8 * sub, w0, w1);
-        else
-          ld8(b + 2 + 8 * sub, w0, w1);
-        d = __half2float(__ushort_as_half(uint16_t(ld16(b))));
-        if constexpr (Type == 17) local_scale = b + 66 + sub;
-      } else {
-        const auto fragment = Fragment::group(row, group, left_groups);
-        if constexpr (Storage == DownStorage::padded || Type == 17) {
-          const uint2 codes = __ldg(reinterpret_cast<const uint2*>(fragment.codes));
-          w0 = codes.x;
-          w1 = codes.y;
-        } else {
-          ld8(fragment.codes, w0, w1);
-        }
-        d = __half2float(__ushort_as_half(uint16_t(ld16(fragment.block_scale))));
-        if constexpr (Type == 17) local_scale = fragment.local_scale;
-      }
-      if constexpr (Type == 16) {
 #pragma unroll
-        for (int octet = 0; octet < 4; ++octet) {
-          const uint2 e = book[((w0 >> (8 * octet)) & 255) * RG];
-          const uint2 s = signs[((w1 >> (7 * octet)) & 127) * SR];
-          w[2 * octet] = apply_sign(e.x, s.x);
-          w[2 * octet + 1] = apply_sign(e.y, s.y);
-        }
-        m0 = m1 = 1 + 2 * int(w1 >> 28);
-      } else {
-#pragma unroll
-        for (int octet = 0; octet < 4; ++octet) {
-          const uint32_t code = ((octet < 2 ? w0 : w1) >> (16 * (octet & 1))) & 0xffff;
-          const uint2 e = book[(code & 511) * RG];
-          const uint2 s = signs[(code >> 9) * SR];
-          w[2 * octet] = apply_sign(e.x, s.x);
-          w[2 * octet + 1] = apply_sign(e.y, s.y);
-        }
-        const int sc = __ldg(local_scale);
-        m0 = 1 + 2 * (sc & 15);
-        m1 = 1 + 2 * (sc >> 4);
+      for (int octet = 0; octet < 4; ++octet) {
+        const uint32_t code = ((octet < 2 ? f.w0 : f.w1) >> (16 * (octet & 1))) & 0xffff;
+        const uint2 e = book[(code & 511) * RG];
+        const uint2 s = signs[(code >> 9) * SR];
+        w[2 * octet] = apply_sign(e.x, s.x);
+        w[2 * octet + 1] = apply_sign(e.y, s.y);
       }
+      m0 = 1 + 2 * int(f.fine & 15);
+      m1 = 1 + 2 * int(f.fine >> 4);
     }
   }
 
@@ -427,7 +402,7 @@ __device__ __forceinline__ void gate_up_body(
     Q8_1* __restrict__ down_in, half* __restrict__ projection, const int4* __restrict__ xq,
     const float* __restrict__ xd, const float* __restrict__ probabilities,
     const int32_t* __restrict__ units, const int32_t* __restrict__ order,
-    const uint8_t* __restrict__ gate, const uint8_t* __restrict__ up, int stride, int fused) {
+    const uint8_t* __restrict__ gate, const uint8_t* __restrict__ up, int fused) {
   constexpr int RPW = 32 / L, ROWS = WARPS * RPW, P = 16 / L;
   const int expert = __ldg(units + u), first = __ldg(units + kMaxRoutes + u);
   const int n = __ldg(units + 2 * kMaxRoutes + u);
@@ -441,20 +416,22 @@ __device__ __forceinline__ void gate_up_body(
   __syncthreads();
   const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, jl = lane % L;
   const int local = warp * RPW + lane / L, row = bx * ROWS + local;
-  const uint8_t* g = gate + (int64_t(expert) * Width + row) * stride;
-  const uint8_t* v = up + (int64_t(expert) * Width + row) * stride;
+  using Planes = tensorfold::ds41_planes::GateUpPlanes<Type>;
+  constexpr int kTiles = Width / Planes::kTileRows;
+  const int64_t at = expert * Planes::at(Planes::kPlanes, kTiles);
+  const PlaneRow<Type, Planes> g{Planes(gate + at, kTiles), row}, v{Planes(up + at, kTiles), row};
+  constexpr int kUnroll = Type == 17 ? 1 : 2;  // 2 spills IQ2_XS registers of a 16-warp CTA, reloaded in the loop
   float ga[C][P], ua[C][P];
 #pragma unroll
   for (int j = 0; j < C; ++j)
 #pragma unroll
     for (int k = 0; k < P; ++k) ga[j][k] = ua[j][k] = 0.f;
-#pragma unroll 2
+#pragma unroll (kUnroll)
   for (int i = 0; i < 10; ++i) {
 #pragma unroll
     for (int k = 0; k < P; ++k) {
       const int group = jl + L * k + 16 * i;
-      const Group<Type, RG, SR, F, Width != kEtp4Intermediate> dg(g, group, lbook, lsigns),
-          du(v, group, lbook, lsigns);
+      const Group<Type, RG, SR, F> dg(g.group(group), lbook, lsigns), du(v.group(group), lbook, lsigns);
 #pragma unroll
       for (int j = 0; j < C; ++j)
         if (j < n) {
@@ -517,7 +494,7 @@ __global__ __launch_bounds__(WARPS * 32) void gate_up_kernel(
     const float* __restrict__ xd, const float* __restrict__ probabilities,
     const int32_t* __restrict__ units, const int32_t* __restrict__ count,
     const int32_t* __restrict__ order, const uint8_t* __restrict__ gate,
-    const uint8_t* __restrict__ up, int stride, const uint2* __restrict__ gbook,
+    const uint8_t* __restrict__ up, const uint2* __restrict__ gbook,
     const uint2* __restrict__ gsigns, int fused) {
   static_assert(L == 16 || L == 8 || L == 4, "lanes per row");
   constexpr int ROWS = WARPS * 32 / L, NB = Width / ROWS;
@@ -539,18 +516,29 @@ __global__ __launch_bounds__(WARPS * 32) void gate_up_kernel(
       __syncthreads();  // tables staged; the previous item's epilogue is done with sg/su/s_route
       gate_up_body<Type, L, WARPS, C, RG, SR, F, Width>(item / NB, item % NB, lbook, lsigns, sg, su,
                                                  s_route, down_in, projection, xq, xd,
-                                                 probabilities, units, order, gate, up, stride, fused);
+                                                 probabilities, units, order, gate, up, fused);
     }
   } else {
     gate_up_body<Type, L, WARPS, C, RG, SR, F, Width>(blockIdx.y, blockIdx.x, lbook, lsigns, sg, su,
                                                s_route, down_in, projection, xq, xd,
-                                               probabilities, units, order, gate, up, stride, fused);
+                                               probabilities, units, order, gate, up, fused);
   }
 }
 
 // ---- down -------------------------------------------------------------------
+// Row `col` of an expert's down bank: planes of the rank's 18 groups at ETP4, else GGUF rows of `stride` bytes.
+template <int Type, int Groups>
+__device__ __forceinline__ auto down_row(const uint8_t* weights, int expert, int col, int stride, int left_groups) {
+  if constexpr (Groups == kEtp4Intermediate / 32) {
+    using Planes = tensorfold::ds41_planes::DownPlanes<Type>;
+    return PlaneRow<Type, Planes>{Planes(weights + expert * Planes::at(Planes::kPlanes, Planes::kTiles)), col, left_groups};
+  } else {
+    return GgufRow<Type>{weights + (int64_t(expert) * 5120 + col) * stride, left_groups};
+  }
+}
+
 // CTA = WARPS warps x 8 columns (4 lanes per column) x TILES column tiles (EM2).
-template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F, int kGroups, DownStorage Storage>
+template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F, int kGroups>
 __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, const uint2* lsigns,
                                           half* __restrict__ partial, const Q8_1* __restrict__ input,
                                           const int32_t* __restrict__ units,
@@ -568,7 +556,7 @@ __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, con
 #pragma unroll 1
   for (int tile = 0; tile < TILES; ++tile) {
     const int col = (bx * TILES + tile) * COLS + warp * 8 + lane / 4;
-    const uint8_t* row = weights + (int64_t(expert) * 5120 + col) * row_stride;
+    const auto row = down_row<Type, kGroups>(weights, expert, col, row_stride, left_groups);
     float dot[C];
 #pragma unroll
     for (int j = 0; j < C; ++j) dot[j] = 0.f;
@@ -577,8 +565,7 @@ __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, con
       const int group = start + q;
       // Lanes past the last group decode a valid group and contribute 0.f,
       // like raw_down_unroute's `group < groups ? dot : 0.f`.
-      const Group<Type, RG, SR, F, kGroups != kEtp4Intermediate / 32, Storage>
-          dg(row, min(group, kGroups - 1), lbook, lsigns, left_groups);
+      const Group<Type, RG, SR, F> dg(row.group(min(group, kGroups - 1)), lbook, lsigns);
 #pragma unroll
       for (int j = 0; j < C; ++j) {
         if (j >= n) break;  // uniform
@@ -600,7 +587,7 @@ __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, con
 // Down, staged (EM2 pass 2): the unit's Q8_1 inputs staged in the aligned layout
 // (scale folded), per-lane group values in shared memory, one lane per (route,
 // column) adds the 18 values in ascending order from 0.f.
-template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F, DownStorage Storage>
+template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F>
 __device__ __forceinline__ void down_staged_body(
     int u, int bx, const uint2* lbook, const uint2* lsigns, int4 (*xq)[18][2], float (*xd)[18],
     float (*vals)[C][8][19], int* s_route, half* __restrict__ partial,
@@ -625,12 +612,12 @@ __device__ __forceinline__ void down_staged_body(
 #pragma unroll 1
   for (int tile = 0; tile < TILES; ++tile) {
     const int col0 = (bx * TILES + tile) * COLS + warp * 8;
-    const uint8_t* row = weights + (int64_t(expert) * 5120 + col0 + c) * row_stride;
+    const auto row = down_row<Type, kGroups>(weights, expert, col0 + c, row_stride, left_groups);
 #pragma unroll
     for (int start = 0; start < kGroups; start += 4) {
       const int group = start + q;
       if (group < kGroups) {
-        const Group<Type, RG, SR, F, false, Storage> dg(row, group, lbook, lsigns, left_groups);
+        const Group<Type, RG, SR, F> dg(row.group(group), lbook, lsigns);
 #pragma unroll
         for (int j = 0; j < C; ++j)
           if (j < n) vals[warp][j][c][group] = dg.apply(xq[j][group][0], xq[j][group][1], xd[j][group]);
@@ -650,8 +637,7 @@ __device__ __forceinline__ void down_staged_body(
   }
 }
 
-template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F, int STAGED, int PERSIST, int Groups = 18,
-          DownStorage Storage = DownStorage::raw>
+template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F, int STAGED, int PERSIST, int Groups = 18>
 __global__ __launch_bounds__(WARPS * 32) void down_kernel(
     half* __restrict__ partial, const Q8_1* __restrict__ input,
     const int32_t* __restrict__ units, const int32_t* __restrict__ count,
@@ -660,7 +646,6 @@ __global__ __launch_bounds__(WARPS * 32) void down_kernel(
     const uint2* __restrict__ gsigns) {
   constexpr int NB = 5120 / (WARPS * 8 * TILES);
   static_assert(!STAGED || Groups == 18, "staged layouts own the eighteen-group buffers");
-  static_assert(Storage == DownStorage::raw || Groups == 18, "fragments hold one ETP4 slice");
   __shared__ __align__(16) uint2 book[table_entries<Type, RG, F>()];
   __shared__ __align__(16) uint2 signs[sign_entries<Type, SR>()];
   __shared__ __align__(16) int4 xq[STAGED ? C : 1][18][2];
@@ -674,11 +659,11 @@ __global__ __launch_bounds__(WARPS * 32) void down_kernel(
   const uint2* lsigns = lane_view<Type, SR>(signs);
   auto body = [&](int u, int bx) {
     if constexpr (STAGED)
-      down_staged_body<Type, WARPS, TILES, C, RG, SR, F, Storage>(u, bx, lbook, lsigns, xq, xd, vals,
+      down_staged_body<Type, WARPS, TILES, C, RG, SR, F>(u, bx, lbook, lsigns, xq, xd, vals,
                                                          s_route, partial, input, units, order,
                                                          weights, row_stride, left_groups);
     else
-      down_body<Type, WARPS, TILES, C, RG, SR, F, Groups, Storage>(u, bx, lbook, lsigns, partial, input, units,
+      down_body<Type, WARPS, TILES, C, RG, SR, F, Groups>(u, bx, lbook, lsigns, partial, input, units,
                                                   order, weights, row_stride, left_groups);
   };
   if constexpr (PERSIST) {
@@ -851,8 +836,7 @@ template <int Type, int V, int Width = kEtp4Intermediate>
 void launch_gate_up_v(cudaStream_t stream, int routes, Q8_1* down_in, half* projection,
                       const int4* xq, const float* xd, const float* prob, const int32_t* units,
                       const int32_t* count, const int32_t* order, const uint8_t* gate,
-                      const uint8_t* up, int stride, const uint2* book, const uint2* signs,
-                      int fused) {
+                      const uint8_t* up, const uint2* book, const uint2* signs, int fused) {
   constexpr auto var = gate_up_variant(V);
   constexpr auto s = gate_up_shape(var.shape);
   constexpr int rows = s.warps * 32 / s.lanes, mode = var.mode, persist = mode == 3 ? 1 : 0;
@@ -863,14 +847,14 @@ void launch_gate_up_v(cudaStream_t stream, int routes, Q8_1* down_in, half* proj
     if (!grid) grid = persistent_grid(kernel, s.warps * 32, 1 << 30);
     const int items = routes * (Width / rows);
     kernel<<<grid < items ? grid : items, s.warps * 32, 0, stream>>>(
-        down_in, projection, xq, xd, prob, units, count, order, gate, up, stride, book, signs, fused);
+        down_in, projection, xq, xd, prob, units, count, order, gate, up, book, signs, fused);
   } else {
     kernel<<<dim3(Width / rows, routes), s.warps * 32, 0, stream>>>(
-        down_in, projection, xq, xd, prob, units, count, order, gate, up, stride, book, signs, fused);
+        down_in, projection, xq, xd, prob, units, count, order, gate, up, book, signs, fused);
   }
 }
 
-template <int Type, int V, int Groups = 18, DownStorage Storage = DownStorage::raw>
+template <int Type, int V, int Groups = 18>
 void launch_down_v(cudaStream_t stream, int routes, half* partial, const Q8_1* input,
                    const int32_t* units, const int32_t* count, const int32_t* order,
                    const uint8_t* weights, int row_stride, int left_groups, const uint2* book,
@@ -882,7 +866,7 @@ void launch_down_v(cudaStream_t stream, int routes, half* partial, const Q8_1* i
   constexpr int sr = dn_sr<Type, s.warps, s.chunk, s.staged, mode>();
   constexpr int f = dn_f<Type, s.warps, s.chunk, s.staged, mode>();
   constexpr int blocks = 5120 / (s.warps * 8 * s.tiles);
-  auto kernel = down_kernel<Type, s.warps, s.tiles, s.chunk, rg, sr, f, s.staged, persist, Groups, Storage>;
+  auto kernel = down_kernel<Type, s.warps, s.tiles, s.chunk, rg, sr, f, s.staged, persist, Groups>;
   if constexpr (persist) {
     static int grid = 0;
     if (!grid) grid = persistent_grid(kernel, s.warps * 32, 1 << 30);
@@ -896,19 +880,16 @@ void launch_down_v(cudaStream_t stream, int routes, half* partial, const Q8_1* i
 }
 
 #define DS41MU_EM3_CASES4(F, B) F(B + 0); F(B + 1); F(B + 2); F(B + 3)
-#define DS41_FRAGMENT_16(F) F(19); F(21); F(22)
-#define DS41_FRAGMENT_17(F) F(12); F(13); F(16); F(20); F(21)
-#define DS41_FRAGMENT_29(F) F(35)
 template <int Type>
 void launch_gate_up(int variant, cudaStream_t stream, int routes, Q8_1* down_in,
                     half* projection, const int4* xq, const float* xd, const float* prob,
                     const int32_t* units, const int32_t* count, const int32_t* order,
-                    const uint8_t* gate, const uint8_t* up, int stride, const uint2* book,
+                    const uint8_t* gate, const uint8_t* up, const uint2* book,
                     const uint2* signs, int fused) {
 #define DS41MU_EM3_GU(V)                                                                     \
   case V:                                                                                    \
     launch_gate_up_v<Type, V>(stream, routes, down_in, projection, xq, xd, prob, units, count, \
-                              order, gate, up, stride, book, signs, fused);                  \
+                              order, gate, up, book, signs, fused);                          \
     break
   switch (variant) {
     DS41MU_EM3_CASES4(DS41MU_EM3_GU, 0);
@@ -924,61 +905,30 @@ void launch_gate_up(int variant, cudaStream_t stream, int routes, Q8_1* down_in,
 #undef DS41MU_EM3_GU
 }
 
-template <int Type, DownStorage Storage>
+template <int Type>
 void launch_down(int variant, cudaStream_t stream, int routes, half* partial, const Q8_1* input,
                  const int32_t* units, const int32_t* count, const int32_t* order,
                  const uint8_t* weights, int row_stride, int left_groups, const uint2* book,
                  const uint2* signs) {
 #define DS41MU_EM3_DN(V)                                                                              \
   case V:                                                                                             \
-    launch_down_v<Type, V, 18, Storage>(stream, routes, partial, input, units, count, order, weights, \
-                           row_stride, left_groups, book, signs);                                     \
+    launch_down_v<Type, V>(stream, routes, partial, input, units, count, order, weights, row_stride,  \
+                           left_groups, book, signs);                                                 \
     break
-  // Compact readers are only instantiated for the actual ordinary schedule.
-  if constexpr (Storage == DownStorage::raw) {
-    switch (variant) {
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 0);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 4);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 8);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 12);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 16);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 20);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 24);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 28);
-      DS41MU_EM3_CASES4(DS41MU_EM3_DN, 32);
-    }
-  } else if constexpr (Type == 16) {
-    switch (variant) {
-      DS41_FRAGMENT_16(DS41MU_EM3_DN);
-    }
-  } else if constexpr (Type == 17) {
-    switch (variant) {
-      DS41_FRAGMENT_17(DS41MU_EM3_DN);
-    }
-  } else {
-    switch (variant) {
-      DS41_FRAGMENT_29(DS41MU_EM3_DN);
-    }
+  switch (variant) {
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 0);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 4);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 8);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 12);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 16);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 20);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 24);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 28);
+    DS41MU_EM3_CASES4(DS41MU_EM3_DN, 32);
   }
 #undef DS41MU_EM3_DN
 }
 #undef DS41MU_EM3_CASES4
-
-bool supports_fragment_variant(int type, int variant) {
-#define DS41_FRAGMENT_SUPPORTED(V) case V: return true
-  if (type == 16) {
-    switch (variant) { DS41_FRAGMENT_16(DS41_FRAGMENT_SUPPORTED); }
-  } else if (type == 17) {
-    switch (variant) { DS41_FRAGMENT_17(DS41_FRAGMENT_SUPPORTED); }
-  } else if (type == 29) {
-    switch (variant) { DS41_FRAGMENT_29(DS41_FRAGMENT_SUPPORTED); }
-  }
-#undef DS41_FRAGMENT_SUPPORTED
-  return false;
-}
-#undef DS41_FRAGMENT_16
-#undef DS41_FRAGMENT_17
-#undef DS41_FRAGMENT_29
 
 // ---- host: one fixed workspace per device ----------------------------------------
 // Byte layout (each region 256-aligned), sized for 64 rows (384 routes).
@@ -1063,12 +1013,12 @@ void launch_prep(uint8_t* ws, int width, const void* x, const int32_t* ids, cons
 }
 
 void launch_gate_up(uint8_t* ws, int width, const float* probabilities, int routes, const uint8_t* gate,
-                    const uint8_t* up, int stride, int type, int variant, cudaStream_t stream) {
+                    const uint8_t* up, int type, int variant, cudaStream_t stream) {
   const Views v(ws, width);
   const int fused = gate_up_rows(variant) % 32 == 0;
 #define DS41_GATE_ARGS(T)                                                                                      \
   stream, routes, v.down_in(), v.projection(), v.xq(), v.xd(), probabilities, v.units(), v.count(), v.order(), \
-      gate, up, stride, v.book(T), v.signs(), fused
+      gate, up, v.book(T), v.signs(), fused
 #define DS41_GATE(T)                                                                                   \
   do {                                                                                                 \
     if (width == kEtp4Intermediate)                                                                     \
@@ -1090,19 +1040,16 @@ void launch_gate_up(uint8_t* ws, int width, const float* probabilities, int rout
     swiglu_q8_kernel<<<dim3(1, routes), 576, 0, stream>>>(v.down_in(), v.projection(), probabilities);
 }
 
-template <DownStorage Storage>
-void launch_down_any(const Views& v, int routes, const uint8_t* down, int row_stride, int type, int left, int variant,
-                     cudaStream_t stream) {
-  const int width = v.layout.intermediate;
+void launch_down(uint8_t* ws, int width, int routes, const uint8_t* down, int row_stride, int type, int left, int variant,
+                 cudaStream_t stream) {
+  const Views v(ws, width);
 #define DS41_DOWN_ARGS(T) \
   stream, routes, v.partial(), v.down_in(), v.units(), v.count(), v.order(), down, row_stride, left / 32, v.book(T), \
       v.signs()
 #define DS41_DOWN(T)                                                          \
   do {                                                                        \
-    if constexpr (Storage != DownStorage::raw)                                \
-      launch_down<T, Storage>(variant, DS41_DOWN_ARGS(T));                    \
-    else if (width == kEtp4Intermediate)                                      \
-      launch_down<T, DownStorage::raw>(variant, DS41_DOWN_ARGS(T));           \
+    if (width == kEtp4Intermediate)                                           \
+      launch_down<T>(variant, DS41_DOWN_ARGS(T));                             \
     else if (width == kEtp2Intermediate)                                      \
       launch_down_v<T, kWideDown, kEtp2Intermediate / 32>(DS41_DOWN_ARGS(T)); \
     else                                                                      \
@@ -1116,19 +1063,6 @@ void launch_down_any(const Views& v, int routes, const uint8_t* down, int row_st
     DS41_DOWN(29);
 #undef DS41_DOWN
 #undef DS41_DOWN_ARGS
-}
-
-void launch_down(uint8_t* ws, int width, DownStorage storage, int routes, const uint8_t* down, int row_stride,
-                 int type, int left, int variant, cudaStream_t stream) {
-  const Views v(ws, width);
-  switch (storage) {
-    case DownStorage::raw:
-      return launch_down_any<DownStorage::raw>(v, routes, down, row_stride, type, left, variant, stream);
-    case DownStorage::compact:
-      return launch_down_any<DownStorage::compact>(v, routes, down, row_stride, type, left, variant, stream);
-    case DownStorage::padded:
-      return launch_down_any<DownStorage::padded>(v, routes, down, row_stride, type, left, variant, stream);
-  }
 }
 
 void launch_combine(uint8_t* ws, int width, void* out, const float* probabilities, int m, cudaStream_t stream) {

@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import torch
 
-from test_sm70_ds41_decode_moe import pack_down_fragments
+from test_sm70_ds41_decode_moe import ordered, pack_down_fragments
 from test_sm70_onecat_ds41 import LOCAL, Carriers, bank, pytestmark  # noqa: F401
 
 SIZES = (65, 512, 2048, 8192)
@@ -81,14 +81,15 @@ def test_lattice_experts_against_fp32(ops, kind):
     worst = 0.0
     for r in (0, 1, 2, 3):
         banks, weights, left = carriers.rank(r)
+        fast = ordered(banks, kind, kind, left)
         for m in SIZES:
             x = torch.randn(m, 5120, generator=generator).half().cuda()
             ids, p = routes(m, LOCAL, generator)
             expected = oracle(x, ids, p, weights)
             emulated = error(oracle(x, ids, p, weights, half_projections=True).half(), expected)
-            out = lat.experts(x, ids, p, *banks, kind, kind, left, ws)
+            out = lat.experts(x, ids, p, *fast, kind, kind, left, ws)
             assert torch.isfinite(out).all()
-            again = lat.experts(x, ids, p, *banks, kind, kind, left, ws)
+            again = lat.experts(x, ids, p, *fast, kind, kind, left, ws)
             assert torch.equal(out.view(torch.int16), again.view(torch.int16))
             got = error(out, expected)
             worst = max(worst, got[0])
@@ -108,6 +109,7 @@ def test_lattice_experts_against_fp32(ops, kind):
 def test_lattice_dropped_routes(ops, kind):
     lat, _, ws = ops
     banks, _, left = Carriers(kind).rank(1)
+    banks = ordered(banks, kind, kind, left)
     generator = torch.Generator().manual_seed(500 + kind)
     x = torch.randn(300, 5120, generator=generator).half().cuda()
     ids, p = routes(300, LOCAL, generator)
@@ -122,9 +124,9 @@ def test_lattice_dropped_routes(ops, kind):
 @pytest.mark.parametrize("kind,paired", [(16, True), (17, True), (29, False)])
 def test_transcode_uses_the_tensor_slice_expert_base(ops, kind, paired):
     lat, _, _ = ops
-    (gate, up, down), _, down_offset = Carriers(kind).rank(1)
-    source = gate if paired else down
-    second = up if paired else None
+    banks, _, down_offset = Carriers(kind).rank(1)
+    gate, up, down = ordered(banks, kind, kind, down_offset)
+    layout, source, second = ("gate_up", gate, up) if paired else ("down", down, None)
     n, k, left = (1152, 5120, 0) if paired else (5120, 576, down_offset)
     _, wbytes, sbytes = lat.canonical(kind, n, k)
     extension = lat.extension()
@@ -137,7 +139,7 @@ def test_transcode_uses_the_tensor_slice_expert_base(ops, kind, paired):
         index = torch.tensor([selected], dtype=torch.int32, device="cuda")
         w = torch.empty((experts, wbytes), dtype=torch.uint8, device="cuda")
         s = torch.empty((experts, sbytes), dtype=torch.uint8, device="cuda")
-        extension.transcode(w, s, wbytes, sbytes, a, b, index, count, 80, kind, n, k, left, error)
+        extension.transcode(w, s, wbytes, sbytes, layout, a, b, index, count, 80, kind, n, k, left, error)
         return w[selected], s[selected]
 
     direct = run(0, 3, 2)
@@ -155,63 +157,59 @@ def test_transcode_rejects_noncovering_destination_and_unaligned_group(ops):
     ids = torch.tensor([1], dtype=torch.int32, device="cuda")
     count = torch.ones_like(ids)
     with pytest.raises(RuntimeError, match="incompatible destination banks"):
-        lat.extension().transcode(w, s, wbytes, sbytes, source, None, ids, count, 80, 16, 32, 256, 0,
+        lat.extension().transcode(w, s, wbytes, sbytes, "rows", source, None, ids, count, 80, 16, 32, 256, 0,
                                   torch.zeros_like(count))
     source = torch.zeros(2, 32, 132, dtype=torch.uint8, device="cuda")
     w = torch.empty(2 * wbytes, dtype=torch.uint8, device="cuda")
-    with pytest.raises(RuntimeError, match="invalid packet group width or offset"):
-        lat.extension().transcode(w, s, wbytes, sbytes, source, None, ids, count, 80, 16, 32, 256, 1,
+    with pytest.raises(RuntimeError, match="do not hold the requested columns"):
+        lat.extension().transcode(w, s, wbytes, sbytes, "rows", source, None, ids, count, 80, 16, 32, 256, 1,
                                   torch.zeros_like(count))
 
 
-def transcode_down(lat, operation, source, left, kind, selected, poison):
-    _, wbytes, sbytes = lat.canonical(kind, 5120, 576)
-    experts = source.shape[0]
-    weight = torch.full((experts, wbytes), poison, dtype=torch.uint8, device=source.device)
-    stats = torch.full((experts, sbytes), poison, dtype=torch.uint8, device=source.device)
-    count = torch.tensor([len(selected)], dtype=torch.int32, device=source.device)
+def transcode(lat, layout, sources, left, kind, n, k, selected, poison):
+    _, wbytes, sbytes = lat.canonical(kind, n, k)
+    experts = sources[0].shape[0]
+    weight = torch.full((experts, wbytes), poison, dtype=torch.uint8, device="cuda")
+    stats = torch.full((experts, sbytes), poison, dtype=torch.uint8, device="cuda")
+    count = torch.tensor([len(selected)], dtype=torch.int32, device="cuda")
     error = torch.zeros_like(count)
-    operation(weight, stats, wbytes, sbytes, source, None, selected, count, 80, kind, 5120, 576, left, error)
-    return (weight, stats), error
+    lat.extension().transcode(weight, stats, wbytes, sbytes, layout, sources[0], sources[1] if len(sources) > 1 else None,
+                              selected, count, 80, kind, n, k, left, error)
+    return weight, stats, error.item()
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
-def test_lattice_down_fragments_exact_banks_and_output(ops, kind):
-    lat, _, workspace = ops
-    extension = lat.extension()
+def test_transcodes_of_planes_equal_those_of_the_gguf_rows(ops, kind):
+    lat, _, _ = ops
     carriers = Carriers(kind)
-    generator = torch.Generator().manual_seed(1500 + kind)
     selected = torch.tensor([LOCAL - 1, 0], dtype=torch.int32, device="cuda")
+    group, stat = lat.LATTICE[kind]
     for rank in range(4):
         banks, _, left = carriers.rank(rank)
-        gate, up, down = banks
-        raw_banks, raw_error = transcode_down(lat, extension.transcode, down, left, kind, selected, 0xE7)
-        assert not raw_error.item()
-        alternatives = [pack_down_fragments(down, kind, left, padded) for padded in (False, True)]
-        for fragment in alternatives:
-            packed, error_word = transcode_down(
-                lat, extension.transcode_down_fragments, fragment, left, kind, selected, 0xA5,
-            )
-            assert not error_word.item()
-            for old, new in zip(raw_banks, packed, strict=True):
-                assert torch.equal(old[selected], new[selected]), (kind, left, fragment.shape[-1])
-                assert (new[1:-1] == 0xA5).all()
-        for m in (128, 1025):
-            x = torch.randn(m, 5120, generator=generator).half().cuda()
-            ids, p = routes(m, LOCAL, generator)
-            ids[0, 0], p[0, 0] = LOCAL - 1, 0.25
-            out = lat.experts(x, ids, p, *banks, kind, kind, left, workspace)
-            assert torch.isfinite(out).all()
-            for fragment in alternatives:
-                got = lat.experts(x, ids, p, gate, up, fragment, kind, kind, left, workspace, fragment_down=True)
-                assert torch.equal(got.view(torch.int16), out.view(torch.int16)), (kind, left, m, fragment.shape[-1])
-    workspace.check()
+        fast = ordered(banks, kind, kind, left)
+        old = transcode(lat, "rows", banks[2:], left, kind, 5120, 576, selected, 0xE7)
+        new = transcode(lat, "down", fast[2:], left, kind, 5120, 576, selected, 0xA5)
+        both = transcode(lat, "gate_up", fast[:2], 0, kind, 1152, 5120, selected, 0xA5)
+        assert old[2] == new[2] == both[2] == 0
+        for a, b, c in zip(old, new, both[:2]):
+            assert torch.equal(a[selected], b[selected]), (kind, left)
+            assert (b[1:-1] == 0xA5).all() and (c[1:-1] == 0xA5).all()
+        # Output column 2r of the interleaved bank is gate's row r, 2r + 1 up's.
+        for part in range(2):
+            weight, stats, error = transcode(lat, "rows", banks[part:part + 1], 0, kind, 576, 5120, selected, 0xE7)
+            assert error == 0
+            for expert in selected.tolist():
+                columns = both[0][expert].view(36, 640, 32, 2).transpose(1, 2).reshape(1152, 640, 2)
+                assert torch.equal(columns[part::2], weight[expert].view(18, 640, 32, 2).transpose(1, 2).reshape(576, 640, 2))
+                assert torch.equal(both[1][expert].view(5120 // group, 1152, stat)[:, part::2],
+                                   stats[expert].view(5120 // group, 576, stat))
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
-def test_lattice_down_fragments_scale_overflow(ops, kind):
+def test_transcode_flags_a_scale_overflow_in_planes(ops, kind):
+    from tensorfold.cuda.sm70.ds41_expert_planes import planes
+
     lat, _, _ = ops
-    extension = lat.extension()
     width = {16: 66, 17: 74, 29: 56}[kind]
     raw = torch.zeros((1, 5120, 3 * width), dtype=torch.uint8, device="cuda")
     blocks = raw.reshape(1, 5120, 3, width)
@@ -223,35 +221,24 @@ def test_lattice_down_fragments_scale_overflow(ops, kind):
     else:
         blocks[..., 0], blocks[..., 1] = 0xFF, 0x7B
     selected = torch.zeros(1, dtype=torch.int32, device="cuda")
-    raw_bank, error_word = transcode_down(lat, extension.transcode, raw, 192, kind, selected, 0xE7)
-    assert error_word.item() == 1
-    for padded in (False, True):
-        source = pack_down_fragments(raw, kind, 192, padded)
-        fragment_bank, error_word = transcode_down(
-            lat, extension.transcode_down_fragments, source, 192, kind, selected, 0xA5,
-        )
-        assert error_word.item() == 1
-        for expected, got in zip(raw_bank, fragment_bank, strict=True):
-            assert torch.equal(expected, got)
+    old = transcode(lat, "rows", (raw,), 192, kind, 5120, 576, selected, 0xE7)
+    fast = planes(pack_down_fragments(raw, kind, 192), kind, down=True)
+    new = transcode(lat, "down", (fast,), 192, kind, 5120, 576, selected, 0xA5)
+    assert old[2] == new[2] == 1
+    assert torch.equal(old[0], new[0]) and torch.equal(old[1], new[1])
 
 
-def test_lattice_down_fragments_reject_invalid_spans(ops):
+def test_transcode_rejects_banks_without_the_columns(ops):
     lat, _, _ = ops
-    transcode = lat.extension().transcode_down_fragments
-    _, wbytes, sbytes = lat.canonical(16, 5120, 576)
-    source = torch.zeros((1, 5120, 150), dtype=torch.uint8, device="cuda")
     selected = torch.zeros(1, dtype=torch.int32, device="cuda")
-    count = torch.ones_like(selected)
-    error = torch.zeros_like(selected)
-    weights = torch.empty(wbytes, dtype=torch.uint8, device="cuda")
-    stats = torch.empty(sbytes, dtype=torch.uint8, device="cuda")
-    with pytest.raises(RuntimeError, match="invalid row width"):
-        transcode(weights, stats, wbytes, sbytes, source[..., :-1].contiguous(), None,
-                  selected, count, 80, 16, 5120, 576, 0, error)
-    with pytest.raises(RuntimeError, match="expected .* ETP4 cut"):
-        transcode(weights, stats, wbytes, sbytes, source, None, selected, count, 80, 16, 5120, 576, 32, error)
-    with pytest.raises(RuntimeError, match="expected .* K576"):
-        transcode(weights, stats, wbytes, sbytes, source, None, selected, count, 80, 16, 5120, 544, 0, error)
+    down, gate = (torch.zeros((1, *shape), dtype=torch.uint8, device="cuda") for shape in ((5120, 150), (576, 1320)))
+    for layout, sources, left, n, k in (("down", (down[..., :-1].contiguous(),), 0, 5120, 576), ("down", (down,), 32, 5120, 576),
+                                        ("down", (down,), 0, 5120, 544), ("down", (down, down), 0, 10240, 576),
+                                        ("gate_up", (gate,), 0, 576, 5120), ("gate_up", (gate, gate), 256, 1152, 4864)):
+        with pytest.raises(RuntimeError, match="do not hold the requested columns"):
+            transcode(lat, layout, sources, left, 16, n, k, selected, 0)
+    with pytest.raises(RuntimeError, match="unknown bank source"):
+        transcode(lat, "planes", (down,), 0, 16, 5120, 576, selected, 0)
 
 
 def rank_banks(layer_prefix=None):
@@ -303,6 +290,7 @@ def test_lattice_timing_192_experts(ops):
     lat, dec, ws = ops
     for prefix in layer_prefixes():
         prefix, banks, gate_type, down_type, left = rank_banks(prefix)
+        banks = ordered(banks, gate_type, down_type, left)
         generator = torch.Generator().manual_seed(41)
         for m in (512, 2048, 4096, 8192, 16384):
             x = torch.randn(m, 5120, generator=generator).half().cuda()
@@ -318,11 +306,12 @@ def test_lattice_decode_crossover(ops):
     """The exact path against the decode op's per-6-row loop around MIN_TOKENS (Target.moe's switch)."""
     lat, dec, ws = ops
     prefix, banks, gate_type, down_type, left = rank_banks()
+    fast = ordered(banks, gate_type, down_type, left)
     generator = torch.Generator().manual_seed(43)
     for m in (65, 96, 128, 192, 256):
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         local, p = rank_routes(m, generator)
-        a = timed(lambda: lat.experts(x, local, p, *banks, gate_type, down_type, left, ws), 7)
+        a = timed(lambda: lat.experts(x, local, p, *fast, gate_type, down_type, left, ws), 7)
         b = timed(lambda: decode_loop(dec, x, local, p, banks, gate_type, down_type, left), 5)
         print(f"{prefix} M{m} (MIN_TOKENS {lat.MIN_TOKENS}): lattice exact median {a[len(a) // 2]:.3f} ms | "
               f"decode loop median {b[len(b) // 2]:.3f} ms")
@@ -354,6 +343,7 @@ def _check_partitioned_lattice(ops, kind, etp):
         banks = [torch.from_numpy(np.array(a, copy=True, order="C")).cuda() for a in raw]
         assert [a.shape[:2] for a in banks] == [(local, width), (local, width), (local, 5120)]
         assert banks[-1].shape[-1] == blocks * size
+        banks = ordered(banks, kind, kind, left)
         decoded = []
         for index, item in enumerate(raw):
             active = np.ascontiguousarray(item[selected])

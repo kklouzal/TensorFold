@@ -10,7 +10,8 @@ expert, cross-rank sum. Every product is of FP16 activations and exact weights w
 kernels as in the target's layers. Drafts only decide which tokens the target verifies, never a token's value.
 
 Rows do not depend on the batch. Everything is enqueued on the current stream (one stream order per head: the dense
-Scratch and the meeting counter are shared) and is graph-capturable after ``prepare``.
+Scratch and the meeting counter are shared; the context rows have their own Scratch, so they may run beside other work of
+the target's) and is graph-capturable after ``prepare``.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ class Weights:
             self.inexact += not planes.pack_e8(weight)
             return planes
 
-        def group(members):
+        def group(members, scratch=scratch):
             return ds41_dense.Group(members, scratch)
 
         self.stages = []
@@ -79,11 +80,13 @@ class Weights:
             for name in ("wq_a", "wkv", "wq_b", "wo_a", "wo_b", "sh_gate", "sh_up", "sh_down", "gate", "gate_bias",
                          "exp_gate", "exp_gate_scale", "exp_up", "exp_up_scale", "exp_down", "exp_down_scale"):
                 setattr(s, name, None)
-        self.main_proj = group([pack(w.main_proj)])
+        # The context rows' own: a verify frame makes them beside the target's head, whose Group works in `scratch`.
+        self.context_scratch = ds41_dense.Scratch(scratch.device, 0)
+        self.main_proj = group([pack(w.main_proj)], self.context_scratch)
         w.main_proj = None
-        self.context_kv = group([s.wkv for s in self.stages])
+        self.context_kv = group([s.wkv for s in self.stages], self.context_scratch)
         self.context = ds41_draft_context.ContextRows([s.wkv for s in self.stages], w.main_norm,
-                                                      [s.kv_norm for s in w.stages], EPS, scratch)
+                                                      [s.kv_norm for s in w.stages], EPS, self.context_scratch)
 
 
 @jit

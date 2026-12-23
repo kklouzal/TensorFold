@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass
 from itertools import chain
 
+from .expert_copies import renew
 from .expert_rebalance_cuda import PreparedMovement, prepare_movement
 from .expert_rebalance_wire import (
     PeerRefusal,
@@ -129,7 +130,7 @@ class LiveExpertPlacement:
         started = time.perf_counter()
         group_slots = pending.plan.group_slots
         changed = [expert_groups_changed(row, group_slots=group_slots) for row in pending.plan.proposed]
-        # The captures read the banks and every layer's route map in place (both rewritten in place below). Only the
+        # The captures read the banks and every layer's maps in place (all rewritten in place below). Only the
         # experimental W576 combine (never beside DSpark) selects a path from the placement: per layer, whether any
         # expert left its canonical group, the same on every rank.
         recapture = (engine._experimental_w576_fp32
@@ -140,11 +141,13 @@ class LiveExpertPlacement:
         pending.movement.enqueue()
         torch.cuda.current_stream(engine.comm.device).synchronize()
         engine.comm.check()
-        moved = time.perf_counter()
         for layer, row, moved_groups in zip(engine.w.layers, pending.plan.proposed, changed, strict=True):
             layer.expert_groups_changed = moved_groups
             _, local = local_expert_layout(row, owner=engine.w.group, group_slots=group_slots, canonical_map=True)
             layer.expert_to_local.copy_(torch.tensor(local, dtype=torch.int32, device=engine.comm.device))
+        if engine.w.expert_copies:
+            renew(engine, pending.plan.proposed)
+        moved = time.perf_counter()
         if recapture:
             # All ranks must finish paired P2P work before entering the capture collectives.
             engine.comm.barrier()

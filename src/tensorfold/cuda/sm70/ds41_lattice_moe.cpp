@@ -22,14 +22,10 @@ void lattice_gemm_down_op(torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
                           int64_t, int64_t);
 std::string down_variant_name_op(int64_t, int64_t);
 }  // namespace ds41kern
-void gguf_prefill_transcode_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t, torch::Tensor,
+void gguf_prefill_transcode_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t, const std::string&, torch::Tensor,
                                  std::optional<torch::Tensor>, torch::Tensor, torch::Tensor, int64_t, int64_t,
                                  int64_t, int64_t, int64_t, torch::Tensor);
-void gguf_prefill_transcode_down_fragments_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t, torch::Tensor,
-                                                std::optional<torch::Tensor>, torch::Tensor, torch::Tensor, int64_t,
-                                                int64_t, int64_t, int64_t, int64_t, torch::Tensor);
-void gguf_check_rows_sm70(torch::Tensor, int64_t, int64_t, int64_t, torch::Tensor);
-void gguf_check_fragments_sm70(torch::Tensor, int64_t, int64_t, torch::Tensor);
+void gguf_check_sm70(torch::Tensor, const std::string&, int64_t, int64_t, int64_t, torch::Tensor);
 namespace {
 
 namespace launch = tensorfold::ds41_lattice_moe;
@@ -141,9 +137,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("lattice_gemm_down", &ds41kern::lattice_gemm_down_op);
   m.def("down_variant_name", &ds41kern::down_variant_name_op);
   m.def("transcode", &gguf_prefill_transcode_sm70);
-  m.def("transcode_down_fragments", &gguf_prefill_transcode_down_fragments_sm70);
-  m.def("check_rows", &gguf_check_rows_sm70);
-  m.def("check_fragments", &gguf_check_fragments_sm70);
+  m.def("check", &gguf_check_sm70);
   m.def("rows", &ds41_lattice_rows);
   m.def("tile_lists", &ds41_lattice_tile_lists);
   m.def("swiglu", &ds41_lattice_swiglu);
