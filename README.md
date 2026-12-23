@@ -236,8 +236,8 @@ alone, the kernels added 1.1%.
 [Verify index classes](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04),
 [decode kernels from 9 rows](docs/recipes/deepseek-v41-v100.md#router-gate-dense-rows-and-mhc-kernels-from-9-rows-2026-12-04)
 Drafting now runs through eight concurrent requests (depths `5,3,3,3,2,3,3,3`). The shared expert runs on a forked
-stream beside the routed experts, acceptance and sampling between verify replays are fused, and ordinary decode
-sums take the low-latency all-reduce up to 16 rows (11 at ETP1). Over the previous deployment, aggregate decode rose **2.1%**
+stream beside the routed experts (since 2026-12-23, for 3-32 rows, in the router's launch), acceptance and sampling
+between verify replays are fused, and ordinary decode sums take the low-latency all-reduce up to 16 rows (11 at ETP1). Over the previous deployment, aggregate decode rose **2.1%**
 (1.018-1.024) at ETP4 and **1.2%** at ETP2, with no cell regressions and prefill unchanged. C6 and C7 rose 5-8%.
 The wider drafting costs 4.3% of the KV pages (111,860 per GPU), including 52 MiB per GPU returned by compact Q8_0
 scales and BF16 compressor coefficients; this trade was approved by the user. Prefill teacher-forced scores were
@@ -284,6 +284,9 @@ strict-tools requests while they think; no cell is slower
 Verification now also runs ahead while a grammar constrains tokens: rounds under a strict JSON schema are 16-22% shorter at 1-4
 streams, and other decode rounds about 4%
 ([measurements](docs/recipes/deepseek-v41-v100.md#fuller-launches-and-masks-beside-the-forward-2026-12-23)).
+The router's launch then also took over the shared expert for 3-32 decode rows, and the decode indexer's gathers moved to
+128-byte NVLink lines that carry only the scores a row has; serving measurements are pending
+([changes](docs/recipes/deepseek-v41-v100.md#shared-expert-in-the-routers-launch-and-wider-gathers-2026-12-23)).
 The same day the server took over counting `minLength`/`maxLength` strings from the reply grammar: a token mask inside
 one fell from about 0.4 s (JSON) and 16 s (a raw DSML value) to a median of 0.03-0.2 ms (CPU, one core, this
 model's 129,280 tokens), a wait that had held up every running reply. Served from commit `bd0bff7f` on eight V100s, a strict JSON schema

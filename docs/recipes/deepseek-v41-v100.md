@@ -1351,6 +1351,26 @@ Quality, teacher-forced on corpus-v1 with both builds under one expert placement
 under two expert placements differ at almost every position (rms 0.26 nats, mean -0.0065, interval -0.0143 to +0.0021): the
 placement decides which GPU adds up which experts, and so the rounding of the sums. Compare builds under one placement.
 
+## Shared expert in the router's launch, and wider gathers (2026-12-23)
+
+Serving measurements of this section's changes are pending, and so are quality scores.
+
+* **Shared expert.** For 3 to 32 decode rows that route with `ds41_route`, the same launch makes the shared expert's rows
+  (`ds41_route.SharedExpert`): blocks that have finished their part of the router go on with gate and up, then down, instead
+  of a second stream's launches beside the router. Larger batches keep the fork, which was faster from 40 rows in one-GPU
+  timings. A row's bits do not depend on the rows beside it, but they differ from the separate launches' (the sums
+  round in another order); the GPU test (`tests/cuda/deepseek_v41/test_ds41_shared_fork.py`) holds them to the separate
+  launches' error against FP64 rows, plus 2%. A layer whose shared expert is not stored as Q5_K rows of the expected shapes
+  keeps the fork.
+* **Gathers on 128-byte lines.** The decode indexer's gathers of up to 529,920 bytes a rank (64 rows of the 32,768-position
+  class, or the 1M class's candidates of 43 rows) use the small all-gather's NVLink routes with 128-byte lines, 120 bytes of
+  them payload, where the former 16-byte lines held 8 bytes of payload and larger gathers went through NCCL. Of a row's scores
+  only the bytes of its visible key blocks are sent (`ds41_index_scores` writes the counts). The mailbox takes 9.0 MB (8.6 MiB)
+  a GPU.
+* **Lighter ordering.** Kernels whose blocks meet or count finished tiles (`ds41_meeting.cuh`, the experts, the split dense
+  products) order their memory with release and acquire operations instead of full fences, and the merged attention
+  launch loads its output weights before it waits for the other blocks. Results keep their bits.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -2136,8 +2156,9 @@ qualification remain pending.
   radix select without a top-p cut), batched host sampling for other policies (one host wait per round), and
   one launch per stage of a layer up to 64 rows
   ([kernels](#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Other batches below 128 rows, and ETP2 / ETP1 decode,
-  use expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op). From 3
-  rows the shared expert runs on a forked stream beside the router and routed experts (same bits).
+  use expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op). For 3-32 rows the router's
+  launch also makes the shared expert ([details](#shared-expert-in-the-routers-launch-and-wider-gathers-2026-12-23)); in
+  other batches from 3 rows it runs on a forked stream beside the router and routed experts (same bits as inline).
 - DSpark: verify graphs per width at the 32,768-position class and `--context`, with the
   [verify rows](#rows-by-confidence-2026-12-22) of each width. Between replays, the rows a reply grammar constrains get
   their masks on every GPU and one fused kernel decides every lane's acceptance on the device. Its Triton kernels, the draft-row gather and the draw are compiled at startup after the

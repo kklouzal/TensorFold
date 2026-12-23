@@ -53,8 +53,9 @@ FP32_GRID_ROWS, FP32_TREE_ROWS = 2, 16
 # Fewest step tokens for sequence-parallel HC (Shard): prompt chunks from here keep the FP32 HC residual, its
 # transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it.
 SP_MIN = 1024
-# Fewest rows whose decode MoE (EM3, no sequence shard) runs the shared expert on a forked stream: captured, a fork
-# and join become parallel graph branches (the shared expert beside the router and routed experts). Target.moe on one
+# Fewest rows whose decode MoE (EM3, no sequence shard) runs the shared expert on a forked stream, where the router's launch
+# does not make it (SHARED_ROUTE_MAX): captured, a fork and join become parallel graph branches (the shared expert beside
+# the router and routed experts). Target.moe on one
 # V100 in 12-layer graphs (real rank-0 shared rows, synthetic IQ2_XXS ETP4 banks, identity cross-rank sum;
 # ds41_shared_overlap_bench.py layer, 2026-12-05), us per layer inline -> forked: M1 81.5 -> 82.0, M2 91.2 -> 92.5,
 # M3 115.9 -> 112.5, M4 135.2 -> 131.7, M8 217.0 -> 210.4, M16 357.0 -> 342.8, M24 501.7 -> 468.7,
