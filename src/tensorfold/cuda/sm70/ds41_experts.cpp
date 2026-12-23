@@ -94,7 +94,14 @@ void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weigh
 
 }  // namespace
 
+namespace ds41_experts { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("experts", &experts);
   m.attr("SCRATCH_BYTES") = kScratch.bytes;
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({960, 160}, at::kLong);
+    C10_CUDA_CHECK(ds41_experts::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_experts::clear());
+    return out;
+  });
 }

@@ -19,6 +19,9 @@
 #include "ds41_experts_launch.h"
 #include "ds41_expert_planes.cuh"
 #include "ds41_meeting.cuh"
+#define LOG_WARPS 960
+#define LOG_ENTRIES 160
+#include "tick_log.cuh"
 
 #include <cuda_fp16.h>
 
@@ -253,7 +256,7 @@ __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Acti
 // Lanes hold groups 32 step + lane. value[j][2 r + m]: route j, row r, matrix m.
 template <int T, class S, int N>
 __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char* shared, int expert, int row,
-                                             const int (&route)[kChunk], float (&out)[kChunk]) {
+                                             const int (&route)[kChunk], float (&out)[kChunk], Log& log) {
   using P = GateUpPlanes<T>;
   constexpr int kValues = 2 * kTileRows, kLoads = T == kM ? 1 : 2;
   const int lane = threadIdx.x & 31, sub = lane & 7, block = lane >> 3, step0 = row / kTileRows * 5;
@@ -282,6 +285,7 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
   constexpr int kUnroll = N == 1 ? 5 : 1;  // without a loop units of one route take fewer instructions
 #pragma unroll (kUnroll)
   for (int step = 0; step < 5; ++step) {
+    log.add(20);
     Active x[N];
 #pragma unroll
     for (int j = 0; j < N; ++j) x[j].low = fresh(q[j]), x[j].high = fresh(q[j] + 16), x[j].scale = fresh(d[j]);
@@ -302,6 +306,23 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
         if constexpr (T == kXS) more[m].x = __ldcs(reinterpret_cast<const uint32_t*>(second[m]));
       }
     }
+#ifndef NO_WAIT_LOG
+    {
+      uint32_t v = x[N - 1].low.x ^ x[N - 1].high.x, w = 0;
+#pragma unroll
+      for (int m = 0; m < 2; ++m) {
+#pragma unroll
+        for (int i = 0; i < kLoads; ++i) w ^= code[m][i].x;
+        if constexpr (T == kM) w ^= more[m].x ^ wide[m][0].x ^ wide[m][1].x;
+        else w ^= scale[m].x;
+      }
+      uint32_t u;
+      asm volatile("mov.b32 %0, %1;" : "=r"(u) : "r"(v));
+      log.add(21);
+      asm volatile("mov.b32 %0, %1;" : "=r"(u) : "r"(w));
+      log.add(22);
+    }
+#endif
 #pragma unroll
     for (int i = 0; i < kValues; ++i) {
       const int m = i & 1, r = i >> 1;
@@ -326,6 +347,8 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
 #pragma unroll
     for (int j = 0; j < N; ++j) q[j] += 64, d[j] += 32;
   }
+  __syncwarp();
+  log.add(23);
   // Lanes 4 k .. 4 k + 3 end with value k (its bits: lane bits 4, 3, 2).
 #pragma unroll
   for (int j = 0; j < N; ++j) {
@@ -377,17 +400,17 @@ __device__ __forceinline__ void finish_block(const Args& a, int first, int n, in
 }
 
 template <int T, class S>
-__device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile) {
+__device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile, Log& log) {
   const int lane = threadIdx.x & 31, row = tile * kTileRows;
   const int expert = a.units[unit], first = a.units[kMaxRoutes + unit], n = a.units[2 * kMaxRoutes + unit];
   int route[kChunk];
 #pragma unroll
   for (int j = 0; j < kChunk; ++j) route[j] = a.order[first + min(j, n - 1)];
   float sums[kChunk];
-  if (n == 1) gate_up_sums<T, S, 1>(a, shared, expert, row, route, sums);
-  else if (n == 2) gate_up_sums<T, S, 2>(a, shared, expert, row, route, sums);
-  else if (n == 3) gate_up_sums<T, S, 3>(a, shared, expert, row, route, sums);
-  else gate_up_sums<T, S, 4>(a, shared, expert, row, route, sums);
+  if (n == 1) gate_up_sums<T, S, 1>(a, shared, expert, row, route, sums, log);
+  else if (n == 2) gate_up_sums<T, S, 2>(a, shared, expert, row, route, sums, log);
+  else if (n == 3) gate_up_sums<T, S, 3>(a, shared, expert, row, route, sums, log);
+  else gate_up_sums<T, S, 4>(a, shared, expert, row, route, sums, log);
   const int block = row / kBlockRows, value = lane >> 2;
   if ((lane & 3) == 0)
 #pragma unroll
@@ -615,17 +638,23 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
          task += (gridDim.x - 1) * kWarps)
       quantize(a, task);
   }
+  Log log = log_of();
+  log.add(2);
   ds41_meeting::meet(a.word);
+  log.add(3);
   if (blockIdx.x == 0) {
     stage<S, G, D>(a, shared);
     __syncthreads();
   }
   const int units = a.count[0];
 #pragma unroll 1
-  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles);
+  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles, log), log.add(4);
+  log.add(5);
 #pragma unroll 1
   for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
-    down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
+    down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems), log.add(7);
+  __syncwarp();
+  log.add(8);
 }
 
 int sms() {
@@ -679,3 +708,4 @@ cudaError_t launch(const Args& a, int gate_type, int down_type, cudaStream_t str
 }
 
 }  // namespace ds41_experts
+TICKS(ds41_experts)
