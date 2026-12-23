@@ -95,26 +95,34 @@ struct Raw {
   uint2 scale;
 };
 
+// Four magnitudes, none of them 0, negated where the mask's byte is 0xFF. Their negatives are one addition: no byte carries,
+// since ~m is at most 0xFE. (An exclusive or and the ones to add would be three instructions, not two.)
 __device__ __forceinline__ uint32_t negate_where(uint32_t magnitude, uint32_t mask) {
-  return (magnitude ^ mask) + (mask & 0x01010101u);
+  return (magnitude & ~mask) | ((0x01010101u + ~magnitude) & mask);
 }
 
+// The FP16 number of the lower 16 bits.
 __device__ __forceinline__ float half_bits(uint32_t bits) {
-  return __half2float(__ushort_as_half(static_cast<unsigned short>(bits)));
+  __half2 pair;
+  memcpy(&pair, &bits, 4);
+  return __low2float(pair);
 }
 
 // A lane's copy of a table entry, as a byte offset. They come through a shuffle for the assembler not to know their
-// bits: it would keep the thread index instead and mask it again in every lookup, an instruction each.
-struct Copy {
+// bits: it would keep the thread index instead and mask it again in every lookup, an instruction each. And a 1 it does not
+// know: (x & constant) | 1 is one instruction with it and two with a second constant.
+struct Lane {
   uint32_t of8, of16;  // 8 and 16 copies of 8 bytes
+  uint32_t one;
 };
-__device__ __forceinline__ Copy table_copy() {
+__device__ __forceinline__ Lane lane_constants(const Args& a) {
   const int lane = threadIdx.x & 31;
-  return {__shfl_sync(kAll, (threadIdx.x & 7) * 8, lane), __shfl_sync(kAll, (threadIdx.x & 15) * 8, lane)};
+  return {__shfl_sync(kAll, (threadIdx.x & 7) * 8, lane), __shfl_sync(kAll, (threadIdx.x & 15) * 8, lane),
+          static_cast<uint32_t>(min(a.tokens, 1))};
 }
 
 template <int T, class S>
-__device__ __forceinline__ Weights decode(const unsigned char* shared, const Copy& own, const Raw& r, int shift, int sub) {
+__device__ __forceinline__ Weights decode(const unsigned char* shared, const Lane& own, const Raw& r, int shift, int sub) {
   constexpr int kBook = S::template table<T>();
   Weights v;
   if constexpr (T == kM) {
@@ -125,15 +133,14 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Cop
     const uint2 e2 = book[__byte_perm(low, even, 0x7752)], e3 = book[__byte_perm(low, odd, 0x7753)];
     v.w[0] = e0.x, v.w[1] = e0.y, v.w[2] = e1.x, v.w[3] = e1.y;
     v.w[4] = e2.x, v.w[5] = e2.y, v.w[6] = e3.x, v.w[7] = e3.y;
-    // The block's FP16 scale: the four halfwords' top nibbles, the first one's lowest.
-    const uint32_t tops = __byte_perm(r.scale.x, r.scale.y, 0x7531);
-    const uint32_t bytes = (tops >> 4 & ~0x00F000F0u) | (tops >> 8 & 0x00F000F0u);
-    v.d = half_bits(__byte_perm(bytes, 0, 0x4420));
+    // The block's FP16 scale: the four halfwords' top nibbles, the first one's lowest (bytes 1, 5 and 3, 7 of the eight).
+    const uint32_t first = __byte_perm(r.scale.x, r.scale.y, 0x7351), second = __byte_perm(r.scale.x, r.scale.y, 0x5173);
+    v.d = half_bits(second ^ ((second ^ first >> 4) & 0x0F0F0F0Fu));
     // Group `sub`'s two 3-bit scales, bits 6 * (sub & 1) of halfword sub / 2, rotated to bits 1 .. 6: k = 2 scale + 1.
     const uint32_t word = sub & 4 ? r.scale.y : r.scale.x;
     const uint32_t pair = __funnelshift_r(word, word, (sub & 2) * 8 + (sub & 1) * 6 + 31);
-    v.k0 = (pair & 0xE) | 1;
-    v.k1 = (pair >> 3 & 0xE) | 1;
+    v.k0 = (pair & 0xE) | own.one;
+    v.k1 = (pair >> 3 & 0xE) | own.one;
   } else {
     const uint32_t c0 = __funnelshift_r(r.code[0], r.code[1], shift), c1 = __funnelshift_r(r.code[1], r.code[2], shift);
     const uint32_t copy = own.of16, copy8 = own.of8;
@@ -150,8 +157,8 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Cop
       s[0] = look<0>(shared, (c0 >> 2 & 0x3F80) | copy), s[1] = look<0>(shared, (c0 >> 18 & 0x3F80) | copy);
       s[2] = look<0>(shared, (c1 >> 2 & 0x3F80) | copy), s[3] = look<0>(shared, (c1 >> 18 & 0x3F80) | copy);
       v.d = half_bits(r.scale.x);
-      v.k0 = (r.scale.y << 1 & 0x1E) | 1;
-      v.k1 = (r.scale.y >> 3 & 0x1E) | 1;
+      v.k0 = (r.scale.y << 1 & 0x1E) | own.one;
+      v.k1 = (r.scale.y >> 3 & 0x1E) | own.one;
     }
 #pragma unroll
     for (int o = 0; o < 4; ++o)
@@ -177,9 +184,9 @@ __device__ __forceinline__ int dot16(const uint32_t* w, const uint4& x, int sum)
 
 template <int T>
 __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Active& x) {
-  int a = dot16(v.w, x.low, T == kXXS ? kMagic : 0), b = dot16(v.w + 4, x.high, 0);
+  const int a = dot16(v.w, x.low, T == kXXS ? kMagic : 0), b = dot16(v.w + 4, x.high, T == kXXS ? a : 0);
   float dot;
-  if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(a + b), kMagicValue);
+  if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(b), kMagicValue);
   else if constexpr (T == kM) dot = __fsub_rn(__int_as_float(a * v.k0 + (b * v.k1 + kMagic)), kMagicValue);
   else dot = float(a * v.k0 + b * v.k1);
   return __fmaf_rn(dot, __fmul_rn(v.d, x.scale), sum);
@@ -192,7 +199,7 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
                                              const int (&route)[kChunk], float (&out)[kChunk]) {
   constexpr int kBytes = block_bytes(T), kStride = 20 * kBytes, kValues = 2 * kTileRows;
   const int lane = threadIdx.x & 31, sub = lane & 7, block = lane >> 3;
-  const Copy own = table_copy();
+  const Lane own = lane_constants(a);
   // The IQ2 codes start 2 bytes into a block: even blocks' are 2 bytes off a word (all blocks are 2 mod 8 bytes long).
   const int shift = T == kM || block & 1 ? 0 : 16;
   const int codes = T == kM ? 4 * sub : 2 + 8 * sub - shift / 8, last = shift ? 8 : 4;
@@ -354,7 +361,7 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
                                           const int (&route)[kChunk]) {
   constexpr int kStride = down_bytes(T), kSteps = kDownTile / 2;
   const int lane = threadIdx.x & 31, side = lane >> 4, group = lane & 15, group2 = 16 + (lane & 1);
-  const Copy own = table_copy();
+  const Lane own = lane_constants(a);
   const int step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
   const int source = a.left_groups + group, source2 = a.left_groups + group2;
   // Compact IQ2_XXS rows are 150 bytes: every other one starts 2 bytes off a word.
