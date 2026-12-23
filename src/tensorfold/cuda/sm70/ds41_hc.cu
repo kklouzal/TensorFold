@@ -25,6 +25,8 @@
 // depend on the tokens beside it.
 //
 // Torch-free: tensor checks, device guard and stream are ds41_hc.cpp's.
+#include <numeric>
+
 #include "../small_gather_lines128.cuh"
 #include "ds41_hc_launch.h"
 #include "ds41_meeting.cuh"
@@ -272,16 +274,13 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     load_operands();
     load_y(a, kOwn * warp, col, own);
   }
-  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one: a CTA's
-  // columns are in two of a row's.
+  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one: a
+  // CTA's columns are in two of a row's.
   tensorfold::small_gather::SumPlace mine{};
   const auto load_sums = [&](int first) {
-    static_assert(kOwn == 1 && kColumns > tensorfold::small_gather::kPairColumns);
-    if (first >= a.tokens) return;
-    const uint32_t word =
-        __ldcs(reinterpret_cast<const uint32_t*>(mine.line + int64_t(first) * q.row_pairs * kLineBytes + mine.byte));
-    const __half2 h = *reinterpret_cast<const __half2*>(&word);
-    own.y[0] = make_float2(__low2float(h), __high2float(h));
+    using tensorfold::small_gather::kPairColumns;
+    static_assert(kOwn == 1 && kColumns > kPairColumns && kColumns - std::gcd(kColumns, kPairColumns) <= kPairColumns);
+    if (first < a.tokens) own.y[0] = tensorfold::small_gather::load_sums(q, mine, first);
   };
   if (solves)
 #pragma unroll 1

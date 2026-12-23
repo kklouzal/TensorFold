@@ -40,6 +40,10 @@ __device__ __forceinline__ void store16(unsigned char* at, unsigned long long x,
   asm volatile("st.volatile.global.v2.u64 [%0], {%1,%2};" :: "l"(at), "l"(x), "l"(y) : "memory");
 }
 
+__device__ __forceinline__ void store8(unsigned char* at, unsigned long long x) {
+  asm volatile("st.volatile.global.u64 [%0], %1;" :: "l"(at), "l"(x) : "memory");
+}
+
 __device__ __forceinline__ unsigned long long bits(float a, float b) {
   return (unsigned long long)__float_as_uint(b) << 32 | __float_as_uint(a);
 }
@@ -147,6 +151,17 @@ __device__ __forceinline__ SumPlace sum_place(const Hier128Params& q, uint64_t g
   const long long at = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2)) + (half + 1) * q.slot +
                        member * (q.slot / 2) + x / kPairColumns;
   return {q.box[q.rank] + at * kLineBytes, ((c & 31) >> 2) * 16 + high * 8 + (c & 3) * 2};
+}
+
+// The sums of columns col, col + 1 (col even) in row t's line, once a flag has shown that it arrived: a strong load of the
+// very word a sender stored, as take_lines' (a weak one, or one of another size, would race with the store), which also marks
+// the line for early eviction.
+__device__ __forceinline__ float2 load_sums(const Hier128Params& q, const SumPlace& at, long long t) {
+  unsigned long long v;
+  asm volatile("ld.relaxed.sys.global.L1::evict_first.u64 %0, [%1];"
+               : "=l"(v) : "l"(at.line + t * q.row_pairs * kLineBytes + (at.byte & ~7)) : "memory");
+  const uint32_t word = uint32_t(v >> (at.byte & 4) * 8);
+  return __half22float2(*reinterpret_cast<const __half2*>(&word));
 }
 
 // A thread's place in unit u: its line pair, and the row and the columns of a half-member's part that it holds of it.
@@ -358,12 +373,13 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
   if (live)
     for (int j = 0; j < half; ++j)
       if (j != member) store16(line(first_rank + j, stage3 + member * (q.slot / 2) + l3), x, y);
-  if constexpr (!kLand) {  // that a whole line arrives at once is NCCL's for NVLink: here its flag follows the other words
+  if constexpr (!kLand) {  // that a whole line arrives at once is NCCL's for NVLink: here its flag is released behind the rest
     unsigned char* const mine = line(q.rank, stage3 + member * (q.slot / 2) + l3);
     if (live && !tail) store16(mine, x, y);
-    __threadfence();
+    if (live && tail) store8(mine, x);
     __syncwarp();
-    if (live && tail) store16(mine, x, y);
+    __threadfence();
+    if (live && tail) store8(mine + 8, generation);
     release();
     return true;
   }
