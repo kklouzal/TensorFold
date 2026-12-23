@@ -192,7 +192,7 @@ struct SharedKernel {  // its launch's copy
 };
 constexpr int kInnerSteps = kInner / 32, kInnerGroups = (kInnerSteps + 3) / 4;  // down's columns by 32 and dmv13's K-groups of 128
 constexpr int kInnerWarps = kGateTiles, kDownWarps = kDownTiles / kInnerBlocks;  // of a CTA of either half
-static_assert(2 * kChunks == kBlocks - kInnerBlocks && kInnerWarps <= kThreads / 32 && kDownWarps * kInnerBlocks == kDownTiles);
+static_assert(2 * kChunks == kBlocks - kInnerBlocks && kInnerWarps < kThreads / 32 && kDownWarps * kInnerBlocks == kDownTiles);
 constexpr int kStagedMost = kInner / 8;                                          // of 16 bytes a token: x's chunk or hidden
 using Planes = dmvns::Ld<ds41_dense::kQ5K>;
 struct Held {  // a warp's tile: 256 of gate's or up's columns or down's 288
@@ -230,14 +230,16 @@ __device__ __forceinline__ uint4 pick(bool first, const uint4& a, const uint4& b
   return make_uint4(first ? a.x : b.x, first ? a.y : b.y, first ? a.z : b.z, first ? a.w : b.w);
 }
 
-// This warp's tile, if it has one: number `tile` of gate, up or down, with `chunk` of the first two's columns.
+// This warp's tile, if it has one: number `tile` of gate, up or down, with `chunk` of the first two's columns. Warp 0 has
+// none: it arrives at the meetings for its CTA, and a release waits for the loads that its warp still has under way.
 struct Task {
   bool inner, some;
   int tile, chunk;
 };
 __device__ __forceinline__ Task task_of(int block, int warp) {
-  if (block < kInnerBlocks) return {false, warp < kDownWarps, block * kDownWarps + warp, 0};
-  return {true, warp < kInnerWarps, (block & 1) * kInnerWarps + warp, (block - kInnerBlocks) >> 1};  // gate's tiles, then up's
+  const int own = warp - 1;
+  if (block < kInnerBlocks) return {false, own >= 0 && own < kDownWarps, block * kDownWarps + own, 0};
+  return {true, own >= 0 && own < kInnerWarps, (block & 1) * kInnerWarps + own, (block - kInnerBlocks) >> 1};  // gate's, up's
 }
 
 __device__ __forceinline__ void hold(Held& held, const SharedKernel& s, const Task& task) {
