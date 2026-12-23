@@ -302,8 +302,8 @@ using tensorfold::ds41_planes::DownPlanes;
 using tensorfold::ds41_planes::GateUpPlanes;
 using tensorfold::ds41_planes::iq1_fine;
 
-// Every stage fetches its own chunks and their block's scale. (A whole block at a time takes so many registers that an SM
-// holds two CTAs of the 32x128x64 tiles instead of three.)
+// Chunks come kHeld at a time, with their block's scales: a block's eight of gate|up where the registers allow it, else a
+// stage's own. (More of them than that and an SM holds two CTAs of the 32x128x64 tiles instead of three.)
 //
 // Gate|up (kIndexed): column 2r is row r of the per-expert table's bank, 2r + 1 row r of the per-expert index table's
 // (resolve() supplies it through MatrixParam::idxs); the table's stride is the bank's tiles (rows / 4).
@@ -315,6 +315,7 @@ struct PlanesIterator: ChunkStats<Type> {
   using ChunkStats<Type>::kStats;
   static constexpr bool kGateUp = std::is_same_v<Planes, GateUpPlanes<Type>>;
   static constexpr int kChunks = CTA_K / 32;
+  static constexpr int kHeld = kGateUp && (Type == 29 || (Type == 17 && CTA_K == 32)) ? 8 : kChunks, kStages = kHeld / kChunks;
   static_assert(CTA_N == THREADS && (CTA_K == 32 || CTA_K == 64));
 
   static constexpr Striding kMode = kGateUp ? Striding::kIndexed : Striding::kBlocked;
@@ -325,7 +326,7 @@ struct PlanesIterator: ChunkStats<Type> {
   // IQ2: codes in w0, w1, the block's FP16 scale, the IQ2_XS chunks' two 4-bit sub-scales in fine. IQ1_M: low index bytes in
   // w0, nibble bytes in w1, the block's scale and sixteen local scales.
   struct Fragments {
-    uint32_t w0[kChunks]{}, w1[kChunks]{}, fine[Type == 17 ? kChunks : 1]{};
+    uint32_t w0[kHeld]{}, w1[kHeld]{}, fine[Type == 17 ? kHeld : 1]{};
     std::conditional_t<Type == 29, uint2, uint16_t> scale{};
   };
 
@@ -363,12 +364,13 @@ struct PlanesIterator: ChunkStats<Type> {
 
   __device__ void Advance() {}
 
+  // (The mainloop fetches stage s before storing it and stores stage s - 1 before fetching s: what is held is consumed.)
   __device__ void Fetch(Fragments& f, bool mask)
   {
-    const int first = fetch_stage_++ * kChunks;
-    if (!(mask && active_)) return;
+    const int stage = fetch_stage_++, first = stage * kChunks;
+    if (stage % kStages || !(mask && active_)) return;
     PRAGMA_UNROLL
-    for (int j = 0; j < kChunks; ++j) {
+    for (int j = 0; j < kHeld; ++j) {
       const uint8_t* const code = bank_.code(row_, first + j);
       if constexpr (Type == 29) {
         f.w0[j] = __ldg(reinterpret_cast<const uint32_t*>(code));
@@ -383,18 +385,35 @@ struct PlanesIterator: ChunkStats<Type> {
     f.scale = __ldg(reinterpret_cast<const decltype(f.scale)*>(bank_.scale(row_, (before_ + first) / 8)));
   }
 
+  // Stage `Own` of those held; `group`: its first chunk's place in the block.
+  template <int Own>
+  __device__ static void decode(const Fragments& f, int group, uint16_t (&p)[kChunks][4], Stat (&s)[kChunks][kStats])
+  {
+    PRAGMA_UNROLL
+    for (int j = 0; j < kChunks; ++j) {
+      constexpr int first = Own * kChunks;
+      if constexpr (Type == 16) iq2_xxs(f.w0[first + j], f.w1[first + j], f.scale, p[j], s[j]);
+      if constexpr (Type == 17) iq2_xs(f.w0[first + j], f.w1[first + j], f.fine[first + j], f.scale, p[j], s[j]);
+      if constexpr (Type == 29)
+        iq1_m(f.w0[first + j], f.w1[first + j], iq1_fine(f.scale, group + j), f.scale.x & 0xffffu, p[j], s[j]);
+    }
+  }
+
   // Paired Store: the stage's packets into the weight tile and its stats into the stats tile.
   __device__ void Store(Fragments& f, Stat* stats_tile)
   {
-    const int first = store_stage_++ * kChunks;
+    const int stage = store_stage_++, group = (before_ + stage * kChunks) % 8;
     uint16_t p[kChunks][4]{};
     Stat s[kChunks][kStats]{};
-    PRAGMA_UNROLL
-    for (int j = 0; j < kChunks; ++j) {
-      if constexpr (Type == 16) iq2_xxs(f.w0[j], f.w1[j], f.scale, p[j], s[j]);
-      if constexpr (Type == 17) iq2_xs(f.w0[j], f.w1[j], f.fine[j], f.scale, p[j], s[j]);
-      if constexpr (Type == 29)
-        iq1_m(f.w0[j], f.w1[j], iq1_fine(f.scale, (before_ + first + j) % 8), f.scale.x & 0xffffu, p[j], s[j]);
+    switch (stage % kStages) {
+      case 0: decode<0>(f, group, p, s); break;
+      case 1: if constexpr (kStages > 1) decode<1>(f, group, p, s); break;
+      case 2: if constexpr (kStages > 2) decode<2>(f, group, p, s); break;
+      case 3: if constexpr (kStages > 3) decode<3>(f, group, p, s); break;
+      case 4: if constexpr (kStages > 4) decode<4>(f, group, p, s); break;
+      case 5: if constexpr (kStages > 5) decode<5>(f, group, p, s); break;
+      case 6: if constexpr (kStages > 6) decode<6>(f, group, p, s); break;
+      default: if constexpr (kStages > 7) decode<7>(f, group, p, s); break;
     }
     store_tiles<CTA_N, CTA_K>(smem_data_.ptr_, stats_tile, p, s);
   }

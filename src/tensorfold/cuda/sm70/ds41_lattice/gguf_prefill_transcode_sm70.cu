@@ -50,18 +50,22 @@ __global__ void __launch_bounds__(kThreads)
     check_kernel(const uint8_t* __restrict__ src, int64_t experts, int rows, int row_bytes, int left, int groups,
                  int* error) {
   using F = Format<Type>;
-  const int64_t items = experts * rows * groups;
+  constexpr int parts = From == Source::rows ? 1 : 32 / F::kGroup;  // groups an item
+  const int each = groups / parts;
+  const int64_t items = experts * rows * each;
   for (int64_t item = int64_t(blockIdx.x) * kThreads + threadIdx.x; item < items;
        item += int64_t(gridDim.x) * kThreads) {
-    const int64_t at = item / groups;
-    const int g = int(item % groups), row = int(at % rows);
+    const int64_t at = item / each;
+    const int g = int(item % each), row = int(at % rows);
     const uint8_t* const bank = src + at / rows * rows * row_bytes;
-    uint16_t packets[F::kGroup / 8];
-    if constexpr (From == Source::rows)
+    uint16_t packets[parts * F::kGroup / 8];
+    if constexpr (From == Source::rows) {
       GroupExact<Type>::decode(bank + int64_t(row) * row_bytes, left + g * F::kGroup, packets, error);
-    else
-      GroupExact<Type>::decode(InPlace{}, PlanesOf<Type, From>(bank, rows / PlanesOf<Type, From>::kTileRows), row,
-                               g * F::kGroup, left, packets, error);
+    } else {
+      typename F::Stat stats[parts];
+      GroupExact<Type>::decode(InPlace{}, PlanesOf<Type, From>(bank, rows / PlanesOf<Type, From>::kTileRows), row, g,
+                               left / 32 + g, packets, stats, error);
+    }
   }
 }
 

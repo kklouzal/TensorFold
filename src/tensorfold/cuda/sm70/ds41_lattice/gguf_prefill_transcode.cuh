@@ -74,15 +74,15 @@ __device__ __forceinline__ uint16_t iq2_packet(int index, uint32_t signs) {
 // 11..13 of both packets; its stats are d alone). decode() writes the 16-bit packets of a group's octets and returns
 // its stats word; IQ2_XS puts its two codes' high index bits at bits 16 and 18. The error flag is
 // raised if the group's largest decodable weight (d * (2s+1)/8 * 43, IQ1_M d * (2s+1) * 1.125) overflows FP16.
-// The second decode() reads a bank in the planes' order (../ds41_expert_planes.cuh): column k0 of its rows, column left + k0
-// of the source. load<V>(address) reads a field there, which is aligned.
+// The second decode() reads the 32 values `chunk` of a row of a bank in the planes' order (../ds41_expert_planes.cuh), its
+// 32 / kGroup groups; in the GGUF row they are number `source`. load<V>(address) reads a field there, which is aligned.
 template <int Type>
 struct GroupExact;
 
 template <>
 struct GroupExact<16> {
   __device__ static uint32_t from_fields(uint32_t indices, uint32_t meta, uint16_t d,
-                                        uint16_t (&packets)[4], int* error) {
+                                        uint16_t* packets, int* error) {
 #pragma unroll
     for (int q = 0; q < 4; ++q)
       packets[q] = iq2_packet((indices >> (8 * q)) & 255, (meta >> (7 * q)) & 127);
@@ -101,16 +101,16 @@ struct GroupExact<16> {
   }
 
   template <class Load, class Planes>
-  __device__ static uint32_t decode(const Load& load, const Planes& bank, int row, int k0, int left,
-                                    uint16_t (&packets)[4], int* error) {
-    const uint2 codes = load.template at<uint2>(bank.code(row, k0 / 32));
-    return from_fields(codes.x, codes.y, load.template at<uint16_t>(bank.scale(row, (left + k0) / 256)), packets, error);
+  __device__ static void decode(const Load& load, const Planes& bank, int row, int chunk, int source, uint16_t (&packets)[4],
+                                uint32_t (&stats)[1], int* error) {
+    const uint2 codes = load.template at<uint2>(bank.code(row, chunk));
+    stats[0] = from_fields(codes.x, codes.y, load.template at<uint16_t>(bank.scale(row, source / 8)), packets, error);
   }
 };
 
 template <>
 struct GroupExact<17> {
-  __device__ static uint32_t from_fields(uint32_t codes, uint16_t d, int s, uint16_t (&packets)[2], int* error) {
+  __device__ static uint32_t from_fields(uint32_t codes, uint16_t d, int s, uint16_t* packets, int* error) {
     uint32_t high = 0;
 #pragma unroll
     for (int q = 0; q < 2; ++q) {
@@ -133,19 +133,20 @@ struct GroupExact<17> {
   }
 
   template <class Load, class Planes>
-  __device__ static uint32_t decode(const Load& load, const Planes& bank, int row, int k0, int left,
-                                    uint16_t (&packets)[2], int* error) {
-    const int group = k0 / 32, half = k0 / 16 % 2;
-    const int s = (load.template at<uint8_t>(bank.fine(row, group)) >> (4 * half)) & 15;
-    return from_fields(load.template at<uint32_t>(bank.code(row, group) + 4 * half),
-                       load.template at<uint16_t>(bank.scale(row, (left + k0) / 256)), s, packets, error);
+  __device__ static void decode(const Load& load, const Planes& bank, int row, int chunk, int source, uint16_t (&packets)[4],
+                                uint32_t (&stats)[2], int* error) {
+    const uint2 codes = load.template at<uint2>(bank.code(row, chunk));
+    const uint32_t fine = load.template at<uint8_t>(bank.fine(row, chunk));
+    const uint16_t d = load.template at<uint16_t>(bank.scale(row, source / 8));
+    stats[0] = from_fields(codes.x, d, int(fine & 15), packets, error);
+    stats[1] = from_fields(codes.y, d, int(fine >> 4), packets + 2, error);
   }
 };
 
 template <>
 struct GroupExact<29> {
   __device__ static uint16_t from_fields(uint32_t low_codes, uint32_t high_codes, uint16_t bits, int local,
-                                        uint16_t (&packets)[2], int* error) {
+                                        uint16_t* packets, int* error) {
 #pragma unroll
     for (int q = 0; q < 2; ++q) {
       const uint32_t high = (high_codes >> (4 * q)) & 15;
@@ -169,14 +170,13 @@ struct GroupExact<29> {
   }
 
   template <class Load, class Planes>
-  __device__ static uint16_t decode(const Load& load, const Planes& bank, int row, int k0, int left,
-                                    uint16_t (&packets)[2], int* error) {
-    const int group = k0 / 32, half = k0 / 16 % 2;
-    const uint2 scales = load.template at<uint2>(bank.scale(row, (left + k0) / 256));
-    const int locals = int(tensorfold::ds41_planes::iq1_fine(scales, (left + k0) / 32 % 8));
-    return from_fields(load.template at<uint16_t>(bank.code(row, group) + 2 * half),
-                       load.template at<uint8_t>(bank.fine(row, group) + half), uint16_t(scales.x), (locals >> (3 * half)) & 7,
-                       packets, error);
+  __device__ static void decode(const Load& load, const Planes& bank, int row, int chunk, int source, uint16_t (&packets)[4],
+                                uint16_t (&stats)[2], int* error) {
+    const uint32_t low = load.template at<uint32_t>(bank.code(row, chunk)), high = load.template at<uint16_t>(bank.fine(row, chunk));
+    const uint2 scales = load.template at<uint2>(bank.scale(row, source / 8));
+    const int locals = int(tensorfold::ds41_planes::iq1_fine(scales, source % 8));
+    stats[0] = from_fields(low, high, uint16_t(scales.x), locals & 7, packets, error);
+    stats[1] = from_fields(low >> 16, high >> 8, uint16_t(scales.x), locals >> 3, packets + 2, error);
   }
 };
 
@@ -212,7 +212,7 @@ struct Staged {
 // Output columns cover source columns
 // [k_offset, k_offset + k). dst_w/dst_s: stacked canonical banks.
 template <int Type, Source From>
-__global__ void __launch_bounds__(kThreads)
+__global__ void __launch_bounds__(kThreads, From == Source::down ? 6 : 2)
     transcode_kernel(uint8_t* __restrict__ dst_w, uint8_t* __restrict__ dst_s,
                      int64_t w_stride, int64_t s_stride,
                      const uint8_t* __restrict__ src0,
@@ -222,11 +222,9 @@ __global__ void __launch_bounds__(kThreads)
                      const int32_t* __restrict__ count, int packs, int n_out,
                      int k, int k_offset, int src_stride, int* error) {
   using F = Format<Type>;
-  constexpr int octets = F::kGroup / 8;
   extern __shared__ __align__(16) uint8_t smem[];
   constexpr int sources = From == Source::gate_up ? 2 : 1;
   constexpr int rows = kPack / sources;
-  const int groups = k / F::kGroup;
   const int active = __ldg(count);
   if (active < 0 || active > slots || active > experts_n) {
     asm volatile("trap;");
@@ -242,47 +240,59 @@ __global__ void __launch_bounds__(kThreads)
     const int pack = work % packs;
     __syncthreads();  // the previous item is done with the staged rows
     // Stage the pack's source rows with 8-byte loads: contiguous rows, or their part of each plane (whole tiles, staged
-    // as a bank of just those).
+    // as a bank of just those; all loads of a source before its stores).
     for (int s = 0; s < sources; ++s) {
       const uint8_t* bank = (s ? src1 : src0) + int64_t(expert) * expert_stride;
       const int stage = s * rows * src_stride;
-      const auto copy = [&](int to, const uint8_t* from, int bytes) {
-        for (int i = threadIdx.x * 8; i < bytes; i += kThreads * 8)
-          *reinterpret_cast<uint64_t*>(smem + (From == Source::rows ? to + i : staged(to + i))) =
-              *reinterpret_cast<const uint64_t*>(from + i);
-      };
       if constexpr (From == Source::rows) {
-        copy(stage, bank + int64_t(pack) * rows * src_stride, rows * src_stride);
+        const uint8_t* from = bank + int64_t(pack) * rows * src_stride;
+        for (int i = threadIdx.x * 8; i < rows * src_stride; i += kThreads * 8)
+          *reinterpret_cast<uint64_t*>(smem + stage + i) = *reinterpret_cast<const uint64_t*>(from + i);
       } else {
         using Planes = PlanesOf<Type, From>;
-        constexpr int tiles = rows / Planes::kTileRows;
+        constexpr int tiles = rows / Planes::kTileRows, round = kThreads * 8;
         static_assert(rows % Planes::kTileRows == 0);
+        constexpr auto rounds = [](int plane) { return (tiles * Planes::tile_bytes(plane) + round - 1) / round; };
+        uint2 v[Planes::kPlanes][rounds(Planes::kCodes)];  // the codes are the largest plane
+        const auto each = [&](auto f) {
 #pragma unroll
-        for (int p = 0; p < Planes::kPlanes; ++p)
-          copy(stage + int(Planes::at(p, tiles)), bank + Planes::at(p, packs * tiles) + int64_t(pack) * tiles * Planes::tile_bytes(p),
-               tiles * Planes::tile_bytes(p));
+          for (int p = 0; p < Planes::kPlanes; ++p)
+#pragma unroll
+            for (int q = 0; q < rounds(p); ++q)
+              if (const int i = threadIdx.x * 8 + q * round; i < tiles * Planes::tile_bytes(p)) f(p, i, v[p][q]);
+        };
+        each([&](int p, int i, uint2& w) {
+          w = *reinterpret_cast<const uint2*>(bank + Planes::at(p, packs * tiles) + int64_t(pack) * tiles * Planes::tile_bytes(p) + i);
+        });
+        each([&](int p, int i, uint2& w) { *reinterpret_cast<uint2*>(smem + staged(stage + int(Planes::at(p, tiles)) + i)) = w; });
       }
     }
     __syncthreads();
     auto* weight = reinterpret_cast<uint16_t*>(dst_w + expert * w_stride);
     auto* stats =
         reinterpret_cast<typename F::Stat*>(dst_s + expert * s_stride);
-    for (int item = threadIdx.x; item < groups * kPack; item += kThreads) {
-      const int lane = item % kPack, g = item / kPack;
-      const uint8_t* stage = smem + lane % sources * rows * src_stride;
-      const int r = lane / sources;
-      uint16_t packets[octets];
-      typename F::Stat stat;
-      if constexpr (From == Source::rows)
-        stat = GroupExact<Type>::decode(stage + r * src_stride, k_offset + g * F::kGroup, packets, error);
-      else
-        stat = GroupExact<Type>::decode(Staged{smem}, PlanesOf<Type, From>(stage, rows / PlanesOf<Type, From>::kTileRows), r,
-                                        g * F::kGroup, k_offset, packets, error);
+    // A thread: 32 values of one output column at a time.
+    constexpr int parts = 32 / F::kGroup;
+    const int lane = threadIdx.x % kPack, r = lane / sources, stage = lane % sources * rows * src_stride;
+    for (int chunk = threadIdx.x / kPack; chunk < k / 32; chunk += kThreads / kPack) {
+      uint16_t packets[4];
+      typename F::Stat stat[parts];
+      if constexpr (From == Source::rows) {
 #pragma unroll
-      for (int q = 0; q < octets; ++q)
-        weight[(int64_t(pack) * (k / 8) + g * octets + q) * kPack + lane] =
-            packets[q];
-      stats[int64_t(g) * n_out + pack * kPack + lane] = stat;
+        for (int h = 0; h < parts; ++h) {
+          uint16_t part[4 / parts];
+          stat[h] = GroupExact<Type>::decode(smem + stage + r * src_stride, k_offset + chunk * 32 + h * F::kGroup, part, error);
+#pragma unroll
+          for (int q = 0; q < 4 / parts; ++q) packets[h * 4 / parts + q] = part[q];
+        }
+      } else {
+        GroupExact<Type>::decode(Staged{smem}, PlanesOf<Type, From>(smem + stage, rows / PlanesOf<Type, From>::kTileRows), r, chunk,
+                                 k_offset / 32 + chunk, packets, stat, error);
+      }
+#pragma unroll
+      for (int q = 0; q < 4; ++q) weight[(int64_t(pack) * (k / 8) + chunk * 4 + q) * kPack + lane] = packets[q];
+#pragma unroll
+      for (int h = 0; h < parts; ++h) stats[int64_t(chunk * parts + h) * n_out + pack * kPack + lane] = stat[h];
     }
   }
 }
