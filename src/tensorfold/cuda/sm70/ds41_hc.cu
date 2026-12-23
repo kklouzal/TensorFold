@@ -16,7 +16,8 @@
 //
 // With a sum the launch starts one step earlier, at y's partials: the row all-reduce over NVLink (small_gather_lines128.cuh),
 // a unit a warp, one or two warps in most CTAs. Its three hops are waits, so the weights and the residual arrive and the
-// other warps solve the mixes in the meantime; the CTAs meet when y is there. The sums are hier128_kernel's bits.
+// other warps solve the mixes in the meantime. Each warp then takes its token's columns from the lines of the last hop as
+// they arrive: no rows are stored, and the CTAs need not meet for them. The sums are hier128_kernel's bits.
 // An SM's loads come back in the order of their issue, and a CTA's weights are 48 KB: requested first, they hold the
 // partials up, and with them every rank. So up to kFirstUnits units a CTA asks for them when its units' first lines are sent.
 //
@@ -32,6 +33,7 @@ namespace ds41_hc {
 namespace {
 
 using tensorfold::small_gather::Hier128Params;
+using tensorfold::small_gather::kLineBytes;
 
 constexpr int kWarps = kThreads / 32;
 constexpr int kTile = 8, kOwn = kTile / kWarps;      // tokens per pass; tokens a warp expands
@@ -103,7 +105,6 @@ __device__ __forceinline__ void load_residual(const Args& a, int first, int col,
   for (int i = 0; i < kOwn; ++i) {
     const int t = first + i;
     if (t >= a.tokens) continue;
-    const int64_t at = int64_t(t) * kHidden + col;
 #pragma unroll
     for (int s = 0; s < kStreams; ++s)  // a new residual's stored values are not read
       v.r[i][s] = a.mix ? __ldcs(reinterpret_cast<const float2*>(a.residual + (int64_t(t) * kStreams + s) * kHidden + col))
@@ -215,6 +216,7 @@ constexpr int kNoSum = -1;
 template <bool Mix, int Terms>
 __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q) {
   constexpr bool kSum = Terms != kNoSum;
+  const bool adds = kSum || a.y;
   extern __shared__ __align__(16) float smem[];
   float* states = smem;                                     // [8 tokens][4][64] this pass's new residual
   float* leaves = states + (Mix ? kStates : 0);             // [8 tokens][24][33] the lanes' dots
@@ -226,10 +228,11 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   // Eights of tokens go to `solvers` warps in turn: to all, or to the last ones, which have no unit of the sum.
   int solver = warp, solvers = kWarps;
   uint64_t generation = 0;
+  const int half = q.world / 2;
+  const bool split = q.units <= kBlocks;      // a CTA's first `half` warps share its unit's stage 1
   if constexpr (kSum) {
-    generation = tensorfold::small_gather::call_generation(q.state);
     solver = kWarps - 1 - warp;
-    solvers = kWarps - static_cast<int>((q.units + kBlocks - 1) / kBlocks);
+    solvers = kWarps - (split ? half : static_cast<int>((q.units + kBlocks - 1) / kBlocks));
   }
   const bool solves = a.mix && solver < solvers;
   // The logits first: loads come back in order, and behind the weights solving could only start when those are in.
@@ -250,19 +253,36 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   bool aborted = false;
   uint32_t released = 0u;
   if constexpr (kSum) {
-    const long long unit = static_cast<long long>(warp) * kBlocks + block;
+    const auto next = [&] { return generation = tensorfold::small_gather::next_generation(q.state); };
+    const long long unit = static_cast<long long>(split ? 0 : warp) * kBlocks + block;
     const auto load_after_lines = [&] {
       if (q.units <= kFirstUnits) __syncthreads();
       load_operands();
     };
-    if (unit < q.units)
-      aborted = !tensorfold::small_gather::sum_unit<false, Terms>(q, unit, generation, released, load_after_lines);
-    else
+    if (unit < q.units && (!split || warp == 0)) {
+      aborted = !tensorfold::small_gather::sum_unit<false, Terms, false>(q, unit, next, released, load_after_lines, split);
+    } else {
+      if (unit < q.units && warp < half)
+        tensorfold::small_gather::send_partial<Terms>(q, unit, (q.rank + warp) % half, next);
+      else
+        next();
       load_after_lines();
+    }
   } else {
     load_operands();
     load_y(a, kOwn * warp, col, own);
   }
+  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one: a CTA's
+  // columns are in two of a row's.
+  tensorfold::small_gather::SumPlace mine{};
+  const auto load_sums = [&](int first) {
+    static_assert(kOwn == 1 && kColumns > tensorfold::small_gather::kPairColumns);
+    if (first >= a.tokens) return;
+    const uint32_t word =
+        __ldcs(reinterpret_cast<const uint32_t*>(mine.line + int64_t(first) * q.row_pairs * kLineBytes + mine.byte));
+    const __half2 h = *reinterpret_cast<const __half2*>(&word);
+    own.y[0] = make_float2(__low2float(h), __high2float(h));
+  };
   if (solves)
 #pragma unroll 1
     for (int k = solver; 8 * k < a.tokens; k += solvers) {
@@ -274,13 +294,23 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       });
     }
   if constexpr (kSum) {
-    ds41_meeting::meet(a.gate);
-    // Every CTA has read the call's generation. After an abort there are no more calls.
-    if (block == 0 && tid == 0 && !aborted) q.state[0] = generation;
-    load_y(a, kOwn * warp, col, own);
-  } else {
-    __syncthreads();
+    const int t = warp + kTile * (lane >> 1);
+    const unsigned char* const flag =
+        tensorfold::small_gather::sum_place(q, generation, block * kColumns + (lane & 1) * (kColumns - 1)).line +
+        int64_t(t) * q.row_pairs * kLineBytes + (kLineBytes - 8);
+    const int source = q.rank - q.rank % (q.world / 2) + block * kColumns / q.part;
+    unsigned long long since = 0ull;
+    for (uint32_t spins = 1; !aborted; ++spins) {
+      const bool missing = t < a.tokens && *reinterpret_cast<const volatile unsigned long long*>(flag) != generation;
+      if (!__any_sync(0xffffffffu, missing)) break;
+      if ((spins & 1023u) == 0u)
+        aborted = __any_sync(0xffffffffu, missing && !tensorfold::small_gather::keep_spinning(q.abort, since, q.rank, source,
+                                                                                                uint32_t(generation)));
+    }
+    mine = tensorfold::small_gather::sum_place(q, generation, col);
+    load_sums(kOwn * warp);
   }
+  __syncthreads();
   for (int first = 0; first < a.tokens; first += kTile) {
     const int count = min(kTile, a.tokens - first);
 #pragma unroll
@@ -295,7 +325,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       } else {
         m.pre = make_float4(1.f, 0.f, 0.f, 0.f);
       }
-      if (!a.mix || !a.y) {  // a new residual; the stored one as it is
+      if (!a.mix || !adds) {  // a new residual; the stored one as it is
         m.post = make_float4(1.f, 1.f, 1.f, 1.f);
 #pragma unroll
         for (int s = 0; s < kStreams; ++s) m.comb[s] = make_float4(s == 0, s == 1, s == 2, s == 3);
@@ -308,7 +338,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         n[o] = madd(n[o], own.y[i], at(m.post, o));
         c = o ? madd(c, n[o], at(m.pre, o)) : times(n[o], m.pre.x);
         squares = __fmaf_rn(n[o].y, n[o].y, __fmaf_rn(n[o].x, n[o].x, squares));
-        if (a.y) __stcs(reinterpret_cast<float2*>(a.residual + (int64_t(t) * kStreams + o) * kHidden + col), n[o]);
+        if (adds) __stcs(reinterpret_cast<float2*>(a.residual + (int64_t(t) * kStreams + o) * kHidden + col), n[o]);
         if constexpr (Mix) *reinterpret_cast<float2*>(states + (k * kStreams + o) * kColumns + 2 * lane) = n[o];
       }
       *reinterpret_cast<float2*>(collapsed + t * kColumns + 2 * lane) = c;
@@ -320,7 +350,8 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       }
     }
     if (first + kTile < a.tokens) {
-      load_y(a, first + kTile + kOwn * warp, col, own);
+      if constexpr (kSum) load_sums(first + kTile + kOwn * warp);
+      else load_y(a, first + kTile + kOwn * warp, col, own);
       load_residual(a, first + kTile + kOwn * warp, col, own);
     }
     if constexpr (Mix) {
@@ -350,6 +381,9 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   }
 
   ds41_meeting::meet(a.gate);
+  // Every CTA has read the call's generation. After an abort there are no more calls.
+  if constexpr (kSum)
+    if (block == 0 && tid == 0 && !aborted) q.state[0] = generation;
 
   if constexpr (Mix)
     if (warp == kWarps - 1 && block < a.tokens) sum_up(a, block, lane);

@@ -485,7 +485,7 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
   bool aborted = false;
   uint32_t released = 0u;
   for (long long u = blockIdx.x * 8ll + (threadIdx.x >> 5); u < q.units && !aborted; u += gridDim.x * 8ll)
-    aborted = !sum_unit<F32, Terms>(q, u, generation, released, [] {});
+    aborted = !sum_unit<F32, Terms>(q, u, [&] { return generation; }, released, [] {});
   if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;  // never: it keeps the loads
   complete_call(q.state, generation, aborted);
 }

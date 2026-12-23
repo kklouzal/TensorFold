@@ -622,31 +622,34 @@ class NCCL:
             return True
 
     def _hier128_operands(self, name, send, recv, addend, weights) -> bool:
-        """``all_reduce_rows_hier128``'s operand checks: False when the mailbox does not admit the shape."""
+        """``all_reduce_rows_hier128``'s operand checks: False when the mailbox does not admit the shape. ``recv`` None: FP16
+        sums that stay in the mailbox (``rows_hier128_call``)."""
         inputs = (send,) if addend is None else (send, addend)
         dtype = torch.float32 if addend is None else torch.float16
-        shape = recv.shape
+        stored = () if recv is None else (recv,)
+        shape = (recv if stored else inputs[-1]).shape
         if (not all(isinstance(t, torch.Tensor) and t.ndim == 2 and t.dtype == dtype
                     and t.device == self.device and t.is_contiguous() for t in inputs)
-                or not isinstance(recv, torch.Tensor) or recv.dtype not in (torch.float16, torch.float32)
-                or inputs[-1].shape != shape or recv.device != self.device or not recv.is_contiguous()
+                or any(not isinstance(t, torch.Tensor) or t.dtype not in (torch.float16, torch.float32)
+                       or t.device != self.device or not t.is_contiguous() for t in stored)
+                or inputs[-1].shape != shape
                 or send.shape != (shape if weights is None else (6 * shape[0], shape[1]))):
             raise ValueError(f"{name}: contiguous FP32 [rows, dims] input (FP16 with an addend) "
                              "and FP16 or FP32 output required")
-        if weights is not None and (addend is None or recv.dtype != torch.float16 or weights.dtype != torch.float32
+        f32 = recv is not None and recv.dtype == torch.float32
+        if weights is not None and (addend is None or f32 or weights.dtype != torch.float32
                                     or weights.shape != (shape[0], 6) or weights.device != self.device
                                     or not weights.is_contiguous()):
             raise ValueError(f"{name}: weights are contiguous FP32 [rows, 6], with an addend and FP16 output")
         rows, dims = shape
-        f32 = recv.dtype == torch.float32
         if self.small_gather.hier128_units(rows, dims, f32) == 0:
             return False
-        b, align, to = recv.data_ptr(), 16 if addend is None else 8, 16 if f32 else 8
+        b, align, to = 0 if recv is None else recv.data_ptr(), 16 if addend is None else 8, 16 if f32 else 8
         for t in inputs:  # a rank-local fallback would desynchronize the cohort's calls
             a = t.data_ptr()
             if a % align or b % to:
                 raise ValueError(f"{name}: {align}-byte aligned inputs and {to}-byte aligned output required")
-            if a < b + recv.numel() * recv.element_size() and b < a + t.numel() * t.element_size():
+            if stored and a < b + recv.numel() * recv.element_size() and b < a + t.numel() * t.element_size():
                 raise ValueError(f"{name}: inputs and output must not overlap")
         return True
 
@@ -675,19 +678,21 @@ class NCCL:
             return True
 
     @contextmanager
-    def rows_hier128_call(self, send: torch.Tensor, recv: torch.Tensor, addend: torch.Tensor | None = None,
+    def rows_hier128_call(self, send: torch.Tensor, addend: torch.Tensor | None = None,
                           weights: torch.Tensor | None = None):
-        """``all_reduce_rows_hier128`` (FP16 ``recv``) made by a kernel of another module (``sm70.ds41_hc``): the call's
-        parameters (``Hier128Params``' bytes) for exactly one launch on the current stream inside the context. Every rank
-        does the same for the same call. The caller retains the operands until that launch completes."""
+        """``all_reduce_rows_hier128`` made by a kernel of another module (``sm70.ds41_hc``) that takes the FP16 sums from the
+        mailbox itself: the call's parameters (``Hier128Params``' bytes) for exactly one launch on the current stream
+        inside the context. Every rank does the same for the same call. The caller retains the operands until that launch
+        completes."""
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("rows_hier128_call: communicator admission is closed")
-            if recv.dtype != torch.float16 or not self._hier128_operands("rows_hier128_call", send, recv, addend, weights):
-                raise ValueError(f"rows_hier128_call: no FP16 sum of {list(recv.shape)} over 128-byte lines")
+            shape = (send if addend is None else addend).shape
+            if not self._hier128_operands("rows_hier128_call", send, None, addend, weights):
+                raise ValueError(f"rows_hier128_call: no FP16 sum of {list(shape)} over 128-byte lines")
             small, stream = self.small_gather, torch._C._cuda_getCurrentRawStream(self.device.index)
             capture = small.begin(stream)
-            yield small.hier128_call(send.data_ptr(), recv.data_ptr(), *recv.shape,
+            yield small.hier128_call(send.data_ptr(), *shape,
                                      0 if addend is None else addend.data_ptr(),
                                      0 if weights is None else weights.data_ptr())
             small.finish(stream, capture)

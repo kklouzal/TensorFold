@@ -55,10 +55,8 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
   if (sum) {
     TORCH_CHECK(!y && sum->size() == sizeof(call), "HC transition: a sum's parameters take y's place");
     std::memcpy(&call, sum->data(), sizeof(call));
-    TORCH_CHECK(call.dims == kHidden && call.pairs == m * call.row_pairs && call.units >= 1 && call.units <= kMaxUnits &&
-                    reinterpret_cast<uintptr_t>(call.recv) % 16 == 0,
+    TORCH_CHECK(call.dims == kHidden && call.pairs == m * call.row_pairs && call.units >= 1 && call.units <= kMaxUnits,
                 "HC transition: the sum must be of [", m, ", ", kHidden, "] rows, at most ", kMaxUnits, " units");
-    a.y = call.recv;
   }
   TORCH_CHECK(y || sum || mix, "HC transition: a residual without y needs its mix");
   if (mix) a.mix = read(*mix, {m, kFnRows}, device, "mix");
