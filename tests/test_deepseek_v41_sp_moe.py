@@ -169,7 +169,7 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
     # Collectives.sum_half_pair off the hier paths: sum_half(add_halves(a, b))
     sums = SimpleNamespace(sums_terms=lambda *_: False, sum_half=collective,
                            sum_half_pair=lambda a, b: collective(band.add_halves(a, b)))
-    owner = SimpleNamespace(c=sums, g=SimpleNamespace(top_k=6, routed_scale=1.5),
+    owner = SimpleNamespace(c=sums, g=SimpleNamespace(top_k=6, routed_scale=1.5), _mixes=lambda *_: False, _usage=lambda *_: {},
                             local=range(192), w=SimpleNamespace(compact_expert_down=True),
                             decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x)
     actual = target.Target.moe(owner, layer, row, step=step)
@@ -229,7 +229,8 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
                             g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
                             w=SimpleNamespace(compact_expert_down=True), shared_stream=side,
                             decode_moe=SimpleNamespace(experts=lambda y, *_, **__: on("experts", y)),
-                            _linear=lambda y, _: on("sh_down", shared))
+                            _linear=lambda y, _: on("sh_down", shared), _mixes=lambda *_: False, _usage=lambda *_: {},
+                            _mixture=lambda _, y, step: on("mixture", (y, shared, step)), _branch_sum=lambda *parts: on("sum", parts))
     actual = target.Target.moe(owner, layer, x)
     assert torch.equal(actual, (x.float() * 2 + 0.5).half())
     branch = ["sh_gu", "swiglu", "sh_down"]
@@ -238,6 +239,12 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
     else:
         assert events == ["side waits main", *(f"{n}@side" for n in branch), "router@main", "experts@main",
                           "main waits side", "add@main", "sum@main"]
+    events.clear()      # one launch where it serves the rows: no fork, and the sum takes its three results
+    owner._mixes = lambda *_: True
+    routes, own, weights = target.Target.moe(owner, layer, x, step=SimpleNamespace(round_w576_routed=None))
+    assert routes is x and own is shared and weights.round_w576_routed is None
+    assert events == ["mixture@main", "sum@main"]
+
 
 def run_native(rank, world, master, port):
     import os

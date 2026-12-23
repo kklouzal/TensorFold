@@ -82,10 +82,12 @@ constexpr int kSpread = kSpreadTiles, kSpreadChunks = kSpreadMaxChunks;
 // The activations of K-groups [g0, g0 + GC) into xs, [row tile][group][16 x 8 columns][8 rows]: zeros past M and K.
 // WEIGHTED: FP16(x * weight), weight FP32 [K]; GC * 128 must divide the CTA's 256 threads, so that a thread stages one
 // block of eight columns. WRITTEN: this launch wrote x before a meeting (ds41_meeting.cuh).
-template <int MT, bool WEIGHTED, bool WRITTEN>
+// THREADS: the CTA's.
+template <int MT, bool WEIGHTED, bool WRITTEN, int THREADS = 32 * kSpread>
 __device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
                                            const float* __restrict__ weight) {
-  constexpr int batch = 4, threads = 32 * kSpread;
+  constexpr int batch = 4, threads = THREADS;
+  static_assert(!WEIGHTED || THREADS == 256, "a thread weighs one block of eight columns");
   const int vecs = MT * GC * 128;
   float by[8] = {};
   if constexpr (WEIGHTED) {
@@ -122,14 +124,14 @@ __device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restric
   }
 }
 
-template <int FMT, int MT, bool WEIGHTED = false, bool WRITTEN = false>
+template <int FMT, int MT, bool WEIGHTED = false, bool WRITTEN = false, int THREADS = 32 * kSpread>
 __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g0, int groups, int GC, int S, int G,
                                             const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
                                             float (&acc)[MT][8], const float* __restrict__ weight = nullptr) {
   const int lane = threadIdx.x % 32, r = (lane & 3) + ((lane & 16) ? 4 : 0);
   Loaded<FMT> A;
   if (on) load_planes<FMT>(A, sg, t, g0, S, G, lane);
-  stage_rows<MT, WEIGHTED, WRITTEN>(g0, GC, x, ldx, M, K, xs, weight);
+  stage_rows<MT, WEIGHTED, WRITTEN, THREADS>(g0, GC, x, ldx, M, K, xs, weight);
   __syncthreads();
   if (!on) return;
   for (int i = 0; i < groups; ++i) {
