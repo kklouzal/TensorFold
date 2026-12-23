@@ -1242,10 +1242,10 @@ a value needs all columns, instead of ending the launch. No two such kernels may
 Cross-GPU sums from 7 rows send 128-byte lines with their own generation number instead of 16-byte ones.
 
 The DSpark draft head runs on the same kernels: its weights are the checkpoint's 8-bit values with their exact scales
-(`ds41_dense` format E8), its attention and its context rows are one launch each (`ds41_draft_attention`), its experts
-run on tensor cores (`ds41_draft_experts`), and the five Markov steps with the exchange of the ranks' maxima are one
-launch (`ds41_draft_tokens`). Drafting needs the small NVLink collectives; a node without them cannot use `--draft-method
-dspark` at eight ranks.
+(`ds41_dense` format E8), its attention is one launch (`ds41_draft_attention`), as are the context rows of up to 64
+verified tokens (`ds41_draft_context`), its experts run on tensor cores (`ds41_draft_experts`), and the five Markov steps
+with the exchange of the ranks' maxima are one launch (`ds41_draft_tokens`). Drafting needs the small NVLink
+collectives; a node without them cannot use `--draft-method dspark` at eight ranks.
 
 Kernel times on one V100 (microseconds, CUDA graphs):
 
@@ -1779,15 +1779,15 @@ distributions agree. Greedy proposals are unchanged.
 
 Positive-temperature streams with top-k off and no grammar, penalties,
 probability output or forced reply draw on the GPU in decode graph rounds and
-DSpark verification rows. Each rank keeps its vocabulary shard. Fused Triton
+DSpark verification rows; in verification rows a grammar's streams do too. Each rank keeps its vocabulary shard. Fused Triton
 kernels apply the host sampler's rule exactly: fixed-point masses, an exact
 top-p boundary from a four-pass radix select with tied scores taken in token
 order (skipped when no row has a top-p cut, as with top-p 1.0), min-p, then
 the keyed Gumbel draw. GPU tests compare every draw with
 the host sampler, including ties, masked rows and eight simulated ranks. Those
-streams keep run-ahead decoding. With top-k off, a reply's first token and the rows
-that a grammar, a penalty or probability output needs in full draw the same way on
-rank 0's GPU. Top-k policies, and a top-p too small for the device's exact arithmetic
+streams keep run-ahead decoding. With top-k off, a reply's first token and the decode
+rounds' rows that a grammar, a penalty or probability output needs in full draw the
+same way on rank 0's GPU. Top-k policies, and a top-p too small for the device's exact arithmetic
 (below about 2^-51), keep the host sampler.
 
 `tests/cuda/deepseek_v41/test_dspark_fused.py` compares the DSpark head with the independent pure-torch oracle
@@ -1799,16 +1799,27 @@ the oracle differs from itself by up to 0.1 relative L2 per row, and by up to 1.
 
 A reply grammar such as strict tool calling constrains nothing until the reply
 reaches it. While a stream's grammar is idle, for example during thinking, the
-stream uses the device greedy packet or keyed draw. A token that can start the
-grammar (the thinking close or the tool-call opener) ends the stream's
-verification block as an end token does, so no unmasked row the grammar
-constrains is kept. DSpark verification runs ahead of the host under an idle
-grammar too: every GPU applies the same rule, and a stream whose grammar starts
-commits nothing from the frame already in flight and gets its masked rows in the
-next one ([measured](#index-scores-on-the-tensor-cores-2026-12-21)). Rows the grammar does constrain are
-drawn on rank 0 by a full-vocabulary device sampler over the gathered masked rows, under the same keyed rule. On eight V100s, a
-short strict-tool request rose from 30.7 to 112.5 tok/s. A 3,488-token strict
-`write_file` call rose from 50.4 to 99.7 tok/s with the same tokens.
+stream uses the device greedy packet or keyed draw.
+
+DSpark verification keeps running ahead of the host whether a grammar is idle or
+active. Rank 0 computes the masks of the rows a grammar constrains, and every GPU
+applies its own vocabulary part of them to its own logits before the devices choose
+and accept tokens. A frame that lays its rows out on the device posts the drafts it
+verifies to host memory as it starts, so the masks are computed beside its forward.
+The frame of a lone stream with no copied text staged verifies all its drafts and
+does not post them: its masks are computed after the forward. A drafted token that starts
+the grammar (the thinking close or the tool-call opener) has the rows after it masked
+in the same frame. Only policies the devices cannot draw (top-k, a top-p too small
+for the device's exact arithmetic) still gather a stream's full verification rows
+on rank 0, and a round with such a stream does not run ahead. Decode rounds without
+drafts still draw a constrained row on rank 0.
+
+The speed of masks applied this way has not been measured yet. Two earlier steps
+were: running ahead under an idle grammar alone
+([measured](#index-scores-on-the-tensor-cores-2026-12-21)), and, on 2026-11-28, drawing
+an idle grammar's rows on every GPU and its constrained rows on rank 0's. On eight
+V100s that step raised a short strict-tool request from 30.7 to 112.5 tok/s and a
+3,488-token strict `write_file` call from 50.4 to 99.7 tok/s with the same tokens.
 
 Decode index layers 24–36 rank their top 512 among layer 20's 2,048
 candidate blocks. They now score only those blocks' 16,384 slots instead of
@@ -2078,8 +2089,8 @@ qualification remain pending.
   use expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op). From 3
   rows the shared expert runs on a forked stream beside the router and routed experts (same bits).
 - DSpark: verify graphs per width at the 32,768-position class and `--context`, with the
-  [verify rows](#rows-by-confidence-2026-12-22) of each width. Between replays, one fused kernel decides every lane's
-  acceptance on the device. Its Triton kernels, the draft-row gather and the draw are compiled at startup after the
+  [verify rows](#rows-by-confidence-2026-12-22) of each width. Between replays, the rows a reply grammar constrains get
+  their masks on every GPU and one fused kernel decides every lane's acceptance on the device. Its Triton kernels, the draft-row gather and the draw are compiled at startup after the
   verify captures.
 - Weights: dense Q8_0 projections keep one FP16 scale word per step (21.9 MiB per GPU less), and the ratio-2
   compressor's coefficients stay BF16 (30.0 MiB less): rows 1-2 on the row grid, 3-16 on `ds41_gate`, 17-256 on

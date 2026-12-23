@@ -75,7 +75,7 @@ def decide(choices, anchor, proposed, room, eos):
     return accepted_prefix(reachable(), [anchor, *proposed], room, eos)
 
 
-def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, constraint=None, sampler=None):
+def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, constraint=None):
     """Sampled verification coupled to serial decoding: every row draws the target's own keyed token.
 
     Row j (the anchor, then each proposal) samples position ``position + 1 + j`` with ``sample_rows``, the serial
@@ -84,11 +84,8 @@ def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, cons
     drafting adds no drafter bias: a point-mass proposal survives with probability p(token), as under standard
     rejection. Verify-row logits are not bit-identical to the decode-row logits of an undrafted run (multi-row
     frames, other kernels and reduction orders), so a drafted reply can differ from it at a near-tie draw. A reply
-    grammar first drops proposals no path can keep, then masks each retained row by its path. ``sampler``: a
-    one-rank full-vocabulary ``DeviceSampler`` that draws every retained row at once under the same rule (a top-k-off
-    policy); each row keeps ``sample_rows``' NaN/+inf and no-finite-score errors, raised only if the row is reached.
+    grammar first drops proposals no path can keep, then masks each retained row by its path.
     """
-    from tensorfold.cuda.device_sampling import drawn, eligible
     from tensorfold.cuda.sampling import sample_rows
 
     if len(logits) != len(proposed) + 1 or room <= 0:
@@ -99,10 +96,6 @@ def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, cons
         window = constraint.window(tokens, list(range(-1, len(proposed))))
         tokens = window.tokens
         rows = constraint.mask(logits[:len(tokens)], window) if window.rows else logits[:len(tokens)]
-    if sampler is not None and eligible(sampling):
-        n = len(tokens)
-        choices = drawn(sampler.packet(rows[:n], [position + 1 + j for j in range(n)], [sampling] * n))
-        return decide(choices, anchor, tokens[1:], room, eos)
     # only rows a surviving parent can reach are drawn
     choices = []
     for j in range(len(tokens)):
@@ -111,12 +104,3 @@ def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, cons
         if j + 1 >= len(tokens) or choice != tokens[j + 1] or choice in eos or len(choices) >= room:
             break
     return decide(choices + [(None, None)] * (len(tokens) - len(choices)), anchor, tokens[1:], room, eos)
-
-
-def decide_unmasked(constraint, choices, anchor, proposed, room, eos):
-    """A lane whose grammar is idle at its anchor, chosen from unmasked rows. A token that can end idleness
-    (``Constraint.triggers``) ends the round's choices as an end token does, so every reachable row is unconstrained
-    (row 0 is, so a round always emits a token) and the row after a trigger waits for the next round, masked when the
-    grammar then constrains it. A run-ahead round applies the same rule on the device
-    (``FixedDraftDecoder._ends_table``)."""
-    return decide(choices, anchor, proposed, room, (*eos, *constraint.triggers))

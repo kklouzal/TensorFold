@@ -2271,10 +2271,7 @@ def _idle_grammar_lanes(fail_at=None, trigger=115):
     )
 
     class Grammar:
-        triggers, active, seen = (trigger,), False, ()
-
-        def idle(self):
-            return not self.active
+        active, seen = False, ()
 
         def advance(self, tokens):
             if fail_at in tokens:
@@ -2283,7 +2280,6 @@ def _idle_grammar_lanes(fail_at=None, trigger=115):
             self.active |= trigger in tokens
 
         def window(self, tokens, parents):
-            assert self.active or trigger in tokens[1:]     # nothing else of an idle lane reads the grammar
             return Window(tokens, parents)
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
@@ -2342,9 +2338,8 @@ def test_run_ahead_continues_through_a_grammars_trigger(trigger):
     for _ in range(3):                      # blocks at 10, 14 and 18, each decided as its successor starts
         assert decoder.round() == []
     assert [frame[0] for frame in sent] == [OP_DRAFT_VERIFY_BATCH, *[OP_DRAFT_VERIFY_AHEAD] * 3]
-    # (room, stops) of the free and the ruled lane, then the end tokens. Stop bit 0: the model's end token; bit 1: the
-    # trigger, for the ruled lane alone and only where its rows have no masks. A masked lane's room: its window's rows.
-    assert [frame[3] for frame in sent[1:]] == [(39, 1, 39, 3, 99, trigger), (35, 1, 4, 1, 99), (31, 1, 4, 1, 99)]
+    # (room, stops) of the free and the ruled lane, then the end token. A grammar lane's room: the rows its grammar keeps.
+    assert [frame[3] for frame in sent[1:]] == [(39, 1, 4, 1, 99), (35, 1, 4, 1, 99), (31, 1, 4, 1, 99)]
     assert free.out == ruled.out == [5, *range(111, 123)]           # no token lost or repeated
     assert ruled.constraint.seen == tuple(ruled.out[1:])
 
@@ -2357,11 +2352,10 @@ def test_a_grammar_that_fails_on_its_chosen_tokens_ends_only_its_own_run_ahead_l
     assert free.out == [5, *range(111, 115)] and owner.settle_rooms()[1] == (free.count - len(free.out), 0)
 
 
-def test_idle_strict_grammar_lane_uses_unmasked_choices_until_the_grammar_starts():
+def test_an_idle_strict_grammar_constrains_no_row_before_a_drafted_trigger():
     xgr = pytest.importorskip("xgrammar")
 
     from tensorfold.engine.grammar import Grammars
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import decide_unmasked
     from tensorfold.families.deepseek_v4.strict_tools_v41 import CLOSE, INVOKE_END, OPEN, Plan
 
     tools = [{"type": "function", "function": {"name": "now", "strict": True}}]
@@ -2377,20 +2371,14 @@ def test_idle_strict_grammar_lane_uses_unmasked_choices_until_the_grammar_starts
     )
     matcher.advance([1])
     assert matcher.idle()
-    # free thinking rows: every unmasked choice that follows its draft is kept
-    rows = [(1, None), (1, None), (1, None), (1, None)]
-    assert decide_unmasked(matcher, rows, 1, [1, 1, 1], 8, (0,)) == [1, 1, 1, 1]
-    # a drafted </think> reaches the answer grammar: only the rows before the first constrained row are reachable
-    tokens = [1, 1, 2, 3]
-    window = matcher.window(tokens, [-1, 0, 1, 2])
-    limit = min(window.rows[0] if window.rows else 4, len(window.tokens))
-    assert 1 <= limit < 4
-    rows = [(t, None) for t in tokens[1:]] + [(6, None)]
-    chosen = decide_unmasked(matcher, rows, 1, tokens[1:], 8, (0,))
-    assert chosen == tokens[1:limit + 1][:limit] and len(chosen) == limit
-    assert matcher.observed == 1                  # the window rolled itself back
-    matcher.advance(chosen)
-    assert not matcher.idle() or limit == 1
+    parents = [-1, 0, 1, 2]
+    window = matcher.window([1, 1, 1, 1], parents)              # free thinking
+    assert window.tokens == [1, 1, 1, 1] and not window.rows
+    window = matcher.window([1, 1, 2, 3], parents)              # a drafted </think>
+    assert window.tokens == [1, 1, 2, 3] and window.rows == [2, 3]
+    assert matcher.observed == 1 and matcher.idle()             # the window rolled itself back
+    matcher.advance([1, 2])
+    assert not matcher.idle()
 
 
 def test_unmasked_streams_and_run_ahead_with_an_idle_grammar():
@@ -2730,8 +2718,6 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     seen = []
 
     class Constraint:
-        triggers, waits = (), False
-
         def window(self, tokens, parents):
             seen.append(list(tokens))
             return SimpleNamespace(tokens=tokens, rows=(), bits=None)
@@ -2749,7 +2735,7 @@ def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     owner = SimpleNamespace(head=_RING_HEAD, depth_for=lambda _count: 3, decided=None, device_settled=None,
                             pending=(0, (0, 1, 2)), drafts=lambda event: None)
     owner.decide = lambda sequence, decisions: setattr(owner, "decided", decisions)
-    decoder.e = SimpleNamespace(_draft_verify=owner, full_sampler=None)
+    decoder.e = SimpleNamespace(_draft_verify=owner)
     rows = torch.zeros(12, 3)
     rows[:, 0], rows[:, 1] = 1.0, torch.tensor([10., 11., 12., 12., 20., 20., 20., 20., 30., 31., 31., 31.])
     packets = clean(rows[None].expand(8, -1, -1).clone())
@@ -2771,14 +2757,14 @@ class _Rule:
     then two tokens in three are allowed, which ones depending on every token since."""
 
     def __init__(self, trigger):
-        self.triggers, self.state = (trigger,), None
+        self.trigger, self.state = trigger, None
 
     def idle(self):
         return self.state is None
 
     def after(self, state, token):
         if state is None:
-            return 1 if token == self.triggers[0] else None
+            return 1 if token == self.trigger else None
         return (5 * state + token) % 97
 
     @staticmethod
@@ -2804,6 +2790,12 @@ class _Rule:
             window.rows, window.bits = rows, np.stack(bits)
         return window
 
+    @staticmethod
+    def mask(logits, window):
+        logits[window.rows] = logits[window.rows].masked_fill(
+            torch.from_numpy(np.unpackbits(window.bits.view(np.uint8), axis=1, bitorder="little") == 0), float("-inf"))
+        return logits
+
     def advance(self, tokens):
         for token in tokens:
             assert self.allows(self.state, token)
@@ -2812,14 +2804,15 @@ class _Rule:
 
 @pytest.mark.parametrize("table", [(3, 6, 11), (2, 3, 4), (6, 12, 18), ((2, 3, 6), 6, (4, 9, 15, 18)),
                                    ((2, 6, 16), (4, 7, 21), (5, 15, 28))])
-def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
+def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_rows, table):
     """Three lanes decoded to their ends by the decoder, control frames, verify owner and shapes, over a target whose
     next token depends on its row's lane, position and input: right and wrong drafts, any confidences, end tokens, a
     vector that narrows as lanes end, and run-ahead successors decided on the device. The last table's streams copy:
     each reply follows its prompt but for a few changed tokens, and vectors with nothing staged take the shapes without
-    counts for copies. Every third reply is drawn at temperature 1 or 1.4: its tokens are the host rule's keyed draws.
-    Half the replies follow a grammar that is idle until its trigger, or active from the start: they are the serial
-    decoder's choices among the tokens it allows."""
+    counts for copies. Half the replies are drawn at temperature 1 or 1.4, half of these from their 20 best tokens (such a
+    lane is decided from its full rows, beside lanes under masks): their tokens are the host rule's keyed draws. Three in
+    four replies follow a grammar that is idle until its trigger, or active from the start: they are the serial decoder's
+    choices among the tokens it allows."""
     import random
     from collections import Counter
 
@@ -2878,16 +2871,17 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     assert [(width, rows, menu) for width, _, rows, menu in plain] == (
         [(1, 6, ((2,), 0.3)), (2, 7, ((4,), 0.3)), (3, 15, ((5,), 0.3))] if copying else [])
     owner = FixedVerifyOwner(*build(widths), copies=copies, plain=build(plain))
-    ran = Counter()
+    ran, settled = Counter(), []
     for shape in owner.shapes:
         shape._verify = lambda *args, shape=shape, run=shape._verify: ran.update([shape in owner._plain.values()]) or run(*args)
     assert all(shape.shared == (shape.tokens < 6 * shape.bucket or len(shape.sizes) > 1) for shape in owner.shapes)
     masked, mask, run_ahead = [], owner.mask, owner.verify_ahead
-    owner.mask = lambda *args: masked.append(1) or mask(*args)
+    owner.mask = lambda *args: masked.append(args[0]) or mask(*args)
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.part, engine.context, engine.target = 0, 1, None, parts.context, target
-    engine.vocab = VOCAB
+    engine.vocab, gathered = VOCAB, []
+    engine.coll = SimpleNamespace(gather=lambda part: gathered.append(owner.pending[0]) or part)
     engine._draft_verify, engine.readback = owner, Readback(device)
     engine.pipes = SimpleNamespace(send=lambda frame: None, acknowledgments=lambda: [], broken=False)
     for _ in range(12):
@@ -2904,10 +2898,11 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
                 prompt.append(first)
                 while len(prompt) < 70:
                     prompt.append(follow(slot, 0, prompt[-1]) if rng.random() < 0.97 else rng.randrange(VOCAB))
-            policy = rng.choice((None, None, Sampling(rng.randrange(1 << 40), rng.choice((1.0, 1.4)), 0, 1.0)))
+            policy = rng.choice((None, None, Sampling(rng.randrange(1 << 40), rng.choice((1.0, 1.4)), 0, 1.0),
+                                 Sampling(rng.randrange(1 << 40), 1.0, 20, 1.0)))
             rule = rng.choice((None, _Rule(rng.randrange(VOCAB)), _Rule(first), _Rule(0)))
             lane = Stream(prompt, rng.randint(2, room), policy, constraint=rule, out=[first])
-            grammar = None if rule is None else _Rule(rule.triggers[0])
+            grammar = None if rule is None else _Rule(rule.trigger)
             for each in (rule, grammar):
                 if each is not None:
                     each.advance([first])
@@ -2932,13 +2927,19 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
                 reply.append(token)
             want[slot] = reply
         while decoder.streams:
+            if rng.random() < 0.2:                          # another operation: it settles a successor in flight first
+                settled.append(owner.pending is not None and owner.decided is None)
+                engine.settle_draft()
+                assert owner.pending is None
             for lane in decoder.round():
                 assert lane.error is None and lane.out == want.pop(lane.slot)
                 del decoder.streams[lane.slot]
         assert not want and decoder._settle() == [] and owner.pending is None     # a successor of the last end token
         longest.append(max(k for counts in decoder.accepted_by_active[1:] for k, n in enumerate(counts) if n))
     assert len(ahead) > 5 and min(drawn[True], drawn[False]) > 5
-    assert masked and min(ruled[False, True], ruled[False, False], ruled[True, True]) > 5    # masks that mattered or not
+    assert min(ruled[False, True], ruled[False, False], ruled[True, True]) > 5      # masks that mattered or not
+    assert any(settled)
+    assert {*masked} & {*gathered}                          # vectors with masks and a lane that reads its full rows
     assert max(longest) == 15 if copying else max(longest) <= 5
     assert not copying or min(ran[True], ran[False]) > 5    # vectors with staged tokens and without
     if any(menus) and not copying:
