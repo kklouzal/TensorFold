@@ -215,7 +215,7 @@ class Target:
         if layout.rotorquant:
             from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
-            self.decode_attention = {ly.index: (QueryRows(ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps),
+            self.decode_attention = {ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps),
                                                 AttendRows(ly.wo_a, ly.wo_b)) for ly in w.layers}
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
@@ -334,14 +334,15 @@ class Target:
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
         positions = step.positions
-        # Decode rows of RotorQuant pages: the norms, wq_b, the query's RoPE + basis and the packed window row in one
-        # launch.
+        # Decode rows of RotorQuant pages: from the input rows to the query in the basis and the packed window row in one
+        # launch, and from these to the partial sums in another.
         fused = (self.decode_attention.get(ly.index) if shard is None and x.shape[0] <= 64
                  and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
             tokens = x.shape[0]
-            q_low, kv_low = ly.qa_kv(x)
-            qr = self._norm(q_low, ly.q_norm) if fused is None or ly.has_indexer else None
+            if fused is None:
+                q_low, kv_low = ly.qa_kv(x)
+                qr = self._norm(q_low, ly.q_norm)
             normalized_window = head = compressed = None
         else:
             tokens = shard.tokens
@@ -381,8 +382,9 @@ class Target:
             valid = shared["rotor_valid"]
             # An ordinary graph's frame reads the current value from ``window`` too, so its rings take it here.
             stored = ordinary_decode and step.pack_window_ring
-            query, window = fused[0](q_low, kv_low, positions, table, valid, status=rotor.status, layer=ly.index,
-                                     window=kept, ring=(ring, step.req_slot) if stored else None)
+            query, window, q_low = fused[0](x, positions, table, valid, status=rotor.status, layer=ly.index, window=kept,
+                                            ring=(ring, step.req_slot) if stored else None)
+            qr = self._norm(q_low, ly.q_norm) if ly.has_indexer else None
         elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:

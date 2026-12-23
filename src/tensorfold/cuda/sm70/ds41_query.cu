@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-// DeepSeek-V4.1 decode rows (SM70): from the attention's low-rank projections to the operands of its scores, in one launch.
+// DeepSeek-V4.1 decode rows (SM70): from the attention's input rows to the operands of its scores, in one launch.
 //
+//   low, kv     = FP16(x QA^T), FP16(x KV^T)
 //   query[t, h] = H64(RoPE((W (w * low_t))_h * r_t)),  r_t = 1 / rms(low_t)
 //   window[t]   = RotorQuant(RoPE(v * kv_t / rms(kv_t)))     (codec 11: H64 basis, 4-bit codes, FP16 scale a half group)
 //
-// low_t's RMS is one factor of its token, so W multiplies FP16(w * low_t) and the factor follows. The CTAs stream W as
-// dense_spread does (ds41_dense_planes.cuh: 8 tiles x 256 columns each), leave their products and the rows' factors in
-// `work` and meet (ds41_meeting.cuh). Then warps take the outputs in blocks of 64 values, the basis' width: the query
-// blocks sum their products over W's columns, in order; the window rows' half groups follow them. RoPE turns the last 64
-// values of a head and of a window row. No value is rounded to FP16 before the result.
+// The CTAs stream QA and KV as dense_spread does (ds41_dense_planes.cuh: 8 tiles x 512 columns each), leave their products
+// in `work`, meet (ds41_meeting.cuh), sum them over the columns, in order, and meet. low_t's RMS is one factor of its
+// token, so W multiplies FP16(w * low_t) and the factor follows. W streams likewise (8 tiles x 256 columns a CTA); its
+// products and the rows' factors go to `work`, and the CTAs meet. Then warps take the outputs in blocks of 64 values, the
+// basis' width: the query blocks sum their products over W's columns, in order; the window rows' half groups follow them.
+// RoPE turns the last 64 values of a head and of a window row. No value after low and kv is rounded to FP16 before the result.
 // A token's result is a fixed function of its own rows. Values that are not finite, and scales a window row cannot hold,
 // are reported in `status` and trap, as in rotorquant_q4.cu.
+#include <type_traits>
+
 #include "ds41_dense_planes.cuh"
 #include "ds41_meeting.cuh"
 #include "ds41_query_launch.h"
@@ -32,12 +36,12 @@ __device__ __forceinline__ float warp_reduce(float v) {
   return v;
 }
 
-// 1 / rms of `count` FP16 values, by one warp.
+// 1 / rms of `count` FP16 values that this launch wrote, by one warp.
 __device__ __forceinline__ float rms_factor(const __half* row, int count, float eps) {
   float sum = 0.f;
 #pragma unroll 4
   for (int i = 0; i < count / 256; ++i) {
-    const uint4 v = __ldg(reinterpret_cast<const uint4*>(row) + i * 32 + (threadIdx.x & 31));
+    const uint4 v = reinterpret_cast<const uint4*>(row)[i * 32 + (threadIdx.x & 31)];
     const uint32_t word[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
     for (int k = 0; k < 4; ++k) {
@@ -111,8 +115,8 @@ __device__ __forceinline__ void query_block(const Args& a, int token, int b, flo
   // write_pair's map: the accumulator (thread, element) that holds column c of the tile for row `at` of a row tile
   const int thread = (at & 1) | ((c >> 1) & 1) << 1 | (c >> 3) << 2 | (at & 4) << 2, e = (at & 2) | (c & 4);
   constexpr long long chunk = static_cast<long long>(kTiles) * MT * 256;
-  const float2* from =
-      reinterpret_cast<const float2*>(a.work + ((static_cast<long long>(tile) * MT + (token >> 3)) * 32 + thread) * 8 + e);
+  const float2* from = reinterpret_cast<const float2*>(
+      a.work + kValueFloats + ((static_cast<long long>(tile) * MT + (token >> 3)) * 32 + thread) * 8 + e);
   float2 part[kChunks], v;
 #pragma unroll
   for (int k = 0; k < kChunks; ++k) part[k] = __ldcs(from + k * (chunk / 2));
@@ -120,7 +124,7 @@ __device__ __forceinline__ void query_block(const Args& a, int token, int b, flo
 #pragma unroll
   for (int k = 1; k < kChunks; ++k) v = make_float2(__fadd_rn(v.x, part[k].x), __fadd_rn(v.y, part[k].y));
   if (a.valid[token]) {
-    const float factor = __ldcs(a.work + kChunks * chunk + token);
+    const float factor = __ldcs(a.work + kValueFloats + kChunks * chunk + token);
     v = make_float2(__fmul_rn(v.x, factor), __fmul_rn(v.y, factor));
     if (b % 8 == 7) v = rope(a, a.positions[token], lane, v);
   } else {
@@ -140,8 +144,8 @@ __device__ __forceinline__ void window_block(const Args& a, int token, int g, fl
   const int lane = threadIdx.x & 31, column = g * kHalfGroup + 2 * lane;
   float2 v = make_float2(0.f, 0.f);
   if (a.valid[token]) {
-    const float factor = __ldcs(a.work + static_cast<long long>(kChunks) * kTiles * MT * 256 + kMaxTokens + token);
-    v = __half22float2(*reinterpret_cast<const __half2*>(a.kv + token * a.kv_stride + column));
+    const float factor = __ldcs(a.work + kValueFloats + static_cast<long long>(kChunks) * kTiles * MT * 256 + kMaxTokens + token);
+    v = __half22float2(*reinterpret_cast<const __half2*>(reinterpret_cast<const __half*>(a.work) + token * kWindow + column));
     v = make_float2(__fmul_rn(__fmul_rn(v.x, factor), a.kv_weight[column]),
                     __fmul_rn(__fmul_rn(v.y, factor), a.kv_weight[column + 1]));
     if (g == 7) v = rope(a, a.positions[token], lane, v);
@@ -172,28 +176,75 @@ __device__ __forceinline__ void window_block(const Args& a, int token, int g, fl
     put(a.ring + (static_cast<int64_t>(a.slot[token]) * kRing + a.positions[token] % kRing) * kRowBytes);
 }
 
-template <int FMT, int MT>
-__global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg planes) {
-  static_assert(sizeof(uint4) * MT * kStage * 128 >= kSpread * kHalfGroup * sizeof(float), "the blocks' values fit");
-  __shared__ uint4 staged[MT * kStage * 128];
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, chunk = blockIdx.y;
-  const int tile = blockIdx.x * kSpread + warp, index = chunk * kWide + blockIdx.x;
-  constexpr long long block = static_cast<long long>(kTiles) * MT * 256;
-  float acc[MT][8] = {};
-  ds41_dense::spread_body<FMT, MT, true>(planes, tile, true, chunk * kStage, kStage, kStage, kLow / 32, kGroups, a.low,
-                                         static_cast<int>(a.low_stride), a.tokens, kLow, staged, acc, a.low_weight);
-  float4* const to = reinterpret_cast<float4*>(a.work + chunk * block + (static_cast<long long>(tile) * MT * 32 + lane) * 8);
+// This warp's accumulators of a projection's products for tile `tile` and chunk `chunk` of its columns, into `block`-float
+// blocks a chunk.
+template <int MT>
+__device__ __forceinline__ void put_products(float* products, long long block, int chunk, int tile, const float (&acc)[MT][8]) {
+  float4* const to = reinterpret_cast<float4*>(products + chunk * block +
+                                               (static_cast<long long>(tile) * MT * 32 + (threadIdx.x & 31)) * 8);
 #pragma unroll
   for (int mt = 0; mt < MT; ++mt) {
     __stcs(to + mt * 64, make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]));
     __stcs(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
   }
+}
+
+// low and kv of every token: qa (tiles below kLowTiles) and kv, products and then sums.
+template <int MT>
+__device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa, const dmvns::Seg& kv, uint4* staged) {
+  constexpr long long block = static_cast<long long>(kRowTiles) * MT * 256;
+  float* const products = a.work + kValueFloats;
+  const int index = blockIdx.y * kWide + blockIdx.x, chunk = index / kRowWide;
+  if (chunk < kRowChunks) {
+    const int tile = index % kRowWide * kSpread + (threadIdx.x >> 5);
+    const dmvns::Seg& sg = tile < kLowTiles ? qa : kv;
+    float acc[MT][8] = {};
+    const auto stream = [&](auto format) {
+      ds41_dense::spread_body<decltype(format)::value, MT>(sg, tile - sg.tile0, true, chunk * kRowStage, kRowStage, kRowStage,
+                                                           kHidden / 32, kRowGroups, a.rows, static_cast<int>(a.stride),
+                                                           a.tokens, kHidden, staged, acc);
+    };
+    if (sg.fmt == ds41_dense::kQ8)
+      stream(std::integral_constant<int, ds41_dense::kQ8>{});
+    else
+      stream(std::integral_constant<int, ds41_dense::kQ5K>{});
+    put_products<MT>(products, block, chunk, tile, acc);
+  }
+  ds41_meeting::meet(a.meeting);
+  for (int p = index * kThreads + threadIdx.x; p < block / 2; p += kBlocks * kThreads) {
+    float2 part[kRowChunks];
+#pragma unroll
+    for (int c = 0; c < kRowChunks; ++c) part[c] = __ldcs(reinterpret_cast<const float2*>(products + c * block) + p);
+    float2 sum = part[0];
+#pragma unroll
+    for (int c = 1; c < kRowChunks; ++c) sum = make_float2(__fadd_rn(sum.x, part[c].x), __fadd_rn(sum.y, part[c].y));
+    const int tile = p / (MT * 128);
+    const dmvns::Seg& sg = tile < kLowTiles ? qa : kv;
+    ds41_dense::write_pair(sg, p / 128 % MT, tile - sg.tile0, p % 128 * 2, sum, a.tokens, false);
+  }
+  ds41_meeting::meet(a.meeting);
+}
+static_assert(kLowTiles % kSpread == 0, "a CTA's tiles are of one projection");
+static_assert(kStage * 128 * 16 >= kSpread * kHalfGroup * int(sizeof(float)), "the blocks' values fit at one row tile");
+
+template <int FMT, int MT>
+__global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg qa, dmvns::Seg kv, dmvns::Seg planes) {
+  extern __shared__ uint4 staged[];  // shared_bytes(MT): the activations of a CTA's K-groups, then its blocks' values
+  project_rows<MT>(a, qa, kv, staged);
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, chunk = blockIdx.y;
+  const int tile = blockIdx.x * kSpread + warp, index = chunk * kWide + blockIdx.x;
+  constexpr long long block = static_cast<long long>(kTiles) * MT * 256;
+  float* const products = a.work + kValueFloats;
+  float acc[MT][8] = {};
+  ds41_dense::spread_body<FMT, MT, true, true>(planes, tile, true, chunk * kStage, kStage, kStage, kLow / 32, kGroups, a.low,
+                                               kLow, a.tokens, kLow, staged, acc, a.low_weight);
+  put_products<MT>(products, block, chunk, tile, acc);
   const int unit = index * kSpread + warp;
   if (unit < 2 * a.tokens) {
     const int token = unit >> 1;
-    const float factor = unit & 1 ? rms_factor(a.kv + token * a.kv_stride, kWindow, a.eps)
-                                  : __fmul_rn(rms_factor(a.low + token * a.low_stride, kLow, a.eps), a.low_scale);
-    if (lane == 0) __stcs(a.work + kChunks * block + (unit & 1) * kMaxTokens + token, factor);
+    const float factor = unit & 1 ? rms_factor(reinterpret_cast<const __half*>(a.work) + token * kWindow, kWindow, a.eps)
+                                  : __fmul_rn(rms_factor(a.low + token * kLow, kLow, a.eps), a.low_scale);
+    if (lane == 0) __stcs(products + kChunks * block + (unit & 1) * kMaxTokens + token, factor);
   }
   ds41_meeting::meet(a.meeting);
   float* const x = reinterpret_cast<float*>(staged) + warp * kHalfGroup;
@@ -206,24 +257,44 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg p
 }
 
 template <int FMT, int MT>
-cudaError_t start(const Args& a, const dmvns::Seg& planes, cudaStream_t stream) {
-  query_kernel<FMT, MT><<<dim3(kWide, kChunks), kThreads, 0, stream>>>(a, planes);
+cudaError_t start(const Args& a, const dmvns::Seg& qa, const dmvns::Seg& kv, const dmvns::Seg& planes, cudaStream_t stream,
+                  ds41_dense::Rows& outcome) {
+  const int bytes = static_cast<int>(shared_bytes(MT));
+  static const cudaError_t attribute =
+      cudaFuncSetAttribute(query_kernel<FMT, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
+  if (attribute != cudaSuccess) {
+    outcome = ds41_dense::Rows::kAttribute;
+    return attribute;
+  }
+  outcome = ds41_dense::Rows::kLaunched;
+  query_kernel<FMT, MT><<<dim3(kWide, kChunks), kThreads, bytes, stream>>>(a, qa, kv, planes);
   return cudaGetLastError();
+}
+
+dmvns::Seg planes_of(const ds41_dense::Segment& from) {
+  dmvns::Seg to{};
+  to.codes = static_cast<const uint4*>(from.codes);
+  to.high = static_cast<const uint4*>(from.high);
+  to.scale = static_cast<const uint4*>(from.scale);
+  to.n = from.n;
+  to.fmt = from.fmt;
+  return to;
 }
 
 }  // namespace
 
-cudaError_t launch(const Args& a, const ds41_dense::Segment& from, int mt, cudaStream_t stream, ds41_dense::Rows& outcome) {
-  dmvns::Seg planes{};
-  planes.codes = static_cast<const uint4*>(from.codes);
-  planes.high = static_cast<const uint4*>(from.high);
-  planes.scale = static_cast<const uint4*>(from.scale);
-  planes.n = from.n;
-  planes.fmt = from.fmt;
-  outcome = ds41_dense::Rows::kLaunched;
-#define ONE(T)                                                                                  \
-  if (mt == T && from.fmt == ds41_dense::kQ5K) return start<ds41_dense::kQ5K, T>(a, planes, stream); \
-  if (mt == T && from.fmt == ds41_dense::kQ8) return start<ds41_dense::kQ8, T>(a, planes, stream);
+cudaError_t launch(const Args& a, const ds41_dense::Segment& qa, const ds41_dense::Segment& kv,
+                   const ds41_dense::Segment& wq_b, int mt, cudaStream_t stream, ds41_dense::Rows& outcome) {
+  dmvns::Seg low = planes_of(qa), values = planes_of(kv);
+  low.out = a.low;
+  low.out_ld = kLow;
+  values.out = reinterpret_cast<__half*>(a.work);
+  values.out_ld = kWindow;
+  values.tile0 = kLowTiles;
+  const dmvns::Seg planes = planes_of(wq_b);
+#define ONE(T)                                                                                                         \
+  if (mt == T && wq_b.fmt == ds41_dense::kQ5K) return start<ds41_dense::kQ5K, T>(a, low, values, planes, stream, outcome);  \
+  if (mt == T && wq_b.fmt == ds41_dense::kQ8) return start<ds41_dense::kQ8, T>(a, low, values, planes, stream, outcome);
   ONE(1);
   ONE(2);
   ONE(3);

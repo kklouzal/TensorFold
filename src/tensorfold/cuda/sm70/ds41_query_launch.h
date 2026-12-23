@@ -5,19 +5,23 @@
 
 namespace ds41_query {
 
-constexpr int kLow = 1280, kWindow = 512, kHeads = 8, kDim = 512, kOut = kHeads * kDim, kHalfGroup = 64;
+constexpr int kHidden = 5120, kLow = 1280, kWindow = 512, kHeads = 8, kDim = 512, kOut = kHeads * kDim, kHalfGroup = 64;
 constexpr int kRowBytes = kWindow / 2 + kWindow / 128 * 4;  // a packed window row: codes, then a word of scales a group
 constexpr int kRing = 128;                                  // positions a slot's ring keeps
 constexpr int kTiles = kOut / 32, kGroups = kLow / 128, kMaxTokens = 64;
-constexpr int kStage = 2, kChunks = kGroups / kStage;       // K-groups a CTA, chunks of K
+constexpr int kStage = 2, kChunks = kGroups / kStage;       // wq_b: K-groups a CTA, chunks of K
 constexpr int kWide = kTiles / ds41_dense::kSpreadTiles, kBlocks = kWide * kChunks;
+constexpr int kLowTiles = kLow / 32, kRowTiles = (kLow + kWindow) / 32, kRowGroups = kHidden / 128;    // qa_kv, likewise
+constexpr int kRowStage = 4, kRowChunks = kRowGroups / kRowStage, kRowWide = kRowTiles / ds41_dense::kSpreadTiles;
+static_assert(kRowGroups % kRowStage == 0 && kRowTiles % ds41_dense::kSpreadTiles == 0 && kRowWide * kRowChunks <= kBlocks);
+inline int64_t shared_bytes(int64_t mt) { return mt * (kRowStage > kStage ? kRowStage : kStage) * 128 * 16; }
 constexpr int kThreads = 256, kRegisters = 200;             // compiled: at most this many registers a thread
 static_assert(kThreads == ds41_dense::kSpreadThreads && kGroups % kStage == 0);
 
 struct Args {
-  const __half* low;        // [tokens][low_stride]: the query's unnormalized 1280 values
-  const __half* kv;         // [tokens][kv_stride]: the window row's unnormalized 512 values
-  int64_t low_stride, kv_stride;
+  const __half* rows;       // [tokens][stride]: the attention's 5120 inputs
+  int64_t stride;
+  __half* low;              // [tokens][1280]: the query's unnormalized values, an output
   const float* low_weight;  // [1280]: the RMS weight over low_scale (at most 1 in magnitude)
   const float* kv_weight;   // [512]: the RMS weight
   float low_scale, eps;
@@ -30,15 +34,21 @@ struct Args {
   uint8_t* ring;            // null, or [slots + 1][kRing][kRowBytes]: valid tokens' window rows also go to their request's
   const int* slot;          // [tokens]; the last slot, the scratch one, is not written
   int slots;
-  float* work;              // work_floats(mt)
+  float* work;              // work_floats(mt), 16-byte aligned
   uint64_t* meeting;        // ds41_meeting.cuh
   int* status;              // [2]: error bits, first layer (rotorquant_q4.cu)
   int tokens, layer;
 };
-inline int64_t work_floats(int64_t mt) { return ds41_dense::spread_floats(kTiles, kChunks, mt) + 2 * kMaxTokens; }
+// The window rows' unnormalized values [tokens][512], then the products of either projection and the rows' RMS factors.
+constexpr int64_t kValueFloats = int64_t(kMaxTokens) * kWindow / 2;
+inline int64_t work_floats(int64_t mt) {
+  const int64_t rows = ds41_dense::spread_floats(kRowTiles, kRowChunks, mt), out = ds41_dense::spread_floats(kTiles, kChunks, mt);
+  return kValueFloats + (rows > out ? rows : out) + 2 * kMaxTokens;
+}
 
-// 1 <= tokens <= 8 mt, mt 1, 2, 3, 4, 6 or 8; planes: wq_b's [4096][1280] (its out is unused). kUnsupported: no instance.
-cudaError_t launch(const Args& args, const ds41_dense::Segment& planes, int mt, cudaStream_t stream,
-                   ds41_dense::Rows& outcome);
+// 1 <= tokens <= 8 mt, mt 1, 2, 3, 4, 6 or 8. Planes (their outs are unused): qa [1280][5120], kv [512][5120], wq_b
+// [4096][1280], each Q5_K or Q8_0. kUnsupported: no instance; kAttribute: its shared memory was refused.
+cudaError_t launch(const Args& args, const ds41_dense::Segment& qa, const ds41_dense::Segment& kv,
+                   const ds41_dense::Segment& wq_b, int mt, cudaStream_t stream, ds41_dense::Rows& outcome);
 
 }  // namespace ds41_query

@@ -18,30 +18,45 @@ T* data(const Tensor& t, const torch::Device& device, at::ScalarType type, at::I
   return static_cast<T*>(t.data_ptr());
 }
 
-const __half* rows(const Tensor& t, const torch::Device& device, int64_t tokens, int64_t width, const char* name) {
-  TORCH_CHECK(t.device() == device && t.scalar_type() == at::kHalf && t.dim() == 2 && t.size(0) == tokens &&
-                  t.size(1) == width && t.stride(1) == 1 && t.stride(0) % 8 == 0 &&
-                  reinterpret_cast<uintptr_t>(t.data_ptr()) % 16 == 0,
-              "query rows: ", name, " must be 16-byte aligned FP16 [T, ", width, "] rows");
-  return static_cast<const __half*>(t.data_ptr());
+using Planes = std::tuple<Tensor, Tensor, Tensor, int64_t>;   // codes, high, scale, format
+
+ds41_dense::Segment segment(const Planes& planes, const torch::Device& device, int64_t n, int64_t k, const char* name) {
+  const auto& [codes, high, scale, fmt] = planes;
+  TORCH_CHECK(fmt == ds41_dense::kQ5K || fmt == ds41_dense::kQ8, "query rows: ", name, " must be Q5_K or Q8_0");
+  const bool q5 = fmt == ds41_dense::kQ5K;
+  const int64_t lanes = n / 32 * (k / 128) * 32;
+  const auto bytes = [&](const Tensor& t, int64_t size) {
+    TORCH_CHECK(t.device() == device && t.is_contiguous() && t.nbytes() == static_cast<size_t>(size) &&
+                    reinterpret_cast<uintptr_t>(t.data_ptr()) % 16 == 0, "query rows: a plane of ", name);
+    return size ? t.data_ptr() : nullptr;
+  };
+  ds41_dense::Segment to{};
+  to.codes = bytes(codes, lanes * 4 * 16 * (q5 ? 1 : 2));
+  to.high = bytes(high, q5 ? lanes * 16 : 0);
+  to.scale = bytes(scale, lanes * (q5 ? 16 : 8));
+  to.n = static_cast<int>(n);
+  to.fmt = static_cast<int>(fmt);
+  return to;
 }
 
-void run(const Tensor& low, const Tensor& kv, const Tensor& codes, const Tensor& high, const Tensor& scale, int64_t fmt,
-         const Tensor& low_weight, double low_scale, const Tensor& kv_weight, double eps, const Tensor& positions,
+void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b, Tensor low, const Tensor& low_weight, double low_scale, const Tensor& kv_weight, double eps, const Tensor& positions,
          const Tensor& valid, const Tensor& table, Tensor query, Tensor window, std::optional<Tensor> ring,
          const std::optional<Tensor>& slots, Tensor work, Tensor meeting, Tensor status, int64_t layer) {
-  TORCH_CHECK(low.is_cuda() && low.dim() == 2, "query rows: CUDA operands");
-  const auto device = low.device();
+  TORCH_CHECK(x.is_cuda() && x.dim() == 2, "query rows: CUDA operands");
+  const auto device = x.device();
   const c10::cuda::CUDAGuard guard(device);
-  const int64_t tokens = low.size(0);
+  const int64_t tokens = x.size(0);
   TORCH_CHECK(tokens >= 1 && tokens <= kMaxTokens, "query rows: 1..", kMaxTokens, " tokens");
   int mt = static_cast<int>((tokens + 7) / 8);
   if (mt == 5 || mt == 7) ++mt;
   Args a{};
-  a.low = rows(low, device, tokens, kLow, "the low-rank query");
-  a.kv = rows(kv, device, tokens, kWindow, "the window values");
-  a.low_stride = low.stride(0);
-  a.kv_stride = kv.stride(0);
+  TORCH_CHECK(x.device() == device && x.scalar_type() == at::kHalf && x.size(1) == kHidden && x.stride(1) == 1 &&
+                  x.stride(0) % 8 == 0 && reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
+              "query rows: the input must be 16-byte aligned FP16 [T, ", kHidden, "] rows");
+  a.rows = static_cast<const __half*>(x.data_ptr());
+  a.stride = x.stride(0);
+  a.low = data<__half>(low, device, at::kHalf, {tokens, kLow}, "the low-rank query");
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(a.low) % 16 == 0, "query rows: the low-rank query's alignment");
   a.low_weight = data<const float>(low_weight, device, at::kFloat, {kLow}, "the query's RMS weight");
   a.kv_weight = data<const float>(kv_weight, device, at::kFloat, {kWindow}, "the window's RMS weight");
   a.low_scale = static_cast<float>(low_scale);
@@ -64,30 +79,19 @@ void run(const Tensor& low, const Tensor& kv, const Tensor& codes, const Tensor&
     TORCH_CHECK(reinterpret_cast<uintptr_t>(a.ring) % 4 == 0, "query rows: ring alignment");
   }
   TORCH_CHECK(work.device() == device && work.scalar_type() == at::kFloat && work.is_contiguous() &&
-                  work.numel() >= work_floats(mt), "query rows: workspace too small");
+                  work.numel() >= work_floats(mt) && reinterpret_cast<uintptr_t>(work.data_ptr()) % 16 == 0,
+              "query rows: workspace too small or unaligned");
   a.work = work.data_ptr<float>();
   a.meeting = ds41_meeting::counter(meeting, device);
   a.status = data<int>(status, device, at::kInt, {2}, "status");
   a.tokens = static_cast<int>(tokens);
   a.layer = static_cast<int>(layer);
-  const auto bytes = [&](const Tensor& t, int64_t n, const char* name) {
-    TORCH_CHECK(t.device() == device && t.is_contiguous() && t.nbytes() == static_cast<size_t>(n) &&
-                    reinterpret_cast<uintptr_t>(t.data_ptr()) % 16 == 0, "query rows: the ", name, " plane");
-    return n ? t.data_ptr() : nullptr;
-  };
-  TORCH_CHECK(fmt == ds41_dense::kQ5K || fmt == ds41_dense::kQ8, "query rows: Q5_K or Q8_0 planes");
-  const bool q5 = fmt == ds41_dense::kQ5K;
-  constexpr int64_t lanes = int64_t(kTiles) * kGroups * 32;
-  ds41_dense::Segment planes{};
-  planes.codes = bytes(codes, lanes * 4 * 16 * (q5 ? 1 : 2), "code");
-  planes.high = bytes(high, q5 ? lanes * 16 : 0, "high");
-  planes.scale = bytes(scale, lanes * (q5 ? 16 : 8), "scale");
-  planes.n = kOut;
-  planes.fmt = static_cast<int>(fmt);
-  ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, int64_t(mt) * kStage * 128 * 16);
+  ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(mt));
   ds41_dense::Rows outcome = ds41_dense::Rows::kUnsupported;
-  const cudaError_t error = launch(a, planes, mt, at::cuda::getCurrentCUDAStream(device.index()), outcome);
-  TORCH_CHECK(outcome == ds41_dense::Rows::kLaunched, "query rows: no instance of ", mt, " row tiles");
+  const cudaError_t error = launch(a, segment(qa, device, kLow, kHidden, "wq_a"), segment(kv, device, kWindow, kHidden, "wkv"),
+                                   segment(wq_b, device, kOut, kLow, "wq_b"), mt,
+                                   at::cuda::getCurrentCUDAStream(device.index()), outcome);
+  TORCH_CHECK(outcome != ds41_dense::Rows::kUnsupported, "query rows: no instance of ", mt, " row tiles");
   C10_CUDA_CHECK(error);
 }
 }  // namespace
