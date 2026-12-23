@@ -363,8 +363,12 @@ def test_a_captured_menu_runs_the_row_count_its_confidences_choose():
             engine, head, spec, _ = owners(device)
             confidences = scores.to(device, copy=True)
             plain, end = head.draft, engine.target.end
-            head.draft = lambda *args, plain=plain, confidences=confidences, **options: (
-                plain(*args, **options)[0], confidences)
+
+            def draft(*args, plain=plain, confidences=confidences, **options):
+                drafts, scores = plain(*args, **options)
+                return drafts, confidences if scores.shape == confidences.shape else scores     # the neighbours' own
+
+            head.draft = draft
             if device.type == "cuda":
                 side = torch.cuda.Stream()
 
