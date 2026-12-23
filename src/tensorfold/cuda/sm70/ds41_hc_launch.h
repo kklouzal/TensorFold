@@ -30,11 +30,14 @@ struct Args {
   float* parts;          // [M][80][32] scratch: 24 dots, the residual's squares
   float* squares;        // [M][80] scratch: the collapsed row's squares
   uint64_t* gate;        // the meeting's counter
+  int defer;                    // DIAGNOSTIC: 0 as before; 1 the operands after the sends; 2 after stage 1; + 4: CTAs without a unit wait `pause` clocks
+  int pause;
   int tokens, iters;
   float norm_eps, hc_eps;
   bool y_fp32;
 };
 
+cudaError_t read_ticks(void* out);
 int64_t shared_bytes(int tokens);
 // `sum`: null, or a call of the hierarchical all-reduce on 128-byte lines (FP16 sums [M][5120]; at most kMaxUnits units)
 // that the launch makes first and whose rows are y. It then holds every SM until the peers have made theirs: no kernel

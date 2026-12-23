@@ -225,6 +225,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   uint64_t generation = 0;
   if constexpr (kSum) {
     generation = tensorfold::small_gather::call_generation(q.state);
+    ds41_tick(generation, 0);
     solver = kWarps - 1 - warp;
     solvers = kWarps - static_cast<int>((q.units + kBlocks - 1) / kBlocks);
   }
@@ -248,10 +249,23 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   uint32_t released = 0u;
   if constexpr (kSum) {
     const long long unit = static_cast<long long>(warp) * kBlocks + block;
-    if (unit < q.units)
-      aborted = !tensorfold::small_gather::sum_unit<false, Terms>(q, unit, generation, released, load_operands);
-    else
+    const int defer = a.defer & 3;
+    if (unit < q.units) {
+      aborted = !tensorfold::small_gather::sum_unit<false, Terms>(q, unit, generation, released, [&] {
+        if (defer == 1) __syncthreads();
+        if (defer != 2) load_operands();
+      }, [&] {
+        if (defer == 2) { __syncthreads(); load_operands(); }
+      });
+    } else {
+      if (defer) __syncthreads();
+      if ((a.defer & 4) && block >= q.units) {
+        const long long until = clock64() + a.pause;
+        while (clock64() < until) {
+        }
+      }
       load_operands();
+    }
   } else {
     load_operands();
     load_y(a, kOwn * warp, col, own);
@@ -267,7 +281,9 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       });
     }
   if constexpr (kSum) {
+    ds41_tick(generation, 5);
     ds41_meeting::meet(a.gate);
+    ds41_tick(generation, 6);
     // Every CTA has read the call's generation. After an abort there are no more calls.
     if (block == 0 && tid == 0 && !aborted) q.state[0] = generation;
     load_y(a, kOwn * warp, col, own);
@@ -342,7 +358,9 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     }
   }
 
+  if constexpr (kSum) ds41_tick(generation, 7);
   ds41_meeting::meet(a.gate);
+  if constexpr (kSum) ds41_tick(generation, 8);
 
   if constexpr (Mix)
     if (warp == kWarps - 1 && block < a.tokens) sum_up(a, block, lane);
@@ -361,6 +379,10 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       *reinterpret_cast<__half2*>(a.out + int64_t(t) * kHidden + col) =
           __floats2half2_rn(__fmul_rn(__fmul_rn(c.x, inv), norm.x), __fmul_rn(__fmul_rn(c.y, inv), norm.y));
     }
+  if constexpr (kSum) {
+    __syncthreads();
+    ds41_tick(generation, 9);
+  }
   if constexpr (kSum)  // never: it keeps the loads
     if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;
 }
@@ -381,6 +403,8 @@ int64_t shared_of(bool mix, int tokens) {
 }  // namespace
 
 int64_t shared_bytes(int tokens) { return shared_of(true, tokens); }
+
+cudaError_t read_ticks(void* out) { return cudaMemcpyFromSymbol(out, ds41_ticks, sizeof(ds41_ticks)); }
 
 cudaError_t launch_mixes(const Args& a, cudaStream_t stream) {
   solve_only<<<(a.tokens + 7) / 8, 32, 0, stream>>>(a);

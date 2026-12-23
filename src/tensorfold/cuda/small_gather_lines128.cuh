@@ -28,6 +28,15 @@
 #include "small_gather_launch.h"
 #include "small_gather_lines.cuh"
 
+// DIAGNOSTIC COPY: thread 0 of every CTA stores the global timer at the phases of its launch.
+__device__ long long ds41_ticks[1024][80][12];
+__device__ __forceinline__ void ds41_tick(unsigned long long call, int phase) {
+  if (threadIdx.x) return;
+  unsigned long long t;
+  asm volatile("mov.u64 %0, %globaltimer;" : "=l"(t));
+  __stcs(&ds41_ticks[call & 1023][blockIdx.x][phase], static_cast<long long>(t));
+}
+
 namespace tensorfold::small_gather {
 
 __device__ __forceinline__ ulonglong2 load16(const unsigned char* at) {
@@ -138,9 +147,9 @@ __device__ __forceinline__ float4 quad_value(const Hier128Params& q, const Quad<
 // Unit u of a call, by one warp: false once the communicator aborts (its rows are then undefined). meanwhile() runs when the
 // warp has sent its stage-1 lines and before it waits for its peers' first. `released` keeps the loads that mark the
 // consumed lines for eviction: the kernel must use it.
-template <bool F32, int Terms, class Meanwhile>
+template <bool F32, int Terms, class Meanwhile, class Arrived>
 __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, uint64_t generation, uint32_t& released,
-                                         Meanwhile meanwhile) {
+                                         Meanwhile meanwhile, Arrived arrived) {
   constexpr int kHalf = kMaxWorld / 2;
   const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
   const int partner = (q.rank + half) % q.world;
@@ -184,6 +193,7 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, ui
     if (j == member) a = x, b = y;
     else if (live) send_pair(first_rank + j, parity + member * q.slot, x, y);
   }
+  ds41_tick(generation, 1);
   meanwhile();
   const unsigned char* at[2 * kHalf];
   ulonglong2 v[2 * kHalf];
@@ -224,6 +234,8 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, ui
       sb = make_float4(sb.x + y.x, sb.y + y.y, sb.z + y.z, sb.w + y.w);
     }
   }
+  ds41_tick(generation, 2);
+  arrived();
   // Stage 2; half 0 first
   if (live) send_pair(partner, stage2, sa, sb);
   const unsigned char* const other[2] = {live ? line(q.rank, stage2 + l0) : nullptr,
@@ -240,6 +252,7 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, ui
       sb = make_float4(y0.x + sb.x, y0.y + sb.y, y1.x + sb.z, y1.y + sb.w);
     }
   }
+  ds41_tick(generation, 3);
   // Stage 3
   if (F32) {
     float* const out = static_cast<float*>(q.recv) + row;
@@ -295,6 +308,7 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, ui
   for (int j = 0; j < kHalf; ++j)
     if (from_peer(j)) store(j, z[j].x, z[j].y);
   release();
+  ds41_tick(generation, 4);
   return true;
 }
 

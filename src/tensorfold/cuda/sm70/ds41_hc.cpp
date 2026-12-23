@@ -5,6 +5,7 @@
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <cstring>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include "ds41_hc_launch.h"
@@ -79,6 +80,8 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
     a.parts = write(parts, {m, kBlocks, kLine}, device, "parts");
   }
   a.norm_eps = static_cast<float>(norm_eps);
+  a.defer = getenv("HC_DEFER") ? atoi(getenv("HC_DEFER")) : 0;
+  a.pause = getenv("HC_PAUSE") ? atoi(getenv("HC_PAUSE")) : 0;
   ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(static_cast<int>(m)));
   const c10::cuda::CUDAGuard guard(device);
   C10_CUDA_CHECK(launch(a, sum ? &call : nullptr, at::cuda::getCurrentCUDAStream()));
@@ -99,6 +102,11 @@ void mixes(const at::Tensor& mix, at::Tensor out, double hc_eps, int64_t iters) 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("transition", &transition);
   m.def("mixes", &mixes);
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({1024, 80, 12}, at::kLong);
+    C10_CUDA_CHECK(ds41_hc::read_ticks(out.data_ptr()));
+    return out;
+  });
   m.attr("BLOCKS") = kBlocks;
   m.attr("LINE") = kLine;
 }
