@@ -175,7 +175,9 @@ def speculation(slots=5, layers=7, max_rows=8, words=68, seed=0):
     for state, partial, position in zip(states, s.kept.partials, s.kept.positions):
         state.partial.copy_(normal(slots + 1, 2, 512)), partial.normal_(generator=g), position.random_(0, 1000, generator=g)
     s.rings = [whole(slots + 1, 128, words) for _ in range(layers)]
-    s.backup, s.saved = whole(layers, slots + 1, max_rows, words), torch.randint(0, 5000, (slots + 1, max_rows), device="cuda", generator=g)
+    s.backup = whole(layers, slots + 1, max_rows, words)
+    first = torch.randint(0, 5000, (slots + 1, 1), device="cuda", generator=g)
+    s.saved = first + torch.arange(max_rows, device="cuda")         # a block's rows are consecutive: no two share a ring row
     s.addresses = ints([ring.data_ptr() for ring in s.rings])
     return s
 

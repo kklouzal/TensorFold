@@ -191,7 +191,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.__dict__.update(vars(_target(slots, layers, True)))
     target.rotor_cache = target.rotor
     target.slots = slots + 1
-    target.query_rows, target.native_hc = {}, False
+    target.decode_attention, target.native_hc = {}, False
     target.g = SimpleNamespace(hc=4, eps=1e-6)
     target.hc_pre0 = torch.eye(1, 4, device=DEVICE)
     target.w = SimpleNamespace(layers=tuple(range(layers)))

@@ -367,13 +367,13 @@ def test_a_captured_menu_runs_the_row_count_its_confidences_choose():
             if device.type == "cuda":
                 side = torch.cuda.Stream()
 
-                def forked(step, rows, end=end, side=side):     # the shared expert's fork and join
+                def forked(step, rows, end=end, side=side, **options):     # the shared expert's fork and join
                     main = torch.cuda.current_stream()
                     side.wait_stream(main)
                     with torch.cuda.stream(side):
                         doubled = step.ids * 2
                     main.wait_stream(side)
-                    return end(step, rows) + (doubled - 2 * step.ids)[:, None]
+                    return end(step, rows, **options).add_((doubled - 2 * step.ids)[:, None])
 
                 engine.target.end = forked
             shapes.append((SpecShape(engine, head, spec, 3, 3, engine.context, tokens=12, menu=menu), confidences))
@@ -391,8 +391,9 @@ def test_a_captured_menu_runs_the_row_count_its_confidences_choose():
                 if shape.graph is not None and trial % 3 == 0:
                     around[trial % 2].run(entries[:2])          # its temporaries share the pool
                 output = shape.run(entries)
-                outputs.append((shape._flags.tolist(), output.drafts.tolist(), output.local_logits.tolist(),
-                                output.compact.tolist()))
+                flags = shape._flags.tolist()
+                rows = shape.sizes[flags.index(True)]               # a captured frame's logits live in the menu's buffer
+                outputs.append((flags, output.drafts.tolist(), output.local_logits[:rows].tolist(), output.compact.tolist()))
             assert outputs[0] == outputs[1]
             seen.add(outputs[0][0].index(True))
         assert seen == {0, 1, 2}
@@ -2844,7 +2845,9 @@ def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth)
     assert chance[:, :5].equal(scores)
     assert chance[:, 5:].tolist() == [([COPY_CONFIDENCE] * len(tail) + [float("-inf")] * depth)[:depth - 5]
                                       for tail in more]
-    # a frame lays the lanes' rows out from them, on the device and on the host
+    # a frame lays the lanes' rows out from them, on the device and on the host; chances of two lanes are either the same
+    # product or far apart (the host multiplies in FP64, so its order of equal products of other factors is another one)
+    logits = torch.arange(5) % 2 + 0.3 * (torch.arange(6) // 2)[:, None]
     devices = [torch.device("cpu")] + [torch.device("cuda", 0)] * torch.cuda.is_available()
     laid = []
     for device in devices:
@@ -2860,7 +2863,7 @@ def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth)
             shape._staged[2] = torch.where(slots[lanes] == 4, shape.scratch, slots[lanes])
             for size in (None, 0, 1, 2):
                 for level in (-3.0, 3.0):
-                    kept = shape._share(drafts[lanes].to(device), (scores[lanes] % 2 + level).to(device), size)
+                    kept = shape._share(drafts[lanes].to(device), (logits[lanes] + level).to(device), size)
                     count, step = shape.sizes[shape._flags.tolist().index(True)], shape.step
                     rows = (step.ids, step.positions, step.valid, step.token_req, shape.owners)
                     laid[-1].append([kept.tolist(), shape._flags.tolist(), step.qsl.tolist(), shape.row_of.tolist(),
