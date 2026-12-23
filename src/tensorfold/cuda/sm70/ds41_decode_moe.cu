@@ -14,7 +14,7 @@
 // per lane where it fits: R; window activation layout: L; 0.125 folded into the activation scale: S, exact in
 // FP32's normal range; IQ1_M folded 4096-entry table: F; persistent CTAs: P). See his notes kept below.
 //
-// TensorFold changes (ETP4/ETP2/ETP1 original GGUF carriers, any E <= 1024 local experts;
+// TensorFold changes (ETP4/ETP2/ETP1 banks of the GGUF fields, any E <= 1024 local experts;
 // Target.moe passes non-local routes as id 0 with probability 0):
 //  * routes with probability exactly 0 are dropped by the plan (no unit), skipped by the non-fused SwiGLU
 //    and by combine. In the 6-row path such a route contributes exactly +-0 to a sum that starts at +0.f

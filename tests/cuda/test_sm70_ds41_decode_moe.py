@@ -1,10 +1,11 @@
 """DeepSeek-V4.1 expert-major decode MoE (ds41_decode_moe, the friend's patch 240 EM3) on real checkpoint bytes.
 
-Contract checked: every output row equals the 6-row path's (onecat_ds41.v41_experts in pieces of 6, which reads the GGUF
-rows; the operator reads the same fields in the order of ds41_expert_planes) bit for bit, for every gate/up and down variant, every TP slice (left 0/64/128/192), M 1..130 (pieces of 64), with
-non-local routes passed as id 0 / probability 0 (Target.moe's form) and hot-expert routing; rows are batch
-invariant; a captured CUDA graph replays new routing exactly. The wider ETP2 and ETP1 banks have their own
-full-width FP32 oracle and an exact IQ2_XXS down reduction oracle at selected columns.
+Contract checked: every output row equals the 6-row path's (onecat_ds41.v41_experts in pieces of 6, which reads the
+GGUF rows; the operator reads the same fields in the order of ds41_expert_planes) bit for bit, for every gate/up and
+down variant, every TP slice (left 0/64/128/192), M 1..130 (pieces of 64), with non-local routes passed as id 0 /
+probability 0 (Target.moe's form) and hot-expert routing; rows are batch invariant; a captured CUDA graph replays new
+routing exactly. The wider ETP2 and ETP1 banks have their own full-width FP32 oracle and an exact IQ2_XXS down
+reduction oracle at selected columns.
 """
 
 import numpy as np

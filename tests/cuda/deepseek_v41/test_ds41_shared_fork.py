@@ -59,8 +59,8 @@ def layer_and_owner():
         index=0, gate=(torch.randn(EXPERTS, HIDDEN, generator=generator) * 0.02).bfloat16().cuda(), gate_shift=None,
         gate_bias=(torch.randn(EXPERTS, generator=generator) * 0.01).cuda(), expert_to_local=placement.cuda(),
         exp_gate=store(iq2_xxs((LOCAL, INTER, 20), generator).cuda(), 16),
-        exp_up=store(iq2_xxs((LOCAL, INTER, 20), generator).cuda(), 16), exp_down=store(down.cuda(), 16, down=True), gate_up_type=16, down_type=16, down_left=0, sh_gu=sh_gu, sh_down=sh_down,
-        expert_groups_changed=False)
+        exp_up=store(iq2_xxs((LOCAL, INTER, 20), generator).cuda(), 16), exp_down=store(down.cuda(), 16, down=True),
+        gate_up_type=16, down_type=16, down_left=0, sh_gu=sh_gu, sh_down=sh_down, expert_groups_changed=False)
     decode_moe = em.Workspace("cuda")
     owner = Target.__new__(Target)
     owner.__dict__.update(

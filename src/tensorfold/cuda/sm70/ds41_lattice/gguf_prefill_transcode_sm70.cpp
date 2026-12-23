@@ -157,6 +157,8 @@ void gguf_check_sm70(torch::Tensor src, const std::string& source, int64_t sourc
                   covers(from, source_type, src.size(1), src.size(2), left, columns),
               "check banks: contiguous uint8 [E, rows, bytes] ", source, " banks holding columns [", left, ", ",
               left + columns, ") and an int32 error word on one CUDA device");
+  TORCH_CHECK(src.stride(0) % 8 == 0 && reinterpret_cast<uintptr_t>(src.data_ptr()) % 8 == 0,
+              "check banks: expert bases must be 8-byte aligned");
   const at::cuda::CUDAGuard guard(src.device());
   const int groups = int(columns / transcode_format(int(source_type)).group);
   const int64_t items = src.size(0) * src.size(1) * groups;

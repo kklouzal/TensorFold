@@ -20,8 +20,9 @@ metadata key with another value, such as a separately converted Engram shard's `
 table (the 1214 ``Engram-Q2_K``/``Engram-Q3_K`` builds are refused).
 
 Projections are decoded once to FP16 on the GPU (the upstream "original dense storage" restore that its prefill
-GEMMs use). Routed experts keep their original IQ1_M/IQ2_XXS/IQ2_XS bytes.
-Each down row retains the complete 256-column blocks covering its assigned slice and its in-block offset.
+GEMMs use). Routed experts keep their IQ1_M/IQ2_XXS/IQ2_XS fields bit for bit: gate, up and ETP4's down (packed to the
+rank's 576 input columns) in the order of ``ds41_expert_planes``. ETP2's and ETP1's down rows stay GGUF bytes, the whole
+256-column blocks that cover the rank's slice, with its offset in the first.
 """
 
 from __future__ import annotations
