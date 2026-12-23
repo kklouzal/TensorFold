@@ -46,8 +46,10 @@ def test_rank_sum_is_rank_ordered_fp32_rounded_once(dtype, shape):
 class _Small:
     hier = False
 
-    def hier_bulk_units(self, rows, dims):
-        return rows if self.hier and rows * dims <= 96 * 5120 else 0
+    lines128 = False                                 # the mailbox of 128-byte lines (80 x 5120, ETP4)
+
+    def hier128_units(self, rows, dims, f32=False):
+        return rows if self.lines128 and rows * dims <= (40 if f32 else 80) * 5120 else 0
 
     def reduce_lines(self, rows, dims, f32=False):
         return 1 if rows * dims <= 8 * 5120 else 0
@@ -77,13 +79,13 @@ def test_path_selection_by_elements_and_admission():
     c.reduce = False                                     # TF_SMALL_ALLREDUCE=0 also disables it
     assert c.path(5120, 5120) == "gather"
     assert C.HIER_MAX == 34 * 5120
-    # the hierarchical bulk all-reduce from 41 to 64 rows of 5120 (ETP4 only), before hier's own limit applies
+    # its mailbox of 128-byte lines takes every shape it admits from 7 rows of 5120 (FP32 sums: 9)
     c.reduce = True
-    assert [c.path(r * 5120, 5120) for r in (40, 41, 48, 64, 65)] == ["nccl", "hbulk", "hbulk", "hbulk", "nccl"]
-    assert (C.HIER_BULK_MIN, C.HIER_BULK_MAX, C.HIER_BULK_BYTES) == (41 * 5120, 64 * 5120, 64 * 5120 * 4)
-    for e in (2, 1):
-        other = C.Collectives(c.world, etp=e)
-        assert other.path(48 * 5120, 5120) == "nccl"
+    c.world.small_gather.lines128 = True
+    assert [c.path(r * 5120, 5120) for r in (1, 6, 7, 34, 80, 81)] == ["hier", "hier", "hier128", "hier128", "hier128",
+                                                                      "nccl"]
+    assert [c.path_f32(r, 5120) for r in (1, 8, 9, 40, 41)] == ["hier", "hier", "hier128", "hier128", "nccl"]
+    assert (C.HIER128_MIN, C.HIER128_F32_MIN) == (7 * 5120, 9 * 5120)
     # ETP1 / ETP2 keep the LL path's measured row limits for it
     assert [C.Collectives(object(), etp=e).hier_max for e in (4, 2, 1)] == [C.HIER_MAX, C.LL_MAX, C.ETP1_LL_MAX]
     # the LL row limit outside verify frames: 16 rows at ETP4 and ETP2, 11 at ETP1 (measured per ETP)
@@ -116,7 +118,7 @@ def test_sum_half_leaves_only_the_nccl_paths_rounding_to_the_consumer(monkeypatc
 
 
 def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
-    """sum_half_pair: on the hier / hbulk paths one all-reduce call with the FP16 addend (no add_halves pass);
+    """sum_half_pair: on the hierarchical paths one all-reduce call with the FP16 addend (no add_halves pass);
     elsewhere sum_half(add_halves(a, b)), the former two-step value."""
     generator = torch.Generator().manual_seed(9)
     a, b = (torch.randn(6, 5120, generator=generator).half() for _ in range(2))
@@ -130,7 +132,10 @@ def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
             recv.copy_((send.float() + addend.float()).half())
             return True
 
-        all_reduce_rows_hier_bulk = all_reduce_rows_hier
+        def all_reduce_rows_hier128(self, send, recv, addend=None):
+            calls.append("128-byte lines")
+            recv.copy_((send.float() + addend.float()).half())
+            return True
 
     c = C.Collectives(_HierWorld())
     assert c.path(a.numel(), 5120) == "hier"
@@ -138,8 +143,10 @@ def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
     assert len(calls) == 1 and calls[0][0] is a and calls[0][1] is b
     assert torch.equal(out, (a.float() + b.float()).half())
     wide = [torch.randn(48, 5120, generator=generator).half() for _ in range(2)]
-    assert c.path(wide[0].numel(), 5120) == "hbulk"
-    assert torch.equal(c.sum_half_pair(*wide), (wide[0].float() + wide[1].float()).half()) and len(calls) == 2
+    c.world.small_gather.lines128 = True
+    assert c.path(wide[0].numel(), 5120) == "hier128"
+    assert torch.equal(c.sum_half_pair(*wide), (wide[0].float() + wide[1].float()).half())
+    assert len(calls) == 2 and calls[1] == "128-byte lines"
     c = C.Collectives(_Nccl())
     monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
     assert c.path(a.numel(), 5120) == "nccl"
@@ -148,7 +155,7 @@ def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
 
 
 def test_fp32_sums_take_hier_or_ll_with_fp32_output_when_admitted(monkeypatch):
-    """sum(partial) of FP32 partials (the DSpark head's MoE): the hierarchical, else the LL row all-reduce into an
+    """sum(partial) of FP32 partials (the DSpark head's MoE): a hierarchical, else the LL row all-reduce into an
     FP32 recv when the mailbox admits that FP32 shape (path_f32), else NCCL in place; the result keeps the shape."""
     calls = []
 

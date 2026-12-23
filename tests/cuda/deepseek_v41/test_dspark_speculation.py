@@ -75,15 +75,18 @@ def _forward(target, step, values, scores, spec=None, window_norm=None):
             state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
     column = torch.arange(512, device=DEVICE) / 512 - 0.5
     amplitude = 0.25 + step.positions.float()[:, None] / 64
+    windows = spec.windows(len(step.positions)) if spec is not None else None
     for layer, ring in enumerate(target.pool.rings):
         raw = ((amplitude + layer / 8) * column[None, :]).half()
         if window_norm is not None:
             raw = rms_norm(raw, window_norm, 1e-6)
         window = target.rotor.pack(raw, step.valid, layer) if target.rotor is not None else raw
         if spec is not None:
-            spec.backup_insert_ring(layer, step, window, step.valid)
+            windows[layer].copy_(window)
         else:
             mu_packed.insert_ring(ring, window, step.positions, step.valid, step.token_req, step.qsl, step.req_slot)
+    if spec is not None:
+        spec.backup_insert_rings(step, windows, step.valid)
 
 
 def _committed(target):
@@ -179,6 +182,7 @@ def test_commit_rejects_missing_and_out_of_range_counts_without_mutation():
 
 
 def test_captured_target_verify_uses_snapshots_before_h64_writes():
+    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
     from tensorfold.families.deepseek_v4.cuda.speculation import Speculation
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
@@ -187,12 +191,13 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.__dict__.update(vars(_target(slots, layers, True)))
     target.rotor_cache = target.rotor
     target.slots = slots + 1
+    target.query_rows, target.native_hc = {}, False
     target.g = SimpleNamespace(hc=4, eps=1e-6)
     target.hc_pre0 = torch.eye(1, 4, device=DEVICE)
     target.w = SimpleNamespace(layers=tuple(range(layers)))
     target.engram_trace = None
     target.c = SimpleNamespace(sum=lambda x: x, sum_half=lambda x: x)
-    target._norm = lambda x, _: x
+    target._norm = lambda x, weight: x if weight is None else rms_norm(x, weight, 1e-6)
     target._linear = lambda x, weight: x if weight is None else weight(x)
     target._fp32_linear = lambda x, *weights, shifts=(): [x if weight is None else weight(x) for weight in weights]
     target._attend = lambda query, *_args, **_kwargs: torch.zeros_like(query)
@@ -214,7 +219,6 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     values = torch.randn(len(step.ids), 512, generator=generator).to(DEVICE)
     rope = torch.zeros(135, 64, device=DEVICE, dtype=torch.float32)
     rope[:, :32] = 1  # Identity RoPE keeps the independent short-forward window operands.
-    # Frames of up to 64 rows normalize the window in the RoPE launch (decode_window_rope, _short_rms's bits).
     window_norm = torch.ones(512, device=DEVICE)
     column = torch.arange(512, device=DEVICE) / 512 - 0.5
     amplitude = 0.25 + step.positions.float()[:, None] / 64
@@ -231,6 +235,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
             layer = SimpleNamespace(index=index, ratio=0, qa_kv=lambda x: (x, x), q_norm=None, kv_norm=window_norm,
                                     wq_b=None, wo_a=None, wo_b=None, sink=None)
             target.attention(layer, raw, batch, rope, state["shared"])
+        target.store_windows(batch, state["shared"])
 
     target.layers = layers_with_fixture_projections
     stream = torch.cuda.Stream()

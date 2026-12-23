@@ -25,7 +25,7 @@ ORDER = ["routed", "shared", "router", "moe.misc", "dense", "attn.core", "kv_ins
 
 def classify(stack, name):
     s = set(stack)
-    # NCCL kernels, and the small all-gather / LL row all-reduce paths (``Collectives._reduce_half``, the logged
+    # NCCL kernels, and the small all-gather / LL row all-reduce paths (``Collectives._reduce``, the logged
     # all-gathers): their kernels run under the "comm" / "AG" annotations (rank_sum, the reduction, stays compute)
     if "nccl" in name.lower() or (("comm" in s or "AG" in s) and "rank_sum" not in name):
         for ctx in ("moe", "indexer", "engram", "embed", "attn"):

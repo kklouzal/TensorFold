@@ -391,11 +391,10 @@ class Loader:
     CHUNK_BYTES = 64 << 20
 
     def __init__(self, shards: Shards, rank: int, device, staging, *,
-                 expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False):
+                 expert_tensor_parallel_size: int | None = None):
         import torch
         self.s, self.rank, self.device = shards, rank, device
         self.etp = checked_etp(expert_tensor_parallel_size)
-        self.compact_expert_down = compact_expert_down and self.etp == ETP
         self.t, self.e, self.g = rank, rank % self.etp, rank // self.etp
         self.torch = torch
         self.staging = staging          # staging.Staging: pinned-buffer uploads of the large byte ranges
@@ -503,7 +502,8 @@ class Loader:
 
     # --- routed experts
     def expert_bank(self, name, geometry: Geometry, *, down: bool, expert_ids=None):
-        """Original bytes of this rank's gate/up rows and the whole down blocks covering its input columns."""
+        """Original bytes of this rank's gate/up rows; of its down rows the compact fragments of its input columns at ETP4
+        (``ds41_down_fragments.cuh``), else the whole blocks that cover them."""
         torch = self.torch
         t = self.s.tensors[name]
         kind = t.ggml_type
@@ -527,7 +527,7 @@ class Loader:
                 raise ValueError("down carrier does not cover the rank's input columns")
             expert_bytes = out_rows * row
             runs = ((first, local),) if expert_ids is None else _expert_runs(expert_ids)
-            if self.compact_expert_down:
+            if self.etp == ETP:
                 from tensorfold.cuda.sm70 import ds41_decode_moe
 
                 if (inter, block, share) != (2304, 256, 576):
@@ -629,12 +629,16 @@ class Weights:
     engram_offsets: object
     engram_multipliers: object
     expert_tensor_parallel_size: int = ETP
-    compact_expert_down: bool = False
     dense_scratch: object = None   # ds41_dense.Scratch of every dmv13 group; its restore chunk is borrowed (Target)
 
     @property
     def group(self):
         return self.rank // self.expert_tensor_parallel_size
+
+    @property
+    def compact_expert_down(self) -> bool:
+        """Whether the experts' down rows are compact fragments (``Loader.expert_bank``)."""
+        return self.expert_tensor_parallel_size == ETP
 
     @property
     def local_experts(self) -> range:
@@ -644,7 +648,7 @@ class Weights:
 
 
 def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | None = None, *,
-         expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False,
+         expert_tensor_parallel_size: int | None = None,
          expert_placement: tuple[tuple[int, ...], ...] | None = None, canonical_maps: bool = False) -> Weights:
     from .staging import Staging
 
@@ -657,8 +661,7 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
             raise ValueError("DeepSeek expert placement requires one global expert permutation per layer")
     staging = Staging(open_fd=shards.duplicate_file) if shards.bound_files else Staging()
     try:
-        loader = Loader(shards, rank, device, staging, expert_tensor_parallel_size=expert_tensor_parallel_size,
-                        compact_expert_down=compact_expert_down)
+        loader = Loader(shards, rank, device, staging, expert_tensor_parallel_size=expert_tensor_parallel_size)
         return _load(loader, shards, geometry, rank, device, layers, expert_placement, canonical_maps)
     finally:
         staging.close()
@@ -757,8 +760,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, cano
     embed = _embedding_shard(shards, L.t * vocab, vocab, device)
     head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
     return Weights(geometry=g, rank=rank, layers=out, embed=embed,
-                   expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
-                   embed_first=L.t * vocab, head=head, dense_scratch=scratch,
+                   expert_tensor_parallel_size=L.etp, embed_first=L.t * vocab, head=head, dense_scratch=scratch,
                    norm=L.floating("output_norm.weight", f32),
                    engram_token_map=L.integers("engram_token_map.weight"),
                    engram_primes=L.integers("engram_primes.weight"),

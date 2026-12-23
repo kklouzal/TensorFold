@@ -27,6 +27,7 @@ import torch
 SCALE = 512 ** -0.5
 CURRENT_WINDOW_MIN = 1024
 CURRENT_WINDOW_MAX = 8192
+SPLIT_MAX = 64          # most rows of the split kernels (RotorQuant rings)
 
 
 @lru_cache(maxsize=1)
@@ -38,7 +39,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_sparse_attention.cpp", here / "ds41_sparse_attention.cu"]
     headers = [here / name for name in (
-        "ds41_sparse_attention_launch.h", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
+        "ds41_sparse_attention_launch.h", "ds41_rotor_rope.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     flags = ["-O3", "--fmad=false"]
     return load_extension("tf_ds41_sparse_attention_", sources, headers, seed=repr(flags).encode(),
                           cuda_flags=flags)
@@ -50,8 +51,11 @@ def prepare():
 
 
 def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-           layout=None, source=None, topk=None, out=None, decode_window=False):
-    """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands)."""
+           layout=None, source=None, topk=None, out=None, decode_window=False, split=False, turn=None):
+    """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands). ``split``: a token over
+    several CTAs (RotorQuant rings) instead of one. ``turn`` = (rope table, status, layer), with ``split``: the output
+    is ``rotor_rope.rotate_rope_qdq``'s (inverse H64 basis, inverse RoPE, FP8 QDQ) of the FP32 sums, in the same
+    launch; every row's position is nonnegative, a hole's too."""
     if out is None:
         out = torch.empty_like(query)
     compressed = cache is not None
@@ -69,5 +73,5 @@ def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache
     extension().attend(out, query, window_ring, window, step.qsl, req_slot, cache if compressed else None,
                        block_table if compressed else None, positions, step.valid, step.token_req,
                        topk if compressed else None, sink, SCALE, block_size, ratio, c_offset, 0, query.shape[0],
-                       compressed_row_bytes, decode_window)
+                       compressed_row_bytes, decode_window, split, *(turn or (None, None, 0)))
     return out

@@ -76,8 +76,9 @@ def owners(device):
             out.copy_(values.index_select(0, tap_rows)[:, None].expand_as(out))
 
         @staticmethod
-        def end(step, tap_rows):
-            return torch.stack((step.ids, step.positions, step.ids + step.positions), 1).float()
+        def end(step, tap_rows, out=None):
+            logits = torch.stack((step.ids, step.positions, step.ids + step.positions), 1).float()
+            return logits if out is None else out.copy_(logits)
 
         @staticmethod
         def embed(ids):
@@ -1791,21 +1792,19 @@ def test_prefix_ops_that_refill_a_slot_clear_its_draft_window(op, slot_arg):
     assert reset == []
 
 
-def test_draft_head_window_masks_rows_before_a_restart():
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import WINDOW, DSparkHead
+def test_a_restarted_draft_window_starts_at_its_anchor_until_a_reset():
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     head = DSparkHead.__new__(DSparkHead)
     head.device = torch.device("cpu")
     head.window_start = torch.zeros(4, dtype=torch.int64)
     head.coverage = {}
     head.ring = torch.ones(4, 3, 256, 1, dtype=torch.float16)
-    slots, anchors = torch.tensor([1, 2]), torch.tensor([200, 60])
-    at, live = head._window(slots, anchors)
-    assert at[0, 0] == 200 - WINDOW and live[0].all() and live[1].sum() == 60   # a short prompt: rows >= 0
-    head.restart_window([1], [190])
-    _, live = head._window(slots, anchors)
-    assert live[0].sum() == 10 and live[0, -10:].all() and live[1].sum() == 60
+    head.restart_window([1, 3], [190, 7])
+    assert head.window_start.tolist() == [0, 190, 0, 7] and head.masks(1, 189) and not head.masks(1, 190)
     head.reset_slot(1)
+    head.reset_slot(3)
+    assert not head.masks(1, 0)
     assert head.window_start.tolist() == [0, 0, 0, 0] and not head.ring[1].any()
 
 
@@ -2581,7 +2580,8 @@ def test_a_menus_sums_stay_on_the_mailboxes_at_every_etp(etp):
     target.hash_state.max_tokens = 32
     admits = lambda rows, dims, f32=False: rows
     target.c = coll = Collectives(SimpleNamespace(small_gather_bytes=1 << 18, small_gather=SimpleNamespace(
-        hier_lines=admits, reduce_lines=admits, hier_bulk_units=admits)), etp=etp)
+        hier_lines=admits, reduce_lines=admits,
+        hier128_units=admits if etp == 4 else lambda *_: 0)), etp=etp)
     head.draft = lambda *args, confidence=False, **options: (
         (plain(*args, **options), torch.zeros(4, 5)) if confidence else plain(*args, **options))
     target.begin = lambda step: paths.append(coll.path(step.ids.numel() * 5120, 5120)) or begin(step)
@@ -2590,9 +2590,10 @@ def test_a_menus_sums_stay_on_the_mailboxes_at_every_etp(etp):
     menu._stage(())
     for size in range(3):
         menu._body(size)
-    assert paths == ["hier"] * 3 and (coll.ll_max, coll.hier_max) == limits and MENU_ROWS * 5120 <= HIER_MAX
+    assert paths == ["hier128" if etp == 4 else "hier"] * 3
+    assert (coll.ll_max, coll.hier_max) == limits and MENU_ROWS * 5120 <= HIER_MAX
     SpecShape(engine, head, spec, 4, 5, engine.context).run(())
-    assert paths[3:] == ["hier" if etp == 4 else "nccl"]
+    assert paths[3:] == ["hier128" if etp == 4 else "nccl"]
     coll.reduce = coll.small = False                    # no small collectives on this host, or switched off
     with pytest.raises(RuntimeError, match="needs the small NVLink collectives for 24 rows"):
         menu._body(0)
@@ -2699,14 +2700,14 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
     copies, longest = torch.full((parts.slots, 1 + COPY_TOKENS), -1) if copying else None, []
     follow = lambda slot, position, token: (7 * token + (not copying) * 3 * position + 5 * slot + 1) % 101
 
-    def end(step, rows):
+    def end(step, rows, out=None):
         slots = step.req_slot[step.token_req.long()].tolist()
         starts = step.qsl.tolist()
         lengths.update({slot: b - a for slot, a, b in zip(step.req_slot.tolist(), starts, starts[1:])})
         logits = torch.zeros(len(slots), 101)
         for row, fed in enumerate(zip(slots, step.positions.tolist(), step.ids.tolist())):
             logits[row, follow(*fed)] = 1.0
-        return logits
+        return logits if out is None else out.copy_(logits)
 
     def draft(anchors, positions, slots, embed, project, *, depth, noise=None, out=None, confidence=False):
         drafts = torch.zeros(len(anchors), depth, dtype=torch.int64)

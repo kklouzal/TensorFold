@@ -1,0 +1,68 @@
+"""DeepSeek-V4.1 HC transition of up to ``MAX_TOKENS`` tokens in one launch on SM70 (``ds41_hc.cu``): the contract of
+``mhc_fused.hc_transition`` (in-place expand, the next boundary's mixes, the normalized FP16 collapse), except that a
+boundary's mixes travel as the 24 logits a token they are solved from: the transition that uses them solves them while its
+weights arrive.
+
+Each residual and coefficient value is read once: a CTA owns 64 columns of every token and of all 24 fn rows, and the
+80 CTAs meet once inside the kernel for the sums that span columns. A token's values do not depend on the tokens
+beside it. FP32 sums in a fixed tree with fused multiply-adds (not the Triton kernels' bits).
+
+``Gate`` is the meeting's counter (ds41_meeting.cuh), one per device and stream order. A call allocates its outputs and
+partials from the current stream's caching allocator and enqueues one kernel;
+graph-capturable once the extension is built (``prepare``). The caller retains operands until current-stream completion.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+
+import torch
+
+HIDDEN, MAX_TOKENS = 5120, 80
+CUDA_FLAGS = ("-O3", "--fmad=false")
+
+
+@lru_cache(maxsize=1)
+def extension():
+    from .source_cache import load_extension
+
+    if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
+        raise RuntimeError("the DeepSeek-V4.1 HC transition requires a Volta-enabled PyTorch build and SM70")
+    here = Path(__file__).parent
+    sources = [here / "ds41_hc.cpp", here / "ds41_hc.cu"]
+    headers = [here / "ds41_hc_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
+    return load_extension("tf_ds41_hc_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
+
+
+def prepare():
+    """Build/load the extension before serving and graph capture (otherwise the first call does)."""
+    return extension()
+
+
+def gate(device):
+    return torch.zeros(1, dtype=torch.int64, device=device)
+
+
+def transition(residual, y, mix, norm_weight, gate, fn=None, scale=None, base=None, *, norm_eps=1e-20, hc_eps=1e-6,
+               iters=20):
+    """In-place expand of ``y`` with the mixes of ``mix`` [M, 24], the previous transition's second result; returns
+    (inputs_fp16, the next ``mix`` or None without ``fn``). ``mix`` None: a new residual, ``y`` in each of its four streams
+    (its stored values are not read), collapsed with (1, 0, 0, 0). ``y`` None: the residual as it is, collapsed with
+    ``mix``'s pre-mix."""
+    native, tokens = extension(), residual.shape[0]
+    empty = lambda *shape, dtype=torch.float32: torch.empty(shape, dtype=dtype, device=residual.device)
+    out = empty(tokens, HIDDEN, dtype=torch.float16)
+    squares = empty(tokens, native.BLOCKS)
+    parts = squares if fn is None else empty(tokens, native.BLOCKS, native.LINE)
+    following = None if fn is None else empty(tokens, 24)
+    native.transition(residual, y, mix, norm_weight, fn, scale, base, out, following, parts, squares, gate, norm_eps,
+                      hc_eps, iters)
+    return out, following
+
+
+def mixes(mix, *, hc_eps=1e-6, iters=20):
+    """FP32 (pre [M, 4], post [M, 4], comb [M, 4, 4]) of ``mix``, each contiguous, for consumers other than
+    ``transition``."""
+    out = torch.empty_like(mix)
+    extension().mixes(mix, out, hc_eps, iters)
+    pre, post, comb = out.view(-1).split((4 * len(mix), 4 * len(mix), 16 * len(mix)))
+    return pre.view(-1, 4), post.view(-1, 4), comb.view(-1, 4, 4)

@@ -377,14 +377,15 @@ def expand_hc(x, residual, post, comb, *, inplace=False):
         or comb.shape != (tokens, 4, 4)
         or post.dtype != torch.float32
         or comb.dtype != torch.float32
+        or not (x.is_contiguous() and residual.is_contiguous() and post.is_contiguous() and comb.is_contiguous())
     ):
-        raise ValueError("V4.1 post-mix shapes or dtypes do not match")
+        raise ValueError("V4.1 post-mix shapes, dtypes or strides do not match")
     if not on_triton_device(x):
         return (
             torch.einsum("tij,tih->tjh", comb, residual.float())
             + post[..., None] * x[:, None].float()
         ).to(residual.dtype)
-    if inplace and residual.is_contiguous():
+    if inplace:
         _expand_inplace[(tokens, triton.cdiv(hidden, 256))](
             x, residual, post, comb, H=hidden, BLOCK=256, enable_fp_fusion=False
         )

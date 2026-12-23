@@ -339,23 +339,18 @@ bundle directory or a llama.cpp DSpark GGUF file (the 1214 `DeepSeek-V4.1-Flash-
 to DeepSeek's official 1214 head on CPU). The 1214 uncensored GSQ-RCO IQ2_XXS checkpoint with that drafter passed
 the V100 serving checks (vision, parallel tool calls) with corpus-v1 perplexity 3.1287 / 2.1747 against the 1017
 checkpoint's 3.2078 / 2.2388 ([The model](docs/recipes/deepseek-v41-v100.md#the-model)). On the V100 hybrid
-cube mesh, decode sums of up to 34 rows (ETP4) use a hierarchical all-reduce: a reduce-scatter inside each fully
-connected quad, an exchange with the paired GPU of the other quad, then an all-gather inside the quad, so every hop
-is one NVLink. In CUDA graphs a call takes 6.8 us at 1 x 5120 (all-gather 9.5) and 22.5 us at 16 x 5120 (LL 39.6).
-Serving decode rounds were 3-5% shorter at C1-C4 and C16, and about 1% shorter at C8; C12 was unchanged.
-Prefill teacher-forced scores were identical and decode scores equivalent
-([Hierarchical decode sums](docs/recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21)). Sums of 41-64
-rows (C11/C12 verify frames) take a bulk variant of the same three hops (plain 16-byte stores and one flag per unit
-instead of LL lines, bitwise the same sums), which made C11 and C12 rounds 3.1-3.4% shorter than NCCL. The fused mHC
-transition now covers verify frames of up to 64 rows, which made C11 and C12 rounds a further 2.7-3.1% shorter with
-bitwise the same results ([V3 mHC transition through 64 rows](docs/recipes/deepseek-v41-v100.md#v3-mhc-transition-through-64-rows)).
-Dense row GEMMs that stream each weight once for 17-64 verify rows, and one-launch replacements for the round's ATen
-glue, made decode rounds 0.3-2.0% shorter at C1-C12 (C1 1.9-2.0%) with bitwise the same target arithmetic and
-unchanged acceptance ([Decode launch and dense-kernel reductions](docs/recipes/deepseek-v41-v100.md#decode-launch-and-dense-kernel-reductions-2026-12-21)).
-Running the drafter's first stage through the fused stage kernels for up to 8 requests shortened C1-C8 rounds by
-another 0.05-0.65% with unchanged acceptance (same section). DSpark verify rounds now feed the routed-expert
-balancer's decode loads (before, it saw prefill only) without host waits on the serving stream; serving decode
-stayed within 0.2% of the previous build at C1-C12 with unchanged acceptance (same section).
+cube mesh, the decode sums use a hierarchical all-reduce: a reduce-scatter inside each fully connected quad, an exchange
+with the paired GPU of the other quad, then an all-gather inside the quad, so every hop is one NVLink
+([Hierarchical decode sums](docs/recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21)). A decode layer of up
+to 64 rows runs one kernel launch per stage, the DSpark head runs on the same kernels, and weights are read so that they
+do not push the kernels' machine code out of the L2 cache. Against the build before (`a89552d8` against `471e06a8`, 8K
+prompts, 1-16 requests) decode per stream is 16-40% faster, prefill between 0.3% slower and 4% faster by cell, and
+the KV pool 21% larger. Teacher-forced prefill scores are equivalent; the decode scores' change (+0.0012 nats a token, 95% interval
+-0.0034 to +0.0057) is inconclusive
+([One launch per stage of a decode layer](docs/recipes/deepseek-v41-v100.md#one-launch-per-stage-of-a-decode-layer-2026-12-22)).
+DSpark verify rounds feed the routed-expert balancer's decode loads without host waits on the serving stream; that left
+decode within 0.2% at C1-C12
+([Decode launch and dense-kernel reductions](docs/recipes/deepseek-v41-v100.md#decode-launch-and-dense-kernel-reductions-2026-12-21)).
 The host also needs
 the [required host settings](#required-host-settings-for-deepseek-v41-on-v100). Some project records call this
 profile "W8 drafting"; by the naming above it is bypass width 9.

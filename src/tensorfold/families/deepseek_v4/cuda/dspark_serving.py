@@ -44,7 +44,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
                    for tensor in (weights.markov_head, weights.markov_embed))):
         raise ValueError("DSpark weights must match the loaded V4.1 target and this rank's head")
     head = DSparkHead(weights, slots=engine.slots, comm=engine.coll, device=target.device,
-                     vocab_first=vocab_first, target_embed=target.embed, window_rope=target.window_rope)
+                      vocab_first=vocab_first, target_embed=target.embed)
     rows = max(depth for _, depth, _, _ in shapes) + 1
     spec = Speculation(target, max(MAX_ROWS, rows))
     copies = (torch.full((engine.slots, 1 + COPY_TOKENS), -1, dtype=torch.int64, device=target.device)

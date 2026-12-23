@@ -5,6 +5,15 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: decode is 16-40% faster per stream.** A decode layer of up to 64 rows runs one kernel launch
+  per stage instead of about thirty small ones, the DSpark draft head runs on the same kernels, and weights are read so
+  that they do not push the kernels' machine code out of the GPU's L2 cache. On eight V100s with 8K prompts and 1-16
+  requests a stream decodes 26% faster and all streams together 43% (geometric means), prefill is between 0.3% slower
+  and 4% faster by cell, and replayed coding-agent turns run 39% faster (median). The KV pool is 21% larger at ETP4,
+  which now loads compact down banks only. Teacher-forced prefill scores are equivalent; the change of the decode scores
+  is too small for the corpus to tell from none. With 6 and 12 sessions at once the longest gaps between tokens (99th
+  percentile) rose by 5-21% in one visit each. `--draft-method dspark` at eight ranks now needs the small NVLink
+  collectives.
 - **DeepSeek-V4.1: DSpark drafts share each round's verify rows by confidence, and replies copy their own text.** Every
   stream drafts five tokens and the drafts the checkpoint's confidence head thinks likeliest to be kept take the rows,
   in place of one depth per stream count; for 1-3, 5 and 7 streams the device picks the row count each round. In rounds

@@ -43,7 +43,7 @@ from .triton_utils import jit, on_triton_device, tl
 if ATTENTION_FP8_GROUP != 32:
     raise ImportError("rotate_rope_qdq's QDQ groups are the 32-channel attention output groups")
 # Warps per 128-value program by kernel and row count. No reduction depends on them (the QDQ maximum is exact in
-# any order), so neither do the bits. Two CUDA-graph sweeps on one V100 (ds41_rotor_fusion_bench.py, 2026-12-05):
+# any order), so neither do the bits. Two CUDA-graph sweeps on one V100 (2026-12-05):
 # one warp is best or within noise for the query at 1..2,048 rows and for the output from 16 rows; two warps are
 # best for the output at 1..8 rows.
 WARPS = {"query": (1, 1), "output": (2, 1)}      # (rows <= 8, rows > 8)

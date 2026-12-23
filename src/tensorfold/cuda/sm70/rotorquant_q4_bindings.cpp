@@ -28,16 +28,13 @@ void sm70_rq4_encode_cuda(const T& x, T& codes, T& scales, const O& position, co
         x.size(2), x.stride(0), codes.size(0), error, layer, stream));
 }
 
-void sm70_rq4_pack_h64_cuda(const T& x, const T& valid, T& out, T& status, int layer,
-                            T* ring, const T* positions, const T* slots) {
+void sm70_rq4_pack_h64_cuda(const T& x, const T& valid, T& out, T& status, int layer) {
     if (!x.size(0)) return;
     const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
     const int blocks = int(x.size(0) * 4);
     C10_CUDA_CHECK(tf_rq4_launch::pack_h64(
         x.scalar_type() == at::kHalf, x.data_ptr(), valid.data_ptr<bool>(), out.data_ptr<uint8_t>(),
-        status.data_ptr<int>(), x.stride(0), x.stride(1), valid.stride(0), layer,
-        ring ? ring->data_ptr<uint8_t>() : nullptr, ring ? positions->data_ptr<int64_t>() : nullptr,
-        ring ? slots->data_ptr<int>() : nullptr, ring ? int(ring->size(0) - 1) : 0, blocks, stream));
+        status.data_ptr<int>(), x.stride(0), x.stride(1), valid.stride(0), layer, blocks, stream));
 }
 
 void sm70_rq4_rotate_cuda(const T& x, T& out, const O& status, const O& valid,
@@ -213,26 +210,7 @@ void check_h64_pack(const T& x, const T& valid, const T& out, const T& status, i
 void pack_h64(const T& x, const T& valid, T out, T status, int layer) {
     check_h64_pack(x, valid, out, status, layer);
     c10::cuda::CUDAGuard guard(x.device());
-    sm70_rq4_pack_h64_cuda(x, valid, out, status, layer, nullptr, nullptr, nullptr);
-}
-
-void pack_h64_ring(const T& x, const T& valid, T out, T ring, const T& positions, const T& slots, T status, int layer) {
-    check_h64_pack(x, valid, out, status, layer);
-    check(ring, x, at::kByte, "H64 decode ring");
-    check(positions, x, at::kLong, "H64 decode positions");
-    check(slots, x, at::kInt, "H64 decode slots");
-    TORCH_CHECK(ring.dim() == 3 && ring.size(0) >= 2 && ring.size(0) <= std::numeric_limits<int>::max()
-                && ring.size(1) == 128 && ring.size(2) == out.size(1)
-                && reinterpret_cast<uintptr_t>(ring.data_ptr()) % alignof(uint32_t) == 0,
-                "H64 decode ring requires aligned [slots+1,128,272] storage");
-    TORCH_CHECK(positions.dim() == 1 && positions.size(0) == x.size(0)
-                && slots.dim() == 1 && slots.size(0) >= x.size(0), "H64 decode ring needs one position and slot per row");
-    for (const T* input : {&x, &valid, &positions, &slots}) disjoint(ring, *input);
-    disjoint(ring, out); disjoint(ring, status);
-    disjoint(out, positions); disjoint(out, slots);
-    disjoint(status, positions); disjoint(status, slots);
-    c10::cuda::CUDAGuard guard(x.device());
-    sm70_rq4_pack_h64_cuda(x, valid, out, status, layer, &ring, &positions, &slots);
+    sm70_rq4_pack_h64_cuda(x, valid, out, status, layer);
 }
 
 void rotate(const T& x, T out, O status, O valid_rows,
@@ -304,8 +282,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("encode", &encode, arg("x"), arg("codes"), arg("scales"), arg("position"), arg("status"), arg("valid_rows"),
           arg("codec"), arg("rows"), arg("error"), arg("layer"), arg("trap_on_error") = false);
     m.def("pack_h64", &pack_h64, arg("x"), arg("valid"), arg("out"), arg("status"), arg("layer"));
-    m.def("pack_h64_ring", &pack_h64_ring, arg("x"), arg("valid"), arg("out"), arg("ring"), arg("positions"),
-          arg("slots"), arg("status"), arg("layer"));
     m.def("rotate", &rotate, arg("x"), arg("out"), arg("status"), arg("valid_rows"), arg("codec"), arg("rows"),
           arg("inverse"), arg("error"), arg("layer"), arg("trap_on_error") = false);
     m.def("rotate_h64", &rotate_h64, arg("x"), arg("valid"), arg("out"), arg("status"), arg("inverse"), arg("layer"));

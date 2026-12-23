@@ -8,6 +8,7 @@
 #include <cuda_runtime_api.h>
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace tensorfold::ds41_decode_moe {
@@ -24,6 +25,8 @@ inline int block_bytes_of(int type) { return type == 16 ? 66 : type == 17 ? 74 :
 
 // Workspace bytes of the 576 (ETP4) / 1152 (ETP2) layout; any other width: the 2304 (ETP1) layout.
 int64_t workspace_bytes(int intermediate);
+// {byte offset, entries of 8 bytes} in it of the IQ2_XXS, IQ2_XS and IQ1_M codebooks and the sign table.
+std::vector<std::pair<int64_t, int64_t>> tables(int intermediate);
 // The plan chunk of a (gate/up, down) variant pair, and whether a fragment down reader is built for a variant.
 int chunk_of(int gate_up_variant, int down_variant);
 bool supports_fragment_variant(int type, int variant);

@@ -51,63 +51,19 @@
 // thread prints its rank, the source it awaited and the generation, then traps:
 // the context fails at the host's next synchronization (as a device assert), so
 // every rank still waiting fails the same way instead of hanging. The checks run
-// every 1024 spins of a wait that has not ended, never on an arrived line.
+// every 1024 spins of a wait that has not ended, never on an arrived line (small_gather_lines.cuh).
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <type_traits>
 
 #include "small_gather_launch.h"
+#include "small_gather_lines.cuh"
 
 namespace {
 
 using namespace tensorfold::small_gather;
-
-__device__ __forceinline__ void store_line(uint4* address, uint4 value) {
-  asm volatile("st.volatile.global.v4.u32 [%0], {%1,%2,%3,%4};" ::"l"(address), "r"(value.x),
-               "r"(value.y), "r"(value.z), "r"(value.w)
-               : "memory");
-}
-
-__device__ __forceinline__ uint4 load_line(const uint4* address) {
-  uint4 value;
-  asm volatile("ld.volatile.global.v4.u32 {%0,%1,%2,%3}, [%4];"
-               : "=r"(value.x), "=r"(value.y), "=r"(value.z), "=r"(value.w)
-               : "l"(address)
-               : "memory");
-  return value;
-}
-
-// One hour: the longest a rank may be missing from a startup phase (comm.ready), which legitimately skews
-// the ranks' arrival at a collective by minutes (per-rank KV restore took 87-143 s on 8x V100, 2026-12-07).
-constexpr unsigned long long kSpinLimitNs = 3600ull * 1000000000ull;
-
-__device__ __forceinline__ unsigned long long global_ns() {
-  unsigned long long now;
-  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
-  return now;
-}
-
-// Out of line and noreturn: the spin loops keep their registers (no state is preserved across the call) and
-// only the expired path touches the printf frame.
-__device__ __noinline__ __attribute__((noreturn)) void spin_expired(int rank, int source, uint32_t generation) {
-  printf("[tensorfold] small gather: rank %d waited over %llu s for rank %d (generation %u); a peer is gone or "
-         "the ranks are out of step\n", rank, kSpinLimitNs / 1000000000ull, source, generation);
-  __trap();
-}
-
-// Every 1024 spins of one wait: false once the host set the abort flag; the first check starts the wait's
-// clock (`since`, 0 before it), and a wait past kSpinLimitNs traps (header).
-__device__ __forceinline__ bool keep_spinning(const volatile int* abort, unsigned long long& since, int rank,
-                                              int source, uint32_t generation) {
-  if (*abort) return false;
-  const unsigned long long now = global_ns();
-  if (since == 0ull) since = now;
-  else if (now - since > kSpinLimitNs) spin_expired(rank, source, generation);
-  return true;
-}
 
 __device__ __forceinline__ uint2 read_payload(const unsigned char* p, long long remaining) {
   if (remaining >= 8 && (reinterpret_cast<uintptr_t>(p) & 7u) == 0) return *reinterpret_cast<const uint2*>(p);
@@ -127,10 +83,11 @@ __device__ __forceinline__ void write_payload(unsigned char* p, long long remain
 }
 
 // Every block's view of the call's generation: state[0] + 1, skipping 0 and keeping parity alternating (header).
-__device__ __forceinline__ uint32_t call_generation(const uint32_t* state) {
-  __shared__ uint32_t shared_generation;
+template <class T>
+__device__ __forceinline__ T call_generation(const T* state) {
+  __shared__ T shared_generation;
   if (threadIdx.x == 0) {
-    const uint32_t next = *reinterpret_cast<const volatile uint32_t*>(state) + 1u;
+    const T next = *reinterpret_cast<const volatile T*>(state) + 1u;
     shared_generation = next == 0u ? 2u : next;
   }
   __syncthreads();
@@ -140,10 +97,11 @@ __device__ __forceinline__ uint32_t call_generation(const uint32_t* state) {
 // The call's end in every block: unless a thread aborted (the communicator is being torn down and its outputs are
 // undefined), the block takes a completion ticket and the last block publishes the generation in state[0]. Every
 // block read state[0] (call_generation) before taking its ticket.
-__device__ __forceinline__ void complete_call(uint32_t* state, uint32_t generation, bool aborted) {
+template <class T>
+__device__ __forceinline__ void complete_call(T* state, T generation, bool aborted) {
   if (__syncthreads_or(aborted) == 0 && threadIdx.x == 0) {
     __threadfence();
-    if (atomicAdd(state + 1, 1u) == gridDim.x * gridDim.y - 1) {
+    if (atomicAdd(reinterpret_cast<uint32_t*>(state + 1), 1u) == gridDim.x * gridDim.y - 1) {
       state[1] = 0u;
       state[0] = generation;
     }
@@ -211,17 +169,6 @@ __global__ void __launch_bounds__(kThreads) small_gather_kernel(Params p) {
 // with L = rows * slice / 2. Rows (blockIdx.y): 0 sender, 1 transit relay, 2 reducer, then one row per
 // phase-2 source (NVLink sources first): each waits only on earlier rows elsewhere (header argument).
 // ReduceParams (small_gather_launch.h) carries the routes above.
-
-__device__ __forceinline__ bool wait_line(const uint4* address, uint32_t generation, const volatile int* abort,
-                                          uint4& value, int rank, int source) {
-  value = load_line(address);
-  unsigned long long since = 0ull;
-  for (uint32_t spins = 1; value.y != generation || value.w != generation; ++spins) {
-    if ((spins & 1023u) == 0u && !keep_spinning(abort, since, rank, source, generation)) return false;
-    value = load_line(address);
-  }
-  return true;
-}
 
 __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams q) {
   const Params& p = q.base;
@@ -542,113 +489,289 @@ __device__ __forceinline__ void bulk_copy(unsigned char* to, const unsigned char
   for (long long e = threadIdx.x; e < bytes / 16; e += blockDim.x) dst[e] = __ldcg(src + e);
 }
 
-// Hierarchical bulk row all-reduce: hier_allreduce_kernel's three stages (quad reduce-scatter, partner exchange,
-// quad all-gather) and sums, for rows where LL lines (two flags per 8 payload bytes) make it slower: the payload
-// moves as plain 16-byte stores and each (row, column segment) "unit" is published with the bulk kernel's
-// system-scope release pattern (bulk_publish_fence + bulk_set; readers bulk_wait, then L2 loads) and one flag per
-// (parity, stage, sender member, unit) in its own mailbox (HierBulkParams):
-//   per parity  stage 1 [member]   FP32 [rows, part]   partials of this rank's part from each half-member
-//               stage 2            FP32 [rows, part]   the partner's half sum of this part
-//               stage 3 [member]   FP16 [rows, part]   each half-member's rounded part
-// then the flags. A unit's thread t holds one 4-column vector of one row; a unit waits only on the same unit of
-// other ranks (same unit grid everywhere), and every received flag is cleared after its data was read. Generations,
-// parity and reuse ordering are the LL kernels' (each call receives from every half-member and the partner).
-__device__ __forceinline__ uint32_t* hbulk_flag(const HierBulkParams& q, int peer, uint32_t parity, int stage,
-                                                int member, int unit) {
-  return reinterpret_cast<uint32_t*>(q.box[peer] + q.flags)
-         + (((long long)(parity * 3 + stage) * (kMaxWorld / 2) + member) * kMaxHierUnits + unit);
+// Hierarchical row all-reduce on 128-byte lines: hier_allreduce_kernel's three stages and sums (bitwise), with 120
+// payload bytes in 128 instead of 8 in 16. A line is what 8 consecutive threads store with one instruction, 16 bytes
+// each; the last 8 bytes are its flag, this mailbox's own 64-bit generation. That such a store arrives whole, so that
+// a line's flag validates all of it, is NCCL's LL128 protocol, which NCCL (2.21.5 graph/tuning.cc) enables by default
+// on Volta only between NVLink neighbours: every hop here is one NVLink (hierarchical()). As in NCCL
+// (prims_ll128.h), whole lines are always written, a warp waits until every flag it needs has arrived and then loads
+// the lines again.
+//
+// A row's part is cut into pairs of lines carrying kPairColumns = 60 columns: thread t < 7 of the pair's 8 holds
+// columns 4t..4t+3 (line 0) and 32+4t..35+4t (line 1), thread 7 columns 28, 29 (line 0) and 30, 31 (line 1) beside
+// the flags, so all rows are read and written as aligned 4-column vectors. A stage-3 FP16 line carries its pair's 60
+// sums. A warp handles a unit of 4 pairs: stage-1/2 lines 8u + g and 8u + 4 + g, stage-3 lines 4u + g (FP32 sums:
+// stage-1's lines). Columns past the part and pairs past the last row are sent as zeros or not at all, never stored.
+//   per parity  stage 1 [member]  slot lines, stage 2  slot lines, stage 3 [member]  slot / 2 lines
+// Generations are 64-bit, start at 1 and never wrap, so consumed lines need no clearing: a stale flag is older.
+// Reuse ordering: a rank writes a slot of parity g again in its call g + 2 of this mailbox, after its call g + 1
+// received a line from the slot's owner, which had then finished call g. Progress: as hier_allreduce_kernel, by unit.
+__device__ __forceinline__ ulonglong2 load16(const unsigned char* at) {
+  ulonglong2 v;
+  asm volatile("ld.volatile.global.v2.u64 {%0,%1}, [%2];" : "=l"(v.x), "=l"(v.y) : "l"(at) : "memory");
+  return v;
 }
 
-// Four partial columns at element offset `at`: FP32 send, or with an addend the FP32 sums of two FP16 rows (as
-// hier_partial).
-__device__ __forceinline__ float4 hbulk_partial(const HierBulkParams& q, long long at) {
-  if (q.addend == nullptr) return *reinterpret_cast<const float4*>(static_cast<const float*>(q.send) + at);
-  const uint2 a = *reinterpret_cast<const uint2*>(static_cast<const __half*>(q.send) + at);
-  const uint2 b = *reinterpret_cast<const uint2*>(q.addend + at);
-  const float2 a0 = __half22float2(*reinterpret_cast<const __half2*>(&a.x));
-  const float2 a1 = __half22float2(*reinterpret_cast<const __half2*>(&a.y));
-  const float2 b0 = __half22float2(*reinterpret_cast<const __half2*>(&b.x));
-  const float2 b1 = __half22float2(*reinterpret_cast<const __half2*>(&b.y));
-  return make_float4(a0.x + b0.x, a0.y + b0.y, a1.x + b1.x, a1.y + b1.y);
+__device__ __forceinline__ void store16(unsigned char* at, unsigned long long x, unsigned long long y) {
+  asm volatile("st.volatile.global.v2.u64 [%0], {%1,%2};" :: "l"(at), "l"(x), "l"(y) : "memory");
 }
 
-__global__ void __launch_bounds__(kThreads) hier_bulk_kernel(HierBulkParams q) {
-  const uint32_t generation = call_generation(q.state), parity = generation & 1u;
-  const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
-  const int partner = (q.rank + half) % q.world;
-  const long long s1 = q.s1, s3 = s1 / 2;
-  const long long base = (long long)parity * q.parity_bytes;
-  const long long stage1 = base, stage2 = base + half * s1, stage3 = base + (half + 1) * s1;
-  const int vecs = q.part / 4;  // 4-column vectors per row of a part
-  bool aborted = false;
-  for (int u = blockIdx.x; u < q.units && !aborted; u += gridDim.x) {
-    const int r = u / q.segments, seg = u % q.segments;
-    const int v = seg * q.segment + threadIdx.x;
-    const bool live = threadIdx.x < q.segment && v < vecs;
-    const long long cell = (long long)r * q.part + 4ll * v;  // element offset of this thread's vector in a part
-    const long long row = (long long)r * q.dims;
-    // Stage 1: this rank's partials of every other member's part.
-    for (int j = 0; j < half; ++j) {
-      if (j == member || !live) continue;
-      const float4 x = hbulk_partial(q, row + j * q.part + 4 * v);
-      *reinterpret_cast<float4*>(q.box[first_rank + j] + stage1 + member * s1 + cell * 4) = x;
-    }
-    bulk_publish_fence();
-    if (threadIdx.x == 0)
-      for (int j = 0; j < half; ++j)
-        if (j != member) bulk_set(hbulk_flag(q, first_rank + j, parity, 0, member, u), generation);
-    float4 sum = make_float4(0.f, 0.f, 0.f, 0.f);
-    for (int j = 0; j < half; ++j) {  // member order
-      float4 x;
-      if (j == member) {
-        x = live ? hbulk_partial(q, row + member * q.part + 4 * v) : sum;
-      } else {
-        uint32_t* flag = hbulk_flag(q, q.rank, parity, 0, j, u);
-        if (!bulk_wait(flag, generation, q.abort, q.rank, first_rank + j)) { aborted = true; break; }
-        x = live ? __ldcg(reinterpret_cast<const float4*>(q.box[q.rank] + stage1 + j * s1 + cell * 4)) : sum;
-        if (threadIdx.x == 0) bulk_set(flag, 0u);  // read by this block only after the wait's barrier
-      }
-      if (j == 0) sum = x;
-      else sum = make_float4(sum.x + x.x, sum.y + x.y, sum.z + x.z, sum.w + x.w);
-    }
-    if (aborted) break;
-    // Stage 2: exchange the half sums with the partner; half 0 first.
-    if (live) *reinterpret_cast<float4*>(q.box[partner] + stage2 + cell * 4) = sum;
-    bulk_publish_fence();
-    if (threadIdx.x == 0) bulk_set(hbulk_flag(q, partner, parity, 1, 0, u), generation);
-    uint32_t* pflag = hbulk_flag(q, q.rank, parity, 1, 0, u);
-    if (!bulk_wait(pflag, generation, q.abort, q.rank, partner)) { aborted = true; break; }
-    __half2 lo = __floats2half2_rn(0.f, 0.f), hi = lo;
-    if (live) {
-      const float4 o = __ldcg(reinterpret_cast<const float4*>(q.box[q.rank] + stage2 + cell * 4));
-      const float4 t = q.rank < half ? make_float4(sum.x + o.x, sum.y + o.y, sum.z + o.z, sum.w + o.w)
-                                     : make_float4(o.x + sum.x, o.y + sum.y, o.z + sum.z, o.w + sum.w);
-      lo = __floats2half2_rn(t.x, t.y);
-      hi = __floats2half2_rn(t.z, t.w);
-    }
-    if (threadIdx.x == 0) bulk_set(pflag, 0u);
-    // Stage 3: publish the rounded part to the half, then take the other members' parts.
-    const uint2 word = make_uint2(*reinterpret_cast<const uint32_t*>(&lo), *reinterpret_cast<const uint32_t*>(&hi));
-    __half* out = q.recv + (long long)r * q.dims;
-    if (live) {
-      for (int j = 0; j < half; ++j)
-        if (j != member) *reinterpret_cast<uint2*>(q.box[first_rank + j] + stage3 + member * s3 + cell * 2) = word;
-      *reinterpret_cast<uint2*>(out + member * q.part + 4 * v) = word;
-    }
-    bulk_publish_fence();
-    if (threadIdx.x == 0)
-      for (int j = 0; j < half; ++j)
-        if (j != member) bulk_set(hbulk_flag(q, first_rank + j, parity, 2, member, u), generation);
-    for (int j = 0; j < half; ++j) {
-      if (j == member) continue;
-      uint32_t* flag = hbulk_flag(q, q.rank, parity, 2, j, u);
-      if (!bulk_wait(flag, generation, q.abort, q.rank, first_rank + j)) { aborted = true; break; }
-      if (live)
-        *reinterpret_cast<uint2*>(out + j * q.part + 4 * v) =
-            __ldcg(reinterpret_cast<const uint2*>(q.box[q.rank] + stage3 + j * s3 + cell * 2));
-      if (threadIdx.x == 0) bulk_set(flag, 0u);
+__device__ __forceinline__ unsigned long long bits(float a, float b) {
+  return (unsigned long long)__float_as_uint(b) << 32 | __float_as_uint(a);
+}
+
+__device__ __forceinline__ float2 floats(unsigned long long v) {
+  return make_float2(__uint_as_float(uint32_t(v)), __uint_as_float(uint32_t(v >> 32)));
+}
+
+// Marks a line that has been read for the last time for early eviction from L2 (sm70/ds41_meeting.cuh). The caller must use
+// the result: the assembler drops a load whose value nobody uses.
+__device__ __forceinline__ uint32_t release_line(const unsigned char* at) {
+  uint32_t v;
+  asm volatile("ld.global.cs.u32 %0, [%1];" : "=r"(v) : "l"(at) : "memory");
+  return v;
+}
+
+// The warp's lines at[i] (null: none) of this call, sent by rank first + i / kPer; false once the communicator aborts.
+// Warp-synchronous.
+template <int kPer, int N>
+__device__ __forceinline__ bool take_lines(const unsigned char* const (&at)[N], ulonglong2 (&v)[N], bool flag_thread,
+                                           unsigned long long generation, const volatile int* abort, int rank,
+                                           int first) {
+  unsigned long long since = 0ull;
+  for (uint32_t spins = 1;; ++spins) {
+    int missing = -1;
+    #pragma unroll
+    for (int i = 0; i < N; ++i)
+      if (at[i] != nullptr) v[i] = load16(at[i]);
+    #pragma unroll
+    for (int i = 0; i < N; ++i)
+      if (at[i] != nullptr && flag_thread && v[i].y != generation) missing = i;
+    if (!__any_sync(0xffffffffu, missing >= 0)) break;
+    if ((spins & 1023u) == 0u) {
+      const bool stop = missing >= 0 && !keep_spinning(abort, since, rank, first + missing / kPer, uint32_t(generation));
+      if (__any_sync(0xffffffffu, stop)) return false;
     }
   }
+  #pragma unroll
+  for (int i = 0; i < N; ++i)
+    if (at[i] != nullptr) v[i] = load16(at[i]);
+  return true;
+}
+
+// The stored words of four partial columns, loaded for every half-member before any is used: with 5 blocks at 6 rows, a
+// loop that waited for one member's columns before it loaded the next's would last four DRAM latencies.
+template <int Terms>
+struct Quad {
+  uint2 word[Terms ? Terms : 2], addend;
+};
+
+template <int Terms>
+__device__ __forceinline__ Quad<Terms> load_quad(const Hier128Params& q, long long row, int col, bool on) {
+  Quad<Terms> v = {};
+  if (!on) return v;
+  const long long at = row * q.dims + col;
+  if (Terms == 0 && q.addend == nullptr) {
+    const uint4 x = __ldcs(reinterpret_cast<const uint4*>(static_cast<const float*>(q.send) + at));
+    v.word[0] = make_uint2(x.x, x.y);
+    v.word[1] = make_uint2(x.z, x.w);
+    return v;
+  }
+  const __half* const send = static_cast<const __half*>(q.send);
+  if (Terms == 0) v.word[0] = __ldcs(reinterpret_cast<const uint2*>(send + at));
+#pragma unroll
+  for (int k = 0; k < Terms; ++k) v.word[k] = __ldcs(reinterpret_cast<const uint2*>(send + (row * Terms + k) * q.dims + col));
+  v.addend = __ldcs(reinterpret_cast<const uint2*>(q.addend + at));
+  return v;
+}
+
+__device__ __forceinline__ float4 widened(const uint2& v) {
+  const float2 a = __half22float2(*reinterpret_cast<const __half2*>(&v.x));
+  const float2 b = __half22float2(*reinterpret_cast<const __half2*>(&v.y));
+  return make_float4(a.x, a.y, b.x, b.y);
+}
+
+__device__ __forceinline__ float4 plus(const float4& a, const float4& b) {
+  return make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+}
+
+// ``used`` bit k: term k counts (its weight is not zero; another term's stored words mean nothing). FP32, terms in
+// order, then the addend.
+template <int Terms>
+__device__ __forceinline__ float4 quad_value(const Hier128Params& q, const Quad<Terms>& v, unsigned used, bool on) {
+  if (Terms == 0 && q.addend == nullptr)
+    return make_float4(__uint_as_float(v.word[0].x), __uint_as_float(v.word[0].y), __uint_as_float(v.word[1].x),
+                       __uint_as_float(v.word[1].y));
+  float4 sum = Terms == 0 ? widened(v.word[0]) : make_float4(0.f, 0.f, 0.f, 0.f);
+#pragma unroll
+  for (int k = 0; k < Terms; ++k) {
+    const float4 next = plus(sum, widened(v.word[k]));
+    if (used >> k & 1u) sum = next;
+  }
+  return on ? plus(sum, widened(v.addend)) : make_float4(0.f, 0.f, 0.f, 0.f);
+}
+
+template <bool F32, int Terms>
+__global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
+  constexpr int kHalf = kMaxWorld / 2;
+  const uint64_t generation = call_generation(q.state);
+  const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member;
+  const int partner = (q.rank + half) % q.world;
+  const int g = threadIdx.x >> 3 & 3, t = threadIdx.x & 7;
+  const bool tail = t == 7;
+  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
+  const long long stage2 = parity + half * q.slot, stage3 = stage2 + q.slot;
+  auto line = [&](int peer, long long index) { return q.box[peer] + index * kLineBytes + t * 16; };
+  bool aborted = false;
+  uint32_t released = 0u;
+  for (long long u = blockIdx.x * 8ll + (threadIdx.x >> 5); u < q.units; u += gridDim.x * 8ll) {
+    const long long pair = u * kUnitPairs + g;
+    const bool live = pair < q.pairs;  // the same for all 8 threads of a line
+    const long long l0 = 8 * u + g, l1 = l0 + 4, l3 = 4 * u + g;
+    const long long t0 = pair / q.row_pairs, row = t0 * q.dims;
+    const int c0 = int(pair % q.row_pairs) * kPairColumns + 4 * t, c1 = c0 + 32;
+    const bool in0 = live && c0 < q.part, in1 = live && !tail && c1 < q.part;
+    unsigned used = 0;
+#pragma unroll
+    for (int k = 0; k < Terms; ++k)
+      if (live && q.weights[t0 * Terms + k] != 0.f) used |= 1u << k;
+    Quad<Terms> low[kHalf], high[kHalf];
+#pragma unroll
+    for (int j = 0; j < kHalf; ++j) {
+      low[j] = load_quad<Terms>(q, t0, j * q.part + c0, in0 && j < half);
+      high[j] = load_quad<Terms>(q, t0, j * q.part + c1, in1 && j < half);
+    }
+    auto partial = [&](const Quad<Terms>& x, const Quad<Terms>& y, float4& a, float4& b) {
+      a = quad_value<Terms>(q, x, used, in0);
+      b = quad_value<Terms>(q, y, used, in1);
+      if (tail) { b.x = a.z; b.y = a.w; }
+    };
+    auto send_pair = [&](int peer, long long at, const float4& a, const float4& b) {
+      store16(line(peer, at + l0), bits(a.x, a.y), tail ? generation : bits(a.z, a.w));
+      store16(line(peer, at + l1), bits(b.x, b.y), tail ? generation : bits(b.z, b.w));
+    };
+    // Stage 1
+    float4 a = {}, b = {};
+#pragma unroll
+    for (int j = 0; j < kHalf; ++j) {
+      if (j >= half) continue;
+      float4 x, y;
+      partial(low[j], high[j], x, y);
+      if (j == member) a = x, b = y;
+      else if (live) send_pair(first_rank + j, parity + member * q.slot, x, y);
+    }
+    const unsigned char* at[2 * kHalf];
+    ulonglong2 v[2 * kHalf];
+    auto from_peer = [&](int j) { return live && j < half && j != member; };
+    auto release = [&] {  // the call's lines, all at once: the warp waits for them once
+      if (!live || !tail) return;
+      released |= release_line(line(q.rank, stage2 + l0)) | release_line(line(q.rank, stage2 + l1));
+#pragma unroll
+      for (int j = 0; j < kHalf; ++j)
+        if (from_peer(j)) {
+          const long long last = stage3 + j * (q.slot / 2);
+          released |= release_line(line(q.rank, parity + j * q.slot + l0)) |
+                      release_line(line(q.rank, parity + j * q.slot + l1)) | release_line(line(q.rank, last + (F32 ? l0 : l3)));
+          if (F32) released |= release_line(line(q.rank, last + l1));
+        }
+    };
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j) {
+      const bool from = from_peer(j);
+      at[2 * j] = from ? line(q.rank, parity + j * q.slot + l0) : nullptr;
+      at[2 * j + 1] = from ? line(q.rank, parity + j * q.slot + l1) : nullptr;
+    }
+    if (!take_lines<2>(at, v, tail, generation, q.abort, q.rank, first_rank)) { aborted = true; break; }
+    float4 sa = a, sb = b;
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j) {  // member order
+      if (j >= half) continue;
+      float4 x = a, y = b;
+      if (j != member) {
+        const float2 x0 = floats(v[2 * j].x), x1 = floats(v[2 * j].y);
+        const float2 y0 = floats(v[2 * j + 1].x), y1 = floats(v[2 * j + 1].y);
+        x = make_float4(x0.x, x0.y, x1.x, x1.y);
+        y = make_float4(y0.x, y0.y, y1.x, y1.y);
+      }
+      if (j == 0) { sa = x; sb = y; }
+      else {
+        sa = make_float4(sa.x + x.x, sa.y + x.y, sa.z + x.z, sa.w + x.w);
+        sb = make_float4(sb.x + y.x, sb.y + y.y, sb.z + y.z, sb.w + y.w);
+      }
+    }
+    // Stage 2; half 0 first
+    if (live) send_pair(partner, stage2, sa, sb);
+    const unsigned char* const other[2] = {live ? line(q.rank, stage2 + l0) : nullptr,
+                                           live ? line(q.rank, stage2 + l1) : nullptr};
+    ulonglong2 w[2];
+    if (!take_lines<2>(other, w, tail, generation, q.abort, q.rank, partner)) { aborted = true; break; }
+    if (live) {
+      const float2 x0 = floats(w[0].x), x1 = floats(w[0].y), y0 = floats(w[1].x), y1 = floats(w[1].y);
+      if (q.rank < half) {
+        sa = make_float4(sa.x + x0.x, sa.y + x0.y, sa.z + x1.x, sa.w + x1.y);
+        sb = make_float4(sb.x + y0.x, sb.y + y0.y, sb.z + y1.x, sb.w + y1.y);
+      } else {
+        sa = make_float4(x0.x + sa.x, x0.y + sa.y, x1.x + sa.z, x1.y + sa.w);
+        sb = make_float4(y0.x + sb.x, y0.y + sb.y, y1.x + sb.z, y1.y + sb.w);
+      }
+    }
+    // Stage 3
+    if (F32) {
+      float* const out = static_cast<float*>(q.recv) + row;
+      auto store = [&](int j, const float4& x, const float4& y) {
+        if (in0) __stcs(reinterpret_cast<float4*>(out + j * q.part + c0), tail ? make_float4(x.x, x.y, y.x, y.y) : x);
+        if (in1) __stcs(reinterpret_cast<float4*>(out + j * q.part + c1), y);
+      };
+      if (live)
+        for (int j = 0; j < half; ++j)
+          if (j != member) send_pair(first_rank + j, stage3 + member * (q.slot / 2), sa, sb);
+      store(member, sa, sb);
+      #pragma unroll
+      for (int j = 0; j < kHalf; ++j)
+        if (from_peer(j)) {
+          at[2 * j] = line(q.rank, stage3 + j * (q.slot / 2) + l0);
+          at[2 * j + 1] = line(q.rank, stage3 + j * (q.slot / 2) + l1);
+        }
+      if (!take_lines<2>(at, v, tail, generation, q.abort, q.rank, first_rank)) { aborted = true; break; }
+      #pragma unroll
+      for (int j = 0; j < kHalf; ++j)
+        if (from_peer(j)) {
+          const float2 x0 = floats(v[2 * j].x), x1 = floats(v[2 * j].y);
+          const float2 y0 = floats(v[2 * j + 1].x), y1 = floats(v[2 * j + 1].y);
+          store(j, make_float4(x0.x, x0.y, x1.x, x1.y), make_float4(y0.x, y0.y, y1.x, y1.y));
+        }
+      release();
+      continue;
+    }
+    __half* const out = static_cast<__half*>(q.recv) + row;
+    auto halves = [](float x, float y) {
+      const __half2 h = __floats2half2_rn(x, y);
+      return *reinterpret_cast<const uint32_t*>(&h);
+    };
+    const unsigned long long x = halves(sa.x, sa.y) | (unsigned long long)(tail ? halves(sb.x, sb.y)
+                                                                                : halves(sa.z, sa.w)) << 32;
+    const unsigned long long y = tail ? generation
+                                      : halves(sb.x, sb.y) | (unsigned long long)halves(sb.z, sb.w) << 32;
+    auto store = [&](int j, unsigned long long x, unsigned long long y) {
+      if (in0) __stcs(reinterpret_cast<unsigned long long*>(out + j * q.part + c0), x);
+      if (in1) __stcs(reinterpret_cast<unsigned long long*>(out + j * q.part + c1), y);
+    };
+    if (live)
+      for (int j = 0; j < half; ++j)
+        if (j != member) store16(line(first_rank + j, stage3 + member * (q.slot / 2) + l3), x, y);
+    store(member, x, y);
+    const unsigned char* last[kHalf];
+    ulonglong2 z[kHalf];
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j)
+      last[j] = from_peer(j) ? line(q.rank, stage3 + j * (q.slot / 2) + l3) : nullptr;
+    if (!take_lines<1>(last, z, tail, generation, q.abort, q.rank, first_rank)) { aborted = true; break; }
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j)
+      if (from_peer(j)) store(j, z[j].x, z[j].y);
+    release();
+  }
+  if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;  // never: it keeps the loads
   complete_call(q.state, generation, aborted);
 }
 
@@ -781,8 +904,12 @@ cudaError_t occupancy(Kernel kernel, int* per_sm) {
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, small_allreduce_kernel, kThreads, 0);
     case Kernel::kHier:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_allreduce_kernel, kThreads, 0);
-    case Kernel::kHierBulk:
-      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier_bulk_kernel, kThreads, 0);
+    case Kernel::kHier128:
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<false, 0>, kThreads, 0);
+    case Kernel::kHier128F32:
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<true, 0>, kThreads, 0);
+    case Kernel::kHier128Terms:
+      return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<false, kTerms>, kThreads, 0);
     case Kernel::kBulk: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<false>, kThreads, 0);
     case Kernel::kBulkF32:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<true>, kThreads, 0);
@@ -805,8 +932,13 @@ cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t strea
   return cudaGetLastError();
 }
 
-cudaError_t launch_hier_bulk(const HierBulkParams& q, unsigned blocks, cudaStream_t stream) {
-  hier_bulk_kernel<<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cudaStream_t stream) {
+  if (q.weights != nullptr)
+    hier128_kernel<false, kTerms><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  else if (f32)
+    hier128_kernel<true, 0><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  else
+    hier128_kernel<false, 0><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
   return cudaGetLastError();
 }
 

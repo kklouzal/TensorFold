@@ -442,9 +442,10 @@ class DS41Engine:
         prebuild = Prebuild(clock)         # every native extension, built/loaded in parallel beside the startup
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
-            from .collectives import HIER_BULK_BYTES
+            from tensorfold.cuda.sm70.ds41_draft_tokens import MAILBOX_LINES
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port,
-                                  hier_bulk_bytes=HIER_BULK_BYTES if etp == W.ETP else 0)
+                                  hier128=(80, 5120) if etp == W.ETP else None,
+                                  lines=MAILBOX_LINES if draft_root is not None else 0)
             self.coll = Collectives(self.comm, etp=etp)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
@@ -601,8 +602,7 @@ class DS41Engine:
             print(f"[tensorfold] rank {rank}: DEVELOPMENT SMOKE: {len(layers)} of {g.layers} layers loaded", flush=True)
         prebuild.wait()
         with clock.phase("weights"):
-            self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp,
-                            compact_expert_down=h64_text and layers is None, **placement_options)
+            self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp, **placement_options)
             torch.cuda.synchronize()
         if mapping is not None or (startup is not None and startup.mapper is not None):
             self.engram = engram.result()
@@ -614,8 +614,6 @@ class DS41Engine:
         shards.close()
         if startup is not None:
             startup.shards = None
-        if experiment and not self.w.compact_expert_down:
-            raise ValueError("experimental FP32 requires actual compact expert banks")
         # Image input (--vision): the vision router bias and a TP8 part of the mmproj tower on every rank (each rank
         # reads only its part). Every rank encodes in step (``_tower``), so each ends with the same span and a prompt
         # chunk's image rows need no broadcast. Loaded before the KV pool is sized, so the pool pays for it; the pool
@@ -684,12 +682,14 @@ class DS41Engine:
             torch.cuda.synchronize()
         draft_weights = None
         if draft_root is not None:
+            from .dspark_fused import Weights as PackedDraft
             from .dspark_weights import load_ft
 
             with clock.phase("dspark-weights"):
                 # The drafter keeps its own ETP4 placement; target ETP changes no TP head or tap ownership.
                 draft_weights = load_ft(draft_root, g, rank=rank, world=tp, vocab_first=self.w.embed_first,
                                         device=device)
+                draft_weights.packed = PackedDraft(draft_weights, self.w.dense_scratch)
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
         # Sample after both optional model companions are resident. Tower warm-up uses the prompt reserve.
@@ -707,7 +707,7 @@ class DS41Engine:
         ring_bytes_per_slot = g.layers * window_ring_bytes(rotorquant)
         # The decode graphs are captured after the KV pool exists, so their memory comes out of the free memory too
         # (GRAPH_BYTES + GRAPH_EACH_BYTES per captured key; see their measurements).
-        compact_128k = compact_profile and self.w.compact_expert_down and slab.per_rank == 2 << 30
+        compact_128k = compact_profile and slab.per_rank == 2 << 30
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(graph_keys) if capture else 0
         prompt_reserve = RESERVE[etp]
         funding = None
@@ -959,17 +959,19 @@ class DS41Engine:
         unit 1 alone and then, its measured progress scaled by those inflated predictions, every other unit in one
         group (``Decoder._stop``): a whole 4096-row chunk between two decode rounds."""
         import torch
-        from tensorfold.cuda.sm70 import (ds41_gate, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
-                                          ds41_pool_scores, ds41_sparse_attention, onecat_ds41)
+        from tensorfold.cuda.sm70 import (ds41_gate, ds41_hc, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+                                          ds41_pool_scores, ds41_route, ds41_sparse_attention, onecat_ds41)
         from .kernels.attention_ops import warm_rank_in_blocks
         from .target import DECODE_MAX
         clock = self.timeline
         with clock.phase("warm-ext"):
             ds41_gate.prepare()
+            ds41_hc.prepare()
             ds41_index_scan.prepare()
             ds41_index_scores.prepare()
             ds41_lattice_moe.prepare()
             ds41_pool_scores.prepare()
+            ds41_route.prepare()
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()
         warm_started = time.perf_counter()

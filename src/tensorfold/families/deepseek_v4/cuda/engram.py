@@ -32,23 +32,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
-from .kernels.triton_utils import jit, tl
+from tensorfold.cuda.sm70.ds41_engram import lookup
 
 ROW_BYTES = 144
 ROW_VALUES = 256
 HEADS = 24                    # hashed rows per token per table
 _CHUNK = 256 << 20
 _REGISTER_PORTABLE, _REGISTER_MAPPED, _REGISTER_READ_ONLY = 1, 2, 8
-
-
-class _Pointer:
-    """A device-visible address for Triton (mapped host memory has no torch device tensor)."""
-
-    def __init__(self, address: int):
-        self.address, self.dtype = address, torch.uint8
-
-    def data_ptr(self) -> int:
-        return self.address
 
 
 class HostEngram:
@@ -90,7 +80,6 @@ class HostEngram:
                 if size != self.size:
                     raise RuntimeError(f"rank 0's Engram table has {size} bytes, expected {self.size}")
                 self._register(rank)
-            self.pointer = _Pointer(self.address)     # UVA: the host address is valid on the device
         except BaseException as primary:
             try:
                 self.close()
@@ -133,8 +122,7 @@ class HostEngram:
             raise ValueError("Engram lookup needs contiguous int64 hashes [T, 2, 24] and FP16 rows [T, 6144]")
         if tokens:
             base = 0 if channel == 0 else self.rows[0]
-            _gather_iq4nl[(tokens * HEADS,)](hashes, self.pointer, out, channel, base, self.rows[channel],
-                                            HEADS=HEADS)
+            lookup(hashes[:, channel], self.address + base * ROW_BYTES, self.rows[channel], out)
         return out
 
     def close(self):
@@ -201,28 +189,3 @@ def _populate(address, total, threads):
 
     with ThreadPoolExecutor(threads) as pool:
         list(pool.map(populate, range(0, total, _CHUNK)))
-
-
-@jit                    # the SM70 Triton 3.2 profile's launch options (ptx_version 83 for CUDA 12.9)
-def _gather_iq4nl(hashes, table, out, CHANNEL, BASE, ROWS, HEADS: tl.constexpr):
-    pid = tl.program_id(0)
-    token = pid // HEADS
-    head = pid % HEADS
-    row = tl.load(hashes + token * (2 * HEADS) + CHANNEL * HEADS + head)
-    ok = (row >= 0) & (row < ROWS)
-    src = table + (BASE + tl.where(ok, row, 0)).to(tl.int64) * 144
-    offs = tl.arange(0, 256)
-    block = offs // 32
-    within = offs % 32
-    byte = tl.load(src + block * 18 + 2 + (within % 16), mask=ok, other=0).to(tl.int32)
-    q = tl.where(within < 16, byte & 15, byte >> 4)
-    lo = tl.load(src + block * 18, mask=ok, other=0).to(tl.uint16)
-    hi = tl.load(src + block * 18 + 1, mask=ok, other=0).to(tl.uint16)
-    d = (lo | (hi << 8)).to(tl.float16, bitcast=True).to(tl.float32)
-    kv = tl.where(q < 8,
-                  tl.where(q < 4, tl.where(q < 2, tl.where(q == 0, -127.0, -104.0), tl.where(q == 2, -83.0, -65.0)),
-                           tl.where(q < 6, tl.where(q == 4, -49.0, -35.0), tl.where(q == 6, -22.0, -10.0))),
-                  tl.where(q < 12, tl.where(q < 10, tl.where(q == 8, 1.0, 13.0), tl.where(q == 10, 25.0, 38.0)),
-                           tl.where(q < 14, tl.where(q == 12, 53.0, 69.0), tl.where(q == 14, 89.0, 113.0))))
-    value = tl.where(ok, d * kv, 0.0).to(tl.float16)
-    tl.store(out + token.to(tl.int64) * (HEADS * 256) + head * 256 + offs, value)

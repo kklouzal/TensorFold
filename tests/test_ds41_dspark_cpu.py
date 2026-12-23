@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
+from tensorfold.families.deepseek_v4.cuda import dspark_reference as ref
 from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw
 
 
@@ -36,7 +36,7 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
     target.hc_pre0 = torch.eye(1, 4)
     target.slots = 3
     target.hash_state = Hash()
-    target.rotor_cache = object()
+    target.rotor_cache, target.native_hc = object(), False
     target.engram_trace = None
     target.embed = lambda ids: torch.empty(len(ids), 512, dtype=torch.float16)
     spec = Speculation.__new__(Speculation)
@@ -107,11 +107,11 @@ def test_audit_counts_fp16_effects():
 def test_mxfp4_decode_table():
     codes = torch.arange(256, dtype=torch.uint8).view(1, 16, 16).reshape(16, 16)
     scales = torch.full((16, 1), 127 - 3, dtype=torch.uint8)
-    got = mx.decode(codes, scales, torch.float64)
+    got = ref.decode(codes, scales, torch.float64)
     for r in range(16):
         for j in range(16):
             b = int(codes[r, j])
-            assert got[r, 2 * j] == mx.E2M1[b & 15] / 8 and got[r, 2 * j + 1] == mx.E2M1[b >> 4] / 8
+            assert got[r, 2 * j] == ref.E2M1[b & 15] / 8 and got[r, 2 * j + 1] == ref.E2M1[b >> 4] / 8
 
 
 def test_mxfp4_from_gguf_inverts_llama_cpp_block_repack():
@@ -125,7 +125,7 @@ def test_mxfp4_from_gguf_inverts_llama_cpp_block_repack():
     blocks = torch.cat((scales[..., None], elements[..., :16] | (elements[..., 16:] << 4)), dim=-1)
     codes, got_scales = dw.mxfp4_from_gguf(blocks)
     assert torch.equal(codes, lane) and torch.equal(got_scales, scales)
-    assert torch.equal(mx.decode(codes, got_scales, torch.float64), mx.decode(lane, scales, torch.float64))
+    assert torch.equal(ref.decode(codes, got_scales, torch.float64), ref.decode(lane, scales, torch.float64))
 
 
 def _dflash_metadata():
@@ -229,71 +229,38 @@ def test_dense_owned_blocks_validate_full_scale_metadata(tmp_path):
         dw._dense_fp8_arrays(ck, name, codes.shape, slice(0, 32), None)
 
 
-def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
+def test_a_draft_scores_every_row_and_stops_its_tokens_at_the_depth():
     from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
-    b, vocab = 3, 13
-    anchors = torch.arange(2 * b)[::2]
-    positions = torch.arange(2 * b)[1::2]
-    slots = torch.arange(2 * b)[::2]
-    hidden = torch.full((b * dw.BLOCK, dw.HIDDEN), 0.12345, dtype=torch.float32)
-    normalized = hidden * 1.25
-    base = torch.arange(b * dw.BLOCK * (vocab + 1), dtype=torch.float32).view(-1, vocab + 1)[:, 1:]
-    norm_weight, embed = object(), object()
+    b, vocab, calls = 3, 13, []
+    anchors, positions, slots = torch.arange(b), 100 * torch.arange(b), torch.arange(b)
+    rows, inputs = (torch.zeros(b * dw.BLOCK, dw.HIDDEN, dtype=torch.float16) for _ in range(2))
+    base, noise = torch.zeros(b * dw.BLOCK, vocab), (torch.arange(b), torch.ones(b, dtype=torch.float64))
+
+    def tokens(logits, first, out, *, noise=None):
+        assert logits is base and first is anchors
+        calls.append((tuple(out.shape), noise))
+        out.copy_(torch.arange(out.shape[1]))
+
+    def draft_rows(x, slot_ids, starts):
+        assert x is rows and slot_ids is slots and starts is positions
+        return inputs, None, None
+
     state = DSparkHead.__new__(DSparkHead)
-    state.device = torch.device("cpu")
-    state.w = SimpleNamespace(norm=norm_weight)
-    calls, steps = [], []
-
-    def forward(ids, pos, slot_ids, embedding, *, depth):
-        assert (ids is anchors and pos is positions and slot_ids is slots and embedding is embed)
-        assert all(not t.is_contiguous() for t in (ids, pos, slot_ids))
-        calls.append(("forward", depth))
-        return hidden
-
-    def norm(h, weight, dtype=None):
-        assert h is hidden and weight is norm_weight and dtype == torch.float16
-        calls.append("norm")
-        return normalized.half()
-
-    def head(h):
-        assert h.dtype == torch.float16 and h.shape == (b * dw.BLOCK, dw.HIDDEN)
-        assert torch.equal(h, normalized.half())
-        calls.append("head")
-        return base
-
-    def step(rows, previous, noise=None, offset=0, out=None):
-        assert rows.shape == (b, vocab) and rows.stride() == ((vocab + 1) * dw.BLOCK, 1)
-        assert not rows.is_contiguous()
-        # the step's token lands in its own draft column (offset = its distance from the anchor)
-        assert offset == len(steps) + 1 and out.shape == (b,) and out.storage_offset() == offset - 1
-        calls.append("markov")
-        steps.append((rows.clone(), previous.clone()))
-        return out.copy_((rows[:, 0].to(torch.int64) + previous * 3) % 97)
-
-    state.forward = forward
-    state._norm = norm
-    state._sharded = lambda: SimpleNamespace(step=step)
-    args = anchors, positions, slots, embed, head
-    full = state.draft(*args)
-    assert full.shape == (b, dw.BLOCK) and full.dtype == torch.int64
-    assert calls == [("forward", dw.BLOCK), "norm", "head"] + ["markov"] * dw.BLOCK
-    full_steps = steps.copy()
-    for i, (rows, previous) in enumerate(full_steps):
-        assert torch.equal(rows, base.view(b, dw.BLOCK, vocab)[:, i])
-        assert torch.equal(previous, anchors if i == 0 else full[:, i - 1])
-
+    state.device, state._proposal_embed = torch.device("cpu"), lambda ids: rows
+    state.fused, state.tokens = SimpleNamespace(draft_rows=draft_rows), SimpleNamespace(draft=tokens)
+    head = lambda h: base if h is inputs else pytest.fail("the target head reads the forward's rows")
     for depth in range(1, dw.BLOCK + 1):
-        calls.clear()
-        steps.clear()
-        drafted = state.draft(*args, depth=depth)
-        assert drafted.dtype == full.dtype and torch.equal(drafted, full[:, :depth])
-        assert calls == [("forward", depth), "norm", "head"] + ["markov"] * depth
-        for (rows, previous), (expected_rows, expected_previous) in zip(steps, full_steps[:depth], strict=True):
-            assert torch.equal(rows, expected_rows) and torch.equal(previous, expected_previous)
-
-    calls.clear()
+        got = state.draft(anchors, positions, slots, None, head, depth=depth)
+        assert got.dtype == torch.int64 and got.tolist() == [list(range(depth))] * b
+    table = torch.full((b, 7), -1)
+    assert state.draft(anchors, positions, slots, None, head, depth=2, noise=noise, out=table[:, 1:3])[:, 1].tolist() == [1] * b
+    assert table[:, 1:3].tolist() == [[0, 1]] * b and (table[:, [0, 3, 4, 5, 6]] == -1).all()
+    assert [shape for shape, _ in calls] == [(b, d) for d in (1, 2, 3, 4, 5, 2)]
+    assert calls[-1][1] == (*noise, positions) and calls[0][1] is None
     for depth in (0, -1, dw.BLOCK + 1, True, 3.0, None):
         with pytest.raises(ValueError, match="DSpark draft depth must be an integer"):
-            state.draft(*args, depth=depth)
-    assert not calls
+            state.draft(anchors, positions, slots, None, head, depth=depth)
+    with pytest.raises(ValueError, match="int64"):
+        state.draft(anchors, positions, slots, None, head, depth=3, out=table[:, 1:3])
+    assert len(calls) == 6

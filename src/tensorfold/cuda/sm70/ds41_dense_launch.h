@@ -11,6 +11,7 @@ namespace ds41_dense {
 
 constexpr int kTypeQ8_0 = 8, kTypeQ5_K = 13;  // GGUF types pack_planes admits
 constexpr int kQ5K = 1, kQ8 = 4;              // dmv13 plane formats (onecat_dmv13_core.cuh Fmt)
+constexpr int kE8 = 16;                       // 8-bit floats E4M3 in Q8_0's plane layout (decode_planes)
 constexpr int kMaxSegments = 4;               // dmv13 MAXSEG
 
 // One dense_rows segment (dmv13 Seg): its planes, output rows [M, n] of row stride out_ld (elements), first tile.
@@ -46,6 +47,16 @@ enum class Rows { kLaunched, kUnsupported, kAttribute };
 cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
                         int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome);
+
+// dense_spread: M <= 8 mt rows (mt 1, 2, 3, 4, 6, 8), 8 tiles x GC K-groups per CTA; ws holds spread_floats floats;
+// meeting: ds41_meeting.cuh's counter. The CTAs (tiles / 8 x G / GC) must fit on the GPU together.
+constexpr int kSpreadTiles = 8, kSpreadThreads = 256, kSpreadRegisters = 200;  // compiled: at most 194
+inline int64_t spread_shared_bytes(int64_t mt, int64_t GC) { return mt * GC * 128 * 16; }
+inline int64_t spread_floats(int64_t tiles, int64_t chunks, int64_t mt) { return chunks > 1 ? chunks * tiles * mt * 256 : 0; }
+constexpr int kSpreadMaxChunks = 24;
+cudaError_t launch_spread(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
+                          int S, int G, int GC, int fa, int fb, int mt, float* ws, uint64_t* meeting, bool fp32_out,
+                          cudaStream_t stream, Rows& outcome);
 
 // Vocabulary-shard Q5_K lookup: out [T, cols] FP16 of the ids' rows table [rows, row_bytes] owned from `first`.
 cudaError_t launch_q5k_rows(const uint8_t* table, int64_t row_bytes, int64_t rows, const int64_t* ids, int64_t first,

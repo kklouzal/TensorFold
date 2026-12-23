@@ -39,11 +39,14 @@ from pathlib import Path
 import torch
 
 Q5K, Q8 = 1, 4                       # dmv13 plane formats
+E8 = 16                              # 8-bit floats E4M3 in Q8_0's layout (Planes.pack_e8)
 FORMAT = {8: Q8, 13: Q5K}            # GGUF type -> plane format
 TILE = 8                             # rows per tensor-core tile: a pass costs its tiles, whatever rows they hold
 MAX_ROWS = 32                        # dense_rows: up to 4 tiles per weight pass
 ROWS_BAND = 64                       # dense_rows up to here, restore + cuBLAS above (measured)
 TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default (= the V100's SM count)
+SPREAD_TILES = 8                     # dense_spread: weight tiles per CTA
+SPREAD_PASSES = (1, 2, 3, 4, 6, 8)   # its 8-row tiles per pass
 RESTORE_BYTES = 40 << 20             # FP16 restore chunk of the GEMM band: every projection but the head in one
                                      # GEMM (engram_wkv 3200 x 6144 = 37.5 MiB)
 
@@ -56,7 +59,8 @@ def extension():
         raise RuntimeError("DeepSeek-V4.1 dmv13 dense projections require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_dense.cpp", here / "ds41_dense.cu"]
-    headers = [here / "ds41_dense_launch.h", here / "onecat_dmv13_core.cuh"]
+    headers = [here / "ds41_dense_launch.h", here / "ds41_dense_planes.cuh",
+               here / "onecat_dmv13_core.cuh", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
     flags = ["-O3"]
     return load_extension("tf_ds41_dense_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
@@ -71,17 +75,17 @@ def plane_bytes(fmt: int, n: int, k: int) -> tuple[int, int, int]:
     """(codes, high, scale) bytes of an [n, k] projection (gguf_dmv13_dense.pack layout; the Q8_0 scale plane
     holds each step's FP16 scale once, not dmv13's duplicated word)."""
     tiles, groups = -(-n // 32), -(-(k // 32) // 4)
-    codes = tiles * groups * 4 * 32 * 16 * (2 if fmt == Q8 else 1)
+    codes = tiles * groups * 4 * 32 * 16 * (1 if fmt == Q5K else 2)
     high = tiles * groups * 32 * 16 if fmt == Q5K else 0
-    return codes, high, tiles * groups * 32 * (8 if fmt == Q8 else 16)
+    return codes, high, tiles * groups * 32 * (16 if fmt == Q5K else 8)
 
 
 class Planes:
-    """One [n, k] Q8_0 / Q5_K projection as dmv13 planes (uint8 codes / high / scale)."""
+    """One [n, k] Q8_0 / Q5_K / E8 projection as dmv13 planes (uint8 codes / high / scale)."""
 
     def __init__(self, fmt: int, n: int, k: int, device):
-        if fmt not in (Q5K, Q8) or n < 1 or k < 32 or k % 32:
-            raise ValueError("dmv13 planes need Q5_K / Q8_0, n >= 1 and k a positive multiple of 32")
+        if fmt not in (Q5K, Q8, E8) or n < 1 or k < 32 or k % 32:
+            raise ValueError("dmv13 planes need Q5_K / Q8_0 / E8, n >= 1 and k a positive multiple of 32")
         self.fmt, self.n, self.k = fmt, n, k
         sizes = plane_bytes(fmt, n, k)
         self.codes, self.high, self.scale = (torch.empty(s, dtype=torch.uint8, device=device) for s in sizes)
@@ -134,6 +138,34 @@ class Planes:
             heads = raw[:, 176 * b0:176 * (b0 + nb)].reshape(rows, nb, 176)[:, :, :16]
             self.head.view(self.n, nb, 16)[32 * tile0:32 * tile0 + rows].copy_(heads)
 
+    def pack_e8(self, weight: torch.Tensor) -> bool:
+        """E8 planes of FP16 ``weight`` [n, k]: per row and 32 columns the power of two that puts the largest
+        magnitude in E4M3's top binade, and the nearest codes. Exact (returned: every value) for any FP8 E4M3 product
+        with a power-of-two scale per block of whole 32-column steps, as published FP8 checkpoints hold."""
+        if self.fmt != E8 or tuple(weight.shape) != self.shape or weight.dtype != torch.float16:
+            raise ValueError("E8 planes take this projection's FP16 weights")
+        groups = -(-(self.k // 32) // 4)
+        rows = torch.zeros(self.tiles * 32, groups * 4, 32, dtype=torch.float32, device=self.codes.device)
+        rows[:self.n, :self.k // 32] = weight.view(self.n, -1, 32).float()
+        size = rows.abs()
+        top = torch.frexp(size.amax(-1, keepdim=True)).exponent - 1     # the largest magnitude is in [2^top, 2^(top + 1))
+        size = torch.ldexp(size, 8 - top)                               # E4M3 units: that binade is [2^8, 2^9)
+        fraction, exponent = torch.frexp(size)
+        normal = (exponent + 6) * 8 + torch.round((2 * fraction - 1) * 8).int()
+        code = torch.where(size < 2.0 ** -6, torch.round(size * 512).int(), normal).clamp(max=127)
+        value = torch.where(code < 8, code / 512, torch.ldexp(1 + (code & 7) / 8, (code >> 3) - 7))
+        exact = bool((torch.ldexp(value, top - 8) == rows.abs()).all())
+        code = (code | (rows.signbit() << 7)).to(torch.uint8)
+        # plane order: [tile][step][16 columns][lane], lane l holding row ((l >> 2) & 3) * 8 + (l & 3) + (l >> 4) * 4
+        lane = torch.arange(32, device=rows.device)
+        lane = ((lane >> 2) & 3) * 8 + (lane & 3) + (lane >> 4) * 4
+        code = code.view(self.tiles, 32, groups * 4, 2, 16)[:, lane]
+        self.codes.copy_(code.permute(0, 2, 3, 1, 4).reshape(-1))
+        scale = torch.ldexp(torch.ones_like(top, dtype=torch.float32), top).half()      # the codes read as 2^-8 E4M3
+        scale = scale.view(self.tiles, 32, groups, 4)[:, lane]
+        self.scale.copy_(scale.permute(0, 2, 1, 3).reshape(-1).view(torch.uint8))
+        return exact
+
     def restore(self, out: torch.Tensor, tile0: int = 0) -> torch.Tensor:
         """FP16 rows [32 tile0, +out rows) into ``out`` [count, k]: the ggml FP16 decode (Q8_0: also what
         dense_rows multiplies; Q5_K: dense_rows multiplies FP16-rounded sub-block coefficients)."""
@@ -155,6 +187,7 @@ class Scratch:
         self.device = device
         self.ws = torch.zeros(0, dtype=torch.float32, device=device)
         self.cnt = torch.zeros(0, dtype=torch.int32, device=device)
+        self.meeting = torch.zeros(1, dtype=torch.int64, device=device)     # dense_spread's (ds41_meeting.cuh)
         self.restore = torch.empty(restore_bytes // 2, dtype=torch.float16, device=device)
 
     def borrow_restore(self, storage: torch.Tensor) -> None:
@@ -216,10 +249,30 @@ class Group:
         self._high = [m.high for m in members]
         self._scale = [m.scale for m in members]
         self._fmts = [m.fmt for m in members]
+        self.spread_k, self.spread_min = 0, ROWS_BAND + 1     # dense_spread's K-groups per CTA, and from how many rows
 
     @property
     def nbytes(self) -> int:
         return sum(m.nbytes for m in self.members)
+
+    def spread_groups(self) -> int:
+        """K-groups per CTA with which dense_spread covers the projections in at most TARGET_CTAS CTAs."""
+        groups, wide = -(-(self.k // 32) // 4), -(-self.tiles // SPREAD_TILES)
+        return next(gc for gc in range(1, groups + 1) if wide * -(-groups // gc) <= TARGET_CTAS)
+
+    def use_spread(self, least: int) -> None:
+        """Take dense_spread for ``least`` .. ROWS_BAND rows. Its CTAs meet, so from then on this group's calls may not
+        run beside another meeting launch (ds41_meeting.cuh)."""
+        self.spread_k, self.spread_min = self.spread_groups(), least
+        self.scratch.reserve(-(-(-(-(self.k // 32) // 4)) // self.spread_k) * self.tiles * SPREAD_PASSES[-1] * 256, 0)
+
+    def spread(self, x, outs, gc):
+        """dense_rows' products for 1..64 rows in one launch of CTAs that meet (``gc`` K-groups each)."""
+        rows = x.shape[0]
+        mt = next(m for m in SPREAD_PASSES if TILE * m >= rows)
+        extension().dense_spread(x, self._codes, self._high, self._scale, outs, self._fmts, self.widths, self.k, gc,
+                                 mt, self.scratch.ws, self.scratch.meeting)
+        return outs
 
     def _rows(self, x, outs):
         rows = x.shape[0]
@@ -282,6 +335,8 @@ class Group:
         if 1 <= rows <= max_rows:
             if outs is None:
                 outs = [torch.empty(rows, n, dtype=torch.float16, device=x.device) for n in self.widths]
+            if self.spread_min <= rows <= TILE * SPREAD_PASSES[-1]:
+                return self.spread(x, outs, self.spread_k)
             self._rows(x, outs)
             return outs
         if outs is not None:

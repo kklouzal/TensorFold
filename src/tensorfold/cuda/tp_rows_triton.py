@@ -44,12 +44,15 @@ def _row_packet(x, ldx, id0, out, N: tl.constexpr, BLOCK: tl.constexpr):
     tl.store(out + r * 3 + 2, tl.max(bad, 0).to(tl.float32))
 
 
-def row_packet(local: torch.Tensor, rank: int) -> torch.Tensor:
-    """``compact_packet`` of FP32 ``local`` [rows, width] (unit column stride)."""
+def row_packet(local: torch.Tensor, rank: int, out: torch.Tensor | None = None) -> torch.Tensor:
+    """``compact_packet`` of FP32 ``local`` [rows, width] (unit column stride), in contiguous ``out`` when given."""
     rows, width = local.shape
     if local.dtype != torch.float32 or local.stride(1) != 1 or not 0 < width < 1 << 24:
         raise ValueError("row packets read FP32 rows with unit column stride")
-    out = torch.empty((rows, 3), dtype=torch.float32, device=local.device)
+    if out is None:
+        out = torch.empty((rows, 3), dtype=torch.float32, device=local.device)
+    elif out.shape != (rows, 3) or out.dtype != torch.float32 or out.device != local.device or not out.is_contiguous():
+        raise ValueError("a row packet is contiguous FP32 [rows, 3] on the rows' device")
     if rows:
         _row_packet[(rows,)](local, local.stride(0), rank * width, out, N=width, BLOCK=_BLOCK, num_warps=16)
     return out

@@ -37,10 +37,10 @@ BLOCK = 64                     # KV page: tokens per page (the friend's producti
 # them stores for the same tokens (encoding, quantization, row order, layout, semantics); a deploy that keeps the
 # representation keeps it and restores its images. The source revision is deliberately not part of the identity.
 KV_FORMAT = 1
-# Fewest step tokens for the fused sparse attention (ds41_sparse_attention), from single-GPU timings at 180 W
-# (attn-1 eager, attn-2 inside CUDA graphs): compressed layers keep patch 87's gather + bmm for graph-replayed decode
-# buckets (<= 32 rows: 19-140 us vs the fused 43-147 us split / 108-168 us unsplit) and take the fused kernel above
-# (eager 8192-row chunks 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows.
+# FP16 rings: fewest step tokens for the fused sparse attention (ds41_sparse_attention), from single-GPU timings at
+# 180 W (attn-1 eager, attn-2 inside CUDA graphs): compressed layers keep patch 87's gather + bmm for graph-replayed
+# decode buckets (<= 32 rows: 19-140 us vs the fused 43-147 us) and take the fused kernel above (eager 8192-row chunks
+# 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows. RotorQuant rows always take it.
 FUSED_MIN_COMPRESSED = 33
 FUSED_MIN_WINDOW = 2
 # Ratio-2 compressor (kv + gate, BF16 [512, 5120] each) row bands of Target._fp32_linear: the row grid up to
@@ -60,6 +60,16 @@ SP_MIN = 1024
 # M3 115.9 -> 112.5, M4 135.2 -> 131.7, M8 217.0 -> 210.4, M16 357.0 -> 342.8, M24 501.7 -> 468.7,
 # M32 598.2 -> 573.6, M64 992.8 -> 955.9, M96 1519.9 -> 1487.2.
 SHARED_FORK_MIN = 3
+# Fewest rows whose qa_kv and wo_a projections take dense_spread (ds41_dense; every weight byte read once by CTAs that
+# meet) instead of dense_rows. One V100, 200 W, CUDA graphs, 2026-12-22, us, dense_rows / dense_spread: qa_kv (9.8 MB)
+# M16 19.9 / 19.9, M24 24.8 / 22.5, M32 33.8 / 26.2, M48 47.9 / 33.8, M64 65.2 / 42.1; wo_a (4.5 MB) M16 12.8 / 13.7,
+# M24 15.1 / 14.4, M32 19.1 / 16.6, M48 26.0 / 22.3, M64 31.5 / 27.0. wq_b, wo_b and the shared expert are faster with
+# dense_rows at every M (wq_b M64 29.9 / 32.5).
+SPREAD_QA_KV_MIN, SPREAD_WO_A_MIN = 17, 21
+# Fewest rows that route with ds41_route's one launch instead of the gate projection and the router epilogue. One V100,
+# 200 W, CUDA graphs, 2026-12-22, us, separate / one launch: M1 12.0 / 14.2, M2 12.7 / 14.3, M4 16.4 / 14.7, M8 24.2 /
+# 15.6, M16 23.4 / 17.8, M32 34.9 / 23.7, M64 58.4 / 38.5.
+ROUTE_MIN = 3
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -192,6 +202,17 @@ class Target:
         # The HC stream's first pre-mix row (1, 0, ..., 0), repeated per token by one copy kernel: a zero fill is a
         # memset node in decode graphs, and V100 serving traces (2026-12-03, 8x ETP4) idle 20-120 us around it.
         self.hc_pre0 = torch.eye(1, self.g.hc, dtype=torch.float32, device=device)
+        # The meeting counter (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
+        self.meeting = torch.zeros(1, dtype=torch.int64, device=device)
+        self.native_hc = w.layers[0].engram_wkv is None
+        for layer in w.layers:
+            for group, least in ((layer.qa_kv, SPREAD_QA_KV_MIN), (layer.wo_a, SPREAD_WO_A_MIN)):
+                if hasattr(group, "use_spread"):
+                    group.use_spread(least)
+        self.query_rows = {}                  # layer index -> its one-launch query and window rows (decode rows)
+        if layout.rotorquant:
+            from tensorfold.cuda.sm70.ds41_query import QueryRows
+            self.query_rows = {ly.index: QueryRows(ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps) for ly in w.layers}
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -214,6 +235,10 @@ class Target:
         # Routed experts below the grouped-prefill threshold.
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
                            else ds41_decode_moe.Workspace(device, intermediate=g.moe_inter // w.expert_tensor_parallel_size))
+        if w.compact_expert_down:       # decode rows whose cross-rank sum adds up the routes' rows itself
+            from tensorfold.cuda.sm70 import ds41_experts
+
+            self.route_experts = ds41_experts.Workspace(self.decode_moe)
         # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
@@ -303,18 +328,22 @@ class Target:
         rows and their row-wise projections are gathered (``_prompt_rows``)."""
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
-        from .kernels.rope_qdq import decode_window_rope, rope_qdq
+        from .kernels.rope_qdq import rope_qdq
         positions = step.positions
+        # Decode rows of RotorQuant pages: the norms, wq_b, the query's RoPE + basis and the packed window row in one
+        # launch.
+        fused = (self.query_rows.get(ly.index) if shard is None and x.shape[0] <= 64
+                 and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
             tokens = x.shape[0]
             q_low, kv_low = ly.qa_kv(x)
-            qr = self._norm(q_low, ly.q_norm)
+            qr = self._norm(q_low, ly.q_norm) if fused is None or ly.has_indexer else None
             normalized_window = head = compressed = None
         else:
             tokens = shard.tokens
             qr, normalized_window, head, compressed = self._prompt_rows(ly, x, shard)
             x = None        # every later use of the input rows reads the gathered projections
-        query = self._linear(qr, ly.wq_b).view(tokens, -1, 512)
+        query = self._linear(qr, ly.wq_b).view(tokens, -1, 512) if fused is None else None
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
@@ -339,21 +368,24 @@ class Target:
         # RING-1 positions never alias the ring row being written here.
         ordinary_decode = step.single_token_slots and step.spec is None
         decode_ring = (ring, step.req_slot, step.valid) if rotor is None and ordinary_decode else None
-        h64_ring = None
-        if rotor is not None:
+        stored, kept = decode_ring is not None, None      # ``stored``: the window rows went into their rings already
+        if step.spec is not None:       # this layer's window rows, which layers() stores after the last layer
+            if "verify_windows" not in shared:
+                shared["verify_windows"] = step.spec.windows(tokens)
+            kept = shared["verify_windows"][ly.index]
+        if fused is not None:
+            valid = shared["rotor_valid"]
+            # An ordinary graph's frame reads the current value from ``window`` too, so its rings take it here.
+            stored = ordinary_decode and step.pack_window_ring
+            query, window = fused(q_low, kv_low, positions, table, valid, status=rotor.status, layer=ly.index, window=kept,
+                                  ring=(ring, step.req_slot) if stored else None)
+        elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
                 query = rotor.rope_rotate(query, positions, table, valid, ly.index, rope_cs)
-                if ordinary_decode and step.pack_window_ring:
-                    h64_ring = (ring, positions, step.req_slot)
-            # Up to 64 rows (any frame), RMS + RoPE is one launch with _short_rms's bits.
-            if fused_rotor and 1 <= tokens <= 64:
-                physical_window = decode_window_rope(kv_low, positions, table, ly.kv_norm, self.g.eps)
-            else:
-                if normalized_window is None:
-                    normalized_window = self._norm(kv_low, ly.kv_norm)
-                physical_window = qr_ops.apply_rope(normalized_window, positions, table)
-            window = rotor.pack(physical_window, valid, ly.index, decode_ring=h64_ring)
+            if normalized_window is None:
+                normalized_window = self._norm(kv_low, ly.kv_norm)
+            window = rotor.pack(qr_ops.apply_rope(normalized_window, positions, table), valid, ly.index, out=kept)
         elif decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring,
                               decode_norm=(ly.kv_norm, self.g.eps))
@@ -362,11 +394,8 @@ class Target:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
             window = rope_qdq(normalized_window, positions, table,
                               group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring)
-        decode_keys = (ordinary_decode and rotor is not None and cold is None
-                       and ly.ratio != 0 and tokens < FUSED_MIN_COMPRESSED)
-        if decode_keys and (ly.owns_kv or ly.has_indexer):
-            # A source write or index selection ends the current compressed key lifetime.
-            shared.pop("decode_key_selection", None)
+        from tensorfold.cuda.sm70 import ds41_sparse_attention as sparse
+        turned = fused_rotor and tokens <= sparse.SPLIT_MAX    # the split kernels, output chain inside
         extra = {}
         if ly.ratio:
             if ly.owns_kv:
@@ -406,32 +435,24 @@ class Target:
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
         if cold is None:
-            if decode_keys:
-                topk = shared["topk"]
-                buffers = shared.get("decode_key_buffers")
-                if buffers is None:
-                    # One full-stride workspace inside the captured forward.
-                    buffers = shared["decode_key_buffers"] = pk.gather_buffers(
-                        tokens, pk.WINDOW + topk.shape[1], query.device)
-                selection = shared.get("decode_key_selection")
-                reuse = selection is not None and selection[0] == ly.source and selection[1] is topk
-                extra.update(key_buffers=buffers, reuse_compressed=reuse)
+            if turned:
+                extra["turn"] = table, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
-            if decode_keys and not reuse:
-                shared["decode_key_selection"] = (ly.source, topk)
         else:
             # This cold path uses an FP8 window and E2M1 compact attention operands.
             window_operand = rope_qdq(normalized_window, positions, table, group=qr_ops.ATTENTION_FP8_GROUP)
             torch._assert_async(torch.isfinite(query).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention query")
             output = self._attend(query, step, cold["ring"], window_operand, ly.sink, **extra)
             torch._assert_async(torch.isfinite(output).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention output")
-        if decode_ring is None and h64_ring is None:
-            if step.spec is not None:
-                step.spec.backup_insert_ring(ly.index, step, window, valid)
-            else:
-                pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
+        if kept is not None:
+            if rotor is None:
+                kept.copy_(window)
+        elif not stored:
+            pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        if fused_rotor:
+        if turned:
+            pass
+        elif fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
@@ -558,11 +579,12 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, key_buffers=None, reuse_compressed=False):
+                topk=None, turn=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
-        gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
-        if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
+        gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities.
+        ``turn``: the output rotated and quantized inside the fused kernel's split launch (its ``attend``)."""
+        if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
@@ -573,15 +595,26 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window)
+                                decode_window=decode_window, split=turn is not None, turn=turn)
         from .kernels import mu_packed as pk
-        centroids = (self.rotor_cache.centroids
-                     if cache is not None and ring.dtype == torch.uint8 and not reuse_compressed else None)
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
-                         block_table=block_table, layout=layout, source=layer, topk=topk, rotor_centroids=centroids,
-                         key_buffers=key_buffers, reuse_compressed=reuse_compressed)
+                         block_table=block_table, layout=layout, source=layer, topk=topk)
 
     # ---- MoE
+    def _route(self, ly, x, step):
+        """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
+        from tensorfold.cuda.sm70 import ds41_route
+
+        g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
+        if counted:
+            drafted = step.spec is not None
+            more = dict(expert_counts=self.expert_usage.counts[:, ly.index], expert_sample=step.expert_sample,
+                        req_slot=step.req_slot if step.single_token_slots or drafted else None,
+                        token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
+        return ds41_route.route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale,
+                                self.local.start, len(self.local), meeting=self.meeting,
+                                expert_to_local=getattr(ly, "expert_to_local", None), **more)
+
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
@@ -607,10 +640,14 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift)
+        routed = (self._route(ly, x, step) if image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64
+                  and ly.gate_shift is not None else None)
+        logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
-        if mask is None and shard is None:
+        if routed is not None:
+            local, weights = routed
+        elif mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
                 # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify
@@ -679,6 +716,15 @@ class Target:
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
                                       fragment_down=self.w.compact_expert_down,
                                       fp32_sp_rows=padded_rows)
+        elif (shard is None and self.w.compact_expert_down and x.shape[0] <= 64 and self.c.sums_terms(*x.shape)):
+            # The cross-rank sum adds up the routes' rows itself.
+            terms = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
+                                                ly.gate_up_type, ly.down_type, ly.down_left)
+            if fork:
+                main.wait_stream(side)
+            else:
+                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
+            return self.c.sum_terms_pair(terms, weights, shared_out)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left,
@@ -756,9 +802,18 @@ class Target:
         if shard is not None:       # this rank's rows of the HC residual
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
-        hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32,
-                             device=hidden.device).copy_(hidden[:, None].expand(-1, g.hc, -1))   # one widening copy
-        pre = self.hc_pre0.repeat(hidden.shape[0], 1)
+        embedded, mix = hidden, None
+        hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32, device=hidden.device)
+        if self.native_hc and hidden.shape[0] <= 64:
+            from tensorfold.cuda.sm70 import ds41_hc
+
+            first = self.w.layers[0]
+            mix = ds41_hc.transition(hidden, embedded, None, first.attn_norm, self.meeting,
+                                     first.hc["attn_fn"], first.hc["attn_scale"], first.hc["attn_base"])
+            pre = None
+        else:
+            hidden.copy_(embedded[:, None].expand(-1, g.hc, -1))   # one widening copy
+            pre = (self.hc_pre0.repeat(hidden.shape[0], 1),)
         shared = {"topk": None}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows
@@ -777,13 +832,19 @@ class Target:
                     "ring": torch.empty((1, RING, C_DIM), device=hidden.device, dtype=torch.float16),
                 }
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
-                "mix": None, "half": None, "next": 0, "result": None, "valid": valid,
+                "mix": mix, "half": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard}
 
     @property
     def units(self) -> int:
         """Pause points of a forward: two units per layer (attention, then experts)."""
         return 2 * len(self.w.layers)
+
+    def store_windows(self, step, shared: dict) -> None:
+        """Store the window rows that a verify frame's attention layers kept: once, after the last layer."""
+        if "verify_windows" in shared:
+            step.spec.backup_insert_rings(step, shared.pop("verify_windows"),
+                                          step.valid if self.rotor_cache is None else shared["rotor_valid"])
 
     def layers(self, st: dict, stop: int, marks: list | None = None) -> None:
         """Advance ``st`` through units [st["next"], stop): unit 2i is layer i's attention (with its Engram and
@@ -793,6 +854,16 @@ class Target:
         from .kernels.mhc import collapse_hc, expand_hc, hc_mixes
         from .kernels.mhc_fused import hc_transition
         w = self.w
+        # A boundary's mixes: (pre, post, comb), or the logits ds41_hc's next transition solves them from.
+        native_hc = self.native_hc and st["hidden"].shape[0] <= 64
+        if native_hc:
+            from tensorfold.cuda.sm70 import ds41_hc
+
+            transition = lambda hidden, y, mix, norm, *next_mix: ds41_hc.transition(hidden, y, mix, norm, self.meeting,
+                                                                                   *next_mix)
+        else:
+            transition = lambda hidden, y, mix, norm, *next_mix: hc_transition(hidden, y, mix[1], mix[2], mix[0], norm,
+                                                                               *next_mix)
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
         moe_step = step if step is not None and (
@@ -813,15 +884,18 @@ class Target:
                 if ly.engram_wkv is not None:
                     hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard)
                     state = None
-                if state is None:
+                if state is None and native_hc:
+                    inputs, attn_mix = transition(hidden, None, pre, ly.attn_norm, ly.hc["attn_fn"],
+                                                  ly.hc["attn_scale"], ly.hc["attn_base"])
+                elif state is None:
                     attn_mix = hc_mixes(hidden, ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
-                    inputs = collapse_hc(hidden, pre, ly.attn_norm)
+                    inputs = collapse_hc(hidden, pre[0], ly.attn_norm)
                 else:
                     inputs, attn_mix = state
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
-                rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
-                                              ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
+                rows, ffn_mix = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
+                                           ly.hc["ffn_base"])
                 half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
@@ -830,20 +904,21 @@ class Target:
                     y = self.moe(ly, inputs, st["image"], shard, rows)
                 else:
                     y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
-                pre = ffn_mix[0]
+                pre = ffn_mix
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
-                    inputs, mix = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, following.attn_norm,
-                                                following.hc["attn_fn"], following.hc["attn_scale"],
-                                                following.hc["attn_base"])
-                    state = (inputs, mix)
+                    state = transition(hidden, y, ffn_mix, following.attn_norm, following.hc["attn_fn"],
+                                       following.hc["attn_scale"], following.hc["attn_base"])
                 elif following is not None:
                     # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
                     y = y if y.dtype == torch.float16 else y.half()
-                    hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
+                    _, post, comb = ds41_hc.mixes(ffn_mix) if native_hc else ffn_mix
+                    hidden = expand_hc(y, hidden, post, comb, inplace=True)
                     state = None
                 else:
-                    st["result"], _ = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, w.norm)
+                    st["result"], _ = transition(hidden, y, ffn_mix, w.norm)
+            if u + 1 == self.units:
+                self.store_windows(step, shared)
             if events is not None:
                 events.append(torch.cuda.Event(enable_timing=True))
                 events[-1].record()
@@ -901,9 +976,9 @@ class Target:
                     columns.copy_(gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)])
         self.layers(st, stop, marks)
 
-    def end(self, st: dict, logits_rows: torch.Tensor | slice | None):
+    def end(self, st: dict, logits_rows: torch.Tensor | slice | None, out: torch.Tensor | None = None):
         """This rank's vocabulary-shard logits of ``logits_rows`` (int64 indices, ``slice(None)``: every row in order,
-        None: no logits)."""
+        None: no logits), in contiguous FP32 ``out`` when given."""
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
         if logits_rows is None:
@@ -915,4 +990,12 @@ class Target:
             rows = result
         else:
             rows = result.index_select(0, logits_rows)
-        return self._linear(rows, self.w.head).float()
+        from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND, Group
+
+        head = self.w.head
+        if isinstance(head, Group) and rows.shape[0] <= ROWS_BAND:      # dense_rows writes the FP16 values widened
+            if out is None:
+                out = torch.empty(rows.shape[0], head.widths[0], dtype=torch.float32, device=rows.device)
+            return head(rows, [out])[0]
+        logits = self._linear(rows, head).float()
+        return logits if out is None else out.copy_(logits)

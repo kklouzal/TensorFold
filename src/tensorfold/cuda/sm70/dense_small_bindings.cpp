@@ -17,15 +17,12 @@ namespace {
 // cold-L2 weights: about two CTAs per SM, narrow tiles for long K.
 Plan plan_for(int rows, int64_t n, int64_t k) {
     Plan p{};
-    p.mt = rows <= 16 ? 16 : rows <= 32 ? 32 : rows <= 48 ? 48 : 64;
+    p.mt = rows <= 16 ? 16 : 32;
     if (p.mt == 16) {
         p.warps = k <= 512 ? 4 : 2;
         p.bk = k <= 512 ? 64 : 128;
-    } else if (p.mt == 32) {
-        p.warps = n >= 8192 ? 4 : 2;
-        p.bk = 64;
     } else {
-        p.warps = 2;
+        p.warps = n >= 8192 ? 4 : 2;
         p.bk = 64;
     }
     const int bn = p.warps * 16;
@@ -47,21 +44,19 @@ Plan plan_for(int rows, int64_t n, int64_t k) {
 std::vector<int64_t> dense_small_requirement(int64_t rows, int64_t n, int64_t k) {
     TORCH_CHECK(rows >= 1 && rows <= MAX_ROWS && n >= 1 && n <= std::numeric_limits<int>::max()
                 && k >= 8 && k % 8 == 0 && k <= std::numeric_limits<int>::max(),
-                "small dense GEMM plans need 1..64 rows, positive N and K a multiple of 8");
+                "small dense GEMM plans need 1..32 rows, positive N and K a multiple of 8");
     const Plan p = plan_for(int(rows), n, k);
     return {p.workspace, p.counters, p.tiles, p.splits, p.mt, p.warps * 16, p.bk};
 }
 
-namespace {
-void run(const at::Tensor& x, const at::Tensor& w, at::Tensor out, const at::Tensor& workspace,
-         const at::Tensor& counters, bool k16) {
+void dense_small(const at::Tensor& x, const at::Tensor& w, at::Tensor out,
+                 const at::Tensor& workspace, const at::Tensor& counters) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.stride(1) == 1
                 && x.size(0) >= 1 && x.size(0) <= MAX_ROWS && x.size(1) >= 8 && x.size(1) % 8 == 0
                 && x.size(1) <= std::numeric_limits<int>::max()
                 && x.stride(0) >= x.size(1) && x.stride(0) % 8 == 0
                 && reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
-                "small dense input must be 1..64 FP16 rows, contiguous 16-byte-aligned columns, K%8==0");
-    TORCH_CHECK(k16 || x.size(0) <= 32, "the chained small dense GEMM serves 1..32 rows");
+                "small dense input must be 1..32 FP16 rows, contiguous 16-byte-aligned columns, K%8==0");
     const auto* prop = at::cuda::getDeviceProperties(x.get_device());
     TORCH_CHECK(prop->major == 7 && prop->minor == 0, "small dense GEMM requires SM70");
     TORCH_CHECK(w.device() == x.device() && w.scalar_type() == at::kHalf && w.dim() == 2 && w.is_contiguous()
@@ -88,22 +83,10 @@ void run(const at::Tensor& x, const at::Tensor& w, at::Tensor out, const at::Ten
     }
     c10::cuda::CUDAGuard guard(x.device());
     auto stream = at::cuda::getCurrentCUDAStream();
-    TORCH_CHECK(!k16 || out.scalar_type() == at::kFloat, "the k16 small dense GEMM writes FP32 sums");
-    launch(p, out.scalar_type() == at::kFloat, k16, reinterpret_cast<const __half*>(x.data_ptr<at::Half>()),
+    launch(p, out.scalar_type() == at::kFloat, reinterpret_cast<const __half*>(x.data_ptr<at::Half>()),
            x.stride(0), reinterpret_cast<const __half*>(w.data_ptr<at::Half>()), out.data_ptr(), out.stride(0),
            scratch, arrivals, int(x.size(0)), int(w.size(0)), int(w.size(1)), stream);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
-} // namespace
-
-void dense_small(const at::Tensor& x, const at::Tensor& w, at::Tensor out,
-                 const at::Tensor& workspace, const at::Tensor& counters) {
-    run(x, w, out, workspace, counters, false);
-}
-
-void dense_small_k16(const at::Tensor& x, const at::Tensor& w, at::Tensor out,
-                     const at::Tensor& workspace, const at::Tensor& counters) {
-    run(x, w, out, workspace, counters, true);
 }
 
 // Workspace (floats, counters) sufficient for every plan.
@@ -114,6 +97,5 @@ std::vector<int64_t> dense_small_bound() {
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("requirement", &dense_small_requirement);
     m.def("dense_small", &dense_small);
-    m.def("dense_small_k16", &dense_small_k16);
     m.def("bound", &dense_small_bound);
 }

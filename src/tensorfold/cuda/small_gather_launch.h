@@ -62,22 +62,22 @@ struct HierParams {
   long long lines;       // L = rows * part / 2
 };
 
-// hier_bulk_kernel's parameters (layout: small_gather.cu). kMaxHierUnits bounds a call's (row, segment) units
-// (one flag each per parity, stage and sender member).
-constexpr int kMaxHierUnits = 256;
-struct HierBulkParams {
+// hier128_kernel's parameters (layout: small_gather.cu).
+constexpr int kLineBytes = 128, kPairColumns = 60, kUnitPairs = 4;  // a warp's unit: 4 pairs of 128-byte lines
+constexpr int kTerms = 6;          // the FP16 rows a weighted send sums into each row
+struct Hier128Params {
   const void* send;                // FP32 [rows, dims] partials, or with an addend FP16 rows (as HierParams)
+  const float* weights;            // null, or [rows, kTerms]: send is FP16 [rows * kTerms, dims], and row t's partial the
+                                   // FP32 sum of its rows with a nonzero weight, then the addend (FP16 sums only)
   const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials
-  __half* recv;                    // FP16 [rows, dims]
-  unsigned char* box[kMaxWorld];   // hierarchical bulk mailbox of this rank, its half-members and its partner
-  uint32_t* state;
+  void* recv;                      // FP16 [rows, dims] sums, or FP32 (hier128_kernel<true>)
+  unsigned char* box[kMaxWorld];   // 128-byte-line mailbox of this rank, its half-members and its partner
+  uint64_t* state;                 // [0] last generation of this mailbox, [1] block completion ticket
   const volatile int* abort;
-  long long parity_bytes;          // data bytes of one parity
-  long long flags;                 // byte offset of the flag array
-  long long s1;                    // bytes of one stage-1 slot (the capacity / (world / 2)); stage 3: s1 / 2
-  int dims, part;                  // part = dims / (world / 2)
-  int segments, segment;           // a row's part as `segments` units of `segment` 4-column vectors
-  int units;                       // rows * segments
+  long long slot;                  // lines of one stage-1 or stage-2 slot; a stage-3 slot has slot / 2
+  long long units;
+  int dims, part, row_pairs;       // part = dims / (world / 2), row_pairs = ceil(part / kPairColumns)
+  long long pairs;                 // rows * row_pairs
   int rank, world;
 };
 
@@ -102,7 +102,7 @@ struct BulkParams {
   int order[kMaxWorld];
 };
 
-enum class Kernel { kGather, kAllreduce, kHier, kHierBulk, kBulk, kBulkF32 };
+enum class Kernel { kGather, kAllreduce, kHier, kHier128, kHier128F32, kHier128Terms, kBulk, kBulkF32 };
 
 // cudaOccupancyMaxActiveBlocksPerMultiprocessor of `kernel` at kThreads threads, no dynamic shared memory.
 cudaError_t occupancy(Kernel kernel, int* per_sm);
@@ -111,8 +111,8 @@ cudaError_t launch_gather(const Params& p, unsigned blocks, unsigned rows, cudaS
 cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned rows, cudaStream_t stream);
 // One launch of hier_allreduce_kernel, a grid (blocks, 1) of kThreads threads.
 cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t stream);
-// One launch of hier_bulk_kernel, a grid (blocks, 1) of kThreads threads.
-cudaError_t launch_hier_bulk(const HierBulkParams& q, unsigned blocks, cudaStream_t stream);
+// One launch of hier128_kernel<f32>, a grid (blocks, 1) of kThreads threads.
+cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cudaStream_t stream);
 // f32: bulk_allreduce_kernel<true> (FP32 sums), otherwise bulk_allreduce_kernel<false> (FP16 sums).
 cudaError_t launch_bulk(const BulkParams& q, bool f32, unsigned blocks, unsigned rows, cudaStream_t stream);
 

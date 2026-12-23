@@ -6,7 +6,7 @@ streams, FP16 projection outputs (FP64 accumulation of the exact FP16 products, 
 summation order, so the oracle does not share the reduction order of any kernel under test), FP32 norms rounded to
 FP16, FP8 QDQ of window KV and of the
 attention output (group 128, power-of-two scale), FP16 attention probabilities, FP32 routing, MXFP4 experts with
-exact weights (``mxfp4_ds41.reference``), FP32 partial sums. It is a mathematical oracle, not a bit-parity claim:
+exact weights (``experts``), FP32 partial sums. It is a mathematical oracle, not a bit-parity claim:
 reduction order differs from the kernels.
 """
 
@@ -14,11 +14,10 @@ from __future__ import annotations
 
 import torch
 
-from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
-
 from . import dspark_weights as dw
 
 EPS = 1e-20
+E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0)
 
 
 def rms(x, weight):
@@ -118,12 +117,47 @@ def attention(s, x, positions, window, valid):
     return linear(projected, s.wo_b).float()
 
 
+def decode(codes, scales, dtype=torch.float32):
+    """MXFP4 bytes [..., N, K/2] + E8M0 [..., N, K/32] -> exact values [..., N, K] (FP32 or FP64)."""
+    table = torch.tensor(E2M1, dtype=dtype, device=codes.device)
+    c = codes.long()
+    values = torch.stack((table[c & 15], table[c >> 4]), dim=-1).flatten(-2)
+    scale = torch.ldexp(torch.ones((), dtype=dtype, device=codes.device), scales.to(dtype) - 127)
+    return values * scale.repeat_interleave(32, dim=-1)
+
+
+def silu_and_mul_clamp(gate, up, limit=10.0):
+    """vLLM silu_and_mul_with_clamp on FP16 operands (clamp, FP32 silu rounded to FP16, FP16 product)."""
+    g = gate.float().clamp(max=limit).half().float()
+    u = up.float().clamp(-limit, limit).half()
+    return ((g / (1.0 + torch.exp(-g))).half().float() * u.float()).half()
+
+
+def experts(x, ids, probs, gate, gate_s, up, up_s, down, down_s, *, dtype=torch.float32):
+    """Routed MXFP4 experts: FP16 x [M, K], int32 local ids (-1: none here) and FP32 probs [M, top] -> FP16 [M, H], with
+    upstream's FP16 cuts; sums in ``dtype`` (FP64: the near-exact reference for error budgets)."""
+    m, top = ids.shape
+    out = torch.zeros(m, down.shape[1], dtype=dtype, device=x.device)
+    for t in range(m):
+        xin = x[t:t + 1].float()
+        for r in range(top):
+            e = int(ids[t, r])
+            if e < 0:
+                continue
+            g = (xin.to(dtype) @ decode(gate[e], gate_s[e], dtype).T).half()
+            u = (xin.to(dtype) @ decode(up[e], up_s[e], dtype).T).half()
+            h = silu_and_mul_clamp(g, u)
+            hin = h.float()
+            y = (hin.to(dtype) @ decode(down[e], down_s[e], dtype).T).half()
+            out[t] += y[0].to(dtype) * probs[t, r].to(dtype)
+    return out.half()
+
+
 def moe(s, x, first, local_count):
     probs, ids = route(x, s.gate, s.gate_bias)
     local = ids - first
     local = torch.where((local >= 0) & (local < local_count), local, torch.full_like(local, -1)).to(torch.int32)
-    routed = mx.reference(x, local, probs, s.exp_gate, s.exp_gate_scale, s.exp_up, s.exp_up_scale, s.exp_down,
-                          s.exp_down_scale)
+    routed = experts(x, local, probs, s.exp_gate, s.exp_gate_scale, s.exp_up, s.exp_up_scale, s.exp_down, s.exp_down_scale)
     shared = linear(shared_swiglu(linear(x, s.sh_gate), linear(x, s.sh_up)), s.sh_down)
     return routed.float() + shared.float()
 

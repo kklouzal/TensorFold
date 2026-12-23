@@ -17,10 +17,11 @@ restores this lane's byte order exactly), norms, gate, HC and the confidence hea
   Each rank audits its owned dense values (all values in audit-only mode): FP16 overflow, flush to zero and inexact
   rounding are counted with their worst cases. Nonfinite decoded values and FP16 overflow are refused.
 - Routed experts (128 per stage, top-3): MXFP4 -- int8 bytes holding two E2M1 codes (low nibble = even element)
-  and one E8M0 scale per 32 inputs. Kept as the original bytes (``tensorfold.cuda.sm70.mxfp4_ds41``).
+  and one E8M0 scale per 32 inputs. Kept as the original bytes until they are packed (``ds41_draft_experts``).
 - BF16 norms, the router gate and the confidence head: widened to FP32 (exact; upstream keeps them FP32).
   The Markov embedding and head stay in their exact BF16 (upstream rounds the embedding to FP16, which the audit
-  shows is lossy; ``MarkovGreedy`` reads the head's BF16 bits). HC (mHC) coefficients, sinks and gate biases are FP32.
+  shows is lossy; ``ds41_draft_tokens`` reads both tables' BF16 bits). HC (mHC) coefficients, sinks and gate biases
+  are FP32.
 - Unused: ``ffn.gate.bias_vl`` (vision routing bias; upstream ``draft_weight_name`` drops it).
 
 Layout (TP8 attention/dense like ``weights.py``): rank r holds 8 query heads (wq_b rows [4096 r, +4096), sinks
@@ -466,6 +467,7 @@ class DSparkWeights:
     stages: list
     first_expert: int
     audit: Audit
+    packed: object = None       # dspark_fused.Weights: the projections, gates and experts, taken from the fields above
 
 
 def check_config(directory: str | Path) -> dict:
@@ -576,8 +578,6 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
     first = lay.experts.start
     for i in range(STAGES):
         p = f"mtp.{i}."
-        # TP8 runs every stage's attention requestwise in FP32 arithmetic (dspark_stage0._bank) over these FP16
-        # banks: products of FP16 values are exact in FP32, so no widened copy is kept.
         hc = {f"{b}_{part}": put(fp32(p + f"hc_{b}_{part}")) for b in ("attn", "ffn") for part in ("fn", "scale", "base")}
         heads = lay.rows(HEADS)
         wq_b = dense(p + "attn.wq_b", rows=slice(heads.start * HEAD_DIM, heads.stop * HEAD_DIM))

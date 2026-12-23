@@ -15,7 +15,7 @@ import torch
 from tensorfold.cuda.comm import NCCL
 
 DTYPES = ("float16", "float32", "int64")
-HIER_BULK = 96 * 5120 * 4  # hierarchical bulk mailbox: FP32 partials of up to 96 x 5120 per rank
+HIER128 = (96, 5120)       # mailbox of 128-byte lines, FP32 partials of that shape
 
 
 def fill(out, rank, salt):
@@ -33,7 +33,7 @@ def main():
     torch.cuda.set_device(0)
     device = torch.device("cuda", 0)
     comm = NCCL()
-    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, fp32_rows=bool(wide), hier_bulk_bytes=HIER_BULK)
+    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, fp32_rows=bool(wide), hier128=HIER128)
     small = comm.small_gather
     report = {"rank": rank, "enabled": small is not None, "capacity": comm.small_gather_bytes, "errors": []}
     if small is None:
@@ -243,19 +243,6 @@ def main():
                 elif small.hier_lines(rows, dims, dtype == torch.float32):
                     report["errors"].append(f"hier {dtype} {rows}x{dims} refused")
     report["hier_shapes"] = hier_shapes
-    # Hierarchical bulk all-reduce: bitwise the same sums as the LL hierarchical path, FP16 only.
-    hier_bulk_shapes = 0
-    for dims in (5120, 2816):
-        for rows in (1, 7, 34, 48, 96, 97):
-            part = special(torch.empty(rows, dims, device=device), rows, 5 * dims + rows)
-            got = torch.full((rows, dims), 7.0, dtype=torch.float16, device=device)
-            if comm.all_reduce_rows_hier_bulk(part, got):
-                hier_bulk_shapes += 1
-                if not same(got, oracle_hier(part).half()):
-                    report["errors"].append(f"hier bulk all-reduce {rows}x{dims}")
-            elif small.hier_bulk_units(rows, dims):
-                report["errors"].append(f"hier bulk {rows}x{dims} refused")
-    report["hier_bulk_shapes"] = hier_bulk_shapes
     def pair(rows, dims, salt):
         """FP16 partial pairs (add_halves fused into the hier paths): special's values rounded to FP16, plus FP16
         subnormal columns (exact FP16 -> FP32 conversion) and pairs whose FP32 sum exceeds the FP16 range (no FP16
@@ -267,15 +254,6 @@ def main():
         pa[:, 6::11] = pb[:, 6::11] = 65504.0
         return pa, pb
 
-    for dims in (5120, 2816):       # FP16 partial pairs through the bulk variant (add_halves fused, the same bits)
-        for rows in (7, 48):
-            pa, pb = pair(rows, dims, 13 * dims + rows)
-            got = torch.full((rows, dims), 7.0, dtype=torch.float16, device=device)
-            if comm.all_reduce_rows_hier_bulk(pa, got, pb):
-                if not same(got, oracle_hier(pa.float() + pb.float()).half()):
-                    report["errors"].append(f"hier bulk pair all-reduce {rows}x{dims}")
-            elif small.hier_bulk_units(rows, dims):
-                report["errors"].append(f"hier bulk pair {rows}x{dims} refused")
     # FP16 partial pairs (add_halves fused): the FP32 sums a.float() + b.float() of each rank's rows, the same bits.
     for dims in (5120, 2816):
         for rows in (1, 6, 25):
@@ -287,6 +265,69 @@ def main():
                         report["errors"].append(f"hier pair {dtype} all-reduce {rows}x{dims}")
                 elif small.hier_lines(rows, dims, dtype == torch.float32):
                     report["errors"].append(f"hier pair {dtype} {rows}x{dims} refused")
+    # 128-byte lines: the hierarchical sums, bitwise, of FP32 partials and FP16 pairs, FP16 and FP32 out.
+    hier128_shapes = 0
+    for dims in (5120, 2816, 32768):
+        for rows in (1, 3, 7, 16, 48, 96, 97):
+            part = special(torch.empty(rows, dims, device=device), rows, 11 * dims + rows)
+            pa, pb = pair(rows, dims, 17 * dims + rows)
+            for dtype in (torch.float16, torch.float32):
+                for inputs, partial in (((part,), part), ((pa, pb), pa.float() + pb.float())):
+                    got = torch.full((rows, dims), 7.0, dtype=dtype, device=device)
+                    if comm.all_reduce_rows_hier128(inputs[0], got, *inputs[1:]):
+                        hier128_shapes += 1
+                        if not same(got, oracle_hier(partial).to(dtype)):
+                            report["errors"].append(f"hier128 {len(inputs)} {dtype} all-reduce {rows}x{dims}")
+                    elif small.hier128_units(rows, dims, dtype == torch.float32):
+                        report["errors"].append(f"hier128 {dtype} {rows}x{dims} refused")
+    report["hier128_shapes"] = hier128_shapes
+    # Six weighted FP16 rows and an addend per row: the FP32 sum of the rows with a weight, in order, then the addend.
+    # The values of a row without one (NaN here) are not used.
+    for rows in (1, 6, 11, 48, 64):
+        generator = torch.Generator().manual_seed(1000 * rows + rank)
+        weights = torch.rand(rows, 6, generator=generator)
+        weights[torch.rand(rows, 6, generator=generator) < 0.5] = 0.
+        weights[0] = 0.
+        terms = (torch.randn(rows * 6, 5120, generator=generator) * 3).half()
+        terms[weights.flatten() == 0] = float("nan")
+        weights, terms = weights.to(device), terms.to(device)
+        addend = pair(rows, 5120, 23 * 5120 + rows)[1]
+        partial = torch.zeros(rows, 5120, device=device)
+        for k in range(6):
+            partial = torch.where(weights[:, k:k + 1] != 0, partial + terms[k::6].float(), partial)
+        got = torch.full((rows, 5120), 7.0, dtype=torch.float16, device=device)
+        if comm.all_reduce_rows_hier128(terms, got, addend, weights):
+            if not same(got, oracle_hier(partial + addend.float()).half()):
+                report["errors"].append(f"hier128 weighted all-reduce {rows}x5120")
+        elif small.hier128_units(rows, 5120):
+            report["errors"].append(f"hier128 weighted {rows}x5120 refused")
+    # A line torn on its way (flag before payload) shows as a difference from the 16-byte lines' sums: new values in
+    # every call, 32 calls a replay, 400 replays per shape.
+    torn = torch.zeros((), dtype=torch.int64, device=device)
+    for rows in (1, 6, 32) if report["hier"] else ():
+        part = torch.rand(rows, 5120, device=device)
+        a = torch.empty(rows, 5120, dtype=torch.float16, device=device)
+        b = torch.empty_like(a)
+
+        def chaotic():
+            for _ in range(32):
+                part.mul_(997.13).add_(0.1 * rank + 0.01).frac_()
+                comm.all_reduce_rows_hier(part, a)
+                comm.all_reduce_rows_hier128(part, b)
+                torn.add_((a.view(torch.int16) != b.view(torch.int16)).any())
+
+        with torch.cuda.stream(side):
+            chaotic()
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=side):
+            chaotic()
+        for _ in range(400):
+            graph.replay()
+        torch.cuda.synchronize()
+        del graph
+    if int(torn):
+        report["errors"].append(f"hier128: {int(torn)} of 38400 graph calls differ from the 16-byte lines")
     part = torch.randn(5, 2560, device=device)
     got = torch.empty(5, 2560, dtype=torch.float16, device=device)
     want, mixed = oracle(part), torch.empty(world * 1001, dtype=torch.float16, device=device)
@@ -306,9 +347,9 @@ def main():
     hier_part = special(torch.empty(11, 5120, device=device), 11, 3)
     hier_got = torch.empty(11, 5120, dtype=torch.float16, device=device)
     hier_want = oracle_hier(hier_part).half()
-    hbulk_part = special(torch.empty(48, 5120, device=device), 48, 4)
-    hbulk_got = torch.empty(48, 5120, dtype=torch.float16, device=device)
-    hbulk_want = oracle_hier(hbulk_part).half()
+    lines_part = special(torch.empty(48, 5120, device=device), 48, 4)
+    lines_got = torch.empty(48, 5120, dtype=torch.float16, device=device)
+    lines_want = oracle_hier(lines_part).half()
 
     def reduce_body():
         for _ in range(3):
@@ -317,7 +358,7 @@ def main():
             comm.all_reduce_rows(wide_part, wide_got)  # bulk where TF_SMALL_ALLREDUCE_BYTES admits 64 rows
             comm.all_reduce_rows_ll(ll_part, ll_got)
             comm.all_reduce_rows_hier(hier_part, hier_got)
-            comm.all_reduce_rows_hier_bulk(hbulk_part, hbulk_got)
+            comm.all_reduce_rows_hier128(lines_part, lines_got)
             if wide:
                 comm.all_reduce_rows_f32(f32_part, f32_got)
 
@@ -333,11 +374,11 @@ def main():
         f32_got.zero_()
         ll_got.zero_()
         hier_got.zero_()
-        hbulk_got.zero_()
+        lines_got.zero_()
         graph.replay()
         if report["hier"]:
             bad += (hier_got.view(torch.int16) != hier_want.view(torch.int16)).any().to(torch.int64)
-            bad += (hbulk_got.view(torch.int16) != hbulk_want.view(torch.int16)).any().to(torch.int64)
+            bad += (lines_got.view(torch.int16) != lines_want.view(torch.int16)).any().to(torch.int64)
         bad += (ll_got.view(torch.int32) != ll_want.view(torch.int32)).any().to(torch.int64)
         bad += (got.view(torch.int16) != want.view(torch.int16)).any().to(torch.int64)
         bad += (wide_got.view(torch.int16) != wide_want.view(torch.int16)).any().to(torch.int64)

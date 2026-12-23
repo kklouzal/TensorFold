@@ -127,3 +127,8 @@ class Workspace:
             else:
                 launch(*args, shared[at:end], round_routed)
         return out
+
+    def table(self, kind):
+        """The codebook of weight type ``kind`` (16, 17 or 29) as INT32 [entries, 2] words, or (None) the sign table."""
+        at, entries = extension().tables(self.intermediate)[-1 if kind is None else EXPERT_TYPES.index(kind)]
+        return self.buffer[at:at + entries * 8].view(torch.int32).view(entries, 2)
