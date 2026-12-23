@@ -1,7 +1,9 @@
 """ds41_hc.transition of a sum it makes itself (``Collectives.pending``) against the sum's own launch and the transition of
-its rows: the same bits, eager and in graphs whose operands change every call. Needs the V100 cube mesh (8 GPUs).
+its rows: the same bits, with a router too, eager and in graphs whose operands change every call. Needs the V100 cube mesh
+(8 GPUs).
 
-``python test_ds41_sum_transition.py OUTPUT.json``: us per boundary in CUDA graphs, one launch and two."""
+``python test_ds41_sum_transition.py OUTPUT.json``: us per boundary in CUDA graphs, one launch and two, and with the router in
+the transition or behind it."""
 
 import json
 import os
@@ -49,7 +51,7 @@ def test_one_launch_gives_the_bits_of_two():
     if not reports[0]["lines"]:
         pytest.skip("the visible GPUs are not the halves of a cube mesh")
     assert [r["errors"] for r in reports] == [[]] * len(reports)
-    assert all(r["cases"] == len(ROWS) * 6 and r["calls"] == 2 * 3 * 100 * 40 for r in reports)
+    assert all(r["cases"] == len(ROWS) * 9 and r["calls"] == 2 * 3 * 100 * 40 for r in reports)
 
 
 def sums(rows, rank, seed):
@@ -69,11 +71,21 @@ def boundary(rows, seed):
     return v.pop("residual"), {k: x for k, x in operands({**v, "residual": None}).items() if k != "y"}
 
 
+def routers(count):
+    """``count`` layers' routers, of weights of their own."""
+    from test_ds41_route import PICKS, SCALE, operands
+
+    from tensorfold.cuda.sm70 import ds41_gate, ds41_route
+
+    gates = [operands(1, i)[1:] for i in range(count)]
+    return [ds41_route.Router(gate, ds41_gate.fp16_shift(gate), bias, PICKS, SCALE, 0, 384) for gate, bias in gates]
+
+
 def check(c, rank):
     from tensorfold.cuda.sm70 import ds41_hc
 
     same = lambda a, b: all(torch.equal(x.view(torch.uint8), y.view(torch.uint8)) for x, y in zip(a, b))
-    gate, errors, cases = ds41_hc.gate("cuda"), [], 0
+    gate, errors, cases, (router,) = ds41_hc.gate("cuda"), [], 0, routers(1)
     for rows in ROWS:
         residual, rest = boundary(rows, rows)
         for name, more in sums(rows, rank, rows).items():
@@ -86,6 +98,13 @@ def check(c, rank):
                 if not same((*got[pick], b), (*want[pick], a)):
                     errors.append(f"{name} {rows} rows, next {mix}")
                 cases += 1
+            if rows <= 64:
+                a, b = residual.clone(), residual.clone()
+                want = ds41_hc.transition(a, c.pending(*more).now(), gate=gate, router=router, **rest)
+                got = ds41_hc.transition(b, c.pending(*more), gate=gate, router=router, **rest)
+                if not same((*got[:2], *got[2], b), (*want[:2], *want[2], a)):
+                    errors.append(f"{name} {rows} rows, router")
+            cases += 1
     # New partials in every call of a graph, both forms on the same ones: a sum taken before its lines are there, or a mix
     # before it is solved, shows as a difference.
     wrong, calls, side = torch.zeros((), dtype=torch.int64, device="cuda"), 0, torch.cuda.Stream()
@@ -98,9 +117,9 @@ def check(c, rank):
                 for _ in range(40):
                     moving.copy_((moving.float() * 1.37 + 0.11 * rank + 0.01).frac_())
                     a, b = residual.clone(), residual.clone()
-                    want = ds41_hc.transition(a, c.pending(*more).now(), gate=gate, **rest)
-                    got = ds41_hc.transition(b, c.pending(*more), gate=gate, **rest)
-                    for x, y in ((a, b), *zip(want, got)):
+                    *want, x = ds41_hc.transition(a, c.pending(*more).now(), gate=gate, router=router, **rest)
+                    *got, y = ds41_hc.transition(b, c.pending(*more), gate=gate, router=router, **rest)
+                    for x, y in ((a, b), *zip(want, got), *zip(x, y)):
                         wrong.add_((x != y).any())
             with torch.cuda.stream(side):
                 body()
@@ -124,7 +143,7 @@ def bench(c, rank):
     from test_ds41_dense_spread import planes
 
     from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import ds41_hc
+    from tensorfold.cuda.sm70 import ds41_hc, ds41_route
 
     gate, scratch, found = ds41_hc.gate("cuda"), dense.Scratch("cuda", 0), []
     reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], scratch)
@@ -167,6 +186,27 @@ def bench(c, rank):
                     key = f"{where}, {form}"
                     row[key] = min(row.get(key, us), us)
             found.append(row)
+    routes, turn = routers(40), iter(())
+
+    def router():       # another layer's every time, so its weights come from DRAM
+        nonlocal turn
+        if (r := next(turn, None)) is None:
+            turn = iter(routes)
+            r = next(turn)
+        return r
+    for rows in (1, 6, 11, 16, 22, 33, 44, 64):
+        residual, rest = boundary(rows, rows)
+        partial, = sums(rows, rank, rows)["FP32"]
+
+        def behind():
+            ds41_route.route(ds41_hc.transition(residual, c.pending(partial), gate=gate, **rest)[0], router(), gate)
+
+        def inside():
+            ds41_hc.transition(residual, c.pending(partial), gate=gate, router=router(), **rest)
+        base, row = timed(reads), {"rows": rows, "router": True}
+        for name, form in (("behind", behind), ("inside", inside), ("inside", inside), ("behind", behind)):
+            row.setdefault(name, []).append(round(timed(reads, form) - base, 1))
+        found.append(row)
     return {"us": found}
 
 

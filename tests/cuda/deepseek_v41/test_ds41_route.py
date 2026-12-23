@@ -34,7 +34,7 @@ def fused(x, gate, bias, first=0, count=E, meeting=None, shift=None, **kw):
     """``shift``: the gate's, which a capture cannot read."""
     shift = ds41_gate.fp16_shift(gate) if shift is None else shift
     meeting = ds41_hc.gate("cuda") if meeting is None else meeting
-    return ds41_route.route(x, gate, shift, bias, PICKS, SCALE, first, count, meeting=meeting, **kw)
+    return ds41_route.route(x, ds41_route.Router(gate, shift, bias, PICKS, SCALE, first, count, **kw), meeting)
 
 
 @pytest.mark.parametrize("spread", [0.2, 1.0, 5.0])

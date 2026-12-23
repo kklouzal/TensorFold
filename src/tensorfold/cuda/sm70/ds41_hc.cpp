@@ -37,7 +37,7 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
                 const at::Tensor& norm, const std::optional<at::Tensor>& fn, const std::optional<at::Tensor>& scale,
                 const std::optional<at::Tensor>& base, at::Tensor out, std::optional<at::Tensor> next, at::Tensor parts,
                 at::Tensor squares, at::Tensor gate, double norm_eps, double hc_eps, int64_t iters,
-                const std::optional<std::string>& sum) {
+                const std::optional<std::string>& sum, const std::optional<std::string>& routes) {
   TORCH_CHECK(residual.is_cuda() && residual.dim() == 3, "HC transition: residual must be CUDA FP32 [M, 4, 5120]");
   const auto device = residual.device();
   const int64_t m = residual.size(0);
@@ -77,9 +77,17 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
     a.parts = write(parts, {m, kBlocks, kLine}, device, "parts");
   }
   a.norm_eps = static_cast<float>(norm_eps);
-  ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(static_cast<int>(m)));
+  ds41_routes::Routes router{};
+  if (routes) {
+    TORCH_CHECK(fn && routes->size() == sizeof(router), "HC transition: a router's operands come from ds41_route, with fn");
+    std::memcpy(&router, routes->data(), sizeof(router));
+    TORCH_CHECK(router.tokens == m && router.split == kBlocks && router.device == device.index(),
+                "HC transition: the router's operands are for other rows");
+  }
+  ds41_meeting::require_together(device.index(), kBlocks, kThreads, routes ? kRouterRegisters : kRegisters,
+                                 shared_bytes(static_cast<int>(m), routes.has_value()));
   const c10::cuda::CUDAGuard guard(device);
-  C10_CUDA_CHECK(launch(a, sum ? &call : nullptr, at::cuda::getCurrentCUDAStream()));
+  C10_CUDA_CHECK(launch(a, sum ? &call : nullptr, routes ? &router : nullptr, at::cuda::getCurrentCUDAStream()));
 }
 
 void mixes(const at::Tensor& mix, at::Tensor out, double hc_eps, int64_t iters) {

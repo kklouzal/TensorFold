@@ -152,12 +152,10 @@ class Forward:
         k.wo_b(latent, [partial], max_rows=rows)
         return self.comm.pending(partial) or self.comm.sum_half(partial)
 
-    def _experts(self, k, x):
-        from tensorfold.cuda.sm70 import ds41_route, onecat_ds41
+    def _experts(self, k, x, local, weights):
+        from tensorfold.cuda.sm70 import onecat_ds41
 
-        rows, first = x.shape[0], self.w.first_expert
-        local, weights = ds41_route.route(x, k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, first,
-                                          len(self.w.layout.experts), meeting=self.meeting)
+        rows = x.shape[0]
         routed = k.experts(x, local, weights)
         shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
         return self.comm.pending(routed, shared) or self.comm.sum_half_pair(routed, shared)
@@ -165,14 +163,20 @@ class Forward:
     def stage(self, s, k, hidden, boundary, slots, anchors):
         """One stage over the residual ``hidden`` [B * 5, 4, 5120], updated in place. ``boundary``: (y, mix), the previous
         branch's output still to be added and its mixes' logits (None: a new residual of y); returns this stage's."""
-        from tensorfold.cuda.sm70 import ds41_hc
+        from tensorfold.cuda.sm70 import ds41_hc, ds41_route
 
         y, mix = boundary
-        for branch, norm in (("attn", s.attn_norm), ("ffn", s.ffn_norm)):
-            x, mix = ds41_hc.transition(hidden, y, mix, norm, self.meeting,
-                                        *(s.hc[f"{branch}_{part}"] for part in ("fn", "scale", "base")))
-            y = self._attention(s, k, x, slots, anchors) if branch == "attn" else self._experts(k, x)
-        return y, mix
+        coefficients = lambda branch: (s.hc[f"{branch}_{part}"] for part in ("fn", "scale", "base"))
+        x, mix = ds41_hc.transition(hidden, y, mix, s.attn_norm, self.meeting, *coefficients("attn"))
+        y = self._attention(s, k, x, slots, anchors)
+        router = ds41_route.Router(k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, self.w.first_expert,
+                                   len(self.w.layout.experts))
+        if x.shape[0] <= ds41_hc.ROUTER_ROWS:
+            x, mix, routes = ds41_hc.transition(hidden, y, mix, s.ffn_norm, self.meeting, *coefficients("ffn"), router=router)
+        else:
+            x, mix = ds41_hc.transition(hidden, y, mix, s.ffn_norm, self.meeting, *coefficients("ffn"))
+            routes = ds41_route.route(x, router, self.meeting)
+        return self._experts(k, x, *routes), mix
 
     def draft_rows(self, x, slots, anchors):
         """FP16 embeddings [B * 5, 5120] of the requests' rows at positions anchors[b] + j -> (the target head's FP16

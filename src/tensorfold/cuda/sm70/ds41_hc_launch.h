@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "../small_gather_launch.h"
+#include "ds41_routes.h"
 
 namespace ds41_hc {
 
@@ -14,6 +15,7 @@ constexpr int kColumns = 64, kBlocks = kHidden / kColumns;  // one CTA per 64 co
 constexpr int kMaxTokens = kBlocks;                          // a token's sums are added up by one CTA
 constexpr int kThreads = 256, kRegisters = 176;              // a CTA's threads, a thread's registers (compiled: 164)
 constexpr int kLine = 32;                                    // floats of a CTA's partials per token
+constexpr int kRouterRegisters = 216;                        // with a router
 
 struct Args {
   float* residual;       // [M][4][5120], updated in place
@@ -35,12 +37,15 @@ struct Args {
   bool y_fp32;
 };
 
-int64_t shared_bytes(int tokens);
+int64_t shared_bytes(int tokens, bool routes = false);
 // `sum`: null, or a call of the hierarchical all-reduce on 128-byte lines (FP16 sums [M][5120]; at most kMaxUnits units)
 // that the launch makes first and whose rows are y. It then holds every SM until the peers have made theirs: no kernel
 // on another stream may wait for one of their later launches.
 constexpr long long kMaxUnits = kBlocks * (kThreads / 32 - 1);
-cudaError_t launch(const Args& a, const tensorfold::small_gather::Hier128Params* sum, cudaStream_t stream);
+// `routes`: null, or the router of the rows `out` (ds41_route.cu's contract; its logits' roundings differ), which the launch
+// computes as well; needs fn.
+cudaError_t launch(const Args& a, const tensorfold::small_gather::Hier128Params* sum, const ds41_routes::Routes* routes,
+                   cudaStream_t stream);
 // The mixes themselves: [M][24] pre, post and comb of `mix` to `next` (tokens, iters and hc_eps set).
 cudaError_t launch_mixes(const Args& a, cudaStream_t stream);
 

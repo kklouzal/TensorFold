@@ -671,8 +671,8 @@ class Target:
         return self.c.sum_terms_pair(partial, *weights, shared) if weights else self.c.sum_half_pair(partial, shared)
 
     # ---- MoE
-    def _route(self, ly, x, step):
-        """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
+    def _router(self, ly, step):
+        """The operands of ``ds41_route.route`` (fp32_projection + route_local in one launch) for a captured text step's rows."""
         from tensorfold.cuda.sm70 import ds41_route
 
         g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
@@ -681,13 +681,13 @@ class Target:
             more = dict(expert_counts=self.expert_usage.counts[:, ly.index], expert_sample=step.expert_sample,
                         req_slot=step.req_slot if step.single_token_slots or drafted else None,
                         token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
-        return ds41_route.route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale,
-                                self.local.start, len(self.local), meeting=self.meeting,
-                                expert_to_local=getattr(ly, "expert_to_local", None), **more)
+        return ds41_route.Router(ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
+                                 len(self.local), expert_to_local=getattr(ly, "expert_to_local", None), **more)
 
-    def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
+    def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None, routed=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
-        routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
+        routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows.
+        ``routed``: the routes, where the transition before has made them."""
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
 
@@ -710,8 +710,11 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        routed = (self._route(ly, x, step) if image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64
-                  and ly.gate_shift is not None else None)
+        if (routed is None and image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64
+                and ly.gate_shift is not None):
+            from tensorfold.cuda.sm70 import ds41_route
+
+            routed = ds41_route.route(x.contiguous(), self._router(ly, step), self.meeting)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
@@ -925,8 +928,8 @@ class Target:
         if native_hc:
             from tensorfold.cuda.sm70 import ds41_hc
 
-            transition = lambda hidden, y, mix, norm, *next_mix: ds41_hc.transition(hidden, y, mix, norm, self.meeting,
-                                                                                   *next_mix)
+            transition = lambda hidden, y, mix, norm, *next_mix, **more: ds41_hc.transition(hidden, y, mix, norm, self.meeting,
+                                                                                           *next_mix, **more)
         else:
             transition = lambda hidden, y, mix, norm, *next_mix: hc_transition(hidden, y, mix[1], mix[2], mix[0], norm,
                                                                                *next_mix)
@@ -960,16 +963,19 @@ class Target:
                     inputs, attn_mix = state
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
-                rows, ffn_mix = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
-                                           ly.hc["ffn_base"])
-                half = (full(rows), ffn_mix, rows)
+                ahead = {}
+                if native_hc and st["image"] is None and hidden.shape[0] <= ds41_hc.ROUTER_ROWS and ly.gate_shift is not None:
+                    ahead = dict(router=self._router(ly, moe_step))
+                rows, ffn_mix, *routed = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
+                                                    ly.hc["ffn_base"], **ahead)
+                half = (full(rows), ffn_mix, rows, *routed)
             else:
-                inputs, ffn_mix, rows = half
+                inputs, ffn_mix, rows, *routed = half
                 half = None
-                if moe_step is None:
-                    y = self.moe(ly, inputs, st["image"], shard, rows)
-                else:
-                    y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
+                more = {} if moe_step is None else dict(step=moe_step)
+                if routed:
+                    more["routed"], = routed
+                y = self.moe(ly, inputs, st["image"], shard, rows, **more)
                 pre = ffn_mix
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
