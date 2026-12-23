@@ -226,6 +226,8 @@ def bench(path):
             times.append(start.elapsed_time(end) * 125)
         return round(sorted(times)[4], 1)
 
+    from tensorfold.cuda.sm70 import ds41_route
+
     rows = []
     with torch.inference_mode():
         head = build()
@@ -236,9 +238,12 @@ def bench(path):
             owners = slots.repeat_interleave(4)
             at = (starts[:, None] + torch.arange(4, device="cuda")).flatten()
             stage, planes = head.w.stages[1], head.w.packed.stages[1]
+            router = ds41_route.Router(planes.gate, planes.gate_shift, planes.gate_bias, dw.TOP_K, 1.5, head.w.first_expert,
+                                       len(head.w.layout.experts))
+            routes = ds41_route.route(table, router, head.meeting)
             rows.append({"requests": requests, "draft_us": timed(lambda: head.draft_rows(table, slots, starts)),
                          "attention_us": timed(lambda: head._attention(stage, planes, table, slots, starts)),
-                         "experts_us": timed(lambda: head._experts(planes, table)),
+                         "experts_us": timed(lambda: head._experts(planes, table, *routes)),
                          "context_us": timed(lambda: head.store_context(owners, taps, at)),
                          "MiB": round(torch.cuda.memory_allocated() / 2**20)})
             print(rows[-1], flush=True)
