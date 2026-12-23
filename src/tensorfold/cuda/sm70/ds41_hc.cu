@@ -36,12 +36,15 @@ namespace {
 
 using tensorfold::small_gather::Hier128Params;
 using tensorfold::small_gather::kLineBytes;
+using tensorfold::small_gather::kPairColumns;
 
 constexpr int kWarps = kThreads / 32;
 constexpr int kTile = 8, kOwn = kTile / kWarps;      // tokens per pass; tokens a warp expands
 constexpr int kRows = kFnRows / kWarps;              // fn rows of a warp
 constexpr int kPitch = 33;                           // [output][33]: lane stores and tree reads free of bank conflicts
 constexpr int kLeaves = kTile * kFnRows * kPitch, kStates = kTile * kStreams * kColumns;
+// Any CTA's columns of a row are in two lines of a sum: they start at most kPairColumns - gcd columns into the first.
+static_assert(kColumns > kPairColumns && kColumns - std::gcd(kColumns, kPairColumns) <= kPairColumns);
 
 // Without .ftz the assembler guards each of these against subnormal numbers with six instructions, a third of solve's loop.
 // The reciprocals' operands are at least eps or 1, and an exponential that small vanishes in the sum it is added to.
@@ -274,12 +277,11 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     load_operands();
     load_y(a, kOwn * warp, col, own);
   }
-  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one: a
-  // CTA's columns are in two of a row's.
+  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one,
+  // two for each of the warp's tokens.
   tensorfold::small_gather::SumPlace mine{};
   const auto load_sums = [&](int first) {
-    using tensorfold::small_gather::kPairColumns;
-    static_assert(kOwn == 1 && kColumns > kPairColumns && kColumns - std::gcd(kColumns, kPairColumns) <= kPairColumns);
+    static_assert(kOwn == 1);
     if (first < a.tokens) own.y[0] = tensorfold::small_gather::load_sums(q, mine, first);
   };
   if (solves)
