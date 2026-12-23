@@ -395,9 +395,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
   if (split == 1) return;
   __syncthreads();
   if (threadIdx.x == 0) {
-    __threadfence();
-    last = atomicAdd(cnt + wg, 1) == split - 1;
-    if (last) __threadfence();
+    last = ds41_meeting::add_acq_rel(cnt + wg, 1) == static_cast<unsigned>(split - 1);
   }
   __syncthreads();
   if (!last) return;
