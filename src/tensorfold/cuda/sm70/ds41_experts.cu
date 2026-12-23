@@ -17,7 +17,7 @@
 // A round waits for the EP group with more work. Some experts are in both groups' banks: the launch gives each of them to one
 // group for this batch, so that the busier group has the least work, and tells which routes it computed (kept).
 //
-// Sums are FP32 along fixed trees over columns, so a row's result does not depend on the rows beside it. The gate / up
+// Sums are FP32 along fixed trees over columns, so a route's row does not depend on the routes beside it. The gate / up
 // sums and the activation scales stay FP32 (the reference rounds them to FP16 in between).
 #include "ds41_experts_launch.h"
 #include "ds41_expert_planes.cuh"
@@ -553,7 +553,7 @@ struct PlanSpace {
 constexpr int kChoices = 1 << kMaxTwice;
 static_assert(kThreads >= kMaxExperts && kThreads >= kMaxRoutes && kThreads >= kChoices && sizeof(PlanSpace) <= kPages * kPage,
               "one CTA plans");
-static_assert(kMaxExperts < 1 << kSlotBits);
+static_assert(kMaxExperts < 1 << kSlotBits && 5 * kMaxRoutes < INT_MAX / kChoices);  // a group's work is at most 5 a route
 
 // The work of n of an expert's routes, 2 a unit and 3 a route: launches of 3 to 64 rows take 0.8 to 1.8 us a unit and 1.7 to
 // 2.7 us a route (V100, 200 W, by the types).
@@ -561,8 +561,8 @@ __device__ __forceinline__ int work(int n) { return 2 * ((n + kChunk - 1) / kChu
 
 // Which group computes each expert that both hold: bit k is number k's. All choices are tried, and the one whose busier
 // group has the least work is taken, the first of several: every rank finds the same.
-__device__ __forceinline__ int choose(const Args& a, PlanSpace* s, int all, int place) {
-  const int t = threadIdx.x, lane = t & 31, own = place & ((1 << kSlotBits) - 1), number = (place >> kSlotBits) - 1;
+__device__ __forceinline__ int choose(const Args& a, PlanSpace* s, int all, int own, int number) {
+  const int t = threadIdx.x, lane = t & 31;
   if (t < kMaxTwice) s->twice[t] = 0;
   if (t < 2) s->load[t] = 0;
   if (t == 0) s->best = INT_MAX;
@@ -586,7 +586,7 @@ __device__ __forceinline__ int choose(const Args& a, PlanSpace* s, int all, int 
   return s->best & (kChoices - 1);
 }
 
-// This group's routes by expert, in units of up to kChunk; experts ascend. (A route's result does not depend on its place.)
+// This group's routes by expert, in units of up to kChunk; experts ascend. (A route's row does not depend on its unit.)
 __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
   if (t < kMaxExperts) s->routes[t] = 0;
@@ -602,7 +602,7 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
   const int all = t < kMaxExperts ? s->routes[t] : 0;
   const int own = place & ((1 << kSlotBits) - 1), number = (place >> kSlotBits) - 1;
   if (own > a.experts || number >= kMaxTwice) asm volatile("trap;");
-  const int choice = choose(a, s, all, place);
+  const int choice = choose(a, s, all, own, number);
   const bool here = own && (number < 0 || (choice >> number & 1) == a.group);
   const int mine = here ? all : 0, pieces = (mine + kChunk - 1) / kChunk;
   int routes = mine, units = pieces;
