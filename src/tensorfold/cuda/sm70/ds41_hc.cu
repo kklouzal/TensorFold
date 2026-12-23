@@ -30,6 +30,7 @@
 #include "../small_gather_lines128.cuh"
 #include "ds41_hc_launch.h"
 #include "ds41_meeting.cuh"
+#include "tick_log.cuh"
 
 namespace ds41_hc {
 namespace {
@@ -220,6 +221,7 @@ constexpr long long kFirstUnits = 2 * kBlocks;    // of more units the last ones
 constexpr int kNoSum = -1;
 template <bool Mix, int Terms>
 __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q) {
+  Log log = log_of(); log.add(1);
   constexpr bool kSum = Terms != kNoSum;
   const bool adds = kSum || a.y;
   extern __shared__ __align__(16) float smem[];
@@ -284,6 +286,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     static_assert(kOwn == 1);
     if (first < a.tokens) own.y[0] = tensorfold::small_gather::load_sums(q, mine, first);
   };
+  __syncwarp(); log.add(2);
   if (solves)
 #pragma unroll 1
     for (int k = solver; 8 * k < a.tokens; k += solvers) {
@@ -294,6 +297,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         mixes[t].comb[r] = comb;
       });
     }
+  __syncwarp(); log.add(3);
   if constexpr (kSum) {
     const int t = warp + kTile * (lane >> 1);
     const unsigned char* const flag =
@@ -311,6 +315,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     }
     load_sums(kOwn * warp);
   }
+  __syncwarp(); log.add(4);
   __syncthreads();
   for (int first = 0; first < a.tokens; first += kTile) {
     const int count = min(kTile, a.tokens - first);
@@ -381,7 +386,9 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     }
   }
 
+  __syncwarp(); log.add(5);
   ds41_meeting::meet(a.gate);
+  log.add(6);
   // Every CTA has read the call's generation. After an abort there are no more calls.
   if constexpr (kSum)
     if (block == 0 && tid == 0 && !aborted) q.state[0] = generation;
@@ -405,6 +412,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     }
   if constexpr (kSum)  // never: it keeps the loads
     if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;
+  __syncwarp(); log.add(7);
 }
 
 // Into `next`, one after another: pre [M][4], post [M][4], comb [M][4][4].
@@ -462,3 +470,4 @@ cudaError_t launch(const Args& a, const Hier128Params* sum, cudaStream_t stream)
 }
 
 }  // namespace ds41_hc
+TICKS(ds41_hc)

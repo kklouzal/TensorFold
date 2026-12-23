@@ -38,6 +38,7 @@
 #include <cstdint>
 #include "ds41_dense_planes.cuh"
 #include "ds41_meeting.cuh"
+#include "tick_log.cuh"
 
 namespace ds41_dense {
 using namespace dmvns;
@@ -338,6 +339,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
   constexpr int W = KW * TN;
   extern __shared__ uint4 smem[];
   __shared__ int last;
+  Log log = log_of(); log.add(1);
   // H == 2 (25..48 rows at 3 tiles, 33..64 at 4): CTAs 2 g and 2 g + 1 take rows [0, 8 MT) and [8 MT, M) of tile
   // group g. Adjacent CTAs run together, so the second one's weight reads hit L2: one DRAM weight pass for both row
   // halves. Each row is the value of its own pass (rows are independent of the row count). wg: the CTA's split-K
@@ -374,6 +376,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
     body_rows<FA, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
   else
     body_rows<FB, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
+  __syncwarp(); log.add(2);
   __syncthreads();
   float* red = reinterpret_cast<float*>(smem);
 #pragma unroll
@@ -392,6 +395,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
     else
       __stcs(ws + ((static_cast<size_t>(wg) * split + sp) * MT + mt) * TN * 256 + vv, s);
   }
+  __syncwarp(); log.add(3);
   if (split == 1) return;
   __syncthreads();
   if (threadIdx.x == 0) {
@@ -413,6 +417,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
     write_tile(sg, mt, tbase + vv / 256, vv % 256, s, M, fp32_out);
   }
   if (threadIdx.x == 0) cnt[wg] = 0;
+  __syncwarp(); log.add(4);
 }
 
 template <int KW, int TN, int FA, int FB, int MT, int H>
@@ -701,3 +706,4 @@ cudaError_t launch_q5k_rows(const uint8_t* table, int64_t row_bytes, int64_t row
 }
 
 }  // namespace ds41_dense
+TICKS(ds41_dense)

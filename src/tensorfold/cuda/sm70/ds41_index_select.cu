@@ -18,6 +18,7 @@
 // key blocks. Its key block belongs to its list alone, so a table of those sums by key block answers the second.
 #include "ds41_index_select_launch.h"
 #include "ds41_meeting.cuh"
+#include "tick_log.cuh"
 
 namespace ds41_index_select {
 namespace {
@@ -163,7 +164,7 @@ __device__ __forceinline__ Scores<Blocks> load(const Rank& a, int r, int chunk, 
 }
 
 template <bool Blocks>
-__device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int least, Space& s) {
+__device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int least, Space& s, Log& log) {
   constexpr int kEach = Scores<Blocks>::kEach;
   const int t = threadIdx.x;
   const int64_t length = positions(a.row, r);
@@ -208,6 +209,7 @@ __device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int lea
 
   // The k-th largest score, 8 bits at a time.
   uint32_t high = 0;
+  __syncwarp(); log.add(2);
   int want = a.k, above = 0;
 #pragma unroll
   for (int pass = 0; pass < 2; ++pass) {
@@ -219,7 +221,9 @@ __device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int lea
       for (int i = 0; i < kEach; ++i)
         if (c * kEach + i < n && (pass == 0 || v.of[i] >> 8 == high)) count(s, pass ? v.of[i] & 0xFF : v.of[i] >> 8);
     }
+    __syncwarp(); log.add(3);
     reduce(s, s.own[pass]);
+    log.add(4);
     if (parts > 1) {
       if (t < kBins && s.own[pass][t]) atomicAdd(histograms + pass * kBins + t, s.own[pass][t]);
       ds41_meeting::meet(word, parts, part == 0);
@@ -233,6 +237,7 @@ __device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int lea
     want = s.left, above += s.above;
     if (pass == 0) high = s.digit;
     __syncthreads();
+    log.add(5);
   }
   const uint32_t least_taken = high << 8 | uint32_t(s.digit);
   int greater = 0, equal = 0;                    // taken for sure, and tied, before this thread's
@@ -243,6 +248,7 @@ __device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int lea
     for (int i = 0; i < kEach; ++i)
       if (c * kEach + i < n) greater += v.of[i] > least_taken, equal += v.of[i] == least_taken;
   }
+  __syncwarp(); log.add(6);
   const bool some = greater | equal;
   scan(s, greater, equal);
   if (parts > 1) {
@@ -259,6 +265,7 @@ __device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int lea
     __syncthreads();
     greater += s.before[0], equal += s.before[1];
   }
+  log.add(7);
   if (!some) return;
 #pragma unroll 1
   for (int c = first; c < stop; ++c) {
@@ -275,14 +282,16 @@ __device__ __forceinline__ void rank_row(const Rank& a, int r, int part, int lea
 }
 
 __global__ __launch_bounds__(kThreads, 2) void rank(RankArgs a) {
+  Log log = log_of(); log.add(1);
   __shared__ Space s;
   int cta = blockIdx.x;
   const int first = a.rows * a.job[0].parts, j = cta >= first;
   if (j) cta -= first;
   // A row's first parts come first: the launch is not placed at once, and the rows of one part need no other.
   const int r = cta % a.rows, part = cta / a.rows;
-  if (a.job[j].row.blocks) rank_row<true>(a.job[j], r, part, a.least, s);
-  else rank_row<false>(a.job[j], r, part, a.least, s);
+  if (a.job[j].row.blocks) rank_row<true>(a.job[j], r, part, a.least, s, log);
+  else rank_row<false>(a.job[j], r, part, a.least, s, log);
+  __syncwarp(); log.add(9);
 }
 
 // ---- merge
@@ -461,3 +470,4 @@ cudaError_t launch(const MergeArgs& a, cudaStream_t stream) {
 }
 
 }  // namespace ds41_index_select
+TICKS(ds41_index_select)

@@ -30,7 +30,7 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 HC transition requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_hc.cpp", here / "ds41_hc.cu"]
-    headers = [here / "ds41_hc_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h",
+    headers = [here / "ds41_hc_launch.h", here / "ds41_meeting.cuh", here / "tick_log.cuh", here / "ds41_meeting.h",
                *(here.parent / name for name in ("small_gather_launch.h", "small_gather_lines.cuh",
                                                  "small_gather_lines128.cuh"))]
     return load_extension("tf_ds41_hc_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)

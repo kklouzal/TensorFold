@@ -30,7 +30,7 @@ def extension():
     sources = [here / "ds41_query.cpp", here / "ds41_query.cu"]
     headers = [here / "ds41_query_launch.h", here / "ds41_dense_launch.h", here / "ds41_dense_planes.cuh",
                here / "ds41_row_ops.cuh", here / "onecat_dmv13_core.cuh", here / "rotorquant_q4.cuh", here / "rotorquant_q4_tables.cuh",
-               here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
+               here / "ds41_meeting.cuh", here / "tick_log.cuh", here / "ds41_meeting.h"]
     return load_extension("tf_ds41_query_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 

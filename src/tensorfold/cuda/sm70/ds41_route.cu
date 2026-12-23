@@ -14,6 +14,7 @@
 // fixed tree: a token's routes do not depend on the tokens beside it. Torch-free: tensor checks, device guard and stream
 // are ds41_route.cpp's.
 #include "ds41_meeting.cuh"
+#include "tick_log.cuh"
 #include "ds41_route_launch.h"
 
 namespace ds41_route {
@@ -41,7 +42,7 @@ __device__ __forceinline__ int order(float key) {
 
 constexpr int kTaken = INT32_MIN;
 
-__device__ __forceinline__ void route(const Args& a, int t) {
+__device__ __forceinline__ void route(const Args& a, int t, Log& log) {
   __shared__ float score[kExperts];
   __shared__ int keys[kExperts];
   const int tid = threadIdx.x, lane = tid & 31;
@@ -65,6 +66,7 @@ __device__ __forceinline__ void route(const Args& a, int t) {
     keys[e] = order(__fadd_rn(s, bias));
   }
   __syncthreads();
+  log.add(5);
   if (tid >= 32) return;
   int key[kExperts / 32], picked[kMaxPicks];
 #pragma unroll
@@ -87,6 +89,7 @@ __device__ __forceinline__ void route(const Args& a, int t) {
     for (int j = 0; j < kExperts / 32; ++j)
       if (32 * j + lane == id) key[j] = kTaken;
   }
+  __syncwarp(); log.add(6);
   float total = 0.f;
 #pragma unroll
   for (int p = 0; p < kMaxPicks; ++p)
@@ -135,6 +138,7 @@ __device__ __forceinline__ Row load_row(const Args& a, int token, int col) {
 }
 
 __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
+  Log log = log_of(); log.add(1);
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int columns = block / kExpertBlocks, experts = block % kExpertBlocks * kRowExperts + (warp >> 1) * 8;
   const int col = columns * kColumns + (warp & 1) * (kColumns / 2) + (lane >> 2 & 3) * 8;
@@ -158,6 +162,7 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
     }
   }
 
+  __syncwarp(); log.add(2);
   for (int first = 0; first < a.tokens; first += kTile) {
     Row next;
     if (first + kTile < a.tokens) next = load_row(a, first + kTile + own(lane), col);
@@ -187,8 +192,11 @@ __global__ __launch_bounds__(kThreads, 1) void router(Args a) {
              make_float2(two[0], two[1]));
     x = next;
   }
+  __syncwarp(); log.add(3);
   ds41_meeting::meet(a.meeting);
-  if (block < a.tokens) route(a, block);
+  log.add(4);
+  if (block < a.tokens) route(a, block, log);
+  __syncwarp(); log.add(9);
 }
 
 }  // namespace
@@ -199,3 +207,4 @@ cudaError_t launch(const Args& a, cudaStream_t stream) {
 }
 
 }  // namespace ds41_route
+TICKS(ds41_route)

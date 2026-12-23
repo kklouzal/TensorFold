@@ -94,9 +94,16 @@ void mixes(const at::Tensor& mix, at::Tensor out, double hc_eps, int64_t iters) 
 
 }  // namespace
 
+namespace ds41_hc { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("transition", &transition);
   m.def("mixes", &mixes);
   m.attr("BLOCKS") = kBlocks;
   m.attr("LINE") = kLine;
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({2560, 32}, at::kLong);
+    C10_CUDA_CHECK(ds41_hc::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_hc::clear());
+    return out;
+  });
 }

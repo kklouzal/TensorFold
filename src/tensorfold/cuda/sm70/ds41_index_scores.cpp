@@ -113,6 +113,13 @@ void scores(const at::Tensor& q, const at::Tensor& w, const at::Tensor& cache, c
 
 }  // namespace
 
+namespace ds41_index_scores { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({8192, 32}, at::kLong);
+    C10_CUDA_CHECK(ds41_index_scores::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_index_scores::clear());
+    return out;
+  });
   m.def("scores", &scores);
 }

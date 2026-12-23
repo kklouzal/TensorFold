@@ -65,4 +65,12 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
 }
 }  // namespace
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("run", &run); }
+namespace ds41_attend_rows { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("run", &run);
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({2560, 32}, at::kLong);
+    C10_CUDA_CHECK(ds41_attend_rows::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_attend_rows::clear());
+    return out;
+  });
+}

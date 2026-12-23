@@ -29,6 +29,9 @@
 // Torch-free: the tensor checks are ds41_index_scores.cpp's.
 #include <cstdint>
 #include "ds41_index_scores_launch.h"
+#define LOG_WARPS 8192
+#define LOG_ENTRIES 32
+#include "tick_log.cuh"
 
 namespace ds41_index_scores {
 namespace {
@@ -167,9 +170,11 @@ __device__ __forceinline__ bool stage(const Args& a, int64_t t, Staged& s) {
 
 template <bool Candidates>
 __global__ void __launch_bounds__(kThreads, 3) index_scores(Args a) {
+  Log log = log_of(); log.add(1);
   __shared__ __align__(16) Staged s;
   const int4 share = assign<Candidates>(a, s);
-  if (share.z == 0) return;
+  if (share.z == 0) { log.add(8); return; }
+  log.add(2);
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
   const int64_t t = share.x;
   const int unit = share.y * kWarps + warp, units = share.z * kWarps, blocks = share.w;
@@ -189,6 +194,7 @@ __global__ void __launch_bounds__(kThreads, 3) index_scores(Args a) {
     return;
   }
   const bool lifted = stage(a, t, s);
+  __syncwarp(); log.add(3);
 
   // Fragment coordinates of this lane: A row (head in tile), B column (key in tile), C elements e = 0..7: head
   // crow + (e & 2), key 8 * (lane / 4 % 4) + (lane & 2) + (e & 4) + (e & 1).
@@ -337,6 +343,7 @@ __global__ void __launch_bounds__(kThreads, 3) index_scores(Args a) {
       const int slot = j * kKeys + k * 32 + final_key;
       if (stored(slot)) out[slot] = total;
     }
+    __syncwarp(); log.add(9);
   }
 }
 
@@ -351,3 +358,4 @@ cudaError_t launch(const Args& a, bool candidates, int programs, cudaStream_t st
 }
 
 }  // namespace ds41_index_scores
+TICKS(ds41_index_scores)

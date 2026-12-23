@@ -232,10 +232,17 @@ void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch:
                                  at::cuda::getCurrentCUDAStream()));
 }
 
+namespace ds41_dense { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("pack_planes", &ds41_pack_planes);
   m.def("restore_planes", &ds41_restore_planes);
   m.def("dense_rows", &ds41_dense_rows);
   m.def("dense_spread", &ds41_dense_spread);
   m.def("q5k_rows", &ds41_q5k_rows);
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({2560, 32}, at::kLong);
+    C10_CUDA_CHECK(ds41_dense::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_dense::clear());
+    return out;
+  });
 }

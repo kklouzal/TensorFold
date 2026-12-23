@@ -22,6 +22,7 @@
 // * FP16(centroid * scale) carries two; the 2^14 keeps small probabilities out of the FP16 subnormals where FP16(p) loses them.
 // A token's result is a fixed function of its own rows (any batch): sums are fixed trees over warps, tiles, lanes and chunks.
 #include "ds41_attend_rows_launch.h"
+#include "tick_log.cuh"
 #include "ds41_dense_planes.cuh"
 #include "ds41_meeting.cuh"
 #include "ds41_rotor_rope.cuh"
@@ -387,6 +388,7 @@ __device__ __forceinline__ void sums(const dmvns::Seg& planes, const float* part
 template <int W, int FA, int FB, int MT>
 __global__ void __launch_bounds__(kThreads, 2)
     attend_rows(Args a, Work s, Turn turn, dmvns::Seg wo_a, dmvns::Seg wo_b, uint64_t* meeting, int tokens) {
+  Log log = log_of(); log.add(1);
   constexpr int kArea = kThreads * 16 * sizeof(float) > MT * 128 * 16 ? kThreads * 16 * sizeof(float) : MT * 128 * 16;
   __shared__ __align__(16) unsigned char area[kArea];
   __shared__ uint32_t pairs[256];
@@ -398,24 +400,35 @@ __global__ void __launch_bounds__(kThreads, 2)
   pairs[threadIdx.x] = centroid_pair(threadIdx.x);
   constexpr int kScoreUnits = W / (kPair * kTile);
   for (int u = block; u < tokens * kScoreUnits; u += kBlocks) scores<W>(a, s, room, u / kScoreUnits, u % kScoreUnits);
+  __syncwarp(); log.add(2);
   unsigned long long all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
   Part<FA, kLatentTiles, kLatentChunks> latent;
   latent.fetch(wo_a);  // behind the keys' rows, for the time of the values
   ds41_meeting::await(meeting, all);
+  log.add(3);
   for (int u = block; u < tokens * kHalfGroups; u += kBlocks) values<W>(a, s, turn, room, u / kHalfGroups, u % kHalfGroups);
+  __syncwarp(); log.add(4);
   all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
   Part<FB, kHiddenTiles, kHiddenChunks> hidden;
   if (MT <= 2) hidden.fetch(wo_b);  // the registers hold both beside two row tiles' sums
   ds41_meeting::await(meeting, all);
+  log.add(5);
   products<MT>(latent, s.values, tokens, staged, s.partial);
+  __syncwarp(); log.add(6);
   all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
   if (MT > 2) hidden.fetch(wo_b);
   ds41_meeting::await(meeting, all);
+  log.add(7);
   sums<MT, kLatentTiles, kLatentChunks>(wo_a, s.partial, tokens, false);
+  __syncwarp(); log.add(8);
   ds41_meeting::meet(meeting);
+  log.add(9);
   products<MT>(hidden, s.latent, tokens, staged, s.partial);
+  __syncwarp(); log.add(10);
   ds41_meeting::meet(meeting);
+  log.add(11);
   sums<MT, kHiddenTiles, kHiddenChunks>(wo_b, s.partial, tokens, true);
+  __syncwarp(); log.add(12);
 }
 
 dmvns::Seg planes_of(const ds41_dense::Segment& from, void* out, int64_t out_ld, int n) {
@@ -474,3 +487,4 @@ cudaError_t launch(const Args& a, const Turn& turn, void* work, const ds41_dense
 }
 
 }  // namespace ds41_attend_rows
+TICKS(ds41_attend_rows)

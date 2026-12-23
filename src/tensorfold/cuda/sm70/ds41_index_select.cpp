@@ -124,7 +124,14 @@ void merge(const at::Tensor& lists, const at::Tensor& positions, const at::Tenso
 
 }  // namespace
 
+namespace ds41_index_select { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({2560, 32}, at::kLong);
+    C10_CUDA_CHECK(ds41_index_select::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_index_select::clear());
+    return out;
+  });
   m.def("rank", &rank);
   m.def("merge", &merge);
   m.def("prepare", [] { C10_CUDA_CHECK(prepare()); });

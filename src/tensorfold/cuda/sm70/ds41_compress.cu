@@ -16,6 +16,7 @@
 // Torch-free: tensor checks, device guard and stream are ds41_compress.cpp's.
 #include "ds41_compress_launch.h"
 #include "ds41_meeting.cuh"
+#include "tick_log.cuh"
 #include "ds41_row_ops.cuh"
 
 namespace ds41_compress {
@@ -53,7 +54,7 @@ struct Matrix {
 
 // Token t's rows, by a CTA.
 template <int RATIO, int MT>
-__device__ __forceinline__ void token_rows(const Args& a, int t) {
+__device__ __forceinline__ void token_rows(const Args& a, int t, Log& log) {
   constexpr int tiles = 16 * RATIO, chunks = 40 / RATIO;
   __shared__ uint4 latent[kLatent / 8];
   __shared__ float scratch[kWarps][64], half_key[2][kKey], energy[kWarps];
@@ -101,6 +102,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
     };
     z = make_float2(pool(before.x, z.x, weight.x, score.x), pool(before.y, z.y, weight.y, score.y));
   }
+  __syncwarp(); log.add(5);
   if (!a.valid[t] || request < 0 || position < 0 || (position + 1) % RATIO) return;
   const int page = a.pages[request * a.pages_stride + position / a.page_tokens];
   if (page < 0) return;
@@ -118,6 +120,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
   reinterpret_cast<__half2*>(latent)[d / 2] = __floats2half2_rn(z.x, z.y);
   __syncthreads();
 
+  log.add(6);
   // K latent: a warp takes 32 of the key's values x half of the latent's; one of the tile's eight tokens is there.
   {
     const int tile = warp & 3, half = warp >> 2, row = tile * 32 + tile_output(lane);
@@ -143,6 +146,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
     }
   }
 
+  __syncwarp(); log.add(7);
   uint8_t code;
   __half scale;
   const float2 turned = warp == kWarps - 1 ? rope(rope_pair(a.table, a.length, start, lane), z) : z;
@@ -151,6 +155,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
   latents[d / 2] = code;
   if (lane == 0) reinterpret_cast<__half*>(latents + kLatent / 2)[warp] = scale;
   __syncthreads();
+  log.add(8);
 
   if (warp >= kKey / 64) return;
   const auto key_value = [&](int i) { return __fadd_rn(half_key[0][i], half_key[1][i]); };
@@ -176,6 +181,7 @@ __global__ void __launch_bounds__(kThreads, 1) compress_kernel(Args a) {
   // RATIO matrices of 16 tiles; a CTA's 8 tiles x RATIO K-groups
   constexpr int tiles = 16 * RATIO, wide = tiles / kWarps, steps = 4 * RATIO, ahead = MT > 4 ? 1 : 2;
   static_assert(wide * (kHidden / 128 / RATIO) == kBlocks);
+  Log log = log_of(); log.add(1);
   __shared__ uint4 staged[MT * RATIO * 128];
   const int lane = threadIdx.x & 31, block = blockIdx.x, chunk = block / wide;
   const int tile = block % wide * kWarps + (threadIdx.x >> 5), matrix = tile / 16;
@@ -188,6 +194,7 @@ __global__ void __launch_bounds__(kThreads, 1) compress_kernel(Args a) {
   ds41_dense::stage_rows<MT, false, false>(chunk * RATIO, RATIO, a.rows, static_cast<int>(a.stride), a.tokens, kHidden, staged,
                                            nullptr);
   __syncthreads();
+  log.add(2);
   float sum[MT][8] = {};
 #pragma unroll
   for (int step = 0; step < steps; ++step) {
@@ -203,8 +210,11 @@ __global__ void __launch_bounds__(kThreads, 1) compress_kernel(Args a) {
       for (int e = 0; e < 8; ++e) sum[mt][e] = __fadd_rn(sum[mt][e], part[mt][e]);
   }
   put_products<MT>(a.work, static_cast<long long>(tiles) * MT * 256, chunk, tile, sum);
+  __syncwarp(); log.add(3);
   ds41_meeting::meet(a.meeting);
-  if (block < a.tokens) token_rows<RATIO, MT>(a, block);
+  log.add(4);
+  if (block < a.tokens) token_rows<RATIO, MT>(a, block, log);
+  __syncwarp(); log.add(9);
 }
 
 }  // namespace
@@ -231,3 +241,4 @@ cudaError_t launch(const Args& a, int ratio, int mt, cudaStream_t stream, bool* 
 }
 
 }  // namespace ds41_compress
+TICKS(ds41_compress)

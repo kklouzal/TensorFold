@@ -124,9 +124,16 @@ void rope_rows(const Tensor& positions, const Tensor& first, const Tensor& secon
 }
 }  // namespace
 
+namespace ds41_query { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.attr("ROW_BYTES") = kRowBytes;
   m.def("work_floats", &work_floats);
   m.def("run", &run);
   m.def("rope_rows", &rope_rows);
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({2560, 32}, at::kLong);
+    C10_CUDA_CHECK(ds41_query::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_query::clear());
+    return out;
+  });
 }

@@ -25,7 +25,7 @@ def extension():
     here = Path(__file__).parent
     headers = [here / name for name in (
         "ds41_compress_launch.h", "ds41_row_ops.cuh", "ds41_dense_launch.h", "ds41_dense_planes.cuh", "onecat_dmv13_core.cuh",
-        "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh", "ds41_meeting.cuh", "ds41_meeting.h")]
+        "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh", "ds41_meeting.cuh", "tick_log.cuh", "ds41_meeting.h")]
     return load_extension("tf_ds41_compress_", [here / "ds41_compress.cpp", here / "ds41_compress.cu"], headers,
                           seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 

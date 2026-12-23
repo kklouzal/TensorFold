@@ -20,6 +20,7 @@
 #include <type_traits>
 
 #include "ds41_meeting.cuh"
+#include "tick_log.cuh"
 #include "ds41_query_launch.h"
 #include "ds41_row_ops.cuh"
 
@@ -159,7 +160,7 @@ __device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int 
 
 // low and kv of every token: qa (tiles below kLowTiles) and kv, products and then sums.
 template <int MT>
-__device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa, const dmvns::Seg& kv, uint4* staged) {
+__device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa, const dmvns::Seg& kv, uint4* staged, Log& log) {
   constexpr long long block = static_cast<long long>(kRowTiles) * MT * 256;
   float* const products = a.work + kValueFloats;
   const int index = blockIdx.y * kWide + blockIdx.x, chunk = index / kRowWide;
@@ -176,6 +177,7 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
       stream(std::integral_constant<int, ds41_dense::kQ8>{});
     else
       stream(std::integral_constant<int, ds41_dense::kQ5K>{});
+    __syncwarp(); log.add(2);
     put_products<MT>(products, block, chunk, tile, acc);
   } else if (a.index) {
     const int part = index - kRowWide * kRowChunks;
@@ -185,7 +187,9 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
     matrix_tile<MT, kRowStage>(a.head_weight, kHidden, kIndexHeads, part * kRowStage, staged,
                                a.work + kHeadProducts<MT> + part * MT * 256);
   }
+  __syncwarp(); log.add(3);
   ds41_meeting::meet(a.meeting);
+  log.add(4);
   for (int p = index * kThreads + threadIdx.x; p < block / 2; p += kBlocks * kThreads) {
     float2 part[kRowChunks];
 #pragma unroll
@@ -195,7 +199,9 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
     const dmvns::Seg sg = select(tile < kLowTiles, qa, kv);
     ds41_dense::write_pair(sg, p / 128 % MT, tile - sg.tile0, p % 128 * 2, sum, a.tokens, false);
   }
+  __syncwarp(); log.add(5);
   ds41_meeting::meet(a.meeting);
+  log.add(6);
 }
 static_assert(kLowTiles % kSpread == 0, "a CTA's tiles are of one projection");
 static_assert(kStage * 128 * 16 >= kSpread * kHalfGroup * int(sizeof(float)), "the blocks' values fit at one row tile");
@@ -204,7 +210,8 @@ static_assert(kRowStage * 128 * 16 >= kSpread * 256 * int(sizeof(float)), "matri
 template <int FMT, int MT>
 __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg qa, dmvns::Seg kv, dmvns::Seg planes) {
   extern __shared__ uint4 staged[];  // shared_bytes(MT): the activations of a CTA's K-groups, then its blocks' values
-  project_rows<MT>(a, qa, kv, staged);
+  Log log = log_of(); log.add(1);
+  project_rows<MT>(a, qa, kv, staged, log);
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, chunk = blockIdx.y;
   const int tile = blockIdx.x * kSpread + warp, index = chunk * kWide + blockIdx.x;
   constexpr long long block = static_cast<long long>(kTiles) * MT * 256;
@@ -212,6 +219,7 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
   float acc[MT][8] = {};
   ds41_dense::spread_body<FMT, MT, true, true>(planes, tile, true, chunk * kStage, kStage, kStage, kLow / 32, kGroups, a.low,
                                                kLow, a.tokens, kLow, staged, acc, a.low_weight);
+  __syncwarp(); log.add(7);
   put_products<MT>(products, block, chunk, tile, acc);
   if (a.index)
     matrix_tile<MT, kStage>(a.index_weight + blockIdx.x * 32 * kLow, kLow, 32, chunk * kStage, staged,
@@ -223,7 +231,9 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
                                   : __fmul_rn(rms_factor(a.low + token * kLow, kLow, a.eps), a.low_scale);
     if (lane == 0) __stcs(a.work + kFactors<MT> + (unit & 1) * kMaxTokens + token, factor);
   }
+  __syncwarp(); log.add(8);
   ds41_meeting::meet(a.meeting);
+  log.add(9);
   float* const x = reinterpret_cast<float*>(staged) + warp * kHalfGroup;
   constexpr int queries = kOut / kHalfGroup, windows = kWindow / kHalfGroup, eights = queries / windows;
   static_assert(kIndex / kHalfGroup == windows && queries % windows == 0);
@@ -234,6 +244,7 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
     else index_block<MT>(a, row - a.tokens, u % windows);
     __syncwarp();
   }
+  log.add(10);
 }
 
 template <int FMT, int MT>
@@ -303,3 +314,4 @@ cudaError_t launch(const Args& a, const ds41_dense::Segment& qa, const ds41_dens
 }
 
 }  // namespace ds41_query
+TICKS(ds41_query)

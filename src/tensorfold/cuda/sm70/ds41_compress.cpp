@@ -136,7 +136,14 @@ void run(const Tensor& x, const Projections& projections, const Norms& norms, co
 }
 }  // namespace
 
+namespace ds41_compress { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("ticks", [] {
+    at::Tensor out = at::empty({2560, 32}, at::kLong);
+    C10_CUDA_CHECK(ds41_compress::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_compress::clear());
+    return out;
+  });
   m.def("work_floats", &work_floats);
   m.def("run", &run);
 }
