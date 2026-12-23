@@ -568,7 +568,7 @@ class SpecShape:
         draw (``ds41_round.FRAME_DRAW``) or the lane's rows of ``sampled`` (its index among the lanes that have some); a
         NaN/+inf flag or a non-finite maximum errors a reached row; a row continues to the next while its token is the
         next draft, is not one of the lane's end tokens (``eos[e]`` for each bit e of its ``stops``) and the count stays
-        below the lane's ``rooms``. An erroring lane, or a room of zero (a lane that ended, was cancelled or waits),
+        below the lane's ``rooms``. An erroring lane, or a room of zero (a lane that ended or was cancelled),
         commits nothing and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are the host's integers.
 
         Stages the counts as this shape's pending commit and the next anchors and positions as its entries (slots

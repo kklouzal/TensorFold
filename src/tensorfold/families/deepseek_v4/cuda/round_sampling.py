@@ -12,8 +12,8 @@ Every other stream needs its full-vocabulary row (the round's eager gather after
 penalties are applied when the round launches (their state already holds every decided token), then the rows'
 device work is queued by kind: greedy and top-k groups with ``tensorfold.cuda.sampling``'s stream packets
 (``_group_packet`` / ``_group_choose``, ``sample_streams``' exact path), top-k-off rows with rank 0's one-rank keyed
-draw (``DeviceSampler.packet``, as drafted verify rows and first tokens: without a top_p or min_p cut the host rule
-sorts and draws the whole vocabulary, about 45 ms a row). The packets reach the host in the same wait as the round
+draw (``DeviceSampler.packet``, as first tokens: without a top_p or min_p cut the host rule sorts and draws the whole
+vocabulary, about 45 ms a row). The packets reach the host in the same wait as the round
 (copied before the round's done event); only rare tie repairs, and a top_p too small for the device draw, read again.
 A failure is the stream's own (it fails alone, as ``_choose``)."""
 
