@@ -1,7 +1,7 @@
 """The launches between the forwards of two DSpark verify frames on SM70 (``ds41_round.cu``): ``Finish`` makes a frame's
 packet of row maxima, keyed draws and status words, ``extension().accept`` decides a vector from the gathered packets and
 stages its successor, ``extension().commit`` applies accepted counts to the slots' states and window rings, and
-``extension().layout`` lays out the rows of a frame whose lanes share them (``dspark_graph.shared_rows``).
+``extension().layout`` lays out the rows of a frame with drafts (``dspark_graph.shared_rows``) and posts those drafts.
 
 A call enqueues one kernel on the current stream and allocates nothing. All but the acceptance are graph-capturable; it
 takes the host's decision by value. The caller retains operands until current-stream completion.

@@ -25,6 +25,8 @@
 // depend on the tokens beside it.
 //
 // Torch-free: tensor checks, device guard and stream are ds41_hc.cpp's.
+#include <numeric>
+
 #include "../small_gather_lines128.cuh"
 #include "ds41_hc_launch.h"
 #include "ds41_meeting.cuh"
@@ -34,12 +36,15 @@ namespace {
 
 using tensorfold::small_gather::Hier128Params;
 using tensorfold::small_gather::kLineBytes;
+using tensorfold::small_gather::kPairColumns;
 
 constexpr int kWarps = kThreads / 32;
 constexpr int kTile = 8, kOwn = kTile / kWarps;      // tokens per pass; tokens a warp expands
 constexpr int kRows = kFnRows / kWarps;              // fn rows of a warp
 constexpr int kPitch = 33;                           // [output][33]: lane stores and tree reads free of bank conflicts
 constexpr int kLeaves = kTile * kFnRows * kPitch, kStates = kTile * kStreams * kColumns;
+// Any CTA's columns of a row are in two lines of a sum: they start at most kPairColumns - gcd columns into the first.
+static_assert(kColumns > kPairColumns && kColumns - std::gcd(kColumns, kPairColumns) <= kPairColumns);
 
 // Without .ftz the assembler guards each of these against subnormal numbers with six instructions, a third of solve's loop.
 // The reciprocals' operands are at least eps or 1, and an exponential that small vanishes in the sum it is added to.
@@ -272,16 +277,12 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     load_operands();
     load_y(a, kOwn * warp, col, own);
   }
-  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one: a CTA's
-  // columns are in two of a row's.
+  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one,
+  // two for each of the warp's tokens.
   tensorfold::small_gather::SumPlace mine{};
   const auto load_sums = [&](int first) {
-    static_assert(kOwn == 1 && kColumns > tensorfold::small_gather::kPairColumns);
-    if (first >= a.tokens) return;
-    const uint32_t word =
-        __ldcs(reinterpret_cast<const uint32_t*>(mine.line + int64_t(first) * q.row_pairs * kLineBytes + mine.byte));
-    const __half2 h = *reinterpret_cast<const __half2*>(&word);
-    own.y[0] = make_float2(__low2float(h), __high2float(h));
+    static_assert(kOwn == 1);
+    if (first < a.tokens) own.y[0] = tensorfold::small_gather::load_sums(q, mine, first);
   };
   if (solves)
 #pragma unroll 1
@@ -299,6 +300,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         tensorfold::small_gather::sum_place(q, generation, block * kColumns + (lane & 1) * (kColumns - 1)).line +
         int64_t(t) * q.row_pairs * kLineBytes + (kLineBytes - 8);
     const int source = q.rank - q.rank % (q.world / 2) + block * kColumns / q.part;
+    mine = tensorfold::small_gather::sum_place(q, generation, col);
     unsigned long long since = 0ull;
     for (uint32_t spins = 1; !aborted; ++spins) {
       const bool missing = t < a.tokens && *reinterpret_cast<const volatile unsigned long long*>(flag) != generation;
@@ -307,7 +309,6 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         aborted = __any_sync(0xffffffffu, missing && !tensorfold::small_gather::keep_spinning(q.abort, since, q.rank, source,
                                                                                                 uint32_t(generation)));
     }
-    mine = tensorfold::small_gather::sum_place(q, generation, col);
     load_sums(kOwn * warp);
   }
   __syncthreads();

@@ -12,7 +12,7 @@ namespace ds41_hc {
 constexpr int kHidden = 5120, kStreams = 4, kFnRows = 24;
 constexpr int kColumns = 64, kBlocks = kHidden / kColumns;  // one CTA per 64 columns
 constexpr int kMaxTokens = kBlocks;                          // a token's sums are added up by one CTA
-constexpr int kThreads = 256, kRegisters = 176;              // a CTA's threads, a thread's registers (compiled: 169)
+constexpr int kThreads = 256, kRegisters = 176;              // a CTA's threads, a thread's registers (compiled: 164)
 constexpr int kLine = 32;                                    // floats of a CTA's partials per token
 
 struct Args {
