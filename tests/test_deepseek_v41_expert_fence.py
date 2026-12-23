@@ -361,7 +361,7 @@ def test_live_placements_keep_the_captures_unless_the_combine_path_changes(monke
         actions = []
         engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs="startup",
                                  _experimental_w576_fp32=combine,
-                                 w=SimpleNamespace(group=rank // 4, layers=layers),
+                                 w=SimpleNamespace(group=rank // 4, layers=layers, expert_copies=0),
                                  comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
 
         def capture(engine=engine, actions=actions):
