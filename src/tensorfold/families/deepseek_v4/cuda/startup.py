@@ -77,8 +77,7 @@ EXTENSIONS = ("tensorfold.cuda.small_gather", "tensorfold.cuda.sm70.ds41_dense",
               "tensorfold.cuda.sm70.ds41_draft_attention", "tensorfold.cuda.sm70.ds41_draft_experts",
               "tensorfold.cuda.sm70.ds41_draft_context",
               "tensorfold.cuda.sm70.ds41_draft_tokens", "tensorfold.cuda.sm70.ds41_engram",
-              "tensorfold.cuda.sm70.ds41_experts", "tensorfold.cuda.sm70.ds41_moe",
-              "tensorfold.cuda.sm70.ds41_round")
+              "tensorfold.cuda.sm70.ds41_experts", "tensorfold.cuda.sm70.ds41_round")
 
 
 def _extension(name):

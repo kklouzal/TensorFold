@@ -25,8 +25,7 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 router requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_route.cpp", here / "ds41_route.cu"]
-    headers = [here / "ds41_route_launch.h", here / "ds41_route_args.h", here / "ds41_route_rows.cuh",
-               here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
+    headers = [here / "ds41_route_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
     return load_extension("tf_ds41_route_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 

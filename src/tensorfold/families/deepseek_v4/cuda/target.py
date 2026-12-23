@@ -259,10 +259,9 @@ class Target:
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
                            else ds41_decode_moe.Workspace(device, intermediate=g.moe_inter // w.expert_tensor_parallel_size))
         if w.compact_expert_down:       # decode rows whose cross-rank sum adds up the routes' rows itself
-            from tensorfold.cuda.sm70 import ds41_experts, ds41_moe
+            from tensorfold.cuda.sm70 import ds41_experts
 
             self.route_experts = ds41_experts.Workspace(self.decode_moe)
-            self.mixture = ds41_moe.Workspace(self.decode_moe, self.meeting)
         # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
@@ -676,41 +675,15 @@ class Target:
         """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
         from tensorfold.cuda.sm70 import ds41_route
 
-        g, usage = self.g, self._usage(ly, step)
-        if usage:
-            usage = dict(expert_counts=usage.pop("counts"), expert_sample=usage.pop("sample"), **usage)
+        g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
+        if counted:
+            drafted = step.spec is not None
+            more = dict(expert_counts=self.expert_usage.counts[:, ly.index], expert_sample=step.expert_sample,
+                        req_slot=step.req_slot if step.single_token_slots or drafted else None,
+                        token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
         return ds41_route.route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale,
                                 self.local.start, len(self.local), meeting=self.meeting,
-                                expert_to_local=getattr(ly, "expert_to_local", None), **usage)
-
-    def _usage(self, ly, step) -> dict:
-        """What the router of a captured step counts the routes with."""
-        if step is None or step.expert_sample is None:
-            return {}
-        # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify frame
-        # (req_slot[row]); a lane's anchor and drafts in a drafted one (req_slot[token_req[row]]). Eager steps have no
-        # padding rows and count every row.
-        drafted = step.spec is not None
-        return dict(counts=self.expert_usage.counts[:, ly.index], sample=step.expert_sample,
-                    req_slot=step.req_slot if step.single_token_slots or drafted else None,
-                    token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
-
-    def _mixes(self, ly, x) -> bool:
-        """Whether ds41_moe runs the whole branch of these text rows: ETP4 banks and Q5_K shared weights, and a cross-rank sum
-        that adds up the routes' rows itself."""
-        from tensorfold.cuda.sm70 import ds41_dense, ds41_moe
-
-        return (self.w.compact_expert_down and x.shape[0] <= ds41_moe.MAX_ROWS and ly.gate_shift is not None
-                and self.c.sums_terms(*x.shape)
-                and all(p.fmt == ds41_dense.Q5K for p in (*ly.sh_gu.members, *ly.sh_down.members)))
-
-    def _mixture(self, ly, x, step):
-        """The routes' rows, the shared expert's and the routes' weights, in one launch."""
-        g = self.g
-        return self.mixture(x.contiguous(), (ly.gate, ly.gate_bias, ly.gate_shift, g.routed_scale, self.local.start,
-                                             len(self.local), getattr(ly, "expert_to_local", None)),
-                            (ly.exp_gate, ly.exp_up, ly.exp_down, ly.gate_up_type, ly.down_type, ly.down_left),
-                            (*ly.sh_gu.members, *ly.sh_down.members), **self._usage(ly, step))
+                                expert_to_local=getattr(ly, "expert_to_local", None), **more)
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
@@ -723,8 +696,6 @@ class Target:
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
-        if shard is None and image is None and not fused_shared and self._mixes(ly, x):
-            return self._branch_sum(*self._mixture(ly, x, step))
         # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
         # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
         # (one forward stream at a time, as the dense Scratch already requires): x was written on the current stream
@@ -748,11 +719,18 @@ class Target:
             local, weights = routed
         elif mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts.
-            if usage := self._usage(ly, step):
+            if step is not None and step.expert_sample is not None:
+                # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify
+                # frame (req_slot[row]); a lane's anchor and drafts in a drafted one (req_slot[token_req[row]]).
+                # Eager steps have no padding rows and count every row.
+                drafted = step.spec is not None
                 local, weights = route_local(
                     logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
-                    expert_to_local=expert_to_local, expert_counts=usage.pop("counts"),
-                    expert_sample=usage.pop("sample"), **usage)
+                    expert_to_local=expert_to_local, expert_counts=self.expert_usage.counts[:, ly.index],
+                    expert_sample=step.expert_sample,
+                    req_slot=step.req_slot if step.single_token_slots or drafted else None,
+                    token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1,
+                )
             elif expert_to_local is None:
                 local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
                                              len(self.local))
