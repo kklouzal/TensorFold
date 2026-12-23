@@ -238,6 +238,16 @@ class Target:
         for layer in w.layers:
             if layer.owns_kv and layer.ratio == 2:
                 self.c2[layer.index] = mu_state.MuC2State(layer.comp_norm, slots=slots - 1, trap=True)
+        # layer index -> the compressor of its decode rows, from the attention's input rows to the pages in one launch
+        self.compressors = {}
+        if layout.rotorquant:
+            from tensorfold.cuda.sm70 import ds41_compress
+            for ly in w.layers:
+                if ly.owns_kv and ds41_compress.admits(ly.ratio, ly.comp_wkv, ly.comp_shifts):
+                    pooled = (dict(scores=ly.comp_wgate, shifts=ly.comp_shifts, state=self.c2[ly.index])
+                              if ly.ratio == 2 else {})
+                    self.compressors[ly.index] = ds41_compress.CompressRows(
+                        ly.comp_wkv, ly.comp_norm, ly.idx_wk, ly.idx_k_norm, self.g.eps, ly.wq_b.scratch, **pooled)
         self.local = w.local_experts
         from tensorfold.cuda.sm70 import ds41_decode_moe
         # Routed experts below the grouped-prefill threshold.
@@ -409,7 +419,9 @@ class Target:
                               group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring)
         extra = {}
         if ly.ratio:
-            if ly.owns_kv:
+            if ly.owns_kv and fused is not None and ly.index in self.compressors:
+                self._store_compressed(ly, x, step, table, valid)
+            elif ly.owns_kv:
                 latent = self._compress(ly, x, step, compressed)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
                 # Index key and compressed latent rotate at the window's first position, max(p - (ratio - 1), 0).
@@ -535,6 +547,20 @@ class Target:
         elif not step.single_token_slots:
             state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
         return latent
+
+    def _store_compressed(self, ly, x, step, table, valid):
+        """``_compress`` of up to 64 rows and what ``attention`` makes of the latent, in one launch (ds41_compress)."""
+        more, projected = {}, None
+        if ly.ratio == 2:
+            single = step.single_token_slots and step.spec is None
+            if step.spec is None and not single:
+                projected = torch.empty((2, x.shape[0], 512), dtype=torch.float32, device=x.device)
+            more = dict(requests=(step.qsl, step.req_slot), commit=single, projected=projected,
+                        kept=None if step.spec is None else step.spec.kept_c2(ly.index))
+        self.compressors[ly.index](x, step.positions, table, valid, step.token_req, self.pool.cache, step.block_table,
+                                   layout=self.pool.layout, status=self.rotor_cache.status, layer=ly.index, **more)
+        if projected is not None:
+            self.c2[ly.index].commit_all(*projected, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
 
     def _select(self, ly, x, qr, step, table, shared, head=None, index_query=None):
         """Top-512 compressed positions per token, with the checkpoint's decoder candidate pool. ``head``: this

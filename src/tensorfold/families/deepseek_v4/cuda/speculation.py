@@ -199,6 +199,11 @@ class Speculation(MuSpeculation):
             self.c2_states[index].partial, self.partials[index], self.positions[index],
             S=self.slots, J=self.J, D=C_DIM, BLOCK=C_DIM)
 
+    def kept_c2(self, layer: int) -> tuple:
+        """Where the compressor's own launch keeps what ``snapshot_c2`` does (``ds41_compress.CompressRows``)."""
+        index = self._c2_indices[layer]
+        return self.partials[index], self.positions[index]
+
     def windows(self, tokens: int) -> torch.Tensor:
         """Uninitialized [layers, tokens, row] rows of the rings' type for one verify forward's windows."""
         ring = self._target.pool.rings[0]

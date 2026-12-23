@@ -19,16 +19,15 @@
 // are reported in `status` and trap, as in rotorquant_q4.cu.
 #include <type_traits>
 
-#include "ds41_dense_planes.cuh"
 #include "ds41_meeting.cuh"
 #include "ds41_query_launch.h"
-#include "rotorquant_q4.cuh"
+#include "ds41_row_ops.cuh"
 
 namespace ds41_query {
 namespace {
+using namespace ds41_rows;
 using ds41_dense::kSpread;
 
-constexpr uint32_t kAll = 0xffffffffu;
 // Where the parts of `work` begin.
 template <int MT>
 constexpr int64_t kFactors = factor_floats(MT);
@@ -36,16 +35,6 @@ template <int MT>
 constexpr int64_t kHeadProducts = head_floats(MT);
 template <int MT>
 constexpr int64_t kIndexProducts = index_floats(MT);
-
-template <bool MAXIMUM>
-__device__ __forceinline__ float warp_reduce(float v) {
-#pragma unroll
-  for (int bit = 16; bit; bit >>= 1) {
-    const float other = __shfl_xor_sync(kAll, v, bit);
-    v = MAXIMUM ? fmaxf(v, other) : __fadd_rn(v, other);
-  }
-  return v;
-}
 
 // 1 / rms of `count` FP16 values that this launch wrote, by one warp.
 __device__ __forceinline__ float rms_factor(const __half* row, int count, float eps) {
@@ -70,73 +59,6 @@ __device__ __forceinline__ void fail(const Args& a, int errors) {
   asm volatile("trap;");
 }
 
-// RoPE of pair i of a rotary block's 32.
-__device__ __forceinline__ float2 rope(const Args& a, int64_t position, int i, float2 v) {
-  float c, s;
-  if (position < a.length) {
-    c = a.table[position * 64 + i];
-    s = a.table[position * 64 + 32 + i];
-  } else {
-    const float angle = __fmul_rn(float(position), a.table[a.length * 64 + i]);
-    c = cosf(angle);
-    s = sinf(angle);
-  }
-  return make_float2(__fmaf_rn(v.x, c, -__fmul_rn(v.y, s)), __fmaf_rn(v.x, s, __fmul_rn(v.y, c)));
-}
-
-// A stage of the H64 basis (tf_rq4::quaternion<LOW, false> without its * 0.5) on x[64] by one warp: lane i + 16 p
-// computes values 2 p and 2 p + 1 of quad i.
-template <int LOW>
-__device__ __forceinline__ float2 stage(const float* x, int lane) {
-  const int i = lane & 15, base = i / LOW * (4 * LOW) + i % LOW;
-  const float p = x[base], b = x[base + LOW], c = x[base + 2 * LOW], d = x[base + 3 * LOW];
-  return lane < 16 ? make_float2(__fsub_rn(__fsub_rn(__fsub_rn(p, b), c), d), __fadd_rn(__fsub_rn(__fadd_rn(p, b), c), d))
-                   : make_float2(__fsub_rn(__fadd_rn(__fadd_rn(p, b), c), d), __fadd_rn(__fadd_rn(__fsub_rn(p, b), c), d));
-}
-template <int LOW>
-__device__ __forceinline__ int first_of(int lane) {
-  const int i = lane & 15;
-  return i / LOW * (4 * LOW) + i % LOW + (lane < 16 ? 0 : 2 * LOW);
-}
-
-// The basis on the warp's values v = (x[2 lane], x[2 lane + 1]); lane gets values first_of<16>(lane) and 16 further.
-__device__ __forceinline__ float2 basis(float* x, int lane, float2 v) {
-  x[2 * lane] = __fmul_rn(v.x, 0.125f);
-  x[2 * lane + 1] = __fmul_rn(v.y, 0.125f);
-  __syncwarp();
-  v = stage<1>(x, lane);
-  __syncwarp();
-  x[first_of<1>(lane)] = v.x;
-  x[first_of<1>(lane) + 1] = v.y;
-  __syncwarp();
-  v = stage<4>(x, lane);
-  __syncwarp();
-  x[first_of<4>(lane)] = v.x;
-  x[first_of<4>(lane) + 4] = v.y;
-  __syncwarp();
-  v = stage<16>(x, lane);
-  __syncwarp();
-  return v;
-}
-
-// Outputs 64 b + 2 lane and the next of a token, from a projection's products [CHUNKS][TILES][MT][256] summed in order.
-template <int MT, int CHUNKS, int TILES>
-__device__ __forceinline__ float2 sum_products(const float* products, int token, int b) {
-  const int lane = threadIdx.x & 31, tile = 2 * b + (lane >> 4), c = 2 * (lane & 15), at = token & 7;
-  // write_pair's map: the accumulator (thread, element) that holds column c of the tile for row `at` of a row tile
-  const int thread = (at & 1) | ((c >> 1) & 1) << 1 | (c >> 3) << 2 | (at & 4) << 2, e = (at & 2) | (c & 4);
-  constexpr long long chunk = static_cast<long long>(TILES) * MT * 256;
-  const float2* from =
-      reinterpret_cast<const float2*>(products + ((static_cast<long long>(tile) * MT + (token >> 3)) * 32 + thread) * 8 + e);
-  float2 part[CHUNKS], v;
-#pragma unroll
-  for (int k = 0; k < CHUNKS; ++k) part[k] = __ldcs(from + k * (chunk / 2));
-  v = part[0];
-#pragma unroll
-  for (int k = 1; k < CHUNKS; ++k) v = make_float2(__fadd_rn(v.x, part[k].x), __fadd_rn(v.y, part[k].y));
-  return v;
-}
-
 // Block (token, b): query values [64 b, 64 b + 64) of the token's 8 x 512.
 template <int MT>
 __device__ __forceinline__ void query_block(const Args& a, int token, int b, float* x) {
@@ -144,8 +66,8 @@ __device__ __forceinline__ void query_block(const Args& a, int token, int b, flo
   float2 v = sum_products<MT, kChunks, kTiles>(a.work + kValueFloats, token, b);
   if (a.valid[token]) {
     const float factor = __ldcs(a.work + kFactors<MT> + token);
-    v = make_float2(__fmul_rn(v.x, factor), __fmul_rn(v.y, factor));
-    if (b % 8 == 7) v = rope(a, a.positions[token], lane, v);
+    v = times(v, factor);
+    if (b % 8 == 7) v = rope(a.table, a.length, a.positions[token], lane, v);
   } else {
     v = make_float2(0.f, 0.f);
   }
@@ -157,7 +79,7 @@ __device__ __forceinline__ void query_block(const Args& a, int token, int b, flo
   out[16] = hi;
 }
 
-// Half group g (64 values) of the token's window row: tf_rq4::encode_component<11> and store_encoded_halves by one warp.
+// Half group g (64 values) of the token's window row.
 template <int MT>
 __device__ __forceinline__ void window_block(const Args& a, int token, int g, float* x) {
   const int lane = threadIdx.x & 31, column = g * kHalfGroup + 2 * lane;
@@ -167,25 +89,11 @@ __device__ __forceinline__ void window_block(const Args& a, int token, int g, fl
     v = __half22float2(*reinterpret_cast<const __half2*>(reinterpret_cast<const __half*>(a.work) + token * kWindow + column));
     v = make_float2(__fmul_rn(__fmul_rn(v.x, factor), a.kv_weight[column]),
                     __fmul_rn(__fmul_rn(v.y, factor), a.kv_weight[column + 1]));
-    if (g == 7) v = rope(a, a.positions[token], lane, v);
+    if (g == 7) v = rope(a.table, a.length, a.positions[token], lane, v);
   }
-  if (__any_sync(kAll, !isfinite(v.x) || !isfinite(v.y))) fail(a, 2);
-  const float maximum = warp_reduce<true>(fmaxf(fabsf(v.x), fabsf(v.y))), over = maximum > 0.f ? maximum : 1.f;
-  v = make_float2(__fdiv_rn(v.x, over), __fdiv_rn(v.y, over));
-  const float energy = warp_reduce<false>(__fadd_rn(__fmul_rn(v.x, v.x), __fmul_rn(v.y, v.y)));
-  const float norm = __fsqrt_rn(__fmul_rn(energy, 1.f / kHalfGroup)), unit = norm > 0.f ? norm : 1.f;
-  v = basis(x, lane, make_float2(__fdiv_rn(v.x, unit), __fdiv_rn(v.y, unit)));
-  const int lo = tf_rq4::index(v.x), hi = tf_rq4::index(v.y);
-  const float p = tf_rq4::centroid(lo), q = tf_rq4::centroid(hi);
-  const float coded = warp_reduce<false>(__fadd_rn(__fmul_rn(p, p), __fmul_rn(q, q)));
-  const __half half = __float2half_rn(__fmul_rn(__fmul_rn(maximum, norm), __fsqrt_rn(__fdiv_rn(float(kHalfGroup), coded))));
-  const float scale = __half2float(half), largest = __fmul_rn(tf_rq4::centroid(15), scale);
-  if (!isfinite(scale) || (maximum > 0.f && scale == 0.f) || !isfinite(__half2float(__float2half_rn(largest)))) fail(a, 8);
-  int* const codes = reinterpret_cast<int*>(x);
-  codes[first_of<16>(lane)] = lo;
-  codes[first_of<16>(lane) + 16] = hi;
-  __syncwarp();
-  const uint8_t code = static_cast<uint8_t>(codes[2 * lane] | codes[2 * lane + 1] << 4);
+  uint8_t code;
+  __half half;
+  if (const int errors = encode(x, lane, v, code, half)) fail(a, errors);
   const auto put = [&](uint8_t* row) {
     row[column / 2] = code;
     if (lane == 0) reinterpret_cast<uint16_t*>(row + kWindow / 2)[g] = __half_as_ushort(half);
@@ -193,14 +101,6 @@ __device__ __forceinline__ void window_block(const Args& a, int token, int g, fl
   put(a.window + static_cast<int64_t>(token) * kRowBytes);
   if (a.ring && a.valid[token] && a.positions[token] >= 0 && a.slot[token] >= 0 && a.slot[token] < a.slots)
     put(a.ring + (static_cast<int64_t>(a.slot[token]) * kRing + a.positions[token] % kRing) * kRowBytes);
-}
-
-// quant_rope's FP4 (E2M1) value of v at a scale that is a power of two, both ties to even.
-__device__ __forceinline__ float fp4(float v, float scale) {
-  const float a = __fdiv_rn(fabsf(v), scale);
-  const float level = a >= 1.75f ? (a > 5.f ? 6.f : a >= 3.5f ? 4.f : a > 2.5f ? 3.f : 2.f)
-                                 : (a > 1.25f ? 1.5f : a >= 0.75f ? 1.f : a > 0.25f ? 0.5f : 0.f);
-  return copysignf(__fmul_rn(level, scale), v);
 }
 
 // Block (token, b): index query values [64 b, 64 b + 64) of the token's 4 x 128, in groups of 32 at one scale; with the
@@ -213,18 +113,13 @@ __device__ __forceinline__ void index_block(const Args& a, int token, int b) {
   float2 v = sum_products<MT, kChunks, kIndexTiles>(a.work + kIndexProducts<MT>, token, b);
   if (live) {
     const float factor = __ldcs(a.work + kFactors<MT> + token);
-    v = make_float2(__fmul_rn(v.x, factor), __fmul_rn(v.y, factor));
-    if (b & 1) v = rope(a, a.positions[token], lane, v);
+    v = times(v, factor);
+    if (b & 1) v = rope(a.table, a.length, a.positions[token], lane, v);
   } else {
     v = make_float2(0.f, 0.f);
   }
-  float largest = fmaxf(fabsf(v.x), fabsf(v.y));
-#pragma unroll
-  for (int bit = 8; bit; bit >>= 1) largest = fmaxf(largest, __shfl_xor_sync(kAll, largest, bit));
-  // quant_rope: the power of two at or above a sixth of the largest magnitude
-  const uint32_t sixth = __float_as_uint(__fmul_rn(fmaxf(largest, 6.f * 0x1p-126f), 1.f / 6.f));
-  const float scale = __uint_as_float(((sixth >> 23) + ((sixth & 0x7fffffu) != 0)) << 23);
-  out[b * 32 + lane] = __floats2half2_rn(fp4(v.x, scale), fp4(v.y, scale));
+  const float scale = __uint_as_float(fp4_exponent(v) << 23);
+  out[b * 32 + lane] = __floats2half2_rn(fp4_value(v.x, scale), fp4_value(v.y, scale));
   if (b == 0 && lane < kIndexHeads / 2) {
     v = sum_products<MT, kRowChunks, 1>(a.work + kHeadProducts<MT>, token, 0);
     out[kIndex / 2 + lane] = live ? __floats2half2_rn(__fmul_rn(v.x, 1.f / 64), __fmul_rn(v.y, 1.f / 64)) : __floats2half2_rn(0.f, 0.f);
@@ -240,8 +135,7 @@ __device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int 
   constexpr int warps = kThreads / 32, steps = GC * 4 / warps, vectors = MT * 64;
   static_assert(steps * warps == GC * 4, "the warps share the steps");
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  // the MMA fragments of dmv13's planes: lane's output of the tile and its token of a row tile
-  const int row = ((lane >> 2) & 3) * 8 + (lane & 3) + (lane >> 4) * 4, r = (lane & 3) + (lane >> 4) * 4;
+  const int row = tile_output(lane);
   float acc[MT][8] = {};
 #pragma unroll
   for (int i = 0; i < steps; ++i) {
@@ -251,16 +145,7 @@ __device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int 
     for (int j = 0; j < 4; ++j)
       w[j] = row < outputs ? reinterpret_cast<const uint4*>(rows + row * ld + first * 128 + step * 32)[j]
                            : make_uint4(0u, 0u, 0u, 0u);
-#pragma unroll
-    for (int mt = 0; mt < MT; ++mt) {
-      const uint4* x = staged + (mt * GC + (step >> 2)) * 128 + (step & 3) * 32 + r;
-#pragma unroll
-      for (int j = 0; j < 4; ++j) {
-        const uint4 v = x[j * 8];
-        dmvns::mma(acc[mt], v.x, v.y, w[j].x, w[j].y);
-        dmvns::mma(acc[mt], v.z, v.w, w[j].z, w[j].w);
-      }
-    }
+    add_step<MT, GC>(acc, staged + (step >> 2) * 128 + (step & 3) * 32 + tile_token(lane), w);
   }
   __syncthreads();
   float4* const sums = reinterpret_cast<float4*>(staged);
@@ -283,17 +168,18 @@ __device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int 
   }
 }
 
-// This warp's accumulators of a projection's products for tile `tile` and chunk `chunk` of its columns, into `block`-float
-// blocks a chunk.
-template <int MT>
-__device__ __forceinline__ void put_products(float* products, long long block, int chunk, int tile, const float (&acc)[MT][8]) {
-  float4* const to = reinterpret_cast<float4*>(products + chunk * block +
-                                               (static_cast<long long>(tile) * MT * 32 + (threadIdx.x & 31)) * 8);
-#pragma unroll
-  for (int mt = 0; mt < MT; ++mt) {
-    __stcs(to + mt * 64, make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]));
-    __stcs(to + mt * 64 + 1, make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]));
-  }
+// A copy field by field: a reference to either would put both on the stack.
+__device__ __forceinline__ dmvns::Seg select(bool first, const dmvns::Seg& a, const dmvns::Seg& b) {
+  dmvns::Seg to;
+  to.codes = first ? a.codes : b.codes;
+  to.high = first ? a.high : b.high;
+  to.scale = first ? a.scale : b.scale;
+  to.out = first ? a.out : b.out;
+  to.out_ld = first ? a.out_ld : b.out_ld;
+  to.n = first ? a.n : b.n;
+  to.fmt = first ? a.fmt : b.fmt;
+  to.tile0 = first ? a.tile0 : b.tile0;
+  return to;
 }
 
 // low and kv of every token: qa (tiles below kLowTiles) and kv, products and then sums.
@@ -304,7 +190,7 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
   const int index = blockIdx.y * kWide + blockIdx.x, chunk = index / kRowWide;
   if (chunk < kRowChunks) {
     const int tile = index % kRowWide * kSpread + (threadIdx.x >> 5);
-    const dmvns::Seg& sg = tile < kLowTiles ? qa : kv;
+    const dmvns::Seg sg = select(tile < kLowTiles, qa, kv);
     float acc[MT][8] = {};
     const auto stream = [&](auto format) {
       ds41_dense::spread_body<decltype(format)::value, MT>(sg, tile - sg.tile0, true, chunk * kRowStage, kRowStage, kRowStage,
@@ -329,11 +215,9 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
     float2 part[kRowChunks];
 #pragma unroll
     for (int c = 0; c < kRowChunks; ++c) part[c] = __ldcs(reinterpret_cast<const float2*>(products + c * block) + p);
-    float2 sum = part[0];
-#pragma unroll
-    for (int c = 1; c < kRowChunks; ++c) sum = make_float2(__fadd_rn(sum.x, part[c].x), __fadd_rn(sum.y, part[c].y));
+    const float2 sum = total<kRowChunks>(part);
     const int tile = p / (MT * 128);
-    const dmvns::Seg& sg = tile < kLowTiles ? qa : kv;
+    const dmvns::Seg sg = select(tile < kLowTiles, qa, kv);
     ds41_dense::write_pair(sg, p / 128 % MT, tile - sg.tile0, p % 128 * 2, sum, a.tokens, false);
   }
   ds41_meeting::meet(a.meeting);
@@ -354,11 +238,9 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
   ds41_dense::spread_body<FMT, MT, true, true>(planes, tile, true, chunk * kStage, kStage, kStage, kLow / 32, kGroups, a.low,
                                                kLow, a.tokens, kLow, staged, acc, a.low_weight);
   put_products<MT>(products, block, chunk, tile, acc);
-  if (a.index) {
-    __syncthreads();
+  if (a.index)
     matrix_tile<MT, kStage>(a.index_weight + blockIdx.x * 32 * kLow, kLow, 32, chunk * kStage, staged,
                             a.work + kIndexProducts<MT> + (chunk * kIndexTiles + blockIdx.x) * MT * 256);
-  }
   const int unit = index * kSpread + warp;
   if (unit < 2 * a.tokens) {
     const int token = unit >> 1;
