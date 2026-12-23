@@ -686,6 +686,29 @@ def test_plain_inner_delimiter_spellings_remain_exact_argument_data(model_dir, s
 
 
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("value", [BLOCK, "Docs:\n```\n" + BLOCK + "\n", "</｜DSML｜ calls>", 'an "open <｜DSML｜ calls> quote'])
+def test_a_value_spelling_a_whole_block_does_not_end_the_call(model_dir, stream, value):
+    """A call that writes DSML documentation: its value's tags are ordinary tokens, its own are generated."""
+    from tensorfold.server.prompt_literals import RenderedPrompt
+    from tensorfold.server.prompt_origin import OriginText
+
+    app = app_for(model_dir, step=1)
+    prefix, suffix = BLOCK.split('Paris "<b>"')
+    literal = app.template.encode(app.tok, RenderedPrompt(OriginText(value), app.template.literals.literals))
+    app.engine.reply = [*app.tok.encode("Writing.\n\n" + prefix, add_special_tokens=False).ids, *literal,
+                        *app.tok.encode(suffix, add_special_tokens=False).ids]
+    seen = []
+    result = app.run({"messages": [{"role": "user", "content": "Document the format."}], "tools": TOOLS,
+                      "max_tokens": 4096, "stream": stream}, True, lambda d: seen.append(d) or True)
+    expected = [("weather", {"city": value, "days": 3}), EXPECTED[1]]
+    assert (result["finish"], result["content"]) == ("tool_calls", "Writing.")
+    assert [(c["function"]["name"], json.loads(c["function"]["arguments"])) for c in result["calls"]] == expected
+    if stream:
+        assert reassemble(seen) == expected
+        assert "".join(d.get("content", "") for d in [*seen, result["final"]] if d).strip() == "Writing."
+
+
+@pytest.mark.parametrize("stream", [False, True])
 def test_completed_fenced_example_with_real_token_ids_remains_text(model_dir, stream):
     example = "Example:\n```text\n\n" + BLOCK + "\n```"
     app = app_for(model_dir, example, step=1)
@@ -697,6 +720,147 @@ def test_completed_fenced_example_with_real_token_ids_remains_text(model_dir, st
     assert not reassemble(deltas)
     if stream:
         assert "".join(d.get("content", "") for d in [*deltas, result["final"]] if d) == example
+
+
+@pytest.mark.parametrize("blanks", [" ", "", "\n\n", "\n  ", " \n", "\r\n"])
+@pytest.mark.parametrize("step", [1, 1000])
+def test_blanks_between_generated_tags_do_not_lose_a_call(model_dir, blanks, step):
+    """A sampled reply may write other blanks than the one newline DeepSeek's parser reads between two tags."""
+    reply = re.sub(r">\n+(?=</?｜DSML｜ )", lambda _: ">" + blanks, BLOCK)
+    assert reply != BLOCK
+    for stream in (False, True):
+        app = app_for(model_dir, reply, step)
+        deltas = []
+        result = app.run({"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "max_tokens": 4096,
+                          "stream": stream}, True, lambda d: deltas.append(d) or True)
+        assert (result["finish"], result["content"]) == ("tool_calls", "")
+        assert [(c["function"]["name"], json.loads(c["function"]["arguments"])) for c in result["calls"]] == EXPECTED
+        if stream:
+            assert reassemble(deltas) == EXPECTED
+
+
+def test_generated_calls_keep_every_byte_of_their_values_under_any_framing():
+    import random
+
+    rng = random.Random(3)
+    # \0DSML\0 stands for the marker spelled with ordinary tokens (same length, no generated position)
+    spelled = BLOCK.replace("｜DSML｜", "\0DSML\0")
+    bits = ['"', "'", "`", "```\n", "{", "[", "(", "\n", "  ", "> \n <", "it's", "\\", '\\"', "</parameter>", "~~~\n", "é",
+            spelled, spelled[:60], "</\0DSML\0 calls>", "</\0DSML\0 parameter>"]
+    prose = ["", "Now.\n", "The <｜DSML｜ calls> tag opens it.\n", "Fix `np.dstack( here.\n", 'The "weights call.\n', 'The "weights call.', "```python\nx\n"]
+    tools = [{"type": "function", "function": {"name": "edit", "parameters": {"type": "object"}}}]
+    for _ in range(400):
+        values = {key: "".join(rng.choice(bits) for _ in range(rng.randrange(8))) for key in ("path", "old", "new")}
+        def blank():
+            return rng.choice(["\n", "\n", " ", "", "\n\n", "\n  "])
+        lead = rng.choice(prose)
+        text = (lead + "<｜DSML｜ calls>" + blank() + '<｜DSML｜ invoke name="edit">' + blank()
+                + "".join(f'<｜DSML｜ parameter name="{key}" string="true">{value}</｜DSML｜ parameter>' + blank()
+                          for key, value in values.items())
+                + "</｜DSML｜ invoke>" + blank() + "</｜DSML｜ calls>")
+        positions = tuple(m.start() for m in re.finditer(re.escape(native.dsml_token), text))
+        content, calls = serving_v41.parse(text.replace("\0", "｜"), tools, positions=positions)
+        assert content == lead.strip()
+        assert [json.loads(c["function"]["arguments"]) for c in calls] == [
+            {key: value.replace("\0", "｜") for key, value in values.items()}]
+
+
+def test_a_value_with_a_generated_tag_inside_is_refused_not_reframed():
+    """A closer spelled with ordinary tokens after that tag must not carry it, or the blanks around it, into a value."""
+    text = BLOCK.replace('Paris "<b>"', "</｜DSML｜ invoke>  </｜DSML｜ parameter>  ")
+    marks = [m.start() for m in re.finditer(re.escape(native.dsml_token), text)]
+    del marks[4]                                       # the value's second tag
+    assert serving_v41.parse(text, TOOLS, positions=tuple(marks)) == (text, None)
+
+
+@pytest.mark.parametrize("thinking", [False, True])
+@pytest.mark.parametrize("prefix", ['Unclosed quote: "x.', "Fix `np.dstack( here.", "```python\nx = 1"])
+@pytest.mark.parametrize("gap", ["\n", ""])
+def test_a_call_ending_the_reply_survives_unmatched_prose_without_a_blank_line(model_dir, thinking, prefix, gap):
+    reply = ("Check.</think>" if thinking else "") + prefix + gap + BLOCK
+    for stream in (False, True):
+        app = app_for(model_dir, reply, 3, default_thinking=thinking)
+        deltas = []
+        result = app.run({"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "max_tokens": 4096,
+                          "stream": stream}, True, lambda d: deltas.append(d) or True)
+        assert (result["finish"], result["content"]) == ("tool_calls", prefix)
+        if stream:
+            assert reassemble(deltas) == EXPECTED
+            assert "".join(d.get("content", "") for d in [*deltas, result["final"]] if d).strip() == prefix
+
+
+@pytest.mark.parametrize("example", ["Example:\n```text\n" + BLOCK + "\n```\n", "The `<｜DSML｜ calls>` tag "])
+def test_quoted_examples_and_mentions_stay_text_and_stream_on(model_dir, example, capsys):
+    """Generated tags in closed code are no call, and the words after them stream before the reply ends."""
+    reply = example + "and then more prose follows here."
+    app = app_for(model_dir, reply, step=1)
+    assert app.tok.token_to_id(native.dsml_token) in app.tok.encode(reply, add_special_tokens=False).ids
+    deltas = []
+    result = app.run({"messages": [{"role": "user", "content": "Show the format."}], "tools": TOOLS,
+                      "max_tokens": 4096, "stream": True}, True, lambda d: deltas.append(d) or True)
+    assert (result["content"], result["calls"], result["finish"]) == (reply, None, "stop")
+    streamed = "".join(d.get("content", "") for d in deltas if d)
+    assert len(streamed) > len(example) and streamed + (result["final"] or {}).get("content", "") == reply
+    assert "kept a tool-call block as text: quoted" in capsys.readouterr().out
+
+
+OPENED = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="weather">'
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("prefix", [f"A call starts with `{OPENED}`.\n\n", f"A call starts with `{OPENED}\n",
+                                    "The tag `<｜DSML｜ calls>` opens \"one.\n"])
+def test_a_quoted_start_of_a_block_does_not_swallow_the_call_after_it(model_dir, stream, prefix):
+    app = app_for(model_dir, prefix + BLOCK, step=1)
+    deltas = []
+    result = app.run({"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "max_tokens": 4096,
+                      "stream": stream}, True, lambda d: deltas.append(d) or True)
+    assert (result["finish"], result["content"]) == ("tool_calls", prefix.strip())
+    assert [(c["function"]["name"], json.loads(c["function"]["arguments"])) for c in result["calls"]] == EXPECTED
+    if stream:
+        assert reassemble(deltas) == EXPECTED
+        assert "".join(d.get("content", "") for d in [*deltas, result["final"]] if d).strip() == prefix.strip()
+
+
+def test_a_quoted_start_of_a_block_after_a_call_leaves_the_reply_complete(model_dir):
+    app = app_for(model_dir, BLOCK + f"\n\nThat was `{OPENED}` and its end.")
+    result = app.run({"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "max_tokens": 4096},
+                     True, lambda d: True)
+    assert (result["finish"], len(result["calls"])) == ("tool_calls", 2)
+
+
+def test_a_quoted_mention_or_open_example_is_read_without_scanning_the_reply_after_it(monkeypatch):
+    """``_call_end`` reads character by character: over long reasoning it would cost every streamed round."""
+    monkeypatch.setattr("tensorfold.markup_lex._call_end", lambda *args, **kwargs: pytest.fail("scanned"))
+    for quoted in ("`<｜DSML｜ calls>`", f"`{OPENED}`"):
+        text = f"The tag {quoted} opens one. " + "More words. " * 20
+        positions = tuple(m.start() for m in re.finditer(re.escape(native.dsml_token), text))
+        controls = {native.dsml_token: positions, native.thinking_end_token: ()}
+        held = serving_v41.reply_parts(text, thinking=True, finished=False, controls=controls)
+        assert held == (text if quoted.endswith("calls>`") else text[:positions[0] - 1], "", ())
+        assert serving_v41.parse(text, TOOLS, positions=positions) == (text.strip(), None)
+
+
+def test_the_log_names_why_a_call_block_stayed_text_without_its_words(model_dir, capsys):
+    def reason(text, *, tools=TOOLS, finished=True, literal=()):
+        marks = [m.start() for m in re.finditer(re.escape(native.dsml_token), text)]
+        return serving_v41.text_reason(text, tools, tuple(m for i, m in enumerate(marks) if i not in literal),
+                                       finished=finished)
+
+    assert reason(BLOCK, literal=range(99)) == "literal"
+    assert reason(BLOCK[:-len(serving_v41.CLOSER)]) == "cut"
+    assert reason("Fix `a.\n" + BLOCK[:-len(serving_v41.CLOSER)]) == "cut"
+    assert reason("Fix `a.\n" + BLOCK, finished=False) == "cut"
+    assert reason(BLOCK, literal=(1,)) == "malformed"
+    assert reason(BLOCK, literal=(BLOCK.count(native.dsml_token) - 1,)) == "literal"
+    assert reason("The <｜DSML｜ calls> tag. " + BLOCK, literal=(0,)) == "literal"
+    assert reason("The `<｜DSML｜ calls>` tag. " + BLOCK) == "quoted"
+    assert reason(BLOCK.replace("weather", "secret_tool")) == "unoffered"
+    app = app_for(model_dir, BLOCK.replace("weather", "secret_tool"))
+    app.run({"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "max_tokens": 4096}, True,
+            lambda d: True)
+    [line] = [line for line in capsys.readouterr().out.splitlines() if "as text" in line]
+    assert line.endswith("kept a tool-call block as text: unoffered") and "secret_tool" not in line
 
 
 def test_prose_recovery_waits_for_normal_end(model_dir):
@@ -997,7 +1161,8 @@ def _grown(pieces, seed):
     return rounds
 
 
-_PIECES = [("Some prose ", False), ('"a quoted <｜DSML｜ calls> example" ', False), ("`code` ", False),
+_PIECES = [(f"`{OPENED}` ", True), ("\n", False), ("open ` tick ", False), ("<｜DSML｜ calls>", True), ("<｜DSML｜ calls>  ", True),
+           ("Some prose ", False), ('"a quoted <｜DSML｜ calls> example" ', False), ("`code` ", False),
            ("```\nfenced <｜DSML｜ calls>\n```\n", False), ("~~~\nx\n~~~ y\n", False), ("\n\n", False),
            ('<|"|>g<|"|> ', False), ("<tool_call>x</tool_call> ", False), ("\\\" ", False),
            ("<｜DSML｜ calls>\n", True), ('<｜DSML｜ invoke name="weather">\n', True),
