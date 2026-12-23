@@ -25,7 +25,7 @@ namespace {
 
 constexpr int kWarps = kThreads / 32;  // of a CTA
 constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = kRows / kTileRows;  // gate / up
-constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
+constexpr int kDownTile = 16, kDownItem = 16, kDownItems = kHidden / kDownItem;                      // down rows
 constexpr uint32_t kAll = 0xffffffffu;
 constexpr int kMagic = 0x4B400000;            // 1.5 * 2^23: an integer added to these bits is that float plus the integer
 constexpr float kMagicValue = 12582912.f;
