@@ -40,17 +40,20 @@ constexpr unsigned long long kTurn = 1024;
 // __threadfence() waits for all: 0.17 us a meeting.
 __device__ __forceinline__ unsigned long long add_release(uint64_t* at, unsigned long long v) {
   unsigned long long before;
-  asm volatile("atom.add.release.gpu.global.u64 %0, [%1], %2;" : "=l"(before) : "l"(__cvta_generic_to_global(at)), "l"(v) : "memory");
+  asm volatile("atom.add.release.gpu.global.u64 %0, [%1], %2;"
+               : "=l"(before) : "l"(__cvta_generic_to_global(at)), "l"(v) : "memory");
   return before;
 }
 __device__ __forceinline__ unsigned add_release(void* at, unsigned v) {
   unsigned before;
-  asm volatile("atom.add.release.gpu.global.u32 %0, [%1], %2;" : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
+  asm volatile("atom.add.release.gpu.global.u32 %0, [%1], %2;"
+               : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
   return before;
 }
 __device__ __forceinline__ unsigned add_acq_rel(void* at, unsigned v) {
   unsigned before;
-  asm volatile("atom.add.acq_rel.gpu.global.u32 %0, [%1], %2;" : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
+  asm volatile("atom.add.acq_rel.gpu.global.u32 %0, [%1], %2;"
+               : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
   return before;
 }
 __device__ __forceinline__ unsigned long long load_acquire(const uint64_t* at) {
