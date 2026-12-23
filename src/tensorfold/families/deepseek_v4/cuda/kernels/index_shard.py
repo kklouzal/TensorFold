@@ -167,8 +167,8 @@ def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, sele
     share of every row; for the pool source also its top blocks by their largest score), an all-gather assembles every
     rank's candidates (at most k (+ the pool size) per row and rank, whatever the width), and every rank merges them.
     Positions and blocks that exceed the small all-gather's mailbox (``comm.gather_bytes``) together, not each, take one
-    all-gather each: NCCL's waits on an event, which the conditional graph
-    nodes of a row menu cannot run (``dspark_graph.SpecShape._menu``).
+    all-gather each: NCCL's waits on an event, which the conditional graph nodes of a row menu cannot run
+    (``dspark_graph.SpecShape._menu``).
     The selection of a row is the top k under (orderable score desc, position asc), a strict total order, so it lies
     in the union of the ranks' own top k: the result and the published pool are those of select_gathered, bit for
     bit. The collectives' shapes depend only on the frame (rows, width, k, pool) and the communicator's mailbox, so

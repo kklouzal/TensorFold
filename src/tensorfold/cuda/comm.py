@@ -750,8 +750,8 @@ class NCCL:
             raise ValueError("all_gather: overlapping input must be this rank's exact receive slice")
         rows = 1
         if used is not None:
-            rows = send.shape[0] if send.ndim > 1 else 0
-            if (used.dtype != torch.int32 or used.shape != (rows,) or used.device != self.device
+            rows = send.shape[0] if send.ndim else 0
+            if (send.ndim < 2 or used.dtype != torch.int32 or used.shape != (rows,) or used.device != self.device
                     or not used.is_contiguous()):
                 raise ValueError("all_gather: used must be contiguous INT32, one value for each row of a [rows, ...] input")
         stream = torch._C._cuda_getCurrentRawStream(self.device.index)
