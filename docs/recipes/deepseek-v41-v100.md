@@ -657,7 +657,8 @@ The same runs closed three limits that prefill2 had left unmeasured:
   against 184 us at 289 rows, 175 against 252 at 353). Not adopted: in serving, those bands changed every token's
   logits in the 9 of 16 quality documents whose prompts fall in them (prefill KL 1.5e-2, NLL +0.0067 inconclusive,
   per-document swings up to +0.17) for at most about 1 ms per short prompt. The gate keeps the sgemm below 384 rows.
-* Gate|up for IQ2_XXS / IQ2_XS reads the GGUF bytes directly up to 3,072 rows (was 2,112). The full layer was 2-6%
+* Gate|up for IQ2_XXS / IQ2_XS reads the GGUF fields directly up to 3,072 rows (was 2,112;
+  [more since](#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23)). The full layer was 2-6%
   faster at 2,560 and 3,072 rows at ETP4, ETP2 and ETP1, and tied at 4,096.
 * IQ1_M whole-block down rows (ETP2 / ETP1) read the GGUF bytes directly up to 4,608 rows (was 4,096). The layer
   was 0.7-1.4% faster at 4,608 rows, mixed at 5,120 and slower at 5,632. IQ2_XXS stays at 4,096 (mixed at 4,608).
@@ -1385,6 +1386,61 @@ a new 8K prompt) and at most 0.5% lower. The greedy tokens after an appended pro
 Tried and not kept: the shared expert's rows made by the router's launch instead of a second stream's. The launches alone
 were shorter, but the rounds were 0.5% longer (1.8% at 2 streams, 0.7% at 16): the second stream already ran beside the
 routed experts.
+
+## Expert weights in the order the GPU reads them (2026-12-23)
+
+The routed experts' kernel takes about a sixth of a decode round at one stream and three tenths at eight (its time alone
+against the round's). It read the GGUF bytes as the file has them: a block of 256 weights holds its scales, codes and sign
+bits side by side, so every load fetched a few bytes from each of many cache lines, and most of the unpacking was shifting
+fields into place. The loader now puts the same fields, bit for bit, in the order of
+the kernel's loads (`ds41_expert_planes`): codes, second scales and block scales in planes of their own, a warp's 32 loads
+of 16 bytes in whole lines. No weight changes, and none takes more or fewer bits.
+
+With the planes, a weight's way to its product got shorter (`ds41_experts.cu`):
+
+* a lookup's address is one byte permute of a code word, because the codebooks and the signs' tables lie in half pages of the
+  block's shared memory;
+* the codebooks hold a nibble a weight, expanded by a second byte permute: half the traffic on the shared memory's pipe;
+* the integer sums of IQ1_M and IQ2_XXS blocks become FP32 by an addition to a constant, not a conversion;
+* in launches of up to 24 units, one of a single route runs a path without a loop. Used at every size, that path made the
+  kernel 0.3% slower at 16-22 rows and 0.6-0.9% from 33 (eight GPUs, both orders).
+
+Every reader of the banks takes its addresses from the same header: the 65-128 row kernel, the prefill GEMMs and their
+transcode, and the check for FP16 overflow at load. ETP2 and ETP1 keep down's rows as the file has them. Expert outputs of
+every kernel are bit for bit the former ones, and the greedy tokens of the prompt cells below were the same.
+
+On top of the planes, the shorter way to a product took another 2.6-2.9% off the decode kernel over 6-44 rows (two windows,
+four and six GPUs, paired by GPU). The prefill GEMMs read the planes directly up to larger prompts than before: ETP4 down
+fragments to 3,584 rows (was 2,112), IQ2_XS gate|up to 5,120 and IQ2_XXS gate|up always (both were 3,072). A layer's experts
+are 1-6% faster in between, with the same bits.
+
+## A second copy of the busiest experts (2026-12-23)
+
+A layer's 384 experts are split between two EP groups, and a round waits for the group with more to compute. With 6 to 40
+rows that is mostly chance, which no placement evens out. At ETP4 with live balancing on, each group now also holds copies of
+the other group's two busiest experts of every layer (`expert_copies`, chosen from the decode routes counted so far). The
+experts' launch counts the frame's routes, tries every way to give the experts that both hold to one group or the other, and
+takes the one whose busier group has the least work; both groups find the same one without exchanging anything.
+
+The copies are read from the file at startup and exchanged between the groups when a new placement commits. They take
+174 MB a GPU: the KV pool is @KV@ smaller. A token's experts are now added up in an order that depends on the other rows of the
+frame, so its rounding does as well ([reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda)). Forwards of more than
+64 rows, prompts included, use the groups' own experts only, and so does a server with `--no-expert-balance`.
+
+Tried and not kept: four copies. The rounds were another 0.2% shorter for twice the memory.
+
+Rounds of the two changes one after the other (eight V100s at 200 W, ETP4, RotorQuant Q4, 1,048,576-token context, 8K prompts,
+greedy and sampled replies of the same prompts; the planes in two visits and against two visits of production `44b8aeb7`,
+the copies in one; two standard errors):
+
+| streams | planes | with the copies on top |
+|---|---|---|
+| 1 | -1.5% (0.1) | -0.4% |
+| 2 | -2.7% (0.2) | -1.1% |
+| 4 | -5.4% (0.2) | -1.6% |
+| 8 | -6.4% (0.2) | -0.9% |
+| 16 | -5.2% (0.2) | -1.4% |
+| all | -3.7% | -1.0% (0.2) |
 
 ## FastRUA fixed-depth screening
 

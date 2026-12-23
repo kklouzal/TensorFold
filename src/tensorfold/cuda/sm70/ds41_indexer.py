@@ -65,7 +65,7 @@ def admitted(comm, rows, slots, *, most=PARTS, least=LEAST):
 def select(packed, positions, valid, token_req, cache, table, out, *, comm, scratch, ratio, block_size, offset, width, pool=None,
            blocks=None, most=PARTS, least=LEAST):
     """``out`` INT32 [T, k]: the top k keys of each row under (score descending, key ascending), ascending, -1 padded, of its
-    first min((positions + 1) // ratio, width) keys, or of those in ``pool`` INT32 [T, blocks] (ascending blocks of 8 keys, -1
+    first min((positions + 1) // ratio, width) keys, on pages that ``table`` [requests, pages] must have, or of those in ``pool`` INT32 [T, blocks] (ascending blocks of 8 keys, -1
     padded: as many as the row's keys fill, or all, with the newest). ``packed`` FP16 [T, 516]: this rank's 4 heads' queries
     [T, 4, 128] and weights [T, 4]. ``blocks`` INT32 [T, blocks]: gets such a pool. ``scratch``:
     ``ds41_index_select.Selection``'s."""

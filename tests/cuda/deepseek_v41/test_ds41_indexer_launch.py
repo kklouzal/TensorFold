@@ -115,6 +115,8 @@ def check(comm, rank):
                 cases += 1
                 positions = [n * ratio + (r % ratio if n else 0) for r, n in enumerate(lengths)]
                 f = Frame(comm, rank, selection, made[ratio], rows, index_class, ratio, kind, positions, cases)
+                if cases % 2:       # an eager row's table ends with the pages of its request
+                    f.table = f.table[:, :max(int(f.pos.max()), 0) // f.layout.block_size + 1].contiguous()
                 if kind == "pool":
                     f.kind = "publish"
                     f.run(False)
@@ -157,6 +159,7 @@ def check(comm, rank):
                 wrong.add_((want != got).any())
                 if pools[0] is not None:
                     wrong.add_((pools[0] != pools[1]).any())
+        side.wait_stream(torch.cuda.current_stream())      # the frame's operands, and its pool's calls on the same mailbox
         with torch.cuda.stream(side):
             body()
         torch.cuda.synchronize()

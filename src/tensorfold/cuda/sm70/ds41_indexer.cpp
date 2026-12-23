@@ -60,7 +60,8 @@ std::pair<int64_t, int64_t> admission(int64_t tokens, int64_t slots, int64_t mos
 }
 
 // packed FP16 [T, 516]; positions INT64, valid BOOL, token_req INT32 [>= T]; cache UINT8 [pages, page bytes]; table INT32
-// [requests, pages]; width: keys of a whole row. pool: INT32 [T, blocks], the rows' ascending blocks of 8 keys. out INT32
+// [requests, pages]: at least the pages of the rows' positions, which are read here on the device only, so the caller answers
+// for it (an eager row's table ends with its request's pages); width: keys of a whole row at most. pool: INT32 [T, blocks], the rows' ascending blocks of 8 keys. out INT32
 // [T, k]; blocks: INT32 [T, blocks] out, or none. call: Gather128Params' bytes for plan's lines. scratch: zeros, one
 // stream at a time.
 void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at::Tensor& valid, const at::Tensor& token_req,
@@ -83,7 +84,7 @@ void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at
   a.row_shift = log2_exact(block_size, "block size") - a.ratio_shift;
   TORCH_CHECK(ratio <= block_size && offset >= 0 && offset % 4 == 0 &&
               offset + (block_size / ratio) * ds41_index_scores::kRowBytes <= cache.size(1), "ds41_indexer: key region outside the page");
-  TORCH_CHECK(width >= 1 && width <= table.size(1) << a.row_shift, "ds41_indexer: rows longer than their pages");
+  TORCH_CHECK(width >= 1, "ds41_indexer: no keys");
   TORCH_CHECK(on(out, at::kInt) && out.dim() == 2 && out.size(0) == tokens && out.stride(1) == 1 && out.size(1) >= 1 &&
               out.size(1) <= ds41_index_select::kMaxK, "ds41_indexer: out is INT32 [T, k]");
   for (const auto* x : {&pool, &blocks})
