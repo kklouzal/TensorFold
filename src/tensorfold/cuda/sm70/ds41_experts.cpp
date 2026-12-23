@@ -20,11 +20,12 @@ struct Scratch {
     bytes += (n + 255) / 256 * 256;
     return at;
   }
-  const int64_t units = take(3 * kMaxRoutes * 4), order = take(kMaxRoutes * 4), count = take(3 * 4);
+  const int64_t units = take(3 * kMaxRoutes * 4), order = take(kMaxRoutes * 4), count = take(4 * 4);
   const int64_t done = take(kMaxRoutes * 4), tiles = take(int64_t(kMaxRoutes) * kBlocks * 4), word = take(8);
   const int64_t xq = take(int64_t(kMaxTokens) * kHidden), xd = take(int64_t(kMaxTokens) * (kHidden / 32) * 4);
   const int64_t projection = take(int64_t(kMaxRoutes) * 2 * kRows * 4), down_q = take(int64_t(kMaxRoutes) * kRows);
   const int64_t down_d = take(int64_t(kMaxRoutes) * kScaleStride * 4);
+  const int64_t products = take(kProductFloats * 4), hidden = take(int64_t(kMaxTokens) * kInner * 2);
 };
 const Scratch kScratch;
 
@@ -43,9 +44,25 @@ int64_t block_bytes(int64_t type) { return type == 16 ? 66 : type == 17 ? 74 : 5
 int64_t down_bytes(int64_t type) { return type == 16 ? 150 : type == 17 ? 168 : 132; }
 int64_t entries(int64_t type) { return type == 16 ? 256 : type == 17 ? 512 : 2048; }
 
+using Planes = std::tuple<at::Tensor, at::Tensor, at::Tensor>;   // Q5_K codes, high, scale
+using Common = std::tuple<Planes, Planes, Planes, at::Tensor>;   // the shared expert's gate, up and down, its rows (an output)
+
+ds41_dense::Segment segment(const Planes& planes, c10::Device device, int64_t n, int64_t k, const char* name) {
+  const auto& [codes, high, scale] = planes;
+  const int64_t vectors = n / 32 * ((k + 127) / 128) * 32;     // 16-byte ones of a plane that has one a lane and K-group
+  ds41_dense::Segment to{};
+  to.codes = read(codes, at::kByte, {vectors * 4 * 16}, device, name);
+  to.high = read(high, at::kByte, {vectors * 16}, device, name);
+  to.scale = read(scale, at::kByte, {vectors * 16}, device, name);
+  to.n = static_cast<int>(n);
+  to.fmt = ds41_dense::kQ5K;
+  return to;
+}
+
 void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weights, at::Tensor out, const at::Tensor& gate,
              const at::Tensor& up, const at::Tensor& down, int64_t gate_type, int64_t down_type, int64_t left,
-             const at::Tensor& gate_book, const at::Tensor& down_book, const at::Tensor& signs, at::Tensor scratch) {
+             const at::Tensor& gate_book, const at::Tensor& down_book, const at::Tensor& signs, at::Tensor scratch,
+             const std::optional<Common>& common) {
   TORCH_CHECK(x.is_cuda() && x.dim() == 2 && gate.dim() == 3, "experts: x must be CUDA FP16 [M, 5120]");
   for (int64_t type : {gate_type, down_type})
     TORCH_CHECK(type == 16 || type == 17 || type == 29, "experts: IQ2_XXS, IQ2_XS or IQ1_M banks, not type ", type);
@@ -84,12 +101,23 @@ void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weigh
   a.projection = reinterpret_cast<float*>(s + kScratch.projection);
   a.down_q = reinterpret_cast<uint4*>(s + kScratch.down_q);
   a.down_d = reinterpret_cast<float*>(s + kScratch.down_d);
+  SharedPart shared{};
+  if (common) {
+    const auto& [shared_gate, shared_up, shared_down, rows] = *common;
+    shared.gate = segment(shared_gate, device, kInner, kHidden, "the shared gate's planes");
+    shared.up = segment(shared_up, device, kInner, kHidden, "the shared up's planes");
+    shared.down = segment(shared_down, device, kHidden, kInner, "the shared down's planes");
+    shared.down.out = const_cast<void*>(read(rows, at::kHalf, {m, kHidden}, device, "the shared rows"));
+    shared.down.out_ld = kHidden;
+    shared.products = reinterpret_cast<float*>(s + kScratch.products);
+    shared.hidden = reinterpret_cast<__half*>(s + kScratch.hidden);
+  }
   const c10::cuda::CUDAGuard guard(device);
   static const cudaError_t prepared = prepare();  // one device a process
   C10_CUDA_CHECK(prepared);
   ds41_meeting::require_together(device.index(), at::cuda::getDeviceProperties(device.index())->multiProcessorCount, kThreads,
                                  kRegisters, kMaxShared);
-  C10_CUDA_CHECK(launch(a, static_cast<int>(gate_type), static_cast<int>(down_type), at::cuda::getCurrentCUDAStream()));
+  C10_CUDA_CHECK(launch(a, shared, static_cast<int>(gate_type), static_cast<int>(down_type), at::cuda::getCurrentCUDAStream()));
 }
 
 }  // namespace

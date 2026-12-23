@@ -1,6 +1,10 @@
-"""Target.moe's forked shared expert (decode rows from SHARED_FORK_MIN below the lattice threshold) on one V100.
+"""Target.moe's shared expert beside the routed ones on one V100: inside their launch (up to 64 decode rows) or forked (from
+SHARED_FORK_MIN rows below the lattice threshold).
 
-Contract: the forked branch returns the inline path's bits (same kernels and sum), eagerly and from a captured CUDA graph
+Contract inside: as close to the FP64 rows as the separate launches'; a row's bits depend neither on the rows beside it nor on
+which warps take the work; the routed rows keep the bits they have without it; a captured graph replays new inputs.
+
+Contract of the fork: the forked branch returns the inline path's bits (same kernels and sum), eagerly and from a captured CUDA graph
 replayed with new inputs and routes: up to 64 rows with the routes' own rows in the sum, above with their total. Synthetic weights at the lane's ETP4 x EP2 rank
 shapes: random Q5_K shared rows (288 gate/up rows, a 288-column down slice), IQ2_XXS routed banks with compact
 down fragments, a BF16 router with a 384 -> 192 local placement. The cross-rank sum is the identity (one GPU).
@@ -64,7 +68,7 @@ def layer_and_owner():
     owner = Target.__new__(Target)
     owner.__dict__.update(
         g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=decode_moe, native_hc=False,
-        route_experts=ds41_experts.Workspace(decode_moe), w=SimpleNamespace(compact_expert_down=True),
+        route_experts=ds41_experts.Workspace(decode_moe), w=SimpleNamespace(compact_expert_down=True), shared_planes={0: None},
         c=SimpleNamespace(sums_terms=lambda rows, dims: rows <= 64, sum_terms_pair=sum_terms_pair, sum_half_pair=add_halves),
         shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     return layer, owner
@@ -109,3 +113,71 @@ def test_forked_shared_expert_matches_inline_bits(layer_and_owner, rows):
         graph.replay()
         torch.cuda.synchronize()
         assert torch.equal(captured, moe(owner, layer, x, inline=True))
+
+
+def shared_rows(layer, x):
+    """The shared expert's rows of ``x``: of the separate launches, and in FP64."""
+    from tensorfold.cuda.sm70 import onecat_ds41
+
+    separate = layer.sh_down(onecat_ds41.shared_swiglu(*layer.sh_gu(x)))[0]
+    gate, up, down = (m.restore(torch.empty(m.n, m.k, dtype=torch.float16, device="cuda")).double()
+                      for m in (*layer.sh_gu.members, *layer.sh_down.members))
+    g, u = (x.double() @ gate.t()).clamp(max=10), (x.double() @ up.t()).clamp(-10, 10)
+    return separate, (torch.sigmoid(g) * g * u) @ down.t()
+
+
+def routed(owner, layer, x, shared):
+    from tensorfold.families.deepseek_v4.cuda.kernels.band import route_local
+    from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
+
+    ids, weights = route_local(fp32_projection(x, layer.gate, shift=layer.gate_shift), layer.gate_bias, 6, 1.5, 0, LOCAL,
+                               expert_to_local=layer.expert_to_local)
+    out = owner.route_experts.partials(x, ids, weights, layer.exp_gate, layer.exp_up, layer.exp_down, 16, 16, 0, shared=shared)
+    rows, more = out if shared is not None else (out, None)
+    return rows[(weights != 0).flatten()].clone(), more
+
+
+@pytest.mark.parametrize("rows", (1, 6, 7, 8, 9, 16, 17, 24, 25, 40, 64))
+def test_shared_expert_in_the_routed_experts_launch(layer_and_owner, rows):
+    from tensorfold.cuda.sm70 import ds41_experts
+
+    layer, owner = layer_and_owner
+    planes = ds41_experts.shared_planes(layer.sh_gu, layer.sh_down)
+    assert planes is not None
+    generator = torch.Generator().manual_seed(rows)
+    x = (torch.randn(rows, HIDDEN, generator=generator) * 0.5).half().cuda()
+    separate, exact = shared_rows(layer, x)
+    alone, _ = routed(owner, layer, x, None)
+    beside, actual = routed(owner, layer, x, planes)
+    assert torch.equal(alone, beside)
+    was, now = (((t.double() - exact).norm() / exact.norm()).item() for t in (separate, actual))
+    print(f"{rows} rows: relative error {was:.4g} -> {now:.4g}")
+    assert exact.abs().max() > 0 and now <= was * 1.02
+    for _ in range(10):
+        assert torch.equal(routed(owner, layer, x, planes)[1], actual)
+    for row in {0, rows // 2, rows - 1}:
+        assert torch.equal(routed(owner, layer, x[row:row + 1].clone(), planes)[1][0], actual[row])
+
+
+@pytest.mark.parametrize("rows", (6, 24, 64))
+def test_moe_with_the_shared_expert_inside(layer_and_owner, monkeypatch, rows):
+    from tensorfold.cuda.sm70 import ds41_experts
+
+    layer, owner = layer_and_owner
+    generator = torch.Generator().manual_seed(rows)
+    x = (torch.randn(rows, HIDDEN, generator=generator) * 0.5).half().cuda()
+    monkeypatch.setitem(owner.shared_planes, 0, ds41_experts.shared_planes(layer.sh_gu, layer.sh_down))
+    moe(owner, layer, x, inline=False)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        captured = moe(owner, layer, x, inline=False)
+    for _ in range(3):
+        x.copy_((torch.randn(rows, HIDDEN, generator=generator) * 0.5).half())
+        graph.replay()
+        torch.cuda.synchronize()
+        replayed = captured.clone()
+        assert torch.equal(replayed, moe(owner, layer, x, inline=False))
+        with monkeypatch.context() as patch:
+            patch.setitem(owner.shared_planes, 0, None)
+            forked = moe(owner, layer, x, inline=False)
+        assert (replayed.double() - forked.double()).norm() <= 2e-3 * forked.double().norm()
