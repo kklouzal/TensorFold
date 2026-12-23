@@ -1351,6 +1351,39 @@ Quality, teacher-forced on corpus-v1 with both builds under one expert placement
 under two expert placements differ at almost every position (rms 0.26 nats, mean -0.0065, interval -0.0143 to +0.0021): the
 placement decides which GPU adds up which experts, and so the rounding of the sums. Compare builds under one placement.
 
+## Lighter ordering, and wider gathers (2026-12-23)
+
+* **Lighter ordering.** Kernels whose blocks meet or count finished tiles (`ds41_meeting.cuh`, the experts, the split dense
+  products) order their memory with release and acquire operations instead of full fences, and the merged attention
+  launch loads its output weights before it waits for the other blocks.
+* **Gathers on 128-byte lines.** The decode indexer's gathers of up to 529,920 bytes a rank (64 rows of the 32,768-position
+  class, or the 1M class's candidates of 43 rows) use the small all-gather's NVLink routes with 128-byte lines, 120 bytes of
+  them payload, where the former 16-byte lines held 8 bytes of payload and larger gathers went through NCCL. Of a row's scores
+  only the bytes of its visible key blocks are sent (`ds41_index_scores` writes the counts). The mailbox takes 9.0 MB (8.6 MiB)
+  a GPU.
+
+Results keep their bits.
+
+**Serving** (source `572783b0`, from which the merged code differs in type checks, one error message's condition and comments,
+against `33716271`, whose code is that of `00ddb46b`; eight V100s at 200 W, ETP4, RotorQuant Q4, 1,048,576-token context, 8K
+prompts, greedy and sampled replies of the same prompts; two visits of each build, one at 16 streams):
+
+| streams | time of a decode round | change (two standard errors) | tokens a second of all streams, sampled |
+|---|---|---|---|
+| 1 | 12.13 to 11.99 ms | -1.2% (0.1) | 254 to 257 |
+| 2 | 13.62 to 13.51 ms | -0.8% (0.1) | 431 to 435 |
+| 4 | 18.52 to 18.37 ms | -0.8% (0.1) | 649 to 655 |
+| 8 | 28.74 to 28.32 ms | -1.5% (0.1) | 813 to 826 |
+| 16 | 17.96 to 17.69 ms | -1.5% (one visit) | 888 to 901 |
+
+Prompts (one visit of each build): over 16 kinds of prompt work, new prompts of 8K to 200K tokens and 2K or 20K tokens appended
+to them, alone or beside one or four decoding streams, the rate was 0.3% lower on average (5,406 to 5,385 tokens a second for
+a new 8K prompt) and at most 0.5% lower. The greedy tokens after an appended prompt were the same at 8K, 16K, 64K and 200K.
+
+Tried and not kept: the shared expert's rows made by the router's launch instead of a second stream's. The launches alone
+were shorter, but the rounds were 0.5% longer (1.8% at 2 streams, 0.7% at 16): the second stream already ran beside the
+routed experts.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell

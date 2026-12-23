@@ -5,6 +5,10 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: decode rounds are another 0.8-1.5% shorter at 1-16 streams, with identical results.** Decode
+  kernels order their memory with release and acquire operations instead of full fences, and the decode indexer's gathers
+  use 128-byte NVLink lines and send only the scores a row has (a 9.0 MB mailbox a GPU).
+  [Measurements](docs/recipes/deepseek-v41-v100.md#lighter-ordering-and-wider-gathers-2026-12-23)
 - **DeepSeek-V4.1 on V100: decode rounds are about 4% shorter, 16-22% under an active grammar.** The attention from its
   inputs to its output, the compressor, the index selection, and the work between two verify frames each run in one launch
   or two for up to 64 decode rows, and the hyper-connection transition makes the cross-GPU sum it adds. Verify rounds run
