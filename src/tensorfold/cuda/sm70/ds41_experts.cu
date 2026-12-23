@@ -30,7 +30,7 @@ constexpr int kTileRows = 4, kTilesPerBlock = kBlockRows / kTileRows, kTiles = k
 constexpr int kDownTile = 16, kDownItem = 32, kDownItems = kHidden / kDownItem;                      // down rows
 constexpr uint32_t kAll = 0xffffffffu;
 #ifndef TF_AHEAD
-#define TF_AHEAD 1
+#define TF_AHEAD 2
 #endif
 constexpr int kAheadRoutes = TF_AHEAD;
 constexpr int kMagic = 0x4B400000;            // 1.5 * 2^23: an integer added to these bits is that float plus the integer
