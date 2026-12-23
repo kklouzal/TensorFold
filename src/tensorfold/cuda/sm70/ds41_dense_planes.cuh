@@ -122,11 +122,32 @@ __device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restric
   }
 }
 
+// acc += a tile's loaded K-group x its staged activations xs ([row tile][GC groups][128], the group's part of the first).
+template <int FMT, int MT>
+__device__ __forceinline__ void spread_group(const Loaded<FMT>& A, const uint4* xs, int GC, float (&acc)[MT][8]) {
+  const int lane = threadIdx.x % 32, r = (lane & 3) + ((lane & 16) ? 4 : 0);
+#pragma unroll
+  for (int st = 0; st < 4; ++st) {
+    uint32_t hw[16];
+    decode_planes<FMT>(A, st, hw, nullptr);
+#pragma unroll
+    for (int mt = 0; mt < MT; ++mt) {
+      const uint4* xp = xs + mt * GC * 128 + st * 32 + r;
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        const uint4 a = xp[j * 8];
+        mma(acc[mt], a.x, a.y, hw[4 * j], hw[4 * j + 1]);
+        mma(acc[mt], a.z, a.w, hw[4 * j + 2], hw[4 * j + 3]);
+      }
+    }
+  }
+}
+
 template <int FMT, int MT, bool WEIGHTED = false, bool WRITTEN = false>
 __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g0, int groups, int GC, int S, int G,
                                             const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
                                             float (&acc)[MT][8], const float* __restrict__ weight = nullptr) {
-  const int lane = threadIdx.x % 32, r = (lane & 3) + ((lane & 16) ? 4 : 0);
+  const int lane = threadIdx.x % 32;
   Loaded<FMT> A;
   if (on) load_planes<FMT>(A, sg, t, g0, S, G, lane);
   stage_rows<MT, WEIGHTED, WRITTEN>(g0, GC, x, ldx, M, K, xs, weight);
@@ -135,21 +156,7 @@ __device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g
   for (int i = 0; i < groups; ++i) {
     Loaded<FMT> B;
     if (i + 1 < groups) load_planes<FMT>(B, sg, t, g0 + i + 1, S, G, lane);
-#pragma unroll
-    for (int st = 0; st < 4; ++st) {
-      uint32_t hw[16];
-      decode_planes<FMT>(A, st, hw, nullptr);
-#pragma unroll
-      for (int mt = 0; mt < MT; ++mt) {
-        const uint4* xp = xs + (mt * GC + i) * 128 + st * 32 + r;
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-          const uint4 a = xp[j * 8];
-          mma(acc[mt], a.x, a.y, hw[4 * j], hw[4 * j + 1]);
-          mma(acc[mt], a.z, a.w, hw[4 * j + 2], hw[4 * j + 3]);
-        }
-      }
-    }
+    spread_group<FMT, MT>(A, xs + i * 128, GC, acc);
     A = B;
   }
 }

@@ -336,15 +336,30 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
   __syncthreads();
 }
 
-// One CTA's products of a projection with TILES x CHUNKS (128 columns each): dense_spread's of one K-group.
-template <int FMT, int MT, int TILES, int CHUNKS>
-__device__ __forceinline__ void products(const dmvns::Seg& planes, const __half* x, int tokens, uint4* staged, float* partial) {
-  constexpr int wide = TILES / ds41_dense::kSpread, unit_count = wide * CHUNKS;
-  const int unit = blockIdx.x, lane = threadIdx.x & 31, tile = unit % wide * ds41_dense::kSpread + (threadIdx.x >> 5), chunk = unit / wide;
-  if (unit >= unit_count) return;
+// A warp's part of a projection with TILES x CHUNKS (128 columns each): a weight tile of one K-group, in registers.
+template <int FMT, int TILES, int CHUNKS>
+struct Part {
+  static constexpr int wide = TILES / ds41_dense::kSpread;
+  ds41_dense::Loaded<FMT> held;
+  __device__ __forceinline__ static bool some() { return blockIdx.x < wide * CHUNKS; }
+  __device__ __forceinline__ static int tile() { return blockIdx.x % wide * ds41_dense::kSpread + (threadIdx.x >> 5); }
+  __device__ __forceinline__ static int chunk() { return blockIdx.x / wide; }
+  // Sends for the weights. They need no result of the launch: they are to arrive while an earlier stage is at work.
+  __device__ __forceinline__ void fetch(const dmvns::Seg& planes) {
+    if (some()) ds41_dense::load_planes<FMT>(held, planes, tile(), chunk(), CHUNKS * 4, CHUNKS, threadIdx.x & 31);
+  }
+};
+
+// One CTA's products of a projection.
+template <int MT, int FMT, int TILES, int CHUNKS>
+__device__ __forceinline__ void products(const Part<FMT, TILES, CHUNKS>& part, const __half* x, int tokens, uint4* staged,
+                                         float* partial) {
+  if (!part.some()) return;
+  const int lane = threadIdx.x & 31, tile = part.tile(), chunk = part.chunk();
+  ds41_dense::stage_rows<MT, false, true>(chunk, 1, x, CHUNKS * 128, tokens, CHUNKS * 128, staged, nullptr);
+  __syncthreads();
   float acc[MT][8] = {};
-  ds41_dense::spread_body<FMT, MT, false, true>(planes, tile, true, chunk, 1, 1, CHUNKS * 4, CHUNKS, x, CHUNKS * 128, tokens,
-                                                CHUNKS * 128, staged, acc);
+  ds41_dense::spread_group<FMT, MT>(part.held, staged, 1, acc);
   float4* const to = reinterpret_cast<float4*>(partial + ((static_cast<long long>(chunk) * TILES + tile) * MT * 32 + lane) * 8);
 #pragma unroll
   for (int mt = 0; mt < MT; ++mt) {
@@ -383,14 +398,22 @@ __global__ void __launch_bounds__(kThreads, 2)
   pairs[threadIdx.x] = centroid_pair(threadIdx.x);
   constexpr int kScoreUnits = W / (kPair * kTile);
   for (int u = block; u < tokens * kScoreUnits; u += kBlocks) scores<W>(a, s, room, u / kScoreUnits, u % kScoreUnits);
-  ds41_meeting::meet(meeting);
+  unsigned long long all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
+  Part<FA, kLatentTiles, kLatentChunks> latent;
+  latent.fetch(wo_a);  // behind the keys' rows, for the time of the values
+  ds41_meeting::await(meeting, all);
   for (int u = block; u < tokens * kHalfGroups; u += kBlocks) values<W>(a, s, turn, room, u / kHalfGroups, u % kHalfGroups);
-  ds41_meeting::meet(meeting);
-  products<FA, MT, kLatentTiles, kLatentChunks>(wo_a, s.values, tokens, staged, s.partial);
-  ds41_meeting::meet(meeting);
+  all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
+  Part<FB, kHiddenTiles, kHiddenChunks> hidden;
+  if (MT <= 2) hidden.fetch(wo_b);  // the registers hold both beside two row tiles' sums
+  ds41_meeting::await(meeting, all);
+  products<MT>(latent, s.values, tokens, staged, s.partial);
+  all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
+  if (MT > 2) hidden.fetch(wo_b);
+  ds41_meeting::await(meeting, all);
   sums<MT, kLatentTiles, kLatentChunks>(wo_a, s.partial, tokens, false);
   ds41_meeting::meet(meeting);
-  products<FB, MT, kHiddenTiles, kHiddenChunks>(wo_b, s.latent, tokens, staged, s.partial);
+  products<MT>(hidden, s.latent, tokens, staged, s.partial);
   ds41_meeting::meet(meeting);
   sums<MT, kHiddenTiles, kHiddenChunks>(wo_b, s.partial, tokens, true);
 }
