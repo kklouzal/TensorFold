@@ -22,11 +22,12 @@ int log2_exact(int64_t x, const char* what) {
 // q FP16 [T, G, per, 128], w FP16 [T, G, per] (G * per == 32 heads), cache uint8 [pages, page bytes], table int32
 // [requests, pages per request], positions int64 / valid bool / token_req int32 [>= T], out FP16 [T, slots]. With
 // ``cand`` (int32 [T, C], slots == C * cand_block) slot s scores key cand[t][s / cand_block] * cand_block +
-// s % cand_block; without it, the key blocks ``rank``, ``rank`` + 8, ... of 64 keys. ``wave``: programs per SM.
+// s % cand_block; without it, the key blocks ``rank``, ``rank`` + 8, ... of 64 keys. ``wave``: programs per SM. ``used``
+// (int32 [T], without ``cand``): out, the bytes of each row that any rank fills.
 void scores(const at::Tensor& q, const at::Tensor& w, const at::Tensor& cache, const at::Tensor& table,
             const at::Tensor& positions, const at::Tensor& valid, const at::Tensor& token_req,
             const std::optional<at::Tensor>& cand, at::Tensor out, int64_t ratio, int64_t block_size, int64_t offset,
-            int64_t rank, int64_t cand_block, int64_t wave) {
+            int64_t rank, int64_t cand_block, int64_t wave, const std::optional<at::Tensor>& used) {
   const auto on = [&](const at::Tensor& x, at::ScalarType type) {
     return x.device() == q.device() && x.scalar_type() == type;
   };
@@ -63,6 +64,8 @@ void scores(const at::Tensor& q, const at::Tensor& w, const at::Tensor& cache, c
     TORCH_CHECK(slots % kKeys == 0 && rank >= 0 && rank < kWorld, "ds41_index_scores: whole key blocks of one rank");
     a.rank = int(rank);
   }
+  TORCH_CHECK(!used || (!cand && on(*used, at::kInt) && used->dim() == 1 && used->size(0) == tokens && used->is_contiguous()),
+              "ds41_index_scores: used must be int32 [T] of a shard's rows");
   TORCH_CHECK(wave >= 1 && wave <= 4096, "ds41_index_scores: programs per SM");
   if (!tokens) return;
   a.q = static_cast<const __half*>(q.data_ptr());
@@ -73,6 +76,7 @@ void scores(const at::Tensor& q, const at::Tensor& w, const at::Tensor& cache, c
   a.valid = reinterpret_cast<const uint8_t*>(valid.data_ptr<bool>());
   a.token_req = token_req.data_ptr<int32_t>();
   a.out = static_cast<__half*>(out.data_ptr());
+  if (used) a.used = used->data_ptr<int32_t>();
   a.q_row = q.stride(0);
   a.q_group = q.stride(1);
   a.w_row = w.stride(0);
@@ -99,6 +103,7 @@ void scores(const at::Tensor& q, const at::Tensor& w, const at::Tensor& cache, c
     part.token_req += first;
     if (a.cand) part.cand += first * a.cand_stride;
     part.out += first * a.out_stride;
+    if (a.used) part.used += first;
     // One program per four blocks of every row's slots while they fit the budget, else the budget is shared.
     const bool fits = part.tokens * whole <= budget;
     part.share = int(fits ? part.tokens * blocks : budget);

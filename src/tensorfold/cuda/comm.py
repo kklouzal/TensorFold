@@ -304,6 +304,7 @@ class NCCL:
         self.native_nofile_hard_limit = None
         self.small_gather = None  # Opt-in native path for small all-gathers (small_gather.py).
         self.small_gather_bytes = 0
+        self.gather_bytes = 0     # bytes a rank that all_gather takes without NCCL (multiples of 8, 8-byte aligned)
 
     def bind_native_nofile(self, limit: int) -> None:
         """Native socket/vector capacity survives model drains and lower limits."""
@@ -332,7 +333,7 @@ class NCCL:
     def open(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
              key: str = "tf_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
              row_reduce: bool = False, fp32_rows: bool = False,
-             hier128: tuple[int, int] | None = None, lines: int = 0) -> None:
+             hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0) -> None:
         """Acquire into a published slot; failure closes or retains that slot.
 
         ``row_reduce``: this communicator reduces tensor-parallel decode partials (``all_reduce_rows``), so
@@ -340,7 +341,8 @@ class NCCL:
         ``row_reduce``) sizes that mailbox for FP32 sums as well (``all_reduce_rows_f32``). ``hier128`` = (rows,
         dims): on a cohort with the hierarchical all-reduce, its mailbox of 128-byte lines for that many FP32 partials
         (``all_reduce_rows_hier128``; ``small_gather.hier128_mailbox_bytes``). ``lines`` > 0: on such a cohort, a
-        mailbox of that many 16-byte lines for another module's kernel (``SmallGather.lines_boxes``).
+        mailbox of that many 16-byte lines for another module's kernel (``SmallGather.lines_boxes``). ``gather128`` > 0:
+        the small all-gather's mailbox of 128-byte lines for payloads up to that many bytes, which ``all_gather`` prefers.
 
         Native init writes directly into ``comm`` before Python regains control.
         The released GIL syscall cannot expose an unjournaled Python result.
@@ -354,7 +356,7 @@ class NCCL:
                 acquiring = True
                 self._initialize(rank, world, master, port, timeout_s=timeout_s, key=key, store=store,
                                  use_libuv=use_libuv, store_origin=store_origin, row_reduce=row_reduce,
-                                 fp32_rows=fp32_rows, hier128=hier128, lines=lines)
+                                 fp32_rows=fp32_rows, hier128=hier128, lines=lines, gather128=gather128)
                 self._opened = True
         except BaseException as error:
             if not acquiring:
@@ -366,7 +368,7 @@ class NCCL:
     def _initialize(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
                     key: str = "tf_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
                     row_reduce: bool = False, fp32_rows: bool = False,
-                    hier128: tuple[int, int] | None = None, lines: int = 0) -> None:
+                    hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0) -> None:
         try:
             from datetime import timedelta
             from math import isfinite
@@ -433,8 +435,9 @@ class NCCL:
                 # Every rank holds the same unique ID, and each open draws a new one.
                 nonce = hashlib.sha256(bytes(uid.internal)).hexdigest()[:32]
                 self.small_gather = open_small_gather(self.store, key, rank, world, capacity, nonce, bulk,
-                                                      bool(fp32_rows), hier128=hier128, lines=lines)
+                                                      bool(fp32_rows), hier128=hier128, lines=lines, gather128=gather128)
                 self.small_gather_bytes = capacity if self.small_gather is not None else 0
+                self.gather_bytes = max(self.small_gather_bytes, gather128 if self.small_gather is not None else 0)
                 if self.small_gather is None and rank == 0:
                     print("[tensorfold] small all-gather unavailable for this cohort's topology; using NCCL", flush=True)
         finally:
@@ -469,7 +472,7 @@ class NCCL:
         if code != 0:
             raise RuntimeError(f"NCCL error {code}: {self.lib.ncclGetErrorString(code).decode()}")
 
-    def all_gather(self, send: torch.Tensor, recv: torch.Tensor) -> None:
+    def all_gather(self, send: torch.Tensor, recv: torch.Tensor, used: torch.Tensor | None = None) -> None:
         """Gather contiguous CUDA tensors on this communicator's device.
 
         Input production must precede the device's current stream. Both storage
@@ -478,11 +481,14 @@ class NCCL:
         this rank's slice of recv. Other overlapping spans are invalid. NCCL2
         selects the communicator device internally, so another current device
         on the calling thread does not change which stream is submitted.
+
+        ``used``: INT32 [send.shape[0]], the same on every rank: of each row r of ``send`` only the first used[r] bytes, a
+        multiple of 8, matter. The rest of ``recv`` may stay unwritten (128-byte lines) or be gathered as well (elsewhere).
         """
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("all_gather: communicator admission is closed")
-            self._all_gather(send, recv)
+            self._all_gather(send, recv, used)
 
     def all_reduce_rows(self, send: torch.Tensor, recv: torch.Tensor, bulk: bool = True) -> bool:
         """Rank-ordered FP32 sums of every rank's [rows, dims] partials, rounded once to FP16 into recv.
@@ -727,7 +733,7 @@ class NCCL:
             recv.copy_(send)
             return True
 
-    def _all_gather(self, send: torch.Tensor, recv: torch.Tensor) -> None:
+    def _all_gather(self, send: torch.Tensor, recv: torch.Tensor, used: torch.Tensor | None) -> None:
         """Submit while the caller holds this communicator's lifetime lease."""
         if not isinstance(send, torch.Tensor) or not isinstance(recv, torch.Tensor):
             raise ValueError("all_gather: input and output must be CUDA tensors")
@@ -742,8 +748,18 @@ class NCCL:
         if (source < destination + size * self.world and destination < source + size
                 and source != destination + self.rank * size):
             raise ValueError("all_gather: overlapping input must be this rank's exact receive slice")
+        rows = 1
+        if used is not None:
+            rows = send.shape[0] if send.ndim > 1 else 0
+            if (used.dtype != torch.int32 or used.shape != (rows,) or used.device != self.device
+                    or not used.is_contiguous()):
+                raise ValueError("all_gather: used must be contiguous INT32, one value for each row of a [rows, ...] input")
         stream = torch._C._cuda_getCurrentRawStream(self.device.index)
         small = self.small_gather
+        if (small is not None and size and source % 8 == destination % 8 == 0
+                and small.gather128_lines(rows, size // rows)):
+            small.gather128(source, destination, rows, size // rows, 0 if used is None else used.data_ptr(), stream)
+            return
         if small is not None and 0 < size <= self.small_gather_bytes:
             small.gather(source, destination, size, stream)
             return

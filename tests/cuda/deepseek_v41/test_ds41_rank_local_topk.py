@@ -115,4 +115,4 @@ def test_select_decode_rank_local_equals_the_former_pipeline(monkeypatch, index_
             # gathers from 22 rows, each within the mailbox: no operand of a 32-row frame leaves it
             separate = publish and index_class > 1 << 16 and rows >= 22
             assert len(per_rank[0]) == (6 if separate else 4), (rows, publish)
-            assert all(math.prod(shape) * dtype.itemsize <= Recorder.small_gather_bytes for _, shape, dtype in per_rank[0])
+            assert all(math.prod(shape) * dtype.itemsize <= Recorder.gather_bytes for _, shape, dtype in per_rank[0])
