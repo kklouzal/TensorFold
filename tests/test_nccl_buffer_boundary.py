@@ -1,6 +1,7 @@
 """NCCL raw-pointer admission with standard-library provider doubles only."""
 import ast
 import ctypes
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import threading
@@ -55,7 +56,8 @@ def source(raw=b"x" * 128):
                               synchronize=lambda device: None,
                               current_stream=lambda device: (streams.append(device) or SimpleNamespace(cuda_stream=123))))
     namespace = {"torch": runtime, "ctypes": ctypes, "_library": lambda: lib, "_DTYPES": {"F32": 7},
-                 "threading": threading, "rollback": rollback, "raise_failures": raise_failures}
+                 "threading": threading, "contextmanager": contextmanager, "rollback": rollback,
+                 "raise_failures": raise_failures}
     body = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), *classes]
     exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(path), "exec"), namespace)
     distributed = ModuleType("torch.distributed")

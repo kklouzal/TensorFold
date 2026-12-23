@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import threading
@@ -69,7 +70,7 @@ def communicator(*, init_error=None, release_error=None, fence_error=None):
     ctypes = SimpleNamespace(c_void_p=Pointer, c_int=int, c_char_p=bytes, c_size_t=int,
                              POINTER=lambda value: value, byref=lambda value: value, sizeof=lambda value: 128,
                              memmove=lambda *args: None, addressof=lambda value: 0)
-    namespace = {"threading": threading, "ctypes": ctypes, "torch": runtime,
+    namespace = {"threading": threading, "ctypes": ctypes, "torch": runtime, "contextmanager": contextmanager,
                  "rollback": rollback, "_library": lambda: lib,
                  "_UniqueId": lambda: SimpleNamespace(internal=b"x" * 128), "_DTYPES": {"f32": 7}}
     cls = actual_class("src/tensorfold/cuda/comm.py", "NCCL", namespace)
