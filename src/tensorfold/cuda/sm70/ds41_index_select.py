@@ -2,9 +2,8 @@
 ascending indices, -1 padded, under (score descending, index ascending). ``index_topk.index_topk_rows`` and ``merge_topk``
 have the same outputs, in three launches and one of one program a row.
 
-``Selection`` holds the scratch of rows split over CTAs; one stream at a time uses it. Its calls enqueue one kernel each,
-allocate nothing and are graph-capturable once the extension is built (``prepare``). The caller retains operands until
-current-stream completion.
+``Selection`` holds the scratch of rows split over CTAs; one stream at a time uses it. A call enqueues one kernel, allocates
+nothing and is graph-capturable. The caller retains operands until current-stream completion.
 """
 
 from functools import lru_cache
@@ -25,20 +24,17 @@ def extension():
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("the DeepSeek-V4.1 index selection requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
-    module = load_extension("tf_ds41_index_select_", [here / "ds41_index_select.cpp", here / "ds41_index_select.cu"],
-                            [here / "ds41_index_select_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h"],
-                            seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
-    module.prepare()
-    return module
-
-
-def prepare():
-    """Build/load the extension before serving and graph capture (otherwise the first call does)."""
-    return extension()
+    return load_extension("tf_ds41_index_select_", [here / "ds41_index_select.cpp", here / "ds41_index_select.cu"],
+                          [here / "ds41_index_select_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h"],
+                          seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
 class Selection:
+    """Made before serving and graph capture; ``merge`` needs one made on its device too."""
+
     def __init__(self, device):
+        with torch.cuda.device(device):
+            extension().prepare()           # the merge kernel's shared memory
         self.scratch = torch.zeros(extension().SCRATCH, dtype=torch.int32, device=device)
 
     def rank(self, out, scores, positions, valid, ratio, width, *, group=64, world=1, rank=0, pool=None, blocks=None,
