@@ -287,6 +287,13 @@ streams, and other decode rounds about 4%
 Lighter memory ordering in the decode kernels and 128-byte NVLink lines for the decode indexer's gathers then took another
 0.8-1.5% off a decode round at 1-16 streams (8K prompts, eight V100s at 200 W), with identical results
 ([measurements](docs/recipes/deepseek-v41-v100.md#lighter-ordering-and-wider-gathers-2026-12-23)).
+Decode rounds then became another 6% shorter at 1-2 streams, 9% at 4 and 8% at 8-16 (8K prompts, one run each side): the
+expert weights lie in the order the GPU reads them, unchanged bit for bit
+([planes](docs/recipes/deepseek-v41-v100.md#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23)); at ETP4 with live
+balancing each expert group also holds the other's two busiest experts of every layer, for 2.1% of the KV pool
+([second copies](docs/recipes/deepseek-v41-v100.md#a-second-copy-of-the-busiest-experts-2026-12-23)); and an indexer layer
+selects its keys in one launch
+([indexer](docs/recipes/deepseek-v41-v100.md#the-decode-indexer-in-one-launch-2026-12-23)).
 The same day the server took over counting `minLength`/`maxLength` strings from the reply grammar: a token mask inside
 one fell from about 0.4 s (JSON) and 16 s (a raw DSML value) to a median of 0.03-0.2 ms (CPU, one core, this
 model's 129,280 tokens), a wait that had held up every running reply. Served from commit `bd0bff7f` on eight V100s, a strict JSON schema

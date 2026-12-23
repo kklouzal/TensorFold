@@ -428,7 +428,8 @@ or 256 KiB (the ratio-1 pool source) per row and rank. Four such NCCL gathers to
 The selection is the top 512 under (score descending, position ascending). That is a strict total order, so the
 result lies in the union of every rank's own top 512. From `index_shard.RANK_LOCAL_MIN` (65,536 positions per row,
 so only the context class) each rank now (these Triton kernels are since superseded by the two launches of
-`ds41_index_select`, with the same outputs):
+`ds41_index_select`, and for pools at any length by [`ds41_indexer`](#the-decode-indexer-in-one-launch-2026-12-23), with the same
+outputs):
 
 * ranks its own shard;
 * for the pool source, also takes its own block maxima and top 2,048 blocks.
@@ -1312,7 +1313,7 @@ these now run as follows:
 |---|---|---|
 | `ds41_query` | from the attention's input rows to the query in the basis, the window row, an indexer layer's index query and head weights | the input projections, the index query's projection, norm and RoPE, and the head weights each apart |
 | `ds41_attend_rows` (from 24 rows, compressed layers) | from the query to the hidden rows' partial sums | 3 launches |
-| `ds41_index_select` | a rank's scores to its candidates; in a second launch, the ranks' candidates to the top k | several each |
+| `ds41_index_select` | a rank's scores to its candidates; in a second launch, the ranks' candidates to the top k ([one launch for all since](#the-decode-indexer-in-one-launch-2026-12-23), but for whole rows of the 1M class) | several each |
 | `ds41_compress` | the compressor's projections, pooling, norms, RotorQuant row and index key, into the pages | a launch for each |
 | `ds41_hc` | also makes the cross-GPU sum of the branch it adds, and reads the summed rows where they arrive | 2 launches |
 | `ds41_round` | a frame's packet of maxima, keyed draws and status; the acceptance; the commit with the next frame's rows | tensor operations |
@@ -1359,7 +1360,8 @@ since the [second copies](#a-second-copy-of-the-busiest-experts-2026-12-23) with
 * **Lighter ordering.** Kernels whose blocks meet or count finished tiles (`ds41_meeting.cuh`, the experts, the split dense
   products) order their memory with release and acquire operations instead of full fences, and the merged attention
   launch loads its output weights before it waits for the other blocks.
-* **Gathers on 128-byte lines.** The decode indexer's gathers of up to 529,920 bytes a rank (64 rows of the 32,768-position
+* **Gathers on 128-byte lines.** (Most selections [make them inside their one launch](#the-decode-indexer-in-one-launch-2026-12-23)
+  since, on the same mailbox.) The decode indexer's gathers of up to 529,920 bytes a rank (64 rows of the 32,768-position
   class, or the 1M class's candidates of 43 rows) use the small all-gather's NVLink routes with 128-byte lines, 120 bytes of
   them payload, where the former 16-byte lines held 8 bytes of payload and larger gathers went through NCCL. Of a row's scores
   only the bytes of its visible key blocks are sent (`ds41_index_scores` writes the counts). The mailbox takes 9.0 MB (8.6 MiB)
@@ -1423,8 +1425,8 @@ experts' launch counts the frame's routes, tries every way to give the experts t
 takes the one whose busier group has the least work; both groups find the same one without exchanging anything.
 
 The copies are read from the file at startup and exchanged between the groups when a new placement commits. They take
-174 MB a GPU: the KV pool is @KV@ smaller. A token's experts are now added up in an order that depends on the other rows of the
-frame, so its rounding does as well ([reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda)). Forwards of more than
+174 MB a GPU, and the KV pool is 2.1% smaller (163,173 pages of 54,400 bytes, was 166,643). A token's experts are now added up
+in an order that depends on the other rows of the frame, so its rounding does as well ([reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda)). Forwards of more than
 64 rows, prompts included, use the groups' own experts only, and so does a server with `--no-expert-balance`.
 
 Tried and not kept: four copies. The rounds were another 0.2% shorter for twice the memory.
@@ -1441,6 +1443,56 @@ the copies in one; two standard errors):
 | 8 | -6.4% (0.2) | -0.9% |
 | 16 | -5.2% (0.2) | -1.4% |
 | all | -3.7% | -1.0% (0.2) |
+
+## The decode indexer in one launch (2026-12-23)
+
+An indexer layer's selection took four launches: exchange the queries, score an eighth of every row's keys, exchange the
+scores, take the top k. For decode rows one launch does it all (`ds41_indexer`): a row has up to eight blocks, each with its
+share of the keys, which wait inside the kernel for the peers' lines and then take the k largest together. Whole rows of the
+32,768-position class take it (up to 50 rows at ratio 1, 64 at ratio 2), the pool that they publish, and pools at any context
+length. Whole rows of the 1M class keep the separate launches. The selections are the same to the bit. Also new: the context
+rows that the drafter stores after a verify frame are made beside the target's output head, on a second stream.
+
+Kernel times of a selection (eight V100s at 200 W, microseconds in CUDA graphs behind weight reads, four launches / one):
+
+| keys | 6 rows | 22 rows | 44 rows |
+|---|---|---|---|
+| 8K, whole rows | 32.6 / 19.2 | 35.8 / 22.6 | 46.3 / 29.5 |
+| 30K, whole rows | 41.2 / 21.2 | 67.3 / 37.5 | 97.0 / 58.7 |
+| pool of 8K | 38.4 / 20.0 | 56.9 / 28.1 | 76.7 / 41.8 |
+| 30K, whole rows that publish a pool | 44.5 / 37.8 | 110.1 / 68.8 | 173.2 / 108.6 |
+
+**Whole rounds.** Four candidates were switched on and off in eight server runs (a half fraction of the 16 combinations; the
+planes and the copies in all of them), with the same 8K prompts, greedy and sampled, and an adjustment for the tokens a round
+yields. Change of a round's time over 1-8 streams, two standard errors:
+
+| candidate | change | kept |
+|---|---|---|
+| the indexer in one launch | -1.8% (0.2): -2.3, -1.8, -1.7, -0.8, -1.7% at 1, 2, 4, 8, 16 streams | yes |
+| the drafter's context rows beside the head | 0.0% (0.2) | yes (6-24 us shorter in its bench) |
+| the merged attention launch below 24 rows too | +2.3% (0.2) | no |
+| the drafter's shared expert on a second stream, with the embedding's sum in the first transition | -0.2% (0.2) | no, not shown |
+
+**All of this section and the two before it** against production `44b8aeb7`, one run each (8K prompts, 1,048,576-token
+context, ETP4, RotorQuant Q4, 200 W; greedy and sampled replies pooled):
+
+| streams | ms a round | tok/s | tokens a stream's round |
+|---|---|---|---|
+| 1 | -5.6% | +0.7% | -4.9% |
+| 2 | -6.1% | +6.4% | -0.1% |
+| 4 | -8.9% | +9.7% | -0.1% |
+| 8 | -7.9% | +11.6% | +2.7% |
+| 16 | -7.9% | +8.5% | 0.0% |
+
+The replies are not the same texts, so their drafts are accepted differently; the time of a round is the fair measure.
+Prompts of the release's build, beside production once: 0.0-2.2% faster alone (8K and 64K, cold and appended), 1.4-5.1% faster
+beside four decoding streams, whose rounds a second changed by -1.8% to +1.5%. The 99th percentile of the gaps between tokens
+beside a prompt rose in three of four cells, by 5-13% (at most 179 ms in two windows). Greedy replies after 8K and 64K prompts
+were the same token for token. A start from a warm page cache takes 52-57 s (was 50 s).
+
+Tried and not kept as well: the router, or the router and the shared expert, inside the transition before them. The router was
+slower there at every row count up to 22 (28.5 against 27.2 us with the transition at 6 rows, 41.3 against 35.8 at 11), and the
+shared expert added more than it does today beside the routed experts.
 
 ## FastRUA fixed-depth screening
 
