@@ -2578,20 +2578,20 @@ class Decoder(PrefixOwner):
 class _Vector:
     """Rank 0's record of one verify vector from its launch to its collection. ``entries``: (slot, position, anchor)
     per lane (a run-ahead vector's: set when its predecessor is collected); ``device``: the lanes decided on the device
-    with keyed draws; ``cut``: those of them drawn after the frame (``FixedVerifyOwner.note_draws``);
-    ``host``/``event``: its packets, proposals and those draws copied to pinned memory by ``readback``; ``accepted``: its
-    device-decided counts, when its run-ahead successor committed them (``VerifyOutput.accepted``); ``masked``: by lane
-    decided under its grammar's masks (``FixedDraftDecoder._mask``), the rows it may choose from, or the grammar's error."""
+    with keyed draws; ``cut``: those of them drawn after the frame (``FixedVerifyOwner.note_draws``); ``logits``: the
+    gathered rows of the ``full`` lanes; ``host``/``event``: its packets, proposals and those draws copied to pinned memory
+    by ``readback``, again (``land``) once masks change them; ``accepted``: its device-decided counts, when its run-ahead
+    successor committed them (``VerifyOutput.accepted``); ``masked``: by lane decided under its grammar's masks
+    (``FixedDraftDecoder._mask``), the rows it may choose from, or the grammar's error."""
 
     def __init__(self, live, entries, sequence, depth, device, full, cut, output, readback):
         self.live, self.entries, self.sequence = live, entries, sequence
         self.depth, self.width = depth, depth + 1
-        self.device, self.full, self.cut = device, full, cut
+        self.device, self.full, self.cut, self.logits = device, full, cut, output.full_logits
         self.accepted, self.masked = None, {}
         self.land(output, readback)
 
     def land(self, output, readback):
-        self.output = output
         self.host, self.event = readback(output.packets, output.drafts[:len(self.live)],
                                          *((output.sampled,) if output.sampled is not None else ()))
 
@@ -3054,7 +3054,7 @@ class FixedDraftDecoder(Decoder):
                             ids=[*(v for pair in zip(rooms, stops) for v in pair), *ends])
         vector.accepted = output.accepted
         return self._record(_Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.cut,
-                                    output._replace(accepted=None), e.readback))
+                                    output, e.readback))
 
     def _collect_vector(self, vector):
         """Wait for ``vector``'s landed results, decide each lane on the host and publish. A vector whose commit
@@ -3085,7 +3085,7 @@ class FixedDraftDecoder(Decoder):
                 rows = [(token, error) for token, (_, error) in zip(own, rows, strict=True)]
             logits = None
             if vector.full >> i & 1:
-                logits = vector.output.full_logits[full_at:full_at + width]
+                logits = vector.logits[full_at:full_at + width]
                 full_at += width
             if drafts[-1] < 0:                  # the drafts this frame verified (``shared_rows``), and their rows
                 del drafts[drafts.index(-1):]

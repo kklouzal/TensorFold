@@ -2804,6 +2804,12 @@ class _Rule:
             window.rows, window.bits = rows, np.stack(bits)
         return window
 
+    @staticmethod
+    def mask(logits, window):
+        logits[window.rows] = logits[window.rows].masked_fill(
+            torch.from_numpy(np.unpackbits(window.bits.view(np.uint8), axis=1, bitorder="little") == 0), float("-inf"))
+        return logits
+
     def advance(self, tokens):
         for token in tokens:
             assert self.allows(self.state, token)
@@ -2812,14 +2818,15 @@ class _Rule:
 
 @pytest.mark.parametrize("table", [(3, 6, 11), (2, 3, 4), (6, 12, 18), ((2, 3, 6), 6, (4, 9, 15, 18)),
                                    ((2, 6, 16), (4, 7, 21), (5, 15, 28))])
-def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
+def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_rows, table):
     """Three lanes decoded to their ends by the decoder, control frames, verify owner and shapes, over a target whose
     next token depends on its row's lane, position and input: right and wrong drafts, any confidences, end tokens, a
     vector that narrows as lanes end, and run-ahead successors decided on the device. The last table's streams copy:
     each reply follows its prompt but for a few changed tokens, and vectors with nothing staged take the shapes without
-    counts for copies. Every third reply is drawn at temperature 1 or 1.4: its tokens are the host rule's keyed draws.
-    Half the replies follow a grammar that is idle until its trigger, or active from the start: they are the serial
-    decoder's choices among the tokens it allows."""
+    counts for copies. Half the replies are drawn at temperature 1 or 1.4, half of these from their 20 best tokens (such a
+    lane is decided from its full rows, beside lanes under masks): their tokens are the host rule's keyed draws. Three in
+    four replies follow a grammar that is idle until its trigger, or active from the start: they are the serial decoder's
+    choices among the tokens it allows."""
     import random
     from collections import Counter
 
@@ -2883,11 +2890,12 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         shape._verify = lambda *args, shape=shape, run=shape._verify: ran.update([shape in owner._plain.values()]) or run(*args)
     assert all(shape.shared == (shape.tokens < 6 * shape.bucket or len(shape.sizes) > 1) for shape in owner.shapes)
     masked, mask, run_ahead = [], owner.mask, owner.verify_ahead
-    owner.mask = lambda *args: masked.append(1) or mask(*args)
+    owner.mask = lambda *args: masked.append(args[0]) or mask(*args)
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.part, engine.context, engine.target = 0, 1, None, parts.context, target
-    engine.vocab = VOCAB
+    engine.vocab, engine.full_sampler, gathered = VOCAB, None, []
+    engine.coll = SimpleNamespace(gather=lambda part: gathered.append(owner.pending[0]) or part)
     engine._draft_verify, engine.readback = owner, Readback(device)
     engine.pipes = SimpleNamespace(send=lambda frame: None, acknowledgments=lambda: [], broken=False)
     for _ in range(12):
@@ -2904,7 +2912,8 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
                 prompt.append(first)
                 while len(prompt) < 70:
                     prompt.append(follow(slot, 0, prompt[-1]) if rng.random() < 0.97 else rng.randrange(VOCAB))
-            policy = rng.choice((None, None, Sampling(rng.randrange(1 << 40), rng.choice((1.0, 1.4)), 0, 1.0)))
+            policy = rng.choice((None, None, Sampling(rng.randrange(1 << 40), rng.choice((1.0, 1.4)), 0, 1.0),
+                                 Sampling(rng.randrange(1 << 40), 1.0, 20, 1.0)))
             rule = rng.choice((None, _Rule(rng.randrange(VOCAB)), _Rule(first), _Rule(0)))
             lane = Stream(prompt, rng.randint(2, room), policy, constraint=rule, out=[first])
             grammar = None if rule is None else _Rule(rule.triggers[0])
@@ -2938,7 +2947,8 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(table):
         assert not want and decoder._settle() == [] and owner.pending is None     # a successor of the last end token
         longest.append(max(k for counts in decoder.accepted_by_active[1:] for k, n in enumerate(counts) if n))
     assert len(ahead) > 5 and min(drawn[True], drawn[False]) > 5
-    assert masked and min(ruled[False, True], ruled[False, False], ruled[True, True]) > 5    # masks that mattered or not
+    assert min(ruled[False, True], ruled[False, False], ruled[True, True]) > 5      # masks that mattered or not
+    assert {*masked} & {*gathered}                          # vectors with masks and a lane that reads its full rows
     assert max(longest) == 15 if copying else max(longest) <= 5
     assert not copying or min(ran[True], ran[False]) > 5    # vectors with staged tokens and without
     if any(menus) and not copying:
