@@ -31,7 +31,8 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 index selection requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     return load_extension("tf_ds41_index_select_", [here / "ds41_index_select.cpp", here / "ds41_index_select.cu"],
-                          [here / "ds41_index_select_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h"],
+                          [here / "ds41_index_select.cuh", here / "ds41_index_select_launch.h", here / "ds41_meeting.cuh",
+                           here / "ds41_meeting.h"],
                           seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
