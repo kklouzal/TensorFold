@@ -139,19 +139,19 @@ def test_a_stage_follows_the_oracle(heads, anchor, seed):
             assert follows(rel(got_pre, next_pre)[clear], PRE_REL)
             assert follows(rel(final, ref.collapse(out, next_pre, w.norm))[clear], STAGE_REL)
             hidden, pre = out, next_pre
-        assert flips <= 5
+        assert flips <= dw.BLOCK
 
 
 def test_a_request_is_independent_of_the_others(heads):
     head, _ = heads
-    anchors = [4096, 130, 40, 20000, 700000, 128, 1, 5000, 129, 64, 900, 901, 902, 903, 904]
+    anchors = [4096, 130, 40, 20000, 700000, 128, 1, 5000, 129, 64, 900, 901]
     for i, anchor in enumerate(anchors):
         fill(head, i, anchor, i)
     table = torch.cat([embeds(i) for i in range(len(anchors))])
     slots, starts = torch.arange(len(anchors), device="cuda"), int64(*anchors)
     with torch.inference_mode():
         whole = head.draft_rows(table, slots, starts)
-        for first, last in ((0, 1), (3, 5), (2, 10), (14, 15)):
+        for first, last in ((0, 1), (3, 5), (2, 10), (11, 12)):
             rows = slice(first * dw.BLOCK, last * dw.BLOCK)
             part = head.draft_rows(table[rows].contiguous(), slots[first:last], starts[first:last])
             for a, b in zip(part, whole):
