@@ -13,7 +13,10 @@ constexpr int64_t kThreads = 2048, kRegisters = 65536, kReserved = 1024;  // Vol
 inline void require_together(int device, int64_t blocks, int64_t threads, int64_t registers, int64_t shared) {
   const cudaDeviceProp* p = at::cuda::getDeviceProperties(device);
   int64_t fit = std::min(kThreads / threads, kRegisters / (threads * ((registers + 7) / 8 * 8)));
-  if (shared) fit = std::min(fit, static_cast<int64_t>(p->sharedMemPerMultiprocessor) / (shared + kReserved));
+  if (shared) {  // one CTA may take the most a launch admits; more of them also need each one's reserve
+    const int64_t together = static_cast<int64_t>(p->sharedMemPerMultiprocessor) / (shared + kReserved);
+    fit = std::min(fit, std::max<int64_t>(together, shared <= static_cast<int64_t>(p->sharedMemPerBlockOptin)));
+  }
   TORCH_CHECK(blocks <= 1024 && p->multiProcessorCount * fit >= blocks, "a meeting of ", blocks, " blocks (", threads,
               " threads, ", registers, " registers, ", shared, " shared bytes each) does not fit on ",
               p->multiProcessorCount, " SMs");
