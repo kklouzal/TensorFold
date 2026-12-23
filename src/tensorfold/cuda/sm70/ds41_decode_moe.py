@@ -1,16 +1,15 @@
 """DeepSeek-V4.1 routed-expert decode MoE for SM70: expert-major integer-dot kernels for 1..64 rows a launch.
 
 Port of the friend's 1Cat overlay patch 240 (EM3, extending patch 110 EM2); see ds41_decode_moe.cu for the
-provenance, the kernels and the TensorFold changes. Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP
-rank's GGUF expert weights: FP16 x [M, 5120], int32 local ids and FP32 probabilities [M, 6],
-and gate/up [E, intermediate, 20*block] in the planes' order (``ds41_expert_planes``). ETP4 uses intermediate=576 and
-down [E, 5120, packed bytes], the planes of the rank's 18 groups, with ``left`` in 0/64/128/192. The ETP4 result matches the six-row implementation bit for bit.
-ETP2 uses intermediate=1152 and GGUF rows, down [E, 5120, 5*block] with ``left`` in 0/128. ETP1 uses
-intermediate=2304 and down [E, 5120, 9*block] with ``left`` 0. Each rank accumulates all its
-quantized down groups before FP16 route rounding. All widths return FP16 [M, 5120] and follow
-the same arithmetic stages (Q8_1 activations,
-FP32 integer-dot sums in a fixed order, FP16 gate/up, clamped SwiGLU x probability, FP16 + Q8_1 down input,
-FP16 per-route down rows, raw_down_unroute's FP32 route sum). Rows are independent (batch invariant: a row's
+provenance, the kernels and the TensorFold changes. Operands are ``onecat_ds41.v41_experts``'s, but for the order of
+the weights: FP16 x [M, 5120], int32 local ids and FP32 probabilities [M, 6], and one EP/ETP rank's experts, gate/up
+[E, intermediate, 20*block] in the planes' order (``ds41_expert_planes``). ETP4 uses intermediate=576 and down
+[E, 5120, packed bytes], the planes of the rank's 18 groups, with ``left`` in 0/64/128/192; its result matches the
+six-row implementation bit for bit. ETP2 uses intermediate=1152 and down [E, 5120, 5*block], whole GGUF blocks, with
+``left`` in 0/128. ETP1 uses intermediate=2304 and down [E, 5120, 9*block] with ``left`` 0. Each rank accumulates all
+its quantized down groups before FP16 route rounding. All widths return FP16 [M, 5120] and follow the same arithmetic
+stages (Q8_1 activations, FP32 integer-dot sums in a fixed order, FP16 gate/up, clamped SwiGLU x probability,
+FP16 + Q8_1 down input, FP16 per-route down rows, raw_down_unroute's FP32 route sum). Rows are independent (batch invariant: a row's
 output does not depend on M, on the other rows or on the schedule variant). Routes with probability 0 are
 dropped (exactly +-0 in the reference); a kept route's id outside [0, E) traps the device.
 

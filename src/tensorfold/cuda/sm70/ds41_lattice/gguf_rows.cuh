@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // TensorFold: TurboMind sm70 lattice operands that read DeepSeek-V4.1 routed-expert weights straight from their
-// original GGUF bytes (IQ2_XXS / IQ2_XS / IQ1_M), so prefill needs no per-call transcode into a canonical bank.
+// GGUF fields (IQ2_XXS / IQ2_XS / IQ1_M), so prefill needs no per-call transcode into a canonical bank.
 //
 // A weight iterator writes exactly the shared-memory tiles the canonical bank's iterators would have copied: per
 // stage the exact lattice packets at ((n / 32) * CTA_K / 8 + k8) * 32 + n % 32 and the stats words at
@@ -8,17 +8,18 @@
 // and the K order are the canonical path's and the products are bitwise equal.
 //
 // Each thread owns one output column (CTA_N == threads). Gate|up and ETP4 down banks hold the GGUF fields as planes
-// (../ds41_expert_planes.cuh): a stage loads its CTA_K / 32 chunks' fields and their block's scales with one load a field,
-// and a warp's loads share whole lines. ETP2/ETP1 down reads whole-block GGUF rows as 8-byte aligned words, realigned at the
-// stage that first consumes them. Each stage's chunks are decoded from registers. Gate|up: column 2r is row r of the first source (the per-expert table pointer), 2r + 1 row r of
-// the second (the per-expert index table, resolved by the kIndexed mode), the interleave of TurboMind's canonical gate|up
-// banks; ETP2/ETP1 down starts at the input window's first column (left, a multiple of CTA_K). The stats operand has no
-// loads of its own: the weight iterator stores the stats tile through the mainloop's paired Store (mainloop_sm70.h).
+// (../ds41_expert_planes.cuh): a stage loads its CTA_K / 32 chunks' fields and their block's scales with one load a
+// field, and a warp's loads share whole lines. ETP2/ETP1 down reads whole-block GGUF rows as 8-byte aligned words,
+// realigned at the stage that first consumes them. Each stage's chunks are decoded from registers. Gate|up: column 2r
+// is row r of the first source (the per-expert table pointer), 2r + 1 row r of the second (the per-expert index table,
+// resolved by the kIndexed mode), the interleave of TurboMind's canonical gate|up banks; ETP2/ETP1 down starts at the
+// input window's first column (left, a multiple of CTA_K). The stats operand has no loads of its own: the weight
+// iterator stores the stats tile through the mainloop's paired Store (mainloop_sm70.h).
 //
-// Preconditions (checked by the host op and ds41_lattice_moe.Workspace): bank bases 8-byte aligned and bank sizes
-// multiples of 8 bytes (an aligned word holding a byte of the bank lies inside it), row bytes < 65536, K a multiple
-// of 256 (gate|up), the ETP2/ETP1 window inside the down rows' whole blocks with left a multiple of 64, or the
-// 576-value ETP4 window (planes), whole tiles.
+// Preconditions (checked by the host op and ds41_lattice_moe.Workspace): bank bases 8-byte aligned, whole tiles, and
+//   planes: K a multiple of 256 (gate|up) or the 576-value ETP4 window (down);
+//   whole-block rows: bank sizes multiples of 8 bytes (an aligned word holding a byte of the bank lies inside it), row
+//   bytes < 65536, the ETP2/ETP1 window inside the rows' blocks with left a multiple of 64.
 #pragma once
 
 #include <cstdint>

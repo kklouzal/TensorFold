@@ -294,9 +294,9 @@ def check_banks(gate_up=(), fragments=(), down_rows=()):
 def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None,
             fp32_sp_rows=None, transcoded=False):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
-    module docstring). Gate, up and (ETP4) the down fragments are in the planes' order (``ds41_expert_planes``); at ETP2 and
-    ETP1 down holds the whole GGUF blocks covering the input cut [left, left + intermediate). transcoded: both projections
-    per tile through the canonical bank (the test oracle)."""
+    module docstring). Gate, up and (ETP4) the down fragments are in the planes' order (``ds41_expert_planes``); at ETP2
+    and ETP1 down holds the whole GGUF blocks covering the input cut [left, left + intermediate). transcoded: both
+    projections per tile through the canonical bank (the test oracle)."""
     tokens = x.shape[0]
     if fp32_sp_rows is not None and (out is not None or gate.shape[1] != ROWS or not 1024 <= tokens <= 8192
                                      or type(fp32_sp_rows) is not int or fp32_sp_rows != (tokens + 7) // 8 * 8):
