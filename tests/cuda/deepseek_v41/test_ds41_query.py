@@ -230,7 +230,8 @@ def test_large_and_small_rows_stay_finite():
     parts, rope = layer(dense.Q8, 9), table()
     call = ds41_query.QueryRows(*parts, EPS)
     x, positions, valid = inputs(4, 8)
-    largest = torch.cat([x.double() @ w for w in weights(parts[0])], 1).abs().amax(1, keepdim=True)
+    # neither a row's inputs nor its FP16 products may overflow
+    largest = torch.cat([x.double(), *(x.double() @ w for w in weights(parts[0]))], 1).abs().amax(1, keepdim=True)
     x = (x.double() / largest * torch.tensor([65000.0, 100.0, 1.0, 0.05], device="cuda")[:, None]).half()
     assert x.isfinite().all()
     latch = status()

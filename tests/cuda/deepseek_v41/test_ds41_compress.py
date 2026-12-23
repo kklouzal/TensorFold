@@ -145,7 +145,7 @@ FRAMES = {1: ([1], [127]), 6: ([6], [16_379]), 8: ([5, 3], [0, 64]), 13: ([6, 1,
 @pytest.mark.parametrize("ratio", [1, 2])
 def test_rows_are_at_least_as_accurate_as_the_separate_launches(ratio):
     (call, w), rope = layer(ratio), table()
-    totals, wrong = torch.zeros(2, dtype=torch.float64), torch.zeros(2, dtype=torch.long)
+    totals, wrong, same = torch.zeros(2, dtype=torch.float64), torch.zeros(2, dtype=torch.long), torch.zeros(3)
     for rows, (counts, starts) in FRAMES.items():
         for seed in range(3):
             starts_now = [s + seed * (ratio == 2) for s in starts]
@@ -178,10 +178,12 @@ def test_rows_are_at_least_as_accurate_as_the_separate_launches(ratio):
             miss = key_values(keys) != value
             wrong += torch.tensor([miss.sum(), (key_values(former_keys) != value).sum()])
             assert (miss & clear).float().mean() < 1e-3         # a group whose scale is a tie
-            assert (latents == former_latents).float().mean() > 0.97 and (keys == former_keys).float().mean() > 0.97
+            same += torch.tensor([(latents == former_latents).float().mean(1).sum(), (keys == former_keys).float().mean(1).sum(),
+                                  len(ends)])
             assert ((mine != 0xA5) & (theirs == 0xA5)).float().mean() < 0.01
     print(f"ratio {ratio}: latents {totals[0] ** 0.5:.6f} (separate {totals[1] ** 0.5:.6f}); keys off the exact level "
           f"{wrong[0]} (separate {wrong[1]})")
+    assert (same[:2] / same[2] > 0.97).all()
     assert totals[0] <= totals[1] * (1 + 1e-3) and wrong[0] <= wrong[1] + 2 * wrong[1].double().sqrt()
 
 

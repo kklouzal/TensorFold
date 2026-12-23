@@ -306,11 +306,12 @@ def test_target_publish_consume_and_reset_per_forward(monkeypatch):
                           index_sources=(2, 8, 14, 20, 24, 28, 32, 36)),
         index_context=131072, pool=SimpleNamespace(cache=None, layout=None), _linear=lambda x, weight: x,
         c=SimpleNamespace(world=SimpleNamespace(all_gather=None)), w=SimpleNamespace(rank=0),
-        _sum_half=lambda x: x,
+        _sum_half=lambda x: x, selection=None,
     )
     q = torch.zeros(1, 512, device=DEVICE)
-    step = SimpleNamespace(prefill=[], positions=None, block_table=None, decode_index=None, valid=None, token_req=None)
-    layer = SimpleNamespace(index=20, ratio=1, source=20, idx_wq_b=None, idx_proj=None)
+    step = SimpleNamespace(prefill=[], positions=torch.zeros(1, dtype=torch.int64, device=DEVICE), block_table=None,
+                           decode_index=None, valid=None, token_req=None)
+    layer = SimpleNamespace(index=20, ratio=1, source=20, idx_wq_b=None, idx_proj=torch.zeros(4, 512, device=DEVICE))
     shared = {}
     Target._select(target, layer, q, q, step, None, shared)
     pool = shared["index_candidates"]

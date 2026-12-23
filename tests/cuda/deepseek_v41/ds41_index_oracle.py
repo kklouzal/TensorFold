@@ -466,7 +466,8 @@ def select_decode(q_all, w_all, positions, valid, token_req, cache, block_table,
                              out=rows[rank], fill=True)
         return candidate_topk(result, rows, positions, valid, ratio, width, candidates, block,
                               group=per * block), rows
-    rows = torch.empty((WORLD, tokens, width // WORLD), dtype=torch.float16, device=device)
+    # the slots shard_scores leaves unwritten (a request-less row's too) rank -inf, not whatever the memory held
+    rows = torch.full((WORLD, tokens, width // WORLD), float("-inf"), dtype=torch.float16, device=device)
     for rank in range(WORLD):
         shard_scores(q_all, w_all, cache, block_table, positions, valid, token_req, rows[rank], layout=layout,
                      source=source, rank=rank)
