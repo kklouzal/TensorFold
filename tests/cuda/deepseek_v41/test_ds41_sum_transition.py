@@ -1,10 +1,11 @@
 """ds41_hc.transition of a sum it makes itself (``Collectives.pending``) against the sum's own launch and the transition of
-its rows: the same bits, with a router too, eager and in graphs whose operands change every call. Needs the V100 cube mesh
+its rows: the same bits, with a router and the shared expert too, eager and in graphs whose operands change every call. Needs the V100 cube mesh
 (8 GPUs).
 
 ``python test_ds41_sum_transition.py OUTPUT.json``: us per boundary in CUDA graphs, one launch and two, and with the router in
-the transition or behind it."""
+the transition or behind it, or the router and the shared expert in it."""
 
+import itertools
 import json
 import os
 import socket
@@ -51,7 +52,7 @@ def test_one_launch_gives_the_bits_of_two():
     if not reports[0]["lines"]:
         pytest.skip("the visible GPUs are not the halves of a cube mesh")
     assert [r["errors"] for r in reports] == [[]] * len(reports)
-    assert all(r["cases"] == len(ROWS) * 9 and r["calls"] == 2 * 3 * 100 * 40 for r in reports)
+    assert all(r["cases"] == len(ROWS) * 12 and r["calls"] == 2 * 3 * 100 * 40 for r in reports)
 
 
 def sums(rows, rank, seed):
@@ -81,11 +82,21 @@ def routers(count):
     return [ds41_route.Router(gate, ds41_gate.fp16_shift(gate), bias, PICKS, SCALE, 0, 384) for gate, bias in gates]
 
 
+def shared_experts(count):
+    from test_ds41_dense_spread import planes
+
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    return [[planes(dense.Q5K, *shape, 3 * i + k) for k, shape in enumerate(((288, 5120), (288, 5120), (5120, 288)))]
+            for i in range(count)]
+
+
 def check(c, rank):
     from tensorfold.cuda.sm70 import ds41_hc
 
     same = lambda a, b: all(torch.equal(x.view(torch.uint8), y.view(torch.uint8)) for x, y in zip(a, b))
     gate, errors, cases, (router,) = ds41_hc.gate("cuda"), [], 0, routers(1)
+    shared, = shared_experts(1)
     for rows in ROWS:
         residual, rest = boundary(rows, rows)
         for name, more in sums(rows, rank, rows).items():
@@ -98,18 +109,20 @@ def check(c, rank):
                 if not same((*got[pick], b), (*want[pick], a)):
                     errors.append(f"{name} {rows} rows, next {mix}")
                 cases += 1
-            if rows <= 64:
-                a, b = residual.clone(), residual.clone()
-                want = ds41_hc.transition(a, c.pending(*more).now(), gate=gate, router=router, **rest)
-                got = ds41_hc.transition(b, c.pending(*more), gate=gate, router=router, **rest)
-                if not same((*got[:2], *got[2], b), (*want[:2], *want[2], a)):
-                    errors.append(f"{name} {rows} rows, router")
-            cases += 1
+            for expert, most in ((None, 64), (shared, ds41_hc.SHARED_ROWS)):
+                if rows <= most:
+                    a, b, also = residual.clone(), residual.clone(), dict(router=router, shared=expert)
+                    want = ds41_hc.transition(a, c.pending(*more).now(), gate=gate, **also, **rest)
+                    got = ds41_hc.transition(b, c.pending(*more), gate=gate, **also, **rest)
+                    if not same((*got[:2], *got[2], b), (*want[:2], *want[2], a)):
+                        errors.append(f"{name} {rows} rows, router{' and shared expert' if expert else ''}")
+                cases += 1
     # New partials in every call of a graph, both forms on the same ones: a sum taken before its lines are there, or a mix
     # before it is solved, shows as a difference.
     wrong, calls, side = torch.zeros((), dtype=torch.int64, device="cuda"), 0, torch.cuda.Stream()
     for rows in (6, 44):
         residual, rest = boundary(rows, 7 + rows)
+        rest.update(router=router, shared=shared if rows <= ds41_hc.SHARED_ROWS else None)
         for more in sums(rows, rank, rows).values():
             moving = more[0]
 
@@ -117,8 +130,8 @@ def check(c, rank):
                 for _ in range(40):
                     moving.copy_((moving.float() * 1.37 + 0.11 * rank + 0.01).frac_())
                     a, b = residual.clone(), residual.clone()
-                    *want, x = ds41_hc.transition(a, c.pending(*more).now(), gate=gate, router=router, **rest)
-                    *got, y = ds41_hc.transition(b, c.pending(*more), gate=gate, router=router, **rest)
+                    *want, x = ds41_hc.transition(a, c.pending(*more).now(), gate=gate, **rest)
+                    *got, y = ds41_hc.transition(b, c.pending(*more), gate=gate, **rest)
                     for x, y in ((a, b), *zip(want, got), *zip(x, y)):
                         wrong.add_((x != y).any())
             with torch.cuda.stream(side):
@@ -186,25 +199,23 @@ def bench(c, rank):
                     key = f"{where}, {form}"
                     row[key] = min(row.get(key, us), us)
             found.append(row)
-    routes, turn = routers(40), iter(())
-
-    def router():       # another layer's every time, so its weights come from DRAM
-        nonlocal turn
-        if (r := next(turn, None)) is None:
-            turn = iter(routes)
-            r = next(turn)
-        return r
+    layers = itertools.cycle(zip(routers(40), shared_experts(40)))      # another every time, so the weights come from DRAM
     for rows in (1, 6, 11, 16, 22, 33, 44, 64):
         residual, rest = boundary(rows, rows)
         partial, = sums(rows, rank, rows)["FP32"]
 
         def behind():
-            ds41_route.route(ds41_hc.transition(residual, c.pending(partial), gate=gate, **rest)[0], router(), gate)
+            ds41_route.route(ds41_hc.transition(residual, c.pending(partial), gate=gate, **rest)[0], next(layers)[0], gate)
 
         def inside():
-            ds41_hc.transition(residual, c.pending(partial), gate=gate, router=router(), **rest)
+            ds41_hc.transition(residual, c.pending(partial), gate=gate, router=next(layers)[0], **rest)
+
+        def both():
+            router, shared = next(layers)
+            ds41_hc.transition(residual, c.pending(partial), gate=gate, router=router, shared=shared, **rest)
         base, row = timed(reads), {"rows": rows, "router": True}
-        for name, form in (("behind", behind), ("inside", inside), ("inside", inside), ("behind", behind)):
+        forms = [("behind", behind), ("inside", inside), *([("shared", both)] if rows <= ds41_hc.SHARED_ROWS else [])]
+        for name, form in (*forms, *reversed(forms)):
             row.setdefault(name, []).append(round(timed(reads, form) - base, 1))
         found.append(row)
     return {"us": found}

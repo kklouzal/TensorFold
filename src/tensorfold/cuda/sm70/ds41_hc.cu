@@ -29,6 +29,7 @@
 #include <type_traits>
 
 #include "../small_gather_lines128.cuh"
+#include "ds41_dense_planes.cuh"
 #include "ds41_hc_launch.h"
 #include "ds41_meeting.cuh"
 #include "ds41_routes.cuh"
@@ -75,14 +76,12 @@ __device__ __forceinline__ float warp_sum(float v) {
 }
 
 __device__ __forceinline__ float leaf_tree(const float* leaf) {
-  float s[16];
+  float s[8];  // the halvings written out: with a loop over them the array can end up on the stack
 #pragma unroll
-  for (int l = 0; l < 16; ++l) s[l] = __fadd_rn(leaf[l], leaf[l + 16]);
+  for (int l = 0; l < 8; ++l) s[l] = __fadd_rn(__fadd_rn(leaf[l], leaf[l + 16]), __fadd_rn(leaf[l + 8], leaf[l + 24]));
 #pragma unroll
-  for (int n = 8; n; n >>= 1)
-#pragma unroll
-    for (int l = 0; l < n; ++l) s[l] = __fadd_rn(s[l], s[l + n]);
-  return s[0];
+  for (int l = 0; l < 4; ++l) s[l] = __fadd_rn(s[l], s[l + 4]);
+  return __fadd_rn(__fadd_rn(s[0], s[2]), __fadd_rn(s[1], s[3]));
 }
 
 // A lane's two columns of the tokens its warp expands in one pass.
@@ -224,13 +223,25 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
 // values, before the token's norm is known: times the norm weights and a power of two of the token's and the CTA's own, rounded
 // once to FP16; the norm and the power go into the FP32 sums.
 constexpr int kEights = kExperts / kWarps / 8, kWave = 3, kOperandRow = kColumns;
+
+// The CTAs' partial sums of a value in a fixed tree.
+__device__ __forceinline__ float blocks_sum(const float (&v)[kBlocks]) {
+  float s[16];
+#pragma unroll
+  for (int i = 0; i < 16; ++i)
+    s[i] = __fadd_rn(__fadd_rn(__fadd_rn(v[i], v[i + 16]), __fadd_rn(v[i + 32], v[i + 48])), v[i + 64]);
+#pragma unroll
+  for (int i = 0; i < 4; ++i) s[i] = __fadd_rn(__fadd_rn(s[i], s[i + 4]), __fadd_rn(s[i + 8], s[i + 12]));
+  return __fadd_rn(__fadd_rn(s[0], s[1]), __fadd_rn(s[2], s[3]));
+}
+static_assert(kBlocks == 80);
+
 struct Gate {
   uint32_t w[kEights][kColumns / 8];   // lane l: expert own(l) of the eight; columns 8 (l >> 2 & 3) .. + 7 and those + 32
   // Sends for the weights in waves, the first when `after` is in, each when the one before is: an SM's loads come back in the
   // order of their issue, and all 48 KB at once would hold up the lines that the CTA's units wait for.
-  __device__ __forceinline__ void load(const Routes& a, int block, uint32_t after) {
+  __device__ __forceinline__ uint32_t load(const Routes& a, int block, uint32_t after, uint32_t zero) {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-    const uint32_t zero = a.split - kBlocks;  // the compiler does not know that it is
     const uint16_t* at = a.gate + int64_t(warp * kExperts / kWarps + ds41_routes::own(lane)) * kHidden + block * kColumns +
                          (lane >> 2 & 3) * 8;
 #pragma unroll
@@ -254,11 +265,13 @@ struct Gate {
         }
       after = g[kWave - 1][1].w;
     }
+    return after;
   }
-  // Tokens first .. first + 7: operands [8][64], up [8] the powers of two that the products lack.
+  // Tokens first .. first + 7: operands [tokens][64], up [tokens] the powers of two that the products lack.
   __device__ __forceinline__ void multiply(const Routes& a, int block, int first, const __half* operands, const float* up) const {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-    const uint4* const at = reinterpret_cast<const uint4*>(operands + ds41_routes::own(lane) * kOperandRow + (lane >> 2 & 3) * 8);
+    const uint4* const at =
+        reinterpret_cast<const uint4*>(operands + (first + ds41_routes::own(lane)) * kOperandRow + (lane >> 2 & 3) * 8);
     const uint4 x0 = at[0], x1 = at[4];
 #pragma unroll
     for (int j = 0; j < kEights; ++j) {
@@ -272,7 +285,151 @@ struct Gate {
       if (t < a.tokens)
         __stcs(reinterpret_cast<float2*>(a.parts + (int64_t(t) * kBlocks + block) * kExperts + warp * (kExperts / kWarps) + 8 * j +
                                          c.expert),
-               make_float2(__fmul_rn(c.sum.x, up[c.token]), __fmul_rn(c.sum.y, up[c.token])));
+               make_float2(__fmul_rn(c.sum.x, up[t]), __fmul_rn(c.sum.y, up[t])));
+    }
+  }
+};
+
+// The shared expert (Shared). Its gate and up rows, 18 tiles of 32, multiply the router's operands: a CTA holds the 64 columns'
+// Q5_K fields of all tiles in shared memory. Their sums over the CTAs make `hidden`, 32 values a warp, behind the launch's
+// meeting. Behind one more, every CTA multiplies all of `hidden` with its own 64 output rows, from registers.
+constexpr int kGateUpTiles = 2 * kSharedWidth / 32, kSharedParts = 2 * kSharedWidth, kSharedSteps = kSharedWidth / 32;
+constexpr int kFieldBytes = kGateUpTiles * 32 * 3 * sizeof(uint4);
+static_assert(kColumns == 64 && kGateUpTiles == 18 && kSharedSteps == 9);
+
+// A step of a tile: a lane's 32 Q5_K weights as FP16 pairs, of its codes, its scale and minimum, and its codes' high bits.
+struct Step {
+  uint4 codes;
+  uint32_t scale, high;
+  __device__ __forceinline__ void decode(uint32_t (&hw)[16]) const {
+    ds41_dense::Ld<ds41_dense::Q5K> v;
+    v.c[0][0] = codes;
+    v.sc.x = scale;
+    v.hi[0].x = high;
+    ds41_dense::decode<ds41_dense::Q5K>(v, 0, hw, nullptr);
+  }
+};
+
+// acc += a step's 32 columns x tokens' [8 rows of pitch PITCH halves] at x.
+template <int PITCH>
+__device__ __forceinline__ void multiply_step(const uint32_t (&hw)[16], const __half* x, float (&acc)[8]) {
+  const uint4* const from = reinterpret_cast<const uint4*>(x + ds41_routes::own(threadIdx.x & 31) * PITCH);
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const uint4 v = from[j];
+    ds41_routes::mma(acc, v.x, v.y, hw[4 * j], hw[4 * j + 1]);
+    ds41_routes::mma(acc, v.z, v.w, hw[4 * j + 2], hw[4 * j + 3]);
+  }
+}
+
+struct SharedExpert {
+  Step down[3];  // this warp's
+  // Warp w: gate / up tiles w, w + 8 and w + 16, from fields [18][32][3]; down tile w % 2 of the CTA's, steps w / 2, + 4, + 8.
+  __device__ __forceinline__ void load(const Shared& a, int block, uint4* fields, uint32_t after, uint32_t zero) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+#pragma unroll
+    for (int k = 0; k < 3; ++k) {
+      const int tile = warp + kWarps * k;
+      if (tile >= kGateUpTiles) break;
+      const bool gate = tile < kGateUpTiles / 2;
+      const int64_t group = int64_t(tile % (kGateUpTiles / 2)) * (kHidden / 128) + block / 2 + (after & zero), half = block & 1;
+      const uint4* const codes = static_cast<const uint4*>(gate ? a.gate.codes : a.up.codes) + (group * 4 + 2 * half) * 32 + lane;
+      const uint4 c0 = __ldcs(codes), c1 = __ldcs(codes + 32);
+      const uint2 sc = __ldcs(static_cast<const uint2*>(gate ? a.gate.scale : a.up.scale) + (group * 32 + lane) * 2 + half);
+      const uint2 hi = __ldcs(static_cast<const uint2*>(gate ? a.gate.high : a.up.high) + (group * 32 + lane) * 2 + half);
+      uint4* const to = fields + (tile * 32 + lane) * 3;
+      to[0] = c0;
+      to[1] = c1;
+      to[2] = make_uint4(sc.x, sc.y, hi.x, hi.y);
+      after = hi.y;
+    }
+    const int64_t tile = 2 * block + (warp & 1) + (after & zero);
+#pragma unroll
+    for (int k = 0; k < 3; ++k)
+      if (const int step = (warp >> 1) + 4 * k; step < kSharedSteps) {  // step % 4 is warp / 2: a field of the group's
+        const int64_t group = tile * 3 + k;
+        down[k].codes = __ldcs(static_cast<const uint4*>(a.down.codes) + (group * 4 + (warp >> 1)) * 32 + lane);
+        down[k].scale = __ldcs(static_cast<const uint32_t*>(a.down.scale) + (group * 32 + lane) * 4 + (warp >> 1));
+        down[k].high = __ldcs(static_cast<const uint32_t*>(a.down.high) + (group * 32 + lane) * 4 + (warp >> 1));
+      }
+  }
+  __device__ __forceinline__ void gate_up(const Shared& a, int block, int tokens, const uint4* fields, const __half* operands,
+                                          const float* up) const {
+    const int lane = threadIdx.x & 31;
+#pragma unroll 1
+    for (int tile = threadIdx.x >> 5; tile < kGateUpTiles; tile += kWarps) {
+      const uint4* const from = fields + (tile * 32 + lane) * 3;
+      const uint4 rest = from[2];
+      uint32_t hw[2][16];
+      Step{from[0], rest.x, rest.z}.decode(hw[0]);
+      Step{from[1], rest.y, rest.w}.decode(hw[1]);
+      for (int first = 0; first < tokens; first += 8) {
+        float acc[8] = {};
+        multiply_step<kOperandRow>(hw[0], operands + first * kOperandRow, acc);
+        multiply_step<kOperandRow>(hw[1], operands + first * kOperandRow + 32, acc);
+#pragma unroll
+        for (int e = 0; e < 8; e += 2) {
+          const int t = first + ((e & 2) | (lane & 16 ? 4 : 0) | (lane & 1));
+          const int row = tile * 32 + (lane >> 2 & 3) * 8 + ((lane & 2) | (e & 4));
+          if (t < tokens)
+            __stcs(reinterpret_cast<float2*>(a.parts + (int64_t(t) * kBlocks + block) * kSharedParts + row),
+                   make_float2(__fmul_rn(acc[e], up[t]), __fmul_rn(acc[e + 1], up[t])));
+        }
+      }
+    }
+  }
+  // hidden: warps take 32 values each in turn over the CTAs. inverse(t): 1 / the token's norm.
+  template <class Inverse>
+  __device__ __forceinline__ void swiglu(const Shared& a, int block, int tokens, Inverse inverse) const {
+    const int lane = threadIdx.x & 31;
+#pragma unroll 1
+    for (int u = (threadIdx.x >> 5) * kBlocks + block; u < tokens * (kSharedWidth / 32); u += kWarps * kBlocks) {
+      const int t = u / (kSharedWidth / 32), at = u % (kSharedWidth / 32) * 32 + lane;
+      float v[2];
+#pragma unroll
+      for (int k = 0; k < 2; ++k) {
+        const float* const from = a.parts + int64_t(t) * kBlocks * kSharedParts + k * kSharedWidth + at;
+        float part[kBlocks];
+#pragma unroll
+        for (int b = 0; b < kBlocks; ++b) part[b] = __ldcs(from + b * kSharedParts);
+        v[k] = blocks_sum(part);
+      }
+      const float inv = inverse(t), g = fminf(__fmul_rn(v[0], inv), 10.f), w = fmaxf(fminf(__fmul_rn(v[1], inv), 10.f), -10.f);
+      a.hidden[t * kSharedWidth + at] = __float2half_rn(__fmul_rn(__fmul_rn(g, sigmoid(g)), w));
+    }
+  }
+  // staged [tokens][288] halves; sums [2 tiles][4][32][8].
+  __device__ __forceinline__ void project(const Shared& a, int block, int tokens, __half* staged, float* sums) const {
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    for (int i = tid; i < tokens * kSharedWidth / 8; i += kThreads)
+      reinterpret_cast<uint4*>(staged)[i] = reinterpret_cast<const uint4*>(a.hidden)[i];
+    __syncthreads();
+    uint32_t hw[3][16];
+#pragma unroll
+    for (int k = 0; k < 3; ++k)
+      if ((warp >> 1) + 4 * k < kSharedSteps) down[k].decode(hw[k]);
+    for (int first = 0; first < tokens; first += 8) {
+      float acc[8] = {};
+#pragma unroll
+      for (int k = 0; k < 3; ++k)
+        if ((warp >> 1) + 4 * k < kSharedSteps)
+          multiply_step<kSharedWidth>(hw[k], staged + first * kSharedWidth + ((warp >> 1) + 4 * k) * 32, acc);
+#pragma unroll
+      for (int e = 0; e < 8; ++e) sums[(((warp & 1) * 4 + (warp >> 1)) * 32 + lane) * 8 + e] = acc[e];
+      __syncthreads();
+      for (int i = tid; i < 2 * 32 * 4; i += kThreads) {  // tile, lane, pair of sums
+        const int l = i >> 2 & 31, e = (i & 3) * 2, tile = i >> 7;
+        float2 v[4];
+#pragma unroll
+        for (int q = 0; q < 4; ++q) v[q] = *reinterpret_cast<const float2*>(sums + ((tile * 4 + q) * 32 + l) * 8 + e);
+        const int t = first + ((e & 2) | (l & 16 ? 4 : 0) | (l & 1));
+        const int row = (2 * block + tile) * 32 + (l >> 2 & 3) * 8 + ((l & 2) | (e & 4));
+        if (t < tokens)
+          *reinterpret_cast<__half2*>(a.result + int64_t(t) * kHidden + row) =
+              __floats2half2_rn(__fadd_rn(__fadd_rn(v[0].x, v[1].x), __fadd_rn(v[2].x, v[3].x)),
+                                __fadd_rn(__fadd_rn(v[0].y, v[1].y), __fadd_rn(v[2].y, v[3].y)));
+      }
+      __syncthreads();
     }
   }
 };
@@ -286,9 +443,9 @@ __device__ __forceinline__ float2 operand_scale(float peak) {
 constexpr long long kFirstUnits = 2 * kBlocks;    // of more units the last ones' lines would hold the weights up instead
 // Terms: kNoSum, or the all-reduce's (hier128_kernel).
 constexpr int kNoSum = -1;
-template <bool Mix, int Terms, bool Router>
-__global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q, Routes routes) {
-  constexpr bool kSum = Terms != kNoSum;
+template <bool Mix, int Terms, After AFTER>
+__global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q, Routes routes, Shared shared) {
+  constexpr bool kSum = Terms != kNoSum, Router = AFTER != kNothing, kWithShared = AFTER == kRouterShared;
   static_assert(Mix || !Router);
   const bool adds = kSum || a.y;
   extern __shared__ __align__(16) float smem[];
@@ -296,8 +453,9 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   float* leaves = states + (Mix ? kStates : 0);             // [8 tokens][24][33] the lanes' dots
   float* collapsed = leaves + (Mix ? kLeaves : 0);          // [tokens][64]
   Mixes* mixes = reinterpret_cast<Mixes*>(collapsed + a.tokens * kColumns);
-  __half* operands = reinterpret_cast<__half*>(mixes + a.tokens);  // [8 tokens][64] the router's
-  float* up = reinterpret_cast<float*>(operands + kTile * kOperandRow);  // [8]
+  uint4* fields = reinterpret_cast<uint4*>(mixes + a.tokens);  // the shared expert's gate / up
+  __half* operands = reinterpret_cast<__half*>(fields) + (kWithShared ? kFieldBytes / 2 : 0);  // [tokens][64] the router's
+  float* up = reinterpret_cast<float*>(operands + a.tokens * kOperandRow);  // [tokens]
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int col = block * kColumns + 2 * lane;
 
@@ -327,6 +485,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     load_residual(a, kOwn * warp, col, own);
   };
   Gate gate;
+  SharedExpert expert;
   bool aborted = false;
   uint32_t released = 0u;
   if constexpr (kSum) {
@@ -366,7 +525,11 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         mixes[t].comb[r] = comb;
       });
     }
-  if constexpr (Router) gate.load(routes, block, __float_as_uint(w[kRows - 1][kStreams - 1].y));
+  if constexpr (Router) {
+    const uint32_t zero = routes.split - kBlocks;  // the compiler does not know that it is
+    const uint32_t last = gate.load(routes, block, __float_as_uint(w[kRows - 1][kStreams - 1].y), zero);
+    if constexpr (kWithShared) expert.load(shared, block, fields, last, zero);
+  }
   if constexpr (kSum) {
     const int t = warp + kTile * (lane >> 1);
     const unsigned char* const flag =
@@ -422,9 +585,9 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
 #pragma unroll
         for (int step = 16; step; step >>= 1) peak = fmaxf(peak, __shfl_xor_sync(0xffffffffu, peak, step));
         const float2 scale = operand_scale(peak);
-        reinterpret_cast<__half2*>(operands)[(k * kOperandRow >> 1) + lane] =
+        reinterpret_cast<__half2*>(operands)[(t * kOperandRow >> 1) + lane] =
             __floats2half2_rn(__fmul_rn(x, scale.x), __fmul_rn(y, scale.x));
-        if (lane == 0) up[k] = scale.y;
+        if (lane == 0) up[t] = scale.y;
       }
       const float norm2 = warp_sum(__fmaf_rn(c.y, c.y, __fmul_rn(c.x, c.x)));
       if (lane == 0) a.squares[t * kBlocks + block] = norm2;
@@ -440,7 +603,6 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     }
     if constexpr (Mix) {
       __syncthreads();
-      if constexpr (Router) gate.multiply(routes, block, first, operands, up);
       float2 n[kTile][kStreams];
 #pragma unroll
       for (int k = 0; k < kTile; ++k)
@@ -465,6 +627,10 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     }
   }
 
+  if constexpr (Router)  // behind the last pass's barrier
+    for (int first = 0; first < a.tokens; first += kTile) gate.multiply(routes, block, first, operands, up);
+  if constexpr (kWithShared) expert.gate_up(shared, block, a.tokens, fields, operands, up);
+
   ds41_meeting::meet(a.gate);
   // Every CTA has read the call's generation. After an abort there are no more calls.
   if constexpr (kSum)
@@ -487,32 +653,36 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       *reinterpret_cast<__half2*>(a.out + int64_t(t) * kHidden + col) =
           __floats2half2_rn(__fmul_rn(__fmul_rn(c.x, inv), norm.x), __fmul_rn(__fmul_rn(c.y, inv), norm.y));
     }
+  const auto inverse = [&](int t) {
+    float part = 0.f;
+    if (lane < kBlocks / 4) {
+      const float4 v = *(reinterpret_cast<const float4*>(a.squares + t * kBlocks) + lane);
+      part = __fadd_rn(__fadd_rn(v.x, v.y), __fadd_rn(v.z, v.w));
+    }
+    return rsqrtf(__fadd_rn(warp_sum(part) / kHidden, a.norm_eps));
+  };
+  unsigned long long all = 0;
+  if constexpr (kWithShared) {
+    expert.swiglu(shared, block, a.tokens, inverse);
+    all = ds41_meeting::arrive(a.gate, kBlocks, block == 0);
+  }
   if constexpr (Router)
     if (block < a.tokens) {
       __syncthreads();  // the shared memory is the routes' from here on
-      float part = 0.f;
-      if (lane < kBlocks / 4) {
-        const float4 v = __ldcs(reinterpret_cast<const float4*>(a.squares + block * kBlocks) + lane);
-        part = __fadd_rn(__fadd_rn(v.x, v.y), __fadd_rn(v.z, v.w));
-      }
-      const float inv = __fmul_rn(rsqrtf(__fadd_rn(warp_sum(part) / kHidden, a.norm_eps)), routes.drop);
+      const float inv = __fmul_rn(inverse(block), routes.drop);
       ds41_routes::route<kThreads>(routes, block, smem, reinterpret_cast<int*>(smem) + kExperts, [&](int e) {
         const float* const from = routes.parts + int64_t(block) * kBlocks * kExperts + e;
         float v[kBlocks];
 #pragma unroll
         for (int b = 0; b < kBlocks; ++b) v[b] = __ldcs(from + b * kExperts);
-        float g = 0.f;  // sixteen sums of five, then those in a tree
-        float s[16];
-#pragma unroll
-        for (int i = 0; i < 16; ++i)
-          s[i] = __fadd_rn(__fadd_rn(__fadd_rn(v[i], v[i + 16]), __fadd_rn(v[i + 32], v[i + 48])), v[i + 64]);
-#pragma unroll
-        for (int i = 0; i < 4; ++i)
-          s[i] = __fadd_rn(__fadd_rn(s[i], s[i + 4]), __fadd_rn(s[i + 8], s[i + 12]));
-        g = __fadd_rn(__fadd_rn(s[0], s[1]), __fadd_rn(s[2], s[3]));
-        return __fmul_rn(g, inv);
+        return __fmul_rn(blocks_sum(v), inv);
       });
     }
+  if constexpr (kWithShared) {
+    ds41_meeting::await(a.gate, all);
+    float* const sums = smem + 2 * kExperts;  // behind the routes' two arrays
+    expert.project(shared, block, a.tokens, reinterpret_cast<__half*>(sums + 2 * 4 * 32 * 8), sums);
+  }
   if constexpr (kSum)  // never: it keeps the loads
     if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;
 }
@@ -526,28 +696,34 @@ __global__ __launch_bounds__(32) void solve_only(Args a) {
   });
 }
 
-int64_t shared_of(bool mix, int tokens, bool routes) {
+int64_t shared_of(bool mix, int tokens, After after) {
   return ((mix ? kStates + kLeaves : 0) + int64_t(tokens) * kColumns) * sizeof(float) + tokens * sizeof(Mixes) +
-         (routes ? kTile * (kOperandRow * sizeof(__half) + sizeof(float)) : 0);
+         (after != kNothing ? tokens * (kOperandRow * sizeof(__half) + sizeof(float)) : 0) +
+         (after == kRouterShared ? kFieldBytes : 0);
 }
+// What a launch holds behind its meeting: the routes' arrays, the shared expert's sums and staged hidden values.
+static_assert((2 * kExperts + 2 * 4 * 32 * 8) * sizeof(float) + kSharedTokens * kSharedWidth * sizeof(__half) <=
+              (kStates + kLeaves) * sizeof(float));
 
 }  // namespace
 
-int64_t shared_bytes(int tokens, bool routes) { return shared_of(true, tokens, routes); }
+int64_t shared_bytes(int tokens, After after) { return shared_of(true, tokens, after); }
 
 cudaError_t launch_mixes(const Args& a, cudaStream_t stream) {
   solve_only<<<(a.tokens + 7) / 8, 32, 0, stream>>>(a);
   return cudaGetLastError();
 }
 
-// f(kernel) of the instantiation for `fn` or none, the sum's terms and a router or none.
+// f(kernel) of the instantiation for `fn` or none, the sum's terms and what follows.
 template <class F>
-cudaError_t with_kernel(bool mix, int terms, bool router, F f) {
+cudaError_t with_kernel(bool mix, int terms, After after, F f) {
   using tensorfold::small_gather::kTerms;
   const auto of = [&](auto sum) {
     constexpr int kSumTerms = decltype(sum)::value;
-    if (router) return mix ? f(transition<true, kSumTerms, true>) : cudaErrorInvalidValue;
-    return mix ? f(transition<true, kSumTerms, false>) : f(transition<false, kSumTerms, false>);
+    if (after != kNothing && !mix) return cudaErrorInvalidValue;
+    if (after == kRouterShared) return f(transition<true, kSumTerms, kRouterShared>);
+    if (after == kRouter) return f(transition<true, kSumTerms, kRouter>);
+    return mix ? f(transition<true, kSumTerms, kNothing>) : f(transition<false, kSumTerms, kNothing>);
   };
   switch (terms) {
     case kNoSum: return of(std::integral_constant<int, kNoSum>{});
@@ -557,13 +733,16 @@ cudaError_t with_kernel(bool mix, int terms, bool router, F f) {
   return cudaErrorInvalidValue;
 }
 
-cudaError_t launch(const Args& a, const Hier128Params* sum, const Routes* routes, cudaStream_t stream) {
+cudaError_t launch(const Args& a, const Hier128Params* sum, const Routes* routes, const Shared* shared, cudaStream_t stream) {
+  if (shared && !routes) return cudaErrorInvalidValue;
+  const After after = shared ? kRouterShared : routes ? kRouter : kNothing;
   static const cudaError_t attribute = [] {
     for (int terms : {kNoSum, 0, tensorfold::small_gather::kTerms})
-      for (int kind : {0, 1, 2}) {
-        const cudaError_t e = with_kernel(kind > 0, terms, kind > 1, [&](auto kernel) {
+      for (int kind : {-1, int(kNothing), int(kRouter), int(kRouterShared)}) {
+        const After with = After(max(kind, 0));
+        const cudaError_t e = with_kernel(kind >= 0, terms, with, [&](auto kernel) {
           return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                      static_cast<int>(shared_bytes(kMaxTokens, kind > 1)));
+                                      static_cast<int>(shared_bytes(with == kRouterShared ? kSharedTokens : kMaxTokens, with)));
         });
         if (e != cudaSuccess) return e;
       }
@@ -571,9 +750,9 @@ cudaError_t launch(const Args& a, const Hier128Params* sum, const Routes* routes
   }();
   if (attribute != cudaSuccess) return attribute;
   const int terms = !sum ? kNoSum : sum->weights ? tensorfold::small_gather::kTerms : 0;
-  return with_kernel(a.fn != nullptr, terms, routes != nullptr, [&](auto kernel) {
-    kernel<<<kBlocks, kThreads, shared_of(a.fn != nullptr, a.tokens, routes != nullptr), stream>>>(
-        a, sum ? *sum : Hier128Params{}, routes ? *routes : Routes{});
+  return with_kernel(a.fn != nullptr, terms, after, [&](auto kernel) {
+    kernel<<<kBlocks, kThreads, shared_of(a.fn != nullptr, a.tokens, after), stream>>>(
+        a, sum ? *sum : Hier128Params{}, routes ? *routes : Routes{}, shared ? *shared : Shared{});
     return cudaGetLastError();
   });
 }

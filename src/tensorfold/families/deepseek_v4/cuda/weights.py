@@ -612,6 +612,7 @@ class Layer:
     engram_wkv: object = None      # [3200, 6144]
     qa_kv: object = None           # dmv13 group (wq_a, wkv): one launch for both same-input outputs
     sh_gu: object = None           # dmv13 group (sh_gate, sh_up)
+    sh_ahead: bool = False         # ds41_hc.takes_shared(sh_gate, sh_up, sh_down)
     engram_q: object = None        # fp32 [4, 5120]
     engram_k: object = None
     source: int = -1
@@ -675,7 +676,7 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
 
 def _load(L, shards, geometry, rank, device, layers, expert_placement=None, canonical_maps=False):
     import torch
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70 import ds41_dense as dense, ds41_hc
     from tensorfold.cuda.sm70.ds41_gate import fp16_shift
     g = geometry
     f32 = torch.float32
@@ -745,7 +746,8 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, cano
         ly.exp_down, ly.down_type, ly.down_left = L.expert_bank(p + "ffn_down_exps.weight", g, down=True, **placement)
         sh_gate, sh_up = L.column_planes(p + "ffn_gate_shexp.weight"), L.column_planes(p + "ffn_up_shexp.weight")
         ly.sh_gate, ly.sh_up, ly.sh_gu = group(sh_gate), group(sh_up), group(sh_gate, sh_up)
-        ly.sh_down = group(L.row_planes(p + "ffn_down_shexp.weight"))
+        sh_down = L.row_planes(p + "ffn_down_shexp.weight")
+        ly.sh_down, ly.sh_ahead = group(sh_down), ds41_hc.takes_shared(sh_gate, sh_up, sh_down)
         for branch in ("attn", "ffn"):
             for part in ("fn", "base", "scale"):
                 ly.hc[f"{branch}_{part}"] = L.floating(p + f"hc_{branch}_{part}.weight", f32)

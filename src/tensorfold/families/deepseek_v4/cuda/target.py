@@ -687,13 +687,17 @@ class Target:
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None, routed=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows.
-        ``routed``: the routes, where the transition before has made them."""
+        ``routed``: (local ids, weights) of the routes, where the transition before has made them, and after them the
+        shared expert's FP16 output, where it has made that as well."""
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
 
         from .kernels.band import route_local
         from .kernels.mhc import fp32_projection
         g = self.g
+        shared_out = routed[2] if routed is not None and len(routed) > 2 else None
+        shared_expert = lambda: (self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down) if shared_out is None
+                                 else shared_out)
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
         # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
@@ -703,13 +707,13 @@ class Target:
         # shared_stream and, once freed, reused only by shared_stream work that a later fork orders after this
         # layer's cross-rank sum. Between fork and join the main stream launches no ds41_dense Group (router and
         # experts only), so the Groups' shared Scratch still has one user at a time.
-        fork = (shard is None and not fused_shared
+        fork = (shared_out is None and shard is None and not fused_shared
                 and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
         if fork:
             main, side = torch.cuda.current_stream(), self.shared_stream
             side.wait_stream(main)
             with torch.cuda.stream(side):
-                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
+                shared_out = shared_expert()
         if (routed is None and image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64
                 and ly.gate_shift is not None):
             from tensorfold.cuda.sm70 import ds41_route
@@ -719,7 +723,7 @@ class Target:
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
         if routed is not None:
-            local, weights = routed
+            local, weights = routed[:2]
         elif mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
@@ -773,11 +777,9 @@ class Target:
                     or x.shape[0] >= lattice_moe.MIN_TOKENS):
                 raise RuntimeError("experimental W576 combine requires a captured ordinary H64 text row batch")
             # Independent dense scratch lives on the same stream. Its fresh FP16 down rows outlive native combine.
-            hidden = native.shared_swiglu(*ly.sh_gu(x))
-            shared_out = self._linear(hidden, ly.sh_down)
             send = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                            ly.gate_up_type, ly.down_type, ly.down_left,
-                                           shared=shared_out, round_routed=round_routed)
+                                           shared=shared_expert(), round_routed=round_routed)
             return self.c.sum_half(send)
         padded_rows = None
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
@@ -792,25 +794,22 @@ class Target:
                                                 ly.gate_up_type, ly.down_type, ly.down_left)
             if fork:
                 main.wait_stream(side)
-            else:
-                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-            return self._branch_sum(terms, shared_out, weights)
+            return self._branch_sum(terms, shared_expert(), weights)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left)
         if fork:
             main.wait_stream(side)
             return self.c.sum_half_pair(out, shared_out)
-        hidden = native.shared_swiglu(*ly.sh_gu(x))
+        shared = shared_expert()
         if shard is not None:
-            shared = self._linear(hidden, ly.sh_down)
             if padded_rows is not None:
                 total = out
                 total[:shard.tokens] += shared
             else:
                 total = shard.padded_sum(out, shared)
             return self.c.scatter_sum(total, shard)
-        return self.c.sum_half_pair(out, self._linear(hidden, ly.sh_down))
+        return self.c.sum_half_pair(out, shared)
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):
@@ -966,6 +965,8 @@ class Target:
                 ahead = {}
                 if native_hc and st["image"] is None and hidden.shape[0] <= ds41_hc.ROUTER_ROWS and ly.gate_shift is not None:
                     ahead = dict(router=self._router(ly, moe_step))
+                    if ly.sh_ahead and hidden.shape[0] <= ds41_hc.SHARED_ROWS:
+                        ahead["shared"] = *ly.sh_gu.members, *ly.sh_down.members
                 rows, ffn_mix, *routed = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
                                                     ly.hc["ffn_base"], **ahead)
                 half = (full(rows), ffn_mix, rows, *routed)
