@@ -240,7 +240,7 @@ __global__ void __launch_bounds__(kThreads, From == Source::down ? 8 : 2)
     const int pack = work % packs;
     __syncthreads();  // the previous item is done with the staged rows
     // Stage the pack's source rows with 8-byte loads: contiguous rows, or their part of each plane (whole tiles, staged
-    // as a bank of just those; all loads of a source before its stores).
+    // as a bank of just those).
     for (int s = 0; s < sources; ++s) {
       const uint8_t* bank = (s ? src1 : src0) + int64_t(expert) * expert_stride;
       const int stage = s * rows * src_stride;
