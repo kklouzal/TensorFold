@@ -529,78 +529,11 @@ Serving, 8x V100 ETP4, `2e94d16c` against `d20f2248`, A B B A:
 
 ## DSpark attention banks kept FP16 (2026-12-05)
 
-At TP8 each draft stage's requestwise attention ran FP32 cuBLAS SGEMMs over FP32 copies of `wq_a`, `wq_b`, `wo_a`
-and `wo_b` (widened from the exact FP16 banks at load), and widened `wkv` on every call. Every row operand of these
-five projections is already FP16 (the stage inputs, the FP16-cut query, the QDQ attention output and the FP16-cut
-`wo_a` output), and every bank value is an FP16 rounding of its FP8 decode. Products of two FP16 values are exact in
-FP32, so only the summation can differ.
-
-The banks now stay FP16 and `dspark_stage0._bank` runs `dense_small.matmul_k16` on SM70. It is the weight-streaming
-WMMA kernel with a new accumulation (rows up to 64):
-
-* each 16-K step multiplies into a fresh zero accumulator: 16 exact products, one tensor-core sum;
-* a 64- or 128-K chunk's partials are added round-to-nearest in FP32;
-* each chunk sum is added to the running sum, and the K splits are summed in a fixed order.
-
-The V100 tensor core aligns and truncates when it accumulates (Fasi et al. 2021). The kernel therefore never lets
-it carry the running sum.
-
-The widened copies are gone: 63,700,992 elements per GPU over the three stages, 2 bytes each, so **121.5 MiB per
-GPU**. The split-K workspace takes 2.5 MiB, so the net gain is 119 MiB. The KV pool absorbs the freed memory at
-startup. The FP32 `wkv` temporaries in the draft captures are also gone.
-
-**Accuracy against FP64.** The bench (`tests/cuda/deepseek_v41/ds41_draft_bank_bench.py`, `gpu0`, image
-`tensorfold-v100:deepseek-w4-d20f2248`) used the served drafter's TP8 rank-0 banks. It recorded the operands of the
-former path's draft forwards: 8 slots with windows built like serving context rows from target-embedding taps, two
-contexts, and 1/4/8 requests (5/20/40 rows). Totals over all five banks, three stages and all three row counts:
-
-| | mean abs | max abs | mean rel | max rel | norm rel | FP16 cut mismatches |
-|---|---:|---:|---:|---:|---:|---:|
-| FP32 SGEMM, widened banks (former) | 8.87e-8 | 4.88e-6 | 3.03e-7 | 3.65e-4 | 7.83e-8 | 5.94e-4 |
-| `matmul_k16` (selected) | **7.85e-8** | **3.19e-6** | **2.56e-7** | **2.93e-4** | **6.66e-8** | **4.92e-4** |
-| 16-K partials added one by one (rejected) | 1.12e-7 | 6.14e-6 | 3.40e-7 | 4.68e-4 | 1.02e-7 | 6.79e-4 |
-| chained WMMA accumulator (`dense_small.matmul`) | 2.26e-7 | 1.60e-5 | 6.40e-7 | 1.18e-3 | 2.23e-7 | 1.22e-3 |
-| cuBLAS FP16 GEMM, FP32 compute (tensor cores) | 2.94e-7 | 3.31e-5 | 7.03e-7 | 9.28e-4 | 3.94e-7 | 1.34e-3 |
-| cuBLAS FP16, `COMPUTE_32F_PEDANTIC` | 1.07e-7 | 5.39e-6 | 3.36e-7 | 4.74e-4 | 9.45e-8 | 7.01e-4 |
-| Triton FMA (FP32 IEEE dot), split-K | 1.33e-7 | 1.41e-5 | 4.06e-7 | 4.74e-4 | 1.45e-7 | 8.10e-4 |
-| Triton FP16 `tl.dot` (MMAv1), split-K | 1.93e-7 | 1.60e-5 | 5.45e-7 | 9.44e-4 | 2.03e-7 | 1.07e-3 |
-
-"FP16 cut mismatches" counts outputs whose FP16 rounding differs from the correctly rounded exact value. Four of the
-five outputs are cut to FP16 by their consumers.
-
-Per bank and row count the result is mixed. The selected kernel's mean abs error is 0.75x to 1.08x of the SGEMM's,
-and it is worse in 6 of 15 cells, by at most 8% (`wo_b` and `wq_b` at 20 rows). Its max relative error is 0.62x to
-1.54x (`wq_b`, 5 rows). FP16 cut mismatches are 0.61x to 2.2x, the 2.2x being 11 vs 5 of 15,360 `wkv` outputs at
-5 rows.
-
-The tensor core's own truncation sets a floor near the SGEMM's level. A CPU model of the V100 HMMA (exact products,
-truncating alignment and normalization) puts a fresh 4-K design only about 13% below the selected one, so the
-remaining per-cell differences are rounding noise of the same size.
-
-**Speed.** CUDA graphs on one V100 (185 W), medians of alternating rounds, in us:
-
-| | 5 rows | 20 rows | 40 rows |
-|---|---:|---:|---:|
-| 15 bank GEMMs of a draft forward, former | 636 | 748 | 1,114 |
-| the same, `matmul_k16` | 277 | 395 | 557 |
-| head forward (`DSparkHead.forward`, depth 5), former | 1,875 | 2,964 | 4,310 |
-| the same, `matmul_k16` | 1,528 | 2,590 | 3,712 |
-
-Over 1-8 requests the head forward is 0.34-0.65 ms (12-18%) faster; a second run of the bench on the final
-commit reproduced every row within 2%.
-
-cuBLAS's tensor-core FP16 GEMM was up to 30% faster on `wkv` and `wo_a` at 20-40 rows (11% over all 15 GEMMs at 40
-rows, no faster in the head forward) but 3.7x less accurate. Pedantic cuBLAS and both Triton forms were slower.
-
-**Tests.** The glue test runs the requestwise attention with the k16 GEMM bit-identically against its torch
-oracle. `test_sm70_dense_small.py` checks the accumulation bound, determinism and padding rows for 1-64 rows. It
-also requires the summed error of the draft row counts to stay within 1.1x of the SGEMM's. That bound was set from
-the real-operand ratios above, where it rejects both rejected accumulations; on the test's Gaussian operands k16
-measured 0.52x, and the rejected accumulations were not run on them. The DSpark reference oracle now accumulates
-its projections in FP64 (see that test's docstring); against it the k16 head's largest same-input stage update is
-6.8e-3 (bound 1e-2). The affected CUDA tests passed on the V100 (39 passed: dense_small, glue, reference,
-speculation). Draft proposals change bits; verification still decides every emitted token (which rows run as
-verify rows can change, and with it near-tie tokens).
+At TP8 each draft stage's attention ran FP32 cuBLAS SGEMMs over FP32 copies of its banks. The banks stayed FP16 from
+this change on, with a weight-streaming tensor-core GEMM (`dense_small.matmul_k16`) whose summed error against FP64 was
+0.89x the SGEMM's. That freed 119 MiB a GPU and made the head's forward 12-18% faster over 1-8 requests. Since
+2026-12-22 the banks are the checkpoint's own 8-bit values and the GEMM is gone
+([One launch per stage of a decode layer](#one-launch-per-stage-of-a-decode-layer-2026-12-22)).
 
 Serving, 8x V100 ETP4, `c29e9d06` against `2e94d16c`, A B B A:
 
@@ -611,8 +544,8 @@ Serving, 8x V100 ETP4, `c29e9d06` against `2e94d16c`, A B B A:
 * 12-cell 8K matrix: aggregate decode 1.006 (1.003-1.008), an established gain with no cell regressions; prefill
   1.000.
 
-ETP2 and ETP1 ranks (and ETP4 without compact fragments) keep the whole GGUF blocks that cover their down input
-columns, starting 0, 64, 128 or 192 values into a block. Their down GEMM now reads those rows directly as well,
+ETP2 and ETP1 ranks (until 2026-12-22 also ETP4 with vision or more than 128K of context) keep the whole GGUF blocks
+that cover their down input columns, starting 0, 64, 128 or 192 values into a block. Their down GEMM now reads those rows directly as well,
 starting mid-block where the cut does, and writes the same canonical tiles, so it is also bit-identical. Gate|up
 behaves as at ETP4: IQ1_M is faster at every size and IQ2 up to about 2,048 rows. The direct down rows win longer
 than the fragments: up to 4,096 rows for IQ2_XXS and IQ1_M and 3,072 for IQ2_XS. At 6,144 rows IQ1_M is about 1%
@@ -985,6 +918,9 @@ measured, so they keep the LL row limits (16 and 11).
 
 ### Bulk variant for 41-64 rows
 
+Superseded on 2026-12-22 by sums over 128-byte lines and removed
+([One launch per stage of a decode layer](#one-launch-per-stage-of-a-decode-layer-2026-12-22)).
+
 LL lines carry 8 payload bytes in 16, so past about 28 rows the hierarchical path loses to NCCL. `hier_bulk_kernel`
 runs the same three stages with plain 16-byte stores in its own mailbox (FP32 partials of up to 64 x 5120 per rank,
 4.6 MB per GPU), and publishes each (row, column segment) unit with one system-scope release/acquire flag per stage
@@ -1069,7 +1005,7 @@ One change set on top of the 64-row mHC transition, target arithmetic bitwise un
   drafter stage attention on tensor cores (gain at most 0.15% from two requests, a loss at one, more FP16 cut
   mismatches against FP64), and a lane-sequential FMA GEMV for the drafter's small projections (10-20% slower).
 
-Follow-up, drafter first stage (`FUSED_STAGE0_MAX_REQUESTS`): with up to 8 requests the DSpark head's first stage runs
+Follow-up, drafter first stage (`FUSED_STAGE0_MAX_REQUESTS`, until 2026-12-22): with up to 8 requests the DSpark head's first stage runs
 its mHC mixes, collapse / expand and MoE through the same fused kernels as stages 1-2 (its attention stays
 requestwise) instead of the exact FP32 stage-0 path; more requests keep that path (static per CUDA graph). This
 changes draft proposals only; acceptance is the contract.
@@ -1283,6 +1219,84 @@ A frame costs about 13.8 + 0.57 rows + 1.2 streams + 1.6 (8-row tiles - 1) ms.
 
 Sixteen sessions take longer with drafted rounds although steady decode at that width is faster, and the matrix's
 16-stream cells decode no more in all, so rounds from 13 admitted requests stay ordinary, as before.
+
+## One launch per stage of a decode layer (2026-12-22)
+
+A decode layer was a chain of about thirty small kernels. Between them the GPU idles for about 1.5 us each, every kernel
+reads its operands again, and some of them moved the weights at a third of the memory's speed. Node traces of the
+previous build put 7% of a one-stream round in such gaps and another 11% in transfers and waits for other GPUs. A decode
+layer of up to 64 rows now runs these kernels, each a single launch (`tensorfold.cuda.sm70`):
+
+| Kernel | Does, in one launch | Before |
+|---|---|---|
+| `ds41_hc` | hyper-connection expand, the next boundary's mixes, the normalized collapse | one launch that read each residual twice |
+| `ds41_query` | query norm, `wq_b`, RoPE and H64 basis; window row norm, RoPE, RotorQuant row, and its place in the ring | 7 launches |
+| split attention (`onecat_ds41_fused`) | a token's heads on several blocks, scores to the rotated FP8 output | 2-3 launches, one block a token |
+| `ds41_route` | gate projection, top-6, the local experts, usage counts | 2 launches |
+| `ds41_experts` (ETP4) | the routed experts from activations to each route's row | 4-5 launches |
+| `sum_terms_pair` | the ranks' sum, which adds up the routes' rows and the shared expert's itself | 2-3 launches |
+
+They share one device: about 80 blocks (one an SM) that wait for each other inside the kernel (`ds41_meeting.cuh`) where
+a value needs all columns, instead of ending the launch. No two such kernels may be in flight on a GPU at a time.
+Cross-GPU sums from 7 rows send 128-byte lines with their own generation number instead of 16-byte ones.
+
+The DSpark draft head runs on the same kernels: its weights are the checkpoint's 8-bit values with their exact scales
+(`ds41_dense` format E8), its attention and its context rows are one launch each (`ds41_draft_attention`), its experts
+run on tensor cores (`ds41_draft_experts`), and the five Markov steps with the exchange of the ranks' maxima are one
+launch (`ds41_draft_tokens`). Drafting needs the small NVLink collectives; a node without them cannot use `--draft-method
+dspark` at eight ranks.
+
+Kernel times on one V100 (microseconds, CUDA graphs):
+
+| | 1 | 4 | 8 | 16 | 32 | 64 rows |
+|---|---:|---:|---:|---:|---:|---:|
+| router, two launches | 12.0 | 16.4 | 24.2 | 23.4 | 34.9 | 58.4 |
+| `ds41_route` (from 3 rows) | - | 14.7 | 15.6 | 17.8 | 23.7 | 38.5 |
+| query and window row, separate | 22.4 | | 23.4 | 26.1 | 33.2 | 48.9 |
+| `ds41_query` | 14.2 | | 14.6 | 18.1 | 25.8 | 39.2 |
+
+The draft head's forward went from 4.5 to 1.2 ms at one request, 4.5 to 2.1 at eight and 6.9 to 3.2 at sixteen, and the
+context rows of four verified tokens from 653 to 116 us. The routed experts take 0.66-0.86 of the separate launches' time
+from 3 rows.
+
+A layer's kernels are about 400 KB of machine code, and the 6 MB L2 cache holds code as well as data. A kernel whose code
+is no longer there starts 4-10 us later. On one V100 the code survived up to about 3 MB of ordinary reads and writes
+between two uses of a kernel and was gone from 4 MB, while a layer reads tens of MB of weights. Evict-first reads and
+writes (PTX `.cs`) never displaced it, whatever their amount, so these kernels read weights that way, and each large
+buffer by its last reader. PTX defines the operator as a performance hint that does not change memory ordering. Rounds in
+one node trace each, before and after (profiler attached, greedy): 15.6 to 13.6 ms at one stream, 21.7 to 19.9 at four,
+31.3 to 30.5 at eight, 20.4 to 19.2 at sixteen (ordinary rounds). From about 24 rows a layer still moves enough ordinary
+data to lose part of its code.
+
+The results are not the former kernels' bits: sums keep FP32 where the former launches rounded to FP16 between them, and
+the summation order differs. Each kernel's GPU test bounds its error by the replaced kernels' or by an FP64 reference.
+
+**Serving** (source `a89552d8` against `471e06a8`, eight V100s at 200 W, ETP4, RotorQuant Q4, 1,048,576-token context;
+one visit of the former build, two of the new one where marked *):
+
+| | change |
+|---|---|
+| decode per stream, 8K prompts at 1-16 requests, greedy and sampled * | +15.6 to +39.5%, geometric mean +25.6% |
+| decode of all streams together, same cells * | +30.5 to +61.2%, geometric mean +42.9% |
+| prefill, same cells * | -0.3 to +4.3%, geometric mean +2.5% |
+| time of a steady decode round, 1 / 2 / 4 / 8 / 12 / 16 streams, sampled | 18.5 / 21.2 / 28.8 / 44.3 / 53.2 / 25.5 ms to 13.3 / 14.7 / 19.4 / 30.2 / 36.8 / 18.9 ms |
+| replayed coding-agent turns, one at a time | 1.39x the speed (median; tenth percentile 1.16x) |
+| summed turn time of 2 / 6 / 12 / 16* sessions, 8K contexts | -12 / -10 / -8 / -8% |
+| the same, 100K contexts | -16 / -6 / -7 / -6% |
+| 2K and 20K prompts beside four live streams at 64K | -1.0 and -0.3% tokens a second; largest gap 175 ms (former 172) |
+| target KV pool | 166,836 pages (former 137,692), as ETP4 now loads compact down banks only |
+
+At 6 and 12 sessions the 99th percentile of the gaps between tokens rose (8K contexts 176 to 200 and 216 to 260 ms; one
+visit each); at 16 it was within 4% (two visits). Most of these gaps are 250-350 ms and shared by all streams, in both
+builds.
+
+Quality, teacher-forced on corpus-v1: the prefill NLL is equivalent (-0.0010, 95% interval -0.0043 to +0.0006). The decode
+NLL changed by +0.0012 (-0.0034 to +0.0057), which this corpus cannot tell from none. A worst case of two cold
+1,048,576-token prompts, a 131K-token score and four images left 1,492 MiB free on the fullest GPU. Three live expert
+placements held admissions for 0.1 s each and left the round times unchanged.
+
+Drafting at 13-16 streams (40 to 52 verify rows) was tried again on these kernels. Steady decode was 11-22% faster at 14 and
+16 streams, but 16 closed-loop sessions took 0.1-0.3% longer in the mean of two visits, so ordinary rounds stay from 13.
 
 ## FastRUA fixed-depth screening
 
@@ -1775,21 +1789,12 @@ that a grammar, a penalty or probability output needs in full draw the same way 
 rank 0's GPU. Top-k policies, and a top-p too small for the device's exact arithmetic
 (below about 2^-51), keep the host sampler.
 
-`tests/cuda/deepseek_v41/test_dspark_reference.py` compares the DSpark head
-with the independent pure-torch oracle (`dspark_reference.py`) on one
-serving-layout rank of the 1017 FT drafter. This exposes kernel drift that only
-lowers acceptance and leaves the emitted tokens unchanged. Each head stage runs
-on the oracle's input state for that stage. The test bounds the routing keys,
-the router's top-3 choice and, for rows whose routed experts match, the stage
-output and the next pre-mix. End-to-end rows are only reported: FP8 code
-crossings and near-tied stage-2 routes make the three-stage function
-discontinuous. When only the summation order changes, the oracle differs from
-itself by up to 0.1 relative L2 per row, and by up to 1.34 on a route flip. It
-needs one free GPU with about 4 GiB available. The bounds come from CPU
-measurements (Triton interpreter, MXFP4 contract model). On one V100 (2026-12-03,
-tree 30a75c1d), all four cases passed. Same-input stage outputs differed by
-1e-4 to 3.3e-3 relative L2, well inside the bounds. End-to-end rows matched
-the earlier record: 0.012 to 0.050, plus one route-flip row at 0.949.
+`tests/cuda/deepseek_v41/test_dspark_fused.py` compares the DSpark head with the independent pure-torch oracle
+(`dspark_reference.py`) on one serving-layout rank. This exposes kernel drift that only lowers acceptance and leaves the
+emitted tokens' distribution unchanged. Each head stage runs on the oracle's input state for that stage, and the test
+bounds the stage outputs and the next pre-mix of rows whose routed experts match. End-to-end rows are not compared: FP8
+code crossings and near-tied routes make the three-stage function discontinuous. When only the summation order changes,
+the oracle differs from itself by up to 0.1 relative L2 per row, and by up to 1.34 on a route flip.
 
 A reply grammar such as strict tool calling constrains nothing until the reply
 reaches it. While a stream's grammar is idle, for example during thinking, the
@@ -2061,17 +2066,20 @@ qualification remain pending.
 - Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and kept across live expert
   placements. Each batch has
   index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
-  all-gathers and, on the V100 hybrid cube mesh, the hierarchical row all-reduce for sums up to 34 rows at ETP4 (16 at
-  ETP2, 11 at ETP1) and its bulk variant for 41-64 rows at ETP4
-  ([Hierarchical decode sums](#hierarchical-decode-sums-2026-12-21)), elsewhere an LL row all-reduce
+  all-gathers and, on the V100 hybrid cube mesh, the hierarchical row all-reduce
+  ([Hierarchical decode sums](#hierarchical-decode-sums-2026-12-21)): 16-byte lines up to 16 rows at ETP2 and 11 at ETP1,
+  at ETP4 up to 6 rows and 128-byte lines for 7-80 (FP32 sums from 9), elsewhere an LL row all-reduce
   (up to 16 rows, 11 at ETP1 and inside DSpark verify frames), a compact
   device greedy argmax and keyed device sampling for top-k-off sampled streams (both feed run-ahead rounds; no
   radix select without a top-p cut), batched host sampling for other policies (one host wait per round), and
-  expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op) below 128 rows. From 3
+  one launch per stage of a layer up to 64 rows
+  ([kernels](#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Other batches below 128 rows, and ETP2 / ETP1 decode,
+  use expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op). From 3
   rows the shared expert runs on a forked stream beside the router and routed experts (same bits).
-- DSpark: verify graphs per width at the 32,768-position class and `--context`; widths 1-8 at depths
-  `5,3,3,3,2,3,3,3` (bypass width 9). Between replays, one fused kernel decides every lane's acceptance on the
-  device. Its Triton kernels, the draft-row gather and the draw are compiled at startup after the verify captures.
+- DSpark: verify graphs per width at the 32,768-position class and `--context`, with the
+  [verify rows](#rows-by-confidence-2026-12-22) of each width. Between replays, one fused kernel decides every lane's
+  acceptance on the device. Its Triton kernels, the draft-row gather and the draw are compiled at startup after the
+  verify captures.
 - Weights: dense Q8_0 projections keep one FP16 scale word per step (21.9 MiB per GPU less), and the ratio-2
   compressor's coefficients stay BF16 (30.0 MiB less): rows 1-2 on the row grid, 3-16 on `ds41_gate`, 17-256 on
   `ds41_gate.rows`, larger chunks on cuBLAS over per-call FP32 widening (the former bits).
