@@ -35,7 +35,9 @@ constexpr unsigned long long kTurn = 1024;
 // Synchronizing accesses of the GPU's memory model (PTX ISA 8.8 and 8.9; sm_70). What a thread did before it releases a
 // value, and what other threads did before a barrier that it left first, is seen after a load that acquires this value or a
 // later sum of it, and past a barrier behind that load: leaving __syncthreads or __syncwarp is ordered after the other
-// threads' calls (CUDA programming guide, 5.4.4: "strongly happens before"), and that order is transitive.
+// threads' calls (CUDA programming guide, 5.4.4.1 and 5.4.4.2: "strongly happens before"; of the two, PTX ISA 8.9.4 lists
+// only bar.cta, and 9.7.15.2 gives bar.warp.sync's guarantee), and that order is transitive. __ldg's are outside the model.
+// The 32-bit forms take 32-bit counters only: accesses of different sizes to one counter do not synchronize.
 // A release waits for this thread's stores and loads under way; an acquiring load waits for nothing but itself, where
 // __threadfence() waits for all: 0.17 us a meeting.
 __device__ __forceinline__ unsigned long long add_release(uint64_t* at, unsigned long long v) {
@@ -44,13 +46,17 @@ __device__ __forceinline__ unsigned long long add_release(uint64_t* at, unsigned
                : "=l"(before) : "l"(__cvta_generic_to_global(at)), "l"(v) : "memory");
   return before;
 }
-__device__ __forceinline__ unsigned add_release(void* at, unsigned v) {
+template <class Counter>
+__device__ __forceinline__ unsigned add_release(Counter* at, unsigned v) {
+  static_assert(sizeof(Counter) == 4, "a 32-bit counter");
   unsigned before;
   asm volatile("atom.add.release.gpu.global.u32 %0, [%1], %2;"
                : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
   return before;
 }
-__device__ __forceinline__ unsigned add_acq_rel(void* at, unsigned v) {
+template <class Counter>
+__device__ __forceinline__ unsigned add_acq_rel(Counter* at, unsigned v) {
+  static_assert(sizeof(Counter) == 4, "a 32-bit counter");
   unsigned before;
   asm volatile("atom.add.acq_rel.gpu.global.u32 %0, [%1], %2;"
                : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
@@ -83,7 +89,7 @@ __device__ __forceinline__ void await(const uint64_t* word, unsigned long long a
   __syncthreads();
 }
 
-// The same of `blocks` CTAs of a launch, one of them `first`, with a word of their own.
+// meet(word) of `blocks` CTAs of a launch only, one of them `first`, with a word of their own.
 __device__ __forceinline__ void meet(uint64_t* word, unsigned blocks, bool first) { await(word, arrive(word, blocks, first)); }
 
 __device__ __forceinline__ void meet(uint64_t* word) {

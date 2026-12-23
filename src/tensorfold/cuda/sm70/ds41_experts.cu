@@ -68,8 +68,8 @@ __device__ __forceinline__ uint2 look(const unsigned char* shared, uint32_t at) 
   return *reinterpret_cast<const uint2*>(shared + Offset + at);
 }
 
-// A load of what this launch wrote before a fence the reader has seen: an ordinary one, since the memory model excludes
-// __ldg's.
+// A load of what this launch wrote before a meeting or a release that the reader has acquired: an ordinary one, since the
+// memory model excludes __ldg's.
 template <class V>
 __device__ __forceinline__ V fresh(const V* p) {
   return *p;
