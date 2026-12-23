@@ -49,6 +49,12 @@ def test_hier128_mailbox_bytes_at_64_rows_on_eight_ranks():
     assert small_gather.hier128_mailbox_bytes(8, 64, 5120) == 2 * 7 * 2816 * 128 + 16
 
 
+def test_gather128_mailbox_bytes_at_the_decode_indexers_capacity():
+    # 64 rows of 69 lines with 120 payload bytes: 2 parities x 8 ranks' slots of 4,416 lines, and the 16-byte state.
+    assert small_gather.gather128_mailbox_bytes(8, 64 * 69 * 120) == 2 * 8 * 4416 * 128 + 16
+    assert small_gather.gather128_mailbox_bytes(8, 121) == 2 * 8 * 2 * 128 + 16         # a begun line is a whole one
+
+
 def test_each_open_has_its_own_store_namespace():
     first = small_gather.store_prefix("tf_nccl_uid", "a" * 32)
     second = small_gather.store_prefix("tf_nccl_uid", "b" * 32)

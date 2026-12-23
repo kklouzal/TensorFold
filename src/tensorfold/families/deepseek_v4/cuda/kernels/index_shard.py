@@ -28,6 +28,9 @@ from .triton_utils import jit, on_triton_device, tl, triton
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
+# Bytes a rank gathers without NCCL: 64 rows of the 32K class's shards (8 KiB a row), or of the 1M class's candidates (8) and
+# pool blocks (4), in one gather up to 43 rows. In whole lines of 120 bytes: a row's shard takes 69 of them.
+GATHER_BYTES = 64 * 69 * 120
 
 
 HEAD_WEIGHT_ROWS = 64     # decode / verify frames up to 64 rows; larger frames and prompt chunks keep cuBLAS
@@ -70,11 +73,11 @@ def eligible(heads: int, world: int, width: int) -> bool:
     return heads * world == HEADS and world == WORLD and width % (WORLD * BN) == 0
 
 
-def shard_scores(q, w, cache, block_table, positions, valid, token_req, out, *, layout, source, rank):
+def shard_scores(q, w, cache, block_table, positions, valid, token_req, out, *, layout, source, rank, used=None):
     """This rank's key blocks (b % WORLD == rank) of every row's scores, all heads, into FP16 out [T, width / WORLD]
     (``q`` / ``w``: ``mu_reindex.query_heads``). A valid row without a request (token_req < 0: padding under the Step
     contract) reads no keys, but the selection ranks its (position + 1) // ratio slots like any valid row's: they are
-    set to -inf. Slots past a row's length, and invalid rows, stay unwritten."""
+    set to -inf. Slots past a row's length, and invalid rows, stay unwritten. ``used``: ``ds41_index_scores.shard``."""
     from tensorfold.cuda.sm70 import ds41_index_scores
 
     from .mu_reindex import query_heads
@@ -85,7 +88,7 @@ def shard_scores(q, w, cache, block_table, positions, valid, token_req, out, *, 
         raise ValueError("position-sharded indexer scores need FP16 queries of all heads and FP16 key-block rows")
     ratio, _rows, _c, i_offset = layout.regions[source]
     return ds41_index_scores.shard(q, w, cache, block_table, positions, valid, token_req, out, ratio=ratio,
-                                   block_size=layout.block_size, offset=i_offset, rank=rank)
+                                   block_size=layout.block_size, offset=i_offset, rank=rank, used=used)
 
 
 def query_buffer(tokens, heads, device):
@@ -116,14 +119,15 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
                                   out=out, k=k, hierarchy=hierarchy)
     # 2. this rank's key blocks, all heads
     shard = torch.empty(tokens, width // WORLD, dtype=torch.float16, device=device)
+    used = torch.empty(tokens, dtype=torch.int32, device=device) if width < RANK_LOCAL_MIN else None
     shard_scores(q_all, w_all, cache, block_table, positions, valid, token_req, shard, layout=layout, source=source,
-                 rank=rank)
+                 rank=rank, used=used)
     if width >= RANK_LOCAL_MIN:
         return select_rank_local(shard, positions, valid, ratio, width, rank=rank, comm=comm, selection=selection,
                                  out=out, k=k, hierarchy=hierarchy)
-    # 3. every rank: the whole rows (rank-major blocks, read in place), then their selection
+    # 3. every rank: the rows as far as they are filled (rank-major blocks, read in place), then their selection
     rows = torch.empty((WORLD,) + tuple(shard.shape), dtype=torch.float16, device=device)
-    comm.all_gather(shard, rows)
+    comm.all_gather(shard, rows, used)
     return select_gathered(rows, positions, valid, ratio, selection=selection, out=out, k=k, hierarchy=hierarchy)
 
 
@@ -162,9 +166,9 @@ def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, sele
     """``select_gathered``'s selection without gathering the rows: each rank ranks its own shard (the top k of its
     share of every row; for the pool source also its top blocks by their largest score), an all-gather assembles every
     rank's candidates (at most k (+ the pool size) per row and rank, whatever the width), and every rank merges them.
-    Positions and blocks that exceed the small all-gather's mailbox (``comm.small_gather_bytes``) together, not each,
-    take one all-gather each (22 to 32 rows of the 1M class): NCCL's waits on an event, which the conditional graph
-    nodes of a row menu cannot run (``dspark_graph.SpecShape._menu``).
+    Positions and blocks that exceed the small all-gather's mailbox (``comm.gather_bytes``) together, not each, take one
+    all-gather each: NCCL's waits on an event, which the conditional graph nodes of a row menu cannot run
+    (``dspark_graph.SpecShape._menu``).
     The selection of a row is the top k under (orderable score desc, position asc), a strict total order, so it lies
     in the union of the ranks' own top k: the result and the published pool are those of select_gathered, bit for
     bit. The collectives' shapes depend only on the frame (rows, width, k, pool) and the communicator's mailbox, so
@@ -182,7 +186,7 @@ def select_rank_local(shard, positions, valid, ratio, width, *, rank, comm, sele
         lists.append(candidate_columns(pool.shape[1], blocks))
         if candidate_dtype(blocks) != torch.int32:
             raise ValueError("rank-local pool blocks are packed into int32 candidates")
-    separate = 4 * tokens * max(lists) <= comm.small_gather_bytes < 4 * tokens * sum(lists)
+    separate = 4 * tokens * max(lists) <= comm.gather_bytes < 4 * tokens * sum(lists)
     operands = [torch.empty(tokens, wide, dtype=torch.int32, device=device)
                 for wide in (lists if separate else [sum(lists)])]
     sends = operands if separate else operands[0].split(lists, 1)

@@ -23,6 +23,8 @@ struct Args {
   const int32_t* token_req;
   const int32_t* cand;      // candidate mode: slot s holds key cand[t][(s >> shift) * cand_step] << shift | low bits
   half* out;                // [tokens, slots]
+  int32_t* used;            // shard mode, null or [tokens]: the bytes of a row before which rank 0, and so every rank, has all
+                            // of its scores
   int64_t q_row, q_group, w_row, w_group;                    // strides in values
   int64_t out_stride, table_stride, cand_stride, cand_step;
   int64_t page_bytes;

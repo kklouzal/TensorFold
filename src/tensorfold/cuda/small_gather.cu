@@ -490,6 +490,75 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
   complete_call(q.state, generation, aborted);
 }
 
+// The gather on 128-byte lines (small_gather_lines128.cuh: whole lines, 64-bit generations, nothing to clear), with
+// small_gather_kernel's routes, block rows and reuse ordering: 120 payload bytes in 128 instead of 8 in 16. A rank's payload is
+// rows, of which each may send its first used[r] bytes only (the same on every rank; a rank always sends one line, on which
+// the reuse ordering rests). A row starts a line of its own. A warp handles four lines, one for each relay residue.
+__global__ void __launch_bounds__(kThreads) gather128_kernel(Gather128Params p) {
+  __shared__ int first[kMaxGatherRows + 1], limit[kMaxGatherRows], sums[kThreads / 32];  // lines before a row, its bytes
+  const uint64_t generation = call_generation(p.state);
+  const int t = threadIdx.x, lane = t & 31, warp = t >> 5, j = t & 7;
+  int lines = 0;
+  if (t < p.rows) {
+    const int bytes = p.used ? min(max(p.used[t], 0), p.row_bytes) : p.row_bytes;
+    limit[t] = bytes;
+    lines = max((bytes + kLinePayload - 1) / kLinePayload, int(t == 0));
+  }
+#pragma unroll
+  for (int k = 1; k < 32; k <<= 1) {
+    const int before = __shfl_up_sync(0xffffffffu, lines, k);
+    if (lane >= k) lines += before;
+  }
+  if (lane == 31) sums[warp] = lines;
+  __syncthreads();
+  for (int w = 0; w < warp; ++w) lines += sums[w];
+  if (t < p.rows) first[t + 1] = lines;
+  if (t == 0) first[0] = 0;
+  __syncthreads();
+
+  const int total = first[p.rows], source = p.order[blockIdx.y];
+  const long long slot = ((long long)(generation & 1u) * p.world + source) * p.slot;
+  unsigned char* const to = p.recv + (long long)source * p.rows * p.row_bytes;
+  const bool mine = source == p.rank, in_place = mine && p.send == to;
+  bool aborted = false;
+  uint32_t released = 0u;
+  for (long long u = blockIdx.x * 8ll + warp; u * 4 < total && !aborted; u += gridDim.x * 8ll) {
+    const int l = int(u) * 4 + (lane >> 3);
+    const bool live = l < total;
+    int row = 0;                               // the last with first[row] <= l
+    for (int end = p.rows; live && end - row > 1;) {
+      const int middle = (row + end) / 2;
+      if (first[middle] <= l) row = middle;
+      else end = middle;
+    }
+    const int offset = live ? (l - first[row]) * kLinePayload + j * 16 : 0;
+    const bool in0 = live && offset < limit[row], in1 = live && j < 7 && offset + 8 < limit[row];
+    const long long at = (long long)row * p.row_bytes + offset, line = (slot + l) * kLineBytes + j * 16;
+    ulonglong2 v[1];
+    uint32_t out;
+    if (mine) {
+      v[0].x = in0 ? *reinterpret_cast<const unsigned long long*>(p.send + at) : 0ull;
+      v[0].y = j == 7 ? generation : in1 ? *reinterpret_cast<const unsigned long long*>(p.send + at + 8) : 0ull;
+      out = p.direct;
+    } else {
+      const unsigned char* const from[1] = {live ? p.box[p.rank] + line : nullptr};
+      if (!take_lines<1>(from, v, j == 7, generation, p.abort, p.rank, source)) {
+        aborted = true;
+        break;
+      }
+      out = p.forward[l % kSplit][source];
+    }
+#pragma unroll
+    for (int peer = 0; peer < kMaxWorld; ++peer)  // a line's eight threads take part together: one store a line
+      if (live && (out >> peer & 1u)) store16(p.box[peer] + line, v[0].x, v[0].y);
+    if (in0 && !in_place) *reinterpret_cast<unsigned long long*>(to + at) = v[0].x;
+    if (in1 && !in_place) *reinterpret_cast<unsigned long long*>(to + at + 8) = v[0].y;
+    if (!mine && live && j == 7) released |= release_line(p.box[p.rank] + line);
+  }
+  if (p.rows < 0) *reinterpret_cast<volatile uint32_t*>(p.box[p.rank]) = released;  // never: it keeps the loads
+  complete_call(p.state, generation, aborted);
+}
+
 // The bulk all-reduce: F32 false (allreduce_bulk) rounds each rank-ordered FP32 sum once to FP16 and moves
 // 8-byte phase-2 words into FP16 rows; F32 true (allreduce_bulk_f32; wide mailbox) moves the FP32 sums
 // themselves as 16-byte words into FP32 rows (bitwise what a rank-ordered consumer of the gathered partials
@@ -628,6 +697,7 @@ cudaError_t occupancy(Kernel kernel, int* per_sm) {
     case Kernel::kBulk: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<false>, kThreads, 0);
     case Kernel::kBulkF32:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<true>, kThreads, 0);
+    case Kernel::kGather128: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, gather128_kernel, kThreads, 0);
   }
   return cudaErrorInvalidValue;
 }
@@ -654,6 +724,11 @@ cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cu
     hier128_kernel<true, 0><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
   else
     hier128_kernel<false, 0><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  return cudaGetLastError();
+}
+
+cudaError_t launch_gather128(const Gather128Params& p, unsigned blocks, cudaStream_t stream) {
+  gather128_kernel<<<dim3(blocks, p.world), kThreads, 0, stream>>>(p);
   return cudaGetLastError();
 }
 
