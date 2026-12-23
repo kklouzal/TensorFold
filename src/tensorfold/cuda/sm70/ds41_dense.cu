@@ -484,16 +484,12 @@ __global__ void __launch_bounds__(32 * KW * TN)
                            reinterpret_cast<half2*>(smem + MT * KW * kXsVecs<KW, MT>), acc);
   float* red = reinterpret_cast<float*>(smem);
   share_sums<KW, TN, MT>(red, acc);
-  const auto quad = [&](int i, int n) {  // columns 4 (n % 8) .. + 3 of row n / 8 of tile i, FP16; write_tile's mapping
+  const auto quad = [&](int i, int n) {  // columns 4 (n % 8) .. + 3 of row n / 8 of tile i, FP16
     const int row = n / 8;
     if (row >= M) return 0ull;
     float v[4];
 #pragma unroll
-    for (int c = 0; c < 4; ++c) {
-      const int col = n % 8 * 4 + c;
-      const int lane = (row & 1) | (((col >> 1) & 1) << 1) | ((col >> 3) << 2) | ((row & 4) << 2);
-      v[c] = shared_sum<KW, TN>(red, row / 8, i, lane * 8 + ((col & 1) | (row & 2) | (((col >> 2) & 1) << 2)));
-    }
+    for (int c = 0; c < 4; ++c) v[c] = shared_sum<KW, TN>(red, row / 8, i, element(row, n % 8 * 4 + c));
     const half2 a = __floats2half2_rn(v[0], v[1]), b = __floats2half2_rn(v[2], v[3]);
     return static_cast<unsigned long long>(*reinterpret_cast<const uint32_t*>(&b)) << 32 | *reinterpret_cast<const uint32_t*>(&a);
   };

@@ -6,6 +6,8 @@
 #include <cuda_runtime_api.h>
 
 #include <cstdint>
+#include <cstring>
+#include <string>
 
 namespace tensorfold::small_gather {
 
@@ -89,6 +91,15 @@ struct Hier128Params {
   long long pairs;                 // rows * row_pairs
   int rank, world;
 };
+
+// The parameters that hier128_call's bytes hold, for a launch that sends [rows, dims] partials ahead; state is null when they
+// are of no such call.
+inline Hier128Params ahead_call(const std::string& bytes, long long rows, long long dims) {
+  Hier128Params q{};
+  if (bytes.size() != sizeof(q)) return q;
+  std::memcpy(&q, bytes.data(), sizeof(q));
+  return !q.send && q.dims == dims && q.pairs == rows * q.row_pairs ? q : Hier128Params{};
+}
 
 // bulk_allreduce_kernel<F32>'s parameters (layout: small_gather.cu).
 struct BulkParams {

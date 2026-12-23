@@ -247,16 +247,13 @@ class Collectives:
             return None
         return PendingSum(self.world, partial, *more)
 
-    def ahead(self, group, x: torch.Tensor) -> AheadSum | None:
-        """The cross-rank sum of ``group``'s (``ds41_dense.Group``, one projection) FP16 products of ``x``, whose launch sends
-        them: the first of the sum's three hops then passes under the launch boundary. ``pending(FP32 products)``'s bits. None
-        (nothing launched) where the group or the lines do not take the shape."""
-        rows, dims = x.shape[0], group.widths[0]
-        if not self.reduce or not group.sends(rows) or not self.world.small_gather.hier128_ahead(rows, dims):
+    def ahead(self, rows: int, dims: int) -> AheadSum | None:
+        """A cross-rank sum of FP16 [rows, dims] partials whose first hop the launch that makes them sends
+        (``ds41_dense.Group.ahead``, ``ds41_attend_rows.AttendRows``): it passes under the launch boundary. ``pending(FP32
+        partials)``'s bits. None where the lines do not take the shape."""
+        if not self.reduce or not self.world.small_gather.hier128_ahead(rows, dims):
             return None
-        later = AheadSum(self.world, rows, dims)
-        group.ahead(x, later)
-        return later
+        return AheadSum(self.world, rows, dims)
 
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in

@@ -171,4 +171,11 @@ __device__ __forceinline__ void write_pair(const Seg& sg, int mt, int t, int v, 
   }
 }
 
+// The element of a tile's 256 accumulators of a row tile with row `row` (its last 3 bits count) and column `col` of 32:
+// write_pair's mapping, the other way.
+__device__ __forceinline__ int element(int row, int col) {
+  const int lane = (row & 1) | (((col >> 1) & 1) << 1) | ((col >> 3) << 2) | ((row & 4) << 2);
+  return lane * 8 + ((col & 1) | (row & 2) | (((col >> 2) & 1) << 2));
+}
+
 }  // namespace ds41_dense

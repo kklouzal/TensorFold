@@ -3,6 +3,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 
+#include "../small_gather_launch.h"
 #include "ds41_attend_rows_launch.h"
 #include "ds41_meeting.h"
 #include "ds41_sparse_attention_args.h"
@@ -31,7 +32,7 @@ ds41_dense::Segment planes(const Planes& from, int64_t tiles, int64_t groups, in
   return to;
 }
 
-void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& values, const Tensor& qsl,
+void run(const std::optional<Tensor>& out, const std::optional<std::string>& sum, const Tensor& query, const Tensor& ring, const Tensor& values, const Tensor& qsl,
          const Tensor& req_slot, const std::optional<Tensor>& cache, const std::optional<Tensor>& table,
          const Tensor& positions, const Tensor& valid, const Tensor& token_req, const std::optional<Tensor>& topk,
          const Tensor& sink, double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t compressed_row_bytes,
@@ -43,8 +44,14 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
   const int64_t tokens = query.size(0);
   TORCH_CHECK(tokens >= 1 && tokens <= kMaxTokens, "attention rows: 1..", kMaxTokens, " tokens");
   TORCH_CHECK(ring.scalar_type() == at::kByte, "attention rows: RotorQuant rings");
-  TORCH_CHECK(out.device() == device && out.scalar_type() == at::kFloat && out.is_contiguous() && out.dim() == 2 &&
-                  out.size(0) == tokens && out.size(1) == kHidden, "attention rows: out is FP32 [T, ", kHidden, "]");
+  tensorfold::small_gather::Hier128Params call{};
+  if (sum) {
+    call = tensorfold::small_gather::ahead_call(*sum, tokens, kHidden);
+    TORCH_CHECK(!out && call.state, "attention rows: the sum must be of [", tokens, ", ", kHidden, "] partials sent ahead");
+  } else {
+    TORCH_CHECK(out && out->device() == device && out->scalar_type() == at::kFloat && out->is_contiguous() && out->dim() == 2 &&
+                    out->size(0) == tokens && out->size(1) == kHidden, "attention rows: out is FP32 [T, ", kHidden, "]");
+  }
   int mt = static_cast<int>((tokens + 7) / 8);
   if (mt == 5 || mt == 7) ++mt;
   Args a = ds41_sparse_attention::operands(query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
@@ -57,7 +64,7 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
   // The launch is enqueued before the current-stream scratch is released.
   const auto work = at::empty({work_bytes(topk ? kKeys : kWindow, tokens, mt)}, values.options().dtype(at::kByte));
   ds41_dense::Rows outcome = ds41_dense::Rows::kUnsupported;
-  const cudaError_t error = launch(a, turn, work.data_ptr(), first, second, out.data_ptr<float>(),
+  const cudaError_t error = launch(a, turn, work.data_ptr(), first, second, out ? out->data_ptr<float>() : nullptr, call,
                                    ds41_meeting::counter(meeting, device), static_cast<int>(tokens), mt,
                                    at::cuda::getCurrentCUDAStream(device.index()), outcome);
   TORCH_CHECK(outcome == ds41_dense::Rows::kLaunched, "attention rows: no instance of ", mt, " row tiles");

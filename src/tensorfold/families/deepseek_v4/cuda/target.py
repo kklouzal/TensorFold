@@ -470,8 +470,10 @@ class Target:
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
         one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
+        # The cross-rank sum that the launch of the output projection starts, for the HC transition to finish.
+        later = self.c.ahead(tokens, self.g.hidden) if fused is not None and self.native_hc else None
         if one_launch:
-            partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
+            partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), later=later, **extra)
         elif cold is None:
             if fused is not None:
                 extra["turn"] = rope_cs, rotor.status, ly.index
@@ -488,7 +490,7 @@ class Target:
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         if one_launch:
-            return self._branch_sum(partial)
+            return later or self._branch_sum(partial)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
         if fused is not None:
             pass                        # turned in the attention's launch
@@ -500,8 +502,8 @@ class Target:
         from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND, Group
         if tokens <= ROWS_BAND:
             if isinstance(ly.wo_b, Group):
-                if self.native_hc and fused is not None and (later := self.c.ahead(ly.wo_b, projected)) is not None:
-                    return later
+                if later and ly.wo_b.sends(tokens):
+                    return ly.wo_b.ahead(projected, later)
                 # dense_rows writes the FP16-rounded partial widened to FP32: the bits the sum's .float() made of the
                 # FP16 partial, without that pass
                 partial = torch.empty(tokens, ly.wo_b.widths[0], dtype=torch.float32, device=projected.device)

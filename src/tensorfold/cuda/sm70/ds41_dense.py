@@ -282,13 +282,14 @@ class Group:
                 and self.widths[0] % (2 * 32) == 0 and 1 <= rows <= MAX_ROWS and rows < self.spread_min)
 
     def ahead(self, x, later):
-        """dense_rows' FP16 products of ``x`` as the partials of a cross-rank sum (``Collectives.ahead``), sent to the ranks
-        that add them up as they are made. The sum's own launch follows in this stream."""
+        """dense_rows' FP16 products of ``x`` as the partials of the cross-rank sum ``later`` (``Collectives.ahead``), sent to
+        the ranks that add them up as they are made; returns ``later``, whose own launch follows in this stream."""
         x, (member,) = self._input(x), self.members
         mt = -(-x.shape[0] // TILE)
         with later.call() as parameters:
             extension().dense_ahead(x, member.codes, member.high, member.scale, member.fmt, member.n, self.k, self.warps,
                                     self.tp[mt], mt, parameters)
+        return later
 
     def _rows(self, x, outs):
         rows = x.shape[0]

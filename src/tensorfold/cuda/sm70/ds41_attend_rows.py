@@ -8,6 +8,7 @@ call enqueues one kernel and allocates its output and scratch from the current s
 graph-capturable. The caller retains operands until current-stream completion.
 """
 
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,6 +33,7 @@ def extension():
         "ds41_attend_rows_launch.h", "ds41_dense_launch.h", "ds41_dense_planes.cuh", "onecat_dmv13_core.cuh",
         "ds41_meeting.cuh", "ds41_meeting.h", "ds41_rotor_rope.cuh", "ds41_sparse_attention.cuh",
         "ds41_sparse_attention_args.h", "ds41_sparse_attention_launch.h", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
+    headers += [here.parent / name for name in ("small_gather_launch.h", "small_gather_lines.cuh", "small_gather_lines128.cuh")]
     return load_extension("tf_ds41_attend_rows_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
@@ -51,16 +53,19 @@ class AttendRows:
         self.meeting = wo_a.scratch.meeting
 
     def __call__(self, query, step, ring, window, sink, turn, *, cache=None, block_table=None, layout=None, layer=None,
-                 topk=None):
+                 topk=None, later=None):
         """``ds41_sparse_attention.attend``'s operands (``layer``: its ``source``) with ``turn`` = (``ds41_query.rope_rows`` of
-        the layer's table, status, layer) -> FP32 [T, 5120]: each the FP16-rounded partial, for the cross-rank sum."""
-        out = torch.empty((query.shape[0], SHAPES[1][0]), dtype=torch.float32, device=query.device)
+        the layer's table, status, layer) -> FP32 [T, 5120]: each the FP16-rounded partial, for the cross-rank sum. ``later``
+        (``Collectives.ahead``'s sum of [T, 5120]): it gets them instead, in its first hop's lines, and is returned."""
+        out = None if later else torch.empty((query.shape[0], SHAPES[1][0]), dtype=torch.float32, device=query.device)
         block, ratio, offset, row_bytes = 1, 1, 0, 0
         if topk is not None:
             if not layout.rotorquant:
                 raise ValueError("attention rows read RotorQuant pages")
             block, row_bytes = layout.block_size, layout.compressed_row_bytes
             ratio, _rows, offset, _index = layout.regions[layer]
-        extension().run(out, query, ring, window, step.qsl, step.req_slot, cache, block_table, step.positions,
-                        step.valid, step.token_req, topk, sink, SCALE, block, ratio, offset, row_bytes, *turn, *self.planes, self.meeting)
-        return out
+        with later.call() if later else nullcontext() as parameters:
+            extension().run(out, parameters, query, ring, window, step.qsl, step.req_slot, cache, block_table, step.positions,
+                            step.valid, step.token_req, topk, sink, SCALE, block, ratio, offset, row_bytes, *turn, *self.planes,
+                            self.meeting)
+        return later or out

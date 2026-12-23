@@ -30,11 +30,11 @@ def rope(length=4096):
     return rope_table(length, device="cuda"), torch.tensor([0, -2], dtype=torch.int32, device="cuda")
 
 
-def one_launch(rows, args, kw, table, status):
+def one_launch(rows, args, kw, table, status, later=None):
     query, positions, step, req_slot, ring, window, sink = args
     step = SimpleNamespace(**vars(step), positions=positions, req_slot=req_slot)
     kw = {("layer" if k == "source" else k): v for k, v in kw.items()}
-    return rows(query, step, ring, window, sink, (turns(positions, table), status, 5), **kw)
+    return rows(query, step, ring, window, sink, (turns(positions, table), status, 5), later=later, **kw)
 
 
 def turns(positions, table):

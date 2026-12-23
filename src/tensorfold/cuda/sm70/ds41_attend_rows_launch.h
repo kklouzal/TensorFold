@@ -52,10 +52,11 @@ constexpr int64_t shared_bytes(int64_t mt) {
 }
 
 // 1 <= tokens <= 8 mt, mt 1, 2, 3, 4, 6 or 8. args.query .. args.sink: the split attention's operands, args.out unused.
-// wo_a [1024][4096], wo_b [5120][1024]: Q5_K or Q8_0 planes. out: FP32 [tokens][5120], the FP16-rounded products.
+// wo_a [1024][4096], wo_b [5120][1024]: Q5_K or Q8_0 planes. out: FP32 [tokens][5120], the FP16-rounded products; with sum.state
+// they are instead the partials of that cross-rank sum (Hier128Params with a null send) and go into its first hop's lines.
 // kUnsupported: no instance.
 cudaError_t launch(const Args& args, const Turn& turn, void* work, const ds41_dense::Segment& wo_a,
-                   const ds41_dense::Segment& wo_b, float* out, uint64_t* meeting, int tokens, int mt,
-                   cudaStream_t stream, ds41_dense::Rows& outcome);
+                   const ds41_dense::Segment& wo_b, float* out, const tensorfold::small_gather::Hier128Params& sum,
+                   uint64_t* meeting, int tokens, int mt, cudaStream_t stream, ds41_dense::Rows& outcome);
 
 }  // namespace ds41_attend_rows

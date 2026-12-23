@@ -21,6 +21,7 @@
 // 2^-11; 0.65 and 0.40 at 1), so a product carries one FP16 rounding, that of the probability, where attend_kernel's FP16(p)
 // * FP16(centroid * scale) carries two; the 2^14 keeps small probabilities out of the FP16 subnormals where FP16(p) loses them.
 // A token's result is a fixed function of its own rows (any batch): sums are fixed trees over warps, tiles, lanes and chunks.
+#include "../small_gather_lines128.cuh"
 #include "ds41_attend_rows_launch.h"
 #include "ds41_dense_planes.cuh"
 #include "ds41_meeting.cuh"
@@ -368,10 +369,48 @@ __device__ __forceinline__ void sums(const dmvns::Seg& planes, const float* part
   }
 }
 
-// FA, FB: the planes' formats of wo_a and wo_b.
+// sums of a projection of 32 TILES columns, FP16, as the partials of the cross-rank sum q: sent to the ranks that add them up
+// (small_gather_lines128.cuh, send_ahead) instead of stored.
+template <int MT, int TILES, int CHUNKS>
+__device__ __forceinline__ void send_sums(const float* partial, int tokens, const tensorfold::small_gather::Hier128Params& q,
+                                          uint64_t generation) {
+  using namespace tensorfold::small_gather;
+  constexpr long long block = static_cast<long long>(TILES) * MT * 256;
+  const int lines = static_cast<int>(ahead_lines(tokens)), threads = 8 * lines, t = threadIdx.x % 8;
+  const auto quad = [&](int tile, int n) {  // columns 4 (n % 8) .. + 3 of row n / 8 of the tile
+    const int row = n / 8, col = n % 8 * 4;
+    if (row >= tokens) return 0ull;
+    float2 sum[2];
+#pragma unroll
+    for (int pair = 0; pair < 2; ++pair) {
+      const float* const from = partial + (static_cast<long long>(tile) * MT + row / 8) * 256 + ds41_dense::element(row, col + 2 * pair);
+      float2 part[CHUNKS];
+#pragma unroll
+      for (int c = 0; c < CHUNKS; ++c) part[c] = __ldcs(reinterpret_cast<const float2*>(from + c * block));
+      sum[pair] = part[0];
+#pragma unroll
+      for (int c = 1; c < CHUNKS; ++c)
+        sum[pair] = make_float2(__fadd_rn(sum[pair].x, part[c].x), __fadd_rn(sum[pair].y, part[c].y));
+    }
+    const __half2 a = __floats2half2_rn(sum[0].x, sum[0].y), b = __floats2half2_rn(sum[1].x, sum[1].y);
+    return static_cast<unsigned long long>(*reinterpret_cast<const uint32_t*>(&b)) << 32 | *reinterpret_cast<const uint32_t*>(&a);
+  };
+  for (int first = blockIdx.x * kThreads; first < TILES * threads; first += kBlocks * kThreads) {
+    const int at = first + threadIdx.x, tile = at / threads, l = at % threads / 8;
+    const bool on = at < TILES * threads;       // the same for a line's 8 threads
+    const unsigned long long a = on ? quad(tile, l * kLineQuads + 2 * t) : 0ull;
+    const unsigned long long b = on && t < 7 ? quad(tile, l * kLineQuads + 2 * t + 1) : 0ull;
+    __syncwarp();
+    if (on) send_ahead(q, generation, tile, lines, l, t, a, b);
+  }
+}
+
+// FA, FB: the planes' formats of wo_a and wo_b. sum: Hier128Params of the cross-rank sum that takes wo_b's products (state
+// null: they go to wo_b.out).
 template <int W, int FA, int FB, int MT>
 __global__ void __launch_bounds__(kThreads, 2)
-    attend_rows(Args a, Work s, Turn turn, dmvns::Seg wo_a, dmvns::Seg wo_b, uint64_t* meeting, int tokens) {
+    attend_rows(Args a, Work s, Turn turn, dmvns::Seg wo_a, dmvns::Seg wo_b, uint64_t* meeting, int tokens,
+                const tensorfold::small_gather::Hier128Params sum) {
   constexpr int kArea = kThreads * 16 * sizeof(float) > MT * 128 * 16 ? kThreads * 16 * sizeof(float) : MT * 128 * 16;
   __shared__ __align__(16) unsigned char area[kArea];
   __shared__ uint32_t pairs[256];
@@ -392,7 +431,8 @@ __global__ void __launch_bounds__(kThreads, 2)
   ds41_meeting::meet(meeting);
   products<FB, MT, kHiddenTiles, kHiddenChunks>(wo_b, s.latent, tokens, staged, s.partial);
   ds41_meeting::meet(meeting);
-  sums<MT, kHiddenTiles, kHiddenChunks>(wo_b, s.partial, tokens, true);
+  if (sum.state) send_sums<MT, kHiddenTiles, kHiddenChunks>(s.partial, tokens, sum, tensorfold::small_gather::next_generation(sum.state));
+  else sums<MT, kHiddenTiles, kHiddenChunks>(wo_b, s.partial, tokens, true);
 }
 
 dmvns::Seg planes_of(const ds41_dense::Segment& from, void* out, int64_t out_ld, int n) {
@@ -409,17 +449,17 @@ dmvns::Seg planes_of(const ds41_dense::Segment& from, void* out, int64_t out_ld,
 
 template <int FA, int FB, int MT>
 cudaError_t start(const Args& a, const Work& s, const Turn& turn, const dmvns::Seg& wo_a, const dmvns::Seg& wo_b,
-                  uint64_t* meeting, int tokens, cudaStream_t stream) {
-  if (a.topk) attend_rows<kKeys, FA, FB, MT><<<kBlocks, kThreads, 0, stream>>>(a, s, turn, wo_a, wo_b, meeting, tokens);
-  else attend_rows<kWindow, FA, FB, MT><<<kBlocks, kThreads, 0, stream>>>(a, s, turn, wo_a, wo_b, meeting, tokens);
+                  uint64_t* meeting, int tokens, const tensorfold::small_gather::Hier128Params& sum, cudaStream_t stream) {
+  if (a.topk) attend_rows<kKeys, FA, FB, MT><<<kBlocks, kThreads, 0, stream>>>(a, s, turn, wo_a, wo_b, meeting, tokens, sum);
+  else attend_rows<kWindow, FA, FB, MT><<<kBlocks, kThreads, 0, stream>>>(a, s, turn, wo_a, wo_b, meeting, tokens, sum);
   return cudaGetLastError();
 }
 
 }  // namespace
 
 cudaError_t launch(const Args& a, const Turn& turn, void* work, const ds41_dense::Segment& wo_a,
-                   const ds41_dense::Segment& wo_b, float* out, uint64_t* meeting, int tokens, int mt, cudaStream_t stream,
-                   ds41_dense::Rows& outcome) {
+                   const ds41_dense::Segment& wo_b, float* out, const tensorfold::small_gather::Hier128Params& sum,
+                   uint64_t* meeting, int tokens, int mt, cudaStream_t stream, ds41_dense::Rows& outcome) {
   const int64_t keys = a.topk ? kKeys : kWindow;
   Work s;
   s.scores = static_cast<float*>(work);
@@ -432,7 +472,7 @@ cudaError_t launch(const Args& a, const Turn& turn, void* work, const ds41_dense
   outcome = ds41_dense::Rows::kLaunched;
 #define ONE(X, Y, T)                                   \
   if (wo_a.fmt == X && wo_b.fmt == Y && mt == T)        \
-    return start<X, Y, T>(a, s, turn, first, second, meeting, tokens, stream);
+    return start<X, Y, T>(a, s, turn, first, second, meeting, tokens, sum, stream);
 #define FORMATS(T)                               \
   ONE(ds41_dense::kQ5K, ds41_dense::kQ5K, T);    \
   ONE(ds41_dense::kQ8, ds41_dense::kQ8, T);      \

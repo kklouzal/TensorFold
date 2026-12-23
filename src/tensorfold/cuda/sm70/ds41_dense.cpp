@@ -5,7 +5,6 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <cstdint>
-#include <cstring>
 #include <string>
 #include <vector>
 #include "../small_gather_launch.h"
@@ -230,11 +229,9 @@ void ds41_dense_ahead(torch::Tensor x, torch::Tensor codes, torch::Tensor high, 
   const int M = static_cast<int>(x.size(0));
   TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt, "ds41_dense: M must fit the tiles");
   check_rows(x, K);
-  tensorfold::small_gather::Hier128Params call{};
-  TORCH_CHECK(sum.size() == sizeof(call), "ds41_dense: a sum's parameters");
-  std::memcpy(&call, sum.data(), sizeof(call));
-  TORCH_CHECK(!call.send && call.dims == n && call.pairs == int64_t(M) * call.row_pairs && n % (32 * tp) == 0,
-              "ds41_dense: the sum must be of [", M, ", ", n, "] partials sent ahead, whole tiles of ", tp, " x 32 columns");
+  const auto call = tensorfold::small_gather::ahead_call(sum, M, n);
+  TORCH_CHECK(call.state && n % (32 * tp) == 0, "ds41_dense: the sum must be of [", M, ", ", n,
+              "] partials sent ahead, whole tiles of ", tp, " x 32 columns");
   const Segment segment = planes(codes, high, scale, fmt, n, K);
   const int S = static_cast<int>(K / 32);
   Rows outcome = Rows::kUnsupported;
