@@ -46,5 +46,7 @@ constexpr int kThreads = 384, kRegisters = 168, kMaxShared = 81920;  // of a blo
 cudaError_t launch(const Args& args, int gate_type, int down_type, cudaStream_t stream);
 // Allows the kernels' shared memory; once per process and device, before the first launch.
 cudaError_t prepare();
+cudaError_t ticks(unsigned long long* to);
+cudaError_t clear();
 
 }  // namespace ds41_experts
