@@ -118,7 +118,9 @@ def test_local_ids_and_counts_are_the_launch_behind_s_in_a_replayed_graph(placed
     for _ in range(20):
         graph.replay()
     torch.cuda.synchronize()
-    assert torch.equal(got[0], want[0]) and torch.allclose(got[1], want[1], atol=1e-3)
+    # By expert: the two differ in rounding, which may swap two routes of nearly equal keys.
+    of = lambda routed: torch.zeros(8, 96, device="cuda").scatter_add_(1, routed[0].long(), routed[1])
+    assert torch.equal(of(got) > 0, of(want) > 0) and torch.allclose(of(got), of(want), atol=1e-3)
     assert torch.equal(counts["j"], 20 * counts["b"]) and int(counts["b"].sum()) == (5 * PICKS if phase else 0)
     assert meeting.item() % 1024 == 0
 

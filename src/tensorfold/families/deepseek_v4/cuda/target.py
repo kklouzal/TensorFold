@@ -677,7 +677,18 @@ class Target:
         return self.c.sum_terms_pair(partial, *weights, shared) if weights else self.c.sum_half_pair(partial, shared)
 
     # ---- MoE
-    def _router(self, ly, step):
+    def _adds_routes(self, ly, step, rows: int, shard=None) -> bool:
+        """Whether the cross-rank sum of ``rows`` rows' experts adds up the routes' rows itself: ``ds41_experts`` then takes the
+        routes to all experts and finds this group's."""
+        fused_shared = step is not None and step.round_w576_routed is not None and ly.expert_groups_changed
+        return (not fused_shared and shard is None and self.w.compact_expert_down and rows <= 64
+                and self.c.sums_terms(rows, self.g.hidden))
+
+    def _local_experts(self, ly, added: bool):
+        """(first, count, map or None) of the experts whose routes a rank takes: all where ``_adds_routes``, else its group's."""
+        return (0, self.g.experts, None) if added else (self.local.start, len(self.local), getattr(ly, "expert_to_local", None))
+
+    def _router(self, ly, step, added: bool):
         """The operands of ``ds41_route.route`` (fp32_projection + route_local in one launch) for a captured text step's rows."""
         from tensorfold.cuda.sm70 import ds41_route
 
@@ -687,8 +698,9 @@ class Target:
             more = dict(expert_counts=self.expert_usage.counts[:, ly.index], expert_sample=step.expert_sample,
                         req_slot=step.req_slot if step.single_token_slots or drafted else None,
                         token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
-        return ds41_route.Router(ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                 len(self.local), expert_to_local=getattr(ly, "expert_to_local", None), **more)
+        first, count, expert_to_local = self._local_experts(ly, added)
+        return ds41_route.Router(ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale, first, count,
+                                 expert_to_local=expert_to_local, **more)
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None, routed=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
@@ -706,6 +718,8 @@ class Target:
                                  else shared_out)
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
+        added = self._adds_routes(ly, step, x.shape[0], shard)
+        first, count, expert_to_local = self._local_experts(ly, added)
         # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
         # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
         # (one forward stream at a time, as the dense Scratch already requires): x was written on the current stream
@@ -724,10 +738,9 @@ class Target:
                 and ly.gate_shift is not None):
             from tensorfold.cuda.sm70 import ds41_route
 
-            routed = ds41_route.route(x.contiguous(), self._router(ly, step), self.meeting)
+            routed = ds41_route.route(x.contiguous(), self._router(ly, step, added), self.meeting)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
-        expert_to_local = getattr(ly, "expert_to_local", None)
         if routed is not None:
             local, weights = routed[:2]
         elif mask is None and shard is None:
@@ -738,18 +751,15 @@ class Target:
                 # Eager steps have no padding rows and count every row.
                 drafted = step.spec is not None
                 local, weights = route_local(
-                    logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
+                    logits, ly.gate_bias, g.top_k, g.routed_scale, first, count,
                     expert_to_local=expert_to_local, expert_counts=self.expert_usage.counts[:, ly.index],
                     expert_sample=step.expert_sample,
                     req_slot=step.req_slot if step.single_token_slots or drafted else None,
                     token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1,
                 )
-            elif expert_to_local is None:
-                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local))
             else:
-                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local), expert_to_local=expert_to_local)
+                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, first, count,
+                                             expert_to_local=expert_to_local)
         else:
             if mask is None:
                 from .kernels.router import route_topk
@@ -768,9 +778,8 @@ class Target:
             if step is not None and step.expert_prefill_phase is not None:
                 self.expert_usage.count_routes(ids, layer=ly.index, phase=step.expert_prefill_phase)
             if expert_to_local is None:
-                first = self.local.start
                 local = ids - first
-                mine = (local >= 0) & (local < len(self.local))
+                mine = (local >= 0) & (local < count)
                 local = torch.where(mine, local, torch.zeros_like(local)).contiguous()
                 weights = torch.where(mine, probabilities.float(),
                                       torch.zeros_like(probabilities, dtype=torch.float32)).contiguous()
@@ -794,10 +803,9 @@ class Target:
                 padded_rows = shard.size * 8
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice, fp32_sp_rows=padded_rows)
-        elif (shard is None and self.w.compact_expert_down and x.shape[0] <= 64 and self.c.sums_terms(*x.shape)):
-            # The cross-rank sum adds up the routes' rows itself.
-            terms = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                                ly.gate_up_type, ly.down_type, ly.down_left)
+        elif added:
+            terms, weights = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_place, self.w.group,
+                                                         *ly.exp_banks, ly.gate_up_type, ly.down_type, ly.down_left)
             if fork:
                 main.wait_stream(side)
             return self._branch_sum(terms, shared_expert(), weights)
@@ -970,7 +978,7 @@ class Target:
                 y = self.attention(ly, inputs, step, table, shared, shard)
                 ahead = {}
                 if native_hc and st["image"] is None and hidden.shape[0] <= ds41_hc.ROUTER_ROWS and ly.gate_shift is not None:
-                    ahead = dict(router=self._router(ly, moe_step))
+                    ahead = dict(router=self._router(ly, moe_step, self._adds_routes(ly, moe_step, hidden.shape[0])))
                     if ly.sh_ahead and hidden.shape[0] <= ds41_hc.SHARED_ROWS:
                         ahead["shared"] = *ly.sh_gu.members, *ly.sh_down.members
                 rows, ffn_mix, *routed = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
