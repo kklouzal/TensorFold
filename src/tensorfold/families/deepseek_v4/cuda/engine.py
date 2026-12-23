@@ -23,7 +23,8 @@ import re
 import struct
 import time
 import zlib
-from itertools import chain
+from functools import partial
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Callable
 
@@ -61,7 +62,11 @@ OP_DRAFT_WINDOW = 37       # ids: (slot, start) pairs; each rank's draft head ma
 # counts in that run) at the index class covering d, their furthest row end (``FixedVerifyOwner.ahead_end``);
 # COMMIT_DEVICE (d=0) commits them and is acknowledged like OP_DRAFT_COMMIT_BATCH.
 OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE = 40, 41
-DRAFT_VECTOR_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE)
+# Before the pending vector (a=sequence, b=lanes) is decided: its grammars' masks (``FixedVerifyOwner.mask``). ids: which
+# of the c masks each row of each lane has (-1: none), then each rank's own part of the masks, its tokens' bits.
+OP_DRAFT_MASK = 43
+DRAFT_VECTOR_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE,
+                    OP_DRAFT_MASK)
 # ids: the tokens that may follow slot a's text from position b on (``copy_ahead.CopySource``), none to forget them;
 # later verify frames draft from them (``FixedVerifyOwner.stage_copy``). Leaves a pending vector as it is.
 OP_DRAFT_COPY = 42
@@ -775,10 +780,12 @@ class DS41Engine:
         self.part = None                    # a paused prompt forward (state, logits rows, slots), same on all ranks
         self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
         from tensorfold.cuda.device_sampling import DeviceSampler
+        from .dspark_graph import Readback
         from .graphs import DecodeGraphs, SlotPages
         self.sampler = DeviceSampler(self.comm, rank=rank, world=tp, shard=self.vocab // tp, device=device)
         # rank 0: keyed draws of complete rows (first tokens, masked or penalized rows, eager rounds)
         self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
+        self.readback = Readback(device) if rank == 0 else None
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
@@ -1326,10 +1333,11 @@ class DS41Engine:
         raise RuntimeError(f"unknown DeepSeek-V4.1 control operation {op}")
 
     def _check_draft_vector(self, op, sequence, count, c, d, ids):
-        """c: lanes whose full rows rank 0 gathers (grammar); d: lanes drawing keyed tokens on the device, whose
-        ``device_sampling`` words follow the entries in lane order (verification only; disjoint from c). A verify
-        after a pending vector ends with that vector's (slot, count) commits in its frame order. Device-decision
-        frames carry c end tokens and, for OP_DRAFT_VERIFY_AHEAD, d = the rows' furthest end (``ahead_shape``)."""
+        """c: lanes whose full rows rank 0 gathers (a policy only the host draws); d: lanes drawing keyed tokens on the
+        device, whose ``device_sampling`` words follow the entries in lane order (verification only; disjoint from c).
+        A verify after a pending vector ends with that vector's (slot, count) commits in its frame order. Device-decision
+        frames carry c end tokens and, for OP_DRAFT_VERIFY_AHEAD, d = the rows' furthest end (``ahead_shape``);
+        OP_DRAFT_MASK's c masks."""
         from tensorfold.cuda.device_sampling import WORDS
 
         verifier = getattr(self, "_draft_verify", None)
@@ -1342,6 +1350,13 @@ class DS41Engine:
             if op == OP_DRAFT_VERIFY_AHEAD:
                 verifier.ahead_shape(d)   # d: the rows' furthest end; rank 0 checks it before sending the frame
             return verifier, width
+        if op == OP_DRAFT_MASK:
+            if verifier is None or verifier.pending is None or count != len(verifier.pending[1]):
+                raise ValueError("invalid DeepSeek DSpark mask frame")
+            rows, words = count * verifier.pending_shape.rows, self.vocab // self.world // 32
+            if d != 0 or not 1 <= c <= rows or len(ids) != rows + c * words or not all(-1 <= i < c for i in ids[:rows]):
+                raise ValueError("invalid DeepSeek DSpark mask frame")
+            return verifier, rows
         if (verifier is None or not 1 <= count <= verifier.bucket or sequence < 0
                 or (not (0 <= c < (1 << count) and 0 <= d < (1 << count) and not c & d) if verify
                     else c != 0 or d != 0)
@@ -1363,6 +1378,8 @@ class DS41Engine:
         from .dspark_graph import VerifyEntry
 
         verifier, width = self._check_draft_vector(op, sequence, count, c, d, ids)
+        if op == OP_DRAFT_MASK:
+            return self._redraw_draft_rows(verifier.mask(sequence, ids[:width], ids[width:]), verifier, count)
         rows = tuple(tuple(ids[i:i + width]) for i in range(0, count * width, width))
         if op == OP_DRAFT_VERIFY_BATCH:
             from tensorfold.cuda.device_sampling import WORDS, lane_noise
@@ -1379,30 +1396,19 @@ class DS41Engine:
             output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, pending=carried.get(row[0]),
                                                                        noise=noise.get(i))
                                                            for i, row in enumerate(rows)))
-            lane_rows = verifier.depth_for(count) + 1 if c else 0     # verify rows per lane
             if d:
                 output = self._sample_draft_rows(output, verifier, count, d, words)
                 verifier.note_draws((d, tuple(words)), output.sampled)
             if c:
-                if c == (1 << count) - 1:
-                    local = output.local_logits[:count * lane_rows]
-                else:
-                    import torch
-
-                    local = torch.cat([output.local_logits[i * lane_rows:(i + 1) * lane_rows]
-                                       for i in range(count) if c & (1 << i)], dim=0)
-                full = self.coll.gather(local)
+                full = self.coll.gather(output.lane_logits([i for i in range(count) if c >> i & 1],
+                                                           verifier.depth_for(count) + 1))
                 if self.rank == 0:
                     output = output._replace(full_logits=full)
             return output
         if op == OP_DRAFT_VERIFY_AHEAD:
             rooms, stops, eos = ids[0:2 * count:2], ids[1:2 * count:2], ids[2 * count:]
-            output = verifier.verify_ahead(sequence, rooms, stops, eos, d, snapshot=self.rank == 0)
-            lanes, words = verifier.draws
-            if lanes:
-                output = self._sample_draft_rows(output, verifier, count, lanes, list(words))
-                verifier.note_draws((lanes, words), output.sampled)
-            return output
+            return self._redraw_draft_rows(verifier.verify_ahead(sequence, rooms, stops, eos, d, snapshot=self.readback),
+                                           verifier, count)
         if op == OP_DRAFT_COMMIT_DEVICE:
             verifier.commit_device(sequence, ids[0:2 * count:2], ids[1:2 * count:2], ids[2 * count:])
         else:
@@ -1412,22 +1418,37 @@ class DS41Engine:
             self.pipes.acknowledge(_HEAD.pack(op, sequence, count, c, d) + array.array("i", ids).tobytes())
         return None
 
+    def _redraw_draft_rows(self, output, verifier, count):
+        """Every rank: the draws after the frame (``_sample_draft_rows``) of the lanes that have them, for new rows."""
+        lanes, words = verifier.draws
+        if lanes:
+            output = self._sample_draft_rows(output, verifier, count, lanes, list(words))
+            verifier.note_draws((lanes, words), output.sampled)
+        return output
+
     def _sample_draft_rows(self, output, verifier, count, lanes, words):
-        """Every rank: the keyed draw of each row of the ``lanes`` bitmask's lanes (row j of a lane at position
-        p samples p + 1 + j, the serial decoder's key; p as staged on the device, a run-ahead lane's included), from
-        the vector's local logits and gathered packet."""
-        from tensorfold.cuda.device_sampling import WORDS, Policy, lane_rows, nucleus_cut, policy_values
+        """Every rank: the keyed draw of each row of the ``lanes`` bitmask's lanes that have a nucleus or min-p cut (the
+        frame drew the others'; row j of a lane at position p samples p + 1 + j, the serial decoder's key; p as staged on
+        the device, a run-ahead lane's included), from the vector's local logits and gathered packets."""
+        from tensorfold.cuda.device_sampling import WORDS, Policy, lane_rows, nucleus_cut, policy_values, whole_row
 
         shape = verifier.pending_shape
         width = shape.rows
-        chosen = [i for i in range(count) if lanes >> i & 1]
-        k, rows = len(chosen), len(chosen) * width
-        per_row = [w for i in range(k) for _ in range(width) for w in words[i * WORDS:(i + 1) * WORDS]]
+        lane_words = zip((i for i in range(count) if lanes >> i & 1),
+                         (words[at:at + WORDS] for at in range(0, len(words), WORDS)), strict=True)
+        cut = [(i, own) for i, own in lane_words if not whole_row(own)]
+        if not cut:
+            return output
+        chosen = [i for i, _ in cut]
+        k, rows = len(cut), len(cut) * width
+        per_row = [w for _, own in cut for _ in range(width) for w in own]
         staged = self.sampler.upload([*chosen, *policy_values(per_row, rows)])     # one copy: lanes, policy
         positions, top, index = lane_rows(shape._staged[1], staged[:k], output.compact, width)
-        # the lanes' rows, lane-major: already contiguous when the lanes are the vector's first k
-        local = (output.local_logits[:rows] if chosen[-1] == k - 1
-                 else output.local_logits.index_select(0, index))
+        local = output.local_logits
+        if output.row_of is not None:
+            local = local.index_select(0, output.row_of.index_select(0, index))
+        else:       # lane-major: already contiguous when the lanes are the vector's first k
+            local = local[:rows] if chosen[-1] == k - 1 else local.index_select(0, index)
         tokens = self.sampler.sample(local, top, positions, Policy(staged[k:].view(rows, 5), nucleus_cut(per_row)))
         return output._replace(sampled=tokens)
 
@@ -1442,17 +1463,19 @@ class DS41Engine:
             sequence, decisions = verifier.decided
             self.announce(OP_DRAFT_COMMIT_BATCH, sequence, len(decisions), ids=[v for row in decisions for v in row])
         elif verifier.settle_rooms is not None:
-            sequence, rooms, stops, ends = verifier.settle_rooms
+            sequence, rooms, stops, ends = verifier.settle_rooms()
             self.announce(OP_DRAFT_COMMIT_DEVICE, sequence, len(rooms), len(ends),
                           ids=[*(v for pair in zip(rooms, stops) for v in pair), *ends])
         if verifier.pending is not None:
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
 
-    def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
+    def announce(self, op, a=0, b=0, c=0, d=0, ids=(), masks=None):
+        """Send an operation to every rank and run it here. ``masks`` (OP_DRAFT_MASK): INT32 [c, vocabulary / 32] behind
+        ``ids``, of which each rank gets its own tokens' words."""
         verifier = getattr(self, "_draft_verify", None)
         tail = ()
         if verifier is not None and verifier.pending is not None and op not in (
-                OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE, OP_DRAFT_COPY):
+                OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE, OP_DRAFT_COPY, OP_DRAFT_MASK):
             # A decided vector settles inside the next verify when every slot continues there; otherwise its
             # acknowledged commit precedes this operation.
             if op == OP_DRAFT_VERIFY_BATCH:
@@ -1464,6 +1487,11 @@ class DS41Engine:
         if op in DRAFT_VECTOR_OPS:
             payload = array.array("i", ids)
             payload.extend(tail)
+            frame = _HEAD.pack(op, a, b, c, d) + payload.tobytes()
+            if masks is not None:
+                shares = masks.reshape(c, self.world, -1).swapaxes(0, 1)
+                frame = {rank: frame + shares[rank].tobytes() for rank in range(1, self.world)}
+                payload.frombytes(shares[0].tobytes())
             self._check_draft_vector(op, a, b, c, d, payload)
             observer = getattr(self, "expert_observer", None)
             if observer is not None and op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_VERIFY_AHEAD):
@@ -1471,7 +1499,6 @@ class DS41Engine:
                 # Only rank 0 counts routes; the flag travels in no frame: the verifier stages it in the frame's own
                 # upload (no extra copy or launch).
                 verifier.stage_expert_sample(observer.sample(1, may_copy=self.part is None))
-            frame = _HEAD.pack(op, a, b, c, d) + payload.tobytes()
             try:
                 self.pipes.send(frame)
                 result = self._run(op, a, b, c, d, payload)
@@ -1521,7 +1548,7 @@ class DS41Engine:
                         return
                     payload = array.array("i")
                     payload.frombytes(frame[_HEAD.size:])
-                    self._run(op, a, b, c, d, list(payload))
+                    self._run(op, a, b, c, d, payload if op == OP_DRAFT_MASK else list(payload))
                     verifier = getattr(self, "_draft_verify", None)
                     pending = watch or (verifier is not None and verifier.pending is not None)
         except BaseException as primary:
@@ -1669,8 +1696,8 @@ class DS41Engine:
                                f"{prompt_reserve >> 20} MiB required for prompt transients")
 
     def _warm_draft_eager(self):
-        """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
-        acceptance and draft-row gather, ``SpecShape.warm_eager``), so the first drafted rounds compile nothing."""
+        """Every rank, at startup: compile the eager Triton work between verify replays (each shape's draft-row gather,
+        ``SpecShape.warm_eager``), so the first drafted rounds compile nothing."""
         import torch
 
         for shape in self._draft_verify.shapes:
@@ -2548,23 +2575,23 @@ class Decoder(PrefixOwner):
 
 class _Vector:
     """Rank 0's record of one verify vector from its launch to its collection. ``entries``: (slot, position, anchor)
-    per lane (a run-ahead vector's: set when its predecessor is collected); ``host``/``event``: its packet, proposals
-    and draws copied to pinned memory; ``accepted``: its device-decided counts, when its run-ahead successor
-    committed them (``VerifyOutput.accepted``)."""
+    per lane (a run-ahead vector's: set when its predecessor is collected); ``device``: the lanes decided on the device
+    with keyed draws; ``cut``: those of them drawn after the frame (``FixedVerifyOwner.note_draws``); ``logits``: the
+    gathered rows of the ``full`` lanes; ``host``/``event``: its packets, proposals and those draws copied to pinned memory
+    by ``readback``, again (``land``) once masks change them; ``accepted``: its device-decided counts, when its run-ahead
+    successor committed them (``VerifyOutput.accepted``); ``kept``: by lane with a grammar, how many of its rows that keeps
+    (``FixedDraftDecoder._mask``), or its error."""
 
-    def __init__(self, live, entries, sequence, depth, device, full, sampled, output):
+    def __init__(self, live, entries, sequence, depth, device, full, cut, output, readback):
         self.live, self.entries, self.sequence = live, entries, sequence
         self.depth, self.width = depth, depth + 1
-        self.device, self.full, self.sampled, self.output = device, full, sampled, output
-        self.accepted = None
-        tensors = (output.compact, output.drafts[:len(live)], *((output.sampled,) if sampled else ()))
-        self.host = [t.to("cpu", non_blocking=True) for t in tensors]      # pinned for a device source
-        self.event = None
-        if output.compact.is_cuda:
-            import torch
+        self.device, self.full, self.cut, self.logits = device, full, cut, output.full_logits
+        self.accepted, self.kept = None, {}
+        self.land(output, readback)
 
-            self.event = torch.cuda.Event()
-            self.event.record()
+    def land(self, output, readback):
+        self.host, self.event = readback(output.packets, output.drafts[:len(self.live)],
+                                         *((output.sampled,) if output.sampled is not None else ()))
 
 
 class FixedDraftDecoder(Decoder):
@@ -2762,7 +2789,7 @@ class FixedDraftDecoder(Decoder):
                     # after the collect's host decisions, which the device idles through.
                     done += self._fixed_round(live, entries, None if timing is None else timing[1])
                     if timing is not None:
-                        timing[1].synchronize()     # behind the event the collect waited for: no device work left
+                        timing[1].synchronize()     # the forward ended before the copies the collect waited for
                         self._draft_round_ms = timing[0].elapsed_time(timing[1])
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
@@ -2806,6 +2833,7 @@ class FixedDraftDecoder(Decoder):
             vector, self.vector = self.vector, None
             if vector is not None:
                 with torch.inference_mode():
+                    self._mask(vector)
                     done = self._collect_vector(vector)
             self.e.settle_draft()
             return done
@@ -2858,7 +2886,8 @@ class FixedDraftDecoder(Decoder):
 
     def _fixed_round(self, live, entries, end=None):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
-        a timing event, is recorded behind the vector's device work and result copies, before the collect."""
+        a timing event, is recorded behind the vector's device work (its results are copied beside the forward's
+        stream, ``Readback``), before the collect."""
         self._stage_copies(live)
         vector = self._launch_vector(live, entries)
         if end is not None:
@@ -2866,43 +2895,85 @@ class FixedDraftDecoder(Decoder):
         return self._continue(vector)
 
     def _launch_vector(self, live, entries):
-        from tensorfold.cuda.device_sampling import eligible, row_words
+        from tensorfold.cuda.device_sampling import eligible, row_words, whole_row
         from .dspark_serving import sampled_draftable
-        from .round_sampling import unmasked
 
         e = self.e
         owner = e._draft_verify
         sequence, depth = owner.next_sequence, owner.depth_for(len(entries))
         count = len(entries)
-        # Lanes whose grammar (if any) is idle at the anchor choose on the device: sampled lanes draw keyed tokens
-        # (``device_sampling``), greedy lanes read the compact packet. Lanes with an active grammar and other
-        # sampling policies read their full rows (gathered in vector order).
-        idle = [unmasked(s) for s in live]
-        device = [idle[i] and eligible(s.sampling) for i, s in enumerate(live)]
-        full = sum(1 << i for i, s in enumerate(live)
-                   if not device[i] and (not idle[i] or sampled_draftable(s.sampling)))
+        # Lanes choose on the device, under an active grammar's masks too (``_mask``): sampled lanes draw keyed tokens
+        # (``device_sampling``), greedy lanes read the compact packet. Lanes of other sampling policies read their full
+        # rows (gathered in vector order).
+        device = [eligible(s.sampling) for s in live]
+        full = sum(1 << i for i, s in enumerate(live) if not device[i] and sampled_draftable(s.sampling))
         sampled = sum(1 << i for i in range(count) if device[i])
-        words = [w for s, on in zip(live, device) if on for w in row_words(s.sampling)]
+        words = [row_words(s.sampling) if on else () for s, on in zip(live, device)]
         output = e.announce(OP_DRAFT_VERIFY_BATCH, sequence, count, full, sampled,
-                            ids=[*(value for entry in entries for value in entry), *words])
-        return _Vector(tuple(live), tuple(entries), sequence, depth, device, full, sampled, output)
+                            ids=[*(value for entry in entries for value in entry), *(w for row in words for w in row)])
+        cut = tuple(bool(row) and not whole_row(row) for row in words)
+        return self._record(_Vector(tuple(live), tuple(entries), sequence, depth, device, full, cut, output, e.readback))
+
+    def _record(self, vector):
+        """``vector``, whose outputs the next frame may not overwrite before its copies have landed."""
+        self.e._draft_verify.readback = vector.event
+        return vector
 
     def _continue(self, vector):
         """Launch ``vector``'s run-ahead successor when its lanes can only continue, then collect ``vector``."""
+        self._mask(vector)
         if self._can_run_ahead_vector(vector):
             self._stage_copies(vector.live)
             self.vector = self._launch_vector_ahead(vector)
         return self._collect_vector(vector)
 
+    def _mask(self, vector):
+        """Before ``vector``, whose predecessor is collected, is decided: on every rank, the masks of its lanes' rows that a
+        grammar constrains go onto them (OP_DRAFT_MASK), after which the device decides these lanes as any other, over the
+        rows their grammars keep (``vector.kept``). The masks need the drafts alone, which the frame posts at its start
+        (``FixedVerifyOwner.drafts``): the host works beside the forward."""
+        import numpy as np
+
+        e, count, width = self.e, len(vector.live), vector.width
+        owner = e._draft_verify
+        lanes = [i for i, s in enumerate(vector.live) if not (s.constraint is None or vector.full >> i & 1 or s.done
+                                                              or s.cancel is not None and s.cancel.is_set())]
+        pending = getattr(owner, "pending", None)
+        if not lanes or pending is None or pending[0] != vector.sequence:
+            return                                  # none, or settled by another operation, under its masks
+        proposals = owner.drafts(vector.event)
+        if proposals is None:
+            if vector.event is not None:
+                vector.event.synchronize()
+            proposals = vector.host[1].tolist()
+        index, masks = [-1] * (count * width), []
+        for i in lanes:
+            drafts = proposals[i]
+            if drafts[-1] < 0:                      # the drafts this frame verifies (``shared_rows``)
+                del drafts[drafts.index(-1):]
+            try:
+                window = vector.live[i].constraint.window([vector.entries[i][2], *drafts], range(-1, len(drafts)))
+            except Exception as failed:             # this stream's alone, raised as it is decided
+                vector.kept[i] = failed
+                continue
+            # A linear chain loses only a suffix: drafts the grammar refuses, or past its end.
+            vector.kept[i] = len(window.tokens)
+            for row, bits in zip(window.rows, window.bits if window.rows else (), strict=True):
+                index[i * width + row] = len(masks)
+                masks.append(bits)
+        if masks:
+            rows = np.zeros((len(masks), e.vocab // 32), dtype=np.int32)        # past the grammar's tokens: never allowed
+            words = min(rows.shape[1], len(masks[0]))
+            rows[:, :words] = np.stack(masks)[:, :words]
+            vector.land(e.announce(OP_DRAFT_MASK, vector.sequence, count, len(rows), ids=index, masks=rows), e.readback)
+            self._record(vector)
+
     def _can_run_ahead_vector(self, vector) -> bool:
-        """``vector`` (uncollected) is the only work and each lane can only continue whatever it decides: every
-        live stream is one of its lanes, each decided on the device (greedy or keyed draws, its grammar absent or
-        idle), not cancelled, with more room than a block and draft room for the successor's block; nothing fills.
-        A lane whose grammar stops being idle in ``vector`` waits in the successor: it verifies there again from its
-        trigger token unmasked, commits nothing (``_collect_vector``) and gets its masked choice in the next verify."""
+        """``vector`` (uncollected, after ``_mask``) is the only work and each lane can only continue whatever it decides:
+        every live stream is one of its lanes, each decided on the device (greedy or keyed draws, no failed grammar), not
+        cancelled, with more room than a block and draft room for the successor's block; nothing fills."""
         from .dspark_graph import MAX_END_TOKENS
         from .dspark_weights import BLOCK as DRAFT_BLOCK
-        from .round_sampling import device_decided
         from .target import BLOCK
 
         e = self.e
@@ -2910,52 +2981,64 @@ class FixedDraftDecoder(Decoder):
         pending = getattr(owner, "pending", None)
         if (vector.full or pending is None or pending[0] != vector.sequence or owner.decided is not None
                 or self.filling or self.split is not None or self.finishing is not None or self.inflight is not None
-                or e.part is not None or len(self._ends_table(vector.live)[0]) > MAX_END_TOKENS):
+                or e.part is not None or len(self.eos) > MAX_END_TOKENS):
             return False
         lanes = {id(s) for s in vector.live}
         if any(id(s) not in lanes for s in self.streams.values() if not s.done):
             return False
-        for s, (slot, at, _) in zip(vector.live, vector.entries, strict=True):
+        for i, (s, (slot, at, _)) in enumerate(zip(vector.live, vector.entries, strict=True)):
             end = at + vector.width                  # the successor's furthest anchor position
             if (s.done or (s.cancel is not None and s.cancel.is_set()) or not s.draft_seed
-                    or not device_decided(s) or s.count - len(s.out) <= vector.width
+                    or isinstance(vector.kept.get(i), Exception) or s.count - len(s.out) <= vector.width
                     or max(end + DRAFT_BLOCK, end + owner.depth + 1) > e.context
                     or end + owner.depth + 1 > len(e.target.pool.owned[slot]) * BLOCK):
                 return False
         return True
 
-    def _ends_table(self, live):
-        """The end tokens a device decision of ``live`` compares, and each lane's bit mask over them: the model's for
-        a lane that stops at them, and its grammar's triggers (``dspark_serving.decide_unmasked``'s rule)."""
-        eos = {*self.eos}
-        triggers = [() if s.constraint is None else s.constraint.triggers for s in live]
-        ends = (*self.eos, *sorted({t for row in triggers for t in row} - eos))
-        return ends, tuple(sum(1 << k for k, t in enumerate(ends) if t in row or s.stop_eos and t in eos)
-                           for s, row in zip(live, triggers, strict=True))
+    def _device_rule(self, vector):
+        """(rooms, stops, end tokens) of a device decision of ``vector`` after ``_mask`` (``FixedVerifyOwner._accept``).
+        Nothing is committed of a lane that ended, was cancelled or whose grammar failed."""
+        def room(i, s):
+            left = s.count - len(s.out)
+            kept = vector.kept.get(i, left)
+            if s.done or s.cancel is not None and s.cancel.is_set() or isinstance(kept, Exception):
+                return 0
+            return min(kept, left)
+
+        every = (1 << len(self.eos)) - 1
+        return (tuple(room(i, s) for i, s in enumerate(vector.live)),
+                tuple(every if s.stop_eos else 0 for s in vector.live), self.eos)
+
+    def _settle_rule(self, vector):
+        """What settles the run-ahead ``vector`` before another operation (``DS41Engine.settle_draft``): its device
+        decision, under its masks."""
+        import torch
+
+        with torch.inference_mode():
+            self._mask(vector)
+        return (vector.sequence, *self._device_rule(vector))
 
     def _launch_vector_ahead(self, vector):
         """Every rank decides ``vector`` on the device and verifies its lanes' next blocks (OP_DRAFT_VERIFY_AHEAD)."""
         e = self.e
-        ends, stops = self._ends_table(vector.live)
-        rooms = [(s.count - len(s.out), stop) for s, stop in zip(vector.live, stops, strict=True)]
+        rooms, stops, ends = self._device_rule(vector)
         # Its rows are staged on the device: every rank replays the index class for the furthest rows the lanes can
         # reach from their located positions (``FixedVerifyOwner.ahead_end``).
         end = e._draft_verify.ahead_end()
         if end is None:
             raise RuntimeError("a DSpark run-ahead verify needs the located positions of the vector in flight")
         output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(ends), end,
-                            ids=[*(v for pair in rooms for v in pair), *ends])
+                            ids=[*(v for pair in zip(rooms, stops) for v in pair), *ends])
         vector.accepted = output.accepted
-        return _Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.sampled,
-                       output._replace(accepted=None))
+        return self._record(_Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.cut,
+                                    output, e.readback))
 
     def _collect_vector(self, vector):
         """Wait for ``vector``'s landed results, decide each lane on the host and publish. A vector whose commit
         ran on the device (its run-ahead successor, or ``OP_DRAFT_COMMIT_DEVICE``) must have decided every
         uncancelled lane exactly so; otherwise the counts commit in the next verify or an acknowledged commit."""
-        from .dspark_graph import refuse_poisoned
-        from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
-        from .round_sampling import unmasked
+        from .dspark_graph import packet_draws, packet_rows, refuse_poisoned
+        from .dspark_serving import decide, decide_sampled
         from tensorfold.cuda.tp_rows import greedy_tokens
 
         e = self.e
@@ -2963,10 +3046,11 @@ class FixedDraftDecoder(Decoder):
         live, entries, count, depth, width = vector.live, vector.entries, len(vector.live), vector.depth, vector.width
         if vector.event is not None:
             vector.event.synchronize()
-        compact, proposals = vector.host[0], vector.host[1].tolist()
+        compact, proposals = packet_rows(vector.host[0]), vector.host[1].tolist()
         refuse_poisoned(compact)               # every rank's status after this vector and its carried commit
         choices = greedy_tokens(compact[:, :count * width], count * width)
-        drawn = iter(vector.host[2].tolist()) if vector.sampled else None
+        draws = packet_draws(vector.host[0].numpy()).tolist() if any(vector.device) else None
+        later = iter(vector.host[2].tolist()) if any(vector.cut) else None
         ended = [s.done for s in live]         # a lane that ended before this run-ahead vector was collected
         resolved = []
         full_at = 0
@@ -2974,10 +3058,11 @@ class FixedDraftDecoder(Decoder):
             chosen = error = None
             rows = choices[i * width:(i + 1) * width]
             if vector.device[i]:                # the packet's NaN/+inf/finite errors stay with each row
-                rows = [(next(drawn), error) for _, error in rows]
+                own = islice(later, width) if vector.cut[i] else draws[i * width:(i + 1) * width]
+                rows = [(token, error) for token, (_, error) in zip(own, rows, strict=True)]
             logits = None
             if vector.full >> i & 1:
-                logits = vector.output.full_logits[full_at:full_at + width]
+                logits = vector.logits[full_at:full_at + width]
                 full_at += width
             if drafts[-1] < 0:                  # the drafts this frame verified (``shared_rows``), and their rows
                 del drafts[drafts.index(-1):]
@@ -2986,24 +3071,15 @@ class FixedDraftDecoder(Decoder):
             if not ended[i] and (s.cancel is None or not s.cancel.is_set()):
                 try:
                     room, eos = s.count - len(s.out), self._ends(s)
-                    if logits is None and not unmasked(s):
-                        chosen = []     # its grammar became active after this run-ahead launch: the next verify masks
-                    elif logits is None and s.constraint is not None:
-                        chosen = decide_unmasked(s.constraint, rows, anchor, drafts, room, eos)
-                        if s.cancel is None or not s.cancel.is_set():
-                            s.constraint.advance(chosen)
-                    elif logits is None:
-                        chosen = decide(rows, anchor, drafts, room, eos)
-                    elif sampled_draftable(s.sampling):
-                        chosen = decide_sampled(s.sampling, logits, anchor, drafts, at, room, eos, s.constraint,
-                                                e.full_sampler)
-                        if s.constraint is not None and (s.cancel is None or not s.cancel.is_set()):
-                            s.constraint.advance(chosen)
+                    if logits is None:
+                        kept = vector.kept.get(i, len(rows))
+                        if isinstance(kept, Exception):
+                            raise kept
+                        chosen = decide(rows[:kept], anchor, drafts[:kept - 1], room, eos)
                     else:
-                        accepted = decide_constrained(s.constraint, logits, rows, anchor, drafts, room, eos)
-                        if s.cancel is None or not s.cancel.is_set():
-                            s.constraint.advance(accepted)
-                            chosen = accepted
+                        chosen = decide_sampled(s.sampling, logits, anchor, drafts, at, room, eos, s.constraint)
+                    if s.constraint is not None and (s.cancel is None or not s.cancel.is_set()):
+                        s.constraint.advance(chosen)
                 except Exception as failed:  # Fail this stream alone and settle the rest of the vector.
                     error = failed
             resolved.append((chosen, error))
@@ -3041,7 +3117,7 @@ class FixedDraftDecoder(Decoder):
                 continue
             if chosen is None or error is not None:     # an error past the choice (its grammar's): nothing is published
                 s.error, s.done, s.finished = error, True, time.perf_counter()
-            elif chosen:                        # empty: a waiting lane, back at its anchor
+            else:
                 kept = 0
                 while kept < min(len(chosen), len(drafts)) and chosen[kept] == drafts[kept]:
                     kept += 1
@@ -3059,12 +3135,8 @@ class FixedDraftDecoder(Decoder):
             successor.entries = tuple((slot, at + n, chosen[-1] if chosen else anchor)
                                       for (slot, at, anchor), n, (chosen, _) in zip(entries, counts, resolved))
             owner.locate({slot: at for slot, at, _ in successor.entries})
-            # Settling it before its collection (another operation first) commits the device's decision under
-            # these rooms: an ended, cancelled or waiting lane's zero commits nothing.
-            ends, stops = self._ends_table(live)
-            owner.settle_rooms = (successor.sequence,
-                                  tuple(0 if s.done or (s.cancel is not None and s.cancel.is_set()) or not unmasked(s)
-                                        else s.count - len(s.out) for s in live), stops, ends)
+            # Another operation before its collection settles it by the device's decision.
+            owner.settle_rooms = partial(self._settle_rule, successor)
         if any(chosen is None for chosen, _ in resolved) or finished:
             e.settle_draft()                # an ending slot is read, kept or reused before any later verify
         return finished

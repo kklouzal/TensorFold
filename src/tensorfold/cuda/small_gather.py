@@ -108,7 +108,8 @@ def _staged() -> tuple[str, list[str]]:
     here = Path(__file__).parent
     # Torch-free kernels (.cu) apart from the pybind communicator (.cpp): a kernel edit skips the Torch headers.
     sources = [here / "small_gather.cpp", here / "small_gather.cu"]
-    headers = [here / "small_gather_launch.h", here / "small_gather_lines.cuh"]
+    headers = [here / "small_gather_launch.h", here / "small_gather_lines.cuh",
+               here / "small_gather_lines128.cuh"]
     identity = hashlib.sha256(repr(_FLAGS).encode())
     update_source_digest(identity, [*sources, *headers])
     return "tf_small_gather_" + identity.hexdigest()[:20], stage_sources(sources, headers=headers)

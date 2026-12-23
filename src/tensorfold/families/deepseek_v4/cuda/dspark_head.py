@@ -126,8 +126,8 @@ class DSparkHead:
     def restart_window(self, slots, starts):
         """Proposals for each slot read only ring rows at or after its start position (a resumed stream's anchor, or
         the first row a newly admitted prompt's window may read). Rows already written from ``start`` on stay covered."""
-        self.window_start[torch.tensor(slots, dtype=torch.int64, device=self.device)] = torch.tensor(
-            starts, dtype=torch.int64, device=self.device)
+        rows, first = torch.tensor([slots, starts], dtype=torch.int64).to(self.device, non_blocking=True)
+        self.window_start[rows] = first
         for slot, start in zip(slots, starts):
             old = self.coverage.get(slot)
             if old is not None and old[0] <= start <= old[1]:
@@ -148,10 +148,10 @@ class DSparkHead:
             raise ValueError("the target embedding callback returns FP16 [B*5, 5120]")
         return x
 
-    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None, out=None,
-              confidence: bool = False):
-        """Drafts int64 [B, depth] (positions p+1 .. p+depth; greedy, or keyed ``noise`` rows) for B requests with
-        anchors, anchor positions and slots as int64 [B]; graph-capturable.
+    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None):
+        """(drafts int64 [B, depth], their confidence logits FP32 [B, depth], rank 0's on every rank): positions
+        p+1 .. p+depth, greedy or keyed ``noise`` rows, for B requests with anchors, anchor positions and slots as int64
+        [B]; graph-capturable.
 
         Depth is fixed for the graph and shared by every rank. The bidirectional forward and target head compute
         all five rows per request; the sequential Markov steps stop at the depth.
@@ -159,18 +159,14 @@ class DSparkHead:
         ``head(fp16 [B*5, 5120]) -> FP32 [B*5, V_local]`` is this rank's vocabulary shard of the target head.
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
         the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
-        ``out``: int64 [B, depth] (any row stride) receives the tokens and is returned.
-        ``confidence``: return (tokens, FP32 [B, depth] confidence logits, rank 0's on every rank) instead.
         """
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
         from tensorfold.cuda.sm70 import ds41_hc
 
         inputs, residual, mix = self.fused.draft_rows(self._proposal_rows(anchors, embed), slots, anchor_pos)
-        tokens = torch.empty(anchors.shape[0], depth, dtype=torch.int64, device=self.device) if out is None else out
-        if tokens.shape != (anchors.shape[0], depth) or tokens.dtype != torch.int64 or tokens.device != self.device:
-            raise ValueError("DSpark drafts go to int64 [B, depth] on the head's device")
+        tokens = torch.empty(anchors.shape[0], depth, dtype=torch.int64, device=self.device)
         scores = self.tokens.draft(head(inputs), anchors, tokens,
                                    noise=None if noise is None else (noise[0], noise[1], anchor_pos),
-                                   **(dict(residual=residual, pre=ds41_hc.mixes(mix)[0]) if confidence else {}))
-        return (tokens, scores) if confidence else tokens
+                                   residual=residual, pre=ds41_hc.mixes(mix)[0])
+        return tokens, scores

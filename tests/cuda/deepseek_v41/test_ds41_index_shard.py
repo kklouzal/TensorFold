@@ -11,6 +11,7 @@ selection except where its scores differ."""
 import pytest
 import torch
 
+from tensorfold.cuda.sm70.ds41_index_select import Selection
 from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
@@ -43,6 +44,7 @@ def build(lengths, width, seed, RATIO=4):
     return layout, cache, table, q, w, pos, valid, req
 
 
+@pytest.mark.skipif(INTERPRET, reason="the selection is a CUDA kernel")
 @pytest.mark.parametrize("lengths,width,RATIO", [((16384, 9000, 2049, 300, 64), 8192, 4), ((4096, 4093, 2052), 2048, 4),
                                                 ((16384, 12000, 600), 32768, 1), ((16384, 16000), 16384, 2)])
 def test_sharded_indexer(lengths, width, RATIO):
@@ -63,7 +65,7 @@ def test_sharded_indexer(lengths, width, RATIO):
     blocks = part // ish.BN
     for r in range(8):
         ish.shard_scores(q, w, cache, table, pos, valid, req, shards[r], layout=layout, source=0, rank=r)
-    got = ish.select_gathered(shards, pos, valid, RATIO)
+    got = ish.select_gathered(shards, pos, valid, RATIO, selection=Selection(DEVICE))
     # the sharded scores in global order
     flat = shards.view(8, rows, blocks, ish.BN).permute(1, 2, 0, 3).reshape(rows, width)
     n = torch.clamp((pos + 1) // RATIO, max=width)

@@ -25,9 +25,11 @@ MAX_CONTEXT_ROWS = 1024      # context rows of one call (dense_rows passes; deco
 
 
 def prepare():
-    from tensorfold.cuda.sm70 import ds41_dense, ds41_draft_attention, ds41_draft_experts, ds41_hc, ds41_route
+    from tensorfold.cuda.sm70 import (
+        ds41_dense, ds41_draft_attention, ds41_draft_context, ds41_draft_experts, ds41_hc, ds41_route,
+    )
 
-    for module in (ds41_dense, ds41_draft_attention, ds41_draft_experts, ds41_hc, ds41_route):
+    for module in (ds41_dense, ds41_draft_attention, ds41_draft_context, ds41_draft_experts, ds41_hc, ds41_route):
         module.prepare()
 
 
@@ -57,7 +59,7 @@ class Weights:
     are packed."""
 
     def __init__(self, w: dw.DSparkWeights, scratch):
-        from tensorfold.cuda.sm70 import ds41_dense
+        from tensorfold.cuda.sm70 import ds41_dense, ds41_draft_context
 
         if w.layout.world != 8:
             raise ValueError("the packed DSpark head is a TP8 x ETP4 rank's")
@@ -80,6 +82,8 @@ class Weights:
         self.main_proj = group([pack(w.main_proj)])
         w.main_proj = None
         self.context_kv = group([s.wkv for s in self.stages])
+        self.context = ds41_draft_context.ContextRows([s.wkv for s in self.stages], w.main_norm,
+                                                      [s.kv_norm for s in w.stages], EPS, scratch)
 
 
 @jit
@@ -117,11 +121,16 @@ class Forward:
         self.meeting = ds41_hc.gate(ring.device)
 
     def store_context(self, slots, taps, positions, padding=None):
-        """``DSparkHead.insert_context`` for contiguous FP16 taps [T, 15360]."""
-        from tensorfold.cuda.sm70 import ds41_draft_attention
+        """``DSparkHead.insert_context`` for contiguous FP16 taps [T, 15360]: a decode frame's rows in one launch after the
+        gather, a prompt window's (more rows) by the GEMMs of the dense kernels."""
+        from tensorfold.cuda.sm70 import ds41_draft_attention, ds41_draft_context
 
         part, = self.packed.main_proj(taps, max_rows=MAX_CONTEXT_ROWS)
-        states = gathered_norm(self.comm.gather_rank_major(part), self.w.main_norm)
+        parts = self.comm.gather_rank_major(part)
+        if taps.shape[0] <= ds41_draft_context.CONTEXT_ROWS:
+            self.packed.context(parts, self.frequencies, self.ring, slots.contiguous(), positions.contiguous(), padding=padding)
+            return
+        states = gathered_norm(parts, self.w.main_norm)
         rows = self.packed.context_kv(states, max_rows=MAX_CONTEXT_ROWS)
         ds41_draft_attention.store(rows, [s.kv_norm for s in self.w.stages], self.frequencies, self.ring,
                                    slots.contiguous(), positions.contiguous(), padding=padding, eps=EPS)
@@ -139,8 +148,9 @@ class Forward:
         values = ds41_draft_attention.attend(queries, kv, s.kv_norm, s.sink, self.frequencies, self.ring[:, s.index],
                                              slots, anchors, self.window_start, eps=EPS)
         latent, = k.wo_a(values, max_rows=rows)
-        out, = k.wo_b(latent, max_rows=rows)
-        return self.comm.sum_half(out)
+        partial = torch.empty(rows, dw.HIDDEN, dtype=torch.float32, device=x.device)
+        k.wo_b(latent, [partial], max_rows=rows)
+        return self.comm.pending(partial) or self.comm.sum_half(partial)
 
     def _experts(self, k, x):
         from tensorfold.cuda.sm70 import ds41_route, onecat_ds41
@@ -150,7 +160,7 @@ class Forward:
                                           len(self.w.layout.experts), meeting=self.meeting)
         routed = k.experts(x, local, weights)
         shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
-        return self.comm.sum_half_pair(routed, shared)
+        return self.comm.pending(routed, shared) or self.comm.sum_half_pair(routed, shared)
 
     def stage(self, s, k, hidden, boundary, slots, anchors):
         """One stage over the residual ``hidden`` [B * 5, 4, 5120], updated in place. ``boundary``: (y, mix), the previous

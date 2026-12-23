@@ -618,7 +618,11 @@ class SlotState:
         return [p.reshape(-1).view(torch.uint8) for p in parts]      # views of the live tensors
 
     def _index(self, pages) -> torch.Tensor:
-        return torch.tensor(pages, dtype=torch.long).to(self.pool.cache.device, non_blocking=True)
+        """``pages`` on the device, as an index, without waiting for the device: at four bytes a page a full window's
+        pages (1M positions) are 64 KB, the most CUDA copies from pageable memory without first waiting for everything
+        launched in the stream. Such a wait holds back every stream's already decided tokens until the prompt group
+        launched before it ends (270 ms gaps at each spill of more than 8,192 rows)."""
+        return torch.tensor(pages, dtype=torch.int32).to(self.pool.cache.device, non_blocking=True).long()
 
     def _pack(self, slot: int) -> torch.Tensor:
         buf = torch.zeros(self.snap_bytes, dtype=torch.uint8, device=self.pool.cache.device)
@@ -720,11 +724,11 @@ class SlotState:
                 view = cache[:, offset:offset + per * size].unflatten(1, (per, size))
                 yield view, per, first // ratio, end // ratio
 
-    def _where(self, slot: int, per: int, lo: int, hi: int):
-        k = torch.arange(lo, hi, dtype=torch.long)
-        table = torch.tensor(self.pool.owned[slot], dtype=torch.long)
-        device = self.pool.cache.device
-        return table[k // per].to(device, non_blocking=True), (k % per).to(device, non_blocking=True)
+    @staticmethod
+    def _where(pages: torch.Tensor, per: int, lo: int, hi: int):
+        """The page and in-page row of a region's rows [lo, hi) of a slot with ``pages`` (``_index``)."""
+        k = torch.arange(lo, hi, dtype=torch.long, device=pages.device)
+        return pages[k // per], k % per
 
     def _put(self, at: int, tensor: torch.Tensor) -> int:
         size = tensor.numel()
@@ -755,10 +759,11 @@ class SlotState:
             self.host_extents.pop(old, None)
         if xid >= 0:
             at, offsets = xblock * BLOCK_BYTES, []
+            owned = self._index(self.pool.owned[slot]) if self._writes else None
             for view, per, lo, hi in self._segments(first, end):
                 offsets.append(at)
                 if hi > lo and self._writes:
-                    pages, rows = self._where(slot, per, lo, hi)
+                    pages, rows = self._where(owned, per, lo, hi)
                     at = self._put(at, view[pages, rows])
                 elif hi > lo:
                     at += (hi - lo) * view.shape[2]          # rank 0 writes these bytes of the one copy
@@ -780,6 +785,7 @@ class SlotState:
         ``copies`` (extent id, first position, end position) row copies."""
         regions = self.host_layout[hid]
         device = self.pool.cache.device
+        owned = self._index(self.pool.owned[slot]) if copies else None
         for xid, lo, hi in zip(ids[2 * pairs::3], ids[2 * pairs + 1::3], ids[2 * pairs + 2::3]):
             first, offsets = self.host_extents[xid]
             for (view, per, r0, r1), (_v, _p, base, _e), at in zip(self._segments(lo, hi), self._segments(first, lo),
@@ -788,7 +794,7 @@ class SlotState:
                     size = view.shape[2]
                     start = at + (r0 - base) * size
                     rows = self.slab[start:start + (r1 - r0) * size].view(r1 - r0, size)
-                    pages, index = self._where(slot, per, r0, r1)
+                    pages, index = self._where(owned, per, r0, r1)
                     view[pages, index] = rows.to(device, non_blocking=True)
         for k, sid in zip(ids[0:2 * pairs:2], ids[1:2 * pairs:2]):
             at, pos = regions[k]

@@ -4,7 +4,9 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <cstring>
 #include <optional>
+#include <string>
 #include "ds41_hc_launch.h"
 #include "ds41_meeting.h"
 
@@ -34,7 +36,8 @@ void solver(Args& a, int64_t tokens, int64_t iters, double hc_eps) {
 void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const std::optional<at::Tensor>& mix,
                 const at::Tensor& norm, const std::optional<at::Tensor>& fn, const std::optional<at::Tensor>& scale,
                 const std::optional<at::Tensor>& base, at::Tensor out, std::optional<at::Tensor> next, at::Tensor parts,
-                at::Tensor squares, at::Tensor gate, double norm_eps, double hc_eps, int64_t iters) {
+                at::Tensor squares, at::Tensor gate, double norm_eps, double hc_eps, int64_t iters,
+                const std::optional<std::string>& sum) {
   TORCH_CHECK(residual.is_cuda() && residual.dim() == 3, "HC transition: residual must be CUDA FP32 [M, 4, 5120]");
   const auto device = residual.device();
   const int64_t m = residual.size(0);
@@ -48,7 +51,14 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
                 "HC transition: y must be contiguous 16-byte aligned FP16 or FP32 [M, 5120]");
     a.y = y->data_ptr();
   }
-  TORCH_CHECK(y || mix, "HC transition: a residual without y needs its mix");
+  tensorfold::small_gather::Hier128Params call{};
+  if (sum) {
+    TORCH_CHECK(!y && sum->size() == sizeof(call), "HC transition: a sum's parameters take y's place");
+    std::memcpy(&call, sum->data(), sizeof(call));
+    TORCH_CHECK(call.dims == kHidden && call.pairs == m * call.row_pairs && call.units >= 1 && call.units <= kMaxUnits,
+                "HC transition: the sum must be of [", m, ", ", kHidden, "] rows, at most ", kMaxUnits, " units");
+  }
+  TORCH_CHECK(y || sum || mix, "HC transition: a residual without y needs its mix");
   if (mix) a.mix = read(*mix, {m, kFnRows}, device, "mix");
   a.norm = read(norm, {kHidden}, device, "norm");
   a.squares = write(squares, {m, kBlocks}, device, "squares");
@@ -69,7 +79,7 @@ void transition(at::Tensor residual, const std::optional<at::Tensor>& y, const s
   a.norm_eps = static_cast<float>(norm_eps);
   ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(static_cast<int>(m)));
   const c10::cuda::CUDAGuard guard(device);
-  C10_CUDA_CHECK(launch(a, at::cuda::getCurrentCUDAStream()));
+  C10_CUDA_CHECK(launch(a, sum ? &call : nullptr, at::cuda::getCurrentCUDAStream()));
 }
 
 void mixes(const at::Tensor& mix, at::Tensor out, double hc_eps, int64_t iters) {

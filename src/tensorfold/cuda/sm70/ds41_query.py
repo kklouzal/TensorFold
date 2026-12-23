@@ -1,8 +1,9 @@
-"""DeepSeek-V4.1 decode rows from the low-rank attention projections to the scores' operands in one launch on SM70
-(``ds41_query.cu``): the query's RMS norm, ``wq_b``, RoPE and H64 basis, and the window row's RMS norm, RoPE and
-RotorQuant packing (codec 11), for 1 to 64 rows.
+"""DeepSeek-V4.1 decode rows from the attention's inputs to the scores' operands in one launch on SM70
+(``ds41_query.cu``): the projections ``wq_a`` and ``wkv``, the query's RMS norm, ``wq_b``, RoPE and H64 basis, the
+window row's RMS norm, RoPE and RotorQuant packing (codec 11) and an indexer layer's index query (projection of the
+normalized low-rank query, RoPE, FP4) and head weights, for 1 to 64 rows.
 
-``QueryRows`` is one layer's: it keeps the layer's ``wq_b`` Group and RMS weights and uses the Group's Scratch (workspace
+``QueryRows`` is one layer's: it keeps the layer's projections and RMS weights and uses ``wq_b``'s Scratch (workspace
 and meeting counter), so its calls share the Scratch's stream order and no other launch whose blocks meet
 (``ds41_meeting.cuh``) may run beside them. A call enqueues one kernel and allocates only its outputs from the current
 stream's caching allocator; graph-capturable. The caller retains operands until current-stream completion.
@@ -16,7 +17,7 @@ import torch
 
 CUDA_FLAGS = ("-O3",)
 MAX_ROWS = 64
-SHAPE = (4096, 1280)
+SHAPES = (1280, 5120), (512, 5120), (4096, 1280)
 
 
 @lru_cache(maxsize=1)
@@ -28,7 +29,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_query.cpp", here / "ds41_query.cu"]
     headers = [here / "ds41_query_launch.h", here / "ds41_dense_launch.h", here / "ds41_dense_planes.cuh",
-               here / "onecat_dmv13_core.cuh", here / "rotorquant_q4.cuh", here / "rotorquant_q4_tables.cuh",
+               here / "ds41_row_ops.cuh", here / "onecat_dmv13_core.cuh", here / "rotorquant_q4.cuh", here / "rotorquant_q4_tables.cuh",
                here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
     return load_extension("tf_ds41_query_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
@@ -38,32 +39,45 @@ def prepare():
     return extension()
 
 
-class QueryRows:
-    """``wq_b``: a ``ds41_dense.Group`` of one [4096, 1280] Q5_K or Q8_0 projection; ``q_norm`` FP32 [1280], ``kv_norm``
-    FP32 [512]: the RMS weights. Built before graph capture (it reads ``q_norm``'s largest magnitude)."""
+def rope_rows(positions, tables):
+    """FP32 [2, T, 64]: the cosines and sines by which every layer of a frame turns its rows at ``positions`` INT64 [T <= 64],
+    for each of two RoPE ``tables`` (``quant_rope.rope_table``). One launch; graph-capturable."""
+    out = torch.empty((2, positions.shape[0], 64), dtype=torch.float32, device=positions.device)
+    extension().rope_rows(positions, *tables, out)
+    return out
 
-    def __init__(self, wq_b, q_norm, kv_norm, eps):
-        planes, = wq_b.members
-        if (planes.n, planes.k) != SHAPE:
-            raise ValueError(f"query rows need a {SHAPE} projection, got {(planes.n, planes.k)}")
+
+class QueryRows:
+    """``qa_kv`` and ``wq_b``: ``ds41_dense.Group``s of a [1280, 5120] and a [512, 5120] projection and of one [4096, 1280],
+    each Q5_K or Q8_0; ``q_norm`` FP32 [1280], ``kv_norm`` FP32 [512]: the RMS weights; ``index``: an indexer layer's
+    projections of this rank's 4 heads, (index query [512, 1280], head weights [4, 5120]) FP16. Built before graph capture
+    (it reads ``q_norm``'s largest magnitude)."""
+
+    def __init__(self, qa_kv, wq_b, q_norm, kv_norm, eps, index=None):
+        members = *qa_kv.members, *wq_b.members
+        if tuple((m.n, m.k) for m in members) != SHAPES:
+            raise ValueError(f"query rows need projections {SHAPES}, got {[(m.n, m.k) for m in members]}")
         largest = float(q_norm.abs().max())
         # The power of two at or above the weight's largest magnitude: FP16(low * weight / 2^k) cannot overflow.
         self.low_scale = 2.0 ** math.ceil(math.log2(largest)) if largest > 0 else 1.0
         self.low_weight, self.kv_weight, self.eps = q_norm.float() / self.low_scale, kv_norm.float().contiguous(), eps
-        self.planes, self.scratch = planes, wq_b.scratch
+        self.planes, self.scratch, self.index = [(m.codes, m.high, m.scale, m.fmt) for m in members], wq_b.scratch, index
         self.scratch.reserve(extension().work_floats(MAX_ROWS // 8), 0)
 
-    def __call__(self, low, kv, positions, table, valid, *, status, layer, window=None, ring=None):
-        """``low`` FP16 [T, 1280], ``kv`` FP16 [T, 512] (unnormalized), ``positions`` INT64 [T], ``valid`` BOOL [T] (other
-        rows' outputs are those of zeros) -> (query FP16 [T, 8, 512], packed window rows UINT8 [T, 272], in ``window``
-        when given). ``status``, ``layer``: the codec's error latch (``RotorCache.status``). ``ring``: (rings UINT8 [slots + 1,
-        128, 272], INT32 slots [>= T]): the valid tokens' window rows are stored there too, by slot and position; the
-        tokens' (slot, position mod 128) are distinct and the last slot is the scratch one, not written."""
-        native, tokens = extension(), low.shape[0]
-        query = torch.empty((tokens, 8, 512), dtype=torch.float16, device=low.device)
+    def __call__(self, x, positions, rope, valid, *, status, layer, window=None, ring=None, index=None):
+        """``x`` FP16 [T, 5120], ``positions`` INT64 [T], ``rope`` FP32 [T, 64] (the layer's table's ``rope_rows`` of the
+        positions), ``valid`` BOOL [T] (other rows' outputs are those of zeros) ->
+        (query FP16 [T, 8, 512], packed window rows UINT8 [T, 272], in ``window`` when given). ``status``, ``layer``: the
+        codec's error latch (``RotorCache.status``). ``ring``: (rings UINT8 [slots + 1, 128, 272], INT32 slots [>= T]): the
+        valid tokens' window rows are stored there too, by slot and position; the tokens' (slot, position mod 128) are
+        distinct and the last slot is the scratch one, not written. ``index``: FP16 [T, 516] for the index queries
+        [T, 4, 128] and head weights [T, 4] of a layer that has them."""
+        native, tokens = extension(), x.shape[0]
+        query = torch.empty((tokens, 8, 512), dtype=torch.float16, device=x.device)
+        low = torch.empty((tokens, SHAPES[0][0]), dtype=torch.float16, device=x.device)
         if window is None:
-            window = torch.empty((tokens, native.ROW_BYTES), dtype=torch.uint8, device=low.device)
-        p, s = self.planes, self.scratch
-        native.run(low, kv, p.codes, p.high, p.scale, p.fmt, self.low_weight, self.low_scale, self.kv_weight, self.eps,
-                   positions, valid, table, query, window, *(ring or (None, None)), s.ws, s.meeting, status, layer)
+            window = torch.empty((tokens, native.ROW_BYTES), dtype=torch.uint8, device=x.device)
+        native.run(x, *self.planes, low, self.low_weight, self.low_scale, self.kv_weight, self.eps, positions, valid,
+                   rope, query, window, *(ring or (None, None)), self.scratch.ws, self.scratch.meeting, status, layer,
+                   None if index is None else (*self.index, index))
         return query, window

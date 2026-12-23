@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from .collectives import Collectives
+from .collectives import Collectives, PendingSum
 from .weights import WORLD, ETP, Geometry, Weights
 
 if TYPE_CHECKING:
@@ -70,6 +70,11 @@ SPREAD_QA_KV_MIN, SPREAD_WO_A_MIN = 17, 21
 # 200 W, CUDA graphs, 2026-12-22, us, separate / one launch: M1 12.0 / 14.2, M2 12.7 / 14.3, M4 16.4 / 14.7, M8 24.2 /
 # 15.6, M16 23.4 / 17.8, M32 34.9 / 23.7, M64 58.4 / 38.5.
 ROUTE_MIN = 3
+# Fewest decode rows of a compressed layer whose attention, output basis, wo_a and wo_b run in one launch
+# (ds41_attend_rows) instead of three. One V100, 200 W, CUDA graphs behind other weight reads, 2026-12-23, us, separate /
+# one launch: M6 36.5 / 38.4, M17 65.0 / 78.8, M24 93.1 / 89.4, M32 130.1 / 108.2, M40 151.2 / 141.6, M48 177.4 / 154.4,
+# M64 241.3 / 217.6. A layer without compressed keys is slower in one launch at every M (M6 29.6 / 33.0, M32 56.0 / 67.2).
+ATTEND_ROWS_MIN = 24
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -160,7 +165,7 @@ class Pool:
         width, dtype = (ROTOR_ROW, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
         self.rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device)
                       for _ in range(geometry.layers)]
-        self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
+        self.free = list(range(pages - 1, -1, -1))    # a stack: every rank frees and takes the same pages in turn
         self.owned: dict[int, list[int]] = {}
 
     def token_bytes(self) -> int:
@@ -171,14 +176,14 @@ class Pool:
         have = self.owned.setdefault(slot, [])
         if need > len(have) + len(self.free):
             raise MemoryError(f"KV pool exhausted: {need - len(have)} more pages needed, {len(self.free)} free")
-        while len(have) < need:
-            have.append(self.free.pop())
+        if need > len(have):
+            first = len(self.free) - (need - len(have))
+            have += reversed(self.free[first:])
+            del self.free[first:]
         return have
 
     def detach(self, slot: int) -> None:
-        for page in reversed(self.owned.pop(slot, [])):
-            self.free.append(page)
-        self.free.sort(reverse=True)
+        self.free += reversed(self.owned.pop(slot, []))
 
     def reset_ring(self, slot: int) -> None:
         for ring in self.rings:
@@ -209,10 +214,18 @@ class Target:
             for group, least in ((layer.qa_kv, SPREAD_QA_KV_MIN), (layer.wo_a, SPREAD_WO_A_MIN)):
                 if hasattr(group, "use_spread"):
                     group.use_spread(least)
-        self.query_rows = {}                  # layer index -> its one-launch query and window rows (decode rows)
+        # layer index -> its decode rows' attention: up to the scores' operands in one launch, and from them to the hidden
+        # rows' partial sums in another (ATTEND_ROWS_MIN; an indexer layer selects its keys in between)
+        self.decode_attention = {}
         if layout.rotorquant:
+            from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
-            self.query_rows = {ly.index: QueryRows(ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps) for ly in w.layers}
+            self.decode_attention = {
+                ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
+                                     (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
+                           AttendRows(ly.wo_a, ly.wo_b) if ly.ratio else None) for ly in w.layers}
+        from tensorfold.cuda.sm70 import ds41_index_select
+        self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -230,6 +243,16 @@ class Target:
         for layer in w.layers:
             if layer.owns_kv and layer.ratio == 2:
                 self.c2[layer.index] = mu_state.MuC2State(layer.comp_norm, slots=slots - 1, trap=True)
+        # layer index -> the compressor of its decode rows, from the attention's input rows to the pages in one launch
+        self.compressors = {}
+        if layout.rotorquant:
+            from tensorfold.cuda.sm70 import ds41_compress
+            for ly in w.layers:
+                if ly.owns_kv and ds41_compress.admits(ly.ratio, ly.comp_wkv, ly.comp_shifts):
+                    pooled = (dict(scores=ly.comp_wgate, shifts=ly.comp_shifts, state=self.c2[ly.index])
+                              if ly.ratio == 2 else {})
+                    self.compressors[ly.index] = ds41_compress.CompressRows(
+                        ly.comp_wkv, ly.comp_norm, ly.idx_wk, ly.idx_k_norm, self.g.eps, ly.wq_b.scratch, **pooled)
         self.local = w.local_experts
         from tensorfold.cuda.sm70 import ds41_decode_moe
         # Routed experts below the grouped-prefill threshold.
@@ -328,19 +351,21 @@ class Target:
         rows and their row-wise projections are gathered (``_prompt_rows``)."""
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
+        from .kernels import index_shard
         from .kernels.rope_qdq import rope_qdq
         positions = step.positions
-        # Decode rows of RotorQuant pages: the norms, wq_b, the query's RoPE + basis and the packed window row in one
+        # Decode rows of RotorQuant pages: from the input rows to the query in the basis and the packed window row in one
         # launch.
-        fused = (self.query_rows.get(ly.index) if shard is None and x.shape[0] <= 64
+        fused = (self.decode_attention.get(ly.index) if shard is None and x.shape[0] <= 64
                  and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
             tokens = x.shape[0]
-            q_low, kv_low = ly.qa_kv(x)
-            qr = self._norm(q_low, ly.q_norm) if fused is None or ly.has_indexer else None
-            normalized_window = head = compressed = None
+            qr = normalized_window = head = compressed = index_query = None
+            if fused is None:
+                q_low, kv_low = ly.qa_kv(x)
+                qr = self._norm(q_low, ly.q_norm)
         else:
-            tokens = shard.tokens
+            tokens, index_query = shard.tokens, None
             qr, normalized_window, head, compressed = self._prompt_rows(ly, x, shard)
             x = None        # every later use of the input rows reads the gathered projections
         query = self._linear(qr, ly.wq_b).view(tokens, -1, 512) if fused is None else None
@@ -352,7 +377,14 @@ class Target:
         # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
         fused_rotor = rotor is not None and cold is None
         rope_cs = None
-        if fused_rotor:
+        if fused is not None:
+            # Decode rows: every layer turns them by the same cosines and sines, of its own table (``ds41_query.rope_rows``).
+            from tensorfold.cuda.sm70 import ds41_query
+
+            if "rope_rows" not in shared:
+                shared["rope_rows"] = ds41_query.rope_rows(positions, (self.window_rope, self.compressed_rope))
+            rope_cs = shared["rope_rows"][int(table is self.compressed_rope)]
+        elif fused_rotor:
             # Prompt rows: both chains of every layer with this table take one rope_cs (positions are fixed for the
             # forward), kept in ``shared`` with the table it was computed from, like the compressed-live rows.
             from .kernels import rotor_rope
@@ -377,8 +409,11 @@ class Target:
             valid = shared["rotor_valid"]
             # An ordinary graph's frame reads the current value from ``window`` too, so its rings take it here.
             stored = ordinary_decode and step.pack_window_ring
-            query, window = fused(q_low, kv_low, positions, table, valid, status=rotor.status, layer=ly.index, window=kept,
-                                  ring=(ring, step.req_slot) if stored else None)
+            if ly.has_indexer:
+                index_query = index_shard.query_buffer(tokens, ly.idx_proj.shape[0], x.device)
+            query, window = fused[0](x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
+                                     ring=(ring, step.req_slot) if stored else None,
+                                     index=index_query[0] if ly.has_indexer else None)
         elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
@@ -394,11 +429,11 @@ class Target:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
             window = rope_qdq(normalized_window, positions, table,
                               group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring)
-        from tensorfold.cuda.sm70 import ds41_sparse_attention as sparse
-        turned = fused_rotor and tokens <= sparse.SPLIT_MAX    # the split kernels, output chain inside
         extra = {}
         if ly.ratio:
-            if ly.owns_kv:
+            if ly.owns_kv and fused is not None and ly.index in self.compressors:
+                self._store_compressed(ly, x, step, table, valid)
+            elif ly.owns_kv:
                 latent = self._compress(ly, x, step, compressed)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
                 # Index key and compressed latent rotate at the window's first position, max(p - (ratio - 1), 0).
@@ -424,7 +459,7 @@ class Target:
                 pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
             if ly.has_indexer:
-                shared["topk"] = self._select(ly, x, qr, step, table, shared, head)
+                shared["topk"] = self._select(ly, x, qr, step, table, shared, head, index_query)
             if cold is None:
                 extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                              topk=shared["topk"])
@@ -434,9 +469,12 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
-        if cold is None:
-            if turned:
-                extra["turn"] = table, rotor.status, ly.index
+        one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
+        if one_launch:
+            partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
+        elif cold is None:
+            if fused is not None:
+                extra["turn"] = rope_cs, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
         else:
             # This cold path uses an FP8 window and E2M1 compact attention operands.
@@ -449,9 +487,11 @@ class Target:
                 kept.copy_(window)
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
+        if one_launch:
+            return self._branch_sum(partial)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        if turned:
-            pass
+        if fused is not None:
+            pass                        # turned in the attention's launch
         elif fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
@@ -466,7 +506,7 @@ class Target:
                 ly.wo_b(projected, [partial])
             else:
                 partial = self._linear(projected, ly.wo_b)
-            return self.c.sum_half(partial)     # FP32 on the NCCL path: hc_transition rounds it as it loads
+            return self._branch_sum(partial) if fused is not None else self.c.sum_half(partial)
         # The GEMM band (prompt rows; SP_MIN > ROWS_BAND): cuBLAS writes the FP32 partial from its FP32 accumulator
         # straight into the cross-rank sum's send buffer (no FP16 rounding of the partial, no widening pass).
         if shard is not None:
@@ -525,14 +565,29 @@ class Target:
             state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
         return latent
 
-    def _select(self, ly, x, qr, step, table, shared, head=None):
+    def _store_compressed(self, ly, x, step, table, valid):
+        """``_compress`` of up to 64 rows and what ``attention`` makes of the latent, in one launch (ds41_compress)."""
+        more, projected = {}, None
+        if ly.ratio == 2:
+            single = step.single_token_slots and step.spec is None
+            if step.spec is None and not single:
+                projected = torch.empty((2, x.shape[0], 512), dtype=torch.float32, device=x.device)
+            more = dict(requests=(step.qsl, step.req_slot), commit=single, projected=projected,
+                        kept=None if step.spec is None else step.spec.kept_c2(ly.index))
+        self.compressors[ly.index](x, step.positions, table, valid, step.token_req, self.pool.cache, step.block_table,
+                                   layout=self.pool.layout, status=self.rotor_cache.status, layer=ly.index, **more)
+        if projected is not None:
+            self.c2[ly.index].commit_all(*projected, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
+
+    def _select(self, ly, x, qr, step, table, shared, head=None, index_query=None):
         """Top-512 compressed positions per token, with the checkpoint's decoder candidate pool. ``head``: this
-        rank's head weights of every row gathered by ``_prompt_rows`` (prompt rows; ``x`` is then None)."""
+        rank's head weights of every row gathered by ``_prompt_rows`` (prompt rows; ``x`` is then None).
+        ``index_query``: the rows' ``index_shard.query_buffer``, which the query launch filled from ``x``."""
         from .kernels import index_shard
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
-        tokens = qr.shape[0]
-        query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
+        tokens = step.positions.shape[0]
+        heads = ly.idx_proj.shape[0]
         width = self.index_context // ly.ratio
         hierarchy = None
         block = self.g.candidate_block
@@ -548,26 +603,31 @@ class Target:
             if extent > blocks * block:
                 publish = ly.index == candidate_source
                 if publish:
-                    shared["index_candidates"] = torch.empty((tokens, blocks), dtype=torch.int32, device=query.device)
+                    shared["index_candidates"] = torch.empty((tokens, blocks), dtype=torch.int32,
+                                                             device=step.positions.device)
                 candidates = shared["index_candidates"]
                 if ly.index == self.g.index_sources[-1]:
                     del shared["index_candidates"]
                 hierarchy = candidates, block, publish
-        if (not step.prefill and step.decode_index is None
-                and index_shard.eligible(query.shape[1], WORLD, width)):
+        query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128) if index_query is None else None
+        if not step.prefill and step.decode_index is None and index_shard.eligible(heads, WORLD, width):
             # decode rows: every rank scores all 32 heads over its 1/8 of the key blocks (K4, index_shard). One row
             # also takes it: the head-sharded scores pad 4 heads to a 16-head tile over every key and all-reduce a
             # full-width FP32 row, 15.5 vs 14.1 ms per token at 4K and 19.8 vs 15.5 ms at 512K (2026-11-28).
             # The query and head weights are written straight into the all-gather operand.
-            packed, query_out, weights_out = index_shard.query_buffer(tokens, query.shape[1], query.device)
-            rope_qdq(query, step.positions, table, fp4=True, group=32, out=query_out)
-            index_shard.head_weights(x, ly.idx_proj, out=weights_out)
-            return index_shard.select_decode(packed, step.positions, step.valid, step.token_req,
+            if index_query is None:
+                index_query = index_shard.query_buffer(tokens, heads, query.device)
+                rope_qdq(query, step.positions, table, fp4=True, group=32, out=index_query[1])
+                index_shard.head_weights(x, ly.idx_proj, out=index_query[2])
+            return index_shard.select_decode(index_query[0], step.positions, step.valid, step.token_req,
                                              self.pool.cache, step.block_table, layout=self.pool.layout,
                                              source=ly.source, ratio=ly.ratio, width=width, rank=self.w.rank,
-                                             comm=self.c.world, hierarchy=hierarchy)
-        query = rope_qdq(query, step.positions, table, fp4=True, group=32)
-        weights = index_shard.head_weights(x, ly.idx_proj) if head is None else head
+                                             comm=self.c.world, selection=self.selection, hierarchy=hierarchy)
+        if index_query is None:
+            query = rope_qdq(query, step.positions, table, fp4=True, group=32)
+            weights = index_shard.head_weights(x, ly.idx_proj) if head is None else head
+        else:
+            query, weights = index_query[1].contiguous(), index_query[2].contiguous()
         return pk.select_positions(query, weights, step.positions, step, self.pool.cache, step.block_table,
                                    layout=self.pool.layout, source=ly.source, ratio=ly.ratio,
                                    width=width, all_reduce=self._sum_half,
@@ -599,6 +659,16 @@ class Target:
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
+
+    def _branch_sum(self, partial, *more):
+        """The cross-rank sum of a branch's decode rows (``Collectives.pending``'s operands): a ``PendingSum``, which the HC
+        transition that adds the branch makes in its own launch, where both can; else the summed rows."""
+        if self.native_hc and (later := self.c.pending(partial, *more)) is not None:
+            return later
+        if not more:
+            return self.c.sum_half(partial)     # FP32 on the NCCL path: hc_transition rounds it as it loads
+        shared, *weights = more
+        return self.c.sum_terms_pair(partial, *weights, shared) if weights else self.c.sum_half_pair(partial, shared)
 
     # ---- MoE
     def _route(self, ly, x, step):
@@ -724,7 +794,7 @@ class Target:
                 main.wait_stream(side)
             else:
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-            return self.c.sum_terms_pair(terms, weights, shared_out)
+            return self._branch_sum(terms, shared_out, weights)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left,
@@ -911,7 +981,7 @@ class Target:
                                        following.hc["attn_scale"], following.hc["attn_base"])
                 elif following is not None:
                     # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
-                    y = y if y.dtype == torch.float16 else y.half()
+                    y = y.now() if isinstance(y, PendingSum) else y if y.dtype == torch.float16 else y.half()
                     _, post, comb = ds41_hc.mixes(ffn_mix) if native_hc else ffn_mix
                     hidden = expand_hc(y, hidden, post, comb, inplace=True)
                     state = None

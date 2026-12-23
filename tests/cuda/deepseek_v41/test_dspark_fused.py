@@ -38,6 +38,9 @@ class OneRank:
 
     others = None
 
+    def pending(self, *partials):       # the next transition's launch does not make the sum
+        return None
+
     def sum_half(self, partial):
         return partial
 
@@ -155,7 +158,7 @@ def test_a_request_is_independent_of_the_others(heads):
                 assert torch.equal(a, b[rows])
 
 
-@pytest.mark.parametrize("rows", [1, 6, 40, 128])
+@pytest.mark.parametrize("rows", [1, 6, 13, 24, 40, 64, 128])
 def test_context_rows_follow_the_oracle(heads, rows):
     from types import SimpleNamespace
 
@@ -205,19 +208,23 @@ def test_a_captured_draft_follows_its_operands(heads):
 
 
 def bench(path):
+    """Microseconds in a captured graph, as a served round runs them (eagerly the launches' host time hides the kernels')."""
     def timed(call):
-        for _ in range(4):
+        for _ in range(2):
             call()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            for _ in range(8):
+                call()
         times = []
-        for _ in range(7):
+        for _ in range(9):
             start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
             start.record()
-            for _ in range(10):
-                call()
+            graph.replay()
             end.record()
             end.synchronize()
-            times.append(start.elapsed_time(end) * 100)
-        return round(sorted(times)[3], 1)
+            times.append(start.elapsed_time(end) * 125)
+        return round(sorted(times)[4], 1)
 
     rows = []
     with torch.inference_mode():
@@ -228,7 +235,10 @@ def bench(path):
             taps = torch.randn(requests * 4, 3 * dw.HIDDEN, device="cuda").half() * 0.1
             owners = slots.repeat_interleave(4)
             at = (starts[:, None] + torch.arange(4, device="cuda")).flatten()
+            stage, planes = head.w.stages[1], head.w.packed.stages[1]
             rows.append({"requests": requests, "draft_us": timed(lambda: head.draft_rows(table, slots, starts)),
+                         "attention_us": timed(lambda: head._attention(stage, planes, table, slots, starts)),
+                         "experts_us": timed(lambda: head._experts(planes, table)),
                          "context_us": timed(lambda: head.store_context(owners, taps, at)),
                          "MiB": round(torch.cuda.memory_allocated() / 2**20)})
             print(rows[-1], flush=True)

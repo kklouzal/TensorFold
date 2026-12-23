@@ -5,6 +5,14 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: decode rounds are about 4% shorter, 16-22% under an active grammar.** The attention from its
+  inputs to its output, the compressor, the index selection, and the work between two verify frames each run in one launch
+  or two for up to 64 decode rows, and the hyper-connection transition makes the cross-GPU sum it adds. Verify rounds run
+  ahead while a grammar constrains tokens: rank 0 computes the masks from the frame's drafts while the GPUs verify them.
+  On eight V100s with 8K prompts and 1-16 requests all streams together decode 4.6% faster (geometric mean, no cell
+  slower) and prefill is 0.9% faster; strict-JSON replies decode 22-77% faster at 1-4 streams. Teacher-forced scores of
+  the same texts under one expert placement: prefill identical at 99% of the positions, decode 0.006 nats a token lower.
+  [Measurements](docs/recipes/deepseek-v41-v100.md#fuller-launches-and-masks-beside-the-forward-2026-12-23)
 - **DeepSeek-V4.1 on V100: decode is 16-40% faster per stream.** A decode layer of up to 64 rows runs one kernel launch
   per stage instead of about thirty small ones, the DSpark draft head runs on the same kernels, and weights are read so
   that they do not push the kernels' machine code out of the GPU's L2 cache. On eight V100s with 8K prompts and 1-16
@@ -48,11 +56,13 @@ GitHub has the full notes and the measurements behind them.
   legal tokens; they are now offered.) A string that another `anyOf` branch can read with other bounds, or with none, is
   still counted in the grammar; so are string-or-null raw XML values, Gemma 4's strings, and all strings beside a
   `pattern` that can run past its closing quote ([length bounds](docs/api.md#strict-function-tools)).
-- **DeepSeek-V4.1: DSpark runs ahead while a reply grammar is idle.** Requests with strict tools or a response format
-  now let the next verification launch before the host has read the current one while their grammar constrains
-  nothing (thinking), as requests without a grammar do. A grammar that fails on its chosen tokens now ends its
-  request with the error; before, a drafted reply went on without following it. On eight V100s a strict-tools request
-  at 8K context decodes 5.9% shorter rounds alone and 12.2% shorter rounds with four streams, level with no tools.
+- **DeepSeek-V4.1: DSpark runs ahead under a reply grammar.** Requests with strict tools or a response format now let
+  the next verification launch before the host has read the current one, as requests without a grammar do. While the
+  grammar constrains tokens, its masks are applied on every GPU, which then choose the tokens. A grammar that fails on
+  its chosen tokens now ends its request with the error; before, a drafted reply went on without following it. On eight
+  V100s, with run-ahead only while the grammar constrains nothing
+  (thinking), a strict-tools request at 8K context decodes 5.9% shorter rounds alone and 12.2% shorter rounds with four
+  streams, level with no tools.
 - **DeepSeek-V4.1: expert balancing samples DSpark verify frames.** Live expert balancing now counts decode routes
   in DSpark verification (every verified row, padding lanes excluded), at the same one-in-64 rate as other forwards.
   Before, only ordinary decode rounds were sampled, so a drafting server balanced its experts from prefill alone.
@@ -73,8 +83,8 @@ GitHub has the full notes and the measurements behind them.
   four sessions at 100K finish 17% sooner. The 12-cell 8K matrix is level in decode and 1.2% faster in prefill.
   [Drafting beside a long prompt](docs/recipes/deepseek-v41-v100.md#drafting-beside-a-long-prompt-2026-12-22)
 - **DeepSeek-V4.1: more tokens are drawn on the device.** With top-k off, a reply's first token after its prompt and
-  the rows a grammar masks are now drawn by the keyed device sampler from the gathered logits, instead of a host draw
-  over the full vocabulary. The draws are the same function of seed and position.
+  the decode rows a grammar masks are now drawn by the keyed device sampler from the gathered logits, instead of a host
+  draw over the full vocabulary. The draws are the same function of seed and position.
 - **DeepSeek-V4.1: decode index scores on the tensor cores.** The scores every decode row takes against its visible
   index keys run on Volta's tensor cores with identical bits (median 8x faster in the single-GPU bench, no cell
   slower). On eight V100s decode rounds are 7-14% shorter at 256K context, 17% at 704K and 1-4% at 8K-64K.

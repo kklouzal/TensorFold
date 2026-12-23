@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// One meeting of every CTA of a launch, inside the kernel (ds41_hc.cu, ds41_route.cu, ds41_query.cu, ds41_experts.cu,
-// ds41_dense.cu).
+// One meeting of every CTA of a launch, inside the kernel.
 //
 // meet(word), called once by all threads of each CTA of the launch (at most kTurn): returns when every CTA has called it,
 // and global stores made before any CTA's call are then visible to all loads, whatever their cache operator (a hint), but
@@ -20,6 +19,10 @@
 // Progress: all CTAs must be resident together. The bindings check that they fit on the GPU's SMs (require_together,
 // ds41_meeting.h). A CTA before the meeting waits for nothing, and other streams' kernels that hold SMs meanwhile finish
 // without this launch, so the wait ends. No other launch that meets may be running: each could hold SMs the other needs.
+// ds41_hc.cu's CTAs with a cross-GPU sum wait before they meet: a unit of the sum for the peers' units, then every warp for
+// the lines of its own GPU's units and the peers'. The peers' launches meet alike and a unit waits for no CTA of its own
+// GPU, so these waits end as well unless another stream's kernel on a peer waits for this GPU (a second communicator's: the
+// lane has one, on one stream).
 #pragma once
 #include <cuda_runtime.h>
 
@@ -29,12 +32,11 @@ namespace ds41_meeting {
 
 constexpr unsigned long long kTurn = 1024;
 
-__device__ __forceinline__ void meet(uint64_t* word) {
+// The same of `blocks` CTAs of a launch, one of them `first`, with a word of their own.
+__device__ __forceinline__ void meet(uint64_t* word, unsigned blocks, bool first) {
   __syncthreads();  // this CTA's stores precede its arrival
   if (threadIdx.x == 0) {
     __threadfence();
-    const unsigned blocks = gridDim.x * gridDim.y * gridDim.z;
-    const bool first = blockIdx.x == 0 && blockIdx.y == 0 && blockIdx.z == 0;
     const unsigned long long before =
         atomicAdd(reinterpret_cast<unsigned long long*>(word), first ? kTurn - (blocks - 1) : 1ull);
     const unsigned long long all = (before / kTurn + 1) * kTurn;
@@ -43,6 +45,10 @@ __device__ __forceinline__ void meet(uint64_t* word) {
     __threadfence();
   }
   __syncthreads();
+}
+
+__device__ __forceinline__ void meet(uint64_t* word) {
+  meet(word, gridDim.x * gridDim.y * gridDim.z, blockIdx.x == 0 && blockIdx.y == 0 && blockIdx.z == 0);
 }
 
 }  // namespace ds41_meeting

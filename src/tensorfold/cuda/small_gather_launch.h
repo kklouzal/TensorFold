@@ -70,7 +70,8 @@ struct Hier128Params {
   const float* weights;            // null, or [rows, kTerms]: send is FP16 [rows * kTerms, dims], and row t's partial the
                                    // FP32 sum of its rows with a nonzero weight, then the addend (FP16 sums only)
   const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials
-  void* recv;                      // FP16 [rows, dims] sums, or FP32 (hier128_kernel<true>)
+  void* recv;                      // FP16 [rows, dims] sums, or FP32 (hier128_kernel<true>); null: they stay in stage 3's
+                                   // lines (sum_unit's kLand false)
   unsigned char* box[kMaxWorld];   // 128-byte-line mailbox of this rank, its half-members and its partner
   uint64_t* state;                 // [0] last generation of this mailbox, [1] block completion ticket
   const volatile int* abort;

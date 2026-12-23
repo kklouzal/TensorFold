@@ -229,38 +229,38 @@ def test_dense_owned_blocks_validate_full_scale_metadata(tmp_path):
         dw._dense_fp8_arrays(ck, name, codes.shape, slice(0, 32), None)
 
 
-def test_a_draft_scores_every_row_and_stops_its_tokens_at_the_depth():
+def test_a_draft_scores_every_row_and_stops_its_tokens_at_the_depth(monkeypatch):
+    from tensorfold.cuda.sm70 import ds41_hc
     from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     b, vocab, calls = 3, 13, []
+    kept, logits, mixed, chances = (object() for _ in range(4))
+    monkeypatch.setattr(ds41_hc, "mixes", lambda mix: (mixed, None, None) if mix is logits else pytest.fail("another mix"))
     anchors, positions, slots = torch.arange(b), 100 * torch.arange(b), torch.arange(b)
     rows, inputs = (torch.zeros(b * dw.BLOCK, dw.HIDDEN, dtype=torch.float16) for _ in range(2))
     base, noise = torch.zeros(b * dw.BLOCK, vocab), (torch.arange(b), torch.ones(b, dtype=torch.float64))
 
-    def tokens(logits, first, out, *, noise=None):
-        assert logits is base and first is anchors
+    def tokens(scores, first, out, *, noise, residual, pre):
+        assert scores is base and first is anchors and residual is kept and pre is mixed
         calls.append((tuple(out.shape), noise))
         out.copy_(torch.arange(out.shape[1]))
+        return chances
 
     def draft_rows(x, slot_ids, starts):
         assert x is rows and slot_ids is slots and starts is positions
-        return inputs, None, None
+        return inputs, kept, logits
 
     state = DSparkHead.__new__(DSparkHead)
     state.device, state._proposal_embed = torch.device("cpu"), lambda ids: rows
     state.fused, state.tokens = SimpleNamespace(draft_rows=draft_rows), SimpleNamespace(draft=tokens)
     head = lambda h: base if h is inputs else pytest.fail("the target head reads the forward's rows")
     for depth in range(1, dw.BLOCK + 1):
-        got = state.draft(anchors, positions, slots, None, head, depth=depth)
-        assert got.dtype == torch.int64 and got.tolist() == [list(range(depth))] * b
-    table = torch.full((b, 7), -1)
-    assert state.draft(anchors, positions, slots, None, head, depth=2, noise=noise, out=table[:, 1:3])[:, 1].tolist() == [1] * b
-    assert table[:, 1:3].tolist() == [[0, 1]] * b and (table[:, [0, 3, 4, 5, 6]] == -1).all()
+        got, scored = state.draft(anchors, positions, slots, None, head, depth=depth)
+        assert scored is chances and got.dtype == torch.int64 and got.tolist() == [list(range(depth))] * b
+    assert state.draft(anchors, positions, slots, None, head, depth=2, noise=noise)[0][:, 1].tolist() == [1] * b
     assert [shape for shape, _ in calls] == [(b, d) for d in (1, 2, 3, 4, 5, 2)]
     assert calls[-1][1] == (*noise, positions) and calls[0][1] is None
     for depth in (0, -1, dw.BLOCK + 1, True, 3.0, None):
         with pytest.raises(ValueError, match="DSpark draft depth must be an integer"):
             state.draft(anchors, positions, slots, None, head, depth=depth)
-    with pytest.raises(ValueError, match="int64"):
-        state.draft(anchors, positions, slots, None, head, depth=3, out=table[:, 1:3])
     assert len(calls) == 6

@@ -131,7 +131,7 @@ def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant,
     _forward(reference, short, accepted, accepted * 0.5)
 
     # Compile the exact commit shape with no live commits, then replay with accepted, rejected and padded slots.
-    req_slots = torch.arange(slots + 1, device=DEVICE, dtype=torch.int32)
+    req_slots = torch.arange(slots + 1, device=DEVICE)
     counts = torch.full((slots + 1,), -1, device=DEVICE, dtype=torch.int64)
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -163,7 +163,7 @@ def test_commit_rejects_missing_and_out_of_range_counts_without_mutation():
     target = _target(2, 2, True)
     spec = Speculation(target)
     counts = torch.full((2,), -1, dtype=torch.int64, device=DEVICE)
-    slots = torch.arange(2, device=DEVICE, dtype=torch.int32)
+    slots = torch.arange(2, device=DEVICE)
     before = _committed(target)
     spec.commit(slots, counts)
     _assert_exact(_committed(target), before)
@@ -191,7 +191,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.__dict__.update(vars(_target(slots, layers, True)))
     target.rotor_cache = target.rotor
     target.slots = slots + 1
-    target.query_rows, target.native_hc = {}, False
+    target.decode_attention, target.native_hc = {}, False
     target.g = SimpleNamespace(hc=4, eps=1e-6)
     target.hc_pre0 = torch.eye(1, 4, device=DEVICE)
     target.w = SimpleNamespace(layers=tuple(range(layers)))
@@ -257,7 +257,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
         assert torch.equal(before[slots], after[slots])
 
     counts = torch.tensor([2, 0, -1], dtype=torch.int64, device=DEVICE)
-    step.spec.commit(step.req_slot[:3], counts)
+    step.spec.commit(step.req_slot[:3].long(), counts)
     short = _step([(0, 127, 2)], slots)
     _forward(reference, short, values[:2], values[:2] * 0.5, window_norm=window_norm)
     _assert_exact(_committed(target), _committed(reference))

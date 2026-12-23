@@ -387,9 +387,9 @@ class MuEngramHashState(torch.nn.Module):
             )
 
     def reset_slot(self, slot):
-        self.history[slot].copy_(
-            torch.tensor([-1, -1, -1, 0], dtype=torch.int64, device=self.history.device)
-        )
+        """An empty history, filled on the device: ``torch.tensor(..., device=)`` would wait for the whole stream."""
+        self.history[slot, :3].fill_(-1)
+        self.history[slot, 3].fill_(0)
 
 
 def hash_reference(

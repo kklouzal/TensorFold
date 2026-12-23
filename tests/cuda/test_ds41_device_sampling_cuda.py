@@ -186,9 +186,11 @@ def test_lane_rows_are_the_lanes_verify_rows_positions_and_packet_maxima():
         torch.testing.assert_close(top, compact[:, want, 0].max(0).values, rtol=0, atol=0, equal_nan=True)
 
 
-def test_draft_rows_draw_each_keyed_lane_at_its_positions():
-    """``DS41Engine._sample_draft_rows``: row j of keyed lane i draws position staged[i] + 1 + j from verify row
-    i * rows + j, under the lane's own policy (one rank: the host nucleus is the oracle)."""
+@pytest.mark.parametrize("shared", (False, True))
+def test_draft_rows_draw_each_cut_lane_at_its_positions(shared):
+    """``DS41Engine._sample_draft_rows``: row j of keyed lane i draws position staged[i] + 1 + j from its output row
+    i * rows + j, under the lane's own policy (one rank: the host nucleus is the oracle); a lane without a nucleus or
+    min-p cut drew in the frame."""
     from types import SimpleNamespace
 
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
@@ -198,18 +200,22 @@ def test_draft_rows_draw_each_keyed_lane_at_its_positions():
     g = torch.Generator(device="cuda").manual_seed(13)
     bucket, width, vocab = 3, 4, 8 * 2020
     local = (torch.randn((bucket * width, vocab), generator=g, device="cuda") * 3).half().float()
-    compact = torch.cat((compact_packet(local, 0), torch.zeros((1, 3), device="cuda")))[None]
+    packets = torch.cat((compact_packet(local, 0), torch.zeros((bucket * width + 1, 3), device="cuda"))).view(1, -1)
+    order = torch.randperm(bucket * width, generator=g, device="cuda") if shared else None
+    raw = local if order is None else torch.empty_like(local).index_copy_(0, order, local)
     staged = torch.zeros((7, bucket), dtype=torch.int64, device="cuda")
     staged[1] = torch.tensor([90, 7, 512])
     engine = DS41Engine.__new__(DS41Engine)
     engine.sampler = ds.DeviceSampler(None, rank=0, world=1, shard=vocab, device="cuda")
     verifier = SimpleNamespace(pending_shape=SimpleNamespace(rows=width, _staged=staged))
-    output = VerifyOutput(compact, torch.zeros((bucket, width - 1), dtype=torch.int64, device="cuda"), local)
+    output = VerifyOutput(packets, torch.zeros((bucket, width - 1), dtype=torch.int64, device="cuda"), raw, order)
     lanes_policies = {0: POLICIES[1], 1: POLICIES[0], 2: POLICIES[4]}
     for mask in (0b001, 0b011, 0b101, 0b110, 0b111):
         chosen = [i for i in range(bucket) if mask >> i & 1]
         words = [w for i in chosen for w in ds.row_words(lanes_policies[i])]
-        got = engine._sample_draft_rows(output, verifier, bucket, mask, words).sampled.tolist()
+        cut = [i for i in chosen if not ds.whole_row(ds.row_words(lanes_policies[i]))]
+        got = engine._sample_draft_rows(output, verifier, bucket, mask, words).sampled
+        got = [] if got is None else got.tolist()
         want = [host_tokens(local[i * width + j:i * width + j + 1], [int(staged[1, i]) + 1 + j],
-                            lanes_policies[i])[0] for i in chosen for j in range(width)]
+                            lanes_policies[i])[0] for i in cut for j in range(width)]
         assert got == want, mask

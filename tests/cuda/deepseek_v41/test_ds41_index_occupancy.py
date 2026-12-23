@@ -21,6 +21,7 @@ import pytest
 import torch
 from test_ds41_indexer_glue import candidate_rows, gather_operands, written_shards
 
+from tensorfold.cuda.sm70.ds41_index_select import Selection
 from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import index_topk as itk
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
@@ -316,12 +317,13 @@ def run_select_decode(q, w, pos, valid, req, cache, table, *, layout, ratio, wid
             mine = None if hierarchy is None else (hierarchy[0].clone(), hierarchy[1], hierarchy[2])
             got = ish.select_decode(packed[rank], pos, valid, req, cache, table, layout=layout, source=0,
                                     ratio=ratio, width=width, rank=rank, comm=Recorder(rank, record, calls, written),
-                                    hierarchy=mine)
+                                    selection=Selection(DEVICE), hierarchy=mine)
             results.append(got)
             pools.append(None if mine is None else mine[0])
     return results, pools, torch.stack(record[1]), calls
 
 
+@pytest.mark.skipif(INTERPRET, reason="the selection is a CUDA kernel")
 @pytest.mark.parametrize("index_class", CLASSES)
 @pytest.mark.parametrize("ratio", [2, 1])
 def test_select_decode_equals_the_former_pipeline(monkeypatch, index_class, ratio):

@@ -678,13 +678,6 @@ class Constraint(AnswerBoundary):
         return (not self.finished and not self.active and self.direct_m is None
                 and self.pending_answer_offset is None)
 
-    @property
-    def triggers(self) -> tuple[int, ...]:
-        """The chosen tokens that can end idleness (``idle``): from an idle state, rows along a path that holds none
-        of them stay unconstrained (``_window``'s early return)."""
-
-        return tuple(t for t in (self.think_end, self.answer_start) if t is not None)
-
     def window(self, tokens: Sequence[int], parents: Sequence[int]) -> Window:
         """The rows an accepted path can use (row 0 the pending token, parents first), each constrained row's bits."""
 
@@ -803,7 +796,7 @@ class Constraint(AnswerBoundary):
         if window.rows == list(range(rows.shape[0])):
             rows.masked_fill_(~allowed, float("-inf"))
         else:
-            index = torch.tensor(window.rows, device=dev)
+            index = torch.tensor(window.rows).to(dev, non_blocking=True)     # no wait for the forward it follows
             rows[index] = rows[index].masked_fill(~allowed, float("-inf"))
         return logits
 

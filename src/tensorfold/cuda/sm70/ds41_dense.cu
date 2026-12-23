@@ -456,23 +456,6 @@ cudaError_t rows_instance(const Segs& segs, const half* x, int ldx, int M, int K
 // (ds41_meeting.cuh); then each adds its share of the outputs over the K chunks, in K order.
 // A row's value depends on GC alone, not on the row count. At most one meeting launch may be in flight per GPU: two
 // could each hold the SMs the other waits for.
-// Elements v and v + 1 (v even) of a warp's 256 accumulators of row tile mt: two neighbouring outputs of one token.
-__device__ __forceinline__ void write_pair(const Seg& sg, int mt, int t, int v, float2 val, int M, bool fp32_out) {
-  const int lv = v >> 3, i = v & 7, token = 8 * mt + ((i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1));
-  const int row = t * 32 + ((lv >> 2) & 3) * 8 + ((((lv >> 1) & 1) << 1) | ((i >> 2) << 2));
-  if (token >= M || row >= sg.n) return;
-  const half2 h = __floats2half2_rn(val.x, val.y);
-  const long long at = token * sg.out_ld + row;
-  if (row + 1 < sg.n) {
-    if (fp32_out) *reinterpret_cast<float2*>(reinterpret_cast<float*>(sg.out) + at) = __half22float2(h);
-    else *reinterpret_cast<half2*>(sg.out + at) = h;
-  } else if (fp32_out) {
-    reinterpret_cast<float*>(sg.out)[at] = __low2float(h);
-  } else {
-    sg.out[at] = __low2half(h);
-  }
-}
-
 template <int FA, int FB, int MT>
 __global__ void __launch_bounds__(32 * kSpread, 1)
     dense_spread(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int GC, float* ws,

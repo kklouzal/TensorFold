@@ -49,16 +49,3 @@ def test_row_packet_writes_where_it_is_told():
     assert torch.equal(whole[1:6], _torch_packet(local, 2)) and bool((whole[[0, 6]] == -9.0).all())
     with pytest.raises(ValueError):
         row_packet(local, 2, whole)
-
-
-@pytest.mark.parametrize("states", [0, 1, 3])
-def test_status_words_are_the_status_row(states):
-    from types import SimpleNamespace
-
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import SpecShape, _status_words
-
-    for values in ((0, 0, 0, 0), (3, 0, 7, 2), (0, 5, 5, 0), (1, 0, 0, 9), (-1, -2, -3, -4)):
-        words = tuple(torch.tensor([v], dtype=torch.int32, device=DEVICE) for v in values[:1 + states])
-        out = torch.full((5,), -9.0, device=DEVICE)
-        _status_words[(1,)](*words, *(None,) * (3 - states), out[1:])
-        assert out.tolist() == [-9.0, *SpecShape._status_row(SimpleNamespace(_status=words)).tolist(), -9.0]

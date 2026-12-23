@@ -61,11 +61,12 @@ def layer_and_owner():
         exp_down=down.cuda(), gate_up_type=16, down_type=16, down_left=0, sh_gu=sh_gu, sh_down=sh_down,
         expert_groups_changed=False)
     decode_moe = em.Workspace("cuda")
-    owner = SimpleNamespace(
-        g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=decode_moe,
+    owner = Target.__new__(Target)
+    owner.__dict__.update(
+        g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=decode_moe, native_hc=False,
         route_experts=ds41_experts.Workspace(decode_moe), w=SimpleNamespace(compact_expert_down=True),
         c=SimpleNamespace(sums_terms=lambda rows, dims: rows <= 64, sum_terms_pair=sum_terms_pair, sum_half_pair=add_halves),
-        _linear=Target._linear, shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
+        shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     return layer, owner
 
 
