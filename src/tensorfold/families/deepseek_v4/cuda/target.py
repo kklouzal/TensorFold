@@ -378,7 +378,14 @@ class Target:
         # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
         fused_rotor = rotor is not None and cold is None
         rope_cs = None
-        if fused_rotor:
+        if fused is not None:
+            # Decode rows: every layer turns them by the same cosines and sines, of its own table (``ds41_query.rope_rows``).
+            from tensorfold.cuda.sm70 import ds41_query
+
+            if "rope_rows" not in shared:
+                shared["rope_rows"] = ds41_query.rope_rows(positions, (self.window_rope, self.compressed_rope))
+            rope_cs = shared["rope_rows"][int(table is self.compressed_rope)]
+        elif fused_rotor:
             # Prompt rows: both chains of every layer with this table take one rope_cs (positions are fixed for the
             # forward), kept in ``shared`` with the table it was computed from, like the compressed-live rows.
             from .kernels import rotor_rope
@@ -405,7 +412,7 @@ class Target:
             stored = ordinary_decode and step.pack_window_ring
             if ly.has_indexer:
                 index_query = index_shard.query_buffer(tokens, ly.idx_proj.shape[0], x.device)
-            query, window = fused[0](x, positions, table, valid, status=rotor.status, layer=ly.index, window=kept,
+            query, window = fused[0](x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
                                      ring=(ring, step.req_slot) if stored else None,
                                      index=index_query[0] if ly.has_indexer else None)
         elif rotor is not None:
@@ -465,10 +472,10 @@ class Target:
                              topk=shared["topk"])
         one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
         if one_launch:
-            partial = fused[1](query, step, ring, window, ly.sink, (table, rotor.status, ly.index), **extra)
+            partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
         elif cold is None:
             if fused is not None:
-                extra["turn"] = table, rotor.status, ly.index
+                extra["turn"] = rope_cs, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
         else:
             # This cold path uses an FP8 window and E2M1 compact attention operands.

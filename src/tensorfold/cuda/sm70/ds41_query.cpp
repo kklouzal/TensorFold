@@ -42,7 +42,7 @@ ds41_dense::Segment segment(const Planes& planes, const torch::Device& device, i
 using Index = std::tuple<Tensor, Tensor, Tensor>;             // index query projection, head weights, output
 
 void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b, Tensor low, const Tensor& low_weight,
-         double low_scale, const Tensor& kv_weight, double eps, const Tensor& positions, const Tensor& valid, const Tensor& table, Tensor query, Tensor window, std::optional<Tensor> ring,
+         double low_scale, const Tensor& kv_weight, double eps, const Tensor& positions, const Tensor& valid, const Tensor& rope, Tensor query, Tensor window, std::optional<Tensor> ring,
          const std::optional<Tensor>& slots, Tensor work, Tensor meeting, Tensor status, int64_t layer,
          const std::optional<Index>& index) {
   TORCH_CHECK(x.is_cuda() && x.dim() == 2, "query rows: CUDA operands");
@@ -66,9 +66,7 @@ void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b
   a.eps = static_cast<float>(eps);
   a.positions = data<const int64_t>(positions, device, at::kLong, {tokens}, "positions");
   a.valid = data<const bool>(valid, device, at::kBool, {tokens}, "valid");
-  TORCH_CHECK(table.dim() == 2 && table.size(0) >= 2, "query rows: the RoPE table");
-  a.table = data<const float>(table, device, at::kFloat, {table.size(0), 64}, "the RoPE table");
-  a.length = table.size(0) - 1;
+  a.rope = data<const float>(rope, device, at::kFloat, {tokens, 64}, "the rows' RoPE values");
   a.query = data<__half>(query, device, at::kHalf, {tokens, kHeads, kDim}, "query");
   a.window = data<uint8_t>(window, device, at::kByte, {tokens, kRowBytes}, "window");
   TORCH_CHECK(reinterpret_cast<uintptr_t>(a.window) % 4 == 0, "query rows: window alignment");
@@ -105,10 +103,30 @@ void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b
   TORCH_CHECK(outcome != ds41_dense::Rows::kUnsupported, "query rows: no instance of ", mt, " row tiles");
   C10_CUDA_CHECK(error);
 }
+
+void rope_rows(const Tensor& positions, const Tensor& first, const Tensor& second, Tensor out) {
+  TORCH_CHECK(positions.is_cuda() && positions.dim() == 1, "RoPE rows: CUDA positions");
+  const auto device = positions.device();
+  const c10::cuda::CUDAGuard guard(device);
+  const int64_t tokens = positions.size(0);
+  TORCH_CHECK(tokens >= 1 && tokens <= kMaxTokens, "RoPE rows: 1..", kMaxTokens, " tokens");
+  RopeArgs a{};
+  a.positions = data<const int64_t>(positions, device, at::kLong, {tokens}, "positions");
+  const Tensor* const tables[] = {&first, &second};
+  for (int i = 0; i < 2; ++i) {
+    TORCH_CHECK(tables[i]->dim() == 2 && tables[i]->size(0) >= 2, "RoPE rows: a table [length + 1, 64]");
+    a.table[i] = data<const float>(*tables[i], device, at::kFloat, {tables[i]->size(0), 64}, "a RoPE table");
+    a.length[i] = tables[i]->size(0) - 1;
+  }
+  a.out = data<float>(out, device, at::kFloat, {2, tokens, 64}, "the rows' RoPE values");
+  a.tokens = static_cast<int>(tokens);
+  C10_CUDA_CHECK(rope_launch(a, at::cuda::getCurrentCUDAStream(device.index())));
+}
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.attr("ROW_BYTES") = kRowBytes;
   m.def("work_floats", &work_floats);
   m.def("run", &run);
+  m.def("rope_rows", &rope_rows);
 }

@@ -29,8 +29,7 @@ struct Args {
   float low_scale, eps;
   const int64_t* positions; // [tokens]
   const bool* valid;        // [tokens]: a dead token's outputs are those of zeros
-  const float* table;       // [length + 1][64]: RoPE cosines, sines and, last, angular rates
-  int64_t length;
+  const float* rope;        // [tokens][64]: the cosines and sines of each token's RoPE (RopeArgs::out)
   __half* query;            // [tokens][8][512]
   uint8_t* window;          // [tokens][kRowBytes]
   uint8_t* ring;            // null, or [slots + 1][kRing][kRowBytes]: valid tokens' window rows also go to their request's
@@ -59,5 +58,15 @@ constexpr int64_t work_floats(int64_t mt) { return index_floats(mt) + kIndexTile
 // [4096][1280], each Q5_K or Q8_0. kUnsupported: no instance; kAttribute: its shared memory was refused.
 cudaError_t launch(const Args& args, const ds41_dense::Segment& qa, const ds41_dense::Segment& kv,
                    const ds41_dense::Segment& wq_b, int mt, cudaStream_t stream, ds41_dense::Rows& outcome);
+
+// The RoPE cosines and sines of 1 to kMaxTokens positions by two tables: every layer of a frame turns its rows by the same.
+struct RopeArgs {
+  const float* table[2];    // [length + 1][64]: cosines, sines and, last, angular rates
+  int64_t length[2];
+  const int64_t* positions; // [tokens]
+  float* out;               // [2][tokens][64]
+  int tokens;
+};
+cudaError_t rope_launch(const RopeArgs& args, cudaStream_t stream);
 
 }  // namespace ds41_query

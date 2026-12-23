@@ -54,9 +54,9 @@ def prepare():
 def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
            layout=None, source=None, topk=None, out=None, decode_window=False, split=False, turn=None):
     """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands). ``split``: a token over
-    several CTAs (RotorQuant rings) instead of one. ``turn`` = (rope table, status, layer), with ``split``: the output
-    is ``rotor_rope.rotate_rope_qdq``'s (inverse H64 basis, inverse RoPE, FP8 QDQ) of the FP32 sums, in the same
-    launch; every row's position is nonnegative, a hole's too."""
+    several CTAs (RotorQuant rings) instead of one. ``turn`` = (rope, status, layer), with ``split``: the output is
+    ``rotor_rope.rotate_rope_qdq``'s (inverse H64 basis, inverse RoPE, FP8 QDQ) of the FP32 sums, in the same launch;
+    ``rope`` FP32 [T, 64]: the cosines and sines of every row's position (``ds41_query.rope_rows``)."""
     if out is None:
         out = torch.empty_like(query)
     compressed = cache is not None

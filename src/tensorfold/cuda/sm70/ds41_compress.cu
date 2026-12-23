@@ -145,7 +145,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
 
   uint8_t code;
   __half scale;
-  const float2 turned = warp == kWarps - 1 ? rope(a.table, a.length, start, lane, z) : z;
+  const float2 turned = warp == kWarps - 1 ? rope(rope_pair(a.table, a.length, start, lane), z) : z;
   if (const int errors = encode(scratch[warp], lane, turned, code, scale)) fail(a.status, errors, a.status + 1, a.layer);
   uint8_t* const latents = base + a.latent_offset + at * kLatentRow;
   latents[d / 2] = code;
@@ -163,7 +163,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
   const float unit = rsqrtf(__fadd_rn(__fmul_rn(warp_reduce<false>(squares), 1.f / kKey), a.key_eps));
   float2 key = make_float2(__fmul_rn(__fmul_rn(key_value(d), unit), a.key_norm[d]),
                            __fmul_rn(__fmul_rn(key_value(d + 1), unit), a.key_norm[d + 1]));
-  if (warp == kKey / 64 - 1) key = rope(a.table, a.length, start, lane, key);
+  if (warp == kKey / 64 - 1) key = rope(rope_pair(a.table, a.length, start, lane), key);
   const uint32_t exponent = fp4_exponent(key);
   const float power = __uint_as_float(exponent << 23);
   uint8_t* const keys = base + a.key_offset + at * kKeyRow;

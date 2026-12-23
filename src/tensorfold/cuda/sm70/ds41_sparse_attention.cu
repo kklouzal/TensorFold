@@ -621,7 +621,7 @@ __device__ __forceinline__ void quad_store(float* x, int lane, float2 v) {
 
 // rotate_rope_qdq (ds41_rotor_rope.cu) of head `warp`'s output values x[64], coordinates [first, first + 64), from
 // their FP32 sums instead of FP16 roundings. The last stage leaves lane i + 16 p the RoPE pair 2 i + p.
-__device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, int first, int64_t position, __half2* out) {
+__device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, int first, int64_t row, __half2* out) {
   float2 v = quad_stage<16>(x, lane);
   __syncwarp();
   quad_store<16>(x, lane, v);
@@ -639,15 +639,7 @@ __device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, 
     asm volatile("trap;");
   }
   if (first % kDim == kDim - kRotorHalf) {
-    float c, sn;
-    if (position < turn.length) {
-      c = turn.table[position * 64 + pair];
-      sn = turn.table[position * 64 + 32 + pair];
-    } else {
-      const float angle = __fmul_rn(float(position), turn.table[turn.length * 64 + pair]);
-      c = cosf(angle);
-      sn = sinf(angle);
-    }
+    const float c = turn.rope[row * 64 + pair], sn = turn.rope[row * 64 + 32 + pair];
     const float even = __fadd_rn(__fmul_rn(e, c), __fmul_rn(o, sn)), odd = __fsub_rn(__fmul_rn(o, c), __fmul_rn(e, sn));
     e = __half2float(__float2half_rn(even));
     o = __half2float(__float2half_rn(odd));
@@ -768,7 +760,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
   if constexpr (TURN) {
     static_assert(kValueWarps == kHeads, "warp h turns head h");
     __syncthreads();
-    turn_back(turn, turned[warp], lane, first, a.positions[a.first + at],
+    turn_back(turn, turned[warp], lane, first, a.first + at,
               reinterpret_cast<__half2*>(a.out + ((a.first + at) * kHeads + warp) * kDim));
   }
 }
@@ -778,7 +770,7 @@ void launch_split(const Args& a, uint8_t* work, int tokens, const Turn& turn, cu
   const Split s = split_views<W>(work, tokens);
   split_scores<W><<<dim3(W / kTile, tokens), kThreads, 0, stream>>>(a, s);
   const dim3 blocks(kHalfGroups, tokens);
-  if (turn.table) split_values<W, true><<<blocks, kValueThreads, 0, stream>>>(a, s, turn);
+  if (turn.rope) split_values<W, true><<<blocks, kValueThreads, 0, stream>>>(a, s, turn);
   else split_values<W, false><<<blocks, kValueThreads, 0, stream>>>(a, s, turn);
 }
 

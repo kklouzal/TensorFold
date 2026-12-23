@@ -39,8 +39,7 @@ struct Args {
 };
 // split_values' output chain (turn): the inverse H64 basis, inverse RoPE and FP8 QDQ of ds41_rotor_rope.cu.
 struct Turn {
-  const float* table = nullptr;  // [length + 1, 64] RoPE cosines, sines and, last, angular rates; null: no chain
-  int64_t length = 0;
+  const float* rope = nullptr;   // [tokens, 64] the cosines and sines of each row's RoPE; null: no chain
   int* status = nullptr;         // [2] error bits and first layer (rotorquant_q4.cu)
   int layer = 0;
 };
@@ -48,7 +47,7 @@ struct Turn {
 // the H64 prefill path reading a.decoded). Returns cudaGetLastError() after the launch.
 cudaError_t attend_launch(const Args& a, bool rotor, bool decode_current, int tokens, cudaStream_t stream);
 // The split attention (codec-11 rings, power-of-two ratio and page rows): two launches over `work`, split_bytes of
-// 16-byte-aligned device scratch that only they use. turn.table: the output goes through that chain from its FP32 sums
+// 16-byte-aligned device scratch that only they use. turn.rope: the output goes through that chain from its FP32 sums
 // in the same launch.
 int64_t split_bytes(bool compressed, int tokens);
 cudaError_t split_launch(const Args& a, uint8_t* work, int tokens, const Turn& turn, cudaStream_t stream);

@@ -42,6 +42,12 @@ __device__ __forceinline__ void fail(const Args& a, int errors) {
   asm volatile("trap;");
 }
 
+// The cosine and sine of the token's RoPE pair i.
+__device__ __forceinline__ float2 turned(const Args& a, int token, int i) {
+  const float* const row = a.rope + token * 64;
+  return make_float2(row[i], row[32 + i]);
+}
+
 // Block (token, b): query values [64 b, 64 b + 64) of the token's 8 x 512.
 template <int MT>
 __device__ __forceinline__ void query_block(const Args& a, int token, int b, float* x) {
@@ -50,7 +56,7 @@ __device__ __forceinline__ void query_block(const Args& a, int token, int b, flo
   if (a.valid[token]) {
     const float factor = __ldcs(a.work + kFactors<MT> + token);
     v = times(v, factor);
-    if (b % 8 == 7) v = rope(a.table, a.length, a.positions[token], lane, v);
+    if (b % 8 == 7) v = rope(turned(a, token, lane), v);
   } else {
     v = make_float2(0.f, 0.f);
   }
@@ -72,7 +78,7 @@ __device__ __forceinline__ void window_block(const Args& a, int token, int g, fl
     v = __half22float2(*reinterpret_cast<const __half2*>(reinterpret_cast<const __half*>(a.work) + token * kWindow + column));
     v = make_float2(__fmul_rn(__fmul_rn(v.x, factor), a.kv_weight[column]),
                     __fmul_rn(__fmul_rn(v.y, factor), a.kv_weight[column + 1]));
-    if (g == 7) v = rope(a.table, a.length, a.positions[token], lane, v);
+    if (g == 7) v = rope(turned(a, token, lane), v);
   }
   uint8_t code;
   __half half;
@@ -97,7 +103,7 @@ __device__ __forceinline__ void index_block(const Args& a, int token, int b) {
   if (live) {
     const float factor = __ldcs(a.work + kFactors<MT> + token);
     v = times(v, factor);
-    if (b & 1) v = rope(a.table, a.length, a.positions[token], lane, v);
+    if (b & 1) v = rope(turned(a, token, lane), v);
   } else {
     v = make_float2(0.f, 0.f);
   }
@@ -255,7 +261,23 @@ dmvns::Seg planes_of(const ds41_dense::Segment& from) {
   return to;
 }
 
+// One warp per (table, token): the 64 values that `rope` turns by.
+__global__ void __launch_bounds__(kThreads, 1) rope_kernel(RopeArgs a) {
+  const int at = blockIdx.x * (kThreads / 32) + threadIdx.x / 32, lane = threadIdx.x & 31;
+  if (at >= 2 * a.tokens) return;
+  const int which = at / a.tokens;
+  const float2 pair = rope_pair(a.table[which], a.length[which], a.positions[at % a.tokens], lane);
+  a.out[at * 64 + lane] = pair.x;
+  a.out[at * 64 + 32 + lane] = pair.y;
+}
+
 }  // namespace
+
+cudaError_t rope_launch(const RopeArgs& a, cudaStream_t stream) {
+  constexpr int warps = kThreads / 32;
+  rope_kernel<<<(2 * a.tokens + warps - 1) / warps, kThreads, 0, stream>>>(a);
+  return cudaGetLastError();
+}
 
 cudaError_t launch(const Args& a, const ds41_dense::Segment& qa, const ds41_dense::Segment& kv,
                    const ds41_dense::Segment& wq_b, int mt, cudaStream_t stream, ds41_dense::Rows& outcome) {

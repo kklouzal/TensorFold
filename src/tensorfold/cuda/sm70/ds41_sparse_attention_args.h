@@ -117,14 +117,14 @@ inline void split_geometry(Args& a) {
   a.rows_log = a.topk ? log2_of(a.block_size / a.ratio) : 0;
 }
 
-inline Turn output_chain(const torch::Tensor& rope_table, const torch::Tensor& status, int64_t layer, c10::Device device) {
-  require(rope_table.scalar_type() == torch::kFloat32 && rope_table.is_contiguous() && rope_table.dim() == 2 &&
-              rope_table.size(0) >= 2 && rope_table.size(1) == 64 && rope_table.device() == device,
-          "rope table FP32 [length + 1, 64]");
+inline Turn output_chain(const torch::Tensor& rope, int64_t rows, const torch::Tensor& status, int64_t layer, c10::Device device) {
+  require(rope.scalar_type() == torch::kFloat32 && rope.is_contiguous() && rope.dim() == 2 && rope.size(0) == rows &&
+              rope.size(1) == 64 && rope.device() == device,
+          "the rows' RoPE cosines and sines FP32 [T, 64]");
   require(status.scalar_type() == torch::kInt32 && status.is_contiguous() && status.numel() == 2 &&
               status.device() == device,
           "status int32 [2]");
-  return {rope_table.data_ptr<float>(), rope_table.size(0) - 1, status.data_ptr<int>(), int(layer)};
+  return {rope.data_ptr<float>(), status.data_ptr<int>(), int(layer)};
 }
 
 }  // namespace ds41_sparse_attention

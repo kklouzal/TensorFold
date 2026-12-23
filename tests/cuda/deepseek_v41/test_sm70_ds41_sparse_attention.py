@@ -533,6 +533,7 @@ def turned_exactly(rows, cs):
 def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, source, compressed):
     """The output chain inside split_values against ``rotate_rope_qdq`` of its FP16 output, positions within the RoPE
     table and past it: error against the unquantized FP64 rows, and values quantized unlike the FP64 rows'."""
+    from tensorfold.cuda.sm70.ds41_query import rope_rows
     from tensorfold.families.deepseek_v4.cuda.kernels import rotor_rope
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
 
@@ -548,7 +549,8 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
         rotor_rope._rope_cs[(1,)](positions, table, cs, table.shape[0] - 1, len(positions), BLOCK=128,
                                   num_warps=4, enable_fp_fusion=False)
         exact, quantized = turned_exactly(exact_attention(query, sink, keys, unused), cs)
-        got = {"one launch": fused(args, kw, split=True, turn=(table, status, 5)),
+        turns = rope_rows(positions, (table, table))[0]
+        got = {"one launch": fused(args, kw, split=True, turn=(turns, status, 5)),
                "two": rotor_rope.rotate_rope_qdq(fused(args, kw, split=True), positions, table, live, status=status,
                                                  layer=5)}
         for path, rows in got.items():
@@ -562,7 +564,7 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
                                     qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
             mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
             part = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring,
-                          window[a:b].contiguous(), sink), mine, split=True, turn=(table, status, 5))
+                          window[a:b].contiguous(), sink), mine, split=True, turn=(turns[a:b], status, 5))
             assert torch.equal(part.view(torch.int16), got["one launch"][a:b].view(torch.int16)), r
     print(name, error, {k: v / values for k, v in unlike.items()})
     assert status.tolist() == [0, -2]
@@ -678,6 +680,7 @@ def bench_decode_graphs(out_path):
     """Decode-size steps (one-token requests, RotorQuant) of a compressed and a window-only layer inside CUDA graphs:
     us per call of one CTA per token, the split kernels, those with the output chain inside (turned), and that chain's
     own launch (chain)."""
+    from tensorfold.cuda.sm70.ds41_query import rope_rows
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
     from tensorfold.families.deepseek_v4.cuda.kernels.rotor_rope import rotate_rope_qdq
 
@@ -686,10 +689,10 @@ def bench_decode_graphs(out_path):
     for compressed in (True, False):
         for m in (1, 2, 4, 6, 8, 12, 16, 24, 32, 40, 48, 52, 64):
             args, kw, _, _ = rotor_build([(4000 + 131 * r, 1) for r in range(m)], compressed=compressed)
-            out = torch.empty_like(args[0])
+            out, turn = torch.empty_like(args[0]), (rope_rows(args[1], (table, table))[0], status, 5)
             calls = {name: lambda split=split: fused(args, kw, out=out, split=split)
                      for name, split in (("one_cta", False), ("split", True))}
-            calls["turned"] = lambda: fused(args, kw, out=out, split=True, turn=(table, status, 5))
+            calls["turned"] = lambda: fused(args, kw, out=out, split=True, turn=turn)
             calls["chain"] = lambda: rotate_rope_qdq(out, args[1], table, args[2].valid, status=status, layer=5)
             row = {"m": m, "compressed": compressed}
             for _ in range(2):                          # both orders, the lower median of each

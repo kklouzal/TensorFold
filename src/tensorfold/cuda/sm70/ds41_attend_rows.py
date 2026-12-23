@@ -52,9 +52,8 @@ class AttendRows:
 
     def __call__(self, query, step, ring, window, sink, turn, *, cache=None, block_table=None, layout=None, layer=None,
                  topk=None):
-        """``ds41_sparse_attention.attend``'s operands (``layer``: its ``source``) with ``turn`` = (rope table, status,
-        layer) -> FP32 [T, 5120]: each the FP16-rounded partial, for the cross-rank sum. Every row's position is
-        nonnegative, a hole's too."""
+        """``ds41_sparse_attention.attend``'s operands (``layer``: its ``source``) with ``turn`` = (``ds41_query.rope_rows`` of
+        the layer's table, status, layer) -> FP32 [T, 5120]: each the FP16-rounded partial, for the cross-rank sum."""
         out = torch.empty((query.shape[0], SHAPES[1][0]), dtype=torch.float32, device=query.device)
         block, ratio, offset, row_bytes = 1, 1, 0, 0
         if topk is not None:

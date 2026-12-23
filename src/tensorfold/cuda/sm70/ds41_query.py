@@ -39,6 +39,14 @@ def prepare():
     return extension()
 
 
+def rope_rows(positions, tables):
+    """FP32 [2, T, 64]: the cosines and sines by which every layer of a frame turns its rows at ``positions`` INT64 [T <= 64],
+    for each of two RoPE ``tables`` (``quant_rope.rope_table``). One launch; graph-capturable."""
+    out = torch.empty((2, positions.shape[0], 64), dtype=torch.float32, device=positions.device)
+    extension().rope_rows(positions, *tables, out)
+    return out
+
+
 class QueryRows:
     """``qa_kv`` and ``wq_b``: ``ds41_dense.Group``s of a [1280, 5120] and a [512, 5120] projection and of one [4096, 1280],
     each Q5_K or Q8_0; ``q_norm`` FP32 [1280], ``kv_norm`` FP32 [512]: the RMS weights; ``index``: an indexer layer's
@@ -56,8 +64,9 @@ class QueryRows:
         self.planes, self.scratch, self.index = [(m.codes, m.high, m.scale, m.fmt) for m in members], wq_b.scratch, index
         self.scratch.reserve(extension().work_floats(MAX_ROWS // 8), 0)
 
-    def __call__(self, x, positions, table, valid, *, status, layer, window=None, ring=None, index=None):
-        """``x`` FP16 [T, 5120], ``positions`` INT64 [T], ``valid`` BOOL [T] (other rows' outputs are those of zeros) ->
+    def __call__(self, x, positions, rope, valid, *, status, layer, window=None, ring=None, index=None):
+        """``x`` FP16 [T, 5120], ``positions`` INT64 [T], ``rope`` FP32 [T, 64] (the layer's table's ``rope_rows`` of the
+        positions), ``valid`` BOOL [T] (other rows' outputs are those of zeros) ->
         (query FP16 [T, 8, 512], packed window rows UINT8 [T, 272], in ``window`` when given). ``status``, ``layer``: the
         codec's error latch (``RotorCache.status``). ``ring``: (rings UINT8 [slots + 1, 128, 272], INT32 slots [>= T]): the
         valid tokens' window rows are stored there too, by slot and position; the tokens' (slot, position mod 128) are
@@ -69,6 +78,6 @@ class QueryRows:
         if window is None:
             window = torch.empty((tokens, native.ROW_BYTES), dtype=torch.uint8, device=x.device)
         native.run(x, *self.planes, low, self.low_weight, self.low_scale, self.kv_weight, self.eps, positions, valid,
-                   table, query, window, *(ring or (None, None)), self.scratch.ws, self.scratch.meeting, status, layer,
+                   rope, query, window, *(ring or (None, None)), self.scratch.ws, self.scratch.meeting, status, layer,
                    None if index is None else (*self.index, index))
         return query, window

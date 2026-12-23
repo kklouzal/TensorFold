@@ -46,6 +46,31 @@ def table():
     return rope_table(device="cuda")
 
 
+class Rows(ds41_query.QueryRows):
+    """The launch with the RoPE values that a frame computes once, from the table."""
+
+    def __call__(self, x, positions, rope, valid, **options):
+        return super().__call__(x, positions, ds41_query.rope_rows(positions, (rope, rope))[1], valid, **options)
+
+
+def test_a_frames_rope_values_are_the_tables_and_past_it_those_of_the_fp32_angle():
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from tensorfold.families.deepseek_v4.cuda.kernels import rotor_rope
+
+    tables = rope_table(device="cuda"), rope_table(4096, compressed=True, device="cuda")
+    places = torch.tensor([0, 1, 4095, 4096, 16_383, 16_384, 105_615, 105_616, 270_001, 700_003, 1_048_575], device="cuda")
+    for rows in (1, 3, 4, 5, 6, 11, 40, 64):
+        positions = places[torch.arange(rows, device="cuda") % len(places)]
+        out = ds41_query.rope_rows(positions, tables)
+        for table, got in zip(tables, out):
+            want = torch.empty(rows, 64, dtype=torch.float32, device="cuda")
+            rotor_rope._rope_cs[(1,)](positions, table, want, table.shape[0] - 1, rows, BLOCK=128, num_warps=4,
+                                      enable_fp_fusion=False)
+            assert torch.equal(got, want)
+            angle = positions.float()[:, None] * table[-1, :32]
+            assert (got.double() - torch.cat((angle.double().cos(), angle.double().sin()), 1)).abs().max() < 3e-7
+
+
 def status():
     return torch.tensor([0, -2], dtype=torch.int32, device="cuda")
 
@@ -116,7 +141,7 @@ def off(got, want):
 @pytest.mark.parametrize("start", STARTS)
 def test_rows_are_at_least_as_accurate_as_the_separate_launches(fmt, rows_fmt, start):
     parts, rope = layer(fmt, rows=rows_fmt), table()
-    call = ds41_query.QueryRows(*parts, EPS)
+    call = Rows(*parts, EPS)
     totals = torch.zeros(4, dtype=torch.float64)     # squared relative errors over the row counts, a row's weight alike
     for rows in (1, 6, 8, 13, 24, 40, 64):
         x, positions, valid = inputs(rows, rows + start, start)
@@ -138,7 +163,7 @@ def test_rows_are_at_least_as_accurate_as_the_separate_launches(fmt, rows_fmt, s
 
 
 def test_a_row_does_not_depend_on_its_batch_and_dead_rows_are_zero():
-    rope, call = table(), ds41_query.QueryRows(*layer(dense.Q5K, 3), EPS)
+    rope, call = table(), Rows(*layer(dense.Q5K, 3), EPS)
     x, positions, valid = inputs(64, 5)
     query, window = call(x, positions, rope, valid, status=status(), layer=0)
     for first, rows in ((0, 1), (7, 6), (30, 16), (3, 33), (20, 44)):
@@ -190,8 +215,8 @@ def fp4(x):
 @pytest.mark.parametrize("start", STARTS)
 def test_an_indexer_layers_operands(start):
     parts, rope = layer(dense.Q5K, 11, index=True), table()
-    call = ds41_query.QueryRows(*parts[:4], EPS, parts[4])
-    plain = ds41_query.QueryRows(*parts[:4], EPS)
+    call = Rows(*parts[:4], EPS, parts[4])
+    plain = Rows(*parts[:4], EPS)
     wrong = torch.zeros(2, dtype=torch.long)
     for rows in (1, 6, 8, 13, 24, 40, 64):
         x, positions, valid = inputs(rows, rows + start, start)
@@ -228,7 +253,7 @@ def test_an_indexer_layers_operands(start):
 
 def test_large_and_small_rows_stay_finite():
     parts, rope = layer(dense.Q8, 9), table()
-    call = ds41_query.QueryRows(*parts, EPS)
+    call = Rows(*parts, EPS)
     x, positions, valid = inputs(4, 8)
     # neither a row's inputs nor its FP16 products may overflow
     largest = torch.cat([x.double(), *(x.double() @ w for w in weights(parts[0]))], 1).abs().amax(1, keepdim=True)
@@ -244,7 +269,7 @@ def test_large_and_small_rows_stay_finite():
 
 
 def test_graph_replays_with_new_rows_into_a_given_window():
-    rope, call = table(), ds41_query.QueryRows(*layer(dense.Q8, 4), EPS)
+    rope, call = table(), Rows(*layer(dense.Q8, 4), EPS)
     x, positions, valid = inputs(6, 1)
     kept, latch = torch.zeros(6, 272, dtype=torch.uint8, device="cuda"), status()
     call(x, positions, rope, valid, status=latch, layer=0, window=kept)
@@ -262,7 +287,7 @@ def test_graph_replays_with_new_rows_into_a_given_window():
 
 
 def test_live_rows_reach_their_ring_across_its_wrap_and_never_the_scratch_slot():
-    rope, call, latch, scratch = table(), ds41_query.QueryRows(*layer(dense.Q5K, 6), EPS), status(), 5
+    rope, call, latch, scratch = table(), Rows(*layer(dense.Q5K, 6), EPS), status(), 5
     x, positions, valid = inputs(8, 2)
     ring = torch.randint(0, 256, (scratch + 1, 128, 272), dtype=torch.uint8, device="cuda")
     slots = torch.full((16,), scratch, dtype=torch.int32, device="cuda")     # a graph's slots are longer than its rows
@@ -300,14 +325,15 @@ def bench(path):
         x, positions, valid = inputs(rows, rows)
         latch, row, low = status(), {"rows": rows}, torch.randn(rows, 1280, device="cuda").half()
         packed = torch.empty(rows, 516, dtype=torch.float16, device="cuda")
+        turns = ds41_query.rope_rows(positions, (rope, rope))[0]
 
         def beside(i):
-            fused[i](x, positions, rope, valid, status=latch, layer=0)
+            fused[i](x, positions, turns, valid, status=latch, layer=0)
             separate_index(layers[i][2], index[i], low, x, positions, rope)
         for name, fn in (("separate", lambda i: separate(*layers[i], x, positions, rope, valid, latch)),
-                         ("one", lambda i: fused[i](x, positions, rope, valid, status=latch, layer=0)),
+                         ("one", lambda i: fused[i](x, positions, turns, valid, status=latch, layer=0)),
                          ("+separate", beside),
-                         ("+one", lambda i: fused[i](x, positions, rope, valid, status=latch, layer=0, index=packed))):
+                         ("+one", lambda i: fused[i](x, positions, turns, valid, status=latch, layer=0, index=packed))):
             for i in range(2):
                 fn(i)
             graph = torch.cuda.CUDAGraph()

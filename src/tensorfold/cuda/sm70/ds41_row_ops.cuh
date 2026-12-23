@@ -154,17 +154,15 @@ __device__ __forceinline__ float rms_factor(const __half* row, int count, float 
 
 __device__ __forceinline__ float2 times(float2 v, float a) { return make_float2(__fmul_rn(v.x, a), __fmul_rn(v.y, a)); }
 
-// RoPE of pair i of a rotary block's 32; table [length + 1][64]: cosines, sines and, last, angular rates.
-__device__ __forceinline__ float2 rope(const float* table, int64_t length, int64_t position, int i, float2 v) {
-  float c, s;
-  if (position < length) {
-    c = table[position * 64 + i];
-    s = table[position * 64 + 32 + i];
-  } else {
-    const float angle = __fmul_rn(float(position), table[length * 64 + i]);
-    c = cosf(angle);
-    s = sinf(angle);
-  }
+// The cosine and sine of RoPE pair i of 32 at a position; table [length + 1][64]: cosines, sines and, last, angular rates.
+__device__ __forceinline__ float2 rope_pair(const float* table, int64_t length, int64_t position, int i) {
+  if (position >= 0 && position < length) return make_float2(table[position * 64 + i], table[position * 64 + 32 + i]);
+  const float angle = __fmul_rn(float(position), table[length * 64 + i]);
+  return make_float2(cosf(angle), sinf(angle));
+}
+// Pair i of a rotary block turned by its (cosine, sine).
+__device__ __forceinline__ float2 rope(float2 pair, float2 v) {
+  const float c = pair.x, s = pair.y;
   return make_float2(__fmaf_rn(v.x, c, -__fmul_rn(v.y, s)), __fmaf_rn(v.x, s, __fmul_rn(v.y, c)));
 }
 

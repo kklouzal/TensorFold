@@ -34,7 +34,12 @@ def one_launch(rows, args, kw, table, status):
     query, positions, step, req_slot, ring, window, sink = args
     step = SimpleNamespace(**vars(step), positions=positions, req_slot=req_slot)
     kw = {("layer" if k == "source" else k): v for k, v in kw.items()}
-    return rows(query, step, ring, window, sink, (table, status, 5), **kw)
+    return rows(query, step, ring, window, sink, (turns(positions, table), status, 5), **kw)
+
+
+def turns(positions, table):
+    from tensorfold.cuda.sm70 import ds41_query
+    return ds41_query.rope_rows(positions, (table, table))[0]
 
 
 def separate(wo_a, wo_b, args, kw, table, status):
@@ -160,11 +165,14 @@ def bench(path):
             args, kw, _, _ = rotor_build([(4000 + 131 * r, 1) for r in range(m)], compressed=compressed)
             hidden = torch.randn(m, 5120, device="cuda").half()
             partial = torch.empty(m, 5120, dtype=torch.float32, device="cuda")
+            turn = turns(args[1], table), status, 5
+            step = SimpleNamespace(**vars(args[2]), positions=args[1], req_slot=args[3])
+            more = {("layer" if k == "source" else k): v for k, v in kw.items()}
 
             def split():
-                values = fused(args, kw, split=True, turn=(table, status, 5))
+                values = fused(args, kw, split=True, turn=turn)
                 groups[1](groups[0](values.flatten(1))[0], [partial])
-            calls = {"one launch": lambda: one_launch(rows, args, kw, table, status), "separate": split}
+            calls = {"one launch": lambda: rows(args[0], step, *args[4:], turn, **more), "separate": split}
             row = {"rows": m, "compressed": compressed}
             for where, before in (("alone", lambda: None), ("behind", lambda: (qa_kv(hidden), qa_kv(hidden)))):
                 for name in ("one launch", "separate", "separate", "one launch"):
