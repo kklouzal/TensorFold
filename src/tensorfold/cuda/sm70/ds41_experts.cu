@@ -194,11 +194,10 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
       weights_of<T>(look(shared, permute(r.c0, o & 1 ? odd : even, 0xCC04 + 0x1101 * from + 0x10 * o)), v.w[2 * o], v.w[2 * o + 1]);
     }
     // The block's 8 bytes: its FP16 scale, then the 3-bit scales of its 16 half groups. Group `sub`'s two, bits 16 + 6 sub on,
-    // go to bits 1 .. 6: k = 2 scale + 1.
+    // go to bits 1 .. 6: -(2 scale + 1), the complement of 2 scale.
     v.d = half_of(r.block.x, false);
     const uint32_t pair = __funnelshift_r(sub >= 3 ? r.block.y : r.block.x, r.block.y, 15 + 6 * sub);
-    v.k0 = (pair & 0xE) | own.one;
-    v.k1 = (pair >> 3 & 0xE) | own.one;
+    v.k0 = ~(pair & 0xE), v.k1 = ~(pair >> 3 & 0xE);
   } else {
     const uint32_t c0 = r.c0, c1 = r.c1;
     const float scale = half_of(r.pair, r.upper);
@@ -221,7 +220,7 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
       }
       v.d = scale;
       v.k0 = ((r.at ? r.fine >> (8 * r.at - 1) : r.fine << 1) & 0x1E) | own.one;
-      v.k1 = (r.fine >> (8 * r.at + 3) & 0x1E) | own.one;
+      v.k1 = ~(r.fine >> (8 * r.at + 3) & 0x1E);  // -(2 scale + 1)
     }
 #pragma unroll
     for (int o = 0; o < 4; ++o) weights_of<T>(e[o] | s[o], v.w[2 * o], v.w[2 * o + 1]);
@@ -249,8 +248,8 @@ __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Acti
   const int a = dot16(v.w, x.low, T == kXXS ? kMagic : 0), b = dot16(v.w + 4, x.high, T == kXXS ? a : 0);
   float dot;
   if constexpr (T == kXXS) dot = __fsub_rn(__int_as_float(b), kMagicValue);
-  else if constexpr (T == kM) dot = __fsub_rn(__int_as_float(a * v.k0 + (b * v.k1 + kMagic)), kMagicValue);
-  else dot = __fsub_rn(__int_as_float(a * v.k0 + kMagic), __int_as_float(kMagic - b * v.k1));
+  else if constexpr (T == kM) dot = __fsub_rn(kMagicValue, __int_as_float(a * v.k0 + (b * v.k1 + kMagic)));
+  else dot = __fsub_rn(__int_as_float(a * v.k0 + kMagic), __int_as_float(b * v.k1 + kMagic));
   return __fmaf_rn(dot, __fmul_rn(v.d, x.scale), sum);
 }
 
