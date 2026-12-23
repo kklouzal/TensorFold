@@ -155,12 +155,14 @@ __device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int 
 
 // low and kv of every token: qa (tiles below kLowTiles) and kv, products and then sums. `next` sends for the weights of what
 // follows, once this CTA's own are on their way: they need no result, and the registers hold both (WIDE: next's are Q8_0's).
+// Warp 0 does so behind its CTA's arrival: a release waits for the loads that its warp still has under way.
 template <int MT, bool WIDE, class Next>
 __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa, const dmvns::Seg& kv, uint4* staged,
                                              const Next& next) {
   constexpr long long block = static_cast<long long>(kRowTiles) * MT * 256;
   float* const products = a.work + kValueFloats;
   const int index = blockIdx.y * kWide + blockIdx.x, chunk = index / kRowWide;
+  const auto early = [&] { if (threadIdx.x >= 32) next(); };
   if (chunk < kRowChunks) {
     const int tile = index % kRowWide * kSpread + (threadIdx.x >> 5);
     const dmvns::Seg sg = select(tile < kLowTiles, qa, kv);
@@ -169,7 +171,7 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
       constexpr int FMT = decltype(format)::value, depth = FMT != ds41_dense::kQ5K ? 2 : MT <= 4 ? kRowStage + 1 : WIDE ? 3 : 4;
       ds41_dense::spread_body<FMT, MT, false, false, depth>(sg, tile - sg.tile0, true, chunk * kRowStage, kRowStage, kRowStage,
                                                             kHidden / 32, kRowGroups, a.rows, static_cast<int>(a.stride),
-                                                            a.tokens, kHidden, staged, acc, nullptr, next);
+                                                            a.tokens, kHidden, staged, acc, nullptr, early);
     };
     if (sg.fmt == ds41_dense::kQ8)
       stream(std::integral_constant<int, ds41_dense::kQ8>{});
@@ -177,7 +179,7 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
       stream(std::integral_constant<int, ds41_dense::kQ5K>{});
     put_products<MT>(products, block, chunk, tile, acc);
   } else {
-    next();
+    early();
   }
   if (chunk >= kRowChunks && a.index) {
     const int part = index - kRowWide * kRowChunks;
@@ -187,7 +189,9 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
     matrix_tile<MT, kRowStage>(a.head_weight, kHidden, kIndexHeads, part * kRowStage, staged,
                                a.work + kHeadProducts<MT> + part * MT * 256);
   }
-  ds41_meeting::meet(a.meeting);
+  const unsigned long long all = ds41_meeting::arrive(a.meeting, kBlocks, index == 0);
+  if (threadIdx.x < 32) next();
+  ds41_meeting::await(a.meeting, all);
   for (int p = index * kThreads + threadIdx.x; p < block / 2; p += kBlocks * kThreads) {
     float2 part[kRowChunks];
 #pragma unroll
