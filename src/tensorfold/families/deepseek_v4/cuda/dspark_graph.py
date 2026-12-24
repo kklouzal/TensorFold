@@ -176,7 +176,7 @@ class PostedDrafts:
 
 class SpecShape:
     """One (bucket, depth, index context) for identical rank-ordered calls. The index context is one of the
-    decode indexer's classes (``graphs.index_classes``) and bounds every verified row's end (position + rows).
+    decode indexer's classes (``graphs.verify_classes``) and bounds every verified row's end (position + rows).
 
     The caller owns pending blocks across all shapes. Supply a pending commit
     exactly once for a still-owned previous block, only after rank 0 read every
@@ -734,7 +734,8 @@ class FixedVerifyOwner:
         if any(s.copies is not None and s.copies is not copies for s in shapes):
             raise ValueError("DSpark verify shapes must read their owner's staged copies")
         self._plain = {(s.bucket, s.index_context): s for s in plain}
-        if (len(self._plain) != len(plain) or len(plain) != sum(len(self.classes.get(width, ())) for width in {s.bucket for s in plain})
+        if (len(self._plain) != len(plain)
+                or len(plain) != sum(len(self.classes.get(width, ())) for width in {s.bucket for s in plain})
                 or any((full := self._by_key.get(key)) is None or s.spec is not full.spec or s.head is not full.head
                        or s.copies is not full.copies or s.copies is None or s.depth != full.depth
                        or len(s.sizes) >= len(full.sizes) or s.sizes != full.sizes[:len(s.sizes)]

@@ -10,7 +10,8 @@ GitHub has the full notes and the measurements behind them.
   A round takes 2.9% less time at one stream with 8K prompts and 2.7% less with a 100K prompt, with the same output bits.
   Eight streams choose how many draft rows a round verifies: 950 tok/s instead of 928.
   [Less left in the L2 cache](docs/recipes/deepseek-v41-v100.md#less-left-in-the-l2-cache-2026-12-24)
-  Up to four streams of chats past 32K tokens gain another 1.0 to 1.6% (0.4 to 0.8% past 128K), with the same output bits.
+  Up to four streams of chats past 32K tokens gain another 1.0 to 1.6% (one and two streams 0.4 to 0.8% past 128K; none past
+  256K), with the same output bits.
   [Verify graphs per index class](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)
   Rounds of six streams are another 1.9% shorter and of eight 1.1%, because attention and its output projections run as
   separate kernels again.

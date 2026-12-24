@@ -256,17 +256,20 @@ was unchanged at C8-C16. Agent-session replays beyond 32,768 positions run the s
 
 On 2026-12-24 vectors of up to four streams got two more classes, 131,072 and 262,144 positions (`graphs.VERIFY_LONG_CLASSES`).
 Above 32,768 positions a round had replayed the 1M class, whose rows of index keys are too long for the indexer's one launch
-(`ds41_indexer`), so every indexer layer took four; the new classes' rows fit it. The selection, and so every output bit, is the
-same. Change of a round's time against the 1M class, two standard errors, one server with the variants taking turns every eight
-rounds (eight V100s at 200 W, ETP4, 1M context):
+(`ds41_indexer`): the four indexer layers that rank whole rows (2, 8, 14 and 20) took four launches each; the other four read
+the candidate pool in one. At the new classes one launch takes whole rows too, where the round's fit it: up to 14 rows at the
+131,072 class and 7 at the 262,144 class, or 27 and 14 on layers 2, 8 and 14, which have one key per two positions. The 16 rows
+of four streams fit it on those three layers of the 131,072 class. The selection, and so every output bit, is the same. Change
+of a round's time against the 1M class, two standard errors, one server with the variants taking turns every eight rounds (eight
+V100s at 200 W, ETP4, 1M context):
 
 | chats of | class | 1 stream | 2 streams | 4 streams |
 |---|---|---|---|---|
 | ~100K tokens | 131,072 | -1.55% (0.16) | -1.47% (0.16) | -1.02% (0.28) |
 | ~200K tokens | 262,144 | -0.80% (0.14) | -0.40% (0.39) | not measured |
 
-The KV pool keeps its size: the draft-graph allowance of the built-in table stays 1,304 MiB, of which the
-42 captures before these classes (there are 60 now) took 334 MiB.
+The KV pool keeps its size: the verify-capture allowance of the built-in table stays 1,304 MiB. Its 60 captured forwards take
+456 MiB (rank 0; the 42 before these classes took 334).
 
 ## Router gate, dense rows and mHC kernels from 9 rows (2026-12-04)
 
@@ -1576,9 +1579,9 @@ documents (+0.001 is 0.1% perplexity):
 | prompts | 221,430 | -0.00014 [-0.00046, +0.00011] |
 | prompts of 41 to 64 tokens | 150,831 | +0.00266 [-0.00263, +0.00814] |
 
-The last row is too noisy to exclude a loss of 0.2% by itself: the last bits of a short prompt's sums move its scores that much.
-Against exact products of the served weights the two dense kernels have the same relative error to five digits (`qa_kv` 2.0738e-4,
-`wo_a` 7.4237e-4). The separate attention launches differ from the exact output by at most 7e-6 of its power more than the one
+The last row by itself excludes only a loss above 0.8%: the last bits of a short prompt's sums move its scores that much.
+Against exact products of the served weights the two dense kernels have the same relative error to four digits (`qa_kv` 2.074e-4,
+`wo_a` 7.424e-4). The separate attention launches differ from the exact output by at most 7e-6 of its power more than the one
 launch did, a 1,300th of the noise of a 4-bit page row; the native cache formats, without all of that noise, are worth
 0.0011 [-0.0002, 0.0024].
 
@@ -1889,12 +1892,12 @@ to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, a
 ### Attention FP8 grouping
 
 DeepSeek applies E4M3 FP8 quantization with one power-of-two UE8M0 scale per
-32 channels to the input of every FP8 projection. This lane does so at two boundaries. The other
-inputs stay FP16, except that experts of fewer than 128 rows take INT8 with one scale per 32
-channels. The model-native sliding-window path quantizes
+32 channels to the input of every projection with FP8 or FP4 weights, and at two
+more boundaries, the only ones where this lane does so. The model-native sliding-window path quantizes
 the full row after RoPE, including the rotary tail. The attention output is
-quantized after inverse RoPE, before the first output projection. These
-boundaries follow the [official 1017 inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/model.py).
+quantized after inverse RoPE, before the first output projection. The projections' own inputs stay
+FP16 here, except that the routed experts take INT8 with one scale per 32 channels in forwards of
+fewer than 128 rows. The boundaries follow the [official 1017 inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/model.py).
 The V100 provider simulates them in FP16 with software conversions. The
 reference uses BF16 around these operations.
 
@@ -1975,7 +1978,8 @@ run ordinarily from 13 admitted requests, and from six while a prompt fills long
 width 6, see [Drafting beside a long
 prompt](#drafting-beside-a-long-prompt-2026-12-22)); otherwise foreground streams
 take the vector first, then streams whose draft window is current. Each vector width
-is captured at the context and at the 32,768-position index class below it. The
+is captured at the context and at the index classes below it: 32,768 positions, and up to four
+streams also 131,072 and 262,144 ([Verify graphs per index class](#verify-graphs-per-index-class-2026-12-04)). The
 full-window plan funds the captures before it sizes the KV pool; with fewer funded
 lanes than twelve the table is cut to them. The table is the code default since
 2026-12-22; the experiment variables below override it. Rank 0's startup log prints
@@ -2032,10 +2036,10 @@ token, and a stale or wrong copy costs only the rows it takes. A menu may list a
 `(N + 1) w` and 32 (built in: the 16 of one stream); the width is then captured without that count too, and vectors with
 nothing staged run that graph.
 
-Every row count of a width is a captured forward, at the context and at the 32,768-position index class when the
-context is larger; all share one memory pool. The verify-capture allowance, which the KV pool funds, is 16 MiB per
-captured forward and 632 MiB for the pool and the margin of cold prefills: 1,304 MiB for the built-in table
-and a context above 32,768.
+Every row count of a width is a captured forward, at the context and at each of the width's index classes below it; all share
+one memory pool. The verify-capture allowance, which the KV pool funds, is 16 MiB per captured forward and 632 MiB for the pool,
+the margin of cold prefills and the first 18 forwards at the 131,072 and 262,144 classes: 1,304 MiB for the built-in table and a
+context above 32,768.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
