@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 // The dmv13 planes of ds41_dense.cu in registers, and one weight pass spread over the GPU (spread_body): a CTA owns kSpread
 // (8) tiles, one a warp, times GC K-groups, stages its GC * 128 activation columns of every row in shared memory once, and
-// then streams its weights with no barrier. The launches that go on from the products use it: ds41_query.cu,
-// ds41_compress.cu, ds41_draft_context.cu and others through ds41_row_ops.cuh. Provenance: ds41_dense.cu.
+// then streams its weights with no barrier. ds41_query.cu and ds41_draft_context.cu go on from the products inside their
+// launches; ds41_compress.cu and ds41_query.cu's FP16 matrices take the staging alone (stage_rows). Provenance: ds41_dense.cu.
 #pragma once
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -144,39 +144,35 @@ __device__ __forceinline__ void spread_group(const Loaded<FMT>& A, const uint4* 
   }
 }
 
+// acc += tile t of sg x K-groups [g0, g0 + GC) of the rows x, staged in xs by the whole CTA.
 template <int FMT, int MT, bool WEIGHTED = false, bool WRITTEN = false>
-__device__ __forceinline__ void spread_body(const Seg& sg, int t, bool on, int g0, int groups, int GC, int S, int G,
-                                            const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
-                                            float (&acc)[MT][8], const float* __restrict__ weight = nullptr) {
+__device__ __forceinline__ void spread_body(const Seg& sg, int t, int g0, int GC, int S, int G, const half* __restrict__ x,
+                                            int ldx, int M, int K, uint4* xs, float (&acc)[MT][8],
+                                            const float* __restrict__ weight = nullptr) {
   const int lane = threadIdx.x % 32;
   Loaded<FMT> A;
-  if (on) load_planes<FMT>(A, sg, t, g0, S, G, lane);
+  load_planes<FMT>(A, sg, t, g0, S, G, lane);
   stage_rows<MT, WEIGHTED, WRITTEN>(g0, GC, x, ldx, M, K, xs, weight);
   __syncthreads();
-  if (!on) return;
-  for (int i = 0; i < groups; ++i) {
+  for (int i = 0; i < GC; ++i) {
     Loaded<FMT> B;
-    if (i + 1 < groups) load_planes<FMT>(B, sg, t, g0 + i + 1, S, G, lane);
+    if (i + 1 < GC) load_planes<FMT>(B, sg, t, g0 + i + 1, S, G, lane);
     spread_group<FMT, MT>(A, xs + i * 128, GC, acc);
     A = B;
   }
 }
 
 // Elements v and v + 1 (v even) of a warp's 256 accumulators of row tile mt: two neighbouring outputs of one token.
-__device__ __forceinline__ void write_pair(const Seg& sg, int mt, int t, int v, float2 val, int M, bool fp32_out) {
+__device__ __forceinline__ void write_pair(const Seg& sg, int mt, int t, int v, float2 val, int M) {
   const int lv = v >> 3, i = v & 7, token = 8 * mt + ((i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1));
   const int row = t * 32 + ((lv >> 2) & 3) * 8 + ((((lv >> 1) & 1) << 1) | ((i >> 2) << 2));
   if (token >= M || row >= sg.n) return;
   const half2 h = __floats2half2_rn(val.x, val.y);
   const long long at = token * sg.out_ld + row;
-  if (row + 1 < sg.n) {
-    if (fp32_out) *reinterpret_cast<float2*>(reinterpret_cast<float*>(sg.out) + at) = __half22float2(h);
-    else *reinterpret_cast<half2*>(sg.out + at) = h;
-  } else if (fp32_out) {
-    reinterpret_cast<float*>(sg.out)[at] = __low2float(h);
-  } else {
+  if (row + 1 < sg.n)
+    *reinterpret_cast<half2*>(sg.out + at) = h;
+  else
     sg.out[at] = __low2half(h);
-  }
 }
 
 }  // namespace ds41_dense

@@ -168,9 +168,9 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
     const dmvns::Seg sg = select(tile < kLowTiles, qa, kv);
     float acc[MT][8] = {};
     const auto stream = [&](auto format) {
-      ds41_dense::spread_body<decltype(format)::value, MT>(sg, tile - sg.tile0, true, chunk * kRowStage, kRowStage, kRowStage,
-                                                           kHidden / 32, kRowGroups, a.rows, static_cast<int>(a.stride),
-                                                           a.tokens, kHidden, staged, acc);
+      ds41_dense::spread_body<decltype(format)::value, MT>(sg, tile - sg.tile0, chunk * kRowStage, kRowStage, kHidden / 32,
+                                                           kRowGroups, a.rows, static_cast<int>(a.stride), a.tokens, kHidden,
+                                                           staged, acc);
     };
     if (sg.fmt == ds41_dense::kQ8)
       stream(std::integral_constant<int, ds41_dense::kQ8>{});
@@ -193,7 +193,7 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
     const float2 sum = total<kRowChunks>(part);
     const int tile = p / (MT * 128);
     const dmvns::Seg sg = select(tile < kLowTiles, qa, kv);
-    ds41_dense::write_pair(sg, p / 128 % MT, tile - sg.tile0, p % 128 * 2, sum, a.tokens, false);
+    ds41_dense::write_pair(sg, p / 128 % MT, tile - sg.tile0, p % 128 * 2, sum, a.tokens);
   }
   ds41_meeting::meet(a.meeting);
 }
@@ -210,8 +210,8 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
   constexpr long long block = static_cast<long long>(kTiles) * MT * 256;
   float* const products = a.work + kValueFloats;
   float acc[MT][8] = {};
-  ds41_dense::spread_body<FMT, MT, true, true>(planes, tile, true, chunk * kStage, kStage, kStage, kLow / 32, kGroups, a.low,
-                                               kLow, a.tokens, kLow, staged, acc, a.low_weight);
+  ds41_dense::spread_body<FMT, MT, true, true>(planes, tile, chunk * kStage, kStage, kLow / 32, kGroups, a.low, kLow, a.tokens,
+                                               kLow, staged, acc, a.low_weight);
   put_products<MT>(products, block, chunk, tile, acc);
   if (a.index)
     matrix_tile<MT, kStage>(a.index_weight + blockIdx.x * 32 * kLow, kLow, 32, chunk * kStage, staged,
