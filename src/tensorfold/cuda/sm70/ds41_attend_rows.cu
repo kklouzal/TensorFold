@@ -2,7 +2,7 @@
 // DeepSeek-V4.1 decode rows (SM70): from the queries and the keys' packed rows to the hidden rows' partial sums, in one
 // launch of CTAs that meet (ds41_meeting.cuh) between its stages:
 //
-//   scores  a CTA takes 64 keys of a token (warp w: coordinates [128 (w % 4), + 128) of the tile w / 4 of 32 keys).
+//   scores  half a CTA takes a tile of 32 keys of a token (warp w: coordinates [128 (w % 4), + 128)).
 //           Writes the scores, the keys' row addresses and, per tile, each head's largest score m_c, sum_c = sum exp(s -
 //           m_c) and each 64-value half group's largest key scale (kStats floats).
 //   values  a CTA takes 64 output coordinates of a token (a half group, one scale a key): warp w takes keys [W w / 8, +
@@ -86,104 +86,109 @@ __device__ __forceinline__ const uint8_t* readable(const Args& a, uint64_t row) 
 // The CTA's shared memory: a stage's operands or partial sums, and what stages keep.
 struct Shared {
   unsigned char* area;           // [max of the stages], 16-byte aligned
-  uint32_t* pairs;               // [256][kCopies] centroid_pair
-  // The entry of a code byte, from the lane's copy: 32 random entries of one table meet 3.5 deep in some of the shared
-  // memory's 32 banks, those of 16 copies of it, each two lanes', at most 2 deep.
-  __device__ __forceinline__ uint32_t pair(uint32_t byte) const { return pairs[byte * kCopies + threadIdx.x % kCopies]; }
+  uint32_t* pairs;               // [256] centroid_pair
   float (*soft)[2];              // [8] the token's softmax: m, 1 / den
   float* top;                    // [1] the half group's largest key scale
   float (*turned)[kRotorHalf];   // [8] output values
 };
 
-// Tiles [2 pair, 2 pair + 2) of 32 keys of a token.
-template <int W>
-__device__ __forceinline__ void scores(const Args& a, const Work& s, const Shared& room, int token, int pair) {
+// The scores of one tile of 32 keys, of the launch's `tiles`, by each half of the CTA: `tile`, if there is one. Both keep
+// the barriers. in(): called in the place of a barrier when the tile's loads are in.
+template <int W, class In>
+__device__ __forceinline__ void scores(const Args& a, const Work& s, const Shared& room, int64_t tile, int tiles, const In& in) {
   constexpr int kQuarters = 4;  // warps a tile
-  half* qs = reinterpret_cast<half*>(room.area);
-  float* part = reinterpret_cast<float*>(room.area);      // [2 tiles][4 warps][8 heads][32 keys], over the query once it is read
-  uint32_t(*used)[kTile] = reinterpret_cast<uint32_t(*)[kTile]>(room.turned);
-  const int lane = threadIdx.x & 31, warp = (threadIdx.x >> 5) & 3, half_of = threadIdx.x >> 7, tile = kPair * pair + half_of;
-  const Token k = token_of<true>(a, a.first + token);
-  for (int i = threadIdx.x; i < kHeads * kDim / 8; i += kThreads) {
-    const int h = i / (kDim / 8), c = i % (kDim / 8) * 8;
-    *reinterpret_cast<uint4*>(&qs[h * kQLd + c]) =
-        __ldg(reinterpret_cast<const uint4*>(a.query + (k.t * kHeads + h) * kDim + c));
-  }
-  const int arow = (lane & 3) + ((lane >> 4) << 2);                       // A row = head
+  const int lane = threadIdx.x & 31, warp = (threadIdx.x >> 5) & 3, half_of = threadIdx.x >> 7;
+  half* const qs = reinterpret_cast<half*>(room.area) + half_of * kHeads * kQLd;
+  float* const part = reinterpret_cast<float*>(room.area) + half_of * kQuarters * kHeads * kTile;  // [4 warps][8 heads][32 keys], over the queries once they are read
+  uint32_t* const used = reinterpret_cast<uint32_t*>(room.turned) + half_of * kTile;
+  const bool there = tile < tiles;
+  const int token = tile / (W / kTile), first_key = tile % (W / kTile) * kTile;
   const int bkey = ((lane & 12) << 1) + (lane & 3) + ((lane >> 4) << 2);  // B column = key in tile
-  const uint64_t d = split_row(a, k, tile * kTile + bkey);
-  const uint8_t* row = readable(a, d);
+  float* const stats = s.stats + tile * kStats;
   uint2 codes[8];  // this warp's 128 coordinates
+  uint32_t word;
+  if (there) {
+    const Token k = token_of<true>(a, a.first + token);
 #pragma unroll
-  for (int i = 0; i < 8; ++i) codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
-  const uint32_t word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * warp);
-  float* stats = s.stats + (int64_t(token) * (W / kTile) + tile) * kStats;
-  if (warp == 0) {
-    used[half_of][bkey] = d != 0;
-    s.rows[int64_t(token) * W + tile * kTile + bkey] = d;
-  }
+    for (int i = threadIdx.x & 127; i < kHeads * kDim / 8; i += 128) {
+      const int h = i / (kDim / 8), c = i % (kDim / 8) * 8;
+      *reinterpret_cast<uint4*>(&qs[h * kQLd + c]) =
+          __ldg(reinterpret_cast<const uint4*>(a.query + (k.t * kHeads + h) * kDim + c));
+    }
+    const uint64_t d = split_row(a, k, first_key + bkey);
+    const uint8_t* row = readable(a, d);
 #pragma unroll
-  for (int j = 0; j < 2; ++j) {
-    const float top = warp_max(d ? tf_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
-    if (lane == 0) stats[2 * kHeads + 2 * warp + j] = top;
-  }
-  __syncthreads();
-
-  float acc[2][8];  // one accumulator per half group
+    for (int i = 0; i < 8; ++i) codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
+    word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * warp);
+    if (warp == 0) {
+      used[bkey] = d != 0;
+      s.rows[int64_t(token) * W + first_key + bkey] = d;
+    }
 #pragma unroll
-  for (int j = 0; j < 2; ++j)
-#pragma unroll
-    for (int e = 0; e < 8; ++e) acc[j][e] = 0.f;
-  const half* qa = qs + arow * kQLd + kRotorGroup * warp;
-#pragma unroll
-  for (int i = 0; i < kRotorHalf / 4; ++i) {
-#pragma unroll
-    for (int j = 0; j < 2; ++j) {  // coordinates 64 j + 4 i .. + 3
-      const uint2 v = codes[4 * j + i / 4];
-      const uint32_t c = (i & 2 ? v.y : v.x) >> (16 * (i & 1));
-      const uint2 q = *reinterpret_cast<const uint2*>(qa + kRotorHalf * j + 4 * i);
-      mma_rc(acc[j], q.x, q.y, room.pair(c & 255u), room.pair((c >> 8) & 255u));
+    for (int j = 0; j < 2; ++j) {
+      const float top = warp_max(d ? tf_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
+      if (lane == 0) stats[2 * kHeads + 2 * warp + j] = top;
     }
   }
+  in();
+
   const int crow = (lane & 1) + ((lane >> 4) << 2);
   const int cbase = ((lane & 12) << 1) + (lane & 2);
   float value[8];
+  if (there) {
+    const int arow = (lane & 3) + ((lane >> 4) << 2);  // A row = head
+    float acc[2][8] = {};                              // one accumulator per half group
+    const half* qa = qs + arow * kQLd + kRotorGroup * warp;
 #pragma unroll
-  for (int e = 0; e < 8; ++e) {
-    if (e & 2) continue;  // the key of e and e + 2
-    const int key = cbase + (e & 4) + (e & 1);
-    const uint32_t w = __shfl_sync(0xffffffffu, word, (key & 3) | ((key >> 2 & 1) << 4) | ((key >> 3 & 3) << 2));
-    const float s0 = tf_rq4::half_group_scale(__uint_as_float(w), 0), s1 = tf_rq4::half_group_scale(__uint_as_float(w), 1);
-    value[e] = __fmaf_rn(acc[1][e], s1, __fmul_rn(acc[0][e], s0));
-    value[e + 2] = __fmaf_rn(acc[1][e + 2], s1, __fmul_rn(acc[0][e + 2], s0));
+    for (int i = 0; i < kRotorHalf / 4; ++i) {
+#pragma unroll
+      for (int j = 0; j < 2; ++j) {  // coordinates 64 j + 4 i .. + 3
+        const uint2 v = codes[4 * j + i / 4];
+        const uint32_t c = (i & 2 ? v.y : v.x) >> (16 * (i & 1));
+        const uint2 q = *reinterpret_cast<const uint2*>(qa + kRotorHalf * j + 4 * i);
+        mma_rc(acc[j], q.x, q.y, room.pairs[c & 255u], room.pairs[(c >> 8) & 255u]);
+      }
+    }
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+      if (e & 2) continue;  // the key of e and e + 2
+      const int key = cbase + (e & 4) + (e & 1);
+      const uint32_t w = __shfl_sync(0xffffffffu, word, (key & 3) | ((key >> 2 & 1) << 4) | ((key >> 3 & 3) << 2));
+      const float s0 = tf_rq4::half_group_scale(__uint_as_float(w), 0), s1 = tf_rq4::half_group_scale(__uint_as_float(w), 1);
+      value[e] = __fmaf_rn(acc[1][e], s1, __fmul_rn(acc[0][e], s0));
+      value[e + 2] = __fmaf_rn(acc[1][e + 2], s1, __fmul_rn(acc[0][e + 2], s0));
+    }
   }
   __syncthreads();
+  if (there)
 #pragma unroll
-  for (int e = 0; e < 8; ++e)
-    part[(((half_of * kQuarters + warp) * kHeads) + crow + (e & 2)) * kTile + cbase + (e & 4) + (e & 1)] = value[e];
+    for (int e = 0; e < 8; ++e)
+      part[(warp * kHeads + crow + (e & 2)) * kTile + cbase + (e & 4) + (e & 1)] = value[e];
   __syncthreads();
 
   // Warp w of a tile: heads 2 w and 2 w + 1, lane = key.
-  float score[2];
+  if (there) {
+    float score[2];
 #pragma unroll
-  for (int j = 0; j < 2; ++j) {
-    const float* at = part + (half_of * kQuarters * kHeads + 2 * warp + j) * kTile + lane;
-    constexpr int step = kHeads * kTile;
-    const float sum = __fadd_rn(__fadd_rn(at[0], at[step]), __fadd_rn(at[2 * step], at[3 * step]));
-    score[j] = used[half_of][lane] ? __fmul_rn(sum, __fmul_rn(a.scale, 1.f / kSpread)) : -INFINITY;
-    const float top = warp_max(score[j]);
-    const float total = warp_sum(top == -INFINITY ? 0.f : exp_of(__fsub_rn(score[j], top)));
-    if (lane == 0) {
-      stats[2 * warp + j] = top;
-      stats[kHeads + 2 * warp + j] = total;
+    for (int j = 0; j < 2; ++j) {
+      const float* at = part + (2 * warp + j) * kTile + lane;
+      constexpr int step = kHeads * kTile;
+      const float sum = __fadd_rn(__fadd_rn(at[0], at[step]), __fadd_rn(at[2 * step], at[3 * step]));
+      score[j] = used[lane] ? __fmul_rn(sum, __fmul_rn(a.scale, 1.f / kSpread)) : -INFINITY;
+      const float top = warp_max(score[j]);
+      const float total = warp_sum(top == -INFINITY ? 0.f : exp_of(__fsub_rn(score[j], top)));
+      if (lane == 0) {
+        stats[2 * warp + j] = top;
+        stats[kHeads + 2 * warp + j] = total;
+      }
     }
+    __stcs(reinterpret_cast<float2*>(s.scores + (int64_t(token) * W + first_key + lane) * kHeads + 2 * warp),
+           make_float2(score[0], score[1]));
   }
-  __stcs(reinterpret_cast<float2*>(s.scores + (int64_t(token) * W + tile * kTile + lane) * kHeads + 2 * warp),
-         make_float2(score[0], score[1]));
   __syncthreads();
 }
-static_assert(kPair * 4 * kHeads * kTile * sizeof(float) <= kHeads * kQLd * sizeof(half) &&
-              kPair * kTile * sizeof(uint32_t) <= kHeads * kRotorHalf * sizeof(float));
+static_assert(2 * 4 * kHeads * kTile * sizeof(float) <= kHeads * kQLd * sizeof(half) &&
+              2 * kTile * sizeof(uint32_t) <= kHeads * kRotorHalf * sizeof(float), "the partial scores of both halves end before the second query");
 
 // One stage of the inverse H64 basis (tf_rq4::quaternion<LOW, true> without its * 0.5) on a head's 64 values, by the
 // warp: lane i + 16 p computes results 2 p and 2 p + 1 of quad i.
@@ -235,9 +240,10 @@ __device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, 
   out[first / 2 + pair] = __halves2half2(ds41_rotor::qdq_value(e, scale, inverse), ds41_rotor::qdq_value(o, scale, inverse));
 }
 
-// Output coordinates [64 group, 64 group + 64) of a token's eight heads.
-template <int W>
-__device__ __forceinline__ void values(const Args& a, const Work& s, const Turn& turn, const Shared& room, int token, int group) {
+// Output coordinates [64 group, 64 group + 64) of a token's eight heads. out(): called when the unit's loads are out.
+template <int W, class Out>
+__device__ __forceinline__ void values(const Args& a, const Work& s, const Turn& turn, const Shared& room, int token, int group,
+                                       const Out& out) {
   constexpr int J = 2;  // accumulators per lane, 32 output coordinates each
   constexpr int kPLd = W + 8, kKeysWarp = W / kWarpsAll, kSteps = kKeysWarp / 4;
   constexpr int kOperands = kHeads * kPLd * sizeof(half) + W * sizeof(uint64_t);
@@ -296,6 +302,7 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
     const uint8_t* row = readable(a, rows[kKeysWarp * warp + 4 * i + kr]) + first / 2 + 2 * J * (2 * qp + hh);
     codes[i] = load_scale_word<true>(row);
   }
+  out();
   float o[J][8];
 #pragma unroll
   for (int j = 0; j < J; ++j)
@@ -307,8 +314,7 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
     const uint2 p = *reinterpret_cast<const uint2*>(pa + 4 * i);
 #pragma unroll
     for (int j = 0; j < J; ++j)
-      mma_rr(o[j], p.x, p.y, room.pair((codes[i] >> (16 * j)) & 255u),
-             room.pair((codes[i] >> (16 * j + 8)) & 255u));
+      mma_rr(o[j], p.x, p.y, room.pairs[(codes[i] >> (16 * j)) & 255u], room.pairs[(codes[i] >> (16 * j + 8)) & 255u]);
   }
   __syncthreads();
 #pragma unroll
@@ -348,9 +354,11 @@ struct Part {
   __device__ __forceinline__ static bool some() { return blockIdx.x < wide * CHUNKS; }
   __device__ __forceinline__ static int tile() { return blockIdx.x % wide * ds41_dense::kSpread + (threadIdx.x >> 5); }
   __device__ __forceinline__ static int chunk() { return blockIdx.x / wide; }
-  // Sends for the weights. They need no result of the launch: they are to arrive while an earlier stage is at work.
-  __device__ __forceinline__ void fetch(const dmvns::Seg& planes) {
-    if (some()) ds41_dense::load_planes<FMT>(held, planes, tile(), chunk(), CHUNKS * 4, CHUNKS, threadIdx.x & 31);
+  // Sends for the weights of warps [from, to). They need no result of the launch: they are to arrive while an earlier stage
+  // is at work.
+  __device__ __forceinline__ void fetch(const dmvns::Seg& planes, int from = 0, int to = kWarpsAll) {
+    const int warp = threadIdx.x >> 5;
+    if (some() && from <= warp && warp < to) ds41_dense::load_planes<FMT>(held, planes, tile(), chunk(), CHUNKS * 4, CHUNKS, threadIdx.x & 31);
   }
 };
 
@@ -390,29 +398,49 @@ __device__ __forceinline__ void sums(const dmvns::Seg& planes, const float* part
 // FA, FB: the planes' formats of wo_a and wo_b.
 template <int W, int FA, int FB, int MT>
 __global__ void __launch_bounds__(kThreads, 2)
-    attend_rows(Args a, Work s, Turn turn, dmvns::Seg wo_a, dmvns::Seg wo_b, uint64_t* meeting, int tokens) {
-  constexpr int kArea = kThreads * 16 * sizeof(float) > MT * 128 * 16 ? kThreads * 16 * sizeof(float) : MT * 128 * 16;
-  __shared__ __align__(16) unsigned char area[kArea];
-  __shared__ uint32_t pairs[256 * kCopies];
+    attend_rows(Args a, Work s, Turn turn, dmvns::Seg wo_a, dmvns::Seg wo_b, uint64_t* meeting, uint64_t* loads, int tokens) {
+  __shared__ __align__(16) unsigned char area[area_bytes(MT)];
+  __shared__ uint32_t pairs[256];
   __shared__ float soft[kHeads][2], top[1], turned[kHeads][kRotorHalf];
   static_assert(sizeof(area) + sizeof(pairs) + sizeof(soft) + sizeof(top) + sizeof(turned) <= shared_bytes(MT));
   const Shared room{area, pairs, soft, top, turned};
   uint4* const staged = reinterpret_cast<uint4*>(area);
   const int block = blockIdx.x;
-  static_assert(kThreads == 256, "a thread a code byte");
-  const uint32_t pair = centroid_pair(threadIdx.x);
-#pragma unroll
-  for (int i = 0; i < kCopies; ++i) pairs[threadIdx.x * kCopies + ((threadIdx.x >> 1) + i) % kCopies] = pair;  // no two lanes in a bank
-  constexpr int kScoreUnits = W / (kPair * kTile);
-  for (int u = block; u < tokens * kScoreUnits; u += kBlocks) scores<W>(a, s, room, u / kScoreUnits, u % kScoreUnits);
-  unsigned long long all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
+  pairs[threadIdx.x] = centroid_pair(threadIdx.x);
+  const bool zero = block == 0;
+  const int half = threadIdx.x >> 7;
+  // The projections' weights take the memory's time that the keys' loads leave: sent for with them, they made each step of
+  // those wait. A CTA sends for its own when its keys are in, one without keys when everybody's are (the word `loads`), and
+  // warp 0, whose arrival at a meeting waits for the loads it has under way, only after that.
   Part<FA, kLatentTiles, kLatentChunks> latent;
-  latent.fetch(wo_a);  // behind the keys' rows, for the time of the values
-  ds41_meeting::await(meeting, all);
-  for (int u = block; u < tokens * kHalfGroups; u += kBlocks) values<W>(a, s, turn, room, u / kHalfGroups, u % kHalfGroups);
-  all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
   Part<FB, kHiddenTiles, kHiddenChunks> hidden;
-  if (MT <= 2) hidden.fetch(wo_b);  // the registers hold both beside two row tiles' sums
+  const int tiles = tokens * (W / kTile), groups = tokens * kHalfGroups;
+  for (int u = block; u < tiles; u += 2 * kBlocks)
+    scores<W>(a, s, room, u + half * kBlocks, tiles, [&] {
+      if (u + 2 * kBlocks < tiles) return __syncthreads();
+      ds41_meeting::arrive(loads, kBlocks, zero);
+      latent.fetch(wo_a, 1);
+    });
+  if (block >= tiles) {
+    ds41_meeting::meet(loads, kBlocks, zero);
+    latent.fetch(wo_a, 1);
+  }
+  unsigned long long all = ds41_meeting::arrive(meeting, kBlocks, zero);
+  latent.fetch(wo_a, 0, 1);
+  ds41_meeting::await(meeting, all);
+  constexpr bool kBoth = MT <= 2 && FA == ds41_dense::kQ5K && FB == ds41_dense::kQ5K;  // the registers hold both beside the values
+  for (int u = block; u < groups; u += kBlocks)
+    values<W>(a, s, turn, room, u / kHalfGroups, u % kHalfGroups, [&] {
+      if (!kBoth || u + kBlocks < groups) return;
+      ds41_meeting::arrive(loads, kBlocks, zero);
+      hidden.fetch(wo_b, 1);
+    });
+  if (kBoth && block >= groups) {
+    ds41_meeting::meet(loads, kBlocks, zero);
+    hidden.fetch(wo_b, 1);
+  }
+  all = ds41_meeting::arrive(meeting, kBlocks, zero);
+  if (MT <= 2) hidden.fetch(wo_b, 0, kBoth ? 1 : kWarpsAll);  // the registers hold both beside two row tiles' sums
   ds41_meeting::await(meeting, all);
   products<MT>(latent, s.values, tokens, staged, s.partial);
   all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
@@ -439,16 +467,16 @@ dmvns::Seg planes_of(const ds41_dense::Segment& from, void* out, int64_t out_ld,
 
 template <int FA, int FB, int MT>
 cudaError_t start(const Args& a, const Work& s, const Turn& turn, const dmvns::Seg& wo_a, const dmvns::Seg& wo_b,
-                  uint64_t* meeting, int tokens, cudaStream_t stream) {
-  if (a.topk) attend_rows<kKeys, FA, FB, MT><<<kBlocks, kThreads, 0, stream>>>(a, s, turn, wo_a, wo_b, meeting, tokens);
-  else attend_rows<kWindow, FA, FB, MT><<<kBlocks, kThreads, 0, stream>>>(a, s, turn, wo_a, wo_b, meeting, tokens);
+                  uint64_t* meeting, uint64_t* loads, int tokens, cudaStream_t stream) {
+  if (a.topk) attend_rows<kKeys, FA, FB, MT><<<kBlocks, kThreads, 0, stream>>>(a, s, turn, wo_a, wo_b, meeting, loads, tokens);
+  else attend_rows<kWindow, FA, FB, MT><<<kBlocks, kThreads, 0, stream>>>(a, s, turn, wo_a, wo_b, meeting, loads, tokens);
   return cudaGetLastError();
 }
 
 }  // namespace
 
 cudaError_t launch(const Args& a, const Turn& turn, void* work, const ds41_dense::Segment& wo_a,
-                   const ds41_dense::Segment& wo_b, float* out, uint64_t* meeting, int tokens, int mt, cudaStream_t stream,
+                   const ds41_dense::Segment& wo_b, float* out, uint64_t* meeting, uint64_t* loads, int tokens, int mt, cudaStream_t stream,
                    ds41_dense::Rows& outcome) {
   const int64_t keys = a.topk ? kKeys : kWindow;
   Work s;
@@ -462,7 +490,7 @@ cudaError_t launch(const Args& a, const Turn& turn, void* work, const ds41_dense
   outcome = ds41_dense::Rows::kLaunched;
 #define ONE(X, Y, T)                                   \
   if (wo_a.fmt == X && wo_b.fmt == Y && mt == T)        \
-    return start<X, Y, T>(a, s, turn, first, second, meeting, tokens, stream);
+    return start<X, Y, T>(a, s, turn, first, second, meeting, loads, tokens, stream);
 #define FORMATS(T)                               \
   ONE(ds41_dense::kQ5K, ds41_dense::kQ5K, T);    \
   ONE(ds41_dense::kQ8, ds41_dense::kQ8, T);      \
