@@ -2308,6 +2308,27 @@ qualification remain pending.
     taking turns, however many short ones keep arriving.
   - Beside a decoding foreground stream, background prompts get 10% of the wall time in 40 ms groups, with 400 ms saved
     up for a short one. While foreground prompts wait they get 10% of the prompt time.
+  - Measured on 8x V100 SXM2, ETP4, DSpark drafts, sampled requests, 2026-12-24, one run each; before is one paused chunk
+    at a time, whole chunks while nothing decodes, foreground prompts first:
+
+    | Situation | Before | After |
+    |---|---:|---:|
+    | First token of a 100-token turn on a cached 100K chat while a 60K foreground prompt fills (4 offsets) | 0.63-1.54 s | 0.31-0.35 s |
+    | The same while a 60K background prompt fills (4 offsets) | 0.63-1.48 s | 0.29-0.35 s |
+    | The same with nothing else running (the chat's first such turn: 0.45 s in both) | 0.16-0.19 s | 0.17-0.19 s |
+    | A 1,500-token reply beside a 90K background prompt | 61-65 tok/s, longest gap 164 ms | 184-191 tok/s, 50 ms |
+    | That background prompt's first token | 18-20 s | 23-24 s |
+    | 60K foreground prompt beside endless 2K prompts, two at a time | 19.5 s | 41.4 s |
+    | The 2K prompts beside it, mean / longest first token | 2.1 / 2.8 s | 1.3 / 4.6 s |
+    | 60K background prompt beside endless 2K foreground prompts | not begun after 17 min | 103 s |
+    | A 300-token message among five 24K prompts | not measured | 0.36-0.42 s |
+
+  - A prompt alone took 0.4-2% longer to its first token than in the former version's run of the same prompts (90K:
+    0.07-0.10 s of 17-18 s, 30K: 0.05-0.07 s of 5.3-6.6 s, 4K: 14-16 ms). The former version, started again, differed
+    from itself by about half as much. Within one server, groups of 80 ms and whole chunks took the same time per row.
+  - Three prompts of 3K to 26K tokens gave the same log probability, to the bit, for each of their 41,997 scored tokens
+    alone, together and beside a reply. Eight waves of a 30K prompt, images, a 12K and a 300-token message under live expert placements had no
+    error; the lowest free memory on any GPU was 1.32 GiB in these runs (the floor is 512 MiB).
 - Sequence-parallel prefill: at 1,024 forward rows and above, ranks exchange global expert IDs and their
   probabilities before translating the routes to their own expert banks. The routing correction in `1d763a3d`
   applies to text and mixed image prompts. A rank that owns a sequence shard can belong to either expert group.
