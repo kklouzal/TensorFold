@@ -27,7 +27,7 @@ Index classes: buckets of at least ``CLASS_MIN`` streams are also captured with 
 holding every row's position + 1, so the indexer's per-rank FP32 scores, their 8-rank sum and the top-512 read
 cover the live lengths, not the context (every row's top-512 reads only its own (position + 1) // ratio scores
 either way). The cross-rank sum's collective follows the narrower size (``Collectives.path``). DSpark verify frames
-(``dspark_graph``) take ``VERIFY_INDEX_CLASSES`` below the context at every vector width.
+(``dspark_graph``) take the classes of ``verify_classes``.
 """
 
 from __future__ import annotations
@@ -49,6 +49,12 @@ CLASS_MIN = 4
 # (1.009-1.015) and took 212 MiB more capture memory; the 8K class's ~100 MiB (~1,900 KV pages) bought no measured
 # gain, since only frames whose rows end below position 8192 replay it.
 VERIFY_INDEX_CLASSES = (32768,)
+# Vectors of up to VERIFY_LONG_WIDTH streams also take these. Their whole rows of index keys fit the indexer's one launch
+# (``ds41_indexer``: 6 rows of a 256K-token class, 22 or more of the 128K class's layers of ratio 2); rows of the 1M class take
+# four launches, whatever their length. 8x V100, 200 W, ETP4, 2026-12-24, a round of ~100K-token chats against the 1M class's:
+# 128K class -1.55 +-.16% at one stream, -1.47 +-.16 at two, -1.02 +-.28 at four; 256K class -1.57, -.97, -.26.
+VERIFY_LONG_CLASSES = (131_072, 262_144)
+VERIFY_LONG_WIDTH = 4
 
 
 def buckets(streams: int) -> tuple[int, ...]:
@@ -58,6 +64,11 @@ def buckets(streams: int) -> tuple[int, ...]:
 def index_classes(context: int, classes=INDEX_CLASSES) -> list[int]:
     """The ascending index contexts of ``classes`` captured below the admitted ``context``, then ``context`` itself."""
     return [*(c for c in classes if c < context), context]
+
+
+def verify_classes(width: int, context: int) -> list[int]:
+    """The ascending index contexts at which a verify vector of ``width`` streams is captured."""
+    return index_classes(context, VERIFY_INDEX_CLASSES + (VERIFY_LONG_CLASSES if width <= VERIFY_LONG_WIDTH else ()))
 
 
 def smallest_class(classes, need: int) -> int:

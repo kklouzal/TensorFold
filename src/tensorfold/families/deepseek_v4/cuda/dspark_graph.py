@@ -14,7 +14,7 @@ from tensorfold.cuda.sm70 import ds41_round
 from tensorfold.cuda.tp_rows import compact_packet
 
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
-from .graphs import buckets, index_classes, smallest_class
+from .graphs import buckets, index_classes, smallest_class, verify_classes
 from .kernels.triton_utils import on_triton_device
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
 
@@ -227,7 +227,8 @@ class SpecShape:
                  posted: PostedDrafts | None = None):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
-                or bucket not in buckets(engine.streams) or index_context not in index_classes(engine.context)
+                or bucket not in buckets(engine.streams) or index_context not in
+                {*index_classes(engine.context), *verify_classes(bucket, engine.context)}
                 or not 0 <= depth <= (DRAFT_BLOCK if copies is None else spec.max_rows - 1)):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
@@ -692,8 +693,8 @@ class FixedVerifyOwner:
     by ``commit_device`` under rank 0's rooms. A failed CUDA submission poisons
     the cohort.
 
-    Every vector width is prepared at each of the same index classes (``graphs.VERIFY_INDEX_CLASSES`` below the
-    context, then the context), and a frame replays its width's smallest class covering every row it verifies (``graphs.smallest_class``). A
+    Every vector width is prepared at its index classes (``graphs.verify_classes``: some below the context, then the
+    context), and a frame replays its width's smallest class covering every row it verifies (``graphs.smallest_class``). A
     run-ahead frame's rows are staged on the device, so its class covers the furthest rows its lanes can reach
     (``ahead_end``), which rank 0 computes from the located positions and the frame carries to every rank.
 
@@ -702,7 +703,7 @@ class FixedVerifyOwner:
     never change a token.
 
     ``plain``: for widths whose menu has counts only copies can fill, the same width with the counts below those, at
-    every index class. A vector none of whose slots has staged tokens (``copying``, the same on every rank: the
+    each of its index classes. A vector none of whose slots has staged tokens (``copying``, the same on every rank: the
     stages precede the frame) runs that shape: each count of a menu costs a frame a conditional graph node, chosen
     or not. Its outputs have the same layout, so nothing after a frame depends on which of the two ran it.
 
@@ -717,29 +718,29 @@ class FixedVerifyOwner:
             raise ValueError("fixed DSpark verification needs a positive depth")
         self._by_key = {(s.bucket, s.index_context): s for s in shapes}
         self._widths = sorted({s.bucket for s in shapes})
-        self.classes = sorted({s.index_context for s in shapes})
-        widest = self._by_key.get((self._widths[-1], self.classes[-1]))
-        # Each vector width has its own depth and row counts, the same at every index class; widths are
-        # consecutive from one, or one width serves every count up to it. Distinct keys, as many as widths x
-        # classes, are exactly every (width, class) pair.
-        if (len(self._by_key) != len(shapes) or len(shapes) != len(self._widths) * len(self.classes)
+        self.context = max(s.index_context for s in shapes)
+        self.classes = {width: sorted(c for w, c in self._by_key if w == width) for width in self._widths}
+        widest = self._by_key.get((self._widths[-1], self.context))
+        # Each vector width has its own depth and row counts, the same at each of its index classes, the last of which is
+        # the context; widths are consecutive from one, or one width serves every count up to it.
+        if (len(self._by_key) != len(shapes) or any(own[-1] != self.context for own in self.classes.values())
                 or len(self._widths) > 1 and self._widths != list(range(1, len(self._widths) + 1))
                 or any(s.spec is not widest.spec or s.head is not widest.head
-                       or (s.depth, s.sizes) != (self._by_key[(s.bucket, self.classes[-1])].depth,
-                                                 self._by_key[(s.bucket, self.classes[-1])].sizes)
+                       or (s.depth, s.sizes) != (self._by_key[(s.bucket, self.context)].depth,
+                                                 self._by_key[(s.bucket, self.context)].sizes)
                        for s in shapes)):
-            raise ValueError("DSpark catalogue requires consecutive widths at every index class and shared device "
-                             "state")
+            raise ValueError("DSpark catalogue requires consecutive widths, each up to the widest index class, and shared "
+                             "device state")
         if any(s.copies is not None and s.copies is not copies for s in shapes):
             raise ValueError("DSpark verify shapes must read their owner's staged copies")
         self._plain = {(s.bucket, s.index_context): s for s in plain}
-        if (len(self._plain) != len(plain) or len(plain) != len({s.bucket for s in plain}) * len(self.classes)
+        if (len(self._plain) != len(plain) or len(plain) != sum(len(self.classes.get(width, ())) for width in {s.bucket for s in plain})
                 or any((full := self._by_key.get(key)) is None or s.spec is not full.spec or s.head is not full.head
                        or s.copies is not full.copies or s.copies is None or s.depth != full.depth
                        or len(s.sizes) >= len(full.sizes) or s.sizes != full.sizes[:len(s.sizes)]
                        for key, s in self._plain.items())):
-            raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at every index "
-                             "class")
+            raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at each of its "
+                             "index classes")
         self.copies = copies
         self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
         self.shape = widest
@@ -801,12 +802,13 @@ class FixedVerifyOwner:
         """The shape of a vector of ``slots`` whose rows end at most at ``end`` (position + rows): its width's
         smallest index class covering them, without the counts for copies when no slot has any staged; refuses rows
         past every class."""
-        key = self._width(len(slots)), smallest_class(self.classes, end)
+        width = self._width(len(slots))
+        key = width, smallest_class(self.classes[width], end)
         return self._by_key[key] if not self.copying.isdisjoint(slots) else self._plain.get(key, self._by_key[key])
 
     def depth_for(self, count: int) -> int:
         """The most drafts of one stream in a vector of ``count`` streams."""
-        return self._by_key[(self._width(count), self.classes[-1])].depth
+        return self._by_key[(self._width(count), self.context)].depth
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()

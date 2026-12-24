@@ -21,8 +21,8 @@ context classes) the shards are not gathered: each rank ranks its own shard and 
 their candidates (``select_rank_local``), with the same selection.
 
 Where the rows fit on the device together and their queries and scores in the gather's mailbox (up to 50 rows of 32,768
-keys, 64 of at most 16,384 keys or pool slots), one launch does all of this instead, with the same result
-(``ds41_indexer``).
+keys, 22 of 65,536, 11 of 131,072 and 6 of 262,144 at least, 64 of at most 16,384 keys or pool slots), one launch does all of
+this instead, with the same result (``ds41_indexer``).
 """
 
 import torch
@@ -116,7 +116,7 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 
     reads = hierarchy is not None and not hierarchy[2]      # a consumer layer of the pool: its rows are the pool's slots
     slots = hierarchy[0].shape[1] * hierarchy[1] if reads else width
-    if (reads or width < RANK_LOCAL_MIN) and ds41_indexer.admitted(comm, tokens, slots):
+    if ds41_indexer.admitted(comm, tokens, slots):
         _ratio, _rows, _c, offset = layout.regions[source]
         pool = _pool(hierarchy, publish=not reads)
         result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=device)
