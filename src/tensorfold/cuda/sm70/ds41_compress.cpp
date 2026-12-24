@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Tensor checks and stream for ds41_compress.cu.
+#include <cstdlib>
+#include <cstring>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/extension.h>
@@ -9,6 +11,11 @@
 #include "ds41_compress_launch.h"
 #include "ds41_meeting.h"
 
+// EXPERIMENT ONLY: whether the variant whose graph is being captured has this feature.
+static bool experiment(const char* name) {
+  const char* const now = std::getenv("TFX_ON");
+  return now && std::strstr(now, name);
+}
 namespace {
 using namespace ds41_compress;
 using at::Tensor;
@@ -43,6 +50,7 @@ void run(const Tensor& x, const Projections& projections, const Norms& norms, co
   int mt = static_cast<int>((tokens + 7) / 8);
   if (mt == 5 || mt == 7) ++mt;
   Args a{};
+  a.fresh = experiment("l2k");
   TORCH_CHECK(x.scalar_type() == at::kHalf && x.size(1) == kHidden && x.stride(1) == 1 && x.stride(0) % 8 == 0,
               "compressed rows: the input must be FP16 [T, ", kHidden, "] rows");
   a.rows = static_cast<const __half*>(x.data_ptr());

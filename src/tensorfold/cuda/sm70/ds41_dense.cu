@@ -247,7 +247,8 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
         const int col = gg * 128 + c * 8;
         X[mt][jj] = make_uint4(0, 0, 0, 0);
         if (row < M && col < K)
-          X[mt][jj] = __ldg(reinterpret_cast<const uint4*>(x + row * ldx + col));
+          X[mt][jj] = ldx < 0 ? __ldcs(reinterpret_cast<const uint4*>(x - row * ldx + col))  // experiment
+                              : __ldg(reinterpret_cast<const uint4*>(x + row * ldx + col));
       }
   };
   auto xstore = [&](int b) {
@@ -346,7 +347,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
   static_assert(H == 1 || (H == 2 && MT >= 3), "dense_rows: two row halves need 3- or 4-tile passes");
   const int wg = blockIdx.x, rh = H == 2 ? wg & 1 : 0, tg = H == 2 ? wg >> 1 : wg, sp = blockIdx.y;
   if constexpr (H == 2) {
-    x += static_cast<long long>(rh) * 8 * MT * ldx;
+    x += static_cast<long long>(rh) * 8 * MT * (ldx < 0 ? -ldx : ldx);
     M -= rh * 8 * MT;
   }
   int si = 0;

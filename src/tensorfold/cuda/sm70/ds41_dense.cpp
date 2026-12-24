@@ -5,10 +5,17 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 #include "ds41_dense_launch.h"
 #include "ds41_meeting.h"
 
+// EXPERIMENT ONLY: whether the variant whose graph is being captured has this feature.
+static bool experiment(const char* name) {
+  const char* const now = std::getenv("TFX_ON");
+  return now && std::strstr(now, name);
+}
 namespace {
 
 using namespace ds41_dense;
@@ -172,7 +179,7 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   const cudaStream_t st = at::cuda::getCurrentCUDAStream();
   Rows outcome = Rows::kUnsupported;
   const cudaError_t error =
-      launch_rows(segs, nseg, tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)), M,
+      launch_rows(segs, nseg, tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(experiment("l2x") ? -x.stride(0) : x.stride(0)), M,
                   int(K), S, G, int(split), warps, tp, fa, fb, mt, ws.data_ptr<float>(), cnt.data_ptr<int>(),
                   out[0].scalar_type() == torch::kFloat32, int(halves), st, outcome);
   TORCH_CHECK(outcome != Rows::kUnsupported, "ds41_dense: unsupported warps/tp/formats/tiles ", warps, "/", tp, "/",
@@ -204,7 +211,7 @@ void ds41_dense_spread(torch::Tensor x, std::vector<torch::Tensor> codes, std::v
                                    spread_shared_bytes(mt, GC));
   Rows outcome = Rows::kUnsupported;
   const cudaError_t error =
-      launch_spread(p.segs, p.nseg, p.tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)),
+      launch_spread(p.segs, p.nseg, p.tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(experiment("l2x") ? -x.stride(0) : x.stride(0)),
                     M, int(K), p.S, p.G, int(GC), p.fa, p.fb, int(mt), ws.data_ptr<float>(),
                     ds41_meeting::counter(meeting, x.device()), out[0].scalar_type() == torch::kFloat32,
                     at::cuda::getCurrentCUDAStream(), outcome);

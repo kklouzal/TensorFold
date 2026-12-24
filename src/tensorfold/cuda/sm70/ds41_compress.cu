@@ -69,7 +69,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
 #pragma unroll
   for (int i = 0; i < key_steps; ++i)
 #pragma unroll
-    for (int j = 0; j < 4; ++j) key_part[i][j] = key_row[i * 4 + j];
+    for (int j = 0; j < 4; ++j) key_part[i][j] = a.fresh ? __ldcs(key_row + i * 4 + j) : key_row[i * 4 + j];
   const auto projected = [&](int token, int matrix) {
     return times(sum_products<MT, chunks, tiles>(a.work, token, matrix * kWarps + warp), RATIO == 1 ? 1.f : a.drop[matrix]);
   };

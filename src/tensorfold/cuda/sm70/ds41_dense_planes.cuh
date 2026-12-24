@@ -102,8 +102,8 @@ __device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restric
       const int col = (g0 + g) * 128 + at % 128 / 8 * 8;
       q[b] = make_uint4(0, 0, 0, 0);
       if (at < vecs && row < M && col < K) {
-        const uint4* from = reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * ldx + col);
-        q[b] = WRITTEN ? *from : __ldg(from);
+        const uint4* from = reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * (ldx < 0 ? -ldx : ldx) + col);  // experiment: < 0
+        q[b] = ldx < 0 ? __ldcs(from) : WRITTEN ? *from : __ldg(from);
       }
     }
     if constexpr (WEIGHTED) {

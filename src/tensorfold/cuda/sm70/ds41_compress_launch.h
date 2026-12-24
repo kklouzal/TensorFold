@@ -16,6 +16,7 @@ constexpr int shared_bytes(int ratio, int mt) { return mt * ratio * 128 * 16 + 4
 constexpr int64_t work_floats(int64_t mt) { return int64_t(kLatent) * 40 * mt * 8; }
 
 struct Args {
+  bool fresh;                  // experiment
   const __half* rows;          // [tokens][stride]: the attention's 5120 inputs
   int64_t stride;
   const void* values;          // [512][5120]: BF16 at ratio 2, FP16 at ratio 1
