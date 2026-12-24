@@ -571,6 +571,25 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
     assert error["one launch"] <= 1.001 * error["two"] and unlike["one launch"] <= unlike["two"]
 
 
+@pytest.mark.parametrize("name,requests,source,compressed", SPLIT_CASES, ids=[c[0] for c in SPLIT_CASES])
+def test_split_attention_with_the_places_an_earlier_layer_left(name, requests, source, compressed):
+    """The first launch leaves where every key lies, one place a key; one that reads them, of another layer's rows, needs
+    neither the selected keys nor the page table and gives the bits it gives without."""
+    source, keys = source if compressed else 2, 640 if compressed else 128
+    args, kw, _, _ = rotor_build(requests, source=source, compressed=compressed, seed=11)
+    nowhere = -2 ** 31                  # no key's place
+    places = torch.full((len(args[0]), 640), nowhere, dtype=torch.int32, device="cuda")
+    want = fused(args, kw, split=True)
+    assert torch.equal(fused(args, kw, split=True, places=(places, False)).view(torch.int16), want.view(torch.int16))
+    assert bool((places[:, :keys] != nowhere).all()) and bool((places[:, keys:] == nowhere).all())
+    assert bool((places[~args[2].valid][:, :keys] == 0).all())
+    query, _, _, _, ring, window, sink = rotor_build(requests, source=source, compressed=compressed, seed=12)[0]
+    kept = {k: (torch.full_like(v, -1) if k in ("topk", "block_table") else v) for k, v in kw.items()}
+    layer = (query, *args[1:4], ring, window, sink)
+    want, got = fused(layer, kw, split=True), fused(layer, kept, split=True, places=(places, True))
+    assert torch.equal(got.view(torch.int16), want.view(torch.int16))
+
+
 def test_split_attention_replays_with_new_rows_in_a_graph():
     args, kw, _, _ = rotor_build([(5000, 6), (300, 4)], seed=3)
     stream = torch.cuda.Stream()

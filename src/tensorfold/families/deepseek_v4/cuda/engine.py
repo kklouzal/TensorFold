@@ -91,7 +91,8 @@ GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-
 # widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at the 32K and 1M
 # classes (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
 # 838-868. The bound charges what the 24 were charged before (1,368 MiB, their 946 MiB of margin sized for a 680K-token
-# cold prefill) to the 46 of ``DRAFT_ROWS``; the prompt reserve's worst case (RESERVE below) covers the smaller margin.
+# cold prefill) to the 46 of that day's table, and ``DRAFT_ROWS`` has 42; the prompt reserve's worst case (RESERVE below)
+# covers the smaller margin.
 DRAFT_GRAPH_FORWARD_BYTES = 16 << 20
 DRAFT_GRAPH_BYTES = 632 << 20
 
@@ -145,12 +146,14 @@ def prompt_room_bytes() -> int:
 # decode at 8-12 (within 1.2% the smaller count, whose rounds are shorter). At 14 and 16 streams drafted rounds decode
 # 6-17% faster in steady state, yet 16 closed-loop sessions took 2% longer than with ordinary rounds. A frame costs about
 # 13.8 + .57 rows + 1.2 streams + 1.6 (8-row tiles - 1) ms, hence the multiples of 8. Only one stream has a count for
-# copied drafts alone (16); at 2-4 they compete for the same rows, which costs no capture.
+# copied drafts alone (16); at 2-4 they compete for the same rows, which costs no capture. Eight streams choose among
+# 16, 24 and 32 rows since 2026-12-24: 950 tok/s (standard error 4.4) against 928 (3.7) with 32 alone, the two taking
+# turns every eight rounds in one server; 24 and 32 made 943. Menus of 8 or 12 and 16 rows gained nothing at four.
 # While a prompt fills long, drafting stops at 6 admitted requests (2026-12-22, "Drafting beside a long prompt"): a
 # drafted round takes more of each decode gap from the prompt than an ordinary one. Up to four streams beside a fill
 # decode up to twice as fast for a prompt 5-12% slower, and closed-loop sessions take no longer; at eight and twelve
 # sessions the later prompts wait so long that the sessions take longer in all.
-DRAFT_ROWS = "6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,32,32,32,32,40"
+DRAFT_ROWS = "6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,16/24/32@.42,32,32,32,40"
 DRAFT_BYPASS_WIDTH = 13
 DRAFT_FILL_BYPASS_WIDTH = 6
 # --dspark-fixed-depth calibration verifies one depth in vectors of up to five streams and 12 rows, without a bypass

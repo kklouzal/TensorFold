@@ -1471,7 +1471,7 @@ yields. Change of a round's time over 1-8 streams, two standard errors:
 | the indexer in one launch | -1.8% (0.2): -2.3, -1.8, -1.7, -0.8, -1.7% at 1, 2, 4, 8, 16 streams | yes |
 | the drafter's context rows beside the head | 0.0% (0.2) | yes (6-24 us shorter in its bench) |
 | the merged attention launch below 24 rows too | +2.3% (0.2) | no |
-| the drafter's shared expert on a second stream, with the embedding's sum in the first transition | -0.2% (0.2) | no, not shown |
+| the drafter's shared expert on a second stream, with the embedding's sum in the first transition | -0.2% (0.2) | not then; [since 2026-12-24](#less-left-in-the-l2-cache-2026-12-24) |
 
 **All of this section and the two before it** against production `44b8aeb7`, one run each (8K prompts, 1,048,576-token
 context, ETP4, RotorQuant Q4, 200 W; greedy and sampled replies pooled):
@@ -1493,6 +1493,51 @@ were the same token for token. A start from a warm page cache takes 52-57 s (was
 Tried and not kept as well: the router, or the router and the shared expert, inside the transition before them. The router was
 slower there at every row count up to 22 (28.5 against 27.2 us with the transition at 6 rows, 41.3 against 35.8 at 11), and the
 shared expert added more than it does today beside the routed experts.
+
+## Less left in the L2 cache (2026-12-24)
+
+A decode layer runs about 400 KB of machine code out of the 6 MB L2 cache, through which it also streams tens of MB. Data
+that nobody reads again soon pushes that code out, and then every kernel of the layer starts later, not only the one that
+read the data. The other large weights were read evict-first already; three large reads were not, and now are as well:
+
+* the indexer's query projection, 1.3 MB on each of 8 layers;
+* the index keys: 68 bytes a key, an eighth of the keys on a rank;
+* the drafter's vocabulary weights, 8.3 MB once a round.
+
+Four smaller changes came with them. The drafter's shared expert runs on a second stream beside its routed experts, as the
+target's does. Rounds of up to 6 rows sum the token embedding in the first transition's launch. The compressor asks for the
+weights of its index-key projection when its launch starts, not when the latent is there. Layers that attend to the same
+selected keys keep a table of where those keys lie; only the first of them follows the chain from a row to its request, slot
+and page. All of these leave every output bit as it was: the loads differ only in the cache hint, their time or the way to
+their address, and in the embedding's sum one rank adds a row's values and the others zeros, which is exact.
+Eight streams now choose among 16, 24 and 32 verify rows a round (they always took 32).
+
+**How it was measured.** One server holds the captured rounds of all variants and changes between them every eight rounds, so
+that they see the same texts, clocks and memory. Eight V100s at 200 W, 1,048,576-token context, ETP4, RotorQuant Q4, 8K prompts,
+greedy and sampled; change of a round's time, two standard errors:
+
+| change | 1 stream | 2 streams | 4 streams | 8 streams | 1 stream, 100K-token prompt |
+|---|---|---|---|---|---|
+| index query projection evict-first | -2.55% (0.06) | -1.90% (0.14) | -0.43% (0.13) | -0.14% (0.22) | -1.45% (0.12) |
+| index keys evict-first | -0.15% (0.06) | -0.20% (0.14) | -0.16% (0.13) | +0.07% (0.22) | -0.84% (0.12) |
+| drafter's vocabulary weights evict-first | -0.20% (0.06) | -0.06% (0.14) | -0.12% (0.13) | +0.10% (0.22) | -0.37% (0.12) |
+| where the selected keys lie | -0.36% (0.11) | -0.19% (0.22) | -0.04% (0.12) | -0.22% (0.23) | not run |
+| the drafter's shared expert beside | -0.20% | -0.18% | -0.10% | -0.19% | not run |
+
+The last row's average is -0.17% (0.09). Two more averages: the compressor's read-ahead -0.11% (0.04) over 1 to 8 streams, the
+embedding's sum -0.30% (0.09) at one stream. The choice of rows at eight streams gives 950 tok/s against 928 (standard errors
+4.4 and 3.7).
+
+Tried and not kept:
+
+* Keeping the selected keys' rows in the cache for the next layer that reads them: +2.7%, +3.7%, +2.8% and +0.1% at 1, 2, 4
+  and 8 streams. In a trace, the query projection, the transitions, the experts and the router, which never read those rows, took
+  the time.
+* The scores and the values of attention in one launch, the values' blocks waiting for their row's scores: +1.7%, +2.7%, +2.8%
+  and 0.0%.
+* A router that looks for its picks among the experts above a bound. It won 0.6% at one stream in one run and lost 0.1% in the
+  next, with the same code. The present router, loaded a second time at another address, won 0.2-0.3% in both: where a kernel's
+  code lies matters as much as such a change. So a switch inside one kernel tells more than two kernels side by side.
 
 ## FastRUA fixed-depth screening
 
@@ -1899,7 +1944,7 @@ rank must agree on them. Under `--dspark-fixed-depth`, which verifies one depth 
 12 rows and has no built-in bypass, the fill width requires the bypass setting and defaults to the same width.
 
 The row table (`DRAFT_ROWS`; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...`) shares a vector's verify rows among its
-streams. Built in: `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,32,32,32,32,40`
+streams. Built in: `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,16/24/32@.42,32,32,32,40`
 ([Rows by confidence](#rows-by-confidence-2026-12-22)). It lists 1-16 row counts, for a vector of `w` streams from
 `w + 1` to `6w`, anchors included; its length is the verify bucket, cut to the funded lanes. Every stream drafts five
 tokens, the checkpoint's confidence head scores them, and the drafts likeliest to be kept (the product of the
@@ -1923,7 +1968,7 @@ nothing staged run that graph.
 
 Every row count of a width is a captured forward, at the context and at the 32,768-position index class when the
 context is larger; all share one memory pool. The verify-capture allowance, which the KV pool funds, is 16 MiB per
-captured forward and 632 MiB for the pool and the margin of cold prefills: 1,240 MiB for the built-in table
+captured forward and 632 MiB for the pool and the margin of cold prefills: 1,304 MiB for the built-in table
 and a context above 32,768.
 
 The `dspark.verify_rounds_by_active` counters count committed verification

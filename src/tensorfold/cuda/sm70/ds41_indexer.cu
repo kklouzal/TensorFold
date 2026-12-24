@@ -132,8 +132,8 @@ __global__ __launch_bounds__(kThreads, 2) void indexer(Args a) {
     const uint4* const from = reinterpret_cast<const uint4*>(
         a.cache + page * a.page_bytes + a.offset + (int(key) & ((1 << a.row_shift) - 1)) * scores::kRowBytes);
 #pragma unroll
-    for (int i = 0; i < 16; ++i) x.word[i] = x.inside ? reinterpret_cast<const uint32_t*>(from)[i] : 0u;
-    x.exponents = x.inside ? reinterpret_cast<const uint32_t*>(from)[16] : 0x7f7f7f7fu;
+    for (int i = 0; i < 16; ++i) x.word[i] = x.inside ? __ldcs(reinterpret_cast<const uint32_t*>(from) + i) : 0u;
+    x.exponents = x.inside ? __ldcs(reinterpret_cast<const uint32_t*>(from) + 16) : 0x7f7f7f7fu;
     return x;
   };
   Key key = {};

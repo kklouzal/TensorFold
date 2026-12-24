@@ -132,7 +132,7 @@ __device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int 
     uint4 w[4];
 #pragma unroll
     for (int j = 0; j < 4; ++j)
-      w[j] = row < outputs ? reinterpret_cast<const uint4*>(rows + row * ld + first * 128 + step * 32)[j]
+      w[j] = row < outputs ? __ldcs(reinterpret_cast<const uint4*>(rows + row * ld + first * 128 + step * 32) + j)
                            : make_uint4(0u, 0u, 0u, 0u);
     add_step<MT, GC>(acc, staged + (step >> 2) * 128 + (step & 3) * 32 + tile_token(lane), w);
   }

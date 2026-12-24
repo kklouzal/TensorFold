@@ -5,6 +5,11 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: one stream decodes about 3% faster, two about 2%.** Three large reads (an indexer projection,
+  the index keys and the drafter's vocabulary weights) no longer push the kernels' machine code out of the GPU's L2 cache.
+  A round takes 2.9% less time at one stream with 8K prompts and 2.7% less with a 100K prompt, with the same output bits.
+  Eight streams choose how many draft rows a round verifies: 950 tok/s instead of 928.
+  [Less left in the L2 cache](docs/recipes/deepseek-v41-v100.md#less-left-in-the-l2-cache-2026-12-24)
 - **DeepSeek-V4.1 on V100: a new message no longer waits for the prompts before it.** Prompts pause for each other inside
   their 8,192-row chunks: foreground before background, then the fewest tokens left first. A turn on a cached 100K chat
   begins 0.3 s after it is sent while a 60K prompt fills (0.6 to 1.5 s before), and a reply beside a background prompt
