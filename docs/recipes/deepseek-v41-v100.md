@@ -254,6 +254,23 @@ full-context shapes, and the pool fell from 119,184 to 116,871 pages per GPU (-1
 the previous deployment (773aae62), with no regressions. Server time per round fell 1.0-2.3% at C1, C2 and C4 and
 was unchanged at C8-C16. Agent-session replays beyond 32,768 positions run the same full-context shapes as before.
 
+On 2026-12-24 vectors of up to four streams got two more classes, 131,072 and 262,144 positions (`graphs.VERIFY_LONG_CLASSES`).
+Above 32,768 positions a round had replayed the 1M class, whose rows of index keys are too long for the indexer's one launch
+(`ds41_indexer`): the four indexer layers that rank whole rows (2, 8, 14 and 20) took four launches each; the other four read
+the candidate pool in one. At the new classes one launch takes whole rows too, where the round's fit it: up to 14 rows at the
+131,072 class and 7 at the 262,144 class, or 27 and 14 on layers 2, 8 and 14, which have one key per two positions. The 16 rows
+of four streams fit it on those three layers of the 131,072 class. The selection, and so every output bit, is the same. Change
+of a round's time against the 1M class, two standard errors, one server with the variants taking turns every eight rounds (eight
+V100s at 200 W, ETP4, 1M context):
+
+| chats of | class | 1 stream | 2 streams | 4 streams |
+|---|---|---|---|---|
+| ~100K tokens | 131,072 | -1.55% (0.16) | -1.47% (0.16) | -1.02% (0.28) |
+| ~200K tokens | 262,144 | -0.80% (0.14) | -0.40% (0.39) | not measured |
+
+The KV pool keeps its size: the verify-capture allowance of the built-in table stays 1,304 MiB. Its 60 captured forwards take
+456 MiB (rank 0; the 42 before these classes took 334).
+
 ## Router gate, dense rows and mHC kernels from 9 rows (2026-12-04)
 
 Three decode kernels were rewritten from a profile of the shared-pool build. Each gives the same bits as the
@@ -1553,6 +1570,21 @@ no shorter:
 Rounds of 21 and more rows add their sums in another order than before, so their last bits differ. The kernels that take them
 are the ones that smaller rounds used all along, and a row's result in them does not depend on the number of rows.
 
+The outputs' quality did not change measurably. Loss of the new kernels minus the old, nats per token, with 95% intervals over
+documents (+0.001 is 0.1% perplexity):
+
+| text | tokens | difference |
+|---|---|---|
+| replies forced in rounds of 6 to 40 rows | 169,390 | -0.00014 [-0.00115, +0.00092] |
+| prompts | 221,430 | -0.00014 [-0.00046, +0.00011] |
+| prompts of 41 to 64 tokens | 150,831 | +0.00266 [-0.00263, +0.00814] |
+
+The last row by itself excludes only a loss above 0.8%: the last bits of a short prompt's sums move its scores that much.
+Against exact products of the served weights the two dense kernels have the same relative error to four digits (`qa_kv` 2.074e-4,
+`wo_a` 7.424e-4). The separate attention launches differ from the exact output by at most 7e-6 of its power more than the one
+launch did, a 1,300th of the noise of a 4-bit page row; the native cache formats, without all of that noise, are worth
+0.0011 [-0.0002, 0.0024].
+
 Measured as in the section before: one server, the variants taking turns every eight rounds, eight V100s at 200 W,
 1,048,576-token context, ETP4, RotorQuant Q4, 8K prompts, greedy and sampled. Change of a round's time, two standard errors:
 
@@ -1573,6 +1605,48 @@ The same test confirmed two other choices, which stay. Change of a round's time 
 A kernel timed alone finds its code and data in caches that the server has filled with other things by the time it runs. The
 bench of `ds41_attend_rows` read other weights before each call and still put it ahead from 24 rows. So the row count from
 which a kernel takes over is now decided in the server, with the variants taking turns, and a bench only picks what to try.
+
+## Prompt rows of the decoder layers (2026-12-24)
+
+DeepSeek-V4.1 reads its long-term memory (compressed KV and index keys) in layers 2 to 39 but writes the last of it in layer
+20. A prompt row passes the 20 layers from there on only for what a later forward reads: the last row's logits, each layer's
+window ring (128 rows) and the drafter's taps (the last 128 rows before layers 37 to 39). Until now every prompt row ran all of
+them, half of a prompt's work.
+
+* **Rows.** A row reads the 127 rows before it in every layer. So the last layer needs the last 128 rows before a position whose
+  state is read, and each layer before it 127 more: 2,541 in layer 20. A chunk drops the rest at layers 20, 24, 28, 32 and 36,
+  the ones that select their own index keys (`target.prompt_rows`). Before that, layer 20 stores every row's compressed KV.
+* **Chunks.** Those positions are the prompt's end and the kept prefix points. A chunk that ends 2,541 rows or more before the
+  next one stops after layer 20's KV; the chunks behind it leave the rows that it skipped out of their windows (`window_from`).
+* **Points.** A kept point needs whole window rings, so a point at each 8,192-row chunk end made every chunk run the decoder
+  layers. A prompt now keeps its message points, its end, and a point 65,536 rows past the previous one.
+* Scored prompts (`echo` log probabilities, the quality tools) run every row in every layer.
+
+Nothing that is read later changes but for rounding: matrix products over other row counts round their sums differently.
+`tests/test_deepseek_v41_prompt_rows.py` follows the reads of every layer through random chunks and points.
+
+DeepSeek itself runs the last 128 rows in all of these layers ("Decoder SWA Bounded Replay", DeepSeek-V4.1 report, 2.2). Their
+windows then lack rows, and the report calls the effect negligible. With these weights it is small but measurable. 195
+documents, their prompts processed once with each rule in one engine, then the same 62,332 known tokens forced in rounds of 32
+rows; loss minus that of all rows in all layers, nats per token, 95% intervals over documents (+0.001 is 0.1% perplexity):
+
+| rows in layers 20 to 39 | all 62,332 tokens | first 64 after a prompt | prompt tokens/s at 700-2,700 / 5,400-8,300 / 32K |
+|---|---|---|---|
+| all | | | 3,494 / 5,263 / 5,336 |
+| the rows read (2,541 to 128) | +0.0002 [-0.0003, +0.0008] | +0.0004 [-0.0006, +0.0016] | 3,641 / 7,723 / 8,282 |
+| last 1,024 | +0.0004 [-0.0002, +0.0010] | +0.0004 [-0.0008, +0.0015] | 3,777 / 8,426 / 8,936 |
+| last 512 | +0.0006 [-0.0001, +0.0012] | +0.0012 [-0.0003, +0.0027] | 4,213 / 8,740 / 9,234 |
+| last 256 | +0.0012 [+0.0004, +0.0020] | +0.0026 [+0.0009, +0.0043] | 4,833 / 9,249 / 9,677 |
+| last 128 (another run) | +0.0018 [+0.0008, +0.0028] | +0.0045 [+0.0021, +0.0070] | 5,207 / 9,540 / 9,841 |
+
+In that run every chunk ended at a position whose state counts.
+
+## The router's softplus (2026-12-24)
+
+Expert scores are softplus values, log(1 + exp(g)). The Triton epilogues (rounds of one or two rows, prompts) computed that
+literally in FP32, which drops digits where g is negative: 16 of 44,960 captured rows chose other experts than DeepSeek's
+reference code. They now use log1p, as `ds41_route` (3 to 64 rows) always did, at the same launch time (1 to 64 rows, within
+0.1 us). Loss of forced replies new minus old: -0.0001 [-0.0012, +0.0010] nats per token.
 
 ## FastRUA fixed-depth screening
 
@@ -1860,10 +1934,12 @@ to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, a
 ### Attention FP8 grouping
 
 DeepSeek applies E4M3 FP8 quantization with one power-of-two UE8M0 scale per
-32 channels at two boundaries. The model-native sliding-window path quantizes
+32 channels to the input of every projection with FP8 or FP4 weights, and at two
+more boundaries, the only ones where this lane does so. The model-native sliding-window path quantizes
 the full row after RoPE, including the rotary tail. The attention output is
-quantized after inverse RoPE, before the first output projection. These
-boundaries follow the [official 1017 inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/model.py).
+quantized after inverse RoPE, before the first output projection. The projections' own inputs stay
+FP16 here, except that the routed experts take INT8 with one scale per 32 channels in forwards of
+fewer than 128 rows. The boundaries follow the [official 1017 inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/model.py).
 The V100 provider simulates them in FP16 with software conversions. The
 reference uses BF16 around these operations.
 
@@ -1894,8 +1970,20 @@ them 50 pool pages instead of 26, which is 1.3 MB more in GPU memory or in the h
 image that `--kv-persist-dir` saved with 4-bit windows does not match (`target.KV_FORMAT` 2): the first start deletes it and
 begins with an empty prefix cache.
 
-Speed and output quality with 8-bit windows are to be measured. The measurements elsewhere in this recipe were taken with
-4-bit windows.
+Measured on 2026-12-24, 8-bit against 4-bit windows (the measurements elsewhere in this recipe have 4-bit windows):
+
+* **Quality.** 169,390 tokens of replies forced in decode rounds: loss -0.0012 [-0.0022, -0.0002] nats per token (95%
+  interval over documents), perplexity 5.904 to 5.897. The distance to DeepSeek's reference code with the same weights (KL of
+  its 32 likeliest tokens, six documents, 2,785 tokens) falls from 0.0160 to 0.0132, 0.0028 less (two standard errors
+  0.0009); the native cache formats give 0.0120 and that code against itself with other rounding 0.012 to 0.013.
+* **Speed.** Four servers in the order 4, 8, 8, 4 bits, eight V100s at 200 W, 1,048,576-token context, ETP4, 8K prompts, greedy
+  and sampled. Prompts alone: the same (4,900 to 5,200 tokens/s at 4K, 5,300 to 5,400 at 30K and 90K). Rounds, two standard
+  errors in brackets:
+
+  | | 2 streams | 4 | 6 | 8 | 12 | all |
+  |---|---|---|---|---|---|---|
+  | time of a round | +0.87% (0.58) | -0.51% (0.13) | +0.26% (0.35) | -1.47% (0.82) | -0.01% (0.31) | -0.18% (0.41) |
+* **Memory.** The KV pool at 16 slots is 161,045 pages instead of 161,940 (-0.55%).
 
 ### Experimental native-context window funding
 
@@ -1968,7 +2056,8 @@ run ordinarily from 13 admitted requests, and from six while a prompt fills long
 width 6, see [Drafting beside a long
 prompt](#drafting-beside-a-long-prompt-2026-12-22)); otherwise foreground streams
 take the vector first, then streams whose draft window is current. Each vector width
-is captured at the context and at the 32,768-position index class below it. The
+is captured at the context and at the index classes below it: 32,768 positions, and up to four
+streams also 131,072 and 262,144 ([Verify graphs per index class](#verify-graphs-per-index-class-2026-12-04)). The
 full-window plan funds the captures before it sizes the KV pool; with fewer funded
 lanes than twelve the table is cut to them. The table is the code default since
 2026-12-22; the experiment variables below override it. Rank 0's startup log prints
@@ -2025,10 +2114,10 @@ token, and a stale or wrong copy costs only the rows it takes. A menu may list a
 `(N + 1) w` and 32 (built in: the 16 of one stream); the width is then captured without that count too, and vectors with
 nothing staged run that graph.
 
-Every row count of a width is a captured forward, at the context and at the 32,768-position index class when the
-context is larger; all share one memory pool. The verify-capture allowance, which the KV pool funds, is 16 MiB per
-captured forward and 632 MiB for the pool and the margin of cold prefills: 1,304 MiB for the built-in table
-and a context above 32,768.
+Every row count of a width is a captured forward, at the context and at each of the width's index classes below it; all share
+one memory pool. The verify-capture allowance, which the KV pool funds, is 16 MiB per captured forward and 632 MiB for the pool,
+the margin of cold prefills and the first 18 forwards at the 131,072 and 262,144 classes: 1,304 MiB for the built-in table and a
+context above 32,768.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
@@ -2291,7 +2380,9 @@ cross-group swaps and moves a layer only when its busiest group falls by at
 least 2% of the mean group load (`MIN_GAIN`), so sampling noise does not swap
 experts back and forth. A proposal needs at least one half-life of routes
 (prefill plus decode, in the least observed layer) since the last committed
-placement, and at least one hour of wall time since that commit. Both counts
+placement, and at least one hour of wall time since that commit. (Layers 20 to 39
+route only some rows of a prompt since 2026-12-24, so the count grows more slowly
+than the tokens served.) Both counts
 persist in the sidecar, so restarts never reset them; version 1 and 2 sidecars
 count all saved routes toward the first proposal. When a proposal is eligible,
 the scheduler applies it in the running server: new admissions wait, the next
@@ -2446,12 +2537,13 @@ qualification remain pending.
 - Prefix cache: a prompt keeps points at its first eight V4.1 message boundaries within its first 32,768 tokens
   (at least 256 tokens apart; a shared preamble such as an agent sub-session's system prompt, tools and instructions
   can be forked at its last shared message, not only at the system prompt's end), at its last three message
-  boundaries, at every 8192-token chunk end (bounding what an edit inside a long message recomputes; no extra
-  forward), and at its exact end. A thinking prompt without tools also keeps a point one token before its end (one
+  boundaries, 65,536 tokens past its previous point (bounding what an edit inside a long message, or a prompt cancelled
+  in one and sent again, recomputes; until 2026-12-24 at every 8,192-token chunk end, which made each chunk run
+  [the decoder layers](#prompt-rows-of-the-decoder-layers-2026-12-24)), and at its exact end. A thinking prompt without tools also keeps a point one token before its end (one
   extra one-row forward, only when that is at least 256 tokens past its previous point): its next turn re-renders
   the generation header's `<think>` as `</think>`, so the exact end does not serve it, and it resumed at the last
-  point below instead (a 20,312-token first turn's next turn resumed at 16,384, recomputing 3,927 tokens, +1.1 s
-  TTFT; on 8x V100 with the fix, turn 2 resumed at 20,311 and its first token came after 0.15 s instead of 1.12 s). A finished request also keeps its reply end, so a next turn whose prompt
+  point below instead (a 20,312-token first turn's next turn resumed at 16,384, then a point, recomputing 3,927
+  tokens, +1.1 s TTFT; on 8x V100 with the fix, turn 2 resumed at 20,311 and its first token came after 0.15 s instead of 1.12 s). A finished request also keeps its reply end, so a next turn whose prompt
   re-renders the generated tokens identically resumes after the reply instead of prefilling it again; otherwise
   token comparison falls back to the prompt's points. Each early message point costs one extra prompt forward
   (about 0.21 s) on a cold prefill. The newest turn's points and any point another conversation forked from are

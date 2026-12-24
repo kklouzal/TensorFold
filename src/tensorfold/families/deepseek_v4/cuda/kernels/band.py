@@ -47,7 +47,7 @@ us per call, tests/cuda/deepseek_v41/ds41_band_bench.py, gpuq/runs/dec-band2r):
 import torch
 
 from .shared_protocol import _fail_if
-from .triton_utils import jit, on_triton_device, tl, triton
+from .triton_utils import jit, on_triton_device, tl, tldevice, triton
 
 GATE_ROWS = 12
 HC_ROWS = 64
@@ -66,7 +66,7 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
         sample = tl.load(expert_sample)
     g = tl.load(logits + t * E + e, valid, 0.0)
     # router._route verbatim: softplus as in torch (threshold 20), then sqrt.
-    soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
+    soft = tl.where(g > 20.0, g, tldevice.log1p(tl.exp(tl.minimum(g, 20.0))))
     score = tl.sqrt(soft)
     key = tl.where(valid, score + tl.load(bias + e, valid, 0.0), float("-inf"))
     # One max per pick: the key's order-preserving int32 image (sign-magnitude -> two's complement; ``+ 0.0`` makes a
@@ -83,7 +83,7 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
         packed = tl.where(packed == best, -9223372036854775808, packed)
     # The chosen experts' scores, recomputed from their logits with the expression above (the same bits).
     g = tl.load(logits + t * E + chosen, k < K, 0.0)
-    soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
+    soft = tl.where(g > 20.0, g, tldevice.log1p(tl.exp(tl.minimum(g, 20.0))))
     values = tl.where(k < K, tl.sqrt(soft), 0.0)
     total = tl.sum(tl.where(k < K, values, 0.0), 0)
     out = values / (total + 1e-20) * SCALE

@@ -68,8 +68,8 @@ value is
 - `hits`: decays with the same half-life; +1 per resume, fork or host restore of the node or of a point extending
   it (the reuse went through it, so a conversation's system block gains with each turn). A newly kept point starts
   with its chain's previous point's decayed count (a continuation of a reused conversation is as likely reused).
-- Value prior: a point never reused (`hits == 0`) counts its tokens at half weight, so one-shot checkpoints (8,192-row
-  chunk-split points, a lone prompt's end) rank below proven shared prefixes such as a sub-agent preamble.
+- Value prior: a point never reused (`hits == 0`) counts its tokens at half weight, so one-shot checkpoints (a point
+  inside a long message, a lone prompt's end) rank below proven shared prefixes such as a sub-agent preamble.
 - Evicted-key history: when no kept point or host entry holds a reused node's key any more (an eviction or host
   drop), its `(hits, last_use)` goes to a bounded LRU of 4,096 keys. A later node for the same key (the point kept
   again, or re-keyed by a host restore) starts from that history, decayed by its age, rather than fresh, so a shared

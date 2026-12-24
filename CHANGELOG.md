@@ -9,13 +9,23 @@ GitHub has the full notes and the measurements behind them.
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
   a GPU instead of 1.39, and so does each kept prefix point. A prefix cache saved by an earlier version is discarded at the
-  first start. Speed and output quality are to be measured.
+  first start. Perplexity of forced replies falls by 0.12% [0.02, 0.22]; speed is equal, and the KV pool 0.55% smaller.
   [The window's rows](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows)
+- **DeepSeek-V4.1 on V100: long prompts run about half as fast again.** The last 20 of 40 layers now run only the prompt rows
+  that something later reads: 32K-token prompts at about 8,300 tokens/s instead of 5,300, with results equal but for
+  rounding. A long prompt keeps a resume point every 65,536 tokens besides those at its messages and its end (8,192 before),
+  so a prompt that changes inside one very long message recomputes more of it.
+  [Prompt rows of the decoder layers](docs/recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24)
+  The router of prompts and of one- and two-row rounds no longer loses digits on low scores (16 of 44,960 rows chose other
+  experts than DeepSeek's code). [The router's softplus](docs/recipes/deepseek-v41-v100.md#the-routers-softplus-2026-12-24)
 - **DeepSeek-V4.1 on V100: one stream decodes about 3% faster, two about 2%.** Three large reads (an indexer projection,
   the index keys and the drafter's vocabulary weights) no longer push the kernels' machine code out of the GPU's L2 cache.
   A round takes 2.9% less time at one stream with 8K prompts and 2.7% less with a 100K prompt, with the same output bits.
   Eight streams choose how many draft rows a round verifies: 950 tok/s instead of 928.
   [Less left in the L2 cache](docs/recipes/deepseek-v41-v100.md#less-left-in-the-l2-cache-2026-12-24)
+  Up to four streams of chats past 32K tokens gain another 1.0 to 1.6% (one and two streams 0.4 to 0.8% past 128K; none past
+  256K), with the same output bits.
+  [Verify graphs per index class](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)
   Rounds of six streams are another 1.9% shorter and of eight 1.1%, because attention and its output projections run as
   separate kernels again.
   [Attention in separate launches](docs/recipes/deepseek-v41-v100.md#attention-in-separate-launches-again-2026-12-24)

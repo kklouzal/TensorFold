@@ -1097,17 +1097,22 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 
 
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, draft_graph_bytes
+    from tensorfold.families.deepseek_v4.cuda.engine import (DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES,
+                                                               DRAFT_LONG_FORWARDS, draft_graph_bytes)
 
     table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
     forwards = lambda count: DRAFT_GRAPH_BYTES + count * DRAFT_GRAPH_FORWARD_BYTES
     assert draft_graph_bytes(table, 8192) == draft_graph_bytes(table, 32_768) == forwards(5)     # one class: the context
     assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 131_072) == forwards(10)     # 32K and the context
-    assert draft_graph_bytes(table, 131_073) == forwards(10 + 4) and draft_graph_bytes(table, 1 << 20) == forwards(10 + 8)
-    assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(18 + 2 * 4)     # a menu's counts
+    # the first DRAFT_LONG_FORWARDS at the long classes, here 4 and 8, are in the constant: no less than without those classes
+    assert draft_graph_bytes(table, 131_073) == draft_graph_bytes(table, 1 << 20) == forwards(10)
+    assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)     # a menu's counts
+    menus = tuple((width, 5, 4 * width, ((2 * width, 3 * width), 0.2)) for width in range(1, 5))
+    assert draft_graph_bytes(menus, 262_144) == forwards(2 * 12) and DRAFT_LONG_FORWARDS == 18           # 12 long ones
+    assert draft_graph_bytes(menus, 1 << 20) == forwards(2 * 12 + 24 - DRAFT_LONG_FORWARDS)
     # copied drafts that share the counts of the drafter's own add none; a count only they fill has a twin without it
-    assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(18 + 2 * 4)
-    assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20) == forwards(18 + 2 * 4)
+    assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)
+    assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -1950,7 +1955,7 @@ def test_cold_long_prompt_seeds_the_whole_draft_window_across_singleton_tail():
 def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_after_units):
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_DRAFT_TAPS, OP_LAYERS, OP_STEP, _HEAD
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_PROMPT, OP_LAYERS, OP_STEP, _HEAD
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.slots, engine.units = 0, 8, 4, 80
@@ -1974,7 +1979,7 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
     )
     engine.target = SimpleNamespace(
         device=torch.device("cpu"), pool=SimpleNamespace(owned={2: [12, 13]}),
-        begin=lambda step: {"step": step}, layers_with_draft_taps=taps,
+        begin=lambda step, after: {"step": step}, layers_with_draft_taps=taps,
         end=lambda _state, rows: rows.tolist(),
     )
     engine.coll = SimpleNamespace(gather=lambda value: value)
@@ -1989,10 +1994,46 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
         assert result == [0] and segments == [80]
     assert not graph_calls
     assert seeded == [([2], [65], [[7.0] * 24])]
-    payload = array.array("i", [2, 65, 1, 10, 0, 0]).tobytes()
-    assert frames[0] == _HEAD.pack(OP_STEP, 1, 1, 1, F_DRAFT_TAPS | pause_after_units) + payload
+    payload = array.array("i", [2, 65, 1, 10, 0, 0, -1]).tobytes()
+    assert frames[0] == _HEAD.pack(OP_STEP, 1, 1, 1, F_PROMPT | pause_after_units) + payload
     assert engine.step([(2, 65, 1)], [10], [0]) == "graph"
     assert len(graph_calls) == 1
+
+
+@pytest.mark.parametrize("pause_after_units", [0, 60])
+def test_a_chunk_that_leaves_rows_out_seeds_the_draft_head_at_its_own_positions(pause_after_units):
+    from dataclasses import replace
+
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_LAYERS
+
+    engine = DS41Engine.__new__(DS41Engine)
+    engine.rank, engine.world, engine.slots, engine.units = 0, 8, 4, 80
+    engine.geometry = SimpleNamespace(hidden=8)
+    engine.expert_observer = engine.graphs = None
+    engine.parts, engine.layer_marks = {}, None
+    engine.pipes = SimpleNamespace(send=lambda _frame: None)
+    seeded = []
+
+    def begin(step, after):
+        assert after == 0
+        return {"step": step}
+
+    def taps(state, stop, indices, out, marks):
+        assert indices.tolist() == list(range(572, 700))        # rows of the whole chunk
+        if len(state["step"].positions) == 700:                 # Target._trim: the last 509 rows go on
+            state["step"] = replace(state["step"], positions=state["step"].positions[191:])
+        out.copy_(indices[:, None].expand(-1, 24))
+
+    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(
+        insert_context=lambda *rows: seeded.append(rows), note_rows=lambda *args: None))
+    engine.target = SimpleNamespace(device=torch.device("cpu"), pool=SimpleNamespace(owned={2: list(range(16))}),
+                                    begin=begin, layers_with_draft_taps=taps, end=lambda _state, rows: rows.tolist())
+    engine.coll = SimpleNamespace(gather=lambda value: value)
+    result = engine.step([(2, 300, 700)], [10] * 700, [699], pause_after_units, tap_from=572, after=0)
+    assert (result or engine.announce(OP_LAYERS, 80, 2)) == [699]
+    (slots, values, positions), = seeded
+    assert slots.tolist() == [2] * 128 and positions.tolist() == list(range(872, 1000))
+    assert values[:, 0].tolist() == list(range(572, 700))
 
 
 def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
@@ -2008,7 +2049,7 @@ def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
     engine.image_features = torch.zeros(2, OUT_DIM, dtype=torch.float16)
     seen, seeded = {}, []
 
-    def begin(step):
+    def begin(step, after):
         seen.update(ids=step.ids.tolist(), image=step.image.tolist(), image_rows=step.image_rows.tolist())
         return {"step": step}
 

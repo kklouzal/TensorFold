@@ -42,6 +42,7 @@ struct Args {
   int* places;              // split_launch: [N, kPlaces] where the rows' keys lie (key_place) or null; read if placed, else left
   bool placed;
   float scale;
+  int64_t window_from;      // attend: the first position a window key may have (rows before it are not the request's)
 };
 // split_values' output chain (turn): the inverse H64 basis, inverse RoPE and FP8 QDQ of ds41_rotor_rope.cu.
 struct Turn {

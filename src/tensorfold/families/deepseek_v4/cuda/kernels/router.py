@@ -2,16 +2,18 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Provenance: 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f
 #   vllm/model_executor/kernels/mhc/deepseek_v41_router.py (blob 983db097ea2acd0cc1dc867785edadd562f73bc9)
-# TensorFold changes (arithmetic verbatim):
+# TensorFold changes (arithmetic verbatim but for the softplus):
 # - @triton.jit -> triton_utils.jit: the same JITFunction; launches add the SM70 Triton 3.2 profile options
-#   (ptx_version=83, needed with CUDA 12.9 ptxas). Kernel arithmetic unchanged.
+#   (ptx_version=83, needed with CUDA 12.9 ptxas).
 # - vllm.triton_utils -> triton_utils.
 # - Triton 3.2 rewrites: none.
+# - softplus through log1p, as torch and ds41_route: 1 + exp(g) in FP32 loses a score's digits where g is negative, which
+#   chose other experts than DeepSeek's reference in 16 of 44,960 captured rows (layers 36-39).
 """Fused V4.1 router epilogue: sqrt(softplus) scores, biased top-k, renormalize."""
 
 import torch
 
-from .triton_utils import jit, tl, triton
+from .triton_utils import jit, tl, tldevice, triton
 
 
 @jit
@@ -30,7 +32,7 @@ def _route(
     valid = e < E
     g = tl.load(logits + t * E + e, valid, 0.0)
     # softplus as in torch (threshold 20), then sqrt.
-    soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
+    soft = tl.where(g > 20.0, g, tldevice.log1p(tl.exp(tl.minimum(g, 20.0))))
     score = tl.sqrt(soft)
     key = tl.where(valid, score + tl.load(bias + e, valid, 0.0), float("-inf"))
     k = tl.arange(0, 8)

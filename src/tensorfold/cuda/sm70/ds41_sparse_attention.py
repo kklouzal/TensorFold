@@ -74,5 +74,6 @@ def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache
     extension().attend(out, query, window_ring, window, step.qsl, req_slot, cache if compressed else None,
                        block_table if compressed else None, positions, step.valid, step.token_req,
                        topk if compressed else None, sink, SCALE, block_size, ratio, c_offset, 0, query.shape[0],
-                       compressed_row_bytes, decode_window, split, *(turn or (None, None, 0)), *(places or (None, False)))
+                       compressed_row_bytes, decode_window, split, *(turn or (None, None, 0)), *(places or (None, False)),
+                       step.window_from)
     return out

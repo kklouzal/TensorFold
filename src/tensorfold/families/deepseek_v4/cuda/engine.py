@@ -29,11 +29,10 @@ from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Callable
 
-from tensorfold.cuda.geometry import UnitCosts
 from tensorfold.cuda.prompt_ids import vocabulary_ids
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
-from .schedule import BACKGROUND_GROUP_MS, GROUP_MS, GROUPS_AHEAD, PromptTurns, RoundCosts
+from .schedule import BACKGROUND_GROUP_MS, GROUP_MS, GROUPS_AHEAD, ChunkCosts, PromptTurns, RoundCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
@@ -51,7 +50,7 @@ F_IMAGE = 1 << 24          # a prompt chunk with image rows: their features are 
 F_AHEAD = 1 << 25          # run-ahead round: token ids from the previous replay's device greedy tokens (graphs.py)
 EXPERT_SAMPLE_SHIFT = 26   # OP_STEP: 0 off, 1 prefill, 2 decode, visible only to the rank-zero observer
 F_W576_FP32 = 1 << 28      # experimental continuation math, independent of output packet format
-F_DRAFT_TAPS = 1 << 29     # OP_STEP appends the first local row to tap in an ordinary prompt forward
+F_PROMPT = 1 << 29         # OP_STEP appends a prompt chunk's first row to tap and rows after it (``_step``; -1: None)
 F_SAMPLE = 1 << 30         # OP_STEP appends every row's device_sampling words (a compact decode graph round)
 # The TP8 vision tower's operations (``OP_TOWER``, kind in a; every rank runs its shard, ``DS41Engine._tower``)
 OP_TOWER = 32
@@ -90,11 +89,13 @@ GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-
 # own static inputs, output buffers and graph nodes, and all share one capture pool, whose size the widest frame at the
 # widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at the 32K and 1M
 # classes (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
-# 838-868; 2026-12-24, 42 forwards to 40 rows 334. The bound charges what those 42 were charged before the 18 forwards of
-# ``graphs.VERIFY_LONG_CLASSES`` (1,304 MiB, most of it margin first sized for a 680K-token cold prefill) to all 60; the
-# prompt reserve's worst case (RESERVE below) covers the smaller margin.
+# 838-868; 2026-12-24, 42 forwards to 40 rows 334, and 456 with 18 more at ``graphs.VERIFY_LONG_CLASSES``. DRAFT_GRAPH_BYTES
+# holds the pool, a margin first sized for a 680K-token cold prefill, and the first DRAFT_LONG_FORWARDS at those classes (the
+# built-in table's), so they left its KV pool as it was and gave no table a larger one. The prompt reserve's worst case
+# (RESERVE below) covers the smaller margin.
 DRAFT_GRAPH_FORWARD_BYTES = 16 << 20
-DRAFT_GRAPH_BYTES = 344 << 20
+DRAFT_GRAPH_BYTES = 632 << 20
+DRAFT_LONG_FORWARDS = 18
 
 
 def draft_graph_bytes(shapes, context):
@@ -102,12 +103,17 @@ def draft_graph_bytes(shapes, context):
     index class of its width (``graphs.verify_classes``) with a forward per row count; a width with counts only copied drafts
     can fill is captured without them too (``dspark_serving.own_rows``)."""
     from .dspark_serving import own_rows
-    from .graphs import verify_classes
+    from .graphs import VERIFY_LONG_CLASSES, verify_classes
 
     counts = lambda menu: 1 + len(menu[0] if menu else ())
-    forwards = sum((counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0))
-                   * len(verify_classes(width, context)) for width, depth, rows, menu in shapes)
-    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * forwards
+    forwards = long = 0
+    for width, depth, rows, menu in shapes:
+        each = counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
+        classes = verify_classes(width, context)
+        at_long = sum(c in VERIFY_LONG_CLASSES for c in classes[:-1])      # the last is the context
+        forwards += each * (len(classes) - at_long)
+        long += each * at_long
+    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
 
 
 def prompt_room_bytes() -> int:
@@ -784,7 +790,8 @@ class DS41Engine:
         self.snap_bytes = self.prefix.snap_bytes
         self.budget = pages * page_bytes            # the prefix owner's ledger: slot pages and snapshot pages
         # Prompt chunks split at most prompt_rows apart and at the prompt's wanted message points
-        # (prefix.chunk_splits); every split keeps a prefix point (PrefixOwner._stops), independent of load.
+        # (prefix.chunk_splits), independent of load; the message points among them and every POINT_ROWS rows keep a
+        # prefix point (PrefixOwner._stops).
         self.prompt_rows = MAX_TOKENS
         self.parts = {}                     # slot -> its paused prompt forward (state, logits rows), same on all ranks
         self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
@@ -1114,13 +1121,15 @@ class DS41Engine:
         """Ledger bytes of a slot holding ``capacity`` positions: its pages."""
         return -(-capacity // 64) * self.page_bytes
 
-    def _step(self, entries, ids, logits_rows, stop=0, tap_from=None, sample=None):
+    def _step(self, entries, ids, logits_rows, stop=0, tap_from=None, sample=None, after=None):
         """entries: [(slot, start, count)] in row order; ids: the tokens; logits_rows: token rows to score (with
         ``F_SCORE``: each row's next token). Returns rank 0's full-vocabulary FP32 logits [len(logits_rows), vocab]
         (None elsewhere). With 0 < ``stop`` < units the forward pauses after unit ``stop`` (``Target.layers``:
         attention and experts of each layer; ``_layers`` continues it) and returns None; the pause changes no kernel
         or row. One row per entry, every row's logits returned, no ``F_SCORE`` and ``stop`` 0 (a decode batch, or a
-        one-token prompt chunk) replays the batch's startup graph; ``stop`` = units runs the same forward eagerly."""
+        one-token prompt chunk) replays the batch's startup graph; ``stop`` = units runs the same forward eagerly.
+        ``tap_from``: a prompt chunk's first row for the drafter. ``after``: its rows until the next position the slot's
+        state must serve (``Target.begin``; None: unknown, every row runs every layer)."""
         flags, stop = stop & ~0xFFFF, stop & 0xFFFF
         import torch
         from .target import Step, DECODE_MAX
@@ -1196,14 +1205,15 @@ class DS41Engine:
         if expert_sample:
             step.expert_sample = observer.eager_flags[expert_sample]
             step.expert_prefill_phase = expert_sample - 1
-        state = self.target.begin(step)
+        state = self.target.begin(step, after if len(ids) > 64 else None)
         if tap_from is not None:
             from .target import DRAFT_TAP_LAYERS
 
             indices = torch.arange(tap_from, len(ids), dtype=torch.long, device=device)
             taps = torch.empty((len(indices), len(DRAFT_TAP_LAYERS) * self.geometry.hidden), dtype=torch.float16,
                                device=device)
-            state["draft_context"] = (entries[0][0], indices, taps)
+            # (their positions from here: the step of a chunk that leaves rows out keeps only the rest's)
+            state["draft_context"] = (entries[0][0], step.positions[tap_from:], indices, taps)
             self._draft_verify.head.note_rows(entries[0][0], entries[0][1] + tap_from, entries[0][1] + len(ids))
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows
             rows = (logits_rows, bool(flags & F_LAST))
@@ -1227,10 +1237,9 @@ class DS41Engine:
             return
         import torch
 
-        slot, indices, taps = context
+        slot, positions, indices, taps = context
         self.target.layers_with_draft_taps(state, stop, indices, taps, marks)
         if stop == self.units:
-            positions = state["step"].positions.index_select(0, indices)
             self._draft_verify.head.insert_context(torch.full_like(positions, slot), taps, positions)
 
     def _layers(self, stop, slot):
@@ -1296,10 +1305,11 @@ class DS41Engine:
             entries = [tuple(ids[i:i + 3]) for i in range(0, n, 3)]
             tokens = ids[n:n + b]
             rows = ids[n + b:n + b + c]
-            if d & F_DRAFT_TAPS:
-                if len(ids) != n + b + c + 1 or d & F_SAMPLE:
-                    raise ValueError("invalid DeepSeek DSpark tap frame")
-                return self._step(entries, tokens, rows, d & ~F_DRAFT_TAPS, ids[-1])
+            if d & F_PROMPT:
+                if len(ids) != n + b + c + 2 or d & F_SAMPLE:
+                    raise ValueError("invalid DeepSeek prompt chunk frame")
+                tap_from, after = (None if v < 0 else v for v in ids[-2:])
+                return self._step(entries, tokens, rows, d & ~F_PROMPT, tap_from, after=after)
             if d & F_SAMPLE:
                 from tensorfold.cuda.device_sampling import WORDS
 
@@ -1739,14 +1749,15 @@ class DS41Engine:
                 for policy in policies:
                     sampler.sample(local, top, positions, policy)
 
-    def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None):
+    def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None, after=None):
         payload = [v for e in entries for v in e] + list(ids) + list(logits_rows)
-        if tap_from is not None:
-            stop |= F_DRAFT_TAPS
-            payload.append(tap_from)
+        chunk = (tap_from, after) != (None, None)
+        if chunk:
+            stop |= F_PROMPT
+            payload += [-1 if v is None else v for v in (tap_from, after)]
         if sample is not None:
-            if tap_from is not None:
-                raise ValueError("a sampled decode round has no draft taps")
+            if chunk:
+                raise ValueError("a sampled decode round is no prompt chunk")
             stop |= F_SAMPLE
             payload.extend(sample)
         observer = self.expert_observer
@@ -1953,9 +1964,9 @@ class Decoder(PrefixOwner):
     paused (``paused``) and continue in any order.
 
     Slots and their pages come from the prompt-prefix owner (``prefix.PrefixOwner``, the Gemma 4 SM70 / Flash Next
-    policy): admission places a request in a kept chain (resume in place, fork, host tier) or cold; prompt chunks
-    keep points at their boundaries and the exact prompt end; a finished stream's slot stays idle while it keeps
-    points.
+    policy): admission places a request in a kept chain (resume in place, fork, host tier) or cold; a prompt keeps
+    points at some of its chunks' boundaries (``prefix.kept_splits``) and at its exact end; a finished stream's slot
+    stays idle while it keeps points.
 
     ``fencing`` (an expert placement waits: ``DS41Engine._expert_maintenance``): the next round is a fence
     (``fence``) instead, and none runs until the placement clears it."""
@@ -1985,7 +1996,7 @@ class Decoder(PrefixOwner):
         self.groups = deque(maxlen=GROUPS_AHEAD)     # the last launched prompt groups' end events
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
-        self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
+        self.costs = ChunkCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
         self.timed = []                              # the timings of finished chunks, oldest first, until read
         # round timing events, alternating (two decode batches in flight under run-ahead)
@@ -2245,7 +2256,7 @@ class Decoder(PrefixOwner):
         held = self.paused.pop(s.sid, None)
         if held is not None:
             _, chunk, at, timing = held
-            stop = self._stop(s, chunk[1] - chunk[0], at, timing[1])
+            stop = self._stop(s, timing[0], at, timing[1])
             e.layer_marks = timing[1]
             t0 = time.perf_counter()
             out = e.announce(OP_LAYERS, stop, s.slot)
@@ -2270,21 +2281,24 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        timing = (stop - start, [], s)
+        sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
+        # the rows up to the next state that is read: a kept point's or the prompt end's (scores read every row)
+        from .target import unit_rows
+        after = None if sink is not None else next((p for p in s.whole if p >= stop), n) - stop
+        timing = (unit_rows(stop - start, after, e.units), [], s)
         e.layer_marks = timing[1]
         s.prefill_marks.append(timing[1])          # its GPU prompt time, read from these marks (Stream.prefill_chunk)
-        unit = self._stop(s, stop - start, 0, timing[1])
-        sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
+        unit = self._stop(s, timing[0], 0, timing[1])
         layer = unit if unit < e.units else 0
         t0 = time.perf_counter()
         if sink is not None:
             # every row scored for its next prompt token (a last chunk's final row against the first forced token,
             # unused) in the serving chunk's own forward; a last chunk also returns its last row
-            after = s.prompt[stop] if not last else (s.forced[0] if s.forced is not None else 0)
-            out = e.step([(s.slot, start, stop - start)], s.prompt[start:stop], [*s.prompt[start + 1:stop], after],
+            following = s.prompt[stop] if not last else (s.forced[0] if s.forced is not None else 0)
+            out = e.step([(s.slot, start, stop - start)], s.prompt[start:stop], [*s.prompt[start + 1:stop], following],
                          layer | F_SCORE | (F_LAST if last else 0))
         else:
-            out = self._text_chunk(s, start, stop, last, layer | image)
+            out = self._text_chunk(s, start, stop, last, layer | image, after=after)
         s.prefill_s += time.perf_counter() - t0
         self._launched(s, (start, stop, last, sink, True), 0, unit, timing, out)
         return []
@@ -2295,7 +2309,7 @@ class Decoder(PrefixOwner):
         self.e.layer_marks = None
         if timing[1]:
             self.groups.append(timing[1][-1][1][-1])
-        self.turns.ran(s, sum(self.costs.predict(chunk[1] - chunk[0])[at:stop]), self.filling, self.streams.values())
+        self.turns.ran(s, sum(self.costs.predict(timing[0])[at:stop]), self.filling, self.streams.values())
         if stop < self.e.units:
             self.paused[s.sid] = (s, chunk, stop, timing)
         else:
@@ -2394,7 +2408,7 @@ class Decoder(PrefixOwner):
         return group_target(self.GAP_MS, self._prefill_round_ms())
 
     def _stop(self, s, rows, at, marks) -> int:
-        """The unit after which ``s``'s prompt chunk of ``rows`` rows, now at unit ``at``, pauses next: the first of
+        """The unit after which ``s``'s prompt chunk of ``rows`` rows a unit, now at unit ``at``, pauses next: the first of
         equal-cost groups of the rest (``layer_groups``), each at most ``_group_ms``. Planned again every round from
         the measured costs, this chunk's measured progress (``marks``) and the batch now decoding. The pause changes no
         kernel, so it may follow load."""
@@ -2408,8 +2422,10 @@ class Decoder(PrefixOwner):
                 cost = [c * spent / planned for c in cost]
         target = self._group_ms(s)
         stop = at + layer_groups(cost[at:], target)[0]
+        while stop < len(cost) and not cost[stop]:      # units without a row (``prompt_rows``) end the chunk
+            stop += 1
         if TRACE:
-            print(f"[ds41 sched] rows {rows} units {at}-{stop} predicted {sum(cost[at:stop]):.1f} ms target "
+            print(f"[ds41 sched] rows {rows[0]} units {at}-{stop} predicted {sum(cost[at:stop]):.1f} ms target "
                   f"{target:.1f} ms streams {len(self.streams)}", flush=True)
         return stop
 
@@ -2437,7 +2453,7 @@ class Decoder(PrefixOwner):
         if None not in ms:
             self.costs.add(rows, ms)
             if TRACE:
-                print(f"[ds41 sched] chunk rows {rows} groups {len(marks)} {sum(ms):.1f} ms "
+                print(f"[ds41 sched] chunk rows {rows[0]}-{rows[-1]} groups {len(marks)} {sum(ms):.1f} ms "
                       f"(attention {sum(ms[0::2]):.1f}, experts {sum(ms[1::2]):.1f})", flush=True)
 
     def _bucket(self, count) -> int:
