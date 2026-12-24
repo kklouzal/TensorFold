@@ -95,7 +95,7 @@ struct Shared {
 
 // Tiles [2 pair, 2 pair + 2) of 32 keys of a token.
 template <int W>
-__device__ __forceinline__ void scores(const Args& a, const Work& s, const Shared& room, int token, int pair) {
+__device__ __forceinline__ void scores(const Args& a, const Work& s, const Shared& room, int token, int pair, Log& log) {
   constexpr int kQuarters = 4;  // warps a tile
   half* qs = reinterpret_cast<half*>(room.area);
   float* part = reinterpret_cast<float*>(room.area);      // [2 tiles][4 warps][8 heads][32 keys], over the query once it is read
@@ -115,6 +115,7 @@ __device__ __forceinline__ void scores(const Args& a, const Work& s, const Share
 #pragma unroll
   for (int i = 0; i < 8; ++i) codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
   const uint32_t word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * warp);
+  __syncwarp(); log.add(20);
   float* stats = s.stats + (int64_t(token) * (W / kTile) + tile) * kStats;
   if (warp == 0) {
     used[half_of][bkey] = d != 0;
@@ -125,7 +126,9 @@ __device__ __forceinline__ void scores(const Args& a, const Work& s, const Share
     const float top = warp_max(d ? tf_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
     if (lane == 0) stats[2 * kHeads + 2 * warp + j] = top;
   }
+  __syncwarp(); log.add(21);
   __syncthreads();
+  log.add(22);
 
   float acc[2][8];  // one accumulator per half group
 #pragma unroll
@@ -155,11 +158,13 @@ __device__ __forceinline__ void scores(const Args& a, const Work& s, const Share
     value[e] = __fmaf_rn(acc[1][e], s1, __fmul_rn(acc[0][e], s0));
     value[e + 2] = __fmaf_rn(acc[1][e + 2], s1, __fmul_rn(acc[0][e + 2], s0));
   }
+  __syncwarp(); log.add(23);
   __syncthreads();
 #pragma unroll
   for (int e = 0; e < 8; ++e)
     part[(((half_of * kQuarters + warp) * kHeads) + crow + (e & 2)) * kTile + cbase + (e & 4) + (e & 1)] = value[e];
   __syncthreads();
+  log.add(24);
 
   // Warp w of a tile: heads 2 w and 2 w + 1, lane = key.
   float score[2];
@@ -176,6 +181,7 @@ __device__ __forceinline__ void scores(const Args& a, const Work& s, const Share
       stats[kHeads + 2 * warp + j] = total;
     }
   }
+  __syncwarp(); log.add(25);
   __stcs(reinterpret_cast<float2*>(s.scores + (int64_t(token) * W + tile * kTile + lane) * kHeads + 2 * warp),
          make_float2(score[0], score[1]));
   __syncthreads();
@@ -235,7 +241,7 @@ __device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, 
 
 // Output coordinates [64 group, 64 group + 64) of a token's eight heads.
 template <int W>
-__device__ __forceinline__ void values(const Args& a, const Work& s, const Turn& turn, const Shared& room, int token, int group) {
+__device__ __forceinline__ void values(const Args& a, const Work& s, const Turn& turn, const Shared& room, int token, int group, Log& log) {
   constexpr int J = 2;  // accumulators per lane, 32 output coordinates each
   constexpr int kPLd = W + 8, kKeysWarp = W / kWarpsAll, kSteps = kKeysWarp / 4;
   constexpr int kOperands = kHeads * kPLd * sizeof(half) + W * sizeof(uint64_t);
@@ -266,6 +272,7 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
 #pragma unroll
   for (int key = tid; key < W; key += kThreads) rows[key] = s.rows[at * W + key];
   __syncthreads();
+  log.add(30);
 
   const uint32_t exponent = __float_as_uint(room.top[0]) & 0x7f800000u;  // 2^e; an all-zero half group: any
   const float down = exponent ? __uint_as_float(0x7f000000u - exponent + (14u << 23)) : 0.f;       // 2^(14 - e)
@@ -285,7 +292,9 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
       ps[h * kPLd + key] = __float2half_rn(__fmul_rn(p, weight));
     }
   }
+  __syncwarp(); log.add(31);
   __syncthreads();
+  log.add(32);
 
   const int arow = (lane & 3) + ((lane >> 4) << 2), kr = lane & 3, qp = (lane >> 2) & 3, hh = lane >> 4;
   uint32_t codes[kSteps];  // this lane's 4 J coordinates of the warp's keys kr, kr + 4, ...
@@ -294,6 +303,7 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
     const uint8_t* row = readable(a, rows[kKeysWarp * warp + 4 * i + kr]) + first / 2 + 2 * J * (2 * qp + hh);
     codes[i] = load_scale_word<true>(row);
   }
+  __syncwarp(); log.add(33);
   float o[J][8];
 #pragma unroll
   for (int j = 0; j < J; ++j)
@@ -307,12 +317,14 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
     for (int j = 0; j < J; ++j)
       mma_rr(o[j], p.x, p.y, room.pairs[(codes[i] >> (16 * j)) & 255u], room.pairs[(codes[i] >> (16 * j + 8)) & 255u]);
   }
+  __syncwarp(); log.add(34);
   __syncthreads();
 #pragma unroll
   for (int j = 0; j < J; ++j)
 #pragma unroll
     for (int e = 0; e < 8; ++e) red[(tid * J + j) * 8 + e] = o[j][e];
   __syncthreads();
+  log.add(35);
   if (warp < 4 * J) {  // C elements e and e + 1 of accumulator j: two neighbouring coordinates of one head
     const int j = warp >> 2, e = 2 * (warp & 3);
     float v[2];
@@ -332,6 +344,7 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
   }
   static_assert(kWarpsAll == kHeads, "warp h turns head h");
   __syncthreads();
+  log.add(36);
   turn_back(turn, room.turned[warp], lane, first, a.first + at,
             reinterpret_cast<__half2*>(s.values + (at * kHeads + warp) * kDim));
   __syncthreads();
@@ -399,14 +412,14 @@ __global__ void __launch_bounds__(kThreads, 2)
   const int block = blockIdx.x;
   pairs[threadIdx.x] = centroid_pair(threadIdx.x);
   constexpr int kScoreUnits = W / (kPair * kTile);
-  for (int u = block; u < tokens * kScoreUnits; u += kBlocks) scores<W>(a, s, room, u / kScoreUnits, u % kScoreUnits);
+  for (int u = block; u < tokens * kScoreUnits; u += kBlocks) scores<W>(a, s, room, u / kScoreUnits, u % kScoreUnits, log);
   __syncwarp(); log.add(2);
   unsigned long long all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
   Part<FA, kLatentTiles, kLatentChunks> latent;
   latent.fetch(wo_a);  // behind the keys' rows, for the time of the values
   ds41_meeting::await(meeting, all);
   log.add(3);
-  for (int u = block; u < tokens * kHalfGroups; u += kBlocks) values<W>(a, s, turn, room, u / kHalfGroups, u % kHalfGroups);
+  for (int u = block; u < tokens * kHalfGroups; u += kBlocks) values<W>(a, s, turn, room, u / kHalfGroups, u % kHalfGroups, log);
   __syncwarp(); log.add(4);
   all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
   Part<FB, kHiddenTiles, kHiddenChunks> hidden;
