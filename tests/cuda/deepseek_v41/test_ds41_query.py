@@ -317,7 +317,6 @@ def bench(path):
     calls, rope, found, scratch = 40, table(), [], dense.Scratch("cuda", 0)
     parts = [layer(dense.Q5K, i, scratch, index=True) for i in range(calls)]
     layers, index = [p[:4] for p in parts], [p[4] for p in parts]
-    for qa_kv, *_ in layers:
     fused = [ds41_query.QueryRows(*parts, EPS, more) for parts, more in zip(layers, index)]
     for rows in (1, 3, 6, 8, 12, 16, 17, 24, 32, 40, 48, 64):
         x, positions, valid = inputs(rows, rows)
