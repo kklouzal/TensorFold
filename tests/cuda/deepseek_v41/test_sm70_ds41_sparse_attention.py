@@ -577,10 +577,11 @@ def test_split_attention_with_the_places_an_earlier_layer_left(name, requests, s
     neither the selected keys nor the page table and gives the bits it gives without."""
     source, keys = source if compressed else 2, 640 if compressed else 128
     args, kw, _, _ = rotor_build(requests, source=source, compressed=compressed, seed=11)
-    places = torch.full((len(args[0]), 640), -7, dtype=torch.int32, device="cuda")
+    nowhere = -2 ** 31                  # no key's place
+    places = torch.full((len(args[0]), 640), nowhere, dtype=torch.int32, device="cuda")
     want = fused(args, kw, split=True)
     assert torch.equal(fused(args, kw, split=True, places=(places, False)).view(torch.int16), want.view(torch.int16))
-    assert bool((places[:, :keys] != -7).any())
+    assert bool((places[:, :keys] != nowhere).all()) and bool((places[:, keys:] == nowhere).all())
     assert bool((places[~args[2].valid][:, :keys] == 0).all())
     query, _, _, _, ring, window, sink = rotor_build(requests, source=source, compressed=compressed, seed=12)[0]
     kept = {k: (torch.full_like(v, -1) if k in ("topk", "block_table") else v) for k, v in kw.items()}

@@ -79,6 +79,47 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
     assert result["step"] is ordinary and result["shared"]["rotor_valid"] is ordinary.valid
 
 
+@pytest.mark.parametrize("rows", [6, 24])
+def test_decode_layers_read_their_keys_places_until_the_next_selection(rows):
+    """``Target.attention`` hands every layer of a frame one table; the first layer and those that select anew leave it."""
+    from tensorfold.families.deepseek_v4.cuda.target import ATTEND_ROWS_MIN, Target
+
+    calls = []
+
+    def attend(kind):
+        def call(*_args, places, **_more):
+            calls.append((kind, *places))
+            return torch.zeros(rows, 8, 512)
+        return call
+
+    target = Target.__new__(Target)
+    target.pool = SimpleNamespace(rings=[None] * 7, cache=None, layout=None)
+    target.rotor_cache, target.compressed_rope, target.compressors = SimpleNamespace(status=None), object(), {}
+    target._select, target._attend = lambda *_args: object(), attend("two launches")
+    target._linear, target._branch_sum = lambda x, _weight: x, lambda partial: partial
+    layers = [SimpleNamespace(index=i, ratio=ratio, has_indexer=selects, owns_kv=False, source=2, sink=None, wo_a=None,
+                              wo_b=None, idx_proj=torch.empty(4, 8))
+              for i, (ratio, selects) in enumerate(((0, False), (0, False), (2, True), (2, False), (0, False), (1, True),
+                                                    (1, False)))]
+    query = torch.empty(rows, 8, 512)
+    target.decode_attention = {ly.index: (lambda *_args, **_more: (query, None), attend("one launch") if ly.ratio else None)
+                               for ly in layers}
+    step = SimpleNamespace(positions=torch.arange(rows), valid=None, single_token_slots=True, spec=None,
+                           pack_window_ring=True, req_slot=None, block_table=None)
+    tables = []
+    for _ in range(2):
+        shared = {"topk": None, "rope_rows": (None, None), "rotor_valid": None}
+        for ly in layers:
+            target.attention(ly, torch.empty(rows, 8), step, None, shared)
+        kinds, places, placed = zip(*calls)
+        assert placed == (False, True, False, True, True, False, True)
+        assert kinds == tuple("one launch" if ly.ratio and rows >= ATTEND_ROWS_MIN else "two launches" for ly in layers)
+        assert places[0].shape == (rows, 640) and all(table is places[0] for table in places)
+        tables.append(places[0])
+        calls.clear()
+    assert tables[0] is not tables[1]
+
+
 def e4m3fn(code):
     sign = -1.0 if code & 0x80 else 1.0
     e, m = (code >> 3) & 15, code & 7
