@@ -40,6 +40,8 @@ _TAG_SUFFIXES = tuple(name + following
                                   native.tool_parameter_tag_name) for following in (" ", ">"))
 _INVOKE = f"<{native.dsml_token}{native.tool_call_tag_name} "
 _BLANKS = re.compile(r"\s*")
+# a function's name as a client may define one (OpenAI's letters, digits, "_" and "-"; also dots and one namespace)
+_NAME = re.compile(r"(?=.{1,64}\Z)[\w-][\w.-]*(?:::[\w-][\w.-]*)?", re.ASCII)
 EFFORTS = frozenset(prompts_v41.EFFORTS)   # the effort names the encoder hears
 # the renderer's identity (chat_template_sha256, provenance): every module that turns a request into prompt ids,
 # from message normalization through the origin-tracking encoder (literal_prompts' origin view and templates) to
@@ -175,10 +177,17 @@ def _known(tools: list[dict[str, Any]] | None):
     return result
 
 
+def _read(found, known) -> bool:
+    """Whether a decoded block (``decode_block``) is calls: each names an offered tool, or one the request does not
+    offer, which goes to the client as the model wrote it (the client's error lets the model correct itself; its text
+    would end the turn). A placeholder such as ``$TOOL_NAME`` names no function: that block is text."""
+    return bool(found) and all(name.lower() in known or _NAME.fullmatch(name) for name, _ in found)
+
+
 def _call(name, arguments, known):
     from tensorfold.server.tools import _openai_tool_call
 
-    wire, namespace = known[name.lower()]
+    wire, namespace = known.get(name.lower(), (name, None))
     result = _openai_tool_call(name, arguments, {name.lower(): wire})
     if namespace is not None:
         result["namespace"] = namespace
@@ -328,8 +337,8 @@ def parse(text: str, tools: list[dict[str, Any]], *, max_calls: int | None = Non
         if max_calls is not None and len(calls) >= max_calls:
             continue
         found = _decode_region(text, region, positions)
-        if not found or any(name.lower() not in known for name, _ in found):
-            if max_calls is None:           # a malformed or unoffered block is the reply's content
+        if not _read(found, known):
+            if max_calls is None:           # a malformed block is the reply's content
                 residue.append(text[region.start:region.end])
             continue
         for name, arguments in found:
@@ -391,7 +400,7 @@ def complete(text, positions, *, finished):
 def text_reason(text, tools, positions, *, finished) -> str:
     """Why a finished answer keeps a ``<｜DSML｜ calls>`` opener as text, for the server's log: ``literal`` (its opener
     or closer is spelled with ordinary tokens), ``cut`` (the block, or the reply around it, never ended),
-    ``malformed``, ``unoffered`` (a tool the request does not offer) or ``quoted`` (an example or a mention)."""
+    ``malformed``, ``placeholder`` (a name that is no function's) or ``quoted`` (an example or a mention)."""
 
     known = _known(tools)
     regions = list(_blocks(text, finished, positions))
@@ -401,8 +410,8 @@ def text_reason(text, tools, positions, *, finished) -> str:
         found = _decode_region(text, region, positions)
         if not found:
             return "malformed"
-        if any(name.lower() not in known for name, _ in found):
-            return "unoffered"
+        if not _read(found, known):
+            return "placeholder"
     called = {region.start for region in regions}
     kept = [offset - 1 for offset in positions if text.startswith(OPENER, offset - 1) and offset - 1 not in called]
     if not kept:
@@ -411,6 +420,15 @@ def text_reason(text, tools, positions, *, finished) -> str:
         return "quoted"
     closer = text.find(CLOSER, kept[-1])
     return "cut" if closer < 0 else "quoted" if closer + 2 in positions else "literal"
+
+
+def unoffered(calls, tools) -> int:
+    """How many of ``parse``'s calls name a tool the request does not offer, for the server's log."""
+
+    known = _known(tools)
+    names = (f"{call['namespace']}::{call['function']['name']}" if "namespace" in call else call["function"]["name"]
+             for call in calls or ())
+    return sum(name.lower() not in known for name in names)
 
 
 class CallStreamer:
@@ -437,7 +455,7 @@ class CallStreamer:
                 break
             self.pos = region.end
             found = _decode_region(text, region, positions)
-            if not found or any(name.lower() not in self.known for name, _ in found):
+            if not _read(found, self.known):
                 continue
             for name, arguments in found:
                 self.index += 1
@@ -456,6 +474,7 @@ class Calls:
     hide = staticmethod(hide)
     opener = OPENER
     text_reason = staticmethod(text_reason)
+    unoffered = staticmethod(unoffered)
     streamer = CallStreamer
     frames = Frames              # a streamed reply's incremental frame reader (``hide`` and ``streamer.feed``)
     controls = (native.thinking_end_token, native.dsml_token)

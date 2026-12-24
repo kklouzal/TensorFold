@@ -17,6 +17,9 @@ GitHub has the full notes and the measurements behind them.
   The reader accepts any blanks between the call's generated tags, values that themselves spell whole call blocks, and a call
   that ends the reply after an unmatched quote, backtick or code fence. Closed examples and tags spelled with ordinary tokens
   stay text. When a block stays text, the server log says why. [Messages and tools](docs/api.md#messages-and-tools)
+- **DeepSeek-V4.1: a call to a tool the request does not offer reaches the client as a call.** It used to come back as the
+  reply's text, which ended an agent's turn. The name is what the model wrote, so the client's "unknown tool" error lets the
+  model try again. Quoted examples and placeholder names stay text. [Messages and tools](docs/api.md#messages-and-tools)
 - **DeepSeek-V4.1 on V100: decode rounds are 6% shorter at 1-2 streams, 9% at 4 and 8% at 8-16.** The routed experts'
   weights lie on the GPU in the order its kernels read them, unchanged bit for bit; an indexer layer selects its keys in one
   launch instead of four; and at ETP4 with live balancing each expert group also holds the other group's two busiest experts of

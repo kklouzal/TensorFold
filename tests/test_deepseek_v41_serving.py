@@ -448,7 +448,8 @@ def test_dsml_blocks_parse_as_deepseeks_parser_reads_them():
     content, calls = serving_v41.parse("Checking.\n\n" + BLOCK, TOOLS)
     assert content == "Checking." and [(c["function"]["name"], json.loads(c["function"]["arguments"]))
                                        for c in calls] == EXPECTED
-    assert serving_v41.parse(BLOCK, TOOLS[:1]) == (BLOCK, None)                   # an unoffered tool stays text
+    [_, read] = serving_v41.parse(BLOCK, TOOLS[:1])[1]                            # an unoffered tool is a call as written
+    assert read["function"]["name"] == "files::read" and "namespace" not in read
     assert len(serving_v41.parse(BLOCK, TOOLS, max_calls=1)[1]) == 1
 
 
@@ -659,7 +660,9 @@ def test_explicit_namespaces_keep_offered_identity_and_replay(model_dir, explici
         assert block in prompt_text(app, {**body, "messages": history})
     wrong = deepcopy(tool)
     (wrong if explicit == "tool" else wrong["function"])["namespace"] = "other"
-    assert serving_v41.parse(block, [wrong]) == (block, None)
+    [other] = serving_v41.parse(block, [wrong])[1]            # another namespace's tool is not this one: as written
+    assert other["function"]["name"] == "files::read" and "namespace" not in other
+    assert serving_v41.unoffered([other], [wrong]) == 1 and serving_v41.unoffered([other], [tool]) == 0
 
 
 def test_strict_tool_plan_compiles_and_reads_qualified_invocations():
@@ -926,12 +929,56 @@ def test_the_log_names_why_a_call_block_stayed_text_without_its_words(model_dir,
     assert reason(BLOCK, literal=(BLOCK.count(native.dsml_token) - 1,)) == "literal"
     assert reason("The <｜DSML｜ calls> tag. " + BLOCK, literal=(0,)) == "literal"
     assert reason("The `<｜DSML｜ calls>` tag. " + BLOCK) == "quoted"
-    assert reason(BLOCK.replace("weather", "secret_tool")) == "unoffered"
-    app = app_for(model_dir, BLOCK.replace("weather", "secret_tool"))
+    assert reason(BLOCK.replace("weather", "$SECRET")) == "placeholder"
+    app = app_for(model_dir, BLOCK.replace("weather", "$SECRET"))
     app.run({"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "max_tokens": 4096}, True,
             lambda d: True)
     [line] = [line for line in capsys.readouterr().out.splitlines() if "as text" in line]
-    assert line.endswith("kept a tool-call block as text: unoffered") and "secret_tool" not in line
+    assert line.endswith("kept a tool-call block as text: placeholder") and "SECRET" not in line
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("parallel", [True, False])
+def test_a_call_to_an_unoffered_tool_reaches_the_client_which_can_answer_it(model_dir, capsys, stream, parallel):
+    """A model that writes ``create_file`` for ``file_create`` gets the client's error, not the end of its turn."""
+    block = ('<｜DSML｜ calls>\n<｜DSML｜ invoke name="create_file">\n'
+             '<｜DSML｜ parameter name="path" string="true">a.py</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>')
+    app = app_for(model_dir, "write it</think>Writing.\n\n" + block, default_thinking=True)
+    body = {"messages": [{"role": "user", "content": "Write a.py"}], "tools": TOOLS, "max_tokens": 4096}
+    deltas = []
+    result = app.run({**body, "stream": stream, "parallel_tool_calls": parallel}, True, lambda d: deltas.append(d) or True)
+    [call] = result["calls"]
+    assert (result["finish"], call["function"]["name"]) == ("tool_calls", "create_file")
+    assert json.loads(call["function"]["arguments"]) == {"path": "a.py"}
+    if stream and parallel:
+        assert reassemble(deltas) == [("create_file", {"path": "a.py"})]
+    else:
+        assert result["content"] == "Writing."
+    assert "DSML" not in "".join(d.get("content", "") for d in [*deltas, result["final"]] if d)
+    [line] = [line for line in capsys.readouterr().out.splitlines() if "not offer" in line]
+    assert line.endswith("called tools the request does not offer: 1") and "create_file" not in line
+    # the client's answer: the next prompt continues the reply's own tokens
+    app.run({**body, "messages": [*body["messages"], {"role": "assistant", "content": "Writing.",
+                                                      "reasoning_content": "write it", "tool_calls": [call]},
+                                  {"role": "tool", "tool_call_id": call["id"], "content": "unknown tool"}]},
+            True, lambda d: True)
+    first, second = app.engine.prompts
+    replied = [*first, *app.tok.encode(app.engine.reply, add_special_tokens=False).ids]
+    assert second[:len(replied)] == replied
+
+
+@pytest.mark.parametrize("name", ["$TOOL_NAME", "...", "tool name", "a::b::c", "::read", "", "x" * 65, "outil\u00e9"])
+def test_a_placeholder_name_is_not_a_call(name):
+    block = BLOCK.replace("weather", name)
+    marks = tuple(m.start() for m in re.finditer(re.escape(native.dsml_token), block))
+    assert serving_v41.parse(block, TOOLS, positions=marks) == (block, None)
+    assert not serving_v41.CallStreamer(TOOLS).feed(block, finished=True, positions=marks)
+
+
+def test_a_quoted_example_with_an_unoffered_name_stays_text():
+    text = "Write:\n\n```\n" + BLOCK.replace("weather", "tool_name") + "\n```"
+    marks = tuple(m.start() for m in re.finditer(re.escape(native.dsml_token), text))
+    assert serving_v41.parse(text, TOOLS, positions=marks) == (text, None)
 
 
 def test_prose_recovery_waits_for_normal_end(model_dir):
