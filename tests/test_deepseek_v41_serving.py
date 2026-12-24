@@ -967,12 +967,44 @@ def test_a_call_to_an_unoffered_tool_reaches_the_client_which_can_answer_it(mode
     assert second[:len(replied)] == replied
 
 
-@pytest.mark.parametrize("name", ["$TOOL_NAME", "...", "tool name", "a::b::c", "::read", "", "x" * 65, "outil\u00e9"])
+@pytest.mark.parametrize("name", ["create_file", "files.create", "disk::create-file", "x" * 128])
+def test_an_unoffered_name_a_client_could_define_streams_and_renders_back_as_written(model_dir, name):
+    block = BLOCK.replace("weather", name)               # beside a call to an offered tool
+    expected = [(name, EXPECTED[0][1]), EXPECTED[1]]
+    marks = tuple(m.start() for m in re.finditer(re.escape(native.dsml_token), block))
+    content, calls = serving_v41.parse(block, TOOLS, positions=marks)
+    assert not content
+    assert [(c["function"]["name"], json.loads(c["function"]["arguments"])) for c in calls] == expected
+    assert reassemble(serving_v41.CallStreamer(TOOLS).feed(block, finished=True, positions=marks)) == expected
+    history = [{"role": "user", "content": "Go"}, {"role": "assistant", "content": "", "tool_calls": calls},
+               *({"role": "tool", "tool_call_id": call["id"], "content": "unknown tool"} for call in calls)]
+    assert block in prompt_text(app_for(model_dir), {"messages": history, "tools": TOOLS})
+
+
+@pytest.mark.parametrize("name", ["$TOOL_NAME", "...", "tool name", "a::b::c", "::read", "", "x" * 129, "outil\u00e9"])
 def test_a_placeholder_name_is_not_a_call(name):
     block = BLOCK.replace("weather", name)
     marks = tuple(m.start() for m in re.finditer(re.escape(native.dsml_token), block))
     assert serving_v41.parse(block, TOOLS, positions=marks) == (block, None)
     assert not serving_v41.CallStreamer(TOOLS).feed(block, finished=True, positions=marks)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_tool_the_request_forbids_stays_text(model_dir, capsys, stream):
+    """Responses ``allowed_tools``: the client has the tool it leaves out, so a call could run it."""
+    from tensorfold.server.responses_translate import translate
+
+    tools = [{"type": "function", "name": name, "parameters": {"type": "object"}} for name in ("look", "Delete_all")]
+    chat = translate({"input": "Look.", "tools": tools, "stream": stream, "max_output_tokens": 4096, "tool_choice": {
+        "type": "allowed_tools", "tools": [{"type": "function", "name": "look"}]}}, None).chat
+    block = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="{}">\n\n</｜DSML｜ invoke>\n</｜DSML｜ calls>'
+    for name, calls in (("delete_all", False), ("look", True), ("remove_all", True)):
+        app, deltas = app_for(model_dir, block.format(name)), []
+        result = app.run(chat, True, lambda d: deltas.append(d) or True)
+        shown = "".join(d.get("content", "") for d in [*deltas, result["final"]] if d) if stream else result["content"]
+        assert (bool(result["calls"]), result["finish"]) == (calls, "tool_calls" if calls else "stop")
+        assert shown == ("" if calls else block.format(name)) and bool(reassemble(deltas)) == (calls and stream)
+    assert [line.rpartition(": ")[2] for line in capsys.readouterr().out.splitlines() if "as text" in line] == ["withheld"]
 
 
 def test_a_quoted_example_with_an_unoffered_name_stays_text():

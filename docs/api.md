@@ -366,14 +366,18 @@ between them, is read only when the model ends the reply normally with that
 block. A closed example stays text, and so does a mention of the tag or the
 start of a block that another generated block follows. A call to a tool the
 request does not offer returns as a call with the name the model wrote, so the
-client can answer it with an error and the model can correct itself; the server
-log counts such calls (`called tools the request does not offer: 1`), and strict
-tools never produce one. When a reply keeps a call block as text, the
+client can answer it with an error and the model can correct itself. A call to a
+tool that a Responses `allowed_tools` list leaves out stays text: the client has
+that tool and could run it. The name must be one a client could define: at most 128 ASCII letters, digits, `_`, `-` and
+dots, not starting with a dot, and at most one `::` namespace. The server log
+counts such calls (`called tools the request does not offer: 1`), and strict
+tools never produce one. A request without tools, or with `tool_choice: "none"`,
+gets every block as text. When a request with tools keeps a block as text, the
 server log names the reason and none of the reply's words:
 `kept a tool-call block as text:` `literal` (its opener or closer is
 ordinary tokens), `cut` (the block or the reply did not end), `malformed`,
-`placeholder` (a name that is no function's, such as `$TOOL_NAME`) or `quoted`
-(an example or a mention).
+`placeholder` (a name that is no function's, such as `$TOOL_NAME`), `withheld`
+(a tool `allowed_tools` leaves out) or `quoted` (an example or a mention).
 
 New function-tool definitions require a string name containing a non-whitespace
 character. Invalid definitions are rejected before rendering or generation on

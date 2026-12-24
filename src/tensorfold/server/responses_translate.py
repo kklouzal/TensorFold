@@ -327,6 +327,9 @@ def translate(body: Any, store: Store, *, principal=None, history=None, allow_vi
     chat["messages"] = ([{"role": "system", "content": instructions}] if instructions else []) + history + added
     if offered is not None:
         chat["tools"] = offered
+        if len(offered) < len(tools or ()):          # allowed_tools: the client has these, but not for this request
+            names = {t["function"]["name"] for t in offered}
+            chat["_withheld_tools"] = [t["function"]["name"] for t in tools if t["function"]["name"] not in names]
     if choice is not None:
         chat["tool_choice"] = choice
     if body.get("max_output_tokens") is not None:
