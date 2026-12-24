@@ -265,7 +265,8 @@ rounds (eight V100s at 200 W, ETP4, 1M context):
 | ~100K tokens | 131,072 | -1.55% (0.16) | -1.47% (0.16) | -1.02% (0.28) |
 | ~200K tokens | 262,144 | -0.80% (0.14) | -0.40% (0.39) | not measured |
 
-The KV pool keeps its size: the draft-graph allowance of the built-in table stays 1,304 MiB, of which all captures take 334 MiB.
+The KV pool keeps its size: the draft-graph allowance of the built-in table stays 1,304 MiB, of which the
+42 captures before these classes (there are 60 now) took 334 MiB.
 
 ## Router gate, dense rows and mHC kernels from 9 rows (2026-12-04)
 
