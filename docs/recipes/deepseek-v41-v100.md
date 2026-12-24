@@ -2306,7 +2306,7 @@ qualification remain pending.
   prompts and renders and encodes only the messages after them, for `/v1/tokenize` and chat requests alike; the ids are
   those of a whole render. Edited messages, other tools or options, or recalled reasoning that changed since take the
   whole render. One CPU core of the V100 host, 2026-12-24, synthetic agent turns: 27 to 8 ms at 56K tokens, 80 to 19 ms
-  at 205K, 290 to 64 ms at 705K. Requests with images are rendered whole.
+  at 205K, 290 to 64 ms at 705K. Conversations with images grow the same way.
 - Prefix cache: a prompt keeps points at its first eight V4.1 message boundaries within its first 32,768 tokens
   (at least 256 tokens apart; a shared preamble such as an agent sub-session's system prompt, tools and instructions
   can be forked at its last shared message, not only at the system prompt's end), at its last three message

@@ -1411,6 +1411,46 @@ def test_a_growing_conversations_prompts_are_those_of_a_whole_render(model_dir, 
     assert stats["start_tokens"] == sum(len(s.ids) for s in app._prompt_reuse._starts.values())
 
 
+@pytest.mark.parametrize("real", [False, True])
+def test_a_growing_conversation_with_images_too(model_dir, monkeypatch, real):
+    """As above with images in user messages and tool results: the same ids, spans and frames."""
+    pytest.importorskip("PIL")
+    from tensorfold.cuda.prompt_reuse import PromptReuse
+
+    if real:
+        from tests.test_ds41_reasoning_replay import MODEL
+
+        if not (MODEL / "tokenizer.json").exists():
+            pytest.skip("the DeepSeek-V4.1 tokenizer is not present")
+        model_dir = MODEL
+    app, _ = _vision_app(model_dir if real else _splitting(model_dir), monkeypatch, real=real)
+    fresh, _ = _vision_app(model_dir, monkeypatch, real=real)
+    if app.segments is None:
+        pytest.skip("this tokenizers version is not qualified")
+    fresh._prompt_reuse = PromptReuse(0)
+    options = {"tools": [{"type": "function", "function": {"name": "read_file"}}], "max_tokens": 8,
+               "chat_template_kwargs": {"thinking": True}}
+    start = _image_conversation()
+    image = start[1]["content"][1]
+    more = [{"role": "assistant", "content": "Two.", "tool_calls": [
+                {"id": c, "type": "function", "function": {"name": "read_file", "arguments": "{}"}} for c in ("x", "y")]},
+            {"role": "tool", "tool_call_id": "y", "content": [{"type": "text", "text": "second"}, image]},
+            {"role": "tool", "tool_call_id": "x", "content": [start[-1]["content"][0]]},
+            {"role": "assistant", "content": "Done."}, {"role": "user", "content": "Thanks."},
+            {"role": "assistant", "content": "Bye."}, {"role": "user", "content": [image, {"type": "text", "text": "One more."}]}]
+    for n, end in enumerate((0, 3, 5, 7)):
+        body = {"messages": [*start, *more[:end]], **options}
+        counted = app.tokenize({k: v for k, v in body.items() if k != "max_tokens"})
+        got, want = app.prepare(body, True), fresh.prepare(body, True)
+        assert counted["tokens"] == list(got.prompt) == list(want.prompt)
+        assert got.vision.blocks == want.vision.blocks and got.conversation == want.conversation
+        assert [f.content_hash for f in got.vision.frames] == [f.content_hash for f in want.vision.frames]
+        stats = app._prompt_reuse.stats()
+        assert (stats["continued"], stats["hits"]) == (n, n + 1)
+        for one in (app, fresh):
+            one.template.remember_reply(None, "Done.", None, "all seen", conversation=got.conversation)
+
+
 def test_a_changed_recall_or_a_refusal_goes_through_the_whole_render(model_dir):
     from tensorfold.cuda.prompt_reuse import PromptReuse
 

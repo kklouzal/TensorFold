@@ -8,7 +8,7 @@ encoded. At 200K tokens a count takes 19 ms instead of 80.
 Only templates whose render is a pure function of its arguments plus a state token they report take part
 (``render_state``: DeepSeek-V4.1's encoder and its ``ReasoningMemory`` generation; a Jinja template that reads neither
 the clock nor Jinja's randomness, ``ChatTemplate``); the key digests every argument of that render. Requests with
-images, host payload credits or canonical capture never take part."""
+host payload credits or canonical capture never take part, and those with images only for a renderer that ``continues``."""
 
 from __future__ import annotations
 

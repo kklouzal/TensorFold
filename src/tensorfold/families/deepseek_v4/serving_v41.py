@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from array import array
 from bisect import bisect_left
 from dataclasses import dataclass
 from itertools import accumulate
@@ -793,19 +794,23 @@ class V41ChatTemplate:
         return self._splits[1] and (bool(tools) or not enable_thinking)
 
     def render_rest(self, messages: list[dict[str, Any]], *, after: bytes, enable_thinking: bool,
-                    extra: dict[str, Any] | None = None, add_generation_prompt: bool = True):
+                    extra: dict[str, Any] | None = None, add_generation_prompt: bool = True,
+                    allow_images: bool = False):
         """What ``render`` writes after the prompt of the messages before these, whose recall digest is ``after``:
         (text, digest, recall lookups). ``messages`` start with the reply to that prompt."""
         looked: list = []
-        messages, digest = self.reasoning.restore(self._normalized(messages, False), after=after, looked=looked)
+        messages, digest = self.reasoning.restore(self._normalized(messages, allow_images), after=after, looked=looked)
         text = render_literals(messages, self.literals, thinking=bool(enable_thinking), continued=True,
-                               reasoning_effort=(extra or {}).get("reasoning_effort"),
+                               reasoning_effort=(extra or {}).get("reasoning_effort"), images=allow_images,
                                add_generation_prompt=add_generation_prompt)
         return text, digest, looked
 
     def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None, compact=False):
         """The prompt's token ids, request text never becoming a control token: a list, or (``compact``) one
-        ``array('i')`` of the same ids (the server's ``PreparedRequest.prompt_ids``)."""
+        ``array('i')`` of the same ids (the server's ``PreparedRequest.prompt_ids``). Such an array is a prompt the
+        server encoded before (``App._chat_ids``)."""
+        if isinstance(text, array):
+            return text if compact else text.tolist()
         return self.literals.encode(tokenizer, text, segments=segments, ids_credit=ids_credit,
                                     cache_credit=cache_credit, compact=compact)
 

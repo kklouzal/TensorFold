@@ -1094,7 +1094,8 @@ class App:
                 nonlocal seen
                 seen = digest
 
-            def render(messages: list[dict[str, Any]], **images: bool) -> str:   # text renders as it always has
+            def render(messages: list[dict[str, Any]], looked: list | None = None, digest: bool = False,
+                       **images: bool) -> str:           # text renders as it always has
                 nonlocal thought_open, canonical
                 if capture:
                     canonical = _CanonicalInput.capture(self, "chat", {
@@ -1114,9 +1115,9 @@ class App:
                                                 **({"max_render_bytes": ceiling} if ceiling is not None else {}),
                                                 **({"add_generation_prompt": False} if not add_generation_prompt else {}),
                                                 # the digest ``remember_reply`` keys the reply by
-                                                **({"conversation": remembered} if memory and (remember or reuse
-                                                   is not None) else {}),
-                                                **({"looked": looked} if grows else {}),
+                                                **({"conversation": remembered} if memory and (remember or digest)
+                                                   else {}),
+                                                **({"looked": looked} if looked is not None else {}),
                                                 **images)
                 except TemplateError as exc:     # the checkpoint's template refuses the request (``raise_exception``)
                     raise RequestError(f"the chat template rejected the request: {exc}") from exc
@@ -1130,24 +1131,28 @@ class App:
             memory = getattr(self.template, "remember_reply", None) is not None   # a reasoning-recall renderer
             remember = for_generation and memory
             images = has_images(body["messages"])
-            # a chat following its own /v1/tokenize reuses those ids (``prompt_reuse``: pure renders only)
-            reuse = state = None
-            grows, looked = False, []                   # the next prompt of this conversation starts with this one
-            store = self._prompt_reuse
-            if not images and credit is None and not capture:
-                reuse, state = PromptReuse.key(self.template, messages=body["messages"], tools=tools,
-                                               thinking=thinking, kwargs=kwargs,
-                                               add_generation_prompt=add_generation_prompt,
-                                               max_render_bytes=getattr(self, "render_budget_bytes", None))
-                continues = getattr(self.template, "continues", None) if reuse is not None else None
-                grows = continues is not None and continues(self.tok, tools=tools, enable_thinking=thinking)
+
+            def whole(messages, looked, digest, **flags):
+                return render(messages, looked, digest, **flags), seen, thought_open
+
+            chat_ids = functools.partial(self._chat_ids, whole, tools=tools, thinking=thinking, kwargs=kwargs,
+                                         add_generation_prompt=add_generation_prompt)
+
+            def image_ids(messages):
+                nonlocal seen
+                made = chat_ids(messages, allow_images=True)
+                seen = made.conversation
+                return made.compact
+
+            continues = getattr(self.template, "continues", None)       # such a template's ``encode`` takes ids too
             if images:
                 retire = (self.vision.requests.close_if_unclaimed
                           if getattr(self.vision, "is_media_runtime", False) else None)
                 in_order = getattr(self.template, "prompt_order", None)     # a renderer that moves tool results
                 rendered = prepare_images(self.vision, body["messages"] if in_order is None else in_order(body["messages"]),
-                                          lambda messages: render(messages, allow_images=True,
-                                                                  allow_audio=bool(getattr(self.vision, 'audio', False))),
+                                          image_ids if continues is not None and credit is None and not capture else
+                                          (lambda messages: render(messages, allow_images=True,
+                                                                   allow_audio=bool(getattr(self.vision, 'audio', False)))),
                                           context_limit=self._context_limit() if for_generation else None,
                                           limits=getattr(self, "image_limits", DEFAULT_LIMITS),
                                           max_visual_tokens=getattr(self, "vision_image_tokens", None),
@@ -1169,43 +1174,10 @@ class App:
 
                         rollback(rendered.vision, primary, lambda: retire(rendered.vision))
                     raise
-            owners = (self.tok, self.template, self.segments)
-            hit = None if reuse is None else store.get(reuse, owners)
-            if hit is not None:
-                # a compact entry's tuple is handed out as it is (immutable); the list form gets its own copy
-                prompt = hit.ids if hit.compact is not None else list(hit.ids)
-                seen, thought_open, prompt_ids = hit.conversation, hit.thought_open, hit.compact
-            elif grows and (longer := self._continued(reuse, owners, body["messages"], thinking, kwargs,
-                                                      add_generation_prompt)) is not None:
-                prompt_ids, seen = longer
-                prompt = tuple(prompt_ids.tolist()) if self.compact_prompts else prompt_ids.tolist()
-                prompt_ids = prompt_ids if self.compact_prompts else None
-                if self.template.render_state() == state:
-                    store.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids), continued=True)
-            else:
-                text = render(body["messages"])
-                from tensorfold.server.prompt_literals import PromptEncodingError
-                try:
-                    if credit is None and self.compact_prompts:
-                        # one array from the encoder and one tuple of its ids: no prompt list is kept, so nothing the
-                        # cyclic collector walks, and no copy downstream (generate_gated, Scheduler.submit). The
-                        # tuple is built from a list: of ints only, it is then born untracked (tuple(array) is not)
-                        prompt_ids = self.template.encode(self.tok, text, segments=self.segments, compact=True)
-                        prompt = tuple(prompt_ids.tolist())
-                    elif credit is None:
-                        prompt = self.template.encode(self.tok, text, segments=self.segments)
-                    else:
-                        prompt = self.template.encode(self.tok, text, segments=self.segments,
-                                                      ids_credit=credit.ids, cache_credit=credit.segment_cache)
-                except PromptEncodingError as exc:
-                    raise RequestError(f"the chat template could not encode literal content: {exc}") from exc
-                # kept only when the template's state did not change while it rendered
-                if reuse is not None and prompt and self.template.render_state() == state:
-                    store.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids))
-                if grows and prompt and add_generation_prompt:
-                    store.begin(reuse, len(body["messages"]), Start(
-                        prompt_ids if prompt_ids is not None else array("i", prompt), seen, tuple(looked),
-                        len(str.__str__(text).encode("utf-8")), owners))
+            made = chat_ids(body["messages"], credit=credit, keep=credit is None and not capture)
+            # a compact entry's tuple is handed out as it is (immutable); the list form gets its own copy
+            prompt = made.ids if made.compact is not None else list(made.ids)
+            seen, thought_open, prompt_ids = made.conversation, made.thought_open, made.compact
             if remember:
                 conversation = seen
         elif isinstance(body.get("prompt"), list):       # token ids (vLLM's and OpenAI's form): served as given
@@ -1243,7 +1215,60 @@ class App:
                                thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical,
                                conversation=conversation, prompt_ids=prompt_ids)
 
-    def _continued(self, key, owners, messages, thinking, kwargs, add_generation_prompt):
+    def _chat_ids(self, render, messages, *, tools, thinking, kwargs, add_generation_prompt, credit=None, keep=True,
+                  **images: bool) -> Prepared:
+        """A chat prompt's ids: those of the identical render made just before (a chat after its own /v1/tokenize), the
+        conversation's last prompt and what follows it (``continues``), or ``render``'s text encoded. ``keep``: look
+        for the first two and leave this one for later prompts."""
+        from tensorfold.server.prompt_literals import PromptEncodingError
+
+        store, key, state, looked = self._prompt_reuse, None, None, None
+        owners = (self.tok, self.template, self.segments)
+        if keep:
+            key, state = PromptReuse.key(self.template, messages=messages, tools=tools, thinking=thinking,
+                                         kwargs=[kwargs, images] if images else kwargs,
+                                         add_generation_prompt=add_generation_prompt,
+                                         max_render_bytes=getattr(self, "render_budget_bytes", None))
+        if key is not None:
+            made = store.get(key, owners)
+            if made is not None:
+                return made
+            continues = getattr(self.template, "continues", None)
+            if continues is not None and continues(self.tok, tools=tools, enable_thinking=thinking):
+                longer = self._continued(key, owners, messages, thinking, kwargs, add_generation_prompt, images)
+                if longer is not None:
+                    ids, seen = longer
+                    made = Prepared(tuple(ids.tolist()), seen, False, owners, ids if self.compact_prompts or images else None)
+                    if self.template.render_state() == state:
+                        store.put(key, made, continued=True)
+                    return made
+                looked = []
+        text, seen, thought_open = render(messages, looked, key is not None, **images)
+        try:
+            prompt_ids = None
+            if credit is None and (self.compact_prompts or images):
+                # one array from the encoder and one tuple of its ids: no prompt list is kept, so nothing the
+                # cyclic collector walks, and no copy downstream (generate_gated, Scheduler.submit). The
+                # tuple is built from a list: of ints only, it is then born untracked (tuple(array) is not)
+                prompt_ids = self.template.encode(self.tok, text, segments=self.segments, compact=True)
+                prompt = tuple(prompt_ids.tolist())
+            elif credit is None:
+                prompt = self.template.encode(self.tok, text, segments=self.segments)
+            else:
+                prompt = self.template.encode(self.tok, text, segments=self.segments,
+                                              ids_credit=credit.ids, cache_credit=credit.segment_cache)
+        except PromptEncodingError as exc:
+            raise RequestError(f"the chat template could not encode literal content: {exc}") from exc
+        made = Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids)
+        # kept only when the template's state did not change while it rendered
+        if key is not None and prompt and self.template.render_state() == state:
+            store.put(key, made)
+        if looked is not None and prompt and add_generation_prompt:
+            store.begin(key, len(messages), Start(prompt_ids if prompt_ids is not None else array("i", prompt), seen,
+                                                  tuple(looked), len(str.__str__(text).encode("utf-8")), owners))
+        return made
+
+    def _continued(self, key, owners, messages, thinking, kwargs, add_generation_prompt, images):
         """(ids, recall digest) of a chat prompt that starts with one prepared before (``PromptReuse.start``), or None:
         it starts with none, or it needs a whole render (which also words every refusal)."""
         from jinja2.exceptions import TemplateError
@@ -1262,7 +1287,7 @@ class App:
         try:
             text, seen, looked = self.template.render_rest(messages[n:], after=start.conversation,
                                                            enable_thinking=thinking, extra=kwargs,
-                                                           add_generation_prompt=add_generation_prompt)
+                                                           add_generation_prompt=add_generation_prompt, **images)
             rendered = start.rendered + len(str.__str__(text).encode("utf-8"))
             if key.size > budget or rendered > budget:
                 return None
