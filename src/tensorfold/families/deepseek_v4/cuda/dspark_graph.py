@@ -835,7 +835,10 @@ class FixedVerifyOwner:
         for variant, sets in self.alternates.items():
             ab.current = ab.VARIANTS[variant]
             free = torch.cuda.mem_get_info()[0]
-            for shape in sorted({*sets[0].values(), *sets[1].values()}, key=lambda s: -s.tokens):
+            # In one order on every rank, which a set of shapes with equal rows does not have: each capture's warm-up runs
+            # cross-rank sums.
+            for shape in sorted(dict.fromkeys((*sets[0].values(), *sets[1].values())),
+                                key=lambda s: (-s.tokens, s.bucket)):
                 shape.capture(pool, stream, outer)
             torch.cuda.synchronize()
             if self.shape.engine.rank == 0:
