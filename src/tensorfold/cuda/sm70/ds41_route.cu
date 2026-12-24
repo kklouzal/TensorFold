@@ -39,19 +39,33 @@ __device__ __forceinline__ int order(float key) {
   return b < 0 ? b ^ 0x7fffffff : b;
 }
 
-constexpr int kTaken = INT32_MIN;
-
-__device__ __forceinline__ void route(const Args& a, int t) {
-  __shared__ float score[kExperts];
-  __shared__ int keys[kExperts];
-  const int tid = threadIdx.x, lane = tid & 31;
+// The place of bit n (from 0) among the set bits of `bits`, which has more than n.
+__device__ __forceinline__ int place(uint32_t bits, int n) {
+  int at = 0;
 #pragma unroll
-  for (int e = tid; e < kExperts; e += kThreads) {
-    const float* from = a.parts + int64_t(t) * kParts * kExperts + e;
+  for (int width = 16; width; width >>= 1) {
+    const int low = __popc(bits & ((1u << width) - 1));
+    if (n >= low) n -= low, at += width, bits >>= width;
+  }
+  return at;
+}
+
+// Token t's route by the CTA. The picks are looked for among the experts whose key is not under a bound that at least
+// `picks` keys reach: the least of the largest keys of disjoint groups of experts, as many as picks (two warps' experts a
+// group) or more (one's). About 15 of the 384 reach it if the keys are in no order; every one is looked at, 32 at a time.
+__device__ __forceinline__ void route(const Args& a, int t) {
+  static_assert(kExperts == kThreads && kThreads / 32 == 12 && kMaxPicks <= 12, "a thread an expert; a group a pick");
+  __shared__ float score[kExperts];
+  __shared__ int keys[kExperts], largest[12], best_key[kMaxPicks], best_id[kMaxPicks];
+  __shared__ uint32_t reach[12];
+  const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+  int key;
+  {
+    const float* from = a.parts + int64_t(t) * kParts * kExperts + tid;
     float part[kParts];
 #pragma unroll
     for (int b = 0; b < kParts; ++b) part[b] = __ldcs(from + b * kExperts);
-    const float bias = a.bias[e];
+    const float bias = a.bias[tid];
 #pragma unroll
     for (int n = kParts / 2; n >= kParts / 4; n /= 2)
 #pragma unroll
@@ -61,41 +75,60 @@ __device__ __forceinline__ void route(const Args& a, int t) {
     for (int b = 1; b < kParts / 4; ++b) g = __fadd_rn(g, part[b]);
     g = __fmul_rn(g, a.drop);
     const float s = sqrtf(g > 20.f ? g : log1pf(exp_of(g)));
-    score[e] = s;
-    keys[e] = order(__fadd_rn(s, bias));
+    score[tid] = s;
+    keys[tid] = key = order(__fadd_rn(s, bias));
   }
+  int top = key;
+#pragma unroll
+  for (int step = 16; step; step >>= 1) top = max(top, __shfl_xor_sync(kAll, top, step));
+  if (lane == 0) largest[warp] = top;
   __syncthreads();
-  if (tid >= 32) return;
-  int key[kExperts / 32], picked[kMaxPicks];
+  int bound = INT32_MAX;
 #pragma unroll
-  for (int j = 0; j < kExperts / 32; ++j) key[j] = keys[32 * j + lane];
+  for (int i = 0; i < 6; ++i)
+    bound = min(bound, a.picks <= 6 ? max(largest[i], largest[i + 6]) : min(largest[i], largest[i + 6]));
+  const uint32_t mine_reach = __ballot_sync(kAll, key >= bound);
+  if (lane == 0) reach[warp] = mine_reach;
+  __syncthreads();
+  if (warp) return;
+
+  // The warp's lanes hold the best so far, in order, and then the next that reach the bound, by id: of equal keys the lower
+  // lane's has the lower id. A lane without one sorts last, behind the at least `picks` there are.
+  int id = 0, held = 0, seen = 0, count;
+  do {
+    const int n = seen + lane - held;
+    uint32_t bits = 0;
+    int first = 0, from = 0;
+    count = 0;
 #pragma unroll
-  for (int p = 0; p < kMaxPicks; ++p) {
-    if (p >= a.picks) break;
-    int best = key[0], at = 0;
+    for (int w = 0; w < 12; ++w) {
+      const uint32_t word = reach[w];
+      if (n >= count) bits = word, first = count, from = 32 * w;
+      count += __popc(word);
+    }
+    const bool one = lane < held || n < count;
+    if (lane >= held && one) {
+      id = from + place(bits, n - first);
+      key = keys[id];
+    }
+    const uint32_t all = __ballot_sync(kAll, one);
+    int before = 0;
 #pragma unroll
-    for (int j = 1; j < kExperts / 32; ++j)
-      if (key[j] > best) best = key[j], at = j;
-    int top = best;
-#pragma unroll
-    for (int step = 16; step; step >>= 1) top = max(top, __shfl_xor_sync(kAll, top, step));
-    int id = kExperts;
-    for (uint32_t tied = __ballot_sync(kAll, best == top); tied; tied &= tied - 1)
-      id = min(id, __shfl_sync(kAll, 32 * at + lane, __ffs(tied) - 1));
-    picked[p] = id;
-#pragma unroll
-    for (int j = 0; j < kExperts / 32; ++j)
-      if (32 * j + lane == id) key[j] = kTaken;
-  }
+    for (int other = 0; other < 32; ++other) {
+      const int theirs = __shfl_sync(kAll, key, other);
+      before += (all >> other & 1) && (other < lane ? theirs >= key : theirs > key);
+    }
+    if (one && before < a.picks) best_key[before] = key, best_id[before] = id;
+    __syncwarp();
+    if (lane < a.picks) key = best_key[lane], id = best_id[lane];
+    seen += 32 - held;
+    held = a.picks;
+  } while (seen < count);
   float total = 0.f;
 #pragma unroll
   for (int p = 0; p < kMaxPicks; ++p)
-    if (p < a.picks) total = __fadd_rn(total, score[picked[p]]);
+    if (p < a.picks) total = __fadd_rn(total, score[best_id[p]]);
   if (lane >= a.picks) return;
-  int id = 0;
-#pragma unroll
-  for (int p = 0; p < kMaxPicks; ++p)
-    if (p == lane) id = picked[p];
   const int local = a.expert_to_local ? a.expert_to_local[id] : id - a.first;
   const bool mine = a.expert_to_local ? local >= 0 : local >= 0 && local < a.count;
   const int64_t at = int64_t(t) * a.picks + lane;
