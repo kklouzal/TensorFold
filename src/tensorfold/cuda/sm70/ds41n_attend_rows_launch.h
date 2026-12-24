@@ -15,14 +15,10 @@ using ds41_sparse_attention::Turn;
 
 constexpr int kMaxTokens = 64, kValues = kHeads * kDim, kLatent = 1024, kHidden = 5120;  // wo_a, wo_b: K, n
 constexpr int kKeys = kWindow + 512;       // a token's keys with compressed rows; kWindow without
-constexpr int kTile = 32, kPair = 2;       // keys a tile, tiles a CTA
+constexpr int kTile = 32;                  // keys a tile
 constexpr int kStats = 3 * kHeads, kHalfGroups = kDim / kRotorHalf;
 static_assert(kHalfGroups == kHeads, "a stats row is three groups of eight floats");
 
-#ifndef PAIR_COPIES
-#define PAIR_COPIES 16
-#endif
-constexpr int kCopies = PAIR_COPIES;       // of the table of a code byte's two values
 constexpr int kThreads = ds41_dense::kSpreadThreads, kBlocks = 160, kRegisters = 128;  // two CTAs an SM of the V100
 // The projections in units of a CTA: 8 weight tiles (one a warp) x one group of 128 columns.
 constexpr int kLatentTiles = kLatent / 32, kLatentChunks = kValues / 128;
@@ -48,10 +44,15 @@ inline int64_t work_bytes(int64_t keys, int64_t tokens, int64_t mt) {
                    (kValues + kLatent) * sizeof(__half)) +
          partial_floats(mt) * sizeof(float);
 }
-constexpr int64_t shared_bytes(int64_t mt) {
-  constexpr int64_t values = kThreads * 16 * sizeof(float);       // the values' partial sums; more than their operands
+// The CTA's area of shared memory for one stage's operands or partial sums.
+constexpr int64_t area_bytes(int64_t mt) {
+  constexpr int64_t queries = 2 * kHeads * ds41_sparse_attention::kQLd * sizeof(__half);  // the scores', of two tiles
+  static_assert(queries >= kThreads * 16 * int64_t(sizeof(float)), "more than the values' partial sums, these more than their operands");
   const int64_t staged = mt * 128 * 16;
-  return (values > staged ? values : staged) + 256 * kCopies * sizeof(uint32_t) + (kHeads * 2 + 2) * sizeof(float) +
+  return queries > staged ? queries : staged;
+}
+constexpr int64_t shared_bytes(int64_t mt) {
+  return area_bytes(mt) + 256 * sizeof(uint32_t) + (kHeads * 2 + 2) * sizeof(float) +
          kHeads * kRotorHalf * sizeof(float);
 }
 
@@ -59,7 +60,7 @@ constexpr int64_t shared_bytes(int64_t mt) {
 // wo_a [1024][4096], wo_b [5120][1024]: Q5_K or Q8_0 planes. out: FP32 [tokens][5120], the FP16-rounded products.
 // kUnsupported: no instance.
 cudaError_t launch(const Args& args, const Turn& turn, void* work, const ds41_dense::Segment& wo_a,
-                   const ds41_dense::Segment& wo_b, float* out, uint64_t* meeting, int tokens, int mt,
+                   const ds41_dense::Segment& wo_b, float* out, uint64_t* meeting, uint64_t* loads, int tokens, int mt,
                    cudaStream_t stream, ds41_dense::Rows& outcome);
 
 }  // namespace ds41_attend_rows

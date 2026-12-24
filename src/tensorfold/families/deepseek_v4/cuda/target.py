@@ -223,7 +223,7 @@ class Target:
             from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
             from tensorfold.cuda.sm70.ds41n_attend_rows import AttendRows as NewAttendRows     # experiment only
-            self.new_attend = {ly.index: NewAttendRows(ly.wo_a, ly.wo_b) for ly in w.layers if ly.ratio}
+            self.new_attend = {ly.index: NewAttendRows(ly.wo_a, ly.wo_b) for ly in w.layers}
             self.decode_attention = {
                 ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
                                      (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
@@ -256,10 +256,6 @@ class Target:
                     pooled = (dict(scores=ly.comp_wgate, shifts=ly.comp_shifts, state=self.c2[ly.index])
                               if ly.ratio == 2 else {})
                     self.compressors[ly.index] = ds41_compress.CompressRows(
-                        ly.comp_wkv, ly.comp_norm, ly.idx_wk, ly.idx_k_norm, self.g.eps, ly.wq_b.scratch, **pooled)
-                    from tensorfold.cuda.sm70 import ds41n_compress           # experiment only
-                    self.new_compressors = getattr(self, "new_compressors", {})
-                    self.new_compressors[ly.index] = ds41n_compress.CompressRows(
                         ly.comp_wkv, ly.comp_norm, ly.idx_wk, ly.idx_k_norm, self.g.eps, ly.wq_b.scratch, **pooled)
         self.local = w.local_experts
         from tensorfold.cuda.sm70 import ds41_decode_moe
@@ -484,9 +480,10 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
-        one_launch = fused is not None and fused[1] is not None and tokens >= (65 if ab.on("sep") else ATTEND_ROWS_MIN)
+        newer = fused is not None and ab.on("attn" if ly.ratio else "attw")          # experiment only
+        one_launch = newer or fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
         if one_launch:
-            partial = (self.new_attend[ly.index] if ab.on("luts") else fused[1])(query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
+            partial = (self.new_attend[ly.index] if newer else fused[1])(query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
         elif cold is None:
             if fused is not None:
                 extra["turn"] = rope_cs, rotor.status, ly.index
@@ -589,7 +586,7 @@ class Target:
                 projected = torch.empty((2, x.shape[0], 512), dtype=torch.float32, device=x.device)
             more = dict(requests=(step.qsl, step.req_slot), commit=single, projected=projected,
                         kept=None if step.spec is None else step.spec.kept_c2(ly.index))
-        (self.new_compressors if ab.on("comp") else self.compressors)[ly.index](x, step.positions, table, valid, step.token_req, self.pool.cache, step.block_table,
+        self.compressors[ly.index](x, step.positions, table, valid, step.token_req, self.pool.cache, step.block_table,
                                    layout=self.pool.layout, status=self.rotor_cache.status, layer=ly.index, **more)
         if projected is not None:
             self.c2[ly.index].commit_all(*projected, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)

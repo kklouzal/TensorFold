@@ -48,7 +48,7 @@ class AttendRows:
         if tuple((m.n, m.k) for m in members) != SHAPES:
             raise ValueError(f"attention rows need projections {SHAPES}, got {[(m.n, m.k) for m in members]}")
         self.planes = [(m.codes, m.high, m.scale, m.fmt) for m in members]
-        self.meeting = wo_a.scratch.meeting
+        self.meetings = wo_a.scratch.meeting, torch.zeros_like(wo_a.scratch.meeting)      # the second: of loads (.cu)
 
     def __call__(self, query, step, ring, window, sink, turn, *, cache=None, block_table=None, layout=None, layer=None,
                  topk=None):
@@ -62,5 +62,5 @@ class AttendRows:
             block, row_bytes = layout.block_size, layout.compressed_row_bytes
             ratio, _rows, offset, _index = layout.regions[layer]
         extension().run(out, query, ring, window, step.qsl, step.req_slot, cache, block_table, step.positions,
-                        step.valid, step.token_req, topk, sink, SCALE, block, ratio, offset, row_bytes, *turn, *self.planes, self.meeting)
+                        step.valid, step.token_req, topk, sink, SCALE, block, ratio, offset, row_bytes, *turn, *self.planes, *self.meetings)
         return out
