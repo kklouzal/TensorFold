@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
+  `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
+  now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
+  a GPU instead of 1.39, and so does each kept prefix point. A prefix cache saved by an earlier version is discarded at the
+  first start. Speed and output quality are to be measured.
+  [The window's rows](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows)
 - **DeepSeek-V4.1 on V100: one stream decodes about 3% faster, two about 2%.** Three large reads (an indexer projection,
   the index keys and the drafter's vocabulary weights) no longer push the kernels' machine code out of the GPU's L2 cache.
   A round takes 2.9% less time at one stream with 8K prompts and 2.7% less with a 100K prompt, with the same output bits.

@@ -1843,7 +1843,7 @@ placement. Rank 0 logs the sampled per-node split.
 | `--prefix-host-shared` | Off by default. Keeps ONE copy of the host prefix tier that all eight ranks map instead of one identical pinned copy per rank, so the same host RAM holds eight times the conversations; `--prefix-host-bytes` is then that copy's size and `--kv-persist-max-bytes` bounds the whole image (rank 0 writes it). Rank 0 writes every spill; each spill and restore ends with one extra collective. Its speed is **unmeasured on this host** (production evidence is kered59's, PR #86). A persisted image written in the other mode is discarded at startup: convert a per-rank image first with `python tools/ds41_kv_image_to_shared.py DIR` (takes `DIR/.lock`; refuses while a server holds it or when the ranks' payloads differ). `/stats` `prefix_cache.host.shared` and byte keys without `_per_rank`; see [the prefix cache notes](../deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared). |
 | `--kv-persist-dir DIR` | Off by default. On a graceful shutdown, every retained conversation prefix (VRAM chains spilled first) is written to DIR and restored into the host tier at the next startup, before graph capture. The restore requires the same checkpoint, KV writer format (`target.KV_FORMAT`, bumped only when the stored KV representation changes), KV dtype, page/snapshot geometry, TP/ETP, C2 set, Engram, and DSpark mode. The expert placement is not part of it: retained prefixes survive live rebalances and restarts on another placement, because KV computed under any placement differs only by expert reduction order (numerically equivalent, not bit-identical); older images that still name a placement restore normally. Every rank restores or none does: checksums are verified, a torn `.tmp` write is ignored, and the restored image stays on disk until a newer one is published, so a failed startup, a crash or a shutdown persist killed mid-write restores it again (it is still exact KV of its token ids, so restoring it is safe; while a persist writes, DIR holds both images). DIR is created 0700 and must be owned by the server user; files are 0600. One server at a time: rank 0 holds `DIR/.lock` (a second server pointed at DIR fails at startup instead of deleting the first one's image; images written before the lock restore unchanged), and an image that does not match is deleted, so use one directory per deployment (Gemma 4 `--tp 8` writes the same image format with its own identity). Each rank checksums its payload per 64 MiB piece (sha256) on 4 threads and moves it with direct IO where the filesystem supports it (bypassing the page cache); the restore pins the next host-tier chunk while the pinned ones read; on btrfs the image directory is marked no-copy-on-write (no filesystem checksums or compression, which KV does not need: the image's sha256 digests cover every byte). Token ids are stored as int32 in `ids.bin` beside `meta.json`. Images written in the previous format (one payload digest, ids inline in `meta.json`) still restore. With the previous format, writing measured 87-111 s for 11.1 GiB/rank (64-108 s over 12 earlier shutdowns; spill from VRAM included, all ranks writing), about 100 MiB/s per rank at worst; the launcher keeps that rate until the new path is measured on the 8x V100 host. `tools/launch_cuda_tp.py` waits drain + 15 s + persist for its ranks, persist = 30 s + 1.25 x the image bound per rank / 100 MiB/s (the bound: `--kv-persist-max-bytes`, at most `--prefix-host-bytes` / 8; unset tier: 8 GiB), and logs the total at startup (`launcher: shutdown grace`). `docker stop -t` must exceed it: with the default 45 s drain, a 16 GiB/rank tier (`--prefix-host-bytes 137438953472`) gives 295 s (use `-t 305`), the default 64 GiB tier 192 s (`-t 203`). This is user-authorized conversation KV, not a disk cache of prepared weights or graphs. |
 | `--kv-persist-max-bytes B` | Per-rank bound for that image: whole conversations first, then live before stale, each most recently used first (the longest point's last use, recorded in the image so it survives restarts; ties by value). The default is the host tier's capacity, which holds every entry, so the order matters only below it. |
-| `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant Q4 for both sliding-window and compressed attention latents. DeepSeek stores one 272-byte row for shared K and V. The learned index rows retain their separate format. |
+| `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant for the attention's latents, one row for shared K and V: 4-bit codes for the compressed ones in the page pool (272 bytes a row), 8-bit codes for the sliding window's last 128 rows (528 bytes; see [the window's rows](#the-sliding-windows-rows)). The learned index rows retain their separate format. |
 | `--kv-dtype fp8-window+fp4-compressed` | DeepSeek's native cache path uses FP8-quantized sliding-window values and packed FP4 compressed attention latents. The historical `bf16` value selects this same path. |
 | `--yarn-factor F` | Overrides the checkpoint's static YaRN factor on compressed layers. Window-only layers retain plain RoPE. |
 | `--queue-timeout-s S` | Bounds the queue wait (503 after). |
@@ -1868,10 +1868,34 @@ The V100 provider simulates them in FP16 with software conversions. The
 reference uses BF16 around these operations.
 
 H64 cold prefill uses the same grouping when it computes an FP8 window
-operand. The H64 ring and main cache encode the selected RotorQuant format
+operand. The H64 ring and main cache encode their RotorQuant formats
 directly. Learned index rows and compressed latent encoding retain their
 existing paths. Full-model throughput and quality of the grouping correction
 remain to be verified.
+
+### The sliding window's rows
+
+With `--kv-dtype rotorquant-iso64-norm4-h64` every layer keeps the last 128 rows of a request at 8 bits a value; until
+2026-12-24 they had the pages' 4-bit format. DeepSeek keeps the window in FP8.
+
+| | pages | window |
+|---|---|---|
+| basis, groups | Iso64 (H64), 64 values | the same |
+| code | 4 bits, one of 16 centroids | 8 bits, two's complement, evenly spaced |
+| scale of a group, FP16 | its RMS | its largest magnitude / 127, rounded up: no code passes 127, nothing is clamped |
+| bytes a row of 512 values | 272 | 528 |
+| noise power on Gaussian rows, relative | 8.9e-3 | 3.5e-5 |
+
+Decode rounds and prompts encode the window with the same function (`encode_window` in `ds41_row_ops.cuh`), so equal values
+give equal rows.
+
+A request's rings take 2.70 MB on each GPU instead of 1.39, 89 MB instead of 46 for 33 of them, and a kept prefix point's copy of
+them 50 pool pages instead of 26, which is 1.3 MB more in GPU memory or in the host tier. The KV budget counts both. An
+image that `--kv-persist-dir` saved with 4-bit windows does not match (`target.KV_FORMAT` 2): the first start deletes it and
+begins with an empty prefix cache.
+
+Speed and output quality with 8-bit windows are to be measured. The measurements elsewhere in this recipe were taken with
+4-bit windows.
 
 ### Experimental native-context window funding
 
