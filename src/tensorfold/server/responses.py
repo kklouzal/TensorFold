@@ -378,16 +378,20 @@ def _event_wire(handler: Any, reply: Any, *, store=None) -> Wire:
                 payload = {"error": health}
         reply.chunk(payload)
 
-    wire = Wire(opened, event, comment)
+    return Wire(opened, event, comment)
+
+
+def _canonical_projection(reply: Any):
+    """How a Responses reply returns in a later request's history (``_run_chat`` hands it to the chat handler)."""
+
     output_items = reply.items if reply.emit is not None else None
 
-    def canonical_projection(message, finish, credit):
+    def project(message, finish, credit):
         # Keep only the actual item authority, not the whole Reply/store/body.
         from tensorfold.server.responses_translate import canonical_output_messages
         return canonical_output_messages(message, finish, output_items=output_items, credit=credit)
 
-    wire.canonical_projection = canonical_projection
-    return wire
+    return project
 
 
 def _run_chat(handler: Any, body: dict[str, Any], wire: Wire) -> None:
@@ -451,6 +455,7 @@ def post(handler: Any, app: Any) -> None:
                           budget=operation.output_budget(base) if operation is not None else None,
                           failure_keep=failure_keep)
             wire = _event_wire(handler, reply, store=store)
+            wire.canonical_projection = _canonical_projection(reply)
             with operation.execution_scope() if operation is not None else nullcontext():
                 try:
                     return _complete(handler, request, reply, wire, store=store)

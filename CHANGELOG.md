@@ -5,6 +5,8 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **`/v1/messages` answers again on CUDA servers.** Every generation through the Anthropic Messages API returned HTTP 500 since
+  2026-11-11: it read a field only Responses replies have. [Messages API](docs/api.md)
 - **DeepSeek-V4.1: images a conversation keeps no longer cost their preparation on every turn.** The server remembers the
   decoded and resized form of inline images and lifts them out of the request before parsing it: a request with five
   1080p screenshots takes 24 ms of CPU instead of 690. Such conversations also recall earlier replies' reasoning when the
