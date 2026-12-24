@@ -87,4 +87,11 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                                 decode_window, split, rope, status, layer);
 }
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("attend", &ds41_sparse_attend); }
+namespace ds41_sparse_attention { cudaError_t ticks(unsigned long long*); cudaError_t clear(); }
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("attend", &ds41_sparse_attend);   m.def("ticks", [] {
+    at::Tensor out = at::empty({2560, 32}, at::kLong);
+    C10_CUDA_CHECK(ds41_sparse_attention::ticks(reinterpret_cast<unsigned long long*>(out.data_ptr<int64_t>())));
+    C10_CUDA_CHECK(ds41_sparse_attention::clear());
+    return out;
+  });
+}

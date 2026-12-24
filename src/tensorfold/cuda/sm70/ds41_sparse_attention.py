@@ -38,7 +38,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_sparse_attention.cpp", here / "ds41_sparse_attention.cu"]
     headers = [here / name for name in (
-        "ds41_sparse_attention.cuh", "ds41_sparse_attention_args.h", "ds41_sparse_attention_launch.h", "ds41_rotor_rope.cuh",
+        "tick_log.cuh", "ds41_sparse_attention.cuh", "ds41_sparse_attention_args.h", "ds41_sparse_attention_launch.h", "ds41_rotor_rope.cuh",
         "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     flags = ["-O3", "--fmad=false"]
     return load_extension("tf_ds41_sparse_attention_", sources, headers, seed=repr(flags).encode(),

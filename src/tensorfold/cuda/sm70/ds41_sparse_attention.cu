@@ -28,6 +28,7 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 
+#include "tick_log.cuh"
 #include "ds41_rotor_rope.cuh"
 #include "ds41_sparse_attention.cuh"
 #include "rotorquant_q4.cuh"
@@ -518,6 +519,7 @@ __device__ __forceinline__ const uint8_t* readable(const Args& a, uint64_t row) 
 
 template <int W>
 __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
+  Log log = log_of(); log.add(1);
   __shared__ __align__(16) half qs[kHeads * kQLd];
   __shared__ uint32_t pairs[256], used[kTile];
   float* part = reinterpret_cast<float*>(qs);  // [4 warps][8 heads][32 keys], over the query once it is read
@@ -535,6 +537,7 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
 #pragma unroll
   for (int i = 0; i < 8; ++i) codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
   const uint32_t word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * warp);
+  __syncwarp(); log.add(20);
   float* stats = s.stats + (int64_t(blockIdx.y) * (W / kTile) + tile) * kStats;
   if (warp == 0) {
     used[bkey] = d != 0;
@@ -545,7 +548,9 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
     const float top = warp_max(d ? tf_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
     if (lane == 0) stats[2 * kHeads + 2 * warp + j] = top;
   }
+  __syncwarp(); log.add(21);
   __syncthreads();
+  log.add(22);
 
   float acc[2][8];  // one accumulator per half group
 #pragma unroll
@@ -575,11 +580,13 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
     value[e] = __fmaf_rn(acc[1][e], s1, __fmul_rn(acc[0][e], s0));
     value[e + 2] = __fmaf_rn(acc[1][e + 2], s1, __fmul_rn(acc[0][e + 2], s0));
   }
+  __syncwarp(); log.add(23);
   __syncthreads();
 #pragma unroll
   for (int e = 0; e < 8; ++e)
     part[(warp * kHeads + crow + (e & 2)) * kTile + cbase + (e & 4) + (e & 1)] = value[e];
   __syncthreads();
+  log.add(24);
 
   // Warp w: heads 2 w and 2 w + 1, lane = key.
   float score[2];
@@ -596,6 +603,7 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
       stats[kHeads + 2 * warp + j] = total;
     }
   }
+  __syncwarp(); log.add(25);
   __stcs(reinterpret_cast<float2*>(s.scores + (int64_t(blockIdx.y) * W + tile * kTile + lane) * kHeads + 2 * warp),
          make_float2(score[0], score[1]));
 }
@@ -654,6 +662,7 @@ __device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, 
 
 template <int W, bool TURN>
 __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s, Turn turn) {
+  Log log = log_of(); log.warp += 1280; log.add(2);
   constexpr int J = 2;  // accumulators per lane, 32 output coordinates each
   constexpr int kPLd = W + 8, kKeys = W / kValueWarps, kSteps = kKeys / 4;
   constexpr int kOperands = kHeads * kPLd * sizeof(half) + W * sizeof(uint64_t);
@@ -689,6 +698,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
 #pragma unroll
   for (int key = tid; key < W; key += kValueThreads) rows[key] = s.rows[at * W + key];
   __syncthreads();
+  log.add(30);
 
   const uint32_t exponent = __float_as_uint(top[0]) & 0x7f800000u;  // 2^e; an all-zero half group: any
   const float down = exponent ? __uint_as_float(0x7f000000u - exponent + (14u << 23)) : 0.f;       // 2^(14 - e)
@@ -708,7 +718,9 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
       ps[h * kPLd + key] = __float2half_rn(__fmul_rn(p, weight));
     }
   }
+  __syncwarp(); log.add(31);
   __syncthreads();
+  log.add(32);
 
   const int arow = (lane & 3) + ((lane >> 4) << 2), kr = lane & 3, qp = (lane >> 2) & 3, hh = lane >> 4;
   uint32_t codes[kSteps];  // this lane's 4 J coordinates of the warp's keys kr, kr + 4, ...
@@ -717,6 +729,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
     const uint8_t* row = readable(a, rows[kKeys * warp + 4 * i + kr]) + first / 2 + 2 * J * (2 * qp + hh);
     codes[i] = load_scale_word<true>(row);
   }
+  __syncwarp(); log.add(33);
   float o[J][8];
 #pragma unroll
   for (int j = 0; j < J; ++j)
@@ -730,12 +743,14 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
     for (int j = 0; j < J; ++j)
       mma_rr(o[j], p.x, p.y, pairs[(codes[i] >> (16 * j)) & 255u], pairs[(codes[i] >> (16 * j + 8)) & 255u]);
   }
+  __syncwarp(); log.add(34);
   __syncthreads();
 #pragma unroll
   for (int j = 0; j < J; ++j)
 #pragma unroll
     for (int e = 0; e < 8; ++e) red[(tid * J + j) * 8 + e] = o[j][e];
   __syncthreads();
+  log.add(35);
   if (warp < 4 * J) {  // C elements e and e + 1 of accumulator j: two neighbouring coordinates of one head
     const int j = warp >> 2, e = 2 * (warp & 3);
     float v[2];
@@ -760,9 +775,11 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
   if constexpr (TURN) {
     static_assert(kValueWarps == kHeads, "warp h turns head h");
     __syncthreads();
+    log.add(36);
     turn_back(turn, turned[warp], lane, first, a.first + at,
               reinterpret_cast<__half2*>(a.out + ((a.first + at) * kHeads + warp) * kDim));
   }
+  __syncwarp(); log.add(37);
 }
 
 template <int W>
@@ -793,3 +810,5 @@ cudaError_t decode_current_launch(const uint8_t* values, uint32_t* decoded, int 
 }
 
 }  // namespace ds41_sparse_attention
+
+TICKS(ds41_sparse_attention)

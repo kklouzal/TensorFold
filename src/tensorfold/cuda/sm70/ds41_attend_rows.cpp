@@ -36,7 +36,7 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
          const Tensor& positions, const Tensor& valid, const Tensor& token_req, const std::optional<Tensor>& topk,
          const Tensor& sink, double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t compressed_row_bytes,
          const Tensor& rope, const Tensor& status, int64_t layer, const Planes& wo_a, const Planes& wo_b,
-         Tensor meeting) {
+         Tensor meeting, Tensor loads) {
   TORCH_CHECK(query.is_cuda() && query.dim() == 3, "attention rows: CUDA operands");
   const auto device = query.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -58,7 +58,7 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
   const auto work = at::empty({work_bytes(topk ? kKeys : kWindow, tokens, mt)}, values.options().dtype(at::kByte));
   ds41_dense::Rows outcome = ds41_dense::Rows::kUnsupported;
   const cudaError_t error = launch(a, turn, work.data_ptr(), first, second, out.data_ptr<float>(),
-                                   ds41_meeting::counter(meeting, device), static_cast<int>(tokens), mt,
+                                   ds41_meeting::counter(meeting, device), ds41_meeting::counter(loads, device), static_cast<int>(tokens), mt,
                                    at::cuda::getCurrentCUDAStream(device.index()), outcome);
   TORCH_CHECK(outcome == ds41_dense::Rows::kLaunched, "attention rows: no instance of ", mt, " row tiles");
   C10_CUDA_CHECK(error);
