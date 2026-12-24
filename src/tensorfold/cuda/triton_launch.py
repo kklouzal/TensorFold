@@ -3,7 +3,7 @@
 ``INTERPRET`` mirrors Triton's own ``TRITON_INTERPRET`` switch, read once at import exactly as Triton 3.2's
 ``triton.jit`` does. Compiled (GPU) runs use the real libdevice. The Triton 3.2 interpreter has no libdevice, so
 there ``tldevice.exp`` / ``log`` / ``floor`` are ``tl.exp`` / ``tl.log`` / ``tl.floor`` (NumPy's, at the operand's
-precision): a CPU-test capability only, never a compiled path.
+precision) and ``log1p`` is made of them: a CPU-test capability only, never a compiled path.
 ``jit`` is ``triton.jit`` whose launches (``kernel[grid](...)`` and ``warmup``) also pass the process-lifetime
 ``tensorfold.cuda.sm70.triton_options.COMPILER_OPTIONS`` (the explicit SM70 Triton 3.2 profile's ``ptx_version=83``;
 Triton 3.2 cannot derive a PTX version from CUDA 12.9's ptxas). Explicit launch options take precedence. Under
@@ -35,12 +35,18 @@ if INTERPRET:
         return tl.log(x)
 
     @triton.jit
+    def _interpreter_log1p(x):          # Kahan's form: the rounding of 1 + x cancels in log(u) / (u - 1)
+        u = 1.0 + x
+        return tl.where(u == 1.0, x, tl.log(u) * x / tl.where(u == 1.0, 1.0, u - 1.0))
+
+    @triton.jit
     def _interpreter_floor(x):
         return tl.floor(x)
 
     class _InterpreterDevice:
         exp = _interpreter_exp
         log = _interpreter_log
+        log1p = _interpreter_log1p
         floor = _interpreter_floor
 
     tldevice = _InterpreterDevice()

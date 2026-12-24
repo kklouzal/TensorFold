@@ -110,6 +110,18 @@ def test_route_topk_matches_unfused_route_on_interpreter():
     torch.testing.assert_close(probs, expected, rtol=2e-6, atol=2e-7)
 
 
+def test_route_topk_keeps_the_digits_of_negative_logits():
+    # Expert scores of real rows are mostly negative, where 1 + exp(g) in FP32 drops digits of exp(g).
+    generator = torch.Generator().manual_seed(11)
+    logits = torch.randn(64, 384, generator=generator) - 9
+    bias = torch.zeros(384)
+    probs, ids = route_topk(logits, bias)
+    scores = F.softplus(logits.double()).sqrt()
+    expected, expected_ids = scores.topk(6, dim=-1)
+    torch.testing.assert_close(ids, expected_ids, rtol=0, atol=0)
+    torch.testing.assert_close(probs.double(), expected / expected.sum(-1, keepdim=True) * 1.5, rtol=1e-6, atol=0)
+
+
 def _transition_inputs(tokens, mix, seed=0):
     generator = torch.Generator().manual_seed(seed)
     h = mhc_fused.H
