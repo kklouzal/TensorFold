@@ -1,8 +1,9 @@
-"""Sequence-parallel prompt attention (Target._prompt_rows): every rank projects only its own rows and gathers the
+"""Sequence-parallel prompt rows. Attention (Target._prompt_rows): every rank projects only its own rows and gathers the
 projections. The tensors each attention consumer receives must equal the former path's (all rows gathered first,
 every projection on every row). Eight ranks run as threads over a barrier all-gather through the real
 Collectives.gather_rows (short last shard included); operands are small integers, so every product and sum is exact
-and the comparison is bitwise whatever the CPU kernels' summation order."""
+and the comparison is bitwise whatever the CPU kernels' summation order. Target._trim, on the same ranks: the rows a chunk
+goes on with are its last ones, sharded anew."""
 
 import threading
 from types import SimpleNamespace
@@ -33,6 +34,31 @@ class _World:
                 world.barrier.wait()
 
         return Rank()
+
+
+def _on_ranks(run):
+    """``run(rank, collectives)`` on eight threads whose all-gathers meet; their results in rank order."""
+    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+
+    world = _World()
+    results, errors = [None] * WORLD, []
+
+    def one(rank):
+        try:
+            c = object.__new__(Collectives)
+            c.world = world.rank(rank)
+            results[rank] = run(rank, c)
+        except BaseException as error:      # the other ranks then fail at the barrier
+            errors.append(error)
+            world.barrier.abort()
+
+    threads = [threading.Thread(target=one, args=(r,)) for r in range(WORLD)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors, errors
+    return results
 
 
 def _ints(generator, *shape, low=-2, high=3):
@@ -145,7 +171,6 @@ def _step(tokens):
 @pytest.mark.parametrize("kind", ("window", "compressed", "indexer", "source1", "source2"))
 def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(monkeypatch, kind, tokens):
     from tensorfold.families.deepseek_v4.cuda import target
-    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
 
     g = torch.Generator().manual_seed(11)
     ly = _layer(kind, g)
@@ -164,31 +189,17 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         out = target.Target.attention(_owner(ly, rank, record, sums), ly, x, step, "table", {"topk": "previous"})
         return seen.local.log, out
 
-    world = _World()
-    results, errors = [None] * WORLD, []
-
-    def sequence_parallel(rank):
-        try:
-            seen.local.log = {}
-            shard = target.Shard.of(tokens, rank, WORLD)
-            c = object.__new__(Collectives)
-            c.world = world.rank(rank)
-            c.scatter_sum = lambda padded, sh: padded[sh.first:sh.first + sh.rows].clone()
-            owner = _owner(ly, rank, record, c)
-            out = target.Target.attention(owner, ly, shard.take(x), step, "table", {"topk": "previous"}, shard)
-            results[rank] = shard, seen.local.log, out
-        except BaseException as error:      # the other ranks then time out at the barrier
-            errors.append(error)
-            world.barrier.abort()
+    def sequence_parallel(rank, c):
+        seen.local.log = {}
+        shard = target.Shard.of(tokens, rank, WORLD)
+        c.scatter_sum = lambda padded, sh: padded[sh.first:sh.first + sh.rows].clone()
+        owner = _owner(ly, rank, record, c)
+        out = target.Target.attention(owner, ly, shard.take(x), step, "table", {"topk": "previous"}, shard)
+        return shard, seen.local.log, out
 
     if ly.has_indexer:
         ly.idx_proj = ly.idx_proj_all[:HEADS]      # the rank's view; _prompt_rows reads its row count only
-    threads = [threading.Thread(target=sequence_parallel, args=(r,)) for r in range(WORLD)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert not errors, errors
+    results = _on_ranks(sequence_parallel)
     expected_consumers = {"qr", "window"} | ({"head"} if ly.has_indexer else set()) | (
         {"latent"} if ly.owns_kv else set()) | ({"c2"} if ly.owns_kv and ly.ratio == 2 else set())
     for rank, (shard, log, out) in enumerate(results):
@@ -198,6 +209,58 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
             (got,), (wanted,) = log[name], want[name]
             assert got.dtype == wanted.dtype and torch.equal(got, wanted), f"{kind} rank {rank}: {name} differs"
         assert torch.equal(out, shard.take(want_out).float()), f"{kind} rank {rank}: output rows differ"
+
+
+@pytest.mark.parametrize("tokens, left", ((8192, 2541), (2700, 1030), (2541, 2033), (1525, 1017), (1025, 128),
+                                          (8192, 0), (700, 509)))
+def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
+    """Target._trim, from and to every kind of shard: this rank's part of the last ``left`` rows, bit for bit, and the
+    step and shared state of those rows, after layer 20 stored the compressed KV of all of them."""
+    from dataclasses import replace
+
+    from tensorfold.families.deepseek_v4.cuda import target
+
+    def whole(*shape):
+        return torch.arange(tokens * torch.Size(shape).numel(), dtype=torch.float32).view(tokens, *shape)
+
+    hidden, inputs, mix = whole(4, 3), whole(5) + 0.5, tuple(whole(4) - k for k in range(3))
+    first = 100                                    # a resumed chunk
+    step = replace(_step(tokens), positions=torch.arange(first, first + tokens), image=torch.arange(tokens) % 3 == 0,
+                   prefill=[(0, 0, tokens, first + tokens - 1)], image_rows="rows", features="features")
+    of = lambda count, rank: target.Shard.of(count, rank, WORLD) if count >= target.SP_MIN else None
+
+    def run(rank, c):
+        t, stored, shard = object.__new__(target.Target), [], of(tokens, rank)
+        t.w, t.c, t.compressed_rope = SimpleNamespace(rank=rank), c, "rope"
+        t._compressor_rows = lambda ly, x, shard: c.gather_rows(x, shard)
+        t._store_kv = lambda ly, x, step, table, shared, compressed: stored.append(
+            (x if compressed is None else compressed, step.positions))
+        shared = {"topk": "layer 14's", "rotor_valid": torch.arange(tokens), "index_candidates": torch.arange(tokens) + 7,
+                  ("rope_cs", 0): "of every row"}
+        st = {"step": step, "shard": shard, "shared": shared, "skipped": 0, "image": step.image, "hidden": None, "mix": None}
+        mine = (lambda x: x) if shard is None else shard.take
+        out = t._trim(st, SimpleNamespace(owns_kv=True), mine(hidden), mine(inputs), tuple(map(mine, mix)), left)
+        return st, stored, out
+
+    for rank, (st, stored, (residual, rows, mixes)) in enumerate(_on_ranks(run)):
+        (kv, positions), = stored
+        assert torch.equal(kv, inputs) and torch.equal(positions, step.positions)
+        if not left:
+            assert residual is rows is mixes is None
+            continue
+        after = of(left, rank)
+        assert st["shard"] == after
+        mine = (lambda x: x[tokens - left:]) if after is None else (lambda x: after.take(x[tokens - left:]))
+        for got, want in zip((residual, rows, *mixes), (hidden, inputs, *mix), strict=True):
+            assert torch.equal(got, mine(want)), rank
+        now, last = st["step"], first + tokens
+        assert now.positions.tolist() == list(range(last - left, last)) and now.prefill == [(0, 0, left, last - 1)]
+        assert len(now.ids) == len(now.valid) == len(now.token_req) == left and st["skipped"] == tokens - left
+        assert now.qsl.tolist() == now.qsl_cpu == [0, left] and now.kv_stored and now.features is now.image_rows is None
+        assert torch.equal(now.image, step.image[tokens - left:]) and st["image"] is now.image
+        assert set(st["shared"]) == {"topk", "rotor_valid", "index_candidates"}
+        assert st["shared"]["rotor_valid"].tolist() == list(range(tokens - left, tokens))
+        assert st["shared"]["index_candidates"].tolist() == list(range(tokens - left + 7, tokens + 7))
 
 
 def test_shard_fp32_compressor_takes_the_whole_forwards_band(monkeypatch):

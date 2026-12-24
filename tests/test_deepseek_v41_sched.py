@@ -26,7 +26,7 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
     shape = Shape(engine, 1, 131072)
     entries, ids = [(0, 3, 1)], [42]
 
-    def replay(entries, ids, compact, *, full, ahead, expert_sample, retain_routed, sample=None, after=None):
+    def replay(entries, ids, compact, *, full, ahead, expert_sample, retain_routed, sample=None):
         shape.stage(entries, ids, 2, retain_routed=retain_routed)
         return (compact, ahead, shape.step.round_w576_routed.item(), shape.step.expert_sample.item(),
                 shape.step.ids.item())
