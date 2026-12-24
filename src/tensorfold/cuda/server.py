@@ -1692,11 +1692,15 @@ class App:
             # Parallel calls stream argument deltas. Single-call requests parse the final text.
             strict = prepared.calls
             family_calls = getattr(self.template, "calls", None)   # a renderer's own call grammar (DeepSeek-V4.1 DSML)
+            # tools the client has but forbids for this request (Responses' allowed_tools): never read as calls
+            withheld = body.get("_withheld_tools")
+            withheld = frozenset(str(name).lower() for name in withheld) if isinstance(withheld, list) else ()
             controls = (() if strict is not None or prepared.grammar is not None or not (split_reasoning or tools)
                         else getattr(family_calls, "controls", ()))
             stream = StreamDecoder(self.tok, ends, literal=gemma and split_reasoning, controls=controls)
             calls_stream = ((strict.reader() if strict is not None else
-                             family_calls.streamer(tools) if family_calls is not None else ToolCallStreamer(tools))
+                             family_calls.streamer(tools, withheld) if family_calls is not None else
+                             ToolCallStreamer(tools))
                             if tools and not policy.single and body.get("stream")
                             and (prepared.grammar is None or strict is not None)
                             and (strict is not None or not gemma) else None)
@@ -2214,13 +2218,16 @@ class App:
                         content, calls, calls_complete = strict.parse_finished(raw_answer, max_calls=policy.max_calls)
                     elif tools and controls:
                         content, calls = family_calls.parse(answer_raw[0], tools, max_calls=policy.max_calls,
-                                                            finished=normal_tool_end(), positions=answer_positions[0])
+                                                            finished=normal_tool_end(), positions=answer_positions[0],
+                                                            withheld=withheld)
                         calls_complete = family_calls.complete(answer_raw[0], answer_positions[0],
                                                                finished=normal_tool_end())
                         if family_calls.opener in content:      # the reason only: never the reply's words
                             reason = family_calls.text_reason(answer_raw[0], tools, answer_positions[0],
-                                                              finished=normal_tool_end())
+                                                              finished=normal_tool_end(), withheld=withheld)
                             print(f"[tensorfold] {request_id} kept a tool-call block as text: {reason}", flush=True)
+                        if unoffered := family_calls.unoffered(calls, tools):
+                            print(f"[tensorfold] {request_id} called tools the request does not offer: {unoffered}", flush=True)
                     elif tools and prepared.grammar is None:
                         if not gemma:
                             text = normalize_qwen_tool_markup(text, finished=normal_tool_end())
@@ -2230,7 +2237,7 @@ class App:
                             raw_answer = split_thinking(text, finished=True, markers=markers)[1] if split_reasoning else text
                         if family_calls is not None:
                             content, calls = family_calls.parse(raw_answer, tools, max_calls=policy.max_calls,
-                                                                finished=normal_tool_end())
+                                                                finished=normal_tool_end(), withheld=withheld)
                         elif gemma:
                             content, calls = parse_tool_calls_from_content(
                                 raw_answer, tools, max_calls=policy.max_calls, finished=normal_tool_end(),

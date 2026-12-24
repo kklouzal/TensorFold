@@ -364,12 +364,20 @@ blocks (a call that writes this documentation).
 A call after an unmatched prose quote or fence, with or without a blank line
 between them, is read only when the model ends the reply normally with that
 block. A closed example stays text, and so does a mention of the tag or the
-start of a block that another generated block follows. Tool-call
-recovery requires an offered tool. When a reply keeps a call block as text, the
+start of a block that another generated block follows. A call to a tool the
+request does not offer returns as a call with the name the model wrote, so the
+client can answer it with an error and the model can correct itself. A call to a
+tool that a Responses `allowed_tools` list leaves out stays text: the client has
+that tool and could run it. The name must be one a client could define: at most 128 ASCII letters, digits, `_`, `-` and
+dots, not starting with a dot, and at most one `::` namespace. The server log
+counts such calls (`called tools the request does not offer: 1`), and strict
+tools never produce one. A request without tools, or with `tool_choice: "none"`,
+gets every block as text. When a request with tools keeps a block as text, the
 server log names the reason and none of the reply's words:
 `kept a tool-call block as text:` `literal` (its opener or closer is
 ordinary tokens), `cut` (the block or the reply did not end), `malformed`,
-`unoffered` or `quoted` (an example or a mention).
+`placeholder` (a name that is no function's, such as `$TOOL_NAME`), `withheld`
+(a tool `allowed_tools` leaves out) or `quoted` (an example or a mention).
 
 New function-tool definitions require a string name containing a non-whitespace
 character. Invalid definitions are rejected before rendering or generation on
@@ -380,7 +388,8 @@ integers, numbers and nulls, streamed or not. Strings preserve text and whitespa
 remain strings for the client to validate. Union types and schema references are not resolved by this conversion.
 
 A reply that is not a call returns as content, never an error: prose, JSON that names no offered tool
-(a structured answer), and malformed or unoffered `<tool_call>` blocks, which keep their text.
+(a structured answer), and malformed or unoffered `<tool_call>` blocks, which keep their text (DeepSeek-V4.1's
+unoffered calls: above).
 The server repairs Qwen envelope slips before parsing, streamed or not: a doubled `<tool_call>` opener or
 `</tool_call>` closer counts once, each complete `<function=…>` block of an envelope holding several is its own call,
 and a finished reply whose last envelope holds only complete functions is read as if it had written the closer.
