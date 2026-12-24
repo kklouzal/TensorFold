@@ -53,7 +53,7 @@ def build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, dev="cuda"
     valid = torch.ones(T, dtype=torch.bool, device=dev)
     if T > 3:
         valid[T // 3] = False                       # an invalid row (padding) in the middle
-    step = SimpleNamespace(valid=valid, token_req=token_req, qsl=qsl)
+    step = SimpleNamespace(window_from=0, valid=valid, token_req=token_req, qsl=qsl)
     query = (torch.randn(T, H, 512, generator=g, device=dev) * qscale).half()
     window = (torch.randn(T, 512, generator=g, device=dev) * 0.3).half()
     sink = torch.randn(H, generator=g, device=dev)
@@ -504,7 +504,7 @@ def test_split_attention_rows_do_not_depend_on_the_batch(name, requests, source,
     query, positions, step, req_slot, ring, window, sink = args
     for r in range(len(requests)):
         a, b = int(step.qsl[r]), int(step.qsl[r + 1])
-        alone = SimpleNamespace(valid=step.valid[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
+        alone = SimpleNamespace(window_from=0, valid=step.valid[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
                                 qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
         mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
         got = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring, window[a:b].contiguous(),
@@ -560,7 +560,7 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
         values += exact[live].numel()
         for r in range(len(requests)):      # a row's bits do not depend on the rows beside it
             a, b = int(step.qsl[r]), int(step.qsl[r + 1])
-            alone = SimpleNamespace(valid=live[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
+            alone = SimpleNamespace(window_from=0, valid=live[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
                                     qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
             mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
             part = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring,
@@ -609,6 +609,25 @@ def test_split_attention_replays_with_new_rows_in_a_graph():
         graph.replay()
         torch.cuda.synchronize()
         assert torch.equal(actual.view(torch.int16), want.view(torch.int16))
+
+
+@pytest.mark.parametrize("compressed, rotor", ((False, False), (False, True), (True, False)))
+def test_a_window_that_starts_at_the_step_reads_no_ring(compressed, rotor):
+    """A decoder tail's rows (``Target._trim``): the slot's ring holds rows of other positions."""
+    start = 1000
+    (query, positions, step, req_slot, ring, window, sink), kw = build([(start, 300)], source=20, compressed=compressed, seed=9)
+    other = ring.flip((0, 1)).contiguous()
+    if rotor:
+        ring, other, window = (encode_rotor_rows(rows)[0] for rows in (ring, other, window))
+    whole = fused((query, positions, step, req_slot, ring, window, sink), kw)
+    step.window_from = start
+    tail = fused((query, positions, step, req_slot, ring, window, sink), kw)
+    assert torch.equal(fused((query, positions, step, req_slot, other, window, sink), kw), tail)
+    assert not torch.equal(tail[:127], whole[:127])
+    assert torch.equal(tail[127:], whole[127:])         # their windows lie in the step
+    if not compressed:                                  # and a prompt that starts at 0 has no earlier rows
+        step.window_from = 0
+        assert torch.equal(fused((query, positions - start, step, req_slot, other, window, sink), kw), tail)
 
 
 def test_invalid_rows_and_rejections():

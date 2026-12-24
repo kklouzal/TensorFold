@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import time
 
+from tensorfold.cuda.geometry import UnitCosts
+
 DEFAULT_ROUND_MS = 50.0     # a decode round's GPU time before any round of a comparable batch was measured
 GROUP_MS = 80.0             # a prompt group's target while no stream decodes (what an arriving prompt waits for)
 GROUPS_AHEAD = 2            # prompt groups launched and unfinished at most: one runs, one keeps the device busy
@@ -90,6 +92,22 @@ class PromptTurns:
 
 def _left(s) -> int:
     return len(s.prompt) - s.pos
+
+
+class ChunkCosts:
+    """GPU time (ms) of each unit of a prompt chunk by the rows it runs (``unit_rows``: the decoder layers of most chunks run
+    fewer): one ``UnitCosts`` a unit, 0 for a unit without rows."""
+
+    def __init__(self, rows: int, ms: list[float]):
+        self.units = [UnitCosts(rows, [m]) for m in ms]
+
+    def add(self, rows: list[int], ms: list[float]) -> None:
+        for unit, r, m in zip(self.units, rows, ms, strict=True):
+            if r:
+                unit.add(r, [m])
+
+    def predict(self, rows: list[int]) -> list[float]:
+        return [unit.predict(r)[0] if r else 0.0 for unit, r in zip(self.units, rows, strict=True)]
 
 
 class RoundCosts:

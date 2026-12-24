@@ -1955,7 +1955,7 @@ def test_cold_long_prompt_seeds_the_whole_draft_window_across_singleton_tail():
 def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_after_units):
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_DRAFT_TAPS, OP_LAYERS, OP_STEP, _HEAD
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_PROMPT, OP_LAYERS, OP_STEP, _HEAD
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.slots, engine.units = 0, 8, 4, 80
@@ -1979,7 +1979,7 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
     )
     engine.target = SimpleNamespace(
         device=torch.device("cpu"), pool=SimpleNamespace(owned={2: [12, 13]}),
-        begin=lambda step: {"step": step}, layers_with_draft_taps=taps,
+        begin=lambda step, after: {"step": step}, layers_with_draft_taps=taps,
         end=lambda _state, rows: rows.tolist(),
     )
     engine.coll = SimpleNamespace(gather=lambda value: value)
@@ -1994,8 +1994,8 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
         assert result == [0] and segments == [80]
     assert not graph_calls
     assert seeded == [([2], [65], [[7.0] * 24])]
-    payload = array.array("i", [2, 65, 1, 10, 0, 0]).tobytes()
-    assert frames[0] == _HEAD.pack(OP_STEP, 1, 1, 1, F_DRAFT_TAPS | pause_after_units) + payload
+    payload = array.array("i", [2, 65, 1, 10, 0, 0, -1]).tobytes()
+    assert frames[0] == _HEAD.pack(OP_STEP, 1, 1, 1, F_PROMPT | pause_after_units) + payload
     assert engine.step([(2, 65, 1)], [10], [0]) == "graph"
     assert len(graph_calls) == 1
 
@@ -2013,7 +2013,7 @@ def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
     engine.image_features = torch.zeros(2, OUT_DIM, dtype=torch.float16)
     seen, seeded = {}, []
 
-    def begin(step):
+    def begin(step, after):
         seen.update(ids=step.ids.tolist(), image=step.image.tolist(), image_rows=step.image_rows.tolist())
         return {"step": step}
 

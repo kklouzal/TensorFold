@@ -26,7 +26,7 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
     shape = Shape(engine, 1, 131072)
     entries, ids = [(0, 3, 1)], [42]
 
-    def replay(entries, ids, compact, *, full, ahead, expert_sample, retain_routed, sample=None):
+    def replay(entries, ids, compact, *, full, ahead, expert_sample, retain_routed, sample=None, after=None):
         shape.stage(entries, ids, 2, retain_routed=retain_routed)
         return (compact, ahead, shape.step.round_w576_routed.item(), shape.step.expert_sample.item(),
                 shape.step.ids.item())
@@ -56,7 +56,7 @@ def test_one_row_scored_chunk_never_replays_a_decode_graph():
     class Eager(Exception):
         pass
 
-    def begin(step):
+    def begin(step, after):
         raise Eager
 
     engine = object.__new__(DS41Engine)
@@ -184,7 +184,7 @@ def _run(t, stops):
     pre[:, 0] = 1
     st = {"step": None, "hashes": None, "hidden": hidden, "pre": (pre,), "shared": {"topk": None}, "mix": None,
           "half": None, "next": 0, "result": None,
-          "valid": None, "image": None, "shard": None}
+          "valid": None, "image": None, "shard": None, "after": None, "rows": [6] * len(t.w.layers)}
     for stop in stops:
         t.layers(st, stop)
     assert st["next"] == t.units
@@ -217,7 +217,7 @@ def test_marks_time_each_unit(monkeypatch):
     monkeypatch.setattr(torch.cuda, "Event", Event)
     st = {"step": None, "hashes": None, "hidden": torch.ones(2, 4, 8), "pre": torch.ones(2, 4), "shared": {},
           "mix": None, "half": None, "next": 0, "result": None,
-          "valid": None, "image": None, "shard": None}
+          "valid": None, "image": None, "shard": None, "after": None, "rows": [2] * 2}
     marks = []
     t.layers(st, 1, marks)
     t.layers(st, 4, marks)
@@ -238,9 +238,8 @@ class _Event:
 
 
 def _decoder(units=8, streams=1):
-    from tensorfold.cuda.geometry import UnitCosts
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
-    from tensorfold.families.deepseek_v4.cuda.schedule import PromptTurns, RoundCosts
+    from tensorfold.families.deepseek_v4.cuda.schedule import ChunkCosts, PromptTurns, RoundCosts
     d = object.__new__(Decoder)
     d.e = SimpleNamespace(units=units, graphs=SimpleNamespace(sizes=(1, 2, 4, 8, 16, 24, 32)),
                           free_device_bytes=lambda: 1 << 30)
@@ -248,7 +247,7 @@ def _decoder(units=8, streams=1):
     d.decode_math = 0                           # Stock Decoder.__init__ mode.
     d.GAP_MS = 175.0
     d.streams = {i: _prompt() for i in range(streams)}
-    d.costs = UnitCosts(100, [25.0] * units)           # 100 rows: 25 ms per unit
+    d.costs = ChunkCosts(100, [25.0] * units)          # 100 rows: 25 ms per unit
     d.rounds = RoundCosts()
     d.rounds.add(1, 75.0)                              # target 100 ms: four units per group
     d.turns = PromptTurns()
@@ -261,29 +260,29 @@ def _prompt(background=False):
 
 def test_a_cut_without_decoding_streams_leaves_room_for_the_next_prompt():
     d = _decoder(streams=0)
-    assert d._stop(_prompt(), 100, 0, []) == 3         # 25 ms units, at most GROUP_MS (80) a group
-    assert d._stop(_prompt(), 100, 6, []) == 8
+    assert d._stop(_prompt(), [100] * 8, 0, []) == 3         # 25 ms units, at most GROUP_MS (80) a group
+    assert d._stop(_prompt(), [100] * 8, 6, []) == 8
 
 
 def test_a_background_prompts_cut_beside_a_foreground_stream_is_short():
     d = _decoder()
-    assert d._stop(_prompt(background=True), 100, 0, []) == 1             # at most BACKGROUND_GROUP_MS (40)
+    assert d._stop(_prompt(background=True), [100] * 8, 0, []) == 1             # at most BACKGROUND_GROUP_MS (40)
     d.streams = {0: _prompt(background=True)}                             # beside background streams: the gap
-    assert d._stop(_prompt(background=True), 100, 0, []) == 4
+    assert d._stop(_prompt(background=True), [100] * 8, 0, []) == 4
 
 
 def test_cut_follows_the_gap_and_this_chunks_measured_progress():
     d, s, marks = _decoder(), _prompt(), []
-    assert d._stop(s, 100, 0, marks) == 4              # 8 x 25 ms in groups of at most 100 ms
+    assert d._stop(s, [100] * 8, 0, marks) == 4              # 8 x 25 ms in groups of at most 100 ms
     # the first group took twice its prediction (a later chunk of a long prompt): the rest is cut finer
     marks.append((0, [_Event(0.0)] + [_Event(50.0 * k) for k in range(1, 5)]))
-    assert d._stop(s, 100, 4, marks) == 6
+    assert d._stop(s, [100] * 8, 4, marks) == 6
     # an unfinished group is not read (never waits)
     marks[0] = (0, [_Event(0.0)] + [_Event(50.0 * k, done=k < 4) for k in range(1, 5)])
-    assert d._stop(s, 100, 4, marks) == 8
+    assert d._stop(s, [100] * 8, 4, marks) == 8
     # a wider decode batch (bucket 24, never measured: bounded by bucket 1 x 24) leaves the floor, a quarter gap
     d.streams = {i: _prompt() for i in range(20)}
-    assert d._stop(s, 100, 0, []) == 1                 # 25 ms units under a 43.75 ms target
+    assert d._stop(s, [100] * 8, 0, []) == 1                 # 25 ms units under a 43.75 ms target
 
 
 def test_bucket():
@@ -358,9 +357,9 @@ class _Timeline:
 def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=256):
     """The real Decoder over a fake engine: decode rounds of ``round_ms``, prompt units of ``unit_ms(rows)``."""
     from tensorfold.cuda import tp_rows
-    from tensorfold.cuda.geometry import UnitCosts
     from tensorfold.families.deepseek_v4.cuda import engine as E
-    from tensorfold.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, PromptTurns, RoundCosts
+    from tensorfold.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, ChunkCosts, PromptTurns, RoundCosts
+    from tensorfold.families.deepseek_v4.cuda.target import unit_rows
     clock = _Timeline()
 
     class Event:
@@ -389,7 +388,8 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
     class Engine:
         def __init__(self):
             self.units, self.graphs, self.layer_marks, self.image_features = units, SimpleNamespace(sizes=(1, 2, 4)), None, None
-            self.chunks, self.ran = {}, []          # slot -> [rows, next unit] of a paused chunk; every group
+            self.spent = {}                         # slot -> ms of its prompt work
+            self.chunks, self.ran = {}, []          # slot -> [rows of each unit, next unit] of a paused chunk; every group
 
         def free_device_bytes(self):
             return 1 << 30
@@ -402,8 +402,10 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
                 events = [Event()]
                 events[0].record()
                 self.layer_marks.append((at, events))
-            for _ in range(at, stop):
-                clock.run(unit_ms(rows))
+            for count in rows[at:stop]:
+                ms = unit_ms(count) if count else 0.0
+                clock.run(ms)
+                self.spent[slot] = self.spent.get(slot, 0.0) + ms
                 if events is not None:
                     events.append(Event())
                     events[-1].record()
@@ -413,14 +415,14 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
             del self.chunks[slot]
             return Logits()
 
-        def step(self, entries, ids, logits_rows, flags=0, *, sample=None):
+        def step(self, entries, ids, logits_rows, flags=0, *, sample=None, after=None):
             if flags & E.F_COMPACT:
                 clock.run(round_ms)
                 return ("packet", None, None)
             stop = flags & 0xFFFF
             (slot, _, rows), = entries
             assert slot not in self.chunks
-            self.chunks[slot] = [rows, 0]
+            self.chunks[slot] = [unit_rows(rows, after, self.units), 0]
             return self._units(slot, stop if 0 < stop < self.units else self.units)
 
         def announce(self, op, stop, slot, *_):
@@ -442,7 +444,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
     d.paused, d.groups = {}, deque(maxlen=GROUPS_AHEAD)
     d.turns = PromptTurns(clock=lambda: clock.now / 1e3)
     d.timed = []
-    d.costs = UnitCosts(warm_rows, [unit_ms(warm_rows)] * units)
+    d.costs = ChunkCosts(warm_rows, [unit_ms(warm_rows)] * units)
     d.rounds = RoundCosts()
     d.events = [(Event(), Event()) for _ in range(2)]
     d.flip = 0
@@ -458,6 +460,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
 class _Stream:
     def __init__(self, sid, rows, count, clock):
         self.sid, self.slot, self.prompt, self.count, self.bounds, self.clock = sid, sid, [1] * rows, count, [], clock
+        self.whole = ()
         self.pos, self.head, self.vision, self.background, self.probabilities = 0, None, None, False, None
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
@@ -492,7 +495,7 @@ def test_a_cancelled_one_row_prompt_does_not_supply_run_ahead_tokens(monkeypatch
     step = d.e.step
     last_graph_slot = None
 
-    def replay(entries, ids, logits_rows, flags=0, *, sample=None):
+    def replay(entries, ids, logits_rows, flags=0, *, sample=None, after=None):
         nonlocal last_graph_slot
         if len(entries) == 1 and entries[0][2] == 1 and logits_rows == [0]:
             slot = entries[0][0]
@@ -603,16 +606,16 @@ def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypat
     add = d.costs.add
     d.costs.add = lambda rows, ms: (read.append((rows, ms)), add(rows, ms))
     for rows in (4096, 8192):
-        timing = (rows, [])
+        timing = ([rows] * d.e.units, [])
         d.e.layer_marks = timing[1]
-        d.e.chunks[0] = [rows, 0]
+        d.e.chunks[0] = [[rows] * d.e.units, 0]
         d.e._units(0, d.e.units)
         d._timed(timing)
         d._absorb()                              # still running: nothing read yet, nothing dropped
         assert read == []
     clock.now = clock.gpu
     d._absorb()
-    assert d.timed == [] and [rows for rows, _ in read] == [4096, 8192]     # both read, oldest first
+    assert d.timed == [] and [rows for rows, _ in read] == [[4096] * 8, [8192] * 8]     # both read, oldest first
     assert all(ms == pytest.approx([10.0] * 8, abs=0.5) for _, ms in read)
 
 
@@ -695,8 +698,8 @@ def test_a_short_prompt_passes_a_long_one_inside_its_chunk(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.schedule import GROUP_MS, GROUPS_AHEAD
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 170.0 * rows / 8192 / 8, units=64)
-    d.costs.add(8192, [170.0 / 8] * 64)
-    d.costs.add(100, [1.25] * 64)
+    d.costs.add([8192] * 64, [170.0 / 8] * 64)
+    d.costs.add([100] * 64, [1.25] * 64)
     long = _Stream(0, 3 * 8192, 1, clock)
     long.bounds = [8192, 16384]
     d.filling.append(long)
@@ -721,7 +724,7 @@ def test_a_steady_stream_of_short_prompts_never_holds_up_a_long_one(monkeypatch,
     from tensorfold.families.deepseek_v4.cuda.schedule import BACKGROUND_SHARE, PASS_RATIO
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: max(1.0, 100.0 * rows / 8192), units=16)
-    d.costs.add(8192, [100.0] * 16)
+    d.costs.add([8192] * 16, [100.0] * 16)
     long = _Stream(0, 6 * 8192, 1, clock)
     long.bounds, long.background = [8192 * k for k in range(1, 6)], background
     own = 6 * 16 * 100.0
@@ -744,14 +747,14 @@ def test_a_short_prompt_never_waits_for_what_many_long_ones_are_owed(monkeypatch
     from tensorfold.families.deepseek_v4.cuda.schedule import GROUP_MS, GROUPS_AHEAD, PASS_RATIO
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: max(1.0, 20.0 * rows / 8192), units=80)
-    d.costs.add(8192, [20.0] * 80)
+    d.costs.add([8192] * 80, [20.0] * 80)
     long = [_Stream(i, 4 * 8192, 1, clock) for i in range(longs)]
     for s in long:
         s.bounds = [8192 * k for k in range(1, 4)]
     d.filling += long
     waits, sid = [], longs
     while any(not s.out for s in long):
-        for _ in range(60):
+        for _ in range(30):
             for s in d.round():
                 d.streams.pop(s.sid, None)
         short, arrived = _Stream(sid, 1024, 1, clock), clock.now
@@ -801,7 +804,7 @@ def test_a_long_background_prompt_leaves_a_foreground_reply_its_speed(monkeypatc
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 20.0 * rows / 8192, round_ms=20.0, units=64)
     reply = _decoding(d, clock, 200)
-    d.costs.add(8192, [20.0] * 64)
+    d.costs.add([8192] * 64, [20.0] * 64)
     long = _Stream(1, 8 * 8192, 1, clock)
     long.bounds, long.background = [8192 * k for k in range(1, 8)], True
     began = clock.now
@@ -810,8 +813,8 @@ def test_a_long_background_prompt_leaves_a_foreground_reply_its_speed(monkeypatc
         for s in d.round():
             d.streams.pop(s.sid, None)
     wall = clock.now - began
-    prompt = sum(stop - at for slot, at, stop in d.e.ran if slot == 1) * 20.0
-    assert 0.1 * wall <= prompt <= BACKGROUND_BURST_MS + 0.1 * wall + 80.0
+    prompt = d.e.spent[1]
+    assert 0.1 * wall <= prompt <= BACKGROUND_BURST_MS + 0.1 * wall + d.GAP_MS       # (the last group: the reply had ended)
     ended = clock.now
     _serve(d, [])
     assert long.done and clock.now - ended < 1.05 * 8 * 64 * 20.0
@@ -880,7 +883,7 @@ def test_the_accounts_stay_bounded_and_hold_their_shares():
 def test_a_held_background_prompts_paused_chunk_can_be_cancelled(monkeypatch):
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 20.0 * rows / 8192, round_ms=20.0, units=64)
     reply = _decoding(d, clock, 200)
-    d.costs.add(8192, [20.0] * 64)
+    d.costs.add([8192] * 64, [20.0] * 64)
     waiting = _Stream(1, 8192, 1, clock)
     waiting.background = True
     d.filling.append(waiting)

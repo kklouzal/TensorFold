@@ -243,7 +243,7 @@ __device__ __forceinline__ uint64_t describe(const Args& a, int key, int64_t t, 
   if (!live) return 0;
   if (key < kWindow) {
     const int64_t at = position - kWindow + 1 + key;
-    if (at < 0) return 0;
+    if (at < a.window_from) return 0;
     if constexpr (Rotor) {
       if (decoded) return reinterpret_cast<uint64_t>(decoded + (s0 + (at - start)) * kDim);
       const uint8_t* src = at >= start ? static_cast<const uint8_t*>(a.values) + (s0 + (at - start)) * kRotorRow
