@@ -91,7 +91,8 @@ GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-
 # widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at the 32K and 1M
 # classes (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
 # 838-868. The bound charges what the 24 were charged before (1,368 MiB, their 946 MiB of margin sized for a 680K-token
-# cold prefill) to the 46 of ``DRAFT_ROWS``; the prompt reserve's worst case (RESERVE below) covers the smaller margin.
+# cold prefill) to the 46 of that day's table, and ``DRAFT_ROWS`` has 42; the prompt reserve's worst case (RESERVE below)
+# covers the smaller margin.
 DRAFT_GRAPH_FORWARD_BYTES = 16 << 20
 DRAFT_GRAPH_BYTES = 632 << 20
 

@@ -14,8 +14,8 @@
 // code of a decode layer's kernels, about 400 KB, in the 6 MB L2 through which the layer streams tens of MB. A kernel whose
 // code is gone starts 4-10 us later, and it is gone after 3-4 MB of ordinary traffic. So weights and index keys are read
 // evict-first, and so is every large buffer by its last reader, which demotes lines stored or read normally before; an
-// ordinary read promotes a line again. (One matrix of 1.3 MB read normally by 8 of the 43 layers made every kernel's code
-// colder: 2.6% of a one-stream round.)
+// ordinary read promotes a line again. (A matrix of 1.3 MB read normally in each of 8 of the 43 layers cost 2.6% of a
+// one-stream round.)
 // Data that many CTAs read while weights stream by (the projections' inputs) stays ordinary until then.
 //
 // Progress: all CTAs must be resident together. The bindings check that they fit on the GPU's SMs (require_together,

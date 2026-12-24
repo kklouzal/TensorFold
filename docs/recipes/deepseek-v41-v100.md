@@ -1497,17 +1497,19 @@ shared expert added more than it does today beside the routed experts.
 ## Less left in the L2 cache (2026-12-24)
 
 A decode layer runs about 400 KB of machine code out of the 6 MB L2 cache, through which it also streams tens of MB. Data
-that nobody reads again pushes that code out, and then every kernel of the layer starts later, not only the one that read
-the data. Weights were read evict-first already, except in three places, which now are as well:
+that nobody reads again soon pushes that code out, and then every kernel of the layer starts later, not only the one that
+read the data. The other large weights were read evict-first already; three large reads were not, and now are as well:
 
 * the indexer's query projection, 1.3 MB on each of 8 layers;
 * the index keys: 68 bytes a key, an eighth of the keys on a rank;
 * the drafter's vocabulary weights, 8.3 MB once a round.
 
 Four smaller changes came with them. The drafter's shared expert runs on a second stream beside its routed experts, as the
-target's does. Rounds of up to 6 rows sum the token embedding in the first transition's launch. The compressor's projection
-reads its weights eight steps ahead. Layers that attend to the same selected keys keep a table of where those keys lie; only
-the first of them follows the chain from a row to its request, slot and page. All of these leave every output bit as it was.
+target's does. Rounds of up to 6 rows sum the token embedding in the first transition's launch. The compressor asks for the
+weights of its index-key projection when its launch starts, not when the latent is there. Layers that attend to the same
+selected keys keep a table of where those keys lie; only the first of them follows the chain from a row to its request, slot
+and page. All of these leave every output bit as it was: the loads differ only in the cache hint, their time or the way to
+their address, and in the embedding's sum one rank adds a row's values and the others zeros, which is exact.
 Eight streams now choose among 16, 24 and 32 verify rows a round (they always took 32).
 
 **How it was measured.** One server holds the captured rounds of all variants and changes between them every eight rounds, so
