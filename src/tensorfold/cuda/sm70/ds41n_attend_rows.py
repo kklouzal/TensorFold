@@ -51,9 +51,9 @@ class AttendRows:
         self.meeting = wo_a.scratch.meeting
 
     def __call__(self, query, step, ring, window, sink, turn, *, cache=None, block_table=None, layout=None, layer=None,
-                 topk=None, places=None):
+                 topk=None, places=None, again=False):
         """``ds41_sparse_attention.attend``'s operands (``layer``: its ``source``) with ``turn`` = (``ds41_query.rope_rows`` of
-        the layer's table, status, layer) and ``places`` -> FP32 [T, 5120]: each the FP16-rounded partial, for the
+        the layer's table, status, layer) ``places`` and ``again`` -> FP32 [T, 5120]: each the FP16-rounded partial, for the
         cross-rank sum."""
         out = torch.empty((query.shape[0], SHAPES[1][0]), dtype=torch.float32, device=query.device)
         block, ratio, offset, row_bytes = 1, 1, 0, 0
@@ -64,5 +64,5 @@ class AttendRows:
             ratio, _rows, offset, _index = layout.regions[layer]
         extension().run(out, query, ring, window, step.qsl, step.req_slot, cache, block_table, step.positions,
                         step.valid, step.token_req, topk, sink, SCALE, block, ratio, offset, row_bytes, *turn, *self.planes, self.meeting,
-                        *(places or (None, False)))
+                        *(places or (None, False)), again)
         return out

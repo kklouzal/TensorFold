@@ -224,8 +224,6 @@ class Target:
             from tensorfold.cuda.sm70.ds41_query import QueryRows
             from tensorfold.cuda.sm70.ds41n_attend_rows import AttendRows as NewAttendRows     # experiment only
             self.new_attend = {ly.index: NewAttendRows(ly.wo_a, ly.wo_b) for ly in w.layers if ly.ratio}
-            from tensorfold.cuda.sm70.ds41n_sparse_attention import signals
-            self.attend_signals = signals(device)
             self.decode_attention = {
                 ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
                                      (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
@@ -487,9 +485,12 @@ class Target:
             if "places" not in shared:
                 shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
             extra["places"] = shared["places"], placed
+            if ab.on("again"):
+                after = self.w.layers[ly.index + 1:ly.index + 2]
+                extra["again"] = bool(ly.ratio and after and after[0].ratio and not after[0].has_indexer)
         one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
         if one_launch:
-            partial = (self.new_attend[ly.index] if ab.on("place") else fused[1])(
+            partial = (self.new_attend[ly.index] if ab.on("nattn") else fused[1])(
                 query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
         elif cold is None:
             if fused is not None:
@@ -658,7 +659,7 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, turn=None, places=None):
+                topk=None, turn=None, places=None, again=False):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities.
@@ -666,12 +667,12 @@ class Target:
         if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
-            if turn is not None and ab.on("roles"):         # experiment only
+            if turn is not None and ab.on("nattn"):         # experiment only
                 from tensorfold.cuda.sm70 import ds41n_sparse_attention
                 return ds41n_sparse_attention.attend(
                     query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(), sink, cache=cache,
-                    block_table=block_table, layout=layout, source=layer, topk=topk, signals=self.attend_signals, turn=turn,
-                    places=places)
+                    block_table=block_table, layout=layout, source=layer, topk=topk, split=True, turn=turn,
+                    places=places, again=again)
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
             # to amortize the expansion across the old-window seam.
             decode_window = (cache is not None and fused.CURRENT_WINDOW_MIN <= tokens <= fused.CURRENT_WINDOW_MAX

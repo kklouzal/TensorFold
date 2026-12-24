@@ -38,6 +38,7 @@ struct Args {
   int ratio_log, rows_log;  // split_launch: log2 of ratio and of block_size / ratio
   int* places;              // split_launch: [N, kPlaces] where the rows' keys lie (key_place) or null; read if placed, else left
   bool placed;
+  bool again;               // split_launch: a later layer reads the selected keys' rows as well
   float scale;
 };
 // split_values' output chain (turn): the inverse H64 basis, inverse RoPE and FP8 QDQ of ds41_rotor_rope.cu.
@@ -52,12 +53,8 @@ cudaError_t attend_launch(const Args& a, bool rotor, bool decode_current, int to
 // The split attention (codec-11 rings, power-of-two ratio and page rows): two launches over `work`, split_bytes of
 // 16-byte-aligned device scratch that only they use. turn.rope: the output goes through that chain from its FP32 sums
 // in the same launch.
-constexpr int kSignals = 16;  // words a row of split_launch's signals: zeros at first, kept from launch to launch
-constexpr int kValueThreads = 256, kSplitRegisters = 64;
-constexpr int kArea = 2 * kHeads * kQLd * sizeof(half), kSplitShared = kArea + 4096;  // two tiles' queries; at most, with the tables
-constexpr int kTogether = 320, kWaiting = 256;  // CTAs of split_launch that the GPU holds, and of those that wait for others
 int64_t split_bytes(bool compressed, int tokens);
-cudaError_t split_launch(const Args& a, uint8_t* work, uint32_t* signals, int tokens, const Turn& turn, cudaStream_t stream);
+cudaError_t split_launch(const Args& a, uint8_t* work, int tokens, const Turn& turn, cudaStream_t stream);
 // Decodes `tokens` codec-11 current-window rows [N, 272] into FP16 [N, 512] (decoded as uint32 pairs).
 cudaError_t decode_current_launch(const uint8_t* values, uint32_t* decoded, int tokens, cudaStream_t stream);
 

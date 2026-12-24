@@ -132,6 +132,12 @@ __device__ __forceinline__ uint64_t key_row(const Args& a, int64_t t, int key, b
                                     (row & ((1 << a.rows_log) - 1)) * kRotorRow);
 }
 
+// Four bytes of key `key`'s row, its last read in this layer. Evict-first unless a later layer reads the row too (a.again):
+// one demoted here came from memory again in each layer of its group.
+__device__ __forceinline__ uint32_t load_last(const Args& a, int key, const uint8_t* bytes) {
+  return a.again && key >= kWindow ? load_scale_word(bytes) : load_scale_word<true>(bytes);
+}
+
 // An unused key reads this step's first window row: its score is -inf and its probability 0 whatever that holds.
 __device__ __forceinline__ const uint8_t* readable(const Args& a, uint64_t row) {
   return row ? reinterpret_cast<const uint8_t*>(row) : static_cast<const uint8_t*>(a.values);
