@@ -274,7 +274,7 @@ class Group:
                                  mt, self.scratch.ws, self.scratch.meeting)
         return outs
 
-    def _rows(self, x, outs):
+    def _rows(self, x, outs, glu=False):
         rows = x.shape[0]
         native = extension()
         # 33..64 rows: two row halves of 3 or 4 tiles in one launch, their CTAs paired per weight tile so the weights
@@ -288,8 +288,22 @@ class Group:
             native.dense_rows(x[start:start + count], self._codes, self._high, self._scale,
                               [o[start:start + count] for o in outs], self._fmts, self.widths, self.k,
                               self.split, self.warps, self.scratch.ws, self.scratch.cnt, self.tp[mt], mt,
-                              halves)
+                              halves, glu)
             start += count
+
+    def swiglu(self, x, *, max_rows: int = ROWS_BAND):
+        """``onecat_ds41.shared_swiglu(*self(x))``: for a split launch of two projections of one width, in that launch."""
+        from tensorfold.families.deepseek_v4.cuda import ab     # experiment only
+
+        rows = x.shape[0]
+        if not (ab.on("glu") and 1 <= rows <= max_rows and rows < self.spread_min and self.split > 1
+                and len(self.widths) == 2 and self.widths[0] == self.widths[1]):
+            from .onecat_ds41 import shared_swiglu
+            return shared_swiglu(*self(x, max_rows=max_rows))
+        x = self._input(x)
+        out = torch.empty(rows, self.widths[0], dtype=torch.float16, device=x.device)
+        self._rows(x, [out, out], glu=True)
+        return out
 
     def _gemm(self, x, member, out=None):
         """x @ member^T through the restore chunk, in bounded row chunks of the weights: FP16 from torch.matmul, or

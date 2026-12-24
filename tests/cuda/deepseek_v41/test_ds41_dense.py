@@ -177,6 +177,31 @@ def test_rows_band(specs):
             assert bool((err <= bound + 1e-6).all()), float(err.max())
 
 
+@pytest.mark.parametrize("gtypes,n", [((8, 8), 288), ((13, 13), 288), ((8, 13), 256), ((8, 8), 300)])
+def test_swiglu_in_the_product_launch_has_the_two_launches_bits(gtypes, n, monkeypatch):
+    """The shared expert's gate and up products: every row count of the band, twice (the pair counters return to zero), and
+    in a replayed graph."""
+    from tensorfold.cuda.sm70 import onecat_ds41
+    from tensorfold.families.deepseek_v4.cuda import ab
+
+    group, _, _ = _group([(g, n, 5120) for g in gtypes], 11)
+    assert group.split > 1
+    x = torch.randn(64, 5120, device="cuda", generator=torch.Generator("cuda").manual_seed(5)).half()
+    monkeypatch.setattr(ab, "current", "glu")
+    for rows in range(1, 65):
+        want = onecat_ds41.shared_swiglu(*group(x[:rows]))
+        for _ in range(2):
+            assert torch.equal(group.swiglu(x[:rows]), want), rows
+    for rows in (6, 16, 40):
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            outs = [group.swiglu(x[:rows]) for _ in range(20)]
+        want = onecat_ds41.shared_swiglu(*group(x[:rows]))
+        for _ in range(50):
+            graph.replay()
+        assert all(torch.equal(out, want) for out in outs), rows
+
+
 @pytest.mark.parametrize("specs", [[(13, 5120, 1024)], [(8, 1280, 5120), (8, 512, 5120)], [(13, 4096, 1280)],
                                    [(13, 288, 5120), (13, 288, 5120)], [(13, 512, 5120), (8, 96, 5120)]])
 def test_rows_band_fp32_outputs_are_the_fp16_outputs_widened(specs):

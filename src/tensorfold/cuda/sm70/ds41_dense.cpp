@@ -154,8 +154,10 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                      std::vector<torch::Tensor> high, std::vector<torch::Tensor> scale,
                      std::vector<torch::Tensor> out, std::vector<int64_t> fmt,
                      std::vector<int64_t> n, int64_t K, int64_t split, int64_t warps,
-                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt, int64_t halves) {
+                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt, int64_t halves, bool glu) {
   const c10::cuda::CUDAGuard guard(x.device());
+  TORCH_CHECK(!glu || (split > 1 && n.size() == 2 && n[0] == n[1] && out[0].scalar_type() == torch::kHalf),
+              "ds41_dense: a SwiGLU needs two FP16 projections of one width in a split launch");
   TORCH_CHECK(mt >= 1 && mt <= 4, "ds41_dense: tiles must be 1 to 4");
   const int M = static_cast<int>(x.size(0));
   TORCH_CHECK(halves == 1 || (halves == 2 && mt >= 3), "ds41_dense: two row halves need 3- or 4-tile passes");
@@ -174,7 +176,7 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   const cudaError_t error =
       launch_rows(segs, nseg, tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)), M,
                   int(K), S, G, int(split), warps, tp, fa, fb, mt, ws.data_ptr<float>(), cnt.data_ptr<int>(),
-                  out[0].scalar_type() == torch::kFloat32, int(halves), st, outcome);
+                  out[0].scalar_type() == torch::kFloat32, glu, int(halves), st, outcome);
   TORCH_CHECK(outcome != Rows::kUnsupported, "ds41_dense: unsupported warps/tp/formats/tiles ", warps, "/", tp, "/",
               fa, "/", fb, "/", mt);
   TORCH_CHECK(outcome != Rows::kAttribute, "ds41_dense: shared memory attribute: ", cudaGetErrorString(error));

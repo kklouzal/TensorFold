@@ -46,7 +46,7 @@ enum class Rows { kLaunched, kUnsupported, kAttribute };
 // workspace and counters hold tiles * halves slots).
 cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
-                        int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome);
+                        int* cnt, bool fp32_out, bool glu, int halves, cudaStream_t stream, Rows& outcome);
 
 // dense_spread: M <= 8 mt rows (mt 1, 2, 3, 4, 6, 8), 8 tiles x GC K-groups per CTA; ws holds spread_floats floats;
 // meeting: ds41_meeting.cuh's counter. The CTAs (tiles / 8 x G / GC) must fit on the GPU together.

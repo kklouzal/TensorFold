@@ -723,7 +723,7 @@ class Target:
             main, side = torch.cuda.current_stream(), self.shared_stream
             side.wait_stream(main)
             with torch.cuda.stream(side):
-                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
+                shared_out = self._linear(ly.sh_gu.swiglu(x), ly.sh_down)
         routed = (self._route(ly, x, step, first, count, expert_to_local)
                   if image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64 and ly.gate_shift is not None else None)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
@@ -798,7 +798,7 @@ class Target:
             if fork:
                 main.wait_stream(side)
             else:
-                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
+                shared_out = self._linear(ly.sh_gu.swiglu(x), ly.sh_down)
             return self._branch_sum(terms, shared_out, weights)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
