@@ -14,6 +14,7 @@ constexpr int kQLd = kDim + 8;  // halves per shared query row
 constexpr int kCodeBytes = kDim / 2, kLegacyRow = kCodeBytes + kDim / 16;
 constexpr int kRotorCodec = 11, kRotorGroup = 128, kRotorHalf = kRotorGroup / 2, kRotorTable = 16;
 constexpr int kRotorRow = kCodeBytes + sizeof(uint32_t) * (kDim / kRotorGroup);
+constexpr int kPlaces = kWindow + 512;  // places a row (Args::places)
 constexpr int kCurrentMin = 1024, kCurrentMax = 8192;
 static_assert(kRotorRow == 272 && kRotorRow % 16 == 0 && kLegacyRow == 288 && kLegacyRow % 16 == 0);
 
@@ -35,6 +36,8 @@ struct Args {
   int64_t table_stride, page_bytes, pages, table_columns, requests;
   int block_size, ratio, offset, topk_count, slots, first;
   int ratio_log, rows_log;  // split_launch: log2 of ratio and of block_size / ratio
+  int* places;              // split_launch: [N, kPlaces] where the rows' keys lie (key_place) or null; read if placed, else left
+  bool placed;
   float scale;
 };
 // split_values' output chain (turn): the inverse H64 basis, inverse RoPE and FP8 QDQ of ds41_rotor_rope.cu.

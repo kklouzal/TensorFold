@@ -76,6 +76,11 @@ ROUTE_MIN = 3
 # M64 241.3 / 217.6. A layer without compressed keys is slower in one launch at every M (M6 29.6 / 33.0, M32 56.0 / 67.2).
 # With one launch at every M, eight V100s' decode rounds were 2.0-3.2% longer at 1-4 streams.
 ATTEND_ROWS_MIN = 24
+
+# Most rows whose embedding is summed over the ranks by the first HC transition instead of a launch of its own. Whole
+# rounds of one server taking turns, two windows of 2026-12-24 (2 se): 6 rows -0.30 +-0.09 %, 8 rows +0.01 +-0.11, 16 rows
+# +0.08 +-0.11, 32 rows -0.02 +-0.15.
+EMBED_TERMS_MAX = 6
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -339,10 +344,16 @@ class Target:
         xf = x.float()
         return [torch.matmul(xf, w.float().t()) for w in weights]
 
-    def embed(self, ids):
+    def embed(self, ids, *, transition: bool = False):
         """Vocabulary-shard lookup: this rank decodes the rows of the ids it owns (others +0), one exact FP16 sum
-        over the 8 ranks (exactly one rank contributes each row)."""
+        over the 8 ranks (exactly one rank contributes each row). ``transition``: the rows go to an HC transition only,
+        which makes the sum of up to ``EMBED_TERMS_MAX`` rows (``_branch_sum``) where it can."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
+        if transition and self.native_hc and ids.shape[0] <= EMBED_TERMS_MAX:
+            rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float32, device=ids.device)
+            if (later := self.c.pending(rows)) is not None:
+                dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
+                return later
         rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float16, device=ids.device)
         dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
         return self.c.exact_sum_half(rows)
@@ -471,6 +482,12 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
+        if fused is not None:
+            # Where the rows' keys lie: the same in every layer until the next one selects.
+            placed = "places" in shared and not ly.has_indexer
+            if "places" not in shared:
+                shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
+            extra["places"] = shared["places"], placed
         one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
         if one_launch:
             partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
@@ -641,11 +658,12 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, turn=None):
+                topk=None, turn=None, places=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities.
-        ``turn``: the output rotated and quantized inside the fused kernel's split launch (its ``attend``)."""
+        ``turn``, ``places``: the output rotated and quantized inside the fused kernel's split launch, and where the keys
+        lie (its ``attend``)."""
         if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
@@ -657,7 +675,7 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window, split=turn is not None, turn=turn)
+                                decode_window=decode_window, split=turn is not None, turn=turn, places=places)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
@@ -860,17 +878,17 @@ class Target:
                                            step.token_req)
         if self.engram_trace is not None:
             self.engram_trace.write(hashes[valid].cpu().numpy().tobytes())
-        hidden = self.embed(step.ids)
+        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
+        embedded, mix = self.embed(step.ids, transition=shard is None and step.image is None), None
         if step.image is not None:        # the tower's FP16 span rows replace the image token's embedding
             if self.bias_vl is None:
                 raise RuntimeError("an image step on an engine without the vision router bias")
-            hidden.index_copy_(0, step.image_rows, step.features)
-        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
+            embedded.index_copy_(0, step.image_rows, step.features)
         if shard is not None:       # this rank's rows of the HC residual
-            hidden = shard.take(hidden)
+            embedded = shard.take(embedded)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
-        embedded, mix = hidden, None
-        hidden = torch.empty((hidden.shape[0], g.hc, hidden.shape[1]), dtype=torch.float32, device=hidden.device)
+        hidden = torch.empty((tokens if shard is None else shard.rows, g.hc, g.hidden), dtype=torch.float32,
+                             device=step.ids.device)
         if self.native_hc and hidden.shape[0] <= 64:
             from tensorfold.cuda.sm70 import ds41_hc
 

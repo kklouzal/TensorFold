@@ -339,8 +339,9 @@ exactly, and the timing comparison found no established change.
 The deployed V100 service (TP8/ETP4, RotorQuant Q4, 200 W per GPU since 2026-12-08 (185 W before), `--draft-method dspark --mtp-drafts 5`)
 drafts below 13 streams (since 2026-12-22 with the rows shared by confidence; before: one depth per stream count).
 Every stream drafts five tokens, and the drafts the checkpoint's confidence head thinks likeliest to be kept share the
-verify rows of the round: `6/16`, `8/12`, `8/14/16`, `16`, `16/24`, `24` and `24/32` rows for one to seven streams, where
-the device picks one of the listed counts each round, then 32 up to eleven streams and 40 for twelve.
+verify rows of the round: `6/16`, `8/12`, `8/14/16`, `16`, `16/24`, `24`, `24/32` and `16/24/32` rows for one to eight
+streams (eight took 32 before 2026-12-24), where the device picks one of the listed counts each round, then 32 up to eleven
+streams and 40 for twelve.
 In rounds of up to four streams a reply that repeats earlier text of its own request also drafts on from that text, up
 to 15 tokens ([Rows by confidence](docs/recipes/deepseek-v41-v100.md#rows-by-confidence-2026-12-22)). While a prompt
 fills over several turns, rounds run ordinarily from six admitted requests

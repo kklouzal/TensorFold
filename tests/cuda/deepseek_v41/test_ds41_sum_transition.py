@@ -1,5 +1,6 @@
 """ds41_hc.transition of a sum it makes itself (``Collectives.pending``) against the sum's own launch and the transition of
-its rows: the same bits, eager and in graphs whose operands change every call. Needs the V100 cube mesh (8 GPUs).
+its rows: the same bits, eager and in graphs whose operands change every call; and the token embedding's sum likewise, by
+``Target.embed``. Needs the V100 cube mesh (8 GPUs).
 
 ``python test_ds41_sum_transition.py OUTPUT.json``: us per boundary in CUDA graphs, one launch and two."""
 
@@ -49,7 +50,7 @@ def test_one_launch_gives_the_bits_of_two():
     if not reports[0]["lines"]:
         pytest.skip("the visible GPUs are not the halves of a cube mesh")
     assert [r["errors"] for r in reports] == [[]] * len(reports)
-    assert all(r["cases"] == len(ROWS) * 6 and r["calls"] == 2 * 3 * 100 * 40 for r in reports)
+    assert all(r["cases"] == len(ROWS) * 6 + 2 and r["calls"] == 2 * 3 * 100 * 40 for r in reports)
 
 
 def sums(rows, rank, seed):
@@ -69,6 +70,22 @@ def boundary(rows, seed):
     return v.pop("residual"), {k: x for k, x in operands({**v, "residual": None}).items() if k != "y"}
 
 
+def embeddings(c, rank, rows):
+    """``Target.embed`` of ids that five ranks own and one that none does: rows for the transition to sum, and summed."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from test_ds41_dense import _q5k_rows
+
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    table = torch.from_numpy(_q5k_rows(np.random.default_rng(rank), 50, 5120)).cuda()
+    target = SimpleNamespace(c=c, g=SimpleNamespace(hidden=5120), native_hc=True,
+                             w=SimpleNamespace(embed=table, embed_first=50 * rank))
+    ids = torch.tensor([10, 399, 400, 120, 61, 260], device="cuda")[:rows]
+    return Target.embed(target, ids, transition=True), Target.embed(target, ids)
+
+
 def check(c, rank):
     from tensorfold.cuda.sm70 import ds41_hc
 
@@ -86,6 +103,14 @@ def check(c, rank):
                 if not same((*got[pick], b), (*want[pick], a)):
                     errors.append(f"{name} {rows} rows, next {mix}")
                 cases += 1
+    for rows in (1, 6):         # a new residual of the embedding's rows, a round's first transition
+        residual, rest = boundary(rows, rows)
+        later, now = embeddings(c, rank, rows)
+        a, b = residual.clone(), residual.clone()
+        want, got = (ds41_hc.transition(r, y, gate=gate, **{**rest, "mix": None}) for r, y in ((a, now), (b, later)))
+        if torch.is_tensor(later) or not same((*got, b), (*want, a)) or not now.any(1)[0]:
+            errors.append(f"embedding of {rows} rows")
+        cases += 1
     # New partials in every call of a graph, both forms on the same ones: a sum taken before its lines are there, or a mix
     # before it is solved, shows as a difference.
     wrong, calls, side = torch.zeros((), dtype=torch.int64, device="cuda"), 0, torch.cuda.Stream()

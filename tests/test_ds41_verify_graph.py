@@ -1572,7 +1572,7 @@ def test_the_built_in_draft_table_ends_below_the_bypass_width_and_copies_at_one_
     assert [depth for _, depth, *_ in shapes] == [15] * 4 + [5] * 8
     assert [rows for _, _, rows, _ in shapes] == [16, 12, 16, 16, 24, 24, 32, 32, 32, 32, 32, 40]
     assert [shape[0] for shape in shapes if own_rows(*shape) is not None] == [1]     # one more capture, for one stream
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20) == 1240 << 20
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20) == 1304 << 20
 
 
 @pytest.mark.parametrize(("depth", "widths"), [(1, 5), (2, 4), (3, 3), (5, 2)])
