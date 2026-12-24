@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // What the launches that make the operands of an attention's decode rows (ds41_query.cu, ds41_compress.cu) have in common:
 // FP16 matrices on spread_body's staged activations and products (ds41_dense_planes.cuh), RoPE, the H64 basis with
-// RotorQuant's codes, and the index keys' FP4. One warp works on 64 values of a row, its lane on values 2 lane and 2 lane + 1.
+// RotorQuant's codes (4-bit for the pages, 8-bit for the window), and the index keys' FP4. One warp works on 64 values of a
+// row, its lane on values 2 lane and 2 lane + 1.
 #pragma once
 #include "ds41_dense_planes.cuh"
 #include "rotorquant_q4.cuh"
@@ -168,9 +169,9 @@ __device__ __forceinline__ float2 basis(float* x, int lane, float2 v) {
   return v;
 }
 
-// tf_rq4::encode_component<11> of v by one warp with scratch x[64]: the lane's byte of a packed row's codes and the half
-// group's scale. Returns rotorquant_q4.cu's error bits (the outputs are then undefined): 2 a value is not finite, 8 FP16
-// does not hold the scale.
+// A half group of a page's row: tf_rq4::encode_component<11> of v by one warp with scratch x[64]: the lane's byte of a packed
+// row's codes and the half group's scale. Returns rotorquant_q4.cu's error bits (the outputs are then undefined): 2 a value is
+// not finite, 8 FP16 does not hold the scale.
 __device__ __forceinline__ int encode(float* x, int lane, float2 v, uint8_t& code, __half& half) {
   constexpr int count = 64;
   if (__any_sync(kAll, !isfinite(v.x) || !isfinite(v.y))) return 2;
@@ -190,6 +191,26 @@ __device__ __forceinline__ int encode(float* x, int lane, float2 v, uint8_t& cod
   __syncwarp();
   code = static_cast<uint8_t>(codes[2 * lane] | codes[2 * lane + 1] << 4);
   return !isfinite(scale) || (maximum > 0.f && scale == 0.f) || !isfinite(__half2float(__float2half_rn(largest))) ? 8 : 0;
+}
+
+// A half group of a window row: H64 values as 8-bit two's complement codes, evenly spaced. Of v by one warp with scratch x[64]:
+// the lane's codes of the row's values 2 lane (low byte) and 2 lane + 1, and the scale. Returns encode's error bits, 8 also if
+// FP16 does not hold 127 scales; the outputs are then undefined.
+// scale = max|v| / 127 rounded up to FP16, so a code, v / scale rounded to nearest, is at most 127 (1 + 2^-23) before that
+// rounding and needs no clamp; the scale is 0 only with every code 0.
+__device__ __forceinline__ int encode_window(float* x, int lane, float2 v, uint16_t& codes, __half& half) {
+  if (__any_sync(kAll, !isfinite(v.x) || !isfinite(v.y))) return 2;
+  v = basis(x, lane, v);
+  half = __float2half_ru(__fdiv_rn(warp_reduce<true>(fmaxf(fabsf(v.x), fabsf(v.y))), 127.f));
+  const float scale = __half2float(half), over = scale > 0.f ? scale : 1.f;
+  if (__any_sync(kAll, !isfinite(v.x) || !isfinite(v.y) || !isfinite(__half2float(__float2half_rn(__fmul_rn(127.f, scale))))))
+    return 8;
+  int8_t* const all = reinterpret_cast<int8_t*>(x);
+  all[first_of<16>(lane)] = static_cast<int8_t>(__float2int_rn(__fdiv_rn(v.x, over)));
+  all[first_of<16>(lane) + 16] = static_cast<int8_t>(__float2int_rn(__fdiv_rn(v.y, over)));
+  __syncwarp();
+  codes = reinterpret_cast<const uint16_t*>(x)[lane];
+  return 0;
 }
 
 // ---- FP4 (E2M1) of the index queries and keys, as quant_rope and kv_pack: groups of 32 values, half a warp, at one scale

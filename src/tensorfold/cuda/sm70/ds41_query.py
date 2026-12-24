@@ -1,7 +1,7 @@
 """DeepSeek-V4.1 decode rows from the attention's inputs to the scores' operands in one launch on SM70
 (``ds41_query.cu``): the projections ``wq_a`` and ``wkv``, the query's RMS norm, ``wq_b``, RoPE and H64 basis, the
-window row's RMS norm, RoPE and RotorQuant packing (codec 11) and an indexer layer's index query (projection of the
-normalized low-rank query, RoPE, FP4) and head weights, for 1 to 64 rows.
+window row's RMS norm, RoPE and RotorQuant packing (8-bit codes) and an indexer layer's index query (projection of the
+normalized low-rank query, RoPE, FP4) and head weights, for 1 to 64 rows. ``pack_window`` packs a prompt's window rows.
 
 ``QueryRows`` is one layer's: it keeps the layer's projections and RMS weights and uses ``wq_b``'s Scratch (workspace
 and meeting counter), so its calls share the Scratch's stream order and no other launch whose blocks meet
@@ -47,6 +47,17 @@ def rope_rows(positions, tables):
     return out
 
 
+def pack_window(values, valid, *, status, layer, out=None):
+    """UINT8 [R, 528], in ``out`` when given: the window rows of ``values`` FP16 or FP32 [R, 512], normalized and turned by
+    RoPE, with the bytes ``QueryRows`` writes for equal values: 512 evenly spaced 8-bit codes in the H64 basis, then eight
+    FP16 scales, one per 64 values. ``valid`` BOOL [R]: other rows are those of zeros and are not read. ``status``,
+    ``layer``: as ``QueryRows``. One launch; graph-capturable."""
+    if out is None:
+        out = torch.empty((values.shape[0], extension().ROW_BYTES), dtype=torch.uint8, device=values.device)
+    extension().pack_window(values, valid, out, status, layer)
+    return out
+
+
 class QueryRows:
     """``qa_kv`` and ``wq_b``: ``ds41_dense.Group``s of a [1280, 5120] and a [512, 5120] projection and of one [4096, 1280],
     each Q5_K or Q8_0; ``q_norm`` FP32 [1280], ``kv_norm`` FP32 [512]: the RMS weights; ``index``: an indexer layer's
@@ -67,8 +78,8 @@ class QueryRows:
     def __call__(self, x, positions, rope, valid, *, status, layer, window=None, ring=None, index=None):
         """``x`` FP16 [T, 5120], ``positions`` INT64 [T], ``rope`` FP32 [T, 64] (the layer's table's ``rope_rows`` of the
         positions), ``valid`` BOOL [T] (other rows' outputs are those of zeros) ->
-        (query FP16 [T, 8, 512], packed window rows UINT8 [T, 272], in ``window`` when given). ``status``, ``layer``: the
-        codec's error latch (``RotorCache.status``). ``ring``: (rings UINT8 [slots + 1, 128, 272], INT32 slots [>= T]): the
+        (query FP16 [T, 8, 512], packed window rows UINT8 [T, 528], in ``window`` when given). ``status``, ``layer``: the
+        codec's error latch (``RotorCache.status``). ``ring``: (rings UINT8 [slots + 1, 128, 528], INT32 slots [>= T]): the
         valid tokens' window rows are stored there too, by slot and position; the tokens' (slot, position mod 128) are
         distinct and the last slot is the scratch one, not written. ``index``: FP16 [T, 516] for the index queries
         [T, 4, 128] and head weights [T, 4] of a layer that has them."""

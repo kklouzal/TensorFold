@@ -34,8 +34,8 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
     target = _target(slots=2, pages=1, layers=40, rotorquant=True)
     snapshots = SlotState(target)
     ring_bytes = sum(ring[0].nbytes for ring in target.pool.rings)
-    assert snapshots.raw == sum(part.nbytes for part in snapshots._parts(0)) == 1_404_984
-    assert snapshots.pages == 26
+    assert snapshots.raw == sum(part.nbytes for part in snapshots._parts(0)) == 2_715_704
+    assert snapshots.pages == 50
     layout = target.pool.layout
     assert layout.page_bytes == 54_400 and layout.block_size == 64
 
@@ -44,15 +44,15 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
                                 prompt_reserve=3072 << 20, graph_fixed=128 << 20, graph_each=40 << 20)
 
     def fits(lanes, keep, graphs):
-        return (((3072 + 128 + graphs * 40) << 20) + (lanes + keep + 1) * 1_392_640
-                + (lanes * 16_384 + 26 * 6 * max(1, keep)) * 54_400)
+        return (((3072 + 128 + graphs * 40) << 20) + (lanes + keep + 1) * 2_703_360
+                + (lanes * 16_384 + 50 * 6 * max(1, keep)) * 54_400)
 
     exact = fits(17, 17, 45)
     funded = plan(exact, 32)
     assert funded["funded_lanes"] == funded["keep_slots"] == 17
     assert funded["graph_keys"] == shape_keys(17, 1_048_576)
     assert (17, 1_048_576) in funded["graph_keys"]
-    assert funded["pool_pages"] == 17 * 16_384 + 102 * 26
+    assert funded["pool_pages"] == 17 * 16_384 + 102 * 50
     assert plan(exact - 1, 32)["funded_lanes"] == 16
 
     explicit = plan(fits(1, 0, 1), 1, 0)
@@ -72,7 +72,7 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
     sixteen = shared(need, 16, 1)
     assert (sixteen["funded_lanes"], sixteen["guaranteed_windows"]) == (16, 1)
     assert sixteen["policy"] == "deepseek-shared-windows-v1"
-    assert sixteen["pool_pages"] == 16_384 + 96 * 26
+    assert sixteen["pool_pages"] == 16_384 + 96 * 50
     assert shared(need - 1, 16, 1)["funded_lanes"] == 15
     assert shared(need + 16_384 * 54_400, 16, 2)["guaranteed_windows"] == 2
     assert plan(need, 16)["funded_lanes"] < 16
@@ -121,7 +121,7 @@ def _same(a, b):
             and torch.equal(a[2], b[2]))
 
 
-@pytest.mark.parametrize("rotorquant,row_bytes,token_bytes", [(False, 1024, 890), (True, 272, 850)])
+@pytest.mark.parametrize("rotorquant,row_bytes,token_bytes", [(False, 1024, 890), (True, 528, 850)])
 def test_snapshot_pages_roundtrip_and_fork(rotorquant, row_bytes, token_bytes):
     from tensorfold.families.deepseek_v4.cuda import prefix
     from tensorfold.families.deepseek_v4.cuda.target import window_ring_bytes

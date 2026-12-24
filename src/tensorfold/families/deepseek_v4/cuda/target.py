@@ -36,7 +36,8 @@ BLOCK = 64                     # KV page: tokens per page (the friend's producti
 # persisted KV image's identity (engine._kv_identity, kv_persist), so bump it whenever a change alters what any of
 # them stores for the same tokens (encoding, quantization, row order, layout, semantics); a deploy that keeps the
 # representation keeps it and restores its images. The source revision is deliberately not part of the identity.
-KV_FORMAT = 1
+# 2: a RotorQuant window ring's rows hold 8-bit codes, 528 bytes instead of 272.
+KV_FORMAT = 2
 # FP16 rings: fewest step tokens for the fused sparse attention (ds41_sparse_attention), from single-GPU timings at
 # 180 W (attn-1 eager, attn-2 inside CUDA graphs): compressed layers keep patch 87's gather + bmm for graph-replayed
 # decode buckets (<= 32 rows: 19-140 us vs the fused 43-147 us) and take the fused kernel above (eager 8192-row chunks
@@ -140,22 +141,22 @@ class Step:
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
-    from .kernels.kv_pack import C_DIM, ROTOR_ROW
+    from .kernels.kv_pack import C_DIM, WINDOW_ROW
     from .kernels.mu_packed import RING
 
-    return RING * (ROTOR_ROW if rotorquant else C_DIM * 2)
+    return RING * (WINDOW_ROW if rotorquant else C_DIM * 2)
 
 
 class Pool:
     """Packed latent/index pages and one FP16 or RotorQuant window ring per layer and slot."""
 
     def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, layout):
-        from .kernels.kv_pack import C_DIM, ROTOR_ROW
+        from .kernels.kv_pack import C_DIM, WINDOW_ROW
         from .kernels.mu_packed import RING
         self.layout = layout
         self.pages = pages
         self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
-        width, dtype = (ROTOR_ROW, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
+        width, dtype = (WINDOW_ROW, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
         self.rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device)
                       for _ in range(geometry.layers)]
         self.free = list(range(pages - 1, -1, -1))    # a stack: every rank frees and takes the same pages in turn
@@ -413,7 +414,7 @@ class Target:
                 query = rotor.rope_rotate(query, positions, table, valid, ly.index, rope_cs)
             if normalized_window is None:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
-            window = rotor.pack(qr_ops.apply_rope(normalized_window, positions, table), valid, ly.index, out=kept)
+            window = rotor.pack_window(qr_ops.apply_rope(normalized_window, positions, table), valid, ly.index, out=kept)
         elif decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring,
                               decode_norm=(ly.kv_norm, self.g.eps))

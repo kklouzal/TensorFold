@@ -4,6 +4,8 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/extension.h>
 
+#include <climits>
+
 #include "ds41_meeting.h"
 #include "ds41_query_launch.h"
 
@@ -122,6 +124,26 @@ void rope_rows(const Tensor& positions, const Tensor& first, const Tensor& secon
   a.tokens = static_cast<int>(tokens);
   C10_CUDA_CHECK(rope_launch(a, at::cuda::getCurrentCUDAStream(device.index())));
 }
+
+void pack_window(const Tensor& values, const Tensor& valid, Tensor out, Tensor status, int64_t layer) {
+  TORCH_CHECK(values.is_cuda() && values.dim() == 2 && values.size(0) >= 1 && values.size(0) <= INT_MAX,
+              "window rows: CUDA values [rows, ", kWindow, "]");
+  const auto device = values.device();
+  const c10::cuda::CUDAGuard guard(device);
+  const int64_t rows = values.size(0);
+  const bool half = values.scalar_type() == at::kHalf;
+  PackArgs a{};
+  a.values = half ? static_cast<const void*>(data<const __half>(values, device, at::kHalf, {rows, kWindow}, "window values"))
+                  : data<const float>(values, device, at::kFloat, {rows, kWindow}, "window values");
+  a.valid = data<const bool>(valid, device, at::kBool, {rows}, "valid");
+  a.out = data<uint8_t>(out, device, at::kByte, {rows, kRowBytes}, "window rows");
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(a.values) % (half ? 4 : 8) == 0 && reinterpret_cast<uintptr_t>(a.out) % 4 == 0,
+              "window rows: alignment");
+  a.status = data<int>(status, device, at::kInt, {2}, "status");
+  a.rows = static_cast<int>(rows);
+  a.layer = static_cast<int>(layer);
+  C10_CUDA_CHECK(pack_launch(a, half, at::cuda::getCurrentCUDAStream(device.index())));
+}
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
@@ -129,4 +151,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("work_floats", &work_floats);
   m.def("run", &run);
   m.def("rope_rows", &rope_rows);
+  m.def("pack_window", &pack_window);
 }

@@ -12,7 +12,7 @@ accumulate in FP32 in a different order than cuBLAS (the reference's P.K accumul
 differ in the last FP16 bits (see tests/cuda/deepseek_v41/test_sm70_ds41_sparse_attention.py).
 
 Operands are ``mu_packed.attend``'s: query [T, 8, 512] FP16, the layer's ring [S + 1, 128, D], this
-forward's window latents [T, D] (FP16 D=512 or RotorQuant uint8 D=272), the Step's qsl / req_slot / positions /
+forward's window latents [T, D] (FP16 D=512 or RotorQuant uint8 D=528), the Step's qsl / req_slot / positions /
 valid / token_req, the pool's packed pages / block table / layout region and top-512 int32 positions (compressed
 layers), the [8] FP32 sinks. Long single-request H64 prefill can decode the current window once into bounded
 per-call FP16 scratch. Older window and compressed keys retain their packed representation.

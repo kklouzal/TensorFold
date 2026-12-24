@@ -3,7 +3,7 @@
 //
 //   low, kv     = FP16(x QA^T), FP16(x KV^T)
 //   query[t, h] = H64(RoPE((W (w * low_t))_h * r_t)),  r_t = 1 / rms(low_t)
-//   window[t]   = RotorQuant(RoPE(v * kv_t / rms(kv_t)))     (codec 11: H64 basis, 4-bit codes, FP16 scale a half group)
+//   window[t]   = RotorQuant(RoPE(v * kv_t / rms(kv_t)))     (H64 basis, 8-bit codes, FP16 scale a half group)
 //
 // The CTAs stream QA and KV with spread_body (ds41_dense_planes.cuh: 8 tiles x 512 columns each), leave their products
 // in `work`, meet (ds41_meeting.cuh), sum them over the columns, in order, and meet. low_t's RMS is one factor of its
@@ -36,9 +36,9 @@ constexpr int64_t kHeadProducts = head_floats(MT);
 template <int MT>
 constexpr int64_t kIndexProducts = index_floats(MT);
 
-__device__ __forceinline__ void fail(const Args& a, int errors) {
-  atomicOr(a.status, errors);
-  atomicCAS(a.status + 1, -2, a.layer);
+__device__ __forceinline__ void fail(int* status, int layer, int errors) {
+  atomicOr(status, errors);
+  atomicCAS(status + 1, -2, layer);
   asm volatile("trap;");
 }
 
@@ -62,10 +62,16 @@ __device__ __forceinline__ void query_block(const Args& a, int token, int b, flo
   }
   v = basis(x, lane, v);
   const __half lo = __float2half_rn(v.x), hi = __float2half_rn(v.y);
-  if (__any_sync(kAll, !isfinite(__half2float(lo)) || !isfinite(__half2float(hi)))) fail(a, 1);
+  if (__any_sync(kAll, !isfinite(__half2float(lo)) || !isfinite(__half2float(hi)))) fail(a.status, a.layer, 1);
   __half* const out = a.query + static_cast<int64_t>(token) * kOut + b * kHalfGroup + first_of<16>(lane);
   out[0] = lo;
   out[16] = hi;
+}
+
+// The lane's part of half group g of a packed window row.
+__device__ __forceinline__ void put_codes(uint8_t* row, int g, int lane, uint16_t codes, __half scale) {
+  reinterpret_cast<uint16_t*>(row)[g * kHalfGroup / 2 + lane] = codes;
+  if (lane == 0) reinterpret_cast<__half*>(row + kWindow)[g] = scale;
 }
 
 // Half group g (64 values) of the token's window row.
@@ -80,16 +86,13 @@ __device__ __forceinline__ void window_block(const Args& a, int token, int g, fl
                     __fmul_rn(__fmul_rn(v.y, factor), a.kv_weight[column + 1]));
     if (g == 7) v = rope(turned(a, token, lane), v);
   }
-  uint8_t code;
-  __half half;
-  if (const int errors = encode(x, lane, v, code, half)) fail(a, errors);
-  const auto put = [&](uint8_t* row) {
-    row[column / 2] = code;
-    if (lane == 0) reinterpret_cast<uint16_t*>(row + kWindow / 2)[g] = __half_as_ushort(half);
-  };
-  put(a.window + static_cast<int64_t>(token) * kRowBytes);
+  uint16_t codes;
+  __half scale;
+  if (const int errors = encode_window(x, lane, v, codes, scale)) fail(a.status, a.layer, errors);
+  put_codes(a.window + static_cast<int64_t>(token) * kRowBytes, g, lane, codes, scale);
   if (a.ring && a.valid[token] && a.positions[token] >= 0 && a.slot[token] >= 0 && a.slot[token] < a.slots)
-    put(a.ring + (static_cast<int64_t>(a.slot[token]) * kRing + a.positions[token] % kRing) * kRowBytes);
+    put_codes(a.ring + (static_cast<int64_t>(a.slot[token]) * kRing + a.positions[token] % kRing) * kRowBytes, g, lane, codes,
+              scale);
 }
 
 // Block (token, b): index query values [64 b, 64 b + 64) of the token's 4 x 128, in groups of 32 at one scale; with the
@@ -271,7 +274,31 @@ __global__ void __launch_bounds__(kThreads, 1) rope_kernel(RopeArgs a) {
   a.out[at * 64 + 32 + lane] = pair.y;
 }
 
+// One CTA per row, one warp per half group.
+template <typename PAIR>
+__global__ void __launch_bounds__(kThreads) pack_kernel(PackArgs a) {
+  static_assert(kThreads / 32 == kWindow / kHalfGroup);
+  __shared__ float x[kWindow];
+  const int row = blockIdx.x, g = threadIdx.x / 32, lane = threadIdx.x & 31;
+  float2 v = make_float2(0.f, 0.f);
+  if (a.valid[row]) {
+    const PAIR from = static_cast<const PAIR*>(a.values)[static_cast<int64_t>(row) * (kWindow / 2) + threadIdx.x];
+    if constexpr (std::is_same_v<PAIR, __half2>) v = __half22float2(from);
+    else v = from;
+  }
+  uint16_t codes;
+  __half scale;
+  if (const int errors = encode_window(x + g * kHalfGroup, lane, v, codes, scale)) fail(a.status, a.layer, errors);
+  put_codes(a.out + static_cast<int64_t>(row) * kRowBytes, g, lane, codes, scale);
+}
+
 }  // namespace
+
+cudaError_t pack_launch(const PackArgs& a, bool half, cudaStream_t stream) {
+  if (half) pack_kernel<__half2><<<a.rows, kThreads, 0, stream>>>(a);
+  else pack_kernel<float2><<<a.rows, kThreads, 0, stream>>>(a);
+  return cudaGetLastError();
+}
 
 cudaError_t rope_launch(const RopeArgs& a, cudaStream_t stream) {
   constexpr int warps = kThreads / 32;

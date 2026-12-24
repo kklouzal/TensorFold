@@ -22,7 +22,7 @@ import torch
 
 from tensorfold.cuda.sm70 import ds41_round
 
-from .kernels.kv_pack import C_DIM, ROTOR_ROW
+from .kernels.kv_pack import C_DIM, WINDOW_ROW
 from .kernels.mu_packed import RING
 from .kernels.mu_state import MuSpeculation, _mu_c2_candidates, _mu_history_candidates, _mu_snapshot_lengths
 from .kernels.triton_utils import jit, tl
@@ -91,7 +91,7 @@ class Speculation(MuSpeculation):
             raise ValueError("DSpark verify requests must hold a block and stay below the window ring")
         first = rings[0]
         dev = hs.history.device
-        width = ROTOR_ROW if first.dtype == torch.uint8 else C_DIM
+        width = WINDOW_ROW if first.dtype == torch.uint8 else C_DIM
         if (dev.type != "cuda" or first.dtype not in (torch.float16, torch.uint8)
                 or any(ring.device != dev or ring.dtype != first.dtype or not ring.is_contiguous()
                        or ring.shape != (hs.slots + 1, RING, width) for ring in rings)):

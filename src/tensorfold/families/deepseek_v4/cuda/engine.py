@@ -729,12 +729,12 @@ class DS41Engine:
         c2_sources = sum(g.compress_ratios[layer] == 2 for layer in g.kv_sources)
         if draft_weights is not None:
             from .dspark_weights import RING, STAGES
-            from .kernels.kv_pack import ROTOR_ROW
+            from .kernels.kv_pack import WINDOW_ROW
             from .speculation import MAX_ROWS, Speculation
 
             def draft_state(physical_slots):
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
-                return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW,
+                return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, WINDOW_ROW,
                                                       max(MAX_ROWS, *(depth + 1 for _, depth, *_ in draft_shapes)))
 
             draft_budget = dict(draft_state_bytes=draft_state,      # no vector is wider than the funded lanes

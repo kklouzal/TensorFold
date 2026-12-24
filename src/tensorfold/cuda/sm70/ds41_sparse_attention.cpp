@@ -28,11 +28,11 @@ Args operands(const torch::Tensor& query, const torch::Tensor& ring, const torch
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
   const bool rotor = ring.scalar_type() == torch::kUInt8;
-  const int window_width = rotor ? kRotorRow : kDim;
+  const int window_width = rotor ? kWindowRow : kDim;
   require((rotor || ring.scalar_type() == torch::kFloat16) && ring.is_contiguous() && ring.dim() == 3 &&
               ring.size(0) > 0 && ring.size(0) <= std::numeric_limits<int>::max() &&
               ring.size(1) == kRing && ring.size(2) == window_width,
-          "ring must be FP16 [S + 1, 128, 512] or RotorQuant uint8 [S + 1, 128, 272]");
+          "ring must be FP16 [S + 1, 128, 512] or RotorQuant uint8 [S + 1, 128, 528]");
   require(values.scalar_type() == ring.scalar_type() && values.is_contiguous() && values.dim() == 2 &&
               values.size(0) == query.size(0) && values.size(1) == window_width,
           "values must match the window-ring format");
