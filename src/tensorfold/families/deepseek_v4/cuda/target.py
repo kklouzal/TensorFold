@@ -223,7 +223,9 @@ class Target:
             from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
             from tensorfold.cuda.sm70.ds41n_attend_rows import AttendRows as NewAttendRows     # experiment only
-            self.new_attend = {ly.index: NewAttendRows(ly.wo_a, ly.wo_b) for ly in w.layers}
+            self.new_attend = {ly.index: NewAttendRows(ly.wo_a, ly.wo_b) for ly in w.layers if ly.ratio}
+            from tensorfold.cuda.sm70.ds41n_sparse_attention import signals
+            self.attend_signals = signals(device)
             self.decode_attention = {
                 ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
                                      (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
@@ -480,10 +482,15 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
-        newer = fused is not None and ab.on("attn" if ly.ratio else "attw")          # experiment only
-        one_launch = newer or fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
+        if fused is not None and ab.on("place"):          # experiment only
+            placed = "places" in shared and not ly.has_indexer
+            if "places" not in shared:
+                shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
+            extra["places"] = shared["places"], placed
+        one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
         if one_launch:
-            partial = (self.new_attend[ly.index] if newer else fused[1])(query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
+            partial = (self.new_attend[ly.index] if ab.on("place") else fused[1])(
+                query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
         elif cold is None:
             if fused is not None:
                 extra["turn"] = rope_cs, rotor.status, ly.index
@@ -651,7 +658,7 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, turn=None):
+                topk=None, turn=None, places=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities.
@@ -659,6 +666,12 @@ class Target:
         if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
+            if turn is not None and ab.on("roles"):         # experiment only
+                from tensorfold.cuda.sm70 import ds41n_sparse_attention
+                return ds41n_sparse_attention.attend(
+                    query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(), sink, cache=cache,
+                    block_table=block_table, layout=layout, source=layer, topk=topk, signals=self.attend_signals, turn=turn,
+                    places=places)
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
             # to amortize the expansion across the old-window seam.
             decode_window = (cache is not None and fused.CURRENT_WINDOW_MIN <= tokens <= fused.CURRENT_WINDOW_MAX
@@ -685,7 +698,7 @@ class Target:
     # ---- MoE
     def _route(self, ly, x, step, first, count, expert_to_local):
         """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
-        from tensorfold.cuda.sm70 import ds41_route, ds41n_route
+        from tensorfold.cuda.sm70 import ds41_route, ds41n_route, ds41r_route
 
         g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
         if counted:
@@ -693,7 +706,7 @@ class Target:
             more = dict(expert_counts=self.expert_usage.counts[:, ly.index], expert_sample=step.expert_sample,
                         req_slot=step.req_slot if step.single_token_slots or drafted else None,
                         token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
-        return (ds41n_route if ab.on("rout") else ds41_route).route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale, first, count,
+        return (ds41n_route if ab.on("rnew") else ds41r_route if ab.on("rcopy") else ds41_route).route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale, first, count,
                                 meeting=self.meeting, expert_to_local=expert_to_local, **more)
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):

@@ -5,7 +5,7 @@
 
 #include "ds41n_attend_rows_launch.h"
 #include "ds41_meeting.h"
-#include "ds41_sparse_attention_args.h"
+#include "ds41n_sparse_attention_args.h"
 
 namespace {
 using namespace ds41_attend_rows;
@@ -36,7 +36,7 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
          const Tensor& positions, const Tensor& valid, const Tensor& token_req, const std::optional<Tensor>& topk,
          const Tensor& sink, double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t compressed_row_bytes,
          const Tensor& rope, const Tensor& status, int64_t layer, const Planes& wo_a, const Planes& wo_b,
-         Tensor meeting, Tensor loads) {
+         Tensor meeting, const std::optional<Tensor>& places, bool placed) {
   TORCH_CHECK(query.is_cuda() && query.dim() == 3, "attention rows: CUDA operands");
   const auto device = query.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -49,7 +49,7 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
   if (mt == 5 || mt == 7) ++mt;
   Args a = ds41_sparse_attention::operands(query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                            topk, sink, scale, block_size, ratio, offset, 0, tokens, compressed_row_bytes);
-  ds41_sparse_attention::split_geometry(a);
+  ds41_sparse_attention::split_geometry(a, places, placed, query);
   const Turn turn = ds41_sparse_attention::output_chain(rope, tokens, status, layer, device);
   const auto first = planes(wo_a, kLatentTiles, kLatentChunks, kLatent, device);
   const auto second = planes(wo_b, kHiddenTiles, kHiddenChunks, kHidden, device);
@@ -58,7 +58,7 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
   const auto work = at::empty({work_bytes(topk ? kKeys : kWindow, tokens, mt)}, values.options().dtype(at::kByte));
   ds41_dense::Rows outcome = ds41_dense::Rows::kUnsupported;
   const cudaError_t error = launch(a, turn, work.data_ptr(), first, second, out.data_ptr<float>(),
-                                   ds41_meeting::counter(meeting, device), ds41_meeting::counter(loads, device), static_cast<int>(tokens), mt,
+                                   ds41_meeting::counter(meeting, device), static_cast<int>(tokens), mt,
                                    at::cuda::getCurrentCUDAStream(device.index()), outcome);
   TORCH_CHECK(outcome == ds41_dense::Rows::kLaunched, "attention rows: no instance of ", mt, " row tiles");
   C10_CUDA_CHECK(error);
