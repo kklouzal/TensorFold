@@ -1939,6 +1939,59 @@ class DS41Engine:
         finish((lambda: finish((join, persist, stop) if scheduler is not None else (stop,)), retire_if_quiescent))
 
 
+class GroupProbe:
+    """EXPERIMENT ONLY: lone prompts take turns through TFX_GROUPS, "ms x groups ahead" ("+": a first group of twice the
+    time while the device has none), and each writes where its time went to TFX_GROUPS_OUT: variant, prompt tokens,
+    cached tokens, groups, GPU ms inside groups, GPU ms between them, host ms waiting, launching and elsewhere."""
+
+    VARIANTS = [(v.endswith("+"), *map(float, v.rstrip("+").split("x")))
+                for v in os.environ.get("TFX_GROUPS", f"{GROUP_MS}x{GROUPS_AHEAD}").split("~")]
+    OUT = os.environ.get("TFX_GROUPS_OUT")
+    count = 0
+
+    def __init__(self):
+        self.number = GroupProbe.count % len(self.VARIANTS)
+        GroupProbe.count += 1
+        self.double, self.ms, ahead = self.VARIANTS[self.number]
+        self.ahead, self.wait, self.launch, self.groups = int(ahead), 0.0, 0.0, 0
+        self.begun = self.at = None
+
+    @staticmethod
+    def of(decoder, s):
+        if getattr(s, "probe", None) is None:
+            s.probe = GroupProbe()
+        return s.probe
+
+    def waited(self, entered):
+        self.at = time.perf_counter()
+        if self.begun is None:
+            self.begun = entered
+        self.wait += self.at - entered
+
+    def launched(self):
+        self.launch += time.perf_counter() - self.at
+        self.groups += 1
+
+    def group_ms(self, decoder):
+        free = self.double and (not decoder.groups or decoder.groups[-1].query())
+        return 2 * self.ms if free else self.ms
+
+    def write(self, s, n):
+        if self.OUT is None or self.begun is None:
+            return
+        whole = 1000 * (time.perf_counter() - self.begun)
+        spans = [events for marks in s.prefill_marks for _, events in marks]
+        if not spans:
+            return
+        spans[-1][-1].synchronize()
+        inside = sum(events[0].elapsed_time(events[-1]) for events in spans)
+        between = sum(a[-1].elapsed_time(b[0]) for a, b in zip(spans, spans[1:]))
+        wait, launch = 1000 * self.wait, 1000 * self.launch
+        with open(self.OUT, "a") as out:
+            out.write(f"{self.number},{n},{getattr(s, 'cached', -1)},{self.groups},{inside:.3f},{between:.3f},"
+                      f"{wait:.3f},{launch:.3f},{whole - wait - launch:.3f},{whole:.3f}\n")
+
+
 class Decoder(PrefixOwner):
     """The shared Scheduler's decoder on rank 0: slots, prompt chunks and batched decode rounds.
 
@@ -1981,7 +2034,7 @@ class Decoder(PrefixOwner):
         self.turns = PromptTurns()                   # which filling stream's group runs next
         self.paused: dict = {}                       # sid -> (stream, chunk, next unit, timing) of a paused chunk;
                                                      # its timing: (rows, per-group marks, stream)
-        self.groups = deque(maxlen=GROUPS_AHEAD)     # the last launched prompt groups' end events
+        self.groups = deque(maxlen=8)     # experiment only: 8, not GROUPS_AHEAD; the last launched prompt groups' end events
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
@@ -2239,8 +2292,11 @@ class Decoder(PrefixOwner):
             s = self.turns.next(self.filling, self.streams.values(), self.paused)
             if s is None:                           # background prompts, held back by foreground streams
                 return []
-        if len(self.groups) == GROUPS_AHEAD:
-            self.groups[0].synchronize()
+        probe = GroupProbe.of(self, s)              # experiment only
+        entered = time.perf_counter()
+        if len(self.groups) >= probe.ahead:
+            self.groups[-probe.ahead].synchronize()
+        probe.waited(entered)
         held = self.paused.pop(s.sid, None)
         if held is not None:
             _, chunk, at, timing = held
@@ -2292,6 +2348,7 @@ class Decoder(PrefixOwner):
         """Units [at, stop) of ``s``'s ``chunk`` were launched: it pauses there, or (its last unit) its result ``out``
         is read next round, after that round's decided tokens (``round``)."""
         self.e.layer_marks = None
+        s.probe.launched()                          # experiment only
         if timing[1]:
             self.groups.append(timing[1][-1][1][-1])
         self.turns.ran(s, sum(self.costs.predict(chunk[1] - chunk[0])[at:stop]), self.filling, self.streams.values())
@@ -2328,6 +2385,8 @@ class Decoder(PrefixOwner):
             return []
         s.started = time.perf_counter()
         self.streams[s.sid] = s
+        if getattr(s, "probe", None) is not None:   # experiment only
+            s.probe.write(s, n)
         try:
             first = self._choose(s, logits[-1:], n)
         except Exception as error:          # noqa: BLE001  (this request fails alone)
@@ -2387,7 +2446,7 @@ class Decoder(PrefixOwner):
         background prompt beside foreground ones."""
         from tensorfold.cuda.geometry import group_target
         if not self.streams:
-            return GROUP_MS
+            return s.probe.group_ms(self)           # experiment only
         if s.background and self.turns.foreground(self.streams.values()):
             return BACKGROUND_GROUP_MS
         return group_target(self.GAP_MS, self._prefill_round_ms())
