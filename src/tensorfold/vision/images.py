@@ -8,8 +8,10 @@ import hashlib
 import io
 import math
 import struct
+import threading
 import time
 import warnings
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from collections.abc import Iterator
 from typing import Any
@@ -92,6 +94,58 @@ class ImageInput:
         """Return a fresh mutable RGB image; cached pixels remain immutable."""
         image, _ = _pillow()
         return image.frombytes("RGB", (self.width, self.height), self.pixels)
+
+
+@dataclass(frozen=True, slots=True)
+class KnownImage:
+    """What a server keeps of an inline image it prepared: ``item`` (immutable; what ``iter_images`` yields for the same
+    source again) and what the image counted against a request's limits."""
+
+    item: Any
+    encoded_bytes: int
+    source_pixels: int
+    pixels: int
+
+
+class ImageCache:
+    """Prepared inline images by their source (the data URL and detail, compared whole), so an image that every turn of a
+    conversation sends again is not decoded and resized again. Bounded by the bytes of the sources and items kept, least
+    recently used first. Thread-safe; two requests that bring a new image at once both prepare it. URLs of remote images
+    are never kept: their content may change."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self._items: OrderedDict[ImageSource, tuple[KnownImage, int]] = OrderedDict()
+        self._lock = threading.Lock()
+        self.max_bytes, self.held = max_bytes, 0
+        self.hits = self.misses = 0
+
+    def get(self, source: ImageSource) -> KnownImage | None:
+        with self._lock:
+            found = self._items.get(source)
+            if found is None:
+                self.misses += 1
+                return None
+            self._items.move_to_end(source)
+            self.hits += 1
+            return found[0]
+
+    def put(self, source: ImageSource, known: KnownImage, item_bytes: int) -> None:
+        if not source.url.startswith("data:"):
+            return
+        size = len(source.url) + item_bytes
+        with self._lock:
+            old = self._items.pop(source, None)
+            self.held -= 0 if old is None else old[1]
+            if size > self.max_bytes:
+                return
+            self._items[source] = known, size
+            self.held += size
+            while self.held > self.max_bytes:
+                self.held -= self._items.popitem(last=False)[1][1]
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {"hits": self.hits, "misses": self.misses, "entries": len(self._items), "bytes": self.held}
 
 
 def _pillow():
@@ -232,6 +286,19 @@ def _data_bytes(url: str, max_bytes: int) -> bytes:
     return data
 
 
+def _check_pixels(source_pixels: int, pixels: int, limits: ImageLimits, remaining_pixels: int | None,
+                  remaining_source_pixels: int | None) -> None:
+    """Refuse an image past the per-image source limit or the request's remaining budgets."""
+    if limits.max_source_pixels is not None and source_pixels > limits.max_source_pixels:
+        raise ImageInputError("image dimensions exceed the decoded pixel limit at source resolution")
+    if remaining_source_pixels is not None and source_pixels > remaining_source_pixels:
+        raise ImageInputError(f"the request's images exceed {limits.max_total_source_pixels:,} source pixels across the "
+                              "full message history, including prior turns; remove older image content or send smaller "
+                              "images")
+    if remaining_pixels is not None and pixels > remaining_pixels:
+        raise ImageInputError("image dimensions exceed the decoded pixel limit for the full message history")
+
+
 def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int | None,
             remaining_source_pixels: int | None = None) -> tuple[ImageInput, int]:
     """(decoded image, its source pixel count), refused before decoding past the request's remaining budgets."""
@@ -244,13 +311,7 @@ def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int
                 pixels = width * height
                 if min(width, height) <= 0:
                     raise ImageInputError("image dimensions must be positive")
-                if limits.max_source_pixels is not None and pixels > limits.max_source_pixels:
-                    raise ImageInputError("image dimensions exceed the decoded pixel limit at source resolution")
-                if remaining_source_pixels is not None and pixels > remaining_source_pixels:
-                    raise ImageInputError(
-                        f"the request's images exceed {limits.max_total_source_pixels:,} source pixels across the "
-                        "full message history, including prior turns; remove older image content or send smaller "
-                        "images")
+                _check_pixels(pixels, 0, limits, None, remaining_source_pixels)
                 resize = max(width, height) > limits.max_dimension or pixels > limits.max_pixels
                 if resize:
                     if limits.max_source_pixels is None:
@@ -259,8 +320,7 @@ def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int
                     target = max(1, int(width * scale)), max(1, int(height * scale))
                 else:
                     target = width, height
-                if remaining_pixels is not None and target[0] * target[1] > remaining_pixels:
-                    raise ImageInputError("image dimensions exceed the decoded pixel limit for the full message history")
+                _check_pixels(pixels, target[0] * target[1], limits, remaining_pixels, None)
                 if getattr(source, "n_frames", 1) != 1:
                     raise ImageInputError("animated and multipage images are unsupported; send a single frame")
                 source.verify()
@@ -294,7 +354,19 @@ def load_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIM
 
 def iter_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIMITS, allow_urls: bool = False
                 ) -> Iterator[ImageInput]:
-    """Decode one image at a time under the request's upload and decode limits.
+    """Decode one image at a time under the request's upload and decode limits (``iter_known_images``)."""
+    for _source, known in iter_known_images(sources, None, limits=limits, allow_urls=allow_urls):
+        image = known.item
+        del known
+        yield image
+        del image
+
+
+def iter_known_images(sources: list[ImageSource], cache: ImageCache | None, *, limits: ImageLimits = DEFAULT_LIMITS,
+                      allow_urls: bool = False) -> Iterator[tuple[ImageSource, KnownImage]]:
+    """Each source with what ``cache`` keeps of it, or else with its image decoded now (``item``: an ``ImageInput``; the
+    caller keeps what it makes of it), one at a time, under the same limits either way: what a request may send does
+    not depend on what the server remembers.
 
     ``total_timeout_seconds`` bounds the time spent fetching image URLs (a slow or stalling remote source), summed
     over the request's URL images. Inline data URLs and decoding are bounded by the byte and pixel limits
@@ -311,24 +383,33 @@ def iter_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIM
         remaining = min(limits.max_encoded_bytes, limits.max_total_encoded_bytes - total_bytes)
         if remaining <= 0:
             raise ImageInputError("image request exceeds the total encoded byte limit")
-        if source.url.startswith("data:"):
-            data = _data_bytes(source.url, remaining)
-        else:
-            if fetch_left <= 0:
-                raise ImageInputError("image request exceeds the total time limit for fetching image URLs")
-            started = time.monotonic()
-            try:
-                data, _ = fetch_image(source.url, max_bytes=remaining,
-                                      deadline=started + min(fetch_left, limits.timeout_seconds),
-                                      max_redirects=limits.max_redirects, max_url_chars=limits.max_url_chars)
-            finally:
-                fetch_left -= time.monotonic() - started
-        total_bytes += len(data)
         remaining_pixels = None if limits.max_total_pixels is None else limits.max_total_pixels - total_pixels
         remaining_source = (None if limits.max_total_source_pixels is None
                             else limits.max_total_source_pixels - source_pixels)
-        decoded, pixels = _decode(data, source.detail, limits, remaining_pixels, remaining_source)
-        source_pixels += pixels
-        total_pixels += decoded.width * decoded.height
-        yield decoded
-        del decoded
+        inline = source.url.startswith("data:")
+        known = cache.get(source) if cache is not None and inline else None
+        if known is not None:
+            if known.encoded_bytes > remaining:
+                raise ImageInputError("image is empty or exceeds the encoded byte limit")
+            _check_pixels(known.source_pixels, known.pixels, limits, remaining_pixels, remaining_source)
+        else:
+            if inline:
+                data = _data_bytes(source.url, remaining)
+            else:
+                if fetch_left <= 0:
+                    raise ImageInputError("image request exceeds the total time limit for fetching image URLs")
+                started = time.monotonic()
+                try:
+                    data, _ = fetch_image(source.url, max_bytes=remaining,
+                                          deadline=started + min(fetch_left, limits.timeout_seconds),
+                                          max_redirects=limits.max_redirects, max_url_chars=limits.max_url_chars)
+                finally:
+                    fetch_left -= time.monotonic() - started
+            decoded, pixels = _decode(data, source.detail, limits, remaining_pixels, remaining_source)
+            known = KnownImage(decoded, len(data), pixels, decoded.width * decoded.height)
+            del data, decoded
+        total_bytes += known.encoded_bytes
+        source_pixels += known.source_pixels
+        total_pixels += known.pixels
+        yield source, known
+        del known

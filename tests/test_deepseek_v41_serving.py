@@ -1241,6 +1241,8 @@ def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch
     expanded) as encoding the rendered prompt whole, from a cold and a warm cache; a count gives the same ids
     without resizing or patchifying its images."""
     pytest.importorskip("PIL")
+    from tensorfold.vision.images import ImageCache
+
     if real:
         from tests.test_ds41_reasoning_replay import MODEL
 
@@ -1257,6 +1259,9 @@ def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch
     body = {"messages": _image_conversation(), "tools": tools, "max_tokens": 8}
     cold = app.prepare(body, True)
     warm = app.prepare(body, True)
+    assert frontend.image_cache.stats()["misses"] == 3 and frontend.image_cache.stats()["hits"] == 3
+    assert all(a is b for a, b in zip(cold.vision.frames, warm.vision.frames, strict=True))
+    frontend.image_cache = ImageCache(0)                 # each prepared anew
     counted = app.prepare_for_count(body, True)
     frontend.segments = None                             # the rendered prompt encoded whole
     whole = app.prepare(body, True)
@@ -1280,6 +1285,59 @@ def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch
     assert V.prefix_ids(counted.vision, 1000) == V.prefix_ids(whole.vision, 1000)
     with pytest.raises(ValueError, match="another App"):
         frontend.bind_encoder(app.template, app.tok, object())
+
+
+def test_a_conversations_images_are_prepared_once(model_dir, monkeypatch):
+    """A count prepares only what it reads and the request after it makes the patches; later requests and counts, in
+    longer conversations too, decode and resize nothing and get the same frames as a server that never saw them."""
+    pytest.importorskip("PIL")
+    import numpy as np
+
+    from tensorfold.vision import images
+
+    app, V = _vision_app(model_dir, monkeypatch, real=False)
+    decoded, resized = [], []
+    decode, patch = images._decode, V._patch_pixels
+    monkeypatch.setattr(images, "_decode", lambda *args: decoded.append(1) or decode(*args))
+    monkeypatch.setattr(V, "_patch_pixels", lambda *args: resized.append(1) or patch(*args))
+    body = {"messages": _image_conversation(), "max_tokens": 8}
+    counted = app.prepare_for_count(body, True)
+    assert (len(decoded), len(resized)) == (3, 0)
+    first = app.prepare(body, True)
+    assert (len(decoded), len(resized)) == (3, 1)             # the two small ones stay images, as ever (``compact``)
+    longer = {**body, "messages": [*body["messages"], {"role": "assistant", "content": "A blue one and a green one."},
+                                   {"role": "user", "content": "Thanks."}]}
+    again, counted_again = app.prepare(longer, True), app.prepare_for_count(longer, True)
+    assert (len(decoded), len(resized)) == (3, 1)
+    assert list(counted.prompt) == list(first.prompt) and list(again.prompt) == list(counted_again.prompt)
+    fresh, _ = _vision_app(model_dir, monkeypatch, real=False)
+    for a, b in zip(again.vision.frames, fresh.prepare(longer, True).vision.frames, strict=True):
+        assert (a.n_vit_h, a.n_vit_w, a.content_hash) == (b.n_vit_h, b.n_vit_w, b.content_hash)
+        assert type(a.pixels) is type(b.pixels) and np.array_equal(a.patches, b.patches)
+
+
+def test_a_chat_with_images_recalls_its_replies_reasoning(model_dir, monkeypatch):
+    """A client that sends a reply back without its reasoning gets the same prompt as one that kept it, so the next
+    turn extends the last one; the same words about another image are another conversation."""
+    pytest.importorskip("PIL")
+    app, _ = _vision_app(model_dir, monkeypatch, real=False)
+    tools = [{"type": "function", "function": {"name": "read_file", "parameters": {
+        "type": "object", "properties": {"path": {"type": "string"}}}}}]
+    options = {"tools": tools, "max_tokens": 8, "chat_template_kwargs": {"thinking": True}}
+    asked = _image_conversation()
+    prepared = app.prepare({"messages": asked, **options}, True)
+    assert prepared.conversation is not None
+    app.template.remember_reply(asked, "Blue and green.", None, "two images", conversation=prepared.conversation)
+    turn = {"role": "user", "content": "Thanks."}
+
+    def prompt(messages, **reply):
+        return list(app.prepare({"messages": [*messages, {"role": "assistant", "content": "Blue and green.", **reply},
+                                              turn], **options}, True).prompt)
+
+    assert prompt(asked) == prompt(asked, reasoning_content="two images") != prompt(asked, reasoning_content="none")
+    parts = asked[-1]["content"]
+    swapped = [*asked[:-1], {**asked[-1], "content": [parts[2], parts[1], parts[0]]}]
+    assert prompt(swapped) != prompt(swapped, reasoning_content="two images")
 
 
 def test_each_image_stays_in_its_own_tool_result_whatever_order_the_results_come_in(model_dir, monkeypatch):

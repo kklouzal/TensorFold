@@ -8,11 +8,17 @@ request can consume its bytes. Completed valid bodies preserve keepalive.
 """
 import math
 import re
+import secrets
 import time
+from typing import Any
+
+from tensorfold import json_nesting
 
 from .errors import RequestError
 
 LIMIT = 32 << 20
+LONG_URL = 1 << 16            # inline media of this many bytes or more skips the JSON scanner (``loads``)
+_LIFTED = "\0" + secrets.token_hex(16) + ":"
 _METADATA_LIMIT = 65536
 _BLOCK_SIZE = 64 << 10
 
@@ -238,3 +244,41 @@ def discard(handler, limit: int = LIMIT) -> None:
     except BaseException:
         handler.close_connection = True
         raise
+
+
+def loads(raw: bytes) -> Any:
+    """``json_nesting.loads(raw)``, with long inline media (``"data:..."`` strings) lifted out before the parse and put
+    back after it: the JSON scanner reads about 0.3 GB/s and holds the interpreter lock, 15 ms for a 3 MB screenshot
+    that a conversation sends again on every turn. Only strings that spell themselves are lifted (ASCII, no escapes, no
+    control characters), so the value is the same."""
+    if not raw.startswith(b"{"):
+        return json_nesting.loads(raw)
+    pieces, urls, kept, at = [], [], 0, 0
+    while (quote := raw.find(b'"data:', at)) >= 0:
+        end = raw.find(b'"', quote + 1)
+        at = end + 1 if end >= 0 else len(raw)
+        if end - quote <= LONG_URL or raw[quote - 1] == 0x5C:        # short, or a quote inside another string
+            at = quote + 6 if raw[quote - 1] == 0x5C else at
+            continue
+        import numpy as np
+
+        text = np.frombuffer(raw, np.uint8, end - quote - 1, quote + 1)
+        if text.min() < 0x20 or text.max() > 0x7F or raw.find(b"\\", quote, end) >= 0:
+            continue
+        pieces += raw[kept:quote], f'"\\u0000{_LIFTED[1:]}{len(urls)}"'.encode()
+        urls.append(raw[quote + 1:end].decode("ascii"))
+        kept = end + 1
+    if not urls:
+        return json_nesting.loads(raw)
+    body = json_nesting.loads(b"".join([*pieces, raw[kept:]]))
+    left, stack = len(urls), [body]
+    while stack and left:
+        node = stack.pop()
+        for key, value in node.items() if type(node) is dict else enumerate(node):
+            if type(value) is str:
+                if value.startswith(_LIFTED):
+                    node[key] = urls[int(value[len(_LIFTED):])]
+                    left -= 1
+            elif type(value) in (dict, list):
+                stack.append(value)
+    return json_nesting.loads(raw) if left else body             # one was a key, or a repeated key dropped it

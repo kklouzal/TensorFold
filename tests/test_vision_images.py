@@ -13,7 +13,8 @@ from urllib.parse import quote_from_bytes
 import pytest
 
 from tensorfold.vision import images, images_http
-from tensorfold.vision.images import ImageInput, ImageInputError, ImageLimits, ImageSource, load_images, split_images
+from tensorfold.vision.images import (ImageCache, ImageInput, ImageInputError, ImageLimits, ImageSource, KnownImage,
+                                      iter_known_images, load_images, split_images)
 
 Image = pytest.importorskip("PIL.Image")
 
@@ -486,3 +487,42 @@ def test_remote_urls_are_off_by_default(monkeypatch):
         load_images([ImageSource("https://example.com/image")])
     _, sources = split_images([{"role": "user", "content": [part]}], allow_urls=True)
     assert sources == [ImageSource("https://example.com/image")]
+
+
+def test_the_image_cache_is_bounded_by_what_it_holds_and_drops_the_least_recent():
+    cache = ImageCache(100)
+    source = lambda name: ImageSource("data:" + name.ljust(15, "."))       # 20 characters  # noqa: E731
+    known = {name: KnownImage(name, 1, 1, 1) for name in "abcd"}
+    for name in "abc":
+        cache.put(source(name), known[name], 10)
+    assert cache.get(source("a")) is known["a"] and cache.stats() == {"hits": 1, "misses": 0, "entries": 3, "bytes": 90}
+    cache.put(source("d"), known["d"], 10)
+    assert cache.get(source("b")) is None and cache.get(source("a")) is known["a"]
+    cache.put(source("a"), known["b"], 50)                                   # replaced: its old size leaves
+    assert cache.get(source("a")) is known["b"] and cache.stats()["bytes"] == 100 and cache.stats()["entries"] == 2
+    cache.put(source("a"), known["a"], 90)                                   # larger than the cache: not kept
+    assert cache.get(source("a")) is None and cache.stats()["bytes"] == 30
+    cache.put(ImageSource("https://example.com/image"), known["a"], 1)       # its content may change
+    assert cache.stats()["entries"] == 1
+    assert cache.get(ImageSource(source("d").url, "high")) is None           # another detail is another image
+
+
+def test_a_known_image_is_not_decoded_again_and_counts_against_the_same_limits(monkeypatch):
+    cache, data = ImageCache(1 << 20), encoded()
+    source, new = ImageSource(data_url(data)), ImageSource(data_url(encoded(color=(1, 2, 3))))
+    (first, known), = iter_known_images([source], cache)
+    assert first is source and known.item.width == 2 and cache.get(source) is None      # the caller keeps what it makes
+    cache.put(source, dataclasses.replace(known, item="made of it"), 10)
+    decode = images._decode
+    monkeypatch.setattr(images, "_decode", lambda *args: pytest.fail("decoded a known image"))
+    assert [k.item for _, k in iter_known_images([source, source], cache)] == ["made of it"] * 2
+    monkeypatch.setattr(images, "_decode", decode)
+    bounds = ({"max_encoded_bytes": len(data) - 1}, {"max_total_encoded_bytes": 2 * len(data) - 1},
+              {"max_total_pixels": 11}, {"max_source_pixels": 5}, {"max_total_source_pixels": 11}, {"max_images": 1})
+    for bound in bounds:
+        with pytest.raises(ImageInputError) as cold:
+            load_images([source] * 2, limits=limits(**bound))
+        with pytest.raises(ImageInputError) as warm:
+            list(iter_known_images([source] * 2, cache, limits=limits(**bound)))
+        assert str(cold.value) == str(warm.value), bound
+    assert [type(k.item) for _, k in iter_known_images([source, new], cache)] == [str, ImageInput]

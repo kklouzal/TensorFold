@@ -19,7 +19,7 @@ from tensorfold.server.anthropic_translate import error as anthropic_error
 from tensorfold.server.errors import (CapacityError, RequestError, error_body, invalid_request, retry_headers, server_error, status_of,
                                      unknown_route)
 from tensorfold.server.http import Server, model_route, models_reply, requested_model, wants_usage_chunk
-from tensorfold.server.request_body import read_body
+from tensorfold.server.request_body import loads, read_body
 from tensorfold.server.request_ids import RequestIds
 from tensorfold.server.stacks import Rearming
 from tensorfold.server.token_routes import flag
@@ -27,8 +27,7 @@ from tensorfold.server.token_routes import flag
 if TYPE_CHECKING:
     from tensorfold.cuda.server import App
 
-GENERATION_BODY_LIMIT = 96 << 20
-TOKENIZER_BODY_LIMIT = 32 << 20
+GENERATION_BODY_LIMIT = 96 << 20            # a count's too: clients count the request they will send, images included
 DRAIN_S = 45.0              # --shutdown-drain-s default: how long SIGTERM waits for in-flight generation
 DRAIN_ABORT_S = 5.0         # after the deadline, how long aborted handlers get to write their terminal event
 DRAIN_MESSAGE = "the server is shutting down; retry shortly"
@@ -218,8 +217,7 @@ def make_handler(app: App):
                     return
                 return self._json(404, {"error": unknown_route("POST", self.path)})
             try:
-                body = json_nesting.loads(
-                    read_body(self, limit=TOKENIZER_BODY_LIMIT if tokenizer else GENERATION_BODY_LIMIT) or b"{}")
+                body = loads(read_body(self, limit=GENERATION_BODY_LIMIT) or b"{}")
                 model = requested_model(app, body)          # an id this endpoint does not serve: 404
                 session = self.headers.get("X-Session-Id")
                 if session and isinstance(body, dict):      # the session the prefix cache pins (``user``'s role)

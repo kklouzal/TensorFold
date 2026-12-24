@@ -37,20 +37,21 @@ from __future__ import annotations
 import hashlib
 import math
 import operator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
 from tensorfold.server.errors import CONTEXT_LIMIT
-from tensorfold.vision.images import ImageInput, ImageLimits
+from tensorfold.vision.images import ImageCache, ImageInput, ImageLimits
 
 IMAGE_TOKEN_ID = 129264
 IMAGE_PLACEHOLDER = "<｜deepseek_image｜>"
 PATCH = 14
 MERGE = 3
 MAX_TOKENS = 1024
+IMAGE_CACHE_BYTES = 1 << 30      # host memory of ``Frontend.image_cache``
 # h * (w + 1) + 2 <= MAX_TOKENS implies h * w <= MAX_TOKENS - 3. Each output cell uses at most
 # MERGE * MERGE patches. A panoramic 8192 x 1 source accepted by the image frontend reaches this bound.
 MAX_PATCH_GRID = (MERGE, (MAX_TOKENS - 3) * MERGE)
@@ -146,6 +147,15 @@ class ImageFrame:
         if isinstance(self.pixels, ImageInput):
             return _patch_pixels(self.pixels, self.n_vit_h, self.n_vit_w)
         return self.pixels
+
+    @property
+    def nbytes(self) -> int:
+        return len(self.pixels.pixels) if isinstance(self.pixels, ImageInput) else self.pixels.nbytes
+
+    def compacted(self) -> "ImageFrame":
+        """This frame as ``_preprocess`` keeps it for a request that will be served: in its smaller form."""
+        whole = isinstance(self.pixels, ImageInput) and self.nbytes >= self.n_vit_h * self.n_vit_w * 3 * PATCH * PATCH
+        return replace(self, pixels=self.patches) if whole else self
 
     @property
     def n_llm_h(self) -> int:
@@ -249,9 +259,12 @@ class Frontend:
     # WebP, 30 ns for a compressible PNG of that size, on the V100 host's CPU, 2026-12-18; a 4,032 x 3,024 JPEG
     # photo takes 13 ns per pixel).
     image_limits = ImageLimits(max_images=None, max_total_pixels=None, max_source_pixels=64 * 1024 * 1024,
-                               max_total_source_pixels=1 << 30)
+                               max_total_encoded_bytes=64 * 1024 * 1024, max_total_source_pixels=1 << 30)
 
     def __init__(self, *, context_window: int, allow_urls: bool = False) -> None:
+        # Frames of the images conversations keep sending: a 1920 x 1080 PNG takes about 115 ms of CPU to prepare and
+        # 9 MB here, on every request and count that carries it.
+        self.image_cache = ImageCache(IMAGE_CACHE_BYTES)
         self.allow_urls = bool(allow_urls)
         self.context_window = context_window
         self.template = self.tokenizer = self.segments = None      # bound by the serving App (``bind_encoder``)
@@ -268,8 +281,9 @@ class Frontend:
 
     def prepare_image_stream(self, rendered_prompt, images, count, *, max_prompt_tokens=None,
                              count_only=False) -> PreparedVision:
-        """``count_only``: a count (``/v1/tokenize``) reads each image's geometry only, so its frames keep their
-        decoded images (no resize or patchify; ``ImageFrame.patches`` would make the same patches)."""
+        """``images``: (source, ``KnownImage``) pairs over ``image_cache`` (``iter_known_images``), which gets every
+        frame made here. ``count_only``: a count (``/v1/tokenize``) reads each image's geometry only, so a new image's
+        frame keeps its decoded image (no resize or patchify; ``ImageFrame.patches`` would make the same patches)."""
         if self.template is None:
             raise RuntimeError("the DeepSeek-V4.1 vision frontend has no bound prompt encoder (bind_encoder)")
         tokens = self.template.encode(self.tokenizer, rendered_prompt, segments=self.segments)
@@ -279,14 +293,22 @@ class Frontend:
         context = self.context_window if max_prompt_tokens is None else max_prompt_tokens
         visual = 0
         frames = []
-        for image in images:
-            plan = plan_image_grid(image.width, image.height)
-            visual += num_image_tokens(*plan[:2])
+        for source, known in images:
+            frame = known.item if isinstance(known.item, ImageFrame) else None
+            image = known.item if frame is None else None
+            plan = None if frame is not None else plan_image_grid(image.width, image.height)
+            visual += num_image_tokens(*plan[:2]) if frame is None else frame.tokens
             if text_tokens + visual > context:
                 raise ValueError(f"{CONTEXT_LIMIT} {context} tokens. The expanded image prompt has at least "
                                  f"{text_tokens + visual} tokens.")
-            frames.append(_preprocess(image, plan, compact=True, deferred=count_only))
-            del image
+            if frame is None:
+                frame = _preprocess(image, plan, compact=True, deferred=count_only)
+                self.image_cache.put(source, replace(known, item=frame), frame.nbytes)
+            elif not count_only and (compact := frame.compacted()) is not frame:      # made for a count
+                frame = compact
+                self.image_cache.put(source, replace(known, item=frame), frame.nbytes)
+            frames.append(frame)
+            del image, known
         return expand_placeholders(tokens, frames)
 
     @staticmethod
