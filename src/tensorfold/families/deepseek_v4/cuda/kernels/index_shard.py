@@ -18,7 +18,7 @@ head dots than the padded head-sharded kernel. The rank's queries and head weigh
 (``query_buffer``) and the kernels read the gathered per-rank head groups through strides
 (``mu_reindex.query_heads``): no packing or reordering copies. From RANK_LOCAL_MIN positions per row (the long
 context classes) the shards are not gathered: each rank ranks its own shard and the ranks gather and merge only
-their candidates (``select_rank_local``), with the same selection.
+their candidates (``select_rank_local``), with the same selection. Rows that fit the launch below take that instead.
 
 Where the rows fit on the device together and their queries and scores in the gather's mailbox (up to 50 rows of 32,768
 keys, 22 of 65,536, 11 of 131,072 and 6 of 262,144 at least, 64 of at most 16,384 keys or pool slots), one launch does all of

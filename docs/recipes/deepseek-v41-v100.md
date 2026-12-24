@@ -254,6 +254,19 @@ full-context shapes, and the pool fell from 119,184 to 116,871 pages per GPU (-1
 the previous deployment (773aae62), with no regressions. Server time per round fell 1.0-2.3% at C1, C2 and C4 and
 was unchanged at C8-C16. Agent-session replays beyond 32,768 positions run the same full-context shapes as before.
 
+On 2026-12-24 vectors of up to four streams got two more classes, 131,072 and 262,144 positions (`graphs.VERIFY_LONG_CLASSES`).
+Above 32,768 positions a round had replayed the 1M class, whose rows of index keys are too long for the indexer's one launch
+(`ds41_indexer`), so every indexer layer took four; the new classes' rows fit it. The selection, and so every output bit, is the
+same. Change of a round's time against the 1M class, two standard errors, one server with the variants taking turns every eight
+rounds (eight V100s at 200 W, ETP4, 1M context):
+
+| chats of | class | 1 stream | 2 streams | 4 streams |
+|---|---|---|---|---|
+| ~100K tokens | 131,072 | -1.55% (0.16) | -1.47% (0.16) | -1.02% (0.28) |
+| ~200K tokens | 262,144 | -0.80% (0.14) | -0.40% (0.39) | not measured |
+
+The KV pool keeps its size: the draft-graph allowance of the built-in table stays 1,304 MiB, of which all captures take 334 MiB.
+
 ## Router gate, dense rows and mHC kernels from 9 rows (2026-12-04)
 
 Three decode kernels were rewritten from a profile of the shared-pool build. Each gives the same bits as the
@@ -1553,6 +1566,21 @@ no shorter:
 Rounds of 21 and more rows add their sums in another order than before, so their last bits differ. The kernels that take them
 are the ones that smaller rounds used all along, and a row's result in them does not depend on the number of rows.
 
+The outputs' quality did not change measurably. Loss of the new kernels minus the old, nats per token, with 95% intervals over
+documents (+0.001 is 0.1% perplexity):
+
+| text | tokens | difference |
+|---|---|---|
+| replies forced in rounds of 6 to 40 rows | 169,390 | -0.00014 [-0.00115, +0.00092] |
+| prompts | 221,430 | -0.00014 [-0.00046, +0.00011] |
+| prompts of 41 to 64 tokens | 150,831 | +0.00266 [-0.00263, +0.00814] |
+
+The last row is too noisy to exclude a loss of 0.2% by itself: the last bits of a short prompt's sums move its scores that much.
+Against exact products of the served weights the two dense kernels have the same relative error to five digits (`qa_kv` 2.0738e-4,
+`wo_a` 7.4237e-4). The separate attention launches differ from the exact output by at most 7e-6 of its power more than the one
+launch did, a 1,300th of the noise of a 4-bit page row; the native cache formats, without all of that noise, are worth
+0.0011 [-0.0002, 0.0024].
+
 Measured as in the section before: one server, the variants taking turns every eight rounds, eight V100s at 200 W,
 1,048,576-token context, ETP4, RotorQuant Q4, 8K prompts, greedy and sampled. Change of a round's time, two standard errors:
 
@@ -1860,7 +1888,9 @@ to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, a
 ### Attention FP8 grouping
 
 DeepSeek applies E4M3 FP8 quantization with one power-of-two UE8M0 scale per
-32 channels at two boundaries. The model-native sliding-window path quantizes
+32 channels to the input of every FP8 projection. This lane does so at two boundaries. The other
+inputs stay FP16, except that experts of fewer than 128 rows take INT8 with one scale per 32
+channels. The model-native sliding-window path quantizes
 the full row after RoPE, including the rotary tail. The attention output is
 quantized after inverse RoPE, before the first output projection. These
 boundaries follow the [official 1017 inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/model.py).
