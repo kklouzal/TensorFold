@@ -51,10 +51,10 @@ __device__ __forceinline__ int place(uint32_t bits, int n) {
 }
 
 // Token t's route by the CTA. The picks are looked for among the experts whose key is not under a bound that at least
-// `picks` keys reach: the least of the largest keys of disjoint groups of experts, as many as picks (two warps' experts a
-// group) or more (one's). About 15 of the 384 reach it if the keys are in no order; every one is looked at, 32 at a time.
+// `picks` keys reach: the picks-th largest of the warps' twelve largest keys. About 8 of the 384 reach it if the keys are
+// in no order; every one is looked at, 32 at a time.
 __device__ __forceinline__ void route(const Args& a, int t) {
-  static_assert(kExperts == kThreads && kThreads / 32 == 12 && kMaxPicks <= 12, "a thread an expert; a group a pick");
+  static_assert(kExperts == kThreads && kThreads / 32 == 12 && kMaxPicks <= 12, "a thread an expert; a warp a pick");
   __shared__ float score[kExperts];
   __shared__ int keys[kExperts], largest[12], best_key[kMaxPicks], best_id[kMaxPicks];
   __shared__ uint32_t reach[12];
@@ -83,10 +83,14 @@ __device__ __forceinline__ void route(const Args& a, int t) {
   for (int step = 16; step; step >>= 1) top = max(top, __shfl_xor_sync(kAll, top, step));
   if (lane == 0) largest[warp] = top;
   __syncthreads();
-  int bound = INT32_MAX;
+  const int own_largest = largest[lane % 12];
+  int above = 0;
 #pragma unroll
-  for (int i = 0; i < 6; ++i)
-    bound = min(bound, a.picks <= 6 ? max(largest[i], largest[i + 6]) : min(largest[i], largest[i + 6]));
+  for (int i = 0; i < 12; ++i) {
+    const int other = largest[i];
+    above += i < lane ? other >= own_largest : other > own_largest;
+  }
+  const int bound = __shfl_sync(kAll, own_largest, __ffs(__ballot_sync(kAll, lane < 12 && above == a.picks - 1)) - 1);
   const uint32_t mine_reach = __ballot_sync(kAll, key >= bound);
   if (lane == 0) reach[warp] = mine_reach;
   __syncthreads();

@@ -75,6 +75,22 @@ def test_a_token_does_not_depend_on_its_batch_and_ties_take_the_lowest_expert():
     assert torch.equal(broken[:2], ids[:2]) and len(set(broken[2].tolist())) == PICKS and int(broken.max()) < E
 
 
+@pytest.mark.parametrize("picks", [1, 5, 6, 7, 8])
+def test_picks_among_many_that_reach_the_bound(picks):
+    """Keys in every order, equal ones among them: up to all 384 experts reach the bound under which none is looked at."""
+    _, gate, _ = operands(1)
+    x, at = torch.zeros((1, H), dtype=torch.float16, device="cuda"), torch.arange(E, device="cuda")
+    up, few = at / 256.0, 32 * (picks - 1)                        # the bound is the picks-th largest of the warps' largest keys
+    shuffled = up[torch.randperm(E, generator=torch.Generator().manual_seed(1)).cuda()]
+    for bias in (up, -up, shuffled, (8 * shuffled).round() / 8, torch.where(at % 32 == 0, -1.0, -4.0),
+                 torch.where(at < few, up, -4.0), torch.where(at >= E - few, up, -4.0)):
+        want = torch.sort(bias, descending=True, stable=True).indices[:picks]
+        ids, weights = ds41_route.route(x, gate, ds41_gate.fp16_shift(gate), bias, picks, SCALE, 0, E,
+                                        meeting=ds41_hc.gate("cuda"))
+        assert ids[0].tolist() == want.tolist()
+        assert torch.allclose(weights[0], torch.full((picks,), SCALE / picks, device="cuda"))
+
+
 @pytest.mark.parametrize("placed", [False, True])
 @pytest.mark.parametrize("phase", [0, 1, 2])
 def test_local_ids_and_counts_are_the_separate_kernels_in_a_replayed_graph(placed, phase):
