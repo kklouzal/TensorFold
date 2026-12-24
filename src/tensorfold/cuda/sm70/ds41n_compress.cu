@@ -21,7 +21,6 @@
 #ifndef KEY_AHEAD
 #define KEY_AHEAD 4
 #define KEY_EARLY 1
-#define KEY_LOAD(p) (*(p))
 #endif
 namespace ds41_compress {
 namespace {
@@ -73,7 +72,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
   uint4 next[ahead][4];
   const auto fetch = [&](int step) {
 #pragma unroll
-    for (int j = 0; j < 4; ++j) next[step % ahead][j] = KEY_LOAD(key_row + step * 4 + j);
+    for (int j = 0; j < 4; ++j) next[step % ahead][j] = key_row[step * 4 + j];
   };
   if (KEY_EARLY)
 #pragma unroll
