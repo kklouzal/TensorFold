@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import torch
 
-from . import dspark_weights as dw
+from . import ab, dspark_weights as dw
 from .kernels.triton_utils import jit, tl, triton
 
 EPS = 1e-20
@@ -166,6 +166,10 @@ class Forward:
         # `x` is written before the fork; the branch's tensors are allocated on its stream and used again only by later
         # work of that stream, which the next fork orders after this sum. The routed experts use no dense Group, so the
         # Groups' Scratch keeps one user at a time.
+        if not ab.on("fork"):       # experiment only
+            routed = k.experts(x, local, weights)
+            shared, = k.shared_down(onecat_ds41.shared_swiglu(*k.shared_in(x, max_rows=rows)), max_rows=rows)
+            return self.comm.pending(routed, shared) or self.comm.sum_half_pair(routed, shared)
         main, side = torch.cuda.current_stream(), self.shared_stream
         side.wait_stream(main)
         with torch.cuda.stream(side):

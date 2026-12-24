@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from . import ab
 from .collectives import Collectives, PendingSum
 from .weights import WORLD, ETP, Geometry, Weights
 
@@ -344,7 +345,7 @@ class Target:
         over the 8 ranks (exactly one rank contributes each row). ``transition``: the rows go to an HC transition only,
         which makes the sum (``_branch_sum``) where it can."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
-        if transition and self.native_hc and ids.shape[0] <= 64:
+        if ab.on("embed") and transition and self.native_hc and ids.shape[0] <= 64:
             rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float32, device=ids.device)
             if (later := self.c.pending(rows)) is not None:
                 dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
@@ -477,7 +478,7 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
-        one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
+        one_launch = fused is not None and fused[1] is not None and tokens >= (65 if ab.on("sep") else ATTEND_ROWS_MIN)
         if one_launch:
             partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
         elif cold is None:

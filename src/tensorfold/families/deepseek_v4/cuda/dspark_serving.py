@@ -57,7 +57,21 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
                   menu=menu, copies=copies, posted=posted)
         for bucket, depth, tokens, menu in widths
         for index_context in index_classes(engine.context, VERIFY_INDEX_CLASSES))
-    return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
+    owner = FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
+    from . import ab                    # experiment only
+    from .engine import copy_depth, verify_shapes
+
+    narrow = min(owner.classes) if len(ab.VARIANTS) > 1 else 0
+    keys = lambda made: {(s.bucket, s.index_context): s for s in made if s.index_context == narrow}
+    for number, variant in enumerate(ab.VARIANTS[1:], 1):
+        ab.current = variant
+        table = verify_shapes(variant[5:], copy_depth()) if variant.startswith("rows:") else shapes
+        chosen = [shape for shape in table if shape[0] in ab.WIDTHS]
+        own = tuple((bucket, depth, *rows) for bucket, depth, tokens, menu in chosen
+                    if (rows := own_rows(bucket, depth, tokens, menu)) is not None)
+        owner.alternates[number] = keys(build(chosen)), keys(build(own))
+    ab.current = ab.VARIANTS[0]
+    return owner
 
 
 def decide(choices, anchor, proposed, room, eos):

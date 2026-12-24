@@ -13,6 +13,7 @@ import torch
 from tensorfold.cuda.sm70 import ds41_round
 from tensorfold.cuda.tp_rows import compact_packet
 
+from . import ab
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class
 from .kernels.triton_utils import on_triton_device
@@ -314,6 +315,7 @@ class SpecShape:
             for size in fewer) + (self.step,)
         for step in self.steps:
             spec.validate_step(target, step)   # even depth zero may settle a prior verify block
+        self.variant = ab.VARIANTS.index(ab.current)
         self.graph = None
         self._graph_out = None
         self._logits = None     # the frame's logits outside the shared capture pool (``capture``)
@@ -450,7 +452,7 @@ class SpecShape:
             # One V100, 200 W, CUDA graphs, 2026-12-23, us, after the head / beside it: 1 lane of 6 rows 140 / 132, 2 of 6
             # 171 / 154, 4 of 6 220 / 202, 8 of 3 217 / 201, 8 of 5 364 / 348.
             main = side = None
-            if taps.is_cuda:
+            if taps.is_cuda and not ab.on("after"):
                 main, side = torch.cuda.current_stream(), target.shared_stream
                 side.wait_stream(main)
             with torch.cuda.stream(side):
@@ -740,6 +742,7 @@ class FixedVerifyOwner:
                        for key, s in self._plain.items())):
             raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at every index "
                              "class")
+        self.alternates: dict[int, tuple[dict, dict]] = {}    # experiment only: ab.py
         self.copies = copies
         self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
         self.shape = widest
@@ -802,7 +805,10 @@ class FixedVerifyOwner:
         smallest index class covering them, without the counts for copies when no slot has any staged; refuses rows
         past every class."""
         key = self._width(len(slots)), smallest_class(self.classes, end)
-        return self._by_key[key] if not self.copying.isdisjoint(slots) else self._plain.get(key, self._by_key[key])
+        by_key, plain = self.alternates.get(ab.turn(self.next_sequence), (self._by_key, self._plain))
+        if key not in by_key:
+            by_key, plain = self._by_key, self._plain
+        return by_key[key] if not self.copying.isdisjoint(slots) else plain.get(key, by_key[key])
 
     def depth_for(self, count: int) -> int:
         """The most drafts of one stream in a vector of ``count`` streams."""
@@ -826,6 +832,16 @@ class FixedVerifyOwner:
             torch.cuda.synchronize()
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             self.capture_bytes[i] = before - after
+        for variant, sets in self.alternates.items():
+            ab.current = ab.VARIANTS[variant]
+            free = torch.cuda.mem_get_info()[0]
+            for shape in sorted({*sets[0].values(), *sets[1].values()}, key=lambda s: -s.tokens):
+                shape.capture(pool, stream, outer)
+            torch.cuda.synchronize()
+            if self.shape.engine.rank == 0:
+                print(f"[tensorfold] AB variant {variant} {ab.current}: {len(sets[0]) + len(sets[1])} shapes, "
+                      f"{(free - torch.cuda.mem_get_info()[0]) >> 20} MiB", flush=True)
+        ab.current = ab.VARIANTS[0]
         torch.cuda.synchronize()
         for posted in {shape.posted for shape in self.shapes} - {None}:
             posted.restart()
@@ -949,6 +965,9 @@ class FixedVerifyOwner:
             successor._staged.copy_(shape._staged)
         self._landed()
         output = successor.replay()
+        if ab.log is not None and snapshot is not None:
+            ab.log.accepted(sequence - 1, host)
+            ab.log.frame(sequence, successor, True)
         self.pending = sequence, self.pending[1]
         self.pending_shape = successor
         self._pending_positions = None
@@ -990,6 +1009,8 @@ class FixedVerifyOwner:
                             max(entry.position for entry in entries) + self.depth_for(count) + 1)
         self._landed()
         output = shape.run(entries, expert_sample=self._take_expert_flag())
+        if ab.log is not None and shape.engine.rank == 0:
+            ab.log.frame(sequence, shape, False)
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape
         self._pending_positions = {entry.slot: entry.position for entry in entries}
