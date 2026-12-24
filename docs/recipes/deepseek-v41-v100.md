@@ -1892,7 +1892,8 @@ for the measured width-eight configuration.
 The fill bypass width (built in: 6; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N`, 1–32) sets the
 threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
 or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
-tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
+tool-result tail on a cached prefix) uses the steady threshold. Background prompts beside a foreground stream count
+toward neither threshold: their few short groups leave the drafted rounds as they are. `/v1/stats` reports it as
 `dspark.fill_bypass_width`. Each variable here overrides only its own value and is read once at startup, and every
 rank must agree on them. Under `--dspark-fixed-depth`, which verifies one depth in vectors of up to five streams and
 12 rows and has no built-in bypass, the fill width requires the bypass setting and defaults to the same width.
@@ -2191,8 +2192,8 @@ persist in the sidecar, so restarts never reset them; version 1 and 2 sidecars
 count all saved routes toward the first proposal. When a proposal is eligible,
 the scheduler applies it in the running server: new admissions wait, the next
 round finishes the work in flight without starting any (the decode batch or
-DSpark vector in flight is collected and delivered, a part-run prompt chunk
-completes), the placement applies, and the running requests continue from where
+DSpark vector in flight is collected and delivered, part-run prompt chunks,
+at most three, complete), the placement applies, and the running requests continue from where
 they paused (their KV and DSpark state do not depend on the placement). Earlier
 builds waited for every running request to finish first (126 s in one
 production rebalance, 113 s of it waiting). The apply keeps the decode and
@@ -2298,6 +2299,15 @@ qualification remain pending.
   friend's patch 181 at 8 heads per rank) and dmv13 dense GEMMs with exact FP32 Q5_K restore coefficients.
 - Scheduling: decode runs during prefill in automatic layer groups under the 160 ms policy (175 ms until 2026-12-05), with half-layer prompt
   units.
+- Order of prompts. A prompt chunk also pauses for other prompts, with groups of about 80 ms when nothing decodes, at
+  most two of them launched ahead and at most three chunks paused at once. A paused chunk keeps its own tensors and slot,
+  so the order changes no result.
+  - Foreground prompts go before background ones, and within a class the prompt with the fewest tokens left goes first. A
+    short message therefore passes a long prompt, in the middle of its chunk too.
+  - No prompt is held forever: the prompts that shorter ones pass get one third of their class's prompt time together,
+    taking turns, however many short ones keep arriving.
+  - Beside a decoding foreground stream, background prompts get 10% of the wall time in 40 ms groups, with 400 ms saved
+    up for a short one. While foreground prompts wait they get 10% of the prompt time.
 - Sequence-parallel prefill: at 1,024 forward rows and above, ranks exchange global expert IDs and their
   probabilities before translating the routes to their own expert banks. The routing correction in `1d763a3d`
   applies to text and mixed image prompts. A rank that owns a sequence shard can belong to either expert group.
@@ -2506,7 +2516,8 @@ messages and tool results. The model directory's `config.json` names the mmproj 
   assemble FP16 features in input order, each GEMM accumulates its full input dimension in FP32, and the residual,
   norms and RoPE stay FP32. The deployment keeps the mmproj and vision bias files stable during loading. The tower
   is loaded before the KV pool is sized and warmed at startup on the plan's 9,189-patch bound. Each rank computes
-  the image span. While other streams decode, the leader schedules groups of tower blocks under the 160 ms policy.
+  the image span. The leader schedules groups of tower blocks as it does a prompt chunk's units, so other prompts and
+  decoding streams run between them.
 - Backbone: image rows replace the image token's embedding. They route their experts with the vision bias
   (`exp_probs_b_vl`), and they are dead Engram n-gram members (`valid & ~image`), as upstream does. Text-only
   steps run exactly the text model's kernels.

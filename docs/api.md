@@ -331,7 +331,11 @@ run where the engine reproduces it. A foreground prompt prefills before a backgr
 prefill a background prompt 1,024 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a
 short foreground request 0.3 s into a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s
 without the priority and 0.04 s alone (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving
-one request at a time, finish a background prompt's prefill once it has started. Two-rank engines serving one request
+one request at a time, finish a background prompt's prefill once it has started. DeepSeek-V4.1 on eight V100s pauses
+any prompt inside its 8,192-row chunks: foreground prompts go before background ones, the one with the fewest tokens left
+first, and a prompt that others pass keeps a guaranteed share. A long background prompt gets 10% of the time while a
+foreground reply is being written
+([order of prompts](recipes/deepseek-v41-v100.md#what-runs)). Two-rank engines serving one request
 at a time only order the queue.
 
 `--name-priority ID=background` gives one served id (`--name` or an `--alias`) a default priority: a request that
