@@ -1,5 +1,6 @@
 """DSpark speculative serving: preparation of the verification owner and the per-lane acceptance decisions."""
 
+import os
 import math
 
 import torch
@@ -57,7 +58,23 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
                   menu=menu, copies=copies, posted=posted)
         for bucket, depth, tokens, menu in widths
         for index_context in index_classes(engine.context, VERIFY_INDEX_CLASSES))
-    return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
+    owner = FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
+    from . import ab                    # experiment only
+    from .engine import copy_depth, verify_shapes
+
+    taken = {min(owner.classes)} if len(ab.VARIANTS) > 1 else set()
+    if os.environ.get("TFX_AB_WIDE"):               # the widest class alone, for long contexts
+        taken = {max(owner.classes)}
+    keys = lambda made: {(s.bucket, s.index_context): s for s in made if s.index_context in taken}
+    for number, variant in enumerate(ab.VARIANTS[1:], 1):
+        ab.choose(variant)
+        table = verify_shapes(variant[5:], copy_depth()) if variant.startswith("rows:") else shapes
+        chosen = [shape for shape in table if shape[0] in ab.WIDTHS]
+        own = tuple((bucket, depth, *rows) for bucket, depth, tokens, menu in chosen
+                    if (rows := own_rows(bucket, depth, tokens, menu)) is not None)
+        owner.alternates[number] = keys(build(chosen)), keys(build(own))
+    ab.choose(ab.VARIANTS[0])
+    return owner
 
 
 def decide(choices, anchor, proposed, room, eos):
