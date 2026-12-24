@@ -909,8 +909,8 @@ def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
 
     class Observer:
         @staticmethod
-        def sample(phase, *, may_copy):
-            draws.append((phase, may_copy))
+        def sample(phase):
+            draws.append(phase)
             return next(script)
 
     for rank in range(2):
@@ -937,21 +937,13 @@ def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
     leader, owner, seen = ranks[0]
     leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 2, ids=(0, 3, 11, 2, 5, 12))
     leader.announce(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 13, ids=(30, 1, 0, 1, 2))
-    assert draws == [(1, True), (1, True)]
+    assert draws == [1, 1]
     # the run-ahead successor read the flag its acceptance launch staged, not the copy of its predecessor's frame
     assert seen == list(flags) and ranks[1][2] == [None, None]
     assert owner.pending_shape._staged[7, 0].item() == flags[1] and owner._expert_flag == 0
     assert ranks[1][1].pending_shape._staged.shape[0] == 7
     assert frames == [_HEAD.pack(OP_DRAFT_VERIFY_BATCH, 0, 2, 0, 0) + array.array("i", (0, 3, 11, 2, 5, 12)).tobytes(),
                       _HEAD.pack(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 13) + array.array("i", (30, 1, 0, 1, 2)).tobytes()]
-    # A paused prompt forward defers the history poll, as in ``step``.
-    leader.parts = {5: object()}
-    script, draws[:] = iter((0,)), []
-    leader._check_draft_vector = lambda *args: (owner, 2)
-    leader.pipes = SimpleNamespace(send=lambda frame: None, broken=False)
-    leader._run = lambda *args: None
-    leader.announce(OP_DRAFT_VERIFY_AHEAD, 2, 2, 1, 13, ids=(30, 1, 0, 1, 2))
-    assert draws == [(1, False)]
 
 
 def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
@@ -1492,8 +1484,8 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     decoder.draft_bypass_width = decoder.draft_fill_bypass_width = 2
     decoder.draft_bypass_rounds, decoder.paused, decoder.turns = 0, {}, PromptTurns()
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
-    decoder.streams = {0: SimpleNamespace(done=False, cancel=None, background=False)}
-    decoder.filling = [SimpleNamespace(done=False, cancel=cancelled, prompt=[0] * 100, pos=0, background=False)]
+    decoder.streams = {0: SimpleNamespace(sid=0, done=False, cancel=None, background=False)}
+    decoder.filling = [SimpleNamespace(sid=1, done=False, cancel=cancelled, prompt=[0] * 100, pos=0, background=False)]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
     monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
     assert decoder.round() == ["draft"] and decoder.draft_bypass_rounds == 0
@@ -1508,16 +1500,21 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     decoder.draft_bypass_width, decoder.draft_fill_bypass_width = 6, 3
     decoder.draft_bypass_rounds, decoder.paused, decoder.turns = 0, {}, PromptTurns()
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
-    lane = lambda: SimpleNamespace(done=False, cancel=None, prompt=[0] * 8300, pos=8200, background=False)  # noqa: E731
-    decoder.streams = {i: lane() for i in range(2)}
+    lane = lambda sid=7, background=False: SimpleNamespace(                          # noqa: E731
+        sid=sid, done=False, cancel=None, prompt=[0] * 8300, pos=8200, background=background)
+    decoder.streams = {i: lane(i) for i in range(2)}
     decoder.filling = [lane()]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
     monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
     assert decoder.round() == ["draft"]                     # a prompt whose chunk has not paused: steady width 6
     decoder.paused = {7: "paused"}
     assert decoder.round() == ["ordinary"]                  # 3 admitted while a chunk is paused across turns
-    decoder.filling[0].background, decoder.turns.credit = True, 0.0
-    assert decoder.round() == ["draft"]                     # a background one that decoding streams hold back: 2 lanes
+    decoder.filling[0].background = True
+    for decoder.turns.credit in (0.0, 400.0):               # a background one beside decoding streams, held or not
+        assert decoder.round() == ["draft"]
+    decoder.filling.append(lane(8))                         # nor does its paused chunk make a short prompt's fill long
+    assert decoder.round() == ["draft"]
+    decoder.filling.pop()
     decoder.filling[0].background = False
     decoder.paused = {}
     decoder.filling[0].pos = 100

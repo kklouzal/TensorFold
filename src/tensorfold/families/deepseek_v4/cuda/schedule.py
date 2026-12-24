@@ -1,9 +1,10 @@
-"""Cost estimates for the DeepSeek-V4.1 SM70 Decoder's prompt layer groups (rank 0, host-side, pure Python).
+"""Prompt scheduling for the DeepSeek-V4.1 SM70 Decoder (rank 0, host-side, pure Python): cost estimates for the groups
+prompt chunks are cut into, and whose group runs next.
 
-A prompt chunk running while streams decode pauses between units (``Target.layers``: each layer's attention, then
-its experts) so a decoding stream waits about one group plus one decode round. The groups are cut from these
-estimates (``tensorfold.cuda.geometry.UnitCosts``, shared with Gemma 4 SM70) and the decode round costs below; they
-change no kernel or row, so estimate errors only move the decode gap and the prefill share.
+A prompt chunk pauses between units (``Target.layers``: each layer's attention, then its experts), so a decoding stream
+waits about one group plus one decode round, and another prompt for the groups already launched. The groups are cut from
+these estimates (``tensorfold.cuda.geometry.UnitCosts``, shared with Gemma 4 SM70) and the decode round costs below;
+they change no kernel or row, so estimate errors only move the decode gap and the prefill share.
 
 ``PromptTurns`` picks the prompt each group belongs to. Any paused chunk may continue, or another prompt's begin, at
 each group: a paused forward owns its tensors and its slot, so the order of the groups changes no result either."""
@@ -16,7 +17,7 @@ DEFAULT_ROUND_MS = 50.0     # a decode round's GPU time before any round of a co
 GROUP_MS = 80.0             # a prompt group's target while no stream decodes (what an arriving prompt waits for)
 GROUPS_AHEAD = 2            # prompt groups launched and unfinished at most: one runs, one keeps the device busy
 PAUSED_MAX = 3              # prompt chunks paused at once: each holds its rows' activations on every GPU
-PASS_RATIO = 2.0            # prompt time others of its class get at most per unit of a waiting prompt's own
+PASS_RATIO = 2.0            # prompt time of a class's shortest prompt per unit of the prompts it passes, together
 BACKGROUND_SHARE = 0.1      # of the time foreground work takes, what background prompts are guaranteed beside it
 BACKGROUND_BURST_MS = 400.0     # what they may run at once beside it: a short prompt (a subagent's turn) never waits
 BACKGROUND_GROUP_MS = 40.0  # and their groups' target while foreground streams decode
@@ -26,15 +27,18 @@ class PromptTurns:
     """The prompt whose group runs next (rank 0). Foreground prompts go before background ones, and a long background
     prompt also holds while a foreground stream decodes: a group beside it costs that stream several rounds. Within a
     class the prompt with the fewest tokens left goes first. Two guarantees keep every prompt moving whatever arrives:
-    a prompt that others of its class passed by ``PASS_RATIO`` times its own next chunk's cost goes before them (from
-    then on it gets at least 1 / (1 + PASS_RATIO) of the class's prompt time), and background prompts get
-    ``BACKGROUND_SHARE`` of the prompt time foreground prompts take before them (``lent``) and of the wall time
-    foreground streams decode (``credit``, up to ``BACKGROUND_BURST_MS`` saved)."""
+
+    - The prompts it passes get 1 / (1 + PASS_RATIO) of their class's prompt time together (``owed``), the first in
+      ``filling`` first. A prompt goes to the back there after each chunk and new ones join behind, so each one's turn
+      comes, while a new short prompt has the rest of that time to itself however many long ones wait.
+    - Background prompts get ``BACKGROUND_SHARE`` of the prompt time foreground prompts take before them (``lent``) and
+      of the wall time foreground streams decode (``credit``, up to ``BACKGROUND_BURST_MS`` saved)."""
 
     def __init__(self, clock=time.perf_counter):
         self.clock = clock
         self.at, self.credit = clock(), BACKGROUND_BURST_MS
         self.lent = 0.0
+        self.owed = {False: 0.0, True: 0.0}         # by ``background``
 
     @staticmethod
     def foreground(streams) -> bool:
@@ -51,9 +55,9 @@ class PromptTurns:
         return (bool(filling) and self.foreground(streams) and not self.foreground(filling)
                 and self._refill() < BACKGROUND_GROUP_MS)
 
-    def next(self, filling, streams, paused, chunk_ms):
+    def next(self, filling, streams, paused):
         """The stream of ``filling`` whose group runs next, or None (none waits, or ``held``). ``paused``: the ids
-        (``sid``) with a paused chunk; ``chunk_ms(s)``: the cost of ``s``'s next chunk."""
+        (``sid``) with a paused chunk."""
         if not filling or self.held(filling, streams):
             return None
         front = [s for s in filling if not s.background]
@@ -61,25 +65,31 @@ class PromptTurns:
         behind = bool(back) and (not front or self.lent >= BACKGROUND_GROUP_MS)
         pool = back if behind else front
         if len(paused) >= PAUSED_MAX - behind:       # no chunk may begin (the last place is a foreground one's)
-            pool = ([s for s in pool if s.sid in paused] or [s for s in front if s.sid in paused]
-                    or [s for s in back if s.sid in paused])
-        passed = [s for s in pool if s.passed_ms > 0.0 and s.passed_ms >= PASS_RATIO * chunk_ms(s)]
-        if passed:
-            return max(passed, key=lambda s: s.passed_ms)
-        return min(pool, key=lambda s: len(s.prompt) - s.pos)      # equal: the one that waits longest in ``filling``
+            pool = [s for s in pool if s.sid in paused] or [s for s in front if s.sid in paused]
+        shortest = min(pool, key=_left)              # equal: the first in ``filling``
+        if self.owed[shortest.background] >= GROUP_MS:
+            return next((s for s in pool if s is not shortest), shortest)
+        return shortest
 
     def ran(self, s, ms: float, filling, streams) -> None:
-        """``ms`` of prompt work of ``s`` was launched."""
+        """``ms`` of prompt work of ``s`` (still in ``filling``) was launched."""
         if s.background:
-            if self.foreground(streams) or self.foreground(filling):
+            if self.foreground(streams):
                 self.credit = self._refill() - ms
-            self.lent = max(0.0, self.lent - ms)
+            self.lent = self.lent - ms if self.foreground(filling) else 0.0
         else:
             self.lent = self.lent + ms * BACKGROUND_SHARE if any(x.background for x in filling) else 0.0
-        s.passed_ms = max(0.0, s.passed_ms - PASS_RATIO * ms)
-        for other in filling:
-            if other is not s and other.background == s.background:
-                other.passed_ms += ms
+        peers = [x for x in filling if x.background == s.background]
+        if len(peers) == 1:
+            self.owed[s.background] = 0.0
+        elif s is min(peers, key=_left):
+            self.owed[s.background] += ms / PASS_RATIO
+        else:
+            self.owed[s.background] = max(0.0, self.owed[s.background] - ms)
+
+
+def _left(s) -> int:
+    return len(s.prompt) - s.pos
 
 
 class RoundCosts:

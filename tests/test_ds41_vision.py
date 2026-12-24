@@ -156,7 +156,7 @@ def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(m
     # A scheduler turn estimates the deferred frame from its geometry. The
     # stand-in engine submits a tower command without materializing any pixels.
     decoder = _decoder(streams=3)
-    stream = SimpleNamespace(vision=prepared, encoded={}, encoding=None)
+    stream = SimpleNamespace(vision=prepared, encoded={}, encoding=None, background=False)
     assert not decoder._encode(stream, *prepared.blocks[0])
     assert image_calls == [square.content_hash]
     materialized = V.pinned_patches(prepared.frames[0], pin=False).numpy()
@@ -210,6 +210,7 @@ class _Engine:
         st = self.states[handle]
         self.groups.append((st[0].content_hash, st[1], stop))
         st[1] = max(st[1], stop)
+        return self.groups[-1]                               # stands for the group's end event
 
     def tower_span(self, handle):
         frame, done = self.states.pop(handle)
@@ -232,13 +233,16 @@ class _Engine:
 
 
 def _decoder(streams=0, block_ms=40.0):
+    from collections import deque
     from types import SimpleNamespace
 
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+    from tensorfold.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, PromptTurns
     d = object.__new__(Decoder)
     d.e = _Engine(block_ms)
-    d.streams, d.filling = dict.fromkeys(range(streams)), []
-    d.turns = SimpleNamespace(ran=lambda s, ms, filling, streams: None)
+    d.streams = {i: SimpleNamespace(background=False, done=False) for i in range(streams)}
+    d.filling, d.groups, d.turns, d.launched = [], deque(maxlen=GROUPS_AHEAD), PromptTurns(lambda: 0.0), []
+    d.turns.ran = lambda s, ms, filling, streams: d.launched.append(ms)
     d.GAP_MS = 175.0
     d.rounds = SimpleNamespace(estimate=lambda bucket: 25.0)
     d._bucket = lambda count: count
@@ -249,38 +253,49 @@ def test_decoder_encodes_frames_in_groups_and_feeds_each_chunk_its_rows():
     import torch
     a, b = _frame(6, 9, "a"), _frame(3, 3, "b")            # 10 and 4 tokens
     prepared = V.expand_placeholders([5, V.IMAGE_TOKEN_ID, 7, V.IMAGE_TOKEN_ID, 8], [a, b])   # spans [1,11) [12,16)
-    s = type("S", (), {})()
+    s = type("S", (), {"background": False})()
     s.vision, s.encoded, s.encoding = prepared, {}, None
+
+    def encode(d, start, stop):
+        """The rounds chunk [start, stop) waited: each launched one group, counted and bounded as a prompt group."""
+        rounds, before = 0, len(d.e.groups)
+        while not d._encode(s, start, stop):
+            rounds += 1
+            assert d.groups[-1] == d.e.groups[-1]
+        assert rounds == len(d.e.groups) - before
+        return rounds
+
     d = _decoder()
-    assert d._encode(s, 0, 6)                               # nothing decoding: the whole frame at once
-    assert d.e.groups == [("a", 0, V.LAYERS)]
+    assert encode(d, 0, 6) == 16                            # nothing decoding: GROUP_MS (80), two 40 ms blocks each
+    assert d.e.groups == [("a", at, at + 2) for at in range(0, V.LAYERS, 2)] and d.launched == [80.0] * 16
     span_a, span_b = _span(a), _span(b)
     assert torch.equal(d.e.image_features, span_a[0:5]) and set(s.encoded) == {0}   # a straddles into the next chunk
     assert set(d.e.spans) == {s.encoded[0]}
-    assert d._encode(s, 6, 17)
+    assert encode(d, 6, 17) == 3                            # frame b alone (a sixth of the patches: 12 blocks a group)
     assert torch.equal(d.e.image_features, torch.cat([span_a[5:10], span_b]))
-    assert s.encoded == {} and len(d.e.groups) == 2         # frame a was encoded once
+    assert s.encoded == {} and [g[0] for g in d.e.groups] == ["a"] * 16 + ["b"] * 3      # frame a was encoded once
     assert not d.e.spans and not d.e.states                 # every rank's spans released after their last chunk
     d.e.image_features = None
     assert d._encode(s, 16, 18) and d.e.image_features is None   # a text-only chunk stages nothing
-    # streams decoding: groups of floor(gap target / per-block estimate) blocks, one group a round
+    # streams decoding: groups of floor(gap target / per-block estimate) blocks
     from tensorfold.cuda.geometry import group_target
     d = _decoder(streams=3)
     s.encoded, s.encoding = {}, None
-    rounds = 0
-    while not d._encode(s, 0, 17):
-        rounds += 1
+    encode(d, 0, 17)
     per = max(1, int(group_target(175.0, 25.0) // 40.0))
     groups = [g for g in d.e.groups if g[0] == "a"]
     assert all(stop - start <= per for _, start, stop in groups) and groups[-1][2] == V.LAYERS
-    assert rounds == len(d.e.groups)                        # every group (and each frame's last) ends a round
     assert torch.equal(d.e.image_features, torch.cat([span_a, span_b]))
     assert not d.e.spans and not d.e.states
+    # a background prompt's groups beside foreground streams: BACKGROUND_GROUP_MS (40), one block
+    d, s.background = _decoder(streams=3), True
+    s.encoded, s.encoding = {}, None
+    assert encode(d, 0, 6) == V.LAYERS and d.launched == [40.0] * V.LAYERS
 
 
 def test_decoder_cancel_releases_paused_and_unstaged_encodes():
     d = _decoder(streams=3)
-    s = type("S", (), {})()
+    s = type("S", (), {"background": False})()
     a, b = _frame(6, 9, "a"), _frame(3, 3, "b")
     s.vision = V.expand_placeholders([V.IMAGE_TOKEN_ID, 7, V.IMAGE_TOKEN_ID], [a, b])
     s.encoded, s.encoding = {}, None

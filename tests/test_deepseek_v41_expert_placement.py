@@ -72,13 +72,13 @@ def test_failed_history_does_not_announce_a_forward():
     write = Future()
     write.set_exception(OSError("history write failed"))
 
-    def sample(phase, *, may_copy):
-        assert phase == 0 and may_copy
+    def sample(phase):
+        assert phase == 0
         return write.result()
 
     def announce(*args):
         pytest.fail(f"Announced TP8 forward with failed expert history: {args}")
 
-    engine = SimpleNamespace(expert_observer=SimpleNamespace(sample=sample), part=None, announce=announce)
+    engine = SimpleNamespace(expert_observer=SimpleNamespace(sample=sample), parts={}, announce=announce)
     with pytest.raises(OSError, match="history write failed"):
         DS41Engine.step(engine, [(0, 0, 1)], [42], [0])

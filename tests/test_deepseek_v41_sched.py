@@ -461,7 +461,7 @@ class _Stream:
         self.pos, self.head, self.vision, self.background, self.probabilities = 0, None, None, False, None
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
-        self.done, self.stop_eos, self.out, self.times, self.passed_ms = False, False, [], [], 0.0
+        self.done, self.stop_eos, self.out, self.times = False, False, [], []
         self.fill_started = self.started = self.ready = self.first_taken = 0.0    # Stream's prefill timeline
         self.prefill_device_s = self.prefill_marks = self.prefill_gpu = None
 
@@ -596,8 +596,8 @@ def test_a_chunks_last_group_does_not_hold_back_a_decoded_token(monkeypatch):
 
 
 def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypatch):
-    """Under load a chunk run whole (or any chunk the host did not wait for) is still running when the next one
-    starts; its per-unit costs are read once its events complete instead of being replaced by the next chunk's."""
+    """A chunk whose last groups the host did not wait for is still running when the next one starts; its per-unit
+    costs are read once its events complete instead of being replaced by the next chunk's."""
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 10.0)
     read = []
     add = d.costs.add
@@ -738,6 +738,34 @@ def test_a_steady_stream_of_short_prompts_never_holds_up_a_long_one(monkeypatch,
     assert sid > 20 and clock.now < 1.15 * bound * own, (clock.now / own, sid)
 
 
+@pytest.mark.parametrize("longs", (2, 5, 9))
+def test_a_short_prompt_never_waits_for_what_many_long_ones_are_owed(monkeypatch, longs):
+    """However many long prompts fill, a short one gets PASS_RATIO / (1 + PASS_RATIO) of the device as it arrives."""
+    from tensorfold.families.deepseek_v4.cuda.schedule import GROUP_MS, GROUPS_AHEAD, PASS_RATIO
+
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: max(1.0, 20.0 * rows / 8192), units=80)
+    d.costs.add(8192, [20.0] * 80)
+    long = [_Stream(i, 4 * 8192, 1, clock) for i in range(longs)]
+    for s in long:
+        s.bounds = [8192 * k for k in range(1, 4)]
+    d.filling += long
+    waits, sid = [], longs
+    while any(not s.out for s in long):
+        for _ in range(60):
+            for s in d.round():
+                d.streams.pop(s.sid, None)
+        short, arrived = _Stream(sid, 1024, 1, clock), clock.now
+        sid += 1
+        d.filling.append(short)
+        while not short.out:
+            for s in d.round():
+                d.streams.pop(s.sid, None)
+        waits.append(short.first_taken * 1e3 - arrived)
+    own = 80 * 2.5
+    assert len(waits) > longs
+    assert max(waits) < own * (1 + 1 / PASS_RATIO) + (GROUPS_AHEAD + 2) * GROUP_MS, waits
+
+
 def test_equal_prompts_all_move(monkeypatch):
     """Long prompts that arrive together finish within the time of all of them, and none waits for another's end."""
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 100.0 * rows / 8192, units=16)
@@ -816,13 +844,54 @@ def test_the_last_paused_place_is_a_foreground_prompts(monkeypatch):
 
     turns = PromptTurns(clock=lambda: 0.0)
     prompt = lambda sid, n, background: SimpleNamespace(       # noqa: E731
-        sid=sid, prompt=[0] * n, pos=0, background=background, done=False, passed_ms=0.0)
+        sid=sid, prompt=[0] * n, pos=0, background=background, done=False)
     back = [prompt(i, 1000 + i, True) for i in range(4)]
     paused = {back[2].sid: 0, back[3].sid: 0}
     assert len(paused) == PAUSED_MAX - 1
-    assert turns.next(back, [], paused, lambda s: 100.0) is back[2]            # none of them begins a chunk
+    assert turns.next(back, [], paused) is back[2]            # none of them begins a chunk
     front = prompt(9, 5000, False)
-    assert turns.next([*back, front], [], paused, lambda s: 100.0) is front    # it does
+    assert turns.next([*back, front], [], paused) is front    # it does
+
+
+def test_the_accounts_stay_bounded_and_hold_their_shares():
+    """Overspending a share is paid back, and background groups beside foreground prompts alone cost nothing of the
+    allowance beside foreground streams."""
+    from tensorfold.families.deepseek_v4.cuda.schedule import (BACKGROUND_BURST_MS, BACKGROUND_SHARE, GROUP_MS,
+                                                               PASS_RATIO, PromptTurns)
+
+    now = 0.0
+    turns = PromptTurns(clock=lambda: now / 1e3)
+    filling = [SimpleNamespace(sid=i, prompt=[0] * (10_000 * (1 + i)), pos=0, background=i > 1, done=False)
+               for i in range(4)]
+    spent = [0.0] * 4
+    for _ in range(4000):                                   # no chunk ends: the shares alone
+        s = turns.next(filling, [], {})
+        now += GROUP_MS
+        spent[s.sid] += GROUP_MS
+        turns.ran(s, GROUP_MS, filling, [])
+        assert abs(turns.lent) <= GROUP_MS and all(0 <= owed <= GROUP_MS * 1.5 for owed in turns.owed.values())
+    assert sum(spent[2:]) == pytest.approx(BACKGROUND_SHARE * sum(spent[:2]), rel=0.01)
+    assert spent[0] == pytest.approx(PASS_RATIO * spent[1], rel=0.01)
+    assert spent[2] == pytest.approx(PASS_RATIO * spent[3], rel=0.05)
+    reply = [SimpleNamespace(background=False, done=False)]
+    assert not turns.held(filling[2:], reply) and turns.credit == BACKGROUND_BURST_MS
+
+
+def test_a_held_background_prompts_paused_chunk_can_be_cancelled(monkeypatch):
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 20.0 * rows / 8192, round_ms=20.0, units=64)
+    reply = _decoding(d, clock, 200)
+    d.costs.add(8192, [20.0] * 64)
+    waiting = _Stream(1, 8192, 1, clock)
+    waiting.background = True
+    d.filling.append(waiting)
+    while not d._held():
+        d.round()
+    assert set(d.paused) == set(d.e.chunks) == {1} and not d.quiescent() and not d.idle()
+    d._release_tower_handles = lambda s: None
+    assert d.cancel([waiting]) == [waiting]
+    assert not d.paused and not d.e.chunks and not d._held()
+    _serve(d, [])
+    assert reply.out == [7] * 200 and not waiting.out
 
 
 def test_cancelling_one_of_two_paused_prompts_leaves_the_other(monkeypatch):
