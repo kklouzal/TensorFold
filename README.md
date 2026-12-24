@@ -75,7 +75,8 @@ For service tuning, see [configuration and flags](docs/fork-reference.md#configu
 [context sizing and RoPE](docs/fork-reference.md#context-rope-and-yarn),
 [KV formats](docs/fork-reference.md#kv-cache-formats), and
 [vision requirements](docs/vision.md) (image URL fetching is limited to 30 s per request; decoding is bounded by
-bytes and pixels, on DeepSeek-V4.1 by 1 Gi source pixels per request).
+bytes and pixels, on DeepSeek-V4.1 by 1 Gi source pixels and 64 MiB of encoded images per request, whose prepared
+form is [kept for the conversation's next turns](docs/recipes/deepseek-v41-v100.md#image-input---vision)).
 Gemma 4 26B-A4B (CT NVFP4) on one GPU accepts `--kv-dtype rotorquant8-norm` or `rotorquant-iso64-norm4` for its
 full-attention KV (Q8 64%, Q4 33% of BF16's bytes; [Gemma recipe](docs/recipes/gemma-4.md#original-aeon-nvfp4-on-cuda));
 GB10 GPU tests pass (131, Triton 3.9.0); GB10 serves Q8 since 2026-12-10: startup estimate 27.5 GiB instead of 37.5 (with a one-session prefix cache), decode -2.5% short to +16% at 169K tokens, cold 169K prefill -27%; the teacher-forced quality gate against BF16 is pending.

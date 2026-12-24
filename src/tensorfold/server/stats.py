@@ -148,6 +148,9 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
     reuse = getattr(app, "_prompt_reuse", None)
     if reuse is not None:
         result["prompt_reuse"] = reuse.stats()     # chat prompts reused from a /v1/tokenize of the same render
+    images = getattr(getattr(app, "vision", None), "image_cache", None)
+    if images is not None:
+        result["image_cache"] = images.stats()     # inline images whose decoded, resized form was kept
     balance = getattr(engine, "expert_balance_stats", None)
     if balance is not None and (record := balance()) is not None:
         result["expert_balance"] = record

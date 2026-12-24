@@ -28,7 +28,7 @@ Profile-managed Apps retain conservative accounting at construction and stage
 re-finalization because their HTTP class outlives profile publication; admin
 functionality remains available. Other tokenizer, retained/media and configured SQL regions keep their
 conservative accounting. Credit insufficient for one full-context generation
-is refused. The generation body remains 96 MiB, metadata body 32 MiB and default
+is refused. The generation body remains 96 MiB (`/tokenize` too), the `/detokenize` body 32 MiB and default
 Responses cache 256 MiB; model context, shared MTP and physical/cgroup admission
 are unchanged.
 
