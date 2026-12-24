@@ -15,6 +15,12 @@ WIDTHS = tuple(int(w) for w in os.environ.get("TFX_AB_WIDTHS", "1,2,4,8").split(
 current = VARIANTS[0]
 
 
+def choose(variant: str):
+    global current
+    current = variant
+    os.environ["TFX_ON"] = "" if variant.startswith("rows:") else variant      # the bindings read it (experiment())
+
+
 def on(name: str) -> bool:
     return not current.startswith("rows:") and name in current.split("+")
 

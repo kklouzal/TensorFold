@@ -833,7 +833,7 @@ class FixedVerifyOwner:
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             self.capture_bytes[i] = before - after
         for variant, sets in self.alternates.items():
-            ab.current = ab.VARIANTS[variant]
+            ab.choose(ab.VARIANTS[variant])
             free = torch.cuda.mem_get_info()[0]
             # In one order on every rank, which a set of shapes with equal rows does not have: each capture's warm-up runs
             # cross-rank sums.
@@ -844,7 +844,7 @@ class FixedVerifyOwner:
             if self.shape.engine.rank == 0:
                 print(f"[tensorfold] AB variant {variant} {ab.current}: {len(sets[0]) + len(sets[1])} shapes, "
                       f"{(free - torch.cuda.mem_get_info()[0]) >> 20} MiB", flush=True)
-        ab.current = ab.VARIANTS[0]
+        ab.choose(ab.VARIANTS[0])
         torch.cuda.synchronize()
         for posted in {shape.posted for shape in self.shapes} - {None}:
             posted.restart()

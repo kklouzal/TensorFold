@@ -33,6 +33,7 @@ struct Args {
   int tokens, slots;
   int rank;                             // shard mode: slot s holds key (s / kKeys * kWorld + rank) * kKeys + s % kKeys
   int cand_shift;                       // candidate mode: log2(keys per candidate)
+  bool drop;                            // experiment
   int share;                            // programs to divide by the rows' blocks (>= every row's blocks: one per warp)
 };
 

@@ -226,7 +226,8 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
 #pragma unroll
   for (int i = 0; i < kWarpRows; ++i) {
     const int row = first + warp * kWarpRows + i;
-    w[i] = row < kVocab ? reinterpret_cast<const uint4*>(a.weight + int64_t(row) * kRank)[lane] : make_uint4(0, 0, 0, 0);
+    const uint4* const from = reinterpret_cast<const uint4*>(a.weight + int64_t(row) * kRank) + lane;
+    w[i] = row >= kVocab ? make_uint4(0, 0, 0, 0) : a.drop ? __ldcs(from) : *from;
   }
   const auto factor = [&](int b) { return a.seeds ? static_cast<float>(a.inverse[b]) : 0.f; };
   const auto prepare = [&](int step) {

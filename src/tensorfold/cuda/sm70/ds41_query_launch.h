@@ -42,6 +42,7 @@ struct Args {
   // An indexer layer's (else null): this rank's index query projection [kIndex][kLow] and head weights [kIndexHeads][kHidden],
   // and each token's index query and head weights, [tokens][kIndex + kIndexHeads].
   const __half* index_weight;
+  bool drop;  // experiment
   const __half* head_weight;
   __half* index;
 };

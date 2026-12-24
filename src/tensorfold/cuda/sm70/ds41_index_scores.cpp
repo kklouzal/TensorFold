@@ -1,5 +1,7 @@
 // Bindings and tensor checks for the DeepSeek-V4.1 tensor-core index scores (ds41_index_scores.cu).
 #include <torch/extension.h>
+#include <cstdlib>
+#include <cstring>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -10,6 +12,11 @@
 using namespace ds41_index_scores;
 
 namespace {
+// EXPERIMENT ONLY: whether the variant whose graph is being captured has this feature.
+bool experiment(const char* name) {
+  const char* const now = std::getenv("TFX_ON");
+  return now && std::strstr(now, name);
+}
 
 bool aligned(const at::Tensor& x, uintptr_t bytes) { return reinterpret_cast<uintptr_t>(x.data_ptr()) % bytes == 0; }
 
@@ -53,6 +60,7 @@ void scores(const at::Tensor& q, const at::Tensor& w, const at::Tensor& cache, c
               offset + (block_size / ratio) * kRowBytes <= cache.size(1),
               "ds41_index_scores: key region outside the page");
   Args a{};
+  a.drop = experiment("l2i");
   if (cand) {
     a.cand_shift = log2_exact(cand_block, "candidate block");
     TORCH_CHECK(on(*cand, at::kInt) && cand->dim() == 2 && cand->size(0) == tokens && cand->stride(1) >= 1 &&
