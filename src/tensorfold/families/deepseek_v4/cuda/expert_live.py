@@ -104,7 +104,7 @@ class LiveExpertPlacement:
         import torch
 
         engine = self.engine
-        if self.prepared is not None or current_epoch != self.epoch or nonce <= self.nonce or engine.part is not None:
+        if self.prepared is not None or current_epoch != self.epoch or nonce <= self.nonce or engine.parts:
             raise RuntimeError("expert placement prepare found stale or active rank work")
         etp = engine.expert_tensor_parallel_size
         proposed = placement_from_ids(ids)

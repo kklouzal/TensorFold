@@ -15,6 +15,7 @@ from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
     extended_drafts, refuse_poisoned,
 )
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
+from tensorfold.families.deepseek_v4.cuda.schedule import PromptTurns
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
@@ -545,7 +546,7 @@ def test_engine_waits_for_exact_followers_before_completing_vector_commit(monkey
 
     for rank in range(8):
         owner = DS41Engine.__new__(DS41Engine)
-        owner.rank, owner.world, owner.part = rank, 8, None
+        owner.rank, owner.world, owner.parts = rank, 8, {}
         owner._draft_verify = Verifier(rank)
         owner.pipes = SimpleNamespace(send=run_followers, acknowledge=ack, acknowledgments=join, broken=False)
         peers.append(owner)
@@ -580,7 +581,7 @@ def test_continuing_vector_commits_inside_the_next_verify_and_an_ending_one_sett
         engine, head, spec, events = owners(torch.device("cpu"))
         owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
         leader = DS41Engine.__new__(DS41Engine)
-        leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.rank, leader.world, leader.parts, leader._draft_verify = rank, 2, {}, owner
         leader.readback = None if rank else Readback("cpu")
         leader.pipes = SimpleNamespace(send=send, acknowledge=echoes.append, acknowledgments=lambda: echoes[-1:],
                                        broken=False)
@@ -759,7 +760,7 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
         engine, head, spec, events = owners(torch.device("cpu"))
         owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
         leader = DS41Engine.__new__(DS41Engine)
-        leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.rank, leader.world, leader.parts, leader._draft_verify = rank, 2, {}, owner
         leader.readback = None if rank else Readback("cpu")
         leader.eos = (2,)
         leader.pipes = SimpleNamespace(send=send, acknowledge=echoes.append, acknowledgments=lambda: echoes[-1:],
@@ -823,7 +824,7 @@ def test_each_rank_masks_its_own_tokens_before_the_pending_vector_is_decided():
         engine.rank = rank
         engine.target.end = lambda step, rows, out=None: torch.zeros(len(step.ids), 64)
         leader = DS41Engine.__new__(DS41Engine)
-        leader.rank, leader.world, leader.part, leader.vocab = rank, 2, None, 128
+        leader.rank, leader.world, leader.parts, leader.vocab = rank, 2, {}, 128
         leader._draft_verify = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
         leader.pipes = SimpleNamespace(send=send, broken=False)
         ranks.append(leader)
@@ -908,8 +909,8 @@ def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
 
     class Observer:
         @staticmethod
-        def sample(phase, *, may_copy):
-            draws.append((phase, may_copy))
+        def sample(phase):
+            draws.append(phase)
             return next(script)
 
     for rank in range(2):
@@ -926,7 +927,7 @@ def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
         engine.target.begin = recording
         owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
         leader = DS41Engine.__new__(DS41Engine)
-        leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.rank, leader.world, leader.parts, leader._draft_verify = rank, 2, {}, owner
         leader.readback = None if rank else Readback("cpu")
         leader.eos = (2,)
         leader.expert_observer = Observer() if rank == 0 else None
@@ -936,21 +937,13 @@ def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
     leader, owner, seen = ranks[0]
     leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 2, ids=(0, 3, 11, 2, 5, 12))
     leader.announce(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 13, ids=(30, 1, 0, 1, 2))
-    assert draws == [(1, True), (1, True)]
+    assert draws == [1, 1]
     # the run-ahead successor read the flag its acceptance launch staged, not the copy of its predecessor's frame
     assert seen == list(flags) and ranks[1][2] == [None, None]
     assert owner.pending_shape._staged[7, 0].item() == flags[1] and owner._expert_flag == 0
     assert ranks[1][1].pending_shape._staged.shape[0] == 7
     assert frames == [_HEAD.pack(OP_DRAFT_VERIFY_BATCH, 0, 2, 0, 0) + array.array("i", (0, 3, 11, 2, 5, 12)).tobytes(),
                       _HEAD.pack(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 13) + array.array("i", (30, 1, 0, 1, 2)).tobytes()]
-    # A paused prompt forward defers the history poll, as in ``step``.
-    leader.part = object()
-    script, draws[:] = iter((0,)), []
-    leader._check_draft_vector = lambda *args: (owner, 2)
-    leader.pipes = SimpleNamespace(send=lambda frame: None, broken=False)
-    leader._run = lambda *args: None
-    leader.announce(OP_DRAFT_VERIFY_AHEAD, 2, 2, 1, 13, ids=(30, 1, 0, 1, 2))
-    assert draws == [(1, False)]
 
 
 def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
@@ -975,7 +968,7 @@ def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
 
     def engine(rank):
         owner = DS41Engine.__new__(DS41Engine)
-        owner.rank, owner.world, owner.part = rank, 8, None
+        owner.rank, owner.world, owner.parts = rank, 8, {}
         owner._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, depth=3, depth_for=lambda _count: 3, pending=None,
                                               verify_batch=verify)
         owner.pipes = SimpleNamespace(send=frames.append)
@@ -1239,7 +1232,9 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
     )
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.eos, decoder.filling = (99,), [object()]        # a prompt fills: nothing runs ahead
+    decoder.eos = (99,)
+    decoder.filling = [SimpleNamespace(background=False, done=False)]       # a prompt fills: nothing runs ahead
+    decoder.finishing, decoder.inflight, decoder.streams, decoder.turns = None, None, {}, PromptTurns()
     decoder.verify_rounds_by_active = [0] * 4
     decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent, emitted, advanced = [], [], []
@@ -1292,9 +1287,9 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
-    decoder._broken = decoder.inflight = decoder.split = None
-    decoder.streams = {}
-    decoder.filling = [SimpleNamespace(sid=i, draft_seed=True, done=False, cancel=None, out=[10])
+    decoder._broken = decoder.inflight = None
+    decoder.streams, decoder.paused, decoder.turns = {}, {}, PromptTurns()
+    decoder.filling = [SimpleNamespace(sid=i, draft_seed=True, done=False, cancel=None, out=[10], background=False)
                        for i in range(3)]
     first, second, third = decoder.filling
     decoder.finishing = (first, ())
@@ -1308,10 +1303,10 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     def fill():
         stream = decoder.filling[0]
         calls.append(("one-prompt-group", stream.sid))
-        if stream is second and decoder.split is None:
-            decoder.split = (second, (), 6)
+        if stream is second and not decoder.paused:
+            decoder.paused = {second.sid: (second, (), 6, None)}
             return []
-        decoder.split = None
+        decoder.paused = {}
         decoder.finishing = (stream, ())
         return []
 
@@ -1334,7 +1329,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
                      ("publish-first", third.sid), ("verify-and-commit", 3)]
     # A fourth filling request does not invalidate any ready draft rings.
     decoder.filling.append(SimpleNamespace(sid=3, draft_seed=True,
-                                          done=False, cancel=None, out=[10]))
+                                          done=False, cancel=None, out=[10], background=False))
     assert decoder.round() == []
     assert calls[-2:] == [("verify-and-commit", 3), ("one-prompt-group", 3)]
 
@@ -1356,7 +1351,8 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     calls = []
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
-    decoder._broken = decoder.inflight = decoder.ahead = decoder.finishing = decoder.split = None
+    decoder._broken = decoder.inflight = decoder.ahead = decoder.finishing = None
+    decoder.paused, decoder.turns = {}, PromptTurns()
     decoder._draft_round_ms = None
     decoder.eos, decoder.decode_math = (99,), 0
     decoder.flip, decoder.rounds = 0, RoundCosts()
@@ -1428,7 +1424,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     def fill():
         decoder.e.settle_draft()          # a prompt group's announce settles a decided vector first
         assert owner.pending is None
-        decoder.split = (prompt, (), 8)
+        decoder.paused = {prompt.sid: (prompt, (), 8, None)}
         calls.append("prompt group")
         return []
 
@@ -1486,10 +1482,10 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     cancelled.set()
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder.draft_bypass_width = decoder.draft_fill_bypass_width = 2
-    decoder.draft_bypass_rounds, decoder.split = 0, None
+    decoder.draft_bypass_rounds, decoder.paused, decoder.turns = 0, {}, PromptTurns()
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
-    decoder.streams = {0: SimpleNamespace(done=False, cancel=None)}
-    decoder.filling = [SimpleNamespace(done=False, cancel=cancelled, prompt=[0] * 100, pos=0)]
+    decoder.streams = {0: SimpleNamespace(sid=0, done=False, cancel=None, background=False)}
+    decoder.filling = [SimpleNamespace(sid=1, done=False, cancel=cancelled, prompt=[0] * 100, pos=0, background=False)]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
     monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
     assert decoder.round() == ["draft"] and decoder.draft_bypass_rounds == 0
@@ -1502,24 +1498,31 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
 
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder.draft_bypass_width, decoder.draft_fill_bypass_width = 6, 3
-    decoder.draft_bypass_rounds, decoder.split = 0, None
+    decoder.draft_bypass_rounds, decoder.paused, decoder.turns = 0, {}, PromptTurns()
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
-    lane = lambda: SimpleNamespace(done=False, cancel=None, prompt=[0] * 8300, pos=8200)   # noqa: E731
-    decoder.streams = {i: lane() for i in range(2)}
+    lane = lambda sid=7, background=False: SimpleNamespace(                          # noqa: E731
+        sid=sid, done=False, cancel=None, prompt=[0] * 8300, pos=8200, background=background)
+    decoder.streams = {i: lane(i) for i in range(2)}
     decoder.filling = [lane()]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
     monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
     assert decoder.round() == ["draft"]                     # a prompt whose chunk has not paused: steady width 6
-    decoder.split = ("paused", None, 0)
+    decoder.paused = {7: "paused"}
     assert decoder.round() == ["ordinary"]                  # 3 admitted while a chunk is paused across turns
-    decoder.split = None
+    decoder.filling[0].background = True
+    for decoder.turns.credit in (0.0, 400.0):               # a background one beside decoding streams, held or not
+        assert decoder.round() == ["draft"]
+    decoder.filling.append(lane(8))                         # nor does its paused chunk make a short prompt's fill long
+    assert decoder.round() == ["draft"]
+    decoder.filling.pop()
+    decoder.filling[0].background = False
+    decoder.paused = {}
     decoder.filling[0].pos = 100
     assert decoder.round() == ["ordinary"]                  # more than a chunk cap left: its chunk boundaries too
     decoder.filling[0].pos = 8200
     decoder.streams[2], decoder.filling = decoder.filling[0], []
     assert decoder.round() == ["draft"]                     # the same 3 lanes once filled
-    decoder.split = ("paused", None, 0)
-    decoder.streams = {0: lane()}
+    decoder.filling, decoder.paused, decoder.streams = [lane()], {7: "paused"}, {}
     assert decoder.round() == ["draft"]                     # 1 admitted lane: below the fill width
     assert decoder.draft_bypass_rounds == 2
 
@@ -1606,7 +1609,8 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3), settle_draft=lambda: None)
-    decoder._broken = decoder.inflight = decoder.finishing = decoder.split = None
+    decoder._broken = decoder.inflight = decoder.finishing = None
+    decoder.paused, decoder.turns = {}, PromptTurns()
     options = dict(draft=True, background=False, token_limit=None, head=None, pos=0, prompt=[1, 2],
                    forced=None, constraint=None, history=None, probabilities=None, sampling=None,
                    done=False, cancel=None, out=[10])
@@ -1643,7 +1647,8 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
-    decoder._broken = decoder.ahead = decoder.split = decoder._draft_round_ms = None
+    decoder._broken = decoder.ahead = decoder._draft_round_ms = None
+    decoder.paused, decoder.turns = {}, PromptTurns()
     decoder.eos = (99,)
     decoder.rounds = SimpleNamespace(
         add=lambda bucket, ms: calls.append(("ordinary_time", bucket, ms)),
@@ -1941,7 +1946,7 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
     engine.rank, engine.world, engine.slots, engine.units = 0, 8, 4, 80
     engine.geometry = SimpleNamespace(hidden=8)
     engine.expert_observer = None
-    engine.part = engine.layer_marks = None
+    engine.parts, engine.layer_marks = {}, None
     frames, seeded, graph_calls, segments = [], [], [], []
     engine.pipes = SimpleNamespace(send=frames.append)
 
@@ -1967,9 +1972,9 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
 
     result = engine.step([(2, 65, 1)], [10], [0], pause_after_units, tap_from=0)
     if pause_after_units:
-        assert result is None and not seeded and engine.part[2] == (2,)
-        assert engine.announce(OP_LAYERS, 80) == [0]
-        assert engine.part is None and segments == [pause_after_units, 80]
+        assert result is None and not seeded and list(engine.parts) == [2]
+        assert engine.announce(OP_LAYERS, 80, 2) == [0]
+        assert not engine.parts and segments == [pause_after_units, 80]
     else:
         assert result == [0] and segments == [80]
     assert not graph_calls
@@ -1988,7 +1993,7 @@ def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
     engine.rank, engine.world, engine.slots, engine.units, engine.vocab = 0, 8, 4, 80, 1000
     engine.geometry = SimpleNamespace(hidden=8)
     engine.expert_observer = None
-    engine.part = engine.layer_marks = None
+    engine.parts, engine.layer_marks = {}, None
     engine.pipes = SimpleNamespace(send=lambda _frame: None)
     engine.image_features = torch.zeros(2, OUT_DIM, dtype=torch.float16)
     seen, seeded = {}, []
@@ -2055,7 +2060,7 @@ def test_paused_prefill_disjointness_is_checked_before_vector_transport():
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_VERIFY_BATCH
 
     engine = DS41Engine.__new__(DS41Engine)
-    engine.part = (object(), object(), (4, 8))
+    engine.parts = {4: object(), 8: object()}
     engine._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, pending=None)
     engine.pipes = SimpleNamespace(send=lambda _frame: pytest.fail("overlapping verify reached followers"))
     assert engine._check_draft_vector(OP_DRAFT_VERIFY_BATCH, 0, 2, 0, 0, (3, 14, 5, 7, 9, 2)) == (
@@ -2072,7 +2077,7 @@ def test_paused_prefill_check_reads_entry_slots_not_sampling_words():
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_VERIFY_BATCH
 
     engine = DS41Engine.__new__(DS41Engine)
-    engine.part = (object(), object(), (0,))
+    engine.parts = {0: object()}
     engine._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, pending=None)
     sampling = SimpleNamespace(temperature=1.0, top_p=1.0, top_k=0, min_p=0.0, seed=12345, min_log=float("-inf"))
     words = row_words(sampling)
@@ -2210,7 +2215,8 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
     assert greedy.out == [5, 10, 11, 12, 13] and sampled.out == [6, 4, 4, 9]
 
 
-def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane_can_end():
+@pytest.mark.parametrize("waiting", ("none", "background held back", "background due", "foreground"))
+def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane_can_end(waiting):
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
     from tensorfold.families.deepseek_v4.cuda.engine import (
@@ -2221,8 +2227,8 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
     decoder.eos = (99,)
     decoder.verify_rounds_by_active = [0, 0]
     decoder.accepted_by_active = [[], [0] * 4]
-    decoder._broken = decoder.inflight = decoder.split = decoder.finishing = None
-    decoder.filling = []
+    decoder._broken = decoder.inflight = decoder.finishing = None
+    decoder.filling, decoder.paused = [], {}
     lane = Stream([1] * 10, 12, out=[5])
     lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = 0, True, None, False
     decoder.streams = {0: lane}
@@ -2252,8 +2258,17 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
                             pending=None, settle_rooms=None, locate=lambda positions: located.append(positions),
                             ahead_end=lambda: device["at"] + 2 * 4)
     located = []
-    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
+    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})), announce=announce)
+    decoder.turns = PromptTurns(clock=lambda: 0.0)
+    if waiting != "none":
+        decoder.filling = [SimpleNamespace(background=waiting != "foreground", done=False)]
+        decoder.turns.credit = 0.0 if waiting == "background held back" else 400.0
+        decoder._fill, decoder._draft_round_events = lambda: [], (_TimingEvent(), _TimingEvent())
+        if waiting != "background held back":           # a prompt's group runs next: nothing ahead of it
+            assert decoder.round() == [] and decoder.vector is None
+            assert [op for op, _, _ in sent] == [OP_DRAFT_VERIFY_BATCH]
+            return
     assert decoder.round() == [] and decoder.round() == [] and decoder.round() == []
     assert decoder.round() == [lane]
     # Each AHEAD frame decides the vector in flight under the room before its tokens: the host's same decision.
@@ -2290,8 +2305,8 @@ def _idle_grammar_lanes(fail_at=None, trigger=115):
     decoder.eos = (99,)
     decoder.verify_rounds_by_active = [0] * 3
     decoder.accepted_by_active = [[], [0] * 4, [0] * 4]
-    decoder._broken = decoder.inflight = decoder.split = decoder.finishing = None
-    decoder.filling = []
+    decoder._broken = decoder.inflight = decoder.finishing = None
+    decoder.filling, decoder.paused = [], {}
     free = Stream([1] * 10, 40, out=[5])
     ruled = Stream([1] * 10, 40, constraint=Grammar(), out=[5])
     for slot, lane in enumerate((free, ruled)):
@@ -2326,7 +2341,7 @@ def _idle_grammar_lanes(fail_at=None, trigger=115):
     owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=2, depth_for=lambda _count: 3,
                             pending=None, decided=None, settle_rooms=None, locate=lambda positions: None,
                             ahead_end=lambda: max(at) + 8, drafts=lambda event: None)
-    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
+    decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     return decoder, owner, free, ruled, sent
@@ -2878,7 +2893,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     owner.mask = lambda *args: masked.append(args[0]) or mask(*args)
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
     engine = DS41Engine.__new__(DS41Engine)
-    engine.rank, engine.world, engine.part, engine.context, engine.target = 0, 1, None, parts.context, target
+    engine.rank, engine.world, engine.parts, engine.context, engine.target = 0, 1, {}, parts.context, target
     engine.vocab, gathered = VOCAB, []
     engine.coll = SimpleNamespace(gather=lambda part: gathered.append(owner.pending[0]) or part)
     engine._draft_verify, engine.readback = owner, Readback(device)
@@ -2888,7 +2903,8 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
         decoder.e, decoder.eos, decoder._broken = engine, (rng.randrange(VOCAB),), None
         decoder.verify_rounds_by_active, decoder.accepted_by_active = [0] * 4, [[]] + [
             [0] * (owner.depth + 1) for _ in range(3)]
-        decoder.inflight = decoder.split = decoder.finishing = None
+        decoder.inflight = decoder.finishing = None
+        decoder.paused, decoder.turns = {}, PromptTurns()
         decoder.copied_slots = owner.copying if copying else None
         decoder.filling, decoder.streams, want = [], {}, {}
         for slot, room in ((0, 100), (2, 90), (3, 80)) if copying else ((0, 60), (2, 40), (3, 20)):
@@ -3026,7 +3042,7 @@ def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
         with pytest.raises(ValueError, match="first counts of its width's menu"):
             FixedVerifyOwner(shape, copies=copies, plain=(shape,))
         peer = DS41Engine.__new__(DS41Engine)
-        peer.rank, peer.world, peer.part, peer._draft_verify = rank, 2, None, owner
+        peer.rank, peer.world, peer.parts, peer._draft_verify = rank, 2, {}, owner
         peer.pipes = SimpleNamespace(send=send, broken=False)
         ranks.append((peer, owner, engine.target, events))
     leader, owner = ranks[0][:2]

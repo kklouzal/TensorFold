@@ -355,7 +355,7 @@ def test_decoder_finish_releases_uncached_slot(outcome):
     decoder = object.__new__(Decoder)
     decoder.e, decoder.streams, decoder.filling, decoder._broken, decoder.memory_waits = engine, {}, [], None, 0
     decoder.device_free_min = None
-    decoder.split = decoder.finishing = None
+    decoder.paused, decoder.finishing = {}, None
     decoder._init_prefix(engine, None)
     vision = outcome.startswith("vision")
     stream = SimpleNamespace(sid=7, prompt=list(range(1, 150)), count=4, draft=False,

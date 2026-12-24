@@ -10,11 +10,12 @@ def decoder_at_boundary(monkeypatch):
     events = []
     device = object()
     decoder = object.__new__(Decoder)
-    decoder.e = SimpleNamespace(part=None, layer_marks=None, image_features=None, tower_states={}, tower_spans={},
+    decoder.e = SimpleNamespace(parts={}, layer_marks=None, image_features=None, tower_states={}, tower_spans={},
                                 target=SimpleNamespace(device=device))
     decoder._broken = None
     decoder.streams, decoder.filling = {}, []
-    decoder.inflight = decoder.ahead = decoder.split = decoder.finishing = decoder.timing = None
+    decoder.inflight = decoder.ahead = decoder.finishing = None
+    decoder.paused = {}
     decoder.timed = []
 
     def stream(bound_device):
@@ -47,15 +48,13 @@ def test_rebalance_drains_orphaned_run_ahead_before_retiring_timing(monkeypatch)
     assert decoder.inflight is None and not decoder.timed
 
 
-@pytest.mark.parametrize("owner", ("streams", "filling", "split", "ahead", "finishing", "part", "tower_states"))
+@pytest.mark.parametrize("owner", ("streams", "filling", "paused", "ahead", "finishing", "parts", "tower_states"))
 def test_rebalance_refuses_active_work_before_fencing(monkeypatch, owner):
     decoder, events = decoder_at_boundary(monkeypatch)
-    if owner in ("streams", "tower_states"):
-        getattr(decoder if owner == "streams" else decoder.e, owner)[0] = object()
+    if owner in ("streams", "paused", "parts", "tower_states"):
+        getattr(decoder if owner in ("streams", "paused") else decoder.e, owner)[0] = object()
     elif owner == "filling":
         decoder.filling.append(object())
-    elif owner == "part":
-        decoder.e.part = object()
     else:
         setattr(decoder, owner, object())
 
@@ -88,7 +87,7 @@ def test_shutdown_persists_after_fencing_an_eos_orphaned_run_ahead_batch(monkeyp
     assert events == ["collect", "fence", "absorb", "persist"]
 
 
-@pytest.mark.parametrize("owner", ("streams", "split", "ahead"))
+@pytest.mark.parametrize("owner", ("streams", "paused", "ahead"))
 def test_shutdown_skips_the_image_while_work_remains(monkeypatch, capsys, owner):
     decoder, events = decoder_at_boundary(monkeypatch)
     if owner == "streams":

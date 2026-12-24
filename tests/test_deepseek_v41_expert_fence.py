@@ -22,7 +22,7 @@ def _fenceable(monkeypatch):
     from tests.test_deepseek_v41_sched import _timeline_decoder
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 10.0 * rows / 1024)
-    d.e.part, d.e.target = None, SimpleNamespace(device="gpu")
+    d.e.parts, d.e.target = {}, SimpleNamespace(device="gpu")
     monkeypatch.setattr(torch.cuda, "current_stream",
                         lambda device: SimpleNamespace(synchronize=lambda: setattr(clock, "now", max(clock.now,
                                                                                                     clock.gpu))))
@@ -52,7 +52,7 @@ def test_a_fence_finishes_the_work_in_flight_starts_none_and_the_streams_continu
         d.round()
     filling = _Stream(1, 4096, 3, clock)                  # one 4096-row chunk, run in groups while 0 decodes
     d.filling.append(filling)
-    while d.split is None:
+    while not d.paused:
         d.round()
     assert d.inflight is not None and not d.quiescent()
     tokens, launched = len(decoding.out), len(launches)
@@ -62,7 +62,7 @@ def test_a_fence_finishes_the_work_in_flight_starts_none_and_the_streams_continu
     fenced = launches[launched:]
     assert all(kind == "group" for kind, _ in fenced)     # the paused chunk's remaining units, no decode batch
     assert fenced and fenced[-1][1] == d.e.units          # ... run to its end
-    assert d.quiescent() and d.split is None and d.finishing is None and d.timing is None
+    assert d.quiescent() and not d.paused and d.finishing is None and d.e.layer_marks is None
     assert len(decoding.out) == tokens + 1                # the batch in flight was decided and delivered
     assert filling.pos == len(filling.prompt) and filling.sid in d.streams and len(filling.out) == 1
     assert d.round() == [] and len(launches) == launched + len(fenced)     # still fenced: nothing starts
@@ -75,6 +75,28 @@ def test_a_fence_finishes_the_work_in_flight_starts_none_and_the_streams_continu
     # every decode row of stream 0 one position past the last: none skipped or repeated across the fence
     rows = [position for kind, entries in launches if kind == "decode" for slot, position, _ in entries if slot == 0]
     assert rows == list(range(rows[0], rows[0] + len(rows)))
+
+
+def test_a_fence_finishes_every_paused_chunk(monkeypatch):
+    from tests.test_deepseek_v41_sched import _Stream
+
+    d, clock, launches = _fenceable(monkeypatch)
+    prompts = [_Stream(i, 8192 >> i, 2, clock) for i in range(3)]        # each passes the one before it
+    for s in prompts:
+        d.filling.append(s)
+        d.round()
+    assert set(d.paused) == {0, 1, 2} and not d.quiescent()
+    launched = len(launches)
+    d.fencing = True
+    assert d.round() == []
+    assert launches[launched:] and all(kind == "group" for kind, _ in launches[launched:])
+    assert d.quiescent() and not d.paused and not d.e.chunks
+    assert [len(s.out) for s in prompts] == [1, 1, 1]                    # their results were read
+    d.fencing = False
+    while d.live():
+        for s in d.round():
+            d.streams.pop(s.sid, None)
+    assert all(s.done for s in prompts)
 
 
 def test_a_stream_cancelled_while_fenced_leaves_and_the_others_continue(monkeypatch):

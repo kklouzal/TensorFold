@@ -55,6 +55,26 @@ def test_unchanged_local_slots_keep_the_arithmetic_route(etp):
             assert inverse.count(-1) == 384 - plan.group_slots
 
 
+def test_prepare_refuses_a_rank_with_a_paused_prompt_forward(monkeypatch):
+    import torch
+
+    live, plan, _, _ = setup_transfer(4)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _device: SimpleNamespace(synchronize=lambda: None))
+    monkeypatch.setattr(expert_live, "prepare_movement", lambda *args, **kwargs: SimpleNamespace(carrier_layout=()))
+    monkeypatch.setattr(expert_live, "Receipt", lambda *args, **kwargs: args)
+    monkeypatch.setattr(expert_live, "encode_receipt", lambda receipt: receipt)
+    live.engine.comm = SimpleNamespace(device="cpu")
+    live.engine.w = live.engine.target = SimpleNamespace(lattice=None)
+    ids = [expert for row in plan.proposed for expert in row]
+    live.engine.parts = {3: object()}
+    with pytest.raises(RuntimeError, match="active rank work"):
+        live.handle(Phase.READY, 4, 5, 1, ids)
+    assert live.prepared is None
+    live.engine.parts = {}                                      # as ``DS41Engine`` names them
+    assert live.handle(Phase.READY, 4, 5, 1, ids)[0] == Phase.READY
+    assert live.prepared.plan == plan
+
+
 def test_apply_rebuilds_the_combine_captures_with_cohort_wide_canonical_group_membership(monkeypatch):
     import torch
 

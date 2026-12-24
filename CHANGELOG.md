@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: a new message no longer waits for the prompts before it.** Prompts pause for each other inside
+  their 8,192-row chunks: foreground before background, then the fewest tokens left first. A turn on a cached 100K chat
+  begins 0.3 s after it is sent while a 60K prompt fills (0.6 to 1.5 s before), and a reply beside a background prompt
+  runs at about 185 tok/s instead of 63. No prompt starves: those that shorter ones pass keep a third of the prompt time
+  together. A background prompt beside a foreground reply, and a long prompt beside many short ones, take longer than
+  before. [Order of prompts](docs/recipes/deepseek-v41-v100.md#what-runs)
 - **DeepSeek-V4.1: a longer conversation no longer makes every count and prompt slower.** With tools (or thinking off),
   a conversation's next prompt starts with its last one, so the server renders and encodes only the messages after it. One
   CPU core: a prompt or `/v1/tokenize` count at 205K tokens takes 23 ms instead of 78, at 705K tokens 72 instead of 250.

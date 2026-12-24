@@ -42,10 +42,12 @@ class ExpertObserver:
         self.copy_pending = False
         self.next_poll = monotonic() + 60
 
-    def sample(self, phase: int, *, may_copy: bool) -> int:
+    def sample(self, phase: int) -> int:
+        """The next forward's sample flag (0: not counted), after any snapshot step now due. A paused prompt forward may
+        be part-way: its layers counted so far land in this snapshot and the rest in the next (``ExpertUsage``)."""
         if not self.active:
             return 0
-        if may_copy and (now := monotonic()) >= self.next_poll:
+        if (now := monotonic()) >= self.next_poll:
             self._advance(now)
         return phase + 1 if self.random.randrange(self.sample_every) == 0 else 0
 
