@@ -1097,17 +1097,22 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 
 
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, draft_graph_bytes
+    from tensorfold.families.deepseek_v4.cuda.engine import (DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES,
+                                                               DRAFT_LONG_FORWARDS, draft_graph_bytes)
 
     table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
     forwards = lambda count: DRAFT_GRAPH_BYTES + count * DRAFT_GRAPH_FORWARD_BYTES
     assert draft_graph_bytes(table, 8192) == draft_graph_bytes(table, 32_768) == forwards(5)     # one class: the context
     assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 131_072) == forwards(10)     # 32K and the context
-    assert draft_graph_bytes(table, 131_073) == forwards(10 + 4) and draft_graph_bytes(table, 1 << 20) == forwards(10 + 8)
-    assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(18 + 2 * 4)     # a menu's counts
+    # the first DRAFT_LONG_FORWARDS at the long classes, here 4 and 8, are in the constant: no less than without those classes
+    assert draft_graph_bytes(table, 131_073) == draft_graph_bytes(table, 1 << 20) == forwards(10)
+    assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)     # a menu's counts
+    menus = tuple((width, 5, 4 * width, ((2 * width, 3 * width), 0.2)) for width in range(1, 5))
+    assert draft_graph_bytes(menus, 262_144) == forwards(2 * 12) and DRAFT_LONG_FORWARDS == 18           # 12 long ones
+    assert draft_graph_bytes(menus, 1 << 20) == forwards(2 * 12 + 24 - DRAFT_LONG_FORWARDS)
     # copied drafts that share the counts of the drafter's own add none; a count only they fill has a twin without it
-    assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(18 + 2 * 4)
-    assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20) == forwards(18 + 2 * 4)
+    assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)
+    assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
