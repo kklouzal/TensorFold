@@ -36,7 +36,7 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
          const Tensor& positions, const Tensor& valid, const Tensor& token_req, const std::optional<Tensor>& topk,
          const Tensor& sink, double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t compressed_row_bytes,
          const Tensor& rope, const Tensor& status, int64_t layer, const Planes& wo_a, const Planes& wo_b,
-         Tensor meeting, const std::optional<Tensor>& places, bool placed) {
+         Tensor meeting, const std::optional<Tensor>& places, bool placed, bool again) {
   TORCH_CHECK(query.is_cuda() && query.dim() == 3, "attention rows: CUDA operands");
   const auto device = query.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -49,7 +49,7 @@ void run(Tensor out, const Tensor& query, const Tensor& ring, const Tensor& valu
   if (mt == 5 || mt == 7) ++mt;
   Args a = ds41_sparse_attention::operands(query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                            topk, sink, scale, block_size, ratio, offset, 0, tokens, compressed_row_bytes);
-  ds41_sparse_attention::split_geometry(a, places, placed, query);
+  ds41_sparse_attention::split_geometry(a, places, placed, again, query);
   const Turn turn = ds41_sparse_attention::output_chain(rope, tokens, status, layer, device);
   const auto first = planes(wo_a, kLatentTiles, kLatentChunks, kLatent, device);
   const auto second = planes(wo_b, kHiddenTiles, kHiddenChunks, kHidden, device);

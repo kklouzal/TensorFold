@@ -78,14 +78,8 @@ def reference(args, kw):
     return pk.attend(*args, **kw)
 
 
-SIGNALS = {}
-
-
-def fused(args, kw, split=False, **extra):
+def fused(args, kw, **extra):
     from tensorfold.cuda.sm70 import ds41_sparse_attention as sa
-    if split:
-        rows = max(64, len(args[0]))
-        extra["signals"] = SIGNALS.setdefault(rows, sa.signals("cuda", rows))
     return sa.attend(*args, **kw, **extra)
 
 
@@ -577,33 +571,23 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
     assert error["one launch"] <= 1.001 * error["two"] and unlike["one launch"] <= unlike["two"]
 
 
+@pytest.mark.parametrize("again", [False, True])
 @pytest.mark.parametrize("name,requests,source,compressed", SPLIT_CASES, ids=[c[0] for c in SPLIT_CASES])
-def test_split_attention_with_the_places_an_earlier_layer_left(name, requests, source, compressed):
+def test_split_attention_with_the_places_an_earlier_layer_left(name, requests, source, compressed, again):
     """The first launch leaves where every key lies, one place a key; one that reads them, of another layer's rows, needs
-    neither the selected keys nor the page table and gives the bits it gives without."""
-    args, kw, _, _ = rotor_build(requests, source=source if compressed else 2, compressed=compressed, seed=11)
+    neither the selected keys nor the page table and gives the bits it gives without. Nor does ``again`` change a bit."""
+    source, keys = source if compressed else 2, 640 if compressed else 128
+    args, kw, _, _ = rotor_build(requests, source=source, compressed=compressed, seed=11)
     places = torch.full((len(args[0]), 640), -7, dtype=torch.int32, device="cuda")
     want = fused(args, kw, split=True)
-    assert torch.equal(fused(args, kw, split=True, places=(places, False)).view(torch.int16), want.view(torch.int16))
-    assert bool((places[:, :640 if compressed else 128] != -7).any())
-    assert bool((places[~args[2].valid][:, :640 if compressed else 128] == 0).all())
-    query, positions, step, req_slot, ring, window, sink = rotor_build(requests, source=source if compressed else 2,
-                                                                       compressed=compressed, seed=12)[0]
+    assert torch.equal(fused(args, kw, split=True, places=(places, False), again=again).view(torch.int16), want.view(torch.int16))
+    assert bool((places[:, :keys] != -7).any())
+    assert bool((places[~args[2].valid][:, :keys] == 0).all())
+    query, _, _, _, ring, window, sink = rotor_build(requests, source=source, compressed=compressed, seed=12)[0]
     kept = {k: (torch.full_like(v, -1) if k in ("topk", "block_table") else v) for k, v in kw.items()}
-    layer = (query, args[1], args[2], args[3], ring, window, sink)
-    want, got = fused(layer, kw, split=True), fused(layer, kept, split=True, places=(places, True))
+    layer = (query, *args[1:4], ring, window, sink)
+    want, got = fused(layer, kw, split=True), fused(layer, kept, split=True, places=(places, True), again=again)
     assert torch.equal(got.view(torch.int16), want.view(torch.int16))
-
-
-def test_split_attention_of_changing_sizes():
-    """The signals carry over from launch to launch of other row counts, more than wait at once among them."""
-    built = {m: rotor_build([(3000 + 7 * m, m)], seed=m)[:2] for m in (1, 40, 5, 64, 2)}
-    want = {m: fused(*b, split=False) for m, b in built.items()}
-    first = {m: fused(*b, split=True).clone() for m, b in built.items()}
-    for m in (64, 1, 1, 40, 2, 5, 64):
-        got = fused(*built[m], split=True)
-        assert torch.equal(got.view(torch.int16), first[m].view(torch.int16)), m
-        assert float((got.float() - want[m].float()).norm() / want[m].float().norm()) < 2e-3, m
 
 
 def test_split_attention_replays_with_new_rows_in_a_graph():

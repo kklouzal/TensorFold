@@ -106,7 +106,8 @@ inline Args operands(const torch::Tensor& query, const torch::Tensor& ring, cons
 }
 
 // What the decode rows' kernels take beside (RotorQuant rings): the page geometry's powers of two and the keys' places.
-inline void split_geometry(Args& a, const std::optional<torch::Tensor>& places, bool placed, const torch::Tensor& query) {
+inline void split_geometry(Args& a, const std::optional<torch::Tensor>& places, bool placed, bool again,
+                           const torch::Tensor& query) {
   const auto log2_of = [](int64_t v) {
     int n = 0;
     while ((int64_t{1} << n) < v) ++n;
@@ -117,6 +118,7 @@ inline void split_geometry(Args& a, const std::optional<torch::Tensor>& places, 
   a.rows_log = a.topk ? log2_of(a.block_size / a.ratio) : 0;
   require((a.pages << a.rows_log) < std::numeric_limits<int32_t>::max() && int64_t(a.slots + 1) * kRing < std::numeric_limits<int32_t>::max(),
           "a key's place is an int32");
+  a.again = again;
   require(places || !placed, "no places to read");
   if (!places) return;
   require(places->scalar_type() == torch::kInt32 && places->is_contiguous() && places->dim() == 2 &&

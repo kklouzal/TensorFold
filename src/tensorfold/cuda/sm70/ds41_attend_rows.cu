@@ -246,7 +246,7 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
 #pragma unroll
   for (int key = tid; key < W; key += kThreads) {
     const uint64_t d = rows[key];
-    const uint32_t word = load_scale_word<true>(readable(a, d) + kCodeBytes + sizeof(uint32_t) * (group / 2));
+    const uint32_t word = load_last(a, key, readable(a, d) + kCodeBytes + sizeof(uint32_t) * (group / 2));
     const float weight =
         d ? __fmul_rn(__fmul_rn(tf_rq4::half_group_scale(__uint_as_float(word), group & 1), down), 1.f / kSpread) : 0.f;
     const float4* v = reinterpret_cast<const float4*>(s.scores + (at * W + key) * kHeads);
@@ -264,8 +264,8 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
   uint32_t codes[kSteps];  // this lane's 4 J coordinates of the warp's keys kr, kr + 4, ...
 #pragma unroll
   for (int i = 0; i < kSteps; ++i) {
-    const uint8_t* row = readable(a, rows[kKeysWarp * warp + 4 * i + kr]) + first / 2 + 2 * J * (2 * qp + hh);
-    codes[i] = load_scale_word<true>(row);
+    const int key = kKeysWarp * warp + 4 * i + kr;
+    codes[i] = load_last(a, key, readable(a, rows[key]) + first / 2 + 2 * J * (2 * qp + hh));
   }
   float o[J][8];
 #pragma unroll

@@ -28,7 +28,6 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 
-#include "ds41_meeting.cuh"
 #include "ds41_rotor_rope.cuh"
 #include "ds41_sparse_attention.cuh"
 #include "rotorquant_q4.cuh"
@@ -448,7 +447,6 @@ void launch(const Args& a, int tokens, cudaStream_t stream) {
 // out of the FP16 subnormals where FP16(p) loses them.
 // A token's result is a fixed function of its own rows (any batch): sums are fixed trees over warps, tiles and lanes.
 constexpr int kTile = 32, kStats = 3 * kHeads, kHalfGroups = kDim / kRotorHalf;
-constexpr int kValueWarps = kValueThreads / 32;
 static_assert(kHalfGroups == kHeads, "a stats row is three groups of eight floats");
 
 struct Split {
@@ -492,111 +490,91 @@ __device__ __forceinline__ float warp_sum(float v) {
   return v;
 }
 
-// The CTA's shared memory: a role's operands or partial sums, centroid_pair's table and what a role keeps.
-struct Room {
-  unsigned char* area;          // [kArea], 16-byte aligned
-  uint32_t* pairs;              // [256]
-  uint32_t* used;               // [2][kTile]
-  float (*soft)[2];             // [kHeads] m, 1 / den
-  float* top;                   // [1] the half group's largest key scale
-  float (*turned)[kRotorHalf];  // [kHeads] output values
-};
-
-// The scores of one tile of 32 keys, of the launch's `tiles`, by each half of the CTA: `tile`, if there is one. Both keep
-// the barriers.
 template <int W>
-__device__ __forceinline__ void scores(const Args& a, const Split& s, const Room& room, int tile, int tiles) {
-  const int lane = threadIdx.x & 31, warp = (threadIdx.x >> 5) & 3, half_of = threadIdx.x >> 7;
-  half* const qs = reinterpret_cast<half*>(room.area) + half_of * kHeads * kQLd;
-  float* const part = reinterpret_cast<float*>(room.area) + half_of * kWarps * kHeads * kTile;  // [4 warps][8 heads][32 keys], over the queries once they are read
-  uint32_t* const used = room.used + half_of * kTile;
-  const bool there = tile < tiles;
-  const int token = tile / (W / kTile), first_key = tile % (W / kTile) * kTile;
+__global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
+  __shared__ __align__(16) half qs[kHeads * kQLd];
+  __shared__ uint32_t pairs[256], used[kTile];
+  float* part = reinterpret_cast<float*>(qs);  // [4 warps][8 heads][32 keys], over the query once it is read
+  static_assert(sizeof(qs) >= kWarps * kHeads * kTile * sizeof(float), "the partial scores overlay the query");
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, tile = blockIdx.x;
+  const int64_t t = a.first + blockIdx.y;
+  load_query(a, t, qs);
+#pragma unroll
+  for (int c = threadIdx.x; c < 256; c += kThreads) pairs[c] = centroid_pair(c);
+  const int arow = (lane & 3) + ((lane >> 4) << 2);                      // A row = head
   const int bkey = ((lane & 12) << 1) + (lane & 3) + ((lane >> 4) << 2);  // B column = key in tile
-  float* const stats = s.stats + tile * kStats;
+  const uint64_t d = key_row(a, t, tile * kTile + bkey, warp == 0);
+  const uint8_t* row = readable(a, d);
   uint2 codes[8];  // this warp's 128 coordinates
-  uint32_t word;
-  if (there) {
-    const int64_t t = a.first + token;
 #pragma unroll
-    for (int i = threadIdx.x & 127; i < kHeads * kDim / 8; i += 128) {
-      const int h = i / (kDim / 8), c = i % (kDim / 8) * 8;
-      *reinterpret_cast<uint4*>(&qs[h * kQLd + c]) =
-          __ldg(reinterpret_cast<const uint4*>(a.query + (t * kHeads + h) * kDim + c));
-    }
-    const uint64_t d = key_row(a, t, first_key + bkey, warp == 0);
-    const uint8_t* row = readable(a, d);
+  for (int i = 0; i < 8; ++i) codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
+  const uint32_t word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * warp);
+  float* stats = s.stats + (int64_t(blockIdx.y) * (W / kTile) + tile) * kStats;
+  if (warp == 0) {
+    used[bkey] = d != 0;
+    s.rows[int64_t(blockIdx.y) * W + tile * kTile + bkey] = d;
+  }
 #pragma unroll
-    for (int i = 0; i < 8; ++i) codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
-    word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * warp);
-    if (warp == 0) {
-      used[bkey] = d != 0;
-      s.rows[int64_t(token) * W + first_key + bkey] = d;
-    }
-#pragma unroll
-    for (int j = 0; j < 2; ++j) {
-      const float top = warp_max(d ? tf_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
-      if (lane == 0) stats[2 * kHeads + 2 * warp + j] = top;
-    }
+  for (int j = 0; j < 2; ++j) {
+    const float top = warp_max(d ? tf_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
+    if (lane == 0) stats[2 * kHeads + 2 * warp + j] = top;
   }
   __syncthreads();
 
+  float acc[2][8];  // one accumulator per half group
+#pragma unroll
+  for (int j = 0; j < 2; ++j)
+#pragma unroll
+    for (int e = 0; e < 8; ++e) acc[j][e] = 0.f;
+  const half* qa = qs + arow * kQLd + kRotorGroup * warp;
+#pragma unroll
+  for (int i = 0; i < kRotorHalf / 4; ++i) {
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {  // coordinates 64 j + 4 i .. + 3
+      const uint2 v = codes[4 * j + i / 4];
+      const uint32_t c = (i & 2 ? v.y : v.x) >> (16 * (i & 1));
+      const uint2 q = *reinterpret_cast<const uint2*>(qa + kRotorHalf * j + 4 * i);
+      mma_rc(acc[j], q.x, q.y, pairs[c & 255u], pairs[(c >> 8) & 255u]);
+    }
+  }
   const int crow = (lane & 1) + ((lane >> 4) << 2);
   const int cbase = ((lane & 12) << 1) + (lane & 2);
   float value[8];
-  if (there) {
-    const int arow = (lane & 3) + ((lane >> 4) << 2);  // A row = head
-    float acc[2][8] = {};                              // one accumulator per half group
-    const half* qa = qs + arow * kQLd + kRotorGroup * warp;
 #pragma unroll
-    for (int i = 0; i < kRotorHalf / 4; ++i) {
-#pragma unroll
-      for (int j = 0; j < 2; ++j) {  // coordinates 64 j + 4 i .. + 3
-        const uint2 v = codes[4 * j + i / 4];
-        const uint32_t c = (i & 2 ? v.y : v.x) >> (16 * (i & 1));
-        const uint2 q = *reinterpret_cast<const uint2*>(qa + kRotorHalf * j + 4 * i);
-        mma_rc(acc[j], q.x, q.y, room.pairs[c & 255u], room.pairs[(c >> 8) & 255u]);
-      }
-    }
-#pragma unroll
-    for (int e = 0; e < 8; ++e) {
-      if (e & 2) continue;  // the key of e and e + 2
-      const int key = cbase + (e & 4) + (e & 1);
-      const uint32_t w = __shfl_sync(0xffffffffu, word, (key & 3) | ((key >> 2 & 1) << 4) | ((key >> 3 & 3) << 2));
-      const float s0 = tf_rq4::half_group_scale(__uint_as_float(w), 0), s1 = tf_rq4::half_group_scale(__uint_as_float(w), 1);
-      value[e] = __fmaf_rn(acc[1][e], s1, __fmul_rn(acc[0][e], s0));
-      value[e + 2] = __fmaf_rn(acc[1][e + 2], s1, __fmul_rn(acc[0][e + 2], s0));
-    }
+  for (int e = 0; e < 8; ++e) {
+    if (e & 2) continue;  // the key of e and e + 2
+    const int key = cbase + (e & 4) + (e & 1);
+    const uint32_t w = __shfl_sync(0xffffffffu, word, (key & 3) | ((key >> 2 & 1) << 4) | ((key >> 3 & 3) << 2));
+    const float s0 = tf_rq4::half_group_scale(__uint_as_float(w), 0), s1 = tf_rq4::half_group_scale(__uint_as_float(w), 1);
+    value[e] = __fmaf_rn(acc[1][e], s1, __fmul_rn(acc[0][e], s0));
+    value[e + 2] = __fmaf_rn(acc[1][e + 2], s1, __fmul_rn(acc[0][e + 2], s0));
   }
   __syncthreads();
-  if (there)
 #pragma unroll
-    for (int e = 0; e < 8; ++e)
-      part[(warp * kHeads + crow + (e & 2)) * kTile + cbase + (e & 4) + (e & 1)] = value[e];
+  for (int e = 0; e < 8; ++e)
+    part[(warp * kHeads + crow + (e & 2)) * kTile + cbase + (e & 4) + (e & 1)] = value[e];
   __syncthreads();
 
-  // Warp w of a tile: heads 2 w and 2 w + 1, lane = key.
-  if (there) {
-    float score[2];
+  // Warp w: heads 2 w and 2 w + 1, lane = key.
+  float score[2];
 #pragma unroll
-    for (int j = 0; j < 2; ++j) {
-      const float* at = part + (2 * warp + j) * kTile + lane;
-      constexpr int step = kHeads * kTile;
-      const float sum = __fadd_rn(__fadd_rn(at[0], at[step]), __fadd_rn(at[2 * step], at[3 * step]));
-      score[j] = used[lane] ? __fmul_rn(sum, __fmul_rn(a.scale, 1.f / kSpread)) : -INFINITY;
-      const float top = warp_max(score[j]);
-      const float total = warp_sum(top == -INFINITY ? 0.f : exp_of(__fsub_rn(score[j], top)));
-      if (lane == 0) {
-        stats[2 * warp + j] = top;
-        stats[kHeads + 2 * warp + j] = total;
-      }
+  for (int j = 0; j < 2; ++j) {
+    const float* at = part + (2 * warp + j) * kTile + lane;
+    constexpr int step = kHeads * kTile;
+    const float sum = __fadd_rn(__fadd_rn(at[0], at[step]), __fadd_rn(at[2 * step], at[3 * step]));
+    score[j] = used[lane] ? __fmul_rn(sum, __fmul_rn(a.scale, 1.f / kSpread)) : -INFINITY;
+    const float top = warp_max(score[j]);
+    const float total = warp_sum(top == -INFINITY ? 0.f : exp_of(__fsub_rn(score[j], top)));
+    if (lane == 0) {
+      stats[2 * warp + j] = top;
+      stats[kHeads + 2 * warp + j] = total;
     }
-    __stcs(reinterpret_cast<float2*>(s.scores + (int64_t(token) * W + first_key + lane) * kHeads + 2 * warp),
-           make_float2(score[0], score[1]));
   }
-  __syncthreads();
+  __stcs(reinterpret_cast<float2*>(s.scores + (int64_t(blockIdx.y) * W + tile * kTile + lane) * kHeads + 2 * warp),
+         make_float2(score[0], score[1]));
 }
 
+constexpr int kValueWarps = 8, kValueThreads = 32 * kValueWarps;
 
 // One stage of the inverse H64 basis (tf_rq4::quaternion<LOW, true> without its * 0.5) on a head's 64 values, by the
 // warp: lane i + 16 p computes results 2 p and 2 p + 1 of quad i.
@@ -648,23 +626,22 @@ __device__ __forceinline__ void turn_back(const Turn& turn, float* x, int lane, 
   out[first / 2 + pair] = __halves2half2(ds41_rotor::qdq_value(e, scale, inverse), ds41_rotor::qdq_value(o, scale, inverse));
 }
 
-// Output coordinates [64 group, 64 group + 64) of token `at`'s eight heads.
 template <int W, bool TURN>
-__device__ __forceinline__ void values(const Args& a, const Split& s, const Turn& turn, const Room& room, int64_t at, int group) {
+__global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s, Turn turn) {
   constexpr int J = 2;  // accumulators per lane, 32 output coordinates each
   constexpr int kPLd = W + 8, kKeys = W / kValueWarps, kSteps = kKeys / 4;
   constexpr int kOperands = kHeads * kPLd * sizeof(half) + W * sizeof(uint64_t);
   constexpr int kPartials = kValueThreads * 8 * J * sizeof(float);
-  static_assert(kOperands <= kArea && kPartials <= kArea, "the values' operands and partial sums");
-  half* const ps = reinterpret_cast<half*>(room.area);                                             // [8][kPLd]
-  uint64_t* const rows = reinterpret_cast<uint64_t*>(room.area + kHeads * kPLd * sizeof(half));    // [W]
-  float* const red = reinterpret_cast<float*>(room.area);                                          // [warp][lane][8 J], after both
-  const uint32_t* const pairs = room.pairs;
-  float(*const soft)[2] = room.soft;
-  float* const top = room.top;
-  float(*const turned)[kRotorHalf] = room.turned;
+  __shared__ __align__(16) unsigned char smem[kOperands > kPartials ? kOperands : kPartials];
+  __shared__ uint32_t pairs[256];
+  __shared__ float soft[kHeads][2], top[1];
+  __shared__ float turned[TURN ? kHeads : 1][kRotorHalf];
+  half* ps = reinterpret_cast<half*>(smem);                                               // [8][kPLd]
+  uint64_t* rows = reinterpret_cast<uint64_t*>(smem + kHeads * kPLd * sizeof(half));      // [W]
+  float* red = reinterpret_cast<float*>(smem);                                            // [warp][lane][8 J], after both
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-  const int first = group * kRotorHalf;
+  const int64_t at = blockIdx.y;
+  const int first = blockIdx.x * kRotorHalf, group = first / kRotorHalf;  // output coordinates and their half group
 
   // Warp h: head h's softmax over the tiles (lane = tile).
   {
@@ -682,6 +659,7 @@ __device__ __forceinline__ void values(const Args& a, const Split& s, const Turn
       if (lane == 0) top[0] = t;
     }
   }
+  pairs[tid] = centroid_pair(tid);
 #pragma unroll
   for (int key = tid; key < W; key += kValueThreads) rows[key] = s.rows[at * W + key];
   __syncthreads();
@@ -692,7 +670,7 @@ __device__ __forceinline__ void values(const Args& a, const Split& s, const Turn
 #pragma unroll
   for (int key = tid; key < W; key += kValueThreads) {
     const uint64_t d = rows[key];
-    const uint32_t word = load_scale_word<true>(readable(a, d) + kCodeBytes + sizeof(uint32_t) * (group / 2));
+    const uint32_t word = load_last(a, key, readable(a, d) + kCodeBytes + sizeof(uint32_t) * (group / 2));
     const float weight =
         d ? __fmul_rn(__fmul_rn(tf_rq4::half_group_scale(__uint_as_float(word), group & 1), down), 1.f / kSpread) : 0.f;
     const float4* v = reinterpret_cast<const float4*>(s.scores + (at * W + key) * kHeads);
@@ -710,8 +688,8 @@ __device__ __forceinline__ void values(const Args& a, const Split& s, const Turn
   uint32_t codes[kSteps];  // this lane's 4 J coordinates of the warp's keys kr, kr + 4, ...
 #pragma unroll
   for (int i = 0; i < kSteps; ++i) {
-    const uint8_t* row = readable(a, rows[kKeys * warp + 4 * i + kr]) + first / 2 + 2 * J * (2 * qp + hh);
-    codes[i] = load_scale_word<true>(row);
+    const int key = kKeys * warp + 4 * i + kr;
+    codes[i] = load_last(a, key, readable(a, rows[key]) + first / 2 + 2 * J * (2 * qp + hh));
   }
   float o[J][8];
 #pragma unroll
@@ -761,54 +739,18 @@ __device__ __forceinline__ void values(const Args& a, const Split& s, const Turn
   }
 }
 
-// Both roles in one launch: a token's values wait for its own tiles alone, by the count of them in its row of `signals`. A
-// launch puts kTurn on the count of each of its tokens, and a unit of values keeps there how far the count was after the
-// last launch with this token, so nothing is reset. No scorer waits, and at most kWaiting CTAs wait for them, fewer than
-// the GPU holds of this shape (the binding checks it): some scorer always runs.
-constexpr unsigned kTurn = 1024;
-
-template <int W, bool TURN>
-__global__ __launch_bounds__(kValueThreads, 4) void split_kernel(Args a, Split s, Turn turn, uint32_t* signals, int tokens, int scorers) {
-  __shared__ __align__(16) unsigned char area[kArea];
-  __shared__ uint32_t pairs[256], used[2 * kTile];
-  __shared__ float soft[kHeads][2], top[1], turned[kHeads][kRotorHalf];
-  static_assert(sizeof(area) + sizeof(pairs) + sizeof(used) + sizeof(soft) + sizeof(top) + sizeof(turned) <= kSplitShared, "the check of the binding");
-  const Room room{area, pairs, used, soft, top, turned};
-  constexpr int kTiles = W / kTile;
-  const int tid = threadIdx.x, block = blockIdx.x;
-  pairs[tid] = centroid_pair(tid);
-  if (block < scorers) {
-    const int tiles = tokens * kTiles, tile = block + tid / kThreads * scorers;
-    scores<W>(a, s, room, tile, tiles);
-    if (tid % kThreads == 0 && tile < tiles)
-      ds41_meeting::add_release(signals + tile / kTiles * kSignals, tile % kTiles ? 1u : kTurn - (kTiles - 1));
-    return;
-  }
-  for (int unit = block - scorers; unit < tokens * kHalfGroups; unit += gridDim.x - scorers) {
-    const int token = unit / kHalfGroups, group = unit % kHalfGroups;
-    uint32_t *const count = signals + token * kSignals, *const seen = count + kSignals - kHalfGroups + group;
-    if (tid == 0) {
-      const uint32_t all = (*seen += kTurn);
-      while (int32_t(ds41_meeting::load_acquire(reinterpret_cast<const int32_t*>(count)) - all) < 0) {
-      }
-    }
-    __syncthreads();
-    values<W, TURN>(a, s, turn, room, token, group);
-  }
-}
-
 template <int W>
-void launch_split(const Args& a, uint8_t* work, uint32_t* signals, int tokens, const Turn& turn, cudaStream_t stream) {
+void launch_split(const Args& a, uint8_t* work, int tokens, const Turn& turn, cudaStream_t stream) {
   const Split s = split_views<W>(work, tokens);
-  const int tiles = tokens * (W / kTile), groups = tokens * kHalfGroups < kWaiting ? tokens * kHalfGroups : kWaiting;
-  const int scorers = tiles + groups <= kTogether ? tiles : (tiles + 1) / 2;
-  if (turn.rope) split_kernel<W, true><<<scorers + groups, kValueThreads, 0, stream>>>(a, s, turn, signals, tokens, scorers);
-  else split_kernel<W, false><<<scorers + groups, kValueThreads, 0, stream>>>(a, s, turn, signals, tokens, scorers);
+  split_scores<W><<<dim3(W / kTile, tokens), kThreads, 0, stream>>>(a, s);
+  const dim3 blocks(kHalfGroups, tokens);
+  if (turn.rope) split_values<W, true><<<blocks, kValueThreads, 0, stream>>>(a, s, turn);
+  else split_values<W, false><<<blocks, kValueThreads, 0, stream>>>(a, s, turn);
 }
 
-cudaError_t split_launch(const Args& a, uint8_t* work, uint32_t* signals, int tokens, const Turn& turn, cudaStream_t stream) {
-  if (a.topk) launch_split<kWindow + 512>(a, work, signals, tokens, turn, stream);
-  else launch_split<kWindow>(a, work, signals, tokens, turn, stream);
+cudaError_t split_launch(const Args& a, uint8_t* work, int tokens, const Turn& turn, cudaStream_t stream) {
+  if (a.topk) launch_split<kWindow + 512>(a, work, tokens, turn, stream);
+  else launch_split<kWindow>(a, work, tokens, turn, stream);
   return cudaGetLastError();
 }
 
