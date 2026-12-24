@@ -113,9 +113,11 @@ def test_every_row_count_keeps_the_rows_bits(compressed):
 def test_places_an_earlier_layer_left():
     rows, (table, status) = ds41_attend_rows.AttendRows(*projections()), rope()
     args, kw, _, _ = rotor_build([(3000, 9), (77, 5), (2000, 16)], seed=5)
-    places = torch.full((len(args[0]), 640), -7, dtype=torch.int32, device="cuda")
+    nowhere = -2 ** 31                  # no key's place
+    places = torch.full((len(args[0]), 640), nowhere, dtype=torch.int32, device="cuda")
     want = one_launch(rows, args, kw, table, status)
     assert torch.equal(one_launch(rows, args, kw, table, status, places=(places, False)), want)
+    assert bool((places != nowhere).all())
     kept = dict(kw, topk=torch.full_like(kw["topk"], -1), block_table=torch.full_like(kw["block_table"], -1))
     assert torch.equal(one_launch(rows, args, kept, table, status, places=(places, True)), want)
 

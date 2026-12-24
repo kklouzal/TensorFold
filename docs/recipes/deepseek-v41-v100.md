@@ -1471,7 +1471,7 @@ yields. Change of a round's time over 1-8 streams, two standard errors:
 | the indexer in one launch | -1.8% (0.2): -2.3, -1.8, -1.7, -0.8, -1.7% at 1, 2, 4, 8, 16 streams | yes |
 | the drafter's context rows beside the head | 0.0% (0.2) | yes (6-24 us shorter in its bench) |
 | the merged attention launch below 24 rows too | +2.3% (0.2) | no |
-| the drafter's shared expert on a second stream, with the embedding's sum in the first transition | -0.2% (0.2) | no, not shown |
+| the drafter's shared expert on a second stream, with the embedding's sum in the first transition | -0.2% (0.2) | not then; [since 2026-12-24](#less-left-in-the-l2-cache-2026-12-24) |
 
 **All of this section and the two before it** against production `44b8aeb7`, one run each (8K prompts, 1,048,576-token
 context, ETP4, RotorQuant Q4, 200 W; greedy and sampled replies pooled):
