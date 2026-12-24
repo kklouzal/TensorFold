@@ -1539,6 +1539,41 @@ Tried and not kept:
   next, with the same code. The present router, loaded a second time at another address, won 0.2-0.3% in both: where a kernel's
   code lies matters as much as such a change. So a switch inside one kernel tells more than two kernels side by side.
 
+## Attention in separate launches again (2026-12-24)
+
+Two kernels that were faster when timed on one GPU are gone, because whole rounds of the server were longer with them or
+no shorter:
+
+* `ds41_attend_rows`, which took a compressed layer's rows from the query to the hidden rows' partial sums in one launch, from
+  24 rows. The two launches of the split attention and the projections `wo_a` and `wo_b` now run apart at every row count.
+* `dense_spread`, a kernel of `ds41_dense` that read every weight once and shared the activations among 8 tiles, for `qa_kv`
+  from 17 rows and `wo_a` from 21. `dense_rows` now takes all of them. (With RotorQuant only `wo_a` still used it: `ds41_query`
+  makes the products of `qa_kv`.) `ds41_query`, `ds41_compress` and `ds41_draft_context` keep the routines they shared with it.
+
+Rounds of 21 and more rows add their sums in another order than before, so their last bits differ. The kernels that take them
+are the ones that smaller rounds used all along, and a row's result in them does not depend on the number of rows.
+
+Measured as in the section before: one server, the variants taking turns every eight rounds, eight V100s at 200 W,
+1,048,576-token context, ETP4, RotorQuant Q4, 8K prompts, greedy and sampled. Change of a round's time, two standard errors:
+
+| change | 4 streams | 6 streams | 8 streams | 10 streams | 12 streams |
+|---|---|---|---|---|---|
+| without `ds41_attend_rows` | +0.07% (0.21) | -1.90% (0.24) | -1.09% (0.31) | -0.51% (0.32) | -0.37% (0.39) |
+| without `dense_spread` (two standard errors 0.21-0.39) | -0.03% | -0.33% | +0.06% | +0.08% | -1.29% |
+
+Four streams verify 16 rows, fewer than either kernel took, so that column shows what the method reads where nothing changed.
+
+The same test confirmed two other choices, which stay. Change of a round's time without them:
+
+| without | 4 streams | 6 streams | 8 streams | 10 streams | 12 streams |
+|---|---|---|---|---|---|
+| the router in one launch (`ds41_route`) | +7.4% | +5.8% | +5.0% | +4.3% | +2.4% |
+| the shared expert beside the routed experts, on a second stream | +1.2% | +2.3% | +3.2% | +2.3% | +0.2% |
+
+A kernel timed alone finds its code and data in caches that the server has filled with other things by the time it runs. The
+bench of `ds41_attend_rows` read other weights before each call and still put it ahead from 24 rows. So the row count from
+which a kernel takes over is now decided in the server, with the variants taking turns, and a bench only picks what to try.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
