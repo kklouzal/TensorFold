@@ -63,8 +63,8 @@ __global__ void v41_swiglu_q8(Q8_1* out, const half* projection,
 
 __global__ void v41_shared_swiglu(half* out, const half* gate, const half* up,
                                   int64_t count) {
-  const int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (index < count)
+  for (int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; index < count;
+       index += int64_t(gridDim.x) * blockDim.x)
     out[index] = __float2half_rn(
         v41_swiglu(__half2float(gate[index]), __half2float(up[index]), 1.f));
 }
@@ -455,8 +455,12 @@ cudaError_t launch_swiglu_q8(void* out, const void* projection, const float* pro
   return cudaGetLastError();
 }
 
-cudaError_t launch_shared_swiglu(void* out, const void* gate, const void* up, int64_t count, cudaStream_t stream) {
-  v41_shared_swiglu<<<(count + 255) / 256, 256, 0, stream>>>(
+// small: one warp on every SM, 24 registers a thread: it runs beside ds41_experts' and ds41_route's CTAs, which leave 32 (384
+// threads x 168 of an SM's 65,536), and not behind them.
+cudaError_t launch_shared_swiglu(void* out, const void* gate, const void* up, int64_t count, bool small, cudaStream_t stream) {
+  const int threads = small ? 32 : 256;
+  const int64_t blocks = (count + threads - 1) / threads;
+  v41_shared_swiglu<<<small && blocks > 80 ? 80 : blocks, threads, 0, stream>>>(
       reinterpret_cast<half*>(out),
       reinterpret_cast<const half*>(gate),
       reinterpret_cast<const half*>(up), count);

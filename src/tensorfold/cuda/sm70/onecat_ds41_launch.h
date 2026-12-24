@@ -18,7 +18,7 @@ cudaError_t launch_quantize_q8_1(void* out, const void* input, int64_t rows, int
 // FP16 [rows, 6, 2, 576] projections x FP32 [rows, 6] probabilities -> Q8_1 [rows, 6, 18].
 cudaError_t launch_swiglu_q8(void* out, const void* projection, const float* probabilities, int64_t rows,
                              cudaStream_t stream);
-cudaError_t launch_shared_swiglu(void* out, const void* gate, const void* up, int64_t count, cudaStream_t stream);
+cudaError_t launch_shared_swiglu(void* out, const void* gate, const void* up, int64_t count, bool small, cudaStream_t stream);
 // ids: int32 (ids32) or int64 [routes / 6, 6]; gate/up [experts, 576, row_bytes]; out FP16 [M, 6, 2, 576].
 cudaError_t launch_gate_up(int type, bool ids32, void* out, const void* activation, const void* ids,
                            const uint8_t* gate, const uint8_t* up, int64_t routes, int64_t row_bytes,
