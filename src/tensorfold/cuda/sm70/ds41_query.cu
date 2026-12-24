@@ -139,11 +139,11 @@ __device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int 
   __syncthreads();
   float4* const sums = reinterpret_cast<float4*>(staged);
 #pragma unroll
-  for (int mt = 0; mt < MT; ++mt)
-#pragma unroll
-    for (int k = 0; k < 4; ++k)
-      *reinterpret_cast<float2*>(reinterpret_cast<float*>(sums + warp * vectors) + mt * 256 + by_token(lane, k)) =
-          make_float2(acc[mt][2 * k], acc[mt][2 * k + 1]);
+  for (int mt = 0; mt < MT; ++mt) {
+    float4* const own = sums + warp * vectors + (mt * 32 + lane) * 2;
+    own[0] = make_float4(acc[mt][0], acc[mt][1], acc[mt][2], acc[mt][3]);
+    own[1] = make_float4(acc[mt][4], acc[mt][5], acc[mt][6], acc[mt][7]);
+  }
   __syncthreads();
   for (int p = threadIdx.x; p < vectors; p += kThreads) {
     float4 sum = sums[p];
@@ -176,7 +176,7 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
       stream(std::integral_constant<int, ds41_dense::kQ8>{});
     else
       stream(std::integral_constant<int, ds41_dense::kQ5K>{});
-    put_accumulators<MT>(products, block, chunk, tile, acc);
+    put_products<MT>(products, block, chunk, tile, acc);
   } else if (a.index) {
     const int part = index - kRowWide * kRowChunks;
     ds41_dense::stage_rows<MT, false, false>(part * kRowStage, kRowStage, a.rows, static_cast<int>(a.stride), a.tokens, kHidden,

@@ -201,7 +201,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target._linear = lambda x, weight: x if weight is None else weight(x)
     target._fp32_linear = lambda x, *weights, shifts=(): [x if weight is None else weight(x) for weight in weights]
     target._attend = lambda query, *_args, **_kwargs: torch.zeros_like(query)
-    target.embed = lambda ids: torch.zeros((ids.numel(), 512), device=ids.device, dtype=torch.float16)
+    target.embed = lambda ids, **_: torch.zeros((ids.numel(), 512), device=ids.device, dtype=torch.float16)
     target.end = lambda state, _: state["hashes"]
     reference = _target(slots, layers, True)
     generator = torch.Generator().manual_seed(19)
