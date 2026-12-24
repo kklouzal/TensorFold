@@ -115,6 +115,22 @@ def encode_window_rows(rows):
     return wire, (codes.float() * scales.float()).half()
 
 
+def window_keys(args):
+    """Every token's window keys as the exact products code * scale of the ring's and the step's packed rows, FP64
+    [T, 128, 512], and the unused ones among them, [T, 128]."""
+    _, positions, step, req_slot, ring, window, _ = args
+    keys, unused = [], []
+    for t in range(len(positions)):
+        r = int(step.token_req[t])
+        s0, pos = int(step.qsl[r]), int(positions[t])
+        start, at = int(positions[s0]), torch.arange(pos - 127, pos + 1, device=positions.device)
+        here = window[(s0 + at - start).clamp(0, len(window) - 1)]
+        codes, scales = window_codes(torch.where((at >= start)[:, None], here, ring[int(req_slot[r]), at % 128]))
+        keys.append(codes.double() * scales.double())
+        unused.append((at < 0) | ~step.valid[t])
+    return torch.stack(keys), torch.stack(unused)
+
+
 def test_fused_rotor_window_matches_explicit_decode_on_replay():
     args, kw = build([(129, 4), (0, 3)], compressed=False, seed=52)
     query, positions, step, req_slot, ring, window, sink = args
@@ -445,20 +461,8 @@ def rotor_build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, laye
         scales = wire[..., 256:].contiguous().view(torch.float16).double().repeat_interleave(64, -1)
         return table16[codes] * scales
 
-    def exact_window(wire):
-        codes, scales = window_codes(wire)
-        return codes.double() * scales.double()
-
-    keys, unused = [], []
-    for t in range(T):
-        r = int(step.token_req[t])
-        start, s0, pos = int(positions[int(step.qsl[r])]), int(step.qsl[r]), int(positions[t])
-        at = torch.arange(pos - 127, pos + 1, device=dev)
-        rows = torch.where((at >= start)[:, None], window_wire[(s0 + at - start).clamp(0, T - 1)],
-                           ring_wire[int(req_slot[r]), at % 128])
-        keys.append(exact_window(rows))
-        unused.append((at < 0) | ~step.valid[t])
-    keys, unused = torch.stack(keys), torch.stack(unused)
+    args = query, positions, step, req_slot, ring_wire, window_wire, sink
+    keys, unused = window_keys(args)
     if compressed:
         layout = pk.PackedLayout(SOURCES, BLOCK, rotorquant=True)
         ratio, per, offset, _ = layout.regions[source]
@@ -472,7 +476,7 @@ def rotor_build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, laye
         keys = torch.cat((keys, exact(wire[page, topk.clamp(min=0) % per])), 1)
         unused = torch.cat((unused, (topk < 0) | ~step.valid[:, None]), 1)
         kw = dict(cache=cache, block_table=kw["block_table"], layout=layout, source=source, topk=kw["topk"])
-    return (query, positions, step, req_slot, ring_wire, window_wire, sink), kw, keys, unused
+    return args, kw, keys, unused
 
 
 def exact_attention(query, sink, keys, unused):
@@ -534,20 +538,11 @@ def test_window_rows_at_the_ends_of_the_format(split):
         wire[..., :512] *= (scale != 0).repeat_interleave(64, -1)
         return wire
 
-    ring_wire, window_wire = rows(ring.shape[:2]), rows(window.shape[:1])
     query = (query.float() * 2.0 ** -12).half()               # no key takes all the weight
-    keys, unused = [], []
-    for t in range(len(query)):
-        r = int(step.token_req[t])
-        s0, pos = int(step.qsl[r]), int(positions[t])
-        start, at = int(positions[s0]), torch.arange(pos - 127, pos + 1, device="cuda")
-        codes, scales = window_codes(torch.where((at >= start)[:, None], window_wire[(s0 + at - start).clamp(0, len(query) - 1)],
-                                                 ring_wire[int(req_slot[r]), at % 128]))
-        keys.append(codes.double() * scales.double())
-        unused.append((at < 0) | ~step.valid[t])
-    keys, unused = torch.stack(keys), torch.stack(unused)
+    args = query, positions, step, req_slot, rows(ring.shape[:2]), rows(window.shape[:1]), sink
+    keys, unused = window_keys(args)
     exact = exact_attention(query, sink, keys, unused)
-    got = fused((query, positions, step, req_slot, ring_wire, window_wire, sink), {}, split=split)
+    got = fused(args, {}, split=split)
     live = step.valid
     reach = keys.masked_fill(unused[..., None], 0).abs().amax(1)[:, None]      # each coordinate's largest key
     assert got.isfinite().all() and not got[~live].any()
@@ -672,23 +667,26 @@ def test_split_attention_replays_with_new_rows_in_a_graph():
         assert torch.equal(actual.view(torch.int16), want.view(torch.int16))
 
 
-@pytest.mark.parametrize("compressed, rotor", ((False, False), (False, True), (True, False)))
-def test_a_window_that_starts_at_the_step_reads_no_ring(compressed, rotor):
-    """A decoder tail's rows (``Target._trim``): the slot's ring holds rows of other positions."""
+@pytest.mark.parametrize("rotor", (False, True))
+@pytest.mark.parametrize("compressed", (False, True))
+def test_ring_rows_before_the_windows_first_position_are_not_read(compressed, rotor):
+    """Prompt rows after a chunk that left rows out (``Target._trim``): in the ring those are rows of other positions."""
     start = 1000
-    (query, positions, step, req_slot, ring, window, sink), kw = build([(start, 300)], source=20, compressed=compressed, seed=9)
-    other = ring.flip((0, 1)).contiguous()
-    if rotor:
-        ring, other, window = (encode_rotor_rows(rows)[0] for rows in (ring, other, window))
-    whole = fused((query, positions, step, req_slot, ring, window, sink), kw)
-    step.window_from = start
-    tail = fused((query, positions, step, req_slot, ring, window, sink), kw)
-    assert torch.equal(fused((query, positions, step, req_slot, other, window, sink), kw), tail)
-    assert not torch.equal(tail[:127], whole[:127])
-    assert torch.equal(tail[127:], whole[127:])         # their windows lie in the step
+    (query, positions, step, req_slot, ring, window, sink), kw = (rotor_build if rotor else build)(
+        [(start, 160)], source=20, compressed=compressed, seed=9)[:2]
+    run = lambda ring, positions=positions: fused((query, positions, step, req_slot, ring, window, sink), kw)
+    whole = run(ring)
+    for first in (start - 50, start):
+        step.window_from = first
+        other, read = ring.flip((0, 1)).contiguous(), torch.arange(first, start, device=ring.device) % 128
+        other[:, read] = ring[:, read]
+        tail, full = run(ring), first - start + 127         # from row ``full`` on, a window starts at ``first`` or later
+        assert torch.equal(run(other), tail)
+        assert not torch.equal(tail[:full], whole[:full])
+        assert torch.equal(tail[full:], whole[full:])
     if not compressed:                                  # and a prompt that starts at 0 has no earlier rows
         step.window_from = 0
-        assert torch.equal(fused((query, positions - start, step, req_slot, other, window, sink), kw), tail)
+        assert torch.equal(run(other, positions - start), tail)
 
 
 def test_invalid_rows_and_rejections():
