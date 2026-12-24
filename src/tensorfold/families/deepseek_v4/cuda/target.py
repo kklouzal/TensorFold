@@ -60,23 +60,10 @@ SP_MIN = 1024
 # M3 115.9 -> 112.5, M4 135.2 -> 131.7, M8 217.0 -> 210.4, M16 357.0 -> 342.8, M24 501.7 -> 468.7,
 # M32 598.2 -> 573.6, M64 992.8 -> 955.9, M96 1519.9 -> 1487.2.
 SHARED_FORK_MIN = 3
-# Fewest rows whose qa_kv and wo_a projections take dense_spread (ds41_dense; every weight byte read once by CTAs that
-# meet) instead of dense_rows. One V100, 200 W, CUDA graphs, 2026-12-22, us, dense_rows / dense_spread: qa_kv (9.8 MB)
-# M16 19.9 / 19.9, M24 24.8 / 22.5, M32 33.8 / 26.2, M48 47.9 / 33.8, M64 65.2 / 42.1; wo_a (4.5 MB) M16 12.8 / 13.7,
-# M24 15.1 / 14.4, M32 19.1 / 16.6, M48 26.0 / 22.3, M64 31.5 / 27.0. wq_b, wo_b and the shared expert are faster with
-# dense_rows at every M (wq_b M64 29.9 / 32.5).
-SPREAD_QA_KV_MIN, SPREAD_WO_A_MIN = 17, 21
 # Fewest rows that route with ds41_route's one launch instead of the gate projection and the router epilogue. One V100,
 # 200 W, CUDA graphs, 2026-12-22, us, separate / one launch: M1 12.0 / 14.2, M2 12.7 / 14.3, M4 16.4 / 14.7, M8 24.2 /
 # 15.6, M16 23.4 / 17.8, M32 34.9 / 23.7, M64 58.4 / 38.5.
 ROUTE_MIN = 3
-# Fewest decode rows of a compressed layer whose attention, output basis, wo_a and wo_b run in one launch
-# (ds41_attend_rows) instead of three. One V100, 200 W, CUDA graphs behind other weight reads, 2026-12-23, us, separate /
-# one launch: M6 36.5 / 38.4, M17 65.0 / 78.8, M24 93.1 / 89.4, M32 130.1 / 108.2, M40 151.2 / 141.6, M48 177.4 / 154.4,
-# M64 241.3 / 217.6. A layer without compressed keys is slower in one launch at every M (M6 29.6 / 33.0, M32 56.0 / 67.2).
-# With one launch at every M, eight V100s' decode rounds were 2.0-3.2% longer at 1-4 streams.
-ATTEND_ROWS_MIN = 24
-
 # Most rows whose embedding is summed over the ranks by the first HC transition instead of a launch of its own. Whole
 # rounds of one server taking turns, two windows of 2026-12-24 (2 se): 6 rows -0.30 +-0.09 %, 8 rows +0.01 +-0.11, 16 rows
 # +0.08 +-0.11, 32 rows -0.02 +-0.15.
@@ -216,20 +203,13 @@ class Target:
         # The meeting counter (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
         self.meeting = torch.zeros(1, dtype=torch.int64, device=device)
         self.native_hc = w.layers[0].engram_wkv is None
-        for layer in w.layers:
-            for group, least in ((layer.qa_kv, SPREAD_QA_KV_MIN), (layer.wo_a, SPREAD_WO_A_MIN)):
-                if hasattr(group, "use_spread"):
-                    group.use_spread(least)
-        # layer index -> its decode rows' attention: up to the scores' operands in one launch, and from them to the hidden
-        # rows' partial sums in another (ATTEND_ROWS_MIN; an indexer layer selects its keys in between)
-        self.decode_attention = {}
+        # layer index -> its decode rows' attention up to the scores' operands, in one launch
+        self.decode_query = {}
         if layout.rotorquant:
-            from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
-            self.decode_attention = {
-                ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
-                                     (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
-                           AttendRows(ly.wo_a, ly.wo_b) if ly.ratio else None) for ly in w.layers}
+            self.decode_query = {
+                ly.index: QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
+                                    (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None) for ly in w.layers}
         from tensorfold.cuda.sm70 import ds41_index_select
         self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
@@ -369,7 +349,7 @@ class Target:
         positions = step.positions
         # Decode rows of RotorQuant pages: from the input rows to the query in the basis and the packed window row in one
         # launch.
-        fused = (self.decode_attention.get(ly.index) if shard is None and x.shape[0] <= 64
+        fused = (self.decode_query.get(ly.index) if shard is None and x.shape[0] <= 64
                  and shared.get("rotor_cold_legacy") is None else None)
         if shard is None:
             tokens = x.shape[0]
@@ -424,9 +404,9 @@ class Target:
             stored = ordinary_decode and step.pack_window_ring
             if ly.has_indexer:
                 index_query = index_shard.query_buffer(tokens, ly.idx_proj.shape[0], x.device)
-            query, window = fused[0](x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
-                                     ring=(ring, step.req_slot) if stored else None,
-                                     index=index_query[0] if ly.has_indexer else None)
+            query, window = fused(x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
+                                  ring=(ring, step.req_slot) if stored else None,
+                                  index=index_query[0] if ly.has_indexer else None)
         elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
@@ -488,10 +468,7 @@ class Target:
             if "places" not in shared:
                 shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
             extra["places"] = shared["places"], placed
-        one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
-        if one_launch:
-            partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
-        elif cold is None:
+        if cold is None:
             if fused is not None:
                 extra["turn"] = rope_cs, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
@@ -506,8 +483,6 @@ class Target:
                 kept.copy_(window)
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
-        if one_launch:
-            return self._branch_sum(partial)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
         if fused is not None:
             pass                        # turned in the attention's launch

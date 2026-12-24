@@ -254,6 +254,23 @@ full-context shapes, and the pool fell from 119,184 to 116,871 pages per GPU (-1
 the previous deployment (773aae62), with no regressions. Server time per round fell 1.0-2.3% at C1, C2 and C4 and
 was unchanged at C8-C16. Agent-session replays beyond 32,768 positions run the same full-context shapes as before.
 
+On 2026-12-24 vectors of up to four streams got two more classes, 131,072 and 262,144 positions (`graphs.VERIFY_LONG_CLASSES`).
+Above 32,768 positions a round had replayed the 1M class, whose rows of index keys are too long for the indexer's one launch
+(`ds41_indexer`): the four indexer layers that rank whole rows (2, 8, 14 and 20) took four launches each; the other four read
+the candidate pool in one. At the new classes one launch takes whole rows too, where the round's fit it: up to 14 rows at the
+131,072 class and 7 at the 262,144 class, or 27 and 14 on layers 2, 8 and 14, which have one key per two positions. The 16 rows
+of four streams fit it on those three layers of the 131,072 class. The selection, and so every output bit, is the same. Change
+of a round's time against the 1M class, two standard errors, one server with the variants taking turns every eight rounds (eight
+V100s at 200 W, ETP4, 1M context):
+
+| chats of | class | 1 stream | 2 streams | 4 streams |
+|---|---|---|---|---|
+| ~100K tokens | 131,072 | -1.55% (0.16) | -1.47% (0.16) | -1.02% (0.28) |
+| ~200K tokens | 262,144 | -0.80% (0.14) | -0.40% (0.39) | not measured |
+
+The KV pool keeps its size: the verify-capture allowance of the built-in table stays 1,304 MiB. Its 60 captured forwards take
+456 MiB (rank 0; the 42 before these classes took 334).
+
 ## Router gate, dense rows and mHC kernels from 9 rows (2026-12-04)
 
 Three decode kernels were rewritten from a profile of the shared-pool build. Each gives the same bits as the
@@ -1312,7 +1329,7 @@ these now run as follows:
 | Kernel | Does, in one launch | Before |
 |---|---|---|
 | `ds41_query` | from the attention's input rows to the query in the basis, the window row, an indexer layer's index query and head weights | the input projections, the index query's projection, norm and RoPE, and the head weights each apart |
-| `ds41_attend_rows` (from 24 rows, compressed layers) | from the query to the hidden rows' partial sums | 3 launches |
+| `ds41_attend_rows` (from 24 rows, compressed layers; [removed since](#attention-in-separate-launches-again-2026-12-24)) | from the query to the hidden rows' partial sums | 3 launches |
 | `ds41_index_select` | a rank's scores to its candidates; in a second launch, the ranks' candidates to the top k ([one launch for all since](#the-decode-indexer-in-one-launch-2026-12-23), but for whole rows of the 1M class) | several each |
 | `ds41_compress` | the compressor's projections, pooling, norms, RotorQuant row and index key, into the pages | a launch for each |
 | `ds41_hc` | also makes the cross-GPU sum of the branch it adds, and reads the summed rows where they arrive | 2 launches |
@@ -1538,6 +1555,56 @@ Tried and not kept:
 * A router that looks for its picks among the experts above a bound. It won 0.6% at one stream in one run and lost 0.1% in the
   next, with the same code. The present router, loaded a second time at another address, won 0.2-0.3% in both: where a kernel's
   code lies matters as much as such a change. So a switch inside one kernel tells more than two kernels side by side.
+
+## Attention in separate launches again (2026-12-24)
+
+Two kernels that were faster when timed on one GPU are gone, because whole rounds of the server were longer with them or
+no shorter:
+
+* `ds41_attend_rows`, which took a compressed layer's rows from the query to the hidden rows' partial sums in one launch, from
+  24 rows. The two launches of the split attention and the projections `wo_a` and `wo_b` now run apart at every row count.
+* `dense_spread`, a kernel of `ds41_dense` that read every weight once and shared the activations among 8 tiles, for `qa_kv`
+  from 17 rows and `wo_a` from 21. `dense_rows` now takes all of them. (With RotorQuant only `wo_a` still used it: `ds41_query`
+  makes the products of `qa_kv`.) `ds41_query`, `ds41_compress` and `ds41_draft_context` keep the routines they shared with it.
+
+Rounds of 21 and more rows add their sums in another order than before, so their last bits differ. The kernels that take them
+are the ones that smaller rounds used all along, and a row's result in them does not depend on the number of rows.
+
+The outputs' quality did not change measurably. Loss of the new kernels minus the old, nats per token, with 95% intervals over
+documents (+0.001 is 0.1% perplexity):
+
+| text | tokens | difference |
+|---|---|---|
+| replies forced in rounds of 6 to 40 rows | 169,390 | -0.00014 [-0.00115, +0.00092] |
+| prompts | 221,430 | -0.00014 [-0.00046, +0.00011] |
+| prompts of 41 to 64 tokens | 150,831 | +0.00266 [-0.00263, +0.00814] |
+
+The last row by itself excludes only a loss above 0.8%: the last bits of a short prompt's sums move its scores that much.
+Against exact products of the served weights the two dense kernels have the same relative error to four digits (`qa_kv` 2.074e-4,
+`wo_a` 7.424e-4). The separate attention launches differ from the exact output by at most 7e-6 of its power more than the one
+launch did, a 1,300th of the noise of a 4-bit page row; the native cache formats, without all of that noise, are worth
+0.0011 [-0.0002, 0.0024].
+
+Measured as in the section before: one server, the variants taking turns every eight rounds, eight V100s at 200 W,
+1,048,576-token context, ETP4, RotorQuant Q4, 8K prompts, greedy and sampled. Change of a round's time, two standard errors:
+
+| change | 4 streams | 6 streams | 8 streams | 10 streams | 12 streams |
+|---|---|---|---|---|---|
+| without `ds41_attend_rows` | +0.07% (0.21) | -1.90% (0.24) | -1.09% (0.31) | -0.51% (0.32) | -0.37% (0.39) |
+| without `dense_spread` (two standard errors 0.21-0.39) | -0.03% | -0.33% | +0.06% | +0.08% | -1.29% |
+
+Four streams verify 16 rows, fewer than either kernel took, so that column shows what the method reads where nothing changed.
+
+The same test confirmed two other choices, which stay. Change of a round's time without them:
+
+| without | 4 streams | 6 streams | 8 streams | 10 streams | 12 streams |
+|---|---|---|---|---|---|
+| the router in one launch (`ds41_route`) | +7.4% | +5.8% | +5.0% | +4.3% | +2.4% |
+| the shared expert beside the routed experts, on a second stream | +1.2% | +2.3% | +3.2% | +2.3% | +0.2% |
+
+A kernel timed alone finds its code and data in caches that the server has filled with other things by the time it runs. The
+bench of `ds41_attend_rows` read other weights before each call and still put it ahead from 24 rows. So the row count from
+which a kernel takes over is now decided in the server, with the variants taking turns, and a bench only picks what to try.
 
 ## FastRUA fixed-depth screening
 
@@ -1825,10 +1892,12 @@ to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, a
 ### Attention FP8 grouping
 
 DeepSeek applies E4M3 FP8 quantization with one power-of-two UE8M0 scale per
-32 channels at two boundaries. The model-native sliding-window path quantizes
+32 channels to the input of every projection with FP8 or FP4 weights, and at two
+more boundaries, the only ones where this lane does so. The model-native sliding-window path quantizes
 the full row after RoPE, including the rotary tail. The attention output is
-quantized after inverse RoPE, before the first output projection. These
-boundaries follow the [official 1017 inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/model.py).
+quantized after inverse RoPE, before the first output projection. The projections' own inputs stay
+FP16 here, except that the routed experts take INT8 with one scale per 32 channels in forwards of
+fewer than 128 rows. The boundaries follow the [official 1017 inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/model.py).
 The V100 provider simulates them in FP16 with software conversions. The
 reference uses BF16 around these operations.
 
@@ -1909,7 +1978,8 @@ run ordinarily from 13 admitted requests, and from six while a prompt fills long
 width 6, see [Drafting beside a long
 prompt](#drafting-beside-a-long-prompt-2026-12-22)); otherwise foreground streams
 take the vector first, then streams whose draft window is current. Each vector width
-is captured at the context and at the 32,768-position index class below it. The
+is captured at the context and at the index classes below it: 32,768 positions, and up to four
+streams also 131,072 and 262,144 ([Verify graphs per index class](#verify-graphs-per-index-class-2026-12-04)). The
 full-window plan funds the captures before it sizes the KV pool; with fewer funded
 lanes than twelve the table is cut to them. The table is the code default since
 2026-12-22; the experiment variables below override it. Rank 0's startup log prints
@@ -1966,10 +2036,10 @@ token, and a stale or wrong copy costs only the rows it takes. A menu may list a
 `(N + 1) w` and 32 (built in: the 16 of one stream); the width is then captured without that count too, and vectors with
 nothing staged run that graph.
 
-Every row count of a width is a captured forward, at the context and at the 32,768-position index class when the
-context is larger; all share one memory pool. The verify-capture allowance, which the KV pool funds, is 16 MiB per
-captured forward and 632 MiB for the pool and the margin of cold prefills: 1,304 MiB for the built-in table
-and a context above 32,768.
+Every row count of a width is a captured forward, at the context and at each of the width's index classes below it; all share
+one memory pool. The verify-capture allowance, which the KV pool funds, is 16 MiB per captured forward and 632 MiB for the pool,
+the margin of cold prefills and the first 18 forwards at the 131,072 and 262,144 classes: 1,304 MiB for the built-in table and a
+context above 32,768.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`

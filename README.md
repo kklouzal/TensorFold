@@ -299,6 +299,11 @@ balancing each expert group also holds the other's two busiest experts of every 
 ([second copies](docs/recipes/deepseek-v41-v100.md#a-second-copy-of-the-busiest-experts-2026-12-23)); and an indexer layer
 selects its keys in one launch
 ([indexer](docs/recipes/deepseek-v41-v100.md#the-decode-indexer-in-one-launch-2026-12-23)).
+Since 2026-12-24 vectors of up to four streams also have verify graphs at index classes of 131,072 and 262,144 positions: their
+rounds take 1.0-1.6% less time with ~100K-token chats (1M context, eight V100s at 200 W), with identical results
+([classes](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)). Attention runs in separate launches again,
+which made rounds of six streams 1.9% and of eight 1.1% shorter (8K prompts)
+([launches](docs/recipes/deepseek-v41-v100.md#attention-in-separate-launches-again-2026-12-24)).
 The same day the server took over counting `minLength`/`maxLength` strings from the reply grammar: a token mask inside
 one fell from about 0.4 s (JSON) and 16 s (a raw DSML value) to a median of 0.03-0.2 ms (CPU, one core, this
 model's 129,280 tokens), a wait that had held up every running reply. Served from commit `bd0bff7f` on eight V100s, a strict JSON schema

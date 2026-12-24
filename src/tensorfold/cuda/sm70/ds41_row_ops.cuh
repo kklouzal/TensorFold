@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // What the launches that make the operands of an attention's decode rows (ds41_query.cu, ds41_compress.cu) have in common:
-// FP16 matrices on dense_spread's staged activations and products (ds41_dense_planes.cuh), RoPE, the H64 basis with
+// FP16 matrices on spread_body's staged activations and products (ds41_dense_planes.cuh), RoPE, the H64 basis with
 // RotorQuant's codes, and the index keys' FP4. One warp works on 64 values of a row, its lane on values 2 lane and 2 lane + 1.
 #pragma once
 #include "ds41_dense_planes.cuh"

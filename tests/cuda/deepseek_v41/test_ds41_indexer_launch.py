@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[3]
 K = 1024
 ROWS = (1, 5, 6, 11, 16, 22, 33, 40, 44, 50, 51, 64)
 PARTS = ((1, 1), (2, 3), (4, 1), (4, 2), (8, 1))        # (most, least)
+FORMS = (("rows", 32 * K, 2), ("publish", 32 * K, 1), ("rows", 32 * K, 1), ("pool", 32 * K, 1), ("pool", 1024 * K, 1),
+         ("rows", 128 * K, 2), ("publish", 128 * K, 1), ("rows", 256 * K, 2), ("publish", 256 * K, 1))
+WIDE = {64 * K: 22, 128 * K: 11, 256 * K: 6}            # keys a row -> rows that must be admitted; more may be
 
 
 def run_ranks(*mode, world=8):
@@ -54,7 +57,7 @@ def test_one_launch_selects_what_four_do():
         pytest.skip("the visible GPUs have no 128-byte-line gather")
     assert [r["errors"] for r in reports] == [[]] * len(reports)
     assert [r["clean"] for r in reports] == [True] * len(reports)       # the launch leaves the shared scratch as it found it
-    assert {(r["cases"], r["calls"]) for r in reports} == {(5 * 5 * len(ROWS) * 3, 3 * 2 * 50 * 20)}      # key modes, forms, rows, lengths
+    assert {(r["cases"], r["calls"]) for r in reports} == {(5 * len(FORMS) * len(ROWS) * 3, 7 * 50 * 20)}      # key modes, forms, rows, lengths
 
 
 class Frame:
@@ -107,10 +110,9 @@ def check(comm, rank):
     from tensorfold.cuda.sm70.ds41_index_select import Selection
 
     errors, cases, calls, selection = [], 0, 0, Selection("cuda")
-    forms = (("rows", 32 * K, 2), ("publish", 32 * K, 1), ("rows", 32 * K, 1), ("pool", 32 * K, 1), ("pool", 1024 * K, 1))
     for mode in KEYS:
         made = {ratio: keys_for(ratio, mode, 11 * ratio) for ratio in (1, 2)}
-        for (kind, index_class, ratio), rows in itertools.product(forms, ROWS):
+        for (kind, index_class, ratio), rows in itertools.product(FORMS, ROWS):
             for lengths in lengths_of(rows, index_class // ratio, cases):
                 cases += 1
                 positions = [n * ratio + (r % ratio if n else 0) for r, n in enumerate(lengths)]
@@ -123,9 +125,13 @@ def check(comm, rank):
                     f.kind = "pool"
                 name = f"{mode} {kind} {index_class // K}K/{ratio} {rows} rows {lengths[:3]}"
                 # More than 50 whole rows of 32,768 keys do not fit in the gather's mailbox: the four launches serve them.
-                fits = rows <= 50 or kind == "pool" or ratio == 2
-                if ds41_indexer.admitted(comm, rows, f.width if kind != "pool" else 2048 * 8) != fits:
-                    errors.append(f"{name}: admission is not {fits}")
+                fits = ds41_indexer.admitted(comm, rows, f.width if kind != "pool" else 2048 * 8)
+                if f.width in WIDE and kind != "pool":
+                    expected = fits or rows > WIDE[f.width]
+                else:
+                    expected = fits == (rows <= 50 or kind == "pool" or ratio == 2)
+                if not expected:
+                    errors.append(f"{name}: admission is {fits}")
                 if not fits:
                     continue
                 pools = [torch.full_like(f.pool, -7) for _ in range(2)] if kind == "publish" else [None, None]
@@ -139,7 +145,7 @@ def check(comm, rank):
     # New queries and lengths in every call of a graph, both forms on the same ones.
     wrong, side = torch.zeros((), dtype=torch.int64, device="cuda"), torch.cuda.Stream()
     made = {ratio: keys_for(ratio, "random", ratio) for ratio in (1, 2)}
-    for (kind, index_class, ratio), rows in itertools.product(forms[:2] + forms[3:4], (6, 44)):
+    for (kind, index_class, ratio), rows in [*itertools.product(FORMS[:2] + FORMS[3:4], (6, 44)), (FORMS[6], 6)]:
         most = index_class // ratio
         f = Frame(comm, rank, selection, made[ratio], rows, index_class, ratio, kind,
                   [(most - 300 * i) * ratio for i in range(rows)], 12)
@@ -180,7 +186,7 @@ def check(comm, rank):
 def bench(comm, rank):
     """us per call: the median replay of 40 in a graph, each behind 20 MB of weights read by a projection, less those reads
     alone; both orders, the lower median."""
-    from test_ds41_dense_spread import planes
+    from ds41_planes import planes
     from test_ds41_index_scores_grid import keys_for
 
     from tensorfold.cuda.sm70 import ds41_dense as dense

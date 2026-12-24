@@ -25,12 +25,12 @@ def own_rows(bucket: int, depth: int, tokens: int, menu):
 def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...]):
     """Construct the shared head and rollback owner before capture and admission; ``shapes``: (vector width, most
     drafts per stream, verify rows of the vector, ``SpecShape``'s row menu or None) for consecutive widths from one,
-    each prepared at every verify index class of the context (``graphs.VERIFY_INDEX_CLASSES``). A width whose streams
+    each prepared at the index classes of its width (``graphs.verify_classes``). A width whose streams
     may draft past the head's block reads the owner's staged copies, and has a second shape at each class for vectors
     without any (``own_rows``)."""
     from .dspark_graph import COPY_TOKENS, FixedVerifyOwner, PostedDrafts, SpecShape
     from .dspark_head import DSparkHead
-    from .graphs import VERIFY_INDEX_CLASSES, index_classes
+    from .graphs import verify_classes
     from .speculation import MAX_ROWS, Speculation
 
     target = engine.target
@@ -56,7 +56,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
         SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True, tokens=tokens,
                   menu=menu, copies=copies, posted=posted)
         for bucket, depth, tokens, menu in widths
-        for index_context in index_classes(engine.context, VERIFY_INDEX_CLASSES))
+        for index_context in verify_classes(bucket, engine.context))
     return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
 
 

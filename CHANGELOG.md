@@ -10,6 +10,12 @@ GitHub has the full notes and the measurements behind them.
   A round takes 2.9% less time at one stream with 8K prompts and 2.7% less with a 100K prompt, with the same output bits.
   Eight streams choose how many draft rows a round verifies: 950 tok/s instead of 928.
   [Less left in the L2 cache](docs/recipes/deepseek-v41-v100.md#less-left-in-the-l2-cache-2026-12-24)
+  Up to four streams of chats past 32K tokens gain another 1.0 to 1.6% (one and two streams 0.4 to 0.8% past 128K; none past
+  256K), with the same output bits.
+  [Verify graphs per index class](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)
+  Rounds of six streams are another 1.9% shorter and of eight 1.1%, because attention and its output projections run as
+  separate kernels again.
+  [Attention in separate launches](docs/recipes/deepseek-v41-v100.md#attention-in-separate-launches-again-2026-12-24)
 - **DeepSeek-V4.1 on V100: a new message no longer waits for the prompts before it.** Prompts pause for each other inside
   their 8,192-row chunks: foreground before background, then the fewest tokens left first. A turn on a cached 100K chat
   begins 0.3 s after it is sent while a 60K prompt fills (0.6 to 1.5 s before), and a reply beside a background prompt
@@ -52,9 +58,9 @@ GitHub has the full notes and the measurements behind them.
   kernels order their memory with release and acquire operations instead of full fences, and the decode indexer's gathers
   use 128-byte NVLink lines and send only the scores a row has (a 9.0 MB mailbox a GPU).
   [Measurements](docs/recipes/deepseek-v41-v100.md#lighter-ordering-and-wider-gathers-2026-12-23)
-- **DeepSeek-V4.1 on V100: decode rounds are about 4% shorter, 16-22% under an active grammar.** The attention from its
-  inputs to its output, the compressor, the index selection, and the work between two verify frames each run in one launch
-  or two for up to 64 decode rows, and the hyper-connection transition makes the cross-GPU sum it adds. Verify rounds run
+- **DeepSeek-V4.1 on V100: decode rounds are about 4% shorter, 16-22% under an active grammar.** The attention's query
+  and window rows, the compressor, the index selection, and the work between two verify frames each run in one launch or
+  two for up to 64 decode rows, and the hyper-connection transition makes the cross-GPU sum it adds. Verify rounds run
   ahead while a grammar constrains tokens: rank 0 computes the masks from the frame's drafts while the GPUs verify them.
   On eight V100s with 8K prompts and 1-16 requests all streams together decode 4.6% faster (geometric mean, no cell
   slower) and prefill is 0.9% faster; strict-JSON replies decode 22-77% faster at 1-4 streams. Teacher-forced scores of

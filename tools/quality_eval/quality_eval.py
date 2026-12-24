@@ -322,6 +322,8 @@ def _summary(docs: list) -> dict:
     out = {}
     for path in ("prefill", "decode"):
         values = [-row["logprob"] for doc in docs for row in doc[path]]
+        if not values:                       # ``--continuation-limit 1`` leaves no decode row
+            continue
         nll = math.fsum(values) / len(values)
         out[path] = {"n": len(values), "nll": nll, "ppl": math.exp(nll)}
     return out

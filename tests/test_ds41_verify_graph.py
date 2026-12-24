@@ -1005,12 +1005,13 @@ def test_exact_live_widths_share_one_pending_transaction():
 
 
 def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
-    from tensorfold.families.deepseek_v4.cuda.graphs import VERIFY_INDEX_CLASSES, index_classes, smallest_class
+    from tensorfold.families.deepseek_v4.cuda.graphs import index_classes, smallest_class, verify_classes
 
     assert index_classes(16_384) == [8192, 16_384] and index_classes(8192) == [8192]
     assert index_classes(1 << 20) == [8192, 32_768, 1 << 20]
-    assert index_classes(1 << 20, VERIFY_INDEX_CLASSES) == [32_768, 1 << 20]
-    assert index_classes(32_768, VERIFY_INDEX_CLASSES) == [32_768]
+    assert [verify_classes(width, 1 << 20) for width in (1, 4)] == [[32_768, 131_072, 262_144, 1 << 20]] * 2
+    assert verify_classes(5, 1 << 20) == [32_768, 1 << 20] and verify_classes(1, 131_072) == [32_768, 131_072]
+    assert verify_classes(1, 32_768) == [32_768]
     assert [smallest_class([8192, 32_768], need) for need in (1, 8192, 8193, 32_768)] == [8192, 8192, 32_768, 32_768]
     with pytest.raises(ValueError, match="past every captured index class"):
         smallest_class([8192, 32_768], 32_769)
@@ -1020,7 +1021,7 @@ def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
     shapes = [SpecShape(engine, head, spec, width, depth, context)
               for width, depth in ((1, 3), (2, 2)) for context in index_classes(engine.context)]
     owner = FixedVerifyOwner(*reversed(shapes))
-    assert owner.classes == [8192, 16_384] and owner.shapes == tuple(shapes) and owner.shape is shapes[-1]
+    assert owner.classes == {1: [8192, 16_384], 2: [8192, 16_384]} and owner.shapes == tuple(shapes) and owner.shape is shapes[-1]
     assert [owner.depth_for(width) for width in (1, 2)] == [3, 2]
     # A frame's rows end at position + depth + 1; its furthest lane picks the class, at any width.
     cases = ((((0, 8188),), 8192), (((0, 8189),), 16_384), (((0, 8189), (2, 10)), 8192),
@@ -1042,14 +1043,22 @@ def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
     assert events == [] and owner.pending is None and owner.next_sequence == 4
 
 
-def test_verify_catalogue_requires_every_width_at_every_index_class():
-    engine, head, spec, _ = owners(torch.device("cpu"))
+def test_verify_catalogue_requires_every_width_up_to_the_widest_index_class():
+    engine, head, spec, events = owners(torch.device("cpu"))
+    engine.target.pool.owned[0] = list(range(256))
     narrow, wide = (SpecShape(engine, head, spec, 1, 3, context) for context in (8192, 16_384))
-    for shapes in ((narrow, wide, SpecShape(engine, head, spec, 2, 2, 16_384)),       # width 2 lacks 8,192
+    for shapes in ((narrow, wide, SpecShape(engine, head, spec, 2, 2, 8192)),         # width 2 ends at 8,192
                    (SpecShape(engine, head, spec, 1, 2, 8192), wide),                 # depths differ by class
                    (narrow, narrow, wide)):                                           # a duplicate key
-        with pytest.raises(ValueError, match="every index class"):
+        with pytest.raises(ValueError, match="up to the widest index class"):
             FixedVerifyOwner(*shapes)
+    # A width may lack a narrower class: its frames take the next one.
+    owner = FixedVerifyOwner(narrow, wide, SpecShape(engine, head, spec, 2, 2, 16_384))
+    assert owner.classes == {1: [8192, 16_384], 2: [16_384]}
+    for sequence, lanes in enumerate(((0,), (0, 2))):
+        owner.verify_batch(sequence, tuple(VerifyEntry(slot, 10, 11) for slot in lanes))
+        assert (owner.pending_shape.bucket, owner.pending_shape.index_context) == ((1, 8192), (2, 16_384))[sequence]
+        owner.commit_batch(sequence, tuple((slot, 0) for slot in lanes))
 
 
 def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
@@ -1088,13 +1097,19 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 
 
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, draft_graph_bytes
+    from tensorfold.families.deepseek_v4.cuda.engine import (DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES,
+                                                               DRAFT_LONG_FORWARDS, draft_graph_bytes)
 
     table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
     forwards = lambda count: DRAFT_GRAPH_BYTES + count * DRAFT_GRAPH_FORWARD_BYTES
     assert draft_graph_bytes(table, 8192) == draft_graph_bytes(table, 32_768) == forwards(5)     # one class: the context
-    assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20) == forwards(10)     # 32K and the context
+    assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 131_072) == forwards(10)     # 32K and the context
+    # the first DRAFT_LONG_FORWARDS at the long classes, here 4 and 8, are in the constant: no less than without those classes
+    assert draft_graph_bytes(table, 131_073) == draft_graph_bytes(table, 1 << 20) == forwards(10)
     assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)     # a menu's counts
+    menus = tuple((width, 5, 4 * width, ((2 * width, 3 * width), 0.2)) for width in range(1, 5))
+    assert draft_graph_bytes(menus, 262_144) == forwards(2 * 12) and DRAFT_LONG_FORWARDS == 18           # 12 long ones
+    assert draft_graph_bytes(menus, 1 << 20) == forwards(2 * 12 + 24 - DRAFT_LONG_FORWARDS)
     # copied drafts that share the counts of the drafter's own add none; a count only they fill has a twin without it
     assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)
     assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20) == forwards(10 + 2 * 2)
