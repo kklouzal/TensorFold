@@ -932,8 +932,8 @@ class Target:
         state holds only its own tensors: per-slot KV, rings, Engram history and C2 partials are written in layer
         order, so other forwards may run between its layers (they touch other slots). ``after``, for one
         request's prompt chunk of more than 64 rows: the rows between its end and the next position the slot's state must
-        serve. The decoder layers then run only the rows that position needs (``prompt_rows``), and ``end`` and the draft
-        taps may ask for no others than its last 128 and last. None: every row runs every layer."""
+        serve. The decoder layers then run only the rows that position needs (``prompt_rows``): the draft taps may ask for
+        rows among the last 128 before it, and ``end`` for the row right before it. None: every row runs every layer."""
         g = self.g
         spec = step.spec
         if after is not None and (step.num_reqs != 1 or step.ids.shape[0] <= 64 or spec is not None or after < 0):

@@ -28,10 +28,10 @@ and a shared preamble's boundaries: agent sub-sessions share tens of thousands o
 instructions, and fork at the last shared message), the last TAIL_POINTS message points (a regenerated or
 re-rendered turn resumes there), every eighth of the ``prompt_rows`` (8192) chunk caps in a row (``POINT_ROWS``: what a
 prompt diverging inside a long message, or cancelled in one and sent again, recomputes at most; a point at every cap ran
-the decoder layers for all of a long prompt: 5,300 instead of 9,800 tokens/s at 32K) and, for a thinking prompt without tools, n - 1
-(``prompts_v41.rerendered_header``: its next turn re-renders the generation header's ``<think>`` as ``</think>``, so
-it shares n - 1 ids, not the exact end; without that split it resumed at the last split below, recomputing its last
-message's rows: 3,927 of a 20,312-token first turn). A next turn that extends the prompt resumes at
+the decoder layers for all of a long prompt: 5,300 instead of 9,800 tokens/s at 32K) and, for a thinking prompt without
+tools, n - 1 (``prompts_v41.rerendered_header``: its next turn re-renders the generation header's ``<think>`` as
+``</think>``, so it shares n - 1 ids, not the exact end; without that split it resumed at the last split below,
+recomputing its last message's rows: 3,927 of a 20,312-token first turn). A next turn that extends the prompt resumes at
 its exact end (``keep_end``) or, when it re-renders the
 previous reply's tokens identically, at that reply's end (``keep_reply``: the state after the reply's last fed
 token, kept when the request finishes). Chunking every message boundary instead (bitwise cached == cold by
@@ -288,7 +288,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.kept: list = []
         self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
         self.prefix_pins = _gemma.pins_for(engine)
-        self.keep = kept_points(engine.keep_slots)      # kept points (a prompt: its splits and its end)
+        self.keep = kept_points(engine.keep_slots)      # kept points (a prompt: its kept_splits and its end)
         self.depth = 0                                   # no drafter rows past the prompt
         self.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
         self.points = points

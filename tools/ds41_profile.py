@@ -11,8 +11,9 @@ handled by a driver-side ``_run`` wrapper on every rank (no production change).
 
 Phases (rank 0 ``summary.json`` records each one's wall time):
   1. warm prefill: one unprofiled 8192-row chunk on slot 1 (allocator / cuBLAS first-use costs);
-  2. prefill profiles (eager, annotated): slot 0 chunk [0, 8192) ("pf8k") then [8192, 16384) ("pf16k", the second
-     chunk of a 16K prompt, last row's logits gathered) of real corpus text;
+  2. prefill profiles (eager, annotated): slot 0 chunk [0, 8192) ("pf8k") then [8192, 16384) ("pf16k", last row's
+     logits gathered), the two chunks of a 16K prompt of real corpus text (the decoder layers run the rows they do when
+     serving it: ``target.prompt_rows``);
   3. slots 1..31 take copies of slot 0's KV pages and window rings (same tokens); before each decode case every
      stream's Engram n-gram history / C2 partial is slot 0's and its committed position the case's start
      (the trap-checked continuation invariant);
@@ -274,11 +275,11 @@ def drive(e, out, spec, phases):
     with torch.inference_mode():
         # 1. warm prefill (slot 1)
         e.announce(OP_ATTACH, 1, 8192 + 64)
-        timed("warm_pf8k_s", lambda: e.step([(1, 0, 8192)], prompt[:8192], []))
+        timed("warm_pf8k_s", lambda: e.step([(1, 0, 8192)], prompt[:8192], [], after=0))
         # 2. prefill profiles on slot 0
         e.announce(OP_ATTACH, 0, span)
-        profiled("pf8k", True, lambda: e.step([(0, 0, 8192)], prompt[:8192], []))
-        logits = profiled("pf16k", True, lambda: e.step([(0, 8192, 8192)], prompt[8192:16384], [8191]))
+        profiled("pf8k", True, lambda: e.step([(0, 0, 8192)], prompt[:8192], [], after=8192))
+        logits = profiled("pf16k", True, lambda: e.step([(0, 8192, 8192)], prompt[8192:16384], [8191], after=0))
         first = int(logits[-1].argmax())
         # 3. KV copies
         t0 = time.perf_counter()
