@@ -1,6 +1,7 @@
 """OpenAI server for the CUDA engines: a family's ``cuda_engine`` gives ``eos``, ``generate`` and ``follow``."""
 from __future__ import annotations
 
+from array import array
 from contextlib import contextmanager
 
 import functools
@@ -46,7 +47,7 @@ from tensorfold.server.tools import (
 
 from tensorfold.cuda import health
 from tensorfold.cuda.chat_template import load_chat_template
-from tensorfold.cuda.prompt_reuse import Prepared, PromptReuse
+from tensorfold.cuda.prompt_reuse import Prepared, PromptReuse, Start
 from tensorfold.cuda.reply_text import StopStrings, StreamDecoder, hide_tool_calls, parse_tool_calls
 from tensorfold.cuda.turns import Turns, Yield
 from tensorfold.server.text import CHANNEL_MARKERS, THINK_MARKERS, is_title_request, reasoning_count, split_thinking
@@ -1115,6 +1116,7 @@ class App:
                                                 # the digest ``remember_reply`` keys the reply by
                                                 **({"conversation": remembered} if memory and (remember or reuse
                                                    is not None) else {}),
+                                                **({"looked": looked} if grows else {}),
                                                 **images)
                 except TemplateError as exc:     # the checkpoint's template refuses the request (``raise_exception``)
                     raise RequestError(f"the chat template rejected the request: {exc}") from exc
@@ -1130,12 +1132,15 @@ class App:
             images = has_images(body["messages"])
             # a chat following its own /v1/tokenize reuses those ids (``prompt_reuse``: pure renders only)
             reuse = state = None
+            grows, looked = False, []                   # the next prompt of this conversation starts with this one
             store = self._prompt_reuse
             if not images and credit is None and not capture:
                 reuse, state = PromptReuse.key(self.template, messages=body["messages"], tools=tools,
                                                thinking=thinking, kwargs=kwargs,
                                                add_generation_prompt=add_generation_prompt,
                                                max_render_bytes=getattr(self, "render_budget_bytes", None))
+                continues = getattr(self.template, "continues", None) if reuse is not None else None
+                grows = continues is not None and continues(self.tok, tools=tools, enable_thinking=thinking)
             if images:
                 retire = (self.vision.requests.close_if_unclaimed
                           if getattr(self.vision, "is_media_runtime", False) else None)
@@ -1170,6 +1175,13 @@ class App:
                 # a compact entry's tuple is handed out as it is (immutable); the list form gets its own copy
                 prompt = hit.ids if hit.compact is not None else list(hit.ids)
                 seen, thought_open, prompt_ids = hit.conversation, hit.thought_open, hit.compact
+            elif grows and (longer := self._continued(reuse, owners, body["messages"], thinking, kwargs,
+                                                      add_generation_prompt)) is not None:
+                prompt_ids, seen = longer
+                prompt = tuple(prompt_ids.tolist()) if self.compact_prompts else prompt_ids.tolist()
+                prompt_ids = prompt_ids if self.compact_prompts else None
+                if self.template.render_state() == state:
+                    store.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids), continued=True)
             else:
                 text = render(body["messages"])
                 from tensorfold.server.prompt_literals import PromptEncodingError
@@ -1190,6 +1202,10 @@ class App:
                 # kept only when the template's state did not change while it rendered
                 if reuse is not None and prompt and self.template.render_state() == state:
                     store.put(reuse, Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids))
+                if grows and prompt and add_generation_prompt:
+                    store.begin(reuse, len(body["messages"]), Start(
+                        prompt_ids if prompt_ids is not None else array("i", prompt), seen, tuple(looked),
+                        len(str.__str__(text).encode("utf-8")), owners))
             if remember:
                 conversation = seen
         elif isinstance(body.get("prompt"), list):       # token ids (vLLM's and OpenAI's form): served as given
@@ -1226,6 +1242,38 @@ class App:
                                thinking_loop_guard=loop_guard,
                                thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical,
                                conversation=conversation, prompt_ids=prompt_ids)
+
+    def _continued(self, key, owners, messages, thinking, kwargs, add_generation_prompt):
+        """(ids, recall digest) of a chat prompt that starts with one prepared before (``PromptReuse.start``), or None:
+        it starts with none, or it needs a whole render (which also words every refusal)."""
+        from jinja2.exceptions import TemplateError
+
+        from tensorfold.server.prompt_literals import MAX_RENDER_BYTES, PromptEncodingError
+        from tensorfold.server.prompt_origin import MAX_ORIGIN_CHARS
+
+        found = self._prompt_reuse.start(key, owners, self.template.reasoning.unchanged)
+        if found is None or found[0] == len(messages) and not add_generation_prompt:
+            return None
+        n, start = found
+        budget = getattr(self, "render_budget_bytes", None)
+        budget = min(MAX_ORIGIN_CHARS, MAX_RENDER_BYTES if budget is None else budget)
+        if n == len(messages):                          # the same prompt again after some reply was remembered
+            return start.ids, start.conversation
+        try:
+            text, seen, looked = self.template.render_rest(messages[n:], after=start.conversation,
+                                                           enable_thinking=thinking, extra=kwargs,
+                                                           add_generation_prompt=add_generation_prompt)
+            rendered = start.rendered + len(str.__str__(text).encode("utf-8"))
+            if key.size > budget or rendered > budget:
+                return None
+            ids = start.ids + self.template.encode(self.tok, text, segments=self.segments, compact=True)
+        except (RequestError, TemplateError, PromptEncodingError, ValueError, AssertionError, NotImplementedError,
+                KeyError):
+            return None
+        if add_generation_prompt:
+            self._prompt_reuse.begin(key, len(messages), Start(ids, seen, (*start.looked, *looked), rendered,
+                                                                owners))
+        return ids, seen
 
     def _strict_calls(self, body: dict[str, Any], tools: list[dict[str, Any]], spec: Any,
                       policy: ToolCallPolicy, *, for_generation: bool = True) -> "strict_tools.Plan | None":

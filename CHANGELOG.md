@@ -5,6 +5,9 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1: a longer conversation no longer makes every count and prompt slower.** With tools (or thinking off),
+  a conversation's next prompt starts with its last one, so the server renders and encodes only the messages after it. One
+  CPU core: a `/v1/tokenize` count at 200K tokens takes 19 ms instead of 80, at 700K tokens 64 instead of 290.
 - **DeepSeek-V4.1: images a conversation keeps no longer cost their preparation on every turn.** The server remembers the
   decoded and resized form of inline images and lifts them out of the request before parsing it: a request with five
   1080p screenshots takes 24 ms of CPU instead of 690. Such conversations also recall earlier replies' reasoning when the

@@ -157,19 +157,30 @@ def test_construction_prepares_the_grammar_compiler_and_json_object_grammar(mode
     assert not hasattr(app_for(model_dir), "grammars")              # no constraint: structured output is not served
 
 
-def test_native_segment_cache_preserves_tokens_and_request_origin(model_dir):
-    from copy import deepcopy
-    from importlib.metadata import version
-    from tokenizers import AddedToken, normalizers, processors
-    from tensorfold.server.prompt_literals import RenderedPrompt
-    from tensorfold.server.prompt_origin import OriginText, trusted
+def _splitting(model_dir):
+    """``model_dir`` with the checkpoint's normalizer and post-processor: its text may be encoded in pieces split at an
+    added token (``SegmentEncoder.qualifies``)."""
+    from tokenizers import normalizers, processors
+
     from tensorfold.token_metadata import load_tokenizer
 
     tok = load_tokenizer(model_dir)
     tok.normalizer = normalizers.Sequence([])
     tok.post_processor = processors.ByteLevel(trim_offsets=False)
-    path = str(model_dir / "tokenizer.json")
-    tok.save(path)
+    tok.save(str(model_dir / "tokenizer.json"))
+    return model_dir
+
+
+def test_native_segment_cache_preserves_tokens_and_request_origin(model_dir):
+    from copy import deepcopy
+    from importlib.metadata import version
+    from tokenizers import AddedToken
+    from tensorfold.server.prompt_literals import RenderedPrompt
+    from tensorfold.server.prompt_origin import OriginText, trusted
+    from tensorfold.token_metadata import load_tokenizer
+
+    path = str(_splitting(model_dir) / "tokenizer.json")
+    tok = load_tokenizer(model_dir)
     app = app_for(model_dir, default_thinking=True)
     if version("tokenizers") != "0.23.3":
         assert app.segments is None
@@ -513,7 +524,8 @@ def test_a_chat_reuses_its_tokenize_prompt_only_for_the_identical_render(model_d
     counted = app.tokenize({"messages": body["messages"], "tools": TOOLS})["tokens"]
     prepared = app.prepare(body, True)
     want = fresh.prepare(body, True)
-    assert app._prompt_reuse.stats() == {"hits": 1, "misses": 1, "entries": 1}
+    assert app._prompt_reuse.stats() == {"hits": 1, "misses": 1, "entries": 1, "continued": 0, "starts": 0,
+                                         "start_tokens": 0}        # this tokenizer does not split at the reply prefix
     assert prepared.prompt == counted == want.prompt and prepared.conversation == want.conversation is not None
     prepared.prompt.append(0)                                                   # each hit owns its list
     assert app.prepare(body, True).prompt == want.prompt
@@ -1314,6 +1326,116 @@ def test_a_conversations_images_are_prepared_once(model_dir, monkeypatch):
     for a, b in zip(again.vision.frames, fresh.prepare(longer, True).vision.frames, strict=True):
         assert (a.n_vit_h, a.n_vit_w, a.content_hash) == (b.n_vit_h, b.n_vit_w, b.content_hash)
         assert type(a.pixels) is type(b.pixels) and np.array_equal(a.patches, b.patches)
+
+
+def _grow(rng, messages, serial):
+    """``messages`` and a few more: a reply (with or without calls) and what follows it."""
+    text = lambda: "".join(rng.choice(  # noqa: E731
+        ("Checking. ", "\n\n", " ", "weather", "<think>", "</think>", "<｜User｜>", "<｜Assistant｜>", "é漢", "<", "｜DSML｜",
+         "<｜end▁of▁sentence｜>", "\u0301", "1 < 2", "a.txt", "")) for _ in range(rng.randrange(6)))
+    reply = {"role": "assistant", "content": rng.choice((text(), text(), None, ""))}
+    if rng.random() < 0.6:
+        reply[rng.choice(("reasoning_content", "reasoning"))] = text()
+    if rng.random() < 0.7:
+        calls = [{"id": f"c{serial}-{i}", "type": "function", "function": {"name": "read_file", "arguments": rng.choice((
+            json.dumps({"path": text(), "n": rng.choice((1, 1.0, True, None, [1, "x"]))}), "{}", '"{\\"path\\": \\"b\\"}"', "[1]"))}}
+                 for i in range(rng.randrange(1, 4))]
+        reply["tool_calls"] = calls
+        results = [{"role": "tool", "tool_call_id": c["id"], "content": rng.choice(
+            (text(), [{"type": "text", "text": text()}, {"type": "text", "text": "two"}]))} for c in calls]
+        rng.shuffle(results)
+        out = [reply, *results]
+        if rng.random() < 0.2:
+            out.append({"role": "user", "content": text() or "Go on."})
+    else:
+        out = [reply, {"role": "user", "content": rng.choice((text() or "Next.", [{"type": "text", "text": text()}]))}]
+    if rng.random() < 0.15:
+        out.append({"role": "system", "content": rng.choice(("Be careful.", ""))})
+    return [*messages, *out]
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_a_growing_conversations_prompts_are_those_of_a_whole_render(model_dir, real):
+    """Each turn's prompt starts from the last one's ids and renders only what follows; ids, recall digest and refusals
+    are those of a server that renders every prompt whole, whatever the options and whatever is recalled."""
+    import random
+    from copy import deepcopy
+
+    from tensorfold.cuda.prompt_reuse import PromptReuse
+
+    if real:
+        from tests.test_ds41_reasoning_replay import MODEL
+
+        if not (MODEL / "tokenizer.json").exists():
+            pytest.skip("the DeepSeek-V4.1 tokenizer is not present")
+        model_dir = MODEL
+    app, fresh = (app_for(one, default_thinking=True) for one in [model_dir if real else _splitting(model_dir)] * 2)
+    if app.segments is None:
+        pytest.skip("this tokenizers version is not qualified")
+    app.engine.context_window = fresh.engine.context_window = 1 << 20
+    fresh._prompt_reuse = PromptReuse(0)
+    tools = [{"type": "function", "function": {"name": "read_file", "parameters": {
+        "type": "object", "properties": {"path": {"type": "string"}}}}}]
+    rng, turns = random.Random(5), 0
+    for conversation in range(60):
+        options = {"max_tokens": 8, **rng.choice(({"tools": tools}, {"tools": tools}, {"tools": tools}, {},
+                                                  {"tools": tools, "chat_template_kwargs": {"thinking": False}},
+                                                  {"chat_template_kwargs": {"thinking": False}},
+                                                  {"tools": tools, "reasoning_effort": "none"},
+                                                  {"tools": tools, "reasoning_effort": 40}))}
+        messages = [{"role": "system", "content": "Be brief."}] * rng.randrange(2) + [
+            {"role": "user", "content": f"Question {conversation}?"}]
+        for serial in range(rng.randrange(2, 9)):
+            body = {"messages": messages, **options}
+            before = deepcopy(body)
+            for path in rng.choice((("count", "chat"), ("chat",), ("count", "plain", "chat"), ("chat", "chat"))):
+                if path == "chat":
+                    got, want = app.prepare(body, True), fresh.prepare(body, True)
+                    assert got.conversation == want.conversation is not None
+                    assert got.prompt == want.prompt and got.prompt_ids == want.prompt_ids
+                else:
+                    count = {**{k: v for k, v in body.items() if k != "max_tokens"}, "add_generation_prompt": path == "count"}
+                    assert app.tokenize(count) == fresh.tokenize(count)
+                turns += 1
+            assert body == before
+            seen = got.conversation
+            messages = _grow(rng, messages, serial)
+            reply = next(m for m in messages[len(body["messages"]):] if m["role"] == "assistant")
+            if rng.random() < 0.5:                      # the server remembers a reasoning the client dropped
+                for one in (app, fresh):
+                    one.template.remember_reply(None, reply.get("content"), reply.get("tool_calls"), f"thought {serial}",
+                                                conversation=seen)
+                [reply.pop(k, None) for k in ("reasoning_content", "reasoning")]
+    stats = app._prompt_reuse.stats()
+    assert stats["continued"] > turns * 0.3 and stats["starts"] == 64
+    assert stats["start_tokens"] == sum(len(s.ids) for s in app._prompt_reuse._starts.values())
+
+
+def test_a_changed_recall_or_a_refusal_goes_through_the_whole_render(model_dir):
+    from tensorfold.cuda.prompt_reuse import PromptReuse
+
+    app, fresh = (app_for(one, default_thinking=True) for one in [_splitting(model_dir)] * 2)
+    if app.segments is None:
+        pytest.skip("this tokenizers version is not qualified")
+    fresh._prompt_reuse = PromptReuse(0)
+    ask = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Weather?"}]
+    options = {"tools": TOOLS, "max_tokens": 64}
+    first = app.prepare({"messages": ask, **options}, True)
+    turn = [*ask, {"role": "assistant", "content": "Sunny."}, {"role": "user", "content": "And tomorrow?"}]
+    longer = [*turn, {"role": "assistant", "content": "Rain."}, {"role": "user", "content": "Thanks."}]
+    app.prepare({"messages": turn, **options}, True)                    # nothing was remembered for "Sunny." yet
+    assert app._prompt_reuse.stats()["continued"] == 1
+    for one in (app, fresh):
+        one.template.remember_reply(None, "Sunny.", None, "looked outside", conversation=first.conversation)
+    assert app.prepare({"messages": longer, **options}, True).prompt == fresh.prepare({"messages": longer, **options}, True).prompt
+    assert app._prompt_reuse.stats()["continued"] == 2                  # from the first prompt, not the second
+    bad = [*longer[:-1], {"role": "narrator", "content": "x"}]
+    for messages in (bad, [*longer, {"role": "assistant", "content": 3}, {"role": "user", "content": "x"}],
+                     [*longer, {"role": "assistant", "content": "x", "tool_calls": [{"function": {}}]}, {"role": "user", "content": "x"}]):
+        with pytest.raises(RequestError) as whole:
+            fresh.prepare({"messages": messages, **options}, True)
+        with pytest.raises(RequestError, match=re.escape(str(whole.value))):
+            app.prepare({"messages": messages, **options}, True)
 
 
 def test_a_chat_with_images_recalls_its_replies_reasoning(model_dir, monkeypatch):

@@ -212,22 +212,25 @@ def _place_message_images(o, messages):
                                                  if isinstance(block, dict) and block.get('type') == 'text'])
 
 
-def encode(messages, *, thinking_mode, reasoning_effort, drop_thinking=True):
+def encode(messages, *, thinking_mode, reasoning_effort, drop_thinking=True, continued=False):
     """``encode_messages`` of the vendored encoder (no context, BOS added) with this module's differences and output
-    origins. ``messages`` are request values (``prompt_origin.request_values``)."""
+    origins. ``messages`` are request values (``prompt_origin.request_values``). ``continued``: they start with the
+    assistant turn that follows a prompt encoded before (its reply prefix included), and only they are written."""
     o = _V41Origin()
     messages = native.merge_tool_messages(messages)      # copies: the caller's messages stay as they are
     messages = native.sort_tool_results_by_call_order(messages)
     _place_message_images(o, messages)
-    parts = [o.bos_token]
+    if continued:
+        messages = [{'role': 'user', 'content': ''}, *messages]     # stands for the turn before; not written
+    parts = [] if continued else [o.bos_token]
     effective_drop_thinking = drop_thinking and not any(m.get('tools') for m in messages)
     if thinking_mode == 'thinking' and effective_drop_thinking:
         messages = native._drop_thinking_messages(messages)
     last_user_idx = native.find_last_user_index(messages)
     # Upstream's ``prompt +=`` copies the whole origin-tracked prompt per message (quadratic in the conversation);
     # concatenate once instead, refusing at the same message as the incremental character budget did.
-    size = len(parts[0])
-    for idx in range(len(messages)):
+    size = sum(map(len, parts))
+    for idx in range(int(continued), len(messages)):
         part = _render_message(o, idx, messages, thinking_mode, effective_drop_thinking, reasoning_effort,
                                last_user_idx)
         size += len(part)
