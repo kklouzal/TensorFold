@@ -3,7 +3,7 @@ then send it ~250 ms later) reuses the token ids instead of rendering and encodi
 
 A renderer whose prompts grow by appending (``continues``: DeepSeek-V4.1's) also starts a conversation's next prompt
 from the last one that ended in a user turn or tool results (``Start``): only the messages after it are rendered and
-encoded. At 200K tokens a count takes 19 ms instead of 80.
+encoded. At 205K tokens that takes 23 ms instead of 78.
 
 Only templates whose render is a pure function of its arguments plus a state token they report take part
 (``render_state``: DeepSeek-V4.1's encoder and its ``ReasoningMemory`` generation; a Jinja template that reads neither
@@ -23,12 +23,12 @@ from typing import Any
 ENTRIES = 4                     # tokenize -> chat pairs in flight at once; each keeps one prompt's ids
 STARTS = 64                     # conversations that can be continued, and the tokens they may hold (4 bytes each)
 START_TOKENS = 32 << 20
-_dumps = json.JSONEncoder(ensure_ascii=True, separators=(",", ":")).encode
+_dumps = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
 
 
 @dataclass(frozen=True)
 class Prepared:
-    ids: tuple[int, ...]        # immutable: each hit hands out its own list
+    ids: tuple[int, ...]        # immutable: each hit hands out its own list (the encoder's list where none is kept)
     conversation: bytes | None  # the render's reasoning-recall digest (``remember_reply``'s ``conversation``)
     thought_open: bool
     owners: tuple[Any, ...]     # the tokenizer, template and segment encoder that made it (identity, never ids)
@@ -49,7 +49,7 @@ class Start:
 class Key:
     digest: bytes               # every argument of the render and the template's state
     marks: tuple[tuple[int, bytes], ...]    # (n, digest of the arguments with only the first n messages), n ascending
-    size: int                   # characters of the arguments as JSON
+    size: int                   # UTF-8 bytes of the arguments as JSON
 
 
 class PromptReuse:
@@ -73,24 +73,25 @@ class PromptReuse:
         if state is None:
             return None, None
         try:
-            # ensure_ascii: exact for any parsed JSON string (lone surrogates included); 1, 1.0 and true stay distinct.
+            # 1, 1.0 and true stay distinct. Strict UTF-8: a string with surrogates, which no render encodes, has no key
+            # (as ASCII escapes, two of them would read as the character they spell).
             # Keys in their given order: a render may iterate a mapping in order (a tool's properties through
             # ``tojson``), so the same content in another key order is another render.
-            text = _dumps([tools, bool(thinking), kwargs, max_render_bytes])
-            chain, size, marks, before = hashlib.sha256(text.encode("ascii")), len(text), [], None
+            text = _dumps([tools, bool(thinking), kwargs, max_render_bytes]).encode()
+            chain, size, marks, before = hashlib.sha256(text), len(text), [], None
             tasks = any(isinstance(m, dict) and m.get("task") is not None for m in messages)      # no reply prefix
             for n, message in enumerate(messages):
                 role = message.get("role") if isinstance(message, dict) and not tasks else None
                 if role == "assistant" and before in ("user", "tool"):
                     marks.append((n, chain.digest()))
-                text, before = _dumps(message), role
-                chain.update(b"\n" + text.encode("ascii"))       # no JSON text holds a line break: unambiguous
+                text, before = _dumps(message).encode(), role
+                chain.update(b"\n" + text)       # no JSON text holds a line break: unambiguous
                 size += len(text)
             if before in ("user", "tool"):
                 marks.append((len(messages), chain.digest()))
-            chain.update(_dumps([add_generation_prompt, repr(state)]).encode("ascii"))
+            chain.update(_dumps([add_generation_prompt, repr(state)]).encode())
         except (TypeError, ValueError):
-            return None, None       # not plain JSON: render it, never reuse it
+            return None, None       # not plain JSON text: render it, never reuse it
         return Key(chain.digest(), tuple(marks), size), state
 
     def start(self, key: Key, owners: tuple[Any, ...], unchanged) -> tuple[int, Start] | None:

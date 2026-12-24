@@ -215,9 +215,17 @@ def _place_message_images(o, messages):
 def encode(messages, *, thinking_mode, reasoning_effort, drop_thinking=True, continued=False):
     """``encode_messages`` of the vendored encoder (no context, BOS added) with this module's differences and output
     origins. ``messages`` are request values (``prompt_origin.request_values``). ``continued``: they start with the
-    assistant turn that follows a prompt encoded before (its reply prefix included), and only they are written."""
+    assistant turn that follows a prompt encoded before (its reply prefix included), and only they are written;
+    refused where they do not tell the whole conversation's text."""
     o = _V41Origin()
     messages = native.merge_tool_messages(messages)      # copies: the caller's messages stay as they are
+    if continued:
+        # the sort below puts results in the order of the last calls before them, here perhaps in the earlier prompt
+        for msg in messages:
+            if msg.get('role') == 'assistant' and msg.get('tool_calls'):
+                break
+            if sum(block.get('type') == 'tool_result' for block in msg.get('content_blocks') or ()) > 1:
+                raise PromptEncodingError("tool results that follow no calls take their order from earlier messages")
     messages = native.sort_tool_results_by_call_order(messages)
     _place_message_images(o, messages)
     if continued:

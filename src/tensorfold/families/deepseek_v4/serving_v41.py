@@ -787,10 +787,9 @@ class V41ChatTemplate:
         from tensorfold.server.segments import SegmentEncoder
 
         if self._splits is None or self._splits[0] is not tokenizer:
-            self._splits = tokenizer, all(
-                SegmentEncoder.qualifies(tokenizer, token)
-                or SegmentEncoder.qualifies(tokenizer, token, identity_normalized=True)
-                for token in ("<think>", "</think>"))
+            # by the identity route, which also proves that no other token begins with this one
+            self._splits = tokenizer, all(SegmentEncoder.qualifies(tokenizer, token, identity_normalized=True)
+                                          for token in ("<think>", "</think>"))
         return self._splits[1] and (bool(tools) or not enable_thinking)
 
     def render_rest(self, messages: list[dict[str, Any]], *, after: bytes, enable_thinking: bool,

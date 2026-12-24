@@ -1478,6 +1478,57 @@ def test_a_changed_recall_or_a_refusal_goes_through_the_whole_render(model_dir):
             app.prepare({"messages": messages, **options}, True)
 
 
+def test_what_a_reply_and_what_follows_it_do_not_tell_takes_the_whole_render(model_dir):
+    """The order of results after a reply without calls, a string no render encodes, and the budget of request values."""
+    from tensorfold.cuda.prompt_reuse import PromptReuse
+    from tensorfold.server.request_body import loads
+
+    app, fresh = (app_for(one, default_thinking=True) for one in [_splitting(model_dir)] * 2)
+    if app.segments is None:
+        pytest.skip("this tokenizers version is not qualified")
+    fresh._prompt_reuse = PromptReuse(0)
+
+    def outcome(server, messages, **options):
+        try:
+            return server.prepare({"messages": messages, "tools": TOOLS, "max_tokens": 64, **options}, True).prompt
+        except (RequestError, UnicodeEncodeError) as exc:
+            return type(exc), str(exc)
+
+    def results(*ids):
+        return [{"role": "tool", "tool_call_id": one, "content": f"Result {one}"} for one in ids]
+
+    ask = [{"role": "user", "content": "Weather \U0001f600?"}]
+    start = [*ask, {"role": "assistant", "content": "", "tool_calls": [CALL, {**CALL, "id": "c2"}]}, *results("c1", "c2")]
+    assert outcome(app, start) == outcome(fresh, start)
+    for more, continued in (([{"role": "assistant", "content": "Again."}, *results("c2", "c1")], 0),
+                            ([{"role": "assistant", "content": "Again."}, *results("c2")], 1),
+                            ([{"role": "assistant", "content": "", "tool_calls": [CALL]}, *results("c2", "c1")], 1)):
+        before = app._prompt_reuse.continued
+        assert outcome(app, [*start, *more]) == outcome(fresh, [*start, *more])
+        assert app._prompt_reuse.continued - before == continued
+    # two raw surrogates are not the character their JSON escapes would spell
+    raw = json.dumps(ask, ensure_ascii=False).encode()
+    split = loads(raw.replace("\U0001f600".encode(), "\ud83d\ude00".encode("utf-8", "surrogatepass")))
+    assert type(outcome(app, ask)) is list
+    for messages in (split, [*split, {"role": "assistant", "content": "Sunny."}, {"role": "user", "content": "Thanks."}]):
+        assert outcome(app, messages) == outcome(fresh, messages) and outcome(app, messages)[0] is UnicodeEncodeError
+    # reasoning that the prompt does not show counts too, sent under another field's name or recalled
+    app.render_budget_bytes = fresh.render_budget_bytes = 6000
+    for sent in ({"reasoning": "r" * 700}, {}):
+        messages, refused = ask, []
+        for turn in range(9):
+            options = {"chat_template_kwargs": {"thinking": False}}
+            got = outcome(app, messages, **options)
+            assert got == outcome(fresh, messages, **options)
+            refused.append(type(got) is tuple)
+            reply = {"role": "assistant", "content": f"Reply {turn}", **sent}
+            if not sent:
+                for server in (app, fresh):
+                    server.template.remember_reply(messages, reply["content"], None, "r" * 700)
+            messages = [*messages, reply, {"role": "user", "content": "More."}]
+        assert not refused[0] and refused[-1]
+
+
 def test_a_chat_with_images_recalls_its_replies_reasoning(model_dir, monkeypatch):
     """A client that sends a reply back without its reasoning gets the same prompt as one that kept it, so the next
     turn extends the last one; the same words about another image are another conversation."""

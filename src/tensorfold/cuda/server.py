@@ -1175,8 +1175,9 @@ class App:
                         rollback(rendered.vision, primary, lambda: retire(rendered.vision))
                     raise
             made = chat_ids(body["messages"], credit=credit, keep=credit is None and not capture)
-            # a compact entry's tuple is handed out as it is (immutable); the list form gets its own copy
-            prompt = made.ids if made.compact is not None else list(made.ids)
+            # a compact entry's tuple is handed out as it is (immutable), and so is the list of one that nothing keeps
+            # (host credits pay for each copy of the ids); a kept list form gets its own copy
+            prompt = made.ids if made.compact is not None or type(made.ids) is list else list(made.ids)
             seen, thought_open, prompt_ids = made.conversation, made.thought_open, made.compact
             if remember:
                 conversation = seen
@@ -1259,7 +1260,7 @@ class App:
                                               ids_credit=credit.ids, cache_credit=credit.segment_cache)
         except PromptEncodingError as exc:
             raise RequestError(f"the chat template could not encode literal content: {exc}") from exc
-        made = Prepared(tuple(prompt), seen, thought_open, owners, prompt_ids)
+        made = Prepared(prompt if key is None else tuple(prompt), seen, thought_open, owners, prompt_ids)
         # kept only when the template's state did not change while it rendered
         if key is not None and prompt and self.template.render_state() == state:
             store.put(key, made)
@@ -1288,16 +1289,19 @@ class App:
             text, seen, looked = self.template.render_rest(messages[n:], after=start.conversation,
                                                            enable_thinking=thinking, extra=kwargs,
                                                            add_generation_prompt=add_generation_prompt, **images)
+            looked = (*start.looked, *looked)
             rendered = start.rendered + len(str.__str__(text).encode("utf-8"))
-            if key.size > budget or rendered > budget:
+            # a render refuses request values past the budget too (``PromptLiterals.protect``): at most the request's
+            # JSON, its reasoning once more (sent under another field's name) and what was recalled
+            values = 2 * key.size + sum(len(found.encode()) for _, found in looked if found)
+            if max(values, rendered) > budget:
                 return None
             ids = start.ids + self.template.encode(self.tok, text, segments=self.segments, compact=True)
         except (RequestError, TemplateError, PromptEncodingError, ValueError, AssertionError, NotImplementedError,
                 KeyError):
             return None
         if add_generation_prompt:
-            self._prompt_reuse.begin(key, len(messages), Start(ids, seen, (*start.looked, *looked), rendered,
-                                                                owners))
+            self._prompt_reuse.begin(key, len(messages), Start(ids, seen, looked, rendered, owners))
         return ids, seen
 
     def _strict_calls(self, body: dict[str, Any], tools: list[dict[str, Any]], spec: Any,
