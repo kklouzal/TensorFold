@@ -613,7 +613,7 @@ def test_split_attention_replays_with_new_rows_in_a_graph():
 
 @pytest.mark.parametrize("compressed, rotor", ((False, False), (False, True), (True, False)))
 def test_a_window_that_starts_at_the_step_reads_no_ring(compressed, rotor):
-    """A decoder tail's rows (``Target._enter_decoder``): the slot's ring holds rows of other positions."""
+    """A decoder tail's rows (``Target._trim``): the slot's ring holds rows of other positions."""
     start = 1000
     (query, positions, step, req_slot, ring, window, sink), kw = build([(start, 300)], source=20, compressed=compressed, seed=9)
     other = ring.flip((0, 1)).contiguous()

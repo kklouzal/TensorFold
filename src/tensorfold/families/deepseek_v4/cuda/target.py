@@ -72,6 +72,8 @@ DRAFT_TAP_LAYERS = (37, 38, 39)
 # The first layer whose compressed KV and index keys no later layer adds to: from here a prompt chunk's rows serve only its
 # last row's logits, the 128-row windows and the drafter's taps.
 DECODER_FIRST = 20
+DECODER_TRIMS = (20, 24, 28, 32, 36)     # layers that select their own keys: nothing of the rows' selection is left over
+TRIM_MIN = 128                          # fewer rows less than this do not pay for the exchange
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,7 @@ class Step:
     expert_sample: torch.Tensor | None = None  # device scalar: 0 off, 1 prefill, 2 decode
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
-    window_from: int = 0         # a decoder tail (``Target._enter_decoder``): its first position. Its windows start there,
+    window_from: int = 0         # a decoder tail (``Target._trim``): its first position. Its windows start there,
                                  # and the chunk's compressed KV is stored
 
 
@@ -200,6 +202,7 @@ class Target:
         # positions the decode indexer's score rows cover (its FP32 cross-rank sum and top-512 read width //
         # ratio): the admitted context, or a smaller startup graph class (graphs.py) every row of the batch fits
         self.index_context = context
+        self.decoder_tail = None              # (rows of the last layer, more of each one before it)
         self.max_tokens = max_tokens
         self.fp32_sp = fp32_sp
         # The HC stream's first pre-mix row (1, 0, ..., 0), repeated per token by one copy kernel: a zero fill is a
@@ -527,44 +530,52 @@ class Target:
         values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=ly.comp_shifts, tokens=shard.tokens)
         return self.c.gather_rows(values, shard), self.c.gather_rows(scores, shard)
 
-    def _enter_decoder(self, st: dict, ly, hidden, inputs, mix):
-        """A prompt chunk at layer ``DECODER_FIRST``: store the compressed KV of all of its rows, then go on with its last
-        ``st["tail"]`` rows alone, whose windows start at the first of them (DeepSeek's decoder SWA bounded replay).
-        Returns the tail's (hidden, inputs, mix); ``st`` takes its step, shard and shared state."""
-        step, shard, shared, tail = st["step"], st["shard"], st["shared"], st["tail"]
+    def _trim(self, st: dict, ly, hidden, inputs, mix):
+        """A prompt chunk at the decoder layer ``ly`` goes on with the last ``decoder_rows(ly.index)`` of its rows, whose
+        windows start at the first of them; layer ``DECODER_FIRST`` first stores the compressed KV of every row. Returns the
+        rest's (hidden, inputs, mix); ``st`` takes its step, shard and shared state."""
+        step, shard, shared, left = st["step"], st["shard"], st["shared"], self.decoder_rows(ly.index)
         tokens = step.positions.shape[0]
-        self._store_kv(ly, inputs, step, self.compressed_rope, shared,
-                       None if shard is None else self._compressor_rows(ly, inputs, shard))
-        skipped = st["skipped"] = tokens - tail
-        after = Shard.of(tail, self.w.rank, WORLD) if tail >= SP_MIN else None
-        first, count = (0, tail) if after is None else (after.first, after.rows)
+        if ly.owns_kv:
+            self._store_kv(ly, inputs, step, self.compressed_rope, shared,
+                           None if shard is None else self._compressor_rows(ly, inputs, shard))
+        cut = tokens - left
+        after = Shard.of(left, self.w.rank, WORLD) if left >= SP_MIN else None
+        first, count = (0, left) if after is None else (after.first, after.rows)
 
-        def rest(rows):         # this rank's rows of the tail
+        def rest(rows):         # this rank's rows of those left
             if shard is None:
-                return rows[skipped:].clone()
-            each = min(shard.size, tail)            # the most rows of the tail that one rank holds
-            own = rows[max(skipped - shard.first, 0):]
+                return rows[cut:].clone()
+            each = min(shard.size, left)            # the most of them that one rank holds
+            own = rows[max(cut - shard.first, 0):]
             part = rows.new_zeros((each,) + tuple(rows.shape[1:]))
             part[:own.shape[0]].copy_(own)
             parts = self.c.gather_rank_major(part)
-            held = [max(0, min(tokens, (r + 1) * shard.size) - max(skipped, r * shard.size)) for r in range(WORLD)]
+            held = [max(0, min(tokens, (r + 1) * shard.size) - max(cut, r * shard.size)) for r in range(WORLD)]
             return torch.cat([parts[r, :n] for r, n in enumerate(held) if n])[first:first + count].clone()
 
         st["hidden"] = st["mix"] = None
         residual = hidden.new_empty((count,) + tuple(hidden.shape[1:]))
         for copy in range(residual.shape[1]):       # one of the four 20 KiB copies of a row at a time over the links
             residual[:, copy].copy_(rest(hidden[:, copy]))
-        last = step.prefill[0][3]
         kept = {k: v for k, v in shared.items() if not isinstance(k, tuple)}    # less what is computed from the positions
-        if "rotor_valid" in kept:
-            kept["rotor_valid"] = kept["rotor_valid"][skipped:]
+        for name in ("rotor_valid", "index_candidates"):
+            if name in kept:
+                kept[name] = kept[name][cut:]
+        last = step.prefill[0][3]
+        st["skipped"] += cut
         st["shared"] = kept
-        st["step"] = replace(step, ids=step.ids[skipped:], positions=step.positions[skipped:], valid=step.valid[skipped:],
-                             token_req=step.token_req[skipped:], qsl=step.qsl.new_tensor([0, tail]), qsl_cpu=[0, tail],
-                             prefill=[(0, 0, tail, last)], window_from=last + 1 - tail, image_rows=None, features=None,
-                             image=None if step.image is None else step.image[skipped:])
+        st["step"] = replace(step, ids=step.ids[cut:], positions=step.positions[cut:], valid=step.valid[cut:],
+                             token_req=step.token_req[cut:], qsl=step.qsl.new_tensor([0, left]), qsl_cpu=[0, left],
+                             prefill=[(0, 0, left, last)], window_from=last + 1 - left, image_rows=None, features=None,
+                             image=None if step.image is None else step.image[cut:])
         st["image"], st["shard"] = st["step"].image, after
         return residual, rest(inputs), tuple(rest(part) for part in mix)
+
+    def decoder_rows(self, layer: int) -> int:
+        """The last rows of a prompt chunk that decoder layer ``layer`` runs."""
+        base, slope = self.decoder_tail
+        return base + slope * (len(self.w.layers) - 1 - layer)
 
     def _store_kv(self, ly, x, step, table, shared, compressed=None):
         """The compressed rows and index keys of input rows ``x`` (or their gathered projection ``compressed``)."""
@@ -878,14 +889,14 @@ class Target:
         self.layers(state, self.units)
         return self.end(state, logits_rows)
 
-    def begin(self, step: Step, tail: int = 0) -> dict:
+    def begin(self, step: Step, tail: bool = False) -> dict:
         """Hash and embed ``step``'s tokens; the returned state runs through ``layers`` then ``end``. A paused
         state holds only its own tensors: per-slot KV, rings, Engram history and C2 partials are written in layer
-        order, so other forwards may run between its layers (they touch other slots). ``tail``: only the last ``tail`` rows
-        of this one-request prompt chunk go on from layer ``DECODER_FIRST`` (``_enter_decoder``; 0: every row does), and
-        ``end`` and the draft taps may ask for these alone."""
+        order, so other forwards may run between its layers (they touch other slots). ``tail``: the
+        decoder layers run only the last rows of this one-request prompt chunk (``_trim``), and ``end`` and the draft taps
+        ask for no others."""
         g = self.g
-        if tail and (step.num_reqs != 1 or not step.prefill or not 64 < tail < step.ids.shape[0] or step.spec is not None):
+        if tail and (step.num_reqs != 1 or not step.prefill or step.spec is not None):
             raise ValueError("a decoder tail is the last rows of one prompt chunk")
         spec = step.spec
         if spec is not None:
@@ -1012,8 +1023,8 @@ class Target:
                     inputs = collapse_hc(hidden, pre[0], ly.attn_norm)
                 else:
                     inputs, attn_mix = state
-                if i == DECODER_FIRST and st["tail"]:
-                    hidden, inputs, attn_mix = self._enter_decoder(st, ly, hidden, inputs, attn_mix)
+                if st["tail"] and i in DECODER_TRIMS and step.positions.shape[0] >= self.decoder_rows(i) + TRIM_MIN:
+                    hidden, inputs, attn_mix = self._trim(st, ly, hidden, inputs, attn_mix)
                     step, shared, shard = st["step"], st["shared"], st["shard"]
                     moe_step = for_moe(step)
                 table = self.compressed_rope if ly.ratio else self.window_rope
