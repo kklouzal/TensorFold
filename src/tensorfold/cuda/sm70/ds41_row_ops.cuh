@@ -41,10 +41,29 @@ __device__ __forceinline__ void add_step(float (&acc)[MT][8], const uint4* x, co
     for (int j = 0; j < 4; ++j) add_columns(acc[mt], x[mt * GC * 128 + j * 8], w[j]);
 }
 
+// Where a lane's accumulators 2 pair and 2 pair + 1 belong in a row tile's products by token, [8][32 outputs]: a reader takes
+// the outputs of one token, whose lines it then fills (in the accumulators' own order half of what it fetched was a
+// neighbour's; a CTA that sums a token's products waits for little else).
+__device__ __forceinline__ int by_token(int lane, int pair) {
+  return ((lane & 1) | (pair & 1) << 1 | (lane & 16) >> 2) * 32 + ((lane & 2) | (pair & 2) << 1 | (lane & 12) << 1);
+}
+
 // This warp's accumulators of a projection's products for tile `tile` and chunk `chunk` of its columns, into `block`-float
-// blocks a chunk.
+// blocks a chunk, by token (for sum_products).
 template <int MT>
 __device__ __forceinline__ void put_products(float* products, long long block, int chunk, int tile, const float (&acc)[MT][8]) {
+  float* const to = products + chunk * block + static_cast<long long>(tile) * MT * 256;
+  const int lane = threadIdx.x & 31;
+#pragma unroll
+  for (int mt = 0; mt < MT; ++mt)
+#pragma unroll
+    for (int k = 0; k < 4; ++k)
+      __stcs(reinterpret_cast<float2*>(to + mt * 256 + by_token(lane, k)), make_float2(acc[mt][2 * k], acc[mt][2 * k + 1]));
+}
+
+// The same in the accumulators' order, for ds41_dense::write_pair.
+template <int MT>
+__device__ __forceinline__ void put_accumulators(float* products, long long block, int chunk, int tile, const float (&acc)[MT][8]) {
   float4* const to = reinterpret_cast<float4*>(products + chunk * block +
                                                (static_cast<long long>(tile) * MT * 32 + (threadIdx.x & 31)) * 8);
 #pragma unroll
@@ -74,12 +93,10 @@ __device__ __forceinline__ float2 total(float2* part) {
 // Outputs 64 b + 2 lane and the next of a token, from a projection's products [CHUNKS][TILES][MT][256].
 template <int MT, int CHUNKS, int TILES>
 __device__ __forceinline__ float2 sum_products(const float* products, int token, int b) {
-  const int lane = threadIdx.x & 31, tile = 2 * b + (lane >> 4), c = 2 * (lane & 15), at = token & 7;
-  // write_pair's map: the accumulator (thread, element) that holds column c of the tile for row `at` of a row tile
-  const int thread = (at & 1) | ((c >> 1) & 1) << 1 | (c >> 3) << 2 | (at & 4) << 2, e = (at & 2) | (c & 4);
+  const int lane = threadIdx.x & 31, tile = 2 * b + (lane >> 4);
   constexpr long long chunk = static_cast<long long>(TILES) * MT * 256;
   const float2* from =
-      reinterpret_cast<const float2*>(products + ((static_cast<long long>(tile) * MT + (token >> 3)) * 32 + thread) * 8 + e);
+      reinterpret_cast<const float2*>(products + static_cast<long long>(tile) * MT * 256 + token * 32 + 2 * (lane & 15));
   float2 part[CHUNKS];
 #pragma unroll
   for (int k = 0; k < CHUNKS; ++k) part[k] = __ldcs(from + k * (chunk / 2));
