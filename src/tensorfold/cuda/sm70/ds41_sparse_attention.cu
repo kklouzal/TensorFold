@@ -490,32 +490,6 @@ __device__ __forceinline__ float warp_sum(float v) {
   return v;
 }
 
-// describe<true> with the page geometry's powers of two (the binding checks them).
-__device__ __forceinline__ uint64_t split_row(const Args& a, const Token& k, int key) {
-  if (!k.live) return 0;
-  if (key < kWindow) {
-    const int64_t at = k.position - kWindow + 1 + key;
-    if (at < 0) return 0;
-    const uint8_t* src = at >= k.start
-                             ? static_cast<const uint8_t*>(a.values) + (k.s0 + (at - k.start)) * kRotorRow
-                             : static_cast<const uint8_t*>(a.ring) + (k.slot * kRing + (at & (kRing - 1))) * kRotorRow;
-    return reinterpret_cast<uint64_t>(src);
-  }
-  const int index = a.topk[k.t * a.topk_count + key - kWindow];
-  if (index < 0 || index >= (k.position + 1) >> a.ratio_log) return 0;
-  const int column = index >> a.rows_log;
-  if (column >= a.table_columns) return 0;
-  const int64_t page = a.table[k.r * a.table_stride + column];
-  if (page < 0 || page >= a.pages) return 0;
-  return reinterpret_cast<uint64_t>(a.cache + page * a.page_bytes + a.offset +
-                                    int64_t(index & ((1 << a.rows_log) - 1)) * kRotorRow);
-}
-
-// An unused key reads this step's first window row: its score is -inf and its probability 0 whatever that holds.
-__device__ __forceinline__ const uint8_t* readable(const Args& a, uint64_t row) {
-  return row ? reinterpret_cast<const uint8_t*>(row) : static_cast<const uint8_t*>(a.values);
-}
-
 template <int W>
 __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
   __shared__ __align__(16) half qs[kHeads * kQLd];
@@ -523,13 +497,13 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
   float* part = reinterpret_cast<float*>(qs);  // [4 warps][8 heads][32 keys], over the query once it is read
   static_assert(sizeof(qs) >= kWarps * kHeads * kTile * sizeof(float), "the partial scores overlay the query");
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, tile = blockIdx.x;
-  const Token k = token_of<true>(a, a.first + blockIdx.y);
-  load_query(a, k.t, qs);
+  const int64_t t = a.first + blockIdx.y;
+  load_query(a, t, qs);
 #pragma unroll
   for (int c = threadIdx.x; c < 256; c += kThreads) pairs[c] = centroid_pair(c);
   const int arow = (lane & 3) + ((lane >> 4) << 2);                      // A row = head
   const int bkey = ((lane & 12) << 1) + (lane & 3) + ((lane >> 4) << 2);  // B column = key in tile
-  const uint64_t d = split_row(a, k, tile * kTile + bkey);
+  const uint64_t d = key_row(a, t, tile * kTile + bkey, warp == 0);
   const uint8_t* row = readable(a, d);
   uint2 codes[8];  // this warp's 128 coordinates
 #pragma unroll

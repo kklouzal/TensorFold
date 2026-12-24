@@ -30,11 +30,11 @@ def rope(length=4096):
     return rope_table(length, device="cuda"), torch.tensor([0, -2], dtype=torch.int32, device="cuda")
 
 
-def one_launch(rows, args, kw, table, status):
+def one_launch(rows, args, kw, table, status, **more):
     query, positions, step, req_slot, ring, window, sink = args
     step = SimpleNamespace(**vars(step), positions=positions, req_slot=req_slot)
     kw = {("layer" if k == "source" else k): v for k, v in kw.items()}
-    return rows(query, step, ring, window, sink, (turns(positions, table), status, 5), **kw)
+    return rows(query, step, ring, window, sink, (turns(positions, table), status, 5), **kw, **more)
 
 
 def turns(positions, table):
@@ -108,6 +108,16 @@ def test_every_row_count_keeps_the_rows_bits(compressed):
         got = one_launch(rows, (query[:count], positions[:count], first, req_slot, ring, window[:count], sink), mine,
                          table, status)
         assert torch.equal(got, whole[:count]), count
+
+
+def test_places_an_earlier_layer_left():
+    rows, (table, status) = ds41_attend_rows.AttendRows(*projections()), rope()
+    args, kw, _, _ = rotor_build([(3000, 9), (77, 5), (2000, 16)], seed=5)
+    places = torch.full((len(args[0]), 640), -7, dtype=torch.int32, device="cuda")
+    want = one_launch(rows, args, kw, table, status)
+    assert torch.equal(one_launch(rows, args, kw, table, status, places=(places, False)), want)
+    kept = dict(kw, topk=torch.full_like(kw["topk"], -1), block_table=torch.full_like(kw["block_table"], -1))
+    assert torch.equal(one_launch(rows, args, kept, table, status, places=(places, True)), want)
 
 
 def test_graph_replays_with_new_rows():
