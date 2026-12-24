@@ -226,6 +226,8 @@ class Target:
         if layout.rotorquant:
             from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
+            from tensorfold.cuda.sm70.ds41_sparse_attention import signals
+            self.attend_signals = signals(device)
             self.decode_attention = {
                 ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
                                      (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
@@ -675,7 +677,8 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window, split=turn is not None, turn=turn, places=places)
+                                decode_window=decode_window, signals=None if turn is None else self.attend_signals,
+                                turn=turn, places=places)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)

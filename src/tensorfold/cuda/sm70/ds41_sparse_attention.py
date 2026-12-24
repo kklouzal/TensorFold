@@ -39,7 +39,7 @@ def extension():
     sources = [here / "ds41_sparse_attention.cpp", here / "ds41_sparse_attention.cu"]
     headers = [here / name for name in (
         "ds41_sparse_attention.cuh", "ds41_sparse_attention_args.h", "ds41_sparse_attention_launch.h", "ds41_rotor_rope.cuh",
-        "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
+        "ds41_meeting.cuh", "ds41_meeting.h", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     flags = ["-O3", "--fmad=false"]
     return load_extension("tf_ds41_sparse_attention_", sources, headers, seed=repr(flags).encode(),
                           cuda_flags=flags)
@@ -50,13 +50,19 @@ def prepare():
     return extension()
 
 
+def signals(device, rows=64):
+    """What ``attend``'s CTAs count each other's progress in: for launches of up to ``rows`` tokens, one after the other."""
+    return torch.zeros((rows, 16), dtype=torch.int32, device=device)
+
+
 def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-           layout=None, source=None, topk=None, out=None, decode_window=False, split=False, turn=None, places=None):
-    """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands). ``split``: a token over
-    several CTAs (RotorQuant rings) instead of one. ``turn`` = (rope, status, layer), with ``split``: the output is
+           layout=None, source=None, topk=None, out=None, decode_window=False, signals=None, turn=None, places=None):
+    """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands). ``signals``: a token over
+    several CTAs (RotorQuant rings) instead of one, which signal each other there (``signals()``; for one launch at a time).
+    ``turn`` = (rope, status, layer), with ``signals``: the output is
     ``rotor_rope.rotate_rope_qdq``'s (inverse H64 basis, inverse RoPE, FP8 QDQ) of the FP32 sums, in the same launch;
     ``rope`` FP32 [T, 64]: the cosines and sines of every row's position (``ds41_query.rope_rows``). ``places``, with
-    ``split``: (int32 [T, 640], whether to read it): where the rows' keys lie, which layers that read the same selected keys
+    ``signals``: (int32 [T, 640], whether to read it): where the rows' keys lie, which layers that read the same selected keys
     share; the first of them leaves it, and later ones save the way from a row to its request, slot and pages."""
     if out is None:
         out = torch.empty_like(query)
@@ -75,5 +81,5 @@ def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache
     extension().attend(out, query, window_ring, window, step.qsl, req_slot, cache if compressed else None,
                        block_table if compressed else None, positions, step.valid, step.token_req,
                        topk if compressed else None, sink, SCALE, block_size, ratio, c_offset, 0, query.shape[0],
-                       compressed_row_bytes, decode_window, split, *(turn or (None, None, 0)), *(places or (None, False)))
+                       compressed_row_bytes, decode_window, signals, *(turn or (None, None, 0)), *(places or (None, False)))
     return out
