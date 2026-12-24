@@ -335,7 +335,8 @@ class Group:
         if 1 <= rows <= max_rows:
             if outs is None:
                 outs = [torch.empty(rows, n, dtype=torch.float16, device=x.device) for n in self.widths]
-            if self.spread_min <= rows <= TILE * SPREAD_PASSES[-1]:
+            from tensorfold.families.deepseek_v4.cuda import ab     # experiment only
+            if self.spread_min <= rows <= TILE * SPREAD_PASSES[-1] and not ab.on("nosp"):
                 return self.spread(x, outs, self.spread_k)
             self._rows(x, outs)
             return outs

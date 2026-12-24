@@ -731,14 +731,14 @@ class Target:
         # layer's cross-rank sum. Between fork and join the main stream launches no ds41_dense Group (router and
         # experts only), so the Groups' shared Scratch still has one user at a time.
         fork = (shard is None and not fused_shared
-                and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
+                and (1 << 20 if ab.on("inl") else SHARED_FORK_MIN) <= x.shape[0] < lattice_moe.MIN_TOKENS)     # experiment only
         if fork:
             main, side = torch.cuda.current_stream(), self.shared_stream
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
         routed = (self._route(ly, x, step, first, count, expert_to_local)
-                  if image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64 and ly.gate_shift is not None else None)
+                  if image is None and shard is None and (1 << 20 if ab.on("gate") else ROUTE_MIN) <= x.shape[0] <= 64 and ly.gate_shift is not None else None)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
         if routed is not None:
