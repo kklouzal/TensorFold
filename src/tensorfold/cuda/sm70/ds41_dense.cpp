@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <vector>
 #include "ds41_dense_launch.h"
-#include "ds41_meeting.h"
 
 namespace {
 

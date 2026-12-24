@@ -405,8 +405,8 @@ class Target:
             if ly.has_indexer:
                 index_query = index_shard.query_buffer(tokens, ly.idx_proj.shape[0], x.device)
             query, window = fused(x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
-                                     ring=(ring, step.req_slot) if stored else None,
-                                     index=index_query[0] if ly.has_indexer else None)
+                                  ring=(ring, step.req_slot) if stored else None,
+                                  index=index_query[0] if ly.has_indexer else None)
         elif rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
