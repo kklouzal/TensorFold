@@ -19,6 +19,10 @@ constexpr int kTile = 32, kPair = 2;       // keys a tile, tiles a CTA
 constexpr int kStats = 3 * kHeads, kHalfGroups = kDim / kRotorHalf;
 static_assert(kHalfGroups == kHeads, "a stats row is three groups of eight floats");
 
+#ifndef PAIR_COPIES
+#define PAIR_COPIES 16
+#endif
+constexpr int kCopies = PAIR_COPIES;       // of the table of a code byte's two values
 constexpr int kThreads = ds41_dense::kSpreadThreads, kBlocks = 160, kRegisters = 128;  // two CTAs an SM of the V100
 // The projections in units of a CTA: 8 weight tiles (one a warp) x one group of 128 columns.
 constexpr int kLatentTiles = kLatent / 32, kLatentChunks = kValues / 128;
@@ -47,7 +51,7 @@ inline int64_t work_bytes(int64_t keys, int64_t tokens, int64_t mt) {
 constexpr int64_t shared_bytes(int64_t mt) {
   constexpr int64_t values = kThreads * 16 * sizeof(float);       // the values' partial sums; more than their operands
   const int64_t staged = mt * 128 * 16;
-  return (values > staged ? values : staged) + 256 * sizeof(uint32_t) + (kHeads * 2 + 2) * sizeof(float) +
+  return (values > staged ? values : staged) + 256 * kCopies * sizeof(uint32_t) + (kHeads * 2 + 2) * sizeof(float) +
          kHeads * kRotorHalf * sizeof(float);
 }
 

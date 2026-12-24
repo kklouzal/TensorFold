@@ -86,7 +86,10 @@ __device__ __forceinline__ const uint8_t* readable(const Args& a, uint64_t row) 
 // The CTA's shared memory: a stage's operands or partial sums, and what stages keep.
 struct Shared {
   unsigned char* area;           // [max of the stages], 16-byte aligned
-  uint32_t* pairs;               // [256] centroid_pair
+  uint32_t* pairs;               // [256][kCopies] centroid_pair
+  // The entry of a code byte, from the lane's copy: 32 random entries of one table meet 3.5 deep in some of the shared
+  // memory's 32 banks, those of 16 copies of it, each two lanes', at most 2 deep.
+  __device__ __forceinline__ uint32_t pair(uint32_t byte) const { return pairs[byte * kCopies + threadIdx.x % kCopies]; }
   float (*soft)[2];              // [8] the token's softmax: m, 1 / den
   float* top;                    // [1] the half group's largest key scale
   float (*turned)[kRotorHalf];   // [8] output values
@@ -139,7 +142,7 @@ __device__ __forceinline__ void scores(const Args& a, const Work& s, const Share
       const uint2 v = codes[4 * j + i / 4];
       const uint32_t c = (i & 2 ? v.y : v.x) >> (16 * (i & 1));
       const uint2 q = *reinterpret_cast<const uint2*>(qa + kRotorHalf * j + 4 * i);
-      mma_rc(acc[j], q.x, q.y, room.pairs[c & 255u], room.pairs[(c >> 8) & 255u]);
+      mma_rc(acc[j], q.x, q.y, room.pair(c & 255u), room.pair((c >> 8) & 255u));
     }
   }
   const int crow = (lane & 1) + ((lane >> 4) << 2);
@@ -304,7 +307,8 @@ __device__ __forceinline__ void values(const Args& a, const Work& s, const Turn&
     const uint2 p = *reinterpret_cast<const uint2*>(pa + 4 * i);
 #pragma unroll
     for (int j = 0; j < J; ++j)
-      mma_rr(o[j], p.x, p.y, room.pairs[(codes[i] >> (16 * j)) & 255u], room.pairs[(codes[i] >> (16 * j + 8)) & 255u]);
+      mma_rr(o[j], p.x, p.y, room.pair((codes[i] >> (16 * j)) & 255u),
+             room.pair((codes[i] >> (16 * j + 8)) & 255u));
   }
   __syncthreads();
 #pragma unroll
@@ -389,13 +393,16 @@ __global__ void __launch_bounds__(kThreads, 2)
     attend_rows(Args a, Work s, Turn turn, dmvns::Seg wo_a, dmvns::Seg wo_b, uint64_t* meeting, int tokens) {
   constexpr int kArea = kThreads * 16 * sizeof(float) > MT * 128 * 16 ? kThreads * 16 * sizeof(float) : MT * 128 * 16;
   __shared__ __align__(16) unsigned char area[kArea];
-  __shared__ uint32_t pairs[256];
+  __shared__ uint32_t pairs[256 * kCopies];
   __shared__ float soft[kHeads][2], top[1], turned[kHeads][kRotorHalf];
   static_assert(sizeof(area) + sizeof(pairs) + sizeof(soft) + sizeof(top) + sizeof(turned) <= shared_bytes(MT));
   const Shared room{area, pairs, soft, top, turned};
   uint4* const staged = reinterpret_cast<uint4*>(area);
   const int block = blockIdx.x;
-  pairs[threadIdx.x] = centroid_pair(threadIdx.x);
+  static_assert(kThreads == 256, "a thread a code byte");
+  const uint32_t pair = centroid_pair(threadIdx.x);
+#pragma unroll
+  for (int i = 0; i < kCopies; ++i) pairs[threadIdx.x * kCopies + ((threadIdx.x >> 1) + i) % kCopies] = pair;  // no two lanes in a bank
   constexpr int kScoreUnits = W / (kPair * kTile);
   for (int u = block; u < tokens * kScoreUnits; u += kBlocks) scores<W>(a, s, room, u / kScoreUnits, u % kScoreUnits);
   unsigned long long all = ds41_meeting::arrive(meeting, kBlocks, block == 0);
