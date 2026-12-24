@@ -185,8 +185,9 @@ def chunk_end(bounds, start: int, n: int) -> int:
 
 def default_keep_slots(streams: int) -> int:
     """Idle slots that keep conversations' prefix chains in VRAM. Their caches come from the page budget (evicted
-    first when a live stream needs pages); a slot's own fixed cost is its rings (2.6 MiB/rank with RotorQuant) and the kept points'
-    last-row logits on rank 0 (517 KB each, outside the page ledger), so the count stays near the stream count."""
+    first when a live stream needs pages); a slot's own fixed cost is its rings (2.6 MiB/rank with RotorQuant) and the
+    kept points' last-row logits on rank 0 (517 KB each, outside the page ledger), so the count stays near the stream
+    count."""
     return max(8, streams)
 
 

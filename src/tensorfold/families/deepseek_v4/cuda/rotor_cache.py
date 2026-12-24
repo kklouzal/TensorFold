@@ -1,4 +1,4 @@
-"""DeepSeek's single K=V latent row in the registered SM70 RotorQuant basis: 4-bit codes in the pages, 8-bit in the window."""
+"""DeepSeek's K=V latent rows in the registered SM70 RotorQuant basis: 4-bit codes in the pages, 8-bit in the window."""
 
 import torch
 

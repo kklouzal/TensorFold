@@ -345,6 +345,7 @@ exactly, and the timing comparison found no established change.
 DeepSeek-V4.1's `--kv-dtype rotorquant-iso64-norm4-h64` stores its compressed latents at 4 bits and the last 128 rows of its
 sliding window at [8 bits](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows) (4 before 2026-12-24); perplexity falls by
 0.12%, speed is the same, and the results below were measured with 4-bit windows.
+
 ### Current DeepSeek-V4.1 deployment
 
 The deployed V100 service (TP8/ETP4, RotorQuant Q4, 200 W per GPU since 2026-12-08 (185 W before), `--draft-method dspark --mtp-drafts 5`)
