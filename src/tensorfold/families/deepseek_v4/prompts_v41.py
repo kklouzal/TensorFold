@@ -196,18 +196,22 @@ def _generation(text: Any, messages: list[dict[str, Any]], thinking: bool, add_g
 
 def render_literals(messages: list[dict[str, Any]], protection: Any, *, tools: list[dict[str, Any]] | None = None,
                     thinking: bool = False, reasoning_effort: Any = None, add_generation_prompt: bool = True,
-                    max_bytes: int | None = None, images: bool = False, response_format: Any = None) -> Any:
+                    max_bytes: int | None = None, images: bool = False, response_format: Any = None,
+                    continued: bool = False) -> Any:
     """The V4.1 prompt as a ``RenderedPrompt``: encoder-written controls trusted, request strings data
     (``protection``: the tokenizer's ``PromptLiterals``; ``max_bytes`` bounds the request values it reads). With
     ``images`` each image part is one trusted ``<｜deepseek_image｜>`` (the vision frontend expands it).
-    ``response_format`` as in ``render``."""
+    ``response_format`` as in ``render``. ``continued``: ``messages`` start with the assistant turn after a prompt
+    rendered before, whose system message showed ``tools`` and ``response_format``; what follows that prompt's text."""
     from tensorfold.server.prompt_literals import RenderedPrompt
     from tensorfold.server.prompt_origin import trusted
     from .literal_prompts_v41 import encode
 
-    msgs, thinking, effort = _prepare(messages, tools, thinking, reasoning_effort, images, response_format)
+    shown = (None, None) if continued else (tools, response_format)
+    msgs, thinking, effort = _prepare(messages, shown[0], thinking, reasoning_effort, images, shown[1])
     values, _ = protection.protect(msgs, **({"max_bytes": max_bytes} if max_bytes is not None else {}))
-    text = encode(values, thinking_mode="thinking" if thinking else "chat", reasoning_effort=effort)
+    text = encode(values, thinking_mode="thinking" if thinking else "chat", reasoning_effort=effort,
+                  drop_thinking=not continued, continued=continued)
     return RenderedPrompt(_generation(text, msgs, thinking, add_generation_prompt, trusted), protection.literals)
 
 

@@ -5,6 +5,9 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1: a longer conversation no longer makes every count and prompt slower.** With tools (or thinking off),
+  a conversation's next prompt starts with its last one, so the server renders and encodes only the messages after it. One
+  CPU core: a prompt or `/v1/tokenize` count at 205K tokens takes 23 ms instead of 78, at 705K tokens 72 instead of 250.
 - **`/v1/messages` answers again on CUDA servers.** Every generation through the Anthropic Messages API returned HTTP 500 since
   2026-11-11: it read a field only Responses replies have. [Messages API](docs/api.md)
 - **DeepSeek-V4.1: images a conversation keeps no longer cost their preparation on every turn.** The server remembers the
