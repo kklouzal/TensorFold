@@ -7,7 +7,7 @@ import sys
 
 import pytest
 import torch
-from test_ds41_dense_spread import planes, weights
+from ds41_planes import planes, weights
 
 from tensorfold.cuda.sm70 import ds41_dense as dense
 from tensorfold.cuda.sm70 import ds41_query
@@ -313,13 +313,11 @@ def test_live_rows_reach_their_ring_across_its_wrap_and_never_the_scratch_slot()
 
 def bench(path):
     """us per call in CUDA graphs of 40 layers' weights (as in decoding, no call finds its own in L2): the separate
-    launches (qa_kv by dense_spread from 17 rows), one launch; an indexer layer's operands beside it by the launches they
-    took ("+separate"), in it ("+one")."""
+    launches, one launch; an indexer layer's operands beside it by the launches they took ("+separate"), in it ("+one")."""
     calls, rope, found, scratch = 40, table(), [], dense.Scratch("cuda", 0)
     parts = [layer(dense.Q5K, i, scratch, index=True) for i in range(calls)]
     layers, index = [p[:4] for p in parts], [p[4] for p in parts]
     for qa_kv, *_ in layers:
-        qa_kv.use_spread(17)
     fused = [ds41_query.QueryRows(*parts, EPS, more) for parts, more in zip(layers, index)]
     for rows in (1, 3, 6, 8, 12, 16, 17, 24, 32, 40, 48, 64):
         x, positions, valid = inputs(rows, rows)

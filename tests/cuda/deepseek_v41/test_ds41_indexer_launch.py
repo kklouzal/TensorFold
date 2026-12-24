@@ -180,7 +180,7 @@ def check(comm, rank):
 def bench(comm, rank):
     """us per call: the median replay of 40 in a graph, each behind 20 MB of weights read by a projection, less those reads
     alone; both orders, the lower median."""
-    from test_ds41_dense_spread import planes
+    from ds41_planes import planes
     from test_ds41_index_scores_grid import keys_for
 
     from tensorfold.cuda.sm70 import ds41_dense as dense

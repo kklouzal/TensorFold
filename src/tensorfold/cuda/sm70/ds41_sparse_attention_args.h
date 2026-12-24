@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Tensor checks of the DeepSeek-V4.1 sparse attention kernels' operands: ds41_sparse_attention.cpp, ds41_attend_rows.cpp.
+// Tensor checks of the DeepSeek-V4.1 sparse attention kernels' operands (ds41_sparse_attention.cpp).
 #pragma once
 #include <torch/extension.h>
 #include <cstdint>

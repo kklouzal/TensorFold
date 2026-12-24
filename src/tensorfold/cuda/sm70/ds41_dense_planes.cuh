@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-// The dmv13 planes of ds41_dense.cu in registers, and dense_spread's pass over one CTA's tiles and K-groups: shared with
-// ds41_query.cu, which goes on from the products inside its launch. Provenance: ds41_dense.cu.
+// The dmv13 planes of ds41_dense.cu in registers, and one weight pass spread over the GPU (spread_body): a CTA owns kSpread
+// (8) tiles, one a warp, times GC K-groups, stages its GC * 128 activation columns of every row in shared memory once, and
+// then streams its weights with no barrier. The launches that go on from the products use it: ds41_query.cu,
+// ds41_compress.cu, ds41_draft_context.cu and others through ds41_row_ops.cuh. Provenance: ds41_dense.cu.
 #pragma once
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -76,8 +78,7 @@ __device__ __forceinline__ void decode_planes(const Loaded<FMT>& L, int st, uint
   }
 }
 
-constexpr int kSpread = kSpreadTiles, kSpreadChunks = kSpreadMaxChunks;
-
+constexpr int kSpread = kSpreadTiles;
 
 // The activations of K-groups [g0, g0 + GC) into xs, [row tile][group][16 x 8 columns][8 rows]: zeros past M and K.
 // WEIGHTED: FP16(x * weight), weight FP32 [K]; GC * 128 must divide the CTA's 256 threads, so that a thread stages one

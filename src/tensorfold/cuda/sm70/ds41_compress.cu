@@ -8,7 +8,7 @@
 //   latent = z / rms(z) * w;   page row: RotorQuant(RoPE(latent)) (codec 11: H64 basis, 4-bit codes, FP16 scale a half group)
 //   key = K latent;            page row: FP4(RoPE(key / rms(key) * k)), both at the position of the group's first token
 //
-// The 80 CTAs, one per SM, stream the projections as dense_spread does: 8 tiles of 32 outputs x 128 or 256 columns each, whose
+// The 80 CTAs, one per SM, stream the projections as spread_body does: 8 tiles of 32 outputs x 128 or 256 columns each, whose
 // products on the tensor cores (32 columns an accumulator, their sums rounded: the cores' own sums truncate) go to `work`.
 // They meet (ds41_meeting.cuh), and CTA t makes token t's rows; the token before a group's second one is summed again by it.
 // BF16 times 2^shift (ds41_gate.fp16_shift) is exactly FP16, so every product is exact. A token's rows are a fixed function of

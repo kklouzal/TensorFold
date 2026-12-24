@@ -1312,7 +1312,7 @@ these now run as follows:
 | Kernel | Does, in one launch | Before |
 |---|---|---|
 | `ds41_query` | from the attention's input rows to the query in the basis, the window row, an indexer layer's index query and head weights | the input projections, the index query's projection, norm and RoPE, and the head weights each apart |
-| `ds41_attend_rows` (from 24 rows, compressed layers) | from the query to the hidden rows' partial sums | 3 launches |
+| `ds41_attend_rows` (from 24 rows, compressed layers; [removed since](#attention-in-separate-launches-again-2026-12-24)) | from the query to the hidden rows' partial sums | 3 launches |
 | `ds41_index_select` | a rank's scores to its candidates; in a second launch, the ranks' candidates to the top k ([one launch for all since](#the-decode-indexer-in-one-launch-2026-12-23), but for whole rows of the 1M class) | several each |
 | `ds41_compress` | the compressor's projections, pooling, norms, RotorQuant row and index key, into the pages | a launch for each |
 | `ds41_hc` | also makes the cross-GPU sum of the branch it adds, and reads the summed rows where they arrive | 2 launches |

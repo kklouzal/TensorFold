@@ -191,7 +191,7 @@ def test_graph_replays_follow_the_scores(selection):
 
 
 def main(output):
-    from test_ds41_dense_spread import planes
+    from ds41_planes import planes
 
     from tensorfold.cuda.sm70 import ds41_dense as dense
     from tensorfold.cuda.sm70.ds41_index_select import Selection, merge

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// What the DeepSeek-V4.1 sparse attention kernels share: the prompt rows' (ds41_sparse_attention.cu) and the decode rows'
-// (ds41_attend_rows.cu). Provenance: ds41_sparse_attention.cu.
+// What the DeepSeek-V4.1 sparse attention kernels of ds41_sparse_attention.cu share. Provenance: there.
 #pragma once
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

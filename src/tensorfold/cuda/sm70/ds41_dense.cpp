@@ -181,37 +181,6 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   C10_CUDA_CHECK(error);
 }
 
-// The same products for M <= 8 * mt rows from CTAs of 8 tiles x GC K-groups that meet (dense_spread).
-void ds41_dense_spread(torch::Tensor x, std::vector<torch::Tensor> codes, std::vector<torch::Tensor> high,
-                       std::vector<torch::Tensor> scale, std::vector<torch::Tensor> out, std::vector<int64_t> fmt,
-                       std::vector<int64_t> n, int64_t K, int64_t GC, int64_t mt, torch::Tensor ws,
-                       torch::Tensor meeting) {
-  const c10::cuda::CUDAGuard guard(x.device());
-  const int M = static_cast<int>(x.size(0));
-  TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt, "ds41_dense: M must fit the tiles");
-  check_rows(x, K);
-  const Projection p = projection(M, codes, high, scale, out, fmt, n, K, 1);
-  for (const torch::Tensor& o : out)   // the kernel stores two neighbouring columns at once
-    TORCH_CHECK(reinterpret_cast<uintptr_t>(o.data_ptr()) % (2 * o.element_size()) == 0 &&
-                    (M == 1 || o.stride(0) % 2 == 0),
-                "ds41_dense: spread outputs start, and step from row to row, on a pair of columns");
-  const int64_t chunks = GC >= 1 ? (p.G + GC - 1) / GC : 0, blocks = (p.tiles + kSpreadTiles - 1) / kSpreadTiles * chunks;
-  TORCH_CHECK(chunks >= 1 && chunks <= kSpreadMaxChunks, "ds41_dense: 1..", kSpreadMaxChunks, " K chunks");
-  TORCH_CHECK(ws.is_cuda() && ws.scalar_type() == torch::kFloat32 && ws.numel() >= spread_floats(p.tiles, chunks, mt),
-              "ds41_dense: workspace too small");
-  if (chunks > 1)
-    ds41_meeting::require_together(x.device().index(), blocks, kSpreadThreads, kSpreadRegisters,
-                                   spread_shared_bytes(mt, GC));
-  Rows outcome = Rows::kUnsupported;
-  const cudaError_t error =
-      launch_spread(p.segs, p.nseg, p.tiles, reinterpret_cast<const __half*>(x.data_ptr()), static_cast<int>(x.stride(0)),
-                    M, int(K), p.S, p.G, int(GC), p.fa, p.fb, int(mt), ws.data_ptr<float>(),
-                    ds41_meeting::counter(meeting, x.device()), out[0].scalar_type() == torch::kFloat32,
-                    at::cuda::getCurrentCUDAStream(), outcome);
-  TORCH_CHECK(outcome != Rows::kUnsupported, "ds41_dense: unsupported row tiles ", mt);
-  C10_CUDA_CHECK(error);
-}
-
 void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch::Tensor out) {
   const c10::cuda::CUDAGuard guard(table.device());
   TORCH_CHECK(table.is_cuda() && table.scalar_type() == torch::kUInt8 && table.dim() == 2 &&
@@ -237,6 +206,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("pack_planes", &ds41_pack_planes);
   m.def("restore_planes", &ds41_restore_planes);
   m.def("dense_rows", &ds41_dense_rows);
-  m.def("dense_spread", &ds41_dense_spread);
   m.def("q5k_rows", &ds41_q5k_rows);
 }

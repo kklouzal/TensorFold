@@ -4,7 +4,7 @@
 //
 //   state = FP16(x * r * w),  r = 1 / rms(x);   row = QDQ(RoPE(v * kv / rms(kv))),  kv = FP16(state KV^T) of each stage
 //
-// The projections stream their weights as dense_spread does (ds41_dense_planes.cuh; 6 tiles of 32 outputs x 512 columns a CTA)
+// The projections stream their weights with spread_body (ds41_dense_planes.cuh; 6 tiles of 32 outputs x 512 columns a CTA)
 // and leave products that the CTAs sum over the columns. FP16 cuts of the kv row and FP8 QDQ as in the oracle
 // (dspark_reference.py). Built with --fmad=false (ds41_rotor_rope.cuh's helpers).
 #include "ds41_draft_context_launch.h"

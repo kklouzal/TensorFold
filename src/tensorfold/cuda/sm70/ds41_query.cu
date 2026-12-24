@@ -5,7 +5,7 @@
 //   query[t, h] = H64(RoPE((W (w * low_t))_h * r_t)),  r_t = 1 / rms(low_t)
 //   window[t]   = RotorQuant(RoPE(v * kv_t / rms(kv_t)))     (codec 11: H64 basis, 4-bit codes, FP16 scale a half group)
 //
-// The CTAs stream QA and KV as dense_spread does (ds41_dense_planes.cuh: 8 tiles x 512 columns each), leave their products
+// The CTAs stream QA and KV with spread_body (ds41_dense_planes.cuh: 8 tiles x 512 columns each), leave their products
 // in `work`, meet (ds41_meeting.cuh), sum them over the columns, in order, and meet. low_t's RMS is one factor of its
 // token, so W multiplies FP16(w * low_t) and the factor follows. W streams likewise (8 tiles x 256 columns a CTA); its
 // products and the rows' factors go to `work`, and the CTAs meet. Then warps take the outputs in blocks of 64 values, the
