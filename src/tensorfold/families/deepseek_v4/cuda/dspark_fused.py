@@ -157,10 +157,10 @@ class Forward:
         return self.comm.pending(partial) or self.comm.sum_half(partial)
 
     def _experts(self, k, x):
-        from tensorfold.cuda.sm70 import ds41_route, onecat_ds41
+        from tensorfold.cuda.sm70 import ds41_route, ds41n_route, onecat_ds41
 
         rows, first = x.shape[0], self.w.first_expert
-        local, weights = ds41_route.route(x, k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, first,
+        local, weights = (ds41n_route if ab.on("rout") else ds41_route).route(x, k.gate, k.gate_shift, k.gate_bias, dw.TOP_K, 1.5, first,
                                           len(self.w.layout.experts), meeting=self.meeting)
         # The shared expert runs beside the routed ones, which leave SMs free: forked before them, joined before the sum.
         # `x` is written before the fork; the branch's tensors are allocated on its stream and used again only by later

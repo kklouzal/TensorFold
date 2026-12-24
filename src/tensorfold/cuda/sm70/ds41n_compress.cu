@@ -16,12 +16,8 @@
 // Torch-free: tensor checks, device guard and stream are ds41_compress.cpp's.
 #include "ds41_compress_launch.h"
 #include "ds41_meeting.cuh"
-#include "ds41n_row_ops.cuh"
+#include "ds41_row_ops.cuh"
 
-#ifndef KEY_AHEAD
-#define KEY_AHEAD 4
-#define KEY_EARLY 1
-#endif
 namespace ds41_compress {
 namespace {
 using namespace ds41_rows;
@@ -64,9 +60,9 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, d = warp * 64 + 2 * lane;
   const int request = a.token_req[t];
   const int64_t position = a.positions[t];
-  // K's part of this warp: 32 of the key's values x half of the latent's, `ahead` steps of 32 columns under way from the
-  // start (one load after the other took as long as the rest of the token's work).
-  constexpr int key_steps = kLatent / 64, ahead = KEY_AHEAD;
+  // K's part of this warp: 32 of the key's values x half of the latent's, 32 columns a step. `ahead` steps are under way
+  // from the start: one load after the other, once the latent was there, took 13 of the launch's 48 us.
+  constexpr int key_steps = kLatent / 64, ahead = 8;
   const int tile = warp & 3, half = warp >> 2;
   const uint4* const key_row = reinterpret_cast<const uint4*>(a.key_weight + (tile * 32 + tile_output(lane)) * kLatent) + half * key_steps * 4;
   uint4 next[ahead][4];
@@ -74,9 +70,8 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
 #pragma unroll
     for (int j = 0; j < 4; ++j) next[step % ahead][j] = key_row[step * 4 + j];
   };
-  if (KEY_EARLY)
 #pragma unroll
-    for (int k = 0; k < ahead; ++k) fetch(k);
+  for (int k = 0; k < ahead; ++k) fetch(k);
   const auto projected = [&](int token, int matrix) {
     return times(sum_products<MT, chunks, tiles>(a.work, token, matrix * kWarps + warp), RATIO == 1 ? 1.f : a.drop[matrix]);
   };
@@ -139,9 +134,6 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
   {
     const bool there = tile_token(lane) == 0;
     float sum[8] = {};
-    if (!KEY_EARLY)
-#pragma unroll
-      for (int k = 0; k < ahead; ++k) fetch(k);
 #pragma unroll
     for (int i = 0; i < key_steps; ++i) {
       uint4 w[4];
@@ -155,7 +147,7 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
 #pragma unroll
       for (int e = 0; e < 8; ++e) sum[e] = __fadd_rn(sum[e], part[e]);
     }
-    if (!(lane & 17)) {  // the accumulators of token 0 (by_token)
+    if (!(lane & 17)) {  // sum_products' map at token 0
       float* const to = half_key[half] + tile * 32 + ((lane >> 1) & 1) * 2 + (lane >> 2) * 8;
       to[0] = sum[0];
       to[1] = sum[1];

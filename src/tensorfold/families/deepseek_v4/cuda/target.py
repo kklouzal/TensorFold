@@ -222,10 +222,8 @@ class Target:
         if layout.rotorquant:
             from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
-            from tensorfold.cuda.sm70.ds41n_query import QueryRows as NewQueryRows     # experiment only
-            self.new_query = {
-                ly.index: NewQueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
-                                       (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None) for ly in w.layers}
+            from tensorfold.cuda.sm70.ds41n_attend_rows import AttendRows as NewAttendRows     # experiment only
+            self.new_attend = {ly.index: NewAttendRows(ly.wo_a, ly.wo_b) for ly in w.layers if ly.ratio}
             self.decode_attention = {
                 ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
                                      (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
@@ -353,7 +351,7 @@ class Target:
         over the 8 ranks (exactly one rank contributes each row). ``transition``: the rows go to an HC transition only,
         which makes the sum (``_branch_sum``) where it can."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
-        if ab.on("embed") and transition and self.native_hc and ids.shape[0] <= 64:
+        if transition and self.native_hc and ids.shape[0] <= 6:
             rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float32, device=ids.device)
             if (later := self.c.pending(rows)) is not None:
                 dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
@@ -428,7 +426,7 @@ class Target:
             stored = ordinary_decode and step.pack_window_ring
             if ly.has_indexer:
                 index_query = index_shard.query_buffer(tokens, ly.idx_proj.shape[0], x.device)
-            query, window = (self.new_query[ly.index] if ab.on("quer") else fused[0])(x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
+            query, window = fused[0](x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
                                      ring=(ring, step.req_slot) if stored else None,
                                      index=index_query[0] if ly.has_indexer else None)
         elif rotor is not None:
@@ -488,7 +486,7 @@ class Target:
                              topk=shared["topk"])
         one_launch = fused is not None and fused[1] is not None and tokens >= (65 if ab.on("sep") else ATTEND_ROWS_MIN)
         if one_launch:
-            partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
+            partial = (self.new_attend[ly.index] if ab.on("luts") else fused[1])(query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
         elif cold is None:
             if fused is not None:
                 extra["turn"] = rope_cs, rotor.status, ly.index
@@ -690,7 +688,7 @@ class Target:
     # ---- MoE
     def _route(self, ly, x, step, first, count, expert_to_local):
         """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
-        from tensorfold.cuda.sm70 import ds41_route
+        from tensorfold.cuda.sm70 import ds41_route, ds41n_route
 
         g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
         if counted:
@@ -698,7 +696,7 @@ class Target:
             more = dict(expert_counts=self.expert_usage.counts[:, ly.index], expert_sample=step.expert_sample,
                         req_slot=step.req_slot if step.single_token_slots or drafted else None,
                         token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
-        return ds41_route.route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale, first, count,
+        return (ds41n_route if ab.on("rout") else ds41_route).route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale, first, count,
                                 meeting=self.meeting, expert_to_local=expert_to_local, **more)
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
