@@ -107,7 +107,9 @@ def draft_graph_bytes(shapes, context):
     counts = lambda menu: 1 + len(menu[0] if menu else ())
     forwards = sum(counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
                    for width, depth, rows, menu in shapes)
-    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * forwards * len(index_classes(context, VERIFY_INDEX_CLASSES))
+    from . import ab                    # experiment only: 160 MiB for each variant's captures and buffers
+    return (DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * forwards * len(index_classes(context, VERIFY_INDEX_CLASSES))
+            + (160 << 20) * (len(ab.VARIANTS) - 1))
 
 
 def prompt_room_bytes() -> int:

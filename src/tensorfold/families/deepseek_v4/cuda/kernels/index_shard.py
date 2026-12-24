@@ -116,7 +116,8 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 
     reads = hierarchy is not None and not hierarchy[2]      # a consumer layer of the pool: its rows are the pool's slots
     slots = hierarchy[0].shape[1] * hierarchy[1] if reads else width
-    if (reads or width < RANK_LOCAL_MIN) and ds41_indexer.admitted(comm, tokens, slots):
+    from .. import ab     # experiment only
+    if (reads or width < RANK_LOCAL_MIN or ab.current[:1] == "m") and ds41_indexer.admitted(comm, tokens, slots):
         _ratio, _rows, _c, offset = layout.regions[source]
         pool = _pool(hierarchy, publish=not reads)
         result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=device)

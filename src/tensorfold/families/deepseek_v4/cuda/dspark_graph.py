@@ -13,6 +13,7 @@ import torch
 from tensorfold.cuda.sm70 import ds41_round
 from tensorfold.cuda.tp_rows import compact_packet
 
+from . import ab
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class
 from .kernels.triton_utils import on_triton_device
@@ -314,6 +315,7 @@ class SpecShape:
             for size in fewer) + (self.step,)
         for step in self.steps:
             spec.validate_step(target, step)   # even depth zero may settle a prior verify block
+        self.variant = ab.VARIANTS.index(ab.current)
         self.graph = None
         self._graph_out = None
         self._logits = None     # the frame's logits outside the shared capture pool (``capture``)
@@ -442,6 +444,8 @@ class SpecShape:
         taps = self.taps[:step.ids.shape[0]]
         prior = target.index_context
         target.index_context = self.index_context
+        if self.index_context > 32768 and ab.current[:1] == "m":     # experiment only: m128, m256: a middle index class
+            target.index_context = int(ab.current[1:]) << 10
         try:
             state = target.begin(step)
             target.layers_with_draft_taps(state, target.units, indices, taps)
@@ -642,8 +646,17 @@ class SpecShape:
         stream.synchronize()
         graph = torch.cuda.CUDAGraph()
         frame = stream if len(self.steps) == 1 else outer
+        record = ab.ALLOC and self.bucket == 1 and self.engine.rank == 0 and self.variant == 0      # experiment only
+        if record:
+            torch.cuda.memory._record_memory_history("all", context="all", stacks="python", max_entries=1_000_000)
         with torch.cuda.graph(graph, pool=pool, stream=frame):
             self._graph_out = self._body(stream=stream)
+        if record:
+            import pickle
+            snapshot = torch.cuda.memory._snapshot()
+            torch.cuda.memory._record_memory_history(None)
+            name = f"{ab.ALLOC}.{'-'.join(map(str, self.sizes))}.{self.index_context}.{int(self.copies is not None)}.pkl"
+            pickle.dump(snapshot["device_traces"][torch.cuda.current_device()], open(name, "wb"))
         torch.cuda.current_stream().wait_stream(frame)
         self.graph = graph
 
@@ -740,6 +753,7 @@ class FixedVerifyOwner:
                        for key, s in self._plain.items())):
             raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at every index "
                              "class")
+        self.alternates: dict[int, tuple[dict, dict]] = {}    # experiment only: ab.py
         self.copies = copies
         self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
         self.shape = widest
@@ -802,7 +816,10 @@ class FixedVerifyOwner:
         smallest index class covering them, without the counts for copies when no slot has any staged; refuses rows
         past every class."""
         key = self._width(len(slots)), smallest_class(self.classes, end)
-        return self._by_key[key] if not self.copying.isdisjoint(slots) else self._plain.get(key, self._by_key[key])
+        by_key, plain = self.alternates.get(ab.turn(self.next_sequence), (self._by_key, self._plain))
+        if key not in by_key:
+            by_key, plain = self._by_key, self._plain
+        return by_key[key] if not self.copying.isdisjoint(slots) else plain.get(key, by_key[key])
 
     def depth_for(self, count: int) -> int:
         """The most drafts of one stream in a vector of ``count`` streams."""
@@ -826,6 +843,19 @@ class FixedVerifyOwner:
             torch.cuda.synchronize()
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             self.capture_bytes[i] = before - after
+        for variant, sets in self.alternates.items():
+            ab.choose(ab.VARIANTS[variant])
+            free = torch.cuda.mem_get_info()[0]
+            # In one order on every rank, which a set of shapes with equal rows does not have: each capture's warm-up runs
+            # cross-rank sums.
+            for shape in sorted(dict.fromkeys((*sets[0].values(), *sets[1].values())),
+                                key=lambda s: (-s.tokens, s.bucket)):
+                shape.capture(pool, stream, outer)
+            torch.cuda.synchronize()
+            if self.shape.engine.rank == 0:
+                print(f"[tensorfold] AB variant {variant} {ab.current}: {len(sets[0]) + len(sets[1])} shapes, "
+                      f"{(free - torch.cuda.mem_get_info()[0]) >> 20} MiB", flush=True)
+        ab.choose(ab.VARIANTS[0])
         torch.cuda.synchronize()
         for posted in {shape.posted for shape in self.shapes} - {None}:
             posted.restart()
@@ -949,6 +979,9 @@ class FixedVerifyOwner:
             successor._staged.copy_(shape._staged)
         self._landed()
         output = successor.replay()
+        if ab.log is not None and snapshot is not None:
+            ab.log.accepted(sequence - 1, host)
+            ab.log.frame(sequence, successor, True)
         self.pending = sequence, self.pending[1]
         self.pending_shape = successor
         self._pending_positions = None
@@ -990,6 +1023,8 @@ class FixedVerifyOwner:
                             max(entry.position for entry in entries) + self.depth_for(count) + 1)
         self._landed()
         output = shape.run(entries, expert_sample=self._take_expert_flag())
+        if ab.log is not None and shape.engine.rank == 0:
+            ab.log.frame(sequence, shape, False)
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape
         self._pending_positions = {entry.slot: entry.position for entry in entries}
