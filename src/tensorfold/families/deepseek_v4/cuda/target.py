@@ -69,6 +69,9 @@ ROUTE_MIN = 3
 # +0.08 +-0.11, 32 rows -0.02 +-0.15.
 EMBED_TERMS_MAX = 6
 DRAFT_TAP_LAYERS = (37, 38, 39)
+# The first layer whose compressed KV and index keys no later layer adds to: from here a prompt chunk's rows serve only its
+# last row's logits, the 128-row windows and the drafter's taps.
+DECODER_FIRST = 20
 
 
 @dataclass(frozen=True)
@@ -137,6 +140,8 @@ class Step:
     expert_sample: torch.Tensor | None = None  # device scalar: 0 off, 1 prefill, 2 decode
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
+    window_from: int = 0         # a decoder tail (``Target._enter_decoder``): its first position. Its windows start there,
+                                 # and the chunk's compressed KV is stored
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
@@ -359,7 +364,7 @@ class Target:
                 qr = self._norm(q_low, ly.q_norm)
         else:
             tokens, index_query = shard.tokens, None
-            qr, normalized_window, head, compressed = self._prompt_rows(ly, x, shard)
+            qr, normalized_window, head, compressed = self._prompt_rows(ly, x, shard, not step.window_from)
             x = None        # every later use of the input rows reads the gathered projections
         query = self._linear(qr, ly.wq_b).view(tokens, -1, 512) if fused is None else None
         pool = self.pool
@@ -426,31 +431,8 @@ class Target:
         if ly.ratio:
             if ly.owns_kv and fused is not None and ly.index in self.compressors:
                 self._store_compressed(ly, x, step, table, valid)
-            elif ly.owns_kv:
-                latent = self._compress(ly, x, step, compressed)
-                key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
-                # Index key and compressed latent rotate at the window's first position, max(p - (ratio - 1), 0).
-                key = qr_ops.apply_rope(key, positions, table, shift=ly.ratio - 1)
-                pk.insert_rows(pool.cache, key, positions, valid, step.token_req, step.block_table,
-                               layout=pool.layout, layer=ly.index, compressed=False)
-                compact = qr_ops.apply_rope(latent, positions, table, shift=ly.ratio - 1)
-                if rotor is not None:
-                    # Rows that complete a compressed window: the same for every KV-owning layer of a ratio in this
-                    # forward (valid and positions are fixed for it), so computed once and kept in ``shared``.
-                    live = valid if ly.ratio == 1 else shared.get(("compressed_live", ly.ratio))
-                    if live is None:
-                        live = shared[("compressed_live", ly.ratio)] = valid & ((positions + 1) % ly.ratio == 0)
-                    if cold is not None:
-                        # Consumers read only the latest source. Keep its scratch pages across a layer pause.
-                        scratch = pk.PackedLayout({ly.index: ly.ratio}, pool.layout.block_size)
-                        pages = torch.empty(cold["table"].numel(), scratch.page_bytes, device=query.device,
-                                            dtype=torch.uint8)
-                        pk.insert_rows(pages, compact, positions, valid, step.token_req, cold["table"],
-                                       layout=scratch, layer=ly.index, compressed=True)
-                        cold["source"] = (ly.index, pages, scratch)
-                    compact = rotor.pack(compact, live, ly.index)
-                pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
-                               layout=pool.layout, layer=ly.index, compressed=True)
+            elif ly.owns_kv and not step.window_from:
+                self._store_kv(ly, x, step, table, shared, compressed)
             if ly.has_indexer:
                 shared["topk"] = self._select(ly, x, qr, step, table, shared, head, index_query)
             if cold is None:
@@ -511,7 +493,7 @@ class Target:
         ly.wo_b.gemm(projected, [partial])
         return self.c.sum(partial, torch.float16)
 
-    def _prompt_rows(self, ly, x, shard: Shard):
+    def _prompt_rows(self, ly, x, shard: Shard, stores_kv=True):
         """Sequence-parallel prompt rows: every row-wise operation of the attention input runs on this rank's
         rows ``x`` [shard.rows, hidden], and the results, not the 5120-wide input, are gathered whole (exact
         copies; 1792 instead of 5120 FP16 per row in most layers): the q_a / kv projections after their RMS
@@ -534,14 +516,87 @@ class Target:
             rows = torch.cat([index_shard.head_weights(x, ly.idx_proj_all[r * heads:(r + 1) * heads])
                               for r in range(WORLD)], dim=1)
             head = gather(rows).view(shard.tokens, WORLD, heads)[:, self.w.rank].contiguous()
-        if ly.owns_kv:
-            if ly.ratio == 1:
-                compressed = gather(self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm))
-            else:
-                values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=ly.comp_shifts,
-                                                   tokens=shard.tokens)
-                compressed = gather(values), gather(scores)
+        if ly.owns_kv and stores_kv:
+            compressed = self._compressor_rows(ly, x, shard)
         return qr, kv, head, compressed
+
+    def _compressor_rows(self, ly, x, shard: Shard):
+        """``_compress``'s projection of this rank's rows ``x``, gathered whole."""
+        if ly.ratio == 1:
+            return self.c.gather_rows(self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm), shard)
+        values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=ly.comp_shifts, tokens=shard.tokens)
+        return self.c.gather_rows(values, shard), self.c.gather_rows(scores, shard)
+
+    def _enter_decoder(self, st: dict, ly, hidden, inputs, mix):
+        """A prompt chunk at layer ``DECODER_FIRST``: store the compressed KV of all of its rows, then go on with its last
+        ``st["tail"]`` rows alone, whose windows start at the first of them (DeepSeek's decoder SWA bounded replay).
+        Returns the tail's (hidden, inputs, mix); ``st`` takes its step, shard and shared state."""
+        step, shard, shared, tail = st["step"], st["shard"], st["shared"], st["tail"]
+        tokens = step.positions.shape[0]
+        self._store_kv(ly, inputs, step, self.compressed_rope, shared,
+                       None if shard is None else self._compressor_rows(ly, inputs, shard))
+        skipped = st["skipped"] = tokens - tail
+        after = Shard.of(tail, self.w.rank, WORLD) if tail >= SP_MIN else None
+        first, count = (0, tail) if after is None else (after.first, after.rows)
+
+        def rest(rows):         # this rank's rows of the tail
+            if shard is None:
+                return rows[skipped:].clone()
+            each = min(shard.size, tail)            # the most rows of the tail that one rank holds
+            own = rows[max(skipped - shard.first, 0):]
+            part = rows.new_zeros((each,) + tuple(rows.shape[1:]))
+            part[:own.shape[0]].copy_(own)
+            parts = self.c.gather_rank_major(part)
+            held = [max(0, min(tokens, (r + 1) * shard.size) - max(skipped, r * shard.size)) for r in range(WORLD)]
+            return torch.cat([parts[r, :n] for r, n in enumerate(held) if n])[first:first + count].clone()
+
+        st["hidden"] = st["mix"] = None
+        residual = hidden.new_empty((count,) + tuple(hidden.shape[1:]))
+        for copy in range(residual.shape[1]):       # one of the four 20 KiB copies of a row at a time over the links
+            residual[:, copy].copy_(rest(hidden[:, copy]))
+        last = step.prefill[0][3]
+        kept = {k: v for k, v in shared.items() if not isinstance(k, tuple)}    # less what is computed from the positions
+        if "rotor_valid" in kept:
+            kept["rotor_valid"] = kept["rotor_valid"][skipped:]
+        st["shared"] = kept
+        st["step"] = replace(step, ids=step.ids[skipped:], positions=step.positions[skipped:], valid=step.valid[skipped:],
+                             token_req=step.token_req[skipped:], qsl=step.qsl.new_tensor([0, tail]), qsl_cpu=[0, tail],
+                             prefill=[(0, 0, tail, last)], window_from=last + 1 - tail, image_rows=None, features=None,
+                             image=None if step.image is None else step.image[skipped:])
+        st["image"], st["shard"] = st["step"].image, after
+        return residual, rest(inputs), tuple(rest(part) for part in mix)
+
+    def _store_kv(self, ly, x, step, table, shared, compressed=None):
+        """The compressed rows and index keys of input rows ``x`` (or their gathered projection ``compressed``)."""
+        from .kernels import mu_packed as pk
+        from .kernels import quant_rope as qr_ops
+
+        pool, rotor, cold = self.pool, self.rotor_cache, shared.get("rotor_cold_legacy")
+        positions, valid = step.positions, step.valid if self.rotor_cache is None else shared["rotor_valid"]
+        latent = self._compress(ly, x, step, compressed)
+        key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
+        # Index key and compressed latent rotate at the window's first position, max(p - (ratio - 1), 0).
+        key = qr_ops.apply_rope(key, positions, table, shift=ly.ratio - 1)
+        pk.insert_rows(pool.cache, key, positions, valid, step.token_req, step.block_table,
+                       layout=pool.layout, layer=ly.index, compressed=False)
+        compact = qr_ops.apply_rope(latent, positions, table, shift=ly.ratio - 1)
+        if rotor is not None:
+            # Rows that complete a compressed window: the same for every KV-owning layer of a ratio in this
+            # forward (valid and positions are fixed for it), so computed once and kept in ``shared``.
+            live = valid if ly.ratio == 1 else shared.get(("compressed_live", ly.ratio))
+            if live is None:
+                live = shared[("compressed_live", ly.ratio)] = valid & ((positions + 1) % ly.ratio == 0)
+            if cold is not None:
+                # Consumers read only the latest source. Keep its scratch pages across a layer pause.
+                scratch = pk.PackedLayout({ly.index: ly.ratio}, pool.layout.block_size)
+                pages = torch.empty(cold["table"].numel(), scratch.page_bytes, device=positions.device,
+                                    dtype=torch.uint8)
+                pk.insert_rows(pages, compact, positions, valid, step.token_req, cold["table"],
+                               layout=scratch, layer=ly.index, compressed=True)
+                cold["source"] = (ly.index, pages, scratch)
+            compact = rotor.pack(compact, live, ly.index)
+        pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
+                       layout=pool.layout, layer=ly.index, compressed=True)
 
     def _compress(self, ly, x, step, projected=None):
         """Compressed latent rows of input rows ``x``; ``projected``: their row projection gathered by
@@ -823,11 +878,15 @@ class Target:
         self.layers(state, self.units)
         return self.end(state, logits_rows)
 
-    def begin(self, step: Step) -> dict:
+    def begin(self, step: Step, tail: int = 0) -> dict:
         """Hash and embed ``step``'s tokens; the returned state runs through ``layers`` then ``end``. A paused
         state holds only its own tensors: per-slot KV, rings, Engram history and C2 partials are written in layer
-        order, so other forwards may run between its layers (they touch other slots)."""
+        order, so other forwards may run between its layers (they touch other slots). ``tail``: only the last ``tail`` rows
+        of this one-request prompt chunk go on from layer ``DECODER_FIRST`` (``_enter_decoder``; 0: every row does), and
+        ``end`` and the draft taps may ask for these alone."""
         g = self.g
+        if tail and (step.num_reqs != 1 or not step.prefill or not 64 < tail < step.ids.shape[0] or step.spec is not None):
+            raise ValueError("a decoder tail is the last rows of one prompt chunk")
         spec = step.spec
         if spec is not None:
             spec.validate_step(self, step)
@@ -893,7 +952,7 @@ class Target:
                 }
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
                 "mix": mix, "half": None, "next": 0, "result": None, "valid": valid,
-                "image": step.image, "shard": shard}
+                "image": step.image, "shard": shard, "tail": tail, "skipped": 0}
 
     @property
     def units(self) -> int:
@@ -926,11 +985,12 @@ class Target:
                                                                                *next_mix)
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
-        moe_step = step if step is not None and (
+        for_moe = lambda step: step if step is not None and (
             step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None) else None
+        moe_step = for_moe(step)
         # with a shard, HC state (hidden, pre, mixes) and the attention inputs hold this rank's rows (attention
         # gathers their projections, _prompt_rows); the expert inputs are gathered whole
-        full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
+        full = lambda rows: rows if shard is None else self.c.gather_rows(rows, shard)
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
         events = None
         if marks is not None:
@@ -952,6 +1012,10 @@ class Target:
                     inputs = collapse_hc(hidden, pre[0], ly.attn_norm)
                 else:
                     inputs, attn_mix = state
+                if i == DECODER_FIRST and st["tail"]:
+                    hidden, inputs, attn_mix = self._enter_decoder(st, ly, hidden, inputs, attn_mix)
+                    step, shared, shard = st["step"], st["shared"], st["shard"]
+                    moe_step = for_moe(step)
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
                 rows, ffn_mix = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
@@ -1010,11 +1074,6 @@ class Target:
                 or out.shape != (rows, len(DRAFT_TAP_LAYERS) * hidden_size) or out.dtype != torch.float16
                 or out.device != self.device or not out.is_contiguous()):
             raise ValueError("DSpark taps require int64 row indices and a contiguous FP16 destination")
-        tokens = st["step"].ids.numel()
-        shard = st["shard"]
-        if shard is not None:       # (unsharded taps check their rows on the device, in draft_tap)
-            torch._assert_async(((tap_rows >= 0) & (tap_rows < tokens)).all(),
-                                "DSpark tap row is outside the forward")
         for column, layer in enumerate(DRAFT_TAP_LAYERS):
             cut = 2 * layer
             if st["next"] <= cut < stop:
@@ -1022,18 +1081,21 @@ class Target:
                     self.layers(st, cut, marks)
                 # The preceding layer expanded the HC residual in place. Neither this layer's collapse nor
                 # the terminal HC collapse/head projection is part of the trained auxiliary output.
-                hidden = st["hidden"]
+                hidden, shard = st["hidden"], st["shard"]
+                at = tap_rows - st["skipped"]
+                if shard is not None:       # (unsharded taps check their rows on the device, in draft_tap)
+                    torch._assert_async(((at >= 0) & (at < shard.tokens)).all(), "DSpark tap row is outside the forward")
                 columns = out[:, column * hidden_size:(column + 1) * hidden_size]
                 if shard is None:
-                    draft_tap(hidden, tap_rows, columns)
+                    draft_tap(hidden, at, columns)
                 else:
                     # Gather only requested FP16 rows, then take the original owner without a sum/round.
-                    local_rows = (tap_rows - shard.first).clamp(0, shard.rows - 1)
+                    local_rows = (at - shard.first).clamp(0, shard.rows - 1)
                     tap = draft_tap(hidden, local_rows, torch.empty((rows, hidden_size), device=self.device,
                                                                     dtype=torch.float16))
                     gathered = torch.empty((WORLD, rows, hidden_size), device=self.device, dtype=torch.float16)
                     self.c.world.all_gather(tap, gathered)
-                    columns.copy_(gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)])
+                    columns.copy_(gathered[at // shard.size, torch.arange(rows, device=self.device)])
         self.layers(st, stop, marks)
 
     def end(self, st: dict, logits_rows: torch.Tensor | slice | None, out: torch.Tensor | None = None):
@@ -1045,11 +1107,11 @@ class Target:
             return None
         result = st["result"] if st["shard"] is None else self.c.gather_rows(st["result"], st["shard"])
         if isinstance(logits_rows, slice):
-            if logits_rows != slice(None):
+            if logits_rows != slice(None) or st["skipped"]:
                 raise ValueError("DeepSeek-V4.1 logits rows are indices or every row (slice(None))")
             rows = result
         else:
-            rows = result.index_select(0, logits_rows)
+            rows = result.index_select(0, logits_rows - st["skipped"] if st["skipped"] else logits_rows)
         from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND, Group
 
         head = self.w.head

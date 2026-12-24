@@ -768,6 +768,9 @@ class DS41Engine:
             self.target.expert_usage = self.expert_observer.usage
         clock.add("target", target_started, time.perf_counter() - target_started)
         self.image_features = None          # every rank: the next F_IMAGE step's image rows [n, 5120] FP16
+        self.decoder_tail = int(os.environ.get("TENSORFOLD_DS41_EXPERIMENT_DECODER_TAIL", "0"))
+        if self.decoder_tail and self.decoder_tail < 128:
+            raise ValueError("the decoder tail holds a window's 128 rows at least")
         self.units = self.target.units      # pause points of a prompt forward (attention, experts per layer)
         from .prefix import SlotState
         self.prefix = SlotState(self.target, rank=rank, shared=prefix_host_shared)
@@ -1196,7 +1199,8 @@ class DS41Engine:
         if expert_sample:
             step.expert_sample = observer.eager_flags[expert_sample]
             step.expert_prefill_phase = expert_sample - 1
-        state = self.target.begin(step)
+        tail = self.decoder_tail if len(entries) == 1 and not flags & F_SCORE else 0
+        state = self.target.begin(step, tail if len(ids) >= tail + 128 else 0)
         if tap_from is not None:
             from .target import DRAFT_TAP_LAYERS
 
