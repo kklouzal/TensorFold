@@ -153,7 +153,7 @@ class ImageFrame:
         return len(self.pixels.pixels) if isinstance(self.pixels, ImageInput) else self.pixels.nbytes
 
     def compacted(self) -> "ImageFrame":
-        """This frame as ``_preprocess`` keeps it for a request that will be served: in its smaller form."""
+        """This frame in the smaller of its two forms: its patches unless its image takes fewer bytes."""
         whole = isinstance(self.pixels, ImageInput) and self.nbytes >= self.n_vit_h * self.n_vit_w * 3 * PATCH * PATCH
         return replace(self, pixels=self.patches) if whole else self
 
@@ -175,19 +175,14 @@ def preprocess(image) -> ImageFrame:
 
     Pixels exactly as image_processor.load_image: resize plan, ``ImageOps.pad`` (aspect-preserving resize, then
     centered grey-127 padding), patchify. The (x/255 - 0.5)/0.5 normalization runs on the device in FP32."""
-    return _preprocess(image, plan_image_grid(image.width, image.height))
+    frame = _planned(image)
+    return replace(frame, pixels=frame.patches)
 
 
-def _preprocess(image, plan: tuple[int, int, int, int], *, compact=False, deferred=False) -> ImageFrame:
-    n_llm_h, n_llm_w, best_height, best_width = plan
-    n_vit_h, n_vit_w = best_height // PATCH, best_width // PATCH
-    # Retain the smaller representation when the caller prepares a large or streamed request; ``deferred`` (a
-    # count, which reads only the geometry) always retains the decoded image (``ImageFrame.patches`` patchifies it).
-    if deferred or compact and len(image.pixels) < best_height * best_width * 3:
-        pixels = image
-    else:
-        pixels = _patch_pixels(image, n_vit_h, n_vit_w)
-    frame = ImageFrame(pixels, n_vit_h, n_vit_w, image.content_hash)
+def _planned(image) -> ImageFrame:
+    """``image`` with its patch geometry, not resized or patchified yet (``ImageFrame.patches`` does both)."""
+    n_llm_h, n_llm_w, best_height, best_width = plan_image_grid(image.width, image.height)
+    frame = ImageFrame(image, best_height // PATCH, best_width // PATCH, image.content_hash)
     if (frame.n_llm_h, frame.n_llm_w) != (n_llm_h, n_llm_w):
         raise AssertionError("DeepSeek-V4.1 token grid differs from its patch grid")
     return frame
@@ -283,7 +278,7 @@ class Frontend:
                              count_only=False) -> PreparedVision:
         """``images``: (source, ``KnownImage``) pairs over ``image_cache`` (``iter_known_images``), which gets every
         frame made here. ``count_only``: a count (``/v1/tokenize``) reads each image's geometry only, so a new image's
-        frame keeps its decoded image (no resize or patchify; ``ImageFrame.patches`` would make the same patches)."""
+        frame keeps its decoded image (no resize or patchify); the request after it compacts that frame."""
         if self.template is None:
             raise RuntimeError("the DeepSeek-V4.1 vision frontend has no bound prompt encoder (bind_encoder)")
         tokens = self.template.encode(self.tokenizer, rendered_prompt, segments=self.segments)
@@ -294,21 +289,17 @@ class Frontend:
         visual = 0
         frames = []
         for source, known in images:
-            frame = known.item if isinstance(known.item, ImageFrame) else None
-            image = known.item if frame is None else None
-            plan = None if frame is not None else plan_image_grid(image.width, image.height)
-            visual += num_image_tokens(*plan[:2]) if frame is None else frame.tokens
+            frame = known.item if isinstance(known.item, ImageFrame) else _planned(known.item)
+            visual += frame.tokens
             if text_tokens + visual > context:
                 raise ValueError(f"{CONTEXT_LIMIT} {context} tokens. The expanded image prompt has at least "
                                  f"{text_tokens + visual} tokens.")
-            if frame is None:
-                frame = _preprocess(image, plan, compact=True, deferred=count_only)
-                self.image_cache.put(source, replace(known, item=frame), frame.nbytes)
-            elif not count_only and (compact := frame.compacted()) is not frame:      # made for a count
-                frame = compact
+            if not count_only:
+                frame = frame.compacted()
+            if frame is not known.item:
                 self.image_cache.put(source, replace(known, item=frame), frame.nbytes)
             frames.append(frame)
-            del image, known
+            del known                   # a decoded image goes before the next one is decoded
         return expand_placeholders(tokens, frames)
 
     @staticmethod

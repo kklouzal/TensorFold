@@ -8,8 +8,8 @@ GitHub has the full notes and the measurements behind them.
 - **DeepSeek-V4.1: images a conversation keeps no longer cost their preparation on every turn.** The server remembers the
   decoded and resized form of inline images and lifts them out of the request before parsing it: a request with five
   1080p screenshots takes 24 ms of CPU instead of 690. Such conversations also recall earlier replies' reasoning when the
-  client drops it, as text ones do; a request may carry 64 MiB of images (it was 20), and `/v1/tokenize` accepts the same
-  96 MiB body as a chat. [Image input](docs/recipes/deepseek-v41-v100.md#image-input---vision)
+  client drops it, as text ones do, and a request may carry 64 MiB of images (it was 20). On every CUDA model
+  `/v1/tokenize` accepts the same 96 MiB body as a chat. [Image input](docs/recipes/deepseek-v41-v100.md#image-input---vision)
 - **DeepSeek-V4.1 prompts follow DeepSeek's December encoder and production toolkit.** The model now sees the JSON schema
   a request asks for; before, it only had its reply constrained. Text that spells any of the tokenizer's added tokens stays
   text: 40 of them (such as `<｜fim▁hole｜>` or `<|EOT|>`) used to become control tokens. Text that mentions

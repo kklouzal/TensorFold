@@ -6,6 +6,7 @@ import base64
 import dataclasses
 import io
 import socket
+import sys
 import threading
 import time
 from urllib.parse import quote_from_bytes
@@ -490,18 +491,21 @@ def test_remote_urls_are_off_by_default(monkeypatch):
 
 
 def test_the_image_cache_is_bounded_by_what_it_holds_and_drops_the_least_recent():
-    cache = ImageCache(100)
-    source = lambda name: ImageSource("data:" + name.ljust(15, "."))       # 20 characters  # noqa: E731
+    source = lambda name: ImageSource("data:" + name.ljust(15, "."))                          # noqa: E731
     known = {name: KnownImage(name, 1, 1, 1) for name in "abcd"}
+    own = sys.getsizeof(source("a").url) + ImageCache.ENTRY_BYTES            # an entry without its item
+    cache = ImageCache(3 * own + 100)
     for name in "abc":
-        cache.put(source(name), known[name], 10)
-    assert cache.get(source("a")) is known["a"] and cache.stats() == {"hits": 1, "misses": 0, "entries": 3, "bytes": 90}
-    cache.put(source("d"), known["d"], 10)
+        cache.put(source(name), known[name], 30)
+    assert cache.get(source("a")) is known["a"]
+    assert cache.stats() == {"hits": 1, "misses": 0, "entries": 3, "bytes": 3 * own + 90}
+    cache.put(source("d"), known["d"], 30)
     assert cache.get(source("b")) is None and cache.get(source("a")) is known["a"]
-    cache.put(source("a"), known["b"], 50)                                   # replaced: its old size leaves
-    assert cache.get(source("a")) is known["b"] and cache.stats()["bytes"] == 100 and cache.stats()["entries"] == 2
-    cache.put(source("a"), known["a"], 90)                                   # larger than the cache: not kept
-    assert cache.get(source("a")) is None and cache.stats()["bytes"] == 30
+    cache.put(source("a"), known["b"], own + 70)                             # replaced: its old size leaves
+    assert cache.get(source("a")) is known["b"] and cache.stats()["bytes"] == cache.max_bytes
+    assert cache.stats()["entries"] == 2 and cache.get(source("c")) is None
+    cache.put(source("a"), known["a"], 2 * own + 101)                        # larger than the cache: not kept
+    assert cache.get(source("a")) is None and cache.stats()["bytes"] == own + 30
     cache.put(ImageSource("https://example.com/image"), known["a"], 1)       # its content may change
     assert cache.stats()["entries"] == 1
     assert cache.get(ImageSource(source("d").url, "high")) is None           # another detail is another image
@@ -518,6 +522,7 @@ def test_a_known_image_is_not_decoded_again_and_counts_against_the_same_limits(m
     assert [k.item for _, k in iter_known_images([source, source], cache)] == ["made of it"] * 2
     monkeypatch.setattr(images, "_decode", decode)
     bounds = ({"max_encoded_bytes": len(data) - 1}, {"max_total_encoded_bytes": 2 * len(data) - 1},
+              {"max_encoded_bytes": len(data) - 3}, {"max_total_encoded_bytes": len(data) + 1},
               {"max_total_pixels": 11}, {"max_source_pixels": 5}, {"max_total_source_pixels": 11}, {"max_images": 1})
     for bound in bounds:
         with pytest.raises(ImageInputError) as cold:
