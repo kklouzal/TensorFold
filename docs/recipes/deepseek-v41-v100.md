@@ -1606,6 +1606,48 @@ A kernel timed alone finds its code and data in caches that the server has fille
 bench of `ds41_attend_rows` read other weights before each call and still put it ahead from 24 rows. So the row count from
 which a kernel takes over is now decided in the server, with the variants taking turns, and a bench only picks what to try.
 
+## Prompt rows of the decoder layers (2026-12-24)
+
+DeepSeek-V4.1 reads its long-term memory (compressed KV and index keys) in layers 2 to 39 but writes the last of it in layer
+20. A prompt row passes the 20 layers from there on only for what a later forward reads: the last row's logits, each layer's
+window ring (128 rows) and the drafter's taps (the last 128 rows before layers 37 to 39). Until now every prompt row ran all of
+them, half of a prompt's work.
+
+* **Rows.** A row reads the 127 rows before it in every layer. So the last layer needs the last 128 rows before a position whose
+  state is read, and each layer before it 127 more: 2,541 in layer 20. A chunk drops the rest at layers 20, 24, 28, 32 and 36,
+  the ones that select their own index keys (`target.prompt_rows`). Before that, layer 20 stores every row's compressed KV.
+* **Chunks.** Those positions are the prompt's end and the kept prefix points. A chunk that ends 2,541 rows or more before the
+  next one stops after layer 20's KV; the chunks behind it leave the rows that it skipped out of their windows (`window_from`).
+* **Points.** A kept point needs whole window rings, so a point at each 8,192-row chunk end made every chunk run the decoder
+  layers. A prompt now keeps its message points, its end, and a point 65,536 rows past the previous one.
+* Scored prompts (`echo` log probabilities, the quality tools) run every row in every layer.
+
+Nothing that is read later changes but for rounding: matrix products over other row counts round their sums differently.
+`tests/test_deepseek_v41_prompt_rows.py` follows the reads of every layer through random chunks and points.
+
+DeepSeek itself runs the last 128 rows in all of these layers ("Decoder SWA Bounded Replay", DeepSeek-V4.1 report, 2.2). Their
+windows then lack rows, and the report calls the effect negligible. With these weights it is small but measurable. 195
+documents, their prompts processed once with each rule in one engine, then the same 62,332 known tokens forced in rounds of 32
+rows; loss minus that of all rows in all layers, nats per token, 95% intervals over documents (+0.001 is 0.1% perplexity):
+
+| rows in layers 20 to 39 | all 62,332 tokens | first 64 after a prompt | prompt tokens/s at 700-2,700 / 5,400-8,300 / 32K |
+|---|---|---|---|
+| all | | | 3,494 / 5,263 / 5,336 |
+| the rows read (2,541 to 128) | +0.0002 [-0.0003, +0.0008] | +0.0004 [-0.0006, +0.0016] | 3,641 / 7,723 / 8,282 |
+| last 1,024 | +0.0004 [-0.0002, +0.0010] | +0.0004 [-0.0008, +0.0015] | 3,777 / 8,426 / 8,936 |
+| last 512 | +0.0006 [-0.0001, +0.0012] | +0.0012 [-0.0003, +0.0027] | 4,213 / 8,740 / 9,234 |
+| last 256 | +0.0012 [+0.0004, +0.0020] | +0.0026 [+0.0009, +0.0043] | 4,833 / 9,249 / 9,677 |
+| last 128 (another run) | +0.0018 [+0.0008, +0.0028] | +0.0045 [+0.0021, +0.0070] | 5,207 / 9,540 / 9,841 |
+
+In that run every chunk ended at a position whose state counts.
+
+## The router's softplus (2026-12-24)
+
+Expert scores are softplus values, log(1 + exp(g)). The Triton epilogues (rounds of one or two rows, prompts) computed that
+literally in FP32, which drops digits where g is negative: 16 of 44,960 captured rows chose other experts than DeepSeek's
+reference code. They now use log1p, as `ds41_route` (3 to 64 rows) always did, at the same launch time (1 to 64 rows, within
+0.1 us). Loss of forced replies new minus old: -0.0001 [-0.0012, +0.0010] nats per token.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -2302,7 +2344,9 @@ cross-group swaps and moves a layer only when its busiest group falls by at
 least 2% of the mean group load (`MIN_GAIN`), so sampling noise does not swap
 experts back and forth. A proposal needs at least one half-life of routes
 (prefill plus decode, in the least observed layer) since the last committed
-placement, and at least one hour of wall time since that commit. Both counts
+placement, and at least one hour of wall time since that commit. (Layers 20 to 39
+route only some rows of a prompt since 2026-12-24, so the count grows more slowly
+than the tokens served.) Both counts
 persist in the sidecar, so restarts never reset them; version 1 and 2 sidecars
 count all saved routes toward the first proposal. When a proposal is eligible,
 the scheduler applies it in the running server: new admissions wait, the next
@@ -2457,12 +2501,13 @@ qualification remain pending.
 - Prefix cache: a prompt keeps points at its first eight V4.1 message boundaries within its first 32,768 tokens
   (at least 256 tokens apart; a shared preamble such as an agent sub-session's system prompt, tools and instructions
   can be forked at its last shared message, not only at the system prompt's end), at its last three message
-  boundaries, at every 8192-token chunk end (bounding what an edit inside a long message recomputes; no extra
-  forward), and at its exact end. A thinking prompt without tools also keeps a point one token before its end (one
+  boundaries, 65,536 tokens past its previous point (bounding what an edit inside a long message, or a prompt cancelled
+  in one and sent again, recomputes; until 2026-12-24 at every 8,192-token chunk end, which made each chunk run
+  [the decoder layers](#prompt-rows-of-the-decoder-layers-2026-12-24)), and at its exact end. A thinking prompt without tools also keeps a point one token before its end (one
   extra one-row forward, only when that is at least 256 tokens past its previous point): its next turn re-renders
   the generation header's `<think>` as `</think>`, so the exact end does not serve it, and it resumed at the last
-  point below instead (a 20,312-token first turn's next turn resumed at 16,384, recomputing 3,927 tokens, +1.1 s
-  TTFT; on 8x V100 with the fix, turn 2 resumed at 20,311 and its first token came after 0.15 s instead of 1.12 s). A finished request also keeps its reply end, so a next turn whose prompt
+  point below instead (a 20,312-token first turn's next turn resumed at 16,384, then a point, recomputing 3,927
+  tokens, +1.1 s TTFT; on 8x V100 with the fix, turn 2 resumed at 20,311 and its first token came after 0.15 s instead of 1.12 s). A finished request also keeps its reply end, so a next turn whose prompt
   re-renders the generated tokens identically resumes after the reply instead of prefilling it again; otherwise
   token comparison falls back to the prompt's points. Each early message point costs one extra prompt forward
   (about 0.21 s) on a cold prefill. The newest turn's points and any point another conversation forked from are

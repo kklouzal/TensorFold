@@ -304,6 +304,9 @@ rounds take 1.0-1.6% less time with ~100K-token chats (1M context, eight V100s a
 ([classes](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)). Attention runs in separate launches again,
 which made rounds of six streams 1.9% and of eight 1.1% shorter (8K prompts)
 ([launches](docs/recipes/deepseek-v41-v100.md#attention-in-separate-launches-again-2026-12-24)).
+A prompt's rows pass the last 20 layers only where a later forward reads them, so a 32K prompt runs at about 8,300 tokens/s
+instead of 5,300 (same server, one prompt alone), equal but for rounding
+([prompt rows](docs/recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 The same day the server took over counting `minLength`/`maxLength` strings from the reply grammar: a token mask inside
 one fell from about 0.4 s (JSON) and 16 s (a raw DSML value) to a median of 0.03-0.2 ms (CPU, one core, this
 model's 129,280 tokens), a wait that had held up every running reply. Served from commit `bd0bff7f` on eight V100s, a strict JSON schema

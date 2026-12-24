@@ -5,6 +5,13 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: long prompts run about half as fast again.** The last 20 of 40 layers now run only the prompt rows
+  that something later reads: 32K-token prompts at about 8,300 tokens/s instead of 5,300, with results equal but for
+  rounding. A long prompt keeps a resume point every 65,536 tokens besides those at its messages and its end (8,192 before),
+  so a prompt that changes inside one very long message recomputes more of it.
+  [Prompt rows of the decoder layers](docs/recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24)
+  The router of prompts and of one- and two-row rounds no longer loses digits on low scores (16 of 44,960 rows chose other
+  experts than DeepSeek's code). [The router's softplus](docs/recipes/deepseek-v41-v100.md#the-routers-softplus-2026-12-24)
 - **DeepSeek-V4.1 on V100: one stream decodes about 3% faster, two about 2%.** Three large reads (an indexer projection,
   the index keys and the drafter's vocabulary weights) no longer push the kernels' machine code out of the GPU's L2 cache.
   A round takes 2.9% less time at one stream with 8K prompts and 2.7% less with a 100K prompt, with the same output bits.
