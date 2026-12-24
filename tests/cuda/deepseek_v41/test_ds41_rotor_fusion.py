@@ -168,7 +168,7 @@ def _former_ring_backup(ring, backup, saved, positions, valid, token_req, qsl, r
     tl.store(backup + (slot * K + j) * ROW_WORDS + col, data, copy)
 
 
-@pytest.mark.parametrize("words", (68, 256), ids=("h64", "fp16"))
+@pytest.mark.parametrize("words", (132, 256), ids=("h64", "fp16"))
 def test_backup_insert_rings_match_each_layers_backup_then_insert(words):
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
     from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, _ring_backup_insert
@@ -203,7 +203,7 @@ def test_backup_insert_rings_match_each_layers_backup_then_insert(words):
     expected = [t.clone() for t in (ring, backup, saved)]
     constants = {"S": slots, "REQUESTS": len(requests), "K": MAX_ROWS, "RING_ROWS": ring_rows, "ROW_WORDS": words,
                  "BLOCK": block}
-    stored = torch.uint8 if words == 68 else torch.float16
+    stored = torch.uint8 if words == 132 else torch.float16
     for layer in range(layers):
         _former_ring_backup[(tokens,)](expected[0][layer], expected[1][layer], expected[2], positions, valid, token_req,
                                        qsl, req_slot, RECORD_POSITIONS=layer == 0, **constants)

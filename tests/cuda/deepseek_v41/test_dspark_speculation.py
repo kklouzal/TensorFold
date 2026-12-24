@@ -80,7 +80,7 @@ def _forward(target, step, values, scores, spec=None, window_norm=None):
         raw = ((amplitude + layer / 8) * column[None, :]).half()
         if window_norm is not None:
             raw = rms_norm(raw, window_norm, 1e-6)
-        window = target.rotor.pack(raw, step.valid, layer) if target.rotor is not None else raw
+        window = target.rotor.pack_window(raw, step.valid, layer) if target.rotor is not None else raw
         if spec is not None:
             windows[layer].copy_(window)
         else:
@@ -112,7 +112,7 @@ def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant,
     spec = Speculation(speculative, max(MAX_ROWS, rows))
     rings = speculative.pool.rings
     payload = (spec.cand_n, spec.history, spec._addresses, spec._backup, spec._saved, *spec.partials, *spec.positions)
-    row_bytes = 272 if rotorquant else 1024
+    row_bytes = 528 if rotorquant else 1024
     assert spec.nbytes == Speculation.state_bytes(slots, layers, 1, row_bytes, spec.max_rows)
     assert spec.nbytes == sum(tensor.nbytes for tensor in payload)
     assert tuple(view.data_ptr() for view in spec._rings) == tuple(ring.data_ptr() for ring in rings)
@@ -146,7 +146,7 @@ def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant,
     _assert_exact(_committed(speculative), _committed(reference))
     assert int(speculative.hash_state.err) == 0 and int(speculative.c2[3].err) == 0
     if rotorquant:
-        assert torch.count_nonzero(rings[0][0, 127, 256:]).item() > 0
+        assert torch.count_nonzero(rings[0][0, 127, 512:]).item() > 0
     # This continuation consumes the accepted C2 partial, including the cancelled slot's earlier partial.
     resumed = _step([(0, 130, 2), (1, 128 + rows, 2), (2, 255, 2)], slots)
     values = torch.randn(len(resumed.ids), 512, generator=generator).to(DEVICE)

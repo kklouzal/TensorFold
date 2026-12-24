@@ -77,7 +77,6 @@ def status():
 
 def separate(qa_kv, wq_b, q_norm, kv_norm, x, positions, rope, valid, latch=None):
     """The separate launches: wq_a and wkv, RMS, wq_b, RoPE + basis, RMS, RoPE, packing."""
-    from tensorfold.cuda.sm70 import rotorquant_q4_native as native
     from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
     from tensorfold.families.deepseek_v4.cuda.kernels.rotor_rope import rope_rotate
@@ -87,8 +86,7 @@ def separate(qa_kv, wq_b, q_norm, kv_norm, x, positions, rope, valid, latch=None
     query, = wq_b(rms_norm(low, q_norm, EPS))
     query = rope_rotate(query.view(rows, 8, 512), positions, rope, valid, status=latch, layer=3)
     window = apply_rope(rms_norm(kv, kv_norm, EPS), positions, rope)
-    return query, native.pack_h64(window, valid, torch.empty(rows, 272, dtype=torch.uint8, device="cuda"), status=latch,
-                                  layer=3)
+    return query, ds41_query.pack_window(window, valid, status=latch, layer=3)
 
 
 def basis(x):
@@ -125,12 +123,8 @@ def exact(parts, x, positions, rope):
 
 def decoded(packed):
     """The packed rows' values before the basis' inverse, FP64 [rows, 512]."""
-    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
-
-    centers = torch.tensor(CENTROIDS_4, dtype=torch.float32, device="cuda").double()
-    codes = torch.stack((packed[:, :256] & 15, packed[:, :256] >> 4), 2).flatten(1).long()
-    scales = packed[:, 256:].contiguous().view(torch.float16).double()
-    return centers[codes] * scales.repeat_interleave(64, 1)
+    scales = packed[:, 512:].contiguous().view(torch.float16).double()
+    return packed[:, :512].view(torch.int8).double() * scales.repeat_interleave(64, 1)
 
 
 def off(got, want):
@@ -156,10 +150,76 @@ def test_rows_are_at_least_as_accurate_as_the_separate_launches(fmt, rows_fmt, s
         print(f"rows {rows} start {start}: query {errors[0].sqrt():.2e} (separate {errors[1].sqrt():.2e}), "
               f"window {errors[2].sqrt():.6f} (separate {errors[3].sqrt():.6f})")
         assert latch.tolist() == [0, -2]
+        # The separate launches round the row to FP16 twice before its codes: an eighth of the scales move by an FP16 step,
+        # and with one 2 to 4% of its codes by one.
         same = (window == former_window).float().mean().item()
-        assert same > 0.97, same                               # nearly every code and scale is the same
-    # One row's rounding errors are a sample; a 4-bit code that ties either way moves the window's error by about 1e-4.
+        assert same > 0.95, same
+        steps = window[:, :512].view(torch.int8).int() - former_window[:, :512].view(torch.int8).int()
+        assert steps.abs().max() <= 1
+    # One row's rounding errors are a sample: codes that go either way move the window's error by about 1e-4 of itself.
     assert totals[0] <= totals[1] and totals[2] <= totals[3] * (1 + 1e-3)
+
+
+def codec(values):
+    """The packed rows [n, 528] of FP32 ``values`` [n, 512], in FP32 arithmetic on the CPU."""
+    x = values.cpu().view(-1, 64) * 0.125
+    for low in (1, 4, 16):
+        a, b, c, d = x.reshape(len(x), -1, 4, low).unbind(2)
+        x = torch.stack((a - b - c - d, a + b - c + d, a + b + c - d, a - b + c + d), 2).reshape(len(x), 64)
+    least = x.abs().amax(1, keepdim=True) / 127
+    scale = least.half()
+    scale = torch.where(scale.float() < least, torch.nextafter(scale, torch.tensor(float("inf"), dtype=torch.float16)), scale)
+    codes = (x / torch.where(scale > 0, scale.float(), 1.0)).round()
+    assert codes.abs().max() <= 127
+    return torch.cat((codes.to(torch.int8).view(torch.uint8).view(-1, 512), scale.view(-1, 8).view(torch.uint8)), 1)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_a_packed_window_row_has_the_codecs_bits_and_accuracy(dtype):
+    g = torch.Generator(device="cuda").manual_seed(17)
+    rows = torch.randn(4096, 512, generator=g, device="cuda", dtype=torch.float32)
+    noise = lambda x, packed: off(decoded(packed), basis(x.double().view(-1, 8, 64)).view(-1, 512))
+    pack = lambda x, valid, latch: ds41_query.pack_window(x, valid, status=latch, layer=0)
+    latch, valid = status(), torch.ones(4096, dtype=torch.bool, device="cuda")
+    x = rows.to(dtype)
+    packed = pack(x, valid, latch)
+    assert packed.shape == (4096, 528) and torch.equal(packed.cpu(), codec(x.float()))
+    error = noise(x, packed)
+    print(f"{dtype}: noise power {error:.3e} of the row's")
+    assert 3.3e-5 < error < 3.8e-5                          # E[max^2] / (12 * 127^2); of 4-bit rows 8.9e-3
+    # rows from FP16's subnormals to near its largest value, unlike values and half groups of zeros
+    size = torch.logspace(-7.5, 4.5, 4096, device="cuda")[:, None]
+    x = (rows * torch.exp(torch.randn(4096, 512, generator=g, device="cuda"))).view(-1, 8, 64)
+    x = x / x.abs().amax(2, keepdim=True)
+    x[::3, 2], x[::5, 7] = 0.0, -0.0
+    x = (x.view(-1, 512) * size).to(dtype)
+    packed = pack(x, valid, latch)
+    assert torch.equal(packed.cpu(), codec(x.float())) and noise(x[2048:], packed[2048:]) < 1e-4
+    assert not packed[::3, 128:192].any() and not packed[::3, 516:518].any()
+    # rows that are not live are not read, and hold zeros
+    live = torch.arange(4096, device="cuda") % 3 != 1
+    x[~live] = float("nan")
+    masked = pack(x, live, latch)
+    assert torch.equal(masked[live], packed[live]) and not masked[~live].any() and latch.tolist() == [0, -2]
+
+
+@pytest.mark.parametrize("start", STARTS)
+def test_both_writers_of_a_window_row_give_its_bits(start):
+    """The launch's window rows against ``pack_window`` of the FP32 values that the launch itself packs: its workspace
+    still holds the FP16 products and the rows' RMS factors (ds41_query_launch.h). The RoPE of position 0 is the identity."""
+    parts, rope = layer(dense.Q5K, 21), table()
+    call = Rows(*parts, EPS)
+    for rows in (1, 6, 24, 64):
+        x, positions, valid = inputs(rows, rows + start, start)
+        turned = call(x, positions, rope, valid, status=status(), layer=0)[1]
+        plain = call(x, torch.zeros_like(positions), rope, valid, status=status(), layer=0)[1]
+        tiles = {5: 6, 7: 8}.get((rows + 7) // 8, (rows + 7) // 8)
+        kv = call.scratch.ws[:rows * 256].view(torch.float16).view(rows, 512).float()
+        factor = call.scratch.ws[64 * 256 + 128 * 5 * tiles * 256 + 64:][:rows, None]
+        values = kv * factor * parts[3]
+        packed = ds41_query.pack_window(values, valid, status=status(), layer=0)
+        assert torch.equal(packed, plain)
+        assert torch.equal(packed[:, :448], turned[:, :448]) and torch.equal(packed[:, 512:526], turned[:, 512:526])
 
 
 def test_a_row_does_not_depend_on_its_batch_and_dead_rows_are_zero():
@@ -265,13 +325,13 @@ def test_large_and_small_rows_stay_finite():
     assert latch.tolist() == [0, -2]
     for row in range(4):
         assert off(query[row], want[row]) < 2e-3
-        assert off(decoded(window)[row], basis(values)[row]) < 0.2
+        assert off(decoded(window)[row], basis(values)[row]) < 1e-3
 
 
 def test_graph_replays_with_new_rows_into_a_given_window():
     rope, call = table(), Rows(*layer(dense.Q8, 4), EPS)
     x, positions, valid = inputs(6, 1)
-    kept, latch = torch.zeros(6, 272, dtype=torch.uint8, device="cuda"), status()
+    kept, latch = torch.zeros(6, 528, dtype=torch.uint8, device="cuda"), status()
     call(x, positions, rope, valid, status=latch, layer=0, window=kept)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
@@ -289,7 +349,7 @@ def test_graph_replays_with_new_rows_into_a_given_window():
 def test_live_rows_reach_their_ring_across_its_wrap_and_never_the_scratch_slot():
     rope, call, latch, scratch = table(), Rows(*layer(dense.Q5K, 6), EPS), status(), 5
     x, positions, valid = inputs(8, 2)
-    ring = torch.randint(0, 256, (scratch + 1, 128, 272), dtype=torch.uint8, device="cuda")
+    ring = torch.randint(0, 256, (scratch + 1, 128, 528), dtype=torch.uint8, device="cuda")
     slots = torch.full((16,), scratch, dtype=torch.int32, device="cuda")     # a graph's slots are longer than its rows
     kept = ring.clone()
     window = call(x, positions, rope, valid, status=latch, layer=0, ring=(ring, slots))[1]
