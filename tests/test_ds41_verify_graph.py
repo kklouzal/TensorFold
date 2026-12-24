@@ -2000,6 +2000,42 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
     assert len(graph_calls) == 1
 
 
+@pytest.mark.parametrize("pause_after_units", [0, 60])
+def test_a_chunk_that_leaves_rows_out_seeds_the_draft_head_at_its_own_positions(pause_after_units):
+    from dataclasses import replace
+
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_LAYERS
+
+    engine = DS41Engine.__new__(DS41Engine)
+    engine.rank, engine.world, engine.slots, engine.units = 0, 8, 4, 80
+    engine.geometry = SimpleNamespace(hidden=8)
+    engine.expert_observer = engine.graphs = None
+    engine.parts, engine.layer_marks = {}, None
+    engine.pipes = SimpleNamespace(send=lambda _frame: None)
+    seeded = []
+
+    def begin(step, after):
+        assert after == 0
+        return {"step": step}
+
+    def taps(state, stop, indices, out, marks):
+        assert indices.tolist() == list(range(572, 700))        # rows of the whole chunk
+        if len(state["step"].positions) == 700:                 # Target._trim: the last 509 rows go on
+            state["step"] = replace(state["step"], positions=state["step"].positions[191:])
+        out.copy_(indices[:, None].expand(-1, 24))
+
+    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(
+        insert_context=lambda *rows: seeded.append(rows), note_rows=lambda *args: None))
+    engine.target = SimpleNamespace(device=torch.device("cpu"), pool=SimpleNamespace(owned={2: list(range(16))}),
+                                    begin=begin, layers_with_draft_taps=taps, end=lambda _state, rows: rows.tolist())
+    engine.coll = SimpleNamespace(gather=lambda value: value)
+    result = engine.step([(2, 300, 700)], [10] * 700, [699], pause_after_units, tap_from=572, after=0)
+    assert (result or engine.announce(OP_LAYERS, 80, 2)) == [699]
+    (slots, values, positions), = seeded
+    assert slots.tolist() == [2] * 128 and positions.tolist() == list(range(872, 1000))
+    assert values[:, 0].tolist() == list(range(572, 700))
+
+
 def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_IMAGE
     from tensorfold.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, OUT_DIM

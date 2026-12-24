@@ -235,10 +235,12 @@ def test_draft_tap_is_the_former_tap_expression(tokens, rows):
     assert bool(out[:, :h].isnan().all()) and bool(out[:, 2 * h:].isnan().all())
 
 
+@pytest.mark.parametrize("skipped", [0, 100])
 @pytest.mark.parametrize("sharded", [False, True])
-def test_layers_with_draft_taps_write_each_layer_column(sharded):
+def test_layers_with_draft_taps_write_each_layer_column(sharded, skipped):
     """Target.layers_with_draft_taps wiring (draft_tap per crossed tap layer, its own column; the sharded path's
-    gather of the owners' rows): exact small-integer residuals, so any reduction order gives the same bits."""
+    gather of the owners' rows; rows of the whole step, of which the first ``skipped`` ran no further): exact
+    small-integer residuals, so any reduction order gives the same bits."""
     from types import SimpleNamespace
 
     from tensorfold.families.deepseek_v4.cuda.target import DRAFT_TAP_LAYERS, Shard, Target
@@ -258,11 +260,10 @@ def test_layers_with_draft_taps_write_each_layer_column(sharded):
     local = shard.rows if sharded else tokens
     target.c = SimpleNamespace(world=SimpleNamespace(all_gather=lambda tap, out: out.copy_(tap.expand_as(out))))
     hidden = torch.randint(-64, 64, (local, 4, h), device=DEVICE).float()
-    st = {"next": 70, "hidden": hidden.clone(), "shard": shard,
-          "step": SimpleNamespace(ids=torch.empty(64 if sharded else tokens, dtype=torch.int64))}
+    st = {"next": 70, "hidden": hidden.clone(), "shard": shard, "skipped": skipped}
     rows = torch.tensor([5, 0, 3], device=DEVICE)
     out = torch.full((3, len(DRAFT_TAP_LAYERS) * h), float("nan"), dtype=torch.float16, device=DEVICE)
-    target.layers_with_draft_taps(st, 80, rows, out)
+    target.layers_with_draft_taps(st, 80, rows + skipped, out)
     assert st["next"] == 80
     for column, layer in enumerate(DRAFT_TAP_LAYERS):
         want = (hidden + (2 * layer - 70)).index_select(0, rows).mean(1).mul_(2.0 ** -6).half()

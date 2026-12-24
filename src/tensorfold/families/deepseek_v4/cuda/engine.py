@@ -1212,7 +1212,8 @@ class DS41Engine:
             indices = torch.arange(tap_from, len(ids), dtype=torch.long, device=device)
             taps = torch.empty((len(indices), len(DRAFT_TAP_LAYERS) * self.geometry.hidden), dtype=torch.float16,
                                device=device)
-            state["draft_context"] = (entries[0][0], indices, taps)
+            # (their positions from here: the step of a chunk that leaves rows out keeps only the rest's)
+            state["draft_context"] = (entries[0][0], step.positions[tap_from:], indices, taps)
             self._draft_verify.head.note_rows(entries[0][0], entries[0][1] + tap_from, entries[0][1] + len(ids))
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows
             rows = (logits_rows, bool(flags & F_LAST))
@@ -1236,10 +1237,9 @@ class DS41Engine:
             return
         import torch
 
-        slot, indices, taps = context
+        slot, positions, indices, taps = context
         self.target.layers_with_draft_taps(state, stop, indices, taps, marks)
         if stop == self.units:
-            positions = state["step"].positions.index_select(0, indices)
             self._draft_verify.head.insert_context(torch.full_like(positions, slot), taps, positions)
 
     def _layers(self, stop, slot):
@@ -1964,9 +1964,9 @@ class Decoder(PrefixOwner):
     paused (``paused``) and continue in any order.
 
     Slots and their pages come from the prompt-prefix owner (``prefix.PrefixOwner``, the Gemma 4 SM70 / Flash Next
-    policy): admission places a request in a kept chain (resume in place, fork, host tier) or cold; prompt chunks
-    keep points at their boundaries and the exact prompt end; a finished stream's slot stays idle while it keeps
-    points.
+    policy): admission places a request in a kept chain (resume in place, fork, host tier) or cold; a prompt keeps
+    points at some of its chunks' boundaries (``prefix.kept_splits``) and at its exact end; a finished stream's slot
+    stays idle while it keeps points.
 
     ``fencing`` (an expert placement waits: ``DS41Engine._expert_maintenance``): the next round is a fence
     (``fence``) instead, and none runs until the placement clears it."""
@@ -2294,8 +2294,8 @@ class Decoder(PrefixOwner):
         if sink is not None:
             # every row scored for its next prompt token (a last chunk's final row against the first forced token,
             # unused) in the serving chunk's own forward; a last chunk also returns its last row
-            after = s.prompt[stop] if not last else (s.forced[0] if s.forced is not None else 0)
-            out = e.step([(s.slot, start, stop - start)], s.prompt[start:stop], [*s.prompt[start + 1:stop], after],
+            following = s.prompt[stop] if not last else (s.forced[0] if s.forced is not None else 0)
+            out = e.step([(s.slot, start, stop - start)], s.prompt[start:stop], [*s.prompt[start + 1:stop], following],
                          layer | F_SCORE | (F_LAST if last else 0))
         else:
             out = self._text_chunk(s, start, stop, last, layer | image, after=after)
