@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from array import array
 from bisect import bisect_left
 from dataclasses import dataclass
 from itertools import accumulate
@@ -577,9 +578,8 @@ class ReasoningMemory:
         self.generation = 0      # advances on every change of what ``restore`` can recall (``render_state``)
 
     @staticmethod
-    def chain(messages: list[dict[str, Any]]):
-        """The digest after each message, in order."""
-        digest = b""
+    def chain(messages: list[dict[str, Any]], digest: bytes = b""):
+        """The digest after each message, in order, from the ``digest`` of what came before."""
         for message in messages:
             digest = hashlib.sha256(digest + _canonical(message)).digest()
             yield digest
@@ -608,12 +608,15 @@ class ReasoningMemory:
                 _, dropped = self._items.popitem(last=False)
                 self._held -= len(dropped)
 
-    def restore(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bytes]:
+    def restore(self, messages: list[dict[str, Any]], *, after: bytes = b"",
+                looked: list | None = None) -> tuple[list[dict[str, Any]], bytes]:
         """``messages`` with each assistant turn's reasoning under ``reasoning_content``: its own (any accepted
         field) or, when it has none, the reasoning this server generated for that turn of this conversation; and
-        the chain's last digest (``conversation``), so a reply to these messages is remembered without rehashing."""
-        out, digest = [], b""
-        for message, digest in zip(messages, self.chain(messages)):
+        the chain's last digest (``conversation``), so a reply to these messages is remembered without rehashing.
+        ``after``: the digest of the messages before these. ``looked`` gets each lookup and what it found
+        (``unchanged``)."""
+        out, digest = [], after
+        for message, digest in zip(messages, self.chain(messages, after)):
             if message.get("role") == "assistant":
                 reasoning = _replayed_reasoning(message)
                 if reasoning is None:
@@ -621,10 +624,22 @@ class ReasoningMemory:
                         reasoning = self._items.get(digest)
                         if reasoning is not None:
                             self._items.move_to_end(digest)
+                    if looked is not None:
+                        looked.append((digest, reasoning))
                 if reasoning is not None and message.get("reasoning_content") != reasoning:
                     message = {**message, "reasoning_content": reasoning}
             out.append(message)
         return out, digest
+
+    def unchanged(self, looked) -> bool:
+        """Whether every lookup of an earlier ``restore`` would still find the same (each counts as used)."""
+        with self._lock:
+            if any(self._items.get(digest) != reasoning for digest, reasoning in looked):
+                return False
+            for digest, reasoning in looked:
+                if reasoning is not None:
+                    self._items.move_to_end(digest)
+            return True
 
 
 class V41ChatTemplate:
@@ -666,6 +681,7 @@ class V41ChatTemplate:
         sha = digest.hexdigest()
         self._route = _Route(_Source("deepseek_v41", _DESCRIPTION, SOURCE, sha), _Probe(self), EFFORTS, "system", sha)
         self.reasoning = ReasoningMemory()
+        self._splits = None              # (tokenizer, whether it splits text at the reply prefix: ``continues``)
 
     @staticmethod
     def _normalized(messages: Any, images: bool) -> list[dict[str, Any]]:
@@ -727,11 +743,11 @@ class V41ChatTemplate:
     def render(self, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None, enable_thinking: bool,
                extra: dict[str, Any] | None = None, allow_images: bool = False, allow_audio: bool = False,
                max_render_bytes: int | None = None, add_generation_prompt: bool = True, render_credit=None,
-               render_time=None, conversation=None) -> Any:
+               render_time=None, conversation=None, looked: list | None = None) -> Any:
         """The prompt (a ``RenderedPrompt``); ``extra`` (chat_template_kwargs) gives ``reasoning_effort`` and the
         server's ``response_format``, its other keys are unread. ``conversation``, when given, is called with the
-        messages' reasoning-recall digest (``remember_reply``'s ``conversation``). Refusals raise jinja2's
-        ``TemplateError``, as the Jinja renderer's do (HTTP 400)."""
+        messages' reasoning-recall digest (``remember_reply``'s ``conversation``), and ``looked`` gets the recall's
+        lookups (``render_rest``). Refusals raise jinja2's ``TemplateError``, as the Jinja renderer's do (HTTP 400)."""
 
         from jinja2.exceptions import TemplateError
 
@@ -740,7 +756,7 @@ class V41ChatTemplate:
         if allow_audio:
             raise TemplateError("DeepSeek-V4.1 takes no audio inputs")
         messages = self._normalized(messages, bool(allow_images))
-        messages, digest = self.reasoning.restore(messages)
+        messages, digest = self.reasoning.restore(messages, looked=looked)
         if conversation is not None:
             conversation(digest)
         limit = MAX_RENDER_BYTES if max_render_bytes is None else max_render_bytes
@@ -765,9 +781,35 @@ class V41ChatTemplate:
             # the encoder's own refusals (bad effort, role, tool name or namespace) and literal-encoding limits
             raise TemplateError(str(exc)) from exc
 
+    def continues(self, tokenizer, *, tools, enable_thinking) -> bool:
+        """Whether a prompt ending in a user turn or tool results starts every later prompt of its conversation, and
+        ``tokenizer`` splits the two at its reply prefix. Without tools the encoder drops older turns' reasoning."""
+        from tensorfold.server.segments import SegmentEncoder
+
+        if self._splits is None or self._splits[0] is not tokenizer:
+            # by the identity route, which also proves that no other token begins with this one
+            self._splits = tokenizer, all(SegmentEncoder.qualifies(tokenizer, token, identity_normalized=True)
+                                          for token in ("<think>", "</think>"))
+        return self._splits[1] and (bool(tools) or not enable_thinking)
+
+    def render_rest(self, messages: list[dict[str, Any]], *, after: bytes, enable_thinking: bool,
+                    extra: dict[str, Any] | None = None, add_generation_prompt: bool = True,
+                    allow_images: bool = False):
+        """What ``render`` writes after the prompt of the messages before these, whose recall digest is ``after``:
+        (text, digest, recall lookups). ``messages`` start with the reply to that prompt."""
+        looked: list = []
+        messages, digest = self.reasoning.restore(self._normalized(messages, allow_images), after=after, looked=looked)
+        text = render_literals(messages, self.literals, thinking=bool(enable_thinking), continued=True,
+                               reasoning_effort=(extra or {}).get("reasoning_effort"), images=allow_images,
+                               add_generation_prompt=add_generation_prompt)
+        return text, digest, looked
+
     def encode(self, tokenizer, text, *, segments=None, ids_credit=None, cache_credit=None, compact=False):
         """The prompt's token ids, request text never becoming a control token: a list, or (``compact``) one
-        ``array('i')`` of the same ids (the server's ``PreparedRequest.prompt_ids``)."""
+        ``array('i')`` of the same ids (the server's ``PreparedRequest.prompt_ids``). Such an array is a prompt the
+        server encoded before (``App._chat_ids``)."""
+        if isinstance(text, array):
+            return text if compact else text.tolist()
         return self.literals.encode(tokenizer, text, segments=segments, ids_credit=ids_credit,
                                     cache_credit=cache_credit, compact=compact)
 

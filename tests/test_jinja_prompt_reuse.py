@@ -69,7 +69,8 @@ def test_a_chat_reuses_its_tokenize_prompt_only_for_the_identical_render(model_d
     counted = app.tokenize({"messages": body["messages"], "tools": TOOLS})["tokens"]
     prepared = app.prepare(body, True)
     want = fresh.prepare(body, True)
-    assert app._prompt_reuse.stats() == {"hits": 1, "misses": 1, "entries": 1}
+    assert app._prompt_reuse.stats() == {"hits": 1, "misses": 1, "entries": 1, "continued": 0, "starts": 0,
+                                         "start_tokens": 0}         # a Jinja render is never continued
     assert list(prepared.prompt) == list(counted) == list(want.prompt)
     assert prepared.thought_open == want.thought_open
     reordered = {**body, "tools": [{"type": "function", "function": {**TOOLS[0]["function"], "parameters": {
