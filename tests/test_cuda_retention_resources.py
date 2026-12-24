@@ -347,7 +347,9 @@ def test_actual_cuda_dispatch_and_host_projection_share_existing_body_caps(tmp_p
         assert call(port, "POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "a"}], "max_tokens": 1})[0] == 200
         assert call(port, "POST", "/v1/completions", {"prompt": "a", "max_tokens": 1})[0] == 200
         assert call(port, "POST", "/v1/tokenize", {"prompt": "a"})[0] == 200
-    assert observed == [("/v1/chat/completions", 96 << 20), ("/v1/completions", 96 << 20), ("/v1/tokenize", 32 << 20)]
+        assert call(port, "POST", "/v1/detokenize", {"tokens": [1]})[0] == 200
+    assert observed == [("/v1/chat/completions", 96 << 20), ("/v1/completions", 96 << 20), ("/v1/tokenize", 96 << 20),
+                        ("/v1/detokenize", 32 << 20)]
     assert app.max_http_body_bytes == http.GENERATION_BODY_LIMIT == 96 << 20
 
 

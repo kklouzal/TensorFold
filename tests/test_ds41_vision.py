@@ -110,16 +110,24 @@ def test_preprocess_pads_grey_and_patchifies():
     assert np.array_equal(image, expected)
 
 
+def _known(images):
+    """``iter_known_images``' pairs of images decoded for this request, each from its own source."""
+    from tensorfold.vision.images import ImageSource, KnownImage
+
+    for i, image in enumerate(images):
+        yield ImageSource(f"data:{i}"), KnownImage(image, 1, 1, 1)
+
+
 def test_prepare_expands_five_images_at_the_exact_context_budget():
     pytest.importorskip("PIL")
     from tensorfold.vision.images import ImageInput
 
-    frontend = V.Frontend.__new__(V.Frontend)
+    frontend = V.Frontend(context_window=1 << 20)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
     frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
     frontend.tokenizer = frontend.segments = None
     images = [ImageInput(1, 1, bytes((index, 0, 0))) for index in range(5)]
-    prepared = frontend.prepare_image_stream("rendered", iter(images), len(images), max_prompt_tokens=922)
+    prepared = frontend.prepare_image_stream("rendered", _known(images), len(images), max_prompt_tokens=922)
     assert prepared.token_ids == (5,) + (V.IMAGE_TOKEN_ID,) * 920 + (8,)
     assert prepared.image_hashes == tuple(image.content_hash for image in images)
     assert all(frame.pixels is image for frame, image in zip(prepared.frames, images, strict=True))
@@ -129,7 +137,7 @@ def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(m
     pytest.importorskip("PIL")
     from tensorfold.vision.images import ImageInput
 
-    frontend = V.Frontend.__new__(V.Frontend)
+    frontend = V.Frontend(context_window=1 << 20)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
     frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
     frontend.tokenizer = frontend.segments = None
@@ -144,7 +152,7 @@ def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(m
         return patch_pixels(image, *geometry)
 
     monkeypatch.setattr(V, "_patch_pixels", record)
-    prepared = frontend.prepare_image_stream("rendered", iter([strip] * 4 + [square]), 5, max_prompt_tokens=5100)
+    prepared = frontend.prepare_image_stream("rendered", _known([strip] * 4 + [square]), 5, max_prompt_tokens=5100)
     assert len(prepared.token_ids) == 5092
     assert image_calls == [square.content_hash]
     for frame in prepared.frames[:4]:
@@ -168,7 +176,7 @@ def test_shared_window_counts_expanded_media_text_and_reply_together(tmp_path):
     from tensorfold.server.errors import ContextLengthError
     from tests.test_vision_server import cuda_app, image_messages
 
-    frontend = V.Frontend.__new__(V.Frontend)
+    frontend = V.Frontend(context_window=1 << 20)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 23), 8]
     frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
     frontend.tokenizer = frontend.segments = None
@@ -485,7 +493,7 @@ def test_deepseek_ingest_resizes_and_charges_the_retained_pixels(format):
 def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the_tail():
     from tensorfold.vision.images import ImageInput
 
-    frontend = V.Frontend.__new__(V.Frontend)
+    frontend = V.Frontend(context_window=1 << 20)
     frontend.template = SimpleNamespace(encode=lambda _tokenizer, _prompt, segments: [5, *([V.IMAGE_TOKEN_ID] * 4)])
     frontend.tokenizer = frontend.segments = None
     image = ImageInput(8, 8, bytes(8 * 8 * 3))
@@ -498,9 +506,9 @@ def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the
 
     assert frontend.image_limits.max_total_pixels is None
     with pytest.raises(ValueError, match="context length"):
-        frontend.prepare_image_stream("", images(), 4, max_prompt_tokens=span + 1)
+        frontend.prepare_image_stream("", _known(images()), 4, max_prompt_tokens=span + 1)
 
-    prepared = frontend.prepare_image_stream("", iter([image] * 4), 4, max_prompt_tokens=4 * span + 1)
+    prepared = frontend.prepare_image_stream("", _known([image] * 4), 4, max_prompt_tokens=4 * span + 1)
     assert len(prepared.token_ids) == 4 * span + 1
     assert all(frame.pixels is image for frame in prepared.frames)
 

@@ -2512,6 +2512,20 @@ messages and tool results. The model directory's `config.json` names the mmproj 
   timed.
   This keeps the model's 1,024-token maximum per image. For large requests, the frontend retains decoded
   pixels when they occupy fewer bytes than the padded patches and materializes that frame when it is encoded.
+- Repeated images. A conversation sends its images again on every turn and count. The server keeps the prepared form of
+  inline images (up to 1 GiB of host memory, least recently used dropped first) and lifts their data URLs out of the
+  body before the JSON parse. Parse and preparation of a request with 1,920 x 1,080 PNG screenshots of 3.2 MB, one CPU
+  core of the V100 host, 2026-12-24:
+
+  | Images in the request | Before | Now, sent again |
+  |---:|---:|---:|
+  | 1 | 136 ms (count 95 ms) | 5 ms |
+  | 5 | 690 ms (count 490 ms) | 24 ms |
+
+  An image is also encoded on the GPUs only while no kept prompt holds it (0.18-0.4 s each; `first_token_s` includes
+  it). A request's inline images may take 64 MiB decoded from base64, and its body, like a count's, 96 MiB.
+- Reasoning recall works in conversations with images too: a client that sends a reply back without its reasoning gets
+  the prompt the model saw, so the next turn extends the last one instead of recomputing from that reply on.
 - Tower. The mmproj ViT (32 x 1024) and 3 x 3 aligner split their projection outputs across eight ranks. Gathers
   assemble FP16 features in input order, each GEMM accumulates its full input dimension in FP32, and the residual,
   norms and RoPE stay FP32. The deployment keeps the mmproj and vision bias files stable during loading. The tower
