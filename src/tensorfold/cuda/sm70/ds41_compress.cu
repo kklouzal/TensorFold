@@ -60,18 +60,16 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, d = warp * 64 + 2 * lane;
   const int request = a.token_req[t];
   const int64_t position = a.positions[t];
-  // K's part of this warp: 32 of the key's values x half of the latent's, 32 columns a step. `ahead` steps are under way
-  // from the start: one load after the other, once the latent was there, took 13 of the launch's 48 us.
-  constexpr int key_steps = kLatent / 64, ahead = 8;
+  // K's part of this warp: 32 of the key's values x half of the latent's, 32 columns a step. All steps are under way from
+  // the start: one load after the other, once the latent was there, took 13 of the launch's 48 us.
+  constexpr int key_steps = kLatent / 64;
   const int tile = warp & 3, half = warp >> 2;
   const uint4* const key_row = reinterpret_cast<const uint4*>(a.key_weight + (tile * 32 + tile_output(lane)) * kLatent) + half * key_steps * 4;
-  uint4 next[ahead][4];
-  const auto fetch = [&](int step) {
+  uint4 key_part[key_steps][4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j) next[step % ahead][j] = key_row[step * 4 + j];
-  };
+  for (int i = 0; i < key_steps; ++i)
 #pragma unroll
-  for (int k = 0; k < ahead; ++k) fetch(k);
+    for (int j = 0; j < 4; ++j) key_part[i][j] = key_row[i * 4 + j];
   const auto projected = [&](int token, int matrix) {
     return times(sum_products<MT, chunks, tiles>(a.work, token, matrix * kWarps + warp), RATIO == 1 ? 1.f : a.drop[matrix]);
   };
@@ -136,14 +134,10 @@ __device__ __forceinline__ void token_rows(const Args& a, int t) {
     float sum[8] = {};
 #pragma unroll
     for (int i = 0; i < key_steps; ++i) {
-      uint4 w[4];
-#pragma unroll
-      for (int j = 0; j < 4; ++j) w[j] = next[i % ahead][j];
-      if (i + ahead < key_steps) fetch(i + ahead);
       float part[8] = {};
 #pragma unroll
       for (int j = 0; j < 4; ++j)
-        add_columns(part, there ? latent[(half * key_steps + i) * 4 + j] : make_uint4(0u, 0u, 0u, 0u), w[j]);
+        add_columns(part, there ? latent[(half * key_steps + i) * 4 + j] : make_uint4(0u, 0u, 0u, 0u), key_part[i][j]);
 #pragma unroll
       for (int e = 0; e < 8; ++e) sum[e] = __fadd_rn(sum[e], part[e]);
     }
