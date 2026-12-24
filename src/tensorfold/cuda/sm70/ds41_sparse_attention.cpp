@@ -21,7 +21,8 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
             int64_t last, int64_t compressed_row_bytes, bool decode_window, bool split,
-            std::optional<torch::Tensor> rope, std::optional<torch::Tensor> status, int64_t layer) {
+            std::optional<torch::Tensor> rope, std::optional<torch::Tensor> status, int64_t layer,
+            std::optional<torch::Tensor> places, bool placed) {
   require(out.sizes() == query.sizes() && out.scalar_type() == torch::kFloat16 && out.is_contiguous() &&
               out.device() == query.device() && reinterpret_cast<uintptr_t>(out.data_ptr()) % 4 == 0,
           "out must match query");
@@ -45,7 +46,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   }
   if (split) {
     require(rotor && !decode_window, "the split attention reads RotorQuant rows");
-    split_geometry(a);
+    split_geometry(a, places, placed, query);
   }
   Turn turn;
   if (rope) {
@@ -81,10 +82,11 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
                         double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
                         int64_t last, int64_t compressed_row_bytes, bool decode_window, bool split,
-                        std::optional<torch::Tensor> rope, std::optional<torch::Tensor> status, int64_t layer) {
+                        std::optional<torch::Tensor> rope, std::optional<torch::Tensor> status, int64_t layer,
+                        std::optional<torch::Tensor> places, bool placed) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last, compressed_row_bytes,
-                                decode_window, split, rope, status, layer);
+                                decode_window, split, rope, status, layer, places, placed);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("attend", &ds41_sparse_attend); }

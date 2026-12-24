@@ -482,6 +482,12 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
+        if fused is not None:
+            # Where the rows' keys lie: the same in every layer until the next one selects.
+            placed = "places" in shared and not ly.has_indexer
+            if "places" not in shared:
+                shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
+            extra["places"] = shared["places"], placed
         one_launch = fused is not None and fused[1] is not None and tokens >= ATTEND_ROWS_MIN
         if one_launch:
             partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
@@ -652,11 +658,12 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, turn=None):
+                topk=None, turn=None, places=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (FP16 rings: compressed layers' decode rows); both read the same keys and FP16 probabilities.
-        ``turn``: the output rotated and quantized inside the fused kernel's split launch (its ``attend``)."""
+        ``turn``, ``places``: the output rotated and quantized inside the fused kernel's split launch, and where the keys
+        lie (its ``attend``)."""
         if turn is not None or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
@@ -668,7 +675,7 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window, split=turn is not None, turn=turn)
+                                decode_window=decode_window, split=turn is not None, turn=turn, places=places)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
