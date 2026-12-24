@@ -27,9 +27,8 @@ such split keeps a point: the first EARLY_POINTS message points within the first
 and a shared preamble's boundaries: agent sub-sessions share tens of thousands of tokens of system prompt, tools and
 instructions, and fork at the last shared message), the last TAIL_POINTS message points (a regenerated or
 re-rendered turn resumes there), every eighth of the ``prompt_rows`` (8192) chunk caps in a row (``POINT_ROWS``: what a
-prompt diverging inside a long message, or cancelled in one and sent again, recomputes at most; a point at every cap ran
-the decoder layers for all of a long prompt: 5,300 instead of 9,800 tokens/s at 32K) and, for a thinking prompt without
-tools, n - 1 (``prompts_v41.rerendered_header``: its next turn re-renders the generation header's ``<think>`` as
+prompt diverging inside a long message, or cancelled in one and sent again, recomputes at most; a point at every cap makes
+every chunk run the decoder layers for the 2,541 rows below it) and, for a thinking prompt without tools, n - 1 (``prompts_v41.rerendered_header``: its next turn re-renders the generation header's ``<think>`` as
 ``</think>``, so it shares n - 1 ids, not the exact end; without that split it resumed at the last split below,
 recomputing its last message's rows: 3,927 of a 20,312-token first turn). A next turn that extends the prompt resumes at
 its exact end (``keep_end``) or, when it re-renders the
