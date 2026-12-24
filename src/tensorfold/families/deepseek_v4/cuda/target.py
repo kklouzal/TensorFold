@@ -222,6 +222,10 @@ class Target:
         if layout.rotorquant:
             from tensorfold.cuda.sm70.ds41_attend_rows import AttendRows
             from tensorfold.cuda.sm70.ds41_query import QueryRows
+            from tensorfold.cuda.sm70.ds41n_query import QueryRows as NewQueryRows     # experiment only
+            self.new_query = {
+                ly.index: NewQueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
+                                       (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None) for ly in w.layers}
             self.decode_attention = {
                 ly.index: (QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
                                      (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None),
@@ -254,6 +258,10 @@ class Target:
                     pooled = (dict(scores=ly.comp_wgate, shifts=ly.comp_shifts, state=self.c2[ly.index])
                               if ly.ratio == 2 else {})
                     self.compressors[ly.index] = ds41_compress.CompressRows(
+                        ly.comp_wkv, ly.comp_norm, ly.idx_wk, ly.idx_k_norm, self.g.eps, ly.wq_b.scratch, **pooled)
+                    from tensorfold.cuda.sm70 import ds41n_compress           # experiment only
+                    self.new_compressors = getattr(self, "new_compressors", {})
+                    self.new_compressors[ly.index] = ds41n_compress.CompressRows(
                         ly.comp_wkv, ly.comp_norm, ly.idx_wk, ly.idx_k_norm, self.g.eps, ly.wq_b.scratch, **pooled)
         self.local = w.local_experts
         from tensorfold.cuda.sm70 import ds41_decode_moe
@@ -420,7 +428,7 @@ class Target:
             stored = ordinary_decode and step.pack_window_ring
             if ly.has_indexer:
                 index_query = index_shard.query_buffer(tokens, ly.idx_proj.shape[0], x.device)
-            query, window = fused[0](x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
+            query, window = (self.new_query[ly.index] if ab.on("quer") else fused[0])(x, positions, rope_cs, valid, status=rotor.status, layer=ly.index, window=kept,
                                      ring=(ring, step.req_slot) if stored else None,
                                      index=index_query[0] if ly.has_indexer else None)
         elif rotor is not None:
@@ -583,7 +591,7 @@ class Target:
                 projected = torch.empty((2, x.shape[0], 512), dtype=torch.float32, device=x.device)
             more = dict(requests=(step.qsl, step.req_slot), commit=single, projected=projected,
                         kept=None if step.spec is None else step.spec.kept_c2(ly.index))
-        self.compressors[ly.index](x, step.positions, table, valid, step.token_req, self.pool.cache, step.block_table,
+        (self.new_compressors if ab.on("comp") else self.compressors)[ly.index](x, step.positions, table, valid, step.token_req, self.pool.cache, step.block_table,
                                    layout=self.pool.layout, status=self.rotor_cache.status, layer=ly.index, **more)
         if projected is not None:
             self.c2[ly.index].commit_all(*projected, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
