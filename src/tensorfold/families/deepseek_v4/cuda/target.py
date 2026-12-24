@@ -489,7 +489,8 @@ class Target:
             if "places" not in shared:
                 shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
             extra["places"] = shared["places"], placed
-        one_launch = fused is not None and fused[1] is not None and tokens >= (1 if ab.on("af") else ATTEND_ROWS_MIN)     # experiment only
+        one_launch = fused is not None and fused[1] is not None and tokens >= (
+            1 if ab.on("af") else 1 << 20 if ab.on("sep") else 32 if ab.on("sep32") else ATTEND_ROWS_MIN)     # experiment only
         if one_launch:
             partial = fused[1](query, step, ring, window, ly.sink, (rope_cs, rotor.status, ly.index), **extra)
         elif cold is None:
