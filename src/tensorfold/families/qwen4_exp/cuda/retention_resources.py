@@ -1734,7 +1734,7 @@ def _finalize_dynamic_http(catalog, record, core, materialized, scheduler, *,
     """
     from tensorfold.server.host_payload import HostPayloadPool, json_wire_bound
     from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
-    from tensorfold.cuda.http import TOKENIZER_BODY_LIMIT
+    from tensorfold.cuda.http import DETOKENIZE_BODY_LIMIT
     from .tokenizer_payload import bytelevel_decode_payload
     from tensorfold.server.segments import SegmentEncoder, _Segment
     from tensorfold.server.prompt_literals import MAX_RENDER_BYTES
@@ -1749,7 +1749,7 @@ def _finalize_dynamic_http(catalog, record, core, materialized, scheduler, *,
     # existing native/Python conversion proof ONCE, before publishing admission;
     # per-chunk credit callbacks must not rehash the 11MiB loaded tokenizer DSO.
     detokenize = bytelevel_decode_payload(core["bound"],
-        encoded_id_bytes=min(record["max_http_body_bytes"], TOKENIZER_BODY_LIMIT))
+        encoded_id_bytes=min(record["max_http_body_bytes"], DETOKENIZE_BODY_LIMIT))
     # The shape walker charges 12 bytes per codepoint; UTF8 byte extent also
     # bounds codepoint count. Metadata covers the reply's fixed wrapper keys.
     detokenize_wire = 12 * detokenize["decoded_utf8_bytes"] + MAX_MESSAGE_BYTES

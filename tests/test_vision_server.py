@@ -317,7 +317,7 @@ def test_a_streaming_frontend_decodes_many_images_alone_but_renders_and_encodes_
 
     from tensorfold.server import prompts
     from tensorfold.server.errors import CapacityError
-    from tensorfold.vision.images import ImageLimits
+    from tensorfold.vision.images import ImageCache, ImageLimits
 
     lock = threading.BoundedSemaphore(1)
     monkeypatch.setattr(prompts, "MANY_IMAGES", lock)
@@ -334,6 +334,7 @@ def test_a_streaming_frontend_decodes_many_images_alone_but_renders_and_encodes_
 
         def __init__(self, stop_after=None):
             self.seen, self.stop_after = [], stop_after
+            self.image_cache = ImageCache(0)
 
         def prepare_image_stream(self, rendered, images, count, *, max_prompt_tokens=None, count_only=False):
             self.seen.append(("encode", free(), count, count_only))

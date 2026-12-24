@@ -37,20 +37,21 @@ from __future__ import annotations
 import hashlib
 import math
 import operator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
 from tensorfold.server.errors import CONTEXT_LIMIT
-from tensorfold.vision.images import ImageInput, ImageLimits
+from tensorfold.vision.images import ImageCache, ImageInput, ImageLimits
 
 IMAGE_TOKEN_ID = 129264
 IMAGE_PLACEHOLDER = "<｜deepseek_image｜>"
 PATCH = 14
 MERGE = 3
 MAX_TOKENS = 1024
+IMAGE_CACHE_BYTES = 1 << 30      # host memory of ``Frontend.image_cache``
 # h * (w + 1) + 2 <= MAX_TOKENS implies h * w <= MAX_TOKENS - 3. Each output cell uses at most
 # MERGE * MERGE patches. A panoramic 8192 x 1 source accepted by the image frontend reaches this bound.
 MAX_PATCH_GRID = (MERGE, (MAX_TOKENS - 3) * MERGE)
@@ -148,6 +149,15 @@ class ImageFrame:
         return self.pixels
 
     @property
+    def nbytes(self) -> int:
+        return len(self.pixels.pixels) if isinstance(self.pixels, ImageInput) else self.pixels.nbytes
+
+    def compacted(self) -> "ImageFrame":
+        """This frame in the smaller of its two forms: its patches unless its image takes fewer bytes."""
+        whole = isinstance(self.pixels, ImageInput) and self.nbytes >= self.n_vit_h * self.n_vit_w * 3 * PATCH * PATCH
+        return replace(self, pixels=self.patches) if whole else self
+
+    @property
     def n_llm_h(self) -> int:
         return -(-self.n_vit_h // MERGE)
 
@@ -165,19 +175,14 @@ def preprocess(image) -> ImageFrame:
 
     Pixels exactly as image_processor.load_image: resize plan, ``ImageOps.pad`` (aspect-preserving resize, then
     centered grey-127 padding), patchify. The (x/255 - 0.5)/0.5 normalization runs on the device in FP32."""
-    return _preprocess(image, plan_image_grid(image.width, image.height))
+    frame = _planned(image)
+    return replace(frame, pixels=frame.patches)
 
 
-def _preprocess(image, plan: tuple[int, int, int, int], *, compact=False, deferred=False) -> ImageFrame:
-    n_llm_h, n_llm_w, best_height, best_width = plan
-    n_vit_h, n_vit_w = best_height // PATCH, best_width // PATCH
-    # Retain the smaller representation when the caller prepares a large or streamed request; ``deferred`` (a
-    # count, which reads only the geometry) always retains the decoded image (``ImageFrame.patches`` patchifies it).
-    if deferred or compact and len(image.pixels) < best_height * best_width * 3:
-        pixels = image
-    else:
-        pixels = _patch_pixels(image, n_vit_h, n_vit_w)
-    frame = ImageFrame(pixels, n_vit_h, n_vit_w, image.content_hash)
+def _planned(image) -> ImageFrame:
+    """``image`` with its patch geometry, not resized or patchified yet (``ImageFrame.patches`` does both)."""
+    n_llm_h, n_llm_w, best_height, best_width = plan_image_grid(image.width, image.height)
+    frame = ImageFrame(image, best_height // PATCH, best_width // PATCH, image.content_hash)
     if (frame.n_llm_h, frame.n_llm_w) != (n_llm_h, n_llm_w):
         raise AssertionError("DeepSeek-V4.1 token grid differs from its patch grid")
     return frame
@@ -249,9 +254,12 @@ class Frontend:
     # WebP, 30 ns for a compressible PNG of that size, on the V100 host's CPU, 2026-12-18; a 4,032 x 3,024 JPEG
     # photo takes 13 ns per pixel).
     image_limits = ImageLimits(max_images=None, max_total_pixels=None, max_source_pixels=64 * 1024 * 1024,
-                               max_total_source_pixels=1 << 30)
+                               max_total_encoded_bytes=64 * 1024 * 1024, max_total_source_pixels=1 << 30)
 
     def __init__(self, *, context_window: int, allow_urls: bool = False) -> None:
+        # Frames of the images conversations keep sending: a 1920 x 1080 PNG takes about 115 ms of CPU to prepare and
+        # 9 MB here, on every request and count that carries it.
+        self.image_cache = ImageCache(IMAGE_CACHE_BYTES)
         self.allow_urls = bool(allow_urls)
         self.context_window = context_window
         self.template = self.tokenizer = self.segments = None      # bound by the serving App (``bind_encoder``)
@@ -268,8 +276,9 @@ class Frontend:
 
     def prepare_image_stream(self, rendered_prompt, images, count, *, max_prompt_tokens=None,
                              count_only=False) -> PreparedVision:
-        """``count_only``: a count (``/v1/tokenize``) reads each image's geometry only, so its frames keep their
-        decoded images (no resize or patchify; ``ImageFrame.patches`` would make the same patches)."""
+        """``images``: (source, ``KnownImage``) pairs over ``image_cache`` (``iter_known_images``), which gets every
+        frame made here. ``count_only``: a count (``/v1/tokenize``) reads each image's geometry only, so a new image's
+        frame keeps its decoded image (no resize or patchify); the request after it compacts that frame."""
         if self.template is None:
             raise RuntimeError("the DeepSeek-V4.1 vision frontend has no bound prompt encoder (bind_encoder)")
         tokens = self.template.encode(self.tokenizer, rendered_prompt, segments=self.segments)
@@ -279,14 +288,18 @@ class Frontend:
         context = self.context_window if max_prompt_tokens is None else max_prompt_tokens
         visual = 0
         frames = []
-        for image in images:
-            plan = plan_image_grid(image.width, image.height)
-            visual += num_image_tokens(*plan[:2])
+        for source, known in images:
+            frame = known.item if isinstance(known.item, ImageFrame) else _planned(known.item)
+            visual += frame.tokens
             if text_tokens + visual > context:
                 raise ValueError(f"{CONTEXT_LIMIT} {context} tokens. The expanded image prompt has at least "
                                  f"{text_tokens + visual} tokens.")
-            frames.append(_preprocess(image, plan, compact=True, deferred=count_only))
-            del image
+            if not count_only:
+                frame = frame.compacted()
+            if frame is not known.item:
+                self.image_cache.put(source, replace(known, item=frame), frame.nbytes)
+            frames.append(frame)
+            del known                   # a decoded image goes before the next one is decoded
         return expand_placeholders(tokens, frames)
 
     @staticmethod

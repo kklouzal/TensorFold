@@ -48,7 +48,7 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
                    max_visual_tokens: int | None = None, count_only: bool = False):
     """``count_only``: the prompt is only counted (``/v1/tokenize``); a streaming frontend may skip pixel work
     that does not change its ids."""
-    from tensorfold.vision.images import ImageInputError, ImageSource, iter_images, load_images, split_images
+    from tensorfold.vision.images import ImageInputError, ImageSource, iter_known_images, load_images, split_images
 
     if frontend is None:
         raise RequestError('image input requires a supported vision checkpoint served with --vision')
@@ -141,8 +141,13 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
             hold()
         image_sources = [s for s in sources if isinstance(s, ImageSource)]
         if callable(prepare_stream):
+            named = iter(image_sources)                     # a renderer's memory tells conversations by their images
+            for part in (p for m in template if isinstance(m.get('content'), list) for p in m['content']):
+                if part['type'] == 'image':
+                    part['identity'] = hash(next(named))    # of this process, as such a memory is
             rendered = render(template)
-            with closing(iter_images(image_sources, limits=limits, allow_urls=allow_urls)) as images:
+            with closing(iter_known_images(image_sources, frontend.image_cache, limits=limits,
+                                           allow_urls=allow_urls)) as images:
                 prepared = prepare_stream(rendered, alone(images) if many else images, len(image_sources),
                                           max_prompt_tokens=context_limit, count_only=count_only)
         else:

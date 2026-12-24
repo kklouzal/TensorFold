@@ -1112,10 +1112,9 @@ class App:
                                                 **({"render_credit": credit.render} if credit is not None else {}),
                                                 **({"max_render_bytes": ceiling} if ceiling is not None else {}),
                                                 **({"add_generation_prompt": False} if not add_generation_prompt else {}),
-                                                # the body's own messages (images render rewritten ones): their
-                                                # digest is the one ``remember_reply`` keys the reply by
+                                                # the digest ``remember_reply`` keys the reply by
                                                 **({"conversation": remembered} if memory and (remember or reuse
-                                                   is not None) and not images else {}),
+                                                   is not None) else {}),
                                                 **images)
                 except TemplateError as exc:     # the checkpoint's template refuses the request (``raise_exception``)
                     raise RequestError(f"the chat template rejected the request: {exc}") from exc
@@ -1157,7 +1156,8 @@ class App:
                                            thought_open=thought_open, penalties=penalties, _media_release=retire,
                                            _metadata_failed=getattr(self.engine, "cache_metadata_failed", None),
                                            _metadata_retire=getattr(self.vision, "retire_cache_metadata", None),
-                                           count_only=not for_generation, canonical=canonical)
+                                           count_only=not for_generation, canonical=canonical,
+                                           conversation=seen if remember else None)
                 except BaseException as primary:
                     if retire is not None:
                         from tensorfold.cleanup import rollback
