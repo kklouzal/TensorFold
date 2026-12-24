@@ -160,7 +160,7 @@ __global__ void __launch_bounds__(kThreads, 3) index_scores(Args a) {
                                a.cache + page * a.page_bytes + a.offset +
                                (int(n) & ((1 << a.row_shift) - 1)) * kRowBytes)
                          : nullptr;
-      exponents[k] = row[k] ? (a.drop ? __ldcs(row[k] + (16)) : row[k][16]) : 0x7f7f7f7fu;
+      exponents[k] = row[k] ? __ldcs(row[k] + 16) : 0x7f7f7f7fu;
     }
     if constexpr (Candidates) {
       if (!__any_sync(0xffffffffu, inside[0] || inside[1])) {
@@ -170,7 +170,7 @@ __global__ void __launch_bounds__(kThreads, 3) index_scores(Args a) {
         continue;
       }
     }
-    score_tiles(s, lifted, at, exponents, [&](int k, int g, int i) { return row[k] ? (a.drop ? __ldcs(row[k] + (4 * g + i)) : row[k][4 * g + i]) : 0u; },
+    score_tiles(s, lifted, at, exponents, [&](int k, int g, int i) { return row[k] ? __ldcs(row[k] + 4 * g + i) : 0u; },
                 [&](int k, half total) {
       if (Candidates && !__shfl_sync(0xffffffffu, int(inside[k]), at.final_lane)) total = __ushort_as_half(kMinusInf);
       const int slot = j * kKeys + k * 32 + at.final_key;

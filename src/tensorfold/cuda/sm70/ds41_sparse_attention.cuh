@@ -96,6 +96,47 @@ __device__ __forceinline__ Token token_of(const Args& a, int64_t t) {
   return k;
 }
 
+// Where a decode row's key lies, the same for every layer that reads the same selected keys: 0 nowhere; of the window, row
+// p - 1 of the ring or row -p - 1 of the step's own; of the selected, row p - 1 of the pages', all of their rows counted.
+__device__ __forceinline__ int key_place(const Args& a, const Token& k, int key) {
+  if (!k.live) return 0;
+  if (key < kWindow) {
+    const int64_t at = k.position - kWindow + 1 + key;
+    if (at < 0) return 0;
+    return at >= k.start ? -int(k.s0 + (at - k.start)) - 1 : int(k.slot * kRing + (at & (kRing - 1))) + 1;
+  }
+  const int index = a.topk[k.t * a.topk_count + key - kWindow];
+  if (index < 0 || index >= (k.position + 1) >> a.ratio_log) return 0;
+  const int column = index >> a.rows_log;
+  if (column >= a.table_columns) return 0;
+  const int page = a.table[k.r * a.table_stride + column];
+  if (page < 0 || page >= a.pages) return 0;
+  return (page << a.rows_log) + (index & ((1 << a.rows_log) - 1)) + 1;
+}
+
+// The address of key `key` of row t (0: none) in this layer's window and pages, by the places an earlier layer left
+// (a.placed) or found anew: a chain of five loads, one behind the other. `keep`: the thread that leaves its key's place.
+__device__ __forceinline__ uint64_t key_row(const Args& a, int64_t t, int key, bool keep) {
+  const int64_t at = t * kPlaces + key;
+  int p;
+  if (a.placed) {
+    p = a.places[at];
+  } else {
+    p = key_place(a, token_of<true>(a, t), key);
+    if (keep && a.places) a.places[at] = p;
+  }
+  if (!p) return 0;
+  const int64_t row = p > 0 ? p - 1 : -(p + 1);
+  if (key < kWindow) return reinterpret_cast<uint64_t>(static_cast<const uint8_t*>(p > 0 ? a.ring : a.values) + row * kRotorRow);
+  return reinterpret_cast<uint64_t>(a.cache + (row >> a.rows_log) * a.page_bytes + a.offset +
+                                    (row & ((1 << a.rows_log) - 1)) * kRotorRow);
+}
+
+// An unused key reads this step's first window row: its score is -inf and its probability 0 whatever that holds.
+__device__ __forceinline__ const uint8_t* readable(const Args& a, uint64_t row) {
+  return row ? reinterpret_cast<const uint8_t*>(row) : static_cast<const uint8_t*>(a.values);
+}
+
 constexpr float kLog2e = 1.44269502162933349609375f;  // 0x3FB8AA3B, Triton's tl.exp
 
 }  // namespace ds41_sparse_attention

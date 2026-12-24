@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Bindings and tensor checks of the DeepSeek-V4.1 decode indexer in one launch (ds41_indexer.cu).
 #include <torch/extension.h>
-#include <cstdlib>
-#include <cstring>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -17,11 +15,6 @@
 using namespace ds41_indexer;
 
 namespace {
-// EXPERIMENT ONLY: whether the variant whose graph is being captured has this feature.
-bool experiment(const char* name) {
-  const char* const now = std::getenv("TFX_ON");
-  return now && std::strstr(now, name);
-}
 
 constexpr int64_t kScratchRows = ds41_index_select::kMaxRows, kScratch = ds41_index_select::kScratch;
 
@@ -124,7 +117,6 @@ void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at
   a.words = reinterpret_cast<uint64_t*>(at);
   a.histograms = at + 4 * kScratchRows;
   a.counts = at + (4 + 1024) * kScratchRows;
-  a.drop = experiment("l2i");
   C10_CUDA_CHECK(launch(a, x.shared, at::cuda::getCurrentCUDAStream()));
 }
 

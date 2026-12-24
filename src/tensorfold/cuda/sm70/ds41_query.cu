@@ -119,7 +119,7 @@ __device__ __forceinline__ void index_block(const Args& a, int token, int b) {
 // into products [MT][256]: each warp takes GC / 2 of their steps of 32 columns, and the warps' sums meet in `staged`, which
 // holds 8 x MT x 256 floats and whose activations end here.
 template <int MT, int GC>
-__device__ __forceinline__ void matrix_tile(bool drop, const __half* rows, int64_t ld, int outputs, int first, uint4* staged,
+__device__ __forceinline__ void matrix_tile(const __half* rows, int64_t ld, int outputs, int first, uint4* staged,
                                             float* products) {
   constexpr int warps = kThreads / 32, steps = GC * 4 / warps, vectors = MT * 64;
   static_assert(steps * warps == GC * 4, "the warps share the steps");
@@ -131,10 +131,9 @@ __device__ __forceinline__ void matrix_tile(bool drop, const __half* rows, int64
     const int step = warp + i * warps;
     uint4 w[4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      const uint4* const from = reinterpret_cast<const uint4*>(rows + row * ld + first * 128 + step * 32) + j;
-      w[j] = row >= outputs ? make_uint4(0u, 0u, 0u, 0u) : drop ? __ldcs(from) : *from;
-    }
+    for (int j = 0; j < 4; ++j)
+      w[j] = row < outputs ? __ldcs(reinterpret_cast<const uint4*>(rows + row * ld + first * 128 + step * 32) + j)
+                           : make_uint4(0u, 0u, 0u, 0u);
     add_step<MT, GC>(acc, staged + (step >> 2) * 128 + (step & 3) * 32 + tile_token(lane), w);
   }
   __syncthreads();
@@ -183,7 +182,7 @@ __device__ __forceinline__ void project_rows(const Args& a, const dmvns::Seg& qa
     ds41_dense::stage_rows<MT, false, false>(part * kRowStage, kRowStage, a.rows, static_cast<int>(a.stride), a.tokens, kHidden,
                                              staged, nullptr);
     __syncthreads();
-    matrix_tile<MT, kRowStage>(a.drop, a.head_weight, kHidden, kIndexHeads, part * kRowStage, staged,
+    matrix_tile<MT, kRowStage>(a.head_weight, kHidden, kIndexHeads, part * kRowStage, staged,
                                a.work + kHeadProducts<MT> + part * MT * 256);
   }
   ds41_meeting::meet(a.meeting);
@@ -215,7 +214,7 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
                                                kLow, a.tokens, kLow, staged, acc, a.low_weight);
   put_products<MT>(products, block, chunk, tile, acc);
   if (a.index)
-    matrix_tile<MT, kStage>(a.drop, a.index_weight + blockIdx.x * 32 * kLow, kLow, 32, chunk * kStage, staged,
+    matrix_tile<MT, kStage>(a.index_weight + blockIdx.x * 32 * kLow, kLow, 32, chunk * kStage, staged,
                             a.work + kIndexProducts<MT> + (chunk * kIndexTiles + blockIdx.x) * MT * 256);
   const int unit = index * kSpread + warp;
   if (unit < 2 * a.tokens) {

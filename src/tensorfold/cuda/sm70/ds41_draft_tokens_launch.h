@@ -42,7 +42,6 @@ struct Args {
   const volatile int* abort;
   int64_t first;                // this rank's first vocabulary row
   int requests, steps, rank, world;
-  bool drop;  // experiment
 };
 constexpr int64_t kScratchFloats = kWorkers * kMaxRequests * 2 + kBlock * kMaxRequests * kChunks;
 constexpr int64_t kWords = 2 + 2 * kMaxRequests;

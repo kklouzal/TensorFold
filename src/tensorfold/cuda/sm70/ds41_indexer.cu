@@ -117,10 +117,6 @@ __global__ __launch_bounds__(kThreads, 2) void indexer(Args a) {
   const int groups = max(min(each, all - part * each), 0);
   const int32_t* const pages = a.table + request * a.table_stride;
   const scores::Lane at = scores::fragment();
-  const auto word_at = [&](const uint4* from, int i) {
-    const uint32_t* const at_word = reinterpret_cast<const uint32_t*>(from) + i;
-    return a.drop ? __ldcs(at_word) : *at_word;
-  };
   const auto load = [&](int tile) {
     const int slot = part * each * kGroup + tile * kTile + at.bkey;
     int64_t key;
@@ -136,8 +132,8 @@ __global__ __launch_bounds__(kThreads, 2) void indexer(Args a) {
     const uint4* const from = reinterpret_cast<const uint4*>(
         a.cache + page * a.page_bytes + a.offset + (int(key) & ((1 << a.row_shift) - 1)) * scores::kRowBytes);
 #pragma unroll
-    for (int i = 0; i < 16; ++i) x.word[i] = x.inside ? word_at(from, i) : 0u;
-    x.exponents = x.inside ? word_at(from, 16) : 0x7f7f7f7fu;
+    for (int i = 0; i < 16; ++i) x.word[i] = x.inside ? __ldcs(reinterpret_cast<const uint32_t*>(from) + i) : 0u;
+    x.exponents = x.inside ? __ldcs(reinterpret_cast<const uint32_t*>(from) + 16) : 0x7f7f7f7fu;
     return x;
   };
   Key key = {};

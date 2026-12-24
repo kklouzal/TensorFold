@@ -3,18 +3,11 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/extension.h>
-#include <cstdlib>
-#include <cstring>
 
 #include "ds41_meeting.h"
 #include "ds41_query_launch.h"
 
 namespace {
-// EXPERIMENT ONLY: whether the variant whose graph is being captured has this feature.
-bool experiment(const char* name) {
-  const char* const now = std::getenv("TFX_ON");
-  return now && std::strstr(now, name);
-}
 using namespace ds41_query;
 using at::Tensor;
 
@@ -104,7 +97,6 @@ void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b
   }
   ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(mt));
   ds41_dense::Rows outcome = ds41_dense::Rows::kUnsupported;
-  a.drop = experiment("l2q");
   const cudaError_t error = launch(a, segment(qa, device, kLow, kHidden, "wq_a"), segment(kv, device, kWindow, kHidden, "wkv"),
                                    segment(wq_b, device, kOut, kLow, "wq_b"), mt,
                                    at::cuda::getCurrentCUDAStream(device.index()), outcome);
