@@ -8,6 +8,7 @@ import hashlib
 import io
 import math
 import struct
+import sys
 import threading
 import time
 import warnings
@@ -108,10 +109,13 @@ class KnownImage:
 
 
 class ImageCache:
-    """Prepared inline images by their source (the data URL and detail, compared whole), so an image that every turn of a
-    conversation sends again is not decoded and resized again. Bounded by the bytes of the sources and items kept, least
-    recently used first. Thread-safe; two requests that bring a new image at once both prepare it. URLs of remote images
-    are never kept: their content may change."""
+    """Prepared inline images by their source (the data URL and detail, compared whole), so an image that every turn of
+    a conversation sends again is not decoded and resized again. Bounded by the bytes of the entries kept, least
+    recently used first. Thread-safe; two requests that bring a new image at once both prepare it. URLs of remote
+    images are never kept: their content may change. One cache serves one frontend: how an image is prepared
+    (``ImageLimits``' per-image size bounds) is not part of its key."""
+
+    ENTRY_BYTES = 1 << 10        # an entry's Python objects besides its URL and pixels
 
     def __init__(self, max_bytes: int) -> None:
         self._items: OrderedDict[ImageSource, tuple[KnownImage, int]] = OrderedDict()
@@ -132,7 +136,7 @@ class ImageCache:
     def put(self, source: ImageSource, known: KnownImage, item_bytes: int) -> None:
         if not source.url.startswith("data:"):
             return
-        size = len(source.url) + item_bytes
+        size = sys.getsizeof(source.url) + item_bytes + self.ENTRY_BYTES     # a header may make the URL wide
         with self._lock:
             old = self._items.pop(source, None)
             self.held -= 0 if old is None else old[1]
@@ -262,20 +266,27 @@ def split_images(messages: list[dict[str, Any]], *, limits: ImageLimits = DEFAUL
     return output, sources
 
 
-def _data_bytes(url: str, max_bytes: int) -> bytes:
-    header, separator, payload = url.partition(",")
-    if not separator or len(header) > 256:
+def _data_payload(url: str, max_bytes: int) -> tuple[int, bool]:
+    """(where the data URL's payload starts, whether it is base64), refused if it is too long for ``max_bytes``."""
+    comma = url.find(",", 0, 257)                # after a header of at most 256 characters
+    if comma < 0:
         raise ImageInputError("invalid image data URL")
-    media = header[5:].split(";")
+    media = url[5:comma].split(";")
     if len(media) > 2 or (len(media) == 2 and media[1].lower() != "base64"):
         raise ImageInputError("image data URL supports only optional base64 encoding")
     max_chars = 4 * ((max_bytes + 2) // 3) if len(media) == 2 else max_bytes * 3
-    if len(payload) > max_chars:
+    if len(url) - comma - 1 > max_chars:
         raise ImageInputError("image data URL exceeds the encoded byte limit")
+    return comma + 1, len(media) == 2
+
+
+def _data_bytes(url: str, max_bytes: int) -> bytes:
+    start, encoded = _data_payload(url, max_bytes)
+    payload = url[start:]
     if not payload.isascii():
         raise ImageInputError("invalid image data URL encoding")
     try:
-        if len(media) == 2:
+        if encoded:
             data = base64.b64decode(payload, validate=True)
         else:
             data = unquote_to_bytes(payload)
@@ -389,6 +400,7 @@ def iter_known_images(sources: list[ImageSource], cache: ImageCache | None, *, l
         inline = source.url.startswith("data:")
         known = cache.get(source) if cache is not None and inline else None
         if known is not None:
+            _data_payload(source.url, remaining)             # ``_data_bytes``' refusals, in its order
             if known.encoded_bytes > remaining:
                 raise ImageInputError("image is empty or exceeds the encoded byte limit")
             _check_pixels(known.source_pixels, known.pixels, limits, remaining_pixels, remaining_source)

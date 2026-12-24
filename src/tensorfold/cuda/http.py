@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from tensorfold.cuda.server import App
 
 GENERATION_BODY_LIMIT = 96 << 20            # a count's too: clients count the request they will send, images included
+DETOKENIZE_BODY_LIMIT = 32 << 20            # token ids only; Flash Next's host admission funds the reply's text by it
 DRAIN_S = 45.0              # --shutdown-drain-s default: how long SIGTERM waits for in-flight generation
 DRAIN_ABORT_S = 5.0         # after the deadline, how long aborted handlers get to write their terminal event
 DRAIN_MESSAGE = "the server is shutting down; retry shortly"
@@ -217,7 +218,8 @@ def make_handler(app: App):
                     return
                 return self._json(404, {"error": unknown_route("POST", self.path)})
             try:
-                body = loads(read_body(self, limit=GENERATION_BODY_LIMIT) or b"{}")
+                limit = DETOKENIZE_BODY_LIMIT if path.endswith("/detokenize") else GENERATION_BODY_LIMIT
+                body = loads(read_body(self, limit=limit) or b"{}")
                 model = requested_model(app, body)          # an id this endpoint does not serve: 404
                 session = self.headers.get("X-Session-Id")
                 if session and isinstance(body, dict):      # the session the prefix cache pins (``user``'s role)

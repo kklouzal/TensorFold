@@ -46,7 +46,15 @@ def test_long_media_never_reaches_the_parser(monkeypatch):
 
 @pytest.mark.parametrize("raw", (f'{{"a": "{LONG}\n"}}', f'{{"a": "x"{LONG}"}}', f'{{"a": "{LONG}"', f'{{"a": "{LONG}}}',
                                  f'{{"a": "{LONG}" "b"}}'))
-def test_what_is_not_json_stays_refused(raw):
-    for parse in (json.loads, loads):
-        with pytest.raises(json.JSONDecodeError):
-            parse(raw.encode())
+def test_what_is_not_json_stays_refused_at_the_same_place(raw):
+    with pytest.raises(json.JSONDecodeError) as plain:
+        json.loads(raw)
+    with pytest.raises(json.JSONDecodeError) as lifted:
+        loads(raw.encode())
+    assert str(lifted.value) == str(plain.value)
+
+
+@pytest.mark.parametrize("odd", (b"", b"a"))
+def test_utf_16_text_whose_bytes_read_like_media_is_that_text(odd):
+    text = (b'"data:' + b"ab" * LONG_URL + odd + b'"' + (b"" if odd else b"b")).decode("utf-16-le")
+    assert loads(json.dumps({"k": text}, ensure_ascii=False).encode("utf-16-le")) == {"k": text}

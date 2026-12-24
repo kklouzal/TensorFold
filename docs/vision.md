@@ -106,6 +106,8 @@ DeepSeek-V4.1 CUDA shares the context among image positions, text and the reply.
 Remove `--vision-max-images` and `--vision-image-tokens` from DeepSeek-V4.1 CUDA launches.
 Image preprocessing still applies the checkpoint's per-image geometry.
 For DeepSeek-V4.1 CUDA, Pillow downsizes inputs above 16 Mi pixels or 8,192 pixels per side.
+A request may carry 64 MiB of encoded images. Up to 1 GiB of prepared inline images is kept, so the images a
+conversation sends again are not decoded again.
 Source images may contain up to 64 Mi pixels to bound a single decode. The server decodes images
 one at a time and retains the smaller of RGB input and packed vision patches. The history is bounded
 by the shared context budget, and a request's decode work by 1 Gi source pixels across its history (checked from
@@ -133,9 +135,9 @@ tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --parallel 2 --visio
 
 Dense Qwen allows 10 MiB encoded per image and 20 MiB total. Legacy Flash Next allows 10 MiB per image and
 64 MiB total. Both cap decoded images at 8,192 pixels per dimension and 16 Mi pixels per image. Their aggregate
-pixel limits are 32 Mi and 128 Mi respectively. The CUDA chat request body cap is 96 MiB, including data URL
-encoding. Image decoding applies EXIF orientation, composites transparency onto white, and refuses animated or
-multipage inputs. Up to 16 requests prepare images at once. The server bounds the queue to 128 waiters and refuses
+pixel limits are 32 Mi and 128 Mi respectively. The CUDA request body cap is 96 MiB for chats and
+`/v1/tokenize`, including data URL encoding. Image decoding applies EXIF orientation, composites transparency onto
+white, and refuses animated or multipage inputs. Up to 16 requests prepare images at once. The server bounds the queue to 128 waiters and refuses
 saturated or timed-out requests with HTTP 503. Optional [failure captures](api.md#context-and-errors) redact media
 URLs and inline data.
 
