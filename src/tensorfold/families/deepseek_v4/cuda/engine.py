@@ -10,9 +10,9 @@ history and the ratio-2 compressor partials. A slot is reset when a stream takes
 
 Serving (``serve=True``, the family's ``cuda_engine``): rank 0 owns the shared CUDA Scheduler and this provider's
 ``Decoder`` (the Gemma 4 SM70 Decoder's round structure): one batched decode forward over every decoding stream a
-round, and between rounds the next prompt chunk of a filling stream; while streams decode, a chunk runs in groups
-of units (each layer's attention, then its experts) cut every round from measured costs so a decoding stream waits
-about ``DECODE_GAP_MS`` (160 ms), not a chunk.
+round, and between rounds a group of a filling stream's prompt chunk: units (each layer's attention, then its
+experts) cut every round from measured costs, so a decoding stream waits about ``DECODE_GAP_MS`` (160 ms), not a
+chunk, and a prompt that arrives waits for the groups launched, not for the prompts before it (``PromptTurns``).
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import re
 import struct
 import time
 import zlib
+from collections import deque
 from functools import partial
 from itertools import chain, islice
 from pathlib import Path
@@ -32,7 +33,7 @@ from tensorfold.cuda.geometry import UnitCosts
 from tensorfold.cuda.prompt_ids import vocabulary_ids
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
-from .schedule import RoundCosts
+from .schedule import BACKGROUND_GROUP_MS, GROUP_MS, GROUPS_AHEAD, PromptTurns, RoundCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
@@ -782,7 +783,7 @@ class DS41Engine:
         # Prompt chunks split at most prompt_rows apart and at the prompt's wanted message points
         # (prefix.chunk_splits); every split keeps a prefix point (PrefixOwner._stops), independent of load.
         self.prompt_rows = MAX_TOKENS
-        self.part = None                    # a paused prompt forward (state, logits rows, slots), same on all ranks
+        self.parts = {}                     # slot -> its paused prompt forward (state, logits rows), same on all ranks
         self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
         from tensorfold.cuda.device_sampling import DeviceSampler
         from .dspark_graph import Readback
@@ -1207,9 +1208,10 @@ class DS41Engine:
             rows = t(logits_rows, torch.long) if logits_rows else None
         marks = self.layer_marks if qsl[-1] > len(entries) else None     # prompt chunks only, never decode rows
         if 0 < stop < self.units:
-            if self.part is not None:
-                raise RuntimeError("a DeepSeek-V4.1 prompt forward began while another one is paused")
-            self.part = (state, rows, tuple(slot for slot, _, _ in entries) if self._draft_verify is not None else ())
+            (slot, _, _), = entries
+            if slot in self.parts:
+                raise RuntimeError("a DeepSeek-V4.1 prompt forward began while its slot's last one is paused")
+            self.parts[slot] = (state, rows)
             self._advance_layers(state, stop, marks)
             return None
         self._advance_layers(state, self.units, marks)
@@ -1228,17 +1230,17 @@ class DS41Engine:
             positions = state["step"].positions.index_select(0, indices)
             self._draft_verify.head.insert_context(torch.full_like(positions, slot), taps, positions)
 
-    def _layers(self, stop):
-        """Advance the paused prompt forward to unit ``stop`` (< 0: drop it); at the last unit finish it. Decode
-        forwards may run between its units (other slots; ``Target.begin``)."""
+    def _layers(self, stop, slot):
+        """Advance ``slot``'s paused prompt forward to unit ``stop`` (< 0: drop it); at the last unit finish it.
+        Decode forwards and other prompt forwards may run between its units (other slots; ``Target.begin``)."""
         if stop < 0:
-            self.part = None
+            del self.parts[slot]
             return None
-        state, rows, _ = self.part
+        state, rows = self.parts[slot]
         self._advance_layers(state, stop, self.layer_marks)
         if stop < self.units:
             return None
-        self.part = None
+        del self.parts[slot]
         return self._end(state, rows)
 
     def _end(self, state, rows):
@@ -1303,7 +1305,7 @@ class DS41Engine:
                 return self._step(entries, tokens, rows, d & ~F_SAMPLE, sample=list(ids[n + b + c:]))
             return self._step(entries, tokens, rows, d)
         if op == OP_LAYERS:
-            return self._layers(a)
+            return self._layers(a, b)
         if op == OP_TOWER:
             return self._tower(a, b, c, d, ids)
         if op == OP_EXPERT_PLACEMENT and self.expert_live is not None:
@@ -1368,14 +1370,13 @@ class DS41Engine:
                 or len(ids) != count * width + (WORDS * d.bit_count() if verify else 0)
                 + (2 * len(verifier.pending[1]) if verify and verifier.pending is not None else 0)):
             raise ValueError("invalid DeepSeek DSpark control frame")
-        if verify and self.part is not None:
-            paused_slots = self.part[2]
+        if verify and self.parts:
             # A paused forward owns its activations and the KV/history
             # of these slots. The other slots' verify and commit may run
             # between groups on the same stream, as ordinary decode does.
             # Only the entries' slot fields: the device-sampling words that
             # follow them are not slots (top_p 1.0 puts a 0 in every row).
-            if any(ids[i] in paused_slots for i in range(0, count * width, width)):
+            if any(ids[i] in self.parts for i in range(0, count * width, width)):
                 raise RuntimeError("DeepSeek DSpark verification overlaps a paused prompt slot")
         return verifier, width
 
@@ -1503,7 +1504,7 @@ class DS41Engine:
                 # As ``step``: polling history can fail, so the decode sample is chosen before peers enter the frame.
                 # Only rank 0 counts routes; the flag travels in no frame: the verifier stages it in the frame's own
                 # upload (no extra copy or launch).
-                verifier.stage_expert_sample(observer.sample(1, may_copy=self.part is None))
+                verifier.stage_expert_sample(observer.sample(1, may_copy=not self.parts))
             try:
                 self.pipes.send(frame)
                 result = self._run(op, a, b, c, d, payload)
@@ -1749,7 +1750,7 @@ class DS41Engine:
         if observer is not None:
             # Polling history can fail. Prepare the sample before notifying peers to enter the TP8 forward.
             phase = int(bool(stop & F_COMPACT))
-            stop |= observer.sample(phase, may_copy=self.part is None) << EXPERT_SAMPLE_SHIFT
+            stop |= observer.sample(phase, may_copy=not self.parts) << EXPERT_SAMPLE_SHIFT
         return self.announce(OP_STEP, len(entries), len(ids), len(logits_rows), stop, payload)
 
     # the vision tower (every rank runs its TP part; ``_tower``); handles are rank 0's
@@ -1935,12 +1936,13 @@ class Decoder(PrefixOwner):
     """The shared Scheduler's decoder on rank 0: slots, prompt chunks and batched decode rounds.
 
     A round decides the batch in flight, launches the next batch over every decoding stream (one row each), then
-    delivers the decided tokens and runs the next prompt chunk of the next filling request (round-robin; chunks
-    split at most ``prompt_rows`` apart and at the prompt's kept message boundaries: a prompt's arithmetic never
-    depends on load). While streams decode, the chunk runs in groups of units (one per round; a unit is a layer's
-    attention or its experts, half a layer, so the groups fit the gap where whole layers of an 8192-row chunk do
-    not), each group cut when it starts from the measured costs (``schedule``), so a decoding stream waits one group
-    plus its round (about ``GAP_MS``), not the whole chunk (the Gemma 4 SM70 Decoder's schedule).
+    delivers the decided tokens and runs one group of a filling request's prompt chunk (chunks split at most
+    ``prompt_rows`` apart and at the prompt's kept message boundaries: a prompt's arithmetic never depends on load).
+    A group is some of the chunk's units (a unit is a layer's attention or its experts, half a layer, so the groups
+    fit the gap where whole layers of an 8192-row chunk do not), cut when it starts from the measured costs
+    (``schedule``), so a decoding stream waits one group plus its round (about ``GAP_MS``), not the whole chunk (the
+    Gemma 4 SM70 Decoder's schedule). ``turns`` picks the request each group belongs to: the chunks set aside stay
+    paused (``paused``) and continue in any order.
 
     Slots and their pages come from the prompt-prefix owner (``prefix.PrefixOwner``, the Gemma 4 SM70 / Flash Next
     policy): admission places a request in a kept chain (resume in place, fork, host tier) or cold; prompt chunks
@@ -1969,12 +1971,14 @@ class Decoder(PrefixOwner):
         self.eos = tuple(engine.eos)
         self.inflight = None                         # the launched decode batch (``_launch``), oldest first
         self.ahead = None                            # a run-ahead batch launched behind ``inflight`` (``_launch_ahead``)
-        self.split = None                            # (stream, chunk, next unit) of a paused chunk
+        self.turns = PromptTurns()                   # which filling stream's group runs next
+        self.paused: dict = {}                       # sid -> (stream, chunk, next unit, timing) of a paused chunk;
+                                                     # its timing: (rows, per-group marks, stream)
+        self.groups = deque(maxlen=GROUPS_AHEAD)     # the last launched prompt groups' end events
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
-        self.timing = None                           # (rows, per-group marks) of the chunk in flight
         self.timed = []                              # the timings of finished chunks, oldest first, until read
         # round timing events, alternating (two decode batches in flight under run-ahead)
         self.events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(2)]
@@ -1988,8 +1992,8 @@ class Decoder(PrefixOwner):
         """No prompt, decode or image work remains. The decode batch in flight may still be set: the run-ahead
         successor of a stream that an EOS or cancellation retired (drain_idle_work fences it)."""
         engine = self.e
-        return not (self.live() or self.ahead is not None or self.split is not None or engine.part is not None
-                    or self.timing is not None or engine.layer_marks is not None
+        return not (self.live() or self.ahead is not None or self.paused or engine.parts
+                    or engine.layer_marks is not None
                     or engine.image_features is not None or engine.tower_states or engine.tower_spans
                     or self.finishing not in (None, (None, None, None)))
 
@@ -1997,13 +2001,13 @@ class Decoder(PrefixOwner):
         """No device work is in flight or paused: no decode batch launched and undecided, no prompt chunk part-way
         or unread, no staged image rows. Live streams may remain, between their rounds or chunks (``fence``)."""
         engine = self.e
-        return not (self.inflight is not None or self.ahead is not None or self.split is not None
-                    or engine.part is not None or self.timing is not None or engine.layer_marks is not None
+        return not (self.inflight is not None or self.ahead is not None or self.paused
+                    or engine.parts or engine.layer_marks is not None
                     or engine.image_features is not None or self.finishing not in (None, (None, None, None)))
 
     def fence(self) -> list:
         """A round that finishes the work in flight and starts none (``fencing``): the decode batch in flight is
-        collected and its tokens delivered, a paused prompt chunk runs its remaining units and its result is read
+        collected and its tokens delivered, each paused prompt chunk runs its remaining units and its result is read
         (its stream then decodes, or waits for its next chunk), and the device is waited for. Leaves the decoder
         ``quiescent`` with its live streams: a decoding stream continues from its last delivered token and a
         filling stream from its next chunk, as after any round that launched nothing. Returns the streams that
@@ -2021,9 +2025,9 @@ class Decoder(PrefixOwner):
                         if s.done:
                             done.append(s)
                 done += self._read_finishing()           # a chunk launched to its end last round
-                while self.split is not None:
-                    self._fill()                         # the paused chunk's next group (never a new chunk)
-                done += self._read_finishing()
+                while self.paused:
+                    self._fill(next(iter(self.paused.values()))[0])      # its chunk's next group, never a new chunk
+                    done += self._read_finishing()
                 torch.cuda.current_stream(self.e.target.device).synchronize()
                 self._absorb()
             except BaseException as error:
@@ -2115,6 +2119,7 @@ class Decoder(PrefixOwner):
         s.history = (History(s.penalties, list(s.prompt if s.vision is None else s.vision.token_ids))
                      if s.penalties is not None and s.penalties.active else None)
         s.forced = getattr(s.probabilities, "forced", None)
+        s.passed_ms = 0.0                            # prompt time others got while it waited (``PromptTurns``)
         self._admitted(s)
         self.filling.append(s)
 
@@ -2127,9 +2132,8 @@ class Decoder(PrefixOwner):
         """Filling requests whose clients left end now (their slots retire in ``finish``)."""
         out = []
         for s in gone:
-            if self.split is not None and self.split[0] is s:
-                self.split = self.timing = self.e.layer_marks = None
-                self.e.announce(OP_LAYERS, -1)
+            if self.paused.pop(getattr(s, "sid", None), None) is not None:
+                self.e.announce(OP_LAYERS, -1, s.slot)
             if self.finishing is not None and self.finishing[0] is s:
                 # A one-row prompt may have replayed a graph after the decode batch in flight. Keep the launch
                 # barrier for that batch, but release the cancelled prompt's result and skip its completion.
@@ -2161,8 +2165,8 @@ class Decoder(PrefixOwner):
     def drop(self, error=None) -> list:
         """After an error in a round: forget every live stream; the ranks can no longer be trusted to agree."""
         live = [s for s in self.streams.values() if not s.done] + self.filling
-        self.streams, self.filling, self.inflight, self.ahead, self.split = {}, [], None, None, None
-        self.finishing = self.timing = self.e.layer_marks = None
+        self.streams, self.filling, self.inflight, self.ahead, self.paused = {}, [], None, None, {}
+        self.finishing = self.e.layer_marks = None
         self.timed = []
         if self._broken is None:
             self.broken = error or RuntimeError("a DeepSeek-V4.1 SM70 round failed")
@@ -2206,7 +2210,7 @@ class Decoder(PrefixOwner):
                     live = [s for s in self.streams.values() if not s.done and id(s) not in ending]
                     if live and self.inflight is None:
                         self._launch(live, {})          # every decided token is delivered: none pending
-                if self.filling or self.split is not None:
+                if self.filling:
                     done += self._fill()
             except BaseException as error:
                 self.broken = error
@@ -2216,23 +2220,34 @@ class Decoder(PrefixOwner):
     def _ends_after(self, s, chosen):
         return len(s.out) + len(chosen) >= s.count or (s.stop_eos and chosen[-1] in self.eos)
 
-    def _fill(self) -> list:
+    def _held(self) -> bool:
+        """Every waiting prompt is a background one that foreground streams hold back this round."""
+        return bool(self.filling) and self.turns.held(self.filling, self.streams.values())
+
+    def _chunk_ms(self, s) -> float:
+        return sum(self.costs.predict(chunk_end(s.bounds, s.pos, len(s.prompt)) - s.pos))
+
+    def _fill(self, s=None) -> list:
+        """Run one group of prompt work: of ``s`` (default: the stream whose turn it is), continuing its paused chunk
+        or beginning its next one. At most ``GROUPS_AHEAD`` groups are launched ahead of the device, so the next
+        choice, and a request admitted meanwhile, never waits for more than those."""
         e = self.e
-        if self.split is not None:                  # the paused chunk continues first (one paused forward at most)
-            s, chunk, at = self.split
-            stop = self._stop(chunk[1] - chunk[0], at)
-            t0 = time.perf_counter()
-            out = e.announce(OP_LAYERS, stop)
-            s.prefill_s += time.perf_counter() - t0
-            if stop < e.units:
-                self.split = (s, chunk, stop)
+        if s is None:
+            s = self.turns.next(self.filling, self.streams.values(), self.paused, self._chunk_ms)
+            if s is None:                           # background prompts, held back by foreground streams
                 return []
-            self.split = None
-            self._timed()
-            self.finishing = (s, chunk, out)        # read next round, after its decided tokens (``round``)
+        if len(self.groups) == GROUPS_AHEAD:
+            self.groups[0].synchronize()
+        held = self.paused.pop(s.sid, None)
+        if held is not None:
+            _, chunk, at, timing = held
+            stop = self._stop(s, chunk[1] - chunk[0], at, timing[1])
+            e.layer_marks = timing[1]
+            t0 = time.perf_counter()
+            out = e.announce(OP_LAYERS, stop, s.slot)
+            s.prefill_s += time.perf_counter() - t0
+            self._launched(s, chunk, at, stop, timing, out)
             return []
-        foreground = [x for x in self.filling if not x.background]
-        s = (foreground or self.filling)[0]
         n, start = len(s.prompt), s.pos
         if not s.fill_started:                     # its prefill wall clock starts (Stream.stats), once a stream
             s.fill_started, s.prefill_marks = time.perf_counter(), []
@@ -2251,10 +2266,10 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        self.timing = (stop - start, [], s)
-        e.layer_marks = self.timing[1]
-        s.prefill_marks.append(self.timing[1])     # its GPU prompt time, read from these marks (Stream.prefill_chunk)
-        unit = self._stop(stop - start, 0)
+        timing = (stop - start, [], s)
+        e.layer_marks = timing[1]
+        s.prefill_marks.append(timing[1])          # its GPU prompt time, read from these marks (Stream.prefill_chunk)
+        unit = self._stop(s, stop - start, 0, timing[1])
         sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
         layer = unit if unit < e.units else 0
         t0 = time.perf_counter()
@@ -2267,12 +2282,21 @@ class Decoder(PrefixOwner):
         else:
             out = self._text_chunk(s, start, stop, last, layer | image)
         s.prefill_s += time.perf_counter() - t0
-        if unit < e.units:
-            self.split = (s, (start, stop, last, sink, True), unit)
-            return []
-        self._timed()
-        self.finishing = (s, (start, stop, last, sink, True), out)
+        self._launched(s, (start, stop, last, sink, True), 0, unit, timing, out)
         return []
+
+    def _launched(self, s, chunk, at, stop, timing, out) -> None:
+        """Units [at, stop) of ``s``'s ``chunk`` were launched: it pauses there, or (its last unit) its result ``out``
+        is read next round, after that round's decided tokens (``round``)."""
+        self.e.layer_marks = None
+        if timing[1]:
+            self.groups.append(timing[1][-1][1][-1])
+        self.turns.ran(s, sum(self.costs.predict(chunk[1] - chunk[0])[at:stop]), self.filling, self.streams.values())
+        if stop < self.e.units:
+            self.paused[s.sid] = (s, chunk, stop, timing)
+        else:
+            self._timed(timing)
+            self.finishing = (s, chunk, out)
 
     def _text_chunk(self, s, start, stop, last, flags, **options):
         return self.e.step([(s.slot, start, stop - start)], s.prompt[start:stop],
@@ -2297,7 +2321,7 @@ class Decoder(PrefixOwner):
         if s.on_fill is not None:
             s.on_fill(stop)
         if not last:
-            self.filling.append(s)                     # round-robin: back of the line
+            self.filling.append(s)                     # behind the others in a tie (``PromptTurns``)
             return []
         s.started = time.perf_counter()
         self.streams[s.sid] = s
@@ -2334,6 +2358,8 @@ class Decoder(PrefixOwner):
                 target = group_target(self.GAP_MS, self.rounds.estimate(self._bucket(len(self.streams))))
                 end = min(LAYERS, done + max(1, int(target // max(block, 1e-3))))
             e.tower_run(handle, end)
+            if self.streams:
+                self.turns.ran(s, block * (end - done), self.filling, self.streams.values())
             if end < LAYERS:
                 s.encoding = (i, handle, end)
                 return False
@@ -2359,24 +2385,28 @@ class Decoder(PrefixOwner):
         self.e.tower_free(handles)
         s.encoded, s.encoding = {}, None
 
-    def _stop(self, rows, at) -> int:
-        """The unit after which the prompt chunk of ``rows`` rows, now at unit ``at``, pauses next: every remaining
-        unit with no stream decoding; otherwise the first of equal-cost groups of the rest, each at most a gap
-        less the next decode round (``layer_groups``), planned again every round from the measured costs, this
-        chunk's measured progress and the batch now decoding. The pause changes no kernel, so it may follow load."""
+    def _stop(self, s, rows, at, marks) -> int:
+        """The unit after which ``s``'s prompt chunk of ``rows`` rows, now at unit ``at``, pauses next: the first of
+        equal-cost groups of the rest (``layer_groups``), each at most ``GROUP_MS`` with no stream decoding (another
+        prompt may arrive), a gap less the next decode round beside decoding streams, and ``BACKGROUND_GROUP_MS`` for
+        a background prompt beside foreground ones. Planned again every round from the measured costs, this chunk's
+        measured progress (``marks``) and the batch now decoding. The pause changes no kernel, so it may follow load."""
         from tensorfold.cuda.geometry import group_target, layer_groups
-        e = self.e
-        if not self.streams:
-            return e.units
         cost = self.costs.predict(rows)
-        done = [(first, events) for first, events in self.timing[1] if events[-1].query()]
+        done = [(first, events) for first, events in marks if events[-1].query()]
         if done:                                    # this chunk so far: measured / predicted (context, load)
             spent = sum(events[0].elapsed_time(events[-1]) for _, events in done)
             planned = sum(sum(cost[first:first + len(events) - 1]) for first, events in done)
             if planned > 0:
                 cost = [c * spent / planned for c in cost]
-        round_ms = self._prefill_round_ms()
-        stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
+        round_ms = self._prefill_round_ms() if self.streams else 0.0
+        if not self.streams:
+            target = GROUP_MS
+        elif s.background and self.turns.foreground(self.streams.values()):
+            target = BACKGROUND_GROUP_MS
+        else:
+            target = group_target(self.GAP_MS, round_ms)
+        stop = at + layer_groups(cost[at:], target)[0]
         if TRACE:
             print(f"[ds41 sched] rows {rows} units {at}-{stop} predicted {sum(cost[at:stop]):.1f} ms round "
                   f"{round_ms:.1f} ms streams {len(self.streams)}", flush=True)
@@ -2385,13 +2415,12 @@ class Decoder(PrefixOwner):
     def _prefill_round_ms(self):
         return self.rounds.estimate(self._bucket(len(self.streams)))
 
-    def _timed(self) -> None:
-        """The chunk in flight was launched to its end: its marks wait for ``_absorb`` (never waits on the GPU)
+    def _timed(self, timing) -> None:
+        """A chunk was launched to its end: its marks wait for ``_absorb`` (never waits on the GPU)
         behind any earlier chunk's still unread ones. The queue holds at most the chunks launched since the host
         last waited on the GPU: a round's decode wait or a last chunk's result read completes every earlier one, so
         only a prompt's own chunks filling with no stream decoding (at most context / MAX_TOKENS) stay unread."""
-        self.timed.append(self.timing)
-        self.timing = self.e.layer_marks = None
+        self.timed.append(timing)
 
     def _absorb(self) -> None:
         """Per-unit costs of the finished chunks whose events completed, oldest first (never waits; the rest stay
@@ -2780,7 +2809,7 @@ class FixedDraftDecoder(Decoder):
                 done.extend(cancelled)
                 if not ready:
                     self.e.settle_draft()
-                filling = bool(self.filling) or self.split is not None
+                filling = bool(self.filling) and not self._held()
                 if ready:
                     self._restart_windows(ready)
                     live, entries = zip(*ready, strict=True)
@@ -2976,7 +3005,8 @@ class FixedDraftDecoder(Decoder):
     def _can_run_ahead_vector(self, vector) -> bool:
         """``vector`` (uncollected, after ``_mask``) is the only work and each lane can only continue whatever it decides:
         every live stream is one of its lanes, each decided on the device (greedy or keyed draws, no failed grammar), not
-        cancelled, with more room than a block and draft room for the successor's block; nothing fills."""
+        cancelled, with more room than a block and draft room for the successor's block; no prompt runs (background ones
+        may wait, ``_held``)."""
         from .dspark_graph import MAX_END_TOKENS
         from .dspark_weights import BLOCK as DRAFT_BLOCK
         from .target import BLOCK
@@ -2985,8 +3015,8 @@ class FixedDraftDecoder(Decoder):
         owner = e._draft_verify
         pending = getattr(owner, "pending", None)
         if (vector.full or pending is None or pending[0] != vector.sequence or owner.decided is not None
-                or self.filling or self.split is not None or self.finishing is not None or self.inflight is not None
-                or e.part is not None or len(self.eos) > MAX_END_TOKENS):
+                or self.finishing is not None or self.inflight is not None or len(self.eos) > MAX_END_TOKENS
+                or self.filling and not self._held()):
             return False
         lanes = {id(s) for s in vector.live}
         if any(id(s) not in lanes for s in self.streams.values() if not s.done):
@@ -3160,15 +3190,18 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         if self.fencing:
             return self.fence()
         # The width counts filling prompts (the paused/finishing one included), so a cold wave counts from
-        # admission. The scheduler owns both collections, with no pending verify across turns.
+        # admission; background prompts that foreground streams hold back run beside no round and count as none.
+        # The scheduler owns both collections, with no pending verify across turns.
         # The fill width applies to a long fill: a prompt chunk paused across turns (``_stop``), or a prompt with
         # more than a chunk cap of rows left (its chunk boundaries too). A prompt whose chunk runs within one turn
         # (a cached resume's short tail) leaves the decoding streams drafting: ordinary rounds restart every window.
-        long_fill = self.split is not None or any(len(s.prompt) - s.pos > self.e.prompt_rows for s in self.filling)
+        filling = [] if self._held() else self.filling
+        long_fill = bool(filling) and (bool(self.paused) or any(len(s.prompt) - s.pos > self.e.prompt_rows
+                                                                for s in filling))
         limit = self.draft_fill_bypass_width if long_fill else self.draft_bypass_width
-        if self.live() >= limit:
+        if len(self.streams) + len(filling) >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
-                        for s in chain(self.streams.values(), self.filling))
+                        for s in chain(self.streams.values(), filling))
             if width >= limit:
                 # _launch still marks draft windows stale. Run-ahead uses those same lanes.
                 done = self._settle()

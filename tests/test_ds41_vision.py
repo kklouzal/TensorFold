@@ -237,7 +237,8 @@ def _decoder(streams=0, block_ms=40.0):
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
     d = object.__new__(Decoder)
     d.e = _Engine(block_ms)
-    d.streams = dict.fromkeys(range(streams))
+    d.streams, d.filling = dict.fromkeys(range(streams)), []
+    d.turns = SimpleNamespace(ran=lambda s, ms, filling, streams: None)
     d.GAP_MS = 175.0
     d.rounds = SimpleNamespace(estimate=lambda bucket: 25.0)
     d._bucket = lambda count: count
@@ -286,7 +287,7 @@ def test_decoder_cancel_releases_paused_and_unstaged_encodes():
     while s.encoding is None or not s.encoded:              # frame a finished, frame b part-encoded
         assert not d._encode(s, 0, len(s.vision.token_ids))
     assert d.e.states and d.e.spans
-    d.filling, d.split, d.finishing = [s], None, None
+    d.filling, d.paused, d.finishing = [s], {}, None
     assert d.cancel([s]) == [s]
     assert s.done and not d.filling
     assert not d.e.states and not d.e.spans and s.encoded == {} and s.encoding is None
@@ -298,7 +299,7 @@ def test_failed_vision_cancel_preserves_requests_for_drop():
     d = _decoder()
     first = SimpleNamespace(vision=object(), encoded={0: 10}, encoding=None, done=False)
     second = SimpleNamespace(vision=object(), encoded={}, encoding=(0, 11, 2), done=False)
-    d.split = d.finishing = None
+    d.paused, d.finishing = {}, None
     d.filling = [first, second]
     failure = RuntimeError("follower closed the control pipe")
 
