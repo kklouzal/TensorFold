@@ -31,9 +31,9 @@
  "validation": {
   "kernel_sources_equal_ab_image": "every @triton.jit function (222) and CUDA/C++ source (56) byte-identical to d1416db0, the A/B-qualified kernel set",
   "installed_package_equals_git_archive": "493 files sha256-equal to git archive fd0205a0 (image adds _fd_owner.abi3.so; READMEs not installed)",
-  "dev01_sm120_synthetic_cuda": "894 passed, 5 failed (test_prefill_attention::test_cuda_prompt_attention_has_the_triton_bits, the same 5 cases fail on the replaced source cadcae5c), 2 skipped",
-  "dev01_cpu": "targeted 621 passed, 2 known environment failures; full CPU suite failure set identical to d1416db0's",
-  "dev01_synthetic_rotorquant6_hash": "ALL 7f47c506ddf9e858 (unchanged)",
+  "desktop_sm120_synthetic_cuda": "894 passed, 5 failed (test_prefill_attention::test_cuda_prompt_attention_has_the_triton_bits, the same 5 cases fail on the replaced source cadcae5c), 2 skipped",
+  "desktop_cpu": "targeted 621 passed, 2 known environment failures; full CPU suite failure set identical to d1416db0's",
+  "desktop_synthetic_rotorquant6_hash": "ALL 7f47c506ddf9e858 (unchanged)",
   "pre_swap_test_container": "same configuration on port 8890 with the old cache: gate request token_sha 8dae761b8840 (equal to the A/B builds); warmup, ~30k explain/rewrite and ~150k explain/rewrite replies equal the reference token hashes; a cached four-stream group (both ~30k and ~150k prompts) returned each stream's one-stream tokens",
   "gb10_kernel_identity": "all 133 Triton entries compiled by the test container and all 115 in the new production cache have machine code (SASS) already run on the GB10 (none new)",
   "post_swap_stage_exact": "warmup eeb00020ef59, ~30k explain 856e35032e4c, ~30k rewrite 877767454c98, ~150k explain 20ace7564902, ~150k rewrite 0d8c70aadd05: all equal the reference",

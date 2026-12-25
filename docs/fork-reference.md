@@ -324,7 +324,7 @@ The limits count requests and connections, not bytes. Flash Next on eight V100s 
 
 | Flags | Default and rule |
 | --- | --- |
-| `--parallel N\|auto` | `auto`: one request at a time. Exceptions: Flash Next GGUF on V100 computes how many full contexts fit, and DeepSeek-V4.1 takes 4, or up to 32 with `--kv-full-windows auto`. A number is the limit of requests decoded together ([which family takes how many](#gpus-and-streams)). |
+| `--parallel N\|auto` | `auto`: one request at a time. Exceptions: Flash Next GGUF on V100 computes how many full contexts fit, and DeepSeek-V4.1 takes 4, or up to 32 with `--kv-full-windows`. A number is the limit of requests decoded together ([which family takes how many](#gpus-and-streams)). |
 | `--decode-share F` | `0`: whole prompt passes. Flash Next only: a positive share makes prompt passes smaller so that replies decode inside them. The eight-V100 path ignores it and always splits prompt passes into groups of layers. |
 | `--draft-method auto\|none\|mtp\|dspark\|dflash2` | `auto`: from the drafter's files. `none` loads no drafter. `dspark` is for DeepSeek-V4.1 and Flash Next GGUF. `dflash2` as a method needs Flash Next GGUF at `--tp 8` and an [execution profile](components/execution-profile-manifest.md). |
 | `--no-drafts` | Off. One token a round: the serial reference. |
@@ -355,7 +355,7 @@ speed.
 | `--ple-on-ssd` | Off. Flash Next reads its n-gram table from the SSD instead of holding it in RAM. Affine, BF16, FP8 and NVFP4 tables; EXL3 keeps its own mapped table and refuses the flag. |
 | `--kv-dtype FORMAT` | `bf16`; Flash Next on V100 `fp16`. Which model takes which: [KV cache formats](#kv-cache-formats). |
 | `--kv-key-dtype FORMAT`, `--kv-value-dtype FORMAT` | Unset. Flash Next: another format for keys or values than `--kv-dtype`. |
-| `--kv-full-windows N\|auto` | Unset. Flash Next on V100: the number of slots with the full context. DeepSeek-V4.1 with RotorQuant 4-bit at its native context: `auto` opens only as many slots as have a full window; `N` keeps all `--parallel` slots, guarantees N full windows and lets the others share the pool ([recipe](recipes/deepseek-v41-v100.md#experimental-native-context-window-funding)). |
+| `--kv-full-windows N\|auto` | Unset. Flash Next on V100: the number of slots with the full context. Flash Next with `--vram-experts auto` on one GPU and `--parallel` 2 or more: N slots are planned with the full context, more experts go to the GPU ([recipe](recipes/ram-experts.md)). DeepSeek-V4.1 with RotorQuant 4-bit at its native context: `auto` opens only as many slots as have a full window; `N` keeps all `--parallel` slots, guarantees N full windows and lets the others share the pool ([recipe](recipes/deepseek-v41-v100.md#experimental-native-context-window-funding)). |
 | `--kv-short-window TOKENS\|auto` | `auto`, when `--parallel` is above `--kv-full-windows` on Flash Next/V100: the other slots get one shorter window, the largest multiple of 1,024 that fits. A longer request waits for a full slot; meanwhile shorter ones may overtake it. Not with retention, DSpark, DFlash2 or images. |
 | `--yarn-factor F` | The checkpoint's factor. Stretches RoPE by F, at least 1: Flash Next, Qwen3.8-27B, Qwen3.6, DeepSeek-V4.1 ([context](#context-rope-and-yarn)). |
 | `--checkpoint-slots N` | `3`. Qwen3.8-27B with `--parallel` 2 or more: prompt states kept for reuse. |
@@ -384,7 +384,8 @@ speed.
 - A stop needs time to write. `tools/launch_cuda_tp.py` waits for the drain, 45 seconds more, and 1.25 times the largest image of
   a rank at 100 MiB/s, and logs the sum. Set `docker stop -t` above it: 305 with a 16 GiB share for each rank, 203 with the
   default 8 GiB.
-- DeepSeek-V4.1 uses it in production. The restart of Gemma 4 on V100 is tested on the CPU only.
+- DeepSeek-V4.1 uses it in production. Gemma 4's restart was tested on the V100s on 2026-12-09. Flash Next's first restart there
+  discarded every image; the fix is tested on the CPU only ([records](records/performance-history.md)).
 
 ### Gemma 4 options
 
@@ -451,6 +452,7 @@ The [recipe](recipes/deepseek-v41-v100.md) explains how.
 | `TENSORFOLD_SOURCE_REVISION` | The revision that `/stats` reports. The container build sets it. |
 | `TF_NCCL_LIB` | The path of `libnccl.so.2`. Unset: the active Python's package, then Torch's copy, then the system. |
 | `TF_SMALL_GATHER_BYTES` | Several GPUs with NVLink: all-gathers up to this many bytes a rank use a kernel of their own instead of NCCL. A multiple of 8 up to 262144. DeepSeek-V4.1, Gemma 4 on V100 and Flash Next's V100 profile set 262144; otherwise NCCL does everything. Every rank needs the same value. |
+| `TF_SMALL_ALLREDUCE`, `TF_SMALL_ALLREDUCE_BYTES` | Work only with the small all-gather. `TF_SMALL_ALLREDUCE=0` turns off the all-reduce kernels for the partial sums of decode rounds. `TF_SMALL_ALLREDUCE_BYTES` sets how many bytes a rank the one for large rounds takes: a multiple of 16 x ranks up to 8388608, `0` turns it off, default 1638400. For comparisons; every rank needs the same values. |
 | `TF_GLM_*` | Settings of the [GLM recipe](recipes/glm-5.3-flash.md). |
 | `HF_HUB_OFFLINE=1`, `HF_TOKEN` | Read by the Hugging Face library: no downloads; login. |
 

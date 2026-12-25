@@ -434,7 +434,7 @@ GPU's caches. Less history on the GPU does not mean that more full windows fit: 
 A short check against a server that already runs. It starts, stops and changes nothing.
 
 ```bash
-python tools/v100_adaptive_exercise.py --url "$TF_URL" \
+python tools/v100_adaptive_exercise.py --url http://127.0.0.1:8000 \
   --out /path/to/new-correctness-output --scenarios correctness --cycles 1 \
   --response-mib 1 --sse-line-kib 64 --timeout 300 --operation-timeout 300
 ```

@@ -189,9 +189,8 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `thinking_loop_guard` | `true`/`false`: close the reasoning block when it starts repeating itself ([thinking loop guard](#thinking-loop-guard)); omitted/null inherits `--thinking-loop-guard` (off by default); anything else is HTTP 400 | CUDA chat with thinking on |
 | `priority` | `background` yields to foreground requests | All families |
 | `service_tier` | `flex` is `priority: "background"` when the request sends no `priority`; other tiers change nothing | All families |
-| `return_progress` | With `stream`, llama.cpp's `prompt_progress` frames while the prompt prefills ([reply fields](#responses)) | CUDA Flash Next `--parallel`, Gemma 4 |
+| `return_progress` | With `stream`, llama.cpp's `prompt_progress` frames while the prompt prefills ([prompt progress](#prompt-progress)) | CUDA Flash Next `--parallel`, Gemma 4, DeepSeek-V4.1 |
 | `user` (or header `X-Session-Id`, which wins) | Session id of the request's conversation: when the request finishes its kept prefix chain is evicted last for `--prefix-pin-ttl` seconds, and the session's next request refreshes the pin (without one, a request finishing on the same chain refreshes it). Grants no authority; never changes a reply. Chat and text completions only (Responses and Messages requests pin by chain) | CUDA Gemma 4 and DeepSeek-V4.1 `--tp 8` |
-
 | `logprobs`, `top_logprobs` | Probabilities of the generated tokens ([log probabilities](#log-probabilities)) | Flash Next on one GPU |
 | `return_token_ids` | Adds the reply's token IDs as `token_ids` to the `tensorfold` object | All families |
 | `n` | Must be 1; multiple choices receive HTTP 400 | - |
@@ -820,8 +819,8 @@ A streamed request may send `return_progress: true` (llama.cpp's field; on CUDA 
 prefix cache held, those its state holds now (cached ones included), and elapsed prefill milliseconds. Flash Next's concurrent
 engine (`--parallel N`) publishes status when a lane takes the prompt and after each prefill pass. Its bounded mailbox retains the
 latest status, so intermediate updates may coalesce before caller delivery; every published pass is not a separately guaranteed
-wire frame. Gemma 4 reports after each prefill pass, including its reused prefix in `processed`; a fully cached prompt needs no
-prefill pass. Frames stop before the first generated token. Other engines and requests that omit the flag receive no progress
+wire frame. Gemma 4 and DeepSeek-V4.1 report after each prefill pass, including the reused prefix in `processed`; a fully cached
+prompt needs no prefill pass. Frames stop before the first generated token. Other engines and requests that omit the flag receive no progress
 frames. Supported engines may still receive an internal prefill callback for disconnect and keepalive polling, including nonstream
 requests; that is independent of opting into progress frames.
 

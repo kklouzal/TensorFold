@@ -1,7 +1,8 @@
 # Tools
 
-Commands for people who develop, measure or build TensorFold. A server does not need them, with two exceptions: `launch_cuda_tp.py` starts the
-ranks on several GPUs, and `generate_numa_seccomp.py` prepares a V100 container.
+Commands for people who develop, measure or build TensorFold. Most servers need none of them. The exceptions: `launch_cuda_tp.py` starts the
+ranks on several GPUs, `generate_numa_seccomp.py` prepares a V100 container, and the production launch of the
+[Flash Next Compose file for V100](../deploy/v100/README.md) runs `v100_execution_manifest.py` and `v100_owned_qualification.py`.
 
 Each file starts with a text that says what it does and how to call it; most also answer `--help`.
 
