@@ -304,7 +304,7 @@ rounds take 1.0-1.6% less time with ~100K-token chats (1M context, eight V100s a
 ([classes](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)). Attention runs in separate launches again,
 which made rounds of six streams 1.9% and of eight 1.1% shorter (8K prompts)
 ([launches](docs/recipes/deepseek-v41-v100.md#attention-in-separate-launches-again-2026-12-24)).
-A prompt's rows pass the last 20 layers only where a later forward reads them, so a 32K prompt runs at about 8,300 tokens/s
+A prompt's rows pass the last 20 layers only where a later forward reads them, so a 30K prompt runs at about 9,900 tokens/s
 instead of 5,300 (same server, one prompt alone), equal but for rounding
 ([prompt rows](docs/recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 The same day the server took over counting `minLength`/`maxLength` strings from the reply grammar: a token mask inside

@@ -1639,7 +1639,24 @@ rows; loss minus that of all rows in all layers, nats per token, 95% intervals o
 | last 256 | +0.0012 [+0.0004, +0.0020] | +0.0026 [+0.0009, +0.0043] | 4,833 / 9,249 / 9,677 |
 | last 128 (another run) | +0.0018 [+0.0008, +0.0028] | +0.0045 [+0.0021, +0.0070] | 5,207 / 9,540 / 9,841 |
 
-In that run every chunk ended at a position whose state counts.
+In that run every chunk ended at a position whose state counts. The served build, whose earlier chunks stop after layer 20,
+against all rows in all layers: loss -0.0003 [-0.0007, +0.0001] (first 64 tokens +0.0001 [-0.0007, +0.0008]), 9,978 tokens/s
+at 32K. With up to three more kept points in each prompt, against the same chunks with
+all rows: +0.0002 [0.0000, +0.0004].
+
+Two servers one after the other, `a62483a0` and this version (with the 8-bit window), eight V100s at 200 W, 1,048,576-token
+context, ETP4, drafting on:
+
+| | before | now |
+|---|---|---|
+| one prompt alone, tokens/s: 4K / 30K / 90K | 4,970 / 5,327 / 5,281 | 6,557 / 9,905 / 10,109 |
+| first token of a 60K prompt beside 2K prompts without end, two at a time | 42.8 s | 23.3 s |
+| eight 24K prompts sent together, first token: mean / last | 25.2 / 43.4 s | 14.1 / 23.8 s |
+| a 1,500-token reply beside a 90K foreground prompt, start to end | 22.6 s | 14.2 s |
+| 100 tokens appended to a cached 100K chat, first token | 0.17 s | 0.17 s |
+
+Tokens per verify round after prompts of 380 to 16,504 tokens, 24 in each of eight length classes: 0.94 to 1.08 of before,
+1.4% more on average (two standard errors of a class 7%).
 
 ## The router's softplus (2026-12-24)
 

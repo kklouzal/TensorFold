@@ -11,8 +11,8 @@ GitHub has the full notes and the measurements behind them.
   a GPU instead of 1.39, and so does each kept prefix point. A prefix cache saved by an earlier version is discarded at the
   first start. Perplexity of forced replies falls by 0.12% [0.02, 0.22]; speed is equal, and the KV pool 0.55% smaller.
   [The window's rows](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows)
-- **DeepSeek-V4.1 on V100: long prompts run about half as fast again.** The last 20 of 40 layers now run only the prompt rows
-  that something later reads: 32K-token prompts at about 8,300 tokens/s instead of 5,300, with results equal but for
+- **DeepSeek-V4.1 on V100: long prompts run almost twice as fast.** The last 20 of 40 layers now run only the prompt rows
+  that something later reads: 30K-token prompts at about 9,900 tokens/s instead of 5,300, with results equal but for
   rounding. A long prompt keeps a resume point every 65,536 tokens besides those at its messages and its end (8,192 before),
   so a prompt that changes inside one very long message recomputes more of it.
   [Prompt rows of the decoder layers](docs/recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24)
