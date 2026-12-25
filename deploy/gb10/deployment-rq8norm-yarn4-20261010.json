@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "date": "2026-10-10",
-  "host": "192.168.1.50",
+  "host": "GB10_HOST",
   "port": 8888,
   "status": "deployed_and_functionally_verified",
   "model": "TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP",

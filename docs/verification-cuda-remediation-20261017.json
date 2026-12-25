@@ -18,7 +18,7 @@
     "resolved_baseline_ids": 5,
     "comparison": "gates-integrated/cuda-vs-baseline.json",
     "disposition": "Retained baseline numerical/family/build-lock failures and invalid-vocabulary TP fixtures; failing broad suite, no all-GPU-pass claim.",
-    "evidence_packet": "/home/kklouzal/tensorfold-resume-20261017"
+    "evidence_packet": "/home/USER/tensorfold-resume-20261017"
   },
   "runtime_image": "sha256:1528158f426991935c05adfc61a949734a2ccb2b1dba56cd53349b80627b3328",
   "verification_image": "sha256:3d6a57cf578884d60ad360d632dc6be98a082aaceb8a6f869fd39a74752a9cb6",
@@ -66,7 +66,7 @@
       "vocab.json": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
     },
     "provenance_correction": "The original model-inputs.json scope text says root-owned; its actual file records show uid1000/mode0644. Those measured records and the read-only container mount are authoritative; root ownership is not claimed.",
-    "previous_evidence_packet": "/home/kklouzal/tensorfold-resume-20261017",
+    "previous_evidence_packet": "/home/USER/tensorfold-resume-20261017",
     "current_input_evidence": [
       "model-input-check.json",
       "model-stat-check.json"
@@ -196,7 +196,7 @@
     "cross_revision_default_outputs": {
       "baseline_runtime_revision": "2dd77a9a794a9d2349c43adf487b12f21a0a5d0f",
       "current_runtime_revision": "a7b9feed34a814d62bf944de646ac3ed7bf3149e",
-      "baseline_api_path": "/home/kklouzal/tensorfold-resume-20261017/native/api.json",
+      "baseline_api_path": "/home/USER/tensorfold-resume-20261017/native/api.json",
       "baseline_api_sha256": "7eab2e71f930c3db0228aac36922cf3887d6515d732fa5a6351376378d985c9d",
       "current_api_sha256": "5fa5c40e5ca1330280467158c1ebe6469609aedb7762e23f702296e0c1f0055a",
       "nonstream_replies": 13,
@@ -212,15 +212,15 @@
       "passed": 1666,
       "deselected": 3430,
       "warnings": 1,
-      "evidence_packet": "/home/kklouzal/tensorfold-resume-20261017",
+      "evidence_packet": "/home/USER/tensorfold-resume-20261017",
       "scope": "Exactly seven unchanged prep/encoder/oracle families; D14 structural dependency proof. Historical identity, not newly executed at a7 or full-matrix qualification."
     }
   },
   "cache_preparation": {
     "method": "cp -a --reflink=always; current whole directories first; legacy absent directories only",
-    "current": "/home/kklouzal/tensorfold-resume-20261017/native-cache/cu1341-torch216-dev20261006-triton39-aad2a60d/amd64/triton",
-    "legacy": "/home/kklouzal/tensorfold-audit-20261012/triton-cache",
-    "composite": "/home/kklouzal/tensorfold-remediate-20261017/compiler-cache",
+    "current": "/home/USER/tensorfold-resume-20261017/native-cache/cu1341-torch216-dev20261006-triton39-aad2a60d/amd64/triton",
+    "legacy": "/home/USER/tensorfold-audit-20261012/triton-cache",
+    "composite": "/home/USER/tensorfold-remediate-20261017/compiler-cache",
     "current_keys": 2259,
     "legacy_keys": 19569,
     "legacy_added_on_resume": 0,
@@ -320,7 +320,7 @@
     "Fresh exhaustive 256-pair engine matrix",
     "General answer quality/full-context capacity"
   ],
-  "evidence_packet": "/home/kklouzal/tensorfold-remediate-20261017",
+  "evidence_packet": "/home/USER/tensorfold-remediate-20261017",
   "review_proofs": [
     "d13/ledger.md",
     "d14/ledger.md",
@@ -328,7 +328,7 @@
     "d13/triton-cache-reuse-audit.md"
   ],
   "evidence_manifest": {
-    "path": "/home/kklouzal/tensorfold-remediate-20261017/evidence-sha256.json",
+    "path": "/home/USER/tensorfold-remediate-20261017/evidence-sha256.json",
     "sha256": "228fe5bf547b4c1060308a9458a488c47b75f18944aa52fade3d59c746477c39",
     "entries": 8800
   }

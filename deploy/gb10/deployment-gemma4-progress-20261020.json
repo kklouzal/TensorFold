@@ -289,7 +289,7 @@
         "final_release_receipt_status": "VERIFIED_DEPLOYED",
         "final_release_receipt_sha256": "cfe319524bcf52c2cacbf01d38ef8adcfc1f8e4074279bfdfbfa0f91ff610f90",
         "final_release_receipt_verified_utc": "2026-10-20T04:55:32.544616+00:00",
-        "sealed_release_receipt_copy": "/home/kklouzal/audit-artifacts/tensorfold-progress-ed24272a-arm64/harness-integration-follow-up-v2/release-receipt.json",
+        "sealed_release_receipt_copy": "/home/USER/audit-artifacts/tensorfold-progress-ed24272a-arm64/harness-integration-follow-up-v2/release-receipt.json",
         "manifest_audit_commit": "f717eacbfb90a2e7bf528feffd43a5f64603916e",
         "production_image_source": "a39d3f1e36bb6f47e9618d6ea48dcdd47189e671",
         "verification_test_commit": "5ef0b35042f62308be59202f9d6548064c1e3a21"
@@ -309,7 +309,7 @@
         "speech_container_ids_images_preserved": true,
         "check_method": "Docker inspect, metadata hash and GET health/stats only; no generation or service/configuration mutation."
       },
-      "evidence_manifest": "/home/kklouzal/audit-artifacts/tensorfold-progress-ed24272a-arm64/harness-integration-follow-up-v2/manifest.json",
+      "evidence_manifest": "/home/USER/audit-artifacts/tensorfold-progress-ed24272a-arm64/harness-integration-follow-up-v2/manifest.json",
       "evidence_manifest_sha256": "5cbd7090f95ef3f55cb5805fd2c4abce475f0ef0cb872fbd5104a36367ac0a91",
       "historical_failure_preservation": "The original failed/cancelled user run and live-e2e-01 observer failure remain unchanged and are not counted as passes."
     }
@@ -321,10 +321,10 @@
     "The unselected multi-thought parser candidate was preserved as investigation evidence and removed from canonical source; this image contains no such parser change."
   ],
   "evidence": {
-    "artifact_root": "/home/kklouzal/audit-artifacts/tensorfold-progress-ed24272a-arm64",
+    "artifact_root": "/home/USER/audit-artifacts/tensorfold-progress-ed24272a-arm64",
     "manifest": "rollout-evidence-manifest.json",
     "manifest_sha256": "4b9b26c503bf4d630b93035ffb1d7d7ce8706b9c09a49b33a4d096c48a397107",
-    "remote_build_root": "/home/kklouzal/tf-campaign/builds/tensorfold-progress-ed24272a-arm64",
+    "remote_build_root": "/home/USER/tf-campaign/builds/tensorfold-progress-ed24272a-arm64",
     "installed_cpu_directory": "rollout-evidence/installed-cpu",
     "deployment_directory": "rollout-evidence/deployment",
     "live_progress_directory": "rollout-evidence/live-progress-04",

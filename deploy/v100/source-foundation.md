@@ -397,7 +397,7 @@ The following records the earlier bootstrap checkpoint. A subsequent genuine
 final source build/export from `e90caf58` produced the protected installed SM70
 SDK image `sha256:a24a579e3ffd2a1ead0def6b0d68947d94796135c00c946e8440ebe1f47c5015`.
 Its installed software audit and two runtime CPU tests passed; the normal
-guarded native ETP4 loader then passed 49 component cases on `sm-v100` GPU0.
+guarded native ETP4 loader then passed 49 component cases on `V100_HOST` GPU0.
 The earlier interrupted-tool generation remains quarantined. This advances
 software/component evidence, not full-model or compiler-issue qualification.
 See [the exact final artifacts and remaining gates](../../docs/v100-adaptive-validation.md#installed-sm70-sdk-and-native-etp4-component).
@@ -606,7 +606,7 @@ qualification. See [fixture evidence and limits](../../docs/v100-adaptive-valida
 
 ### Physical standalone component campaign
 
-The 2026-11-07 campaign on `sm-v100` (`192.168.1.140`, Ubuntu 26.04.1,
+The 2026-11-07 campaign on `V100_HOST` (Ubuntu 26.04.1,
 driver 580.178.04) passed 40 ordinary single-device runs, five on each of eight
 V100s, plus 12 GPU0 sanitizer runs. The three unmodified standalone probes cover
 CCCL sizes 1/33/1,048,576, eager/captured library integer oracles and 3,072

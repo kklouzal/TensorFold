@@ -20,7 +20,7 @@
       "MaximumRetryCount": 0
     }
   },
-  "endpoint": "http://192.168.1.50:8888/v1",
+  "endpoint": "http://GB10_HOST:8888/v1",
   "listener": "0.0.0.0:8888",
   "old_service_port": 8888,
   "old_port_proof": "Archived inspect of retired qwen38-flash-next-tf: host networking, --host 0.0.0.0 --port 8888. New listener owner is actual server host PID3497400; LAN health/models and generation succeeded.",
@@ -129,8 +129,8 @@
     "unrelated_containers": "Preserved; remain stopped."
   },
   "evidence": {
-    "private_local_root": "/home/kklouzal/tensorfold-heretic-implementation-20261017/gb10/persistent-service-live-01",
-    "private_remote_root": "/home/kklouzal/services/qwen3.8-flash-next/nvfp4-20261018/deployment-01",
+    "private_local_root": "/home/USER/tensorfold-heretic-implementation-20261017/gb10/persistent-service-live-01",
+    "private_remote_root": "/home/USER/services/qwen3.8-flash-next/nvfp4-20261018/deployment-01",
     "sha256": {
       "live-api.json": "ae6aa2273accfaadea84d9e03ebb88d824d2d6f6e87b7295acb5700bd5238649",
       "deployment-01/preinit-affinity.json": "ae8fb248d96c003ae4733c0883c06ee12a6634b05d5ae6b5b29b1703e5691c1b",

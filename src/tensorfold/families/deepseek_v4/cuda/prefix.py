@@ -363,7 +363,7 @@ class HostTier(_gemma_host.HostTier):
     idle session's past reuse.
 
     Idle retention (``--prefix-host-retain SECONDS``; 0, the default, turns it off and leaves every decision above
-    as it is). kered59's production (ow-ai-01, several concurrent 100K-1M-token agent sessions, PR #86): an idle
+    as it is). kered59's production (V100_HOST, several concurrent 100K-1M-token agent sessions, PR #86): an idle
     conversation lost its only host copy after 5-20 minutes, its value (tokens x decayed recency) outbid by busier
     chains' spills. With retention on, an entry is retained (``_retained``) while it is whole (``_partial`` false),
     not stale, not superseded, its longest point at least ``retain_tokens`` long (``--prefix-host-retain-tokens``)

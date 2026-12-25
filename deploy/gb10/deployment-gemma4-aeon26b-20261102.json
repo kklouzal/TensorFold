@@ -3,7 +3,7 @@
   "status": "production-validated",
   "utc": "2026-11-02T20:41:35.781101+00:00",
   "host": "GB10 / SM 12.1 / native Linux ARM64",
-  "endpoint": "http://192.168.1.50:8888/v1",
+  "endpoint": "http://GB10_HOST:8888/v1",
   "container_name": "gemma4-26b-a4b-tf",
   "container_id": "099563af009a992e6c1997ecea0961a197448e40e34e126e5c98be50aea9f288",
   "image": "sha256:8da9dff365b2b532e9acddda9621518a5e84a2dc1704b6895a0d3bdb4ee20c86",
@@ -198,8 +198,8 @@
     "release": "harness-remediated-20261102-v4",
     "state": "Stopped, retained with original model/image/cache/configuration."
   },
-  "evidence_root": "/home/kklouzal/audit-artifacts/gemma-aeon26b-pivot-20261102",
-  "release_root": "/home/kklouzal/services/gemma4-26b-a4b/aeon-20261102-v3",
+  "evidence_root": "/home/USER/audit-artifacts/gemma-aeon26b-pivot-20261102",
+  "release_root": "/home/USER/services/gemma4-26b-a4b/aeon-20261102-v3",
   "evidence_sha256": {
     "build-result.json": "b85dd574cad9fd4325e81d1a2cf0f8541b7bb8a56c0b28c9f768d6d369018026",
     "installed-cpu-v1/junit.xml": "79b1c80bcd179b876ed2d750193af4af005441d0ba5bf9aaaa5ba3cb160abdc0",

@@ -37,9 +37,9 @@
   "sources": [
     {
       "slot": "O1",
-      "result_path": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-O1-v1/raw/screen/result.json",
+      "result_path": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-O1-v1/raw/screen/result.json",
       "result_sha256": "086e61eaf6b5551c5e38e2e351604a1082804d9e83de3a5b6f419839fdf7a31b",
-      "execution_path": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-O1-v1/execution.json",
+      "execution_path": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-O1-v1/execution.json",
       "execution_sha256": "5bcd6e440dd1ff75e671ce588fe19755870683590528ab829ca58eb3ed541ad9",
       "helper_sha256": "97db082bc2324f9ea625c6a6d98d202cb3cb1f58d41bfe98e1b9bfa5c81f18e2",
       "source_uid": "2f9d0c1ef280377b0976dcc3e23dbb6c20cb078247e99de6d94d14f194099948",
@@ -47,9 +47,9 @@
     },
     {
       "slot": "N1",
-      "result_path": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-N1-v1/raw/screen/result.json",
+      "result_path": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-N1-v1/raw/screen/result.json",
       "result_sha256": "462528c84e2de844fa02752054ce0b7087188ecbf748923a0b62a23a69e83867",
-      "execution_path": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-N1-v1/execution.json",
+      "execution_path": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-N1-v1/execution.json",
       "execution_sha256": "46a37b6a9e986467cf46fe1fb04b1eb004530773337bd91e45c0554db9d3e04a",
       "helper_sha256": "97db082bc2324f9ea625c6a6d98d202cb3cb1f58d41bfe98e1b9bfa5c81f18e2",
       "source_uid": "a078566025dac65553fb1d960b55280d48b23177a68d7ee6ad43837d2a68507a",
@@ -57,9 +57,9 @@
     },
     {
       "slot": "N2",
-      "result_path": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-N2-v1/raw/screen/result.json",
+      "result_path": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-N2-v1/raw/screen/result.json",
       "result_sha256": "0288220e547708c079f943684fa60fe5b066f38265c3871af25897e3cd397bce",
-      "execution_path": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-N2-v1/execution.json",
+      "execution_path": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-N2-v1/execution.json",
       "execution_sha256": "b1962cfc93a262a8ee15b53bc233d997cee61e363abcdb59ba00e3d444a48d66",
       "helper_sha256": "97db082bc2324f9ea625c6a6d98d202cb3cb1f58d41bfe98e1b9bfa5c81f18e2",
       "source_uid": "a078566025dac65553fb1d960b55280d48b23177a68d7ee6ad43837d2a68507a",
@@ -67,9 +67,9 @@
     },
     {
       "slot": "O2",
-      "result_path": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-O2-v1/raw/screen/result.json",
+      "result_path": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-O2-v1/raw/screen/result.json",
       "result_sha256": "2922a6a6907adf26ad0f564793370758c50148e98c143113a426de620724e383",
-      "execution_path": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-O2-v1/execution.json",
+      "execution_path": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit/26b-b01-O2-v1/execution.json",
       "execution_sha256": "7ce5ec95f0c9ea59cb42fddd8c7279fae02fb32b809e8e6d9afe69887b832b52",
       "helper_sha256": "97db082bc2324f9ea625c6a6d98d202cb3cb1f58d41bfe98e1b9bfa5c81f18e2",
       "source_uid": "2f9d0c1ef280377b0976dcc3e23dbb6c20cb078247e99de6d94d14f194099948",
@@ -856,6 +856,6 @@
     "all16paired_decode_point_ratios_above1": true,
     "observed_resource_disposition": "All four qualified/retired/source-stable and production counters5 unchanged/OOM17. Peak CUDA reserved22,473,080,832bytes allstarts; matched process-group maxallocated equal: O1=N122,232,409,088 and N2=O222,231,491,584. Observed RSS and host minima retained individually, not universal memory bounds. N1 load193.64s includes first compilation versus31.68s cachedN2; startup caches were not matched cold."
   },
-  "raw_evidence_root": "/home/kklouzal/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit",
+  "raw_evidence_root": "/home/USER/audit-artifacts/gemma-e4b-development-20261031/quant-assistant-audit",
   "note": "All raw callbacks/IDs/fingerprints and complete commands/logs retained in the named host audit packets. Public receipt reports observations and conditional small-sample intervals; no universal speedup, equivalence, or production cutover claim."
 }

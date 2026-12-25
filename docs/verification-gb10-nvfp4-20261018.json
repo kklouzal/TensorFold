@@ -1517,7 +1517,7 @@
     "source": "297e8487bc44e941d0fffeac753ac465c72165ce",
     "status": "closed eight-run data; user selects A for best measured four-stream throughput; no all-region SUPERIOR/equivalence claim",
     "predeclared": {
-      "path": "/home/kklouzal/tensorfold-gb10-qualification-20261018/modelopt-a4/final-composition/startup-comparison-predeclared-297e8487.json",
+      "path": "/home/USER/tensorfold-gb10-qualification-20261018/modelopt-a4/final-composition/startup-comparison-predeclared-297e8487.json",
       "sha256": "2c7fa6976adbc059161789a5f448ca500dbd3dce1c82c2d4870ca7084645f3c2",
       "bytes": 1882
     },

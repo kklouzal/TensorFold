@@ -43,7 +43,7 @@ lessons](performance-engineering.md#part-2-method-lessons).
 
 **Commits.** A plain id is in the history of `python-0.6`, even when the code was removed later. An id with `(a)` is
 only on the branch `archive/deepseek-experiments`; `docs/experiment-archive-manifest.tsv` on that branch lists the old
-branch names. An id with `(x)` is on an experiment branch that may not be on GitHub.
+branch names.
 
 ## Quick index: ideas that did not work
 
@@ -146,7 +146,7 @@ The idea looks obvious: a launch costs about 1 us, and a layer's attention has f
 | 2 | scores, values, both projections, from 24 rows (`c04713e7`) | 32 rows 130 to 108 us | 6, 8 streams +1.9, +1.1% |
 | 3 | the same at every row count (`04067e04`) | 6 rows 36.5 to 38.4 us | 1, 2, 4 streams +2.0, +3.2, +3.2% |
 | 4 | repaired: tiles over more SMs, later weight loads | 6 rows 36.3 to 36.7 us | 1, 2, 4 streams +2.6, +4.1, +3.1% |
-| 5 | scores and values, blocks wait (`d786e940` (x)) | 6 rows 17.4 to 17.1 us | 1, 2, 4 streams +1.7, +2.7, +2.9% |
+| 5 | scores and values, blocks wait (`d786e940` (a)) | 6 rows 17.4 to 17.1 us | 1, 2, 4 streams +1.7, +2.7, +2.9% |
 
 * Attempt 2 was in the product from 2026-12-23 to 2026-12-24 because the kernel's own bench was better. That bench was
   the wrong judge: see [method lessons](performance-engineering.md#benches-that-pointed-the-wrong-way).
@@ -162,18 +162,18 @@ The idea looks obvious: a launch costs about 1 us, and a layer's attention has f
 * **The query launch holds the next stage's weights in registers before its first meeting** (`28686769` (a),
   `12240408` (a)). **Rejected.** 12 rows 36.8 against 34.6 us, 16 rows 36.6 / 34.5, 32 rows 51.7 / 50.3. Level at 1 to
   8 rows.
-* **The query launch stores products token by token** (`7feee712` (x)). **Rejected.** +0.183% (0.035), +0.325% at one
+* **The query launch stores products token by token** (`7feee712` (a)). **Rejected.** +0.183% (0.035), +0.325% at one
   stream. Alone it was equal up to 8 rows.
-* **Keep selected key rows in L2 until the last layer that shares them has read them** (`2b068601` (x)). **Rejected.**
+* **Keep selected key rows in L2 until the last layer that shares them has read them** (`2b068601` (a)). **Rejected.**
   +2.69% (0.11), +3.73%, +2.76% and +0.08% at 1, 2, 4 and 8 streams. Lines that stay push out machine code.
-* **Sixteen copies of the lookup table in the merged attention** (`76ff9e64` (x)). **Rejected.** 8 streams +0.789%
+* **Sixteen copies of the lookup table in the merged attention** (`76ff9e64` (a)). **Rejected.** 8 streams +0.789%
   (0.053), although equal alone. The cause was not looked for. It used 35 KB of shared memory a block instead of 19.5.
 * **The drafter's stage attention as one Triton launch** (`c4d8deb5` (a)). **Unproven**, not adopted. At most 36 to 60
   us a round (0.15%), slower at one request. More FP16 results differed from FP64 with sharp scores (1.09 against
   0.46%). The native `ds41_draft_attention` replaced the idea.
 * **The native prompt RoPE kernels for decode rows.** **Unproven**, not adopted. Faster only from 44 rows; about 0.1%
   at 12 streams.
-* **Projection inputs read evict-first** (`3f34ee9b` (x)). **Unproven.** -0.058% (0.082).
+* **Projection inputs read evict-first** (`3f34ee9b` (a)). **Unproven.** -0.058% (0.082).
 
 ## Index selection and the compressor
 
@@ -198,7 +198,7 @@ candidates. The compressor makes new index keys and compressed values as tokens 
 * **The candidate-pool kernel for the layer that publishes the pool, at short contexts.** **Restricted.** It loses at
   17K keys (11.4 to 16.3 ms) and wins from 49,152, so it starts there.
 * **Read the compressor's 10.5 MB in address order.** **Ruled out.** 2 us at most.
-* **Compressor key weights evict-first** (`3f34ee9b` (x)). **Unproven.** -0.079% (0.082). It is only 0.13 MB a launch.
+* **Compressor key weights evict-first** (`3f34ee9b` (a)). **Unproven.** -0.079% (0.082). It is only 0.13 MB a launch.
 * **One launch for whole rows of contexts above 262,144 tokens.** **Open.** They still take four launches in layers 2,
   8, 14 and 20, because the rows do not fit the kernel's shared memory.
 * **Hangs to know about.** The one-launch indexer had two: a part without keys never met the others (`e71cbc63`), and
@@ -231,8 +231,8 @@ beside the router and the routed experts. The routed experts are the largest par
 | shared expert in the router's (`83c01a33` (a)) | 6 rows -8.4, 16 rows -18.7 us | +0.48% (0.32) at 1 to 16 streams |
 | router in the transition before it (`e0c8617c` (a)) | 6 rows 27.2 to 28.5 us | not run; slower up to 22 rows |
 | shared expert in the transition too (`bc288703` (a)) | 6 rows 27.2 to 50.0 us | not run |
-| SwiGLU in the shared expert's first launch (`734214c4` (x)) | - | +0.018% (0.061); 4 streams +0.15% (0.10) |
-| SwiGLU in blocks small enough to fit beside the experts (`7ddb49cf` (x)) | - | +0.096% (0.085) |
+| SwiGLU in the shared expert's first launch (`734214c4` (a)) | - | +0.018% (0.061); 4 streams +0.15% (0.10) |
+| SwiGLU in blocks small enough to fit beside the experts (`7ddb49cf` (a)) | - | +0.096% (0.085) |
 
 * The common reason (from traces): the shared expert already runs beside the router and the experts. Shortening it
   does not shorten the round, and moving it into the main line does lengthen it. Without the second stream, rounds

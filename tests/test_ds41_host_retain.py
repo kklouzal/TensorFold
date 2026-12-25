@@ -1,7 +1,7 @@
 """Host-tier idle retention (``--prefix-host-retain``/``--prefix-host-retain-tokens``; DeepSeek-V4.1's
 ``cuda.prefix.HostTier``), after kered59's PR #86.
 
-kered59's production 2026-12-02/03 (ow-ai-01): with several concurrent 100K-900K-token agent sessions, an idle
+kered59's production 2026-12-02/03 (V100_HOST): with several concurrent 100K-900K-token agent sessions, an idle
 540K-token conversation lost its only host copy after 12-15 idle minutes, twice (``prompt=539678 cached=0``,
 ``prompt=548744 cached=0``): busier chains' spills outvalued it. A conversation's newest whole copy used within the
 window is now evicted only after every unretained entry, the least recently used first. Recency is the prefix index's

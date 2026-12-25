@@ -14,10 +14,10 @@
  "cutover": "2026-10-14T21:46:28Z",
  "healthy_by": "2026-10-14T21:47:04Z",
  "startup_log": "loaded in 28.4s (warm cache filled by the test container); startup estimate 100.01 GiB within 112.12 GiB; 30.4 GiB free for stream caches, 17.47 GiB for one at the full 1,048,576 window; 44 verify and 22 MTP step graphs captured (504 MiB of 512)",
- "endpoint": "http://192.168.1.50:8888/v1",
+ "endpoint": "http://GB10_HOST:8888/v1",
  "restart_count": 0,
  "OOMKilled": false,
- "cache": "/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-bw-52b8f229",
+ "cache": "/home/USER/services/qwen3.8-flash-next/cache-python-0.6-bw-52b8f229",
  "downtime": "production stopped by the owner at 2026-10-14T20:12:35Z for GB10 testing; new build serving from 21:47:04Z",
  "rollback": {
   "id": "b2cbc75ebf17a212daf1403d19764e6661e89fca27f9006fc9b426f0ef4e035c",

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "date": "2026-10-10",
-  "endpoint": "http://192.168.1.50:8888/v1",
+  "endpoint": "http://GB10_HOST:8888/v1",
   "hardware": {
     "gpu": "NVIDIA GB10",
     "sm": 121,

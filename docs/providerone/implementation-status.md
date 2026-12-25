@@ -32,7 +32,7 @@ were committed later (the drafts now live in `ProviderOne Implementation Docs/`)
 changes no runtime code, model, dependency, installed service or hardware setting.
 
 Executor baseline receipt (private audit root
-`/home/kklouzal/audit-artifacts/gemma-aeon26b-optimization-20261102`):
+`/home/USER/audit-artifacts/gemma-aeon26b-optimization-20261102`):
 `query-tile8-cleanup-v1/git-closeout-v1.json`, SHA256
 `e4feb74b676bfb9b155644328d1d2cf01b70c2e97442b7812b67a408b918e84d`.
 The preserved old-root reference is `providerone-authority-old-root-8d69-reference.json`,
@@ -244,7 +244,7 @@ The installed SDK/native-component checkpoint uses source `e90caf58` and
 immutable image `sha256:a24a579e3ffd2a1ead0def6b0d68947d94796135c00c946e8440ebe1f47c5015`.
 The genuine final SM70 source build/export, protected installed software audit
 and two runtime CPU tests passed. Normal guarded `gguf_ops` JIT compilation on
-`sm-v100` GPU0 then passed 49 native ETP4 component cases with zero skips,
+`V100_HOST` GPU0 then passed 49 native ETP4 component cases with zero skips,
 failures or errors. This advances the earlier offline-only evidence below;
 it does not qualify distributed ETP4 or a complete SC117 profile. The subsequent
 `104e6987` media producer change is a separate source checkpoint and is not
@@ -265,7 +265,7 @@ unset/empty behavior intact. At the typed-component checkpoint, source and fresh
 the frozen source. These controls do not qualify native CUDA or the complete
 TP8/ETP4 profile. See [the current component and qualification limits](../v100-adaptive-validation.md#tp8etp4-one-server-native-component).
 
-Physical target access is now available on `sm-v100` (`192.168.1.140`). At
+Physical target access is now available on `V100_HOST`. At
 source `c0b11f0e` with the pinned `934497` builder image, standalone primitive,
 library and synthetic reconvergence probes passed 40 single-device runs across
 all eight V100s and 12 sanitizer runs on GPU0. These 52 jobs are component-fixture
@@ -276,7 +276,7 @@ issue6111901. The full TP8/ETP4 matrix status remains unqualified. See
 
 The subsequent communication component gate passed 42 CPU status controls and
 both corrected physical four/eight-rank cases with no skips, using editable
-Torch `04cf2557` and pinned NCCL 2.32.3 on `sm-v100`. The source UID captures held
+Torch `04cf2557` and pinned NCCL 2.32.3 on `V100_HOST`. The source UID captures held
 `8db10092` plus fixture/documentation WIP, with unchanged application runtime.
 Store provenance, word/status/error agreement and side-stream graph replay are
 covered; the first fixture failure remains preserved. Native ETP4/model,

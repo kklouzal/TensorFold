@@ -203,7 +203,7 @@ packed tensor extents total 111,323,630,080 bytes. The IQ4_NL PLE table has shap
 not a full payload checksum. The matching separate stock MTP has 31 BF16 tensors;
 the loader creates explicit FP16 execution arrays and preserves the target embedding/head.
 
-Host `ow-ai-01` has eight Tesla V100-SXM2-32GB GPUs (SM70) and 376 GiB RAM. The AMD64
+Host `V100_HOST` has eight Tesla V100-SXM2-32GB GPUs (SM70) and 376 GiB RAM. The AMD64
 CPython 3.12 image pins CUDA 12.9.2 compilation (NVCC 12.9.86), Torch 2.14.1+cu126,
 TorchVision 0.29.1+cu126 and Triton 3.8.0. Native SM70 paths use CUDA/ATen; they
 never invoke unsupported Triton kernels. The modern CUDA 13/GB10 foundation and

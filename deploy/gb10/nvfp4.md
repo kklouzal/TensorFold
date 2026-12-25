@@ -13,7 +13,7 @@ CUDA-graph sizing. The configured context is the checkpoint's native 262,144
 tokens. Quantized KV changes output; this is not a BF16-equivalence claim.
 
 The earlier [2026-10-18 receipt](deployment-nvfp4-20261018.json) records the then-healthy
-`qwen38-flash-next-nvfp4` container at `http://192.168.1.50:8888/v1`, on the old
+`qwen38-flash-next-nvfp4` container at `http://GB10_HOST:8888/v1`, on the old
 service's LAN port. Serial/MTP full-token identity, four parallel submitted
 requests, known image/video input and normal/streamed strict tool calls passed.
 Forty other retired TensorFold containers, including `qwen38-flash-next-tf`,

@@ -1713,9 +1713,9 @@ All detailed requirements and applicable Section 21 gates remain mandatory. Rele
 Baseline values and historical qualification descriptions come from the supplied 2026-10-25 04:16 UTC accounting receipt. Its files on the user's TensorFold machine were not directly inspected:
 
 ```text
-/home/kklouzal/TensorFold/task-artifacts/v100-indexer-archive/production-gpu-history-smoke/stats-initial/result.json
-/home/kklouzal/TensorFold/task-artifacts/v100-indexer-archive/report-facts/weights.json
-/home/kklouzal/TensorFold/task-artifacts/v100-indexer-archive/report-facts/frontier-all-layouts.json
+/home/USER/TensorFold/task-artifacts/v100-indexer-archive/production-gpu-history-smoke/stats-initial/result.json
+/home/USER/TensorFold/task-artifacts/v100-indexer-archive/report-facts/weights.json
+/home/USER/TensorFold/task-artifacts/v100-indexer-archive/report-facts/frontier-all-layouts.json
 ```
 
 Unique-history capacity arithmetic derives from that receipt's geometry and Section 9's pinned compact-indexer construction. Proposed algorithms, policies, placement, and gates are implementation design, not observations of a modified deployment. Section 5 separately records the user's subsequent verification of >600 aggregate decode tokens/s at 24 active requests and >250 at one active request, both at 262K context/Q8 KV, plus >3,500 prefill tokens/s on this exact hardware. These supplied performance observations were not independently executed here and do not replace the current fork's matched benchmark receipts or full resource proof.

@@ -100,7 +100,7 @@
     "target": {
       "repo": "AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4",
       "revision": "3d05c6063e82cdae8dd1b9362116ea71be8d1439",
-      "local_directory": "/home/kklouzal/models/AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4/3d05c6063e82cdae8dd1b9362116ea71be8d1439",
+      "local_directory": "/home/USER/models/AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4/3d05c6063e82cdae8dd1b9362116ea71be8d1439",
       "files": [
         {
           "file": ".gitattributes",
@@ -159,15 +159,15 @@
         }
       ],
       "total_bytes": 23374297039,
-      "prior_verification_receipt": "/home/kklouzal/tensorfold-qwen27-test-20261017/heretic-verification-v2.json",
-      "transfer_receipt": "/home/kklouzal/tensorfold-qwen27-test-20261017/heretic-transfer-receipt.json",
-      "publisher_inventory_receipt": "/home/kklouzal/tensorfold-qwen27-test-20261017/metadata/heretic-inventory.json",
+      "prior_verification_receipt": "/home/USER/tensorfold-qwen27-test-20261017/heretic-verification-v2.json",
+      "transfer_receipt": "/home/USER/tensorfold-qwen27-test-20261017/heretic-transfer-receipt.json",
+      "publisher_inventory_receipt": "/home/USER/tensorfold-qwen27-test-20261017/metadata/heretic-inventory.json",
       "scope": "Prior publisher-matched independent post-transfer verification; no new model file hash or current file-stat audit in this packet"
     },
     "secondary": {
       "repo": "z-lab/Qwen3.6-35B-A3B-DFlash",
       "revision": "42d3b34d588423cdae7ba8f53a8cf7789346a719",
-      "local_directory": "/home/kklouzal/models/z-lab/Qwen3.6-35B-A3B-DFlash/42d3b34d588423cdae7ba8f53a8cf7789346a719",
+      "local_directory": "/home/USER/models/z-lab/Qwen3.6-35B-A3B-DFlash/42d3b34d588423cdae7ba8f53a8cf7789346a719",
       "files": [
         {
           "file": ".gitattributes",
@@ -3427,30 +3427,30 @@
   },
   "evidence": {
     "availability": "Maintained summaries carry identities/results. Raw captures and private comparison drivers are owner-local archived evidence, not runtime/test prerequisites for a fresh checkout.",
-    "packet_root": "/home/kklouzal/tensorfold-heretic-implementation-20261017",
+    "packet_root": "/home/USER/tensorfold-heretic-implementation-20261017",
     "closed_packet_snapshot": {
-      "path": "/home/kklouzal/tensorfold-heretic-implementation-20261017/final-closed-gates-099.json",
+      "path": "/home/USER/tensorfold-heretic-implementation-20261017/final-closed-gates-099.json",
       "sha256": "2b0c784d693997a2484d3ff1d6da468f327efbd81c1f228327f0837f3b06af5f",
       "bytes": 134620,
       "scope": "Earlier snapshot before formal closure; its historicalpending marker is superseded by this receipt formal section"
     },
     "closed_packet_markdown_snapshot": {
-      "path": "/home/kklouzal/tensorfold-heretic-implementation-20261017/final-closed-gates-099.md",
+      "path": "/home/USER/tensorfold-heretic-implementation-20261017/final-closed-gates-099.md",
       "sha256": "43a2279a235de2d00cd7fc02c2ecb767f2f1dca92682b08635d20f85d809aac9",
       "bytes": 8857
     },
     "formal_capture": {
-      "path": "/home/kklouzal/tensorfold-heretic-implementation-20261017/runner/run-final-formal-width8-099/head-width-perf.json",
+      "path": "/home/USER/tensorfold-heretic-implementation-20261017/runner/run-final-formal-width8-099/head-width-perf.json",
       "sha256": "8ca716a47a38474dc18953bdf469d9924e7af3488f46f0e50b3381d505df3126",
       "bytes": 3845164
     },
     "formal_raw_requests": {
-      "path": "/home/kklouzal/tensorfold-heretic-implementation-20261017/runner/run-final-formal-width8-099/head-width-perf.requests.jsonl",
+      "path": "/home/USER/tensorfold-heretic-implementation-20261017/runner/run-final-formal-width8-099/head-width-perf.requests.jsonl",
       "sha256": "bd1dc6e61c44c4cd93860764fc38ad41b5b4530952fb0e05bc3413d339855440",
       "bytes": 1363327
     },
     "formal_plan": {
-      "path": "/home/kklouzal/tensorfold-heretic-implementation-20261017/runner/run-final-formal-width8-099/head-width-perf.plan.json",
+      "path": "/home/USER/tensorfold-heretic-implementation-20261017/runner/run-final-formal-width8-099/head-width-perf.plan.json",
       "sha256": "c314ce23aac57f343321514312de47b0a20e9221f6276c4c2204c845060d741c",
       "bytes": 3813
     },
@@ -3499,19 +3499,19 @@
         "sha256": "666b46bfbf37629e28e3a481691b934c48dd89833cd6ce9a2a188a84048c9308",
         "bytes": 11052
       },
-      "/home/kklouzal/tensorfold-qwen27-test-20261017/heretic-verification-v2.json": {
+      "/home/USER/tensorfold-qwen27-test-20261017/heretic-verification-v2.json": {
         "sha256": "aa7d6fd24f47f2132e449619fb25e5f1333a28fb4d70442c801058eb7afebfbe",
         "bytes": 2372
       },
-      "/home/kklouzal/tensorfold-qwen27-test-20261017/heretic-transfer-receipt.json": {
+      "/home/USER/tensorfold-qwen27-test-20261017/heretic-transfer-receipt.json": {
         "sha256": "4714ed774b2e72f5daf2ce569a079bd466d5a7abfabd8db6da7325f3a509c800",
         "bytes": 2192
       },
-      "/home/kklouzal/tensorfold-qwen27-test-20261017/gb10-heretic-identity.json": {
+      "/home/USER/tensorfold-qwen27-test-20261017/gb10-heretic-identity.json": {
         "sha256": "e88865e7acfbd31ff35fead3660c4b6e5af2661075474f8f6c33fd751429bc9f",
         "bytes": 2537
       },
-      "/home/kklouzal/tensorfold-qwen27-test-20261017/metadata/heretic-inventory.json": {
+      "/home/USER/tensorfold-qwen27-test-20261017/metadata/heretic-inventory.json": {
         "sha256": "8c7ed249aa89e4e949b53784e867d7ec0b31dd7acf1102699d738ef2d650fe28",
         "bytes": 28687
       },
@@ -4165,18 +4165,18 @@
       }
     },
     "formal_analysis": {
-      "path": "/home/kklouzal/tensorfold-heretic-implementation-20261017/final-formal-099-analysis.json",
+      "path": "/home/USER/tensorfold-heretic-implementation-20261017/final-formal-099-analysis.json",
       "bytes": 44286,
       "sha256": "69b7ccee3daae6c3e905d5264e2fd7b86a5e9ae93c2d6ba294a4cb12cb36876c"
     },
     "formal_analysis_markdown": {
-      "path": "/home/kklouzal/tensorfold-heretic-implementation-20261017/final-formal-099-analysis.md",
+      "path": "/home/USER/tensorfold-heretic-implementation-20261017/final-formal-099-analysis.md",
       "bytes": 5771,
       "sha256": "0bffc85637f56a0df0d0037ac014564e82e2104aae41c340e8725f8d6d62da57"
     }
   },
   "diagnostic_profile_099": {
-    "run": "/home/kklouzal/tensorfold-heretic-implementation-20261017/runner/run-final-profile8-099",
+    "run": "/home/USER/tensorfold-heretic-implementation-20261017/runner/run-final-profile8-099",
     "result": "pass",
     "outer_result": "pass",
     "source_revision": "099eb4d0233a6de883d8f2de76b96cec6accd578",
