@@ -14,12 +14,12 @@ torch = pytest.importorskip("torch")
 
 from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw
 
-GGUF = Path(os.environ.get("TENSORFOLD_DS41_DSPARK_GGUF",
-                           "/home/kklouzal/models/ds41-dspark-1214/DeepSeek-V4.1-Flash-1214-DSpark.gguf"))
-OFFICIAL = Path(os.environ.get("TENSORFOLD_DS41_DSPARK_OFFICIAL", "/home/kklouzal/models/ds41-dspark-1214/official"))
+GGUF = Path(os.environ.get("TENSORFOLD_DS41_DSPARK_GGUF", ""))
+OFFICIAL = Path(os.environ.get("TENSORFOLD_DS41_DSPARK_OFFICIAL", ""))
 
 pytestmark = pytest.mark.skipif(not GGUF.is_file() or not (OFFICIAL / "model.safetensors.index.json").is_file(),
-                                reason="DSpark GGUF and its official safetensors release not found")
+                                reason="set TENSORFOLD_DS41_DSPARK_GGUF (file) and TENSORFOLD_DS41_DSPARK_OFFICIAL "
+                                       "(directory of the official safetensors release)")
 
 
 def _equal(name, a, b):

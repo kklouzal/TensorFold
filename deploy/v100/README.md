@@ -1,4 +1,13 @@
-# Flash Next on eight V100 GPUs
+# TensorFold on eight V100 GPUs
+
+| Model | Start here |
+| --- | --- |
+| DeepSeek-V4.1-Flash (current work) | [`ds41/`](ds41/README.md): scripts to build, start and replace the server |
+| Gemma 4 26B-A4B | [below](#gemma-4-26b-a4b-on-the-same-eight-v100s) |
+| Qwen3.8 Flash Next (SC117) | the rest of this page |
+| The base image from sources | [source foundation](source-foundation.md), then the [media layer](media-foundation.md) |
+
+The rest of this page is about **Flash Next** unless a section says otherwise.
 
 ## Production launch (Compose default)
 

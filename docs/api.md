@@ -235,12 +235,14 @@ when the request runs the same kernels on the same row shapes again. That holds 
 It does not hold, and replies may differ (greedy ones included), when any of these change:
 
 - **Concurrent batching.** Batch composition depends on arrival timing, and these choices depend on the number of
-  rows in a step. The TP8 FP16 sums of attention and MoE partials are rank-ordered up to 16 rows of 5,120 (11 inside
-  DSpark verify frames, and at ETP1), and NCCL-ordered above that. The quantized dense projections are row-count
-  independent up to 64 rows and run cuBLAS above; the FP16 indexer query/key and ratio-1 compressor projections run
-  cuBLAS at every row count, whose tiling depends on M. The ratio-2 compressor projection changes kernels at 16 and
-  256 rows. Compressed attention changes from gather + bmm to the fused kernel at 33 step tokens, and window
-  attention at 2. Decode graphs pad rows to their bucket. The row count
+  rows in a step. The TP8 sums of attention and MoE partials add up each group of four GPUs first and
+  then the two groups, in one order, up to 80 rows of 5,120 at ETP 4, 16 at ETP 2 and 11 at ETP 1 (34 in
+  DSpark frames that choose their row count); above that they are NCCL-ordered. The quantized dense projections are row-count
+  independent up to 64 rows and run cuBLAS above. With a RotorQuant KV format, the query stage (with the indexer's
+  query) and the compressor each run one kernel up to 64 rows and others above. With the FP8/FP4 KV format, the indexer
+  query/key and ratio-1 compressor projections run cuBLAS at every row count, whose tiling depends on M; the ratio-2
+  compressor projection changes kernels at 16 and 256 rows; compressed attention changes from gather + bmm to the fused
+  kernel at 33 step tokens, and window attention at 2. Decode graphs pad rows to their bucket. The row count
   of a DSpark verify frame depends on the number of drafting streams and, for some counts, on how confident all their
   drafts are. At ETP 4 with expert balancing on, both EP groups hold some experts, and a step of up to 64 rows gives
   each of them to the group with less to do, which depends on all rows' routes; it decides the order in which a token's

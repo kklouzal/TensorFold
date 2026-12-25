@@ -1,0 +1,215 @@
+EXPERIMENT ONLY, never merge. Variants of the DeepSeek-V4.1 verify frame take turns inside one server.
+Made for commit 9fcee292; how to use it: tools/ds41_checks/in_server_ab.md. The original ran on eight V100s on
+2026-12-23 and 2026-12-24. This copy, rebased on 9fcee292, has run on the CPU only.
+
+diff --git a/src/tensorfold/families/deepseek_v4/cuda/ab.py b/src/tensorfold/families/deepseek_v4/cuda/ab.py
+new file mode 100644
+index 0000000..cf6f91e
+--- /dev/null
++++ b/src/tensorfold/families/deepseek_v4/cuda/ab.py
+@@ -0,0 +1,79 @@
++"""EXPERIMENT ONLY, never merge: verify frames of several variants in one server, taking turns by frame number.
++
++TENSORFOLD_DS41_AB="base~a~b~a+b" lists the variants. "base" is the server as it is. A variant's name is its features,
++joined by "+": the code under test asks ``on("a")`` while the variant's frames are captured. A variant "rows:TABLE" has
++no features but another table of row counts (``engine.verify_shapes``).
++
++Each variant past the first has captured shapes of its own at the vector widths of TENSORFOLD_DS41_AB_WIDTHS, for one
++index class: the one that serves rows up to position TENSORFOLD_DS41_AB_END (default: the narrowest class). All other
++frames are the server's own. A turn lasts TENSORFOLD_DS41_AB_BLOCK frames. Every rank numbers the frames alike, so all
++ranks replay the same variant.
++
++Rank 0 appends to TENSORFOLD_DS41_AB_OUT, for each frame: number, variant, width, rows, whether it ran ahead,
++milliseconds from the end of the frame before to its own end (device time stamps; -1: not the next frame), and the tokens
++accepted from it (-1: unknown). It writes 512 frames at a time and keeps the last 512 to 1,023 to itself."""
++
++import os
++
++VARIANTS = [name.strip() for name in os.environ.get("TENSORFOLD_DS41_AB", "base").split("~")]
++BLOCK = int(os.environ.get("TENSORFOLD_DS41_AB_BLOCK", "8"))
++OUT = os.environ.get("TENSORFOLD_DS41_AB_OUT")
++WIDTHS = tuple(int(width) for width in os.environ.get("TENSORFOLD_DS41_AB_WIDTHS", "1,2,4,8").split(","))
++END = int(os.environ.get("TENSORFOLD_DS41_AB_END", "1"))
++VARIANT_BYTES = 160 << 20       # KV memory given up for each variant's captures and buffers
++WRITE = 512
++current = VARIANTS[0]
++
++
++def choose(variant: str) -> None:
++    """The shapes built and captured from now on belong to ``variant``."""
++    global current
++    current = variant
++    os.environ["TENSORFOLD_DS41_AB_ON"] = "" if variant.startswith("rows:") else variant    # for native code: getenv
++
++
++def on(feature: str) -> bool:
++    """Whether the variant being captured has ``feature``."""
++    return not current.startswith("rows:") and feature in current.split("+")
++
++
++def turn(sequence: int) -> int:
++    """The number of the variant that frame ``sequence`` runs."""
++    return sequence // BLOCK % len(VARIANTS)
++
++
++class Log:
++    def __init__(self):
++        self.rows, self.last = [], None
++
++    def frame(self, sequence, shape, ahead):
++        """Rank 0, right after frame ``sequence`` was launched as ``shape``."""
++        import torch
++
++        event = torch.cuda.Event(enable_timing=True)
++        event.record()
++        flags = torch.empty(shape._flags.shape, dtype=torch.bool, pin_memory=True)      # which row count the device chose
++        flags.copy_(shape._flags, non_blocking=True)
++        self.rows.append([sequence, shape.variant, shape, ahead, event, flags, None])
++        if len(self.rows) >= 2 * WRITE and self.rows[WRITE][4].query():
++            self.flush()
++
++    def accepted(self, sequence, counts):
++        """``counts``: the pinned host tensor in which the tokens accepted from frame ``sequence`` land."""
++        for row in reversed(self.rows[-3:]):
++            if row[0] == sequence:
++                row[6] = counts
++
++    def flush(self):
++        done, self.rows = self.rows[:WRITE], self.rows[WRITE:]
++        with open(OUT, "a") as out:
++            for sequence, variant, shape, ahead, event, flags, counts in done:
++                follows = self.last is not None and self.last[0] == sequence - 1
++                ms = self.last[1].elapsed_time(event) if follows else -1.0
++                size = shape.sizes[int(flags.int().argmax())]
++                tokens = -1 if counts is None else int(counts.sum())
++                out.write(f"{sequence},{variant},{shape.bucket},{size},{int(ahead)},{ms:.4f},{tokens}\n")
++                self.last = sequence, event
++
++
++log = Log() if OUT else None
+diff --git a/src/tensorfold/families/deepseek_v4/cuda/dspark_graph.py b/src/tensorfold/families/deepseek_v4/cuda/dspark_graph.py
+index 671a3db..e252376 100644
+--- a/src/tensorfold/families/deepseek_v4/cuda/dspark_graph.py
++++ b/src/tensorfold/families/deepseek_v4/cuda/dspark_graph.py
+@@ -13,6 +13,7 @@ import torch
+ from tensorfold.cuda.sm70 import ds41_round
+ from tensorfold.cuda.tp_rows import compact_packet
+
++from . import ab    # experiment only
+ from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
+ from .graphs import buckets, index_classes, smallest_class, verify_classes
+ from .kernels.triton_utils import on_triton_device
+@@ -315,6 +316,7 @@ class SpecShape:
+             for size in fewer) + (self.step,)
+         for step in self.steps:
+             spec.validate_step(target, step)   # even depth zero may settle a prior verify block
++        self.variant = ab.VARIANTS.index(ab.current)    # experiment only
+         self.graph = None
+         self._graph_out = None
+         self._logits = None     # the frame's logits outside the shared capture pool (``capture``)
+@@ -742,6 +744,7 @@ class FixedVerifyOwner:
+                        for key, s in self._plain.items())):
+             raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at each of its "
+                              "index classes")
++        self.alternates: dict[int, tuple[dict, dict]] = {}    # experiment only: each variant's shapes, as the two above
+         self.copies = copies
+         self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
+         self.shape = widest
+@@ -805,7 +808,11 @@ class FixedVerifyOwner:
+         past every class."""
+         width = self._width(len(slots))
+         key = width, smallest_class(self.classes[width], end)
+-        return self._by_key[key] if not self.copying.isdisjoint(slots) else self._plain.get(key, self._by_key[key])
++        # experiment only: the variant whose turn the next frame is, where it has a shape for this key
++        by_key, plain = self.alternates.get(ab.turn(self.next_sequence), (self._by_key, self._plain))
++        if key not in by_key:
++            by_key, plain = self._by_key, self._plain
++        return by_key[key] if not self.copying.isdisjoint(slots) else plain.get(key, by_key[key])
+
+     def depth_for(self, count: int) -> int:
+         """The most drafts of one stream in a vector of ``count`` streams."""
+@@ -829,6 +836,19 @@ class FixedVerifyOwner:
+             torch.cuda.synchronize()
+             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+             self.capture_bytes[i] = before - after
++        for variant, (by_key, plain) in self.alternates.items():      # experiment only
++            ab.choose(ab.VARIANTS[variant])
++            free = torch.cuda.mem_get_info()[0]
++            # In one order on every rank, which a set of shapes with equal rows does not have: each capture's warm-up
++            # runs cross-rank sums.
++            own = sorted({*by_key.values(), *plain.values()}, key=lambda s: (-s.tokens, s.bucket))
++            for shape in own:
++                shape.capture(pool, stream, outer)
++            torch.cuda.synchronize()
++            if self.shape.engine.rank == 0:
++                print(f"[tensorfold] A/B variant {variant} {ab.current}: {len(own)} shapes, "
++                      f"{(free - torch.cuda.mem_get_info()[0]) >> 20} MiB", flush=True)
++        ab.choose(ab.VARIANTS[0])
+         torch.cuda.synchronize()
+         for posted in {shape.posted for shape in self.shapes} - {None}:
+             posted.restart()
+@@ -952,6 +972,9 @@ class FixedVerifyOwner:
+             successor._staged.copy_(shape._staged)
+         self._landed()
+         output = successor.replay()
++        if ab.log is not None and snapshot is not None:     # experiment only
++            ab.log.accepted(sequence - 1, host)
++            ab.log.frame(sequence, successor, True)
+         self.pending = sequence, self.pending[1]
+         self.pending_shape = successor
+         self._pending_positions = None
+@@ -993,6 +1016,8 @@ class FixedVerifyOwner:
+                             max(entry.position for entry in entries) + self.depth_for(count) + 1)
+         self._landed()
+         output = shape.run(entries, expert_sample=self._take_expert_flag())
++        if ab.log is not None and shape.engine.rank == 0:   # experiment only
++            ab.log.frame(sequence, shape, False)
+         self.pending = sequence, tuple(entry.slot for entry in entries)
+         self.pending_shape = shape
+         self._pending_positions = {entry.slot: entry.position for entry in entries}
+diff --git a/src/tensorfold/families/deepseek_v4/cuda/dspark_serving.py b/src/tensorfold/families/deepseek_v4/cuda/dspark_serving.py
+index e9ffced..639463a 100644
+--- a/src/tensorfold/families/deepseek_v4/cuda/dspark_serving.py
++++ b/src/tensorfold/families/deepseek_v4/cuda/dspark_serving.py
+@@ -57,7 +57,25 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
+                   menu=menu, copies=copies, posted=posted)
+         for bucket, depth, tokens, menu in widths
+         for index_context in verify_classes(bucket, engine.context))
+-    return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
++    owner = FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
++    # Experiment only: each variant's own shapes, at one index class of each of its widths.
++    from . import ab
++    from .engine import copy_depth, verify_shapes
++    from .graphs import smallest_class
++
++    def by_key(made):
++        return {(s.bucket, s.index_context): s for s in made
++                if s.index_context == smallest_class(owner.classes[s.bucket], ab.END)}
++
++    for number, variant in enumerate(ab.VARIANTS[1:], 1):
++        ab.choose(variant)
++        table = verify_shapes(variant[len("rows:"):], copy_depth()) if variant.startswith("rows:") else shapes
++        chosen = [shape for shape in table if shape[0] in ab.WIDTHS and shape[0] in owner.classes]
++        own = tuple((bucket, depth, *rows) for bucket, depth, tokens, menu in chosen
++                    if (rows := own_rows(bucket, depth, tokens, menu)) is not None)
++        owner.alternates[number] = by_key(build(chosen)), by_key(build(own))
++    ab.choose(ab.VARIANTS[0])
++    return owner
+
+
+ def decide(choices, anchor, proposed, room, eos):
+diff --git a/src/tensorfold/families/deepseek_v4/cuda/engine.py b/src/tensorfold/families/deepseek_v4/cuda/engine.py
+index 29266b7..9f9f1e5 100644
+--- a/src/tensorfold/families/deepseek_v4/cuda/engine.py
++++ b/src/tensorfold/families/deepseek_v4/cuda/engine.py
+@@ -113,7 +113,9 @@ def draft_graph_bytes(shapes, context):
+         at_long = sum(c in VERIFY_LONG_CLASSES for c in classes[:-1])      # the last is the context
+         forwards += each * (len(classes) - at_long)
+         long += each * at_long
+-    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
++    from . import ab    # experiment only: each variant's captures and buffers
++    return (DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
++            + ab.VARIANT_BYTES * (len(ab.VARIANTS) - 1))
+
+
+ def prompt_room_bytes() -> int:

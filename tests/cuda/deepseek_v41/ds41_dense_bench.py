@@ -9,6 +9,7 @@ kernels are importable.
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_ds41_dense import ggml_fp32  # noqa: E402
 
 RANK, LAYERS = 3, 6
-MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
+MODEL = Path(os.environ.get("TENSORFOLD_DS41_MODEL", "")) / "config.json"       # the served model directory
 DECODE = (1, 2, 3, 4, 5, 6, 7, 8, 16, 24, 32)
 PREFILL = (64, 128, 256, 512, 2048, 8192)
 # name -> (tensors, slice kind) ; same-input tensors form one group (one launch)

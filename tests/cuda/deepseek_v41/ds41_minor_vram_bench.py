@@ -1,7 +1,7 @@
 """Per-rank VRAM candidates on real DeepSeek-V4.1 rank-0 weights: the ratio-2 compressor's BF16 coefficients and the
 compact Q8_0 dmv13 scale plane, each against its former form.
 
-  python ds41_minor_vram_bench.py extract OUT_DIR              (CPU; reads the model named by MODEL's config.json)
+  python ds41_minor_vram_bench.py extract OUT_DIR              (CPU; reads the model directory TENSORFOLD_DS41_MODEL)
   python ds41_minor_vram_bench.py compressor OUT_DIR OUT.json  (one V100)
   python ds41_minor_vram_bench.py q8 OUT_DIR BASE_DIR OUT.json (one V100; BASE_DIR: the former ds41_dense.py/.cpp/.cu
                                                                 and onecat_dmv13_core.cuh)
@@ -22,6 +22,7 @@ restore for bit equality, and times both in A B B A rounds (six layer copies cyc
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ import numpy as np
 
 RANK = 0
 TP = 8
-MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
+MODEL = Path(os.environ.get("TENSORFOLD_DS41_MODEL", "")) / "config.json"       # the served model directory
 COMPRESSOR_LAYERS = (2, 8, 14)
 QA_KV_LAYERS = tuple(range(6))
 DECODE_ROWS = (1, 2, 4, 6, 8, 9, 12, 16, 24, 32, 48, 64)

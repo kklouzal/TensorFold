@@ -2,14 +2,15 @@
 
 | Area | Start here |
 | --- | --- |
+| **Developing TensorFold** | [Developer guide](development/README.md): [architecture](development/architecture.md), [testing](testing-methodology.md), [what was tried](development/experiments.md) and [before](development/experiments-before-1214.md), [performance engineering](development/performance-engineering.md), [open work](development/roadmap.md), [releasing](development/releasing.md) |
 | Installation and first request | [Runbook](../RUNBOOK.md) |
 | Model and backend compatibility | [Recipe index](recipes/README.md) |
-| NVIDIA builds | [GB10](../deploy/gb10/README.md), [discrete GPU](../deploy/discrete-gpu/README.md), [V100](../deploy/v100/README.md) |
+| NVIDIA builds | [GB10](../deploy/gb10/README.md), [discrete GPU](../deploy/discrete-gpu/README.md), [V100](../deploy/v100/README.md), [DeepSeek-V4.1 on eight V100s](../deploy/v100/ds41/README.md) |
 | API and client settings | [API reference](api.md), [vision and media](vision.md) |
 | Serving configuration | [Serving profiles](serving-profiles.md), [expert cache](recipes/ram-experts.md), [context and KV formats](fork-reference.md#context-rope-and-yarn) |
 | Remote server dashboard | [Control room](control.md) |
 | Benchmarks and reproducibility | [Benchmark guide](benchmarking.md), [testing methodology](testing-methodology.md), [validation evidence](optimization-validation.md) |
-| Recorded performance and earlier deployments | [Fork reference](fork-reference.md#measured-performance-and-tested-hardware), [October qualification ledger](history/2026-10-07-qualification-ledger.md) |
+| Recorded performance and earlier deployments | [Performance and status history](performance-history.md), [Fork reference](fork-reference.md#measured-performance-and-tested-hardware), [October qualification ledger](history/2026-10-07-qualification-ledger.md) |
 | Release notes | [Changelog](../CHANGELOG.md) |
 | ProviderOne architecture | [Canonical design](../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md), [implementation status](providerone/implementation-status.md); companions: [adaptivity review](../ProviderOne%20Implementation%20Docs/ProviderOne_Adaptivity_Review.md), [parallelism research](../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Parallelism_Research.md), [SC117 memory and parallelism options](../ProviderOne%20Implementation%20Docs/SC117_Memory_and_Parallelism_Options.md), [experimental candidates](../ProviderOne%20Implementation%20Docs/Experimental_Optimization_Candidates.md) |
 | Contribution and licensing | [Contributing](../CONTRIBUTING.md), [license](../LICENSE), [third-party notices](../THIRD_PARTY_NOTICES.md) |

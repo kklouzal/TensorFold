@@ -8,7 +8,7 @@ import pytest
 
 from tensorfold.families.deepseek_v4.serving_v41 import ReasoningMemory
 
-MODEL = Path(os.environ.get("DS41_MODEL_DIR", "/home/kklouzal/models/ds41-1214-tf"))
+MODEL = Path(os.environ.get("TENSORFOLD_DS41_MODEL", ""))
 TOOLS = [{"type": "function", "function": {"name": "run_shell", "parameters": {
     "type": "object", "properties": {"command": {"type": "string"}}}}}]
 THOUGHT = "I should list the files first to see the layout."
@@ -80,7 +80,8 @@ def test_restore_digest_is_the_conversation_chain():
     assert ReasoningMemory().restore([])[1] == b"" == ReasoningMemory.conversation([])
 
 
-@pytest.mark.skipif(not (MODEL / "tokenizer.json").exists(), reason="DeepSeek-V4.1 tokenizer not available")
+@pytest.mark.skipif(not (MODEL / "tokenizer.json").exists(),
+                    reason="set TENSORFOLD_DS41_MODEL to the served DeepSeek-V4.1 model directory")
 def test_template_renders_aliased_and_recalled_reasoning():
     pytest.importorskip("tokenizers")
     from tensorfold.families.deepseek_v4.serving_v41 import V41ChatTemplate

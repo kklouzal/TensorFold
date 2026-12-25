@@ -1,0 +1,485 @@
+# What has been tried (DeepSeek-V4.1 on V100, since 2026-12-20)
+
+Read this before you start on a speed idea. It lists what was tried, what came out, and why. It has two purposes:
+nobody repeats an experiment that failed, and nobody removes a gain without knowing it.
+
+* Work before 2026-12-20, and other models: [what was tried before](experiments-before-1214.md).
+* The parts of the engine, with a glossary: [architecture guide](architecture.md).
+* How to measure, and what the hardware does: [performance engineering](performance-engineering.md).
+* What a change must pass: [testing methodology](../testing-methodology.md).
+
+## How to read this page
+
+**Conditions.** If an entry says nothing else, the numbers are from eight Tesla V100 SXM2 32 GB at a 200 W power
+limit, eight tensor-parallel ranks with four ranks an expert group (TP8/ETP4), RotorQuant Q4 KV pages, a
+1,048,576-token context, the 1214 checkpoint with its DSpark drafter, 8K-token prompts, and drafting on.
+
+**Words.**
+
+| Word | Meaning |
+|---|---|
+| stream | one request that is decoding |
+| round | one decode step of all streams: draft, verify, accept |
+| row | one token position in a round; a round *verifies* the last token of each stream and its drafts |
+| rank | one GPU's process |
+| launch | one kernel start on a GPU |
+| SM, block | one of a V100's 80 processors; a group of threads that runs on one SM (a CUDA CTA) |
+| alone | the kernel was timed by itself on one GPU (or on eight for a collective), not in the server |
+| expert group | the four ranks that share one half of a layer's 384 experts at ETP4 (an EP group) |
+| transition | the kernel between two layer halves (`ds41_hc`, hyper-connections); it also adds the GPUs' sums |
+| shared expert | the dense part of a mixture-of-experts layer that every token uses |
+
+**Results.** A percentage is the change of a round's time. Negative is faster. "(0.1)" after it is two standard
+errors. Kernel times are microseconds (us). One kernel's time alone does not decide anything: see [method
+lessons](performance-engineering.md#part-2-method-lessons).
+
+**Status.**
+
+* **Adopted**: in the product. The link shows the measurements.
+* **Rejected**: measured, and worse, or no better at a higher cost.
+* **Unproven**: measured or modeled, but no gain was shown. Not in the product. This does not mean that it is worse.
+* **Ruled out**: a calculation or a small test showed that it cannot help enough.
+* **Open**: worth a look. Not done.
+
+**Commits.** A plain id is in the history of `python-0.6`, even when the code was removed later. An id with `(a)` is
+only on the branch `archive/deepseek-experiments`; `docs/experiment-archive-manifest.tsv` on that branch lists the old
+branch names. An id with `(x)` is on an experiment branch that may not be on GitHub.
+
+## Quick index: ideas that did not work
+
+| If you want to ... | Status | Section |
+|---|---|---|
+| merge the attention's launches | tried five times, none kept | [Attention](#attention) |
+| hold or reorder weights to start loads earlier | mostly rejected | [Attention](#attention), [Experts](#experts) |
+| merge the shared expert or the router into a neighbor launch | rejected each time | [Experts](#experts) |
+| prefetch the next kernel's weights into L2 | rejected twice | [Cache](#l2-cache-and-code-placement) |
+| keep data in L2 for the next layer | rejected | [Cache](#l2-cache-and-code-placement) |
+| send a cross-GPU sum earlier, from the kernel before | rejected | [Sums](#cross-gpu-sums-and-transitions) |
+| run a transition's mixes on another stream | rejected | [Sums](#cross-gpu-sums-and-transitions) |
+| draft more than five tokens | rejected | [Drafter](#drafter-and-draft-depth) |
+| draft at 13 to 16 streams | unproven, open | [Drafter](#drafter-and-draft-depth) |
+| run fewer prompt rows through layers 20 to 39 | rejected (quality) | [Prompts](#scheduling-and-prompts) |
+| launch the next prompt group before the verify is collected | rejected | [Prompts](#scheduling-and-prompts) |
+| load all kernel modules at startup | rejected | [Cache](#l2-cache-and-code-placement) |
+
+## What each release brought
+
+Each row compares with the release before it, in its own test. Do not multiply the rows.
+
+| Merge | PR | Change | Main result |
+|---|---|---|---|
+| `0b4466a4` | #113 | [hierarchical sums][r-hier] | 1 stream -3.1 / -3.5% (greedy / sampled) |
+| `b652c57a` | #115 | [64-row transition, fewer launches][r-dec21] | 1 stream -1.9 / -2.0% in the largest step |
+| `8e26b279` | #116 | [index scores][r-scores], [prompt scans][r-scan] | 256K, 1 stream: -7.2%; 704K: -16.6% |
+| `bd0bff7f` | #117 | bounded strings counted beside the grammar | [host side](#host-side) |
+| `471e06a8` | #118 | [rows by confidence][r-rows], copied drafts | tokens/s, 6 streams: x1.121 / 1.065 |
+| `99cdbc82` | #119 | [one launch a stage][r-one] | 1 stream 18.5 to 13.3 ms, 8 streams 44.3 to 30.2 ms |
+| `00ddb46b` | #120 | [fuller launches, masks beside][r-full] | 1 stream 13.2 to 12.2 ms, 8 streams 30.1 to 29.0 ms |
+| `44b8aeb7` | #121 | [lighter ordering, wider gathers][r-light] | -0.8 to -1.5% |
+| `f4f7e425` | #122 | [planes][r-planes], [copies][r-copies], [indexer][r-indexer] | -5.6 to -8.9% |
+| `46854163` | #126-#129 | image cache, prompt tail, [order of prompts][r-runs] | first tokens beside prompts |
+| `9bb3850f` | #130 | [less left in L2][r-l2] | index projection alone: 1 stream -2.55% |
+| `a62483a0` | #131 | [separate attention launches][r-apart], [index classes][r-class] | 6 streams -1.90%, 8: -1.09% |
+| `9fcee292` | #132 | [prompt rows][r-prompt], [8-bit window][r-window] | 30K prompt 5,327 to 9,905 tokens/s |
+
+## Cross-GPU sums and transitions
+
+Every layer ends its attention and its experts with a sum over the eight GPUs. The next transition kernel adds the
+parts.
+
+### Adopted
+
+| Idea | Result | More |
+|---|---|---|
+| sum in three hops over NVLink (`535a8114`) | 1 stream -3.1 / -3.5%, 4 streams -4.3 / -5.5% | [recipe][r-hier] |
+| the same for 41 to 64 rows, bulk copies | 11, 12 streams -3.2%; 128-byte lines replaced it | [recipe][r-bulk] |
+| add the experts' and the shared expert's FP16 parts in the sum's kernel | -0.1 to -0.2%, same bits | [recipe][r-add] |
+| transition for up to 64 rows in one kernel (`6083fa8a`) | 11 and 12 streams -2.7 to -3.1% | [recipe][r-v3] |
+| transition uses lines as they arrive (`030c4da8`) | 6 rows 24.9 to 21.1 us, 44: 70.7 to 61.5 | [recipe][r-full] |
+| a sum's lines leave L2 when read (`1403b96a`) | 8 streams 30.85 to 30.51 ms (one visit each) | [recipe][r-full] |
+| gathers on 128-byte lines | part of release #121 | [recipe][r-light] |
+
+### Did not work
+
+* **The attention's last projection sends the sum's first hop itself** (`0f0d9d7f` (a)). **Rejected.** Alone it was
+  faster at every size: 6 rows 33.4 to 31.0 us, 22 rows 56.5 to 49.1, 32 rows 66.3 to 60.8. Whole rounds were slower:
+  +0.62% (0.13), +1.00% (0.10) and +0.36% (0.07) at 1, 2 and 4 streams. Hypothesis, not traced: the variant needed its
+  own kernel instance, so its machine code was cold. Try again only if it can share an instance that already runs in
+  the layer.
+* **Move part of the shared expert's work from the busier expert group to the other** (`0f51ce66` (a)). **Rejected.**
+  Round time x0.998 to 1.010 at 1 to 8 streams, x1.019 to 1.022 at 12. It cost 288 MB a GPU. A model had promised
+  about 2%. Two copies of the busiest experts (below) do this job better.
+* **The transition's mixes on a side stream** (`a5be5732` (a), `1f291806` (a)). **Rejected.** +0.3 to +0.7%, one cell
+  +1.4%. The fork, the join and the extra kernel cost more than the shorter main kernel saved.
+* **NCCL sums of the drafter's first stage in row pieces over the own path** (`f2266319` (a)). **Unproven.** -0.4 to
+  +0.15% at 2 to 12 streams. Those sums were not on the critical path.
+* **Drafter sums of 26 to 60 rows over the own path.** **Ruled out.** The fastest tenth of NCCL's calls in the server
+  took 45.8 us, the isolated time is 41 us. The rest of their time is waiting for other GPUs.
+* **ETP8, one expert group, so that no group waits for the other.** **Not measured**, project decision. An estimate
+  gives 4 to 5% at best. `4dcfb2a6` (a) holds a switch that measures speed only (its outputs are wrong).
+* **End the transition's Sinkhorn iterations early, or start them from the last result.** **Ruled out.** After its 20
+  iterations the solve has not converged (distance 4e-3 to 5e-2), so either changes the model's result. All iterations
+  together cost 4.8 us at one row.
+* **Hyper-connection matrices in 16 bits.** **Ruled out.** All 80 matrices use their full 32 bits.
+
+## Attention
+
+Layers read a sliding window of 128 rows and, in compressed layers, 512 selected older keys. The product has two
+launches for this, scores and values (`ds41_sparse_attention`), then two dense launches for the output projections.
+
+### Adopted
+
+| Idea | Result | More |
+|---|---|---|
+| query stage in one launch, `ds41_query`, with the index query | 6 rows 49.1 to 31.2 us | [recipe][r-one] |
+| rows' cosines and sines once a frame (`9b21e13f`) | at 270K, 48 rows 71.0 to 63.2 us | [recipe][r-full] |
+| `ds41_attend_rows` deleted, separate launches everywhere (#131) | 6 streams -1.90%, 8: -1.09% | [recipe][r-apart] |
+| layers with the same selected keys share a table of places (#130) | -0.20% (0.09) at 1 to 8 streams | [recipe][r-l2] |
+
+### Merged launches: five attempts, none in the product
+
+The idea looks obvious: a launch costs about 1 us, and a layer's attention has four. It failed each time.
+
+| # | Attempt | Alone | Whole rounds, against separate launches |
+|---|---|---|---|
+| 1 | Triton kernels, split keys (`16b2acc8` (a)) | 6 rows 27.1 to 14.8 us | 2 streams +1.2 / +1.4% |
+| 2 | scores, values, both projections, from 24 rows (`c04713e7`) | 32 rows 130 to 108 us | 6, 8 streams +1.9, +1.1% |
+| 3 | the same at every row count (`04067e04`) | 6 rows 36.5 to 38.4 us | 1, 2, 4 streams +2.0, +3.2, +3.2% |
+| 4 | repaired: tiles over more SMs, later weight loads | 6 rows 36.3 to 36.7 us | 1, 2, 4 streams +2.6, +4.1, +3.1% |
+| 5 | scores and values, blocks wait (`d786e940` (x)) | 6 rows 17.4 to 17.1 us | 1, 2, 4 streams +1.7, +2.7, +2.9% |
+
+* Attempt 2 was in the product from 2026-12-23 to 2026-12-24 because the kernel's own bench was better. That bench was
+  the wrong judge: see [method lessons](performance-engineering.md#benches-that-pointed-the-wrong-way).
+* Attempt 1 also lost accepted drafts: 3.92 against 4.73 tokens a round at one stream, greedy.
+* Attempt 4 was measured again after the L2 cleanup of #130: +3.00% (0.13), +3.84%, +3.47% and -0.05% at 1, 2, 4 and 8
+  streams. So dirty L2 was not the reason.
+* The reason is not fully known. Part of it (hypothesis): fewer SMs work on each step, all blocks ask for the output
+  weights at the same time, and the merged kernel's own machine code is cold more often.
+* Try again only with a new idea about that cost, and only with an in-server test at 1, 2 and 4 streams.
+
+### Other attempts
+
+* **The query launch holds the next stage's weights in registers before its first meeting** (`28686769` (a),
+  `12240408` (a)). **Rejected.** 12 rows 36.8 against 34.6 us, 16 rows 36.6 / 34.5, 32 rows 51.7 / 50.3. Level at 1 to
+  8 rows.
+* **The query launch stores products token by token** (`7feee712` (x)). **Rejected.** +0.183% (0.035), +0.325% at one
+  stream. Alone it was equal up to 8 rows.
+* **Keep selected key rows in L2 until the last layer that shares them has read them** (`2b068601` (x)). **Rejected.**
+  +2.69% (0.11), +3.73%, +2.76% and +0.08% at 1, 2, 4 and 8 streams. Lines that stay push out machine code.
+* **Sixteen copies of the lookup table in the merged attention** (`76ff9e64` (x)). **Rejected.** 8 streams +0.789%
+  (0.053), although equal alone. The cause was not looked for. It used 35 KB of shared memory a block instead of 19.5.
+* **The drafter's stage attention as one Triton launch** (`c4d8deb5` (a)). **Unproven**, not adopted. At most 36 to 60
+  us a round (0.15%), slower at one request. More FP16 results differed from FP64 with sharp scores (1.09 against
+  0.46%). The native `ds41_draft_attention` replaced the idea.
+* **The native prompt RoPE kernels for decode rows.** **Unproven**, not adopted. Faster only from 44 rows; about 0.1%
+  at 12 streams.
+* **Projection inputs read evict-first** (`3f34ee9b` (x)). **Unproven.** -0.058% (0.082).
+
+## Index selection and the compressor
+
+Eight layers select keys. Four of them (2, 8, 14, 20) score all index keys of the request, four score a pool of
+candidates. The compressor makes new index keys and compressed values as tokens arrive.
+
+### Adopted
+
+| Idea | Result | More |
+|---|---|---|
+| scores on the tensor cores, same bits | time x0.163 (geometric mean of 292 cells) | [recipe][r-scores] |
+| candidate-pool layers score only the pool (`8d900150`) | 262K keys: 81.5 to 7.7 ms a chunk | [recipe][r-scan] |
+| whole decode indexer in one launch, `ds41_indexer` | rounds x0.982 at 1 to 8 streams | [recipe][r-indexer] |
+| index classes 131,072 and 262,144, up to 4 streams | ~100K chat -1.55% (0.16) at 1 stream | [recipe][r-class] |
+| `ds41_compress`, one launch | 6 rows, ratio 2: 77.8 to 50.4 us | [recipe][r-one] |
+| the compressor asks for its key weights early (#130) | -0.107% (0.040) | [recipe][r-l2] |
+
+### Did not work, or open
+
+* **Pauses inside a long index scan, so that a decode round can run in between.** **Removed** (`ea0fdcf1`). After the
+  scans became fast, decode rate, fill time and largest gaps were equal with and without them at about 750K tokens.
+* **The candidate-pool kernel for the layer that publishes the pool, at short contexts.** **Restricted.** It loses at
+  17K keys (11.4 to 16.3 ms) and wins from 49,152, so it starts there.
+* **Read the compressor's 10.5 MB in address order.** **Ruled out.** 2 us at most.
+* **Compressor key weights evict-first** (`3f34ee9b` (x)). **Unproven.** -0.079% (0.082). It is only 0.13 MB a launch.
+* **One launch for whole rows of contexts above 262,144 tokens.** **Open.** They still take four launches in layers 2,
+  8, 14 and 20, because the rows do not fit the kernel's shared memory.
+* **Hangs to know about.** The one-launch indexer had two: a part without keys never met the others (`e71cbc63`), and
+  an abort released only one part's wait (`c4a5b5f5`). In a host model 33 of 60 random aborts hung before the second
+  fix, none after. The abort was not tested on hardware.
+
+## Experts
+
+A layer picks 6 of 384 routed experts for each token. The shared expert runs for every token, on a second GPU stream
+beside the router and the routed experts. The routed experts are the largest part of a round.
+
+### Adopted
+
+| Idea | Result | More |
+|---|---|---|
+| `ds41_experts`, one launch for all routed experts (`19d6c310`) | x0.66 to 0.86 from 3 rows | [recipe][r-one] |
+| weights in the order the kernel reads them (*planes*) | 1, 4, 8 streams -1.5, -5.4, -6.4% | [recipe][r-planes] |
+| codebooks in half pages, one byte permute makes an address | kernel x0.974 (paired by GPU) | [recipe][r-planes] |
+| each group holds the other's 2 busiest experts too (`2508f6b2`) | -1.0% (0.2) more | [recipe][r-copies] |
+| release and acquire, not full fences, in the tile counters | kernel -1.0 to -2.4% | [recipe][r-light] |
+| count the experts of verify rounds for the balancer | small cost at 1 stream, accepted | [recipe][r-place] |
+| prefill reads the planes directly up to larger prompts | a layer's experts 1 to 6% faster | [recipe][r-planes] |
+
+### Merging with a neighbor: rejected each time
+
+| Idea | Alone | Whole rounds |
+|---|---|---|
+| router, shared and routed experts in one (`fed580d8`) | 6 rows 112.6 to 117.4 us | not run; faster only at 1, 2 rows |
+| shared expert in the routed experts' (`58e1ca35` (a)) | - | +0.2, +2.8, +0.9% at 1, 2, 4 streams |
+| shared expert in the router's (`83c01a33` (a)) | 6 rows -8.4, 16 rows -18.7 us | +0.48% (0.32) at 1 to 16 streams |
+| router in the transition before it (`e0c8617c` (a)) | 6 rows 27.2 to 28.5 us | not run; slower up to 22 rows |
+| shared expert in the transition too (`bc288703` (a)) | 6 rows 27.2 to 50.0 us | not run |
+| SwiGLU in the shared expert's first launch (`734214c4` (x)) | - | +0.018% (0.061); 4 streams +0.15% (0.10) |
+| SwiGLU in blocks small enough to fit beside the experts (`7ddb49cf` (x)) | - | +0.096% (0.085) |
+
+* The common reason (from traces): the shared expert already runs beside the router and the experts. Shortening it
+  does not shorten the round, and moving it into the main line does lengthen it. Without the second stream, rounds
+  were 1.2 to 3.2% longer at 4 to 10 streams.
+* The experts' launch is full: 384 threads with 168 registers use 64,512 of an SM's 65,536. Added work waits or
+  spills.
+* In the last row the small blocks probably did not fit after all: an SM's registers are four banks, and a warp lives
+  in one.
+* Try again only if the experts' launch gets free registers, or if the shared expert becomes the last part to finish.
+
+### Other attempts inside the experts' kernel
+
+* **Ask for a step's weights one step ahead.** **Rejected.** x1.015 (paired by GPU). A tile is limited by its
+  instructions and table lookups, not by waiting for weights. An earlier version, loads one by one ahead, was 3 to 28%
+  slower.
+* **More threads.** **Rejected.** 512 threads were slower at every size. 448 do not fit: 48 to 128 bytes a thread
+  spill.
+* **Early tickets, early first weights, 16-row down items.** **Rejected.** 0 to +5.1% of the kernel's time.
+* **Negative values in the lookup table** (`38825053` (a)). **Rejected.** -0.6 to -1.6%, while the simpler sign step
+  alone gave -1.9 to -2.9%. Larger entries cost more traffic on the shared-memory pipe than they save in instructions.
+* **Integer sums to FP32 with a constant instead of the conversion instruction, for IQ2_XS.** **Rejected.** x1.0044.
+  The conversion has a unit of its own. IQ1_M and IQ2_XXS do use the constant.
+* **The unrolled path for single routes at every size.** **Restricted** to launches of up to 24 units. Used everywhere
+  it was x1.006 to 1.009 from 33 rows. An earlier verdict of "1.4% faster" was
+  [wrong](performance-engineering.md#wrong-comparisons).
+* **Read weights with `__ldg`; keep IQ2 signs apart; 64-row down items.** **No gain**, not kept.
+* **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
+  -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
+  only 65 to 128 rows, so the question is mostly gone.
+
+### Copies and placement
+
+* **Four copies instead of two** (`c1c22ec6` (a), `4adc3000` (a)). **Not adopted.** Another -0.24% for twice the
+  memory (two copies take 174 MB a GPU and 2.1% of the KV pool).
+* **Split one expert's routes between the groups.** **Ruled out** by simulation: nothing left to gain with two copies.
+* **Place experts for a benchmark's decode load.** **Ruled out.** The busier group's share was 0.5006 on the data used
+  for the fit (0.5 is ideal), but 0.613 on other data, against 0.595 with no placement at all. The load of an expert
+  correlates weakly between workloads (r 0.17 to 0.23).
+* **Place by co-activation of experts.** **Ruled out.** The imbalance of a round matches independent random picks.
+* **Give a slower card less work, or more power.** **Declined**, project decision.
+* **At a live placement, exchange only the copies that changed.** **Ruled out.** The moves take 0.1 s at most.
+
+## Router
+
+`ds41_route` (one launch, from 3 rows) is adopted: [recipe][r-one]. Without it, rounds were 7.4, 5.8, 5.0, 4.3 and
+2.4% longer at 4, 6, 8, 10 and 12 streams.
+
+* **Pick only among experts above a bound.** **Rejected**, tried in two forms. The first was -0.61% (0.10) at one
+  stream and +0.15% (0.05) at 8. The second gave -0.57% in one window and +0.15% in the next, from the same source.
+  The change of the kernel's address explains as much: see [code
+  placement](performance-engineering.md#code-placement).
+* **Load the gate in two halves of four instead of two and six** (`357fe4e3`). **Equal**, reverted.
+* **`log1p` for softplus.** **Adopted** for accuracy: [recipe][r-soft].
+
+## Dense projections
+
+`ds41_dense` multiplies up to 64 rows with 5-bit and 8-bit weights. Adopted: one-buffer passes of 32 rows, passes of
+three 8-row tiles (17 to 24 rows: 100-103 to 86-89 us a layer), and paired row halves from 41 rows
+([recipe][r-dec21]).
+
+* **Paired halves from 33 rows.** **Rejected.** 0.1 to 0.25% longer rounds at 8 to 10 streams.
+* **The number of halves as a runtime parameter.** **Rejected.** It raised every instance's registers, one from 128 to
+  154, and all instances ran 3 to 11% slower. It is a template parameter now (`c3cf61b1`).
+* **`dense_spread`, products spread over more blocks.** **Deleted** in #131 ([recipe][r-apart]). It had won its bench.
+  In whole rounds, the form without it was -0.30% (0.13).
+* **The drafter's small projections with FMA instead of tensor cores.** **Rejected.** 10 to 20% slower at 5 rows, up
+  to twice as slow at 16.
+
+## Drafter and draft depth
+
+DSpark drafts five tokens for each stream in one pass. The *row table* sets how many rows a round verifies at each
+number of streams, and the streams share them by the drafter's confidence.
+
+### Adopted
+
+| Idea | Result | More |
+|---|---|---|
+| rows shared by confidence; *menus* of row counts (`48ed4717`) | tokens/s x1.04 at 2 and 3 streams | [recipe][r-rows] |
+| at 8 streams the menu `16/24/32@.42` | tokens/s 949.7 (8.7) against 927.9 (7.3) | [recipe][r-table] |
+| copied drafts at 1 to 4 streams (`f2d46922`) | one stream, agent turns x1.037 | [recipe][r-rows] |
+| draft beside a long prompt, up to 5 others (`945cb3b7`) | 1 stream 14.7 to 26.7 tokens/s | [recipe][r-beside] |
+| the drafter's shared expert on a second stream (#130) | -0.165% (0.085) | [recipe][r-l2] |
+| the embedding's sum in the first transition, up to 6 rows (#130) | one stream -0.30% (0.09) | [recipe][r-l2] |
+| the context rows stored in one launch (`379722ee`) | 113 to 53 us at 1 or 2 requests | - |
+
+### Did not work, or open
+
+* **Drafting at 13 to 16 streams.** **Unproven, open.** In a steady test with the current kernels it gave +22 / +11%
+  (greedy / sampled) at 14 streams and +18 / +12% at 16. Sixteen agent sessions, with prompts between the rounds, took
+  0.07 and 0.33% **longer** (8K and 100K chats), and visits differ by up to 1.8%. An earlier test on slower kernels
+  took 1.7 and 2.5% longer. So 13 and more streams run without drafts (`6666842e`). To decide it: several visits of
+  the closed-loop test, not the steady one.
+* **Six drafted tokens** (`1c237d4c` (a)). **Rejected.** Tokens/s x0.961 (0.016), x0.995 (0.006) and x0.998 (0.004) at
+  1, 2 and 4 streams. The drafter was trained with five: the first five get slightly worse, and the sixth is kept
+  21.5% of the time. Try again only with a drafter trained for longer blocks.
+* **Fewer or more drafts by the number of streams.** The old fixed table was confirmed on 2026-12-20: five drafts are
+  best at one stream (tokens/s 218.6 for five, 202.9 for four, 80.0 for none). A CPU model fitted to a small chat
+  sample had wanted far fewer.
+* **More menus.** 4 streams: `16/24@.42` 707.6 (10.7) against 715.5 (10.3) tokens/s; `12/16@.28` won once (+1.1%),
+  then not again; `8/12/16@.3` equal. 6 streams: x1.009 (0.008). 9 to 11 streams: 1,015.6 (9.7) against about 1,022.
+  **Not adopted.** Prices (`@.13`) at 1 and 2 streams were checked and are near the best.
+* **Alternatives as a tree: verify the drafter's second choices too.** **Open lead.** Offline, a small tree kept
+  x1.047 (0.008) tokens a round with the same rows. The estimate for whole rounds is 1 to 3% at 1 to 3 streams. It
+  needs a visibility mask per row, page entries of its own, a commit that moves rows, and second maxima from the head.
+* **Scale the noise that drafter and target share.** **Unproven.** Best case x1.017 (0.011) offline.
+* **Depth that follows a stream's own history.** **Not pursued.** The confidence of the drafts predicts better.
+* **The drafter's attention and its experts in one launch each** (`17670ee5`). **Rejected**, reverted. The whole draft
+  pass took 1,511 instead of 1,234 us at 4 requests, although the new launches alone were 3 to 5 us faster at one
+  request.
+* **A 4-bit or cut-down output matrix for the drafter.** **Not pursued.** Estimate: at most 0.4% at one stream, and it
+  would lose accepted drafts.
+* **Turn the drafter off, or replace it.** Drafter kept, project decision.
+
+## Scheduling and prompts
+
+A prompt is computed in chunks of up to 8,192 rows, and a chunk in *groups* of layers, so that decode rounds can run
+between two groups. The goal is a gap between a stream's tokens of at most 200 ms at the 99th percentile.
+
+### Adopted
+
+| Idea | Result | More |
+|---|---|---|
+| prompts take turns, groups of 80 ms (#129) | short prompts start sooner; a lone one +0.4 to 2% | [recipe][r-runs] |
+| layers 20 to 39 run only the prompt rows still needed (#132) | 30K: 5,327 to 9,905 tokens/s | [recipe][r-prompt] |
+| a slow layer no longer splits all groups (`238a544b`) | 65 to 79 groups a chunk, now 10 to 16 | [recipe][r-beside] |
+| draw the first token on the GPU (`7b79ee30`) | the host needed 47 ms with `top_p` 1.0 | [recipe][r-beside] |
+
+### Did not work, or open
+
+* **Fewer prompt rows in layers 20 to 39 than later rows read.** DeepSeek's report describes 128 rows. **Rejected**
+  for quality. Loss against all rows, on 195 documents and 62,332 forced reply tokens (95% interval):
+
+  | rows kept | change of loss, nats a token | verdict |
+  |---|---|---|
+  | exact number for each layer | +0.00022 [-0.00029, +0.00075] | adopted |
+  | 1,024 | +0.00035 [-0.00024, +0.00096] | not adopted |
+  | 512 | +0.00056 [-0.00012, +0.00121] | not adopted: the loss grows as the rows shrink |
+  | 256 | +0.00121 [+0.00044, +0.00201] | fails |
+  | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
+
+* **Queue the next prompt group behind the verify, before its result is read** (`8e8feb0b`, removed in `bab36a73`).
+  **Rejected.** Rounds x1.003, prompt x1.005, and the largest gap went from 190 to 241 ms.
+* **Draft beside a prompt at more streams** (fill bypass width 7 or 13 instead of 6). **Not adopted.** At 7, six
+  sessions took 459.3 against 461.8 s, but a first token took 6.5 instead of 3.7 s. At 13 the prompt lost 22 to 24% of
+  its speed beside 8 streams.
+* **The 99th percentile gap beside prompts.** **Closed.** It sits at the scheduler's own limit of 160 ms.
+* **Prefix points inside a chunk.** **Open lead.** A kept prefix point must end a chunk today, so points split a
+  chunk. A prompt of 700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s with three points, a 32K prompt at
+  8,189 instead of 9,978. Storing the ring rows, the compressor's partial sums and the Engram history at an inner row
+  would avoid the split.
+
+## KV formats
+
+* **8-bit sliding window instead of 4-bit** (`3b690efd`). **Adopted**: loss -0.0012 [-0.0022, -0.0002], speed equal:
+  [recipe][r-window].
+* **DeepSeek's own cache formats for pages and window.** **Not adopted.** Against RotorQuant 4-bit for both, the loss
+  was -0.0011 [-0.0024, +0.0002] over 169,390 tokens: a tie. The 8-bit window alone reaches the same loss, so finer
+  pages have nothing measurable left to gain, at least on these texts.
+* **Old saved prefix caches.** A change of the window or page format must raise `target.KV_FORMAT`. The first start
+  then deletes the saved image, and so does a rollback.
+
+## L2 cache and code placement
+
+The background is in [performance engineering](performance-engineering.md#l2-cache-6-mb).
+
+### Adopted
+
+| Idea | Result | More |
+|---|---|---|
+| weights read once leave L2 at once (`ld.global.cs`) | 1 stream 15.6 to 13.6 ms, 8: 31.3 to 30.5 | [recipe][r-one] |
+| the same for the index query matrix (#130) | 1, 2, 4, 8 streams -2.55, -1.90, -0.43, -0.14% | [recipe][r-l2] |
+| the same for index keys; drafter's vocabulary (#130) | ~100K chat -0.84% (0.12); -0.37% (0.12) | [recipe][r-l2] |
+
+### Did not work, or open
+
+* **Prefetch the next launch's weights into L2 while the GPUs wait for each other** (`5c1125b5`, reverted).
+  **Rejected.** Query launch: -0.5 to +0.2 us up to 6 rows, +5.4 us at 16, +13 at 22. Experts: +0.3 to +9 us.
+* **Prefetch the experts' next tile into L2.** **Rejected**, slower.
+* **Load all kernel modules at startup** (`CUDA_MODULE_LOADING=EAGER`). **Rejected.** 11.392 against 11.151 ms at one
+  stream (+2.16%), +0.59% at 4. Probably an effect of other code addresses.
+* **Put the hot kernels next to each other in memory.** **Open lead**, at most about 0.5%. Two ways: load them first,
+  in the order a layer runs them, or compile them in one translation unit.
+
+## Host side
+
+* **Adopted: count the characters of bounded strings beside the grammar** (`3532db51`). A schema with `maxLength` 200
+  had taken about 391 ms for each token mask. Now the median is 0.03 to 0.2 ms.
+* **Adopted: masks beside the forward** and rounds that run ahead under an idle grammar (`9c11e8fa`). Rounds under a
+  strict JSON schema at one stream: 14.8 to 11.9 ms ([recipe][r-full]).
+* **Adopted: the balancer's bookkeeping releases Python's lock after each row** (`0e25d0e2`). It had held the lock for
+  11 to 45 ms about once a minute. The scheduler's wake-up delay (99th percentile) fell from as much as 22.3 ms to 1.1
+  ms.
+* **Adopted: no pageable upload above 64 KB between rounds** (`c2fc608b`). Such a copy waits for the prompt group that
+  is running on the GPU.
+* **Adopted: the work between two rounds in three launches** (`ff357d9c`): finish 12.0 to 33.3 us for 6 to 48 rows,
+  accept about 5.7, commit about 4.3. It replaced about 67 us of tensor operations and 22 to 25 us of delay on rank 0.
+* **Adopted: prepared images are kept** (`1ca301cf`), and a conversation's next prompt starts from its last text
+  (`2a83c3b5`). Five images 690 to 24 ms of CPU time; a 705K-token chat 250 to 72 ms ([recipe][r-runs]).
+* **Replace a captured `torch.zeros` by a copy.** Adopted with other small changes ([recipe][r-dec21]), but it gives
+  no measurable gain by itself. A node trace showed 99 to 118 us without work after the memset at one stream. An
+  earlier test without tracing gave [the same round
+  time](../recipes/deepseek-v41-v100.md#prompt-reserve-per-etp-degree-after-a-chunked-score-2026-12-08) with and
+  without it. Do not chase this gap again.
+
+## Memory
+
+* **Adopted: only one form of the experts' down weights for decode** (`a12efcdd`). KV pool 137,692 to 166,836 pages,
+  together with the rest of that release.
+* **Adopted: verify graphs share buffers.** 60 captured forwards take 456 MiB.
+* **Open lead: the reserve for those graphs is 1,304 MiB, so about 800 MiB a GPU stay unused.** That is about 9% of
+  the KV pool. Before you lower it, run the worst case (longest prompts, images, scoring, all streams) and read
+  `device_free_min_bytes`.
+
+## Open leads, in one list
+
+| Lead | Expected | First step |
+|---|---|---|
+| drafting at 13 to 16 streams | unknown | several visits of a closed loop with 16 sessions |
+| drafter's second choices as a tree | 1 to 3% at 1 to 3 streams (estimate) | a visibility mask per row |
+| one-launch index rows above 262,144 tokens | not estimated | split a row over several exchanges |
+| hot kernels next to each other | at most about 0.5% | load order first, then one translation unit |
+| prefix points without splitting a chunk | short prompts up to about 1.8 times as fast | store state at inner rows |
+| smaller reserve for verify graphs | about 9% more KV pages | worst-case memory run |
+| `.ftz` reciprocals in the transition's Sinkhorn loop | part of 4.8 us a launch at most | time the variant alone |
+| abort of the one-launch indexer on hardware | safety, not speed | a test that aborts a running launch |
+
+[r-hier]: ../recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21
+[r-bulk]: ../recipes/deepseek-v41-v100.md#bulk-variant-for-41-64-rows
+[r-add]: ../recipes/deepseek-v41-v100.md#fused-moe-partial-add
+[r-v3]: ../recipes/deepseek-v41-v100.md#v3-mhc-transition-through-64-rows
+[r-dec21]: ../recipes/deepseek-v41-v100.md#decode-launch-and-dense-kernel-reductions-2026-12-21
+[r-scores]: ../recipes/deepseek-v41-v100.md#index-scores-on-the-tensor-cores-2026-12-21
+[r-scan]: ../recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context
+[r-table]: ../recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context
+[r-beside]: ../recipes/deepseek-v41-v100.md#drafting-beside-a-long-prompt-2026-12-22
+[r-rows]: ../recipes/deepseek-v41-v100.md#rows-by-confidence-2026-12-22
+[r-one]: ../recipes/deepseek-v41-v100.md#one-launch-per-stage-of-a-decode-layer-2026-12-22
+[r-full]: ../recipes/deepseek-v41-v100.md#fuller-launches-and-masks-beside-the-forward-2026-12-23
+[r-light]: ../recipes/deepseek-v41-v100.md#lighter-ordering-and-wider-gathers-2026-12-23
+[r-planes]: ../recipes/deepseek-v41-v100.md#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23
+[r-copies]: ../recipes/deepseek-v41-v100.md#a-second-copy-of-the-busiest-experts-2026-12-23
+[r-indexer]: ../recipes/deepseek-v41-v100.md#the-decode-indexer-in-one-launch-2026-12-23
+[r-l2]: ../recipes/deepseek-v41-v100.md#less-left-in-the-l2-cache-2026-12-24
+[r-apart]: ../recipes/deepseek-v41-v100.md#attention-in-separate-launches-again-2026-12-24
+[r-prompt]: ../recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24
+[r-soft]: ../recipes/deepseek-v41-v100.md#the-routers-softplus-2026-12-24
+[r-class]: ../recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04
+[r-window]: ../recipes/deepseek-v41-v100.md#the-sliding-windows-rows
+[r-place]: ../recipes/deepseek-v41-v100.md#routed-expert-placement
+[r-runs]: ../recipes/deepseek-v41-v100.md#what-runs

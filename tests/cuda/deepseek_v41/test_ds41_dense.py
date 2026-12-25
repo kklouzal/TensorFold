@@ -1,6 +1,8 @@
 """dmv13 dense projections (tensorfold.cuda.sm70.ds41_dense): plane packing, restore, small-M and GEMM bands,
-the vocabulary-shard Q5_K lookup. Synthetic GGUF rows; the real-checkpoint checks skip without the model."""
+the vocabulary-shard Q5_K lookup. Synthetic GGUF rows; the real-checkpoint check needs TENSORFOLD_DS41_MODEL, the served
+model directory."""
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +13,7 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device
                           reason="SM70 CUDA required")
 pytestmark = cuda
 
-MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
+MODEL = os.environ.get("TENSORFOLD_DS41_MODEL")
 
 
 def _q8_rows(rng, n, k):
@@ -305,12 +307,12 @@ def test_q5k_rows_vocab_shard():
     assert torch.equal(wide.view(torch.int32), out.float().view(torch.int32))
 
 
-@pytest.mark.skipif(not MODEL.exists(), reason="DeepSeek-V4.1 lane model absent")
+@pytest.mark.skipif(not MODEL, reason="set TENSORFOLD_DS41_MODEL to the served DeepSeek-V4.1 model directory")
 def test_real_projections_against_fp16_decode():
     import json
     from tensorfold.families.deepseek_v4.cuda.staging import Staging
     from tensorfold.families.deepseek_v4.cuda.weights import Loader, Shards
-    config = json.loads(MODEL.read_text())
+    config = json.loads((Path(MODEL) / "config.json").read_text())
     shards = Shards(Path(config["gguf_file"]), Path(config["engram_file"]))
     staging = Staging()
     try:
