@@ -1023,3 +1023,15 @@ wt-heads/wt-tl2	0e3f37a8ad8aad5e8e6bd771341726cc5d4e956e	2026-12-23	archived	exp
 wt-heads/wt-tl3	ccdcea87a251721bd609defd0d3e2875d5106910	2026-12-23	archived	WIP: wt-tl3, an unfinished measurement tree of 2026-12-23, kept as it was
 wt-heads/wt-tq	f6732a154f2116c34bf2d6eff78f2c857404b63d	2026-12-23	archived	WIP: wt-tq, an unfinished measurement tree of 2026-12-23, kept as it was
 wt-heads/wt-un	2c99f29431ef17f6c92f20f9dbb71e8f8b1f6dfa	2026-12-23	archived	Merge branch 'claude/ds41-table-offsets-20261223' into HEAD
+ds41-ab2	7259cc643815501409949aa4f594f80a0735b6b1	2026-12-24	archived	Experiment: variant switching on the release, attention in one launch at every size, the captures' allocations
+ds41-ab3	0326fca3d607b4e5aea37aeb37597e41ec9562e1	2026-12-24	archived	Experiment: thresholds of the spread projections, the router's launch and the shared expert's fork, in one server
+ds41-ab4	5f265b0bf21e351aa5c1f92f4b95f8922ff334ea	2026-12-24	archived	Experiment: middle index classes in one launch, in one server
+ds41-attend-latency	61976d831e4b8b5c15c1f3f91f39ce05f118ac02	2026-12-24	archived	WIP: attention in one launch: a tile a half CTA, weights sent for behind the keys' loads
+ds41-decoder-replay	c7567f975562ec398d8b6e18e44eaad1378218d7	2026-12-24	archived	Experiment: every decoder layer runs the prompt rows it needs (BASE:SLOPE), trimmed at the layers that select keys
+ds41-draft-fork	21522e56e66b823e22e92a8ac4e6f6078a1edaaf	2026-12-24	archived	Experiment: halfway onto the release's kernels (left for a clean start)
+ds41-draft-shared-fork	afa2ca0f20874b878506bf3b5aa78a67aaa127e0	2026-12-24	archived	DeepSeek-V4.1 tests: the one-launch attention writes every key's place
+ds41-key-places	2b068601d40e1c61430b1101ad4a7b4201e33625	2026-12-24	archived	WIP: two launches again; layers sharing keys keep them in the L2 cache until the last of them
+ds41-proof-spread-off	3a93f5ceb710a069976d002d1e31f931ee4e2f20	2026-12-24	archived	Experiment: 9bb3850f without dense_spread and ds41_attend_rows (proof of the release's replies; not for merging)
+ds41-route-pick	d144a07739f68cef491ec286cb56aa759694e44a	2026-12-24	archived	WIP: the router's bound is the picks-th largest of the warps' largest keys
+ds41-router-log1p	e529ef97de9ae01929eb9072c906f8ba5e3d2e20	2026-12-24	archived	DeepSeek-V4.1 router: softplus through log1p on every path
+wt-heads/wt-tq-20261224	b33ac2c40c587d8eeda73061094bdd62ceddcf7f	2026-12-24	archived	WIP: marks in the new attention launch
