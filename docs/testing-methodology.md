@@ -94,7 +94,7 @@ docker run --rm --network none --cpus 2 -v "$PWD":/src:ro -w /src \
   `test_cuda_response_format` (one case, `body4-want4`), `test_cuda_request_policy` (`skips_broken_parameters`),
   `test_vision_limits` (2), `test_openai_compliance` (`ignores_the_fields`), `test_input_preparation` (5),
   `test_gemma_e2b_media` (5), `test_media_frontend_runtime`, `test_cuda_capacity` (7), `test_qwen27_startup_metadata` (4),
-  `test_qwen_nvfp4_startup` (10). Do not trust this list: run the same files on the base commit
+  `test_qwen_nvfp4_startup` (10), `test_draft_method` (2). Do not trust this list: run the same files on the base commit
   (`git worktree add ../base origin/python-0.6`) and compare test by test. A new failure blocks the change.
 - Ruff: `python -m ruff check FILES`; `git diff --check` for white space.
 

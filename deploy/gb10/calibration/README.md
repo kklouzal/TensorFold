@@ -31,8 +31,8 @@ The image uses fork commit `a851b028ecbd5f843eb1fc05b93cc2d0abed0de3`. It exists
 `adfee7d91e371c90eebe8c4da33c4eb1572760322187d8f67662990c34a9221d`), not on NVIDIA's or TensorFold's remote. It is based on
 NVIDIA's `e352caca3c36236fc15adea2627a9d42788380c4`. The [source record](modelopt-fork/source.json) has all hashes.
 
-- Its Hugging Face extra accepts Transformers `>=5.5,<5.19`, which includes the base image's `5.17.0`; stable ModelOpt 0.47
-  excludes 5.17.
+- Its Hugging Face extra accepts Transformers `>=5.5,<5.19`, which includes the `5.17.0` of the base image used in October 2026; stable
+  ModelOpt 0.47 excludes 5.17. Today's ARM64 pins have 5.22.2, which is outside that range.
 - The full extra also adds DeepSpeed and diffusion packages that are not needed, so only the base wheel is installed. The smoke test
   imports quantization and the unified Hugging Face export. If it needs another package, resolve that package explicitly.
 - The base image's own packages keep their versions and metadata.

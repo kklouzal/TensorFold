@@ -44,7 +44,7 @@ services:
       MKL_NUM_THREADS: ${TENSORFOLD_MKL_NUM_THREADS:-10}
     volumes:
       - type: bind
-        source: ${TENSORFOLD_MODEL_PATH:?Set the complete pinned ModelOpt NVFP4 directory}
+        source: ${TENSORFOLD_MODEL_PATH:?Set the folder of the Gemma 4 26B-A4B NVFP4 checkpoint}
         target: /model
         read_only: true
       - type: bind

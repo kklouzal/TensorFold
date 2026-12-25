@@ -23,7 +23,7 @@ ran here until October 2026; its two profiles still work as starting points. Ear
 | Compose file | Serves | Settings file | Container |
 | --- | --- | --- | --- |
 | [compose.gemma4.yaml](compose.gemma4.yaml) | Gemma 4 26B-A4B NVFP4, images and video, 262,144 tokens, one request at a time | [gemma4.env.example](gemma4.env.example) | `gemma4-26b-tf` |
-| [compose.gemma4-e2b.yaml](compose.gemma4-e2b.yaml) | Gemma 4 E2B in BF16, 131,072 tokens ([recipe](../../docs/recipes/gemma-4-e2b.md)) | [gemma4-e2b.env.example](gemma4-e2b.env.example) | `gemma4-e2b-tf` |
+| [compose.gemma4-e2b.yaml](compose.gemma4-e2b.yaml) | Gemma 4 E2B in BF16, 131,072 tokens. **An image from today's pins refuses to start it** ([why](../../docs/recipes/gemma-4-e2b.md)) | [gemma4-e2b.env.example](gemma4-e2b.env.example) | `gemma4-e2b-tf` |
 | [compose.nvfp4.yaml](compose.nvfp4.yaml) | Qwen3.8 Flash Next NVFP4, four requests, 262,144 tokens ([guide](nvfp4.md)) | [nvfp4.env.example](nvfp4.env.example) | `qwen38-flash-next-nvfp4` |
 | [compose.yaml](compose.yaml) | Qwen3.8 Flash Next MLX 4-bit, four requests, YaRN factor 4, 1,048,576 tokens; the settings of a service retired on 2026-10-18 | variables with defaults, see [below](#local-model-and-authentication-paths) | `qwen38-flash-next-tf` |
 

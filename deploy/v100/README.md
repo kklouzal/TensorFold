@@ -158,7 +158,8 @@ other number is the size. If the default size cannot be pinned, the server start
 - **Watch it** in `/stats`: `prefix_cache.host` and `host_payload`.
 - **Keep it over a restart:** add `--kv-persist-dir /kv`, with a folder of mode 0700 that the server's user owns bound to `/kv`, one
   for each deployment ([recipe](../../docs/recipes/qwen3.8-flash-next.md#serving)). The write takes up to 132 s for the default tier,
-  on top of the drain: raise `stop_grace_period` in the Compose file from 160s to 203s. Tested on the CPU only.
+  on top of the drain: raise `stop_grace_period` in the Compose file from 160s to 203s. The first restart on the V100s threw every saved chat
+  away; the cause is fixed, but that was tested on the CPU only.
 
 ### Measured
 
@@ -498,4 +499,5 @@ What it selects, and how to change it:
 - The host tier is pinned at startup. With the [host settings](../../README.md#required-host-settings-for-deepseek-v41-on-v100) of this
   machine, compact memory once just before each start, as above.
 - `--kv-persist-dir /kv`, with a folder of mode 0700 that the server's user owns bound to `/kv`, keeps conversations over a restart.
-  The Compose file already waits long enough for the write (`stop_grace_period: 203s`). Tested on the CPU only.
+  The Compose file already waits long enough for the write (`stop_grace_period: 203s`). Tested on the V100s on 2026-12-09: replies after
+  the restart were identical ([history](../../docs/records/performance-history.md#gemma-4-prompts-and-features-shared-by-the-v100-lanes)).
