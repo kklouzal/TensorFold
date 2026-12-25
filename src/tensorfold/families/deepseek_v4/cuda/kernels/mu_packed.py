@@ -48,17 +48,17 @@ Layout (one KV layer per stage, MULTIUSER_DESIGN.md section 15):
     window layer left, vLLM builds exactly one KV group (no SWA groups, one
     block table, no page padding).
   * Window latents (128 keys per token) live in per-slot rings
-    [S + 1, RING, 512] FP16 or [S + 1, RING, 272] uint8 per layer, like the fork's single-sequence
-    window rings: keys of this forward come from its own latents, older
-    ones from the ring, and the last RING positions of each request are
-    written back after attention. A slot is owned by one request (patch 85's
+    [S + 1, RING, 512] FP16 or RotorQuant [S + 1, RING, 528] uint8 per layer, like the
+    fork's single-sequence window rings: keys of this forward come from its own
+    latents, older ones from the ring, and the last RING positions of each request
+    are written back after attention. A slot is owned by one request (patch 85's
     SlotTable), and a fresh request starts at position 0, so stale ring rows
     are never read (at < 0 is masked).
 
 Numerics (bit-exactness, tests/cuda/deepseek_v41/mu_packed_check.py):
   * E2M1 inserts call kv_pack.pack_c_group / pack_i_group on the pre-QDQ
     values, exactly like the single-sequence packed store. RotorQuant latents
-    arrive encoded and are copied by byte to their paged and window stores;
+    arrive encoded and are copied unchanged to their paged and window stores;
   * attention keys are kv_pack.unpack_c_row of those bytes (the single-
     sequence packed gather), equal to the FP16 QDQ cache values bit for bit;
   * prefill requests (> DECODE_MAX tokens) unpack their live index keys once
@@ -85,6 +85,7 @@ from .kv_pack import (
     I_GROUP,
     I_ROW,
     ROTOR_ROW,
+    WINDOW_ROW,
     pack_c_group,
     pack_i_group,
     unpack_c_row,
@@ -500,7 +501,7 @@ def _pk_ring_insert(
     values, positions, valid_tokens, token_req, qsl, req_slot, ring,
     S: tl.constexpr, RING_ROWS: tl.constexpr, ROW: tl.constexpr,
 ):
-    """After attention: each request's last RING_ROWS positions into its slot."""
+    """After attention: each request's last RING_ROWS positions into its slot. ROW: a row's 32-bit words."""
     t = tl.program_id(0)
     r = tl.load(token_req + t).to(tl.int64)
     rr = tl.where(r >= 0, r, 0)
@@ -510,14 +511,14 @@ def _pk_ring_insert(
     position = tl.load(positions + t).to(tl.int64)
     slot = tl.load(req_slot + rr, live, S).to(tl.int64)
     ok = live & (position >= 0) & (slot >= 0) & (slot < S) & (position > last - RING_ROWS)
-    col = tl.arange(0, 512)
+    col = tl.arange(0, 256)
     valid = ok & (col < ROW)
     data = tl.load(values + t.to(tl.int64) * ROW + col, valid, 0)
     tl.store(ring + (slot * RING_ROWS + position % RING_ROWS) * ROW + col, data, valid)
 
 
 def _window_row_width(ring, values, tokens):
-    width, dtype = (ROTOR_ROW, torch.uint8) if ring.dtype == torch.uint8 else (C_DIM, torch.float16)
+    width, dtype = (WINDOW_ROW, torch.uint8) if ring.dtype == torch.uint8 else (C_DIM, torch.float16)
     if (ring.ndim != 3 or ring.shape[0] < 1 or ring.shape[1:] != (RING, width)
             or not ring.is_contiguous() or ring.dtype != dtype or values.dtype != dtype
             or values.shape != (tokens, width) or values.device != ring.device):
@@ -526,11 +527,12 @@ def _window_row_width(ring, values, tokens):
 
 
 def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot):
-    width = _window_row_width(ring, values, positions.numel())
+    _window_row_width(ring, values, positions.numel())
     if values.shape[0]:
+        values, ring = values.contiguous().view(torch.int32), ring.view(torch.int32)
         _pk_ring_insert[(values.shape[0],)](
-            values.contiguous(), positions, valid_tokens, token_req, qsl, req_slot,
-            ring, S=ring.shape[0] - 1, RING_ROWS=RING, ROW=width,
+            values, positions, valid_tokens, token_req, qsl, req_slot,
+            ring, S=ring.shape[0] - 1, RING_ROWS=RING, ROW=ring.shape[2],
         )
 
 

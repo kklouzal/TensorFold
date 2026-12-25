@@ -28,11 +28,11 @@ Args operands(const torch::Tensor& query, const torch::Tensor& ring, const torch
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
   const bool rotor = ring.scalar_type() == torch::kUInt8;
-  const int window_width = rotor ? kRotorRow : kDim;
+  const int window_width = rotor ? kWindowRow : kDim;
   require((rotor || ring.scalar_type() == torch::kFloat16) && ring.is_contiguous() && ring.dim() == 3 &&
               ring.size(0) > 0 && ring.size(0) <= std::numeric_limits<int>::max() &&
               ring.size(1) == kRing && ring.size(2) == window_width,
-          "ring must be FP16 [S + 1, 128, 512] or RotorQuant uint8 [S + 1, 128, 272]");
+          "ring must be FP16 [S + 1, 128, 512] or RotorQuant uint8 [S + 1, 128, 528]");
   require(values.scalar_type() == ring.scalar_type() && values.is_contiguous() && values.dim() == 2 &&
               values.size(0) == query.size(0) && values.size(1) == window_width,
           "values must match the window-ring format");
@@ -148,13 +148,15 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
             int64_t last, int64_t compressed_row_bytes, bool decode_window, bool split,
             std::optional<torch::Tensor> rope, std::optional<torch::Tensor> status, int64_t layer,
-            std::optional<torch::Tensor> places, bool placed) {
+            std::optional<torch::Tensor> places, bool placed, int64_t window_from) {
   require(out.sizes() == query.sizes() && out.scalar_type() == torch::kFloat16 && out.is_contiguous() &&
               out.device() == query.device() && reinterpret_cast<uintptr_t>(out.data_ptr()) % 4 == 0,
           "out must match query");
   Args a = operands(query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req, topk, sink, scale,
                     block_size, ratio, offset, first, last, compressed_row_bytes);
   a.out = reinterpret_cast<half*>(out.data_ptr());
+  require(window_from >= 0 && (window_from == 0 || !split), "a window start is a prompt tail's");
+  a.window_from = window_from;
   const auto device = query.device();
   const bool rotor = ring.scalar_type() == torch::kUInt8;
   if (decode_window) {
@@ -209,10 +211,10 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
                         int64_t last, int64_t compressed_row_bytes, bool decode_window, bool split,
                         std::optional<torch::Tensor> rope, std::optional<torch::Tensor> status, int64_t layer,
-                        std::optional<torch::Tensor> places, bool placed) {
+                        std::optional<torch::Tensor> places, bool placed, int64_t window_from) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last, compressed_row_bytes,
-                                decode_window, split, rope, status, layer, places, placed);
+                                decode_window, split, rope, status, layer, places, placed, window_from);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("attend", &ds41_sparse_attend); }

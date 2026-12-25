@@ -1606,6 +1606,65 @@ A kernel timed alone finds its code and data in caches that the server has fille
 bench of `ds41_attend_rows` read other weights before each call and still put it ahead from 24 rows. So the row count from
 which a kernel takes over is now decided in the server, with the variants taking turns, and a bench only picks what to try.
 
+## Prompt rows of the decoder layers (2026-12-24)
+
+DeepSeek-V4.1 reads its long-term memory (compressed KV and index keys) in layers 2 to 39 but writes the last of it in layer
+20. A prompt row passes the 20 layers from there on only for what a later forward reads: the last row's logits, each layer's
+window ring (128 rows) and the drafter's taps (the last 128 rows before layers 37 to 39). Until now every prompt row ran all of
+them, half of a prompt's work.
+
+* **Rows.** A row reads the 127 rows before it in every layer. So the last layer needs the last 128 rows before a position whose
+  state is read, and each layer before it 127 more: 2,541 in layer 20. A chunk drops the rest at layers 20, 24, 28, 32 and 36,
+  the ones that select their own index keys (`target.prompt_rows`). Before that, layer 20 stores every row's compressed KV.
+* **Chunks.** Those positions are the prompt's end and the kept prefix points. A chunk that ends 2,541 rows or more before the
+  next one stops after layer 20's KV; the chunks behind it leave the rows that it skipped out of their windows (`window_from`).
+* **Points.** A kept point needs whole window rings, so a point at each 8,192-row chunk end made every chunk run the decoder
+  layers. A prompt now keeps its message points, its end, and a point 65,536 rows past the previous one.
+* Scored prompts (`echo` log probabilities, the quality tools) run every row in every layer.
+
+Nothing that is read later changes but for rounding: matrix products over other row counts round their sums differently.
+`tests/test_deepseek_v41_prompt_rows.py` follows the reads of every layer through random chunks and points.
+
+DeepSeek itself runs the last 128 rows in all of these layers ("Decoder SWA Bounded Replay", DeepSeek-V4.1 report, 2.2). Their
+windows then lack rows, and the report calls the effect negligible. With these weights it is small but measurable. 195
+documents, their prompts processed once with each rule in one engine, then the same 62,332 known tokens forced in rounds of 32
+rows; loss minus that of all rows in all layers, nats per token, 95% intervals over documents (+0.001 is 0.1% perplexity):
+
+| rows in layers 20 to 39 | all 62,332 tokens | first 64 after a prompt | prompt tokens/s at 700-2,700 / 5,400-8,300 / 32K |
+|---|---|---|---|
+| all | | | 3,494 / 5,263 / 5,336 |
+| the rows read (2,541 to 128) | +0.0002 [-0.0003, +0.0008] | +0.0004 [-0.0006, +0.0016] | 3,641 / 7,723 / 8,282 |
+| last 1,024 | +0.0004 [-0.0002, +0.0010] | +0.0004 [-0.0008, +0.0015] | 3,777 / 8,426 / 8,936 |
+| last 512 | +0.0006 [-0.0001, +0.0012] | +0.0012 [-0.0003, +0.0027] | 4,213 / 8,740 / 9,234 |
+| last 256 | +0.0012 [+0.0004, +0.0020] | +0.0026 [+0.0009, +0.0043] | 4,833 / 9,249 / 9,677 |
+| last 128 (another run) | +0.0018 [+0.0008, +0.0028] | +0.0045 [+0.0021, +0.0070] | 5,207 / 9,540 / 9,841 |
+
+In that run every chunk ended at a position whose state counts. The served build, whose earlier chunks stop after layer 20,
+against all rows in all layers: loss -0.0003 [-0.0007, +0.0001] (first 64 tokens +0.0001 [-0.0007, +0.0008]), 9,978 tokens/s
+at 32K. With up to three more kept points in each prompt, against the same chunks with
+all rows: +0.0002 [0.0000, +0.0004].
+
+Two servers one after the other, `a62483a0` and this version (with the 8-bit window), eight V100s at 200 W, 1,048,576-token
+context, ETP4, drafting on:
+
+| | before | now |
+|---|---|---|
+| one prompt alone, tokens/s: 4K / 30K / 90K | 4,970 / 5,327 / 5,281 | 6,557 / 9,905 / 10,109 |
+| first token of a 60K prompt beside 2K prompts without end, two at a time | 42.8 s | 23.3 s |
+| eight 24K prompts sent together, first token: mean / last | 25.2 / 43.4 s | 14.1 / 23.8 s |
+| a 1,500-token reply beside a 90K foreground prompt, start to end | 22.6 s | 14.2 s |
+| 100 tokens appended to a cached 100K chat, first token | 0.17 s | 0.17 s |
+
+Tokens per verify round after prompts of 380 to 16,504 tokens, 24 in each of eight length classes: 0.94 to 1.08 of before,
+1.4% more on average (two standard errors of a class 7%).
+
+## The router's softplus (2026-12-24)
+
+Expert scores are softplus values, log(1 + exp(g)). The Triton epilogues (rounds of one or two rows, prompts) computed that
+literally in FP32, which drops digits where g is negative: 16 of 44,960 captured rows chose other experts than DeepSeek's
+reference code. They now use log1p, as `ds41_route` (3 to 64 rows) always did, at the same launch time (1 to 64 rows, within
+0.1 us). Loss of forced replies new minus old: -0.0001 [-0.0012, +0.0010] nats per token.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -1875,7 +1934,7 @@ placement. Rank 0 logs the sampled per-node split.
 | `--prefix-host-shared` | Off by default. Keeps ONE copy of the host prefix tier that all eight ranks map instead of one identical pinned copy per rank, so the same host RAM holds eight times the conversations; `--prefix-host-bytes` is then that copy's size and `--kv-persist-max-bytes` bounds the whole image (rank 0 writes it). Rank 0 writes every spill; each spill and restore ends with one extra collective. Its speed is **unmeasured on this host** (production evidence is kered59's, PR #86). A persisted image written in the other mode is discarded at startup: convert a per-rank image first with `python tools/ds41_kv_image_to_shared.py DIR` (takes `DIR/.lock`; refuses while a server holds it or when the ranks' payloads differ). `/stats` `prefix_cache.host.shared` and byte keys without `_per_rank`; see [the prefix cache notes](../deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared). |
 | `--kv-persist-dir DIR` | Off by default. On a graceful shutdown, every retained conversation prefix (VRAM chains spilled first) is written to DIR and restored into the host tier at the next startup, before graph capture. The restore requires the same checkpoint, KV writer format (`target.KV_FORMAT`, bumped only when the stored KV representation changes), KV dtype, page/snapshot geometry, TP/ETP, C2 set, Engram, and DSpark mode. The expert placement is not part of it: retained prefixes survive live rebalances and restarts on another placement, because KV computed under any placement differs only by expert reduction order (numerically equivalent, not bit-identical); older images that still name a placement restore normally. Every rank restores or none does: checksums are verified, a torn `.tmp` write is ignored, and the restored image stays on disk until a newer one is published, so a failed startup, a crash or a shutdown persist killed mid-write restores it again (it is still exact KV of its token ids, so restoring it is safe; while a persist writes, DIR holds both images). DIR is created 0700 and must be owned by the server user; files are 0600. One server at a time: rank 0 holds `DIR/.lock` (a second server pointed at DIR fails at startup instead of deleting the first one's image; images written before the lock restore unchanged), and an image that does not match is deleted, so use one directory per deployment (Gemma 4 `--tp 8` writes the same image format with its own identity). Each rank checksums its payload per 64 MiB piece (sha256) on 4 threads and moves it with direct IO where the filesystem supports it (bypassing the page cache); the restore pins the next host-tier chunk while the pinned ones read; on btrfs the image directory is marked no-copy-on-write (no filesystem checksums or compression, which KV does not need: the image's sha256 digests cover every byte). Token ids are stored as int32 in `ids.bin` beside `meta.json`. Images written in the previous format (one payload digest, ids inline in `meta.json`) still restore. With the previous format, writing measured 87-111 s for 11.1 GiB/rank (64-108 s over 12 earlier shutdowns; spill from VRAM included, all ranks writing), about 100 MiB/s per rank at worst; the launcher keeps that rate until the new path is measured on the 8x V100 host. `tools/launch_cuda_tp.py` waits drain + 15 s + persist for its ranks, persist = 30 s + 1.25 x the image bound per rank / 100 MiB/s (the bound: `--kv-persist-max-bytes`, at most `--prefix-host-bytes` / 8; unset tier: 8 GiB), and logs the total at startup (`launcher: shutdown grace`). `docker stop -t` must exceed it: with the default 45 s drain, a 16 GiB/rank tier (`--prefix-host-bytes 137438953472`) gives 295 s (use `-t 305`), the default 64 GiB tier 192 s (`-t 203`). This is user-authorized conversation KV, not a disk cache of prepared weights or graphs. |
 | `--kv-persist-max-bytes B` | Per-rank bound for that image: whole conversations first, then live before stale, each most recently used first (the longest point's last use, recorded in the image so it survives restarts; ties by value). The default is the host tier's capacity, which holds every entry, so the order matters only below it. |
-| `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant Q4 for both sliding-window and compressed attention latents. DeepSeek stores one 272-byte row for shared K and V. The learned index rows retain their separate format. |
+| `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant for the attention's latents, one row for shared K and V: 4-bit codes for the compressed ones in the page pool (272 bytes a row), 8-bit codes for the sliding window's last 128 rows (528 bytes; see [the window's rows](#the-sliding-windows-rows)). The learned index rows retain their separate format. |
 | `--kv-dtype fp8-window+fp4-compressed` | DeepSeek's native cache path uses FP8-quantized sliding-window values and packed FP4 compressed attention latents. The historical `bf16` value selects this same path. |
 | `--yarn-factor F` | Overrides the checkpoint's static YaRN factor on compressed layers. Window-only layers retain plain RoPE. |
 | `--queue-timeout-s S` | Bounds the queue wait (503 after). |
@@ -1902,10 +1961,46 @@ The V100 provider simulates them in FP16 with software conversions. The
 reference uses BF16 around these operations.
 
 H64 cold prefill uses the same grouping when it computes an FP8 window
-operand. The H64 ring and main cache encode the selected RotorQuant format
+operand. The H64 ring and main cache encode their RotorQuant formats
 directly. Learned index rows and compressed latent encoding retain their
 existing paths. Full-model throughput and quality of the grouping correction
 remain to be verified.
+
+### The sliding window's rows
+
+With `--kv-dtype rotorquant-iso64-norm4-h64` every layer keeps the last 128 rows of a request at 8 bits a value; until
+2026-12-24 they had the pages' 4-bit format. DeepSeek keeps the window in FP8.
+
+| | pages | window |
+|---|---|---|
+| basis, groups | Iso64 (H64), 64 values | the same |
+| code | 4 bits, one of 16 centroids | 8 bits, two's complement, evenly spaced |
+| scale of a group, FP16 | its RMS | its largest magnitude / 127, rounded up: no code passes 127, nothing is clamped |
+| bytes a row of 512 values | 272 | 528 |
+| noise power on Gaussian rows, relative | 8.9e-3 | 3.5e-5 |
+
+Decode rounds and prompts encode the window with the same function (`encode_window` in `ds41_row_ops.cuh`), so equal values
+give equal rows.
+
+A request's rings take 2.70 MB on each GPU instead of 1.39, 89 MB instead of 46 for 33 of them, and a kept prefix point's copy of
+them 50 pool pages instead of 26, which is 1.3 MB more in GPU memory or in the host tier. The KV budget counts both. An
+image that `--kv-persist-dir` saved with 4-bit windows does not match (`target.KV_FORMAT` 2): the first start deletes it and
+begins with an empty prefix cache.
+
+Measured on 2026-12-24, 8-bit against 4-bit windows (the measurements elsewhere in this recipe have 4-bit windows):
+
+* **Quality.** 169,390 tokens of replies forced in decode rounds: loss -0.0012 [-0.0022, -0.0002] nats per token (95%
+  interval over documents), perplexity 5.904 to 5.897. The distance to DeepSeek's reference code with the same weights (KL of
+  its 32 likeliest tokens, six documents, 2,785 tokens) falls from 0.0160 to 0.0132, 0.0028 less (two standard errors
+  0.0009); the native cache formats give 0.0120 and that code against itself with other rounding 0.012 to 0.013.
+* **Speed.** Four servers in the order 4, 8, 8, 4 bits, eight V100s at 200 W, 1,048,576-token context, ETP4, 8K prompts, greedy
+  and sampled. Prompts alone: the same (4,900 to 5,200 tokens/s at 4K, 5,300 to 5,400 at 30K and 90K). Rounds, two standard
+  errors in brackets:
+
+  | | 2 streams | 4 | 6 | 8 | 12 | all |
+  |---|---|---|---|---|---|---|
+  | time of a round | +0.87% (0.58) | -0.51% (0.13) | +0.26% (0.35) | -1.47% (0.82) | -0.01% (0.31) | -0.18% (0.41) |
+* **Memory.** The KV pool at 16 slots is 161,045 pages instead of 161,940 (-0.55%).
 
 ### Experimental native-context window funding
 
@@ -2302,7 +2397,9 @@ cross-group swaps and moves a layer only when its busiest group falls by at
 least 2% of the mean group load (`MIN_GAIN`), so sampling noise does not swap
 experts back and forth. A proposal needs at least one half-life of routes
 (prefill plus decode, in the least observed layer) since the last committed
-placement, and at least one hour of wall time since that commit. Both counts
+placement, and at least one hour of wall time since that commit. (Layers 20 to 39
+route only some rows of a prompt since 2026-12-24, so the count grows more slowly
+than the tokens served.) Both counts
 persist in the sidecar, so restarts never reset them; version 1 and 2 sidecars
 count all saved routes toward the first proposal. When a proposal is eligible,
 the scheduler applies it in the running server: new admissions wait, the next
@@ -2457,12 +2554,13 @@ qualification remain pending.
 - Prefix cache: a prompt keeps points at its first eight V4.1 message boundaries within its first 32,768 tokens
   (at least 256 tokens apart; a shared preamble such as an agent sub-session's system prompt, tools and instructions
   can be forked at its last shared message, not only at the system prompt's end), at its last three message
-  boundaries, at every 8192-token chunk end (bounding what an edit inside a long message recomputes; no extra
-  forward), and at its exact end. A thinking prompt without tools also keeps a point one token before its end (one
+  boundaries, 65,536 tokens past its previous point (bounding what an edit inside a long message, or a prompt cancelled
+  in one and sent again, recomputes; until 2026-12-24 at every 8,192-token chunk end, which made each chunk run
+  [the decoder layers](#prompt-rows-of-the-decoder-layers-2026-12-24)), and at its exact end. A thinking prompt without tools also keeps a point one token before its end (one
   extra one-row forward, only when that is at least 256 tokens past its previous point): its next turn re-renders
   the generation header's `<think>` as `</think>`, so the exact end does not serve it, and it resumed at the last
-  point below instead (a 20,312-token first turn's next turn resumed at 16,384, recomputing 3,927 tokens, +1.1 s
-  TTFT; on 8x V100 with the fix, turn 2 resumed at 20,311 and its first token came after 0.15 s instead of 1.12 s). A finished request also keeps its reply end, so a next turn whose prompt
+  point below instead (a 20,312-token first turn's next turn resumed at 16,384, then a point, recomputing 3,927
+  tokens, +1.1 s TTFT; on 8x V100 with the fix, turn 2 resumed at 20,311 and its first token came after 0.15 s instead of 1.12 s). A finished request also keeps its reply end, so a next turn whose prompt
   re-renders the generated tokens identically resumes after the reply instead of prefilling it again; otherwise
   token comparison falls back to the prompt's points. Each early message point costs one extra prompt forward
   (about 0.21 s) on a cold prefill. The newest turn's points and any point another conversation forked from are

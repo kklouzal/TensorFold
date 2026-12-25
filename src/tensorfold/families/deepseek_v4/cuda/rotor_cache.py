@@ -1,7 +1,8 @@
-"""DeepSeek's single K=V latent row in the registered SM70 RotorQuant basis."""
+"""DeepSeek's K=V latent rows in the registered SM70 RotorQuant basis: 4-bit codes in the pages, 8-bit in the window."""
 
 import torch
 
+from tensorfold.cuda.sm70 import ds41_query
 from tensorfold.cuda.sm70 import ds41_rotor_rope as prompt_native
 from tensorfold.cuda.sm70 import rotorquant_q4_native as native
 from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
@@ -24,13 +25,18 @@ def live_rows(step, scratch):
 class RotorCache:
     def __init__(self, device):
         native.extension()  # Build/import before graph capture.
+        ds41_query.prepare()
         prompt_native.prepare()  # the prompt rows' H64 chains (kernels/rotor_rope.py from PROMPT_ROWS)
         self.status = torch.tensor([0, -2], dtype=torch.int32, device=device)
 
-    def pack(self, values, valid, layer, *, out=None):
-        packed = out if out is not None else torch.empty((values.shape[0], ROW_BYTES), dtype=torch.uint8,
-                                                         device=values.device)
+    def pack(self, values, valid, layer):
+        """The pages' rows of compressed latents [R, 512]."""
+        packed = torch.empty((values.shape[0], ROW_BYTES), dtype=torch.uint8, device=values.device)
         return native.pack_h64(values, valid, packed, status=self.status, layer=layer)
+
+    def pack_window(self, values, valid, layer, *, out=None):
+        """The window's rows of normalized, turned latents [T, 512], in ``out`` when given."""
+        return ds41_query.pack_window(values, valid, status=self.status, layer=layer, out=out)
 
     # One-launch chains (kernels/rotor_rope.py): the bits of the separate RoPE / QDQ and native rotate_h64 calls.
     def rope_rotate(self, query, positions, table, valid, layer, cs=None):

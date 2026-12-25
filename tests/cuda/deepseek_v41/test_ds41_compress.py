@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from test_ds41_query import basis, decoded, fp4, off, roped, status, table
+from test_ds41_query import basis, fp4, off, roped, status, table
 
 from tensorfold.cuda.sm70 import ds41_compress
 from tensorfold.cuda.sm70 import ds41_dense as dense
@@ -19,6 +19,16 @@ from tensorfold.families.deepseek_v4.cuda.kernels import mu_state
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")
 EPS, PAGE, LAYER, SLOTS, KEPT = 1e-6, 64, 3, 6, 8
+
+
+def decoded(packed):
+    """The pages' rows' values before the basis' inverse, FP64 [rows, 512]."""
+    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
+
+    centers = torch.tensor(CENTROIDS_4, dtype=torch.float32, device="cuda").double()
+    codes = torch.stack((packed[:, :256] & 15, packed[:, :256] >> 4), 2).flatten(1).long()
+    scales = packed[:, 256:].contiguous().view(torch.float16).double()
+    return centers[codes] * scales.repeat_interleave(64, 1)
 
 
 def layer(ratio, seed=0, scratch=None):

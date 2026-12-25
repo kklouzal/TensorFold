@@ -194,7 +194,7 @@ def test_acceptance_matches_the_host_rule():
         assert now.tolist() == want_staged, trial
 
 
-def speculation(slots=5, layers=7, max_rows=8, words=68, seed=0):
+def speculation(slots=5, layers=7, max_rows=8, words=132, seed=0):
     """A stand-in for speculation.Speculation's tensors: random kept rows and rings."""
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_state
 
@@ -225,7 +225,7 @@ def commit(s, slots, counts, frame=None):
         (s.addresses, s.backup, s.saved, 128))
 
 
-@pytest.mark.parametrize("words", [68, 256])
+@pytest.mark.parametrize("words", [132, 256])
 def test_commit_is_the_state_kernels_and_restores_rejected_ring_rows(words):
     rng = random.Random(words)
     for trial in range(40):

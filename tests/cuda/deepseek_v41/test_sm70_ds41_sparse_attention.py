@@ -53,7 +53,7 @@ def build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, dev="cuda"
     valid = torch.ones(T, dtype=torch.bool, device=dev)
     if T > 3:
         valid[T // 3] = False                       # an invalid row (padding) in the middle
-    step = SimpleNamespace(valid=valid, token_req=token_req, qsl=qsl)
+    step = SimpleNamespace(window_from=0, valid=valid, token_req=token_req, qsl=qsl)
     query = (torch.randn(T, H, 512, generator=g, device=dev) * qscale).half()
     window = (torch.randn(T, 512, generator=g, device=dev) * 0.3).half()
     sink = torch.randn(H, generator=g, device=dev)
@@ -84,6 +84,7 @@ def fused(args, kw, **extra):
 
 
 def encode_rotor_rows(rows):
+    """The pages' packed rows [..., 272] of FP16 rows [..., 512] and their FP16 values."""
     from tensorfold.cuda.sm70 import rotorquant_q4_native as codec
 
     matrix = rows.reshape(-1, 1, 512)
@@ -97,11 +98,44 @@ def encode_rotor_rows(rows):
     return wire.reshape(*rows.shape[:-1], 272), decoded.view_as(rows)
 
 
+def window_codes(wire):
+    """A window's packed rows [..., 528] as (codes, the scale of each)."""
+    return (wire[..., :512].view(torch.int8),
+            wire[..., 512:].contiguous().view(torch.float16).repeat_interleave(64, -1))
+
+
+def encode_window_rows(rows):
+    """The window's packed rows [..., 528] of FP16 rows [..., 512] and their FP16 values."""
+    from tensorfold.cuda.sm70.ds41_query import pack_window
+
+    matrix, status = rows.reshape(-1, 512), torch.tensor([0, -2], dtype=torch.int32, device=rows.device)
+    wire = pack_window(matrix, torch.ones(len(matrix), dtype=torch.bool, device=rows.device), status=status, layer=0)
+    wire = wire.view(*rows.shape[:-1], 528)
+    codes, scales = window_codes(wire)
+    return wire, (codes.float() * scales.float()).half()
+
+
+def window_keys(args):
+    """Every token's window keys as the exact products code * scale of the ring's and the step's packed rows, FP64
+    [T, 128, 512], and the unused ones among them, [T, 128]."""
+    _, positions, step, req_slot, ring, window, _ = args
+    keys, unused = [], []
+    for t in range(len(positions)):
+        r = int(step.token_req[t])
+        s0, pos = int(step.qsl[r]), int(positions[t])
+        start, at = int(positions[s0]), torch.arange(pos - 127, pos + 1, device=positions.device)
+        here = window[(s0 + at - start).clamp(0, len(window) - 1)]
+        codes, scales = window_codes(torch.where((at >= start)[:, None], here, ring[int(req_slot[r]), at % 128]))
+        keys.append(codes.double() * scales.double())
+        unused.append((at < 0) | ~step.valid[t])
+    return torch.stack(keys), torch.stack(unused)
+
+
 def test_fused_rotor_window_matches_explicit_decode_on_replay():
     args, kw = build([(129, 4), (0, 3)], compressed=False, seed=52)
     query, positions, step, req_slot, ring, window, sink = args
-    packed_ring, _ = encode_rotor_rows(ring)
-    packed_window, _ = encode_rotor_rows(window)
+    packed_ring, _ = encode_window_rows(ring)
+    packed_window, _ = encode_window_rows(window)
     operands = (query, positions, step, req_slot, packed_ring, packed_window, sink)
 
     stream = torch.cuda.Stream()
@@ -114,8 +148,8 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
         actual = fused(operands, kw, split=False)
 
     for scale in (1, -2):
-        ring_bytes, ring_half = encode_rotor_rows(ring * scale)
-        window_bytes, window_half = encode_rotor_rows(window * scale)
+        ring_bytes, ring_half = encode_window_rows(ring * scale)
+        window_bytes, window_half = encode_window_rows(window * scale)
         packed_ring.copy_(ring_bytes)
         packed_window.copy_(window_bytes)
         want = fused((query, positions, step, req_slot, ring_half, window_half, sink), kw)
@@ -145,8 +179,8 @@ def test_fused_rotor_paged_latent_matches_single_selected_key(source):
     wire, decoded = encode_rotor_rows(latents)
     cache[:, offset:offset + per * 272].copy_(wire.flatten(1))
     # A zero code and zero scale represent a zero row. Its sign has no impact on the one-term PV result.
-    packed_ring = torch.zeros((*ring.shape[:-1], 272), dtype=torch.uint8, device=query.device)
-    packed_window = torch.zeros((len(window), 272), dtype=torch.uint8, device=query.device)
+    packed_ring = torch.zeros((*ring.shape[:-1], 528), dtype=torch.uint8, device=query.device)
+    packed_window = torch.zeros((len(window), 528), dtype=torch.uint8, device=query.device)
     topk = torch.full_like(legacy["topk"], -1)
     newest = (positions + 1) // ratio - 1
     topk[:, 0] = newest.int()
@@ -185,8 +219,8 @@ def test_h64_prefill_decoded_current_matches_packed_reader(start, source, monkey
     query, positions, step, req_slot, ring, window, sink = args
     window[:, 64:128] *= 5
     window[::3, 128:192] = -0.0
-    packed_ring, _ = encode_rotor_rows(ring)
-    packed_window, _ = encode_rotor_rows(window)
+    packed_ring, _ = encode_window_rows(ring)
+    packed_window, _ = encode_window_rows(window)
     operands = (query, positions, step, req_slot, packed_ring, packed_window, sink)
     step.positions, step.req_slot = positions, req_slot
     step.image, step.num_reqs = None, 1
@@ -409,7 +443,7 @@ def test_fused_matches_patch87_and_oracle(name, requests, source, compressed, qs
 
 def rotor_build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, layer_scale=0.3):
     """``build`` with RotorQuant H64 rings, window rows and pages. Also returns each token's keys as the exact FP64
-    products centroid * scale, [T, W, 512], and its unused keys, [T, W]."""
+    products code * scale or centroid * scale, [T, W, 512], and its unused keys, [T, W]."""
     from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
 
@@ -418,8 +452,8 @@ def rotor_build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, laye
     dev, T = query.device, query.shape[0]
     rng = torch.Generator(device=dev).manual_seed(seed + 1)
     spread = lambda *shape: torch.exp(torch.randn(*shape, 1, generator=rng, device=dev))     # rows of unlike sizes
-    ring_wire, _ = encode_rotor_rows((ring.float() * spread(*ring.shape[:2])).half())
-    window_wire, _ = encode_rotor_rows((window.float() * spread(T)).half())
+    ring_wire, _ = encode_window_rows((ring.float() * spread(*ring.shape[:2])).half())
+    window_wire, _ = encode_window_rows((window.float() * spread(T)).half())
     table16 = torch.tensor(CENTROIDS_4, dtype=torch.float64, device=dev)
 
     def exact(wire):
@@ -427,16 +461,8 @@ def rotor_build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, laye
         scales = wire[..., 256:].contiguous().view(torch.float16).double().repeat_interleave(64, -1)
         return table16[codes] * scales
 
-    keys, unused = [], []
-    for t in range(T):
-        r = int(step.token_req[t])
-        start, s0, pos = int(positions[int(step.qsl[r])]), int(step.qsl[r]), int(positions[t])
-        at = torch.arange(pos - 127, pos + 1, device=dev)
-        rows = torch.where((at >= start)[:, None], window_wire[(s0 + at - start).clamp(0, T - 1)],
-                           ring_wire[int(req_slot[r]), at % 128])
-        keys.append(exact(rows))
-        unused.append((at < 0) | ~step.valid[t])
-    keys, unused = torch.stack(keys), torch.stack(unused)
+    args = query, positions, step, req_slot, ring_wire, window_wire, sink
+    keys, unused = window_keys(args)
     if compressed:
         layout = pk.PackedLayout(SOURCES, BLOCK, rotorquant=True)
         ratio, per, offset, _ = layout.regions[source]
@@ -450,7 +476,7 @@ def rotor_build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, laye
         keys = torch.cat((keys, exact(wire[page, topk.clamp(min=0) % per])), 1)
         unused = torch.cat((unused, (topk < 0) | ~step.valid[:, None]), 1)
         kw = dict(cache=cache, block_table=kw["block_table"], layout=layout, source=source, topk=kw["topk"])
-    return (query, positions, step, req_slot, ring_wire, window_wire, sink), kw, keys, unused
+    return args, kw, keys, unused
 
 
 def exact_attention(query, sink, keys, unused):
@@ -476,8 +502,10 @@ def test_split_attention_is_as_accurate_as_one_block_a_token(name, requests, sou
     """Relative error of every (token, head) output against FP64 over 8 inputs and three sharpnesses: the split kernels
     round a product once, the one-block kernel twice. One output's error is mostly the rounding of its few largest
     probabilities, so the paths are compared over all of them: RMS and 99th percentile. Where one key takes all the
-    weight the one-block kernel returns its FP16 value as stored, while the split's scaled sum is rounded once, so its
-    median is held to half an FP16 step instead."""
+    weight the one-block kernel returns its FP16 value, while the split's scaled sum is rounded once more, so its median
+    is held to half an FP16 step instead. A window key's fragment in the split is exact, a page key's is not: over the
+    window alone the 99th percentile stays below half a step too (by exact roundings 3.5e-4 to 3.9e-4 here; with 4-bit
+    window codes it was 4.3e-4 to 2.3e-3)."""
     for qscale in (0.5, 4.0, 16.0):
         errors = {"split": [], "one CTA": []}
         for seed in range(8):
@@ -490,7 +518,35 @@ def test_split_attention_is_as_accurate_as_one_block_a_token(name, requests, sou
                  for k, e in ((k, torch.cat(v)) for k, v in errors.items())}
         print(name, qscale, {k: " ".join(f"{x:.3e}" for x in v) for k, v in stats.items()})
         assert all(stats["split"][k] <= stats["one CTA"][k] for k in (0, 2)), (qscale, stats)
-        assert stats["split"][1] <= 2.0 ** -11, (qscale, stats)
+        assert stats["split"][1 if compressed else 2] <= 2.0 ** -11, (qscale, stats)
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_window_rows_at_the_ends_of_the_format(split):
+    """Half groups of zeros, of FP16-subnormal scales and of scales near the largest that a row holds, beside each other in
+    a row and across the keys, against FP64: within the operands' rounding and the FP16 output's."""
+    query, positions, step, req_slot, ring, window, sink = build([(3000, 6), (0, 3)], compressed=False, seed=61)[0]
+    sizes = torch.tensor([0.0, 2.0 ** -24, 1e-6, 1e-4, 1e-2, 1.0, 100.0, 12000.0], device="cuda")
+    generator = torch.Generator(device="cuda").manual_seed(62)
+
+    def rows(shape):
+        wire, _ = encode_window_rows(torch.randn(*shape, 512, generator=generator, device="cuda").half())
+        turn = torch.randint(0, 8, shape, generator=generator, device="cuda")[..., None] * (torch.rand(*shape, 1,
+            generator=generator, device="cuda") < 0.5) + torch.arange(8, device="cuda")
+        scale = (sizes[turn % 8] / 32).half()                 # up to 375: 127 of them are finite in FP16
+        wire[..., 512:] = scale.contiguous().view(torch.uint8)
+        wire[..., :512] *= (scale != 0).repeat_interleave(64, -1)
+        return wire
+
+    query = (query.float() * 2.0 ** -12).half()               # no key takes all the weight
+    args = query, positions, step, req_slot, rows(ring.shape[:2]), rows(window.shape[:1]), sink
+    keys, unused = window_keys(args)
+    exact = exact_attention(query, sink, keys, unused)
+    got = fused(args, {}, split=split)
+    live = step.valid
+    reach = keys.masked_fill(unused[..., None], 0).abs().amax(1)[:, None]      # each coordinate's largest key
+    assert got.isfinite().all() and not got[~live].any()
+    assert ((got.double() - exact).abs()[live] <= (reach * 2.0 ** -9 + 2.0 ** -24).expand_as(exact)[live]).all()
 
 
 @pytest.mark.parametrize("qscale", [0.5, 16.0])
@@ -504,7 +560,7 @@ def test_split_attention_rows_do_not_depend_on_the_batch(name, requests, source,
     query, positions, step, req_slot, ring, window, sink = args
     for r in range(len(requests)):
         a, b = int(step.qsl[r]), int(step.qsl[r + 1])
-        alone = SimpleNamespace(valid=step.valid[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
+        alone = SimpleNamespace(window_from=0, valid=step.valid[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
                                 qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
         mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
         got = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring, window[a:b].contiguous(),
@@ -560,7 +616,7 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
         values += exact[live].numel()
         for r in range(len(requests)):      # a row's bits do not depend on the rows beside it
             a, b = int(step.qsl[r]), int(step.qsl[r + 1])
-            alone = SimpleNamespace(valid=live[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
+            alone = SimpleNamespace(window_from=0, valid=live[a:b], token_req=torch.zeros_like(step.token_req[a:b]),
                                     qsl=torch.tensor([0, b - a], dtype=torch.int32, device=query.device))
             mine = dict(kw, block_table=kw["block_table"][r:r + 1], topk=kw["topk"][a:b]) if kw else {}
             part = fused((query[a:b].contiguous(), positions[a:b], alone, req_slot[r:r + 1], ring,
@@ -609,6 +665,28 @@ def test_split_attention_replays_with_new_rows_in_a_graph():
         graph.replay()
         torch.cuda.synchronize()
         assert torch.equal(actual.view(torch.int16), want.view(torch.int16))
+
+
+@pytest.mark.parametrize("rotor", (False, True))
+@pytest.mark.parametrize("compressed", (False, True))
+def test_ring_rows_before_the_windows_first_position_are_not_read(compressed, rotor):
+    """Prompt rows after a chunk that left rows out (``Target._trim``): in the ring those are rows of other positions."""
+    start = 1000
+    (query, positions, step, req_slot, ring, window, sink), kw = (rotor_build if rotor else build)(
+        [(start, 160)], source=20, compressed=compressed, seed=9)[:2]
+    run = lambda ring, positions=positions: fused((query, positions, step, req_slot, ring, window, sink), kw)
+    whole = run(ring)
+    for first in (start - 50, start):
+        step.window_from = first
+        other, read = ring.flip((0, 1)).contiguous(), torch.arange(first, start, device=ring.device) % 128
+        other[:, read] = ring[:, read]
+        tail, full = run(ring), first - start + 127         # from row ``full`` on, a window starts at ``first`` or later
+        assert torch.equal(run(other), tail)
+        assert not torch.equal(tail[:full], whole[:full])
+        assert torch.equal(tail[full:], whole[full:])
+    if not compressed:                                  # and a prompt that starts at 0 has no earlier rows
+        step.window_from = 0
+        assert torch.equal(run(other, positions - start), tail)
 
 
 def test_invalid_rows_and_rejections():

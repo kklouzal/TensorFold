@@ -6,7 +6,7 @@
 # - @triton.jit -> triton_utils.jit: the same JITFunction; launches add the SM70 Triton 3.2 profile options
 #   (ptx_version=83, needed with CUDA 12.9 ptxas). Kernel arithmetic unchanged.
 # - vllm.triton_utils / fp8_software imports -> package-relative.
-# - TensorFold addition: the SM70 RotorQuant row size (ROTOR_ROW).
+# - TensorFold addition: the SM70 RotorQuant row sizes (ROTOR_ROW, WINDOW_ROW).
 """Packed V4.1 KV rows.
 
 The checkpoint stores QDQ values in the caches. Compressed latents use E2M1
@@ -17,8 +17,11 @@ values bit for bit at a fraction of the bytes:
   compressed row (512): 256 B nibbles + 32 B E4M3 scales  = 288 B
   index row      (128):  64 B nibbles +  4 B scale exponents = 68 B
 
-The optional SM70 RotorQuant window and compressed latents share codec 11's
-layout (256 B nibbles + eight FP16 scales), in its rotated basis.
+The optional SM70 RotorQuant latents are rows of codec 11's rotated basis with
+eight FP16 scales, one per 64 values:
+
+  compressed row (512): 256 B nibbles + 16 B scales = 272 B (codec 11)
+  window row     (512): 512 B codes   + 16 B scales = 528 B (ds41_query.pack_window)
 """
 
 import torch
@@ -29,6 +32,7 @@ from .triton_utils import jit, tl
 C_DIM, C_GROUP, C_ROW = 512, 16, 288
 I_DIM, I_GROUP, I_ROW = 128, 32, 68
 ROTOR_ROW = C_DIM // 2 + (C_DIM // 64) * 2
+WINDOW_ROW = C_DIM + (C_DIM // 64) * 2
 
 
 @jit

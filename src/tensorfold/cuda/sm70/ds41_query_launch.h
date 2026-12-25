@@ -6,8 +6,8 @@
 namespace ds41_query {
 
 constexpr int kHidden = 5120, kLow = 1280, kWindow = 512, kHeads = 8, kDim = 512, kOut = kHeads * kDim, kHalfGroup = 64;
-constexpr int kRowBytes = kWindow / 2 + kWindow / 128 * 4;  // a packed window row: codes, then a word of scales a group
-constexpr int kRing = 128;                                  // positions a slot's ring keeps
+constexpr int kRowBytes = kWindow + kWindow / kHalfGroup * 2;  // a packed window row: 8-bit codes, then FP16 scales
+constexpr int kRing = 128;                                     // positions a slot's ring keeps
 constexpr int kTiles = kOut / 32, kGroups = kLow / 128, kMaxTokens = 64;
 constexpr int kStage = 2, kChunks = kGroups / kStage;       // wq_b: K-groups a CTA, chunks of K
 constexpr int kWide = kTiles / ds41_dense::kSpreadTiles, kBlocks = kWide * kChunks;
@@ -68,5 +68,16 @@ struct RopeArgs {
   int tokens;
 };
 cudaError_t rope_launch(const RopeArgs& args, cudaStream_t stream);
+
+// The prompt's window rows [rows][kRowBytes] of normalized, turned values [rows][512], FP16 or FP32: the codes of
+// ds41_row_ops.cuh, encode_window, as the launch above writes them. A dead row's are those of zeros, and it is not read.
+struct PackArgs {
+  const void* values;       // FP16: 4-byte aligned
+  const bool* valid;        // [rows]
+  uint8_t* out;
+  int* status;              // Args::status
+  int rows, layer;
+};
+cudaError_t pack_launch(const PackArgs& args, bool half, cudaStream_t stream);
 
 }  // namespace ds41_query

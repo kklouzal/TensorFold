@@ -5,6 +5,19 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
+  `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
+  now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
+  a GPU instead of 1.39, and so does each kept prefix point. A prefix cache saved by an earlier version is discarded at the
+  first start. Perplexity of forced replies falls by 0.12% [0.02, 0.22]; speed is equal, and the KV pool 0.55% smaller.
+  [The window's rows](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows)
+- **DeepSeek-V4.1 on V100: long prompts run almost twice as fast.** The last 20 of 40 layers now run only the prompt rows
+  that something later reads: 30K-token prompts at about 9,900 tokens/s instead of 5,300, with results equal but for
+  rounding. A long prompt keeps a resume point every 65,536 tokens besides those at its messages and its end (8,192 before),
+  so a prompt that changes inside one very long message recomputes more of it.
+  [Prompt rows of the decoder layers](docs/recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24)
+  The router of prompts and of one- and two-row rounds no longer loses digits on low scores (16 of 44,960 rows chose other
+  experts than DeepSeek's code). [The router's softplus](docs/recipes/deepseek-v41-v100.md#the-routers-softplus-2026-12-24)
 - **DeepSeek-V4.1 on V100: one stream decodes about 3% faster, two about 2%.** Three large reads (an indexer projection,
   the index keys and the drafter's vocabulary weights) no longer push the kernels' machine code out of the GPU's L2 cache.
   A round takes 2.9% less time at one stream with 8K prompts and 2.7% less with a 100K prompt, with the same output bits.

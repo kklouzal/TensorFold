@@ -34,8 +34,8 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
     target = _target(slots=2, pages=1, layers=40, rotorquant=True)
     snapshots = SlotState(target)
     ring_bytes = sum(ring[0].nbytes for ring in target.pool.rings)
-    assert snapshots.raw == sum(part.nbytes for part in snapshots._parts(0)) == 1_404_984
-    assert snapshots.pages == 26
+    assert snapshots.raw == sum(part.nbytes for part in snapshots._parts(0)) == 2_715_704
+    assert snapshots.pages == 50
     layout = target.pool.layout
     assert layout.page_bytes == 54_400 and layout.block_size == 64
 
@@ -44,15 +44,15 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
                                 prompt_reserve=3072 << 20, graph_fixed=128 << 20, graph_each=40 << 20)
 
     def fits(lanes, keep, graphs):
-        return (((3072 + 128 + graphs * 40) << 20) + (lanes + keep + 1) * 1_392_640
-                + (lanes * 16_384 + 26 * 6 * max(1, keep)) * 54_400)
+        return (((3072 + 128 + graphs * 40) << 20) + (lanes + keep + 1) * 2_703_360
+                + (lanes * 16_384 + 50 * 6 * max(1, keep)) * 54_400)
 
     exact = fits(17, 17, 45)
     funded = plan(exact, 32)
     assert funded["funded_lanes"] == funded["keep_slots"] == 17
     assert funded["graph_keys"] == shape_keys(17, 1_048_576)
     assert (17, 1_048_576) in funded["graph_keys"]
-    assert funded["pool_pages"] == 17 * 16_384 + 102 * 26
+    assert funded["pool_pages"] == 17 * 16_384 + 102 * 50
     assert plan(exact - 1, 32)["funded_lanes"] == 16
 
     explicit = plan(fits(1, 0, 1), 1, 0)
@@ -72,7 +72,7 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
     sixteen = shared(need, 16, 1)
     assert (sixteen["funded_lanes"], sixteen["guaranteed_windows"]) == (16, 1)
     assert sixteen["policy"] == "deepseek-shared-windows-v1"
-    assert sixteen["pool_pages"] == 16_384 + 96 * 26
+    assert sixteen["pool_pages"] == 16_384 + 96 * 50
     assert shared(need - 1, 16, 1)["funded_lanes"] == 15
     assert shared(need + 16_384 * 54_400, 16, 2)["guaranteed_windows"] == 2
     assert plan(need, 16)["funded_lanes"] < 16
@@ -121,7 +121,7 @@ def _same(a, b):
             and torch.equal(a[2], b[2]))
 
 
-@pytest.mark.parametrize("rotorquant,row_bytes,token_bytes", [(False, 1024, 890), (True, 272, 850)])
+@pytest.mark.parametrize("rotorquant,row_bytes,token_bytes", [(False, 1024, 890), (True, 528, 850)])
 def test_snapshot_pages_roundtrip_and_fork(rotorquant, row_bytes, token_bytes):
     from tensorfold.families.deepseek_v4.cuda import prefix
     from tensorfold.families.deepseek_v4.cuda.target import window_ring_bytes
@@ -300,7 +300,7 @@ def test_owner_exact_repeat_extension_and_boundary_end():
     assert _restored(o) == 200                           # (a fork: the chain keeps its end at 200 too)
     cached, _ = _serve(o, p + [7, 8, 9])                 # an extension resumes the exact end's state
     assert cached == 200 and _restored(o) == 200
-    assert {64, 128, 192} <= {len(k[0]) for k in o.kept}  # the 64-row cap's splits keep points too
+    assert {len(k[0]) for k in o.kept} == {199, 202}        # the 64-row cap's splits keep none
     assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
     # n - 1 on a kept (message) split: that point serves the exact repeat (no resume of the state at n at n - 1)
     o = _owner(rows=8192)
@@ -457,7 +457,7 @@ def _toy_rerendered(ids):
 def test_owner_thinking_turn_without_tools_resumes_at_its_rerendered_header():
     """The measured 3-turn session: a cold 20K-token first turn of one user message. Its next turn re-renders the
     generation header's <think> as </think> (thinking without tools), so it shares n - 1 ids: the n - 1 split keeps
-    the state there (one extra one-row forward), and the turn resumes at n - 1, not at the 16,384 cap below it."""
+    the state there (one extra one-row forward), and the turn resumes at n - 1, not at its start."""
     def points(ids):                     # _toy_points with T + 10 as </think>
         return [p for p in range(1, len(ids)) if ids[p] == U or (p >= 2 and ids[p - 2] == A and ids[p - 1] in (T, T + 10))]
 
@@ -477,9 +477,9 @@ def test_owner_thinking_turn_without_tools_resumes_at_its_rerendered_header():
         assert set(o.e.snaps) == o.snap_ids
         return (c1, c2, c3), (s1.chunks, s2.chunks)
 
-    # before: the previous measurement (cached 0 -> 16,384 -> 20,312 on the GPU)
+    # without it: no message point below the first turn's end
     cached, chunks = session(None)
-    assert cached == (0, 16384, 20312) and chunks == ([0, 8192, 16384], [16384, 20312])
+    assert cached == (0, 0, 20312) and chunks == ([0, 8192, 16384], [0, 8192, 16384, 20312])
     cached, chunks = session(_toy_rerendered)
     # turn 2 resumes at n1 - 1; its own n - 1 is under MIN_CHUNK past that start (no split), so turn 3 resumes at
     # turn 1's n - 1 (turn 2's split at 20,312 is gone: its chunk starts at 20,311)
@@ -656,23 +656,28 @@ def test_owner_fork_of_an_exact_end_copies_its_last_row():
     assert copies[-2][3] == len(a) - 1 and copies[-1][1:] == (copies[-2][1], copies[-2][2], len(a))
 
 
-def test_owner_cap_splits_keep_points_and_resumes_compute_the_cold_chunks():
-    """A 20K-token message splits its chunks at the 8192-row cap and keeps a point at each (no extra forward); a
-    resume from the system prompt's end or a cap split computes exactly the chunks its cold prefill computes."""
+def test_owner_keeps_points_at_messages_and_every_eighth_cap():
+    """A 20K-token message splits its chunks at the 8192-row cap without keeping a point there; a longer one keeps the
+    cap POINT_ROWS past the last point. A resume at any point computes exactly the chunks its cold prefill computes."""
+    from tensorfold.families.deepseek_v4.cuda.prefix import POINT_ROWS
     o = _owner(rows=8192)
-    o.e.context, o.e.budget, o.keep, o.points = 1 << 16, 10 ** 8, 64, _toy_points
+    o.e.context, o.e.budget, o.keep, o.points = 1 << 18, 10 ** 8, 64, _toy_points
     system = [1] + _msg(1, 300)
     p1 = system + [U] + _msg(2, 20000) + [A, T]
     _, s = _serve(o, p1)
-    assert s.chunks == [0, 301, 301 + 8192, 301 + 2 * 8192] == _cold_chunks(p1)
-    assert sorted(len(k[0]) for k in o.kept) == [301, 301 + 8192, 301 + 2 * 8192, len(p1) - 1]
-    p2 = system + [U] + _msg(3, 20000) + [A, T]
+    assert s.chunks == [0, 301, 301 + 8192, 301 + 2 * 8192] == _cold_chunks(p1) and s.whole == (301,)
+    assert sorted(len(k[0]) for k in o.kept) == [301, len(p1) - 1]
+    p2 = system + [U] + _msg(3, 150000) + [A, T]
     cached, s = _serve(o, p2)
     assert cached == 301 and s.chunks == _cold_chunks(p2)[1:]
-    # an edit inside the long message resumes at the cap split below it (mid-message loss bounded by the cap)
-    p3 = p1[:12000] + [5] + p1[12001:]
+    assert s.whole == (301 + POINT_ROWS, 301 + 2 * POINT_ROWS)
+    # an edit inside the long message (or the same prompt after a cancelled fill) resumes at the point below it
+    p3 = p2[:100000] + [5] + p2[100001:]
     cached, s = _serve(o, p3)
-    assert cached == 301 + 8192 and s.chunks == [c for c in _cold_chunks(p3) if c >= cached]
+    assert cached == 301 + POINT_ROWS and s.chunks == [c for c in _cold_chunks(p3) if c >= cached]
+    assert s.whole == (301 + 2 * POINT_ROWS,)
+    _, s = _serve(o, p2, reuse=False)                    # nothing is kept: only the prompt's end needs its state
+    assert s.whole == () and s.chunks == _cold_chunks(p2)
 
 
 def test_owner_keeps_the_newest_turns_last_message_point():

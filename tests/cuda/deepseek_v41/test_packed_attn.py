@@ -116,7 +116,7 @@ def test_legacy_cold_working_pages_match_normal_attention(tokens, ratio):
 def test_rotorquant_rows_reach_their_ring_and_pages():
     from tensorfold.cuda.sm70 import rotorquant_q4_native as native
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-    from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW, ROTOR_ROW
+    from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW, ROTOR_ROW, WINDOW_ROW
     from tensorfold.families.deepseek_v4.cuda.rotor_cache import RotorCache
 
     device = "cuda"
@@ -133,12 +133,13 @@ def test_rotorquant_rows_reach_their_ring_and_pages():
     assert status.tolist() == [0, -2]
 
     layout = pk.PackedLayout({3: 2, 7: 2}, 64, rotorquant=True)
-    assert layout.compressed_row_bytes == ROTOR_ROW == 272
+    assert layout.compressed_row_bytes == ROTOR_ROW == 272 and WINDOW_ROW == 528
     assert layout.regions == {3: (2, 32, 0, 32 * ROTOR_ROW),
                               7: (2, 32, 32 * (ROTOR_ROW + I_ROW), 32 * (2 * ROTOR_ROW + I_ROW))}
     cache = torch.full((3, layout.page_bytes), 0xA5, dtype=torch.uint8, device=device)
     table = torch.tensor([[2, 0, -1], [1, -1, -1]], dtype=torch.int32, device=device)
-    ring = torch.zeros((3, pk.RING, ROTOR_ROW), dtype=torch.uint8, device=device)
+    ring = torch.zeros((3, pk.RING, WINDOW_ROW), dtype=torch.uint8, device=device)
+    window = torch.randint(0, 256, (136, WINDOW_ROW), generator=gen, dtype=torch.uint8, device=device)
 
     history = torch.arange(132, dtype=torch.int32, device=device)
     history_req = torch.zeros_like(history)
@@ -147,8 +148,8 @@ def test_rotorquant_rows_reach_their_ring_and_pages():
     slots = torch.tensor([1, 0], dtype=torch.int32, device=device)
     pk.insert_rows(cache, packed[:132], history, history_live, history_req, table, layout=layout, layer=3,
                    compressed=True)
-    pk.insert_ring(ring, packed[:132], history, history_live, history_req, history_qsl, slots)
-    assert torch.equal(ring[1], torch.cat((packed[128:132], packed[4:128])))
+    pk.insert_ring(ring, window[:132], history, history_live, history_req, history_qsl, slots)
+    assert torch.equal(ring[1], torch.cat((window[128:132], window[4:128])))
     assert torch.count_nonzero(ring[[0, 2]]).item() == 0
     gathered = pk.gather_request_rows(cache, table[0], 66, layout=layout, layer=3, compressed=True)
     assert torch.equal(gathered[:64], packed[1:128:2])

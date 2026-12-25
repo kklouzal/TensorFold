@@ -29,10 +29,10 @@ def _fenceable(monkeypatch):
     launches = []
     step, announce = d.e.step, d.e.announce
 
-    def recorded_step(entries, ids, logits_rows, flags=0, *, sample=None):
+    def recorded_step(entries, ids, logits_rows, flags=0, **options):
         from tensorfold.families.deepseek_v4.cuda import engine as E
         launches.append(("decode" if flags & E.F_COMPACT else "chunk", list(entries)))
-        return step(entries, ids, logits_rows, flags, sample=sample)
+        return step(entries, ids, logits_rows, flags, **options)
 
     def recorded_announce(op, stop, *rest):
         launches.append(("group", stop))

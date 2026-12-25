@@ -164,6 +164,8 @@ def test_h64_packed_writer_bytes_survive_prefix_copy_and_restore():
     expected = _split_pack(value, valid)
     assert torch.equal(packed, expected)
     valid = valid.contiguous()
+    window = writer.pack_window(value, valid, source)
+    assert not window[~valid].any() and window[valid].any(1).all()
 
     layout = pk.PackedLayout({source: 2}, BLOCK, rotorquant=True)
     pool = Pool(SimpleNamespace(layers=1), pages=16, slots=3, device=device, layout=layout)
@@ -171,7 +173,7 @@ def test_h64_packed_writer_bytes_survive_prefix_copy_and_restore():
     requests = torch.zeros(count, dtype=torch.int32, device=device)
     qsl = torch.tensor([0, count], dtype=torch.int32, device=device)
     ring = pool.rings[0]
-    pk.insert_ring(ring, packed, ages, valid, requests, qsl, requests[:1])
+    pk.insert_ring(ring, window, ages, valid, requests, qsl, requests[:1])
     pk.insert_rows(pool.cache, packed, ages, valid, requests, table, layout=layout, layer=source, compressed=True)
 
     hash_state = SimpleNamespace(history=torch.arange(12, dtype=torch.int64, device=device).view(3, 4))
@@ -183,7 +185,7 @@ def test_h64_packed_writer_bytes_survive_prefix_copy_and_restore():
 
     expected_ring = torch.zeros_like(ring[0])
     kept = (ages >= count - pk.RING) & valid
-    expected_ring[ages[kept] % pk.RING] = expected[kept]
+    expected_ring[ages[kept] % pk.RING] = window[kept]
     assert torch.equal(ring[1], expected_ring)
     got_pages = pk.gather_request_rows(pool.cache, table[1], count // 2, layout=layout, layer=source, compressed=True)
     keep_compact = valid[1::2, None]
@@ -192,18 +194,27 @@ def test_h64_packed_writer_bytes_survive_prefix_copy_and_restore():
     assert writer.status.tolist() == [0, -2]
 
 
-def _packed_writer_fault():
+def _packed_writer_fault(rows, fault):
     writer = RotorCache("cuda")
+    pack = getattr(writer, rows)
     values = torch.ones((2, 512), dtype=torch.float16, device="cuda")
-    values[1, 7] = float("nan")
+    if fault == "nan":
+        values[1, 7] = float("nan")
+    else:
+        # The signs of a row of the forward basis: the half group's whole norm meets in one rotated value, 8 * 65504.
+        unit = torch.zeros((1, 1, 128), dtype=torch.float32, device="cuda")
+        unit[0, 0, 0] = 1
+        row = native.rotate(unit, torch.empty_like(unit), codec=11, inverse=True)
+        values[1, :128] = torch.where(row[0, 0] < 0, -65504.0, 65504.0).half()
     valid = torch.tensor([True, False], device="cuda")
-    writer.pack(values, valid, 6)
+    pack(values, valid, 6)
     torch.cuda.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        packed = writer.pack(values, valid, 6)
+        packed = pack(values, valid, 6)
     graph.replay()
-    assert torch.equal(packed, _split_pack(values, valid))
+    want = _split_pack(values, valid) if rows == "pack" else pack(torch.ones_like(values), valid, 6)
+    assert torch.equal(packed, want) and packed[0].any()
     assert writer.status.tolist() == [0, -2]
     valid[1] = True
     try:
@@ -212,16 +223,18 @@ def _packed_writer_fault():
     except RuntimeError as error:
         assert any(reason in str(error).lower() for reason in
                    ("illegal instruction", "launch failure", "device-side assert")), error
-        print("H64 packed writer rejected a replayed live NaN", flush=True)
+        print(f"H64 {rows} rejected a replayed live {fault}", flush=True)
     else:
-        raise AssertionError("H64 packed writer published a replayed live NaN")
+        raise AssertionError(f"H64 {rows} published a replayed live {fault}")
 
 
-def test_h64_packed_writer_fault_on_replay_with_changed_validity():
-    invoke = "import runpy, sys; runpy.run_path(sys.argv[1])['_packed_writer_fault']()"
-    child = subprocess.run((sys.executable, "-B", "-c", invoke, __file__), capture_output=True, text=True, timeout=90)
+@pytest.mark.parametrize("rows,fault", [("pack", "nan"), ("pack_window", "nan"), ("pack_window", "overflow")])
+def test_h64_packed_writer_fault_on_replay_with_changed_validity(rows, fault):
+    invoke = "import runpy, sys; runpy.run_path(sys.argv[1])['_packed_writer_fault'](*sys.argv[2:])"
+    child = subprocess.run((sys.executable, "-B", "-c", invoke, __file__, rows, fault), capture_output=True, text=True,
+                           timeout=90)
     assert child.returncode == 0, child.stdout + child.stderr
-    assert "H64 packed writer rejected a replayed live NaN" in child.stdout
+    assert f"H64 {rows} rejected a replayed live {fault}" in child.stdout
 
 
 def _cold_fault(boundary):
@@ -241,7 +254,7 @@ def _cold_fault(boundary):
                 req_slot=request[:1], block_table=page_table, prefill=[(0, 0, tokens, tokens - 1)], decode_index=None)
     target = Target.__new__(Target)
     target.rotor_cache = RotorCache("cuda")
-    target.pool = SimpleNamespace(rings=[torch.zeros((2, RING, 272), device="cuda", dtype=torch.uint8)])
+    target.pool = SimpleNamespace(rings=[torch.zeros((2, RING, 528), device="cuda", dtype=torch.uint8)])
     target.c = SimpleNamespace(sum=lambda value: value, sum_half=lambda value: value)
     target._norm = lambda value, _weight: value
     target._linear = lambda value, weight: weight if weight is query else value

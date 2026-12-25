@@ -429,7 +429,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                            "Gemma 4 26B-A4B CT NVFP4 on one GPU: bf16, rotorquant8-norm or rotorquant-iso64-norm4 for "
                            "its target full-attention caches (sliding rings and the DFlash companion stay BF16). "
                            "DeepSeek-V4.1 on eight V100s supports fp8-window+fp4-compressed (the native format, "
-                           "also selected by bf16) and rotorquant-iso64-norm4-h64. "
+                           "also selected by bf16) and rotorquant-iso64-norm4-h64 (4-bit pages, 8-bit sliding window). "
                            "GGUF/SM70 supports fp16, int8, rotorquant-signed128-4, rotorquant-signed64-norm4, "
                            "rotorquant8(-norm), rotorquant-planar4/iso4/iso64-norm4(-h64) and the compact "
                            "rotorquant-planar4-sm70-v1/iso4-sm70-v1 (the eight-bit and Planar/Iso formats on "

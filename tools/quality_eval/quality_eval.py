@@ -18,8 +18,8 @@
       whole prompt; ``prime``: the document's ``prime`` ids, e.g. an earlier turn of its conversation, expecting
       its ``cached`` tokens reused), score the document borrowing that state (score ``reuse``), then score it cold. Writes two
       runs restricted to the rows the cached request computed, so ``compare COLD.json CACHED.json`` judges them.
-      ``--align ROWS``: the server keeps extension points only at multiples of ROWS (its prompt-chunk boundaries,
-      e.g. DeepSeek-V4.1 SM70's 8192), so an ``extend`` hit resumes at the boundary at or below the prime's end.
+      ``--align ROWS``: the server keeps extension points only at multiples of ROWS, so an ``extend`` hit resumes at the
+      one at or below the prime's end.
       ``--prime-first``: prime every document before scoring any, so with more documents than the server keeps in
       VRAM the early hits come from what later primes evicted (the host tier).
   compare A.json B.json [--margin 0.005] [--prefill-kinds PREFIX,...] [--out RESULT.json]
