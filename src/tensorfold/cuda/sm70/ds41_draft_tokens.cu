@@ -188,6 +188,10 @@ __device__ __forceinline__ void lead(const Args& a, uint32_t generation) {
         if (a.rank < half) store_line(confidence_lines(a, partner, generation, i) + b, v);
         if (2 * i < a.steps) a.confidences[b * a.steps + 2 * i] = __uint_as_float(v.x);
         if (2 * i + 1 < a.steps) a.confidences[b * a.steps + 2 * i + 1] = __uint_as_float(v.z);
+        if (a.steady) {  // the embedding's part is the same on every rank
+          if (2 * i < a.steps) a.steady[b * a.steps + 2 * i] = __uint_as_float(v.x) - tail[2 * i] + tail[0];
+          if (2 * i + 1 < a.steps) a.steady[b * a.steps + 2 * i + 1] = __uint_as_float(v.z) - tail[2 * i + 1] + tail[0];
+        }
       }
     }
   }
@@ -280,6 +284,9 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
       const int i = lane >> 1, r = warp * kWarpRows + i;
       Pick p{-INFINITY, INT32_MAX};
       if (i < kWarpRows) p = {offset[b][r] + (k > 0.f ? bias * k : bias), first + r};
+      if (a.scores && k > 0.f && i < kWarpRows && !(lane & 1) && first + r < kVocab)
+        a.scores[int64_t(b * kBlock + step) * kVocab + first + r] =
+            a.base[(int64_t(b) * kBlock + step) * a.base_stride + first + r] * k + bias * k;
       p = warp_pick(p);
       if (lane == 0) best[b][warp] = make_float2(p.value, __int_as_float(p.id));
     }

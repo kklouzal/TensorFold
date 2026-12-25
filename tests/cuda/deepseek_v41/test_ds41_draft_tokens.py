@@ -154,6 +154,29 @@ def worker(rank, world, port, replays, timings):
                     check(f"B{requests} D{steps} keyed={keyed} confident={confident}", tokens, scores, base, anchors,
                           noise if keyed else None, residual, pre)
 
+    # What rejection sampling reads: the scores without their noise, and the confidences no draft moves; the tokens stay.
+    for requests in (1, 4, 16):
+        base, anchors, noise, residual, pre = inputs(requests, 40 + requests)
+        plain, tokens = (torch.empty((requests, BLOCK), dtype=torch.int64, device="cuda") for _ in range(2))
+        kept = torch.full((requests * BLOCK, SHARD), 7.0, device="cuda")
+        steady = torch.empty((requests, BLOCK), device="cuda")
+        given = dict(noise=noise, residual=residual, pre=pre)
+        usual = drafter.draft(shard(base), anchors, plain, **given)
+        scores = drafter.draft(shard(base), anchors, tokens, **given, kept=kept, steady=steady)
+        if not torch.equal(plain, tokens) or not torch.equal(usual, scores):
+            errors.append(f"B{requests}: keeping the scores moved a result")
+        before = torch.cat((anchors[:, None], tokens[:, :-1]), 1).flatten()
+        inverse = noise[1].repeat_interleave(BLOCK)
+        want = (shard(base).double() + embed[before].double() @ drafter.weight.view(torch.bfloat16).double().T) * inverse[:, None]
+        off = (kept.double() - want).abs()[inverse > 0].max().item()
+        if off > 3e-5 or (kept[inverse <= 0] != 7.0).any():
+            errors.append(f"B{requests}: kept scores off by {off}")
+        hidden = torch.einsum("rsd,rs->rd", residual.double(), pre.double()).view(requests, BLOCK, HIDDEN)
+        want = torch.cat((hidden, embed[anchors].double()[:, None].expand(-1, BLOCK, -1)), 2) @ confidence[0].double()
+        if (steady.double() - want).abs().max().item() > 4e-6:
+            errors.append(f"B{requests}: steady confidences off")
+        digest.update(steady.cpu().numpy().tobytes())
+
     # Tokens into a wider table's columns (the verify step's ids), equal scores, one finite score, none.
     table = torch.full((2, 7), -1, dtype=torch.int64, device="cuda")
     base, anchors, *_ = inputs(2, 5)

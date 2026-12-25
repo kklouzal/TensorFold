@@ -50,7 +50,7 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
         # every width at each verify index class below the context, then the context
         "shape": [((engine, "head", "transaction", 3, 5, context),
                    {"use_prepared_embedding": True, "tokens": 12, "menu": None, "copies": None,
-                    "posted": None})
+                    "posted": None, "rejection": False})
                   for context in (32768, 131072)],
         "owner": [((("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {"copies": None, "plain": ()})],
     }

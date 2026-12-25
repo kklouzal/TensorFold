@@ -83,6 +83,7 @@ struct Layout {
   const int64_t* drafts;      // [lanes, draft_stride], and the logits of their chances: the head's `own` a lane
   const float* confidence;    // [lanes, confidence_stride]
   int64_t draft_stride, confidence_stride;
+  const float* steady;        // null, or [lanes, own]: logits no draft moves, which then choose the row count (rejection)
   const int64_t* copies;      // null (own == depth), or [slots + 1, copies_stride]: the position of a staged continuation's first
   int64_t copies_stride;      //   token, and its copy_tokens tokens, -1 past them; each of them that counts, by copy_logit
   const int64_t* staged;      // [3 .., lanes]: anchors, positions, slots

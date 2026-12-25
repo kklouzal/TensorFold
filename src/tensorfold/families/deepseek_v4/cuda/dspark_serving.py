@@ -1,10 +1,54 @@
 """DSpark speculative serving: preparation of the verification owner and the per-lane acceptance decisions."""
 
 import math
+import os
+import struct
 
 import torch
 
 from . import dspark_weights as dw
+
+
+REJECTION_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION"
+
+
+def rejection_mode() -> str:
+    """How sampled drafts are verified: "" by the target's keyed draw (default), "all" by rejection sampling, "half" by
+    rejection for requests of an odd seed (a comparison on one server). Every rank reads the same variable."""
+    value = os.environ.get(REJECTION_ENV, "0")
+    modes = {"0": "", "1": "all", "half": "half"}
+    if value not in modes:
+        raise ValueError(f"{REJECTION_ENV} must be 0, 1 or half")
+    return modes[value]
+
+
+GRAMMAR_WORD = 6        # of the row words: the nucleus denominator's log2, which nothing reads of a row without a nucleus
+
+
+def verify_words(s) -> list[int]:
+    """Stream ``s``'s ``device_sampling`` row words for a verify vector. Those of a whole-vocabulary draw also say whether the
+    reply has a grammar (``GRAMMAR_WORD``), so that every rank picks the same rule for its drafts (``rejects``)."""
+    from tensorfold.cuda.device_sampling import row_words, whole_row
+
+    words = row_words(s.sampling)
+    if s.constraint is not None and whole_row(words):
+        words[GRAMMAR_WORD] = 1
+    return words
+
+
+def rejects(mode: str, words) -> bool:
+    """Whether a lane of these ``verify_words`` is verified by rejection: a draw from the whole vocabulary (no top-p or min-p
+    cut, whose draws come after the frame) at a temperature whose weights stay within FP64, and a reply without a grammar.
+    A draft that starts a grammar has the frame's rows masked and decided by the keyed draw: were such a reply's other
+    frames decided by rejection, the draft would choose its own rule, and the reply would no longer follow the target."""
+    from tensorfold.cuda.device_sampling import lane_noise, whole_row
+    from tensorfold.cuda.sm70.ds41_reject import LEAST_TEMPERATURE
+
+    if not mode or not whole_row(words) or words[GRAMMAR_WORD]:
+        return False
+    seed, bits = lane_noise(words)
+    inverse = struct.unpack("<d", struct.pack("<q", bits))[0]
+    return 0 < inverse <= 1 / LEAST_TEMPERATURE and (mode == "all" or bool(seed & 1))
 
 
 def sampled_draftable(sampling) -> bool:
@@ -51,10 +95,14 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
               if rows > dw.BLOCK + 1 else None)
     plain = tuple((bucket, depth, *own) for bucket, depth, tokens, menu in shapes
                   if (own := own_rows(bucket, depth, tokens, menu)) is not None)
+    rejection = bool(rejection_mode())
+    if rejection:       # the drafter's scores of a frame, which its verify launches read
+        head.scores = torch.empty((max(bucket for bucket, *_ in shapes) * dw.BLOCK, dw.VOCAB // layout.world),
+                                  dtype=torch.float32, device=target.device)
     posted = PostedDrafts(target.device) if engine.rank == 0 and target.device.type == "cuda" else None
     build = lambda widths: tuple(
         SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True, tokens=tokens,
-                  menu=menu, copies=copies, posted=posted)
+                  menu=menu, copies=copies, posted=posted, rejection=rejection)
         for bucket, depth, tokens, menu in widths
         for index_context in verify_classes(bucket, engine.context))
     return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))

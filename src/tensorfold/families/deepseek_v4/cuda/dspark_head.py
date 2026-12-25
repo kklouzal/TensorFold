@@ -148,7 +148,7 @@ class DSparkHead:
             raise ValueError("the target embedding callback returns FP16 [B*5, 5120]")
         return x
 
-    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None):
+    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None, kept=None, steady=None):
         """(drafts int64 [B, depth], their confidence logits FP32 [B, depth], rank 0's on every rank): positions
         p+1 .. p+depth, greedy or keyed ``noise`` rows, for B requests with anchors, anchor positions and slots as int64
         [B]; graph-capturable.
@@ -158,7 +158,8 @@ class DSparkHead:
         ``embed(ids [B*5]) -> FP16 [B*5, 5120]``, or ``None`` for the installed target's.
         ``head(fp16 [B*5, 5120]) -> FP32 [B*5, V_local]`` is this rank's vocabulary shard of the target head.
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
-        the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
+        the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals). A third entry,
+        INT64 [B], replaces the anchor positions in the noise's keys. ``kept``, ``steady``: ``ds41_draft_tokens.Tokens.draft``.
         """
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
@@ -167,6 +168,7 @@ class DSparkHead:
         inputs, residual, mix = self.fused.draft_rows(self._proposal_rows(anchors, embed), slots, anchor_pos)
         tokens = torch.empty(anchors.shape[0], depth, dtype=torch.int64, device=self.device)
         scores = self.tokens.draft(head(inputs), anchors, tokens,
-                                   noise=None if noise is None else (noise[0], noise[1], anchor_pos),
-                                   residual=residual, pre=ds41_hc.mixes(mix)[0])
+                                   noise=None if noise is None else (*noise, anchor_pos)[:3],
+                                   residual=residual, pre=ds41_hc.mixes(mix)[0],
+                                   **({} if kept is None and steady is None else {"kept": kept, "steady": steady}))
         return tokens, scores

@@ -337,6 +337,14 @@ number of streams, and the streams share them by the drafter's confidence.
 * **Alternatives as a tree: verify the drafter's second choices too.** **Open lead.** Offline, a small tree kept
   x1.047 (0.008) tokens a round with the same rows. The estimate for whole rounds is 1 to 3% at 1 to 3 streams. It
   needs a visibility mask per row, page entries of its own, a commit that moves rows, and second maxima from the head.
+* **Verify sampled drafts by rejection sampling** (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION`, 2026-12-25). **Off by default,
+  proposed.** Real agent traffic on one server at 150 W a GPU, 2,542 requests assigned by their random seed, about one million lane
+  rounds: tokens a round 3.503 to 3.645 (all widths), 3.748 to 3.834 at one stream; the first draft kept 78.9 to 81.9%, the second
+  74.4 to 76.5%, the others equal. By request: tokens a round +3.6% [-1.7, 8.8], tokens/s +8.6% [-0.2, 18.0]. 1,220 questions with known
+  answers, asked under both rules: 90.0 and 90.2% right, difference +0.2 points [-0.9, 1.4]. Price: a sampled reply is no longer the
+  undrafted one of its seed. DFlash on one GPU
+  uses the same rule ([record](../records/rejection-sampling-validation.md)). Gemma 4 on eight V100s dropped separate draws for draft and
+  target in November ([before 1214](experiments-before-1214.md#gemma-4-on-v100)); that result was not repeated here.
 * **Scale the noise that drafter and target share.** **Unproven.** Best case x1.017 (0.011) offline.
 * **Depth that follows a stream's own history.** **Not pursued.** The confidence of the drafts predicts better.
 * **The drafter's attention and its experts in one launch each** (`17670ee5`). **Rejected**, reverted. The whole draft
