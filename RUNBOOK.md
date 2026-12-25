@@ -46,7 +46,7 @@ equal full-context capacity. To share rounds, set `--parallel N` greater than on
 two tensor ranks, Flash Next on one rank, Flash Next GGUF/SM70 on TP1/2/4/8, or Gemma 4 `--tp 8` (1-32).
 Other Flash Next checkpoints refuse concurrent tensor-parallel execution. Its separate same-host NCCL expert-rank mode
 keeps request state and vision on rank 0 and supports concurrent requests; see the
-[desktop guide](docs/desktop-report-remediation.md) for asymmetric GPU shards and coverage limits.
+[desktop guide](docs/records/desktop-report-remediation.md) for asymmetric GPU shards and coverage limits.
 GLM and Nemotron CUDA keep serial request scheduling.
 
 For two tensor-parallel ranks, start a container on each host with network devices and locked-memory support:
@@ -126,9 +126,9 @@ buffers, which startup checks on its own.
 Requested replies need cache space too. Reduce context, reply length, or checkpoint size after a memory
 refusal.
 Measured memory and speed for the RTX PRO 2000 desktop integration (Source06) are recorded in the
-[default-prefetch reference](docs/fork-reference.md#current-default-prefetch-reference), the
-[RotorQuant7 decoder comparison](docs/fork-reference.md#controlled-rotorquant7-decoder-comparison) and the
-[frozen-source shipping qualification](docs/fork-reference.md#frozen-source-shipping-qualification), each with
+[default-prefetch reference](docs/records/measurement-archive.md#current-default-prefetch-reference), the
+[RotorQuant7 decoder comparison](docs/records/measurement-archive.md#controlled-rotorquant7-decoder-comparison) and the
+[frozen-source shipping qualification](docs/records/measurement-archive.md#frozen-source-shipping-qualification), each with
 its exact source, image and workload scope; they are not universal release-qualified memory or speed. See the
 [memory/context guide](docs/fork-reference.md#context-rope-and-yarn). Do not assume model-file size is the whole process
 footprint. Prompt caching uses token-derived message boundaries; `--prefill-grid` is no longer an option.

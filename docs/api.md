@@ -124,7 +124,7 @@ followers execute their routed experts. The standard CUDA server handles `/v1/to
 A shared KV budget can queue a
 request or stop the newest blocked request with an explicit error; existing
 `memory_waits` and `memory_stops` statistics and metrics expose that pressure.
-See [desktop configuration and validation](desktop-report-remediation.md).
+See [desktop configuration and validation](records/desktop-report-remediation.md).
 
 ## Decisions
 
@@ -217,7 +217,7 @@ retain full-token serial identity. Other engine/backend sampling contracts retai
 
 The stochastic drafter uses a fixed request-local linear proposal block with independent proposal, acceptance and
 residual random streams. Greedy drafting retains its existing tree/chain policy. A background request that yields
-its lane continues from the tokens it already sent, at the same positions and keys. See [migration validation](rejection-sampling-validation.md) for the
+its lane continues from the tokens it already sent, at the same positions and keys. See [migration validation](records/rejection-sampling-validation.md) for the
 implementation checkpoint and outstanding installed/native/model gates; historical coupled-sampler measurements
 do not qualify the migrated implementation.
 
@@ -304,7 +304,7 @@ On CUDA, `--parallel auto` serves one request at a time, except Flash Next GGUF 
 full-context capacity. An explicit `--parallel N` above one shares rounds for Qwen3.8-27B on one or two ranks,
 Flash Next on one rank, Flash Next GGUF/SM70 on TP1/2/4/8, Gemma 4 on eight V100s (`--tp 8`, 1-32) and Qwen3.6 on
 one rank; GLM and Nemotron stay serialized. The GGUF provider uses the same scheduler
-and per-request cancellation. See the [V100 qualification](v100-flashnext-validation.md) for its tested scope.
+and per-request cancellation. See the [V100 qualification](records/v100-flashnext-validation.md) for its tested scope.
 For engines with a prefill progress callback, development source also polls
 client cancellation at prompt chunk boundaries, including nonstream requests
 without progress frames. This stops further submissions; already submitted CUDA
@@ -427,7 +427,7 @@ Supported model/backend configurations enforce `response_format` (`{"type": "jso
 or `{"type": "json_object"}`) and vLLM's `guided_json`, `guided_regex`, `guided_choice`, `guided_grammar` (EBNF) and
 `structured_outputs` (`json`, `json_object`, `regex`, `choice` or `grammar`) on CUDA with one or two
 GPUs, alone or under supported `--parallel N` modes. The modern Flash Next provider refuses `--parallel` on two CUDA ranks; other engine/mode support follows
-its family contract. GGUF/SM70 concurrent TP has separate [qualification](v100-flashnext-validation.md);
+its family contract. GGUF/SM70 concurrent TP has separate [qualification](records/v100-flashnext-validation.md);
 this V100 foundation does not install the optional grammar extra. It needs xgrammar on the server: `pip install 'tensorfold[grammar]'`, which also
 installs Torch. Drafting stays on. The engine masks each target row to the tokens the grammar allows
 after that row's path and omits invalid verification paths. The sampling contract above applies to constrained
@@ -572,7 +572,7 @@ the native parser, and grammar source is capped at 96 MiB. These are resource ad
 memory-use guarantees for every admitted grammar.
 
 Verification at source `2dd77a9a` on the local RTX PRO 2000 Blackwell 16 GB uses the installed images in the
-[2026-10-17 qualification](optimization-validation.md#apistatistics-and-strict-tools-local-qualification-2026-10-17).
+[2026-10-17 qualification](records/optimization-validation.md#apistatistics-and-strict-tools-local-qualification-2026-10-17).
 The affected CPU gate passed 476 tests (one MLX-only skip); the focused GPU gate passed 29, including synthetic
 strict lanes/two-rank/MoE cases and the real Flash Next checkpoint's tokenizer/vocabulary with a four-layer model
 cut. Drafted, concurrent and resumed replies match their serial references in those checks. The ordinary full-model
@@ -585,7 +585,7 @@ The later installed Heretic CT NVFP4 qualification at source `099eb4d0` exercise
 the actual checkpoint's XML `True`/`False`/`None` scalar template. Ordinary and
 streamed strict calls preserve booleans, nulls and the literal strings `"True"`
 and `"None"`; strict JSON, prefix reuse, cancellation/recovery and four concurrent
-512-token replies also pass. The [model-specific record](qwen36-ct-nvfp4-validation.md)
+512-token replies also pass. The [model-specific record](records/qwen36-ct-nvfp4-validation.md)
 keeps this single-GPU CUDA scope separate from the earlier Flash Next results.
 
 ## Reasoning
@@ -936,7 +936,7 @@ On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from 
 concurrent engine (`--parallel N`), DeepSeek-V4.1 and Gemma 4 on eight V100s, whose `lanes.memory_wait` counts queued requests blocked on KV
 memory. DeepSeek-V4.1 and Gemma 4 V100 replies also carry `usage.kv` (`context_tokens` of this conversation, `pool_tokens`,
 `reserved_tokens`, `available_tokens`, `max_request_tokens`) so a client can compact each lane against the shared pool. Gemma publishes its byte-budget prefix archive accounting; other serial
-engines may leave `prefix_cache` null. Where a host prefix tier is on (Flash Next, Gemma 4 and DeepSeek-V4.1 TP8), `prefix_cache.host` reports `capacity_bytes_per_rank` (DeepSeek: lowered to what is pinned after a refused pin), `used_bytes_per_rank`, its entry counts and counters; DeepSeek-V4.1 pins its whole capacity at startup in power-of-two chunks and adds `pinned_bytes_per_rank` (equal to the capacity; Prometheus `prefix_host_pinned_bytes`), and with `--prefix-host-retain` above 0 its idle-retention readings (`retain_seconds`, `retain_tokens`, `retained`, `retained_tokens`, `retained_bytes_per_rank`, `retained_oldest_idle_s`, `retain_evictions`, `retain_skipped`; [prefix cache notes](deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain)). With DeepSeek-V4.1's `--prefix-host-shared` the tier is one copy every rank maps: `prefix_cache.host` then adds `shared: true` and names its bytes without `_per_rank` (`capacity_bytes`, `used_bytes`, `pinned_bytes`, `retained_bytes`: held once on the host); the Prometheus series keep their names, their help says "(one copy every rank maps)", and `prefix_host_shared 1` is added ([one-copy tier](deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared)). Requests are counted when they finish, those whose client left (abort) or that failed
+engines may leave `prefix_cache` null. Where a host prefix tier is on (Flash Next, Gemma 4 and DeepSeek-V4.1 TP8), `prefix_cache.host` reports `capacity_bytes_per_rank` (DeepSeek: lowered to what is pinned after a refused pin), `used_bytes_per_rank`, its entry counts and counters; DeepSeek-V4.1 pins its whole capacity at startup in power-of-two chunks and adds `pinned_bytes_per_rank` (equal to the capacity; Prometheus `prefix_host_pinned_bytes`), and with `--prefix-host-retain` above 0 its idle-retention readings (`retain_seconds`, `retain_tokens`, `retained`, `retained_tokens`, `retained_bytes_per_rank`, `retained_oldest_idle_s`, `retain_evictions`, `retain_skipped`; [prefix cache notes](components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain)). With DeepSeek-V4.1's `--prefix-host-shared` the tier is one copy every rank maps: `prefix_cache.host` then adds `shared: true` and names its bytes without `_per_rank` (`capacity_bytes`, `used_bytes`, `pinned_bytes`, `retained_bytes`: held once on the host); the Prometheus series keep their names, their help says "(one copy every rank maps)", and `prefix_host_shared 1` is added ([one-copy tier](components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared)). Requests are counted when they finish, those whose client left (abort) or that failed
 included.
 
 Detailed archive fields such as pins, pending batches, eviction history and host
@@ -1002,7 +1002,7 @@ disable or retuning setting. Uniform legacy admission has no such receipt;
 mixed participation is refused before NCCL initialization.
 Source and installed CPU protocol controls cover this guard. Actual eight-V100
 mesh/model qualification remains separate; see
-[the current evidence](v100-adaptive-validation.md#pp1-physical-stage-admission-a4).
+[the current evidence](records/v100-adaptive-validation.md#pp1-physical-stage-admission-a4).
 
 The following requests are each standalone, separate from execution settings:
 
@@ -1017,8 +1017,8 @@ The following requests are each standalone, separate from execution settings:
 
 Profile manifests are opt-in and hash actual checkpoint/tokenizer/source inputs;
 geometry or filenames alone cannot authorize a profile. See the
-[manifest schema and trust boundary](execution-profile-manifest.md) and
-[V100 implementation/qualification limits](v100-adaptive-validation.md).
+[manifest schema and trust boundary](components/execution-profile-manifest.md) and
+[V100 implementation/qualification limits](records/v100-adaptive-validation.md).
 With startup `--serving-profile-root`, a standalone
 `{"serving_profile":"B.json"}` selects a prepared resident Flash Next SM70
 model/context/KV/method profile. The existing worker and communicator drain old
@@ -1249,7 +1249,7 @@ SM70 text provider; DFlash2 requires TP8 GGUF and an exact execution-profile
 pairing manifest. Requests retain the same sampling and `draft` controls;
 provider selection does not replace target verification. Stock MTP remains
 available. See the [Flash Next recipe](recipes/qwen3.8-flash-next.md) and
-[V100 validation limits](v100-flashnext-validation.md).
+[V100 validation limits](records/v100-flashnext-validation.md).
 
 Resident Flash Next GGUF concurrent CUDA serving can reserve equal complete
 windows using `--parallel N --kv-full-windows N` (N≥2), or `--kv-full-windows auto`

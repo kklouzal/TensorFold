@@ -31,7 +31,7 @@ retuning or a PP2 pipeline. Rebuild the image from this source before using the
 new option; historical images below predate it. Source and fresh installed CPU
 checks cover the partition and integration. New ETP4/2 uses explicit reference
 execution and remains unqualified on actual V100 hardware. See the
-[implementation and evidence limits](../v100-adaptive-validation.md#pp1-expert-partitions-a3).
+[implementation and evidence limits](../records/v100-adaptive-validation.md#pp1-expert-partitions-a3).
 
 The V100/SM70 provider reads the original mixed-GGUF shards through the same
 family engine, with FP16 activations and FP32 recurrent state. It supports
@@ -46,7 +46,7 @@ Use `--no-drafts` for a baseline, or `--drafter /path/to/matching/stock-mtp` wit
 `--mtp-drafts 4` for the matching separate stock head. The original GGUF is never
 rewritten. Tokenizer/config sidecars are staged in the runtime cache. See the
 [V100 serving profile](../../deploy/v100/README.md) and its
-[validation scope](../v100-flashnext-validation.md) before selecting a deployment.
+[validation scope](../records/v100-flashnext-validation.md) before selecting a deployment.
 
 `--indexer-history ram` selects a bounded GPU raw-indexer working set plus a
 lossless asynchronous NUMA-local RAM archive on this GGUF/SM70 provider.
@@ -141,7 +141,7 @@ does not promise that the OS will retain no file pages. The reader drains
 accepted lookups before closing its descriptors. The pinned
 `dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4` GB10 checkpoint passed actual
 installed resident-expert, SSD, native-MTP, vision and four-request protocols at
-bd1 and AUTO source297. [Exact sources, images and limits](../gb10-nvfp4-validation.md)
+bd1 and AUTO source297. [Exact sources, images and limits](../records/gb10-nvfp4-validation.md)
 record the user-selected four-stream comparison. SM89 execution, full-context
 capacity and broader model quality remain unqualified by these GB10 checks.
 
@@ -196,7 +196,7 @@ through the same code; its replies have not been checked on their own.
 
 Not supported here:
 - `--tp 2` on an NVFP4 checkpoint stops at startup. Same-host `--expert-ranks` distributes only routed experts;
-  it has a separate [setup and qualification scope](../desktop-report-remediation.md).
+  it has a separate [setup and qualification scope](../records/desktop-report-remediation.md).
 - `ukisai/Swift-1.5-Qwen3.8-Flash-Next-NVFP4` (186 GB; bf16 linears and n-gram table) has the RadixArk layout apart
   from its bf16 table, which the loader reads, but the whole checkpoint has not been loaded or served here, so it
   is not listed as tested.
@@ -330,7 +330,7 @@ tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --tp 2 --rank 0 --ma
 
 ### Serving
 
-The fork's recorded CUDA measurements are in [optimization validation](../optimization-validation.md).
+The fork's recorded CUDA measurements are in [optimization validation](../records/optimization-validation.md).
 Upstream performance figures elsewhere in this recipe retain their original
 source, device and workload scope; they do not qualify the integrated fork.
 
@@ -349,13 +349,13 @@ still shares memory through the gate. `TENSORFOLD_MULTI_GRAPH_MIB=N` sets an
 explicit MiB ceiling (`0` disables capture). Live checks can stop capture with
 a recorded reason; they do not reserve memory against other processes.
 Other rounds run eagerly with the same bits. Automatic sizing passed the
-[source297 installed GB10 model protocols](../gb10-nvfp4-validation.md#source297-auto-graph-protocols);
-the [four-stream comparison and user choice](../gb10-nvfp4-validation.md#controlled-eight-start-comparison-and-user-selection)
+[source297 installed GB10 model protocols](../records/gb10-nvfp4-validation.md#source297-auto-graph-protocols);
+the [four-stream comparison and user choice](../records/gb10-nvfp4-validation.md#controlled-eight-start-comparison-and-user-selection)
 retain observed single-request tradeoffs. `--parallel auto` selects one
 request. Tensor-parallel two-rank Flash Next retains serial text
 serving through the established communicator and rendezvous store. Concurrent
 requests and supported media stay on rank zero in the separate
-[same-host expert-rank implementation](../desktop-report-remediation.md);
+[same-host expert-rank implementation](../records/desktop-report-remediation.md);
 actual two-GPU qualification remains pending. Persistent lone-stream graph
 selection remains an isolated candidate with its own gates.
 For prefix reuse, the single-request engine and concurrent decoder keep prompt
@@ -371,7 +371,7 @@ extra pass (a fourth ends the pass); in the single-request engine each point end
 states, the concurrent decoder first drops the points a conversation's ladder does not need (it keeps the chain's
 end, its first point and one point a doubling of distance from the end, from 4,096 tokens), then the least valuable:
 a state is worth the tokens it saves x (1 + its decayed reuse count) x 0.5^(age / 120 s) (the shared prefix index,
-docs/deepseek-v41-prefix-cache.md), so a reused conversation outlives short side requests while an unused one still
+docs/components/deepseek-v41-prefix-cache.md), so a reused conversation outlives short side requests while an unused one still
 ages out. A prompt whose client leaves while it prefills keeps
 the state its passes committed. Stream caches grow within the startup window as memory allows;
 inspect the reported capacity.
@@ -563,7 +563,7 @@ requires the GGUF SM70 text provider and its full target vocabulary.
 controls its stopping threshold, and `--no-drafts` selects serial execution.
 DSpark uses the existing position-keyed target verifier and shared scheduler.
 Its proposal graphs use the explicit admitted optimized profile; current host
-evidence and numerical qualification limits are recorded in the [V100 note](../v100-flashnext-validation.md).
+evidence and numerical qualification limits are recorded in the [V100 note](../records/v100-flashnext-validation.md).
 
 `--draft-method dflash2 --drafter /path/to/dflash2 --tp 8` selects the implemented
 four-row DFlash2 candidate through this same engine and scheduler. It requires

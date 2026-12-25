@@ -8,7 +8,7 @@ earlier checks with fresh affected CPU/native, full-model API and completed
 54-request performance checks. It does not claim a complete rerun of every
 test at this source.
 
-The [machine-readable receipt](verification-qwen36-ct-nvfp4-20261017.json)
+The [machine-readable receipt](receipts/verification-qwen36-ct-nvfp4-20261017.json)
 retains exact source, model, image, request, resource and capture identities.
 Later loader changes have a separate qualification boundary described below;
 they do not inherit these measurements automatically.

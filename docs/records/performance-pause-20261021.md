@@ -13,8 +13,8 @@ The GB10 container was verified healthy before and after a live HTTP generation
 that returned `OK` with typed token accounting. Its exact image/CID/configuration
 and both voice peers match the accepted deployment. It already runs the latest
 validated runtime, so no container recreation or experimental image rollout was
-needed. See [the current verification receipt](../deploy/gb10/deployment-performance-pause-20261021.json)
-and [the full deployment qualification](../deploy/gb10/deployment-gemma4-throughput-20261021.json).
+needed. See [the current verification receipt](../../deploy/gb10/history/receipts/deployment-performance-pause-20261021.json)
+and [the full deployment qualification](../../deploy/gb10/history/receipts/deployment-gemma4-throughput-20261021.json).
 
 The direct FP8 packing candidate remains rejected: its loading improvement came
 with an established required request-region regression. The allocator extension,

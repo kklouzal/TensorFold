@@ -59,7 +59,7 @@ with all token comparisons matching but no demonstrated cold repeat.
 
 ## Evidence and remaining gates
 
-The [2026-10-19 stopping checkpoint](verification-rejection-checkpoint-20261019.json)
+The [2026-10-19 stopping checkpoint](receipts/verification-rejection-checkpoint-20261019.json)
 records source `808408aa`: all four installed-image audits passed, and its full
 installed ARM64 CPU suite passed 10,357 tests with 206 documented skips. The GB10
 component run passed 426 tests with four skips on `5cc6dbe3`; only a CPU test

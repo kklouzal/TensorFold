@@ -1,6 +1,6 @@
 # Adaptive V100 source implementation and qualification
 
-The [implementation specification](v100-adaptive-inference-design.md) governs
+The [implementation specification](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md) governs
 the eight-V100 TP8 path. Historical results in
 [the V100 qualification record](v100-flashnext-validation.md) identify their
 original sources and layouts. They do not qualify the adaptive implementation,
@@ -110,7 +110,7 @@ retained across the run. All nine Triton cache files had identical before/after
 hashes; worker mappings identified retained native/helper libraries in those
 cache roots. This records retained/reused artifacts, not cache-hit telemetry or
 a measured startup improvement. Ordinary restart cleanup must preserve the
-cache roots, as described in the [persistent-cache contract](../deploy/v100/README.md#tritonv100-compatibility-and-persistent-caches).
+cache roots, as described in the [persistent-cache contract](../../deploy/v100/README.md#tritonv100-compatibility-and-persistent-caches).
 
 This closes one controlled installed HTTP request and normal retirement on the
 recorded profile. Full-range/model quality, same-weight/BF16 and MTP quality,
@@ -184,7 +184,7 @@ The maintained Compose and candidate Bash recipe expose this backend knob as
 optional `TF_PREFILL_ROWS`; `tensorfold serve --prefill-rows N` sets the same value.
 At the time of this pilot, unset/empty kept the engine's own plan (2,048). Since
 2026-11-18 it resolves to 1,024 on SM70. See
-[the prefill-rows configuration](../deploy/v100/README.md#prefill-rows-prompt-piece-size).
+[the prefill-rows configuration](../../deploy/v100/README.md#prefill-rows-prompt-piece-size).
 
 ## Private native-owned SC117 functional milestone
 
@@ -259,7 +259,7 @@ failures and the unchanged default reference policy remain explicit.
 
 ## Supplied-long client and host admission
 
-The maintained opt-in [supplied-long client](../deploy/v100/README.md#supplied-long-correctness)
+The maintained opt-in [supplied-long client](../../deploy/v100/README.md#supplied-long-correctness)
 records independent oracle/request provenance, actual tokenizer histories,
 explicit N/R/L, cold serial/MTP/SSE parity and positive draft work. Source CPU
 controls passed 322 tests with no skips and no CUDA initialization. These are
@@ -269,7 +269,7 @@ retain their reading contract; strict simultaneous populated-C ownership and
 the overall requested gate remain Unsupported until a separate coherent
 ownership attestation exists.
 
-A source-only [private worker attestation procedure](../deploy/v100/README.md#private-owned-routed-qualification-procedure)
+A source-only [private worker attestation procedure](../../deploy/v100/history/sc117-qualification-2026-10.md#private-owned-routed-qualification-procedure)
 now observes the actual sole-owner round boundary instead of the advisory API.
 It binds all-eight common TP prefix sequences and real State/wire/generation/
 prompt/coordinate/native facts to a fresh run identity and the client service
@@ -445,7 +445,7 @@ diagnostics are bounded and retained in operator tracebacks.
 The installed `7ea3d8ce` successor subsequently passed 214 focused CPU checks
 with no skips, then admitted the actual model with 32 Q4 full-window States on
 each of eight V100 ranks. Arithmetic MTP/cold-serial smoke passed and the
-[partial phase reference](benchmarking.md#first-sc117-q4-reference) completed
+[partial phase reference](trials/sc117-benchmark-trials.md#first-sc117-q4-reference) completed
 levels 1–16 before intentional cancellation during 24. This advances installed
 admission and bounded execution evidence; it does not qualify actual C27
 activity, 32 active requests, complete model quality/performance, native
@@ -527,7 +527,7 @@ recorded in `native-half-partial-prototype-v1/source-CPU51-GPU13-gate-v1.json`,
 SHA256 `844dbef4aaa55384f388ca32ec444f8d1f25d0ad327a0027d8ed4ef4afc127e2`.
 The selector was removed on 2026-11-20 (`97fe5483`) before broader qualification.
 Its only enabled-mode model runs are the
-[balanced short pilot](benchmarking.md#balanced-ordered-half-partial-pilot): four
+[balanced short pilot](trials/sc117-benchmark-trials.md#balanced-ordered-half-partial-pilot): four
 A/B/B/A runs at C1/C8 that measured performance and compared outputs. The full
 concurrency matrix, long-context and output-quality qualification were never run,
 and no deployment default was selected.
@@ -728,7 +728,7 @@ container retirement was exit 0/PID 0 without OOM and with unchanged source/heal
 Graph capture-preparation charges were 113,246,208 bytes per rank, 905,969,664
 across all eight, within the provisional 352,321,536-byte/rank trial allowance.
 This gross charge is neither matched net VRAM overhead nor the whole Engine
-footprint. The [full table and scope](benchmarking.md#combined-graph-islands-and-grouped-gateup-short-curve)
+footprint. The [full table and scope](trials/sc117-benchmark-trials.md#combined-graph-islands-and-grouped-gateup-short-curve)
 retain the excluded 4,096-input warmup and one-repetition descriptive timings.
 Prompt-SHA-aligned historical comparisons still differ: exact IDs/choices are
 73/87 versus `597c` and 69/87 versus `f126`; proposal-work equality is 72/87 and
@@ -783,7 +783,7 @@ CUDA/C++/headers, native FD and SDK remain unchanged. Installed gate:
 SHA256 `874125b1c4771b01d6d048bfdd2e709a229d7cb2dd2a66349894867a84cd2405`.
 This packaging result is separate from the 169/15 source-component result.
 
-The [actual full seven-level trial](benchmarking.md#batched-global-normalization-trial-selection-held)
+The [actual full seven-level trial](trials/sc117-benchmark-trials.md#batched-global-normalization-trial-selection-held)
 then completed the exact old matrix and profile with all protocol/owner checks
 passing and normal retirement. All seven observed rate pairs were higher, but
 only 74/87 outputs and 72/87 proposal-work records match the baseline; 13 outputs
@@ -794,7 +794,7 @@ near-full-history or default-promotion results, and the objectives remain unmet.
 Gate: `global-normalization-model-v1/global-normalization-full7-actual-gate-v1.json`,
 SHA256 `95fb86c8b4627fa8a25ab7d6946115751c06a3d34c3f28d9144207a82d5c39b3`.
 
-The later [same-input witness lifecycle rerun](benchmarking.md#private-same-input-normalization-parity-witness)
+The later [same-input witness lifecycle rerun](trials/sc117-benchmark-trials.md#private-same-input-normalization-parity-witness)
 on source `1d6c5809` / image `cd52d838` passed all 87 HTTP requests and retired
 all eight ranks with closed, nonfailed summaries: 47,872 helper calls and
 1,982,904 summed per-layer rows had zero input/result/status mismatches.
@@ -825,7 +825,7 @@ performance result is inferred from the diagnostic.
 Gate: `coefficient-baseline-repro-v1/baseline-repro-actual-gate-v1.json`, SHA256
 `cca46c70e3fcade464ecc9a0e2e9dad822b54bb16709b76ff83f33e9e768a469`.
 
-The private [router-row observer](benchmarking.md#private-router-row-capture)
+The private [router-row observer](trials/sc117-benchmark-trials.md#private-router-row-capture)
 passed 186 CPU controls with zero skips on the pinned V100 runtime. Exact
 Torch `04cf2557` source inspection confirms its same-dtype contiguous D2H
 copies do not allocate device temporaries. A subsequent removal of one
@@ -1044,8 +1044,8 @@ Current source implements the standard Responses and durable Conversations
 lifecycle, bounded FIFO admission and live input/output credits, the common
 prefix/retained-state catalog, RAM save/restore, and blocked-request requeue.
 Logical API records, reusable computation and guaranteed retained checkpoints
-have separate ownership and resource claims. See the [API contract](api.md#durable-conversations-and-quotas)
-and [fixed serving policy](serving-profiles.md#fixed-endpoint-fifo-and-retention-policy).
+have separate ownership and resource claims. See the [API contract](../api.md#durable-conversations-and-quotas)
+and [fixed serving policy](../serving-profiles.md#fixed-endpoint-fifo-and-retention-policy).
 These implemented paths have CPU software controls; they are not a qualified
 V100 serving configuration.
 
@@ -1056,7 +1056,7 @@ The published composed installed CPU checkpoint uses frozen source tree
 the frozen source; the 2,012 captured inputs and external frontend identities
 were verified without a source overlay or within-run drift. The final receipt
 records the exact result, skip disposition and immutable image identity:
-[CPU software receipt](verification-v100-adaptive-cpu-20261026.json),
+[CPU software receipt](receipts/verification-v100-adaptive-cpu-20261026.json),
 application commit `7d3ddbb9d066fe7451769ad9a36739619ce2d618`. The installed pytest run took
 551.56 seconds.
 
@@ -1094,7 +1094,7 @@ native P1 violation.
 
 Current source selects corrected owned Torch
 `04cf2557f315a350e7eea7ab064288def65db75a` and refuses the older 5ab revision
-for adaptive native-payload promises. The [source foundation record](../deploy/v100/source-foundation.md)
+for adaptive native-payload promises. The [source foundation record](../../deploy/v100/source-foundation.md)
 identifies its immutable SDK/wheel and native CPU controls. Direct IPv4/IPv6
 formatter/concurrency controls, actual-wheel IPv4 normal/forced endpoint and
 Store controls, and the immutable SDK's actual ABI/runtime-content checks pass.
@@ -1113,7 +1113,7 @@ modules**, with nine documented skips in 559.91 seconds. All 707 normal
 site-packages code files and all 2,024 archive inputs (2,013 base scoped inputs)
 matched before/after, with no source overlay. Its client consumer supplies
 OpenAI SDK 3.37 and xgrammar 0.2.8 on the actual corrected source/media stack.
-The [corrected CPU receipt](verification-v100-sdk-rebind-cpu-20261026.json)
+The [corrected CPU receipt](receipts/verification-v100-sdk-rebind-cpu-20261026.json)
 records full identities, raw-result hashes and skip disposition. The earlier
 5,582 result remains separate historical evidence; it was not transferred.
 
@@ -1133,7 +1133,7 @@ and after, without a runtime source overlay. The mapping-policy successor at
 `805246a27273b16948d984ecf0072fe71705ecad605b02a1e952eb8810718e60`.
 It passed 66 affected controls and actual immutable-image source/header/native/
 combined-media checks around a native 2-MiB shared mapping. The
-[portable-policy receipt](verification-v100-portable-policy-cpu-20261027.json)
+[portable-policy receipt](receipts/verification-v100-portable-policy-cpu-20261027.json)
 preserves both result scopes; the full 187-module gate was run on f8, not 6da.
 Actual successor target acceptance after GPU work and all broader model/resource/
 quality/performance gates remain separate and pending.
@@ -1146,7 +1146,7 @@ attention/capacity/policy/execution-identity cases and 24 subtests in 11.88 s,
 plus 33 actual new-FD ABI/I/O/snapshot/listener cases and five subtests in 3.24 s.
 All 715 package records and 46 protected metadata files matched before/after.
 The new FD binary has its own identity and actual tests; it is not labelled the
-old binary. The [affected-image receipt](verification-v100-attention-runtime-cpu-20261027.json)
+old binary. The [affected-image receipt](receipts/verification-v100-attention-runtime-cpu-20261027.json)
 records these scoped results separately from the older full 187-module run.
 The fix avoids legacy wheel metadata only when that private attention candidate
 is inapplicable; it preserves source04cf ineligibility and real math/workspace/
@@ -1161,7 +1161,7 @@ allocations, resource accounting and position guards are preserved. Whole wheel
 158 constructor/logical/retention/indexer/prefix checks in 10.63 s, 1,177 State/
 storage checks in 32.24 s, and 231 engine/Multi/profile/position/media caller
 checks in 21.85 s. All 715 package records and 46 protected files remained
-unchanged. The [logical-context receipt](verification-v100-logical-context-cpu-20261027.json)
+unchanged. The [logical-context receipt](receipts/verification-v100-logical-context-cpu-20261027.json)
 retains the original 72 fixture failures and their justified three-fixture
 correction; the application wheel/image did not change for that fixture repair.
 This is a new affected-source result, with no full 187-module rerun claim.
@@ -1178,7 +1178,7 @@ controls. A lifetime AST fixture required the actual `context_window` property
 and logical 2,048 plan while retaining physical 2,053/depth four and all original
 assertions. Its 15-test/two-subtest leaf reran successfully; 23 nonoverlapping
 additional cases retain their separate earlier pass. The original five fixture
-failures remain preserved. The [startup-order receipt](verification-v100-startup-order-cpu-20261027.json)
+failures remain preserved. The [startup-order receipt](receipts/verification-v100-startup-order-cpu-20261027.json)
 binds all 715 package records and protected/configuration checks without a new
 full 187-module claim. A live whole-wheel diagnostic passed the previous rank-0
 failure boundary, with all eight ranks joining target input preparation; the
@@ -1186,7 +1186,7 @@ reported model state remained loading, with no health or complete-output
 acceptance claimed.
 
 NVIDIA compiler issue **6111901** remains a separate release gate; see the
-[source-foundation contract](../deploy/v100/source-foundation.md#compiler-issue-6111901-remains-a-release-gate).
+[source-foundation contract](../../deploy/v100/source-foundation.md#compiler-issue-6111901-remains-a-release-gate).
 Actual V100/TP8 CUDA/NCCL execution, model output/numerics/quality, physical
 capacity, allocator/RSS/NUMA and whole-workload performance remain unqualified
 for this source. Native IO wall deadlines are not inferred from Store wait
@@ -1243,7 +1243,7 @@ Four documented optional/environment cases were skipped. The ordinary wheel
 image is `sha256:30e7036aa0d23ed4bb203f68a2d6e5f34cda617d06bf5cc2a8297d60080ef2bc`;
 all 694 installed code files matched immutable source tree
 `72aa4e585f2747ae02da083bb7a0d5958358212a`, with no source overlay.
-[The maintained receipt](verification-sm70-media-integration-20261026.json)
+[The maintained receipt](receipts/verification-sm70-media-integration-20261026.json)
 records provenance and limitations.
 
 Coverage includes the actual bounded CPU media work/TP input/App ownership path,
@@ -1558,7 +1558,7 @@ Use an owned host-backed `/cache` for `TRITON_CACHE_DIR=/cache/triton` and the
 selected `TORCH_EXTENSIONS_DIR`, retaining entire trees and compiler/cache
 metadata across restarts. In-image HOME is read-only and is not the cache
 owner. Retire workers before clearing/replacing their loaded compiler artifacts.
-See the [persistent-cache launch contract](../deploy/v100/README.md#tritonv100-compatibility-and-persistent-caches).
+See the [persistent-cache launch contract](../../deploy/v100/README.md#tritonv100-compatibility-and-persistent-caches).
 Normal readiness and later model gates remain required. No whole-model quality,
 useful capacity or performance qualification follows from these operator checks.
 
@@ -1843,7 +1843,7 @@ At that component checkpoint, actual SM70 compilation/execution, canonical
 SC117/MTP model and media quality, complete resource/capacity and matched
 end-to-end performance were unrun. Subsequent native AMD64 editable-build,
 CPU-load and offline SM70 component compile/load evidence is recorded in the
-[fresh-bootstrap report](../deploy/v100/source-foundation.md#executed-fresh-bootstrap).
+[fresh-bootstrap report](../../deploy/v100/source-foundation.md#executed-fresh-bootstrap).
 Those earlier GB10/dev-01 results do not provide actual V100 execution or a
 selected final V100 SDK. Access to `V100_HOST` is now available; the subsequent
 standalone component campaign below records its own physical evidence. It does
@@ -1959,7 +1959,7 @@ single-device fixtures, not a multi-GPU/NCCL run or native `gguf_ops` execution.
 SC117/MTP/DFlash model/state/quality, resident capacity, performance, final SDK
 qualification and vendor issue6111901 disposition remain open. No runtime
 selection, guard or production setting changed. See the
-[source-foundation gates](../deploy/v100/source-foundation.md#required-primitive-and-library-gates).
+[source-foundation gates](../../deploy/v100/source-foundation.md#required-primitive-and-library-gates).
 
 ### Collective fixture Store backend
 
@@ -2278,7 +2278,7 @@ DSpark and DFlash2 are separately implemented methods. A DFlash checkpoint is
 not inferred from a model name or classified as stock MTP. The current
 `--draft-method dflash2`/`--drafter` path uses the same Engine and prepared
 serving-profile lifecycle, with exact `draft_pairing` content authority before
-CUDA allocation. Its [provider/runtime](../src/tensorfold/families/qwen4_exp/cuda/dflash2_runtime.py)
+CUDA allocation. Its [provider/runtime](../../src/tensorfold/families/qwen4_exp/cuda/dflash2_runtime.py)
 implements completed-HC feature conditioning, target embedding/head aliases,
 bounded FP16 draft windows, accepted-prefix recovery and warm maintenance.
 The implemented block is four rows, with one to three proposals selected
@@ -2315,7 +2315,7 @@ Lowering the admission ceiling preserves running requests; raising it cannot
 exceed the capacity already allocated. Active requests keep their full-context
 reservation until completion/cancellation and retirement of their readers.
 
-Opt-in [serving profiles](serving-profiles.md) add the structural transition for
+Opt-in [serving profiles](../serving-profiles.md) add the structural transition for
 context, codec, model and method through a prepared local manifest. The same
 worker and communicator drain model-bound prepared/queued requests, retire old
 resources before replacement allocation, and publish after all-rank readiness.
@@ -2400,7 +2400,7 @@ idle endpoint in anticipation of an unspecified future resumption.
 Execution profile registration uses either startup-bound proof references or a
 standalone `{"profile_manifest": "new/manifest.json"}` request. Verification is
 queued to the TP worker; paths cannot escape the configured evidence directory.
-See [the exact manifest contract](execution-profile-manifest.md). Qualified
+See [the exact manifest contract](../components/execution-profile-manifest.md). Qualified
 covering regions are explicit and nonoverlapping; token-by-token changes inside
 one proven region can retain its selected execution plan. No measurements are
 fabricated when the table has no eligible region.
@@ -2408,7 +2408,7 @@ fabricated when the table has no eligible region.
 ## Reproducible hardware and workload evidence
 
 After building the V100 verification image as described in
-[the deployment guide](../deploy/v100/README.md), record the actual server:
+[the deployment guide](../../deploy/v100/README.md), record the actual server:
 
 ```bash
 python tools/v100_adaptive_qualification.py inventory \
@@ -2517,7 +2517,7 @@ incumbent cases remain intact; the two new RN cases use
 the same family across eager/graph execution and full 8/head4 transport against a separate full 8
 RN owner. All 32 family-tagged child VMA-FD origins, once-only funding/resource
 reports, phase admission checks and ordered retirement were verified. The
-[isolated verification derivative](../deploy/v100/source-foundation.md#isolated-vma-fd-verification-mode)
+[isolated verification derivative](../../deploy/v100/source-foundation.md#isolated-vma-fd-verification-mode)
 is `sha256:efb4cb8f860881368f507a51920214d5ce5cb0d6e2eb8c80c5848fe16c0b4744`.
 Both runs retired without OOM, residual GPU contexts or source/health changes.
 

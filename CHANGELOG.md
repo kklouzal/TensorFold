@@ -21,20 +21,20 @@ GitHub has the full notes and the measurements behind them.
   that something later reads: 30K-token prompts at about 9,900 tokens/s instead of 5,300, with results equal but for
   rounding. A long prompt keeps a resume point every 65,536 tokens besides those at its messages and its end (8,192 before),
   so a prompt that changes inside one very long message recomputes more of it.
-  [Prompt rows of the decoder layers](docs/recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24)
+  [Prompt rows of the decoder layers](docs/records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)
   The router of prompts and of one- and two-row rounds no longer loses digits on low scores (16 of 44,960 rows chose other
-  experts than DeepSeek's code). [The router's softplus](docs/recipes/deepseek-v41-v100.md#the-routers-softplus-2026-12-24)
+  experts than DeepSeek's code). [The router's softplus](docs/records/deepseek-v41-v100-diary.md#the-routers-softplus-2026-12-24)
 - **DeepSeek-V4.1 on V100: one stream decodes about 3% faster, two about 2%.** Three large reads (an indexer projection,
   the index keys and the drafter's vocabulary weights) no longer push the kernels' machine code out of the GPU's L2 cache.
   A round takes 2.9% less time at one stream with 8K prompts and 2.7% less with a 100K prompt, with the same output bits.
   Eight streams choose how many draft rows a round verifies: 950 tok/s instead of 928.
-  [Less left in the L2 cache](docs/recipes/deepseek-v41-v100.md#less-left-in-the-l2-cache-2026-12-24)
+  [Less left in the L2 cache](docs/records/deepseek-v41-v100-diary.md#less-left-in-the-l2-cache-2026-12-24)
   Up to four streams of chats past 32K tokens gain another 1.0 to 1.6% (one and two streams 0.4 to 0.8% past 128K; none past
   256K), with the same output bits.
-  [Verify graphs per index class](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)
+  [Verify graphs per index class](docs/records/deepseek-v41-v100-diary.md#verify-graphs-per-index-class-2026-12-04)
   Rounds of six streams are another 1.9% shorter and of eight 1.1%, because attention and its output projections run as
   separate kernels again.
-  [Attention in separate launches](docs/recipes/deepseek-v41-v100.md#attention-in-separate-launches-again-2026-12-24)
+  [Attention in separate launches](docs/records/deepseek-v41-v100-diary.md#attention-in-separate-launches-again-2026-12-24)
 - **DeepSeek-V4.1 on V100: a new message no longer waits for the prompts before it.** Prompts pause for each other inside
   their 8,192-row chunks: foreground before background, then the fewest tokens left first. A turn on a cached 100K chat
   begins 0.3 s after it is sent while a 60K prompt fills (0.6 to 1.5 s before), and a reply beside a background prompt
@@ -72,11 +72,11 @@ GitHub has the full notes and the measurements behind them.
   every layer, so that a round's experts split more evenly. The copies take 174 MB a GPU (the KV pool is 2.1% smaller), and
   with them a reply's rounding depends on the requests beside it: `--no-expert-balance` keeps
   [the former reproducibility](docs/api.md#reproducibility-on-deepseek-v41-cuda). Prompts are not slower.
-  [Measurements](docs/recipes/deepseek-v41-v100.md#the-decode-indexer-in-one-launch-2026-12-23)
+  [Measurements](docs/records/deepseek-v41-v100-diary.md#the-decode-indexer-in-one-launch-2026-12-23)
 - **DeepSeek-V4.1 on V100: decode rounds are another 0.8-1.5% shorter at 1-16 streams, with identical results.** Decode
   kernels order their memory with release and acquire operations instead of full fences, and the decode indexer's gathers
   use 128-byte NVLink lines and send only the scores a row has (a 9.0 MB mailbox a GPU).
-  [Measurements](docs/recipes/deepseek-v41-v100.md#lighter-ordering-and-wider-gathers-2026-12-23)
+  [Measurements](docs/records/deepseek-v41-v100-diary.md#lighter-ordering-and-wider-gathers-2026-12-23)
 - **DeepSeek-V4.1 on V100: decode rounds are about 4% shorter, 16-22% under an active grammar.** The attention's query
   and window rows, the compressor, the index selection, and the work between two verify frames each run in one launch or
   two for up to 64 decode rows, and the hyper-connection transition makes the cross-GPU sum it adds. Verify rounds run
@@ -84,7 +84,7 @@ GitHub has the full notes and the measurements behind them.
   On eight V100s with 8K prompts and 1-16 requests all streams together decode 4.6% faster (geometric mean, no cell
   slower) and prefill is 0.9% faster; strict-JSON replies decode 22-77% faster at 1-4 streams. Teacher-forced scores of
   the same texts under one expert placement: prefill identical at 99% of the positions, decode 0.006 nats a token lower.
-  [Measurements](docs/recipes/deepseek-v41-v100.md#fuller-launches-and-masks-beside-the-forward-2026-12-23)
+  [Measurements](docs/records/deepseek-v41-v100-diary.md#fuller-launches-and-masks-beside-the-forward-2026-12-23)
 - **DeepSeek-V4.1 on V100: decode is 16-40% faster per stream.** A decode layer of up to 64 rows runs one kernel launch
   per stage instead of about thirty small ones, the DSpark draft head runs on the same kernels, and weights are read so
   that they do not push the kernels' machine code out of the GPU's L2 cache. On eight V100s with 8K prompts and 1-16
@@ -153,14 +153,14 @@ GitHub has the full notes and the measurements behind them.
   five admitted requests (fill bypass width 6, before 2): one to four streams decode 1.7-2.4 times as fast beside a
   20K append to 8K-256K of context. Closed-loop sessions finish their turns 4-12% sooner without that change; with it,
   four sessions at 100K finish 17% sooner. The 12-cell 8K matrix is level in decode and 1.2% faster in prefill.
-  [Drafting beside a long prompt](docs/recipes/deepseek-v41-v100.md#drafting-beside-a-long-prompt-2026-12-22)
+  [Drafting beside a long prompt](docs/records/deepseek-v41-v100-diary.md#drafting-beside-a-long-prompt-2026-12-22)
 - **DeepSeek-V4.1: more tokens are drawn on the device.** With top-k off, a reply's first token after its prompt and
   the decode rows a grammar masks are now drawn by the keyed device sampler from the gathered logits, instead of a host
   draw over the full vocabulary. The draws are the same function of seed and position.
 - **DeepSeek-V4.1: decode index scores on the tensor cores.** The scores every decode row takes against its visible
   index keys run on Volta's tensor cores with identical bits (median 8x faster in the single-GPU bench, no cell
   slower). On eight V100s decode rounds are 7-14% shorter at 256K context, 17% at 704K and 1-4% at 8K-64K.
-  [Index scores on the tensor cores](docs/recipes/deepseek-v41-v100.md#index-scores-on-the-tensor-cores-2026-12-21)
+  [Index scores on the tensor cores](docs/records/deepseek-v41-v100-diary.md#index-scores-on-the-tensor-cores-2026-12-21)
 - **DeepSeek-V4.1: prompt rows of the pool layers score only their pool.** Past the candidate-pool cutoff, layers 24
   to 36 score each prompt row's 16,384 pool slots instead of every visible key, with the same selections: 241 to 9 ms
   per 8,192-row chunk at 786,432 keys on one V100.
@@ -520,7 +520,7 @@ GitHub has the full notes and the measurements behind them.
   former FP32 sgemm. The H64 RoPE chains are native kernels, and the allocator uses growable segments. KV pages rose
   1.0-1.4% and decode rounds took 0.3-3.1% less time; teacher-forced quality and draft acceptance were unchanged. See
   the
-  [recipe](docs/recipes/deepseek-v41-v100.md#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
+  [recipe](docs/records/deepseek-v41-v100-diary.md#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
 - **DeepSeek V4.1 fits 5.7% more KV pages on eight V100s.** Prefill routed experts decode the GGUF rows inside the
   lattice GEMMs instead of transcoding them for every forward, bit-identically (+3.1% KV pages, agent-turn time to
   first token 8-10% lower). DSpark's draft attention banks stay FP16 on a tensor-core GEMM (+2.5% KV pages,
@@ -541,11 +541,11 @@ GitHub has the full notes and the measurements behind them.
   passes into layer groups (DeepSeek V4.1, Gemma 4 `--tp 8`, Flash Next tensor-parallel). There is still no setting.
 - **DeepSeek V4.1 on eight V100s drafts through eight concurrent requests** and fuses its draft acceptance and
   sampling. Decode is 2.1% faster at ETP4, at 4.3% fewer KV pages. See the
-  [recipe](docs/recipes/deepseek-v41-v100.md#drafting-through-c8-and-decode-overlap-2026-12-05).
+  [recipe](docs/records/deepseek-v41-v100-diary.md#drafting-through-c8-and-decode-overlap-2026-12-05).
 
 - **DeepSeek V4.1 W8 on eight V100s.** The verified 16-lane profile uses ordinary
   decode run-ahead at an admitted width of eight or more and adaptive DSpark at narrower
-  loads. See the [recipe](docs/recipes/deepseek-v41-v100.md#verified-16-lane-w8-profile)
+  loads. See the [recipe](docs/records/deepseek-v41-v100-diary.md#verified-16-lane-w8-profile)
   for its fixed workload, quality comparison, and capacity.
 
 - **CPython 3.15.2.** The Linux runtime requires Python 3.15.

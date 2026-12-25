@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # Normal installed native, exact raw-quality and balanced generation gates
-# qualify this startup/request envelope; see docs/optimization-validation.md.
+# qualify this startup/request envelope; see docs/records/optimization-validation.md.
 SERIAL_FORMATS: tuple[str, ...] = ("rotorquant7",)
 MTP_FORMATS: tuple[str, ...] = ("rotorquant7",)
 RUNTIME = (

@@ -179,14 +179,14 @@ can use A4; a group containing a nonnative rank uses W4A16 throughout.
 Installed ARM source `bd1f0e9d` ran the full Flash Next ModelOpt export
 `dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4` on GB10 with resident routed
 experts, SSD n-grams, native MTP, vision and four concurrent slots. The
-[source-specific validation](../gb10-nvfp4-validation.md) records exact 512-token
+[source-specific validation](../records/gb10-nvfp4-validation.md) records exact 512-token
 serial/MTP/concurrent identity, image/video and strict-tool checks, observed HTTP
 rates and remaining final-composition/performance gates.
 
 The normal public constructor was exercised on `RishabhSinha/Qwen3.5-9B-NVFP4` revision
 `d51f8fa57a09df7d91a2d84017b7f7cb310887da`, a compressed-tensors `nvfp4-pack-quantized` export,
 on the RTX PRO 2000 Blackwell with 16 GB VRAM and 64 GB RAM. The Source06 image identified in the
-[README](../fork-reference.md#additional-exercised-checkpoints) completed nine 64-token generations each for
+[README](../records/measurement-archive.md#additional-exercised-checkpoints) completed nine 64-token generations each for
 `full` and `checkpoint`, exactly matching each mode's prior teacher. The runs used context 512, one stream,
 max row width 16, BF16 KV, drafts off, `--prefill-fp8` disabled and the default 4 GiB reserve, through the
 public constructor without admission, loader or precision hooks. Checkpoint/model bytes remained unchanged,
@@ -200,7 +200,7 @@ Each mode reproduced three 512-token coding replies and passed supported
 API/concurrent/strict-JSON checks through composite verification. This export
 needs explicit `stop: ["<|im_end|>"]`; its JSON-call template correctly refuses
 XML-only strict function tools and the strict Harness catalog. The
-[qualification](../small-nvfp4-validation.md) gives exact observed rates,
+[qualification](../records/small-nvfp4-validation.md) gives exact observed rates,
 resource limits, images and retained failed test assumptions. It does not
 qualify Flash Next's RAM-backed experts or new drafting/vision configurations.
 

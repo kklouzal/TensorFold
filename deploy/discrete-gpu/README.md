@@ -46,7 +46,7 @@ full configured window and completed ordinary and streaming generations.
 Same-container restart and subsequent complete generations also passed, with
 `unless-stopped` restart behavior configured.
 The selected image and measured settings are recorded in the
-[fork reference](../../docs/fork-reference.md#full-native-context-deployment).
+[fork reference](../../docs/records/measurement-archive.md#full-native-context-deployment).
 Startup reserves the full configured KV capacity and service workspace; short
 successful generations do not establish performance or quality at a filled
 262,144-token window. Earlier shipping API results used a different context,
@@ -217,7 +217,7 @@ followers load their assigned routed-expert banks. It supports rank-zero shared
 request rounds; tensor-parallel `--tp 2` restrictions remain separate. EXL3
 expert partitioning is refused.
 
-[Desktop remediation contracts and launch examples](../../docs/desktop-report-remediation.md)
+[Desktop remediation contracts and launch examples](../../docs/records/desktop-report-remediation.md)
 show both explicit UUID and CDI selection, the compatibility launcher before
 rank creation, the trusted Harness rank entrypoint, and an explicit larger
 shared-memory allocation for NCCL. Check each GPU's UUID-to-CUDA-index mapping,
@@ -233,7 +233,7 @@ two request slots; it keeps normal precision and can return capacity errors.
 Leaving it unset retains reservation for all slots. Full-context capacity and
 service workspace must still fit on rank zero.
 
-The [packed affine expert cache](../../docs/packed-expert-cache.md) is also
+The [packed affine expert cache](../../docs/components/packed-expert-cache.md) is also
 opt-in. Add `TENSORFOLD_PACKED_EXPERT_CACHE` and
 `TENSORFOLD_PACKED_EXPERT_CACHE_BYTES` explicitly to the container environment
 or a local Compose override; `.env` interpolation variables are not forwarded

@@ -1,7 +1,7 @@
 # Bounded SM70 vision component
 
 This component implements the GGUF vision import and fixed-device encoder
-boundary for the [adaptive design](v100-adaptive-inference-design.md). Flash Next
+boundary for the [adaptive design](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md). Flash Next
 GGUF TP8 serving reaches it through `--vision --media-profile-manifest FILE
 --no-graphs`, which builds the media runtime with the
 [bounded CPU frontend](sm70-media-frontend.md) and media MTP. V100 qualification of

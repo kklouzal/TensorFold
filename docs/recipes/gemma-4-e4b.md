@@ -24,7 +24,7 @@ Image
 `sha256:2326daf164b0cf0598dcbdde987f07bd499dc1206cec61d0568aa3a76bb78927`
 contains the complete installed wheel and an owned allocator adapter. Exact
 source UID and adapter hash are in the
-[deployment record](../../deploy/gb10/deployment-gemma4-e4b-20261101.json).
+[deployment record](../../deploy/gb10/history/receipts/deployment-gemma4-e4b-20261101.json).
 The source capture includes uncommitted integration code, so commit `d0ad6c24`
 alone does not reproduce it. P01 scalar preparation was archived/reverted
 before capture and is not part of this deployment. No serving source overlay or

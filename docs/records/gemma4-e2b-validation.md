@@ -23,7 +23,7 @@ the recorded C source. The application-only image build used the guarded
 protected CUDA entrypoint/provider verification. It did not replace the SDK
 with an unqualified dependency installation.
 
-The [compact receipt](../deploy/gb10/deployment-gemma4-e2b-baseline-20261031.json)
+The [compact receipt](../../deploy/gb10/history/receipts/deployment-gemma4-e2b-baseline-20261031.json)
 records these public identities. These documents describe the qualified wheel;
 subsequent README edits alter wheel metadata and require a new source capture
 and image identity when rebuilt.
@@ -31,7 +31,7 @@ and image identity when rebuilt.
 ## Model and launch contract
 
 Target and companion revisions are pinned in the
-[E2B recipe](recipes/gemma-4-e2b.md). The baseline retains all target tensors,
+[E2B recipe](../recipes/gemma-4-e2b.md). The baseline retains all target tensors,
 BF16 target weights, BF16 KV, BF16 companion projections, eight verification
 rows (seven proposals), one request lane and native context `131072`. The
 checkpoint's own tokenizer, chat template and generation metadata remain in

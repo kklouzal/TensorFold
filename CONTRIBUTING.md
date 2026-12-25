@@ -134,7 +134,7 @@ context, parallelism, cache state, workload, comparison order, and uncertainty.
 Separate source checks, synthetic tests, and actual installed-container or
 full-model results. Record unrun checks as pending; a result for an earlier image
 does not qualify a later image. Keep the current evidence scope in
-[optimization validation](docs/optimization-validation.md).
+[optimization validation](docs/records/optimization-validation.md).
 
 For an ongoing task, retain its decisions, source identities, commands, failures,
 results, and remaining gates in a persistent ledger. Private experiment packets

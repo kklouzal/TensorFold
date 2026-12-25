@@ -435,7 +435,7 @@ More rules:
 - **Grammars.** Rank 0 computes the masks while the forward runs. It reads the posted drafts first
   (`FixedDraftDecoder._mask`, `OP_DRAFT_MASK`).
 
-More detail: [Rows by confidence](../recipes/deepseek-v41-v100.md#rows-by-confidence-2026-12-22) and
+More detail: [Rows by confidence](../records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22) and
 [DSpark at native context](../recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
 
 ### 3.6 Prompt processing
@@ -453,7 +453,7 @@ More detail: [Rows by confidence](../recipes/deepseek-v41-v100.md#rows-by-confid
   early message ends, the last message ends, one in every `POINT_ROWS` rows, and the end of the prompt.
 
 More detail:
-[Prompt rows of the decoder layers](../recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24).
+[Prompt rows of the decoder layers](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24).
 
 ### 3.7 Memory
 
@@ -483,7 +483,7 @@ them (`cuda/kv_persist.py`). The image carries an identity (`DS41Engine._kv_iden
 TP and ETP, context, page layout, snapshot sizes, drafter. A different identity means that the image is not used.
 `target.KV_FORMAT` is part of it.
 
-More detail: [prefix cache](../deepseek-v41-prefix-cache.md) and
+More detail: [prefix cache](../components/deepseek-v41-prefix-cache.md) and
 [the sliding window's rows](../recipes/deepseek-v41-v100.md#the-sliding-windows-rows).
 
 ### 3.8 Native extensions
@@ -576,7 +576,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
   position when a forward continues; `target.prompt_rows` and `target.window_from` for incomplete windows.
 - **Tests.** `test_deepseek_v41_prefix.py`, `test_ds41_prefix_regressions.py`, `test_deepseek_v41_prompt_rows.py`,
   `test_prefix_index.py`, `test_prefix_pins.py`, `gpu:test_ds41_prefix_stream.py`, `gpu:test_window_ring.py`.
-- More rules: [Exactness invariants](../deepseek-v41-prefix-cache.md#exactness-invariants) of the prefix cache.
+- More rules: [Exactness invariants](../components/deepseek-v41-prefix-cache.md#exactness-invariants) of the prefix cache.
 
 ### 4.7 Saved data has a version
 
@@ -678,7 +678,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
   `test_flashnext_layer_groups_host.py`, `test_gemma4_sm70_split.py`, `test_prefix_index.py`, `test_prefix_pins.py`.
 - **Tests:** `test_deepseek_v41_sched.py`, `test_deepseek_v41_prefix.py`, `test_deepseek_v41_prompt_rows.py`,
   `test_ds41_prefix_regressions.py`, `test_ds41_host_retain.py`, `gpu:test_ds41_prefix_stream.py`.
-- **Docs:** recipe, "What runs"; [prefix cache](../deepseek-v41-prefix-cache.md).
+- **Docs:** recipe, "What runs"; [prefix cache](../components/deepseek-v41-prefix-cache.md).
 
 ### 5.5 Add a field to the API
 
@@ -707,7 +707,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
 - **Watch:** a new server cannot restore an older image. Say so in the release notes.
 - **Tests:** `gpu:test_kv_pack.py`, `gpu:test_rotor_cache.py`, `gpu:test_window_ring.py`, `gpu:test_ds41_query.py`,
   `gpu:test_sm70_ds41_sparse_attention.py`, `gpu:test_dspark_speculation.py`, `test_ds41_host_persist.py`.
-- **Docs:** recipe, "The sliding window's rows"; `README.md`; [prefix cache](../deepseek-v41-prefix-cache.md).
+- **Docs:** recipe, "The sliding window's rows"; `README.md`; [prefix cache](../components/deepseek-v41-prefix-cache.md).
 
 ### 5.8 Add a model family
 

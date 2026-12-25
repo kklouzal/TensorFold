@@ -4,7 +4,7 @@ Installed source `bd1f0e9d` passed four full-checkpoint protocols and a separate
 public CLI/strict-tool check on one NVIDIA GB10 (SM12.1, native ARM64). The model
 is [`dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4`](https://huggingface.co/dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4)
 at revision `be794b990578ef3031eccf9f28e675a289a09ee9`. The
-[machine-readable receipt](verification-gb10-nvfp4-20261018.json) binds the exact
+[machine-readable receipt](receipts/verification-gb10-nvfp4-20261018.json) binds the exact
 source, images, model metadata, raw evidence hashes and remaining gates.
 
 The later `297e8487` composition also passed two installed AUTO graph model
@@ -32,7 +32,7 @@ Native NCCL reports 23203; NVCC is 13.4.92. The model runs admitted the sealed
 forward-compatibility driver `libcuda.so.615.71.09`, API 13040, on this host.
 That is actual device admission, not eligibility inferred from a CUDA label.
 
-The [managed foundation](../deploy/gb10/foundation.md) protects the Python closure,
+The [managed foundation](../../deploy/gb10/foundation.md) protects the Python closure,
 SDK, compiler-owned C++ runtimes and selected native providers. Supported Torch
 RTLD/preloads and Triton tool/header/libdevice controls select the core SDK.
 Exact protected official TorchVision CUDART/NVJPEG members and cuda-bindings'
@@ -47,7 +47,7 @@ All four profiles used 48 resident ModelOpt routed banks, `--precision checkpoin
 `--kv-dtype rotorquant-iso4`, `--parallel 4`, `--ple-on-ssd` and `--vision`.
 Native MTP was disabled or set to three/six proposals as shown below. The export's
 declared static group-16 W4A4 uses TensorFold's explicit FP32 round-to-nearest
-[native arithmetic](cuda-kernel-contracts.md); shared/backbone/MTP tensors keep
+[native arithmetic](../components/cuda-kernel-contracts.md); shared/backbone/MTP tensors keep
 their separately declared representations. Equality below is within this math
 and KV format, not against full precision or another runtime's quantizer.
 
@@ -192,7 +192,7 @@ passed, with minimum sampled MemAvailable of 122,127,585,280 B. This is a
 composite follow-up, not a clean rerun of all 152 native cases; overlapping
 counts are not added. The original failed run remains failed in the receipt.
 
-The [receipt's `source297_auto` entry](verification-gb10-nvfp4-20261018.json)
+The [receipt's `source297_auto` entry](receipts/verification-gb10-nvfp4-20261018.json)
 binds these actual source/images, graph accounting, cache usage, raw logs,
 provider/outer receipts and remaining scope. The clean full-project CPU rerun,
 native coverage beyond the recorded composite selections,

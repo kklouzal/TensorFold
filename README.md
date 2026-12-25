@@ -86,7 +86,7 @@ What all lanes on eight V100s share:
 - **Prompt formats are part of the server.** DeepSeek-V4.1 uses [its own renderer](docs/recipes/deepseek-v41-v100.md#the-prompt).
   Gemma 4 should be started with
   [`gemma4-chat-template-tensorfold-20261218.jinja`](deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja)
-  ([what it changes](docs/gemma4-cuda-validation.md#chat-template-tensorfold-20261218)).
+  ([what it changes](docs/records/gemma4-cuda-validation.md#chat-template-tensorfold-20261218)).
 - **Strict tools and JSON schemas** are enforced while the model writes ([API](docs/api.md#strict-function-tools)).
 - **Seeds:** a request with `seed` is reproducible for one server configuration within the engine's
   [determinism scope](docs/api.md#request-fields); one without it draws a fresh seed. On DeepSeek-V4.1 that scope is the same
@@ -114,7 +114,7 @@ What all lanes on eight V100s share:
 - The KV pool holds 161,045 pages: 10.3 million tokens over all conversations.
 
 How it got there, and results of other models and hardware: [performance and status history](docs/performance-history.md),
-[measurement archive](docs/fork-reference.md#measured-performance-and-tested-hardware),
+[measurement archive](docs/records/measurement-archive.md#measured-performance-and-tested-hardware),
 [comparison method](docs/benchmarking.md#deepseek-v41-production-matrix).
 
 ### Current DeepSeek-V4.1 deployment
@@ -125,12 +125,12 @@ defaults are the measured ones, and the startup log prints them.
 - TP8 for attention and dense layers, ETP4 for the experts. ETP1 and ETP2 work but are not tuned further.
 - Up to 16 requests at once, each up to 1,048,576 tokens, as long as the KV pool has room.
 - Drafting with DSpark up to 12 streams. Five drafts for each stream; the most promising ones share the round's rows
-  ([rows by confidence](docs/recipes/deepseek-v41-v100.md#rows-by-confidence-2026-12-22)). Text that a reply copies is drafted from
+  ([rows by confidence](docs/records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22)). Text that a reply copies is drafted from
   its own request.
 - KV: long-term pages in RotorQuant 4-bit, the last 128 rows of each layer in
   [8-bit](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows).
 - Prompts pass the upper 20 layers only where a later step reads the result
-  ([prompt rows](docs/recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
+  ([prompt rows](docs/records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - Idle chats move to host memory (128 GiB) and to disk on a stop.
 - The host needs the [required settings](#required-host-settings-for-deepseek-v41-on-v100).
 
@@ -175,7 +175,7 @@ The maintained fork follows the `python-0.6` branch of
 The [documentation index](docs/README.md) links the
 [ProviderOne design](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md),
 [implementation status](docs/providerone/implementation-status.md), and
-[adaptive V100 evidence](docs/fork-reference.md#v100-sm70-adaptive-development-status).
+[adaptive V100 evidence](docs/records/v100-adaptive-development-status.md#v100-sm70-adaptive-development-status).
 
 ## License and contributors
 

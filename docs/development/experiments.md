@@ -434,7 +434,7 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Replace a captured `torch.zeros` by a copy.** Adopted with other small changes ([recipe][r-dec21]), but it gives
   no measurable gain by itself. A node trace showed 99 to 118 us without work after the memset at one stream. An
   earlier test without tracing gave [the same round
-  time](../recipes/deepseek-v41-v100.md#prompt-reserve-per-etp-degree-after-a-chunked-score-2026-12-08) with and
+  time](../records/deepseek-v41-v100-diary.md#prompt-reserve-per-etp-degree-after-a-chunked-score-2026-12-08) with and
   without it. Do not chase this gap again.
 
 ## Memory
@@ -459,27 +459,27 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 | `.ftz` reciprocals in the transition's Sinkhorn loop | part of 4.8 us a launch at most | time the variant alone |
 | abort of the one-launch indexer on hardware | safety, not speed | a test that aborts a running launch |
 
-[r-hier]: ../recipes/deepseek-v41-v100.md#hierarchical-decode-sums-2026-12-21
-[r-bulk]: ../recipes/deepseek-v41-v100.md#bulk-variant-for-41-64-rows
-[r-add]: ../recipes/deepseek-v41-v100.md#fused-moe-partial-add
-[r-v3]: ../recipes/deepseek-v41-v100.md#v3-mhc-transition-through-64-rows
-[r-dec21]: ../recipes/deepseek-v41-v100.md#decode-launch-and-dense-kernel-reductions-2026-12-21
-[r-scores]: ../recipes/deepseek-v41-v100.md#index-scores-on-the-tensor-cores-2026-12-21
+[r-hier]: ../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21
+[r-bulk]: ../records/deepseek-v41-v100-diary.md#bulk-variant-for-41-64-rows
+[r-add]: ../records/deepseek-v41-v100-diary.md#fused-moe-partial-add
+[r-v3]: ../records/deepseek-v41-v100-diary.md#v3-mhc-transition-through-64-rows
+[r-dec21]: ../records/deepseek-v41-v100-diary.md#decode-launch-and-dense-kernel-reductions-2026-12-21
+[r-scores]: ../records/deepseek-v41-v100-diary.md#index-scores-on-the-tensor-cores-2026-12-21
 [r-scan]: ../recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context
 [r-table]: ../recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context
-[r-beside]: ../recipes/deepseek-v41-v100.md#drafting-beside-a-long-prompt-2026-12-22
-[r-rows]: ../recipes/deepseek-v41-v100.md#rows-by-confidence-2026-12-22
-[r-one]: ../recipes/deepseek-v41-v100.md#one-launch-per-stage-of-a-decode-layer-2026-12-22
-[r-full]: ../recipes/deepseek-v41-v100.md#fuller-launches-and-masks-beside-the-forward-2026-12-23
-[r-light]: ../recipes/deepseek-v41-v100.md#lighter-ordering-and-wider-gathers-2026-12-23
-[r-planes]: ../recipes/deepseek-v41-v100.md#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23
-[r-copies]: ../recipes/deepseek-v41-v100.md#a-second-copy-of-the-busiest-experts-2026-12-23
-[r-indexer]: ../recipes/deepseek-v41-v100.md#the-decode-indexer-in-one-launch-2026-12-23
-[r-l2]: ../recipes/deepseek-v41-v100.md#less-left-in-the-l2-cache-2026-12-24
-[r-apart]: ../recipes/deepseek-v41-v100.md#attention-in-separate-launches-again-2026-12-24
-[r-prompt]: ../recipes/deepseek-v41-v100.md#prompt-rows-of-the-decoder-layers-2026-12-24
-[r-soft]: ../recipes/deepseek-v41-v100.md#the-routers-softplus-2026-12-24
-[r-class]: ../recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04
+[r-beside]: ../records/deepseek-v41-v100-diary.md#drafting-beside-a-long-prompt-2026-12-22
+[r-rows]: ../records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22
+[r-one]: ../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22
+[r-full]: ../records/deepseek-v41-v100-diary.md#fuller-launches-and-masks-beside-the-forward-2026-12-23
+[r-light]: ../records/deepseek-v41-v100-diary.md#lighter-ordering-and-wider-gathers-2026-12-23
+[r-planes]: ../records/deepseek-v41-v100-diary.md#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23
+[r-copies]: ../records/deepseek-v41-v100-diary.md#a-second-copy-of-the-busiest-experts-2026-12-23
+[r-indexer]: ../records/deepseek-v41-v100-diary.md#the-decode-indexer-in-one-launch-2026-12-23
+[r-l2]: ../records/deepseek-v41-v100-diary.md#less-left-in-the-l2-cache-2026-12-24
+[r-apart]: ../records/deepseek-v41-v100-diary.md#attention-in-separate-launches-again-2026-12-24
+[r-prompt]: ../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24
+[r-soft]: ../records/deepseek-v41-v100-diary.md#the-routers-softplus-2026-12-24
+[r-class]: ../records/deepseek-v41-v100-diary.md#verify-graphs-per-index-class-2026-12-04
 [r-window]: ../recipes/deepseek-v41-v100.md#the-sliding-windows-rows
 [r-place]: ../recipes/deepseek-v41-v100.md#routed-expert-placement
 [r-runs]: ../recipes/deepseek-v41-v100.md#what-runs

@@ -63,7 +63,7 @@ schedules independent prompts in separate prefill passes, preserving drafting
 and decode batching. C22 actual serving acceptance below resolves both failures, including
 complete R24 concurrent response identity after the correction. Since 2026-11-19 (user decision: output-changing but not less accurate
 is accepted) positive-temperature requests borrow prefix state again; the
-cached-versus-cold NLL equivalence is in [the API notes](api.md).
+cached-versus-cold NLL equivalence is in [the API notes](../api.md).
 
 ## C22 serving and capacity closeout
 
@@ -375,7 +375,7 @@ candidate3 image: sha256:b223074bfe57d6a4c9a706a49b0eb97ecc0ed73d37ff93170ba4194
 candidate3 wheel SHA256: c6de9f71ba10adda0049c9419e5b5eda06e5eca08a4979b0781630dfbd96a2c4
 ```
 
-[Build, component checks and serving commands](../deploy/v100/README.md).
+[Build, component checks and serving commands](../../deploy/v100/README.md).
 Private reproducibility packets, actual request/response JSON, source archives,
 image/build logs and task decisions are retained under
 `task-artifacts/v100-full/`; native binary/compiler/cubin receipts are in

@@ -196,7 +196,7 @@ def tree(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.Tensor, bet
     """Outputs (W, Hv, Dv) bf16; pending writes require exclusive, disjoint committed states.
 
     Plans come from ``plan`` or an equivalent validated host schedule. Raw pointer
-    tables and device row metadata follow ``docs/cuda-kernel-contracts.md``.
+    tables and device row metadata follow ``docs/components/cuda-kernel-contracts.md``.
     """
 
     if (state is None) == (table is None):

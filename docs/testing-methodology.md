@@ -384,7 +384,7 @@ More details: [serving matrix](benchmarking.md#serving-matrix-prefill-and-decode
 
 - Lanes with one depth per width: sweep upward from depth 1 and stop at the first depth whose aggregate is slower than the one
   before. Uncertain is not slower. Later rounds test only the winner and its neighbours.
-- DeepSeek-V4.1 shares a round's rows by confidence ([rows by confidence](recipes/deepseek-v41-v100.md#rows-by-confidence-2026-12-22)).
+- DeepSeek-V4.1 shares a round's rows by confidence ([rows by confidence](records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22)).
   Compare row tables with the `rows:` variants of the in-server method and look at tokens per second.
 - A table is measured again when round costs change.
 
@@ -416,7 +416,7 @@ Always test the situations, not only the rate:
   pages: report **KV pages before and after** (startup log and `/stats`).
 - After a change of buffers, chunk sizes, vision or graphs, run the worst case at full settings (cold prompts of the full context
   while other streams decode) and read `kv.memory.device_free_min_bytes` in `/stats`. The smallest free amount must keep the
-  margin stated in the [recipe](recipes/deepseek-v41-v100.md#prompt-reserve-fp32-wo_b-partials-fewer-fp16fp32-round-trips-and-an-iq1_m-tiling-2026-12-07).
+  margin stated in the [recipe](records/deepseek-v41-v100-diary.md#prompt-reserve-fp32-wo_b-partials-fewer-fp16fp32-round-trips-and-an-iq1_m-tiling-2026-12-07).
 - Trading a few percent of the KV pool for decode speed has been accepted several times. It is always written next to the gain.
 
 ## 8. Mistakes we have already made
@@ -461,7 +461,7 @@ Profiles tell you where time goes. They are never evidence that a change is fast
 - `tools/ds41_profile.py` and `tools/ds41_profile_report.py` give per-kernel times of decode rounds and prompts.
 - `torch.profiler` works on V100. Nsight Systems 2025.3 with its default CUPTI 13.1 **cannot trace Volta kernels**
   (`CUPTI_ERROR_INVALID_DEVICE`); its bundled CUPTI 12.9, chosen through a profiling-only search path, works
-  ([V100 validation](v100-flashnext-validation.md)). Nsight Compute 2025.2.1 works on V100.
+  ([V100 validation](records/v100-flashnext-validation.md)). Nsight Compute 2025.2.1 works on V100.
 - GPU timestamps have about 1 µs resolution on kernels of 5 to 100 µs. Time many rounds.
 - Rank by share of a whole round, separately for one stream, several streams and prompts. Treat the ranking as a list of
   questions.
@@ -486,7 +486,7 @@ Profiles tell you where time goes. They are never evidence that a change is fast
 - **Raw results:** keep the JSON, CSV and logs. Never edit a measurement.
 - **Public evidence:** results that change what users get go to the README, the affected recipe and the
   [changelog](../CHANGELOG.md), with commit, hardware, power limit, prompt length, streams, order of the arms and uncertainty.
-  Method references live in [benchmarking](benchmarking.md), older receipts in [optimization validation](optimization-validation.md).
+  Method references live in [benchmarking](benchmarking.md), older receipts in [optimization validation](records/optimization-validation.md).
 - A result counts for its commit, image and host. It does not qualify another one.
 - **Private data stays out:** no user text, host names, addresses or home paths in anything you commit.
 
@@ -494,8 +494,8 @@ Profiles tell you where time goes. They are never evidence that a change is fast
 
 - **Gemma 4 26B-A4B** (TP8/ETP4, DFlash, `TF_SMALL_GATHER_BYTES=262144`): [launch](recipes/gemma-4.md#eight-v100s-tp8etp4). Quality with
   `quality_eval.py` and corpus v2, M = 0.005. Historical matrix results used `--context 66048`.
-- **SC117** (Qwen3.8 Flash Next IQ3_S with the shared Q8_0 MTP drafter): [candidate launch](../deploy/v100/README.md#candidate-launch),
-  [recipe](recipes/qwen3.8-flash-next.md#cuda), [phase matrix](benchmarking.md#v100-one-session-phase-matrix). MTP depth 4 was best or
+- **SC117** (Qwen3.8 Flash Next IQ3_S with the shared Q8_0 MTP drafter): [candidate launch](../deploy/v100/history/sc117-qualification-2026-10.md#candidate-launch),
+  [recipe](recipes/qwen3.8-flash-next.md#cuda), [phase matrix](records/trials/sc117-benchmark-trials.md#v100-one-session-phase-matrix). MTP depth 4 was best or
   tied at 1 to 24 streams in the profile of 2026-11-14; profile again when graph keys or round costs change.
 - Both use TP8 for non-expert weights and ETP4 for experts.
 - Results of these lanes in the documentation name private scripts of the measuring host in places. Those scripts are not needed to

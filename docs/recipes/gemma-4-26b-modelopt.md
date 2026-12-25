@@ -3,7 +3,7 @@
 ## Installed deployment: 2026-11-01
 
 The [AEON compressed-tensors replacement](#aeon-compressed-tensors-replacement-under-validation)
-took port `8888` on 2026-11-02 ([deployment record](../../deploy/gb10/deployment-gemma4-aeon26b-20261102.json)).
+took port `8888` on 2026-11-02 ([deployment record](../../deploy/gb10/history/receipts/deployment-gemma4-aeon26b-20261102.json)).
 This section records the ModelOpt deployment as installed at that point.
 
 `gemma4-26b-a4b-tf` served port `8888` using
@@ -99,7 +99,7 @@ had a conditional throughput-ratio interval above one: ratio 1.004576,
 interval [1.000053133, 1.009119458]. The other seven remained inconclusive.
 This limited screen establishes neither equivalence nor inferiority; B01
 remains **unselected** and has not changed production image `1d53fa83`.
-The [screen receipt](../../deploy/gb10/gemma26b-b16-pair-screen-20261101.json)
+The [screen receipt](../../deploy/gb10/history/receipts/gemma26b-b16-pair-screen-20261101.json)
 retains per-process medians, image/source identities and marginal 95% paired-log
 Student-t intervals with only two process pairs (one degree of freedom).
 The three cycles within a process are correlated; these conditional intervals
@@ -113,7 +113,7 @@ and changed-input/ID CUDA graph replay. The actual tied head occupies
 830,472,192 logical packed bytes versus 1,476,395,008 original BF16 bytes, with
 zero raw-fallback groups. This is format/operator evidence, not a serving,
 allocator-residency or tokens/s improvement. The
-[qualification receipt](../../deploy/gb10/gemma26b-sym8-qualification-20261101.json)
+[qualification receipt](../../deploy/gb10/history/receipts/gemma26b-sym8-qualification-20261101.json)
 records the source/image, seeded inputs and validation results.
 
 Sym8 retains exact BF16 words through an eight-magnitude palette, packed
@@ -129,7 +129,7 @@ by 626,524,160 bytes. Observed decode was 1.03–2.87% slower, not faster, in a
 limited process comparison. The owner accepted this small measured tradeoff for
 head-memory savings and requested lossless heads for both drafter evaluations
 and final deployment. This is not blanket acceptance of larger regressions.
-The [integration receipt](../../deploy/gb10/gemma26b-sym8-integration-20261101.json)
+The [integration receipt](../../deploy/gb10/history/receipts/gemma26b-sym8-integration-20261101.json)
 retains image/source identities, conditions and comparison limits.
 
 The source CLI now exposes `--lossless-head` for Gemma ModelOpt MoE CUDA
@@ -299,7 +299,7 @@ tokens before its natural close: its legacy 700-token run remains recorded as
 budget-limited, while the same assertions passed in the normal 4,096-token reply
 envelope. No server thinking setting or checkpoint was changed to force a close.
 
-The [operational receipt](../../deploy/gb10/deployment-gemma4-aeon26b-20261102.json)
+The [operational receipt](../../deploy/gb10/history/receipts/deployment-gemma4-aeon26b-20261102.json)
 records exact images, source/configuration identities, checks and remaining
 limits. The prior ModelOpt container, image, model and cache remain stopped and
 preserved for rollback. Earlier results above retain their original checkpoint
@@ -317,7 +317,7 @@ K/KV service quality, including usable 131,072-context boundary/replay checks.
 The original short-SSE cancellation assertion remains failed, with separate
 observed-active cancellation/recovery evidence. Quiet matched performance is
 incomplete after traffic invalidation; no speed or total physical-RAM gain and
-no winner is claimed. The [candidate contract and qualification scope](../gemma4-persistent-global-cache.md)
+no winner is claimed. The [candidate contract and qualification scope](../records/trials/gemma4-persistent-global-cache.md)
 retain exact identities, limits and pending P3/confirmation. ModelOpt defaults
 and the existing trig/shared prepared-prompt investigations remain distinct.
 
@@ -330,7 +330,7 @@ qualification and scoped prompt-enabled K/KV service/media/cancel/131k checks.
 The original short-SSE counter assertion remains failed; separate observed-active
 checks passed. P3 remains unmeasured/traffic-blocked, no winner/default/deployment
 changes follow, and earlier checkpoints retain their own identities. See the
-[exact prompt qualification](../gemma4-persistent-global-cache.md#prompt-consumption-qualification-07d1664f).
+[exact prompt qualification](../records/trials/gemma4-persistent-global-cache.md#prompt-consumption-qualification-07d1664f).
 
 
 ### Optional shared global-prompt workspace
@@ -352,7 +352,7 @@ all 14 directed production checks and 16 individual API/cache/media functional
 checks passed. The known seventeenth short-SSE cancellation-counter test failed
 again, leaving aggregatefalse/exit1; no blanket API or new strong HTTP
 cancellation qualification is claimed. See the [exact deployment scope and
-planner estimates](../gemma4-cuda-validation.md#shared-global-prompt-scratch-cli).
+planner estimates](../records/gemma4-cuda-validation.md#shared-global-prompt-scratch-cli).
 The 512 MiB pair is inferred from source/CLI/context/NativeReady, not an HTTP
 physical-VRAM measurement. This documents an accepted prefill/retained-memory
 tradeoff, not a new P3 result. The CLI/image artifacts predate this docs-only
@@ -379,7 +379,7 @@ before the client stopped parsing. A separate observed-active witness passed
 with reasoning-visible progress 6/4096, running health, counter 0→1 plus idle,
 and consumed recovery 4. The earlier idle refusal and original failed aggregate
 remain preserved; no blanket API or physical GPU-retirement claim follows. Planner
-estimates are not physical RAM; see the [validation scope](../gemma4-cuda-validation.md#w4a16-private-head-cli).
+estimates are not physical RAM; see the [validation scope](../records/gemma4-cuda-validation.md#w4a16-private-head-cli).
 
 
 ### Explicit sampled-verification clipping
@@ -398,5 +398,5 @@ and short decode+1.063165%/+1.151823%, versus cached sampled code/short
 -0.052156%/-0.172528%, additional 194560 Torch allocated bytes and mixed
 startup; cold prose full-request/prefill durations worsen0.188945%/0.305197%.
 This is not all-region superiority or a memory saving. See the [evidence and
-pending bridge qualification](../gemma4-cuda-validation.md#sampled-verification-clipping-accepted-trade).
+pending bridge qualification](../records/gemma4-cuda-validation.md#sampled-verification-clipping-accepted-trade).
 Current build/installed/cutover checks for the new public bridge are pending.

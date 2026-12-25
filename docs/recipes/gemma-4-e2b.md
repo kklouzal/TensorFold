@@ -76,7 +76,7 @@ wheel build and used a source mount: it is **not** an installed-wheel 131K test.
 The installed package's source identity supports carrying the result within
 that recorded scope. This capacity diagnostic does not prove long-context
 retrieval quality or performance. Earlier bare-entrypoint GPU runs are debugging
-evidence only. See the [validation record](../gemma4-e2b-validation.md) for immutable
+evidence only. See the [validation record](../records/gemma4-e2b-validation.md) for immutable
 identities and the distinction between these checks.
 
 Comparative prefill/decode performance selection remains pending. BF16/eight-row
@@ -98,7 +98,7 @@ soundtrack separately as `input_audio` when both modalities are required. Audio
 segments retain the native 30-second limit. Existing `logprobs` and decision
 requests return HTTP 400; this baseline does not add those capabilities.
 
-The [deployment receipt](../../deploy/gb10/deployment-gemma4-e2b-baseline-20261031.json)
+The [deployment receipt](../../deploy/gb10/history/receipts/deployment-gemma4-e2b-baseline-20261031.json)
 records the installed baseline. Preserve the managed CUDA entrypoint and its
 provider verification. Application-only rebuilds use the guarded
 `Dockerfile.application`; changed SDK dependencies require the foundation build

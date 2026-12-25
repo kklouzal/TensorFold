@@ -1,6 +1,6 @@
 # Qwen3.8-27B
 
-CUDA DFlash2 sampled requests use standard rejection sampling: a fixed seed/configuration stays reproducible across cache reuse and supported batching, while sampled serial/drafted tokens may differ. Greedy serial identity remains required. Historical coupled-sampler measurements below retain their source and scope. See [migration validation](../rejection-sampling-validation.md) for outstanding qualification gates.
+CUDA DFlash2 sampled requests use standard rejection sampling: a fixed seed/configuration stays reproducible across cache reuse and supported batching, while sampled serial/drafted tokens may differ. Greedy serial identity remains required. Historical coupled-sampler measurements below retain their source and scope. See [migration validation](../records/rejection-sampling-validation.md) for outstanding qualification gates.
 
 Experimental [packed affine formats](../quantization.md) include 8-bit and mixed layer precision.
 
@@ -115,7 +115,7 @@ also under `full`), and a reply resumed from a cached prompt equals a cold one. 
 (code), 30.5 (chat), 81.1 (JSON) and 11.1 (Hindi) tok/s greedy on the engine at an 8,192-token context, against
 11.2-12.2 serially, and at 31-53 tok/s through `tensorfold serve` at short and 4,096-token prompts. Prompts ran at
 about 1,750 / 2,580 / 2,300 tok/s at 4k / 16k / 32k tokens. The tool, needle and KL gates are pending;
-[the validation record](../optimization-validation.md#qwen38-27b-aeon-mixed-nvfp4-2026-10-19) has the conditions,
+[the validation record](../records/optimization-validation.md#qwen38-27b-aeon-mixed-nvfp4-2026-10-19) has the conditions,
 including the GB10's thermal observations at long prompts.
 
 ### EXL3 checkpoints (experimental)

@@ -11,7 +11,7 @@ Narrower CUDA contracts live in their own notes:
 [indexed checkpoint startup](cuda-indexed-header-startup.md),
 [Flash Next ownership](cuda-flashnext-lifecycle.md),
 [Nemotron sampling](cuda-nemotron-sampling.md) and the
-[native qualification evidence](cuda-extra-native-evidence.md) for those packets.
+[native qualification evidence](../records/cuda-extra-native-evidence.md) for those packets.
 
 ## SM70 FP16 execution policy
 
@@ -84,7 +84,7 @@ working decode. Full-model Q4 quality/performance remains a separate gate.
 TP uses the ordinary NCCL owner,
 per-peer acknowledgements and shared scheduler; numeric cache failures reach
 rank consensus before publishing tokens or entering later sampling collectives.
-See [the V100 qualification](v100-flashnext-validation.md) for actual installed
+See [the V100 qualification](../records/v100-flashnext-validation.md) for actual installed
 and full-model results; BF16 bit identity is not claimed.
 
 ## Streams and ownership
@@ -628,9 +628,9 @@ policy, with strict two same-policy and four cross-T0 comparisons. Broad
 all-request ON was initially not selected under the constrained objective:
 cached T1 code and cold T1 short repeatedly regressed despite other regional
 gains. The user subsequently accepted this specific disclosed overall trade
-and directed promotion via `--dflash-head-w4a16`; see the [current CLI policy](gemma4-cuda-validation.md#w4a16-private-head-cli). Lower observed Torch allocated and
+and directed promotion via `--dflash-head-w4a16`; see the [current CLI policy](../records/gemma4-cuda-validation.md#w4a16-private-head-cli). Lower observed Torch allocated and
 reserved peaks do not prove a physical-memory reduction; CPU memory/startup
-costs remain charged. See [the source/image/workload pins and regional results](gemma4-cuda-validation.md#private-w4a16-head-d4-screen).
+costs remain charged. See [the source/image/workload pins and regional results](../records/gemma4-cuda-validation.md#private-w4a16-head-d4-screen).
 The public flag defaults off. The accepted policy is now active on
 `4b15d567`/image `2dff55cd`/source `723221fd`/config `d95ecbff`, with native
 CLI/header readback, NativeReady, math4 and 14 directed production checks.
@@ -657,7 +657,7 @@ losses and D3 cold sampled-prose loss remain. The adjacent D3/D2 sampled-short
 loss ends higher-depth exploration under the declared rule. Accepted W4D4
 remains deployed; the independent depth oracles and raw regional gains remain
 useful evidence. No depth selector is introduced. See [the complete screen
-scope](gemma4-cuda-validation.md#w4a16-depth-2-and-3-screen).
+scope](../records/gemma4-cuda-validation.md#w4a16-depth-2-and-3-screen).
 
 
 The archived four-warp fused-up N128 CT decode/verification candidate completed
@@ -673,7 +673,7 @@ and 26 retained independent N64 oracles were restored byte-for-byte to accepted 
 prototype, native ABI v6, tests and failures remain in Git/build/immutable audit
 captures. Production now uses the separately qualified ae8d clipping CLI image
 with W4D4/N64. See [screen evidence and
-limits](gemma4-cuda-validation.md#fused-expert-up-n128-candidate).
+limits](../records/gemma4-cuda-validation.md#fused-expert-up-n128-candidate).
 
 
 ### Archived eight-warp and row-two NT2 investigations
@@ -685,7 +685,7 @@ maintained independent N64 oracles were restored byte-for-byte to accepted
 signatures; only experiment-specific CPU selector controls were removed. No
 eight-warp constructor policy or native path remains in canonical runtime. The
 prototype sources, its 63 native tests and every regional result are retained;
-see [Eight-warp and row-two NT2 candidates](gemma4-cuda-validation.md#eight-warp-and-row-two-nt2-candidates).
+see [Eight-warp and row-two NT2 candidates](../records/gemma4-cuda-validation.md#eight-warp-and-row-two-nt2-candidates).
 
 
 ### Row-two four-warp N128 investigation
@@ -700,7 +700,7 @@ legacy-combine word/cancellation/FP32-routing oracle remain. Packed banks,
 ordered K/alpha/BF16/GELU/per-16 quantization, native arguments, routing and
 combination semantics are unchanged. Qualification scopes, regional results and
 retained gains are in
-[Row-two four-warp N128 investigation](gemma4-cuda-validation.md#row-two-four-warp-n128-investigation).
+[Row-two four-warp N128 investigation](../records/gemma4-cuda-validation.md#row-two-four-warp-n128-investigation).
 
 
 ## Deferred query-width8 prototype
@@ -713,4 +713,4 @@ maintained code. Ordinary query tiles remain 16, with the selected four-warp
 launch, original chunk arithmetic, ordered merge, ownership and workspace
 contracts unchanged. The float64, default/split-row, visual, sequential and
 rollback oracles remain. Checkpoint, check counts and the zero-GPU-test status are
-recorded in [Deferred query-width8 prototype](gemma4-cuda-validation.md#deferred-query-width8-prototype).
+recorded in [Deferred query-width8 prototype](../records/gemma4-cuda-validation.md#deferred-query-width8-prototype).

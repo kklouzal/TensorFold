@@ -37,7 +37,7 @@ focused 193-control CPU gate passes on the protected SDK, including complete
 packet bits and candidate/receive mutation-version deltas. A separate installed
 Source28 SM70 component gate passed all 13 complete-bit, mapped-ID and
 changed-input graph cases with protected application/SDK provenance and NUMA0
-binding; see [the exact component scope](v100-adaptive-validation.md#source28-prepared-router-and-sampling-component-result).
+binding; see [the exact component scope](../v100-adaptive-validation.md#source28-prepared-router-and-sampling-component-result).
 Those cases use a synthetic collective fixture. Actual eight-rank NCCL,
 full 24 capacity, model/teacher quality and repeated matched throughput remain
 pending, as does the separate legacy six-lane graph mismatch. Source-level

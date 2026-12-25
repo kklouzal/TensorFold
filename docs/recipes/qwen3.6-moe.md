@@ -1,6 +1,6 @@
 # Qwen3.6-35B-A3B
 
-CUDA CT NVFP4 DFlash sampled requests use standard rejection sampling; greedy serial identity remains required. Fixed seed/configuration, cache reuse and supported batching reproduce the drafted request, while sampled serial/drafted or different proposal-precision tokens may differ. Affine native MTP retains its separate sampling contract. Historical measurements below retain their source and scope. See [migration validation](../rejection-sampling-validation.md) for outstanding qualification gates.
+CUDA CT NVFP4 DFlash sampled requests use standard rejection sampling; greedy serial identity remains required. Fixed seed/configuration, cache reuse and supported batching reproduce the drafted request, while sampled serial/drafted or different proposal-precision tokens may differ. Affine native MTP retains its separate sampling contract. Historical measurements below retain their source and scope. See [migration validation](../records/rejection-sampling-validation.md) for outstanding qualification gates.
 
 The `qwen3_5_moe` family serves Qwen3.6-35B-A3B on one NVIDIA GPU. Its layers are the 27B's
 (Gated DeltaNet and gated full attention, every fourth layer attention) with routed experts in place of the dense
@@ -41,7 +41,7 @@ before shared experts, backbone, state or KV. Fully resident execution therefore
 cannot fit the 16 GB card. The historical image lacked this family's NVFP4 MoE
 reader and RAM-expert path. The installed CLI test exposed no GPU and stopped before weight
 loading. No decoder, GPU admission, OOM, model-quality or throughput pass is
-claimed by that historical run. The [receipt](../verification-heretic-a3b-20261017.json) preserves the
+claimed by that historical run. The [receipt](../records/receipts/verification-heretic-a3b-20261017.json) preserves the
 input identities, installed refusal, size evidence and verification limits.
 
 ## Original CT NVFP4 and DFlash v1
@@ -145,7 +145,7 @@ BF16 profile reached about 37 tok/s with a 7.29 GiB expert pool. A balanced
 54-reply comparison retained identical 512-token outputs and work counts across
 the original and prepared vocabulary heads. The conditional paired analysis and
 its assumptions, source/image identities, API coverage and limitations are in
-the [qualification](../qwen36-ct-nvfp4-validation.md). These results establish
+the [qualification](../records/qwen36-ct-nvfp4-validation.md). These results establish
 same-target execution identity, rather than general answer quality or parity
 with another runtime.
 

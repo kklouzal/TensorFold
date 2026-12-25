@@ -1,7 +1,7 @@
 # GB10 Flash Next NVFP4 profile
 
 This guide records the qualified Flash Next profile. The later
-[Gemma4 NVFP4 deployment](../../docs/gemma4-cuda-validation.md) now uses the GB10's
+[Gemma4 NVFP4 deployment](../../docs/records/gemma4-cuda-validation.md) now uses the GB10's
 LAN port 8888; stop that service before launching this alternative profile.
 
 [compose.nvfp4.yaml](compose.nvfp4.yaml) serves
@@ -12,7 +12,7 @@ profile: resident checkpoint-native W4A4 experts, six native MTP drafts at
 CUDA-graph sizing. The configured context is the checkpoint's native 262,144
 tokens. Quantized KV changes output; this is not a BF16-equivalence claim.
 
-The earlier [2026-10-18 receipt](deployment-nvfp4-20261018.json) records the then-healthy
+The earlier [2026-10-18 receipt](history/receipts/deployment-nvfp4-20261018.json) records the then-healthy
 `qwen38-flash-next-nvfp4` container at `http://GB10_HOST:8888/v1`, on the old
 service's LAN port. Serial/MTP full-token identity, four parallel submitted
 requests, known image/video input and normal/streamed strict tool calls passed.
@@ -20,7 +20,7 @@ Forty other retired TensorFold containers, including `qwen38-flash-next-tf`,
 were removed after preserving their inspect records and logs. Images, model
 files, volumes, caches and unrelated containers were retained.
 
-The [qualification](../../docs/gb10-nvfp4-validation.md) records the selected
+The [qualification](../../docs/records/gb10-nvfp4-validation.md) records the selected
 four-stream throughput and the small observed single-request tradeoff. Model
 sampling, EOS, chat template and default reply length come from the checkpoint;
 the API can override them. The throughput requests explicitly disabled thinking.

@@ -4,7 +4,7 @@ The dense E2B model and DFlash2 companion have a separate
 [CUDA integration recipe](gemma-4-e2b.md). The architecture, tokenizer template,
 context and performance results on this page apply to 26B-A4B.
 
-CUDA DFlash sampled requests use standard rejection sampling; greedy serial identity remains required. Fixed seed/configuration and cache reuse reproduce the drafted request, while sampled serial/drafted or different proposal-precision tokens may differ. Historical measurements below retain their source and scope. See [migration validation](../rejection-sampling-validation.md) for outstanding qualification gates.
+CUDA DFlash sampled requests use standard rejection sampling; greedy serial identity remains required. Fixed seed/configuration and cache reuse reproduce the drafted request, while sampled serial/drafted or different proposal-precision tokens may differ. Historical measurements below retain their source and scope. See [migration validation](../records/rejection-sampling-validation.md) for outstanding qualification gates.
 
 ## Native CUDA trial
 
@@ -15,7 +15,7 @@ and decode providers after constructing the validated private FP8 copies.
 Compilation and module loading count toward startup; failures stop construction
 before serving becomes ready. Preparation does not generate proposals or touch
 KV history. BF16 proposal loading and the provider kernels are unchanged.
-[Qualification](../optimization-validation.md#gemma-fp8-provider-preparation-2026-10-23)
+[Qualification](../records/optimization-validation.md#gemma-fp8-provider-preparation-2026-10-23)
 records fresh ARM CPU/native and full-model checks. On the pinned native NVFP4
 GB10 profile, six paired blocks selected prepared FP8 drafting: cached decode
 improved 20.96% (pointwise 95% interval 15.27–26.94%), with positive bounds in all
@@ -54,7 +54,7 @@ tensorfold serve /models/gemma4-nvfp4 --backend cuda --precision checkpoint \
   --chat-template deploy/gb10/gemma4-chat-template-google-4d7ae498.jinja
 ```
 
-The checkpoint ships Google's launch template, which renders OpenAI tool results as a `<|turn>tool` turn and drops the thought of tool-call turns. `--chat-template` selects Google's current template (`google/gemma-4-26B-A4B-it@4d7ae498`, SHA256 `ae53464b…`). It renders tool results in the trained `<|tool_response>` format and keeps current-turn `reasoning_content` in tool-call turns. [Provenance and prompt differences](../gemma4-cuda-validation.md#chat-template-googles-current-template) list what changes. [`gemma4-chat-template-tensorfold-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja) is the recommended template for both lanes ([what it changes](../gemma4-cuda-validation.md#chat-template-tensorfold-20261218); live-checked on the V100 lane, not yet run on GB10, whose command above still selects Google's). The server renders Google's template and its four Harness derivatives in time linear in the message count: for these exact files the two forward scans stop at their first match (identical text, `tests/test_gemma4_chat_template_linear.py`); a 661-message tool session renders in 0.12 s instead of 0.93 s (CPU). For Harness, retain the standard compatibility container entrypoint described above. This template accepts the thinking switch. This profile enables thinking by default with no server-side thinking-token limit (`--thinking-budget 0`). Harness controls thinking and budgets per request; `chat_template_kwargs.enable_thinking=false` disables it for an individual request. EOS and sampling defaults come from its generation metadata. Gemma has no Flash Next n-gram tables to offload. The initial native path uses fixed row-independent FP4 K reductions, the publisher's BF16 router input order with FP32 logits/softmax, single-cast learned RMS norms, BF16 GeGLU activation/product boundaries, and ascending-expert BF16 weighted accumulation. Serial/DFlash equality is scoped to this TensorFold arithmetic; cross-engine bit identity is not claimed.
+The checkpoint ships Google's launch template, which renders OpenAI tool results as a `<|turn>tool` turn and drops the thought of tool-call turns. `--chat-template` selects Google's current template (`google/gemma-4-26B-A4B-it@4d7ae498`, SHA256 `ae53464b…`). It renders tool results in the trained `<|tool_response>` format and keeps current-turn `reasoning_content` in tool-call turns. [Provenance and prompt differences](../records/gemma4-cuda-validation.md#chat-template-googles-current-template) list what changes. [`gemma4-chat-template-tensorfold-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja) is the recommended template for both lanes ([what it changes](../records/gemma4-cuda-validation.md#chat-template-tensorfold-20261218); live-checked on the V100 lane, not yet run on GB10, whose command above still selects Google's). The server renders Google's template and its four Harness derivatives in time linear in the message count: for these exact files the two forward scans stop at their first match (identical text, `tests/test_gemma4_chat_template_linear.py`); a 661-message tool session renders in 0.12 s instead of 0.93 s (CPU). For Harness, retain the standard compatibility container entrypoint described above. This template accepts the thinking switch. This profile enables thinking by default with no server-side thinking-token limit (`--thinking-budget 0`). Harness controls thinking and budgets per request; `chat_template_kwargs.enable_thinking=false` disables it for an individual request. EOS and sampling defaults come from its generation metadata. Gemma has no Flash Next n-gram tables to offload. The initial native path uses fixed row-independent FP4 K reductions, the publisher's BF16 router input order with FP32 logits/softmax, single-cast learned RMS norms, BF16 GeGLU activation/product boundaries, and ascending-expert BF16 weighted accumulation. Serial/DFlash equality is scoped to this TensorFold arithmetic; cross-engine bit identity is not claimed.
 
 `--kv-dtype` selects this target's full-attention KV format (its five K=V layers): `bf16` (the default) stores each
 position's raw key row and FP32 reciprocal RMS (1,028 B per KV head); `rotorquant8-norm` (RotorQuant Q8, 660 B) and
@@ -87,7 +87,7 @@ docker compose --env-file /path/to/gemma4.env -f deploy/gb10/compose.gemma4.yaml
 
 The persistent service uses Docker's `unless-stopped` restart policy and its existing health check. A finite qualification worker closes its container at completion; do not use that worker or a short detached launch command as the lifetime owner of production serving. Preserve the host's VBoost and clock policy, acquire the maintained GPU admission for the deployment transition, and keep any faulty-image production hold until the fixed image's required gates close. A rendered configuration or successful startup does not establish full-context, output-quality or performance qualification.
 
-The example's five rows permit four DFlash proposals. A bounded GB10 comparison of 3/5/11/16 rows selected five for the tested short code/chat workloads; longer prompts and other workloads require their own measurements. The final installed image passed 461 CPU and 50 CUDA cases, full-token serial/DFlash identity, Harness counting, streaming, image/video and enforced strict tools. Four 512-token coding requests observed 64.49–74.41 decode tok/s with DFlash versus 41.16–41.37 serially. A separate 200-request source comparison retained every reference token and observed about 76 code and 55 chat tokens/s through the warmed engine at context 4096. R16 head reuse clearly improved both source workloads over the original head; its ranking against R8 remains inconclusive, rather than equivalent. [Validation and immutable receipt](../gemma4-cuda-validation.md) record the exact checkpoint, image, workload and limits. Preserve the host's Docker affinity policy and verify actual process/cgroup affinity before measuring, as described in the [deployment guide](../../deploy/gb10/nvfp4.md). Current qualification uses ten CPUs; historical twenty-CPU results retain their original scope. Earlier affine smoke results and Apple measurements do not qualify this NVFP4 path.
+The example's five rows permit four DFlash proposals. A bounded GB10 comparison of 3/5/11/16 rows selected five for the tested short code/chat workloads; longer prompts and other workloads require their own measurements. The final installed image passed 461 CPU and 50 CUDA cases, full-token serial/DFlash identity, Harness counting, streaming, image/video and enforced strict tools. Four 512-token coding requests observed 64.49–74.41 decode tok/s with DFlash versus 41.16–41.37 serially. A separate 200-request source comparison retained every reference token and observed about 76 code and 55 chat tokens/s through the warmed engine at context 4096. R16 head reuse clearly improved both source workloads over the original head; its ranking against R8 remains inconclusive, rather than equivalent. [Validation and immutable receipt](../records/gemma4-cuda-validation.md) record the exact checkpoint, image, workload and limits. Preserve the host's Docker affinity policy and verify actual process/cgroup affinity before measuring, as described in the [deployment guide](../../deploy/gb10/nvfp4.md). Current qualification uses ten CPUs; historical twenty-CPU results retain their original scope. Earlier affine smoke results and Apple measurements do not qualify this NVFP4 path.
 
 ## Eight V100s (TP8/ETP4)
 
@@ -142,7 +142,7 @@ bitwise the serial ones): a reply that rewrites a 9,000-character module decoded
 scored with the server session as the unit, `--draft-rows 3` decoded 3.8% faster in aggregate than 5 with
 identical replies and no prefill regression, and 0.5% faster than 4; 4 rows decoded 3.3% faster than 5 but one
 4K prefill cell scored 1.3% slower, and 2 rows were slower (see the
-[README results](../fork-reference.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)). A 2026-11-19 sweep on the current engine
+[README results](../records/measurement-archive.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)). A 2026-11-19 sweep on the current engine
 (`--parallel 8`, 4K prompts, two repeats, greedy / sampled per-request decode tok/s at C1 and C8) confirmed 3:
 2 rows 261/234 and 82/66, 3 rows 284/252 and 80/67, 4 rows 283/244 and 76/64, 5 rows 269/241 and 67/57,
 6 rows 241/217 and 60/52. Greedy and sampled requests draft: every verify row is sampled from the target with the
@@ -179,7 +179,7 @@ reply-start boundary or a reply end may differ from its cold prefill in the last
 DeepSeek V4.1), and an exact repeat computes no prompt row and replies exactly as the original request did. The
 exception: an exact repeat whose end is only in host RAM, while a VRAM point lies fewer than 64 tokens before it,
 resumes at that point (restoring the end copies the whole conversation's rows from host RAM, measured slower: see
-[concurrent serving](../gemma4-sm70-concurrency.md#prompt-prefix-reuse)).
+[concurrent serving](../records/gemma4-sm70-concurrency.md#prompt-prefix-reuse)).
 With thinking on, Google's template and the -20261119 Harness files render returned reasoning as
 `reasoning + '\n<channel|>'`, never as the model wrote it, so an agent step resumes at the previous step's
 reply-start boundary (or its exact end) and recomputes the previous reply and the tool results. The -20261208 Harness
@@ -191,7 +191,7 @@ Kept conversations live in extra slots (sized at startup so their rings take 1/1
 `--parallel 8`, at least `max(8, --parallel)`) and in the KV budget; the least valuable idle ones are
 evicted when a request needs room. A pinned host-RAM tier (on by default: 64 GiB across the eight ranks, at most a quarter of MemAvailable;
 `--prefix-host-bytes BYTES` sets it, `0` disables) keeps evicted points and restores them on a later hit. See
-[concurrent serving](../gemma4-sm70-concurrency.md#prompt-prefix-reuse) for the design and measurements.
+[concurrent serving](../records/gemma4-sm70-concurrency.md#prompt-prefix-reuse) for the design and measurements.
 The tier is pinned whole at startup. On a host with proactive compaction off (the
 [DeepSeek V4.1 host settings](../../README.md#required-host-settings-for-deepseek-v41-on-v100) are host-wide), compact
 once just before each start (`sudo sysctl vm.compact_memory=1`): for DeepSeek V4.1's tier on the same host this cut
@@ -236,17 +236,17 @@ serial-with-drafter-taps and a
 DFlash round graph per bucket (1, 2, 3, 4, 6, 8, 12, ... up to N) and prints the per-rank KV budget. Each
 admitted request reserves full-attention KV for its prompt plus `max_tokens`; one that does not fit waits for a
 stream to finish. Every decode batch keeps the C1 arithmetic per stream (bitwise); see
-[concurrent serving](../gemma4-sm70-concurrency.md) for the memory table, numerical contract and validation.
+[concurrent serving](../records/gemma4-sm70-concurrency.md) for the memory table, numerical contract and validation.
 As on DeepSeek V4.1, each reply carries `usage.kv` (this conversation's context, the KV pool, what is reserved,
 what a request can reserve now and the largest request that fits, in tokens) and its time to first token decomposed
 (`fill_wait_s`, `prefill_wall_s`, `first_token_s`, `prefill_device_s`); `/stats` adds the pool in tokens,
 `memory_waits`, `kv.memory.device_free_min_bytes` (the lowest free GPU memory after a prompt chunk) and a `dflash`
 block with DFlash rounds and accepted drafts by batch width ([API](../api.md#statistics),
-[concurrent serving](../gemma4-sm70-concurrency.md#memory)). A prompt's last chunk is read one round later, after the
+[concurrent serving](../records/gemma4-sm70-concurrency.md#memory)). A prompt's last chunk is read one round later, after the
 decoding streams' tokens are delivered, so they no longer wait for its last layer group; outputs are unchanged.
 Three more DeepSeek V4.1 scheduling changes are in, replies unchanged; together they measured decode tail +3.6%,
 decode median +2.6% and prefill +0.8% on the 10-cell `--parallel 32` matrix, no cell slower
-([concurrent serving](../gemma4-sm70-concurrency.md#scheduling)): run-ahead decode rounds (the next
+([concurrent serving](../records/gemma4-sm70-concurrency.md#scheduling)): run-ahead decode rounds (the next
 round is staged on the GPUs from the current one's outputs and launched before rank 0 waits, where no host decision
 is needed), drafting streams decoding serially while a prompt fills long with two or more requests admitted
 (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width), and DFlash-versus-serial costs from each
@@ -257,7 +257,7 @@ round's own GPU time. DFlash rounds of eight or more requests verify at most 2 r
 10,752 B/token/rank), `rotorquant8-norm` stores RotorQuant Q8 (5,792 B/token: 16 instead of 8 full 262,144-token
 streams fit; the Compose default) and `rotorquant-iso64-norm4-h64` Q4 (3,232 B/token). Sliding-window rings stay
 FP16. Q8 measured no NLL loss beyond noise and is 0-16% slower than FP16 (most at 64K); see
-[concurrent serving](../gemma4-sm70-concurrency.md#memory).
+[concurrent serving](../records/gemma4-sm70-concurrency.md#memory).
 `--vision` accepts images and videos (`image_url`/`video_url` data URLs; `--vision-urls` is refused, as on the
 single-GPU lane) with the Gemma processor's standard preprocessing: an image is at most 280 soft tokens (2,520
 16-pixel patches), a video frame 70, a request at most 4 images across its history unless `--vision-max-images` /
@@ -299,10 +299,10 @@ Refused on this provider:
 `--parallel` above 32, `--kv-key-dtype`/`--kv-value-dtype`, and the GB10-only options
 `--delta4-head`, `--prepare-global-prompt`, `--dflash-head-w4a16`, `--clip-sampled-verification`,
 `--lossless-head`, `--prefix-cache-bytes` (the GB10 archive; this provider's cache is automatic),
-`--spark-global-gqa` and `--spark-sampled-q`. See [the README results](../fork-reference.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)
+`--spark-global-gqa` and `--spark-sampled-q`. See [the README results](../records/measurement-archive.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)
 for the measured scope.
 
-The [2026-11-15 throughput checkpoint](../gemma4-sm70-throughput-20261115.md)
+The [2026-11-15 throughput checkpoint](../records/gemma4-sm70-throughput-20261115.md)
 records exact prompt-kernel and streaming-parser optimizations, matched HTTP
 measurements and their source/validation limits. Its five-row follow-up also
 specializes native target and drafter projections without changing arithmetic
@@ -335,7 +335,7 @@ Its process CUDA allocation observations are scoped to that image; they do not
 establish total physical RAM savings or speed. API/media, ordinary EOS, full
 context and uncontaminated end-to-end prefill/decode gates remain pending. A
 later documentation-only checkpoint is not a newly tested image. See the
-[validation scope](../gemma4-cuda-validation.md#experimental-delta4-tied-table-integration).
+[validation scope](../records/gemma4-cuda-validation.md#experimental-delta4-tied-table-integration).
 
 ## Historical Apple Silicon results
 

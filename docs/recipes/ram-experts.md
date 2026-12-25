@@ -69,8 +69,8 @@ pinned, pageable or mixed authority and retains its admission receipt.
 Pages stay registered until all copy/compute consumers retire.
 
 For optional persistent affine packing and same-host asymmetric NCCL expert
-ranks, see the [desktop guide](../desktop-report-remediation.md) and
-[packed cache contract](../packed-expert-cache.md). Rank 0 owns the backbone,
+ranks, see the [desktop guide](../records/desktop-report-remediation.md) and
+[packed cache contract](../components/packed-expert-cache.md). Rank 0 owns the backbone,
 shared experts, vision and request state; followers load their routed shards.
 EXL3 expert ranks are refused. Real two-GPU execution needs its own qualification.
 
@@ -117,7 +117,7 @@ Expert bytes copied per output token fell by 52.3%, 60.9%, and 61.4%, respective
 Constructor time increased from 225–228 seconds to 280 seconds. These results
 apply to the tested 2,048-token INT8/YaRN-2 region and intermediate source build;
 they do not prove that a full 524,288-token window fits this GPU. See
-[optimization validation](../optimization-validation.md) for the run-order,
+[optimization validation](../records/optimization-validation.md) for the run-order,
 uncertainty, exact sampling checks, and remaining final-build gates.
 
 Current normal Source06 qualification on the same RTX PRO 2000 used image
@@ -145,9 +145,9 @@ speedup, general answer quality, HTTP performance or sustained four-full-context
 capacity. The original notification policy remains selected; its guarded
 alternative did not establish repeatable superiority across independent
 starts. The current normal installed CLI/API baseline also passed its seven functional groups;
-see the [README API qualification](../fork-reference.md#earlier-installed-cliapi-qualification).
+see the [README API qualification](../records/measurement-archive.md#earlier-installed-cliapi-qualification).
 Final candidate decisions and changed shipping-runtime requalification remain separate.
-See the [current reference in the README](../fork-reference.md#current-default-prefetch-reference).
+See the [current reference in the README](../records/measurement-archive.md#current-default-prefetch-reference).
 
 A separate earlier batch of four simultaneous requests with 1,805–1,808
 prompt tokens and 64 output tokens also completed. The GPU-thread observer saw all four slots active; minimum
@@ -376,11 +376,11 @@ image also passed all 28 feature checks with bytewise tensor comparisons.
 Complete synthetic startup and cache-policy replays matched native packed
 weights, generated tokens, logits and residuals. Recorded conditions, numerical
 oracles, paired timings and limits are in
-[the validation receipt](ram-experts-validation.json).
+[the validation receipt](../records/receipts/ram-experts-validation.json).
 
 The option is now `--vram-experts`; its Python budget keyword and admission
 receipt key are `vram_experts`. The previous spelling is refused. The earlier
 rename qualification recorded in its receipt passed 1,669 packaged Linux CPU checks (six skips) and both actual CUDA cold
 load/YaRN/MTP cases; runtime help and source/dependency audits passed. See the
-[rename validation receipt](vram-experts-rename-validation.json). The original
+[rename validation receipt](../records/receipts/vram-experts-rename-validation.json). The original
 performance receipt above records its own earlier source revision.

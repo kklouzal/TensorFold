@@ -4,11 +4,11 @@ These contracts describe the desktop integration added after the CUDA
 correctness qualification at `5daa5911`. They cover Flash Next CUDA RAM experts,
 optional host registration and affine persistence, shared KV-growth reservation,
 format-aware n-gram SSD reads and same-host NCCL expert ranks. The earlier
-[CUDA receipt](verification-cuda-remediation-20261017.json) retains its own source
+[CUDA receipt](receipts/verification-cuda-remediation-20261017.json) retains its own source
 and image identity. Qualification of this integration must name its final
 source, image, workload and hardware separately.
 
-The [discrete-GPU guide](../deploy/discrete-gpu/README.md) supplies the storage,
+The [discrete-GPU guide](../../deploy/discrete-gpu/README.md) supplies the storage,
 permissions, UUID/CDI selection, RAM limits and Docker restart policy. Its
 checked-in EXL3/two-slot profile remains unchanged unless the operator selects
 another command or policy. These features do not establish a throughput gain
@@ -58,7 +58,7 @@ and refuses this flag. CUDA expert caching uses `--vram-experts`.
 
 ### Packed affine persistence
 
-The [packed expert cache](packed-expert-cache.md) is disabled by default.
+The [packed expert cache](../components/packed-expert-cache.md) is disabled by default.
 Enabling it requires both environment variables, with a positive decimal disk
 quota selected from the checkpoint's packed authority and available storage:
 
@@ -158,7 +158,7 @@ under the service account and the immutable checkpoint authority are trusted.
 The POSIX listener permits reuse after properly retired sessions, including new
 sessions that leave accepted-side `TIME_WAIT`, while an active listener remains
 exclusive. Older non-reuse sockets can still require their timeout to expire;
-there is no automatic port change. [NCCL discovery and recovery](../RUNBOOK.md#nvidia-gpus)
+there is no automatic port change. [NCCL discovery and recovery](../../RUNBOOK.md#nvidia-gpus)
 also distinguish the active Python wheel from system libraries and explicit overrides.
 
 The launcher uses the package CLI by default outside the container. In the
@@ -264,7 +264,7 @@ routed-expert/SSD-table workload.
 Frozen runtime `b551e68f` was built as the ordinary installed wheel in the
 maintained Dockerfile. All 512 packaged owned source files matched the captured
 source. Corrected verification images retain the serving image's exact
-application layers; the [machine-readable receipt](verification-desktop-report-20261017.json)
+application layers; the [machine-readable receipt](receipts/verification-desktop-report-20261017.json)
 names runtime, test revisions, image digests, wheel hash and retained evidence.
 One final empty EOF line was removed from the shared ExpertWindow module;
 the pinned Python 3.12 check proved its complete compiled code and AST location

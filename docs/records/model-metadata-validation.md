@@ -4,7 +4,7 @@ Application source `8cf97219722a391203ca7602e6047cfeaaa643b5` was built through
 the ordinary Dockerfile runtime and verification targets. The installed package
 matched all 517 shipped source files; no application source, installed dependency
 or checkpoint was patched for qualification. The
-[receipt](verification-model-metadata-20261017.json) records immutable images,
+[receipt](receipts/verification-model-metadata-20261017.json) records immutable images,
 inputs, checks, captured requests and resource observations.
 
 The host has one RTX PRO 2000 Blackwell/SM120, 16 GB VRAM, an eight-thread

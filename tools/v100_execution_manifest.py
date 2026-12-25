@@ -25,7 +25,7 @@ def catalogue(lanes: int, depth: int) -> list[list]:
     One participant: every row count 1..depth+1. p = 2..lanes: MTP proposal keys
     (p, p); full-width verify and MTP refresh (p * (depth + 1), p); intermediate
     verify (3p, p), (ceil(3.5p), p), (4p, p) and MTP refresh (3p, p), which batched
-    frames pad to (docs/observed-graph-demand.md#intermediate-row-keys). Keys above
+    frames pad to (docs/records/trials/observed-graph-demand.md#intermediate-row-keys). Keys above
     the full width do not exist; sorted as the loader's policy parser sorts them.
     """
     if type(lanes) is not int or type(depth) is not int or lanes < 1 or depth < 1:

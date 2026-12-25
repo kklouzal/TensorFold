@@ -4,11 +4,11 @@ The Docker build requires an immutable official NGC CUDA development base and
 the selected genuine official nightly wheels. The selected base is CUDA 13.4.3
 cuDNN development. ARM64 selects Torch 2.17.0.dev20261201, TorchVision
 0.30.0.dev20261201 and Triton 3.9.0+gitb7ddcf86 (the 2026-11-27 republished wheel;
-see the [2026-12-01 ARM64 refresh](foundation-refresh-20261201.md)); AMD64 still
+see the [2026-12-01 ARM64 refresh](history/foundation-refresh-20261201.md)); AMD64 still
 selects Torch/TorchVision 20261111 and the same Triton version's pre-republish
 wheel hash. Both use protected pip 26.3, with distinct
 architecture-specific whole-wheel hashes and explicit resolver metadata. The
-[refresh ledger](foundation-refresh-20261111.md) records the AMD64 and earlier
+[refresh ledger](history/foundation-refresh-20261111.md) records the AMD64 and earlier
 ARM64 resolver, build and qualification status; the ARM64 re-lock's status is in
 its own record. Earlier native ARM/model results retain their
 recorded inputs and do not qualify this refreshed foundation.
@@ -195,7 +195,7 @@ gates.
 This records the initial native ARM64 generation (`476fbeea`); the 3.12 files
 had been removed. A later re-lock uses the previous ARM64 manifest, with only the
 intentionally refreshed distributions removed, as `--constraints-manifest`
-(see the [2026-12-01 ARM64 refresh](foundation-refresh-20261201.md)). On the
+(see the [2026-12-01 ARM64 refresh](history/foundation-refresh-20261201.md)). On the
 ARM64 builder, from a clean checkout, using only a temporary directory and the
 pinned interpreter:
 

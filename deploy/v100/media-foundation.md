@@ -307,8 +307,8 @@ process audit. Fresh separate media/source audits passed over 4,211/15,634
 artifacts, as did the processor probe and 110 installed controls across nine
 modules, with zero skips or warnings in 325.85 seconds. These component checks
 remain distinct from the fresh complete application CPU gate recorded in the
-[corrected-stack receipt](../../docs/verification-v100-sdk-rebind-cpu-20261026.json).
-The later [portable-policy software receipt](../../docs/verification-v100-portable-policy-cpu-20261027.json)
+[corrected-stack receipt](../../docs/records/receipts/verification-v100-sdk-rebind-cpu-20261026.json).
+The later [portable-policy software receipt](../../docs/records/receipts/verification-v100-portable-policy-cpu-20261027.json)
 records a separate 187-module application run on f8 and affected mapping-policy
 checks on 6da using the unchanged whole application wheel and media bytes.
 Actual successor target acceptance after GPU work, compiler/device/model/

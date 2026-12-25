@@ -34,7 +34,7 @@ matrix is a coverage plan for the campaign.
 
 The starting matrix uses all eight GPUs and places each expert group within
 one pipeline stage. ETP and EP are shown per stage. These are candidates for
-qualification. See the [V100 serving recipe](recipes/deepseek-v41-v100.md)
+qualification. See the [V100 serving recipe](../recipes/deepseek-v41-v100.md)
 for current launch options.
 
 | Target layout | Routed-expert layouts per stage |
@@ -53,7 +53,7 @@ worst-rank non-KV VRAM, including any overlap during loading or execution.
 
 For each feasible layout, verify native correctness and compare against a
 production-equivalent reference with matched usable KV capacity. Use the
-[DeepSeek production matrix](benchmarking.md#deepseek-v41-production-matrix)
+[DeepSeek production matrix](../benchmarking.md#deepseek-v41-production-matrix)
 at C1, C2, C4, C8, C12, and C16 in greedy and sampled modes, with 8,192 rendered
 prompt tokens and 512 generated tokens per request. C16 is the ceiling for
 production throughput qualification. Apply the same workload across feasible
@@ -90,7 +90,7 @@ open.
 
 ## DeepSeek V4.1 TP8 vision
 
-The [DeepSeek V4.1 vision qualification](recipes/deepseek-v41-v100.md#tp8-serving-qualification) records the
+The [DeepSeek V4.1 vision qualification](deepseek-v41-v100-diary.md#tp8-serving-qualification) records the
 eight-V100 rank-0 versus TP8 comparison on image `67b43e682057`. Source `51acced7` passed the per-image accuracy,
 text parity, cache, and extreme-orientation checks with `--vision --parallel 32 --context 65536`. Reversed
 server sessions established the image TTFT gains and recorded uncertainty in the accompanying text matrix.
@@ -98,7 +98,7 @@ Those measurements precede the sequence-parallel routing repair. Corrected sourc
 vision coverage and the text serving matrix on the same eight-V100 profile. It retained 7,697,600 shared KV
 tokens and the 235 MiB worst-rank tower warm-up transient.
 
-The [paired v2 quality comparison](recipes/deepseek-v41-v100.md#quality-gate) of `aef6e42a` versus the historical
+The [paired v2 quality comparison](../recipes/deepseek-v41-v100.md#quality-gate) of `aef6e42a` versus the historical
 `fa3ca06e` build found a prefill NLL increase concentrated in longer prompts. Overall early-decode NLL met the
 equivalence criterion. The corpus, continuation cap, row counts, and prompt-band intervals are in the recipe.
 
@@ -202,7 +202,7 @@ restoration and source-bound closed-rank histogram collection. These do not
 qualify real CUDA graph-object interception or native model execution. Actual
 supervised all-rank diagnostic integration remains pending; no GPU activity,
 accuracy cause, performance gain or new capture selection is established.
-[Procedure and interpretation](benchmarking.md#bounded-graph-attempt-histogram).
+[Procedure and interpretation](trials/sc117-benchmark-trials.md#bounded-graph-attempt-histogram).
 
 ## Private five-window scheduler diagnostic
 
@@ -846,7 +846,7 @@ pending. Production traffic during correctness (requests 147 to 152) excludes
 performance inference, and private completed-cache copies confound startup
 comparisons. Allocator observations are not total physical UMA residency or
 capacity proof. No speed, execution-neutrality, production deployment or winner
-is claimed. See [DFlash graph scope and contracts](gemma4-dflash-graphs.md).
+is claimed. See [DFlash graph scope and contracts](trials/gemma4-dflash-graphs.md).
 
 ## Persistent Gemma CT prompt-consumption investigation
 
@@ -877,7 +877,7 @@ comparison; new07d V4 six-config/twelve-process scripts have source reviews and
 34 CPU controls only, with no timing launch or quiet-window permission assumed.
 No integrated speed, equivalence or winner is claimed. Earlier6a1a/3867 results
 retain their original scope; later documentation-only changes are not a new
-image. See the [full source/image scope](gemma4-persistent-global-cache.md#prompt-consumption-qualification-07d1664f).
+image. See the [full source/image scope](trials/gemma4-persistent-global-cache.md#prompt-consumption-qualification-07d1664f).
 
 ## Persistent Gemma CT global cache investigation
 
@@ -908,7 +908,7 @@ corrected in a separately reviewed private V3 operator, preserving the failed
 run. A fresh V3 sequence then stopped during B warmup when actual production
 traffic invalidated it. No complete eight-process/final-A comparison exists,
 and no integrated gain, equivalence or production winner is selected. The
-[qualification checkpoint](gemma4-persistent-global-cache.md#qualification-checkpoint-2026-11-03)
+[qualification checkpoint](trials/gemma4-persistent-global-cache.md#qualification-checkpoint-2026-11-03)
 records full identities, allocator/physical-memory distinctions and remaining
 gates. These results retain their immutable image scope; later documentation
 changes do not constitute a new tested image.
@@ -922,7 +922,7 @@ All 707 installed code files matched the frozen 2,012-input source capture
 without a source overlay or within-run drift. The final resource producer
 separately passed 236 CPU checks. These software checks establish no
 optimization or physical-capacity gain.
-The [CPU software receipt](verification-v100-adaptive-cpu-20261026.json)
+The [CPU software receipt](receipts/verification-v100-adaptive-cpu-20261026.json)
 binds application commit `7d3ddbb9d066fe7451769ad9a36739619ce2d618` to this installed result.
 
 Current source implements DFlash2 through the shared Engine, standard
@@ -958,13 +958,13 @@ The previous native SDK endpoint-formatter P1 failure/race concern on
 `getnameinfo` failure remains retained evidence. The corrected owned SDK has
 passed native formatter/failure-path and actual-wheel IPv4 Store/endpoint
 controls, plus its immutable-image ABI/content witness. Actual IPv6 Store
-execution is unrun on the development host. The [foundation record](../deploy/v100/source-foundation.md)
+execution is unrun on the development host. The [foundation record](../../deploy/v100/source-foundation.md)
 identifies that component evidence; it does not transfer the old application's
 5,582 installed passes to the corrected source/media stack. A fresh corrected
 ordinary application image `e99c7284`, frozen tree `21a12df3`, independently
 passed 5,582 installed checks, nine documented skips and 144 subtests across
 183 modules in 559.91 seconds. All 707 code files and 2,024 captured inputs
-matched without an overlay; the [corrected CPU receipt](verification-v100-sdk-rebind-cpu-20261026.json)
+matched without an overlay; the [corrected CPU receipt](receipts/verification-v100-sdk-rebind-cpu-20261026.json)
 records its actual evidence. Target source auditing exposed runtime-dependent
 CPU/configuration display metadata; the separate policy successor has its own
 software evidence below. Compiler issue 6111901 remains open. V100/TP8/NCCL/full-model
@@ -979,7 +979,7 @@ mapping-only producer successor `a39646d1`/image `6daae245` reuses the exact
 application wheel and passed 66 affected controls plus actual 2-MiB shared-map
 and source/header/native/combined-media authority checks. These are software
 correctness results, with no optimization gain or full-new-image 187-run claim.
-The [policy receipt](verification-v100-portable-policy-cpu-20261027.json) keeps
+The [policy receipt](receipts/verification-v100-portable-policy-cpu-20261027.json) keeps
 actual target post-GPU acceptance and broader qualification pending.
 
 ## Flash Next V100 live measurements, 2026-10-24
@@ -1132,7 +1132,7 @@ These secondary measures do not establish higher-priority equivalence.
 
 The native NVFP4 GB10 profile now selects bits 8; affine exports with a quantized
 tied head still require bits 16. No global CLI default, target arithmetic or
-sampling contract changed. [Public receipt](verification-gemma-fp8-20261023.json)
+sampling contract changed. [Public receipt](receipts/verification-gemma-fp8-20261023.json)
 contains the frozen protocol, complete analysis, all 24 raw timing/control rows,
 source/image hashes and scope. It does not qualify other hardware, prompts,
 concurrency, precision or cache distributions. Further sampler, head, MoE and
@@ -1145,7 +1145,7 @@ Source: the per-channel FP8 loader and kernels, `--tokenizer` and the Qwen3.8 de
 `AEON-7/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4-MIXED` revision `282e6775`, drafter `z-lab/Qwen3.8-27B-DFlash2`
 revision `50307d4c`, and the `tokenizer.json` of `Qwen/Qwen3.8-27B` revision `1d4bf0f2` through `--tokenizer`; one
 DGX Spark (GB10, SM 12.1), `--precision checkpoint`, bf16 KV, one stream. Its 232 FP8 projections are ModelOpt
-`FP8_PER_CHANNEL_PER_TOKEN`; see the [27B recipe](recipes/qwen3.8-27b.md#aeon-mixed-nvfp4-export).
+`FP8_PER_CHANNEL_PER_TOKEN`; see the [27B recipe](../recipes/qwen3.8-27b.md#aeon-mixed-nvfp4-export).
 
 - Numerics: the per-token quantizer matches a PyTorch reference byte for byte, scales included; the FP8 GEMMs (decode
   lanes, split-K, prompt GEMMs, W8A16 under `full`) match float64 references of the declared math within the retained
@@ -1182,7 +1182,7 @@ DGX Spark (GB10, SM 12.1), `--precision checkpoint`, bf16 KV, one stream. Its 23
 Installed source `099eb4d0` ran the original pinned Heretic 35B-A3B compressed-tensors
 export and its separate BF16 DFlash v1 model on the 16 GB RTX PRO 2000 Blackwell.
 The [qualification](qwen36-ct-nvfp4-validation.md) and
-[receipt](verification-qwen36-ct-nvfp4-20261017.json) identify actual immutable
+[receipt](receipts/verification-qwen36-ct-nvfp4-20261017.json) identify actual immutable
 images, native numerical checks, serial/drafted/seeded identity, strict tools,
 streaming, cancellation and four concurrent complete replies. Tests used no
 container CPU/RAM/PID quota, zero optional VRAM reserve and an 8 GiB available
@@ -1211,7 +1211,7 @@ The observed single-request rates were 24.06–24.27 and 34.41–34.73 tok/s;
 different output contracts preclude a quality-preserving speedup claim.
 
 The [record](small-nvfp4-validation.md) and
-[receipt](verification-small-nvfp4-20261017.json) retain the explicit stop policy,
+[receipt](receipts/verification-small-nvfp4-20261017.json) retain the explicit stop policy,
 original default-EOS failure, family-specific unsupported feature refusals,
 and composite live-capture/offline validation. The recorded host minimum was
 53,324,820,480 available bytes against an 8 GiB floor. This dense checkpoint
@@ -1231,7 +1231,7 @@ Complete advisory-prefetch and device-residency designs regressed required
 regions and do not ship; the established serial-only prefetch gain remains
 explicitly blocked on full-scale input and dispatch/retirement qualification.
 
-The [installed receipt](verification-desktop-report-20261017.json) identifies
+The [installed receipt](receipts/verification-desktop-report-20261017.json) identifies
 the serving image, unchanged application layers and separate corrected test
 captures. The full CPU rerun passed 7,994 cases. The full non-matrix CUDA run's 2,046 passes
 plus the complete 12-case accounting-fixture rerun cover 2,049 distinct passing
@@ -1285,7 +1285,7 @@ An initial cold CUDA run was deliberately interrupted near 54% and preserved wit
 restarted run qualifies. Standard compiler-cache reuse kept original keys/metadata and the same pinned ABI;
 it makes no cold-compilation or startup timing claim.
 
-The [machine-readable receipt](verification-cuda-remediation-20261017.json) records source, images,
+The [machine-readable receipt](receipts/verification-cuda-remediation-20261017.json) records source, images,
 counts, baseline provenance, limits and evidence hashes. Raw development evidence remains in
 `/home/USER/tensorfold-remediate-20261017`; preceding failed logs and receipts remain unchanged.
 This closing documentation update preserves qualified runtime/test/build bytes; a future rebuild has its
@@ -1295,7 +1295,7 @@ The numerical correction preserves selected native CUDA arithmetic. Legacy Trito
 change where implicit contraction differed. GLM's current model forward already used its family combine;
 the corrected generic weighted BF16 API now honors the same rounding. Default Flash Next FP32 expert
 arithmetic remains unchanged. The PLE production implementation was correct for the independently checked
-fixtures; its old Torch sum oracle was off by one ULP. See [contracts](cuda-kernel-contracts.md).
+fixtures; its old Torch sum oracle was off by one ULP. See [contracts](../components/cuda-kernel-contracts.md).
 
 Pinned Torch uses OS advisory build locks: killing the owner releases the lock even when its marker file
 remains. Do not delete that persistent marker to recover a build. Legacy FileBaton recovery instructions
@@ -1316,7 +1316,7 @@ test and build files unchanged. The immutable AMD64 runtime is
 `sha256:0768e447d8b135089a1f2a185398d1c9aa0a9fcfcc14711478d990c74cb3a1c3`;
 verification is `sha256:9f1004f96f51ee9e21c39d661dc6bf64fc44856224a9c033ac4a4303dd61abe0`.
 README changes affect future wheel metadata; these image IDs identify the tested artifacts, not a later rebuild.
-The [machine-readable receipt](verification-api-stats-20261017.json) records inputs, gate scope and evidence hashes.
+The [machine-readable receipt](receipts/verification-api-stats-20261017.json) records inputs, gate scope and evidence hashes.
 Raw local evidence is retained in `/home/USER/tensorfold-resume-20261017`; it is not part of the ordinary build.
 
 The host is Linux AMD64, RTX PRO 2000 Blackwell 16 GB (SM120), approximately 62 GiB host RAM,
@@ -1637,7 +1637,7 @@ replays equal the per-stream forward bit for bit) except five prompt-attention
 bit tests that fail identically on the production source, and a synthetic
 two-stream RotorQuant 6 decode hashes its tokens and caches as before. Its
 installed image (`fd0205a0`) qualified on GB10 and serves there since
-2026-10-14 ([deployment](../deploy/gb10/README.md#performance-build-deployment-2026-10-14)):
+2026-10-14 ([deployment](../../deploy/gb10/history/deployments-2026-10.md#performance-build-deployment-2026-10-14)):
 reference tokens at ~30k and ~150k, four concurrent streams equal to their
 one-stream tokens, and only machine code already run on the GB10. Its
 full-model quality comparison and four-stream throughput at the default
@@ -1648,7 +1648,7 @@ Decode-bandwidth build (`52b8f229`, deployed 2026-10-14 with RotorQuant 8-norm K
 changes, every one keeping each output's arithmetic, selected on an RTX PRO 2000 Blackwell (sm_120, 34 SMs) with a
 real-shape synthetic four-layer Flash Next round (`tools/bench_decode_round.py`) and qualified on GB10.
 Six- and eight-bit RotorQuant decode chunks decode 64-column quarters with table centroids
-([contract](cuda-kernel-contracts.md)); decode hyper-connection read-outs run the separate kernels with scales and
+([contract](../components/cuda-kernel-contracts.md)); decode hyper-connection read-outs run the separate kernels with scales and
 biases loaded ahead and the stored padding rows masked; DeltaNet chain trees run 4 value rows a warp. On sm_120
 (600 rounds, interleaved ABBA against `18a7c448`, identical tokens in every run) the round median fell 11.3% at one
 stream and 150k (pairs 0.894, 0.876, 0.892), 9.4% at four streams (0.907, 0.904) and 10.6% at 400k (0.895, 0.894);
@@ -1663,7 +1663,7 @@ already share it through L2). Full-model quality is unchanged by construction (i
 throughput on GB10 was not measured.
 
 Decode-bandwidth round 2 (`a05c3219`, deployed 2026-10-14 over `52b8f229`;
-[receipt](../deploy/gb10/deployment-bw2-20261014.json)): exact changes, selected with the same sm_120 round bench
+[receipt](../../deploy/gb10/history/receipts/deployment-bw2-20261014.json)): exact changes, selected with the same sm_120 round bench
 (rotorquant8-norm, 150k, 600 rounds, interleaved ABBA, identical tokens in every run) and qualified on GB10. The
 attention chain preps each head's value side separately, encodes eight-bit K/V against a threshold table
 (`AttnScratch.thresholds`), skips RoPE angles past the rotary dims and merges one query head a program: round 0.986x
@@ -1710,11 +1710,11 @@ First-use MTP/shared delays and repeated requests remain separate observations;
 there is no controlled baseline or population performance conclusion. Filled
 1M quality/capacity and live image/video/tool/grammar queries remain outside this
 finite deployment batch. Exact source/image/settings and rollout scope are in
-[the deployment receipt](../deploy/gb10/deployment-python-20261012.json).
+[the deployment receipt](../../deploy/gb10/history/receipts/deployment-python-20261012.json).
 
 ## GB10 deployment selection, 2026-10-10
 
-The [earlier GB10 measurements](fork-reference.md#earlier-gb10-deployment-with-yarn-2)
+The [earlier GB10 measurements](measurement-archive.md#earlier-gb10-deployment-with-yarn-2)
 use runtime image `5b6627ba…`, built from `5fe0e89d…`, with the unchanged
 Flash Next affine 4-bit/group-32 checkpoint at revision `2b170fa6…`, INT8 K/V,
 524,288-token YaRN-2 context, four slots, vision and thinking. The selected
@@ -1742,7 +1742,7 @@ Unified GPU memory is not fully charged to the cgroup, so host MemAvailable is
 required for accounting. Four configured slots do not imply four full context
 windows fit. Latest-image full-524k stress was not run; the earlier retrieval
 retains its original image scope. Deployment restart and feature receipts are
-recorded with the [GB10 profile](../deploy/gb10/README.md).
+recorded with the [GB10 profile](../../deploy/gb10/README.md).
 
 ## Acceptance
 
@@ -1773,7 +1773,7 @@ retire before releasing the model, streams, graphs or borrowed file state.
 ## File and snapshot evidence
 
 The POSIX descriptor owner uses a valid closed slot published before native
-acquisition. See [descriptor ownership](fd-ownership.md). Root's current native
+acquisition. See [descriptor ownership](../components/fd-ownership.md). Root's current native
 qualification passed 15 primitive controls and 13 common-file/publisher controls
 with zero skips. The consumer result binds the exact source and private binary;
 it does not qualify a later installed wheel or another platform automatically.
@@ -1834,7 +1834,7 @@ The compact-cache comparison below used prefetch disabled in both arms. Its orig
 the compact image was `sha256:fb20eb4c7c55018c93f889c1705bdc4b8d56a3dd2845f3dc4e509b45eedc5fdc`.
 An alternating baseline/candidate/candidate/baseline comparison on the RTX PRO
 2000 Blackwell used the pinned EXL3 checkpoint described in the
-[system RAM expert recipe](recipes/ram-experts.md), four slots, a 2,048-token
+[system RAM expert recipe](../recipes/ram-experts.md), four slots, a 2,048-token
 context, INT8 KV, and YaRN factor 2. Each region had 20 matched trials. Across
 240 timed requests, all 64-token outputs matched the unchanged teacher exactly.
 
@@ -1897,12 +1897,12 @@ repeatable superiority across process starts; this is an uncertain result,
 not an equivalence or regression claim. The current reference does not imply
 a gain over the historical comparison or qualify other policies,
 HTTP serving, future images, general answer quality or sustained full-context
-capacity. See the [README reference](fork-reference.md#current-default-prefetch-reference)
+capacity. See the [README reference](measurement-archive.md#current-default-prefetch-reference)
 for observed first-token and emission-stall summaries.
 
 The current notification comparison is closed with the original policy retained. A separate full-request optional expert-arena comparison also retained the fixed expert-cache policy in serial, MTP and four-request workloads: it did not establish a repeatable improvement, and no successfully active arena loan was observed in the timed trials. The separate aggregate-room-clipping diagnostic completed 1,320 observations: one allocation success, 1,319 classified native OOM refusals, no aggregate precheck refusal and no positive strict-partial-room opportunity. Its formula selected the original requested size in every case, so clipping was inapplicable in this measured region and no arena-lending/clipping implementation is retained. No smaller arena was allocated. This single-process diagnostic does not identify the underlying refusal cause, hypothetical smaller-allocation success or other-region behavior, and it carries no throughput credit. These decisions do not change the current stock observations above.
 
-The maintained source integrates the selected `rotorquant7` lookup decoder only within its existing controlled Blackwell/recorded-runtime, plain symmetric codec-4/head-256, one-request ordinary foreground, unconstrained/no-logprob greedy serial/MTP region, with no waiting/copy/background/owed-token/carry states. Native and composed source/image provenance passed; all 128 quality tokens and 1,352 ordered same-format score/state/attention/pending/confidence records matched exactly. Four balanced performance starts with 20 matched 64-token pairs per workload showed gains in both run-order halves. Only two starts per arm were measured, and independent two-process-contrast intervals include 1; selection does not assert population confidence or universal superiority. The [README controlled comparison](fork-reference.md#controlled-rotorquant7-decoder-comparison) identifies the exact images, settings, medians and paired ratios. Full default-prefetch, concurrent requests, other formats/settings/hardware and BF16 quality remain outside this selection, and no new public flag is added. Frozen selected-source shipping audits, baked packaging and fresh API qualification are complete; the controlled performance comparison retains its original image and region scope.
+The maintained source integrates the selected `rotorquant7` lookup decoder only within its existing controlled Blackwell/recorded-runtime, plain symmetric codec-4/head-256, one-request ordinary foreground, unconstrained/no-logprob greedy serial/MTP region, with no waiting/copy/background/owed-token/carry states. Native and composed source/image provenance passed; all 128 quality tokens and 1,352 ordered same-format score/state/attention/pending/confidence records matched exactly. Four balanced performance starts with 20 matched 64-token pairs per workload showed gains in both run-order halves. Only two starts per arm were measured, and independent two-process-contrast intervals include 1; selection does not assert population confidence or universal superiority. The [README controlled comparison](measurement-archive.md#controlled-rotorquant7-decoder-comparison) identifies the exact images, settings, medians and paired ratios. Full default-prefetch, concurrent requests, other formats/settings/hardware and BF16 quality remain outside this selection, and no new public flag is added. Frozen selected-source shipping audits, baked packaging and fresh API qualification are complete; the controlled performance comparison retains its original image and region scope.
 
 ## Completed installed-origin Linux CPU qualification
 
@@ -1920,7 +1920,7 @@ then adds the final Dense EXL3 cleanup-fixture rerun. Each retains its actual so
 identity; earlier failed receipts are preserved. Native UID-1000 checks verified all 1,033
 qualified fixture files before and after the final rerun. This closes the scoped Linux CPU lane;
 current baseline model generation and CLI/API results are recorded separately. The selected Rotor7 decoder and new maintained native GPU test are not blanket-certified by this earlier CPU snapshot; their native/model evidence and completed frozen shipping-image/packaging qualification are separate.
-See [verification and development](fork-reference.md#verification-and-development).
+See [verification and development](../fork-reference.md#verification-and-development).
 
 ## Completed current installed CLI/API qualification
 
@@ -1943,16 +1943,16 @@ The 360.63-second whole operation included startup and first native compilation.
 cgroup RAM peaked at 47.386 GB within 56 GB with no swap. This is the completed current
 baseline API gate, not an API throughput/tail comparison, all-format/model quality proof
 or 524k-context qualification. Future changed code/images require their relevant source,
-model/API and resource qualification. See the [README API qualification](fork-reference.md#earlier-installed-cliapi-qualification).
+model/API and resource qualification. See the [README API qualification](measurement-archive.md#earlier-installed-cliapi-qualification).
 
 The final frozen-source shipping gates are also complete for commit `07f4294306aba4cc6e1851b9c774fbf89d234900`, runtime UID `e7a15d7331560e25bc31bcd5caedf27c6c81c7dbc6d19b2f74d281c78534daba`: serving image `sha256:b091954b6556a540123d2872d30fe86905344f4b24a6ff47e8361269916f7117`, verification image `sha256:46f16ad6498378a3d9a186dcbfc671c1459e86765a2ee21b950291517968455f`, and shared wheel `4d79339aa56286d6d5863e1d37c6584abacb79938ca97c75386649f62f32fbd2`. Both normal Python 3.12 installed native/source audits passed 15 controls without skips. The separate baked CPU24 packaging batch passed 343 cases, with eight explicit skips, over 16 modules as UID 1000 without a checkout mount; genuine CHANGELOG/update/public-permissions checks passed. These counts do not replace or extend the historical Source06 full CPU snapshot.
 
-The initial same-serving-image GPU probe reported 15,868,952,576 free bytes/16,584,343,552 total and zero Torch allocated/reserved bytes, not loaded-model occupancy. Fresh ordinary installed PID-1 CLI/API qualification then passed all seven functional groups under the same recorded INT8/default-prefetch/four-slot/context-2048/YaRN-2/auto-expert settings and test caps 5/32, with FIFO/pre-SSE refusals/cancel recovery/zero final logical owners/SIGINT zero and clean process/container retirement. Its 359.99 s includes startup/warmup/first request compilation; 349 running samples observed a cgroup peak of 46.036 GB under 56 decimal GB/no swap with no sampled swap/OOM event, ending before final retirement. No new throughput/tail/full-context/all-codec/quality conclusion follows. This final documentation-only result update leaves qualified runtime code unchanged; frozen artifact IDs are not aliases for later HEADs or rebuilds. See [the shipping results](fork-reference.md#frozen-source-shipping-qualification).
+The initial same-serving-image GPU probe reported 15,868,952,576 free bytes/16,584,343,552 total and zero Torch allocated/reserved bytes, not loaded-model occupancy. Fresh ordinary installed PID-1 CLI/API qualification then passed all seven functional groups under the same recorded INT8/default-prefetch/four-slot/context-2048/YaRN-2/auto-expert settings and test caps 5/32, with FIFO/pre-SSE refusals/cancel recovery/zero final logical owners/SIGINT zero and clean process/container retirement. Its 359.99 s includes startup/warmup/first request compilation; 349 running samples observed a cgroup peak of 46.036 GB under 56 decimal GB/no swap with no sampled swap/OOM event, ending before final retirement. No new throughput/tail/full-context/all-codec/quality conclusion follows. This final documentation-only result update leaves qualified runtime code unchanged; frozen artifact IDs are not aliases for later HEADs or rebuilds. See [the shipping results](measurement-archive.md#frozen-source-shipping-qualification).
 
 ## Final release checks
 
 The service-limit inventory in this section records the earlier Linux and MLX
-integration checkpoint. See the [current Linux configuration](fork-reference.md#service-generation-and-admission)
+integration checkpoint. See the [current Linux configuration](../fork-reference.md#service-generation-and-admission)
 for the maintained serving flags.
 
 Serving can optionally bound CPU request ownership with three positive integer

@@ -103,7 +103,7 @@ logical quotas, materialization/history/operation limits and response lifetime;
 no database path or numeric quota is invented. Responses/Conversations JSON and
 canonical items do not themselves reserve computed state. An explicit typed
 retention policy supplies that distinct contract. See the
-[API reference](api.md) and [V100 recipe](../deploy/v100/README.md#current-v6-source-candidate).
+[API reference](api.md) and [V100 recipe](../deploy/v100/history/sc117-qualification-2026-10.md#current-v6-source-candidate).
 
 Structural changes must drain incompatible retained state and its obligations;
 neither an API record nor a prepared file authorizes deleting a checkpoint to

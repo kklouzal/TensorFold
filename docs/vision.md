@@ -6,7 +6,7 @@ This adapter takes no audio and generates no images. Qwen3.8 Flash Next supports
 [video](#send-a-video) on one CUDA GPU with `--parallel` of at least two; see the
 [Flash Next image recipe](recipes/flash-next-vision.md), including offline reconstruction of an EXL3 vision sidecar.
 The eight-V100 Flash Next media profile (`--media-profile-manifest`) is described in
-[the SM70 vision component](sm70-vision.md). Gemma 4 (image, video and, on E2B/E4B, audio input) and DeepSeek-V4.1
+[the SM70 vision component](components/sm70-vision.md). Gemma 4 (image, video and, on E2B/E4B, audio input) and DeepSeek-V4.1
 CUDA images use their own frontends; see their [recipes](recipes/README.md). Gemma 4 26B-A4B on eight V100s
 (`--tp 8 --vision`, on the V100 production server since 2026-12-19) is described in the
 [Gemma recipe](recipes/gemma-4.md#eight-v100s-tp8etp4).

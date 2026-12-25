@@ -7,7 +7,7 @@ publisher's pinned LFS SHA256. This is a real ModelOpt export of a dense model.
 It exercises the dense NVFP4 implementation; Flash Next's routed-expert and
 SSD n-gram paths require their own model inputs.
 
-The [receipt](verification-small-nvfp4-20261017.json) identifies the ordinary
+The [receipt](receipts/verification-small-nvfp4-20261017.json) identifies the ordinary
 installed image `c74633ad…`, runtime source `b551e68f`, wheel, model hashes,
 request captures, resource observations and corrected validation. No application,
 checkpoint or installed dependency was modified for these runs.

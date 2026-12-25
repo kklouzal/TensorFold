@@ -111,7 +111,7 @@ differ, so intermediate numerical identity is not claimed. The installed gate
 passed 1570 tests and 235 subtests with one existing Compose availability skip.
 The original Source19 RN-only receipt failure remains retained. Exact source,
 image and seal identities and remaining quality/performance gates are in the
-[Flash validation record](../optimization-validation.md#private-sealed-flash-attention-owner).
+[Flash validation record](optimization-validation.md#private-sealed-flash-attention-owner).
 
 
 The Triton 3.2.0 candidate retains the last inspected upstream MMAv1/SM70

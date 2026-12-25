@@ -22,7 +22,7 @@ Quoted from the family pages, not measured per card.
 | Engine | Floor |
 | --- | --- |
 | CUDA, other families | Compute capability 8.9 or newer: Ada RTX 40, Hopper, and Blackwell cards (RTX 50, RTX PRO 6000, DGX Spark GB10). RTX 30 (8.6) is not supported yet. |
-| Flash Next, CUDA | The maintained modern path targets sm_120 and sm_121: DGX Spark GB10, RTX 50, RTX PRO 6000. The separate [V100 SM70 GGUF source candidate](../../deploy/v100/README.md#current-v6-source-candidate) uses the selected source-built CUDA 12.9 envelope; actual v6 V100 model, quality and performance qualification remains pending. This does not provide general Volta support for other quantized/native NVFP4 routes. |
+| Flash Next, CUDA | The maintained modern path targets sm_120 and sm_121: DGX Spark GB10, RTX 50, RTX PRO 6000. The separate [V100 SM70 GGUF source candidate](../../deploy/v100/history/sc117-qualification-2026-10.md#current-v6-source-candidate) uses the selected source-built CUDA 12.9 envelope; actual v6 V100 model, quality and performance qualification remains pending. This does not provide general Volta support for other quantized/native NVFP4 routes. |
 
 [CUDA experts backed by system RAM](ram-experts.md) (`--vram-experts`) describes Flash Next's bounded GPU expert cache.
 
@@ -68,7 +68,7 @@ public prompt fixture and its rendered-token count. Record cold, resumed and
 post-restart requests separately.
 
 The upstream 0.3.5 notes did not record decode, prefill, concurrency, or peak-memory results.
-For this fork, see [benchmarking](../benchmarking.md) and [validation evidence](../optimization-validation.md).
+For this fork, see [benchmarking](../benchmarking.md) and [validation evidence](../records/optimization-validation.md).
 
 ## Kernel checks
 
@@ -86,7 +86,7 @@ This fork tracks upstream's `python-0.6` history. Upstream release measurements
 retained in recipes describe their original source, platform, checkpoint and
 precision; they are not measurements of the integrated fork. Selected fork
 results and required comparison methods are recorded in
-[optimization validation](../optimization-validation.md). New kernel, cadence,
+[optimization validation](../records/optimization-validation.md). New kernel, cadence,
 cache, graph and prefill alternatives require actual affected-target correctness
 and complete-workload comparison before promotion.
 
@@ -94,5 +94,5 @@ and complete-workload comparison before promotion.
 
 The pre-removal source contains the former
 [MLX family guide](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/adding-a-family.md),
-[DeepSeek-V4-Flash recipe](deepseek-v4-flash.md), and
-[Ternary Bonsai 2 recipe](ternary-bonsai-2.md).
+[DeepSeek-V4-Flash recipe](README.md), and
+[Ternary Bonsai 2 recipe](README.md).

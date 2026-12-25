@@ -1,6 +1,6 @@
 # Native V100 source foundation
 
-The active [2026-11-11 GPU foundation refresh](../gb10/foundation-refresh-20261111.md)
+The active [2026-11-11 GPU foundation refresh](../gb10/history/foundation-refresh-20261111.md)
 now includes this `volta-sm70` CUDA12.x source pipeline. It is separate from the
 `modern-cuda13` GB10/discrete workflow even when both hosts are AMD64.
 New source/SDK candidates and pristine-base protection changes remain pending
@@ -12,7 +12,7 @@ provider/capture contract.
 
 The original foundation research and producer pins recorded specification SHA256
 `479727e5e112995c3f4edff88747365efc33da2fe676d4e58dd7faf32b31991a`.
-The corrected rebind follows the [current adaptive-inference specification](../../docs/v100-adaptive-inference-design.md):
+The corrected rebind follows the [current adaptive-inference specification](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md):
 home SHA256 `7c9f724346866cfb89382ee2e30d60d9d827222c347610783b37683ba04e5a8c`,
 maintained normalized SHA256 `5ccbbb27cdd1ccbf2d04fb63b1036937aa304b1bc9af93cf6bb01c80f2f0519a`.
 The stack is a source-build candidate. Compilation, metadata import, native
@@ -61,7 +61,7 @@ string is not ABI qualification.
 The previous owned `04cf2557f315a350e7eea7ab064288def65db75a` over upstream
 v2.14.1 remains the historical installed-SDK control. Earlier `5ab14ac` and BF65
 candidates and their rejected socket/source-workflow evidence remain preserved.
-The [shared refresh ledger](../gb10/foundation-refresh-20261111.md) binds exact
+The [shared refresh ledger](../gb10/history/foundation-refresh-20261111.md) binds exact
 source comparisons, fork/patch inventories, failures and current gates.
 
 The selected PyTorch CUDA12 source finds external CUB; there is no CCCL gitmodule
@@ -96,7 +96,7 @@ New source-SDK model launches use
 after their required qualification/resource checks. The overlay clears only the
 old explicit Triton cache override so the new image's checked namespace applies;
 the legacy base profile/recovery cache stays intact. See the
-[new source-SDK launch profile](README.md#refreshed-source-sdk-cache-profile).
+[new source-SDK launch profile](history/sc117-qualification-2026-10.md#refreshed-source-sdk-cache-profile).
 Compose render and create/inspect-only environment checks must precede target
 launch; image construction does not imply model qualification.
 
@@ -400,7 +400,7 @@ Its installed software audit and two runtime CPU tests passed; the normal
 guarded native ETP4 loader then passed 49 component cases on `V100_HOST` GPU0.
 The earlier interrupted-tool generation remains quarantined. This advances
 software/component evidence, not full-model or compiler-issue qualification.
-See [the exact final artifacts and remaining gates](../../docs/v100-adaptive-validation.md#installed-sm70-sdk-and-native-etp4-component).
+See [the exact final artifacts and remaining gates](../../docs/records/v100-adaptive-validation.md#installed-sm70-sdk-and-native-etp4-component).
 
 The fresh producer was then exercised with driver commit
 `9d65b43df4fe1667ae38a96382801858f108e450` on native AMD64. All four source
@@ -497,7 +497,7 @@ socket creation returns `EAFNOSUPPORT`. The immutable SDK's actual CPython
 2,592,224-byte GCC14 runtime content match the retained guard. These CPU controls
 do not transfer the earlier application's installed CPU result or clear any
 V100/compiler/model/resource/quality/performance gate.
-The fresh [corrected application CPU receipt](../../docs/verification-v100-sdk-rebind-cpu-20261026.json)
+The fresh [corrected application CPU receipt](../../docs/records/receipts/verification-v100-sdk-rebind-cpu-20261026.json)
 records its independent 5,582/9/144 installed result on this stack. That image's
 target source audit rejected runtime-dependent CPU/configuration display
 metadata (AVX2 development host versus AVX512 target). The separate
@@ -602,7 +602,7 @@ status-fixture defaults were repaired, 42 CPU controls and both physical
 four/eight-rank GPU cases passed with no skips using the editable Torch closure.
 The first fixture failure remains preserved. This is communication correctness
 and retirement evidence, not NCCL throughput, model/native ETP4 or final SDK
-qualification. See [fixture evidence and limits](../../docs/v100-adaptive-validation.md#collective-fixture-store-backend).
+qualification. See [fixture evidence and limits](../../docs/records/v100-adaptive-validation.md#collective-fixture-store-backend).
 
 ### Physical standalone component campaign
 
@@ -613,7 +613,7 @@ CCCL sizes 1/33/1,048,576, eager/captured library integer oracles and 3,072
 synthetic reconvergence cases per device. Source `c0b11f0e` and the exact
 `934497` builder image identify these results; full hashes, binary identities,
 commands, scratch sizes and remaining gates are in the
-[component qualification record](../../docs/v100-adaptive-validation.md#physical-standalone-component-campaign).
+[component qualification record](../../docs/records/v100-adaptive-validation.md#physical-standalone-component-campaign).
 
 The accepted `sm-v100-component-plan-v1/all8-component-gate-v1.json` receipt is
 SHA256 `3082ccfc0b728bd2db511fcece386af3ebdcb765b78cdb58e5c444c093ebe04e`.
@@ -729,7 +729,7 @@ failure and traceback. The independent Queue diagnostic does not identify the
 unknown original scheduler mapping path retroactively, and no scheduler GPU,
 model, quality or performance result is established by this source change.
 
-The [portable-policy CPU receipt](../../docs/verification-v100-portable-policy-cpu-20261027.json)
+The [portable-policy CPU receipt](../../docs/records/receipts/verification-v100-portable-policy-cpu-20261027.json)
 binds the independent 187-module installed result (5,707 passed, nine documented
 skips, 144 subtests) to application image `f8f66a9d` and source `fc5e6dd4`.
 The mapping-policy source `a39646d1` reuses the exact same whole application wheel.
@@ -859,7 +859,7 @@ no-deps/check operations through an explicitly authorized clean-container update
 and Config-preserving immutable image commit; it is not labelled an executed
 Dockerfile build. Whole wheel `6fac3438` produces image `96f69617`, retaining the
 full 70-layer base and protected SDK/media/policy bytes. The
-[affected software receipt](../../docs/verification-v100-attention-runtime-cpu-20261027.json)
+[affected software receipt](../../docs/records/receipts/verification-v100-attention-runtime-cpu-20261027.json)
 records 116 runtime checks plus 24 subtests and 33 actual new-native-FD checks
 plus five subtests. The old private cu126 attention candidate remains ineligible;
 the descriptor retains actual source-build math/workspace/device settings.
@@ -871,7 +871,7 @@ The later logical-context application update uses whole wheel `b9839482` and
 image `a19233f2`, with the exact FD4a06 binary and protected base retained. It
 separates admitted logical context from physical MTP/speculative guard-backed
 storage without changing the window or removing allocations/accounting/position
-guards. The [affected CPU receipt](../../docs/verification-v100-logical-context-cpu-20261027.json)
+guards. The [affected CPU receipt](../../docs/records/receipts/verification-v100-logical-context-cpu-20261027.json)
 records separate suites of 158, 1,177 and 231 tests, including preserved negative
 fixture evidence and the justified fixture-only correction. No new full
 187-module, framework or FD-binary test claim is made. The actual target moved
@@ -883,7 +883,7 @@ The later startup-order application update uses wheel `86a04dee` and image
 `30fda46a` on the exact protected a192 base. It keeps early TP ownership while
 deferring public Scheduler/FIFO configuration until private synthetic warmup
 finishes; real public admission validation is not bypassed. The
-[affected CPU receipt](../../docs/verification-v100-startup-order-cpu-20261027.json)
+[affected CPU receipt](../../docs/records/receipts/verification-v100-startup-order-cpu-20261027.json)
 separates 68 direct controls, a 15-test/two-subtest lifetime rerun and 23 unchanged
 additional cases. The fixture repair retains logical 2,048, physical 2,053/depth
 four and all original lifecycle assertions; original failures remain archived.
@@ -1213,7 +1213,7 @@ all eight V100s using operator `30dd2f19`, App `d736ab78`, verification derivati
 262,144-row logical windows plus physical anchor storage. One 52-ID cold NONE/
 reference request returned `372` and four frames including EOS; all eight
 startup/native/closure, parent no-CUDA, asset/cache, CLI and outer Host gates
-passed with normal retirement. See the [receipt and strict scope](../../docs/benchmarking.md#first-actual-reference-teacher-capture).
+passed with normal retirement. See the [receipt and strict scope](../../docs/records/trials/sc117-benchmark-trials.md#first-actual-reference-teacher-capture).
 This qualifies that short capture operation, not replay, 24 active requests,
 long-context quality, physical worst-case bounds or performance.
 
@@ -1222,7 +1222,7 @@ its unchanged committed teacher helper and the same application, frontend,
 Q8/C24/NONE/reference profile and native identities. All eight workers and
 outer CLI/Host gates retired positively. The separate maintained offline
 comparison matched all four vectors bit-for-bit, with all 132 current x86
-controls passing. See the [actual replay receipt](../../docs/benchmarking.md#actual-matched-reference-replay).
+controls passing. See the [actual replay receipt](../../docs/records/trials/sc117-benchmark-trials.md#actual-matched-reference-replay).
 No candidate family, broader quality or performance gate is selected by this
 bounded control.
 
@@ -1240,7 +1240,7 @@ behavior remain unchanged.
 The integrated implementation passed all 571 pinned x86 CPU controls across
 five isolated suites, with zero skips and clean diagnostics/retirement. The
 CPU-generated plan remains DATA only; neither result is model/profiler or
-physical-resource qualification. See [the closed diagnostic contract](../../docs/benchmarking.md#closed-benchmark-diagnostic-operation)
+physical-resource qualification. See [the closed diagnostic contract](../../docs/records/trials/sc117-benchmark-trials.md#closed-benchmark-diagnostic-operation)
 for the initial region, cooperative cancellation, exact byte-unit conversion,
 headroom-versus-reservation distinction and outstanding activation gates. No
 new runtime wheel or application image is inferred from qualification-tool edits.

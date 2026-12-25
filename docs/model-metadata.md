@@ -92,7 +92,7 @@ effective reply EOS, selected template source/hash and reply-token limit on CUDA
 These identify the bindings actually prepared, rather than rereading files to
 describe running state.
 
-[Local installed-image verification](model-metadata-validation.md) covers real
+[Local installed-image verification](records/model-metadata-validation.md) covers real
 NVFP4 defaults and overrides, automatic context fitting, Flash Next regression
 and the dedicated-host zero-VRAM-reserve policy, with execution limits stated.
 

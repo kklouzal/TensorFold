@@ -173,7 +173,7 @@ def matmul(x: torch.Tensor, q: Q4, xs: torch.Tensor | None = None, *, sk: int | 
     same order); both are launch choices, never a row's bits. Groups of 64 on sm_12x take the grouped kernel.
     Written buffers must be disjoint from simultaneous kernel reads. A staged
     reduction may alias out with an input; unused out/part buffers are allowed.
-    See ``docs/cuda-kernel-contracts.md`` for stream and scratch ownership.
+    See ``docs/components/cuda-kernel-contracts.md`` for stream and scratch ownership.
     """
 
     if x.dtype != torch.bfloat16 or x.dim() != 2 or x.shape[1] != q.k:
