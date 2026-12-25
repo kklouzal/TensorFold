@@ -15,3 +15,8 @@ venv/
 *.log
 task-state.json
 task-artifacts/
+
+# rebuilt from history by tools/quality_eval/build_corpora.py
+tools/quality_eval/corpus-long2.json
+tools/quality_eval/corpus-long2.ds41.tokens.json
+tools/quality_eval/corpus-short.ds41.tokens.json

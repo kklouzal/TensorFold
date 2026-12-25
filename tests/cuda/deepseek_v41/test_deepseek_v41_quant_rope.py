@@ -4,6 +4,7 @@
 # TensorFold changes: local imports and an explicit YaRN override test.
 import ast
 import math
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -119,9 +120,9 @@ def test_attention_qdq_ties_signed_zero_and_graph_replay(fp4, group, e4m3):
 
 @pytest.mark.parametrize("compressed", [False, True])
 def test_rope_table_matches_reviewed_official_function(compressed):
-    path = Path("/home/ymzx/ds41-models/base/inference/model.py")
+    path = Path(os.environ.get("TENSORFOLD_DS41_OFFICIAL", "")) / "inference/model.py"
     if not path.exists():
-        pytest.skip("Official checkpoint reference is available on 54633")
+        pytest.skip("set TENSORFOLD_DS41_OFFICIAL to DeepSeek's own checkpoint directory, which holds inference/model.py")
     tree = ast.parse(path.read_text())
     method = next(
         n

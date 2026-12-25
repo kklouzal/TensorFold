@@ -25,7 +25,7 @@ alternating rounds (A B B A): sequence-parallel (T >= SP_MIN: send buffer, zero 
 the FP32 copy Collectives.sum makes); the collective itself is outside both (identical). Peak allocated bytes and the
 CUDA kernels of each arm are reported. Single-GPU evidence only: adoption needs the serving A/B.
 
-  python ds41_wob_fp32_accuracy.py OUT.json [--config CONFIG.json] [--layer 3] [--reps 50]
+  python ds41_wob_fp32_accuracy.py OUT.json --config CONFIG.json [--layer 3] [--reps 50]
 """
 
 import argparse
@@ -199,7 +199,7 @@ def _verdict(results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("out")
-    parser.add_argument("--config", default="/home/kklouzal/models/ds41-1214-tf/config.json")
+    parser.add_argument("--config", required=True, help="config.json of the served model directory")
     parser.add_argument("--layer", type=int, default=3)
     parser.add_argument("--reps", type=int, default=50, help="calls per timed round (0: accuracy only)")
     args = parser.parse_args()

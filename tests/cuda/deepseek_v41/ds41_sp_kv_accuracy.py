@@ -32,7 +32,7 @@ cublasLtMatmulAlgoGetHeuristic per prepared geometry and exposes no algorithm ha
 Verdict ``new_not_less_accurate``: on every source, T, stage (kv, kv_norm), new <= old for rel_l2, max_abs and
 mean_abs (no noise allowance: both paths are deterministic), and new not_rounded <= 1.01 * old not_rounded.
 
-  python ds41_sp_kv_accuracy.py OUT.json [--config CONFIG.json] [--tokens-file TOKENS.json] [--layers 0,1,..]
+  python ds41_sp_kv_accuracy.py OUT.json --config CONFIG.json --tokens-file TOKENS.json [--layers 0,1,..]
                                          [--backends]
 """
 
@@ -261,8 +261,9 @@ def _verdict(results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("out")
-    parser.add_argument("--config", default="/home/kklouzal/models/ds41-1214-tf/config.json")
-    parser.add_argument("--tokens-file", default="/home/kklouzal/build-cache/quality-long/corpus-long2.ds41.tokens.json")
+    parser.add_argument("--config", required=True, help="config.json of the served model directory")
+    parser.add_argument("--tokens-file", required=True,
+                        help="corpus-long2.ds41.tokens.json of tools/quality_eval/build_corpora.py")
     parser.add_argument("--layers", default="0", help="comma-separated layers (only 0 has its true input rows)")
     parser.add_argument("--backends", action="store_true", help="also run dense_backends cublaslt and cutlass")
     args = parser.parse_args()

@@ -2,7 +2,7 @@
 
 The GPU steps need no checkpoint mount:
 
-  python ds41_dense_split_sweep.py extract OUT_DIR             (CPU; reads the model named by MODEL's config.json)
+  python ds41_dense_split_sweep.py extract OUT_DIR             (CPU; reads the model directory TENSORFOLD_DS41_MODEL)
   python ds41_dense_split_sweep.py sweep OUT_DIR OUT.json [GROUP ...]  (one V100)
   python ds41_dense_split_sweep.py ab OUT_DIR OUT.json [ROUNDS]        (one V100)
   python ds41_dense_split_sweep.py synth OUT.json                      (one V100; random codes)
@@ -22,6 +22,7 @@ the TP8 decode groups' shapes in mirrored rounds, checks that every plan gives t
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ import numpy as np
 
 RANK = 0
 TP = 8
-MODEL = Path("/home/kklouzal/models/ds41-1214-tf/config.json")
+MODEL = Path(os.environ.get("TENSORFOLD_DS41_MODEL", "")) / "config.json"       # the served model directory
 LAYERS = tuple(range(6))
 # group -> (tensors, slice kind, layers)
 SPECS = {

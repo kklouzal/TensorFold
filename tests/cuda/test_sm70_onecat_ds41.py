@@ -20,17 +20,13 @@ import torch
 from gguf_fixture import blocks, scalar_reference
 from tensorfold.gguf_file import GGUFCheckpoint
 
-MODEL = Path(os.environ.get(
-    "TF_DS41_GGUF",
-    "/home/kklouzal/models/ds41-1214-uncensored-gsq-rco/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf"))
-GGML_COMMON = Path(os.environ.get(
-    "TF_GGML_COMMON_H",
-    "/home/kklouzal/build-cache/friend-1cat-20261120/build/1cat-vllm-main/"
-    "csrc/quantization/gguf_upstream/llama.cpp/ggml/src/ggml-common.h"))
+MODEL = Path(os.environ.get("TF_DS41_GGUF", ""))
+GGML_COMMON = Path(os.environ.get("TF_GGML_COMMON_H", ""))
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)
     or not MODEL.is_file() or not GGML_COMMON.is_file(),
-    reason="SM70 with the DeepSeek-V4.1 GGUF and llama.cpp ggml-common.h")
+    reason="needs an SM70 GPU, TF_DS41_GGUF (first file of the DeepSeek-V4.1 GGUF) and TF_GGML_COMMON_H (llama.cpp's "
+           "ggml/src/ggml-common.h)")
 
 LOCAL = 8          # local experts per test bank (EP2 ranks hold 192; any E works)
 BYTES = {16: 66, 17: 74, 29: 56}

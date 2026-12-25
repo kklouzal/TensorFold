@@ -11,7 +11,7 @@ B = python3 tools/bench_decode_round.py):
       --capture-range cudaProfilerApi --capture-range-end stop -o /runs/nsys-n1/trace \
       $B --contexts 150000 --rounds 0 --profile-rounds 10 --out /runs/nsys-n1/bench.json
   # then on the host: /opt/nvidia/nsight-systems/2026.3.2/bin/nsys stats --report cuda_gpu_kern_sum,cuda_gpu_trace \
-  #     --format csv -o /home/kklouzal/tensorfold-bw/runs/nsys-n1/stats .../nsys-n1/trace.nsys-rep
+  #     --format csv -o RUNS/nsys-n1/stats RUNS/nsys-n1/trace.nsys-rep
   # ncu on the profiled rounds' kernels (graph kernel nodes profiled one by one):
   gpu-run.sh ncu-n1 /opt/ncu/ncu --profile-from-start off --graph-profiling node --launch-count 30 \
       --metrics gpu__time_duration.sum,dram__bytes.sum,dram__bytes_op_read.sum,dram__bytes_op_write.sum \
