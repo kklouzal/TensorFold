@@ -1,18 +1,49 @@
 # DeepSeek-V4.1-Flash on eight V100s (TP8)
 
-TensorFold's CUDA lane for DeepSeek-V4.1-Flash-1017 on eight V100 (SM70) GPUs uses TP8 for attention,
-dense layers, and shared experts. Routed experts default to ETP4 × EP2. It serves the
-OpenAI-compatible server of the other V100 lanes.
-Source `4fc31cf2` was tested on SC117 with eight 32 GiB V100s at 185 W per GPU,
+TensorFold's CUDA lane for DeepSeek-V4.1-Flash (checkpoints 1214 and 1017) on eight V100 (SM70) GPUs. Attention, dense layers and
+shared experts are split over all eight GPUs (TP8). Routed experts default to ETP4 × EP2: two groups of four GPUs, each expert split
+over the four of its group. It serves the OpenAI-compatible server of the other V100 lanes.
+
+## Where things stand
+
+State of 2026-12-25, release `9fcee292`:
+
+| | |
+| --- | --- |
+| Checkpoint | 1214, GSQ-RCO IQ2_XXS with IQ4_NL Engram; the 1214 DSpark drafter |
+| Layout | TP8, ETP4 (the only tuned one; ETP2 and ETP1 work) |
+| Streams, context | 16 at once, 1,048,576 tokens, KV pool of 161,045 pages (10.3 million tokens) |
+| KV format | RotorQuant 4-bit pages, 8-bit window rows |
+| Drafting | five tokens a stream, rows shared by confidence, up to 12 streams (six while a long prompt fills) |
+| Speed | 11.6 ms a round at one stream, 31.0 at twelve; a 30K prompt at 9,900 tokens/s ([table](../../README.md#measured-performance-and-tested-hardware)) |
+| Start it | [scripts and settings](../../deploy/v100/ds41/README.md) |
+| Change it | [architecture](../development/architecture.md), [testing](../testing-methodology.md), [what was tried](../development/experiments.md) |
+
+**How to read this page.** It has two kinds of sections. The first and longest part is a **diary**: one section for each step, with its date and its
+measurements against the version before it. Later steps replaced some of the earlier ones. The second part describes the lane
+**as it is**:
+
+- [The model](#the-model), [Decoder indexing](#decoder-indexing), [What runs](#what-runs): the parts and their contracts
+- [Launch](#launch) with [the sliding window's rows](#the-sliding-windows-rows) and [DSpark settings](#experimental-dspark-at-native-context)
+- [Routed expert placement](#routed-expert-placement), [The prompt](#the-prompt), [Image input](#image-input---vision)
+- [Quality gate](#quality-gate), [Diagnostics](#diagnostics-never-for-serving-or-benchmarks)
+
+The newest steps are [prompt rows](#prompt-rows-of-the-decoder-layers-2026-12-24),
+[separate attention launches](#attention-in-separate-launches-again-2026-12-24),
+[less left in the L2 cache](#less-left-in-the-l2-cache-2026-12-24), [the decode indexer in one launch](#the-decode-indexer-in-one-launch-2026-12-23),
+[second copies of busy experts](#a-second-copy-of-the-busiest-experts-2026-12-23) and
+[expert weights in reading order](#expert-weights-in-the-order-the-gpu-reads-them-2026-12-23).
+
+Host settings: set `vm.compaction_proactiveness = 0` and `kernel.numa_balancing = 0` before you start the server. About 230 GiB of pinned host memory (the Engram table and the host prefix tier) otherwise makes compaction and NUMA balancing thrash. Compact memory once just before each start (`sysctl vm.compact_memory=1`). See [Required host settings](../../README.md#required-host-settings-for-deepseek-v41-on-v100).
+
+## Verified 16-lane W8 profile
+
+An earlier check: source `4fc31cf2` was tested on SC117 with eight 32 GiB V100s at 185 W per GPU,
 using image `tensorfold-v100:py315-app-48c51356-pillow13` (`67b43e682057`). Both
 KV modes passed the same-image startup and API checks at TP8/ETP4, 128K context,
 and 32 lanes. The held-out RotorQuant quality comparison returned seven
 equivalent and five inconclusive results. These checks cover that 128K
-configuration. The later W8 profile has its own source and workload below.
-
-Host settings: set `vm.compaction_proactiveness = 0` and `kernel.numa_balancing = 0` before you start the server. About 210 GB of pinned host memory (the Engram table and the host prefix tier) otherwise makes compaction and NUMA balancing thrash. Compact memory once just before each start (`sysctl vm.compact_memory=1`). See [Required host settings](../../README.md#required-host-settings-for-deepseek-v41-on-v100).
-
-## Verified 16-lane W8 profile
+configuration. The W8 profile has its own source and workload:
 
 The verified deployment used source `0a1888de` in image `67b43e682057` on
 eight 32 GiB V100s at 185 W each. It used TP8/ETP4, RotorQuant Q4,
@@ -332,7 +363,7 @@ This build was integrated on `claude/integ-f-20261205`. Every result below is 8x
   | C7 | +4.4% | +3.8% |
   | C8 | +3.6% | +2.2% |
 
-  Capture memory rose from 282 to 534 MiB. The user approved that KV cost. Widths 6-8 at depth 2 were 0.1-1.2%
+  Capture memory rose from 282 to 534 MiB. The project accepted that KV cost. Widths 6-8 at depth 2 were 0.1-1.2%
   slower for 28 MiB, and depth 4 exceeds the 32-row verify limit.
 * **Depth re-sweep.** Width 4 at depth 4 lost 4.5% at C4. Width 5 at depth 3 lost 1.3-2.4% at C5. Width 2 at
   depth 4 lost 0.4-0.9% at C2. Width 1 is at the drafter's 5-draft maximum.
@@ -375,7 +406,7 @@ This build was integrated on `claude/integ-f-20261205`. Every result below is 8x
 
 **Decode during another request's prompt.** Live two-session traffic showed every slow reply (15-52 tok/s)
 overlapping a fresh 21-30K-token prompt. A reply waits one prompt-unit group plus its round
-(`tensorfold.cuda.geometry.DECODE_GAP_MS`). The user set that to 160 ms after trying 120 ms, so it was not
+(`tensorfold.cuda.geometry.DECODE_GAP_MS`). It was set to 160 ms after a trial of 120 ms in daily use, so it was not
 benchmarked. Mixed prefill+decode batches would remove the wait; that remains open.
 
 ## Index pipeline occupancy (2026-12-05)
@@ -1005,8 +1036,8 @@ One change set on top of the 64-row mHC transition, target arithmetic bitwise un
   count is a template parameter, so the one-pass kernels keep their former register counts (`ptxas`: all 36
   instances unchanged). 33-40 rows keep two passes: paired, they measured slower (since
   2026-12-22 they pair two halves of 3 tiles: [Rows by confidence](#rows-by-confidence-2026-12-22)).
-- Graph glue: the per-round `torch.zeros` pre rows (a memset node followed by about 0.1 ms of idle GPU at C1)
-  became one copy; the drafter's tap rows, frame validity/positions, RoPE tables, speculative validity mask
+- Graph glue: the per-round `torch.zeros` pre rows (a memset node; the 0.1 ms of idle GPU after it appears only under node
+  tracing) became one copy; the drafter's tap rows, frame validity/positions, RoPE tables, speculative validity mask
   (`band.spec_valid`), window-ring insert (`ring_insert`), verify argmax packet (`tp_rows_triton.row_packet`) and
   Markov draft steps each take one launch instead of ATen chains (bitwise by construction; tests compare each with
   the expression it replaced, including NaN, infinities, -0.0 and cross-block ties).
@@ -1764,8 +1795,12 @@ not pursued.
   startup. Shards that repeat a non-split metadata key must agree on its value. The build's vision router bias equals
   the 1017 one, so `vision_bias_file` stays the same. Loader checks: CPU tests against synthetic fixtures of both
   layouts, and the real 1214 IQ2_XXS headers (Engram constants identical to the 1017 ISTA tensors). It serves in the
-  collaborator's DeepSeek production on eight V100s ([PR #86](https://github.com/kklouzal/TensorFold/pull/86)); not
-  run on this repository's V100 host.
+  collaborator's DeepSeek production on eight V100s ([PR #86](https://github.com/kklouzal/TensorFold/pull/86)) and, since
+  2026-12-20, on this repository's V100 host.
+- What the quantization means for quality: although the file is called IQ2_XXS, the routed experts' down projection
+  (`ffn_down_exps`) is **IQ1_M (1.75 bits)** in 28 of the 40 layers, and gate and up are IQ1_M in 16 of 40. This is the
+  largest known difference to the original model. It is a property of the file, not of the engine, and it was not measured against
+  the original weights here. The output head rounds its logits to FP16 (estimated effect: at most 1e-5 nats).
 
 - DSpark drafter: an FT safetensors bundle (`official` + `ft` directories) or a llama.cpp DSpark GGUF
   (`convert_hf_to_gguf.py --dspark`, architecture `dflash`; one file). The GGUF stores the dense matmuls as BF16 (the
@@ -1854,13 +1889,20 @@ to 324 ms for 3 of the 8 prompts (295 to 333 ms with it). Gaps beside a prompt n
 
 ## Launch
 
+Use the [launch scripts](../../deploy/v100/ds41/README.md): they hold the settings in daily use, the container's limits and a
+table of what each setting does. Inside a container the launch is
+
 ```sh
-python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backend cuda \
-  --name deepseek-v4.1-flash --parallel 32 --context 65536 --prefix-host-bytes 17179869184 --port 8000
+python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-1214 --backend cuda --name deepseek-v4.1-flash \
+  --parallel 16 --kv-full-windows 1 --context 1048576 --kv-dtype rotorquant-iso64-norm4-h64 \
+  --expert-tensor-parallel-size 4 --expert-balance-state /state/expert-balance.json \
+  --draft-method dspark --drafter /models/DeepSeek-V4.1-Flash-1214-DSpark.gguf --mtp-drafts 5 --vision \
+  --prefix-host-bytes 137438953472 --prefix-pin-ttl 300 --prefix-pin-slots 16 --kv-persist-dir /state/kv \
+  --temperature 1.0 --top-p 1.0 --max-tokens 262144 --host 127.0.0.1 --port 8000
 ```
 
 This launch serves exact chat counting, the active renderer's capabilities, and telemetry through
-the standard [CUDA API](../api.md). Select the **TensorFold** provider in Harness.
+the standard [CUDA API](../api.md).
 
 Absent request, launch or checkpoint overrides, this lane uses temperature 1.0
 and top-p 1.0 with or without tools. [1017 model card](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/08c8657f02291e11b6f6b63e0e16014f8e748518/README.md)
@@ -1901,10 +1943,8 @@ buffers; the host tier's chunks pin after the warm-up and any KV image restore; 
 forward; rank 0's line ends with the `decoder` phase (its prefix owner loading a restored host tier's entries),
 which runs after the "loaded in" line. The server's own start after that line (the scheduler thread, one garbage
 collection and heap freeze, the HTTP listener) is not in it. On a first start that has to JIT-build the native
-extensions, those in the parallel prebuild (`small_gather`, `ds41_dense`, `onecat_ds41`, `ds41_decode_moe`,
-`ds41_lattice_moe`, `ds41_sparse_attention` and, since 2026-12-21, `ds41_index_scores`, `ds41_index_scan` and
-`ds41_pool_scores`; its `extensions` phase) build
-at once: about 57 s for the first six (175 s one after another; 2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the
+extensions, those in the parallel prebuild (`startup.EXTENSIONS`, 22 on 2026-12-25; its `extensions` phase) build
+at once: about 57 s for the first six of them (175 s one after another; 2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU), down from 224 s (715 s) since the
 kernel `.cu` files stopped including the Torch headers (their tensor checks and bindings are host `.cpp` files);
 the slowest of them is the DeepSeek decode-MoE kernels (53 s). The lane's other extensions, such as `ds41_gate`
 and `ds41_rotor_rope`, are not in the prebuild: each builds alone when startup first uses it, and that time is not
@@ -2166,9 +2206,11 @@ with an error instead of sending a divergent reply (see
 When a prompt's last 128 positions include image span rows, the drafter's
 window holds their layer 37-39 taps like text rows. These policies (the depth
 schedule, drafting with more than one vector of streams, restarted windows,
-background and image drafting) await an eight-GPU measurement against the
-previous policy: depth 3 for up to three streams, and ordinary decode for
-every stream above three.
+background and image drafting) replaced an older one: depth 3 for up to three
+streams, and ordinary decode for every stream above three. Since then the rows
+of a round, the bypass at 13 streams and drafting beside a prompt were measured
+on eight GPUs ([Rows by confidence](#rows-by-confidence-2026-12-22),
+[Drafting beside a long prompt](#drafting-beside-a-long-prompt-2026-12-22)).
 
 Sampled verification is coupled to serial decoding. Each verification row
 draws the target's own keyed token, using the serial sampler's seed, position
@@ -2218,8 +2260,9 @@ for the device's exact arithmetic) still gather a stream's full verification row
 on rank 0, and a round with such a stream does not run ahead. Decode rounds without
 drafts still draw a constrained row on rank 0.
 
-The speed of masks applied this way has not been measured yet. Two earlier steps
-were: running ahead under an idle grammar alone
+With masks applied this way, rounds under a strict JSON schema became 16-22% shorter at
+1 to 4 streams ([Fuller launches, and masks beside the forward](#fuller-launches-and-masks-beside-the-forward-2026-12-23)).
+Two earlier steps were measured, too: running ahead under an idle grammar alone
 ([measured](#index-scores-on-the-tensor-cores-2026-12-21)), and, on 2026-11-28, drawing
 an idle grammar's rows on every GPU and its constrained rows on rank 0's. On eight
 V100s that step raised a short strict-tool request from 30.7 to 112.5 tok/s and a
@@ -2305,8 +2348,9 @@ tokens, including the long pair. These checks establish tool-call parity
 for the fixtures only. Live throughput and broader output quality are
 separate checks.
 
-On eight V100s at 185 W, a controlled short-prompt run verified D3 work at
-one, two and three active requests and ordinary decode at four. Draft
+An early check, before drafting was widened to 12 streams: on eight V100s at 185 W, a
+controlled short-prompt run verified D3 work at one, two and three active requests and
+ordinary decode at four. Draft
 residency and graph captures reduced funded 1,048,576-token lanes from nine
 to seven. A fixed-prefix comparison found that the four-row verifier and
 ordinary decode could select different greedy tokens. Full-length D3
@@ -2485,8 +2529,8 @@ qualification remain pending.
 ## What runs
 
 - Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and kept across live expert
-  placements. Each batch has
-  index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
+  placements. Each batch of four or more streams has
+  index-score classes 8192 / 32768 / `--context`, smaller ones the context only, sized by the batch's live maximum length. Decode also uses small
   all-gathers and, on the V100 hybrid cube mesh, the hierarchical row all-reduce
   ([Hierarchical decode sums](#hierarchical-decode-sums-2026-12-21)): 16-byte lines up to 16 rows at ETP2 and 11 at ETP1,
   at ETP4 up to 6 rows and 128-byte lines for 7-80 (FP32 sums from 9), elsewhere an LL row all-reduce
@@ -2497,7 +2541,8 @@ qualification remain pending.
   ([kernels](#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Other batches below 128 rows, and ETP2 / ETP1 decode,
   use expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op). From 3
   rows the shared expert runs on a forked stream beside the router and routed experts (same bits).
-- DSpark: verify graphs per width at the 32,768-position class and `--context`, with the
+- DSpark: verify graphs per width at the 32,768-position class and `--context`, up to four streams also at 131,072 and
+  262,144 positions, with the
   [verify rows](#rows-by-confidence-2026-12-22) of each width. Between replays, the rows a reply grammar constrains get
   their masks on every GPU and one fused kernel decides every lane's acceptance on the device. Its Triton kernels, the draft-row gather and the draw are compiled at startup after the
   verify captures.
@@ -2650,6 +2695,11 @@ inputs. All four retained 7,697,600 usable KV tokens and a maximum rank warm tow
 mixed-load prefill results and their p99 gap comparisons remain inconclusive.
 
 ## Quality gate
+
+**What a release must pass today** is in the [testing methodology](../testing-methodology.md#4-output-quality): 169,390 known tokens
+forced through real decode rounds, the new version against the one in use (upper end of the 95% interval below +0.002 nats a token)
+and against the first release (below +0.005). The results of each change are in its own section above. The rest of this
+section records earlier checks with the served harness.
 
 Two `tools/quality_eval` repeats on `corpus-v1.ds41` were bitwise identical to each other and to the earlier
 `a7ba45a4` result. This corpus has a maximum prompt of 496 tokens, below the sharding threshold. Against the `e68d06a3` measurement

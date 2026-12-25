@@ -104,7 +104,7 @@ ETP4 x EP2 (64 experts per rank, intermediate slice 176). Decode rows all-gather
 in rank order (from 16 attention rows / 8 FFN rows a rank-ordered FP32 bulk all-reduce, the same bits); prompt
 rows all-reduce. From 3 decode rows the dense MLP runs on a second stream beside the router and routed experts
 (parallel branches inside the round graphs, joined before the FFN sum: the same kernels and bits), as DeepSeek V4.1
-runs its shared expert; its speed effect on this lane is not measured yet. The DFlash companion is split the same way (four query heads, one
+runs its shared expert. Measured on 2026-12-19: never using the second stream gave 0.984 of the C1 speed, using it from one row 0.999, so three rows stay. The DFlash companion is split the same way (four query heads, one
 KV head, MLP 704 per rank) and borrows the vocabulary-parallel BF16 target head.
 
 Arithmetic (`gemma4-sm70-w4a16-v1`): exact original FP4/E4M3 weights decoded in-kernel, FP16 activations

@@ -259,11 +259,11 @@ lookup of the pin set. Rank 0 decides; pins are never announced or persisted. Th
 ## Idle retention of host-tier conversations (`--prefix-host-retain`)
 
 DeepSeek-V4.1 `--tp 8` with the host tier only; off by default (`--prefix-host-retain 0`), and off it changes no
-decision, order or `/stats` key. kered59's production (ow-ai-01, several concurrent 100K-1M-token agent sessions,
+decision, order or `/stats` key. kered59's production (several concurrent 100K-1M-token agent sessions,
 2026-12-02/03; PR #86): an idle 540K-token conversation lost its only host copy after 12-15 idle minutes, twice
 (`prompt=539678 cached=0`, `prompt=548744 cached=0`), because a host entry's value (tokens x decayed recency) is
-outbid by busier chains' spills. kered59's production stack on ow-ai-01 (PR #86) runs retention; no measurement of
-its effect came with it, and none was made in this repository (the V100s here serve Gemma 4): CPU-tested only.
+outbid by busier chains' spills. kered59's production stack (PR #86) runs retention; no measurement of
+its effect came with it, and none was made in this repository: CPU-tested only.
 
 An entry is retained (`HostTier._retained`) while all of these hold:
 
@@ -294,7 +294,7 @@ mostly shares) can rank with them. CPU tests: `tests/test_ds41_host_retain.py`.
 
 DeepSeek-V4.1 `--tp 8` serving with the host tier only; off by default, and off it changes no decision, collective,
 image or `/stats` key. kered59's production (PR #86) runs it with a 48 GiB tier; **its speed is unmeasured on this
-project's V100s** (they serve Gemma 4), so no throughput, latency or stall figure is claimed here: CPU-tested only.
+project's V100s**, so no throughput, latency or stall figure is claimed here: CPU-tested only.
 
 What changes:
 

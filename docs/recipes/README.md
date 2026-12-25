@@ -32,7 +32,8 @@ module every CUDA family can read: any codebook, any width per tensor, one group
 
 ## The contract
 
-Greedy drafted output must equal the same engine's serial output. CUDA DFlash
+Greedy drafted output must equal the same engine's serial output (DeepSeek-V4.1 on V100 is an
+[exception](../api.md#reproducibility-on-deepseek-v41-cuda) with its own quality gate). CUDA DFlash
 with sampling uses rejection sampling for supported families. A fixed seed and
 profile reproduces the drafted request under supported batching and prefix
 reuse. The sampled serial and drafted tokens may differ. Native MTP follows

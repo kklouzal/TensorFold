@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Developer documentation.** The [developer guide](docs/development/README.md) leads to an architecture guide, the rewritten
+  [testing methodology](docs/testing-methodology.md) with every limit and command, a record of what was tried and why it failed
+  (since the 1214 checkpoint and before), performance engineering on V100, open work, and the release steps. The README is shorter; its
+  measurement history moved to [performance and status history](docs/performance-history.md).
+- **Tools for the checks.** [`tools/ds41_checks`](tools/ds41_checks/README.md) and `tools/quality_eval/forced_decode.py` with their public
+  texts, and [`deploy/v100/ds41`](deploy/v100/ds41/README.md) to build, start and replace a DeepSeek-V4.1 server on eight V100s with the settings in use.
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB

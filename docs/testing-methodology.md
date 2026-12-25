@@ -1,53 +1,361 @@
 # Testing methodology
 
-This is the authoritative guide for testing a change to this fork. It applies
-to every agent and contributor. It summarizes the procedures and links to the
-detailed references; it does not replace the governing policy in `CLAUDE.md`
-and `AGENTS.md`, the [contribution guide](../CONTRIBUTING.md) or a model's
-[recipe](recipes/README.md).
+This is the authoritative guide for testing a change to this fork. It applies to every contributor and every agent.
+It says which tests a change needs, how each one is run and judged, and which mistakes have already been made.
+The governing policy is in [`AGENTS.md`](../AGENTS.md); the way from an idea to a merged change is in
+[CONTRIBUTING.md](../CONTRIBUTING.md); building, releasing and rolling back is in
+[Releasing](development/releasing.md).
 
-A change is judged on three independent questions, each with its own tool:
+A change is judged on four independent questions. A good answer to one never pays for a bad answer to another.
 
-| Question | Tool | Decides on |
+| Question | How it is answered | Section |
 | --- | --- | --- |
-| Is it faster? | [Serving matrix](#1-performance-the-serving-matrix) (`tools/matrix_benchmark.py`) | Prefill and decode tok/s over the whole matrix, server session as the unit |
-| Is it at least as accurate? | [Teacher-forced quality harness](#2-quality-outputs-may-change-accuracy-may-not-regress) (`tools/quality_eval/quality_eval.py`) and kernel error against FP64 | Per-token NLL in nats/token with a predeclared margin |
-| Is it correct? | [Unit, native GPU and server checks](#3-correctness-and-determinism) | Contracts, determinism, failure paths |
+| Is it correct? | CPU tests, GPU tests against exact references, checks through a running server | [3](#3-correctness) |
+| Is the output as good? | The same known text forced through both versions; loss per token, with its uncertainty | [4](#4-output-quality) |
+| Is decoding faster, or at least not slower? | Variants that take turns in one server, or whole server sessions in the order A B B A | [5](#5-decode-speed) |
+| Are prompts and waiting times as good? | Prompts alone, beside replies and beside each other; the gaps between tokens | [6](#6-prompt-speed-and-waiting-times) |
 
-Record every command, source/image identity, result and unrun check in the
-task's ledger (see [Evidence](#5-evidence-and-ledgers)). Unrun checks stay
-pending; a result for one image, source tree or host does not qualify another.
+## 1. The rules in one page
 
-## 1. Performance: the serving matrix
+1. **Write the pass rule before the run.** Which numbers, which limit, what happens on a miss. Put it in the ledger or at
+   the top of the run script. A limit is never moved after a result is known.
+2. **Every number needs its uncertainty.** "Uncertain" is not "equal" and not "a gain".
+3. **A test must be able to fail.** Ask what the test would show if the change were broken. If the answer is
+   "the same", it is the wrong test ([examples](#8-mistakes-we-have-already-made)).
+4. **Compare like with like.** One difference between the arms. Same prompts, same chunks, same expert placement, same power
+   limit, same warm-up, and nothing else on the GPUs.
+5. **Single-kernel benchmarks only choose what to try.** Only a whole decode round in the real server decides. Kernels that
+   won alone have lost in the server, more than once.
+6. **Changed output is allowed; worse output is not hidden.** Equal bits are not required. If the bits change, the quality
+   gate runs, on every release, and the loss is stated with its interval.
+7. **Decode usually wins over prompt speed, but only after every situation was tested**: one stream and many, short and
+   100K-token chats, a prompt beside replies, many prompts at once.
+8. **Test the image that will be released**, built from a clean commit, not a working tree.
+9. **Record failures and unrun checks.** A check that did not run is "pending". It is never a pass.
+10. **Never run tests on a server that serves users**, and never share the GPUs with a build, a profiler or another test.
 
-Throughput comparisons cover the **whole standard serving matrix**. The default
-uses exactly **8,192 rendered prompt tokens** at **C1, C2, C4, C8 and C16**, each
-in two modes:
+## 2. Which tests does my change need?
 
-- `greedy` (`temperature: 0`; on Gemma 4 SM70 the DFlash speculative path);
-- `sampled` (the server's default sampling with a fixed per-request seed; on
-  Gemma 4 SM70 serial decoding).
+Find every row that fits. Tools are in [`tools/ds41_checks`](../tools/ds41_checks/README.md) unless a path is given.
 
-Two metrics are scored per cell: `prefill_agg_tps` (all prompt tokens / time to
-the last request's first token) and `decode_median_tps` (median request decode
-rate). Use `compare --aggregate-decode` when cohort decode is an objective.
-It scores `decode_agg_tps` over the cohort's first-to-last text interval.
-Every request is a streamed chat completion with thinking off,
-`ignore_eos` and 512 output tokens; every prompt is unique, so no prefix-cache
-hit can enter a measurement. Cells the server cannot run are recorded as
-`pending` (C above the served lanes) or `infeasible` (context or KV budget),
-never silently dropped. Full details:
-[Serving matrix](benchmarking.md#serving-matrix-prefill-and-decode-across-concurrency-and-prompt-length).
-Use matching `--lengths` and `--concurrency` overrides in `plan` and `run` for
-targeted boundary and workload qualification.
+| What changed | Correctness | Quality | Speed |
+| --- | --- | --- | --- |
+| Documentation, comments | links and commands checked | none | none |
+| Host code only (API, scheduler text, logs) | its CPU tests; `smoke.py`; `prompt_features.py` for prompts, tools or images | none if every reply is bit-equal (`same_replies.py`) | `decode_sweep.py` at 1 and 8 streams if it runs per round or per token |
+| Scheduling, chunking, admission | CPU tests; `prompt_rows.py`; `mixed_widths.py` | none if each row's result does not depend on the chunking; else the prompt pass of section 4 | `prompt_turns.py`, `fill_grid.py`, `sessions.py` |
+| Prefix cache, persistence | CPU tests, `test_ds41_prefix_stream.py` on a GPU, `prompt_rows.py`; a stop, a start and a repeat of the same chat | `quality_eval.py cachecheck` if the resumed state changes | `prompt_turns.py` (`append`) |
+| A decode kernel, same bits | its GPU test against the old kernel, bit for bit; `same_replies.py` | none (proved by equal bits) | variants in one server, or A B B A |
+| A decode kernel, other bits | its GPU test against FP64: not less accurate than the old kernel | forced decode, old against new | variants in one server, or A B B A |
+| A prompt kernel or what prompt rows compute | GPU test; `prompt_rows.py`; `draft_yield.py` | forced decode **and** the prompt pass; `forced_decode.py rows` when rows are left out | `prompt_turns.py`; the matrix |
+| Drafting (draft rows, acceptance, drafter context) | `test_dspark_speculation.py`; `mixed_widths.py`; `draft_yield.py` | forced decode only if verify kernels change; drafting itself never changes which tokens are allowed | `decode_sweep.py` for tokens a second **and** tokens a round |
+| KV format | GPU tests of encoder and readers against FP64; a new `KV_FORMAT` number | forced decode; long documents matter most | decode at several stream counts; KV pages |
+| Memory reserves, pool sizes | start at full settings; the worst case (cold 1M prompts beside decoding) keeps the free-memory limit | none | none |
+| Model file, drafter, converter | tensor-by-tensor comparison with the source | a new baseline: a different checkpoint is not a regression test | full matrix |
+| Build, base image, CUDA or PyTorch version | all GPU tests; `smoke.py`; `mixed_widths.py` | forced decode | the matrix, A B B A |
 
-### Procedure
+A release runs the complete list in [Releasing](development/releasing.md#3-the-release-checks), whatever the change was.
+
+### Tiers: spend GPU time where it decides
+
+Every GPU test takes the server away from its users, so tests are ordered from cheap to expensive, and candidates share one
+window.
+
+| Tier | What | Typical time | Decides |
+| --- | --- | --- | --- |
+| T0 | CPU tests, reasoning from the source, emulation of a kernel on the CPU | minutes, no GPU | whether the idea can work at all |
+| T1 | GPU tests and single-kernel benchmarks | seconds to minutes | whether it is correct; which variants go on |
+| T2 | One server: variants taking turns, forced decode, served checks | 5 to 20 minutes each | adopt or reject one change |
+| T3 | Whole sessions A B B A, the full matrix | an hour or more | releases that combine changes, base-image changes, final numbers |
+
+Do not run T3 to answer a T1 question, and do not adopt a change on T1 evidence.
+
+## 3. Correctness
+
+### CPU tests
+
+They run in the serving image without a GPU, against your working tree (the host needs no PyTorch):
 
 ```bash
-# once per corpus/plan version (run plan in the serving image)
+# once per working tree: the package's small C module, as built for this image. Tests that open a real model file need it, on
+# the CPU and on the GPUs. Git ignores it.
+docker run --rm --entrypoint sh "$IMAGE" -c \
+  'cd /opt/venv/lib/python*/site-packages && tar -cf - tensorfold/_fd_owner.abi3-*.so' | tar -xf - -C src
+
+docker run --rm --network none --cpus 2 -v "$PWD":/src:ro -w /src \
+  -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/src/src -e CUDA_VISIBLE_DEVICES= \
+  --entrypoint /opt/venv/bin/python "$IMAGE" -m pytest -q -p no:cacheprovider tests/test_FILE.py ...
+```
+
+- Name the files your change touches. `tests/` holds about a thousand entries; the whole suite takes too long to be a habit
+  and is meant for cross-cutting changes. `grep -rl NAME tests` finds the files that use a function.
+- If the image lacks `pytest`, install it into a folder outside the repository, mount that folder read-only and add it to
+  `PYTHONPATH`.
+- **Some tests fail without your change.** Known on 2026-12-24 in the serving image without a GPU:
+  `test_cuda_response_format` (one case, `body4-want4`), `test_cuda_request_policy` (`skips_broken_parameters`),
+  `test_vision_limits` (2), `test_openai_compliance` (`ignores_the_fields`), `test_input_preparation` (5),
+  `test_gemma_e2b_media` (5), `test_media_frontend_runtime`. Do not trust this list: run the same files on the base commit
+  (`git worktree add ../base origin/python-0.6`) and compare test by test. A new failure blocks the change.
+- Ruff: `python -m ruff check FILES`; `git diff --check` for white space.
+
+### GPU tests
+
+`tests/cuda/` is collected only where CUDA is available. DeepSeek-V4.1's tests are in `tests/cuda/deepseek_v41/`.
+
+```bash
+docker run --rm --gpus '"device=0"' --shm-size 1g --ulimit memlock=-1:-1 -v "$PWD":/src:ro -w /src \
+  -v "$MODELS:$MODELS:ro" -e TENSORFOLD_DS41_MODEL="$MODEL_DIR" -v "$KERNELS:$KERNELS" -e TORCH_EXTENSIONS_DIR="$KERNELS/ext" -e TRITON_CACHE_DIR="$KERNELS/triton" \
+  -e PYTHONDONTWRITEBYTECODE=1 \
+  -e PYTHONPATH=/src/src:/src:/src/tests:/src/tests/cuda/deepseek_v41:/src/tests/cuda \
+  --entrypoint /opt/venv/bin/python "$IMAGE" -m pytest -q -p no:cacheprovider --tb=short tests/cuda/deepseek_v41/test_FILE.py
+```
+
+- Eight files can run at once, one per GPU (`"device=N"`), **if nothing else uses the GPUs**. Tests that need all eight
+  (cross-GPU sums, `test_ds41_indexer_launch.py`) run alone with `--gpus all`.
+- Build the kernels before the window (the first build of all of them takes minutes): see
+  [Releasing](development/releasing.md#1-build-the-image).
+- Look at the number of **skipped** tests. A test that skips because a file is missing has not passed. No path has a default;
+  tests with real files need these variables (`-e` in the command above), and `-rs` prints what each skipped test misses:
+
+| Variable | Points to |
+| --- | --- |
+| `TENSORFOLD_DS41_MODEL` | the served model directory (`config.json`, `tokenizer.json`) |
+| `TENSORFOLD_DS41_DSPARK_ROOT` | the drafter: its GGUF file or a bundle directory |
+| `TENSORFOLD_DS41_DSPARK_GGUF`, `TENSORFOLD_DS41_DSPARK_OFFICIAL` | the drafter's GGUF file and the directory of its official safetensors release (CPU test of the converter) |
+| `TF_DS41_GGUF`, `TF_GGML_COMMON_H` | the first file of the DeepSeek-V4.1 GGUF, and llama.cpp's `ggml/src/ggml-common.h` |
+| `TENSORFOLD_DS41_OFFICIAL` | DeepSeek's own checkpoint directory with `inference/model.py` |
+
+A kernel test compares with a reference that does not share the kernel's code:
+
+- **Same result promised:** compare bits with the kernel it replaces, or with a plain PyTorch version, over all row counts,
+  edge lengths and the largest context. "Almost equal" is a failure.
+- **Other bits allowed:** compute the same formula in FP64. The error of the new kernel must not be larger than the error of
+  the kernel it replaces, on normal and on hard inputs. Do not choose a tolerance after looking at the error.
+- Test real weights and real activations where the format has rare cases. Random numbers do not produce all of them.
+- Leave the poison and status checks on: kernels report broken input through a status word that the engine reads.
+
+### Bit equality and what it proves
+
+`same_replies.py` sends 39 fixed synthetic requests, one at a time, to two servers and compares every character. Equal replies
+prove that a change promised to be neutral is neutral, for these requests. Two limits:
+
+- It must run one request at a time. With several streams, the order of arrival changes the batches, and the batches change
+  last bits. That is noise, not an error ([reproducibility](api.md#reproducibility-on-deepseek-v41-cuda)).
+- Different replies do not prove a worse model. The quality gate decides that.
+
+Where a contract promises equal results, a difference is a defect, never noise: the same request twice alone, a row alone
+and in a wider batch where promised, a restart of the same version.
+
+### Checks through a server
+
+| Tool | What it proves | What it cannot show |
+| --- | --- | --- |
+| `smoke.py` | text, thinking, another language, images, two parallel tool calls, no repetition | rare paths, long chats |
+| `prompt_features.py` | prompt text, control words as plain text, schemas, tool results in order, streamed tool calls, reuse of the last turn | speed |
+| `prompt_rows.py` | 49 questions whose answer is hidden at the start, middle or end of prompts of 400 to 150,000 tokens, after resumes, forks, cancelled prompts and beside other work | small quality losses |
+| `mixed_widths.py` | greedy, sampled, strict-tool, copy and image requests decoding together at 1 to 16 streams; no failed request | which reply is better |
+| `copy_rate.py` | how many of 480 short copy tasks are exact, compared pair by pair | anything but copying |
+| `draft_yield.py` | tokens per verify round right after prompts of eight lengths: wrong drafter context shows here first | wrong target output (drafting cannot change it) |
+
+Run a check that fails on the **old** version too. If both versions give the same wrong answer, the change did not cause it.
+Judge with "the new version passes every line that the old one passes".
+
+### Determinism contracts of the other lanes
+
+- **Repeat:** the same request twice gives identical tokens and scores (`quality_eval.py score --repeat 2` prints
+  `repeats bitwise identical`).
+- **Slot:** a request's result does not depend on the slot that serves it.
+- **Cold and cached:** on SC117 (Flash Next on V100) an exact repeat of a prompt joins from the kept end of its first request
+  and replies identically while that end is kept (drafting prompts; not DFlash2/DSpark or a retention policy). A prompt that
+  extends a kept point is cut into other pieces than its cold prefill, so it may differ in last bits.
+- Greedy DFlash replies on Gemma 4 SM70 stay token-identical to serial decoding for 2 to 8 verify rows.
+
+Golden files (stored replies) are **change detectors**. They tell you that outputs changed. They do not tell you whether that is
+bad. A change that claims to be neutral must stay identical; any other change goes to the quality gate. When a change of
+numbers is accepted, record new golden files. The GB10 campaign uses a teacher-forced FP32 reference instead
+(`tools/campaign_golden.py`, judged by `tools/campaign_kl.py`).
+
+## 4. Output quality
+
+### The idea
+
+We never compare generated texts by eye. We take known text, let each version predict every next token of it, and look at the
+probability each version gave to the true token. The mean of `-log(probability)` is the **loss** in nats per token;
+`exp(loss)` is the **perplexity**. Lower is better. A difference of +0.001 nats is +0.1 % perplexity.
+
+Both versions see exactly the same tokens at the same positions, so we compare token by token:
+`d = loss(new) - loss(old)`. Tokens of one document are related, so the 95 % interval comes from resampling whole documents,
+not tokens.
+
+### The release gate (DeepSeek-V4.1)
+
+`tools/quality_eval/forced_decode.py` starts the real engine on eight GPUs in production's layout (ETP4, RotorQuant KV) and
+forces 169,390 known tokens (321 documents) through **decode rounds of 6 to 40 rows**, the row counts of real verify rounds. It
+took 389 s on eight V100s after loading. It uses only the engine's `step` and `announce`, so runs of different versions
+compare as long as that interface is the same: run it in each version's own image.
+
+```bash
+# once per clone: rebuild the texts that are not stored, from this repository's history (a few seconds; checked by checksum)
+python tools/quality_eval/build_corpora.py "$MODEL_DIR"
+# all eight GPUs, nothing else running; MODELS, MODEL_DIR and KERNELS as for the GPU tests, OUT: a folder for the results
+score() {       # score IMAGE NAME
+  docker run --rm --gpus all --network host --ipc host --shm-size 1g --ulimit memlock=-1:-1 --ulimit nofile=1048576:1048576 \
+    --cap-add IPC_LOCK --cap-add SYS_NICE --security-opt label=disable \
+    -e OMP_NUM_THREADS=1 -e TORCH_EXTENSIONS_DIR=/kernels/ext -e TRITON_CACHE_DIR=/kernels/triton \
+    -v "$MODELS:$MODELS:ro" -v "$KERNELS:/kernels" -v "$OUT:/out" \
+    -v "$PWD/tools/quality_eval:/src/tools/quality_eval:ro" -w /src \
+    --entrypoint /opt/venv/bin/python "$1" tools/quality_eval/forced_decode.py run "$MODEL_DIR" "/out/$2.npz"
+}
+score "$OLD_IMAGE" old && score "$NEW_IMAGE" new
+python tools/quality_eval/forced_decode.py compare "$OUT/old.npz" "$OUT/new.npz" --limit 0.002
+```
+
+The model code comes from the image. The mounted folder gives every image the same tool and texts: images up to `9fcee292` do not have
+the tool, and no image has the rebuilt texts. This `docker` command was tested up to the start of the eight ranks, not yet on GPUs.
+
+| Comparison | Passes when | Otherwise |
+| --- | --- | --- |
+| New release against the release in production | the upper end of the 95 % interval of `d` is below **+0.002** | hold the release |
+| New release against the first release of this checkpoint | upper end below **+0.005** | find which releases added up |
+| The first 64 tokens after a prompt, when prompt rows change | upper end below **+0.01** | hold the release |
+| One kind of document (10 to 14 kinds) | not judged at 95 %: among 14 kinds, at least one interval misses zero by chance about half the time. Use a 99.5 % interval | watch that kind next time |
+
+- **KL divergence and top-1 agreement are reported, not judged.** A change of last bits alone gives a KL of about 0.011 and a
+  top-1 agreement of about 0.94 on this checkpoint, because its low-bit experts switch on tiny differences. The same code
+  gives equal bits in two processes (150,831 of 150,831 tokens). So KL tells you what kind of change you made: near 0.0001
+  means the same computation with other last bits in a few places, about 0.01 means "other bits everywhere".
+- **A miss because the interval is too wide** is not a pass. Do not raise the limit. Remove what else differs between the arms
+  and run again with the same limits. Example: leaving out prompt rows was first compared with a run that also cut the prompt
+  into other chunks: +0.00018 [-0.00217, +0.00267], too wide. With equal chunks on both sides:
+  +0.00016 [-0.00003, +0.00037], a pass.
+- **A measured loss inside the limit is still a loss.** Write it down next to the gain that pays for it. The project accepts
+  tiny losses for real gains and refuses losses without one. If a release bundles several changes and does not pass, split it
+  and measure each part.
+- **A deviation from the reference implementation is fine if quality and speed are better.** It is an error only if something was
+  left out or done wrong. Judge it with this gate, not by likeness.
+
+### Prompt rows
+
+Forced decoding judges the decode kernels; the prompt that precedes the text runs through the prompt kernels, but only a few
+prompt lengths are covered. When a prompt kernel, the chunking or the rows of a prompt change, add:
+
+- `forced_decode.py rows`: each document's prompt is processed twice or three times in one engine, in different slots, once with every row
+  in every layer and once as the server does it. Both are then forced through the same text. With `--split` both sides use the
+  same chunks, so that only the rows differ.
+- `quality_eval.py score` against a running server with `TENSORFOLD_PRIVATE_SCORE=1`: scores 221,430 prompt tokens of
+  corpus v2. Limit: upper end below +0.002, as above. Scored prompts run every row in every layer, so this tool **cannot see**
+  errors of the prompt-row shortcut.
+- Short prompts are their own path. The most sensitive test in the last releases was 2,880 prompts of 41 to 64 tokens:
+  `quality_eval.py score` with `corpus-short.ds41.tokens.json`.
+
+### The served harness (all lanes)
+
+`tools/quality_eval/quality_eval.py` scores a frozen token file through any running server. Flash Next, Gemma 4 and comparisons with
+vLLM use it. Its verdicts use the margin **M = 0.005 nats per token**.
+
+```bash
+# once per corpus version and tokenizer (needs transformers + tensorfold: serving image)
+python tools/quality_eval/quality_eval.py tokenize --corpus tools/quality_eval/corpus-v1.json \
+  --tokenizer MODEL_DIR [--chat-template SERVED_TEMPLATE | --deepseek-v41] --out corpus-v1.MODEL.tokens.json
+python3 tools/quality_eval/quality_eval.py score --tokens TOKENS.json --out A.json --label REF --repeat 2
+python3 tools/quality_eval/quality_eval.py score --tokens TOKENS.json --out B.json --label CAND --repeat 2
+python3 tools/quality_eval/quality_eval.py compare A.json B.json --out quality.json
+```
+
+The server must run with `TENSORFOLD_PRIVATE_SCORE=1` (`POST /v1/tensorfold/score`); `--backend vllm` scores a vLLM reference
+through `prompt_logprobs`. Prompt tokens are scored by prompt rows, the continuation by decode rows. On DeepSeek-V4.1 `score`
+decodes one row per round, so it does not cover rounds of 6 to 40 rows: use `forced_decode.py`. `--serial-decode` turns
+speculative verification off; both runs need the same mode.
+
+| Verdict | Condition on the 95 % interval [lo, hi] of d | Acceptable? |
+| --- | --- | --- |
+| `identical` | every position's target-token score is bitwise equal (the rest of the top-k list is not checked) | yes |
+| `better` | hi < 0 | yes |
+| `equivalent` | -M < lo ≤ 0 and hi < M | yes |
+| `worse-within-margin` | lo > 0 and hi ≤ M | not by itself: an established loss needs a gain that pays for it and a maintainer's decision |
+| `worse` | lo > 0 and hi > M | no |
+| `inconclusive` | otherwise | no: score more tokens or keep the reference |
+
+`compare` computes two document-clustered intervals, a 4,000-resample bootstrap and a cluster-robust t interval, and keeps the more
+conservative verdict. The margin is fixed; never move it after seeing results.
+
+### Texts
+
+All texts are public: written for this repository or cut from its own files. **Never use real users' chats** as test data, and never
+commit anything derived from them.
+
+| File in `tools/quality_eval/` | Content | Used for |
+| --- | --- | --- |
+| `corpus-v1.json` + tokens for SC117, Gemma 4, DS41 | 16 documents, about 2,600 decode positions | quick check; too small to resolve a change near a limit |
+| `corpus-v2.gemma4.json` + tokens for Gemma 4, SC117, DS41 | 268 documents: general, maths, code and repository chats, 20 languages, raw prose, up to 15K tokens | the release gates |
+| `corpus-long2.json` + tokens for DS41, written by `build_corpora.py` | 64 long excerpts of this repository at `0913d721`, 304,500 tokens. Not stored a second time: the script needs a clone with the full history | long contexts; KV formats; the release gate |
+| tokens `corpus-short` for DS41, written by the same script | 2,880 prompts of 41 to 64 tokens, slices of the two texts above | the kernels for short prompts |
+
+Tokenizing v2 takes 18 to 45 CPU minutes (chat rendering is slow); do it once per tokenizer. The prompt corpus for speed tests is
+built from the repository itself: `python tools/matrix_benchmark.py corpus --commit 0913d721 --tokenizer DIR --out corpus.txt`.
+
+Lane notes:
+
+- **SC117 prompt rows: judge the prompt pass on raw text** (`compare --prefill-kinds text`). Inside a chat user turn SC117 puts
+  about 99 % of each row's probability on `<|im_end|>`, so chat prompt rows measure only the rest and swing by 0.1 to 0.4 nats
+  per document under any change of numbers.
+- With v2's 101K decode positions and the per-token spread seen on Gemma 4 (0.21), the expected half-width is about ±0.0014
+  nats. The interval of your comparison decides, not this estimate.
+
+## 5. Decode speed
+
+### What is measured
+
+The clock is **server time per decode round** (ms from the end of one round on the GPU to the end of the next) and **tokens per
+round**. Tokens per second is their quotient. Report both, because drafting makes tokens per second depend on the text: two
+texts can differ by 50 % in tokens per second with equal kernels. A kernel change must show in ms per round. A drafting
+change must show in tokens per second over many texts.
+
+### Best method: variants that take turns in one server
+
+Two server processes with the same code differ by more than most of today's gains: expert placement, memory layout, temperature,
+which prompts met which others. So small changes are measured inside **one** server:
+
+1. On an experiment branch, capture each variant's verify graphs side by side. The variants take turns of 8 rounds, chosen by the
+   round's number, so all eight ranks agree. Rank 0 writes GPU time, row count and accepted tokens per round.
+   [`in_server_ab.md`](../tools/ds41_checks/in_server_ab.md) has the code and the hooks.
+2. Load the server with `decode_sweep.py` at several stream counts, each with several groups of prompts.
+3. `ab_judge.py` compares each turn with the mean of its stream count, row count and time stretch, and fits the effect of every
+   factor. Several on/off factors can run together (`base~a~b~a+b`).
+
+Rules used for these runs, written before each of them:
+
+- **Control:** include one variant that is the same code as the base at some stream counts. Its effect must be within 3 standard
+  errors of zero. Otherwise the method is not trusted that day.
+- **Adopt** when the effect pooled over the stream counts is below zero by 3 standard errors and no stream count is above zero
+  by 2.
+- **A tie keeps the simpler code** (or the smaller memory).
+
+In the runs of 2026-12-24 the uncertainty (2 standard errors) was 0.13 to 0.4 %, far below what two servers can resolve. The code
+never goes into `python-0.6`.
+
+### Whole sessions: A B B A
+
+Some changes exist only per process (a data format, startup, memory, base image). Then each version runs as its own server, in the
+order **A B B A**, each with its own warm-up and the same requests:
+
+- The unit is one server session, not one request. Between sessions of the same code, prompt speed varies by about 1 %.
+- Both arms use the same settings, the same saved expert placement and a fresh KV folder. The placement matters: an arm with another
+  placement compares placements.
+- `decode_sweep.py` compares ms per round per stream count over groups of prompts. The spread between A and A tells you the noise.
+
+### The serving matrix
+
+`tools/matrix_benchmark.py` is the standard benchmark for published numbers and for changes that touch everything:
+
+- 8,192-token prompts, 512-token replies, all requests of a cell start together, greedy and sampled;
+- 1, 2, 4, 8, 12 and 16 streams on DeepSeek-V4.1 ([production matrix](benchmarking.md#deepseek-v41-production-matrix));
+  1, 2, 4, 8 and 16 on the other lanes;
+- every prompt is unique, so no cache hit enters a measurement.
+
+```bash
 python3 tools/matrix_benchmark.py corpus --commit COMMIT --tokenizer MODEL_DIR --out corpus.txt
 python tools/matrix_benchmark.py plan --corpus corpus.txt --tokenizer MODEL_DIR \
-  --template CHAT_TEMPLATE.jinja --out plan-8k.json --jobs 16
+  --template CHAT_TEMPLATE.jinja --out plan-8k.json --jobs 16        # DeepSeek-V4.1: --deepseek-v41 instead of --template
 # one server process per session; restart the server between sessions
 python3 tools/matrix_benchmark.py run --model NAME --plan plan-8k.json --corpus corpus.txt \
   --label SOURCE-AND-CONFIG --source-dir SERVED_SRC --out SESSION.json --reps 5
@@ -56,356 +364,139 @@ python3 tools/matrix_benchmark.py compare A1.json,A2.json B1.json,B2.json \
   --calibration AA1.json,AA2.json --json comparison.json
 ```
 
-Each comparison uses one frozen plan and corpus with the same served context on
-every arm. The standard profile needs 16 concurrent lanes and room for each
-8,192-token prompt and 512-token reply. Historical Gemma SM70 measurements using
-`plan-v1.json` and `--context 66048` retain their original workload and context.
-For DeepSeek-V4.1, use `plan --deepseek-v41` in place of `--template` to count
-with the same native encoder that serves the chat requests. The
-[DeepSeek production matrix](benchmarking.md#deepseek-v41-production-matrix)
-also includes C12 and qualifies throughput through C16.
+`compare` implements a fixed rule:
 
-### Required design
+1. Per cell and session: the mean log value over the repeats that all sessions ran. The cell ratio is candidate over reference.
+2. The interval is a t interval with the between-session variance, pooled over both arms and any `--calibration` groups
+   (sessions of one identical configuration). One session per arm without calibration is always `uncertain`.
+3. Per cell the level is corrected for the number of cells (Bonferroni). **gain**: lower bound above 1. **regression**: upper bound
+   below 1. Else **uncertain**.
+4. The aggregate is the geometric mean over cells, with one score per session.
+5. **Any cell or aggregate regression rejects the candidate**, whatever else improved. **superior** needs a gain, no regression and all
+   cells present.
 
-- **Unit = one server session (process).** Between-process variation (warm
-  state, allocation layout, clocks) is about 1% on prefill, larger than the
-  within-session repeat noise. Run **at least two sessions per arm**, in
-  alternating and then reversed order (A B B A, or A B then B A), each with its
-  own warmup and the **same repeats** (default five).
-- Pass any A/A sessions of an identical configuration (for example two earlier
-  sessions of the reference) as `--calibration` groups. They add degrees of
-  freedom to the between-session variance estimate. A single session per arm
-  without calibration has 0 df and is always `uncertain`.
-- Same host state for both arms: never change power cap, clocks or CPU governor
-  (the V100 host stays at 150 W and `powersave`); no other GPU process.
-- Identical quality settings in both arms; a change that alters outputs also
-  needs the [quality harness](#2-quality-outputs-may-change-accuracy-may-not-regress).
+The matrix does **not** see long chats, cached turns, interleaved agents or a prompt that arrives beside replies. On 2026-12-04 a
+drafting change that won every cell slowed agent sessions at 175K context to a fraction of their speed. Section 6 covers that.
 
-### Scoring rule (predeclared)
+More details: [serving matrix](benchmarking.md#serving-matrix-prefill-and-decode-across-concurrency-and-prompt-length).
 
-`compare` implements the rule; it is fixed before any candidate is scored.
+### Draft depth and draft rows
 
-1. Per cell and session: the mean log value over the repeats all scored
-   sessions ran. Cell ratio = candidate / reference geometric mean of session
-   means.
-2. Interval: t with se² = τ²(1/m_ref + 1/m_cand), τ² the pooled within-group
-   variance of session means over both arms and every calibration group, df =
-   Σ(sessions − 1) per group.
-3. Per cell the deciding interval is **familywise**: level 1 − 0.05/k over the k
-   compared (cell, metric) pairs (Bonferroni). **gain** if its lower bound > 1,
-   **regression** if its upper bound < 1, else **uncertain**. The per-cell 95%
-   interval is only a screen (`!`: more sessions needed).
-4. **Aggregate** per metric: geometric mean of the cell ratios, with a 95%
-   interval formed from per-session scores (the mean of a session's cell means),
-   so a process that is slow everywhere counts once. The worst cell is reported.
-5. **Verdict**: any cell or aggregate regression **rejects** the candidate,
-   whatever else improved (gains never offset a regression; a REGION-specific
-   selection is a separate, explicit decision). **superior** needs at least one
-   cell or aggregate gain, no regression and every reference-measured cell
-   present. Otherwise **incomplete** (missing cells) or **uncertain** (neither a
-   win nor a tie: add sessions, or keep the reference).
+- Lanes with one depth per width: sweep upward from depth 1 and stop at the first depth whose aggregate is slower than the one
+  before. Uncertain is not slower. Later rounds test only the winner and its neighbours.
+- DeepSeek-V4.1 shares a round's rows by confidence ([rows by confidence](recipes/deepseek-v41-v100.md#rows-by-confidence-2026-12-22)).
+  Compare row tables with the `rows:` variants of the in-server method and look at tokens per second.
+- A table is measured again when round costs change.
 
-No gain threshold is applied: every established gain counts. "Uncertain" is
-never reported as "equivalent".
+## 6. Prompt speed and waiting times
 
-### Speculative depth sweeps (DFlash rows, MTP depth)
+Prompts are fast (about 10,000 tokens a second for long ones on DeepSeek-V4.1), so people notice waiting, not prompt throughput.
+Always test the situations, not only the rate:
 
-Draft depth is chosen on the matrix, per REGION:
-
-1. Sweep ascending from depth 1 (DFlash `--draft-rows` = depth + 1) up to 5,
-   scoring each depth against its predecessor with the rule above.
-2. Stop at the first depth whose aggregate is **slower** (a regression) than its
-   predecessor; the predecessor wins. Uncertain is not slower: continue.
-3. Persist the winner with its evidence (Gemma 4 SM70:
-   `$TF_BUILD_CACHE/matrix/drafter-depth-winner.json`, where `$TF_BUILD_CACHE` is
-   the V100 host's private build cache outside the repository). Later rounds
-   re-test the winner against winner ± 1.
-
-Greedy DFlash replies must remain token-identical to serial decoding where the
-contract promises it (2–8 rows on Gemma 4 SM70); otherwise the quality harness
-decides. SC117 MTP depth may be chosen per active-request band from a fixed table
-fixed by profiling (user policy); its 2026-11-14 profile, swept live with
-`POST /v1/runtime {"proposal_limit": d}` in descending order 4..0 per
-concurrency (64-token prompts, 256 greedy output tokens; not yet repeated on the
-serving matrix), found depth 4 best or tied at C1–C24, so the table is 4 everywhere
-(MTP4, confidence stop 0.7). Re-profile when graph keys or round costs change.
-
-### Profiling
-
-- Nsight Systems 2025.3 with its default CUPTI 13.1 **cannot trace Volta
-  (SM70) kernels** (`CUPTI_ERROR_INVALID_DEVICE`); selecting its bundled CUPTI
-  12.9 through a profiling-only search directory does work
-  ([V100 validation](v100-flashnext-validation.md)), and Nsight Compute 2025.2.1
-  works on V100. The routine tool is `torch.profiler`: inject it into the server process
-  (`$TF_BUILD_CACHE/cc-perf-20261114/inject/sitecustomize.py`,
-  started and stopped by real-time signals) or drive the engine directly as
-  `task-artifacts/claude-perf-20261114/matrix_profile.py` does (all ranks, real
-  plan prompts). A signal-started profiler only reaches ranks currently running
-  Python. `py-spy` needs `SYS_PTRACE` for host-side stacks. Profiles are
-  diagnostics, never acceptance evidence.
-- Rank kernel time by cost share per matrix region (prefill vs decode, short vs
-  long prompts) and treat the ranking as a list of hypotheses: only the matrix
-  decides.
-
-## 2. Quality: outputs may change, accuracy may not regress
-
-Bitwise reproduction of reference outputs is **not** an acceptance gate. A
-faster change that alters outputs is acceptable, and may be better, if it is not
-less accurate. Semantic contracts (sampling, stop, confidence and acceptance
-rules) remain binding.
-
-### Teacher-forced NLL harness
-
-`tools/quality_eval/quality_eval.py` scores a frozen token corpus through the
-served model by teacher forcing: every document's prompt tokens through
-prompt-pass (prefill) rows and its continuation through teacher-forced
-decode/verify rows. The server must run with `TENSORFOLD_PRIVATE_SCORE=1`
-(endpoint `POST /v1/tensorfold/score`); `--backend vllm` scores a vLLM
-reference through `prompt_logprobs`.
-
-```bash
-# once per corpus version and tokenizer (needs transformers + tensorfold: serving image)
-python tools/quality_eval/quality_eval.py tokenize --corpus tools/quality_eval/corpus-v1.json \
-  --tokenizer MODEL_DIR [--chat-template SERVED_TEMPLATE] --out corpus-v1.MODEL.tokens.json
-python3 tools/quality_eval/quality_eval.py score --tokens TOKENS.json --out A.json --label REF --repeat 2
-python3 tools/quality_eval/quality_eval.py score --tokens TOKENS.json --out B.json --label CAND --repeat 2
-python3 tools/quality_eval/quality_eval.py compare A.json B.json --out quality.json
-```
-
-Pass `--serial-decode` to both TensorFold scoring runs to compare continuation
-quality with speculative verification disabled. The run records
-`"decode_mode": "serial"`, and comparisons require matching modes. Use the
-default scoring mode to evaluate the shipping configuration as well.
-
-Documents with `messages` are chat documents: the conversation before the final
-assistant message is rendered by the chat template with thinking off and the
-final reply is scored; `--chat-template` uses the served template file instead of
-the checkpoint's (its SHA-256 is recorded in the token file). Documents with
-`text` are tokenized raw (no BOS); their last min(192, n/3) tokens are the
-continuation. A document's `kind` is its stratum in `compare`'s per-kind means.
-Both runs must score the same token file (checked by SHA-256).
-
-Frozen corpora:
-
-- `tools/quality_eval/corpus-v1.json` (16 documents, chat and prose), tokenized
-  as `corpus-v1.tokens.json` (SC117 tokenizer), `corpus-v1.gemma4.tokens.json`
-  (Gemma 4 tokenizer) and `corpus-v1.ds41.tokens.json` (DeepSeek-V4.1 tokenizer; the
-  [DeepSeek-V4.1 recipe](recipes/deepseek-v41-v100.md) quality gate). About 2,600 decode positions: too few to resolve a
-  numerics change near the margin (a Gemma 4 SM70 candidate scored decode
-  d −0.0049, CI [−0.0132, +0.0022], `inconclusive`).
-- `tools/quality_eval/corpus-v2.gemma4.json` (Gemma 4; sha256 `b38fa75f…`),
-  tokenized as `corpus-v2.gemma4.tokens.json` (sha256 `94f299f4…`; AEON Gemma 4
-  26B-A4B tokenizer, served Google template `gemma4-chat-template-google-4d7ae498.jinja`).
-  268 documents, 239,608 prompt-pass and 101,168 decode positions:
-
-  | Stratum (`kind`) | Docs | Decode positions | Source |
-  | --- | ---: | ---: | --- |
-  | `chat-general` / `chat-math` / `chat-code` | 32 / 30 / 40 | 12,543 / 16,867 / 26,588 | self-written; some system prompts and two-turn chats |
-  | `chat-multilingual` | 34 | 13,905 | self-written, 20 languages |
-  | `chat-repo` / `chat-repo-long` | 26 / 10 | 9,125 / 3,870 | "continue this file" over repository excerpts; long prompts 4K–15K tokens |
-  | `text-prose` / `text-math` / `text-multilingual` | 26 / 14 / 22 | 4,962 / 2,674 / 4,156 | self-written raw text |
-  | `text-repo-doc(-long)` / `text-repo-code(-long)` | 16 / 18 | 3,040 / 3,438 | raw repository excerpts, five of 12K–15K tokens |
-
-  Self-written documents were written for this repository; repository excerpts
-  come from TensorFold's own Apache-2.0 files at commit `5a0d38b6`
-  (third-party and vendored files excluded). Tokenizing takes about 45 CPU
-  minutes (each chat render costs ~8 s); do it once per corpus version.
-- `tools/quality_eval/corpus-v2.sc117.tokens.json`: the same v2 documents
-  (`corpus-v2.gemma4.json`, recorded as `corpus-v2.json`, sha256 `b38fa75f…`)
-  tokenized with the SC117 tokenizer (sha256 `7b6b3e0e…`) and its checkpoint chat
-  template; 268 documents, 226,235 prompt-pass and 99,605 continuation positions
-  (18 CPU minutes in image `cf8c0ff6`).
-
-**SC117 prompt rows: judge the prefill path on raw-text documents.** Inside a
-chat user turn SC117 puts ~99% of each row's probability on `<|im_end|>`, so a
-chat document's prompt-row NLL (5–10 nats/token on the `chat-repo(-long)`
-strata) measures only the remaining ~1% tail and swings by ±0.1–0.4
-nats/token per document under any numerics change; the 96 raw-text documents
-carry the prefill evidence (`compare --prefill-kinds text`; v2 SC117: 107,932 rows,
-block SE ~0.0005–0.0007). The decode path is judged on all documents (chat
-continuations are assistant replies); `--prefill-kinds` narrows only the prefill
-verdict, and the result's per-kind means still list the chat strata. A prefill-path run may cap the decode rows
-with `score --continuation-limit 32` (8,308 decode rows; ~6.5 minutes per run
-including the 268 prompt passes); `compare` refuses runs with different caps.
-
-Size rationale for v2: in the v1 A/B the document-blocked SE equalled the naive
-per-token SE (0.0041 vs 0.0040), so decode differences behave as nearly
-independent tokens with rare 1–3.5 nat outliers (MoE routing flips); the 95%
-half-width is about 1.96·sd/√N. With the observed per-token sd of d (0.21 overall;
-by kind 0.03 chat, 0.04 multilingual, 0.16 math, 0.27 prose, 0.31 code), v2's
-101K decode positions give an expected half-width of about **±0.0013–0.0014
-nats/token** for a change of that kind (v1: ±0.008), well inside M = 0.005.
-A change with larger per-token differences widens the interval in proportion
-to its sd; the comparison's intervals, not this estimate, decide.
-
-Run time (TP8 Gemma 4 SM70, `--parallel 1`, DFlash draft rows 3): about 13
-minutes per repeat, estimated from v1's rates (~160 decode positions/s, ~1,900
-prompt tokens/s), so `--repeat 2` fits in under 30 minutes plus server start.
-
-`score` reports mean NLL (nats/token) and perplexity separately for the
-**prefill** and **decode** paths; `--repeat N` also checks that repeats are
-bitwise identical. `compare` computes paired per-token differences
-d = NLL(B) − NLL(A) per path with two document-clustered 95% intervals (tokens
-inside a document are correlated): a **4,000-resample document-block
-bootstrap** and a **cluster-robust t interval** (CR1 standard error of the
-token-weighted mean over documents, Student t with G − 1 degrees of freedom for
-G documents). With about 16 documents the percentile bootstrap is mildly
-anti-conservative (resampling G clusters understates their spread by about
-(G − 1)/G and has no small-sample t correction): on the stored DS41 V100 quality
-runs of 2026-12-06 the cluster t interval was 5–19% wider. Each interval is
-judged by the table below and the **more conservative verdict** is kept (order
-`identical`, `better`, `equivalent`, `inconclusive`, `worse-within-margin`,
-`worse`); the result names the deciding interval (`verdict_interval`, `ci95`).
-None of the 15 stored comparisons against the r2qb reference changed verdict. The comparison also
-reports top-1 agreement, a KL lower bound and how many positions returned
-bitwise-equal top-k lists. The margin **M = 0.005 nats/token** (about 0.5%
-perplexity) is predeclared; never move it after seeing results.
-
-| Verdict | Condition on the 95% interval [lo, hi] of d | Acceptable? |
+| Situation | Tool and part | Rule of the last releases |
 | --- | --- | --- |
-| `identical` | every position's target-token score is bitwise equal (the rest of the top-k distribution is not checked: see the top-k identical count) | yes |
-| `better` | hi < 0 | yes |
-| `equivalent` | −M < lo ≤ 0 and hi < M | yes |
-| `worse-within-margin` | lo > 0 and hi ≤ M | **no**: an established loss, however small |
-| `worse` | lo > 0 and hi > M | **no** |
-| `inconclusive` | otherwise | **no**: score more tokens or keep the reference |
+| A prompt alone, 300 to 90,000 tokens | `prompt_turns.py` `alone` | not more than 5 % slower at any length |
+| A short message to a cached 100K chat, alone and while a 60K prompt fills | `append` | first token not more than 5 % later |
+| A running reply beside a 90K prompt | `reply_beside` | reply rate not more than 5 % lower |
+| Gaps between tokens of a running reply | `gap_p99_ms` of `reply_beside`, `fill_grid.py` | **99th percentile at most 200 ms**; the scheduler aims at 160 ms (`DECODE_GAP_MS`) |
+| One long prompt beside an endless stream of short ones | `short` | the long prompt always finishes. A steady stream of short messages must never hold up a long one forever |
+| Eight 24K prompts at once; a short message among five long ones | `wave`, `among` | mean and last first token not more than 5 % later |
+| Decoding at 8K to 700K context beside prompts of 2K to 200K | `fill_grid.py` | no cell slower than its reference beyond the noise of A against A |
+| Several agents in turn, mixed message sizes | `sessions.py`; `tools/agent_replay.py` | same work not slower in total |
 
-### Kernel error against FP64
+- These runs have few samples per item. The spread of a first token at 0.3 s is about 15 %: a 5 % miss needs more samples
+  before it means anything, and a 5 % pass is weak evidence.
+- Foreground and background requests are separate classes; test both.
+- When decode gets faster and prompts get slower, that is a **trade**, not a win. Show both numbers for every situation above. Decode
+  usually wins, because prompts already run far faster, but it is decided case by case.
 
-A numerics-changing kernel (new GEMM/attention/reduction order, precision,
-quantization path) is checked against a float64 reference of the same
-mathematical operation on representative and adverse inputs, comparing its error
-to the error of the kernel it replaces: the new kernel must not be less accurate.
-Tests under `tests/cuda/` follow this pattern (for example teacher-score shard
-combination within 1e-5 of a float64 `log_softmax`). Arbitrary tolerances fitted
-to the result are not accepted.
+## 7. Memory
 
-### Golden outputs and determinism are change detectors
+- The KV pool is what the memory of the tightest GPU leaves after everything else. Every MiB in a graph, a table or a buffer costs
+  pages: report **KV pages before and after** (startup log and `/stats`).
+- After a change of buffers, chunk sizes, vision or graphs, run the worst case at full settings (cold prompts of the full context
+  while other streams decode) and read `kv.memory.device_free_min_bytes` in `/stats`. The smallest free amount must keep the
+  margin stated in the [recipe](recipes/deepseek-v41-v100.md#prompt-reserve-fp32-wo_b-partials-fewer-fp16fp32-round-trips-and-an-iq1_m-tiling-2026-12-07).
+- Trading a few percent of the KV pool for decode speed has been accepted several times. It is always written next to the gain.
 
-Bitwise golden checks tell you **whether** outputs changed, not whether a
-numerics-changing change is acceptable: a difference sends the change to the
-quality harness; it does not reject it by itself. A change that claims to be
-execution-neutral (host-only, refactoring, scheduling) must stay bitwise
-`IDENTICAL`; a difference there is a defect. The SC117 greedy oracle is
-`$TF_BUILD_CACHE/cc-perf-20261114/golden.py`
-(`golden.py record|check FILE`, `checkcN` serves N concurrent copies of every
-prompt; six short prompts, 160 greedy tokens; references `golden-*.json` beside
-it). When a numerics change is accepted, record a new reference. The GB10
-campaign uses a teacher-forced FP32 reference instead
-(`tools/campaign_golden.py`, gated by `tools/campaign_kl.py`).
+## 8. Mistakes we have already made
 
-Determinism contracts are binding where promised:
+Each of these cost at least one test window. More cases, with numbers, are in
+[Performance engineering](development/performance-engineering.md).
 
-- **repeat**: the same request twice gives identical tokens/scores
-  (`quality_eval.py score --repeat 2` prints `repeats bitwise identical`);
-- **slot**: a request's result does not depend on which lane/slot serves it or
-  what runs beside it (golden `checkcN` runs N concurrent copies);
-- **cold vs cached**: a prefix-cache hit should give the same result as a cold
-  prefill. On SC117 an exact repeat of a prompt joins from the kept end of its
-  first request, so it replies identically (2026-11-16) while that end is kept
-  (drafting prompts; not DFlash2/DSpark or a retention policy; dropped by eviction
-  or when another prompt resumes its point in place). The long-context oracle
-  `$TF_BUILD_CACHE/cc-perf-20261114/golden_long.py` (reference
-  `golden-long4.json` beside it: round 0 only, recorded at 987ce177 after fe709301 changed
-  target prompt KV numerics (corpus-v2 NLL equivalent, prompt rows past 16K included) and matched by
-  20127938 in a fresh process; `golden-long1/2/3.json` are superseded) sends each of
-  10 prompts (336–6,190 tokens, text and chat) cold and then as its repeat and
-  requires cold == repeat == reference; each round has its own prompt salts, so a
-  round is checked once per server process (`check FILE --round K`, K = 0 or 1).
-  The same source, configuration and requests must reply identically in a fresh
-  server process; keep the oracle's full output (a truncated `DIFFER` list once
-  read as cross-process nondeterminism).
-  Still open: a prompt that extends a kept point (a next turn, a shared system
-  block) is cut into different prompt pieces than its cold prefill, so it may
-  differ from a cold prefill of the same prompt, and concurrent replies differ from
-  C1 replies (batch numerics; golden `checkcN`). Serving-matrix prompts are unique,
-  so no cache hit enters a measurement.
+| Mistake | What happened | Rule |
+| --- | --- | --- |
+| The test could not see the bug | Prompt rows were checked without drafting; the bug was in the drafter's positions. A reviewer found it, and `draft_yield.py` was written | For every new path ask which test fails if it is wrong |
+| The score tool runs another path | `score` runs all prompt rows and one-row rounds, not what serving runs | Check that the test takes the served path |
+| Two changes in one comparison | Fewer prompt rows and other chunk borders together: interval too wide to judge | One difference per comparison |
+| The faster kernel made the round slower | Merged attention won alone with warm caches and lost 1 to 2 % at six and eight streams in the server | Whole rounds decide |
+| The arms had different expert placements | The new build looked slower or faster by its placement | Copy the same saved placement to every arm |
+| No quality run for several releases | Losses were possible that nobody had measured; the gate had to be repeated from the first release on | The gate runs on every release that changes bits |
+| One text per stream count | One prompt that repeats itself drafts twice as well as another | Several groups of prompts; compare ms per round |
+| The window started without the new image | The build refused an uncommitted file and the script went on with the old arm only | Scripts stop at the first failed step |
+| A test edited while it ran | Bash reads a script while it runs it | Never edit a script or a source tree that a running window uses |
+| Other work ran on the CPU during a benchmark | Two cores of unrelated tests overlapped a speed run; its cells were doubtful and needed a second session | One job on the host; a lock file for the GPUs |
+| A test wrote to production's kernel folder | The next start compiled everything again | Tests and production have separate folders |
 
-A failure of a promised determinism contract is a defect, not noise.
+## 9. The machine during a test
 
-## 3. Correctness and determinism
+- **One user of the GPUs at a time.** Take a lock before anything that uses a GPU and keep it for the whole window, for example
+  `flock /path/to/gpu.lock COMMAND`. Do not wrap a script in the lock if the script takes it itself.
+- **Never change GPU power limits, clocks, ECC or the CPU governor for a test.** Record them with the result. The reference host runs
+  eight V100-SXM2-32GB at 200 W each since 2026-12-08 (185 W, 150 W and 180 W in earlier results), ECC on, driver 580,
+  CPU governor `powersave`.
+- Set the [required host settings](../README.md#required-host-settings-for-deepseek-v41-on-v100), and compact memory once before each server
+  start.
+- Two servers do not fit. A window stops the serving container, runs the test arms, and starts it again **in every case**, also after
+  an error (`trap ... EXIT` in the script).
+- Test arms use their own port, their own KV folder and a small host tier; they never write to production's folders.
+- Check that the arm runs the code you think it runs: `/stats` shows `server.source_revision`; compare the installed package with the
+  source tree when in doubt.
+- Warm up first: the first requests after a start build caches and calibrate costs.
 
-- **CPU suites**: `python -m pytest tests/<affected files> -q`,
-  `python -m ruff check <changed files>` and `git diff --check`, in the pinned
-  image with no GPU (on the V100 host: image `cf8c0ff6…`, `/opt/venv/bin/python`,
-  `PYTHONPATH=src`, read-only repository mount, `NVIDIA_VISIBLE_DEVICES=void`).
-  Run the affected maintained tests; run the full `tests` tree for cross-cutting
-  changes. Container-side ruff/pytest are the reference (the host may lack them).
-- **Native GPU tests** (`tests/cuda/`; collected only when CUDA is available):
-  run in the pinned CUDA image on the target GPUs, holding the GPU lock (below),
-  with the changed source overlaid read-only on the image's installed
-  `tensorfold` package and `tests/` mounted (a working runner:
-  `$TF_BUILD_CACHE/cc-perf-20261114/pause/slotfix/gpu.sh ROOT OVLFILE
-  GPU pytest-args…`, which runs `pytest -q -p no:cacheprovider` in image
-  `cf8c0ff6…` on one GPU). SM70 kernel tests
-  compare against FP64 references (`test_sm70_gemma4_kernels.py`,
-  `test_sm70_prompt_attention.py`, `test_sm70_shared_ffn.py`, …).
-- **Known pre-existing failures**: the CPU tree and some GPU files fail in this
-  image for environmental reasons (for example missing PIL, retained-catalog
-  fixtures). Run the same files on a `git archive` snapshot of the base commit
-  and compare outcome sets per test: pre-existing failures are recorded in the
-  ledger, never counted as passes; any new failure blocks.
-- Test boundaries and failure paths, not only the normal path. New tests assert
-  contracts, not implementation internals.
+## 10. Profiling
 
-### GPU sharing
+Profiles tell you where time goes. They are never evidence that a change is faster.
 
-The eight V100s are shared by several agents. Every GPU use (servers, GPU
-tests, profiling, benchmarks) runs under
+- `tools/ds41_profile.py` and `tools/ds41_profile_report.py` give per-kernel times of decode rounds and prompts.
+- `torch.profiler` works on V100. Nsight Systems 2025.3 with its default CUPTI 13.1 **cannot trace Volta kernels**
+  (`CUPTI_ERROR_INVALID_DEVICE`); its bundled CUPTI 12.9, chosen through a profiling-only search path, works
+  ([V100 validation](v100-flashnext-validation.md)). Nsight Compute 2025.2.1 works on V100.
+- GPU timestamps have about 1 µs resolution on kernels of 5 to 100 µs. Time many rounds.
+- Rank by share of a whole round, separately for one stream, several streams and prompts. Treat the ranking as a list of
+  questions.
 
-```bash
-flock $TF_BUILD_CACHE/cc-perf-20261114/gpu.lock <command>
-```
+## 11. Before you call a change done
 
-with each hold under about **45 minutes** (split long work into sessions; one
-matrix session fits). Scripts meant to run under the lock say so in their
-header ("caller holds gpu.lock"). Remove your containers before releasing the lock. Another
-process on a serving GPU changes memory admission and invalidates timings.
-Never change GPU power caps, clocks or the CPU governor.
+1. The rows of [section 2](#2-which-tests-does-my-change-need) that fit the change have run, on the final commit.
+2. No new failure against the base commit; skipped tests explained.
+3. Quality: equal bits, or the gate passed, with the interval written down.
+4. Speed: the rule written before the run is met. For a trade, both sides are listed.
+5. Memory: KV pages and the smallest free memory did not change, or the change is stated.
+6. An independent review of the code (see [CONTRIBUTING.md](../CONTRIBUTING.md#review)).
+7. README, recipe, CLI help, API reference and changelog say what is now true.
+8. The rejected variants are recorded in [What has been tried](development/experiments.md).
+9. Unrun checks are listed as unrun.
 
-### Server launch recipes
+## 12. Evidence and ledgers
 
-- **Gemma 4 26B-A4B** on eight V100s (TP8/ETP4, DFlash, `TF_SMALL_GATHER_BYTES=262144`):
-  [Gemma 4 recipe](recipes/gemma-4.md#eight-v100s-tp8etp4); the matrix session
-  script `$TF_BUILD_CACHE/matrix/tf-session.sh` launches the same
-  configuration from a mounted source tree at `--context 66048`.
-- **SC117** (Qwen3.8 Flash Next IQ3_S target with the shared Q8_0 MTP drafter)
-  on eight V100s: [V100 candidate launch](../deploy/v100/README.md#candidate-launch)
-  (`TF_EXPERT_TENSOR_PARALLEL_SIZE=4` selects ETP4; `TF_DRAFTS=4`), the
-  [Flash Next recipe](recipes/qwen3.8-flash-next.md#cuda)
-  (`--expert-tensor-parallel-size 4`) and the
-  [V100 one-session phase matrix](benchmarking.md#v100-one-session-phase-matrix).
-  The 2026-11-14 performance push's REGION was TP8/ETP4, `--mtp-drafts 4 --mtp-confidence
-  0.7`, INT8 KV, 24 × 262,144-token windows (launch script
-  `$TF_BUILD_CACHE/cc-perf-20261114/run.sh`).
-- Host policy for both: TP8 for non-expert weights and ETP4 for experts, 150 W
-  GPU cap (since 2026-12-02; earlier recorded runs used 185 W or 180 W), CPU governor `powersave`. Do not change them to win a benchmark.
+- **Ledger:** one append-only file per task. Write the goal, the rule before each run, the exact command, commit and image, the
+  result with its uncertainty, the decision, and what did not run. Keep failures. A later correction is a new entry that names the
+  old one. `task-artifacts/` is ignored by git and is the place for it.
+- **Raw results:** keep the JSON, CSV and logs. Never edit a measurement.
+- **Public evidence:** results that change what users get go to the README, the affected recipe and the
+  [changelog](../CHANGELOG.md), with commit, hardware, power limit, prompt length, streams, order of the arms and uncertainty.
+  Method references live in [benchmarking](benchmarking.md), older receipts in [optimization validation](optimization-validation.md).
+- A result counts for its commit, image and host. It does not qualify another one.
+- **Private data stays out:** no user text, host names, addresses or home paths in anything you commit.
 
-## 4. Before you call a change done
+## Appendix: other lanes on the V100 host
 
-1. Correctness: affected CPU and GPU tests pass; no new failures against base.
-2. Quality: outputs unchanged (golden), or the quality harness verdict is
-   `identical`, `better` or `equivalent` on every path.
-3. Performance (optimizations): the serving-matrix verdict is `superior`, with
-   at least two sessions per arm, against the named current reference.
-4. Docs: README, recipe, CLI help and this file updated when behavior, defaults,
-   flags or qualified results change.
-5. Ledger: commands, identities, results, unrun checks and blockers recorded.
-
-## 5. Evidence and ledgers
-
-- **Task ledgers**: one append-only ledger per task under `task-artifacts/<task>/`
-  (for the V100 throughput work,
-  `task-artifacts/claude-perf-20261114/LEDGER.md`; others beside it). Record objectives,
-  REGIONs, predeclared rules, commands, source/image identities, results,
-  dispositions, unrun checks and blockers. `task-artifacts/` is private
-  experiment state: maintained tests must not depend on it.
-- **Raw measurements**: `$TF_BUILD_CACHE/`, the V100 host's private build cache (for example
-  `matrix/` for serving-matrix sessions, comparisons and the depth winner;
-  `cc-perf-20261114/` for SC117 performance work and the GPU lock). Keep raw
-  result JSON; never edit measurements (record any metadata rewrite in the
-  ledger).
-- **Maintained evidence**: qualified results with their source, image,
-  hardware, workload and quality scope go to the README, the affected recipe and
-  [optimization validation](optimization-validation.md); method references live
-  in [benchmarking](benchmarking.md).
+- **Gemma 4 26B-A4B** (TP8/ETP4, DFlash, `TF_SMALL_GATHER_BYTES=262144`): [launch](recipes/gemma-4.md#eight-v100s-tp8etp4). Quality with
+  `quality_eval.py` and corpus v2, M = 0.005. Historical matrix results used `--context 66048`.
+- **SC117** (Qwen3.8 Flash Next IQ3_S with the shared Q8_0 MTP drafter): [candidate launch](../deploy/v100/README.md#candidate-launch),
+  [recipe](recipes/qwen3.8-flash-next.md#cuda), [phase matrix](benchmarking.md#v100-one-session-phase-matrix). MTP depth 4 was best or
+  tied at 1 to 24 streams in the profile of 2026-11-14; profile again when graph keys or round costs change.
+- Both use TP8 for non-expert weights and ETP4 for experts.
+- Results of these lanes in the documentation name private scripts of the measuring host in places. Those scripts are not needed to
+  repeat the tests: the tools named in this guide are in the repository.

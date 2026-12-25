@@ -1,5 +1,8 @@
 # Adding a CUDA family
 
+New to the code? The [architecture guide](../development/architecture.md) shows how a request runs through the shared parts, and the
+[testing methodology](../testing-methodology.md) how a change is judged.
+
 A family serves CUDA when it exports `cuda_engine`. Keep implementation files under the family's `cuda/`
 package and import PyTorch inside backend code. `tensorfold models` and `tensorfold info` can then inspect
 family metadata without loading the inference runtime.
@@ -33,6 +36,10 @@ prefix identity and forward order. Do not advertise shared requests merely becau
 `--parallel`; the HTTP scheduler and engine both need that support.
 
 ## Exactness
+
+DeepSeek-V4.1 on eight V100s is an exception to this section: there, last bits may depend on the rows beside a row
+([what holds](../api.md#reproducibility-on-deepseek-v41-cuda)), and a [measured quality gate](../testing-methodology.md#4-output-quality)
+replaces equality. A new family starts with the rule below and needs a project decision to leave it.
 
 A row must get exactly the same bits alone and in every supported verify window. Check projections,
 attention, routing, recurrent state, accepted-path commits and subsequent decode. Compare eager calls
