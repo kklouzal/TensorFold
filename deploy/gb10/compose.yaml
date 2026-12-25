@@ -64,13 +64,13 @@ services:
         source: ${HF_CACHE:-/models/hf}
         target: /root/.cache/huggingface
       - type: bind
-        source: ${HF_TOKEN_FILE:-/home/kklouzal/.cache/huggingface/token}
+        source: ${HF_TOKEN_FILE:-${HOME}/.cache/huggingface/token}
         target: /root/.cache/huggingface/token
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ${KERNEL_CACHE:-/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219}
+        source: ${KERNEL_CACHE:-${HOME}/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219}
         target: /cache
     network_mode: host
     ipc: host

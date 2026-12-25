@@ -14,10 +14,10 @@
  "started_at": "2026-10-14T00:53:11.426496448Z",
  "healthy_after_seconds": 197,
  "startup_log": "loaded in 199.8s; CUDA extensions built into the new cache; startup estimate 96.76 GiB within 112.31 GiB; 31.0 GiB free for stream caches, 14.22 GiB for one at the full 1,048,576 window; 61 verify and 30 MTP step graphs captured (504 MiB of 512, 32.1s); prompt kernels warmed in 143.4s; KV K=V=rotorquant6-norm",
- "endpoint": "http://192.168.1.50:8888/v1",
+ "endpoint": "http://GB10_HOST:8888/v1",
  "restart_count": 0,
  "OOMKilled": false,
- "cache": "/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-perf-20261013",
+ "cache": "/home/USER/services/qwen3.8-flash-next/cache-python-0.6-perf-20261013",
  "rollback": {
   "id": "6f62e9b5d56b93da870ec3988fcff34f91de100b942f17d1726acb4388c8b127",
   "name": "/qwen38-flash-next-tf-rollback-perf-20261013",

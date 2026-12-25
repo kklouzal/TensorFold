@@ -176,7 +176,7 @@
     "chat_template_sha256": "2dfbfc7d538912f4ea11d29d85b4e25d7bc26386e53f57529f1d707c28b5828c"
   },
   "deployment": {
-    "url": "http://192.168.1.50:8888/v1",
+    "url": "http://GB10_HOST:8888/v1",
     "model": "gemma4-26b",
     "container_id": "67ed1fd687f93b9266f66b2a6c42c2edac7bdec609b5dcfca133fa83fcf5781b",
     "profile": "deploy/gb10/compose.gemma4.yaml",
@@ -542,5 +542,5 @@
     "No bit identity to another engine/format or universal answer-quality claim.",
     "Unique R8/R16 ranking remains unresolved; raw estimates and uncertainty are retained."
   ],
-  "evidence_root": "/home/kklouzal/tensorfold-gemma4-aeon-nvfp4-20261018"
+  "evidence_root": "/home/USER/tensorfold-gemma4-aeon-nvfp4-20261018"
 }

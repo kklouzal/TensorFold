@@ -1287,7 +1287,7 @@ it makes no cold-compilation or startup timing claim.
 
 The [machine-readable receipt](verification-cuda-remediation-20261017.json) records source, images,
 counts, baseline provenance, limits and evidence hashes. Raw development evidence remains in
-`/home/kklouzal/tensorfold-remediate-20261017`; preceding failed logs and receipts remain unchanged.
+`/home/USER/tensorfold-remediate-20261017`; preceding failed logs and receipts remain unchanged.
 This closing documentation update preserves qualified runtime/test/build bytes; a future rebuild has its
 own wheel metadata and image identity.
 
@@ -1317,7 +1317,7 @@ test and build files unchanged. The immutable AMD64 runtime is
 verification is `sha256:9f1004f96f51ee9e21c39d661dc6bf64fc44856224a9c033ac4a4303dd61abe0`.
 README changes affect future wheel metadata; these image IDs identify the tested artifacts, not a later rebuild.
 The [machine-readable receipt](verification-api-stats-20261017.json) records inputs, gate scope and evidence hashes.
-Raw local evidence is retained in `/home/kklouzal/tensorfold-resume-20261017`; it is not part of the ordinary build.
+Raw local evidence is retained in `/home/USER/tensorfold-resume-20261017`; it is not part of the ordinary build.
 
 The host is Linux AMD64, RTX PRO 2000 Blackwell 16 GB (SM120), approximately 62 GiB host RAM,
 70 W GPU power cap. The normal installed Python 3.12.3 image uses the existing CUDA 13.4.1 pins:

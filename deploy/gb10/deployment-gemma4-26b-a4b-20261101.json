@@ -22,7 +22,7 @@
   "prepared_global_prompt": "disabled/unselected: exact63GPU+144modelIDs andlogits; TTFTgainsbutdecode-firstinconclusive",
   "video_quality": "nativeencoder6firstlastboundariesbitwiseexact; directedredright/bluefixedpassed; genericcaptionwrong andgreedythinking768budgetnoanswerretained",
   "host": "GB10/SM12.1/LinuxARM64",
-  "endpoint": "http://192.168.1.50:8888/v1",
+  "endpoint": "http://GB10_HOST:8888/v1",
   "thinking_default": true,
   "thinking_per_request": [
     true,

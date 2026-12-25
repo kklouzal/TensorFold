@@ -20,7 +20,8 @@ source, image, hardware, configuration, and workload.
 
 ## Reference and evidence catalogue
 
-The documents below hold contracts, trial records and qualification evidence.
+The documents below hold contracts, trial records and qualification evidence. In them, `/home/USER`, `GB10_HOST` and `V100_HOST` stand
+for a private folder and private machines. The names were put in on 2026-12-25; nothing else in the records changed.
 Each keeps the scope, source and status recorded in it; a trial or candidate
 record is not a selected default unless the guides above say so.
 

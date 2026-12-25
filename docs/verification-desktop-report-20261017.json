@@ -124,9 +124,9 @@
     "three_format_long_context": {
       "baseline_runtime": "a7b9feed34a814d62bf944de646ac3ed7bf3149e",
       "current_runtime": "b551e68f7ae552ba1636fcc1967fd3534747d376",
-      "baseline_log": "/home/kklouzal/tensorfold-remediate-20261017/gates/e2e.log",
+      "baseline_log": "/home/USER/tensorfold-remediate-20261017/gates/e2e.log",
       "baseline_sha256": "6256d4c9bb1f2915f36df767f2f687ed0bb087dba24a3ac0983de8a98d50b797",
-      "current_log": "/home/kklouzal/tensorfold-report-remediation-20261017/gates/e2e.log",
+      "current_log": "/home/USER/tensorfold-report-remediation-20261017/gates/e2e.log",
       "current_sha256": "6256d4c9bb1f2915f36df767f2f687ed0bb087dba24a3ac0983de8a98d50b797",
       "formats": [
         "rotorquant8-norm",
@@ -153,9 +153,9 @@
       "checks": "health/models/errors, tokenize/input_tokens, seeded repeated/serial/drafted token identity, SSE usage/progress, enforced strict tool, unsupported schema400, actual catalog, four concurrent versus solo, final stats/metrics and zero logical request owners",
       "cross_revision": {
         "files": {
-          "/home/kklouzal/tensorfold-remediate-20261017/native/api.json": "5fa5c40e5ca1330280467158c1ebe6469609aedb7762e23f702296e0c1f0055a",
-          "/home/kklouzal/tensorfold-report-remediation-20261017/native-off/api.json": "3823398917787ce8b1001a9047dc6a73a2c490cdaa1dc443d56f8fed8e3de475",
-          "/home/kklouzal/tensorfold-report-remediation-20261017/native-on/api.json": "7307f32acafe4dba9b1c395e40d9ca5c72497f66b80c81a8ae78747d798621e4"
+          "/home/USER/tensorfold-remediate-20261017/native/api.json": "5fa5c40e5ca1330280467158c1ebe6469609aedb7762e23f702296e0c1f0055a",
+          "/home/USER/tensorfold-report-remediation-20261017/native-off/api.json": "3823398917787ce8b1001a9047dc6a73a2c490cdaa1dc443d56f8fed8e3de475",
+          "/home/USER/tensorfold-report-remediation-20261017/native-on/api.json": "7307f32acafe4dba9b1c395e40d9ca5c72497f66b80c81a8ae78747d798621e4"
         },
         "helper_sha256": "574f4f26eb121706ea0d85b2c31e6f0013b81d4c11b30c506633f31966ac84a7",
         "baseline_runtime": "a7b9feed34a814d62bf944de646ac3ed7bf3149e",
@@ -306,7 +306,7 @@
     "embedding_container": "embeddinggemma2 stopped; user will restart manually",
     "deployment_performed": false
   },
-  "evidence_packet": "/home/kklouzal/tensorfold-report-remediation-20261017",
+  "evidence_packet": "/home/USER/tensorfold-report-remediation-20261017",
   "review_proofs": [
     "d13/ledger.md",
     "d14/ledger.md",
@@ -318,7 +318,7 @@
     "root/window-eof-proof.json"
   ],
   "evidence_manifest": {
-    "path": "/home/kklouzal/tensorfold-report-remediation-20261017/evidence-sha256.json",
+    "path": "/home/USER/tensorfold-report-remediation-20261017/evidence-sha256.json",
     "sha256": "6a3034ae8ea629625b2eee4e1f5f37904dd09cbdb0fdf833f0451580de4076a1",
     "entries": 9519,
     "scope": "Completed source captures, build/gate/control/profile/benchmark records in this packet at seal time. Later operational closure files are separate.",

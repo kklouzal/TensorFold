@@ -10,7 +10,7 @@
     "model_type": "qwen3_5_moe",
     "quant_method": "compressed-tensors",
     "format": "nvfp4-pack-quantized",
-    "local_directory": "/home/kklouzal/models/AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4/3d05c6063e82cdae8dd1b9362116ea71be8d1439",
+    "local_directory": "/home/USER/models/AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4/3d05c6063e82cdae8dd1b9362116ea71be8d1439",
     "total_files": 11,
     "total_bytes": 23374297039,
     "files": [
@@ -186,7 +186,7 @@
     "integrity_controls_python_optimized": 11,
     "scope": "Independent full rehash plus exact file-set/FD/path/lifetime checks; controls also run under -O. Initial transfer producer uses asserts and has a preserved cold cleanup finding; independent verifier is the selected integrity result, not a future transfer-lifecycle qualification."
   },
-  "evidence_packet": "/home/kklouzal/tensorfold-qwen27-test-20261017",
+  "evidence_packet": "/home/USER/tensorfold-qwen27-test-20261017",
   "evidence_sha256": {
     "metadata/heretic-inventory.json": "8c7ed249aa89e4e949b53784e867d7ec0b31dd7acf1102699d738ef2d650fe28",
     "heretic-transfer-command.json": "8af78e889644645572da411d0f1234040cd019e4127e3c5e6f4a1c53bf71584e",

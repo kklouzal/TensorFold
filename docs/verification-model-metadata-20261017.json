@@ -125,7 +125,7 @@
     "new_findings": 0
   },
   "nvfp4_input": {
-    "model_dir": "/home/kklouzal/models/surogate/Qwen3.5-9B-NVFP4/3410fbc4f4075661f58f6b222d05b6dde646b8c1",
+    "model_dir": "/home/USER/models/surogate/Qwen3.5-9B-NVFP4/3410fbc4f4075661f58f6b222d05b6dde646b8c1",
     "weight_name": "model.safetensors",
     "weight_bytes": 9361048680,
     "weight_sha256": "a1304acf8325cee90075bf8eb7f5e973ef893c7d497ded92e7d720f0e7178749",
@@ -242,37 +242,37 @@
   },
   "comparison_references": {
     "checkpoint": {
-      "directory": "/home/kklouzal/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v2",
+      "directory": "/home/USER/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v2",
       "image": "sha256:c74633ad4f232c9e5ad7a1601e4043a914eaf73bae7939e4be87e5720303ed2f",
       "source": "b551e68f7ae552ba1636fcc1967fd3534747d376",
       "files_sha256": {
-        "/home/kklouzal/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v2/api.json": "ed8fd85ee451debfd23225b354a0639940218f7f7f76597a63ed09876d6a2ab7",
-        "/home/kklouzal/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v2/container.json": "a1b4d102a5f7a3ccb097132daff0c5a2a1a62d5927d627c68afa6c49115d87b6",
-        "/home/kklouzal/tensorfold-small-nvfp4-20261017/api_gate_v2.py": "1ff295c182ab92be93f194906f0ccd5cb68bf39462c19f656d137462215e7e85"
+        "/home/USER/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v2/api.json": "ed8fd85ee451debfd23225b354a0639940218f7f7f76597a63ed09876d6a2ab7",
+        "/home/USER/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v2/container.json": "a1b4d102a5f7a3ccb097132daff0c5a2a1a62d5927d627c68afa6c49115d87b6",
+        "/home/USER/tensorfold-small-nvfp4-20261017/api_gate_v2.py": "1ff295c182ab92be93f194906f0ccd5cb68bf39462c19f656d137462215e7e85"
       },
       "original_attempt_exit": 1,
       "scope": "Only the three completed512-token coding arrays/requests are used. The original attempt later failed a family-inapplicable harness assertion; the prior composite qualification and original failure remain unchanged."
     },
     "full": {
-      "directory": "/home/kklouzal/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v2",
+      "directory": "/home/USER/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v2",
       "image": "sha256:c74633ad4f232c9e5ad7a1601e4043a914eaf73bae7939e4be87e5720303ed2f",
       "source": "b551e68f7ae552ba1636fcc1967fd3534747d376",
       "files_sha256": {
-        "/home/kklouzal/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v2/api.json": "7a3a09ab98f18e4a0a5a9c90d764861d387a2b9a57bffd42eaf022563ab978f4",
-        "/home/kklouzal/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v2/container.json": "6575f54080f203d0f07569c9c1043a95e2a331e3779367f40624c8399d1e3707",
-        "/home/kklouzal/tensorfold-small-nvfp4-20261017/api_gate_v2.py": "1ff295c182ab92be93f194906f0ccd5cb68bf39462c19f656d137462215e7e85"
+        "/home/USER/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v2/api.json": "7a3a09ab98f18e4a0a5a9c90d764861d387a2b9a57bffd42eaf022563ab978f4",
+        "/home/USER/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v2/container.json": "6575f54080f203d0f07569c9c1043a95e2a331e3779367f40624c8399d1e3707",
+        "/home/USER/tensorfold-small-nvfp4-20261017/api_gate_v2.py": "1ff295c182ab92be93f194906f0ccd5cb68bf39462c19f656d137462215e7e85"
       },
       "original_attempt_exit": 1,
       "scope": "Only the three completed512-token coding arrays/requests are used. The original attempt later failed a family-inapplicable harness assertion; the prior composite qualification and original failure remain unchanged."
     },
     "flash": {
-      "directory": "/home/kklouzal/tensorfold-report-remediation-20261017/native-off",
+      "directory": "/home/USER/tensorfold-report-remediation-20261017/native-off",
       "image": "sha256:c74633ad4f232c9e5ad7a1601e4043a914eaf73bae7939e4be87e5720303ed2f",
       "source": "b551e68f7ae552ba1636fcc1967fd3534747d376",
       "files_sha256": {
-        "/home/kklouzal/tensorfold-report-remediation-20261017/native-off/api.json": "3823398917787ce8b1001a9047dc6a73a2c490cdaa1dc443d56f8fed8e3de475",
-        "/home/kklouzal/tensorfold-report-remediation-20261017/native-off/container.json": "78eb1674e9a8e3d2328816ea058b45a5bf70386ed406b531010c5fc1bea2d7c8",
-        "/home/kklouzal/tensorfold-report-remediation-20261017/native_check.py": "574f4f26eb121706ea0d85b2c31e6f0013b81d4c11b30c506633f31966ac84a7"
+        "/home/USER/tensorfold-report-remediation-20261017/native-off/api.json": "3823398917787ce8b1001a9047dc6a73a2c490cdaa1dc443d56f8fed8e3de475",
+        "/home/USER/tensorfold-report-remediation-20261017/native-off/container.json": "78eb1674e9a8e3d2328816ea058b45a5bf70386ed406b531010c5fc1bea2d7c8",
+        "/home/USER/tensorfold-report-remediation-20261017/native_check.py": "574f4f26eb121706ea0d85b2c31e6f0013b81d4c11b30c506633f31966ac84a7"
       }
     }
   },
@@ -304,7 +304,7 @@
     "Separate precision contracts; unpaired three-request rates prove no speedup or performance equivalence",
     "Dense JSON-call template refuses XML-only strict tools; strictJSON is positively exercised"
   ],
-  "evidence_packet": "/home/kklouzal/tensorfold-model-metadata-20261017",
+  "evidence_packet": "/home/USER/tensorfold-model-metadata-20261017",
   "evidence_sha256": {
     "api_gate.py": "6f62aa862759819a717768d26bd6459cd3fee84c4f794dd646ab073572069612",
     "api_gate_capacity.py": "5a5832309e368c3d08c10c37524038572c03b7c3091b272245ae5db01b19377f",

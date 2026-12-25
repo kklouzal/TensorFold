@@ -6,7 +6,7 @@
   "version": "0.6.6",
   "container": "612a761a5b98d8fab842cdb0b05c6a8d04edbfd33527ede6e3471cc64fc1f2f6",
   "started_at": "2026-10-12T11:53:45.245425078Z",
-  "endpoint": "http://192.168.1.50:8888/v1",
+  "endpoint": "http://GB10_HOST:8888/v1",
   "restart_count": 0,
   "OOMKilled": false,
   "rollback": {
@@ -14,9 +14,9 @@
     "name": "/qwen38-flash-next-tf-rollback-python-20261012",
     "image": "sha256:5b6627ba69d9cd7107016b55e37503a356e108a1ef5ec91bf6ce7740b478efec",
     "state": "created/stopped",
-    "cache": "/home/kklouzal/services/qwen3.8-flash-next/cache"
+    "cache": "/home/USER/services/qwen3.8-flash-next/cache"
   },
-  "new_cache": "/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-2edfaa51",
+  "new_cache": "/home/USER/services/qwen3.8-flash-next/cache-python-0.6-2edfaa51",
   "performance_scope": "Finitefirst-use/repeatedfunctionalobservationsonly;firstMTP/sharedwalltimesretained.Thederivedcachebeganempty,butmodel/file-cachecoldnessorcompilercausalityisnotestablished.No controlledbaseline/throughputgain/population/full1Mqualityclaim.",
   "changed_configuration": "Same model/settings/resources and81runtimeenv values;isolatedderivedcachehostsource andnewimage/Compose sourceownership metadata only.",
   "configuration": {

@@ -280,7 +280,7 @@ six native MTP drafts, four streams, SSD n-grams, vision and automatic graph siz
 with an 8 GiB host-memory reserve. Its immutable runtime and measured tradeoffs
 are recorded separately from the historical affine/YaRN deployment.
 The earlier [2026-10-18 deployment receipt](../deploy/gb10/deployment-nvfp4-20261018.json)
-records that Flash Next service's LAN acceptance at `http://192.168.1.50:8888/v1`, full-token
+records that Flash Next service's LAN acceptance at `http://GB10_HOST:8888/v1`, full-token
 serial/MTP identity, image/video and strict tool calls, before the GB10 service
 switched to [Gemma 4](#gb10-gemma-4).
 Forty retired TensorFold containers were removed with their logs preserved.
@@ -1288,7 +1288,7 @@ GB10 Compose profile selects `--drafter-bits 8`; the general CLI default remains
 #### GB10 Flash Next configuration: YaRN 4× and RotorQuant8-norm
 
 Before the GB10 service moved to [Gemma 4](#gb10-gemma-4), the retired Flash Next
-service at **`http://192.168.1.50:8888/v1`** selected **1,048,576 prompt-plus-reply
+service at **`http://GB10_HOST:8888/v1`** selected **1,048,576 prompt-plus-reply
 tokens, YaRN factor 4, four request slots and `rotorquant8-norm` for both keys and
 values** on the affine 4-bit/group-32 checkpoint. Both native INT8 and RotorQuant
 reconstruct BF16 operands for attention; selecting the cache format does not
@@ -2970,20 +2970,20 @@ Source-composition checks are separate from actual V100 qualification.
 The genuine source-built SM70 SDK is now installed in immutable image
 `sha256:a24a579e3ffd2a1ead0def6b0d68947d94796135c00c946e8440ebe1f47c5015`
 from `e90caf58`. Its protected software audit and two runtime CPU tests passed.
-On GPU0 of `sm-v100`, the normal guarded native ETP4 loader then compiled and
+On GPU0 of `V100_HOST`, the normal guarded native ETP4 loader then compiled and
 passed all 49 component cases, with no skips. These results qualify the recorded
 software/component boundaries; full-model TP8/ETP4 quality, capacity, performance
 and compiler issue6111901 disposition remain open. The reference serving path
 remains selected. See [installed SDK and native execution](v100-adaptive-validation.md#installed-sm70-sdk-and-native-etp4-component).
 
 Standalone primitive, library and synthetic reconvergence probes have now passed
-40 single-device runs across all eight V100s on `sm-v100`, plus 12 Compute
+40 single-device runs across all eight V100s on `V100_HOST`, plus 12 Compute
 Sanitizer runs on GPU0. These 52 jobs establish the recorded component-fixture
 results; native expert, multi-rank NCCL, model and installed SDK evidence have
 separate identities. See [physical component evidence](v100-adaptive-validation.md#physical-standalone-component-campaign).
 
 The corrected four/eight-rank SM70 collective fixture passed both physical GPU
-cases with no skips on `sm-v100`, following 42 passing CPU status-cohort controls.
+cases with no skips on `V100_HOST`, following 42 passing CPU status-cohort controls.
 It verifies the explicit legacy Store/origin policy, word/status exchanges and
 side-stream graph replay. The first fixture failure remains preserved; these
 communication checks do not qualify NCCL throughput, native ETP4, models or the

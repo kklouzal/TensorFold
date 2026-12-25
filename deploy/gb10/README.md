@@ -60,8 +60,8 @@ producer is separate from the serving image and does not install on the host.
 
 The Compose profile defaults `HF_CACHE` to `/models/hf`, the shared local Hugging
 Face store. It binds that directory at the existing in-container HF home. The
-private token remains outside the model store: `HF_TOKEN_FILE` defaults to the
-original deployment host's `.cache/huggingface/token` path (see `compose.yaml`) and is mounted separately, read-only,
+private token remains outside the model store: `HF_TOKEN_FILE` defaults to
+`$HOME/.cache/huggingface/token` (with `sudo`, `HOME` may be another folder: set the variable) and is mounted separately, read-only,
 with `create_host_path: false`. Provision the existing token file before creating
 the container, or override the path for your host. Override `HF_CACHE` when your
 shared model store uses another location.
@@ -238,7 +238,7 @@ The service ran **TensorFold 0.6.6**, source
 `sha256:8e1fe707502d99e8565af2900bd862847141a9da30779b208c239cbb21ee44be`.
 Later qualification-only documentation does not substitute a different image.
 Container `612a761a5b98d8fab842cdb0b05c6a8d04edbfd33527ede6e3471cc64fc1f2f6`
-serves the same model at `http://192.168.1.50:8888/v1`.
+serves the same model at `http://GB10_HOST:8888/v1`.
 
 The replacement preserves the model revision, 1,048,576 context, YaRN-4,
 RQ8-norm K/V, four slots, MTP-4/confidence 0.5/copy mode, 2,048 prefill rows,
@@ -275,7 +275,7 @@ This `qwen38-flash-next-tf` service was retired on 2026-10-18 (see the
 [NVFP4 deployment](nvfp4.md)); port 8888 has since served the Gemma 4 deployments
 recorded at the top of this guide and in its `deployment-gemma4-*` receipts.
 
-The service at **192.168.1.50:8888** used **YaRN factor 4**, a configured
+The service at **GB10_HOST:8888** used **YaRN factor 4**, a configured
 **1,048,576-token prompt-plus-reply limit**, and **`rotorquant8-norm` for both
 keys and values**. The model revision, four slots, sampler, MTP/copy, SSD reads,
 vision/video, thinking and resource limits were preserved. Its last image was
@@ -309,7 +309,7 @@ The prior INT8/YaRN-2 qualification below retains its original scope.
 
 ## Earlier ARM64 redeployment with INT8 and YaRN-2
 
-On **2026-10-10**, the GB10 at **192.168.1.50:8888** was redeployed from the
+On **2026-10-10**, the GB10 at **GB10_HOST:8888** was redeployed from the
 maintained fork with the same affine **4-bit/group-32** Flash Next checkpoint,
 revision `2b170fa6309d5d1ee380b35636075fac7945f286`. Its approximately 113.2 GB
 of checkpoint assets include the SSD-backed n-gram table; disk size is not a
@@ -508,8 +508,8 @@ The historical CUDA 13.4.1 image defaults put compiled artifacts under
 Compose profile once pinned **ARM64-only, unsuffixed**
 `/cache/cu1341-torch216-dev20261006-triton39-aad2a60d/` directories for Torch
 extensions, Triton, CUDA, Inductor and XDG caches; the tracked `compose.yaml` no
-longer sets those variables. Its default host bind (`KERNEL_CACHE`) is the original deployment host's
-`services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219` directory,
+longer sets those variables. Its default host bind (`KERNEL_CACHE`) is
+`$HOME/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219`,
 separate from the earlier images' `cache-python-0.6-perf-20261013`,
 `cache-python-0.6-audit-20261013`, `cache-python-0.6-2edfaa51` and `cache` binds.
 Retain those old directories for their recorded rollback images. Refreshed

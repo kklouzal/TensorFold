@@ -11,10 +11,10 @@
  "version": "0.6.6",
  "container": "d58000d027c802b00cca345b24022cf0e7eb40ff2bde7e56ed0305a9c7146847",
  "started_at": "2026-10-12T14:32:32.273502135Z",
- "endpoint": "http://192.168.1.50:8888/v1",
+ "endpoint": "http://GB10_HOST:8888/v1",
  "restart_count": 0,
  "OOMKilled": false,
- "cache": "/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-2edfaa51",
+ "cache": "/home/USER/services/qwen3.8-flash-next/cache-python-0.6-2edfaa51",
  "rollback": {
   "id": "2b231fb623a43c436c7d86767e0ab4b7a6360835e224616b9fdb486970102aa4",
   "name": "/qwen38-flash-next-tf-rollback-bridge-20261012",

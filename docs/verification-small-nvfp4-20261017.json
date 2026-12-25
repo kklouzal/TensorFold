@@ -117,9 +117,9 @@
     },
     "modes": {
       "checkpoint": {
-        "benchmark_capture": "/home/kklouzal/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v2/api.json",
+        "benchmark_capture": "/home/USER/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v2/api.json",
         "benchmark_sha256": "ed8fd85ee451debfd23225b354a0639940218f7f7f76597a63ed09876d6a2ab7",
-        "functional_capture": "/home/kklouzal/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v4/api.json",
+        "functional_capture": "/home/USER/tensorfold-small-nvfp4-20261017/checkpoint-p4-eos-stop-v4/api.json",
         "functional_sha256": "7d423bc7ee9f13e1ff540c9f4cd4270e75fd9b7155ba53144736d24f86058fde",
         "coding_completion_tokens": [
           512,
@@ -166,9 +166,9 @@
         "xml_strict_function_tools": "unsupported template; refusal verified, no successful tool-call claim"
       },
       "full": {
-        "benchmark_capture": "/home/kklouzal/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v2/api.json",
+        "benchmark_capture": "/home/USER/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v2/api.json",
         "benchmark_sha256": "7a3a09ab98f18e4a0a5a9c90d764861d387a2b9a57bffd42eaf022563ab978f4",
-        "functional_capture": "/home/kklouzal/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v4/api.json",
+        "functional_capture": "/home/USER/tensorfold-small-nvfp4-20261017/full-p4-eos-stop-v4/api.json",
         "functional_sha256": "a3dd91a9700ecaf7a0cf2f30233b49be3d1745167b42feefed55d773c05c43a8",
         "coding_completion_tokens": [
           512,
@@ -263,9 +263,9 @@
     "embeddinggemma2": "remains stopped",
     "application_deployed": false
   },
-  "evidence_packet": "/home/kklouzal/tensorfold-small-nvfp4-20261017",
+  "evidence_packet": "/home/USER/tensorfold-small-nvfp4-20261017",
   "evidence_manifest": {
-    "path": "/home/kklouzal/tensorfold-small-nvfp4-20261017/evidence-sha256.json",
+    "path": "/home/USER/tensorfold-small-nvfp4-20261017/evidence-sha256.json",
     "sha256": "347ef1fb2b62a51dc26899d703a040d0e1dcbcb1b7080baacbaa4ba9a8b76ad1",
     "entries": 134,
     "scope": "Completed evidence snapshot; excludes mutable ledgers/generated caches and later publication/retirement records."

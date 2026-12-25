@@ -77,7 +77,7 @@ and must pass its original physical guard before serving.
 
 ## First controlled SC117 HTTP success
 
-The subsequent normal installed diagnostic on `sm-v100` passed one HTTP chat
+The subsequent normal installed diagnostic on `V100_HOST` passed one HTTP chat
 request using source `d48e96a1fe244335972242dd0902dab8530fc797` and image
 `sha256:f4cbd945b8f2c958522cd49bac29d419614d5b606fe507d8a94524ac4d0213af`.
 Its protected software manifest was
@@ -188,7 +188,7 @@ At the time of this pilot, unset/empty kept the engine's own plan (2,048). Since
 
 ## Private native-owned SC117 functional milestone
 
-The guarded private run on `sm-v100` used source
+The guarded private run on `V100_HOST` used source
 `bd0885e1c46f27ba19ab366d9934fe636702b12a` and immutable image
 `sha256:540c54b7fe2add056c34656d948be9c6ffa99a81250b4401cbeb3e8e47a6eeb3`.
 Its retained gate, with 383 bound artifacts, is
@@ -325,7 +325,7 @@ ownership checks, not transport, device/model, RSS or throughput qualification.
 The host-credit implementation and its installed full-model checks remain pending.
 
 Separately, the committed private-history tool and exact C27 corpus input passed
-a CPU-only helper check on `sm-v100` using installed image `540c54b7`. The selected
+a CPU-only helper check on `V100_HOST` using installed image `540c54b7`. The selected
 JSON policy computed a global obligation of 45,889,656 bytes (eight times
 5,736,207 bytes), with zero materialized credit. Torch was not imported and the
 container exited 0 with PID 0. The helper gate is
@@ -349,7 +349,7 @@ the existing interfaces.
 
 The isolated prerequisite check used immutable `b7fe8e2b` source plus only the
 three encoder files and their two focused test modules. It ran directly on
-`sm-v100` in existing media image
+`V100_HOST` in existing media image
 `sha256:8f5c4dddd460bad82f584db3cf44e739454b317c3dd452a5ca8de76b96dab5fd`,
 whose Transformers/PIL dependencies cover the shared frontend paths absent from
 the text-only image `540c54b7`. All 78 tests passed with zero skips; configured
@@ -1845,7 +1845,7 @@ end-to-end performance were unrun. Subsequent native AMD64 editable-build,
 CPU-load and offline SM70 component compile/load evidence is recorded in the
 [fresh-bootstrap report](../deploy/v100/source-foundation.md#executed-fresh-bootstrap).
 Those earlier GB10/dev-01 results do not provide actual V100 execution or a
-selected final V100 SDK. Access to `sm-v100` is now available; the subsequent
+selected final V100 SDK. Access to `V100_HOST` is now available; the subsequent
 standalone component campaign below records its own physical evidence. It does
 not execute the native expert operator or promote a serving candidate.
 
@@ -1865,7 +1865,7 @@ a separate read-only UID1000 run. The earlier interrupted Ninja generation
 remains quarantined and contributes no final-build qualification.
 
 The same installed image then ran
-`tests/cuda/test_sm70_gguf_etp.py` on `sm-v100` GPU0, driver 580.178.04,
+`tests/cuda/test_sm70_gguf_etp.py` on `V100_HOST` GPU0, driver 580.178.04,
 through the normal guarded `gguf_ops` extension loader and protected selected
 headers. There was no editable source overlay or diagnostic loader bypass.
 Actual Ninja 1.13.2 used `-j24`; NVCC 12.9.86/GCC 13.3 built native SM70 code
@@ -1919,7 +1919,7 @@ Later source commits do not retroactively change this image's identity.
 ### Physical standalone component campaign
 
 On 2026-11-07, the maintained primitive/library/reconvergence probes were staged,
-compiled and executed on `sm-v100` (`192.168.1.140`), Ubuntu 26.04.1 with driver
+compiled and executed on `V100_HOST`, Ubuntu 26.04.1 with driver
 580.178.04 and eight V100 SXM2 devices. Source checkpoint
 `c0b11f0e3c0db4f9292150f58c4d117db62ee84b` and image
 `sha256:9344978748e6eac9b9323b332b2feadb71e151ed217e0984466161f1a24dc451`
@@ -2010,7 +2010,7 @@ Application runtime bytes were unchanged. Execution used editable Torch
 `04cf2557f315a350e7eea7ab064288def65db75a` (`2.14.1+tfcu129sm70`, CUDA 12.9),
 NCCL 2.32.3, image
 `sha256:9344978748e6eac9b9323b332b2feadb71e151ed217e0984466161f1a24dc451`
-and `sm-v100` driver 580.178.04. All 12 worker rank/PID NCCL and loader
+and `V100_HOST` driver 580.178.04. All 12 worker rank/PID NCCL and loader
 initialization traces are retained. Provider files were hashed separately from
 the same immutable application/SDK/prefix; these are not worker memory hashes.
 Host-driver injection sources retain separate identities. No TensorFold native

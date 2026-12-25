@@ -215,7 +215,7 @@
     "deployment_order": "Deploy Harness consumer first, then enforcing TensorFold server",
     "deployed": false
   },
-  "local_evidence_root": "/home/kklouzal/tensorfold-resume-20261017",
+  "local_evidence_root": "/home/USER/tensorfold-resume-20261017",
   "unrun": [
     "new ARM64/GB10 qualification",
     "Apple MLX native execution",

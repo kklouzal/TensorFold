@@ -14,10 +14,10 @@
  "cutover": "2026-10-14T23:01:59Z",
  "healthy_by": "2026-10-14T23:03:50Z",
  "startup_log": "loaded in 102.3s (model files re-read after the GB10 bench runs; prompt kernels warmed in 46.6s); startup estimate 100.01 GiB within 110.15 GiB; 27.5 GiB free for stream caches (measured host MemAvailable at startup; tf-int2 with the same GB10 code measured 28.4), 17.47 GiB for one at the full 1,048,576 window; 54 verify and 27 MTP step graphs captured (512 MiB of 512)",
- "endpoint": "http://192.168.1.50:8888/v1",
+ "endpoint": "http://GB10_HOST:8888/v1",
  "restart_count": 0,
  "OOMKilled": false,
- "cache": "/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219 (the qualification container tf-int2's cache, renamed)",
+ "cache": "/home/USER/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219 (the qualification container tf-int2's cache, renamed)",
  "downtime": "production stopped 2026-10-14T22:02:02Z for GB10 table tuning and round-2 qualification; new build serving from 23:03:50Z",
  "rollback": {
   "id": "4dc56c7ebd1dba3fc47086f5c4c08bfac974c17aacf9f0d85473eae179bd64b9",
