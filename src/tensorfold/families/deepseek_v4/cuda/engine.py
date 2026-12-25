@@ -2635,6 +2635,7 @@ class _Vector:
         self.depth, self.width = depth, depth + 1
         self.device, self.full, self.cut, self.logits = device, full, cut, output.full_logits
         self.accepted, self.kept = None, {}
+        self.masked = 0            # bit per lane whose rows a grammar masked (``draft_detail`` only)
         self.land(output, readback)
 
     def land(self, output, readback):
@@ -2648,6 +2649,7 @@ class FixedDraftDecoder(Decoder):
 
     vector = None              # the run-ahead vector in flight (``_Vector``), collected next turn
     copied_slots = None        # the verifier's ``copying``: slots with staged tokens; None: copy-ahead is off
+    draft_detail = None        # ``draft_detail.DraftDetail`` under TENSORFOLD_DS41_DRAFT_DETAIL=1
 
     def __init__(self, engine):
         super().__init__(engine)
@@ -2662,6 +2664,9 @@ class FixedDraftDecoder(Decoder):
         # of drafting requests that decoded in ordinary rounds, and window restarts announced to the ranks.
         self.draft_counts = {"admitted_full": 0, "admitted_partial_window": 0, "admitted_undrafted": 0,
                              "ordinary_lane_rounds": 0, "window_restarts": 0}
+        from . import draft_detail
+        if draft_detail.ENABLED:
+            self.draft_detail = draft_detail.DraftDetail()
 
     def _count(self, key, n=1):
         counts = getattr(self, "draft_counts", None)
@@ -2682,6 +2687,8 @@ class FixedDraftDecoder(Decoder):
         blockers = draft_blockers(s)
         s.draft_seed = not blockers
         s.draft_stale, s.draft_window_from = False, None
+        if self.draft_detail is not None:
+            self.draft_detail.admitted(s)
         if s.draft_seed:
             lo, fresh = max(0, n - WINDOW), n if s.head is not None else s.pos
             if fresh > lo and not self.e._draft_verify.head.covers(s.slot, lo, fresh, n):
@@ -2781,6 +2788,8 @@ class FixedDraftDecoder(Decoder):
             start = getattr(s, "draft_window_from", None)
             if start is not None or getattr(s, "draft_stale", False):
                 stale.append((s.slot, entry[1] if start is None else start))
+                if self.draft_detail is not None:
+                    self.draft_detail.restarted(s, entry[1], stale[-1][1])
         if stale:
             self._count("window_restarts", len(stale))
             self.e.announce(OP_DRAFT_WINDOW, len(stale), ids=[value for pair in stale for value in pair])
@@ -3006,6 +3015,8 @@ class FixedDraftDecoder(Decoder):
                 continue
             # A linear chain loses only a suffix: drafts the grammar refuses, or past its end.
             vector.kept[i] = len(window.tokens)
+            if window.rows:
+                vector.masked |= 1 << i
             for row, bits in zip(window.rows, window.bits if window.rows else (), strict=True):
                 index[i * width + row] = len(masks)
                 masks.append(bits)
@@ -3161,7 +3172,7 @@ class FixedDraftDecoder(Decoder):
         histogram = self.accepted_by_active[count]
 
         finished = []
-        for s, (chosen, error), drafts, gone in zip(live, resolved, proposals, ended, strict=True):
+        for i, (s, (chosen, error), drafts, gone) in enumerate(zip(live, resolved, proposals, ended, strict=True)):
             if gone:
                 continue
             if chosen is None or error is not None:     # an error past the choice (its grammar's): nothing is published
@@ -3171,6 +3182,9 @@ class FixedDraftDecoder(Decoder):
                 while kept < min(len(chosen), len(drafts)) and chosen[kept] == drafts[kept]:
                     kept += 1
                 histogram[kept] += 1
+                if self.draft_detail is not None:
+                    self.draft_detail.collected(s, count, entries[i][1], len(chosen), len(drafts), kept,
+                                                s.constraint is not None and bool((vector.masked | vector.full) >> i & 1))
                 if len(chosen) <= len(drafts) and chosen[-1] == drafts[len(chosen) - 1]:
                     s.accepted += 1
                 s.counted(len(drafts) + 1)
