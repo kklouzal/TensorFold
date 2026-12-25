@@ -7,6 +7,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tensorfold.cuda.sm70 import ds41_reject
 from tensorfold.cuda.streams import Stream
 from tensorfold.families.deepseek_v4.cuda import draft_detail
 from tensorfold.families.deepseek_v4.cuda.draft_detail import DraftDetail, age_label
@@ -56,7 +57,7 @@ def test_counts_by_window_age_and_depth():
     assert d.record()["by_window"]["2"]["warm"]["kept"][0] == 1
 
 
-def _collect(detail):
+def _collect(detail, draws=None):
     seen = []
 
     class Constraint:
@@ -82,18 +83,29 @@ def _collect(detail):
     owner = SimpleNamespace(head=SimpleNamespace(note_rows=lambda *_: None), depth_for=lambda _n: 3, decided=None,
                             device_settled=None)
     owner.decide = lambda sequence, decisions: setattr(owner, "decided", decisions)
-    decoder.e = SimpleNamespace(_draft_verify=owner, full_sampler=None)
+    decoder.e = SimpleNamespace(_draft_verify=owner, full_sampler=None, settle_draft=lambda: None)
     rows = torch.zeros(12, 3)
     rows[:, 0], rows[:, 1] = 1.0, torch.tensor([10., 11., 12., 12., 20., 20., 20., 20., 30., 31., 31., 31.])
     rows = rows[None].expand(8, -1, -1)      # a packet (``ds41_round.packet_words``): maxima, a clean status row, draws
-    compact = torch.cat((rows, torch.zeros(8, 1, 3), torch.zeros_like(rows)), 1).flatten(1)
+    drawn = torch.zeros_like(rows)
+    if draws is not None:                    # each output row's token, of equal scores on every rank
+        drawn[:, :, 2] = torch.tensor(draws, dtype=torch.float32)
+    compact = torch.cat((rows, torch.zeros(8, 1, 3), drawn), 1).flatten(1)
     drafts = torch.tensor([[10, 11, -1], [-1, -1, -1], [30, -1, -1]])
-    vector = _Vector(tuple(lanes), ((0, 2, 5), (1, 2, 5), (2, 2, 5)), 0, 3, (False,) * 3, 0, (False,) * 3,
+    vector = _Vector(tuple(lanes), ((0, 2, 5), (1, 2, 5), (2, 2, 5)), 0, 3, (draws is not None, False, False), 0, (False,) * 3,
                      VerifyOutput(compact, drafts, None, full_logits=None),
                      lambda *_: ((compact, drafts), None))
     vector.masked = 0b100                       # its rows were masked on the device (``_mask``)
-    assert decoder._collect_vector(vector) == []
+    assert decoder._collect_vector(vector) == [lane for lane in lanes if lane.error is not None]
     return [lane.out for lane in lanes], owner.decided, decoder.accepted_by_active, seen, lanes
+
+
+def test_choices_name_the_rule():
+    d, s = DraftDetail(), Stream([1] * 300, 500, SAMPLED)
+    d.admitted(s)
+    for tested in (0, ds41_reject.TOKEN, ds41_reject.BLOCK):
+        d.collected(s, 1, 300, 1, 5, 0, False, tested=tested)
+    assert set(d.record()["by_choice"]["1"]) == {"sampled", "rejection", "block"} and s.draft_detail["rejection"] == 2
 
 
 def test_a_collected_vector_is_the_same_with_and_without_it():
@@ -104,6 +116,15 @@ def test_a_collected_vector_is_the_same_with_and_without_it():
     assert choices["greedy"]["rounds"] == 2 and choices["grammar"]["rounds"] == 1
     assert choices["greedy"]["tokens"] == 4 and choices["grammar"]["kept"][0] == 1
     assert "draft_detail" not in off[4][0].stats() and on[4][2].stats()["draft_detail"]["grammar_rounds"] == 1
+
+
+def test_a_block_verified_lane_takes_the_drafts_before_its_last_pick():
+    b = ds41_reject.BLOCK_TOKEN
+    # drafts 10, 11: the third row picked; the second did; none did (an error of the lane, never a token)
+    for draws, out in (([b + 3, -1, b + 7, 7], [5, 10, 11, 7]), ([b + 3, b + 6, -1, -1], [5, 10, 6]), ([-1, -1, -1, -1], [5])):
+        got = _collect(DraftDetail(), [*draws, *[0] * 8])
+        assert got[0] == [out, [5, 20], [5, 30, 31]]
+        assert (got[4][0].error is None) == (len(out) > 1)
 
 
 def test_masks_mark_the_lanes_whose_rows_they_change():

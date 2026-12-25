@@ -167,10 +167,26 @@ __global__ void accept_kernel(const Accept a) {
         if (r == 0 || score > most) most = score, token = static_cast<int64_t>(p[2]);
       }
     }
-    bool ends = false;
-    for (int e = 0; e < a.ends; ++e) ends |= ((a.stop[i] >> e) & 1) && token == a.end[e];
     tokens[threadIdx.x] = token;
     error[threadIdx.x] = bad || !isfinite(best);
+  }
+  __syncthreads();
+  if (live && j == 0 && a.pick[i] == kFrameDraw) {  // ds41_reject.resolve_block
+    int64_t* const own = tokens + i * kMaxBlock;
+    int end = -1;
+    for (int b = 0; b < a.block; ++b)
+      if (own[b] >= kBlockToken) end = b;
+    for (int b = end + 1; b < a.block; ++b) error[i * kMaxBlock + b] |= own[b] == -1;
+    if (end >= 0) {
+      own[end] -= kBlockToken;
+      for (int b = 0; b < end; ++b) own[b] = a.drafts[i * a.draft_stride + b];
+    }
+  }
+  __syncthreads();
+  if (live && j < a.block) {
+    const int64_t token = tokens[threadIdx.x];
+    bool ends = false;
+    for (int e = 0; e < a.ends; ++e) ends |= ((a.stop[i] >> e) & 1) && token == a.end[e];
     go[threadIdx.x] = j + 1 < a.block && j + 1 < a.room[i] && !ends && token == a.drafts[i * a.draft_stride + j];
   }
   __syncthreads();

@@ -12,6 +12,8 @@ constexpr int kThreads = 256, kParts = 8;   // a row's CTAs
 constexpr int kMaxLanes = 16, kMaxBlock = 16, kMaxWorld = 16;
 constexpr int kTerms = 4;                   // a row's FP64 terms on a rank: sum exp p, sum exp q, exp p(draft), exp q(draft)
 constexpr int kPacketWords = 3;             // as ds41_round
+constexpr int kBlockFlag = 2;               // a lane's flag: its head drafts are verified as one block, not one by one
+constexpr int kBlockToken = 1 << 20;        // as ds41_round: added to the token a block's row picked; "not here" is -1
 
 struct Args {
   const float* logits;       // [rows, width]: the verify rows' logits of this rank's tokens
@@ -20,7 +22,7 @@ struct Args {
   const int* first;          // [lanes + 1]: a lane's first verify row
   const int64_t* positions;  // [rows]
   const int64_t* noise;      // [2, lanes]: keyed seeds, inverse temperatures (FP64 bits)
-  const int64_t* flags;      // [lanes]: nonzero: the lane's drafts are tested by rejection
+  const int64_t* flags;      // [lanes]: 1: the lane's drafts are tested one by one; kBlockFlag: as one block; 0: not
   const int64_t* drafts;     // [lanes, block - 1]: the verified drafts, -1 none
   double* terms;             // [rows, kTerms], this rank's (terms launch)
   const double* gathered;    // [world, rows, kTerms] (draw launch)

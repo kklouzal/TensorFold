@@ -215,6 +215,12 @@ survives as often as any rule for single tokens allows (Leviathan, Kalman and Ma
 
 Each frame runs two more launches (`ds41_reject.cu`) and one small all-gather.
 
+`block` instead of `1` verifies the drafter's drafts of a round together
+([block verification](https://arxiv.org/abs/2403.10444), Sun and others): a draft that alone would be refused can stay because of those
+before and after it. The law is the same, and on average no fewer drafts are kept. Each verified row picks a token or "not here"; the last
+row that picked one ends the round, and the drafts before it are kept. Drafts copied from the text behind them follow the keyed rule.
+Below temperature 0.2 such a stream is verified one by one. It needs no further launch or gather.
+
 #### Where tokens are drawn
 
 | Stream | Where its tokens are chosen |
@@ -700,7 +706,7 @@ Environment variables, read at startup:
 | --- | --- | --- |
 | `TENSORFOLD_DS41_DRAFT_TRACE=1` | completed requests log why they drafted or not: `ordinary_decode`, `partial_window`, `insufficient_draft_room` and the blockers of the request. No prompt or tool content | |
 | `TENSORFOLD_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` | drafts of sampled streams are verified by [rejection sampling](#rejection-sampling-of-drafts). `half`: only requests with an odd seed, to compare both rules in one server. `0` (default): off | a sampled reply is no longer the undrafted one of its seed |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` | drafts of sampled streams are verified by [rejection sampling](#rejection-sampling-of-drafts). `block`: all drafts of a round together. To compare two rules in one server by the seed (even, odd): `half` keyed and one by one, `half-block` one by one and together. `0` (default): off | a sampled reply is no longer the undrafted one of its seed |
 | `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
 | `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, so a start with `--kv-full-windows` is refused |
 | `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`; refused with `--kv-full-windows` |

@@ -13,12 +13,13 @@ REJECTION_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION"
 
 
 def rejection_mode() -> str:
-    """How sampled drafts are verified: "" by the target's keyed draw (default), "all" by rejection sampling, "half" by
-    rejection for requests of an odd seed (a comparison on one server). Every rank reads the same variable."""
+    """How sampled drafts are verified: "" by the target's keyed draw (default), "all" by rejection sampling, "block" by its
+    joint form for the whole block. To compare two rules on one server, requests of an odd seed take the second one: "half"
+    keyed and rejection, "half-block" rejection and block. Every rank reads the same variable."""
     value = os.environ.get(REJECTION_ENV, "0")
-    modes = {"0": "", "1": "all", "half": "half"}
+    modes = {"0": "", "1": "all", "half": "half", "block": "block", "half-block": "half-block"}
     if value not in modes:
-        raise ValueError(f"{REJECTION_ENV} must be 0, 1 or half")
+        raise ValueError(f"{REJECTION_ENV} must be 0, 1, half, block or half-block")
     return modes[value]
 
 
@@ -36,19 +37,24 @@ def verify_words(s) -> list[int]:
     return words
 
 
-def rejects(mode: str, words) -> bool:
-    """Whether a lane of these ``verify_words`` is verified by rejection: a draw from the whole vocabulary (no top-p or min-p
-    cut, whose draws come after the frame) at a temperature whose weights stay within FP64, and a reply without a grammar.
+def rejects(mode: str, words) -> int:
+    """How a lane of these ``verify_words`` is verified by rejection (``ds41_reject.TOKEN``, ``BLOCK``; 0: it is not): a draw
+    from the whole vocabulary (no top-p or min-p cut, whose draws come after the frame) at a temperature whose weights stay
+    within FP64 (a block's from 0.2, else its drafts are tested one by one), and a reply without a grammar.
     A draft that starts a grammar has the frame's rows masked and decided by the keyed draw: were such a reply's other
     frames decided by rejection, the draft would choose its own rule, and the reply would no longer follow the target."""
     from tensorfold.cuda.device_sampling import lane_noise, whole_row
-    from tensorfold.cuda.sm70.ds41_reject import LEAST_TEMPERATURE
+    from tensorfold.cuda.sm70.ds41_reject import BLOCK, LEAST_BLOCK_TEMPERATURE, LEAST_TEMPERATURE, TOKEN
 
     if not mode or not whole_row(words) or words[GRAMMAR_WORD]:
-        return False
+        return 0
     seed, bits = lane_noise(words)
     inverse = struct.unpack("<d", struct.pack("<q", bits))[0]
-    return 0 < inverse <= 1 / LEAST_TEMPERATURE and (mode == "all" or bool(seed & 1))
+    if not 0 < inverse <= 1 / LEAST_TEMPERATURE:
+        return 0
+    even, odd = {"all": (TOKEN, TOKEN), "half": (0, TOKEN), "block": (BLOCK, BLOCK), "half-block": (TOKEN, BLOCK)}[mode]
+    rule = odd if seed & 1 else even
+    return TOKEN if rule == BLOCK and inverse > 1 / LEAST_BLOCK_TEMPERATURE else rule
 
 
 def sampled_draftable(sampling) -> bool:

@@ -12,6 +12,7 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100, off by default: drafts of sampled streams can be verified by rejection sampling.** With
   `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` a round yields about 4% more tokens in agent traffic (2% at one stream), and every
   token still follows the model's distribution. A sampled reply then differs from the undrafted one of its seed.
+  `block` verifies the drafts of a round together, by the same law.
   `TENSORFOLD_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`.
   [Rejection sampling of drafts](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With

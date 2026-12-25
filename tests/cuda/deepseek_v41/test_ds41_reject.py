@@ -1,6 +1,7 @@
 """ds41_reject (rejection sampling of DSpark's drafts) against its law: eight ranks' launches run one after another on one
 GPU, each over its shard, with their terms gathered by hand. A tested row's draw must follow the target's softmax p whatever
-the drafter's q, and equal the draft with chance sum(min(p, q)); every other row keeps ``ds41_round``'s keyed draw."""
+the drafter's q, and equal the draft with chance sum(min(p, q)); every other row keeps ``ds41_round``'s keyed draw. A lane
+verified as a block follows the target jointly, and its packet is what the rule gives in plain FP64 numpy."""
 
 import math
 import struct
@@ -172,3 +173,196 @@ def test_one_lanes_copies_never_let_another_lanes_drafts_choose_the_row_count():
 def extended_real(copies, staged, drafts, real, depth, sure):
     more = copies[staged[2], 1 + HEAD:] >= 0
     return torch.cat((real, torch.where(more, sure, float("-inf"))), 1)
+
+
+def block_frame(seed, lanes=16, block=6, alike=1.2):
+    """A frame of 5 live tokens over all shards, other tokens out of reach: every lane verifies a number of drafts of its own,
+    which it draws from the drafter's own softmax, and is flagged ``BLOCK``, ``TOKEN`` or not at all."""
+    rng = np.random.default_rng(seed)
+    live = np.sort(rng.choice(WIDTH * WORLD, 5, replace=False))
+    drafted = [int(rng.integers(0, block)) for _ in range(lanes)]
+    first = np.r_[0, np.cumsum([n + 1 for n in drafted])]
+    rows, inverse = lanes * block, rng.choice([1.0, 1 / 0.6, 0.5], lanes)
+    p = rng.normal(0, 1.5, (rows, 5))
+    q = np.zeros((lanes * HEAD, 5))
+    drafts = np.full((lanes, block - 1), -1)
+    softmax = lambda x: np.exp(x - x.max()) / np.exp(x - x.max()).sum()
+    for i, n in enumerate(drafted):
+        for j in range(n):
+            q[i * HEAD + j] = p[first[i] + j] * inverse[i] + rng.normal(0, alike, 5)
+            drafts[i, j] = rng.choice(live, p=softmax(q[i * HEAD + j]))
+    p, q = p.astype(np.float32), q.astype(np.float32)
+    token_req = np.zeros(rows, int)
+    for i in range(lanes):
+        token_req[first[i]:first[i + 1]] = i
+    positions = np.zeros(rows, int)
+    for i, at in enumerate(rng.integers(0, 1 << 20, lanes)):
+        positions[first[i]:first[i + 1]] = at + np.arange(drafted[i] + 1)
+    f = SimpleNamespace(live=live, first=first, p=p, q=q, drafts=drafts, inverse=inverse, positions=positions, rows=rows,
+                        lanes=lanes, block=block, token_req=token_req, seeds=rng.integers(-(1 << 62), 1 << 62, lanes),
+                        flags=np.array([ds41_reject.BLOCK, ds41_reject.BLOCK, ds41_reject.TOKEN, 0])[np.arange(lanes) % 4])
+    f.shards = []
+    for r in range(WORLD):
+        logits, scores = torch.full((rows, WIDTH), -200.0), torch.full((lanes * HEAD, WIDTH), -200.0)
+        for k, token in enumerate(live):
+            if token // WIDTH == r:
+                logits[:, token % WIDTH] = torch.from_numpy(p[:, k])
+                scores[:, token % WIDTH] = torch.from_numpy(q[:, k])
+        f.shards.append((logits.cuda(), scores.cuda()))
+    f.frame = (dev(token_req.tolist(), torch.int32), dev(first.tolist(), torch.int32), dev(positions.tolist()),
+               dev([f.seeds.tolist(), [bits(x) for x in inverse]]), dev(f.flags.tolist()), dev(drafts.tolist()))
+    return f
+
+
+def launches(f, finish, keep, status):
+    """The eight ranks' packets, one after another; the terms' gather is a stack."""
+    native, packets, terms = ds41_reject.extension(), [], []
+    token_req, first, positions, noise = f.frame[:4]
+    for r, (logits, scores) in enumerate(f.shards):
+        packet = torch.zeros(ds41_round.packet_words(f.rows), device="cuda")
+        finish(logits, token_req, first, positions, noise, status, packet, block=f.block, first_id=r * WIDTH)
+        own = torch.zeros((f.rows, 4), dtype=torch.float64, device="cuda")
+        native.terms(logits, scores, f.frame, keep.found, keep.arrived, r * WIDTH, own)
+        packets.append(packet), terms.append(own)
+    every = torch.stack(terms)
+    for r, (logits, scores) in enumerate(f.shards):
+        native.draw(logits, scores, f.frame, keep.found, keep.arrived, r * WIDTH, every, packets[r])
+    return packets
+
+
+BLOCK_SALT, U64 = 0x3C79AC492BA7B653, (1 << 64) - 1
+
+
+def uniforms(seed, position, ids):
+    def mix(x):
+        x = (x ^ x >> 30) * 0xBF58476D1CE4E5B9 & U64
+        x = (x ^ x >> 27) * 0x94D049BB133111EB & U64
+        return x ^ x >> 31
+    key = mix(mix((seed & U64) + 0x9E3779B97F4A7C15 & U64) ^ position * 0xD1B54A32D192ED03 & U64)
+    return np.array([(mix(key ^ int(i)) >> 12) * 2.0 ** -52 + 2.0 ** -53 for i in ids])
+
+
+def reference(f, i):
+    """(the coded draws of lane ``i``'s block, its w after every draft): the rule in numpy, over the five live tokens."""
+    at, n, w, out, ws = f.first[i], f.first[i + 1] - f.first[i] - 1, 1.0, [], [1.0]
+    softmax = lambda x: np.exp(x) / np.exp(x).sum()
+    for j in range(n + 1):
+        mass = w * softmax(f.p[at + j].astype(float) * f.inverse[i])
+        if j < n:
+            q = softmax(f.q[i * HEAD + j].astype(float))
+            mine = int(np.flatnonzero(f.live == f.drafts[i, j])[0])
+            following = min(1.0, mass[mine] / q[mine])
+            mass = np.maximum(mass - q, 0)
+        u = uniforms(int(f.seeds[i]) ^ BLOCK_SALT, int(f.positions[at]) * 16 + j, [*f.live, ds41_reject.BLOCK_TOKEN])
+        with np.errstate(divide="ignore"):
+            pick = int((np.log([*mass, 1 - w]) - np.log(-np.log(u))).argmax())
+        out.append(-1 if pick == 5 else int(f.live[pick]) + ds41_reject.BLOCK_TOKEN)
+        if j < n:
+            w = following
+            ws.append(w)
+    return out, ws
+
+
+def tools(rows):
+    return (ds41_round.Finish(rows, "cuda"), ds41_reject.Reject(rows, SimpleNamespace(world=WORLD), "cuda"),
+            [dev([0], torch.int32) for _ in range(4)])
+
+
+def test_a_blocks_packet_is_the_rule_in_plain_numpy():
+    own = tools(96)
+    for seed in range(40):
+        f = block_frame(seed)
+        got, off = draws(launches(f, *own), f.rows), SimpleNamespace(**vars(f))
+        off.frame = (*f.frame[:4], dev([0] * f.lanes), f.frame[5])
+        keyed = draws(launches(off, *own), f.rows)
+        for i in range(f.lanes):
+            rows = slice(i * f.block, (i + 1) * f.block)
+            if f.flags[i] == ds41_reject.BLOCK:
+                want = reference(f, i)[0]
+                assert got[rows][:len(want)].tolist() == want, (seed, i)
+                assert got[rows][len(want):].tolist() == keyed[rows][len(want):].tolist()
+            else:
+                assert got[rows].max() < ds41_reject.BLOCK_TOKEN and got[rows].min() >= 0
+                assert f.flags[i] or got[rows].tolist() == keyed[rows].tolist()
+    assert not own[1].arrived.any()
+
+
+def test_a_block_follows_the_target_and_keeps_what_its_weights_say():
+    """Joint law of a block's first two tokens, and P(at least i drafts kept | the drafts) = w_i."""
+    own, rounds, block = tools(96), 260, 6
+    f = block_frame(5)
+    lanes = [i for i in range(f.lanes) if f.first[i + 1] - f.first[i] > 2 and f.flags[i] == ds41_reject.BLOCK]
+    softmax = lambda x: np.exp(x) / np.exp(x).sum()
+    rng, seen, off, spread = np.random.default_rng(1), {i: np.zeros((5, 5)) for i in lanes}, 0.0, 0.0
+    index = {int(t): k for k, t in enumerate(f.live)}
+    for _ in range(rounds):
+        for i in range(f.lanes):
+            for j in range(f.first[i + 1] - f.first[i] - 1):
+                f.drafts[i, j] = rng.choice(f.live, p=softmax(f.q[i * HEAD + j].astype(float)))
+        f.seeds = rng.integers(-(1 << 62), 1 << 62, f.lanes)
+        f.frame = (*f.frame[:3], dev([f.seeds.tolist(), [bits(x) for x in f.inverse]]), f.frame[4], dev(f.drafts.tolist()))
+        got = draws(launches(f, *own), f.rows)
+        for i in lanes:
+            n, at = f.first[i + 1] - f.first[i] - 1, f.first[i]
+            tokens, broken = ds41_reject.resolve_block(got[i * block:i * block + n + 1].tolist(), f.drafts[i].tolist())
+            assert not broken[0]
+            kept = broken.index(True) - 1 if True in broken else n
+            w = np.array(reference(f, i)[1][1:])
+            off += kept - w.sum()
+            law = [softmax(f.p[at + j].astype(float) * f.inverse[i]) for j in range(2)]
+            if kept == 0:                                   # the next round's token follows p
+                tokens[1] = int(rng.choice(f.live, p=law[1]))
+            seen[i][index[tokens[0]], index[tokens[1]]] += 1
+            spread += ((2 * np.arange(len(w)) + 1) * w).sum() - w.sum() ** 2      # the count's variance, for P(at least i) = w_i
+    assert abs(off) < 5 * spread ** 0.5, (off, spread ** 0.5)
+    chi = cells = 0
+    for i, counts in seen.items():
+        want = rounds * np.outer(*(softmax(f.p[f.first[i] + j].astype(float) * f.inverse[i]) for j in range(2)))
+        use = want > 4
+        chi += ((counts - want)[use] ** 2 / want[use]).sum()
+        cells += use.sum()
+    assert chi < cells + 5 * (2 * cells) ** 0.5, (chi, cells)
+    print(f"block law: {len(lanes)} lanes, chi2 {chi:.1f} of {cells} cells; kept off by {off:+.1f} +-{spread ** 0.5:.1f}")
+
+
+def test_replayed_launches_read_new_inputs():
+    """A captured graph of ``finish`` and both launches, on frames of other rows, drafts, flags, seeds and temperatures."""
+    own, f = tools(96), block_frame(100)
+    launches(f, *own)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        packets = launches(f, *own)
+    for seed in range(101, 113):
+        fresh = block_frame(seed)
+        want = launches(fresh, *own)
+        for old, new in zip((*f.frame, *(t for shard in f.shards for t in shard)),
+                            (*fresh.frame, *(t for shard in fresh.shards for t in shard)), strict=True):
+            old.copy_(new)
+        graph.replay()
+        assert all(torch.equal(a.view(torch.int32), b.view(torch.int32)) for a, b in zip(packets, want, strict=True)), seed
+
+
+def test_a_lane_with_weights_beyond_fp64_keeps_its_keyed_draws():
+    own, f = tools(96), block_frame(7)
+    lane = next(i for i in range(f.lanes) if f.flags[i] == ds41_reject.BLOCK and f.first[i + 1] - f.first[i] > 3)
+    f.shards[0][0][int(f.first[lane]) + 2, 0] = float("inf")
+    got, off = draws(launches(f, *own), f.rows), SimpleNamespace(**vars(f))
+    off.frame = (*f.frame[:4], dev([0] * f.lanes), f.frame[5])
+    rows = slice(lane * f.block, (lane + 1) * f.block)
+    assert got[rows].tolist() == draws(launches(off, *own), f.rows)[rows].tolist()
+
+
+def test_equal_sure_tokens_pass_through_a_block():
+    """p = q, one token of chance 1: no row but the last has anything to offer, and none of them says "not here"."""
+    own, f = tools(96), block_frame(8)
+    for logits, scores in f.shards:
+        logits.fill_(-1e5), scores.fill_(-1e5)
+    f.shards[3][0][:, 9], f.shards[3][1][:, 9] = 0.0, 0.0
+    token = 3 * WIDTH + 9
+    drafts = torch.where(f.frame[5] >= 0, token, -1)
+    f.frame = (*f.frame[:5], drafts)
+    got = draws(launches(f, *own), f.rows)
+    for i in range(f.lanes):
+        n = f.first[i + 1] - f.first[i] - 1
+        tokens, broken = ds41_reject.resolve_block(got[i * f.block:i * f.block + n + 1].tolist(), drafts[i].tolist())
+        assert tokens == [token] * (n + 1) and not any(broken)

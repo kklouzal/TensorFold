@@ -345,6 +345,8 @@ number of streams, and the streams share them by the drafter's confidence.
   undrafted one of its seed. DFlash on one GPU
   uses the same rule ([record](../records/rejection-sampling-validation.md)). Gemma 4 on eight V100s dropped separate draws for draft and
   target in November ([before 1214](experiments-before-1214.md#gemma-4-on-v100)); that result was not repeated here.
+* **Verify a round's sampled drafts together** (block verification, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=block`, 2026-12-25).
+  **Off by default, not measured yet.** The same law, checked by exact enumeration on a small vocabulary.
 * **Scale the noise that drafter and target share.** **Unproven.** Best case x1.017 (0.011) offline.
 * **Depth that follows a stream's own history.** **Not pursued.** The confidence of the drafts predicts better.
 * **The drafter's attention and its experts in one launch each** (`17670ee5`). **Rejected**, reverted. The whole draft

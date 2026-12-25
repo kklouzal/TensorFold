@@ -6,6 +6,10 @@ and a draft survives as often as any rule allows (Leviathan, Kalman and Matias, 
 the host, stays as it is. The drafts must be drawn from q with noise of their own (``draft_noise``), and nothing that depends
 on a draft may decide whether that draft is verified (``dspark_graph.SpecShape``).
 
+A lane flagged ``BLOCK`` has its drafts verified jointly (Sun and others, arXiv 2403.10444): the same law, and never fewer drafts
+kept. Its rows' picks are coded in the packet (``BLOCK_TOKEN`` added, or -1 for "not here"), and ``resolve_block`` reads them;
+``ds41_round``'s acceptance has the same rule.
+
 Every rank makes the same calls; one small all-gather lies between the two launches. Graph-capturable.
 """
 
@@ -17,7 +21,10 @@ import torch
 CUDA_FLAGS = ("-O3",)
 TERMS = 4
 DRAFT_SALT = 0x5851F42D4C957F2D     # the drafter's noise, apart from the target's
+TOKEN, BLOCK = 1, 2                 # a lane's flag: its drafts are tested one by one, or as one block
+BLOCK_TOKEN = 1 << 20               # ``kBlockToken``
 LEAST_TEMPERATURE = 0.1             # below it exp(logits / temperature) could leave FP64, and drafts hardly ever differ
+LEAST_BLOCK_TEMPERATURE = 0.2       # a sum outside FP64 gives up one row of TOKEN, but a whole BLOCK: stay further away from it
 
 
 @lru_cache(maxsize=1)
@@ -34,6 +41,17 @@ def extension():
 def prepare():
     """Build/load the extension before serving and graph capture (otherwise the first call does)."""
     return extension()
+
+
+def resolve_block(tokens: list[int], drafts: list[int]) -> tuple[list[int], list[bool]]:
+    """One lane's draws of a frame as acceptance compares them with its ``drafts``, and which rows must not be reached. The last
+    row of a block that picked a token ends it: that token stands there, and the drafts before it. A block without one is
+    broken. Draws without a block come back as they are."""
+    coded = [token == -1 or token >= BLOCK_TOKEN for token in tokens]
+    end = max((j for j, token in enumerate(tokens) if token >= BLOCK_TOKEN), default=-1)
+    if end >= 0:
+        tokens = [*drafts[:end], tokens[end] - BLOCK_TOKEN, *tokens[end + 1:]]
+    return tokens, [on and j > end for j, on in enumerate(coded)]
 
 
 def draft_noise(flags, seeds, positions):
@@ -56,8 +74,8 @@ class Reject:
 
     def __call__(self, logits, scores, token_req, first, positions, noise, flags, drafts, packet, *, first_id):
         """``logits`` FP32 [rows, width]; ``scores`` FP32 [lanes * head, width], the drafter's logits times the inverse
-        temperature; ``flags`` INT64 [lanes]; ``drafts`` INT64 [lanes, block - 1] (-1: not verified); ``packet``: this rank's,
-        after ``ds41_round.Finish``. The others as there."""
+        temperature; ``flags`` INT64 [lanes] (0, ``TOKEN`` or ``BLOCK``); ``drafts`` INT64 [lanes, block - 1] (-1: not
+        verified); ``packet``: this rank's, after ``ds41_round.Finish``. The others as there."""
         native, rows = extension(), logits.shape[0]
         frame = token_req, first, positions, noise, flags, drafts
         own, every = self.terms[:rows], self.gathered[:self.comm.world * rows * TERMS].view(self.comm.world, rows, TERMS)

@@ -1417,9 +1417,10 @@ class DS41Engine:
                 decisions = tuple(tuple(tail[i:i + 2]) for i in range(0, len(tail), 2))
                 verifier._check_decisions(verifier.pending[0], decisions)
                 carried = verifier.carried(decisions, {row[0]: row[1] for row in rows})
-            tested = {i for k, i in enumerate(lanes) if rejects(getattr(self, "draft_rejection", ""), words[k * WORDS:(k + 1) * WORDS])}
+            rule = getattr(self, "draft_rejection", "")
+            tested = {i: rejects(rule, words[k * WORDS:(k + 1) * WORDS]) for k, i in enumerate(lanes)}
             output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, pending=carried.get(row[0]),
-                                                                       noise=noise.get(i), reject=i in tested)
+                                                                       noise=noise.get(i), reject=tested.get(i, 0))
                                                            for i, row in enumerate(rows)))
             if d:
                 output = self._sample_draft_rows(output, verifier, count, d, words)
@@ -2977,12 +2978,12 @@ class FixedDraftDecoder(Decoder):
         cut = tuple(bool(row) and not whole_row(row) for row in words)
         return self._record(_Vector(tuple(live), tuple(entries), sequence, depth, device, full, cut, output, e.readback))
 
-    def _tested(self, s, device) -> bool:
-        """Whether ``s``'s drafts are verified by rejection (``_run_draft_vector``'s rule)."""
+    def _tested(self, s, device) -> int:
+        """How ``s``'s drafts are verified by rejection (``_run_draft_vector``'s rule; 0: they are not)."""
         from .dspark_serving import rejects, verify_words
 
         mode = getattr(self.e, "draft_rejection", "")
-        return bool(mode) and device and rejects(mode, verify_words(s))
+        return rejects(mode, verify_words(s)) if mode and device else 0
 
     def _record(self, vector):
         """``vector``, whose outputs the next frame may not overwrite before its copies have landed."""
@@ -3112,6 +3113,7 @@ class FixedDraftDecoder(Decoder):
         uncancelled lane exactly so; otherwise the counts commit in the next verify or an acknowledged commit."""
         from .dspark_graph import packet_draws, packet_rows, refuse_poisoned
         from .dspark_serving import decide, decide_sampled
+        from tensorfold.cuda.sm70.ds41_reject import resolve_block
         from tensorfold.cuda.tp_rows import greedy_tokens
 
         e = self.e
@@ -3131,8 +3133,10 @@ class FixedDraftDecoder(Decoder):
             chosen = error = None
             rows = choices[i * width:(i + 1) * width]
             if vector.device[i]:                # the packet's NaN/+inf/finite errors stay with each row
-                own = islice(later, width) if vector.cut[i] else draws[i * width:(i + 1) * width]
-                rows = [(token, error) for token, (_, error) in zip(own, rows, strict=True)]
+                own, broken = ((islice(later, width), [False] * width) if vector.cut[i] else
+                               resolve_block(draws[i * width:(i + 1) * width], drafts))
+                rows = [(token, RuntimeError("DeepSeek DSpark block verification picked no token") if bad else error)
+                        for token, bad, (_, error) in zip(own, broken, rows, strict=True)]
             logits = None
             if vector.full >> i & 1:
                 logits = vector.logits[full_at:full_at + width]

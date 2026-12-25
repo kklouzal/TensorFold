@@ -36,7 +36,7 @@ def age_label(age: int | None) -> str:
 class DraftDetail:
     def __init__(self):
         self.by_window: dict[tuple[int, str], list] = {}  # (vector width, ``age_label``)
-        self.by_choice: dict[tuple[int, str], list] = {}  # (vector width, greedy / sampled / rejection / grammar)
+        self.by_choice: dict[tuple[int, str], list] = {}  # (vector width, greedy / sampled / rejection / block / grammar)
 
     @staticmethod
     def admitted(s) -> None:
@@ -59,11 +59,11 @@ class DraftDetail:
                 own["cold_restarts"] += 1
 
     def collected(self, s, width: int, at: int, chosen: int, drafts: int, kept: int, masked: bool,
-                  tested: bool = False) -> None:
+                  tested: int = 0) -> None:
         """One lane of a collected vector: ``chosen`` tokens emitted, ``kept`` of its ``drafts`` verified ones."""
         start = getattr(s, "window_cold_from", None)
         age = None if start is None else at - start
-        choice = ("grammar" if masked else "rejection" if tested else
+        choice = ("grammar" if masked else ("rejection", "block")[tested - 1] if tested else
                   "sampled" if s.sampling is not None and s.sampling.temperature > 0 else "greedy")
         # A draft is judged when every draft before it was kept and the reply had not ended there.
         judged = min(drafts, chosen)
@@ -85,7 +85,7 @@ class DraftDetail:
             own["drafted_rounds"] += 1
             own["cold_rounds"] += age is not None and age < WINDOW
             own["grammar_rounds"] += masked
-            own["rejection"] = int(tested)
+            own["rejection"] = tested
 
     def record(self) -> dict:
         """The ``/stats`` form, its own copy: table -> width -> label -> counts."""

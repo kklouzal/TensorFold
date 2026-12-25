@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from tensorfold.cuda.sm70.ds41_reject import BLOCK, BLOCK_TOKEN, TOKEN, resolve_block
 from tensorfold.cuda.device_sampling import lane_noise, policy_values, row_words, whole_row
 from tensorfold.engine.exact_sampling import Sampling
 from tensorfold.families.deepseek_v4.cuda.dspark_serving import REJECTION_ENV, rejection_mode, rejects, verify_words
-
 
 
 def stream(constraint=None, **policy):
@@ -39,7 +39,7 @@ def test_the_switch(monkeypatch):
     monkeypatch.delenv(REJECTION_ENV, raising=False)
     assert rejection_mode() == ""
     monkeypatch.setenv(REJECTION_ENV, "yes")
-    with pytest.raises(ValueError, match="0, 1 or half"):
+    with pytest.raises(ValueError, match="0, 1, half, block or half-block"):
         rejection_mode()
 
 
@@ -58,3 +58,21 @@ def test_a_grammar_beside_them_leaves_the_other_streams_their_rule(masks):
                             _reject=lambda *a, **k: calls.append(("reject", k["first_id"])))
     SpecShape._packet(shape, step, torch.empty(2, 3), masks)
     assert calls == [("finish", masks), ("reject", 3)]
+
+
+def test_the_rule_of_each_mode_by_seed():
+    odd, even, bound = (verify_words(stream(**kind)) for kind in ({"seed": 7}, {"seed": 8}, {"constraint": object()}))
+    want = {"": (0, 0), "all": (TOKEN, TOKEN), "half": (0, TOKEN), "block": (BLOCK, BLOCK), "half-block": (TOKEN, BLOCK)}
+    assert {mode: (rejects(mode, even), rejects(mode, odd)) for mode in want} == want
+    assert not any(rejects(mode, bound) for mode in want)
+    assert [rejects("block", verify_words(stream(temperature=t))) for t in (0.05, 0.1, 0.19, 0.2)] == [0, TOKEN, TOKEN, BLOCK]
+
+
+def test_a_blocks_last_picked_token_ends_it_behind_the_drafts_before_it():
+    b = BLOCK_TOKEN
+    keyed = [4, 5, 6]
+    assert resolve_block(keyed, [4, 9]) == (keyed, [False] * 3)
+    assert resolve_block([b + 7, -1, -1], [4, 5]) == ([7, -1, -1], [False, True, True])
+    assert resolve_block([-1, b, -1, 8], [4, 5, 6]) == ([4, 0, -1, 8], [False, False, True, False])
+    assert resolve_block([b + 7, -1, b + 2, 8], [4, 5, 6]) == ([4, 5, 2, 8], [False] * 4)      # 8: a copied draft's row
+    assert resolve_block([-1, -1, 8], [4, 5]) == ([-1, -1, 8], [True, True, False])           # no row picked: broken

@@ -16,6 +16,7 @@ constexpr int kCommitParts = 8;            // the CTAs of a lane's commit
 constexpr int kLatent = 512;               // a C2 state's values, and its scores
 constexpr int kMaxSizes = 8;               // a frame's choice of row counts
 constexpr int kFrameDraw = -2;             // Accept::pick: the lane's tokens are the packet's keyed draws
+constexpr int kBlockToken = 1 << 20;        // such a draw of a block-verified row (ds41_reject): added to the token it picked; -1: none
 constexpr int kPosted = kMaxLanes * kMaxBlock;  // the most drafts a frame posts to the host
 
 // A part's best: the first NaN's column or -1, the first maximum's column, the keyed draw's score and token.

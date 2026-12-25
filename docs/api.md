@@ -286,7 +286,7 @@ It does not hold, and replies may differ (greedy ones included), when any of the
   identical. Each emitted token is still the target's own keyed draw (greedy: argmax) from its verify row, so drafting
   adds no drafter bias to the reply's distribution. A drafted reply can still differ from its `"draft": false` run
   wherever a draw or argmax sits at a near tie.
-- **Rejection sampling of drafts**, if it is on (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION`, off by default). A sampled reply then
+- **Rejection sampling of drafts**, if it is on (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION`, off by default), one by one or as a block. A sampled reply then
   follows the target's distribution but is not the keyed draw of its seed: it differs from the undrafted reply, and depends on how
   its rounds were cut. [How it works](recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts).
 - **Prefix-cache state.** A resumed prefix holds the KV its first run wrote (reply tokens' KV from decode or verify

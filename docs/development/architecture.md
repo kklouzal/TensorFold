@@ -421,7 +421,7 @@ What makes a captured graph invalid:
    count (`dspark_graph.chosen_size`).
 3. The target runs all verify rows in one forward. A row is the *anchor* (the last known token) or a draft.
 4. The sampling rule gives the target's own token for each row. A draft is accepted if it equals this token
-   (`dspark_serving.decide`, `decide_sampled`; `ds41_reject` replaces this token where rejection sampling is on). So the drafter never adds a bias to the reply. The logits of a verify
+   (`dspark_serving.decide`, `decide_sampled`; `ds41_reject` replaces this token where rejection sampling is on, and with `block` `resolve_block` reads a round's rows together). So the drafter never adds a bias to the reply. The logits of a verify
    row can differ from those of a plain row by rounding, so a near-tie can fall the other way.
 5. The accepted count is committed (`Speculation.commit`, `ds41_round`), usually inside the next frame.
 

@@ -35,7 +35,7 @@ class VerifyEntry:
     anchor: int
     pending: VerifyCommit | None = None
     noise: tuple[int, int] | None = None    # (keyed seed, inverse temperature FP64 bits) of a sampled lane
-    reject: bool = False                    # its drafts are verified by rejection (``ds41_reject``), if the shape can
+    reject: int = 0                         # its drafts are verified by ``ds41_reject`` (``TOKEN``, ``BLOCK``), if the shape can
 
 
 class VerifyOutput(NamedTuple):
@@ -223,8 +223,8 @@ class SpecShape:
     ``posted`` (rank 0): where a frame posts its drafts.
 
     ``rejection``: lanes staged with ``VerifyEntry.reject`` verify the
-    head's own drafts by rejection sampling (``ds41_reject``) instead of by
-    the target's keyed draw. Their replies follow the target's distribution
+    head's own drafts by rejection sampling (``ds41_reject``), one by one or
+    as one block, instead of by the target's keyed draw. Their replies follow the target's distribution
     all the same, but are no longer the serial decoder's for the seed. That
     needs two things of the frame. The drafts come from noise of their own.
     And whether a draft is verified may not depend on the draft: its rank
@@ -629,6 +629,9 @@ class SpecShape:
         tokens = best[:, 1].long().view(n, self.rows)
         error = (packet[:, :, 2].ne(0).any(0) | ~torch.isfinite(best[:, 0])).view(n, self.rows)
         drawn = torch.from_numpy(packet_draws(output.packets.numpy()))[:n * self.rows].view(n, self.rows)
+        blocks = [ds41_reject.resolve_block(own, kept) if pick == ds41_round.FRAME_DRAW else (own, [False] * self.rows)
+                  for own, kept, pick in zip(drawn.tolist(), drafts[:n].tolist(), picks.tolist(), strict=True)]
+        drawn, error = torch.tensor([own for own, _ in blocks]), error | torch.tensor([broken for _, broken in blocks])
         tokens = torch.where(picks[:, None] == ds41_round.FRAME_DRAW, drawn, tokens)
         if sampled is not None:
             tokens[picks >= 0] = sampled.view(-1, self.rows)
