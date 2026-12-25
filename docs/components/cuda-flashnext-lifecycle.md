@@ -1,5 +1,13 @@
 # Flash Next CUDA ownership
 
+Who frees what when a Flash Next engine starts, stops or fails.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/families/qwen4_exp/cuda/engine.py` (`FlashNextEngine`) |
+| Used | always |
+| A change must keep | the order: stop new work, finish accepted work, tell the peer, then free |
+
 `FlashNextEngine` owns its communicator, decoder plans, expert pool and table
 read journal. Startup failure observes every accepted table read before releasing
 dependent resources. An interrupted unfinished read or failed native retirement
@@ -28,5 +36,5 @@ An acknowledged normal stop frame keeps ordinary teardown.
 `close(abort=True)` selects failed-operation teardown. Failed startup or accepted
 request work makes this policy sticky. Abort precedes device fencing; ordinary
 communicator retirement fences before destroy. A native destroy/abort whose
-completion is unknown is not retried. Source fixtures do not qualify two-GPU
-NCCL, model output, or performance; those require their actual runtime gates.
+completion is unknown is not retried. The unit tests use doubles; a change here
+needs a run on two GPUs.

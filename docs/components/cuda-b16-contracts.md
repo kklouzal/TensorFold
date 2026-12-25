@@ -1,5 +1,13 @@
 # CUDA B16 linear and prompt contracts
 
+What the FP16 and BF16 matrix kernels of the dense Qwen family expect from their callers.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/families/qwen3_5/cuda/b16.py`, `b16.cpp`, `b16.cu` |
+| Used | always, for layers without quantized weights |
+| A change must keep | alignment, separate outputs and the order of sums |
+
 The Qwen B16 entry points borrow contiguous CUDA fp16 or bf16 matrices on one
 device. The linear bias, when nonempty, has the input dtype, device and N
 elements. An empty bias is unused. Paired projections may have different output
@@ -31,7 +39,6 @@ Callers publish inputs before the consumer stream uses them and retain their
 storage through asynchronous completion, or register that consumer with the
 allocator. Graph callers warm the selected tiles before capture and retain
 inputs and outputs through every replay and outstanding use. Configuration
-checks do not establish producer readiness. Native qualification must cover
-both dtypes, scalar and paired outputs, linear row buckets, prompt tiles,
-layout and failure paths. One-device execution does not qualify switching
-between devices; that gate requires two compatible CUDA devices.
+checks do not establish producer readiness. After a change, test both
+dtypes, scalar and paired outputs, linear row buckets, prompt tiles, layout and
+failure paths. A test on one device says nothing about switching devices.

@@ -1,4 +1,8 @@
-# Adaptive V100 source implementation and qualification
+# SC117 on eight V100s: tests of the adaptive engine, October to December 2026
+
+Component, memory and server tests of the ProviderOne work for Qwen3.8 Flash Next SC117 on eight V100 32 GB, one section for each
+part. Outcome: the TP8/ETP4 path with owned kernels became the SC117 profile; a section with "private" or "trial" is a candidate
+unless it says otherwise. The lane has been paused since November 2026. Guide: [V100 deployment](../../deploy/v100/README.md).
 
 The [implementation specification](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md) governs
 the eight-V100 TP8 path. Historical results in
@@ -1844,7 +1848,7 @@ SC117/MTP model and media quality, complete resource/capacity and matched
 end-to-end performance were unrun. Subsequent native AMD64 editable-build,
 CPU-load and offline SM70 component compile/load evidence is recorded in the
 [fresh-bootstrap report](../../deploy/v100/source-foundation.md#executed-fresh-bootstrap).
-Those earlier GB10/dev-01 results do not provide actual V100 execution or a
+Those earlier GB10 and RTX PRO 2000 results do not provide actual V100 execution or a
 selected final V100 SDK. Access to `V100_HOST` is now available; the subsequent
 standalone component campaign below records its own physical evidence. It does
 not execute the native expert operator or promote a serving candidate.

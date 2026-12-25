@@ -1,4 +1,9 @@
-# Private observed graph demand
+# Which CUDA graphs to capture at startup (V100)
+
+Work of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: capture graphs for the row counts that real traffic uses,
+and pad the rounds that have no graph of their own. Outcome: adopted, both [SC117
+profiles](../../../deploy/v100/execution-profiles/) use it (`observed-demand-v1`). The lane has been paused since November 2026.
+Guide: [V100 deployment](../../../deploy/v100/README.md).
 
 Source27 recorded 190 not-captured misses among 252 multi-participant C8
 attempts. Common keys included MTP (3,3), (5,5), (6,6), (7,7), and verifier

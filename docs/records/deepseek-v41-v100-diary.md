@@ -4,8 +4,14 @@ One section for each step of the lane, oldest work first, with its date and its 
 replaced some of the earlier ones, so a section says what was true on its date.
 
 - What runs today: the [recipe](../recipes/deepseek-v41-v100.md).
+- Moved here on 2026-12-25: [measurements from the recipe](#measurements-that-stood-in-the-recipe) and
+  [prefix cache simulations](#prefix-cache-garbage-collection-and-simulations).
 - Every idea with its verdict in one line, the rejected ones included: [since the 1214 checkpoint](../development/experiments.md) and
   [before it](../development/experiments-before-1214.md).
+
+Names in these sections that the code no longer has: the variable `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` (now `..._DRAFT_ROWS`), the kernels
+`ds41_attend_rows`, `hier_bulk_kernel`, `dense_spread` and `onecat_ds41_fused`, the trace reason `short_uncached_tail`, the tests
+`test_ds41_markov_keyed.py` and `test_dspark_glue.py`, and the prompt plan `plan-ds41-v1`.
 
 ## Verified 16-lane W8 profile
 
@@ -1902,3 +1908,419 @@ Measured on SC117 (180 W, image `67b43e682057`,
 The reviewed source (`01c5109d`, same launch settings and image) passed all seven vision checks and answered
 requests with 8192 x 1 and 1 x 8192 images. The 1024-token image warm-up used a 613 MiB transient peak within
 the 3 GiB prompt reserve. This was a functional run with a CPU suite in flight.
+
+## Measurements that stood in the recipe
+
+Moved here on 2026-12-25, when the recipe became a guide to the present. The numbers and conditions are unchanged. Where no date is
+given, the recipe had none. "D3" is the fixed draft depth of that time, "C16" sixteen requests at once.
+
+### First run of the 1214 checkpoint (2026-12-20)
+
+Image of source `a0addad7`, 8x V100, TP8/ETP4, production flags with
+`--drafter .../DeepSeek-V4.1-Flash-1214-DSpark.gguf`, model AtomicChat `DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO`
+IQ2_XXS with its IQ4_NL Engram shard as `engram_file`, the 1214 mmproj. The vision router bias read from the
+backbone's `exp_probs_b_vl` tensors equals the 1017 file (sha256 `710b1126…`). Text, thinking, a Russian prompt,
+two image colors, parallel tool calls (two calls in one reply) and a 300-word sampled story without repetition
+passed; the C1 sampled story decoded at 94.3 tok/s with every request drafted. Teacher-forced `quality_eval`
+corpus-v1: prefill perplexity 3.1287, decode 2.1747 (the 1017 production checkpoint: 3.2078 / 2.2388; a different
+checkpoint, so not a paired regression test).
+
+### Prompt index scans: one GPU, and a pause inside (2026-12-22)
+
+Before, `torch.mm` wrote 32 FP16 scores per row and key (about 51 GB for 1,024 local
+rows at 786,432 keys) and a second kernel read them back. A prompt tile then held 64 MiB of head scores
+beside up to as much of combined scores.
+
+One V100, one rank's selection of an 8,192-row chunk (1,024 rows on the rank), former scan and new
+(`ds41_index_scan_bench.py`, 2026-12-22, synthetic FP4 operands, equal selections, row packing included in both):
+
+| Visible keys | Layers 2, 8, 14: former | new | Layer 20: former | new |
+|---:|---:|---:|---:|---:|
+| 8,192 | 3.2 ms | 2.1 ms | (no pool yet) | |
+| 65,536 | 31.4 ms | 12.2 ms | 25.4 ms | 12.7 ms |
+| 262,144 | 128.3 ms | 43.4 ms | 89.4 ms | 44.0 ms |
+| 786,432 | 377.1 ms | 128.3 ms | 264.8 ms | 129.3 ms |
+| 1,048,576 | 500.9 ms | 172.1 ms | 355.3 ms | 172.5 ms |
+
+(Layers 2, 8 and 14 have one key per two positions: at most 524,288.) For the pool layers, the former scan took 12.5 ms
+at 17,000 keys and 241.2 ms at 786,432; scoring the pool takes 6.7 to 8.9 ms.
+
+An attention unit is the smallest group a prompt chunk can pause after. Layer 20's scan alone is now below the 160 ms gap
+target at 786,432 keys and above it at 1M (172 ms). Pausing inside a scan as well (four parts a scan) was built and
+measured at 733K to 756K tokens, one run each: prompt rate (within 1.1%), decoding beside the prompt and token gaps were
+about the same with and without it, so it was removed. The longest token gap of each of the 8 prompts beside two
+decoding streams was 199 to 205 ms without it (200 to 206 ms with it). Beside one stream it was 164 to 192 ms, but 295
+to 324 ms for 3 of the 8 prompts (295 to 333 ms with it). Gaps beside a prompt near 1M tokens were not measured.
+
+Earlier checks at 128K exercised both cold
+prefill and decode beyond the 16K cutoff.
+They do not measure long-context quality or throughput.
+
+### Serving at ETP2 and ETP1
+
+DSpark serving at ETP2 and ETP1 has run the 12-cell 8K throughput matrix in several A/B windows (8x V100, 185 W, RotorQuant Q4):
+
+- [faster drafted rounds](#faster-drafted-rounds-and-w6-drafting-2026-12-03): +7.2% / +7.6% aggregate decode;
+- the [depth table of that time](#shared-verify-capture-pool-2026-12-04);
+- [drafting through C8](#drafting-through-c8-and-decode-overlap-2026-12-05): ETP2 1.012;
+- [prefill2](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06): prefill +5.8-6.2%.
+
+Not run there: the [rows by confidence](#rows-by-confidence-2026-12-22) that replaced the depth tables (CPU tests only), teacher-forced
+quality, and worst-case memory (long decoding sessions beside cold 1M prompts).
+
+### Startup and host pinning
+
+**Startup.** With warm extension and page caches, the C24/C32 matrix server became ready in about 45 s.
+The C1/C8/C16 server took about 85 s with disk reads during startup. The earlier startup study measured 47-48 s
+warm, down from 144-375 s, and 126 s with model pages dropped, down from 166 s. The decode
+graphs took about 9 s.
+
+**First start, kernels.** The first six extensions of the parallel prebuild took about 57 s together, 175 s one after another
+(2026-12-07, image 60b15fe2 compilers in a 16-CPU container, no GPU). Before the kernel `.cu` files stopped including the Torch headers
+(their tensor checks and bindings are host `.cpp` files) this was 224 s (715 s). The slowest were the DeepSeek decode-MoE kernels (53
+s).
+
+**Pinning the host tier at startup.** With a 12 GiB share the chunks are 256 MiB, 256 MiB, 512 MiB, 1, 2, 4 and 4 GiB. Serving never
+pins: pinning on demand inline on the scheduler thread froze all serving for 2.5-44 s when eight ranks pinned a 1 GiB/rank chunk at
+once on 8x V100 (measured in four benchmark arms per window, against an earlier unmeasured estimate of 50-100 ms). Pinning 2 GiB/rank
+at startup took 6.1 s (ETP4, 8x V100); a restored image already pins its layout, so a production restart with `--kv-persist-dir` pins
+nothing more. Serving A/B (ETP4, B H H B, 16 GiB tier, fresh state): the sampled C6 cell's first token came 1.8-1.9 s after the request
+against 3.7-7.3 s before, with the 12-cell matrix unchanged (aggregate decode 0.999, 0.989-1.009; prefill 1.001).
+
+**Writing saved chats.** With the previous format, writing measured 87-111 s for 11.1 GiB/rank (64-108 s over 12 earlier shutdowns;
+spill from VRAM included, all ranks writing), about 100 MiB/s per rank at worst. The launcher keeps that rate until the new path is
+measured on the 8x V100 host.
+
+### Nine full windows without drafting
+
+The profile was ETP4 with `--context 1048576 --parallel 32 --kv-full-windows auto`, `--temperature 0`, `--no-drafts`, and RotorQuant
+Q4. On eight 32 GiB V100s at 185 W per GPU, source `20862048` selected nine lanes and reported 9,843,328 shared KV tokens. A private
+engine test reserved nine full windows, materialized one history through the last context position, and verified that eight peers
+advanced during a late prefill pause. The live API advertised 1,048,576 tokens, tokenized a 140,004-token prompt, and passed short
+greedy generation and streaming checks. Full-length HTTP generation, a live expert placement at 1M, and long-context quality and
+throughput remain unmeasured.
+
+### One stream over the context length
+
+At C1 on the native-context profile (eight V100s at 185 W, image `67b43e682057`,
+`--temperature 1.0 --top-p 1.0`, frozen long-context plan from the
+`plan-ds41-v1` corpus, 256 output tokens, thinking off), source `5fbf31e4`
+against base `a53132cb` measured the following median decode tok/s per
+request. Drafted replies were byte-identical to the base at every length.
+Single-row rows are exact prefix-cache repeats, which do not draft.
+
+| Context | 4K | 16K | 64K | 128K | 256K | 512K | 768K | 1M |
+|---|---|---|---|---|---|---|---|---|
+| DSpark, base | 83.8 | 84.9 | 88.0 | 86.1 | 69.9 | 59.5 | 68.7 | 64.7 |
+| DSpark, `5fbf31e4` | 85.0 | 85.8 | 90.9 | 88.6 | 75.2 | 67.1 | 79.8 | 77.7 |
+| Single row, `5fbf31e4` | 71.2 | 67.5 | 67.3 | 65.9 | 65.8 | 64.4 | 63.3 | 62.0 |
+
+Verification rounds took 27.7 to 32.7 ms from 4K to 1M, against 28.4 to
+39.2 ms at the base. Single rows at the base measured 64.6 tok/s at 4K and
+50.6 at 512K. Draft acceptance varies with the prompt, so compare within a
+column. These are one-session C1 measurements; concurrency cells are covered
+by the [ten-cell matrix](#the-ten-cell-matrix-of-bef83f5b), whose paths only gained the bitwise-equal
+candidate scoring.
+
+The `plan-ds41-v1` plan of these runs is not in the repository.
+
+### The ten-cell matrix of `bef83f5b`
+
+On eight V100s at 185 W with RotorQuant Q4 and `--kv-full-windows auto` (image
+`67b43e682057`, seven funded 1,048,576-token lanes), the 10-cell sampled matrix
+compared source `bef83f5b` with base `24424648` at `--temperature 1.0 --top-p
+0.95`. The run used a frozen sampled plan from the `plan-ds41-v1` corpus and
+template, 512 output tokens and A B B A server sessions with one repeat each.
+Median decode per request rose 58% at C1 4K and 65% at C1 16K, and 10–13% in
+every 4K cell from C8 to C32. Aggregate decode rose in every cell, with a
+geometric mean of 1.155. Prefill rose up to 9.6% with no cell regressing.
+The 16K cells from C16 to C32 queue behind the seven lanes. There, median decode
+per request fell 7–10% and C32 was a significant regression. In the same cells
+makespan fell about 3%, total throughput and aggregate decode rose 3–6%, median
+TTFT fell 3–8%, and the p99 token gap stayed near 175 ms. Decode rounds were 14%
+shorter, and the unchanged prefill pacing gave that time to queued prompts. The
+project accepted this tradeoff. Source `a53132cb` adds review fixes that do not
+change these paths. Its greedy screen measured 103.0 and 38.0 tok/s at C1 and
+C8 4K against 103.9 and 26.0 at the base, whose C8 greedy streams idled behind
+the three-stream verify vector.
+
+### Strict tools and drafting
+
+On 2026-11-28 the server began to draw an idle grammar's rows on every GPU and its constrained rows on rank 0's. On eight
+V100s that step raised a short strict-tool request from 30.7 to 112.5 tok/s and a
+3,488-token strict `write_file` call from 50.4 to 99.7 tok/s with the same tokens.
+
+On the eight-V100 native-context profile, three matched foreground strict-tool
+requests overlapping a 640-token background reply drafted zero proposals at
+`57794eac` and 165–168 each at `a81495cf`. The foreground median rose from
+53.85 to 82.20 tok/s with identical tool names and argument strings. The
+background median fell from 47.79 to 43.67 tok/s, and the time from submitting
+the foreground request until both finished rose from 13.37 to 14.59 s. The
+solo smoke test was about 131–132 tok/s in both arms. All four requests in
+a concurrent foreground test drafted. These are scoped mixed-workload checks.
+
+The production admission trace found a grammar on six consecutive zero-draft
+requests at 217K–220K context. With grammar-aware verification at `57794eac`,
+four synthetic greedy strict-tool pairs on the same host and profile produced
+identical tool names and argument strings. Decode was 127.16–130.29 tok/s
+with DSpark and 60.23–60.96 tok/s without it across three 9.5K–9.7K cases.
+The 216,482-token pair decoded at 118.61 and 47.96 tok/s, respectively,
+with about 54.4 s of prefill in both runs. Two pairs differed in reasoning
+tokens, including the long pair. These checks establish tool-call parity
+for the fixtures only. Live throughput and broader output quality are
+separate checks.
+
+On the eight-V100 native-context profile at source `9a23665e`, the
+8,193-token singleton-tail reproducer accepted 36 proposals and matched all
+48 target-only output tokens. The exact-cache repeat drafted zero. A cold
+189,326-token greedy request with thinking and an ordinary tool declaration
+accepted 32 of 48 proposals. This exercises those paths, with no claim of
+production throughput or general output equivalence.
+
+### First drafting check at three streams
+
+An early check, before drafting was widened to 12 streams: on eight V100s at 185 W, a
+controlled short-prompt run verified D3 work at one, two and three active requests and
+ordinary decode at four. Draft
+residency and graph captures reduced funded 1,048,576-token lanes from nine
+to seven. A fixed-prefix comparison found that the four-row verifier and
+ordinary decode could select different greedy tokens. Full-length D3
+validation and paired perplexity and 8K throughput measurements are pending.
+
+Later depth tables gave each number of streams its own depth (`5,4,3,2,1` was the default for a time), until the
+[rows by confidence](#rows-by-confidence-2026-12-22) replaced them.
+
+### Graph memory of the 128K profile
+
+The standalone `f9606970` pressure run observed 11,554,240 KV tokens
+with all 48 graphs. The `dcce7d0c` live ETP4 transition passed at the
+generic 2,048 MiB allowance with a measured pool of 10,922,624 tokens.
+The capacity of the 1,536 MiB allowance, live placement and performance
+remain to be measured.
+ETP4 completed an expert move in a running server with the generic allowance; with the 1,536 MiB one that was not run.
+
+### Moving experts in a running server
+
+- Earlier builds waited for every running request to finish first: 126 s in one production rebalance, 113 s of it waiting.
+- Later builds held new requests only for the round in flight, but recaptured the graphs when a group's slots became or ceased to be
+  canonical. On 8x V100 (`TENSORFOLD_DS41_TEST_EXPERT_REBALANCES`), holds were 9.5-11.0 s with a recapture (move 0.1-0.2 s, recapture
+  about 9 s) and 0.1-2.2 s with the graphs kept; 1-2 live requests resumed each time, agent replays through the fences had no errors,
+  and greedy replies with kept graphs matched a fresh capture on the same placement in 24 of 24 uncached prompts.
+- With a route map on every layer (2026-12-22, image of `98bd390b`, same trigger, four
+  streams at 8K context), three placements held admissions for 0.2, 0.1 and 0.1 s
+  with the graphs kept; all four streams resumed and the longest gap between a
+  stream's tokens was 123 ms. Those were swaps of one expert pair each.
+  The maps cost no decode time from a saved placement (the 8K rows of [that window](#index-scores-on-the-tensor-cores-2026-12-21)).
+- Until verify frames were sampled, a DSpark server's decode history held only ordinary rounds, and none at all when every round
+  drafted.
+
+### Order of prompts (2026-12-24)
+
+Measured on 8x V100 SXM2, ETP4, DSpark drafts, sampled requests, 2026-12-24, one run each; before is one paused chunk
+at a time, whole chunks while nothing decodes, foreground prompts first:
+
+| Situation | Before | After |
+|---|---:|---:|
+| First token of a 100-token turn on a cached 100K chat while a 60K foreground prompt fills (4 offsets) | 0.63-1.54 s | 0.31-0.35 s |
+| The same while a 60K background prompt fills (4 offsets) | 0.63-1.48 s | 0.29-0.35 s |
+| The same with nothing else running (the chat's first such turn: 0.45 s in both) | 0.16-0.19 s | 0.17-0.19 s |
+| A 1,500-token reply beside a 90K background prompt | 61-65 tok/s, longest gap 164 ms | 184-191 tok/s, 50 ms |
+| That background prompt's first token | 18-20 s | 23-24 s |
+| 60K foreground prompt beside endless 2K prompts, two at a time | 19.5 s | 41.4 s |
+| The 2K prompts beside it, mean / longest first token | 2.1 / 2.8 s | 1.3 / 4.6 s |
+| 60K background prompt beside endless 2K foreground prompts | not begun after 17 min | 103 s |
+| A 300-token message among five 24K prompts | not measured | 0.36-0.42 s |
+
+- A prompt alone took 0.4-2% longer to its first token than in the former version's run of the same prompts (90K:
+  0.07-0.10 s of 17-18 s, 30K: 0.05-0.07 s of 5.3-6.6 s, 4K: 14-16 ms). The former version, started again, differed
+  from itself by about half as much. Within one server, groups of 80 ms and whole chunks took the same time per row.
+- Three prompts of 3K to 26K tokens gave the same log probability, to the bit, for each of their 41,997 scored tokens alone, together
+  and beside a reply. Eight waves of a 30K prompt, images, a 12K and a 300-token message under live expert placements had no error; the
+  lowest free memory on any GPU was 1.32 GiB in these runs (the floor is 512 MiB).
+
+### Kept points
+
+- One token before the end of a thinking prompt: without it, a 20,312-token first turn's next turn resumed at 16,384, then a point, and
+  recomputed 3,927 tokens (+1.1 s to its first token). On 8x V100 with the point, turn 2 resumed at 20,311 and its first token came
+  after 0.15 s instead of 1.12 s.
+- A 13-turn agent session took 16.3 s cached against 81.0 s cold, with message boundaries as the only points (the rule of that time).
+  The present rule was not measured with it.
+- Until 2026-12-24 a prompt also kept a point at every 8,192-token chunk end, which made each chunk run
+  [the decoder layers](#prompt-rows-of-the-decoder-layers-2026-12-24).
+
+### Drafting after a cached turn
+
+Before a slot kept its draft ring over a resume, such requests did not draft. In production, short tails that decoded without drafts
+ran at 25-45 tok/s near 390K context; with the kept ring they drafted at 83-164 tok/s. The partial-window path was measured in the
+[agent-session fix](#agent-session-regression-and-fix-2026-12-04): on a 175K-context sampled two-session replay its replies drafted at
+about 112 tok/s where the previous build left them undrafted at 20-23 tok/s (no undrafted replies of 20; 10th-percentile reply 66.1
+against 24.7 tok/s), and three more visits per arm at 40K and 175K followed.
+
+### Quality checks with the served harness
+
+Two `tools/quality_eval` repeats on `corpus-v1.ds41` were bitwise identical to each other and to the earlier
+`a7ba45a4` result. This corpus has a maximum prompt of 496 tokens, below the sharding threshold. Against the `e68d06a3` measurement
+for the previous published lane, the 95% intervals for the NLL delta were [0, +0.00388] prefill and [0, +0.00112]
+decode, both inside the predeclared 0.005 nats/token equivalence margin. Against the initial `p1` baseline,
+prefill d was -0.00015
+(CI [-0.00782, +0.00726]) and decode d was +0.00271 (CI [-0.00032, +0.00622]). Both comparisons with `p1` were
+inconclusive at that margin. The known-answer check scored 9/10 with thinking off and 10/10 with thinking on.
+
+A larger paired teacher-forced comparison used the frozen 268-document v2 corpus, tokenized with the DeepSeek
+V4.1 renderer. It compared historical `fa3ca06e` with corrected `aef6e42a` on SC117, image `67b43e682057`,
+`--parallel 8 --context 65536`, and the same GSQ-RCO checkpoint and tokenizer. Each continuation was capped at
+64 tokens. Its first continuation token, scored by the prompt-end head, is counted under prefill. Intervals
+below use document-blocked resampling and report corrected minus historical NLL, in nats/token.
+
+| Prompt band | Prefill rows | Prefill NLL delta (95% interval) | Early decode rows | Early decode NLL delta (95% interval) |
+| --- | ---: | ---: | ---: | ---: |
+| All 268 documents | 221,428 | +0.00190 [+0.00040, +0.00375] | 16,884 | +0.00040 [−0.00201, +0.00283] |
+| Below 1,024 tokens | 75,129 | +0.00022 [−0.00130, +0.00172] | 14,868 | −0.00021 [−0.00276, +0.00236] |
+| 1,024 tokens and above | 146,299 | +0.00276 [+0.00070, +0.00555] | 2,016 | +0.00495 [−0.00127, +0.01109] |
+
+Overall prefill perplexity was 5.7228 in `p1` and 5.7337 in corrected source. The prefill loss is established
+on the full corpus, within the overall 0.005 nats/token margin. The long-prompt interval extends above that
+margin. Overall early-decode perplexity was 3.8711 and 3.8727, with the paired difference meeting the
+equivalence criterion. Early decode in the long-prompt band is inconclusive.
+The recipe called this loss "under investigation"; no result of that is recorded.
+
+The correction in `aef6e42a` is the expert routing of split prompts (`1d763a3d`): at 1,024 forward rows and above, ranks exchange
+global expert IDs and probabilities before they translate the routes to their own expert banks. It applies to text and mixed image
+prompts.
+
+## Prefix cache: garbage collection and simulations
+
+Moved on 2026-12-25 from the [prefix cache page](../components/deepseek-v41-prefix-cache.md).
+
+### Compact token ids and garbage-collection pauses (2026-12-07)
+
+DeepSeek-V4.1 holds every retained token sequence compact: kept points, host-tier points and host row extents are
+`array('i')` (`prefix_index.compact`), cut from the request's compact prompt (`PromptHash.ids`, built from the
+engine's validation copy on the submitting thread; an image prompt is converted at admission, after its re-keying).
+An extent shares its longest point's array instead of copying it, and the KV image's `ids.bin` is read back into
+arrays. The index compares compact points with list prompts by value through their int32 views. Before, these were
+Python lists: production rank 0 (~1,100 host points, ~330 extents, up to 96 kept points) held ~200M list pointers,
+and CPython walks every element of a tracked list in each collection that reaches it: rank 0 logged full collections
+of 1.5-2.2 s and young ones of 0.2-1.2 s, each stalling every stream (the decode stall budget is p99 <= 200 ms).
+Every serving rank also collects once and freezes its startup heap (`gc.freeze`) before serving.
+
+CPU reproduction (`tools/bench_prefix_gc.py`: a restored 16 GiB/rank tier of 495 entries / 330 extents / 1,102 points
+through `kv_persist` and `HostTier.load`, then 120 turns of 24 conversations of up to 600K tokens through the
+`PrefixOwner`; CPython 3.15.2 in the serving image): full collection 1.19 s -> 89 ms (18 ms with the startup freeze),
+young collections during serving max 376 -> 48 ms, list pointers held by the prefix cache 134.6M -> 2.3M (the index's
+eight recent prompts); per request, `keep_before`+`keep_end` median 64 -> 20 ms and `keep_reply` 8.6 -> 1.8 ms for
+prompts >= 200K tokens (slices and comparisons are `memcpy`/`memcmp`), `place` 4.8 -> 3.1 ms, and the
+submitting thread's prompt preparation +0.3-0.4 ms (one int32 copy); the restore's `HostTier.load` + keying 3.9 ->
+0.24 s.
+
+### Prefix cache simulations (2026-12-03)
+
+No GPU was used. "Serving default" and "production" mean the state of that day.
+
+#### Recency factor: hyperbolic candidate, not adopted
+
+Production (DeepSeek-V4.1 TP8, agent load) loses an idle long conversation's chain after ~10-15 min: an exponential
+recency factor lets a chain L times longer outlast a short one by only log2(L) half-lives. The candidate replaced
+0.5^(age / halflife) in the value with 1 / (1 + age / halflife) (same half-life, long tail; the reuse count's decay
+unchanged). `tools/prefix_retention_sim.py` replays deterministic traces through the real DeepSeek owner
+(`PrefixOwner`, `prefixes`, `prefix_index`, `prefix_pins`, the DS41 `HostTier` over a lazily grown `HostArena`) with a
+recording engine stand-in at production sizes (16 streams, 16 keep slots, 96 points, 7.32M-token pool, 850 B/token,
+~5.2 MiB snapshots, 32K max_tokens) and a simulated clock; its docstring defines the workloads: (a) 12 agent loops
+(25K-token prompts +0.5-2K/turn, sub-agents, new sessions) around one 644K-token conversation idle 0-60 min,
+(b) the agent churn alone, (c) 8 agent loops and 10 human-paced conversations (5K-700K tokens, log-normal idle,
+3 min median). Metric: re-prefilled tokens (tokens an earlier request computed that a request did not resume).
+Seeds 1-3, host tier 2 and 12 GiB/rank. Results (means of the three seeds):
+
+| Host/rank | Policy | (a) 644K chain kept for | (a) chain lost on return, seeds of 3, idle 15 / 20 / 30 min | (b) re-prefilled per hour | (c) re-prefilled per 2 h |
+|---|---|---|---|---|---|
+| 2 GiB | exponential 120 s (serving default) | 705-715 s | 3 / 3 / 3 | 87K | 4.39M |
+| 2 GiB | hyperbolic 120 s | 985-1305 s | 0 / 2 / 3 | 471K | 2.29M |
+| 2 GiB | exponential 1800 s, pins 3600 s | 545-1175 s | 1 / 3 / 3 | 1.04M | 8.02M |
+| 12 GiB | exponential 120 s | 895-1045 s | 1 / 3 / 3 | 13K | 2.52M |
+| 12 GiB | hyperbolic 120 s | 1255-2225 s | 0 / 0 / 1 | 235K | 1.12M |
+| 12 GiB | exponential 1800 s, pins 3600 s | 1165-2265 s | 0 / 1 / 1 | 780K | 3.45M |
+
+Hyperbolic recency keeps the long chain about 1.5-2x longer and halves (c)'s re-prefill, but it regresses pure agent
+churn (b) 5-18x (agent hit rate 0.992-0.999 against 0.998-1.0), and past its longer survival (a) costs the agents
+more while the chain is lost anyway. By the adoption rule (no regression of (b)) it was not adopted; the serving
+formula is unchanged. Attribution: hyperbolic in VRAM values only regresses (b) to 365K, in host entries only to
+178K. Diagnostic (workload b, seed 1): 25 of 101 new agent sessions went cold under hyperbolic recency (1 under
+exponential) although a kept point held their shared 12K-token preamble: all 32 slots held kept chains, so the fork
+had no free slot, resuming in place would discard more than going cold, and the cold placement then evicted an idle
+chain anyway. Long-tailed values keep idle chains holding slots; a fork that takes the cold path's victim slot
+removes that loss (implemented and re-evaluated below). The deployment workaround (1800 s half-life, 3600 s pins)
+is worse than the default on every workload here. Simulation limits: synthetic traces, fixed service-time model
+(3,000 prefill tok/s, 40 decode tok/s per stream), no prefill serialization; small numeric differences change
+individual runs (an earlier run differing only in the floating-point rounding of the hyperbolic factor had (c)
+seed 2 at 2 GiB as a loss, 2.86M against 2.42M, where this run has a gain), so per-seed values matter more than any one mean.
+
+#### Fork into the cold victim, and hyperbolic recency with it
+
+The same simulator and matrix (workloads a/b/c, seeds 1-3, 2 and 12 GiB/rank) for exponential 120 s and hyperbolic
+120 s, each with and without the fork into the cold victim (`-nofork` policies); (b) and (c) also over seeds 4-9.
+The `-nofork` runs reproduce the earlier matrix exactly (120 of 120 runs). Noise: the traces are chaotic, so any
+placement difference reshuffles later evictions. Changing the prefill rate from 3,000 to 2,999.9 tok/s (no fork)
+moves a seed's total by up to 89K (b, 2 GiB), 84K (b, 12 GiB), 2.0M (c, 2 GiB) and 1.75M (c, 12 GiB); a
+rounding-only change of the recency factor moves nothing. Re-prefilled tokens (thousands) per seed 1-9:
+
+| Host/rank | Workload | exponential 120 s, no fork | exponential 120 s with the fork (adopted) | hyperbolic 120 s with the fork |
+|---|---|---|---|---|
+| 2 GiB | (b) per hour | 111 55 94 170 130 125 106 50 100 | 99 55 129 170 130 40 47 72 100 | 181 147 198 211 155 160 109 114 167 |
+| 2 GiB | (c) per 2 h | 5501 2420 5248 2514 3426 3963 1563 2712 3510 | 5501 2749 5248 2514 3426 4013 1563 2712 3476 | 2509 2391 1715 2018 1875 1668 1562 3866 2346 |
+| 12 GiB | (b) per hour | 0 26 13 36 20 24 0 0 20 | 0 26 13 0 0 0 0 0 13 | 151 38 13 85 62 13 122 16 83 |
+| 12 GiB | (c) per 2 h | 2908 1374 3268 1751 2500 2796 1976 614 977 | 2908 1367 3260 1751 2500 2877 1421 614 977 | 756 1084 986 785 684 2002 1205 1248 1537 |
+
+Workload (a), seeds 1-3: with the fork, exponential recency returns exactly as without it (chain lost on return at
+idle 15 / 20 / 30 min in 3/3/3 seeds at 2 GiB, 1/3/3 at 12 GiB; kept for 705-715 s and 895-1045 s); the agents'
+own re-prefill during (a) is unchanged at 2 GiB and lower at 12 GiB (idle 60 min: 52/44/45K to 0/44/13K).
+Hyperbolic with the fork: lost in 1/2/3 seeds at 2 GiB and 0/1/3 at 12 GiB, kept for 745-1425 s and 1145-1395 s.
+
+Fork into the cold victim: every per-seed change is within the timing noise, 20 of 36 (b)/(c) runs are identical,
+and the sums over seeds 1-9 are -99K (b) and +345K (c) at 2 GiB, -87K (b) and -489K (c) at 12 GiB. The largest
+increase, (c) seed 2 at 2 GiB (+329K), has one fork into a victim (6,100.7 s), which saved its 8,001 tokens; the
+rest is 14 later requests whose placements diverged (six human returns lost, one 240K-token return kept), the
+same divergence the timing perturbation shows. Adopted (it only replaces cold placements by forks).
+
+Hyperbolic recency with the fork: the fork recovers about two thirds of its (b) loss (seeds 1-3 mean 471K to 175K
+at 2 GiB, 235K to 67K at 12 GiB), but (b) still regresses against exponential on 9 of 9 seeds at 2 GiB (+25K to
++120K, above +60K on 6 and beyond the 89K noise on 2) and 8 of 9 at 12 GiB, while (c) gains on 8 of 9 and 7 of 9.
+By the adoption rule (no (b) regression per seed) it stays not adopted; the serving formula is unchanged.
+
+#### Host-entry recency half-life 1800 s, adopted
+
+The simulator's policies separate the VRAM recency factor from the host-entry one (`host600`, `host1800`, `hyphost`:
+exponential 120 s in VRAM, then 600 s, 1,800 s or hyperbolic 120 s for host entries), with the fork, (a) seeds 1-3,
+(b)/(c) seeds 1-9, against exponential 120 s in both. At the deployment's host tier (12 GiB/rank), re-prefilled tokens
+(thousands) per seed 1-9:
+
+| Workload | exponential 120 s in both | timing noise (2,999.9 tok/s) | host entries 1,800 s |
+|---|---|---|---|
+| (b) per hour | 0 26 13 0 0 0 0 0 13 | 0 -26 0 0 40 13 13 0 -13 | 39 5 47 43 58 27 55 87 3 (sum +312K, 7 seeds worse) |
+| (c) per 2 h | 2908 1367 3260 1751 2500 2877 1421 614 977 | -996 666 -1667 794 -1055 -1156 1219 -83 285 | 910 1527 1411 931 1560 1158 1151 867 1132 (sum -7.03M, 6 seeds better) |
+
+(a): the 644K chain stays servable 1,875-2,395 s instead of 895-1,045 s, returns whole after a 30 min idle in 3 of 3
+seeds (0 of 3 before) and is lost at 45 and 60 min as before. At 2 GiB/rank: (b) sum +54K (4 worse, 4 better), (c)
+-4.07M, (a) kept 825-1,005 s against 705-715 s. 600 s and hyperbolic host recency keep the chain for less and gain
+less in (c). The (b) cost (agent churn's one-shot chains outlive their usefulness in host RAM a little longer, so a
+few new sessions' spills displace each other: about +35K tokens per hour, about 12 s of prefill at 3,000 tok/s)
+was accepted for the gain in (a) and (c). Implemented as `HOST_HALFLIFE` (no flag: `--prefix-value-halflife` stays the
+VRAM half-life); the simulator's `host1800` now runs the serving code and reproduces these runs exactly (workload b,
+seed 1, 12 GiB: 39,560 tokens, identical host and placement counters). Gemma 4 SM70 shares the host tier and its
+values, so the change applies there too (no Gemma-specific measurement).
+
+#### Pausing decay while idle: evaluated, not adopted
+
+Candidate: values age only while the engine has work, and are frozen while it is idle. Under exponential decay this
+cannot reorder existing entries: an idle period multiplies every value by the same factor. Nothing is evicted while
+idle (there is no pressure), so idle time alone never costs a kept point. Freezing only removes the head start that
+entries created after the idle period have over older ones. That keeps the previous burst's finished sessions as
+strong as a returning conversation, and they compete with it.
+
+Simulation used `tools/prefix_retention_sim.py` with fork-into-victim, host 1800 s and 12 GiB/rank, comparing the
+frozen clock with wall time:
+- (b) and (c) moved within timing noise.
+- On a single-owner trace (one long conversation, agent bursts, log-normal idle gaps), agent cold starts rose on 3 of
+  9 seeds where the noise was 0.
+- In (a), the 644K chain was lost after a 30-minute idle on 2 of 3 seeds, against 0 with wall time.
+
+The implementation was reverted.

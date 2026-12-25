@@ -1,7 +1,12 @@
-# Friend's 1Cat-vLLM V100 deployment: optimization catalogue and TensorFold adoption map
+# Survey of another 1Cat-vLLM deployment on eight V100s, 2026-11-14
 
-Status: research record (read-only survey, 2026-11-14). Maintained document: update the ranked list when an item is
-adopted, rejected or measured on our side. Sources are mirrored (text only) in a private build-cache directory, written `$FRIEND_1CAT/` below
+What a friend of the project changed in 1Cat-vLLM for Qwen3.8 Flash Next and DeepSeek-V4.1 on the same kind of server, what it
+gained there, and which ideas could help TensorFold. Read from their files only; no number in the ranked list was measured with
+TensorFold. The list is no longer updated. Outcome of ideas that were tried here: [before the 1214
+checkpoint](../../development/experiments-before-1214.md) and [since](../../development/experiments.md). Guide: [V100
+deployment](../../../deploy/v100/README.md).
+
+Sources are mirrored (text only) in a private build-cache directory, written `$FRIEND_1CAT/` below
 (`MANIFEST.md` lists source paths and sha256 values). Paths below of the form `R/...` are under
 `$FRIEND_1CAT/bench/results/`, `SNAP/` is the production snapshot
 `$FRIEND_1CAT/snap/lp-snap-c1es8-.../`, `top/` and `misc/` are the deploy-root copies.

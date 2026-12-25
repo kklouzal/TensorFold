@@ -1,4 +1,9 @@
-# Flash Next on eight V100 GPUs
+# Flash Next on eight V100s, October 2026
+
+The first lane on eight V100-SXM2 32 GB: Qwen3.8 Flash Next in GGUF with MTP or DSpark drafts, INT8 and 4-bit KV. Outcome: MTP
+depth 3 with INT8 KV and three full windows was selected and served; the SC117 checkpoint and the owned kernels of November
+replaced this setup. That lane is paused too. Guides: [V100 deployment](../../deploy/v100/README.md) and [Flash Next
+recipe](../recipes/qwen3.8-flash-next.md).
 
 Implementation base: `kklouzal/TensorFold`, branch `python-0.6`,
 `94d84f510f87ee27950d821626a3510bff9c5625`, 2026-10-24. Native model runs use the

@@ -1,15 +1,21 @@
 # Packed affine expert cache
 
-Flash Next's RAM-backed affine4/group-32 loader can retain the exact packed
-expert bytes between starts. Enable it explicitly in a writable persistent
-service cache, outside the read-only model mount:
+A faster restart for Flash Next with [experts in system RAM](../recipes/ram-experts.md): the packed expert weights stay on disk between starts.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/cuda/packed_experts.py` |
+| Used | optional, off by default. Only for the MLX 4-bit checkpoint (groups of 32) with `--vram-experts` |
+| A change must keep | that a file is used only if source bytes, layout and checksum match |
+
+Enable it in a writable, persistent directory outside the read-only model mount:
 
 ```bash
 export TENSORFOLD_PACKED_EXPERT_CACHE=/cache/packed-experts
-export TENSORFOLD_PACKED_EXPERT_CACHE_BYTES="${TF_PACKED_CACHE_BYTES:?set TF_PACKED_CACHE_BYTES to a positive byte budget}"
+export TENSORFOLD_PACKED_EXPERT_CACHE_BYTES=85899345920  # 80 GiB
 ```
 
-Both variables are required when enabling persistence. Set the byte budget from
+Both variables are required; the size is a plain number of bytes. Set the byte budget from
 the selected checkpoint's packed host-authority size and available disk, allowing
 one layer's publication workspace plus metadata. If a layer exceeds the budget,
 startup reports that it was not stored and continues with canonical packing.
@@ -48,6 +54,5 @@ resource exhaustion and cleanup failures stop startup with the original failure
 context; they are not silently converted to a cache miss. Cache digests detect
 corruption; the private service-owned directory is the authentication boundary.
 
-The reported 271-second startup and proposed sub-minute target concern a
-72-GiB affine authority on a different desktop. Small synthetic model and native
-packing checks on the local Blackwell host cannot establish that result.
+How much time the cache saves was not measured. The idea came from a desktop with 72 GiB of experts that needed 271 seconds to start.
+Tests: `tests/test_packed_experts.py`.

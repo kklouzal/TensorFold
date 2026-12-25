@@ -1,6 +1,7 @@
 # Repository maintenance
 
-Read [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), 'ProviderOne Implementation Docs',  and the affected
+Read [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), the [developer guide](docs/development/README.md), the
+[ProviderOne design](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md) and the affected
 model or deployment guide before making changes. Applicable parent instructions
 continue to govern this repository.
 

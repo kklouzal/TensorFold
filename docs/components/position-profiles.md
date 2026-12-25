@@ -1,13 +1,17 @@
 # Flash Next positional profiles
 
-The SM70 family resolves an immutable target attention/indexer policy and a
-separate MTP policy. DFlash keeps its own full-width scalar RoPE, absolute
-position limit and sliding window. A target YaRN override never supplies an
-undeclared draft extension. This source increment does not qualify native
-SC117 or any extended artifact/codec/method/media pairing.
+How the V100 lane fixes the position limits (RoPE and YaRN) of target and drafters for the life of a server.
 
-New bound execution initially requires adaptive unique TP8 GPU histories with
-two actual global KV heads. `--position-profile-manifest PATH` selects an
+| | |
+| --- | --- |
+| Code | `src/tensorfold/families/qwen4_exp/position_profile.py`, `cuda/position_coordinates.py` |
+| Used | only by Flash Next on eight V100s (lane paused since November 2026). The file is optional; without it the server uses the values of the checkpoint |
+| A change must keep | separate limits per role, and no change while states exist |
+
+Target attention and its indexer have one policy, MTP a separate one. DFlash keeps its own full-width scalar RoPE, absolute position limit and sliding
+window. A YaRN setting for the target never extends a drafter that does not declare it. Contexts beyond the native one were not checked on V100s.
+
+A profile needs the layout with unique histories on eight GPUs and two global KV heads. `--position-profile-manifest PATH` selects an
 explicit policy there. A positive `--context` must match its declared rows;
 omitted context or zero uses the file's declared allowance, without fitting it
 to a shorter window. The ordinary unique native path resolves source defaults
@@ -49,8 +53,7 @@ selected configuration identities):
 }
 ```
 
-This illustrates an unqualified 2x candidate, not an approved MTP pairing or
-released context maximum. Null companion declarations retain their explicit
+This example doubles the native context; it is not a tested setting. Null companion declarations retain their explicit
 source-native defaults; the actual selected companion configuration still
 participates in the input closure. Stock MTP configurations that omit positions
 use the target's original source reference/theta/layout, with native factor and
@@ -104,6 +107,4 @@ content or qualification certificate. Actual prepared content authorities are
 bound when present. Bound text does not enable media HC/coordinate boundaries;
 only a trusted admitted media envelope, encoder and resource plan can do so.
 
-CPU/source/HF checks do not establish V100 quality, memory residency, acceptance,
-throughput or latency. Those gates remain required for native and extended
-points, both KV codecs, MTP, DFlash and required image/video continuation.
+Tests: `tests/test_qwen4_exp_position_profile.py`. They run on the CPU and compare with Transformers.

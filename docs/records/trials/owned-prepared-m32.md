@@ -1,4 +1,9 @@
-# Private prepared M32 buffer candidate
+# Dense products in fixed panels of 32 rows (V100)
+
+Trial of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: every dense product runs in panels of exactly 32 rows on
+padded buffers. Outcome: adopted, both [SC117 profiles](../../../deploy/v100/execution-profiles/) select it
+(`owned-prepared-m32-v1`); without a profile it is off. The variant with vendor libraries for prompts is not in the profiles. The
+lane has been paused since November 2026. Guide: [V100 deployment](../../../deploy/v100/README.md).
 
 Select `preparation.prepared_linears: owned-prepared-m32-v1` in an explicit
 `trial: true` private RN owner manifest. The campaign `inputs` command exposes

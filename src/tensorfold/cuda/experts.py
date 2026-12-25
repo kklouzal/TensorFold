@@ -16,7 +16,7 @@ TILE = 16                # pairs an item holds (decode form), and the narrowest 
 PREFILL_TILE = 64        # this kernel's prompt item: 16 ran 1.64x slower on Flash Next's routed prompts
 SMALL = 1024             # pairs the one-block plan takes; wider plans rank in blocks of 1024 pairs
 # A decode window's items on the prefill form (``moe_prefill``) by chip (major, minor, SMs), where measured on Flash
-# Next's experts: items of 16 run the 16-row prefill tiles (experts_window.cu), on dev-01's RTX PRO 2000 (sm_120, 34
+# Next's experts: items of 16 run the 16-row prefill tiles (experts_window.cu), on an RTX PRO 2000 (sm_120, 34
 # SMs) 0.82-0.86x the 64-row tiles' time for the down projection and 0.82-0.94x for gate/up at 1-20 window rows. A
 # pair's bits never depend on its item, so this is a launch choice; other chips (the GB10 among them) keep PREFILL_TILE.
 WINDOW_TILES = {(12, 0, 34): TILE}

@@ -1,8 +1,8 @@
 // Prefill form on items of 16 pairs (a decode window's plan where chosen, ``experts.window_tile``): one 16-row tile a
 // CTA, four warps across and two stages for one matrix, eight across and three stages for two, so more CTAs an SM keep
-// weights in flight than the 64-pair tiles (measured on dev-01). A pair's arithmetic is the prefill form's (one fp32
-// mma chain over K in group order; mma rows are independent): the same bits as items of 64. A translation unit of its
-// own: instantiated in experts_prefill.cu, these kernels changed the 64-pair kernels' code (NVVM's inlining).
+// weights in flight than the 64-pair tiles (measured on an RTX PRO 2000). A pair's arithmetic is the prefill form's
+// (one fp32 mma chain over K in group order; mma rows are independent): the same bits as items of 64. A translation
+// unit of its own: instantiated in experts_prefill.cu, these kernels changed the 64-pair kernels' code (NVVM's inlining).
 
 #include "experts_prefill.cuh"
 

@@ -1,4 +1,8 @@
-# SC117 pending optimization closeout — 2026-11-15
+# Three rejected SC117 optimizations, 2026-11-15
+
+Quantized dense projections, a fused hyper-connection collective and a draft chooser on the GPU, tested for Qwen3.8 Flash Next
+SC117 on eight V100 32 GB. Outcome: none adopted, and the code was removed. The lane has been paused since November 2026. Verdicts
+of all ideas: [experiments before the 1214 checkpoint](../development/experiments-before-1214.md).
 
 The previously uncommitted quantized-dense, fused hyper-connection, and device draft-choice experiments were evaluated and retired from the runtime. The selected implementation remains the committed reference at `be7c355bd55b39d307452b45ba350d664e5b46fd`. This closeout makes no new default-performance claim and does not declare further optimization exhausted.
 

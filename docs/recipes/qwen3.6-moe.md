@@ -1,80 +1,41 @@
-# Qwen3.6-35B-A3B
+# Qwen3.6-35B-A3B (`qwen3_5_moe`)
 
-CUDA CT NVFP4 DFlash sampled requests use standard rejection sampling; greedy serial identity remains required. Fixed seed/configuration, cache reuse and supported batching reproduce the drafted request, while sampled serial/drafted or different proposal-precision tokens may differ. Affine native MTP retains its separate sampling contract. Historical measurements below retain their source and scope. See [migration validation](../records/rejection-sampling-validation.md) for outstanding qualification gates.
+How to serve this mixture-of-experts model on one NVIDIA GPU. Its layers are the 27B's (Gated DeltaNet, with full attention in every fourth
+layer), with routed experts in place of the dense MLP.
 
-The `qwen3_5_moe` family serves Qwen3.6-35B-A3B on one NVIDIA GPU. Its layers are the 27B's
-(Gated DeltaNet and gated full attention, every fourth layer attention) with routed experts in place of the dense
-MLP. Affine CUDA checkpoints draft with their MTP layer; original CT NVFP4 uses a separate DFlash v1 model.
+| | MLX 4-bit | Compressed-tensors NVFP4 |
+| --- | --- | --- |
+| Checkpoint | `TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP` | `AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4` |
+| GPU | compute capability 8.9 or newer, about 32 GiB | SM 12.x (Blackwell); 16 GB with experts in system RAM |
+| Drafts | its own MTP head, and copies of the context | separate DFlash model, and copies of the context |
+| Several requests | yes | yes |
+| Images | no | no |
+| Section | [MLX 4-bit](#mlx-4-bit) | [NVFP4](#original-ct-nvfp4-and-dflash-v1) |
 
-## Checkpoint
+More than one GPU, EXL3 and GGUF are not supported. Also on this page: [context beyond 262,144 tokens](#context-and-yarn),
+[several requests](#several-requests), [measurements](#measurements), [how it executes](#cuda-execution).
+
+## MLX 4-bit
 
 ```bash
 tensorfold pull TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP
 tensorfold serve TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP --name bench
 ```
 
-Tested revision: `81169a9bc511a27c1b4eedb77a2cd98ced431847` (20.9 GB). Its weights are
-`mlx-community/Qwen3.6-35B-A3B-4bit` (MLX affine 4-bit in groups of 64, routers and the shared-expert gate at
-8 bits), converted from `Qwen/Qwen3.6-35B-A3B`; that conversion drops the MTP layer, which ships beside it as
-`mtp-4bit.safetensors` (converted by the same rules: experts split into gate and up projections, norms
-shifted by one, projections 4-bit, gates 8-bit). The mlx-community folder serves the same way once that file
-is placed in it. After the weights, one Spark keeps about 75 GB for caches: attention holds 20 KB a token and
-DeltaNet 63 MB a stream.
+Tested revision: `81169a9bc511a27c1b4eedb77a2cd98ced431847` (20.9 GB). The weights are `mlx-community/Qwen3.6-35B-A3B-4bit`, in groups of 64, with
+routers and the shared-expert gate at 8 bits. That conversion lacks the MTP layer, so TensorFold's copy adds it as `mtp-4bit.safetensors`. The
+mlx-community folder works too once that file is in it.
 
-`--no-drafts` or request field `"draft": false` selects serial decoding, the reference drafted output equals.
+After loading, a GB10 has about 75 GB left for caches. Attention needs 20 KB a token and DeltaNet 63 MB a stream.
 
-## Heretic NVFP4 host check
+The chat template thinks by default: the reasoning comes in `reasoning_content` before the answer in `content`, and `max_tokens` counts both. The server
+warns when a reply reaches `max_tokens` before its thought ends. `--no-thinking`, or `"chat_template_kwargs": {"enable_thinking": false}` in a
+request, turns thinking off.
 
-The GB10 held `AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4` at revision
-`3d05c6063e82cdae8dd1b9362116ea71be8d1439`. Its 11 files, including the unchanged
-23,354,242,448-byte safetensors file and ancillary metadata, were copied to the
-RTX PRO 2000 Blackwell host and fully verified against the publisher's pinned
-hashes. This is the 35B-A3B Heretic model, not the dense Qwen3.8-27B.
+`--no-drafts`, or `"draft": false` in a request, turns drafts off. The reply stays the same.
 
-The ordinary installed runtime `a44085dc…`, application source `8cf97219`,
-correctly refused `compressed-tensors nvfp4-pack-quantized` at capability
-preflight. That recorded image read MLX affine 4-bit/group-64 weights on CUDA;
-the refusal is retained as historical evidence before the new reader below.
-
-Headers show **18,119,639,040 bytes (16.88 GiB)** of routed expert payload,
-before shared experts, backbone, state or KV. Fully resident execution therefore
-cannot fit the 16 GB card. The historical image lacked this family's NVFP4 MoE
-reader and RAM-expert path. The installed CLI test exposed no GPU and stopped before weight
-loading. No decoder, GPU admission, OOM, model-quality or throughput pass is
-claimed by that historical run. The [receipt](../records/receipts/verification-heretic-a3b-20261017.json) preserves the
-input identities, installed refusal, size evidence and verification limits.
-
-## Original CT NVFP4 and DFlash v1
-
-The new loader reads original `compressed-tensors` `nvfp4-pack-quantized` Qwen MoE
-exports. Routed and shared gate/up/down projections retain their packed weights,
-block scales and separate activation/global calibrations. Excluded BF16 routers,
-shared gate and backbone projections remain BF16. Native FP4 activations require
-SM 12.x and `--precision checkpoint`; this path explicitly refuses other math
-modes. It does not convert the model to affine weights.
-
-Activation quantization consumes each original CT FP32 input-global multiplier
-directly; reconstructing it from a rounded reciprocal can change FP8 block-scale
-bytes. Output calibration uses separately rounded FP32 input/weight reciprocals
-and their FP32 product. Exactness means the same target math/build and sampling
-rule across serial, drafted, resident and cached execution; it does not promise
-bit identity with another runtime's reduction or epilogue ordering.
-
-The secondary `z-lab/Qwen3.6-35B-A3B-DFlash` at
-`42d3b34d588423cdae7ba8f53a8cf7789346a719` is an eight-layer DFlash v1 block-diffusion
-model, with target residual taps `[1, 10, 19, 28, 37]`, block size 16 and its declared
-YaRN rotary configuration. It is separate from a native MTP head. TensorFold reads
-its metadata and weights through owned code; checkpoint Python is never imported.
-Default draft linears keep BF16 storage. Explicit `--drafter-bits 8` (FP8, one scale an
-output row) or `--drafter-bits 4` (NVFP4, an E4M3 scale per 16 inputs and one global
-scale) requantizes the draft linears and a private copy of a floating target head.
-A checkpoint's quantized target head is borrowed without another copy. These change
-only proposals; the target verifies every committed token. `0` or `16` selects BF16 on
-this CUDA path. BF16 remains the default; GB10 precision selection at 32k is pending.
-With a secondary, `--draft-rows N` overrides the metadata block
-width, from 2 through 128 on one stream and at most 16 with `--parallel`.
-Without a secondary, width 1 is also valid. `--mtp-drafts` selects the
-affine model's native MTP path and does not apply to this separate model.
+<a id="original-ct-nvfp4-and-dflash-v1"></a>
+## NVFP4 with DFlash
 
 ```bash
 tensorfold serve /models/heretic-nvfp4 --backend cuda --name heretic \
@@ -82,173 +43,52 @@ tensorfold serve /models/heretic-nvfp4 --backend cuda --name heretic \
   --draft-rows 8 --drafter-bits 16 --vram-experts-pin on
 ```
 
-The example uses the measured single-request profile on the 16 GB Blackwell;
-registration must pass host admission. The secondary's metadata default remains
-16 rows, and registration defaults to `off`. Context and eight draft rows are
-explicit operator choices. Without a context override,
-normal capacity admission applies; a larger admitted context can leave a smaller
-expert pool. `--no-drafts` and request field `"draft": false` use the serial target
-reference. An automatically resolved drafter is used only when the family's
-separate checkpoint is present locally; explicit `--drafter` selects its path.
+This is the measured profile for one request on a 16 GB Blackwell card. The drafter is `z-lab/Qwen3.6-35B-A3B-DFlash`, tested at revision
+`42d3b34d588423cdae7ba8f53a8cf7789346a719`. The experts alone take 16.88 GiB, so on this card they stay in system RAM.
 
-When resident experts cannot fit the minimum admitted state, omitted
-`--vram-experts` selects RAM-backed experts automatically. A numeric GiB budget or
-`auto` explicitly selects the bounded pool; `--vram-experts-pin off|auto|on` controls
-authority registration. The pool reserves future KV, retained states, draft
-contexts and runtime scratch before choosing its final size. It requires discrete
-VRAM, a fresh native CUDA allocator and stable allocator configuration through
-startup. Reused/unproved allocator state fails explicitly. Resident execution may
-use unified memory. Resident banks group each layer's routes on the GPU (no host
-read of the picks) and run staged native FP4 activation kernels that also compute
-the layer's shared expert as the bank's last cell when it has the routed experts'
-A4 storage (otherwise it keeps its own projections); cached banks plan host windows
-from the picks. Tests compare both paths bit for bit. With one resident stream,
-verification rounds that form a chain (serial steps, DFlash v1 and copy proposals)
-replay CUDA graphs captured at startup for the smallest context span (larger spans
-on first use). The graphs' attention buffers are reserved at the full context once
-and are the stream's only attention cache: every prefill extends them in place and
-kept prompt states share them; a new conversation moves the previous one's kept
-states to buffers sized to their rows (or drops them when the cache budget has no
-room) and resuming one copies it back. Grammar-pruned trees, image prompts,
-concurrent streams and RAM-backed experts run eagerly. Admission charges one
-attention cache, the graphs' recurrent copy, their retained outputs and the
-device-plan scratch.
-The affine native-MTP graph path remains separate. Cached authority stores one
-16-byte-aligned U8 record per expert, including its three packed projections and
-four calibration fields. A miss
-uploads that record once. Native field views are prepared before the pool's
-first borrow and rebuilt transactionally when startup sizes the pool. For this
-checkpoint, each record is 1,769,536 bytes, including 40 bytes of initialized
-padding; admission charges the padding and host registration geometry.
+| Setting | Meaning |
+| --- | --- |
+| `--precision checkpoint` | The default and the only mode here: FP4 weights and FP4 activations with the checkpoint's own scales. |
+| `--vram-experts auto`, `GIB` | Keeps the experts in system RAM with a [cache on the GPU](ram-experts.md). Without the flag the server chooses it by itself if the experts do not fit. Needs a GPU with its own memory. |
+| `--vram-experts-pin on` | Pins the experts in RAM for faster uploads. Default `off`. |
+| `--draft-rows N` | 2 to 128 rows for one request, at most 16 with `--parallel`. Default: the drafter's block of 16. |
+| `--drafter-bits` | `16` (or `0`) keeps the drafter in BF16, `8` and `4` make private FP8 or NVFP4 copies. Only proposals change. |
+| `--drafter none` | No DFlash. Without the flag the server uses the drafter if it has been pulled. |
 
-Loading validates original block-scale bytes and scalar calibration on CPU and
-retains the original one-projection CPU byte permutation. GPU loading candidates
-did not establish an improvement in the controlled component/startup region;
-they are not a production backend or fallback.
+`--mtp-drafts` does not apply. Greedy replies are the same with and without drafts. Sampled replies use rejection sampling: the right distribution, but
+other tokens than without drafts ([checks](../records/rejection-sampling-validation.md)).
 
-The shared NVFP4 estimator owns the Reader's physical host-ring reservation.
-The offload plan adds CPU authority and projection workspace without charging
-that same ring again. Ring accounting does not change the Reader's span size or
-the GPU scratch allowance.
+Measured on an RTX PRO 2000 Blackwell (16 GB), October 2026:
 
-The cache owns the CPU authority and GPU pool. Cached banks retain geometry and
-cache identity, with no separate CPU calibration copies. A lease fences native
-consumers before reuse or close. Failed allocation or view preparation before
-replacement commit preserves the existing pool; interrupted publication aborts
-startup and retires owned resources. Failed retirement retains its owners for
-explicit cleanup. Calls after a
-successful close fail before native execution or output mutation.
+| Profile | Decode |
+| --- | ---: |
+| One request, eight draft rows, 7.29 GiB expert cache | about 37 tok/s |
+| Four requests, four draft rows, together | 57.70 tok/s |
 
-Installed source `099eb4d0` passed native component checks and full-model serial,
-drafted and seeded token identity on the RTX PRO 2000 Blackwell. The eight-row
-BF16 profile reached about 37 tok/s with a 7.29 GiB expert pool. A balanced
-54-reply comparison retained identical 512-token outputs and work counts across
-the original and prepared vocabulary heads. The conditional paired analysis and
-its assumptions, source/image identities, API coverage and limitations are in
-the [qualification](../records/qwen36-ct-nvfp4-validation.md). These results establish
-same-target execution identity, rather than general answer quality or parity
-with another runtime.
+[Qualification with all conditions](../records/qwen36-ct-nvfp4-validation.md).
 
-Concurrent prompt prefill runs the routed MoE over the aggregate batch with the
-same BF16 post-attention boundary as separate prefills. Each stream retains its
-own convolution, recurrent, attention and DFlash context. The scheduler bounds
-the aggregate prompt rows by the admitted forward limit, including while other
-streams decode. Routed batched prefill supports one GPU. Fresh installed checks cover the aggregate row bound, independent
-per-stream state, and four concurrent 512-token replies equal to the serial
-reference. That separate four-slot/four-row profile completed 2,048 tokens at
-57.70 aggregate client tok/s; it is not the single-request profile above.
+## Context and YaRN
 
-## Historical Apple Silicon results
+The native window is 262,144 tokens; the server takes it if memory allows. `--yarn-factor F` stretches the positions with the static YaRN policy of the
+[27B](qwen3.8-27b.md#context-and-yarn), for both formats. The model card's reach of 1,010,000 tokens needs `--yarn-factor 4` (1,048,576 positions).
 
-The following table is historical upstream evidence from
-[`python-0.6` at ed78d6fc](https://github.com/ashhart/TensorFold/blob/ed78d6fc204d89d90b045bf033d6551e7714f3a1/docs/recipes/qwen3.6-moe.md).
-Its MTP row includes upstream policies from that revision.
+- **Memory.** The ten attention layers hold 20 KiB a token in bf16: 20 GiB for one stream of 1,048,576 tokens. The MTP layer adds 2 KiB a token.
+- **DFlash.** The drafter's own limit is 262,144 positions. For a longer window use `--drafter none`, or stay at `--context 262144`.
+- **Quality.** Static YaRN applies at every length and can hurt short texts, as the card says.
+- **State.** Frequencies, amplitudes and drafting were checked against Transformers and on a small synthetic model. The full model was never run at an
+  extended window.
 
-On an M3 Ultra (60-core GPU, MLX 0.32.3), greedy, median of three after a warm-up. mlx-vlm 0.7.4 serves the same
-weights with `mlx-community/Qwen3.6-35B-A3B-MTP-4bit` (two drafts a round). The short prompts are about 85 tokens
-with 384 generated; the long one is 28,400 tokens of Python's `typing.py` with 128 generated.
-
-| tok/s | Short prose | Short code | Short, thinking on | 28,400-token prompt | First token at 28,400 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Upstream TensorFold, MTP | 173.4 | 244.7 | 196.4 | 124.0 | 15.9 s |
-| TensorFold, `--no-drafts` | 118.5 | 119.2 | 119.3 | 92.7 | 15.9 s |
-| TensorFold, `--drafter z-lab/Qwen3.6-35B-A3B-DFlash` | 156.1 | 288.2 | 183.1 | 87.5 | 15.7 s |
-| mlx-vlm 0.7.4, MTP | 111.9 | 141.8 | 120.7 | 85.6 | 14.8 s |
-| mlx-vlm 0.7.4 | 106.4 | 105.7 | 107.5 | 88.0 | 14.7 s |
-
-Upstream reports the same token SHA-256 in all three TensorFold modes in this trial. MTP rounds verify 4 to 5 rows and keep about
-three tokens. DFlash's 16-row blocks keep more on short code, and fall behind plain decoding at the long prompt.
-
-The chat template thinks by default, as on vLLM: replies reason in `reasoning_content` before the answer in
-`content`, and `max_tokens` counts both. The server says so at startup, and prints a warning when a reply reaches
-`max_tokens` before it leaves its think block (its `content` is empty). `--no-thinking`, or
-`"chat_template_kwargs": {"enable_thinking": false}` in a request, turns thinking off.
-
-## CUDA execution
-
-Private copies of a retained MTP attention cache keep its model-owned arena origin as well as its
-committed rows and position. The copied K/V buffers remain private. Resumed and concurrent requests
-must complete without contained stream errors and retain the fresh serial token sequence.
-
-
-The CUDA figures below are historical upstream measurements at the source
-linked above.
-
-The historical measurements below use the MLX 4-bit checkpoint; the CT NVFP4 path
-is described separately above, and EXL3 exports are not read. Affine prompts take bf16
-activations by default: 0.90-0.96x the FP8 prompt path from 2k to 128k, and 1.23-1.89x vLLM on NVIDIA's NVFP4 export
-from 2k to 64k. `--prefill-fp8` restores the FP8 path ([prompt precision](cuda.md#prompt-precision)).
-
-Verify windows run the 27B's shared kernels (4-bit matmul, DeltaNet tree and replay, tree attention) with
-routed experts from `tensorfold/cuda/experts.py`: the router's top 8 of 256 by fp32 logit (ties to the lower
-id), weights renormalized over the eight, the shared expert as expert 256 with a sigmoid gate, and the slots
-summed in slot order. Each (row, expert) pair gets the same bits in any window, so a drafted row equals the
-serial step.
-
-Each round first verifies a copied continuation when the context repeats eight or more tokens, and otherwise
-a chain of up to three MTP drafts: the head reads the target's final normed state and the next token's
-embedding, drafts with the target's keyed sampling rule over a draft vocabulary, and a chain stops after a
-draft it gives under 30%. Decoding runs in buffers the engine keeps between requests, so verify chains and
-head steps replay CUDA graphs captured once per width and context bucket.
-Prompts prefill in chunks; the head absorbs every prompt row but the last. States are kept at the second
-message's start, the last assistant turn's start and prompt ends, so a prompt sharing a system block or
-extending a conversation resumes there with a fresh prefill's bits.
-
-### Context and YaRN
-
-The checkpoints declare 262,144 positions of default RoPE. `tensorfold serve` targets that native window by default,
-subject to startup memory admission. On CUDA,
-`--yarn-factor F` extends the text RoPE with the same static YaRN policy as Qwen3.8 dense (see the
-[27B recipe](qwen3.8-27b.md#context-and-yarn)): the card's 1,010,000-token reach is `--yarn-factor 4` (1,048,576
-positions), for the CT NVFP4 and MLX checkpoints alike, and a checkpoint that declares YaRN brings its own factor.
-Every target prompt, decode and verify forward and the affine path's MTP layer rotate with YaRN's frequencies and
-amplitude (1.1386 at F = 4); the startup log prints the factor, amplitude, original context and position limit.
-The ten full-attention layers hold the KV (20 KiB a token in bf16: 20 GiB for one stream at 1,048,576 tokens; the
-affine path's MTP layer adds 2 KiB a token). The DFlash v1 drafter `42d3b34` declares a 262,144-position RoPE limit,
-so a larger admitted window is refused with it: serve past 262,144 with `--drafter none` (an omitted `--drafter`
-uses the DFlash checkpoint when it has been pulled), or keep it with `--context 262144`. The card notes that static
-YaRN applies at every length and can hurt short texts. Checked so far: the shared policy and rotation tests, this
-checkpoint's YaRN frequencies and amplitude against Transformers', the Qwen3.6 wiring (admission window, loaders,
-MTP amplitude), and a small synthetic affine model on which every rotary site takes the amplitude and MTP drafting
-keeps the serial tokens; a full-model run at the extended window is pending.
-
-### Concurrent requests
+## Several requests
 
 ```bash
 tensorfold serve TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP --parallel 8 --name bench
 ```
 
-`--parallel N` decodes up to N requests in shared rounds, and every reply equals the same request served alone
-and its `"draft": false` run. A round verifies every stream's MTP chain or copied continuation in one forward;
-the head absorbs every stream's kept rows in one call, then the chains advance a step at a time for all streams
-by the one-stream rule, so a stream drafts what it drafts alone. A new prompt prefills 1,024 tokens a round
-while the others decode, states are kept at message starts and prompt ends, and each stream's caches are sized
-once, at admission. Startup admits N full prompt/reply windows, three kept prompt ends and the graph buffers
-before loading; an explicit `--context` that does not fit is refused with the window that does. Rounds over
-several streams run eagerly, as the 27B's do; a stream decoding alone replays the one-stream CUDA graphs, so a
-lone request runs as fast as without `--parallel`.
+`--parallel N` decodes up to N requests in shared rounds, and every reply equals the same request served alone. A new prompt fills 1,024 tokens a
+round while the others decode. Startup reserves N full windows, three kept prompt ends and the graph buffers; a `--context` that does not fit is
+refused, and the message names the one that does. A stream that decodes alone runs as fast as without `--parallel`.
 
-On one RTX PRO 6000 Blackwell Max-Q (NGC 26.07, torch 2.13, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`,
+Measured by the original project on one RTX PRO 6000 Blackwell Max-Q (NGC 26.07, torch 2.13, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`,
 checkpoint revision 81169a9), with 8 client threads over HTTP:
 
 | | `--parallel 1` | `--parallel 4` | `--parallel 8` |
@@ -264,6 +104,8 @@ so copied continuations keep 9.3 tokens a round per stream; chats keep 2.9. One 
 on the label requests at `--parallel 8`, as a lone stream replays the graphs.
 
 ## Measurements
+
+These are the numbers of the original project for the MLX checkpoint; this fork has not repeated them.
 
 One DGX Spark (GB10) in NVIDIA's `pytorch:26.07-py3` container, checkpoint revision 81169a9, against vLLM serving
 `nvidia/Qwen3.6-35B-A3B-NVFP4` with MTP=3 on the same Spark (`vllm/vllm-openai`, prefix caching, chunked prefill,
@@ -290,3 +132,30 @@ lengths, a unique first line each so nothing resumes; median time to first token
 
 The server process peaks at 31.3 GiB (nvidia-smi) during the 65,536-token prompts; vLLM holds its memory
 reservation, 72.9 GB at 0.60.
+
+<a id="cuda-execution"></a>
+## How it executes
+
+For developers. Code: `src/tensorfold/families/qwen3_5_moe/cuda/`.
+
+- **MLX prompts** use bf16 activations: 0.90-0.96x the speed of FP8 prompts from 2k to 128k, and 1.23-1.89x vLLM on NVIDIA's NVFP4 export
+  from 2k to 64k. `--prefill-fp8` selects FP8 ([prompt precision](cuda.md#prompt-precision)).
+- **Verify windows** run the 27B's shared kernels, with experts from `src/tensorfold/cuda/experts.py`: the router's top 8 of 256 by fp32 logit (ties to
+  the lower id), weights renormalized over the eight, the shared expert as expert 256 with a sigmoid gate, summed in slot order. A (row, expert) pair
+  gives the same bits in any window.
+- **Drafts.** A round first tries a copied continuation when the context repeats eight or more tokens, otherwise a chain of up to three MTP drafts. A
+  chain stops after a draft with less than 30% probability.
+- **Graphs.** Rounds of one stream replay CUDA graphs captured per width and context bucket. Rounds over several streams, prompts, and experts in RAM run
+  without graphs.
+- **Kept states** lie at the start of the second message, at the start of the last assistant turn and at prompt ends.
+- **MTP cache copies** keep the arena origin of the cache they come from; their K and V buffers are private.
+- **NVFP4 calibration.** Activation quantization multiplies by the stored FP32 input scale directly. Rebuilding it from a rounded reciprocal can change
+  scale bytes. Output calibration uses separately rounded reciprocals and their FP32 product.
+- **NVFP4 experts in RAM.** One aligned record per expert (1,769,536 bytes with 40 bytes of padding) is uploaded once per miss. Startup prepares the pool's
+  field views before the first use; a failed resize keeps the old pool, a failed retirement keeps its owners.
+- **NVFP4 experts on the GPU** are grouped on the device without reading the routes back. Tests compare both ways bit for bit.
+- **One attention cache.** With graphs, the full context is reserved once and shared by prefill, graphs and kept states. A new conversation copies the
+  previous one's kept states out, or drops them if there is no room.
+
+Older text of this page, with the first NVFP4 host check and upstream's results on a Mac:
+[measurement archive](../records/measurement-archive.md#text-moved-from-recipe-and-component-pages-2026-12-25).

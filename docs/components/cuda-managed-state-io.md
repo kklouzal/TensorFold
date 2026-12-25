@@ -1,22 +1,15 @@
-# Managed CUDA toolkit-state IO
+# Reader of the CUDA toolkit state file
 
-The managed `TF_FOUNDATION_STATE` reader closes its stream exactly once and
-retains a read failure together with an independent close failure. Failed
-streams and raw error statuses remain owned by the error path. Cleanup
-transport is imported lazily only on failure, after resource retirement is
-attempted; successful reads gain no new transport dependency.
+How a start reads the file that describes the CUDA toolkit of a managed container.
 
-The existing `Path.open("rb")`, `64 MiB + 1` read, 64 MiB refusal limit,
-`json.loads`, symlink handling and toolkit-validation rules are unchanged.
-Native sources, architecture flags, projection arithmetic and model routing
-are unchanged.
+| | |
+| --- | --- |
+| Code | `_read_managed_state` in `src/tensorfold/cuda/build.py` |
+| Used | when a kernel is built in a container that sets `TF_FOUNDATION_STATE` (the [GB10 images](../../deploy/gb10/foundation.md)) |
+| A change must keep | the size limit, and both errors when reading and closing fail |
 
-Thirteen targeted CPU cases passed on Linux CPython 3.14.4 with pytest 9.0.2,
-covering read/close combinations, interruption, hostile exception getters,
-transport-import failure, size limits, symlinks and invalid state. Thirty
-unaffected cases were deselected in that focused run. The source and test
-files remained unchanged during execution; no compiler, CUDA or model ran.
+- The file is JSON of at most 64 MiB. A larger file is refused.
+- The stream is closed exactly once. If reading and closing both fail, both errors are reported.
+- The module that joins the errors is imported only after a failure, once the file has been closed. A successful read needs nothing extra.
 
-Fresh installed-image and model qualification remains separate. The published
-Gemma throughput receipt retains its original source `16b4c087`; this IO fix
-does not claim another performance gain or a new loading-time measurement.
+Tests: `tests/test_cuda_build.py`.

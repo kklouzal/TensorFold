@@ -6,8 +6,8 @@
   "runtime_source": "297e8487bc44e941d0fffeac753ac465c72165ce",
   "runtime_image": "sha256:3645d51c532ed42606facc09d86e3b808eec9e0b400f615f9ed23329cb6bc366",
   "image_scope": "Previously qualified immutable runtime; later docs, deployment files and a test-only EOS correction do not change its application/dependency/build source. No whole-wheel identity claim.",
-  "host": "promaxgb10-c93b",
-  "gpu": "GPU-51db75b3-8be0-5cfd-f46c-19e1f2e1c2d0, NVIDIA GB10, 580.178.04",
+  "host": "GB10_HOST",
+  "gpu": "GPU_UUID, NVIDIA GB10, 580.178.04",
   "container": {
     "id": "ec121a1856aa4f718da3454491e839c991de31ea4c3be31ca036446d2fde9635",
     "name": "/qwen38-flash-next-nvfp4",

@@ -1,15 +1,17 @@
 # Benchmarking
 
-How to test a change, and which of the procedures below decides what, is defined
-in the [testing methodology](testing-methodology.md). This guide holds:
+How to measure a TensorFold server and compare two of them. The [testing methodology](testing-methodology.md) says which of these
+measurements a change needs and what decides; this page has the workloads, the metrics, the scoring rules and the commands.
 
-- the [V100 one-session phase matrix](records/trials/sc117-benchmark-trials.md#v100-one-session-phase-matrix) for SC117 and
-  its historical trial records;
-- the [serving matrix](#serving-matrix-prefill-and-decode-across-concurrency-and-prompt-length)
-  (`tools/matrix_benchmark.py`) with its predeclared scoring rule, the
-  [DeepSeek V4.1 production matrix](#deepseek-v41-production-matrix), the
-  [agent-session replay](#agent-session-replay) and the
-  [Gemma 4 SM70 runs](#running-it-on-gemma-4-sm70).
+| Task | Section |
+| --- | --- |
+| Speed over streams and prompt lengths, two servers compared | [Serving matrix](#serving-matrix-prefill-and-decode-across-concurrency-and-prompt-length): [prompts](#prompts), [metrics](#metrics), [gaps and mixed load](#streaming-gaps-and-mixed-load), [scoring rule](#scoring-rule-predeclared) |
+| The matrix on eight V100s | [DeepSeek-V4.1](#deepseek-v41-production-matrix), [Gemma 4](#running-it-on-gemma-4-sm70) |
+| Agents with long chats and tool calls | [Agent-session replay](#agent-session-replay) |
+| One GPU: speed by depth, functional gates, KL against a reference, a trace | [Campaign tools](#campaign-tools-for-one-gpu) |
+| A quick look at one server | [Reference](fork-reference.md#measure-your-deployment) |
+
+The trials of Qwen3.8 Flash Next SC117 on eight V100s have [a record of their own](records/trials/sc117-benchmark-trials.md).
 
 ## Serving matrix: prefill and decode across concurrency and prompt length
 
@@ -18,10 +20,12 @@ serving matrix and scores a candidate against a reference on all of it. The
 standard workload uses exactly **8,192 rendered prompt tokens** at **C1, C2,
 C4, C8 and C16** in two decoding modes:
 
-- `greedy`: `temperature: 0` (on Gemma 4 SM70 this is the DFlash path);
+- `greedy`: `temperature: 0`;
 - `sampled`: no sampling fields, so the server's defaults apply (Gemma 4:
   temperature 1.0, top-k 64, top-p 0.95), with a fixed per-request `seed`
-  derived from the prompt key (on Gemma 4 SM70 this is serial decoding).
+  derived from the prompt key.
+
+DeepSeek-V4.1 and Gemma 4 draft in both modes.
 
 Every request is a streamed chat completion with thinking off, `ignore_eos` and a
 fixed 512-token output. `run --enable-thinking` renders the same prompts in thinking
@@ -100,6 +104,8 @@ the served context or C × (length + output) exceeds `--kv-tokens`. The JSON kee
 every request's raw arrivals, usage and server statistics, the tool, plan and
 corpus hashes, the served source digest (`--source-dir`), `/v1/models`, `/stats`,
 `nvidia-smi` identity and CPU governor.
+
+### Streaming gaps and mixed load
 
 Use `summary RESULTS --gaps --json SUMMARY` to analyze streaming gaps from a
 completed run. For each measured repeat it records nearest-rank p99 and maximum
@@ -210,17 +216,13 @@ repeat a C1 cell rests on one prompt per arm, so its decode is usually
 trajectory-changed under an output-changing candidate (rule 6) and its
 acceptance is judged by the paired acceptance test.
 
-Why the session is the unit: the first version paired repeats inside one
-server process per arm, so its intervals held only within-process noise. Two
-processes of the identical Gemma 4 configuration (two `--draft-rows 5`
-sessions of the [DFlash depth sweep](records/measurement-archive.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15) in the fork reference) then scored a familywise prefill "regression" against each
-other: aggregate 0.989 (95% 0.981–0.997). Their per-session 64K prefill means
-differ by 0.7% (sd over identical-configuration sessions) while the
-within-session standard error is 0.23%. Under this rule, with the other
-identical-configuration sessions as calibration (3 df), the same pair scores
-0.989 (0.976–1.003), `uncertain`. The familywise correction itself remains
-required: per-cell 95% intervals produce about one chance "regression" in 20
-pairs.
+Why the session is the unit: the first version paired repeats inside one server process per arm, so its intervals held only
+within-process noise. Two processes of the identical Gemma 4 configuration (two `--draft-rows 5` sessions of the [DFlash depth
+sweep](records/measurement-archive.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15) then scored a familywise prefill
+"regression" against each other: aggregate 0.989 (95% 0.981–0.997). Their per-session 64K prefill means differ by 0.7% (sd over
+identical-configuration sessions) while the within-session standard error is 0.23%. Under this rule, with the other
+identical-configuration sessions as calibration (3 df), the same pair scores 0.989 (0.976–1.003), `uncertain`. The familywise
+correction itself remains required: per-cell 95% intervals produce about one chance "regression" in 20 pairs.
 
 ### DeepSeek V4.1 production matrix
 
@@ -259,7 +261,33 @@ non-KV VRAM, and usable KV capacity separately. Keep context-boundary tests
 and their admission contracts in scope. Historical results retain the workload
 on which they were measured.
 
-### Agent-session replay
+### Running it on Gemma 4 SM70
+
+```bash
+M=/models/hf/hub/models--AEON-7--Gemma-4-26B-A4B-it-Uncensored-NVFP4/snapshots/90c8601b1a439497bc15d8fba9e52990b45ea0cb
+python3 tools/matrix_benchmark.py corpus --commit 0913d721 --tokenizer $M --out corpus.txt
+# in the serving image (transformers available):
+python tools/matrix_benchmark.py plan --corpus corpus.txt --tokenizer $M \
+  --template deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja --out plan-8k.json --jobs 16
+# against a server launched as in the recipe, with --parallel 16:
+python3 tools/matrix_benchmark.py run --model gemma4-26b-a4b --plan plan-8k.json --corpus corpus.txt \
+  --label SOURCE-AND-CONFIG --source-dir SERVED_SRC --out result.json --reps 5
+python3 tools/matrix_benchmark.py summary result.json
+# two or more server sessions per arm, alternating then reversed (A B B A):
+python3 tools/matrix_benchmark.py compare refA.json,refB.json candA.json,candB.json \
+  --calibration aa1.json,aa2.json --json comparison.json
+```
+
+The matrix server uses the [eight-V100 recipe](recipes/gemma-4.md#eight-v100s-tp8etp4)
+with a fixed context that admits an 8,192-token prompt plus 512 output tokens.
+Decode attention spans the allocation, so compare only results with the same
+served context.
+
+<a id="gemma-4-sm70-baseline-at-0913d721-2026-11-15"></a>
+The baseline of 2026-11-15 for one request at a time is in the
+[measurement archive](records/measurement-archive.md#gemma-4-sm70-baseline-at-0913d721-2026-11-15).
+
+## Agent-session replay
 
 The matrix starts each cell's requests together from cold prompts, so it never
 sees what agent clients do: every turn resends a long, mostly cached
@@ -302,7 +330,7 @@ neither sum and in `untimed_warm_turns`), the 10th-percentile turn rate
 sessions, turns, context, output cap, stagger or mode: an errored session ends
 early and would compare fewer, shorter turns.
 
-#### Replay decision rule
+### Replay decision rule
 
 This rule decides every replay comparison:
 
@@ -328,57 +356,76 @@ per-request `tok/s`, `dspark_admission`, and `dspark_fallback` fields, grouped
 by prompt length, against the previous deployment's log, which stays with its
 stopped rollback container.
 
-### Running it on Gemma 4 SM70
+## Campaign tools for one GPU
+
+`tools/campaign_*.py` compare two configurations of one server at prompt depths up to its full context. They were made for the
+GB10. The first two need Python 3.11 or newer and nothing else; the others run in the serving image. Every subcommand answers
+`--help`.
+
+| Tool | Does |
+| --- | --- |
+| `campaign_bench.py` | Runs each prompt cold and then from the cache, greedy and with the model card's sampling. `analyze` gives means with 95% t intervals over server starts and, for runs in A B B A order, ratios against a base configuration. |
+| `campaign_gates.py` | Four pass/fail tests: tool calls, recall of keys hidden in a long text, equal answers when repeated or resumed from the cache, equal greedy answers with and without drafts. |
+| `campaign_golden.py` | Writes the reference for the KL comparison: the unquantized BF16 checkpoint run with Hugging Face transformers in float32. |
+| `campaign_kl.py` | Scores fixed texts token by token and compares the probabilities of two configurations. |
+| `campaign_trace.py` | Records one decode request with `torch.profiler`: a Perfetto trace and a summary for each round. |
+
+### Speed and gates
+
+A **profile** (JSON) holds the facts of a model: `model` (served name), `context`, `max_tokens`, `eos_token_ids`, `card_sampling`
+with `think` and `nothink`, the prompt `depths`, the `workloads` (pairs of depth and task), the `thinking` modes and the
+`schedule` of requests.
 
 ```bash
-M=/models/hf/hub/models--AEON-7--Gemma-4-26B-A4B-it-Uncensored-NVFP4/snapshots/90c8601b1a439497bc15d8fba9e52990b45ea0cb
-python3 tools/matrix_benchmark.py corpus --commit 0913d721 --tokenizer $M --out corpus.txt
-# in the serving image (transformers available):
-python tools/matrix_benchmark.py plan --corpus corpus.txt --tokenizer $M \
-  --template gemma4-chat-template-google-4d7ae498.jinja --out plan-8k.json --jobs 16
-# against a server launched as in the recipe, with --parallel 16:
-python3 tools/matrix_benchmark.py run --model gemma4-26b-a4b --plan plan-8k.json --corpus corpus.txt \
-  --label SOURCE-AND-CONFIG --source-dir SERVED_SRC --out result.json --reps 5
-python3 tools/matrix_benchmark.py summary result.json
-# two or more server sessions per arm, alternating then reversed (A B B A):
-python3 tools/matrix_benchmark.py compare refA.json,refB.json candA.json,candB.json \
-  --calibration aa1.json,aa2.json --json comparison.json
+python3 tools/campaign_bench.py corpus corpus.txt docs src
+python3 tools/campaign_bench.py prompts http://127.0.0.1:8080 profile.json corpus.txt prompts.json
+# one run for each server start, in a directory PREFIX-c<cycle>-<position>-<variant>
+mkdir -p runs/kv-c1-1-base
+python3 tools/campaign_bench.py run http://127.0.0.1:8080 profile.json prompts.json runs/kv-c1-1-base/bench.json
+python3 tools/campaign_bench.py analyze runs kv --base base
+
+python3 tools/campaign_gates.py all --url http://127.0.0.1:8080 --profile profile.json \
+  --prompts prompts.json --corpus corpus.txt --out gates.json
 ```
 
-The matrix server uses the [eight-V100 recipe](recipes/gemma-4.md#eight-v100s-tp8etp4)
-with a fixed context that admits an 8,192-token prompt plus 512 output tokens.
-Decode attention spans the allocation, so compare only results with the same
-served context.
+- `analyze` also names runs that stopped early, replies shorter than the budget and runs made with different versions of the tool.
+- A gate that could not test what it promises is **incomplete**, never a pass: for example, no prompt came from the cache, or a
+  greedy reply checked no draft.
+- Prompts above 65,536 tokens are held back unless you pass `--allow-long-prefill`. A gate with a held prompt does not pass.
+- `--progress FILE` writes the current phase and request for a watchdog, at most once a second.
+- `--hot-flag FILE` (default `$TFC_HOT_FLAG`) waits before each new prompt while that file exists, for at most 600 seconds. After
+  that the tool stops with an error. The waiting time is recorded as `hot_wait_s`, apart from the timings.
 
-### Gemma 4 SM70 baseline at `0913d721` (2026-11-15)
+### KL against a reference
 
-Source `0913d721` exported with `git archive` and mounted read-only into image
-`cf8c0ff6…`; eight V100-SXM2-32GB (150 W cap, driver 580.178.04, governor
-`powersave`), TP8/ETP4, `--parallel 1`, `--context 66048`, FP16 KV, DFlash
-`--drafter-bits 8 --draft-rows 5`, `TF_SMALL_GATHER_BYTES=262144`, plan `plan-v1`
-(SHA-256 `b88d3803…`, corpus `a7de57cc…`). Five repeats after one warmup request
-per mode and length; geometric means with 95% intervals over repeats. All 50
-measured requests matched planned token counts with zero cached prompt tokens.
+```bash
+# in the serving image; the flags after -- are the configuration under test
+python tools/campaign_kl.py dump --build --profile profile.json --corpus corpus.txt \
+  --eval eval.json --out first.npz -- serve MODEL FLAGS
+python tools/campaign_golden.py --model BF16_MODEL_DIR --source REPO@REVISION --eval eval.json --out golden.npz
+python tools/campaign_kl.py dump --eval eval.json --reference golden.npz --out old.npz -- serve MODEL FLAGS
+python tools/campaign_kl.py dump --eval eval.json --reference golden.npz --out new.npz -- serve MODEL OTHER_FLAGS
+python tools/campaign_kl.py calibrate golden.npz old.npz NAME1=DUMP1 NAME2=DUMP2 NAME3=DUMP3 NAME4=DUMP4 --out calibration.json
+python tools/campaign_kl.py gate golden.npz old.npz new.npz --calibration calibration.json
+```
 
-| Mode | Metric | 4K | 8K | 16K | 32K | 64K |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| greedy (DFlash) | prefill tok/s | 4,970 (4,925–5,016) | 4,885 (4,768–5,005) | 4,807 (4,747–4,868) | 4,460 (4,377–4,545) | 3,862 (3,814–3,910) |
-| greedy (DFlash) | decode tok/s | 235.0 (219.8–251.3) | 222.3 (214.4–230.6) | 213.4 (196.9–231.4) | 204.9 (194.4–215.9) | 182.6 (172.6–193.2) |
-| sampled (serial) | prefill tok/s | 5,084 (4,926–5,248) | 4,950 (4,852–5,050) | 4,749 (4,696–4,802) | 4,473 (4,431–4,515) | 3,926 (3,895–3,958) |
-| sampled (serial) | decode tok/s | 185.7 (181.5–190.0) | 177.3 (174.8–179.8) | 173.8 (171.9–175.7) | 165.3 (165.0–165.5) | 152.8 (152.5–153.2) |
+- The KL divergence covers the reference's 1,024 most likely tokens and one bucket for the rest, so it is a lower bound. The gate
+  also compares how often the most likely token agrees.
+- `gate` fails when a 95% block-bootstrap interval lies wholly beyond its margin, passes when it lies within, and is incomplete
+  between.
+- `calibrate` derives the margins from 4 to 6 variants of the base that only change the order of a sum. Without a calibration
+  the result is `uncalibrated`, not a pass.
+- `append` adds items to a reference, `subset` cuts it to shorter prompts (`--max-prompt-tokens N`). Both write into a new
+  directory.
 
-C = 2–32 were not measured: at `0913d721` the Gemma 4 SM70 engine served one lane. Greedy decode
-varies with each repeat's prompt content (draft acceptance), which the paired
-comparison removes while both arms generate the same tokens; sampled decode varies by about 1%. Client and engine decode
-rates agreed within 0.1 tok/s. These are warmed, fresh-prompt C1 measurements of
-a source-mounted tree, not an installed-image qualification.
+### Traces and exit codes
 
-A second process of the same source and configuration (A/A, five more repeats
-of the same prompts) scored `uncertain` against this baseline: aggregate ratios
-0.999 (0.994–1.004) for prefill and 0.997 (0.994–1.000) for decode; per-cell
-familywise intervals spanned about ±1–3% for most cells and ±4–9% for greedy
-32K prefill, sampled 4K–32K prefill and sampled 4K/8K decode (driven by single
-slow repeats). Effects smaller
-than these per-cell widths need more repeats or rely on the aggregate interval.
-These intervals came from the former repeat-paired rule; under the session rule
-one session per arm has 0 df, and this pair now serves as a `--calibration` group.
+`campaign_trace.py --out NEW_DIR -- serve MODEL FLAGS` profiles a greedy request; `--temperature`, `--top-k`, `--top-p` and
+`--seed` select another policy. Timings under the profiler show where time goes; measure speed without it. On DeepSeek-V4.1, use
+the [round profiler](development/performance-engineering.md).
+
+The gates and the KL tool exit with 1 for a failure, 3 for incomplete or uncalibrated and 4 for an error. An error is never a
+verdict. What each recorded field proves: [campaign records](records/campaign-evidence.md).
+
+Two older tools, `gemma4_cuda_head_bench.py` and `gemma4_cuda_proposal_qualify.py`, compare head and proposal variants of Gemma 4
+on a GB10. They belong to finished work; their first lines describe them.

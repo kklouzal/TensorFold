@@ -1,4 +1,10 @@
-# Flash Next desktop memory and expert ranks
+# Flash Next on a desktop: experts in RAM, shared KV and expert ranks, October 2026
+
+Work of 2026-10-17 after a report from a desktop with an RTX 5090 and a 4080, tested on one RTX PRO 2000 Blackwell (SM 12.0, 16
+GB). Outcome: adopted as options, off by default: `--vram-experts-pin`, `--kv-full-windows` and `--expert-ranks`. Not adopted:
+prefetch, eight staging buffers, four copy workers and expert residency decided on the GPU. Never run here: two GPUs, and the
+reporter's checkpoint. Guides today: [discrete GPU](../../deploy/discrete-gpu/README.md) and [experts in
+RAM](../recipes/ram-experts.md).
 
 These contracts describe the desktop integration added after the CUDA
 correctness qualification at `5daa5911`. They cover Flash Next CUDA RAM experts,

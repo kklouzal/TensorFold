@@ -1,4 +1,9 @@
-# Private Value8 32-State batch envelope
+# Recurrent layers eight values at a time, for 32 requests (V100)
+
+Trial of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: extends the "Value8" GDN kernel from 24 to 32 requests in
+one round. All 73 component cases passed on a V100. Outcome: default off and not in the SC117 profile; the option
+`gdn_value8_capture` still exists. Model quality and speed: outcome not recorded here. Guide: [V100
+deployment](../../../deploy/v100/README.md).
 
 The existing explicit `preparation.gdn_value8_capture: true` candidate admits
 up to 32 resident States, at most five rows per State, and at most 160 total

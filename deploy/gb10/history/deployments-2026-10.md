@@ -1,7 +1,10 @@
 # GB10 deployments, October 2026
 
-What ran on the GB10 service, newest first, with the checks each cutover passed. All of it has been replaced; "now" in an entry means its date.
-The receipts are in [`receipts/`](receipts/). To build or start a GB10 container, use the [GB10 guide](../README.md).
+What ran on the GB10 (DGX Spark, SM 12.1) in October 2026 and which checks each cutover passed: Qwen3.8 Flash Next with several KV
+formats, then Gemma 4. All of it has been replaced; "now" in an entry means its date. The Flash Next deployments come first,
+newest to oldest, then the [Gemma 4 E2B baseline](#gemma-4-e2b-deployment-baseline) of 2026-10-31 and [older checks and status
+notes](#older-checks-and-status-notes). The receipts are in [`receipts/`](receipts/). To build or start a GB10 container, use the
+[GB10 guide](../README.md).
 
 ## GB10 NVFP4 checkpoint validation
 
@@ -157,7 +160,7 @@ image `sha256:55a38d8985529e21370a6fd2acd4b7f8c88106661c01b7224f41e671d502d71f`
 (`tensorfold-gb10-fork:local`), container
 `d58000d027c802b00cca345b24022cf0e7eb40ff2bde7e56ed0305a9c7146847`. It changes
 only the Harness launcher: `/v1/tokenize` replies now carry the discovery
-metadata described below. The installed TensorFold package, entrypoint scripts,
+metadata ([API](../../../docs/api.md)). The installed TensorFold package, entrypoint scripts,
 dependencies, Compose arguments, environment, binds and limits are unchanged.
 Live tokenization returned the fingerprint of the served template and its
 reasoning efforts, with tokens identical to the previous service; a complete
@@ -210,7 +213,7 @@ settings, successful checks and coverage limits.
 
 This `qwen38-flash-next-tf` service was retired on 2026-10-18 (see the
 [NVFP4 deployment](../nvfp4.md)); port 8888 has since served the Gemma 4 deployments
-recorded at the top of this guide and in its `deployment-gemma4-*` receipts.
+recorded in the `deployment-gemma4-*` [receipts](receipts/).
 
 The service at **GB10_HOST:8888** used **YaRN factor 4**, a configured
 **1,048,576-token prompt-plus-reply limit**, and **`rotorquant8-norm` for both
@@ -347,13 +350,163 @@ The BF16/eight-row baseline has not won a comparative prefill/decode performance
 selection. Keep the protected CUDA/Harness launch and provider checks intact;
 do not carry the 26B checkpoint's template or performance claims into E2B.
 
-An application-only rebuild can reuse an already qualified owned runtime with
-the required pinned dependencies. Build from a clean source capture with
-`Dockerfile.application`, supplying `APPLICATION_BASE_IMAGE` and `SOURCE_REVISION`
-explicitly and selecting `--target runtime` or `--target verification`. Record
-the resolved immutable base image ID before and after the build. This path
-rebuilds the complete owned wheel and native extension, replaces the previous
-TensorFold package through the existing guarded installer, and audits the
-protected foundation. It preserves the base's CUDA launcher/provider policy;
-dependency changes require the full foundation workflow above. Qualify the
-installed result before a live cutover.
+<a id="older-checks-and-status-notes"></a>
+
+## Older checks and status notes
+
+These paragraphs stood in the GB10 guide until 2026-12-25. They are kept as they were written, so "this guide", "current" and "pending" mean the
+guide and the state of their date. Only the links were adapted. The two status notes of November were overtaken: GB10 later ran images built from the
+re-locked ARM64 inputs ([foundation status](../foundation.md#status-of-the-selected-inputs)). The first native ARM64 resolution (`476fbeea`) used the AMD64 manifest
+as its `--constraints-manifest`.
+
+### November 2026: service and interpreter status
+
+Deployed service: ARM64 candidate `e0bdd6b4` / source UID `1c166686`
+passed installed CPU and selected AEON 26B/DFlash functional/media/cancellation/
+full 262,144-token context checks. It is deployed on port 8888 as `0aa83b4b` after
+explicit user approval with comparative P3 deferred. Exact profile/gold 4/4/cache
+reuse 23/23 passed; `7ea` is retained stopped for rollback. No performance
+gain/equivalence is claimed; AMD64 native execution is unrun. Exact identities
+and coverage limits are recorded in the refresh ledger.
+
+CPython 3.15.2 port status (2026-11-17): the AMD64 inputs come from a native
+3.15.2 resolver report, and the AMD64 `verification` and `runtime` targets built
+natively on a non-GB10 x86 host, passing every Dockerfile gate (selection,
+interpreter and add-on checks, owned pyyaml/xgrammar builds, seal, full audits,
+`pip check`, the installed TensorFold/xgrammar import). In-image CPU tests,
+native-provider proof and any GPU execution (Blackwell sm_121 included) are
+unrun. The ARM64 inputs were generated natively
+on GB10 (`476fbeea`) and re-locked on 2026-12-01 ([ARM64 refresh](foundation-refresh-20261201.md));
+their image build and qualification are pending. The deployed ARM64 runtime `e0bdd6b4` and its qualification remain CPython 3.12.
+
+### Source-capture tool checks
+
+The final local source/fault suite passed **58 cases** with no failures or skips:
+30 capture, 15 controller and 13 progress cases on the Linux host with
+CPython 3.14.4 and pytest 9.0.2. All nine source files matched before and after
+the run. This includes the corrected traceback-independent ownership and
+exhaustion checks, full mode-bit preservation including SGID, publication faults
+and deterministic capture identities. The original failed run and the passing
+pre-style source remain preserved with their own identities.
+
+Ruff still reports seven unchanged inherited controller diagnostics outside the
+changed spans; those are separately triaged. The changed source and tests add no
+remaining diagnostic, but this is not an overall Ruff-clean result. The actual
+new source capture, transfer, ARM image build and downstream qualification remain
+**UNRUN**. These tool checks do not transfer earlier model/runtime/performance
+qualification to a new capture or image. Prior capture artifacts remain
+historical records.
+
+### Foundation input preparation
+
+The preparation/acquisition excerpt was exercised on AMD64 at source
+`16ae6dfc`; independent checks matched all six copied inputs and both complete
+DEBs against the selected metadata. That component check excluded Docker build,
+package installation, GPU and model execution.
+
+### Images of 2026-10-06: libraries, caches and host driver
+
+The frozen AMD64 verification image passed its built-image update and public-permissions checks without a checkout mount: 343 passes and
+eight explicit skips in the separate baked batch. The earlier qualified-fixture CPU results retain their original scope; this does not
+establish a new ARM64/GB10 run.
+
+In those earlier images, cuDNN used the complete hash-pinned wheel provider. Build-time aliases in
+`/opt/tensorfold-cudnn` cover its major, minor and full-version SONAME lookups;
+that directory leads the library search path. The NGC inference base has a
+reduced cuDNN library set, so ordinary wheel-directory precedence can mix
+providers and omit the precompiled Conv3d engine needed by the vision tower.
+Neither dependency tree is modified.
+
+The historical CUDA 13.4.1 image defaults put compiled artifacts under
+`/cache/cu1341-torch216-dev20261006-triton39-aad2a60d/arm64/` or the sibling
+`/amd64/`, separate from each other and older Torch/CUDA caches. This GB10's
+Compose profile once pinned **ARM64-only, unsuffixed**
+`/cache/cu1341-torch216-dev20261006-triton39-aad2a60d/` directories for Torch
+extensions, Triton, CUDA, Inductor and XDG caches; the tracked `compose.yaml` no
+longer sets those variables. Its default host bind (`KERNEL_CACHE`) is
+`$HOME/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219`,
+separate from the earlier images' `cache-python-0.6-perf-20261013`,
+`cache-python-0.6-audit-20261013`, `cache-python-0.6-2edfaa51` and `cache` binds.
+Retain those old directories for their recorded rollback images. Refreshed
+managed images derive cache identity from the sealed foundation and installed
+TensorFold wheel; do not force them into these old override paths. Use a new
+`KERNEL_CACHE` directory for each subsequent image replacement; matching ABI or module names alone do not
+establish native artifact compatibility. These deployment overrides do not
+change the generic image defaults or authorize sharing native caches with AMD64.
+
+The 2026-10-06 GB10 check used host driver 580.178.04. A fresh container check demonstrated
+NGC's enabled CUDA forward compatibility with user-mode driver 615.71.09 and
+the nightly's CUDA tensor operations on SM 12.1. No host driver change was made.
+The project CUDA launcher reruns NVIDIA's shipped compatibility probe on each
+startup and refuses probe failure before executing the original NGC entrypoint.
+This preserves its validation across restarts, when NGC's cached marker survives
+but its process environment loses the probe result.
+
+### Deployment of 2026-10-06 and its checks
+
+The historical pinned image was deployed on this GB10 on 2026-10-06 at native 262,144
+tokens/four slots. Full-model startup, 17 API checks before and after a real
+same-container restart, four simultaneous requests, 20 repeated requests, tool
+result round trips, two-image input and MP4 video recognition passed. The final
+library/launcher fix passed 111 CUDA regressions and eight launcher boundary
+tests. The previous container and image were retained stopped for rollback.
+These are bounded functional checks; 512k YaRN quality/capacity and sustained
+memory/performance validation remain separate.
+
+That earlier image's factor-2 profile also passed startup, 17 short API checks and four concurrent
+requests. One 523,882-token prompt plus 18 reply tokens retrieved the exact
+synthetic passphrase at 60% depth without truncation. The trial took 442 seconds
+and included three simultaneous short requests, all correct in about 2.3 seconds
+while the large prompt was prefilling. This single retrieval is a bounded
+capacity/quality check; it does not establish uniform long-context accuracy.
+
+On 2026-10-06, the pinned nightly image passed 1,543 CPU checks with 21
+platform/fixture skips and all 88 synthetic CUDA checks on the GB10. Five
+generation-free cases using the actual checkpoint tokenizer matched the running
+service's prompts, token arrays and counts exactly, including tools and thinking.
+An additional 19 CUDA grammar cases passed against an independent CPU matcher
+oracle across FP32, BF16 and FP16 logits. These checks establish component
+behavior; full-model startup and expanded
+context quality, memory and performance are still deployment gates.
+
+The nightly Triton bindings emitted nanobind reference warnings at interpreter
+shutdown after the CUDA suite, which exited successfully. Small isolated compiler
+and GPU probes did not reproduce them. Sustained full-model memory behavior still
+needs validation; the warnings are retained rather than suppressed.
+
+### Cutover of 2026-10-10 and the retained rollback containers
+
+That Compose project is named `tensorfold-gb10-yarn2`, separating the
+retained native fork container from the managed service. After its controlled
+cutover, the service was managed from this repository with
+`docker compose -f deploy/gb10/compose.yaml up -d`, or restarted with
+`docker restart qwen38-flash-next-tf`. A simple rename of a
+Compose-owned old container is not safe rollback preservation: its Compose
+ownership labels can still cause replacement or removal. During the historical
+2026-10-10 cutover,
+the old container was renamed and then removed by that label match. The saved
+old image `sha256:089bfba448433506ec3e2fe6332848824c299e7358f76996af44e4e6b6df389f`
+and exact saved container/host configuration were used to recreate
+`qwen38-flash-next-tf-rollback-20261010`, with only Compose ownership labels
+removed. It is retained in **Created/stopped** state. Stop the current service
+before starting a rollback on the same ports; validate its health and complete
+generations. Capture the previous configuration before future replacements,
+and keep rollback containers outside the active Compose ownership labels.
+For that Python deployment, use the old `5b6627ba…` image and
+`qwen38-flash-next-tf-rollback-python-20261012` identified in
+[the 2026-10-12 deployment section](#python-integration-deployment-2026-10-12).
+The earlier recipe and Harness launch scripts manage their captured images;
+use this fork's Compose configuration for the new deployment.
+
+### YaRN context and cache room, October 2026
+
+YaRN is an optional CUDA text-RoPE policy for Flash Next. The CLI option
+`--yarn-factor 2 --context 524288` requests a 2× window without modifying the
+shared model snapshot. Native operation omits that option. A full 512k validation
+must measure memory and long-context quality; four full 512k streams are not
+assumed to fit. Four slots are retained for mixed workloads. The historical
+startup logged 29.8 GiB of cache room; the current startup observations above
+reported 28.8–29.1 GiB. One full window needs 8.94 GiB; four full windows need
+about 35.8 GiB before transient copies. Runtime growth/eviction/admission and
+resource failure handling remain active. The singleton growth path can exceed
+the soft memory gate, so reserves are not an unconditional headroom floor.

@@ -1,11 +1,15 @@
-# Bounded SM70 vision component
+# Images and video for Flash Next on V100
 
-This component implements the GGUF vision import and fixed-device encoder
-boundary for the [adaptive design](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md). Flash Next
-GGUF TP8 serving reaches it through `--vision --media-profile-manifest FILE
---no-graphs`, which builds the media runtime with the
-[bounded CPU frontend](sm70-media-frontend.md) and media MTP. V100 qualification of
-that serving path remains separate.
+How the V100 lane loads the vision weights from GGUF and encodes images on one fixed GPU.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/families/qwen4_exp/cuda/mmproj_weights.py`, `mmproj_vision.py`, `media_runtime.py`, `media_mtp.py` |
+| Used | optional: `--tp 8 --vision --media-profile-manifest FILE --no-graphs` with GGUF weights. Lane paused since November 2026; tested on the CPU only, no run on V100s is recorded |
+| A change must keep | whole-frame attention, FP32 sums, and one owner for each buffer |
+
+The pictures come from the [CPU media frontend](sm70-media-frontend.md). The design behind it:
+[adaptive inference design](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md).
 
 `mmproj_weights.plan_mmproj` validates the complete named tensor inventory and
 declared `VisionLayout` before allocating parameters. The initial profile uses
@@ -53,21 +57,10 @@ fixed device before releasing owners. A failed fence retains them. Coordinated
 construction-error recovery must additionally retire captured exception frames
 through the existing engine error-transport protocol.
 
-## Evidence and remaining gates
+## What was tested
 
-Source checks in the selected CPU media environment compare every tiny-model
-parameter and complete outputs with the pinned HF implementation, including
-temporal order, differing grids, interpolation, merger, enclosing-meta CPU
-preparation, supplied-metadata-only forward, malformed inventories and overflow.
-They also cover explicit arithmetic settings and failed-retirement ownership.
-The actual selected 907,542,944-byte mmproj has been imported and executed on a
-small synthetic CPU input; this establishes neither supported-image/task quality
-nor a device memory envelope.
-
-The selected source-built Torch attention dispatch includes SM70 FP16/D72
-memory-efficient kernels. Actual V100 eligibility, numerical accuracy, temporary
-storage, maximum legal unit, library warm residency, stream/collective behavior,
-full-model visual quality, complete media lifecycle and throughput are unrun.
-`tests/cuda/test_sm70_vision_sdpa.py` is a device-only constant-value attention
-control, not a replacement for those model/integration gates. No performance or
-release qualification is claimed.
+- On the CPU, against the pinned Transformers model: every parameter and complete outputs of a tiny model, with temporal order, different grids,
+  interpolation, merger, broken inventories and overflow.
+- The real 907,542,944-byte mmproj file was imported and run on the CPU with one small synthetic input.
+- On a V100: no run is recorded. Accuracy, memory, speed and picture quality there are unknown. `tests/cuda/test_sm70_vision_sdpa.py` checks only that the attention kernel
+  accepts these shapes.

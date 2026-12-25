@@ -1,4 +1,8 @@
-# ARM64 nightly re-lock — 2026-12-01
+# New ARM64 nightly pins, 2026-12-01
+
+Why the GB10 image moved to the Torch and TorchVision nightlies of 2026-12-01, and how the versions were chosen. Outcome: adopted,
+these are the [pins of today](../foundation.md#status-of-the-selected-inputs). At this commit no image had been built with them
+yet; later GB10 images are in the [changelog](../../../CHANGELOG.md).
 
 ## Why
 The ARM64 runtime build from `b6c3cbac` failed `pip install --require-hashes`:

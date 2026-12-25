@@ -18,8 +18,8 @@ DeepSeek-V4.1 on eight V100s, where most of the work happens. The rules apply to
 | [AGENTS.md](../../AGENTS.md) | The engineering policy that people and coding agents follow | once in full |
 
 References: [API](../api.md), [flags](../fork-reference.md#configuration), [recipes](../recipes/README.md),
-[benchmark tools](../benchmarking.md), [kernel contracts](../components/cuda-kernel-contracts.md),
-[adding a model family](../recipes/adding-a-cuda-family.md).
+[benchmark tools](../benchmarking.md), [all tools](../../tools/README.md), [contracts of single parts](../components/README.md),
+[adding a model family](../recipes/adding-a-cuda-family.md), [records with dates](../records/README.md).
 
 ## The five ideas behind how we work
 

@@ -1,5 +1,13 @@
 # SM70 process software binding
 
+How a V100 server proves that the libraries it has loaded are the ones its image was built with.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/cuda/sm70/software_binding.py`, `media_software_binding.py` |
+| Used | only by the Flash Next [media path on V100](sm70-vision.md) (optional, lane paused) and by profile preparation. It needs an image from the [source foundation](../../deploy/v100/source-foundation.md) |
+| A change must keep | that a changed file or library makes the proof invalid, and that a written record never replaces it |
+
 `tensorfold.cuda.sm70.software_binding` binds the administrator-owned source
 foundation to the current process. It invokes the same protected
 `/opt/tensorfold-pins/source_foundation.py::audit_process` implementation;
@@ -42,13 +50,8 @@ again after warmup rather than silently rebinding the old authority. Callers
 privately own the authority and invoke these operations at their coordinated
 state boundary. `record()` is observational and does not replace verification.
 
-Records remain software-only with `release_qualified=false` and pending
-compiler/device/model/media gates. They preserve the source specification and
-component identities actually recorded by the image. Existing text-scope source
-artifacts do not qualify the revised SC117 image/video target, processor stack,
-resource envelope or acceptance. Media dependency software has a separate
-combined authority below. Profile/evidence promotion is owned by the runtime;
-software binding does not clear compiler issue 6111901.
+Records always say `release_qualified=false`: the proof covers software only, not
+the results of a model on a GPU.
 
 ## Required source and media software together
 
@@ -99,11 +102,7 @@ scope at these preparation/adoption boundaries. These calls perform file audits
 and must never be added to a request or kernel-launch path; `record()` only
 returns a detached observational copy.
 
-Combined records retain all inherited pending gates and add explicit
-service/media/SC117/position/YaRN/device/resource/quality/performance gates. The
-verified CPU software dependency list does not clear the broader inherited
-image/video stack gate. They remain `software_only=true` and
-`release_qualified=false`: source/processor/decoder dependency verification alone
-does not qualify a vision model, service media policy or release. Production
-vision callers must adopt this exact combined authority, with their remaining
-model/device/quality/resource gates checked separately.
+Combined records say `software_only=true` and `release_qualified=false`. The vision
+encoder accepts only this combined proof, not the source proof alone.
+
+Tests: `tests/test_sm70_software_binding.py`, `tests/test_sm70_media_software_binding.py`.

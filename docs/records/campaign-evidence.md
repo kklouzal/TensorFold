@@ -1,4 +1,8 @@
-# Campaign evidence boundaries
+# What the campaign benchmark tools record, October 2026
+
+Changes of 2026-10-19 to the output of `tools/campaign_gates.py`, `campaign_kl.py` and `campaign_bench.py`: token counts, warmup
+timings and complete request records. No hardware run. Outcome: adopted, the options exist. How to measure today: [testing
+methodology](../testing-methodology.md) and [benchmarking](../benchmarking.md).
 
 `campaign_gates.py` identity rows include `response_tokens` for `drafted` and
 `serial`. Determinism rows include counts for `cold`, `warm`, `recold`, `extended`

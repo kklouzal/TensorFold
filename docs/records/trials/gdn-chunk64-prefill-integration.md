@@ -1,4 +1,9 @@
-# G3 private target-prefill integration contract
+# Recurrent layers in blocks of 64 rows: use for prompts (V100)
+
+Design and tests of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: how the [64-row GDN
+kernels](gdn-chunk64-component.md) ("G3" below) fit into prompt processing. The component passed on V100s on 2026-11-13. Outcome:
+default off and not in the SC117 profile; the code still exists. Model quality and speed: outcome not recorded here. Guide: [V100
+deployment](../../../deploy/v100/README.md).
 
 The standalone component is an intermediate numerical trial. Actual native
 verification precedes the serving hook; this design does not claim a selected

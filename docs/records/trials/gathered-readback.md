@@ -1,4 +1,8 @@
-# Private gathered sampling readback
+# Reused host buffers for sampling results (V100)
+
+Trial of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: the host reads sampling results into buffers that it
+keeps, instead of new ones each round. Outcome: default off and not in the SC117 profile; the option `gathered_readback` still
+exists. The V100 and speed tests: outcome not recorded here. Guide: [V100 deployment](../../../deploy/v100/README.md).
 
 Set `preparation.gathered_readback` to
 `{"policy": "owned-gathered-readback-v1", "host_budget_bytes": N}` only in an

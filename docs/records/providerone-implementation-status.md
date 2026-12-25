@@ -1,53 +1,21 @@
-# ProviderOne implementation status and authority handoff
+# ProviderOne implementation status, November 2026
 
-This is a source-to-contract map, not another design or a release certificate.
-The [canonical governing design](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md),
-particularly Sections 1,2,21,22 and 24, selects the required behavior and exit
-gates. The four companions in that directory provide research/review and a
-conditional experimental backlog; they do not independently select a serving
-policy. All five authoritative input files are adopted in place without byte
-changes. The [legacy design path](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md) points
-there. Untracked `!` drafts remain user material, not maintained authority.
+A map from the [ProviderOne design](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md) to the source: what was
+requested, what existed in the code, what had been tested on the hardware, and what a server used. It covers Qwen3.8 Flash Next (SC117) on eight
+V100s and the profiles that existed then, and it is not kept up to date. Sections 1, 2, 21, 22 and 24 of the design hold the requirements it refers to.
 
-## Baseline, dirty state and evidence identities
-
-The starting implementation is `python-0.6` commit
-`8d69e49c0adc0192a3849169cccff9303cee51d0` in the owned
-`https://github.com/kklouzal/TensorFold.git` lineage. The governing document's
-c8318787 audit is a historical source snapshot; it is not an audit/pass claim
-for this later baseline. Current package/import/native/CLI identities still
-use TensorFold. Product rebrand, packaging/updater/remote changes and an
-installed ProviderOne release remain requested work, not completed by this
-handoff. Historical source, image, namespace and benchmark names are not renamed.
-
-At the starting checkpoint the index was empty and local/remote commits matched.
-The old tracked root `TensorFold_V100_Adaptive_Inference_Design.md` was already
-deleted by the user; this checkpoint adopts that deletion without recreating
-or editing it. Otherwise a fresh checkout would retain a stale full contract.
-Its old HEAD blob `a289270fed60f61d5d471c9b39cd8c1c2ac57c5d` is preserved outside
-the checkout. The five canonical files were untracked author inputs and are
-now the explicitly authorized additions. At that checkpoint, four untracked `!` drafts and
-six unrelated B16 source/test files remained untouched and unstaged; both sets
-were committed later (the drafts now live in `ProviderOne Implementation Docs/`). This checkpoint
-changes no runtime code, model, dependency, installed service or hardware setting.
-
-Executor baseline receipt (private audit root
-`/home/USER/audit-artifacts/gemma-aeon26b-optimization-20261102`):
-`query-tile8-cleanup-v1/git-closeout-v1.json`, SHA256
-`e4feb74b676bfb9b155644328d1d2cf01b70c2e97442b7812b67a408b918e84d`.
-The preserved old-root reference is `providerone-authority-old-root-8d69-reference.json`,
-SHA256 `2af5e7fc2377ef5767d07af48af1b1a127d2f08e38373a9e5422c960dd12bd94`;
-its bytes hash is `7c9f724346866cfb89382ee2e30d60d9d827222c347610783b37683ba04e5a8c`.
-Private receipts are provenance, not dependencies for fresh-checkout tests.
+- Work on SC117 has been paused since November 2026. DeepSeek-V4.1, the lane in use, has its own
+  [recipe](../recipes/deepseek-v41-v100.md) and [list of open work](../development/roadmap.md).
+- The commits, files and receipts that this map started from are [at the end](#baseline-dirty-state-and-evidence-identities).
 
 ## Requested, implemented, qualified and effective
 
 DeepSeek-V4.1-Flash-1017 is available as an SC117 development lane for the GSQ-RCO IQ2_XXS backbone and
 host-mapped IQ4_NL Engram. The [DeepSeek recipe](../recipes/deepseek-v41-v100.md) records the TP8/ETP4
 text and image gates and the 65,536-token, 32-stream matrix on the corrected sequence-parallel router.
-The [TP8 vision evidence](../records/deepseek-v41-v100-diary.md#tp8-serving-qualification) gives the corrected
+The [TP8 vision evidence](deepseek-v41-v100-diary.md#tp8-serving-qualification) gives the corrected
 functional and capacity results alongside the earlier timing comparison. The later
-[verified 16-lane W8 profile](../records/deepseek-v41-v100-diary.md#verified-16-lane-w8-profile) used a
+[verified 16-lane W8 profile](deepseek-v41-v100-diary.md#verified-16-lane-w8-profile) used a
 1,048,576-token configured context with one guaranteed full window, and adaptive DSpark below eight admitted
 requests; its separate causal concurrent-scoring witness remained pending at that checkpoint.
 
@@ -60,14 +28,14 @@ headroom after full window materialization. Earlier floor-based receipts remain
 historical; native capacity/C36 fit and output/performance qualification of this
 new policy remain pending. Other profiles retain their scoped admission rules.
 
-The [branch consolidation scope](../records/branch-consolidation.md) records the
+The [branch consolidation scope](branch-consolidation.md) records the
 independently ported boundary/tool/fixture changes, the Dense wrapper correctness
 repair and the prepared native-owner host-word component. Tail/Pool preparation
 remains outside integration for target qualification. Those source checks do not
 qualify an installed image, change the selected profiles below or complete the
 ProviderOne release.
 
-The unselected [NativeRN component trial](../records/v100-adaptive-validation.md#nativern-current-source-component-qualification)
+The unselected [NativeRN component trial](v100-adaptive-validation.md#nativern-current-source-component-qualification)
 has 52 passing SM70 operator cases. After a structurally verified view-return
 cleanup, a fresh genuine image passed 255 installed CPU controls and 42
 owner-fixture cases, including four eight-rank cases and 32 child origins,
@@ -81,10 +49,10 @@ Ordinary fixed-profile HTTP now has source-verified global host phase credits,
 including worker/error tails and actual metadata/ID conversions. The recorded C27
 joint-reservation control and 591 distinct CPU nodes plus 21 subtests passed.
 The installed successor has since admitted 32 full-window Q4 States per rank
-and completed the [first partial throughput reference](../records/trials/sc117-benchmark-trials.md#first-sc117-q4-reference)
+and completed the [first partial throughput reference](trials/sc117-benchmark-trials.md#first-sc117-q4-reference)
 through 16 active requests. Live C27 activity, the complete sweep, managed
 profile publication and native allocator/RSS qualification keep their separate
-gates. See [the integrated scope](../records/v100-adaptive-validation.md#ordinary-http-phase-credit-integration).
+gates. See [the integrated scope](v100-adaptive-validation.md#ordinary-http-phase-credit-integration).
 
 “Implemented” below identifies existing starting source and bounded software
 controls, not completion of the full governing subsystem. Qualification and
@@ -96,14 +64,14 @@ skip; all 115 original assertion nodes remain and three new non-GGUF provider
 negatives pass. Runtime source and the installed A4 images are unchanged. Earlier
 failure counts remain historical evidence; no actual hardware, model, capacity
 or performance gate is inferred from these repaired CPU controls. See
-[the fixture and artifact scope](../records/v100-adaptive-validation.md#restored-fixture-contracts-a5).
+[the fixture and artifact scope](v100-adaptive-validation.md#restored-fixture-contracts-a5).
 
 | Contract surface | Requested | Existing implementation starting point | Qualified evidence | Effective status |
 | --- | --- | --- | --- | --- |
 | Shared API/admission/lifecycle | One shared logical/API owner, bounded FIFO/credits, cancellation/publication and complete computed-state preservation | [CUDA scheduling](../../src/tensorfold/cuda/scheduler.py), [request limits](../../src/tensorfold/server/request_limits.py), [Responses](../../src/tensorfold/server/responses.py), [Conversations](../../src/tensorfold/server/conversations.py), [logical records](../../src/tensorfold/server/api_records.py); Qwen prefix/retained catalog and RAM restore | CPU software milestones exist. Logical records alone do not qualify GPU continuation. The concrete ProviderOne integration and actual SC117 workload/failure gates remain open. | Existing named API profiles remain unchanged; no SC117 ProviderOne release is asserted. |
-| Artifact/container boundary | Bounded neutral container decoding before family selection, exact content/model/recipe identity | [neutral GGUF inventory](../../src/tensorfold/gguf_file.py), [neutral file checks](../../src/tensorfold/tensor_file.py), [checkpoint metadata](../../src/tensorfold/checkpoint_metadata.py), [Flash Next semantics](../../src/tensorfold/families/qwen4_exp/gguf.py) | A1 source separates the existing container/file algorithms from family admission and passes one validated inventory into family configuration. Exact file-helper bytes and token/decode definitions are retained. Focused boundary and corrected resolver cases passed; the current CUDA-hidden source batch recorded 1228 passed/48 baseline failures/4 skipped, with clean static checks on 115 Python files. The fresh installed image recorded 1264 passed/12 pre-existing unqualified failures/4 skipped, with 778 installed runtime files unchanged before/after, active purelib origins and no source overlay. Fresh native construction resolved 36 stale-FD failures; no test or guard was relaxed. [Exact identities and limits](../records/v100-adaptive-validation.md#neutral-artifact-io-boundary-a1). | Affected installed I/O boundary qualified; no new model/format/device support or production deployment is selected by the refactor. |
+| Artifact/container boundary | Bounded neutral container decoding before family selection, exact content/model/recipe identity | [neutral GGUF inventory](../../src/tensorfold/gguf_file.py), [neutral file checks](../../src/tensorfold/tensor_file.py), [checkpoint metadata](../../src/tensorfold/checkpoint_metadata.py), [Flash Next semantics](../../src/tensorfold/families/qwen4_exp/gguf.py) | A1 source separates the existing container/file algorithms from family admission and passes one validated inventory into family configuration. Exact file-helper bytes and token/decode definitions are retained. Focused boundary and corrected resolver cases passed; the current CUDA-hidden source batch recorded 1228 passed/48 baseline failures/4 skipped, with clean static checks on 115 Python files. The fresh installed image recorded 1264 passed/12 pre-existing unqualified failures/4 skipped, with 778 installed runtime files unchanged before/after, active purelib origins and no source overlay. Fresh native construction resolved 36 stale-FD failures; no test or guard was relaxed. [Exact identities and limits](v100-adaptive-validation.md#neutral-artifact-io-boundary-a1). | Affected installed I/O boundary qualified; no new model/format/device support or production deployment is selected by the refactor. |
 | SC117 target/SM70 stack | Non-Swift SC117 IQ3_S, exact source-built SM70 stack, native/extended context and complete state/quality/resource gates | [V100 build procedures](../../deploy/v100/README.md), [source foundation](../../deploy/v100/source-foundation.md), Qwen GGUF import and CUDA engine | Exact source/header/import and historical CPU/build milestones exist; selected payload/mmproj verification is recorded. Current physical V100 allocation, model/state/quality, useful capacity and throughput are not established by this checkpoint. | No selected SC117/V100 release established by this map. |
-| Full-window capacity and unique state | Imported-allocation worst-rank capacity, fixed unique KV/indexer placement, typed recovery; no silent context reduction | [history owner](../../src/tensorfold/families/qwen4_exp/cuda/history_owner.py), [placement](../../src/tensorfold/families/qwen4_exp/cuda/history_placement.py), [indexer history](../../src/tensorfold/families/qwen4_exp/cuda/indexer_history.py) | A2 source selects explicit fixed degree 4 at initial TP8 unique-history preparation and publishes that map to State. The ledger retains a zero dedicated migration-overlap term; ordinary serving does not activate or accept live-degree updates. Prefix/COW/restore/recovery/replacement reserves and optional research oracles are preserved. A2 affected source and installed CPU controls passed: each broader batch recorded 367 passed/4 existing dedicated ABI/version failures/12 frontend-version skips; required deployment/public-permission 194 and static 7 passed. Fresh installed 778-file inventories and changed-module purelib origins matched with no source overlay or CUDA initialization. The four target gaps remain unqualified. Physical fixed-map numerical/resource/long-history qualification and the maximum admitted integer count remain pending. [Exact A2 identities and unit-test scope](../records/v100-adaptive-validation.md#fixed-initial-unique-history-a2). | No SC117 integer capacity or new live-redistribution policy is effective here. |
+| Full-window capacity and unique state | Imported-allocation worst-rank capacity, fixed unique KV/indexer placement, typed recovery; no silent context reduction | [history owner](../../src/tensorfold/families/qwen4_exp/cuda/history_owner.py), [placement](../../src/tensorfold/families/qwen4_exp/cuda/history_placement.py), [indexer history](../../src/tensorfold/families/qwen4_exp/cuda/indexer_history.py) | A2 source selects explicit fixed degree 4 at initial TP8 unique-history preparation and publishes that map to State. The ledger retains a zero dedicated migration-overlap term; ordinary serving does not activate or accept live-degree updates. Prefix/COW/restore/recovery/replacement reserves and optional research oracles are preserved. A2 affected source and installed CPU controls passed: each broader batch recorded 367 passed/4 existing dedicated ABI/version failures/12 frontend-version skips; required deployment/public-permission 194 and static 7 passed. Fresh installed 778-file inventories and changed-module purelib origins matched with no source overlay or CUDA initialization. The four target gaps remain unqualified. Physical fixed-map numerical/resource/long-history qualification and the maximum admitted integer count remain pending. [Exact A2 identities and unit-test scope](v100-adaptive-validation.md#fixed-initial-unique-history-a2). | No SC117 integer capacity or new live-redistribution policy is effective here. |
 | Required QSA MTP | Default shared-Q8 MTP, exact aliases/norms, selected Q8/iso4 KV and full-prefix text/visual conditioning | [GGUF MTP import](../../src/tensorfold/families/qwen4_exp/cuda/gguf_mtp_weights.py), [SM70 MTP weights](../../src/tensorfold/families/qwen4_exp/cuda/sm70_mtp_weights.py), [media conditioning](../../src/tensorfold/families/qwen4_exp/cuda/media_mtp.py) | Import/alias/recovery software controls exist. Required SC117/V100 MTP execution, full-prefix quality, acceptance, memory and performance remain unqualified. DFlash availability or explicit no-speculation cannot substitute for MTP delivery. | No newly qualified SC117/V100 MTP profile is effective here. |
 | Separately selected Inco DFlash2 | Exact trained pairing, TP8 HC conditioning, finite-range precision, rollback/sampling and text/visual gates | [manifest](../../src/tensorfold/families/qwen4_exp/cuda/dflash2_manifest.py), [runtime](../../src/tensorfold/families/qwen4_exp/cuda/dflash2_runtime.py), [verification](../../src/tensorfold/families/qwen4_exp/cuda/dflash2_verify.py) | A bounded four-row source runtime and controls exist; block-eight serving is not implied. Actual SC117/V100/TP8 quality, finite ranges, capacity and useful performance remain required under Section 14. | No newly qualified SC117/V100 DFlash2 profile is effective here. |
 | Image/video → text | Pinned processor/vision/positions/PLE and bounded mixed-work staging with separate method gates | [media runtime](../../src/tensorfold/families/qwen4_exp/cuda/media_runtime.py), [media MTP](../../src/tensorfold/families/qwen4_exp/cuda/media_mtp.py), V100 media foundation | Source/installed CPU/media authority milestones do not qualify actual SC117/mmproj/V100 fidelity, maximum work or sustained mixed-load service. Audio/media generation is outside this contract. | No new SC117/V100 media envelope is effective here. |
@@ -117,7 +85,7 @@ capture: all eight ranks materialized 24 Q8 States with logical capacity 262,144
 physical anchor, NONE/reference/no graphs. One cold 52-ID completion returned
 `372` against fixed independent gold and sealed four complete finite FP32
 vocabulary frames. All eight startup/native/positive closure plus CLI/Host,
-asset/cache, parent no-CUDA and retirement checks passed. The [actual receipt](../records/trials/sc117-benchmark-trials.md#first-actual-reference-teacher-capture)
+asset/cache, parent no-CUDA and retirement checks passed. The [actual receipt](trials/sc117-benchmark-trials.md#first-actual-reference-teacher-capture)
 retains exact source/image/input/native identities and limitations. One matched
 four-frame replay also passed all operation and closure gates on clean source
 `3e582361`; the separate maintained comparison matched all 993,280 logits
@@ -144,7 +112,7 @@ This establishes that diagnostic's request and ownership lifecycle; full quality
 capacity, performance and private owned-native profile qualification remain open.
 The subsequent source default is depth 4, preserving explicit overrides; that new
 default is not relabeled as the successful depth 6 run. See [scope, failure lifetime
-and remaining gates](../records/v100-adaptive-validation.md#ordinary-http-host-envelope).
+and remaining gates](v100-adaptive-validation.md#ordinary-http-host-envelope).
 
 The canonical one-loaded-session pilot subsequently completed all 15 generation
 exchanges with baseline-identical output IDs/messages/finishes, including two
@@ -155,7 +123,7 @@ failures. The optional `TF_PREFILL_ROWS=256` setting is selected for the measure
 eager development workflow after A-B-B-A startup controls; mean readiness fell
 from 657.139 s to 172.268 s. Backend defaults, full logical context and all guards
 are preserved; long-prompt inference performance and quality remain unqualified. See [the precise
-pilot scope](../records/v100-adaptive-validation.md#prefill-row-development-pilot).
+pilot scope](v100-adaptive-validation.md#prefill-row-development-pilot).
 
 Fixed per-rank startup phase diagnostics now have one installed probe.
 Existing `load_seconds` still ends before MTP
@@ -219,7 +187,7 @@ scope stay separate. The actual SC117 private run now preserved all 15 selected
 reference outputs/IDs/messages/finishes/SHAs, including native cold-serial/MTP and
 SSE parity. Known quality remains five of seven; broader quality/capacity and
 performance gates remain open. The default reference command/policy is unchanged.
-See [the exact functional scope](../records/v100-adaptive-validation.md#private-native-owned-sc117-functional-milestone).
+See [the exact functional scope](v100-adaptive-validation.md#private-native-owned-sc117-functional-milestone).
 See [the guarded procedure](../../deploy/v100/history/sc117-qualification-2026-10.md#private-owned-routed-qualification-procedure).
 
 With the same installed private image, automatic session/full-window selection
@@ -229,7 +197,7 @@ Both arithmetic MTP/cold-serial smoke responses matched and retirement was clean
 H1/P1 remained in effect: this is resident allocation evidence, not simultaneous
 27-request, populated near-full-history or throughput qualification. The solver's
 next-count refusal is a resource-model result rather than a physical C28 test.
-See [the allocation scope](../records/v100-adaptive-validation.md#automatic-resident-allocation-on-eight-v100s).
+See [the allocation scope](v100-adaptive-validation.md#automatic-resident-allocation-on-eight-v100s).
 
 The ordinary unmanaged TP `NoRoom` path now retires completed operation-frame
 payloads after acknowledgments while preserving the authentic error, queued
@@ -238,7 +206,7 @@ zero skips, including GC-disabled leader/seven-peer lifetime checks and both
 FIFO and legacy admission. Managed profiles keep their existing State-retirement
 certifier. This source fix does not qualify the pending host-credit integration
 or an installed/model run. See
-[the scoped evidence](../records/v100-adaptive-validation.md#ordinary-tp-admission-error-lifetimes).
+[the scoped evidence](v100-adaptive-validation.md#ordinary-tp-admission-error-lifetimes).
 
 The installed SDK/native-component checkpoint uses source `e90caf58` and
 immutable image `sha256:a24a579e3ffd2a1ead0def6b0d68947d94796135c00c946e8440ebe1f47c5015`.
@@ -250,7 +218,7 @@ it does not qualify distributed ETP4 or a complete SC117 profile. The subsequent
 `104e6987` media producer change is a separate source checkpoint and is not
 installed in that immutable image. Full-model quality, worst-rank capacity,
 matched performance, media and compiler issue6111901 gates remain pending.
-See [exact artifacts and scope](../records/v100-adaptive-validation.md#installed-sm70-sdk-and-native-etp4-component).
+See [exact artifacts and scope](v100-adaptive-validation.md#installed-sm70-sdk-and-native-etp4-component).
 
 Current delivery priority is the one-server TP8/ETP4 profile, ahead of further
 PP2 implementation. The existing reference path remains selected. An explicit
@@ -263,7 +231,7 @@ entrypoint forwards an explicitly set `TF_EXPERT_TENSOR_PARALLEL_SIZE`, leaving
 unset/empty behavior intact. At the typed-component checkpoint, source and fresh installed CPU controls each passed
 1,692 tests with one optional fixture skip; 782 installed runtime files match
 the frozen source. These controls do not qualify native CUDA or the complete
-TP8/ETP4 profile. See [the current component and qualification limits](../records/v100-adaptive-validation.md#tp8etp4-one-server-native-component).
+TP8/ETP4 profile. See [the current component and qualification limits](v100-adaptive-validation.md#tp8etp4-one-server-native-component).
 
 Physical target access is now available on `V100_HOST`. At
 source `c0b11f0e` with the pinned `934497` builder image, standalone primitive,
@@ -272,7 +240,7 @@ all eight V100s and 12 sanitizer runs on GPU0. These 52 jobs are component-fixtu
 evidence only; they do not execute the native expert operator, multi-rank NCCL
 or SC117/MTP/DFlash models, and do not qualify the final SDK or resolve vendor
 issue6111901. The full TP8/ETP4 matrix status remains unqualified. See
-[physical component evidence](../records/v100-adaptive-validation.md#physical-standalone-component-campaign).
+[physical component evidence](v100-adaptive-validation.md#physical-standalone-component-campaign).
 
 The subsequent communication component gate passed 42 CPU status controls and
 both corrected physical four/eight-rank cases with no skips, using editable
@@ -281,7 +249,7 @@ Torch `04cf2557` and pinned NCCL 2.32.3 on `V100_HOST`. The source UID captures 
 Store provenance, word/status/error agreement and side-stream graph replay are
 covered; the first fixture failure remains preserved. Native ETP4/model,
 throughput/performance and final SDK qualification remain open. See
-[communication evidence](../records/v100-adaptive-validation.md#collective-fixture-store-backend).
+[communication evidence](v100-adaptive-validation.md#collective-fixture-store-backend).
 
 The private prepared-engine path now owns one native route arena per existing
 target/prompt/MTP buffer, reuses their activation/output storage and binds
@@ -300,7 +268,7 @@ independent dense TP8 draft resources. The expanded source CPU batch passed
 Installed-package and native AMD64 checks are separate evidence. It still needs
 actual SM70/model/resource/performance and native administrator-transition
 qualification; it is not a released one-server
-profile. See [prepared execution](../records/v100-adaptive-validation.md#prepared-tp8etp4-execution-and-workspace).
+profile. See [prepared execution](v100-adaptive-validation.md#prepared-tp8etp4-execution-and-workspace).
 
 A4 adds mandatory basic physical-stage admission for canonical SM70 TP8
 GPU-history startup: one kernel host, ordered complete rank coverage, distinct
@@ -311,7 +279,7 @@ receipt. Source and fresh installed CPU batches each recorded 1,458 passes,
 37 inherited fixture failures and one optional-fixture skip. Strict per-case
 comparisons retain every failure as a failure. This does not establish the actual
 mesh, full model, resident capacity or performance gates below. See the
-[A4 artifact and proof scope](../records/v100-adaptive-validation.md#pp1-physical-stage-admission-a4).
+[A4 artifact and proof scope](v100-adaptive-validation.md#pp1-physical-stage-admission-a4).
 
 The first full SC117 attempt stopped before weight loading because pinned
 Torch exposes `_CUuuid` instead of a string/stdlib UUID. A source-only adapter
@@ -331,7 +299,7 @@ patch is preserved as read-only evidence and removed from canonical runtime.
 Persist `/cache/triton`, the native CPP cache and their metadata on the host;
 3.2 is deferred as a separately qualified future version profile. No blanket
 3.8 V100 or complete-model claim follows. Normal readiness and full-model
-quality/capacity/performance remain pending. See [dispatch evidence](../records/v100-adaptive-validation.md#sm70-fp32-moe-partial-dispatch).
+quality/capacity/performance remain pending. See [dispatch evidence](v100-adaptive-validation.md#sm70-fp32-moe-partial-dispatch).
 
 These are six required cases, not six qualified implementations. TP flags,
 smaller-world tests, KV placement degrees or manifest metadata do not establish
@@ -353,9 +321,9 @@ fixture failures and one optional-fixture skip. All 29 failed cases have matchin
 nonempty diagnostics on the prior source reference; they remain failures, not
 equivalence or target qualification. Physical stage binding, full-model numerical
 quality, maximum capacity and performance gates remain open. See the
-[A3 artifact identities and limits](../records/v100-adaptive-validation.md#pp1-expert-partitions-a3).
+[A3 artifact identities and limits](v100-adaptive-validation.md#pp1-expert-partitions-a3).
 
-The private [A6 component boundary](../records/v100-adaptive-validation.md#private-pp2-stage-components-a6)
+The private [A6 component boundary](v100-adaptive-validation.md#private-pp2-stage-components-a6)
 does not implement PP2 serving. It preserves full HC instead of a stream mean,
 global block/PLE identity, local cache ordinals and actual stage coefficient
 ownership. Required MTP/DFlash endpoint/features, one distributed round commit,
@@ -365,7 +333,7 @@ with one optional pinned-companion/target-metadata skip. These are CPU component
 controls, including real stage-owned imports; they do not qualify actual
 two-server transport, model quality, resident capacity or performance.
 
-The private [A7 transfer component](../records/v100-adaptive-validation.md#private-two-leader-hc-transfer-a7)
+The private [A7 transfer component](v100-adaptive-validation.md#private-two-leader-hc-transfer-a7)
 owns a separate two-rank communicator/Store, bounded receive slots and exact
 full-HC/position/token payloads. Generation-bound leases retain producer storage
 through send completion and receiver storage through consumer completion.
@@ -388,7 +356,7 @@ measurement gates, not achieved figures or admission caps.
 
 ## Selected existing profiles and historical evidence
 
-The [Gemma 4 V100 source checkpoint](../records/gemma4-sm70-throughput-20261115.md)
+The [Gemma 4 V100 source checkpoint](gemma4-sm70-throughput-20261115.md)
 retains its separate AEON NVFP4/DFlash profile: TP8/ETP4, C1, FP16 KV and 32K
 allocation on eight V100s. Its five-row follow-up records 94 native passes,
 matched quality for INT8/BF16 drafter weights and scoped decode gains. The
@@ -415,7 +383,7 @@ Started2026-11-06T05:35:53.382963622Z, with API/room-one/math/aliases/pointer/sp
 checks. This map reads those receipts; it does not claim a new live probe.
 The full API suite's16 functional passes/failed17th cancellation-counter and
 aggregate false/exit1 remain distinct from the separate observed-active
-cancellation witness. See [GB10 qualification](../records/gemma4-cuda-validation.md).
+cancellation witness. See [GB10 qualification](gemma4-cuda-validation.md).
 
 QT8 is deferred/unqualified after the goal change: source/installed435 and
 metadata/cache-admission controls are not GPU-word/lowering/timing evidence.
@@ -424,14 +392,14 @@ tests were restored at the baseline. N128, fused-tail and other investigations
 retain their recorded scoped dispositions, gains and costs. No benchmark is
 renamed ProviderOne evidence merely because the project direction changed.
 Other existing model/backend checkpoints in [README](../../README.md) and
-[optimization validation](../records/optimization-validation.md) retain their own scope;
+[optimization validation](optimization-validation.md) retain their own scope;
 this initial map is not an exhaustive new qualification of every existing profile.
 
 The historical 5582-check/144-subtest milestones belong to ff188313/21a12df3 and
 707 installed files, not to8d69 or a new ProviderOne build. Keep the
-[V100 qualification record](../records/v100-adaptive-validation.md), its historical
-[CPU receipt](../records/receipts/verification-v100-adaptive-cpu-20261026.json) and
-[corrected-stack receipt](../records/receipts/verification-v100-sdk-rebind-cpu-20261026.json)
+[V100 qualification record](v100-adaptive-validation.md), its historical
+[CPU receipt](receipts/verification-v100-adaptive-cpu-20261026.json) and
+[corrected-stack receipt](receipts/verification-v100-sdk-rebind-cpu-20261026.json)
 at their actual identities. Source existence, compilation, installed CPU proof,
 physical allocation, readiness, exact model/state output, quality and full-load
 performance remain separate statuses.
@@ -457,3 +425,34 @@ its verification remains separate from the earlier documentation checkpoint.
 Coherent package/native/CLI/cache/deployment/updater rebrand remains a required
 release boundary. No new framework, backend emulation or parallel legacy serving
 stack is authorized by the handoff alone.
+
+## Baseline, dirty state and evidence identities
+
+The starting implementation is `python-0.6` commit
+`8d69e49c0adc0192a3849169cccff9303cee51d0` in the owned
+`https://github.com/kklouzal/TensorFold.git` lineage. The governing document's
+c8318787 audit is a historical source snapshot; it is not an audit/pass claim
+for this later baseline. Current package/import/native/CLI identities still
+use TensorFold. Product rebrand, packaging/updater/remote changes and an
+installed ProviderOne release remain requested work, not completed by this
+handoff. Historical source, image, namespace and benchmark names are not renamed.
+
+At the starting checkpoint the index was empty and local/remote commits matched.
+The old tracked root `TensorFold_V100_Adaptive_Inference_Design.md` was already
+deleted by the user; this checkpoint adopts that deletion without recreating
+or editing it. Otherwise a fresh checkout would retain a stale full contract.
+Its old HEAD blob `a289270fed60f61d5d471c9b39cd8c1c2ac57c5d` is preserved outside
+the checkout. The five canonical files were untracked author inputs and are
+now the explicitly authorized additions. At that checkpoint, four untracked `!` drafts and
+six unrelated B16 source/test files remained untouched and unstaged; both sets
+were committed later (the drafts now live in `ProviderOne Implementation Docs/`). This checkpoint
+changes no runtime code, model, dependency, installed service or hardware setting.
+
+Executor baseline receipt (private audit root
+`/home/USER/audit-artifacts/gemma-aeon26b-optimization-20261102`):
+`query-tile8-cleanup-v1/git-closeout-v1.json`, SHA256
+`e4feb74b676bfb9b155644328d1d2cf01b70c2e97442b7812b67a408b918e84d`.
+The preserved old-root reference is `providerone-authority-old-root-8d69-reference.json`,
+SHA256 `2af5e7fc2377ef5767d07af48af1b1a127d2f08e38373a9e5422c960dd12bd94`;
+its bytes hash is `7c9f724346866cfb89382ee2e30d60d9d827222c347610783b37683ba04e5a8c`.
+Private receipts are provenance, not dependencies for fresh-checkout tests.

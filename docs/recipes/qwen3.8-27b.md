@@ -1,75 +1,64 @@
-# Qwen3.8-27B
+# Qwen3.8-27B (`qwen3_5`)
 
-CUDA DFlash2 sampled requests use standard rejection sampling: a fixed seed/configuration stays reproducible across cache reuse and supported batching, while sampled serial/drafted tokens may differ. Greedy serial identity remains required. Historical coupled-sampler measurements below retain their source and scope. See [migration validation](../records/rejection-sampling-validation.md) for outstanding qualification gates.
-
-Experimental [packed affine formats](../quantization.md) include 8-bit and mixed layer precision.
-
-The `qwen3_5` family combines Gated DeltaNet and full attention. The standard recipe below uses its
-4-bit/group-64 checkpoint; the quantization guide lists the other affine formats it reads.
+How to serve the dense Qwen3.5 and Qwen3.8 models on one or two NVIDIA GPUs. They combine Gated DeltaNet and full attention, and draft with a
+separate DFlash2 model.
 
 ```bash
 tensorfold pull TensorFold/Qwen3.8-27B-MLX-4bit z-lab/Qwen3.8-27B-DFlash2
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --name bench
 ```
 
-DFlash2 is used automatically once pulled. Use `--no-drafts` for serial decoding.
+The server uses DFlash2 by itself once it is pulled. Without a drafter it does not start, unless you pass `--no-drafts`.
 
-Sampling defaults come from the checkpoint's `generation_config.json`, `repetition_penalty` included (as in vLLM).
-Some checkpoints disagree with their model cards: AEON-7's Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4-MIXED
-declares `repetition_penalty` 1.05 where its card recommends 1.0, so a profile that serves the card's settings
-passes `--repetition-penalty 1.0` (and the card's `--temperature`/`--top-p`/`--top-k`) explicitly.
+- [Choose a checkpoint](#cuda): [MLX](#mlx-4-bit-one-or-two-gpus), [NVFP4](#nvfp4-checkpoints), [AEON's mixed NVFP4](#aeon-mixed-nvfp4-export),
+  [EXL3](#exl3-checkpoints-experimental)
+- [Several requests](#several-requests), [context and YaRN](#context-and-yarn), [structured output](#structured-output), [images](../vision.md)
+- [Replies and sampling](#replies-and-sampling), [measurements](#measurements-with-the-public-benchmark)
 
-## Weights other than 4-bit
+<a id="cuda"></a>
+## Choose a checkpoint
 
-CUDA reads MLX affine 2/3/4/5/6/8-bit projections in groups of 32/64/128,
-including mixed layers. A fused projection keeps members separate when their
-bit width or group size differs. The CLI checks supported affine metadata
-before downloading weights and validates tensors again at load.
+| Checkpoint | Weights | GPUs | `--vision` | bf16 prompts against `--prefill-fp8` |
+| --- | --- | --- | --- | --- |
+| `TensorFold/Qwen3.8-27B-MLX-4bit` | MLX affine 4-bit, groups of 64 | one or two | yes | 0.73-0.82x from 2k to 128k |
+| `nvidia/Qwen3.8-27B-NVFP4` | NVFP4 MLP and head, FP8 attention and DeltaNet | one | no | uses the checkpoint's own math |
+| `turboderp/Qwen3.8-27B-exl3` (3.00bpw) | EXL3 | one | yes, see [images](../vision.md) | the same speed |
 
-## CUDA
+Other MLX affine weights work too: 2, 3, 4, 5, 6 or 8 bits in groups of 32, 64 or 128, also mixed by layer ([quantization](../quantization.md)). The
+CLI checks the format before it downloads weights. `Mia-AiLab/Qwen3.8-27B-EXL3`, its 2.0 and 3.5 bpw versions and the drafter
+`Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw` were never loaded here.
 
-On CUDA the 27B serves NVFP4 and EXL3 checkpoints, and the MLX-affine checkpoint supported on either one or two ranks. `tensorfold serve` loads the checkpoint you name; it picks
-none by itself. Use the [CUDA container setup](../../RUNBOOK.md#dgx-spark) for any of them. Prompts take bf16
-activations by default; what that costs against the FP8 prompt path (`--prefill-fp8`) depends on the format
-([prompt precision](cuda.md#prompt-precision)):
+Use the [CUDA container setup](../../RUNBOOK.md#dgx-spark) for any of them. What the precision options mean: [CUDA guide](cuda.md#prompt-precision).
 
-| Checkpoint | Weights | Ranks | bf16 prompts against `--prefill-fp8` |
-| --- | --- | --- | --- |
-| `nvidia/Qwen3.8-27B-NVFP4` | NVFP4 MLP and head, FP8 attention and DeltaNet | one | not measured yet |
-| `turboderp/Qwen3.8-27B-exl3` (3.00bpw) | EXL3 | one | unchanged: EXL3 prompts never took FP8 activations |
-| `TensorFold/Qwen3.8-27B-MLX-4bit` | MLX affine 4-bit, groups of 64 | one or two | 0.73-0.82x from 2k to 128k |
+### MLX 4-bit, one or two GPUs
 
-Mia-AiLab publishes EXL3 packs of the model (`Mia-AiLab/Qwen3.8-27B-EXL3`, `Mia-AiLab/Qwen3.8-27B-EXL3-2.0bpw`,
-`Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw`) and an EXL3 DFlash2 drafter (`Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw`); none
-has been loaded here yet.
+The command at the top serves one GPU. For two, pull the model and drafter on both machines, then start rank 1 before rank 0:
+
+```bash
+tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
+tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
+```
+
+One and two GPUs each have their own serial reference: replies can differ in the last bits between them. For developers:
+[kernel map](../../src/tensorfold/families/qwen3_5/cuda/README.md).
 
 ### NVFP4 checkpoints
-
-The CUDA engine reads NVIDIA's ModelOpt export of the model (`nvidia/Qwen3.8-27B-NVFP4`: NVFP4 MLP and head, FP8
-attention and DeltaNet projections, bf16 embedding and gates) as it ships. The reader also takes
-compressed-tensors NVFP4 and FP8 exports, and ModelOpt mixed exports whose FP8 layers keep a scale per output channel
-with dynamic per-token inputs ([AEON's](#aeon-mixed-nvfp4-export)). The `RishabhSinha/Qwen3.5-9B-NVFP4` packed export
-has the bounded public-constructor qualification described in [NVFP4 precision](cuda.md#nvfp4-precision); other
-export layouts
-retain their separate validation scope. Each projection is read by its tensors: NVFP4 codes with their e4m3 block scales and
-FP8 bytes go to the device unchanged. Under `--precision full`, the lane matmuls turn them into exact bf16 operands
-(an e2m1 code times
-its block scale fits bf16), so greedy drafted replies equal `"draft": false` ones and prompts keep their bits in any
-chunking. `--parallel` serves concurrent requests as on the MLX checkpoint, each reply equal to the same request
-alone. One GPU: `--tp 2` stops at startup (two ranks read the MLX checkpoint), and so does `--vision` until image
-input is qualified on this checkpoint. The default `--precision checkpoint` selects the checkpoint activation math
-described in [NVFP4 precision](cuda.md#nvfp4-precision).
 
 ```bash
 tensorfold pull nvidia/Qwen3.8-27B-NVFP4 z-lab/Qwen3.8-27B-DFlash2
 tensorfold serve nvidia/Qwen3.8-27B-NVFP4 --host 0.0.0.0 --port 8080
 ```
 
-Under `--precision full`, prompts take bf16 rows on a prompt GEMM that reads the stored bytes: each FP8 byte and each NVFP4 code times its
-block scale is exact in bf16, summed in fp32 over the inputs, the tensor scale last. `--prefill-fp8` restores the FP8
-prompt matmul (FP8 projections as stored, NVFP4 ones staged to e4m3 once a chunk, a step that rounds by 2^-4 at most,
-and e4m3 activations). Decode, measured on one DGX Spark (GB10) through `tensorfold serve` against the MLX 4-bit
-checkpoint on the same engine and box, alternating (MLX, NVFP4, NVFP4, MLX), 64 tokens, five seeds, medians:
+The engine reads NVIDIA's ModelOpt export as it ships, compressed-tensors NVFP4 and FP8 exports, and mixed ModelOpt exports such as
+[AEON's](#aeon-mixed-nvfp4-export). Codes and scales go to the GPU unchanged. By default the layers run in the checkpoint's own activation math;
+`--precision full` uses bf16 activations ([NVFP4 precision](cuda.md#nvfp4-precision), with quality and speed on an RTX PRO 6000).
+
+- One GPU: `--tp 2` and `--vision` stop at startup.
+- `--parallel` works as with the MLX checkpoint.
+- With `--precision full`, `--prefill-fp8` selects FP8 prompts. They round NVFP4 codes to e4m3, by 2^-4 at most.
+
+Decode on one DGX Spark (GB10) against the MLX 4-bit checkpoint, same engine and box, alternating (MLX, NVFP4, NVFP4, MLX), 64 tokens,
+five seeds, medians:
 
 | Cell | NVFP4 | MLX 4-bit | vLLM MTP=3 (NVFP4) |
 | --- | ---: | ---: | ---: |
@@ -109,32 +98,22 @@ TOKENIZER=$(python3 -c "from huggingface_hub import hf_hub_download as get; prin
 tensorfold serve AEON-7/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4-MIXED --tokenizer "$TOKENIZER"
 ```
 
-The tokenizer results come from CPU comparisons of the two files. In the historical coupled-sampler qualification on one DGX Spark (GB10) with the upstream tokenizer,
-the default `--precision checkpoint` and DFlash2, drafted replies equal serial ones token for token (greedy and seeded,
-also under `full`), and a reply resumed from a cached prompt equals a cold one. 512-token replies decoded at 76.4
-(code), 30.5 (chat), 81.1 (JSON) and 11.1 (Hindi) tok/s greedy on the engine at an 8,192-token context, against
-11.2-12.2 serially, and at 31-53 tok/s through `tensorfold serve` at short and 4,096-token prompts. Prompts ran at
-about 1,750 / 2,580 / 2,300 tok/s at 4k / 16k / 32k tokens. The tool, needle and KL gates are pending;
-[the validation record](../records/optimization-validation.md#qwen38-27b-aeon-mixed-nvfp4-2026-10-19) has the conditions,
-including the GB10's thermal observations at long prompts.
+With the upstream tokenizer, the default precision and DFlash2, on one DGX Spark (GB10), 2026-10-19: 512-token greedy replies decoded at 76.4 (code), 30.5
+(chat), 81.1 (JSON) and 11.1 (Hindi) tok/s in the engine at an 8,192-token context, against 11.2-12.2 without drafts, and at 31-53 tok/s through
+`tensorfold serve` with short and 4,096-token prompts. Prompts ran at about 1,750 / 2,580 / 2,300 tok/s at 4k / 16k / 32k tokens. Tool use, recall
+and output quality against a reference were not tested
+([conditions](../records/optimization-validation.md#qwen38-27b-aeon-mixed-nvfp4-2026-10-19)).
 
 ### EXL3 checkpoints (experimental)
 
-The CUDA engine also reads turboderp's EXL3 packs of the model (`turboderp/Qwen3.8-27B-exl3`, a branch per size,
-`mul1` codebook, 6-bit head) through the shared EXL3 module ([EXL3 weights](exl3.md)) and drafts with
-`z-lab/Qwen3.8-27B-DFlash2`. One GPU: two ranks read the MLX checkpoint. Download a size by its branch, then
-serve the folder:
+The engine reads turboderp's EXL3 packs (`turboderp/Qwen3.8-27B-exl3`, a branch per size, `mul1` codebook, 6-bit head) through the shared
+[EXL3 module](exl3.md), on one GPU. Download a size by its branch, then serve the folder:
 
 ```bash
 python -c "from huggingface_hub import snapshot_download as d; d('turboderp/Qwen3.8-27B-exl3', revision='3.00bpw', local_dir='qwen27b-exl3-3.00bpw')"
 tensorfold pull z-lab/Qwen3.8-27B-DFlash2
 tensorfold serve qwen27b-exl3-3.00bpw --host 0.0.0.0 --port 8080
 ```
-
-Verify windows use the row-invariant EXL3 linear, so greedy drafted replies equal `"draft": false` ones; prompts use the
-EXL3 prompt path (W_q decoded once a chunk, a fixed-tile GEMM), whose bits do not depend on chunking, so the
-engine keeps prompt ends as it does for the MLX checkpoint. The drafter reads the target's 6-bit head over its
-draft vocabulary by slicing the head's 128-column strips as stored: its logits are the target's, bit for bit.
 
 Measured on one DGX Spark (GB10) through `tensorfold serve`, the 3.00bpw pack against the MLX 4-bit checkpoint on
 the same engine and box, the [public benchmark command](README.md#measurements), medians of 15 runs a cell:
@@ -153,21 +132,7 @@ MLX checkpoint's bf16 prompts and half its `--prefill-fp8` ones. The engine and 
 a 64k prompt peaks at 28 GiB allocated. Other branches of the pack load through the same path; only 3.00bpw is
 measured here.
 
-### MLX 4-bit, one or two ranks
-
-One or two ranks are supported. Pull the model and drafter on every rank, then start rank 1 before rank 0:
-
-```bash
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
-```
-
-The verify matmul fixes reduction order by weight shape. Tree attention reads only committed keys and the
-node's own path; recurrent commits replay that path. Two-rank reductions gather fp32 partials and add in
-rank order. Each rank count has its own serial reference. See the
-[CUDA kernel map](../../src/tensorfold/families/qwen3_5/cuda/README.md).
-
-### Concurrent requests
+## Several requests
 
 ```bash
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --parallel 16 --context 8192 --name bench
@@ -186,7 +151,7 @@ and `--max-num-seqs 16` serves 132.1 tok/s at 51.7 GiB on the same Spark. At 8 a
 serves 147.5 and 112.0 tok/s. `tools/shared_prefix_prompts.py` builds the workload and
 `tools/shared_prefix_load.py` sends it (`--concurrency`, `--mem` for the memory peak).
 
-### Context and YaRN
+## Context and YaRN
 
 The checkpoints declare 262,144 positions of default RoPE, and `tensorfold serve` admits that by default. On CUDA,
 `--yarn-factor F` extends the text RoPE with static YaRN to F times the native positions; the upstream card's
@@ -196,91 +161,43 @@ The checkpoints declare 262,144 positions of default RoPE, and `tensorfold serve
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --yarn-factor 4 --context 1048576
 ```
 
-YaRN interpolates the low-frequency rotary pairs, keeps the high-frequency ones and scales cos and sin by its
-amplitude (Transformers' formula; 1 + 0.1 ln F, 1.1386 at F = 4) in every prompt, decode, verify and concurrent
-forward, for the MLX, EXL3 and NVFP4 checkpoints and on two ranks, which must be given the same factor. A checkpoint
-that declares YaRN in its config brings its own factor, which `--yarn-factor` overrides. The startup log prints the
-factor, amplitude, original context and position limit. The DFlash2 drafter keeps its own RoPE: it only proposes
-tokens. The card notes that static YaRN applies at every length and can hurt short texts. `--context` still sets
-admission, within the memory estimate: bf16 attention caches take 64 KiB a token (16 attention layers, 4 KV heads of
-256), 64 GiB for one stream at 1,048,576 tokens.
+- YaRN applies to every prompt and decode path, for MLX, EXL3 and NVFP4 checkpoints. Both ranks of `--tp 2` need the same factor.
+- A checkpoint can declare YaRN itself; `--yarn-factor` overrides it. Startup prints the factor, amplitude (1.1386 at factor 4) and position limit.
+- `--context` still decides how much memory is reserved: bf16 attention caches take 64 KiB a token, 64 GiB for one stream at 1,048,576 tokens.
+- The drafter keeps its own positions. It only proposes tokens.
+- The model card notes that static YaRN applies at every length and can hurt short texts.
+- Frequencies and rotation were tested against Transformers and on a synthetic model. The full model was never run at the longer window: recall,
+  quality, memory and speed there are unknown.
 
-Checked so far: the frequencies come from the shared policy that is tested against Transformers', the q/k rotation
-kernel is tested against a float reference with the amplitude, and a synthetic-model GPU test checks that every forward
-path rotates with it. A full-model run at the extended window (long-context retrieval, the quality gates, memory and
-speed) is pending.
-
-### Structured output
+## Structured output
 
 With `pip install 'tensorfold[grammar]'` (xgrammar), serving on one or two GPUs enforces `response_format` and the
-`guided_*` fields: target rows are masked by their paths' grammar before sampling. Greedy serial identity and the
-sampled distribution/repeat/cache/batch contracts above apply. See [the API reference](../api.md#structured-output).
+`guided_*` fields: target rows are masked by their paths' grammar before sampling. The rules under
+[replies and sampling](#replies-and-sampling) apply. See [the API reference](../api.md#structured-output).
 
-### Historical public-fixture results
+## Replies and sampling
 
-The earlier CUDA recipe reports these decode medians in NVIDIA's `pytorch:26.07-py3` container on GB10.
-They are retained as historical results, not measurements of the merged 0.3.5 release.
+- **Greedy** replies are the same with and without drafts.
+- **Sampled** replies use rejection sampling: the right distribution, but other tokens than without drafts. A fixed seed with the same settings repeats the
+  drafted reply, also with a reused prompt or beside other requests ([checks](../records/rejection-sampling-validation.md)).
+- **Defaults** come from the checkpoint's `generation_config.json`, `repetition_penalty` included, as in vLLM. A checkpoint can disagree with its
+  model card: AEON's export declares `repetition_penalty` 1.05 where its card recommends 1.0. To follow a card, pass `--repetition-penalty`,
+  `--temperature`, `--top-p` and `--top-k` yourself.
+
+## Measurements with the public benchmark
+
+MLX 4-bit in NVIDIA's `pytorch:26.07-py3` container on GB10, decode medians from the original project. This fork has not repeated them.
 
 | Ranks | Code sampled | Chat sampled | Code greedy | Chat greedy |
 | --- | ---: | ---: | ---: | ---: |
 | One | 49.6 tok/s | 45.8 tok/s | 49.2 tok/s | 45.9 tok/s |
 | Two | 82.4 tok/s | 58.9 tok/s | 76.2 tok/s | 71.1 tok/s |
 
-Reproduce the workload with the checkpoint above, default drafting and the
-[public benchmark command](README.md#measurements). Its fixed prompts, 64-token replies, seeds 1234
-through 1238 and sampling settings define these cells. For one rank, omit the tensor-parallel flags. Record the runtime
-and model revision with any new result; these historical rates are not predictions for another runtime.
+To repeat them, use the checkpoint and default drafts with the [public benchmark command](README.md#measurements); its prompts, 64-token replies and
+seeds 1234 to 1238 define these cells.
+
+A change to a kernel needs these comparisons: rows alone and in windows, tree paths and committed state, drafted against serial, resumed against
+fresh, and concurrent against single requests, with thinking on and off and with tools.
 
 <a id="a-64-gb-m5-pro-on-0351"></a>
-
-## Historical Apple Silicon results
-
-@benwilson measured these on a 64 GB M5 Pro with TensorFold 0.3.5.1 for issue #70.
-The issue's first comment has the archived logs, request bodies and fixture builder.
-
-| | |
-| --- | --- |
-| Machine | MacBook Pro Mac17,9, Apple M5 Pro, 20-core GPU, 64 GB, macOS 26.5.2 (25F84), on AC power |
-| Budget | 44.8 GiB: 70% of 64 GB, under the 55 GiB Metal working set (`iogpu.wired_limit_mb=56320`) |
-| Runtime | TensorFold 0.3.5.1 (`beddbb7`, from the tag), Python 3.12.13, mlx and mlx-metal 0.31.2, mlx-lm 0.31.3 |
-| Checkpoints | `TensorFold/Qwen3.8-27B-MLX-4bit@70ae7fac`, `z-lab/Qwen3.8-27B-DFlash2@50307d4c`, `TensorFold/Qwen3.8-27B-oQ2@8cf0a7da` |
-| Launch | `tensorfold serve <model> --name bench`, plus `--drafter none` or `--no-drafts` where named |
-| Peak memory | `ri_lifetime_max_phys_footprint` from `proc_pid_rusage` |
-
-| Configuration | Fitted context | Peak footprint | Workload that set the peak |
-| --- | ---: | ---: | --- |
-| Qwen3.8-27B + DFlash2 | 140,288 | 43.69 GiB | prompts up to 139,922 tokens, cold and resumed |
-| Qwen3.8-27B, `--drafter none` | 152,576 | 39.87 GiB | a 152,210-token prompt, cold and resumed |
-| Qwen3.8-27B-oQ2 + DFlash2 | 172,032 | 43.81 GiB | a 171,667-token prompt, cold and resumed |
-
-Long prompts used the source of `ggml-org/llama.cpp@90c26fcd` (`src/*.cpp`, then `ggml/src/*.c*`, sorted),
-tokenized by the served model and cut to N tokens behind a nonce line. Replies were 64 tokens, greedy, with
-`ignore_eos` and thinking off; the resumed request adds one assistant and one user turn.
-
-| Rendered prompt | Cold TTFT | Prefill | Decode at depth | Resumed: cached, TTFT |
-| ---: | ---: | ---: | ---: | --- |
-| 8,224 | 19.5 s | 423 tok/s | 25.5 tok/s | 8,192, 0.25 s |
-| 16,417 | 41.0 s | 401 tok/s | 29.8 tok/s | 16,384, 0.31 s |
-| 32,800 | 90.5 s | 363 tok/s | 24.4 tok/s | 32,768, 0.37 s |
-| 65,569 | 221.6 s | 296 tok/s | 20.5 tok/s | 65,536, 0.61 s |
-| 98,337 | 395.1 s | 249 tok/s | 15.8 tok/s | 98,304, 0.69 s |
-| 131,106 | 578.4 s | 227 tok/s | 15.7 tok/s | 0, 574 s (#71) |
-| 139,922 | 640.5 s | 219 tok/s | 16.3 tok/s | 0, 644 s (#71) |
-
-Decode medians from the [public benchmark command](README.md#measurements), in tok/s for code sampled, chat
-sampled, code greedy and chat greedy: 62.8, 45.9, 61.2 and 56.2 with DFlash2; 16.6, 16.1, 16.2 and 16.3 with
-`--no-drafts`; 16.2, 16.2, 16.6 and 16.4 with `--drafter none`; 41.8, 37.2, 92.1 and 47.9 for oQ2 with DFlash2.
-`tools/bench_concurrent.py --alone --serial` at 1, 2, 4 and 8 streams found all 180 concurrent replies equal to
-their solo runs and every solo run equal to `"draft": false` (60 of 60 for oQ2 at 1 and 4). Code greedy served
-78.9, 117.7, 158.2 and 201.4 tok/s in aggregate at 1, 2, 4 and 8 streams. The release checks (drafted against
-serial, resumed against fresh, by `token_sha`) matched on 8 of 8 short-prompt cells and 4 of 4 cells at 8,192
-tokens with a real resume, and replays after a restart matched too. A conversation grown by 6,144 tokens a turn
-to the 140,288 window kept swap at 653 to 656 MB, with a 43.57 GiB peak footprint.
-
-## CUDA verification
-
-The [former calibration procedure](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-27b.md#calibration-and-checks)
-is part of the historical MLX results.
-
-Kernel tests check rows alone and in windows, tree paths and committed state. Release checks must also
-compare drafted/serial, resumed/fresh and concurrent/solo requests with thinking on and off and tools.
+Results on a 64 GB M5 Pro with the removed MLX backend: [measurement archive](../records/measurement-archive.md#a-64-gb-m5-pro-on-0351).

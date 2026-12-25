@@ -1,7 +1,8 @@
-# Performance development paused 2026-10-21
+# Status of the GB10 speed work on 2026-10-21
 
-Historical record: optimization development later resumed; see the
-[SC117 optimization closeout](verification-sc117-optimization-closeout-20261115.md).
+The state in which the work on Gemma 4 on a GB10 was interrupted. No candidate of that round was selected; the direct FP8 packing
+was rejected. Outcome: work resumed later ([Gemma 4 on a GB10](gemma4-cuda-validation.md)). Guide: [GB10
+deployment](../../deploy/gb10/README.md).
 
 Optimization development is paused at the user's request. No new candidate from
 this campaign completed all model/performance gates; no new performance gain is

@@ -1,16 +1,11 @@
 # CPython 3.15.2 runtime (V100)
 
-CPython 3.15.2 is the project's only supported runtime. The audited
-[source foundation](source-foundation.md) builds the V100 image on it: the builder
-installs the pinned standalone archive at `/opt/python3.15`, every closure is
-resolved on CPython 3.15, and packages without a usable cp315 wheel are owned
-source builds. This page records why each workaround exists and the evidence; the
-first measurements below used an earlier experimental candidate image, and the
-pipeline-built image is verified separately (see the ledger and the README).
+CPython 3.15.2 is the project's only supported runtime. This page explains why the V100 image needs patches and source builds for it, what
+changed in TensorFold, and what the change of runtime measured. To build the image, use the [source foundation](source-foundation.md).
 
 ## Runtime and dependencies
 
-| Component | previous 3.12 image (`cf8c0ff6`) | CPython 3.15.2 image |
+| Component | Last 3.12 image (`cf8c0ff6`) | CPython 3.15.2 image |
 | --- | --- | --- |
 | CPython | Ubuntu 24.04 apt 3.12.3 | python-build-standalone `20261110` `cpython-3.15.2` `x86_64-unknown-linux-gnu-install_only_stripped` (sha256 `ad23d1b73fac26440b0306ae06911031344c49a90ec19716c8362e7fa40cae43`), installed unchanged at `/opt/python3.15` |
 | PyTorch | owned source `05adb434` for cp312 | same owned source and `source_build.sh` framework flags, rebuilt for cp315 |
@@ -33,7 +28,7 @@ Why each workaround exists:
   official cp312 wheel.
 - xgrammar's tvm-ffi bindings compile as C++20 and its core as C++17; GCC 13
   LTO then reports `-Wodr` for `std::variant`, which upstream's `-Werror` makes
-  fatal. The candidate builds it with `CXXFLAGS=-Wno-error=odr` (warning kept).
+  fatal. It is built with `CXXFLAGS=-Wno-error=odr` (warning kept).
 - The standalone interpreter is built against old kernel headers, so `fcntl`
   lacks the memfd seal names; the media frontend uses the Linux seal ABI values.
   It is also the only 3.15 build here with the experimental JIT available
@@ -53,15 +48,10 @@ Why each workaround exists:
   +2.62 GB of fixed TP RPC obligation (streamed RPC publisher failure notes).
 - The stable-ABI FD owner is named `_fd_owner.abi3-x86_64-linux-gnu.so` on 3.15.
 
-## Building the image
-
-Use the source foundation's build stages; the owned builds run in its
-`owned-wheels` phase. The serving image chain is SDK, `sm70-triton32-v1` runtime
-profile, `Dockerfile.pillow`, then `Dockerfile.application-wheel`. The first measurements below came from an experimental
-image assembled outside the pipeline (FROM the 3.12 image, separate caches); that
-recipe is superseded and not maintained.
-
 ## Measured evidence
+
+The 3.15 side is an early candidate image, put together by hand before the [current build](source-foundation.md#build-stages) existed. This
+record holds no measurement of the current image against 3.12.
 
 8×V100, SC117 IQ3_S + Q8_0 MTP drafter, TP8/ETP4, MTP4 confidence 0.7, INT8 KV,
 `--context 262144 --parallel 32 --kv-full-windows 32`, manifest `m-profile7h32`, greedy,
@@ -101,10 +91,7 @@ wip image's stale protected install manifest.
   the owned PyTorch build and the 3.15 Limited API FD owner are GIL builds, and
   serving already uses one process per tensor-parallel rank.
 
-## Remaining items
+## Elsewhere
 
-- The media image's closures were regenerated and the media image rebuilt on
-  CPython 3.15.2; see the [media foundation](media-foundation.md#cpython-3152-build).
-- GB10 (`deploy/gb10`) is ported in source and its ARM64 locks are generated natively
-  on GB10 (re-locked 2026-12-01); the ARM64 image build and qualification are pending
-  ([GB10 guide](../gb10/README.md)).
+- Media layer: rebuilt on 3.15.2 ([media foundation](media-foundation.md#what-is-in-it)).
+- GB10: [GB10 guide](../gb10/README.md) and [its foundation](../gb10/foundation.md).

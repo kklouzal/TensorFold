@@ -222,8 +222,8 @@ def _reduce(PART, OUT, total, SK: tl.constexpr, BLOCK: tl.constexpr, F32: tl.con
 
 
 # The tiled kernel's launch: (groups whose scales/biases/group sums are loaded ahead, warps, stages, columns per
-# program), measured on the hyper-connection shapes on dev-01 (sm_120); every choice gives the same bits. By row
-# bucket, and for those shapes by window rows: the smallest windows run narrow 2-warp programs without pipelining.
+# program), measured on the hyper-connection shapes on an RTX PRO 2000 (sm_120); every choice gives the same bits. By
+# row bucket, and for those shapes by window rows: the smallest windows run narrow 2-warp programs without pipelining.
 CONFIG = {16: (2, 4, 3, 64), 32: (1, 4, 3, 64), 64: (1, 4, 2, 64), 128: (0, 8, 2, 64)}
 TUNED = {                   # (n, k): ((up to rows, launch), ...): the first that covers the window
     (324, 10240): ((4, (1, 2, 1, 32)), (16, (2, 2, 3, 64)), (32, (0, 2, 1, 64))),
@@ -262,7 +262,7 @@ def split_for(n: int, k: int) -> int:
 # The frag lane matmul's launch by chip (major, minor, SMs) and shape, where measured: per (n, k), (up to rows, block
 # of TENSORFOLD_QMM_LANE_TILES, clusters allowed), the first that covers the window; else the row bucket's block with
 # clusters. Blocks and the cluster/reduce-kernel slice sum never change a row's bits (fixed K slices, groups in order).
-# dev-01 (RTX PRO 2000, sm_120, 34 SMs; data/qmm micro, DRAM-cold weights, vs the bucket blocks): 128 columns on 4
+# RTX PRO 2000 (sm_120, 34 SMs; data/qmm micro, DRAM-cold weights, vs the bucket blocks): 128 columns on 4
 # warps, 3 stages to 16 rows (0.90-0.99x the 64-column blocks' time; out projections 0.88x), 32 x 128 on 4 warps to
 # 32 rows (0.80-0.89x at 17-20 rows; to 32, the same grids); the draft head (fp32 out) 2 stages (0.93x at 1-4 rows);
 # the 2560 x 2560 K split staged instead of clusters (at most 17 clusters of 4 fit at a time: 0.53-0.71x to 16 rows,

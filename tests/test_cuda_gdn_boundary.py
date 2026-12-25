@@ -236,8 +236,9 @@ class GDNBoundary(unittest.TestCase):
             ns['replay_table'](*args, in_place=True)
 
     def test_tree_passes_its_chips_chain_rows_and_unmeasured_chips_keep_eight(self):
-        """``tree`` hands the extension ``CHAIN_ROWS`` for its device's chip: 4 value rows a warp on dev-01, and on
-        every chip outside the table (GB10 among them) the 8 chains ran before it; the table names only 4 or 8."""
+        """``tree`` hands the extension ``CHAIN_ROWS`` for its device's chip: 4 value rows a warp on the RTX PRO 2000,
+        and on every chip outside the table (GB10 among them) the 8 chains ran before it; the table names
+        only 4 or 8."""
 
         nodes = [node for node in ast.parse(SOURCE.read_text()).body
                  if isinstance(node, ast.FunctionDef) and node.name in {'tree', '_record_pointers'}

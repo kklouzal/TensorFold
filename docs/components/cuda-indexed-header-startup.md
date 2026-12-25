@@ -1,5 +1,13 @@
 # CUDA indexed checkpoint startup
 
+How the server reads the headers of a checkpoint with many tensors before it loads weights.
+
+| | |
+| --- | --- |
+| Code | `headers` in `src/tensorfold/cuda/capacity.py` |
+| Used | always, for every CUDA family; the faster path applies to large index files |
+| A change must keep | every check on the shard paths |
+
 Large Safetensors indexes resolve each distinct shard target once during a
 header operation, then recheck targets before publishing the complete mapping.
 Index/schema validation, authorization of every shard, checks before opening
@@ -12,28 +20,6 @@ as required by the header reader. Publication checks reject a persistent
 symlink retarget; neither the original nor optimized reader provides an atomic
 filesystem snapshot or detects every transient retarget.
 
-On the RTX PRO 2000 Blackwell host with 64 GB system RAM, the actual
-Qwen3.8-Flash-Next EXL3 index contained 304,105 entries. Eight alternating paired
-header calls consumed identical complete dictionaries. Mean relative latency
-decreased 84.81%; the conditional paired 95% interval was 83.61–86.01% faster.
-
-Four fresh unprofiled public constructors ran in baseline/candidate/candidate/
-baseline order with four slots, context 2,048, YaRN factor 2, int8 K/V, automatic
-expert caching, eager execution, and prefetch disabled. Initial private compiler
-caches were empty. Constructor times were 277.232/231.081/230.387/279.883 seconds.
-The candidate/baseline geometric latency ratio was 0.8283; its conditional
-paired 95% interval was 0.7650–0.8969. This is two starts per arm and two paired
-log ratios, with an independence/normality assumption; it supplies no population
-tail guarantee.
-
-All four runs had identical capacity plans and 1,767 initialized weight records
-covering 36,063,143,264 observed tensor bytes. Both serial and MTP 64-token
-teacher outputs matched in each run. The byte scope excludes mapped PLE payload,
-mutable scratch, dynamic pointers and cache storage; tensor aliases can be
-counted twice. Resource budgets, no-swap/OOM checks and clean retirement passed.
-This qualifies indexed-header startup in that configuration, without a
-generation-throughput or unrelated loader-lifecycle claim.
-
-Full raw receipts and independent admission are retained under
-`task-artifacts/quality-preserving-optimization`: the metadata actual 02 and
-constructor actual 02–05 artifacts, plus `capacity-index-canonical-disposition-actual02-05.json`.
+Measured with the Flash Next EXL3 index (304,105 entries) on an RTX PRO 2000 Blackwell: reading the headers took 84.81% less time, and a whole start
+230 to 231 seconds instead of 277 to 280 (two starts each).
+[Conditions](../records/measurement-archive.md#text-moved-from-recipe-and-component-pages-2026-12-25).

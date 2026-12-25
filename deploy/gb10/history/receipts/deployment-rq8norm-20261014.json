@@ -36,7 +36,7 @@
   "tool_call_round_trip": true,
   "harness_provider_status": "reachable, compatible, contextMaximum 1048576",
   "gb10_kernel_identity": "44 Triton entries compiled after the cutover: 2 proven (_merge, _merge_multi); 42 have machine code never run on this GB10 before (_prep_multi 26, _attn_prep 13, _chunks_multi 2, _chunks 1): this source's rotorquant8-norm KV kernels. The previous rotorquant8-norm service (9acb28c3, 2026-10-10..13) ran older versions of these kernels",
-  "safety": "host monitor streamed to dev-01 (sessions/rq8-20261014/host-monitor.log); memguard.sh 4096 qwen38-flash-next-tf running on GB10 (kills the container if MemAvailable falls under 4 GiB; log audit-20261013/memguard-rq8-prod.log)",
+  "safety": "host monitor streamed to DESKTOP_HOST (sessions/rq8-20261014/host-monitor.log); memguard.sh 4096 qwen38-flash-next-tf running on GB10 (kills the container if MemAvailable falls under 4 GiB; log audit-20261013/memguard-rq8-prod.log)",
   "reference_token_hashes": "none for rotorquant8-norm on this source (stage_exact references are rotorquant6-norm)",
   "full_model_quality": "unrun",
   "filled1M_capacity": "unrun"

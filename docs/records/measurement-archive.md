@@ -5,7 +5,7 @@ its source, image, hardware, workload and quality settings. A later image or con
 entry means current on its date.
 
 Today's numbers are in the [README](../../README.md#measured-performance-and-tested-hardware); how the lanes got there is in the
-[performance and status history](../performance-history.md).
+[performance and status history](performance-history.md).
 
 ## Measured performance and tested hardware
 
@@ -716,7 +716,7 @@ The compact arm's observed **sampled cgroup RAM peak** was approximately **45.21
 
 Separate completed controls include same-format sampling/drafting/grammar/logprob equality, a header-only EXL3 constructor comparison with a **17.17%** conditional reduction, and complete HTTP metadata operations where Linux reused connections improved while fresh-connection differences remained uncertain. They use distinct workloads/source identities and must not be added together as one speedup. The transport result is not model throughput. Exact conditions, intervals, startup costs and remaining gates are in [optimization validation](optimization-validation.md) and [RAM experts](../recipes/ram-experts.md).
 
-Earlier native ARM64 **GB10/SM 121** trials appear in the [deployment guide](../../deploy/gb10/README.md). The [Qwen recipe](../recipes/qwen3.8-27b.md#a-64-gb-m5-pro-on-0351) retains the 64 GB M5 Pro memory results from TensorFold 0.3.5.1 with MLX 0.31.2. Two-GPU execution, full KV pairing and head-shape coverage, and general 524k-context quality require separate CUDA checks.
+Earlier native ARM64 **GB10/SM 121** trials appear in the [deployment records](../../deploy/gb10/history/deployments-2026-10.md). The [Qwen recipe](../recipes/qwen3.8-27b.md#a-64-gb-m5-pro-on-0351) retains the 64 GB M5 Pro memory results from TensorFold 0.3.5.1 with MLX 0.31.2. Two-GPU execution, full KV pairing and head-shape coverage, and general 524k-context quality require separate CUDA checks.
 
 #### Additional exercised checkpoints
 
@@ -1935,3 +1935,1181 @@ Managed CUDA toolkit-state reads preserve the original read error and an
 independent close failure. Thirteen targeted host checks passed; the same
 64 MiB limit, file-opening behavior and toolkit validation remain in force.
 [Scope and pending image qualification](../components/cuda-managed-state-io.md).
+
+## Results from the reference page (October to December 2026)
+
+These paragraphs stood in the [reference](../fork-reference.md) between its instructions until 2026-12-25. They are results of the named
+sources and images, not a description of today's build.
+
+### Small all-gathers on eight V100s
+
+`TF_SMALL_GATHER_BYTES=N` routes small all-gathers through a peer-mailbox kernel instead of NCCL. On 8x V100-SXM2 (image `cf8c0ff6`,
+standalone 8-process check, in-graph median per call) per-rank medians were:
+
+| Bytes per rank | Mailbox kernel | NCCL |
+| --- | --- | --- |
+| 8 B | 3.7-4.4 us | 15.4-16.5 us |
+| 50 KiB | 16.0-16.3 us | 28.9-29.6 us |
+| 128 KiB | 35.4 us | 40.6 us |
+| 256 KiB | 58.7 us | 58.7 us |
+
+NCCL is faster beyond 256 KiB, so N=131072 was the measured choice for gathers alone; with the small row all-reduce N=262144 measured
+faster at C8. Bitwise equality with NCCL and 1,000 varying-data graph replays passed in that check. Later, each launch was limited to half
+of the device's resident blocks so that the spinning gathers of two communicators stay co-resident. This lowers the per-row block count only for
+payloads above about 50 KiB; the latencies above predate that bound and were not measured again. DeepSeek-V4.1 opens a second mailbox for its
+decode gathers: 9.0 MB per GPU, 128-byte lines with 120 payload bytes, for gathers of up to 529,920 bytes per rank. A descriptive SC117
+TP8/ETP4 C1 serving run (2026-11-14, with the small-M dense and prompt-attention kernels) used N=131072; it is not a qualification
+receipt. The maintained GPU check, `tests/cuda/test_sm70_small_gather.py`, had not been run when this was written.
+
+### Captured decode rounds on GB10
+
+Earlier fixed-budget GB10 measurements of Flash Next found 1.6 to 2.4% faster decode with captured rounds, no established difference from
+programmatic dependent launch, up to 8.7% faster long-context decode from the multi-CTA sparse-attention select and 34 to 38% faster
+RotorQuant 6 prompt passes; see [optimization validation](optimization-validation.md) for those sources, workloads and uncertainty.
+Automatic sizing of the graph memory passed the [source297 installed GB10 model
+protocols](gb10-nvfp4-validation.md#source297-auto-graph-protocols) and focused CPU contracts; the
+[user-selected four-stream profile](gb10-nvfp4-validation.md#controlled-eight-start-comparison-and-user-selection) has a separate
+controlled comparison.
+
+### Software checks
+
+- **GLM prompts:** all 253 CPU controls of the prompt adapter (literal origins in thinking-off transformations, Unicode capitalization, removal of
+  complete effort headers) passed on a rebuilt application with a matching CPU TorchVision layer. GPU vision and complete model execution were
+  not run.
+- **Prompt cancellation:** the 248 focused CPU checks and the updated image's accepted/running cancellation and recovery checks passed. The
+  black-box check does not establish when a GPU chunk first ran, nor instant physical retirement.
+- **V100 media image:** the 103 preparation and ownership controls and six CPU build/export stages passed; the final core and media images passed
+  protected audits, 25 installed and 88 frontend/replay controls ([media foundation](../../deploy/v100/media-foundation.md)).
+- **V100 source stack:** Q8 TP8/ETP4/MTP4 startup and two exact short text requests passed with NCCL 2.32.6 on all eight ranks. Full
+  SC117 multimodal, full-history and performance coverage was not run.
+- **Linux CPU qualification of Source06:** its 1,033-file read-only fixture passed native UID-1000 readability and hash checks before and after
+  the final rerun ([results](optimization-validation.md)).
+- **Host prefix tier of DeepSeek-V4.1:** a deployment with 16 lanes [restored 23 saved entries](deepseek-v41-v100-diary.md#verified-16-lane-w8-profile)
+  at startup.
+- **GB10, October 2026:** forty retired TensorFold containers were removed with their logs preserved. The
+  [deployment receipt of 2026-10-18](../../deploy/gb10/history/receipts/deployment-nvfp4-20261018.json) records the Flash Next service that
+  Gemma 4 replaced.
+
+### Gemma 4 SM70 baseline at `0913d721` (2026-11-15)
+
+Source `0913d721` exported with `git archive` and mounted read-only into image
+`cf8c0ff6…`; eight V100-SXM2-32GB (150 W cap, driver 580.178.04, governor
+`powersave`), TP8/ETP4, `--parallel 1`, `--context 66048`, FP16 KV, DFlash
+`--drafter-bits 8 --draft-rows 5`, `TF_SMALL_GATHER_BYTES=262144`, plan `plan-v1`
+(SHA-256 `b88d3803…`, corpus `a7de57cc…`). Five repeats after one warmup request
+per mode and length; geometric means with 95% intervals over repeats. All 50
+measured requests matched planned token counts with zero cached prompt tokens.
+
+| Mode | Metric | 4K | 8K | 16K | 32K | 64K |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| greedy (DFlash) | prefill tok/s | 4,970 (4,925–5,016) | 4,885 (4,768–5,005) | 4,807 (4,747–4,868) | 4,460 (4,377–4,545) | 3,862 (3,814–3,910) |
+| greedy (DFlash) | decode tok/s | 235.0 (219.8–251.3) | 222.3 (214.4–230.6) | 213.4 (196.9–231.4) | 204.9 (194.4–215.9) | 182.6 (172.6–193.2) |
+| sampled (serial) | prefill tok/s | 5,084 (4,926–5,248) | 4,950 (4,852–5,050) | 4,749 (4,696–4,802) | 4,473 (4,431–4,515) | 3,926 (3,895–3,958) |
+| sampled (serial) | decode tok/s | 185.7 (181.5–190.0) | 177.3 (174.8–179.8) | 173.8 (171.9–175.7) | 165.3 (165.0–165.5) | 152.8 (152.5–153.2) |
+
+C = 2–32 were not measured: at `0913d721` the Gemma 4 SM70 engine served one lane. Greedy decode
+varies with each repeat's prompt content (draft acceptance), which the paired
+comparison removes while both arms generate the same tokens; sampled decode varies by about 1%. Client and engine decode
+rates agreed within 0.1 tok/s. These are warmed, fresh-prompt C1 measurements of
+a source-mounted tree, not an installed-image qualification.
+
+A second process of the same source and configuration (A/A, five more repeats
+of the same prompts) scored `uncertain` against this baseline: aggregate ratios
+0.999 (0.994–1.004) for prefill and 0.997 (0.994–1.000) for decode; per-cell
+familywise intervals spanned about ±1–3% for most cells and ±4–9% for greedy
+32K prefill, sampled 4K–32K prefill and sampled 4K/8K decode (driven by single
+slow repeats). Effects smaller
+than these per-cell widths need more repeats or rely on the aggregate interval.
+These intervals came from the former repeat-paired rule; under the session rule
+one session per arm has 0 df, and this pair now serves as a `--calibration` group.
+
+## Results from the API reference (October to December 2026)
+
+These paragraphs stood in the [API reference](../api.md) until 2026-12-25. "Source" and "installed" name the build of that time.
+
+### Priority of foreground prompts on one Spark
+
+Under `--parallel`, Qwen3.8-27B and Qwen3.6 prefill a background prompt 1,024 rows a step. On one Spark, a short foreground request 0.3 s
+into a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s without the priority and 0.04 s alone (the 27B: 0.69-0.89 s
+against 2.98-3.66 s).
+
+### Thinking loop guard: calibration
+
+The thresholds were calibrated offline on recorded Gemma 4 26B-A4B roleplay
+thoughts. Replayed through the shipped detector (with a word-piece stand-in for the tokenizer), none of 121 ordinary
+thoughts would have been cut and all 53 looping ones were caught, every one by `single` (median after about 9,400
+characters, roughly 2,300 tokens; at most about 21,000 characters); only 3 lines of those ordinary thoughts were 64
+tokens or longer, so long paragraphs are barely represented. Synthetic loops were caught too: a 30-line block at its
+third copy (`triple`), a repeated word, and an unbroken 17-token sentence after six copies (`single`). Coding and
+mathematics thoughts have not been calibrated, and the guard has not yet been run on a GPU server.
+
+### Prompt reuse with positive temperature on Flash Next, eight V100s
+
+On the optimized SM70 profile, positive-temperature requests borrow kept
+prompt state like greedy ones (since 2026-11-19): a cached suffix is computed
+as its own prompt pieces, so it rounds differently from a cold prefill, but it
+is not less accurate. Measured with `tools/quality_eval/quality_eval.py
+cachecheck` (corpus-v2, 185 documents with prompts of at least 64 tokens,
+Q4 `rotorquant-iso64-norm4-h64`, 8x V100): a prompt extending a kept first
+half has decode NLL equivalent to cold (+0.0015, 95% CI [-0.0010, +0.0040],
+margin 0.005) and text-prefill NLL -0.0015 (CI [-0.0053, +0.0032]); an exact
+repeat is equivalent too (+0.0007, CI [-0.0004, +0.0018]) and bitwise
+identical on 157 of 185 documents. With INT8 KV the extension's decode NLL is
+equivalent (+0.00002, CI [-0.0013, +0.0013]); its text-prefill rows are
++0.0011 (CI [+0.0002, +0.0022]), worse within the 0.005 margin. These are the
+numerics greedy prefix reuse already had; positive temperature now shares
+them. Drafting remains enabled. Raw FP16/INT8 and
+the owned Rotor Q4 formats borrow prompt state; other SM70 Rotor Q4 sides
+prepare cold for either sampler. Independent cold prompts
+retain separate prefill passes while decode windows still batch.
+
+The legacy `rotorquant-signed128-4` and `rotorquant-signed64-norm4` sides prepare cold. Native and same-format live checks of those
+two legacy sides passed, and actual allocation supported four full 262,144-token
+windows. Same-format functional checks do not imply
+INT8 quality equivalence; measured quality/performance tradeoffs are documented in the
+[V100 validation record](v100-flashnext-validation.md).
+
+### Strict tools and structured output
+
+Verification at source `2dd77a9a` on the local RTX PRO 2000 Blackwell 16 GB uses the installed images in the
+[2026-10-17 qualification](optimization-validation.md#apistatistics-and-strict-tools-local-qualification-2026-10-17).
+The affected CPU gate passed 476 tests (one MLX-only skip); the focused GPU gate passed 29, including synthetic
+strict lanes/two-rank/MoE cases and the real Flash Next checkpoint's tokenizer/vocabulary with a four-layer model
+cut. Drafted, concurrent and resumed replies match their serial references in those checks. The ordinary full-model
+HTTP server also completed a forced strict call, refused an unsupported string bound before generation, and accepted
+the actual Harness 31-tool catalog with its nine strict tools and 22 explicitly non-strict tools. All five private
+function requests and four strict JSON requests pass the shared boundary validator. These results do not establish
+exhaustive model quality, actual two-GPU execution, ARM64/GB10 behavior or execution of the former MLX backend.
+
+The later installed Heretic CT NVFP4 qualification at source `099eb4d0` exercises
+the actual checkpoint's XML `True`/`False`/`None` scalar template. Ordinary and
+streamed strict calls preserve booleans, nulls and the literal strings `"True"`
+and `"None"`; strict JSON, prefix reuse, cancellation/recovery and four concurrent
+512-token replies also pass. The [model-specific record](qwen36-ct-nvfp4-validation.md)
+keeps this single-GPU CUDA scope separate from the earlier Flash Next results.
+
+## Text moved from recipe and component pages, 2026-12-25
+
+The pages named below held these notes until 2026-12-25. They are unchanged, so "current", "now", "production" and "pending" mean the day of
+writing, and "above" and "below" refer to the old page. For what is true today, read the [recipes](../recipes/README.md).
+
+### From `qwen3.8-flash-next.md`
+
+Local Flash Next GGUF TP8 serving accepts the preparation-only option
+`--expert-tensor-parallel-size 8|4|2`. EP is derived as `8/ETP` within the single
+eight-rank stage. Routed banks use the corresponding expert subset and
+intermediate slice; shared experts and all nonexpert operators remain TP8.
+The shared-GGUF MoE MTP companion follows the target's selection. ETP4/2 does not
+support the separate floating MTP import. The default omission preserves
+existing profiles; `--expert-ranks` and RAM expert pools are separate modes and
+cannot be combined with this option.
+
+Select the degree before startup on every rank, alongside the existing model,
+context, method, FIFO and retention options. This does not enable runtime ETP
+retuning or a PP2 pipeline. Rebuild the image from this source before using the
+new option; historical images below predate it. Source and fresh installed CPU
+checks cover the partition and integration. New ETP4/2 uses explicit reference
+execution and remains unqualified on actual V100 hardware. See the
+[implementation and evidence limits](v100-adaptive-validation.md#pp1-expert-partitions-a3).
+
+The V100/SM70 provider reads the original mixed-GGUF shards through the same
+family engine, with FP16 activations and FP32 recurrent state. It supports
+TP1/2/4/8, including complete-group KV-head replication, and TP concurrency
+through the existing scheduler. The packed model requires enough aggregate GPU
+memory; the local host uses eight 32 GB V100s. GGUF defaults to raw
+`--kv-dtype fp16`; `int8` and mixed FP16/INT8 sides use the existing cache descriptor.
+The SM70 path also admits the registered RotorQuant cache formats, independently
+on keys and values (see [KV cache](../recipes/qwen3.8-flash-next.md#kv-cache)); the V100 production launch uses
+`rotorquant-iso64-norm4-h64`. Modern BF16 checkpoint providers retain their own admission.
+Use `--no-drafts` for a baseline, or `--drafter /path/to/matching/stock-mtp` with
+`--mtp-drafts 4` for the matching separate stock head. The original GGUF is never
+rewritten. Tokenizer/config sidecars are staged in the runtime cache. See the
+[V100 serving profile](../../deploy/v100/README.md) and its
+[validation scope](v100-flashnext-validation.md) before selecting a deployment.
+
+`--indexer-history ram` selects a bounded GPU raw-indexer working set plus a
+lossless asynchronous NUMA-local RAM archive on this GGUF/SM70 provider.
+`--indexer-history gpu` retains the default full GPU history. Pooled indexer
+keys and attention KV remain on the GPU; KV precision and drafting flags retain
+their own contracts. Use the [NUMA deployment procedure](../../deploy/v100/README.md#numa-local-indexer-archive).
+The archive path passed TP8 stock-MTP live checks with four full INT8 windows
+and eight 260,060-token Q4 windows. These are physically allocated capacities
+and same-format response checks, not full-context payload or throughput
+equivalence claims. The RAM/DSpark combination remains unqualified.
+
+| Checkpoint | Weights | bf16 prompts against `--prefill-fp8` |
+| --- | --- | --- |
+| `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` (`925d7be6`), a mirror of local-inference-lab's export | NVFP4 routed experts, MXFP8 elsewhere and in the n-gram table | the next row's kernels; not timed on its own |
+| `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` (`7c4f1bc1`) | NVFP4 routed experts, MXFP8 elsewhere | 0.94-1.03x from 2k to 64k |
+| `RadixArk/Qwen3.8-Flash-Next-NVFP4` (`7b719225`) | NVFP4 routed experts, bf16 elsewhere | unchanged: no FP8 prompt kernel |
+| `turboderp/Qwen3.8-Flash-Next-exl3` (`3.05bpw_h5_ng5`) | EXL3 | unchanged: EXL3 prompts never took FP8 activations |
+| `TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP` | MLX affine 4-bit | unchanged: its prompts were already bf16 |
+
+The CLI flag overrides the checkpoint's factor without editing its files. A checkpoint can instead
+set `text_config.rope_parameters.rope_type` to `yarn`, `factor` to `2.0`, and
+`original_max_position_embeddings` to `262144`, retaining its existing `rope_theta`,
+`partial_rotary_factor`, `mrope_interleaved`, and `mrope_section`. The original native window is reported
+separately from the effective RoPE limit. An omitted `--context`, or `--context 0`, admits the largest
+window memory allows up to that limit; an explicit window that cannot fit fails before loading weights.
+The same memory reserve, KV precision, MTP cache, vision workspace and concurrent-stream accounting apply.
+
+YaRN frequencies and rotary amplitudes apply to text attention queries and keys, sparse indexer queries
+and pooled keys, and MTP. Image prompts retain interleaved text M-RoPE with the scaled frequencies; the
+vision tower retains axial RoPE. The native policy keeps its original frequency arithmetic and compiles
+without amplitude multiplications. Unsupported text RoPE modes are refused.
+YaRN constructs inverse frequencies and rotary amplitudes in float32, with normalized/rotated tensors
+stored as bf16. Parameters must fit that representation; an invalid correction range, nonfinite amplitude,
+or nonpositive/nonfinite inverse frequency fails before checkpoint tensor loading. Position indices and
+the effective context limit fit signed 32-bit integers. These checks do not relax KV precision or other
+model arithmetic.
+
+[Qwen's model guidance](https://huggingface.co/Qwen/Qwen3.8-Flash-Next#best-practices) recommends factor 2
+for 524,288 tokens and warns that static YaRN can affect shorter-context quality. The frequency and
+amplitude implementation follows
+[Transformers' YaRN initializer](https://github.com/huggingface/transformers/blob/main/src/transformers/modeling_rope_utils.py).
+The implementation alone does not establish long-context model quality or four-stream capacity on a
+particular host. Validate retrieval/quality, short prompts, MTP against serial decoding, image prompts,
+memory and throughput before enabling the extension in a deployed service. Caches belong to one loaded
+RoPE policy and must not be reused across policy changes.
+
+The example requires enough host RAM for the export's packed routed experts and
+enough VRAM for its resident backbone, shared experts, MTP head, sequence state
+and workspace. It is not a fit or throughput claim for a 16 GB card. Each cache
+entry retains the original E2M1 codes, e4m3 block-scale bytes and per-expert FP32
+global scales. The shared expert keeps its resident BF16 or MXFP8 representation;
+MTP's BF16/FP8 experts retain their existing draft-only NVFP4 conversion, one
+expert at a time. Weight-only declarations and explicit full precision use
+W4A16. Under checkpoint precision, declared static group-16 A4 projections use
+native SM12 math with their original direct input/weight calibrations. Mixed
+native/nonnative expert ranks negotiate W4A16 for the whole group. Resident A4
+banks consume live GPU routing plans; host-backed banks decline graph capture.
+The [numerical contract](../recipes/cuda.md#nvfp4-precision) and each mode's validation
+scope remain separate; activation quantization alone is not a throughput claim.
+
+With `--ple-on-ssd`, affine, BF16, FP8 and NVFP4 n-gram shards use their own
+validated row layouts and bounded positional reads. The decoded BF16 bits and
+table-scale behavior match the mapped readers; Linux disables read-ahead but
+does not promise that the OS will retain no file pages. The reader drains
+accepted lookups before closing its descriptors. The pinned
+`dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4` GB10 checkpoint passed actual
+installed resident-expert, SSD, native-MTP, vision and four-request protocols at
+bd1 and AUTO source297. [Exact sources, images and limits](gb10-nvfp4-validation.md)
+record the user-selected four-stream comparison. SM89 execution, full-context
+capacity and broader model quality remain unqualified by these GB10 checks.
+
+The loader reads each linear by its tensors. An NVFP4 weight is an E2M1 code times its e4m3 scale (a block of 16
+inputs) times the tensor's fp32 `weight_scale_2`; an MXFP8 weight is an e4m3 byte times a power of two (a block of
+32). Both products fit bf16 exactly, so decode multiplies them in bf16 MMAs, adds each block's products times its
+scale in block order and applies the tensor's scale once; the K split depends on the shape alone, so drafted
+windows keep serial decoding's bits. Prompts run the MXFP8 linears on bf16 rows and the stored bytes, each byte
+times its power of two exact in bf16 and one fp32 sum over the inputs (`--prefill-fp8`: the FP8 prompt matmul).
+Tests check the kernels against an fp64 reference built by an independent numpy dequantizer
+(`tensorfold/cuda/nvfp4/format.py`). Both exports store their RMSNorm weights centred (gamma - 1), and the loader
+tells centred from uncentred norms by their stored values. An n-gram table's shards must share one layout, or the
+load stops.
+
+Block-scaled FP8 linears (ModelOpt `FP8_PB_WO`, the DeepSeek-style layout: e4m3 bytes and an fp32 `weight_scale_inv`
+per 128x128 block) are read too. Decode keeps the e4m3 bytes in the FP8 GEMM's fragment order and each (64 inputs,
+column)'s block scale as fp32; the lane matmul multiplies a 64-input stage in bf16 MMAs (e4m3 fits bf16 exactly) and
+adds the stage's products times its scale in stage order, so the stored weight is exact and rows stay independent of
+the row count, as for the other formats. Prompts take the same lane matmul (bf16 activations, the stored bytes, fp32
+sums); `--prefill-fp8` runs the FP8 prompt matmul over the same bytes with the block scales as bf16 group scales. A
+projection stack that mixes block FP8 with bf16 (`in_proj_b` and `in_proj_a` beside `in_proj_qkv` and `in_proj_z`;
+the indexer's projection beside q/k/v) runs each part on its own kernel into its columns. A block-FP8 `lm_head`
+stays on the lane matmul with its stored bytes, for decode rows and a prompt's head rows; the draft head's rows are
+dequantized and requantized to 4 bits, as for every NVFP4 checkpoint (drafts only). Checked on a local ModelOpt
+export with NVFP4 experts, block-FP8 DeltaNet and attention projections, an FP8 n-gram table and NVFP4 MTP experts:
+drafted replies equal `"draft": false` ones (six pairs, 2k-16k-token prompts, greedy and sampled), resumed prompts
+equal fresh ones, and each reply of 2 and 4 concurrent requests equals the same request alone. On one Spark, one
+request, it decodes 6-27% faster than the same weights dequantized to bf16 on the bf16 path (code 59.2 against 49.1
+tok/s greedy, chat 36.6 against 34.6 greedy and 41.6 against 32.8 sampled).
+
+The routed experts run on a grouped NVFP4 kernel that reads the step's routing plan on the GPU, so a decode graph
+captured for one step's experts replays another step's. A test decodes a checkpoint whose expert picks change every
+step with graphs on and off and compares the tokens; on local-inference-lab's and RadixArk's exports, replies with
+the decode graphs equal replies without them.
+
+local-inference-lab's and RadixArk's exports were served with `tensorfold serve` and checked: drafted replies equal
+`"draft": false` ones (nine pairs, 2k-16k-token prompts, greedy and sampled), resumed prompts equal fresh ones, and
+each reply of concurrent requests (`--parallel 4`) equals the same request alone. Mia-AiLab's mirror loads and serves
+through the same code; its replies have not been checked on their own.
+
+Not supported here:
+- `--tp 2` on an NVFP4 checkpoint stops at startup. Same-host `--expert-ranks` distributes only routed experts;
+  it has a separate [setup and qualification scope](desktop-report-remediation.md).
+- `ukisai/Swift-1.5-Qwen3.8-Flash-Next-NVFP4` (186 GB; bf16 linears and n-gram table) has the RadixArk layout apart
+  from its bf16 table, which the loader reads, but the whole checkpoint has not been loaded or served here, so it
+  is not listed as tested.
+
+- Dense projections (attention, DeltaNet, the MTP head's fc layers, the head) run on the row-invariant EXL3
+  linear (`cuda/exl3/linear.py`). Routed experts and the shared expert (as expert 512 of the same table) run on
+  the grouped EXL3 expert kernel (`cuda/exl3/experts.py`), each expert matrix at its own width. The fp32 router,
+  its top-k with id tie-break, and the write-back in slot order are the MLX path's.
+- The tensors a pack leaves unquantized (hyper-connection down / inject / up, DeltaNet `in_proj_a/b`, the n-gram
+  key and value) run on an fp16 Triton matmul whose tiles and K split depend only on the shape. No cuBLAS.
+- The packs store every centred RMSNorm weight as gamma - 1: the hyper-connection norms, q/k norms, the
+  indexer's, the n-gram branch's three and the MTP head's two input norms. The loader detects this and adds 1
+  in fp32. Checked tensor by tensor against the MLX checkpoint: after the offset the largest difference is
+  0.031 (hyper-connection norms) and 0.004 (n-gram norms). DeltaNet's gated norm, `A_log`, `dt_bias`, the conv weights and the router equal the MLX values.
+- The 128 `ple.ngram_embedding.shard_*` tensors are named `.trellis` but are not EXL3 tiles. They use
+  ExLlamaV3's n-gram row codec: a row is one fp16 scale followed by 160 values of K bits in a tail-biting mul1
+  trellis, and each head has an fp16 bias. The engine decodes a window's rows as ExLlamaV3's `ngram_dequant`
+  does, bit for bit (tested at 2 to 8 bits). The rows stay in the checkpoint, memory-mapped.
+- turboderp's pack keeps the MTP head's final mixer in `mtp_hyper_connection_mixer_patch.safetensors`,
+  outside the index, and the reader loads it from there. A pack that carries the MTP layer drafts with it.
+  For the draft head, the head's rows for the draft vocabulary are decoded through the EXL3 linear and
+  requantized to 4-bit groups of 32. This affects only which drafts are proposed; verification uses the full
+  EXL3 head.
+- Prompt chunks decode each dense projection's weights once a chunk and multiply with a fixed-tile GEMM, so a
+  prompt's rows do not depend on its chunking; routed experts run the grouped kernel in 1,024-row windows.
+
+#### Against ExLlamaV3 on the same pack
+
+These comparisons were made when the path was written, on the 0.3.4.1 engine, with two packs: turboderp's
+3.05 bpw and SAGE, a mixed-K 4.15 bpw pack the contributor built (2 to 8 bits a matrix; not published).
+
+The first comparison is teacher-forced over 2,048 positions: the first 2,049 tokens of ExLlamaV3's
+`eval/eval_texts`, all fed in one pass. TensorFold decodes in 64-row windows. ExLlamaV3 is the fork at 249f22a
+with its mixed-K expert path. The token ids are the same for all three checkpoints, which share one
+tokenizer.
+
+| | top-1 agreement | TensorFold NLL | ExLlamaV3 NLL | TensorFold top-1 acc | ExLlamaV3 top-1 acc |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SAGE 4.15 bpw (mixed-K, 2-8 bits) | 0.954 | 1.0640 | 1.0642 | 0.718 | 0.720 |
+| turboderp 3.05 bpw | 0.959 | 0.8510 | 0.8506 | 0.774 | 0.779 |
+| TensorFold, MLX 4-bit (same tokens) | | 1.0574 | | 0.726 | |
+
+The two engines' mean NLLs agree within 0.0005. The positions where they pick different tokens are close
+calls. Where ExLlamaV3's top two logits are at least 0.5 apart, the engines agree on 98.8% (SAGE) and 99.1%
+(3.05) of positions; at a gap of at least 1.0 they agree on 99.7%. ExLlamaV3 is no closer to itself when the
+batch shape changes: rerunning the first 1,025 tokens alone, instead of as part of all 2,049, it agrees with its
+own full pass on 96.4% (SAGE) and 97.2% (3.05) of positions. At the same positions TensorFold agrees with
+ExLlamaV3's full pass on 95.5% and 97.0%. The per-position NLL difference has a median of 0.018 and 0.011.
+
+On TensorFold's side, `tests/cuda/test_qwen4_exp_exl3.py` checks the following against the pack that
+`TENSORFOLD_EXL3_FLASHNEXT` names, cut to 4 layers plus the head and the MTP head:
+
+- a window of 1 to 128 rows gives one-row steps' logits bit for bit;
+- MTP-drafted decoding gives serial decoding's tokens, eager and in CUDA graphs, greedy and sampled;
+- a real layer's experts match an fp64 reference and are row-invariant.
+
+Through `tensorfold serve` on the full packs, each reply was requested with `"draft": false` and again with
+drafts. The prompts were the benchmark's two, the raw prompt as chat, and two 256-token chats, each greedy and
+with seeds 1234 to 1238. On both packs, 30 of 30 replies had identical token-id SHA-256s. A drafted round
+emitted 2.93 tokens on average on SAGE and 3.16 on 3.05.
+
+#### Serial speed against ExLlamaV3
+
+These are decode tokens per second after the first token, on one Spark. Each cell is one stream, 64-token replies,
+and the median of seeds 1234 to 1238 after one warm-up. Every engine went through the same client:
+`python tools/bench_openai.py http://127.0.0.1:PORT MODEL --tokens 64 --reps 5`. All TensorFold rows ran in
+one exclusive GPU session, with every pack's page cache dropped before each server started. ExLlamaV3 ran behind a
+minimal OpenAI shim around its `Generator`, serially: batch size 1, an 8,192-token cache, n-gram tables in host
+RAM, no drafts. The ExLlamaV3 SAGE row comes from a second session. In that session it first failed to load
+("Insufficient VRAM in split") while the previous server's pack was still in the page cache. The second session
+also re-measured TensorFold on SAGE serially at 34.6 / 34.4 / 34.8 / 34.6, within 3.5% of the table.
+
+| | Code, sampled | Chat, sampled | Code, greedy | Chat, greedy |
+| --- | ---: | ---: | ---: | ---: |
+| ExLlamaV3, SAGE 4.15 bpw, serial | 22.3 | 22.2 | 22.3 | 22.2 |
+| TensorFold, SAGE 4.15 bpw, serial | 34.3 | 34.0 | 34.5 | 33.5 |
+| ExLlamaV3, turboderp 3.05 bpw, serial | 37.0 | 36.9 | 37.1 | 36.9 |
+| TensorFold, turboderp 3.05 bpw, serial | 34.9 | 34.9 | 35.1 | 35.0 |
+| TensorFold, MLX 4-bit, serial | 36.8 | 36.7 | 37.0 | 36.8 |
+
+Serially on the mixed-K pack, TensorFold is 1.51-1.55x ExLlamaV3. On the uniform 3.05 bpw pack
+TensorFold's serial path is 5-6% behind ExLlamaV3's, and on both EXL3 packs it is 5-9% behind its own MLX path.
+With drafts on the current engine (the table above), the 3.05 bpw pack decodes 1.6-2.2x ExLlamaV3's serial speed.
+
+On one GPU, `--parallel N` shares forwards across up to N requests: pure
+decode rounds replay CUDA graphs captured at startup within
+the remaining admitted memory by default. It preserves the chosen context,
+one full window's growth, resize overlap, bounded snapshots, vision/serving
+workspace and the configured memory floor; additional streams' context growth
+still shares memory through the gate. `TENSORFOLD_MULTI_GRAPH_MIB=N` sets an
+explicit MiB ceiling (`0` disables capture). Live checks can stop capture with
+a recorded reason; they do not reserve memory against other processes.
+Other rounds run eagerly with the same bits. Automatic sizing passed the
+[source297 installed GB10 model protocols](gb10-nvfp4-validation.md#source297-auto-graph-protocols);
+the [four-stream comparison and user choice](gb10-nvfp4-validation.md#controlled-eight-start-comparison-and-user-selection)
+retain observed single-request tradeoffs. `--parallel auto` selects one
+request. Tensor-parallel two-rank Flash Next retains serial text
+serving through the established communicator and rendezvous store. Concurrent
+requests and supported media stay on rank zero in the separate
+[same-host expert-rank implementation](desktop-report-remediation.md);
+actual two-GPU qualification remains pending. Persistent lone-stream graph
+selection remains an isolated candidate with its own gates.
+For prefix reuse, the single-request engine and concurrent decoder keep prompt
+states; a follow-up prefills the reply again. A kept state stops one token before its prompt's end, so the
+same prompt sent again resumes, and so does a next chat turn that renders the generation prompt's `<think>`
+and newline as `<think>` and two newlines. The concurrent decoder also keeps the prompt's end with that state (the
+state after the last row and that row's logits), so the same prompt sent again joins from it with no prompt pass and
+replies exactly as the first request did (not with DFlash2/DSpark or a retention policy, and not after another prompt
+resumed that state in place); the single-request engine recomputes the last row. Both also keep states at the second message's start (a shared system
+block) and the last assistant turn's start; the concurrent decoder adds the last other message's start (a user turn
+or tool result that a client may rewrite next time), and its prompt passes hold up to three such points without an
+extra pass (a fourth ends the pass); in the single-request engine each point ends a prefill chunk. Past its eight kept
+states, the concurrent decoder first drops the points a conversation's ladder does not need (it keeps the chain's
+end, its first point and one point a doubling of distance from the end, from 4,096 tokens), then the least valuable:
+a state is worth the tokens it saves x (1 + its decayed reuse count) x 0.5^(age / 120 s) (the shared prefix index,
+docs/components/deepseek-v41-prefix-cache.md), so a reused conversation outlives short side requests while an unused one still
+ages out. A prompt whose client leaves while it prefills keeps
+the state its passes committed. Stream caches grow within the startup window as memory allows;
+inspect the reported capacity.
+
+On eight V100s (unique TP8 GPU histories with MTP drafting, the production path) the host-RAM prefix tier
+(`--prefix-host-bytes`) can also outlive a restart: `--kv-persist-dir DIR` (off by default) writes it at a graceful
+shutdown, after the drain, every kept state spilled into it first, and restores it after the next startup's warmup,
+before the first request. Each rank writes its own share (its history pages and indexer pools, MTP rows, recurrent,
+convolution and PLE state, compact-indexer and MTP tails, prompt ends) and rank 0 the tier's table, which every rank
+reads back; entries keep their order, values and blocks, so a conversation restored from the image resumes with the
+same bytes as it would have before the restart. The image restores only under the same checkpoint and MTP companion
+files, stored format, KV codec, `--prefill-rows`, history placement (page size, attention degree), layer geometry and
+arithmetic selections (execution dtype, `TENSORFOLD_SM70_PROFILE`, `--precision`, prompt FP8, the execution
+preparation's numerical selection, an NVFP4 source's family manifest), and only when each entry's KV identity (logical context, position profile,
+expert reduction, owned expert plan; not the per-startup coordinate activation, which no stored byte depends on)
+matches the slots; otherwise every rank discards it and the server starts cold. `--kv-persist-max-bytes` bounds the image per rank (the
+most valuable entries first). DIR is created 0700 and must belong to the server's user; one server and one deployment
+per directory (`DIR/.lock`; a mismatched image is deleted). The retention policy's RAM tier, vision and serving
+profiles have no host prefix tier and refuse the flag. Allow the write in the stop timeout: `tools/launch_cuda_tp.py`
+logs its allowance (192 s with the default drain and 8 GiB/rank tier, so `docker stop -t 203`). CPU-tested only: the
+V100 restart and its persist and restore times are not measured yet.
+
+With `--parallel N`, a prompt prefills inside the rounds: each round runs the live replies' windows and the next
+prompt pass (up to 2,048 rows, several prompts packed) in one forward, and each layer's experts once for both. Every
+reply still equals its solo run. The cost is decode speed while prompts fill: a pass of more than ~500 rows reads
+most of the experts, so live replies decode at about a tenth of their usual rate during a burst's prefill (2.6-3.2
+of 32-41 tok/s on one Spark) instead of stopping. `--decode-share S` sizes the passes so a round's decoding takes
+that share of the pass's time: 0.25 about doubles decode during a prefill and roughly halves prompt speed. The
+default, 0, keeps whole passes. On tensor-parallel targets, where a round's window rides the prompt pass's rows,
+the share is forced to 0; while replies decode, passes run in automatic layer groups with a decode round after each
+(about 160 ms per group and round since 2026-12-05; 175 ms from 2026-11-20).
+
+Prompt piece sizing retains the fork's admitted workspace plan. The default
+chunk geometry is 2,048 rows (1,024 on V100/SM70); the runtime can select a smaller fitting plan.
+`serve --prefill-rows N` or `TENSORFOLD_PREFILL_ROWS=N` (256 through 16,384; the flag overrides the
+environment) explicitly sizes prompt buffers and enters the capacity estimate. Shared-round pacing retains its 128-row floor
+and bounds each pass by the prepared prompt workspace. The current GB10 profile
+explicitly selects 2,048 rows. Choose a value from matched complete-request
+measurements on the actual host; an upstream auto-calibration policy is not
+selected by this integration.
+
+N-gram tables are file-backed host data. On unified-memory GPUs they compete with weights and cache
+allocations for RAM, so a checkpoint's GPU allocation alone does not describe its memory requirement. An explicit
+`--context` that leaves them no room is reported at startup; their lookups then page from disk, a cost of about 1.3x
+on prompts.
+
+`--ple-on-ssd` selects bounded demand reads for supported affine, BF16, FP8
+and NVFP4 n-gram layouts. EXL3 uses its native mapped table. The earlier
+[Apple Silicon memory and throughput measurements](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-flash-next.md#serving)
+describe the former MLX implementation.
+
+`--draft-method auto` (the default) selects from the checkpoint passed through
+`--drafter`. Use `--draft-method mtp --drafter /path/to/mtp` or
+`--draft-method dspark --drafter /path/to/dspark` to require a method explicitly.
+A mismatched checkpoint is rejected before target payload loading. Included
+MTP heads on other Flash Next CUDA formats remain supported; DSpark currently
+requires the GGUF SM70 text provider and its full target vocabulary.
+`--mtp-drafts` controls proposal depth for either method, `--mtp-confidence`
+controls its stopping threshold, and `--no-drafts` selects serial execution.
+DSpark uses the existing position-keyed target verifier and shared scheduler.
+Its proposal graphs use the explicit admitted optimized profile; current host
+evidence and numerical qualification limits are recorded in the [V100 note](v100-flashnext-validation.md).
+
+`--draft-method dflash2 --drafter /path/to/dflash2 --tp 8` selects the implemented
+four-row DFlash2 candidate through this same engine and scheduler. It requires
+the resident GGUF SM70 text profile, GPU history, and
+`--execution-profile-manifest /path/to/manifest.json` with a complete
+`draft_pairing` section. That section binds exact target/draft/prepared-tokenizer
+content, completed HC feature taps/transforms, actual token IDs, FP16 draft
+weights/window, selector probabilities, and target numerical policy. Geometry
+or a repository name alone cannot authorize this pairing. Content verification
+finishes before CUDA allocation; one leader reads the shared immutable payload
+and every rank validates its own opened files. The default `auto` also detects
+this architecture and requires the same manifest.
+
+For DFlash2, `--mtp-drafts` is a maximum from zero through three. Positive
+proposal counts retain the four-row draft computation; counts are chosen from
+the current frozen operation's reply/context/row budgets before drawing.
+An enabled request with runtime proposal length zero maintains the bounded
+conditioning window. Request `draft:false` selects the serial reference and
+skips draft capture/conditioning; its inactive draft snapshot cannot initialize
+a later enabled request. A background request that yields its lane continues
+from its prompt plus its already-published token IDs, prefilled as its context,
+and draws only the fresh suffix under the current proposal policy. Sampling uses standard rejection with
+the actual conditional selector probabilities. `--mtp-confidence` does not
+truncate DFlash selector paths. Target graphs are disabled for this initial
+feature-capture implementation. Other DFlash architectures, TP geometries,
+vision, RAM history and startup proposal depths above three refuse explicitly.
+This is an **unqualified candidate**: CPU/source controls do not qualify actual
+TP8 HC parity, the new SM70 stack, selected-target quality, acceptance, resource
+peaks or V100 performance. The current design selects SC117 IQ3_S and separately
+requires image/video-to-text plus multimodal method gates; this text-only
+implementation has not completed those required extensions. Earlier Huihui
+controls remain scoped references. These model/device gates remain unrun.
+
+For the qualified eight-V100 geometry, `TENSORFOLD_SM70_PROFILE=optimized` selects
+the canonical SM70 operators before admission/loading; Compose uses
+`TF_SM70_PROFILE`. The reference profile remains the general default. Native
+attention has an explicit 65–8192real-query-end scope with original Torch
+fallback elsewhere. This operator profile is independent of `--draft-method`.
+
+For resident GGUF concurrent serving, reserve equal full windows with
+`--context LIMIT --parallel N --kv-full-windows N`, N≥2. Choose LIMIT near the
+model maximum, then the largest count admitted with workspace and graph room.
+This flag covers target and selected drafter caches. V100 Compose exposes
+`TF_KV_FULL_WINDOWS` and defaults it to `TF_PARALLEL`. Counts have no parity
+restriction. The default CLI shared growth policy is unchanged.
+
+The selected eight-V100 C22 configuration is stock MTP depth3/confidence0,
+INT8 K/V, `--context 262144 --parallel 3 --kv-full-windows 3`. All eight ranks
+preallocate three complete windows; full-window concurrency/SSE/cancel/prefix
+and 9+12live quality cases passed. DSpark's bounded best depth was 3 with two
+262140-token windows. See the validation note for measured workload/quality
+limits; these allocations are not a full262K numerical benchmark.
+
+For native V100 Q4, select `--kv-dtype rotorquant-signed128-4` or
+`--kv-dtype rotorquant-signed64-norm4`; both use the existing registered
+128-component/group, four-bit payload/FP32-scale descriptors with distinct
+basis/norm identities. Four full 262144-token windows were materialized on the
+eight-V100 host. These two legacy Q4 sides do not borrow prompt prefixes: serial
+and concurrent requests prefill cold while retaining request-local KV and MTP.
+The owned unique-history formats, including `rotorquant-iso64-norm4-h64`, borrow
+prompt state like FP16/INT8 ([API](../api.md#flash-next-cuda-proposal-and-cache-options)).
+Both legacy modes completed 714 teacher steps; their broader PPL ratios 1.00652/1.00804
+versus INT8 mean they are explicit lossy choices, not quality-equivalent defaults.
+See the V100 validation before selecting a production format.
+
+### From `ram-experts.md`
+
+On a GPU with separate VRAM, use `--vram-experts auto` to size the expert cache from the VRAM remaining after
+the model's other allocations. Attention and routing weights, KV caches,
+recurrent state, and compute buffers stay on the GPU. Model weights and the
+expert pool are shared by all parallel slots; each slot needs separate sequence
+state. Automatic sizing accounts for the configured context, KV formats, MTP,
+all configured parallel slots' scratch and sequence state, retained prompt
+states, and transient workspace before choosing
+whole expert cells. The chosen size is fixed for the engine's lifetime and is
+reported at startup. It leaves allocation headroom rather than treating every
+physically free byte as usable expert storage.
+
+Automatic sizing materializes EXL3's lazy prompt workspaces before measuring
+free VRAM and uses one 512 MiB allocation margin in addition to the explicitly
+budgeted future state and workspace. It sizes the pool once before the first
+expert lease; it does not compete with requests for memory at runtime. Unified
+memory devices retain the existing numeric-budget behavior and reject `auto`.
+
+On a dedicated discrete-GPU host, explicitly setting
+`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` removes that optional margin. Positive
+values replace it with the specified GiB reserve. The selected value is captured
+once and shared by pool planning, final admission and the runtime memory gate,
+including expert followers. Required future KV, snapshots and workspace remain
+reserved. `TENSORFOLD_MEMORY_RESERVE_GIB=8` independently retains 8 GiB of host
+admission headroom; the discrete-only override never lowers unified RAM reserves.
+
+An explicit `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` is an absolute allocation cap:
+automatic sizing subtracts existing allocations and retains its future workspace
+and selected margin within that cap as well as physical free memory.
+`--kv-full-windows N` can reserve fewer full windows than concurrent slots with
+`--vram-experts auto`; the slots then share an enforced growth budget. Requests
+can wait or fail explicitly under pressure. Omit it to retain every slot's full
+window reservation. Existing memory-wait/stop metrics expose that pressure.
+
+`--vram-experts-pin off|auto|on` defaults to `off`. The other modes admit the
+complete page-backed host allocation geometry against host and cgroup room,
+then register model-owned authority in separate allocations. `auto` retains
+pageable storage on a declared resource/capability refusal; `on` requires
+registration. Unknown CUDA failures stop loading. Registered sources upload
+directly; pageable sources retain pinned staging. Startup identifies actual
+pinned, pageable or mixed authority and retains its admission receipt.
+Pages stay registered until all copy/compute consumers retire.
+
+An earlier fixed-cell RTX PRO 2000 Blackwell run (16 GB VRAM, 64 GB RAM) with
+`turboderp/Qwen3.8-Flash-Next-exl3` at revision
+`65c895314393431c09050b2e04e250836b3a6eb4`, INT8 KV, a 2,048-token context,
+four slots, and YaRN factor 2 chose 2,341 expert cells: 5,753,241,600 bytes
+(5.36 GiB). It left 134,469,952 bytes for full-window KV growth and its copy
+overlap, 1,387,954,176 bytes for retained/in-flight states, and 2,068,480 bytes
+for prompt temporaries, plus the 512 MiB margin. Less than one expert cell
+remained after those reservations. The final compact arena holds 4,632 resident
+cells, with at most 4,583 arbitrary experts borrowed by one lease, within the
+same 5,753,241,600-byte (5.36 GiB) expert-storage budget. Its packed GPU storage
+uses 5,752,012,800 bytes after whole-cell rounding. This changes cell geometry; the
+four full-context slots' scratch and sequence-state reservation remains
+separate from the pool. The original expert payload authority occupies
+30,948,556,800 bytes (28.82 GiB) in pageable host RAM, before other host allocations.
+
+For the baseline arena's repeated 128-token greedy reply, a 0.5 GiB pool measured
+6.28–6.33 decode tokens/s without drafts and 7.34–7.35 with warmed MTP.
+Automatic sizing measured 9.21 and 11.96–12.00 respectively, with identical
+output tokens. Warm MTP reused 45 prompt tokens. The serial request's expert
+hit rate rose from 24.03% to 67.49%. These are observations for this model,
+runtime, and prompts, rather than throughput guarantees or measurements of the
+final compact arena.
+
+A historical controlled comparison of the baseline and compact arena, with
+prefetch disabled in both arms, completed 20 matched trials per region in alternating baseline/candidate/candidate/baseline
+order. Complete request medians were 8.09→11.64 tokens/s for serial greedy,
+12.76→21.95 with MTP, and 48.82→81.71 aggregate tokens/s for four simultaneous
+requests. All 240 timed requests produced the exact 64-token teacher output.
+Expert bytes copied per output token fell by 52.3%, 60.9%, and 61.4%, respectively.
+Constructor time increased from 225–228 seconds to 280 seconds. These results
+apply to the tested 2,048-token INT8/YaRN-2 region and intermediate source build;
+they do not prove that a full 524,288-token window fits this GPU. See
+[optimization validation](optimization-validation.md) for the run-order,
+uncertainty, exact sampling checks, and remaining final-build gates.
+
+Current normal Source06 qualification on the same RTX PRO 2000 used image
+`sha256:cf99e0cf0ab8007f0cfcad962c7df3aac8a845f743619fa9e3616239b8847a08`,
+source UID `0b6aa865d82a70e5b2633e90c6ad3e8c7670579f45a078b235f904e81ca48c2e`
+and wheel `80f1c23f390da93ead7a88928f3b19b0448508567c5e95464c7b9940d8c9842e`.
+It retained the compact arena and the same checkpoint, 2,048-token context,
+four slots, INT8 KV, YaRN-2 and MTP-4/confidence 0.5, with eager execution
+and full default n-gram prefetch. Stock-policy median complete generation
+rates were 11.74 tokens/s for serial greedy, 21.94 for one MTP request, and
+82.39 aggregate across four concurrent MTP requests. Each rate describes
+20 warmed short-prompt trials from two stock-policy process starts, with
+64 output tokens per request. These consumed `Engine.generate` operations
+include synchronized GPU completion; first-token and stall timings come
+from generation callbacks, not HTTP clients.
+
+All 308 requests across the four qualification starts reproduced the original
+teacher. Each start completed the selected n-gram table's full prefetch,
+refused optional table pinning, and retired all engine, cache, scheduler and
+process owners. Sampled cgroup RAM peaked at 46.595 decimal GB under the
+56 GB/no-swap limit; Torch peaks were 14.002 GB allocated and 14.321 GB
+reserved under the 15,868,952,576-byte GPU grant. The two stock constructors
+took 244.37 and 241.21 seconds. These observations do not establish a new
+speedup, general answer quality, HTTP performance or sustained four-full-context
+capacity. The original notification policy remains selected; its guarded
+alternative did not establish repeatable superiority across independent
+starts. The current normal installed CLI/API baseline also passed its seven functional groups;
+see the [README API qualification](measurement-archive.md#earlier-installed-cliapi-qualification).
+Final candidate decisions and changed shipping-runtime requalification remain separate.
+See the [current reference in the README](measurement-archive.md#current-default-prefetch-reference).
+
+A separate earlier batch of four simultaneous requests with 1,805–1,808
+prompt tokens and 64 output tokens also completed. The GPU-thread observer saw all four slots active; minimum
+observed free VRAM was 1,042,087,936 bytes, with no OOM or swap use. This first
+long-prompt batch included prompt work and was the first batch of that shape;
+compilation overhead was not isolated. It is not a warm four-request throughput
+measurement. All measurements used the pinned
+PyTorch `2.16.0.dev20261006+cu134`/CUDA 13.4 runtime.
+
+The affine loader reads two experts' projections at a time directly into CPU memory and
+packs its existing bits into the CUDA kernel layout. It never uploads the full
+expert stacks first and never dequantizes or requantizes them. A single fixed GPU
+pool is shared across main and MTP layers. By default, two expert-sized pinned buffers stage
+cache misses and cold expert weights stay pageable. Explicit host registration uses direct uploads instead.
+
+Weight-only ModelOpt NVFP4 routed experts read original packed codes and E4M3 scales on the
+selected CUDA device, permute their original bits there, then synchronously copy
+the result into CPU authority. Global-scale conversion stays on CPU and retains
+the existing arithmetic. Only one expert's raw payload and packing temporaries
+are live at a time; their loading allowance is charged even without an MTP
+bank. This does not quantize activations or change Flash Next's W4A16 math.
+Startup performance qualification of the CUDA packing change remains pending.
+
+Declared static group-16 ModelOpt A4 has a separate native SM12 adapter under
+checkpoint precision. It preserves both direct FP32 calibrations per projection;
+main A4 and draft-converted W4A16 MTP have separately admitted six/four-field
+layouts in the shared fenced pool. Resident A4 uses live GPU routing plans and
+supports graph capture; host-backed leases still decline capture. Explicit full
+precision and the negotiated nonnative expert-group policy retain W4A16. See
+[the precision contract](../recipes/cuda.md#nvfp4-precision). Full-model and startup
+performance qualification of this new path remains pending.
+
+NVFP4 admission counts the Reader's two pinned allocations with their allocator
+bucket rounding (a 256 MiB backing bound on the pinned runtime), alongside the
+larger of buffered source bytes and a subsequent CPU field publication. This is
+host allowance; it does not add 256 MiB to device packing scratch.
+The expert upload staging allocation uses the same pinned bucket bound. Staged
+Windows reads instead reserve their cached pinned read buckets alongside CPU
+publication; their actual execution qualification remains separate.
+
+For EXL3, CPU authority contains compact original trellis bytes without padding.
+Fixed GPU cells are sized for the largest gate/up/down bundle in the model. With
+numeric budgets or `--vram-experts auto`, final startup sizing can use smaller routed cells when all
+routed bundles have one size and every named shared bundle has one larger size.
+It reserves a cell for each shared expert and uses the remaining space for routed
+experts, within the original packed-weight and publication-device budgets. Other
+distributions retain fixed cells. Diagnostics distinguish resident cell capacity
+from the maximum number of arbitrary experts that one lease can safely borrow.
+Numeric pools are finalized after loading, before the first lease, using a
+single bootstrap cell so arena replacement never duplicates a full pool.
+Prepared
+FP16 scales, logical pointer/width tables, bounded pointer-publication buffers,
+and wave controls are admitted separately from the packed-weight pool. Original
+codebook markers and scale payloads are validated at loading; nonfinite scales
+are rejected before becoming GPU metadata.
+
+The EXL3 loader batches complete expert bundles into bounded reads of at most
+16 MiB, borrowing views until their copies finish. Larger bundles use sequential
+projection reads. Read failures drain outstanding work and preserve the original
+error before releasing the loader's resources.
+
+The cache uses bounded aging frequency counters, with recency and physical slot
+as deterministic tie breakers. Frequently reused experts can remain resident
+across layer calls. The distribution can change: counters age, and every selected
+expert remains eligible for execution. The router's choices, top-k weights,
+quantization, pair ordering, and reductions remain unchanged. A request cannot
+restrict routing to cached experts.
+
+Larger pools rank missing routed experts together. A bounded private startup
+calibration selects between exact repeated scans and partition selection; it
+retains raw timings and runtime provenance. Both preserve frequency, recency,
+aging, protected entries, and physical-slot tie order. Small pools and single
+misses retain their original selection path. Original ranking also remains
+available when a large pool's representative
+calibration cannot fit its optional startup budget. This does not limit the
+supported pool size or invent a ranking cutoff. Single-wave EXL3 execution uses the
+original GPU routing table after validating the host snapshot, avoiding a second
+routing-table upload.
+
+A prompt or mixed batch can select more experts than the pool holds. Execution
+windows the existing grouped plan items and remaps their expert IDs to cache
+slots. Each window finishes gate/up and down before its slots may be reused.
+Transfer staging and stream changes are ordered with CUDA events. The ordinary
+writeback runs once after all selected experts finish. Single-request decode,
+concurrent decode/prefill, vision's text layers, MTP, and YaRN use the same path.
+Host-coordinated forwards run eagerly; full-forward CUDA graphs are disabled.
+
+The EXL3 adapter preserves native logical expert IDs and row/slot order. Each
+wave publishes leased pointers, executes its selected pairs, and retains the
+other slots' outputs until all waves finish. It then performs the native weighted
+combination once. Duplicate valid expert IDs within a row are rejected before
+native grouping; the existing native limit is 32 route slots including shared.
+
+CPU expert payloads and aliases are immutable for the cache's model lifetime.
+The cache bounds storage, frequency history, resident metadata, and staging;
+explicit close waits for outstanding consumers. Failed scheduling contains the
+affected cache instead of continuing with partly installed entries. Consumer
+errors propagate while completion events keep outstanding work ordered.
+
+CUDA n-gram page locking is optional. Startup keeps its existing device-room
+check and independently checks available host RAM and each exposed cgroup
+limit. Anonymous expert copies, kernel storage and already pinned pages remain
+charged. Only an observed childless current cgroup with no protection along
+its visible ancestry supplies clean file-LRU credit; ancestors may use only
+that same leaf credit, capped by the selected payload. Unsupported counter or
+protection capabilities deny optional pins. The selected tables' complete
+page footprint is charged once. Shared-memory service growth and the
+existing host reserve retain their room. A denied admission or refused lock
+leaves the complete prefetch enabled and its mappings evictable. The startup
+capacity receipt records this decision under `ngram_pin_admission`; resource
+snapshots do not reserve memory against other processes.
+NVFP4 n-gram tables retain their existing `lock()` refusal and remain evictable.
+
+The checked-in tests use independent CPU packed-byte oracles and the unchanged
+resident CUDA execution as an oracle, including forced eviction, shared experts,
+MTP, mixed requests, stream ordering, mutation/resource failures, and memory
+bounds. A complete trained EXL3 checkpoint also passed 32 paired resident/cache
+checks on GB10: all 25,137 bundles and 30,948,556,800 original trellis bytes matched,
+as did routing, full-vocabulary logits, greedy and seeded MTP, n-gram rows, prefix
+restoration, and storage growth. That run used 109 cells in a 267,878,400-byte pool,
+with no container swap and at least 18.39 GiB of sampled available host RAM.
+A separate 33-check run also matched a 112×112 image prefill through the original
+BF16 vision tower, with at least 17.31 GiB of sampled available host RAM. These
+functional runs do not establish language quality, broad vision accuracy, or
+discrete PCIe performance. Those require separate measurements. The GB10 recipe uses resident
+experts, YaRN 2x, and four request slots.
+
+The grouped kernels reuse weight tiles across up to 16 routed rows in decode
+and 64 rows in prefill. Additional tiles and later requests can reuse an expert
+again. The current miss path uploads immutable packed weights, using direct DMA
+for registered authority or pinned staging for pageable authority, before the
+consuming kernels. Ordinary CPU tensors cannot be passed to
+these kernels: they require CUDA weight tensors. Direct access would require a
+validated mapped allocation/alias and matching lifetime rules, or hardware and
+driver support for another host-access mode. Unified-memory page faults may
+trigger migration, as described in the
+[CUDA memory guide](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/understanding-memory.html).
+
+A possible hybrid would stream genuinely cold, single-use experts from mapped
+host buffers and promote experts when reuse justifies it. Reading remotely and
+immediately uploading the same weights can move their bytes twice. That choice
+needs a complete miss/decode/prefill comparison on the intended discrete GPU,
+including mapping, staging, promotion and memory costs. GB10's shared-memory
+measurements cannot establish that PCIe tradeoff. The flag rename changes the
+budget's name; the validated upload-and-cache policy remains the same.
+
+The earlier NGC/nightly build recorded in the linked receipt passed 1,666
+applicable Linux CPU checks
+(six platform/fixture skips) and 194 affected CUDA checks. The built verification
+image also passed all 28 feature checks with bytewise tensor comparisons.
+Complete synthetic startup and cache-policy replays matched native packed
+weights, generated tokens, logits and residuals. Recorded conditions, numerical
+oracles, paired timings and limits are in
+[the validation receipt](receipts/ram-experts-validation.json).
+
+The option is now `--vram-experts`; its Python budget keyword and admission
+receipt key are `vram_experts`. The previous spelling is refused. The earlier
+rename qualification recorded in its receipt passed 1,669 packaged Linux CPU checks (six skips) and both actual CUDA cold
+load/YaRN/MTP cases; runtime help and source/dependency audits passed. See the
+[rename validation receipt](receipts/vram-experts-rename-validation.json). The original
+performance receipt above records its own earlier source revision.
+
+### From `cuda.md`
+
+The shared [metadata resolver](../model-metadata.md) reconciles recognized
+quantization sidecars before format preflight. NVFP4 activation selection follows
+per-projection declarations and validated scales; W4A16 remains weight-only even
+when a stored input scale exists. Explicit precision flags remain authoritative.
+Reply EOS also includes the tokenizer's declared EOS, and template file/name
+overrides use the same captured source for rendering, probes and counting.
+
+Mia-AiLab's checkpoints on Hugging Face (30 Sep 2026):
+- Loaded and served here: `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw` (two Sparks; a byte-identical re-host of Brandon M.
+  Music's `brandonmusic/GLM-5.3-Flash-tr3-4bpw`, under his ShapleyMCG License 1.0) and
+  `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` (found by its `model_type`, `qwen3_8_flash_next`).
+- Not tried yet: `Mia-AiLab/Qwen3.8-27B-EXL3`, `Mia-AiLab/Qwen3.8-27B-EXL3-2.0bpw`,
+  `Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw`, `Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw` (a drafter),
+  `Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw` and `-3.0bpw` (DeepSeek-V4 then had no CUDA engine; the later
+  [DeepSeek-V4.1 V100 lane](../recipes/deepseek-v41-v100.md) reads GGUF, not EXL3).
+- Not readable: the GGUF repositories (`Qwable-3.6-27b`, `Qwable-3.6-27b-MTP`, `Qwable-3.6-35b`,
+  `Gemmable-4-12B-MTP-GGUF`, `Gemmable-4-31B-MTP-GGUF`); TensorFold then read no GGUF. Its later GGUF readers
+  are the V100 Flash Next and DeepSeek-V4.1 lanes; the former GLM MLX recipe converted Q8_0 GGUF files offline
+  ([historical GLM recipe](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#8-bit-from-a-q8_0-gguf-without-loss)).
+
+Prompts take bf16 activations by default. What that costs against the FP8 prompt path (`--prefill-fp8`), by
+format ([prompt precision](../recipes/cuda.md#prompt-precision)):
+- EXL3, every family: nothing; EXL3 prompts never took FP8 activations.
+- NVFP4: about level on Flash Next (0.94-1.03x from 2k to 64k on local-inference-lab's export; RadixArk's has no
+  FP8 prompt kernel, so nothing changes). The 27B's NVFP4 export runs its prompts in its own math by default
+  ([NVFP4 precision](../recipes/cuda.md#nvfp4-precision)): 6,296-7,484 tok/s from 2k to 32k on an RTX PRO 6000, 0.95-0.97x vLLM's;
+  at `--precision full` its bf16 prompts run 3,005-3,267 tok/s.
+- MLX 4-bit: 0.73-0.82x on the 27B and 0.90-0.96x on Qwen3.6 from 2k to 128k; `--prefill-fp8` gives that speed
+  back at FP8's precision. Flash Next's, GLM's and Nemotron's MLX 4-bit prompts were already bf16, so nothing
+  changes for them.
+
+On Flash Next's NVFP4 checkpoint (MXFP8 attention and DeltaNet layers), bf16 prompts run 0.94-1.03x the FP8 ones
+from 2k to 64k. Most of the 27B's prompt time is matmuls, four fifths of a chunk at short context. At bf16 they run at
+about 88 TFLOPS, 84% of the GB10's practical bf16 rate, against about 130 for the FP8 kernel.
+
+Flash Next ModelOpt routed experts follow their per-projection declarations:
+weight-only projections stay W4A16; declared static group-16 A4 uses native math
+on SM12. A routed bank must have uniform activation declarations; mixed A4 and
+weight-only projections require `--precision full`. Its `input_scale` and
+`weight_scale_2` are direct dequantization scales.
+TensorFold uses explicit FP32 round-to-nearest operations and multiplies the
+original scales for alpha, without a reciprocal roundtrip. This defines its
+native arithmetic; it does not promise bit identity with ModelOpt training
+fakequant or another runtime's approximate-reciprocal kernel. Shared experts,
+backbone and MTP retain their own declared representations and draft exclusions.
+An expert group negotiates one math policy before expert payload allocation: all-native ranks
+can use A4; a group containing a nonnative rank uses W4A16 throughout.
+
+Installed ARM source `bd1f0e9d` ran the full Flash Next ModelOpt export
+`dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4` on GB10 with resident routed
+experts, SSD n-grams, native MTP, vision and four concurrent slots. The
+[source-specific validation](gb10-nvfp4-validation.md) records exact 512-token
+serial/MTP/concurrent identity, image/video and strict-tool checks, observed HTTP
+rates and remaining final-composition/performance gates.
+
+The normal public constructor was exercised on `RishabhSinha/Qwen3.5-9B-NVFP4` revision
+`d51f8fa57a09df7d91a2d84017b7f7cb310887da`, a compressed-tensors `nvfp4-pack-quantized` export,
+on the RTX PRO 2000 Blackwell with 16 GB VRAM and 64 GB RAM. The Source06 image identified in the
+[README](measurement-archive.md#additional-exercised-checkpoints) completed nine 64-token generations each for
+`full` and `checkpoint`, exactly matching each mode's prior teacher. The runs used context 512, one stream,
+max row width 16, BF16 KV, drafts off, `--prefill-fp8` disabled and the default 4 GiB reserve, through the
+public constructor without admission, loader or precision hooks. Checkpoint/model bytes remained unchanged,
+and model allocations and reservations returned to zero on close. This coverage does not establish other
+export layouts, drafted or concurrent decoding, cross-precision equality or broader quality.
+
+The current installed desktop image also ran the real ModelOpt export
+`surogate/Qwen3.5-9B-NVFP4`, revision `3410fbc4f4075661f58f6b222d05b6dde646b8c1`,
+in both precision modes with four slots and a configured 16,384-token window.
+Each mode reproduced three 512-token coding replies and passed supported
+API/concurrent/strict-JSON checks through composite verification. This export
+needs explicit `stop: ["<|im_end|>"]`; its JSON-call template correctly refuses
+XML-only strict function tools and the strict Harness catalog. The
+[qualification](small-nvfp4-validation.md) gives exact observed rates,
+resource limits, images and retained failed test assumptions. It does not
+qualify Flash Next's RAM-backed experts or new drafting/vision configurations.
+
+`nvidia/Qwen3.8-27B-NVFP4` ran on an RTX PRO 6000 Blackwell Max-Q and a DGX Spark (GB10). The SM 8.9, 9.0 and 10.0
+builds are compiled, and their math is checked on Blackwell: the SM 8.9-10.x choice served with drafted == serial,
+and the split-K reduction those GPUs take without clusters bit for bit against the clusters' one. They have not run
+on those cards yet.
+
+CUDA `--parallel auto` serves one request at a time, except Flash Next GGUF GPU histories, which compute equal
+full-context capacity. Set an explicit `--parallel N` above one for shared rounds: Qwen3.8-27B on one or two ranks,
+Flash Next on one rank, Flash Next GGUF/SM70 on TP1/2/4/8, Gemma 4 on eight V100s (`--tp 8`, 1-32) and Qwen3.6 on
+one rank; Nemotron and GLM remain serialized. The shared
+scheduler admits requests between decode rounds, then verifies each active stream's drafts together and commits
+each stream independently. On the 27B, a new prompt prefills 1,024 tokens a round while the other streams keep
+decoding, and its state is kept at message starts (the second message and the last assistant turn), so prompts that
+share a system prompt or extend a conversation resume there with a fresh prefill's bits.
+
+Cache capacity is fixed at startup and bounds prompt plus reply.
+A positive context that exceeds the startup budget is refused; automatic capacity is an estimate.
+The budget grants a discrete card its free memory less a floor of a tenth of the card, at least 4 GiB, for the
+CUDA context and workspace memory the estimate does not count. `TENSORFOLD_MEMORY_RESERVE_GIB` moves that floor
+(at least 2 GiB), and `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps the grant from above in GiB, an absolute budget like
+the MLX one. A floor close to the smallest can end requests with CUDA errors mid-reply
+(`PYTORCH_CUDA_ALLOC_CONF` `=` `expandable_segments:True` reduces fragmentation near the cap).
+`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` separately sets the discrete GPU reserve,
+accepting finite values from zero to the device's size. It overrides the global
+reserve for discrete CUDA admission and the automatic expert cache's usual
+512 MiB margin, without subtracting it twice. Unset retains existing defaults.
+For a dedicated host with an 8 GiB RAM reserve and all available VRAM, set
+`TENSORFOLD_MEMORY_RESERVE_GIB=8` and `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0`,
+leave absolute memory-cap variables unset, and launch without container CPU/RAM
+caps. Mandatory allocations and future KV/workspace reservations still apply.
+Host admission observes available RAM at its boundary; it cannot reserve that
+headroom against other processes. The local qualification additionally monitors
+`MemAvailable` and stops its owned validation server if it falls below 8 GiB.
+Unified-memory GPUs share physical RAM with host buffers and file-backed model data. Admission uses the
+host's available memory, reclaimable page cache included, less a floor of a tenth of RAM (at least 4 GiB) that
+`TENSORFOLD_MEMORY_RESERVE_GIB` can move, and considers mapped-table residency when sizing an automatic
+window. It accounts for stream count and retained caches where concurrency is enabled.
+
+Two-rank Flash Next, Nemotron and GLM requests finish on both ranks after a client disconnects, keeping the
+collective sequence aligned. `--name` sets the served model ID and `--alias` adds IDs it also answers to. `--thinking`,
+`--reasoning-effort`, `--thinking-budget` and `--thinking-loop-guard` set the defaults a request's
+`chat_template_kwargs.enable_thinking`, `reasoning_effort`, `thinking_budget` and `thinking_loop_guard` override
+([thinking loop guard](../api.md#thinking-loop-guard)).
+
+Qwen3.8-27B and Qwen3.6-35B-A3B keep each attention layer's keys and values in an arena of CUDA virtual memory
+([`kv_arena.py`](../../src/tensorfold/cuda/kv_arena.py): `cuMemAddressReserve`, `cuMemCreate` and `cuMemMap` through
+`libcuda`). An arena reserves addresses once for the rows its cache may hold and maps physical memory at its end,
+in the driver's allocation granules, as the cache grows: rows never move, so growth copies nothing. Admission rounds
+each cache's rows up to 2 MiB; a supported driver's actual mapping granule divides that bound. A dropped cache's memory goes back to the driver, not to PyTorch's caching allocator, once
+the work queued before it finishes, so `torch.cuda.memory_allocated` leaves it out while `nvidia-smi` shows it. A GPU
+or driver that does not report virtual memory management, or whose granularity does not divide 2 MiB, is refused at
+startup before weight loading. Admission rounds each independent retained lineage's K/V mappings separately;
+the current lineage and its clones share their arenas, while MoE MTP graphs retain separate buffers. The NVFP4 MoE
+expert-pool reservation uses the same rounded mappings for live lanes and retained prefixes, with no growth-copy
+allowance. Shared live-memory checks count queued arena releases as allocated until the driver frees them; reading
+the budget does not synchronize or reap caches. The arena implementation was checked on an RTX PRO 2000 Blackwell (2 MiB granules); final composed-source
+GPU checks and GB10 qualification are pending.
+
+If a cache finalizer cannot establish CUDA completion, the driver retains its mappings and reports the original
+failure at the next startup, arena or memory-budget operation. It refuses further ownership operations without
+freeing memory that may still have consumers; restarting the process ends that failed driver's lifetime.
+
+### From `qwen3.6-moe.md`
+
+#### Heretic NVFP4 host check
+
+The GB10 held `AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4` at revision
+`3d05c6063e82cdae8dd1b9362116ea71be8d1439`. Its 11 files, including the unchanged
+23,354,242,448-byte safetensors file and ancillary metadata, were copied to the
+RTX PRO 2000 Blackwell host and fully verified against the publisher's pinned
+hashes. This is the 35B-A3B Heretic model, not the dense Qwen3.8-27B.
+
+The ordinary installed runtime `a44085dc…`, application source `8cf97219`,
+correctly refused `compressed-tensors nvfp4-pack-quantized` at capability
+preflight. That recorded image read MLX affine 4-bit/group-64 weights on CUDA;
+the refusal is retained as historical evidence before the new reader below.
+
+Headers show **18,119,639,040 bytes (16.88 GiB)** of routed expert payload,
+before shared experts, backbone, state or KV. Fully resident execution therefore
+cannot fit the 16 GB card. The historical image lacked this family's NVFP4 MoE
+reader and RAM-expert path. The installed CLI test exposed no GPU and stopped before weight
+loading. No decoder, GPU admission, OOM, model-quality or throughput pass is
+claimed by that historical run. The [receipt](receipts/verification-heretic-a3b-20261017.json) preserves the
+input identities, installed refusal, size evidence and verification limits.
+
+When resident experts cannot fit the minimum admitted state, omitted
+`--vram-experts` selects RAM-backed experts automatically. A numeric GiB budget or
+`auto` explicitly selects the bounded pool; `--vram-experts-pin off|auto|on` controls
+authority registration. The pool reserves future KV, retained states, draft
+contexts and runtime scratch before choosing its final size. It requires discrete
+VRAM, a fresh native CUDA allocator and stable allocator configuration through
+startup. Reused/unproved allocator state fails explicitly. Resident execution may
+use unified memory. Resident banks group each layer's routes on the GPU (no host
+read of the picks) and run staged native FP4 activation kernels that also compute
+the layer's shared expert as the bank's last cell when it has the routed experts'
+A4 storage (otherwise it keeps its own projections); cached banks plan host windows
+from the picks. Tests compare both paths bit for bit. With one resident stream,
+verification rounds that form a chain (serial steps, DFlash v1 and copy proposals)
+replay CUDA graphs captured at startup for the smallest context span (larger spans
+on first use). The graphs' attention buffers are reserved at the full context once
+and are the stream's only attention cache: every prefill extends them in place and
+kept prompt states share them; a new conversation moves the previous one's kept
+states to buffers sized to their rows (or drops them when the cache budget has no
+room) and resuming one copies it back. Grammar-pruned trees, image prompts,
+concurrent streams and RAM-backed experts run eagerly. Admission charges one
+attention cache, the graphs' recurrent copy, their retained outputs and the
+device-plan scratch.
+The affine native-MTP graph path remains separate. Cached authority stores one
+16-byte-aligned U8 record per expert, including its three packed projections and
+four calibration fields. A miss
+uploads that record once. Native field views are prepared before the pool's
+first borrow and rebuilt transactionally when startup sizes the pool. For this
+checkpoint, each record is 1,769,536 bytes, including 40 bytes of initialized
+padding; admission charges the padding and host registration geometry.
+
+Loading validates original block-scale bytes and scalar calibration on CPU and
+retains the original one-projection CPU byte permutation. GPU loading candidates
+did not establish an improvement in the controlled component/startup region;
+they are not a production backend or fallback.
+
+The shared NVFP4 estimator owns the Reader's physical host-ring reservation.
+The offload plan adds CPU authority and projection workspace without charging
+that same ring again. Ring accounting does not change the Reader's span size or
+the GPU scratch allowance.
+
+The cache owns the CPU authority and GPU pool. Cached banks retain geometry and
+cache identity, with no separate CPU calibration copies. A lease fences native
+consumers before reuse or close. Failed allocation or view preparation before
+replacement commit preserves the existing pool; interrupted publication aborts
+startup and retires owned resources. Failed retirement retains its owners for
+explicit cleanup. Calls after a
+successful close fail before native execution or output mutation.
+
+Installed source `099eb4d0` passed native component checks and full-model serial,
+drafted and seeded token identity on the RTX PRO 2000 Blackwell. The eight-row
+BF16 profile reached about 37 tok/s with a 7.29 GiB expert pool. A balanced
+54-reply comparison retained identical 512-token outputs and work counts across
+the original and prepared vocabulary heads. The conditional paired analysis and
+its assumptions, source/image identities, API coverage and limitations are in
+the [qualification](qwen36-ct-nvfp4-validation.md). These results establish
+same-target execution identity, rather than general answer quality or parity
+with another runtime.
+
+Concurrent prompt prefill runs the routed MoE over the aggregate batch with the
+same BF16 post-attention boundary as separate prefills. Each stream retains its
+own convolution, recurrent, attention and DFlash context. The scheduler bounds
+the aggregate prompt rows by the admitted forward limit, including while other
+streams decode. Routed batched prefill supports one GPU. Fresh installed checks cover the aggregate row bound, independent
+per-stream state, and four concurrent 512-token replies equal to the serial
+reference. That separate four-slot/four-row profile completed 2,048 tokens at
+57.70 aggregate client tok/s; it is not the single-request profile above.
+
+#### Historical Apple Silicon results
+
+The following table is historical upstream evidence from
+[`python-0.6` at ed78d6fc](https://github.com/ashhart/TensorFold/blob/ed78d6fc204d89d90b045bf033d6551e7714f3a1/docs/recipes/qwen3.6-moe.md).
+Its MTP row includes upstream policies from that revision.
+
+On an M3 Ultra (60-core GPU, MLX 0.32.3), greedy, median of three after a warm-up. mlx-vlm 0.7.4 serves the same
+weights with `mlx-community/Qwen3.6-35B-A3B-MTP-4bit` (two drafts a round). The short prompts are about 85 tokens
+with 384 generated; the long one is 28,400 tokens of Python's `typing.py` with 128 generated.
+
+| tok/s | Short prose | Short code | Short, thinking on | 28,400-token prompt | First token at 28,400 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Upstream TensorFold, MTP | 173.4 | 244.7 | 196.4 | 124.0 | 15.9 s |
+| TensorFold, `--no-drafts` | 118.5 | 119.2 | 119.3 | 92.7 | 15.9 s |
+| TensorFold, `--drafter z-lab/Qwen3.6-35B-A3B-DFlash` | 156.1 | 288.2 | 183.1 | 87.5 | 15.7 s |
+| mlx-vlm 0.7.4, MTP | 111.9 | 141.8 | 120.7 | 85.6 | 14.8 s |
+| mlx-vlm 0.7.4 | 106.4 | 105.7 | 107.5 | 88.0 | 14.7 s |
+
+Upstream reports the same token SHA-256 in all three TensorFold modes in this trial. MTP rounds verify 4 to 5 rows and keep about
+three tokens. DFlash's 16-row blocks keep more on short code, and fall behind plain decoding at the long prompt.
+
+### From `qwen3.8-27b.md`
+
+The CUDA engine reads NVIDIA's ModelOpt export of the model (`nvidia/Qwen3.8-27B-NVFP4`: NVFP4 MLP and head, FP8
+attention and DeltaNet projections, bf16 embedding and gates) as it ships. The reader also takes
+compressed-tensors NVFP4 and FP8 exports, and ModelOpt mixed exports whose FP8 layers keep a scale per output channel
+with dynamic per-token inputs ([AEON's](../recipes/qwen3.8-27b.md#aeon-mixed-nvfp4-export)). The `RishabhSinha/Qwen3.5-9B-NVFP4` packed export
+has the bounded public-constructor qualification described in [NVFP4 precision](../recipes/cuda.md#nvfp4-precision); other
+export layouts
+retain their separate validation scope. Each projection is read by its tensors: NVFP4 codes with their e4m3 block scales and
+FP8 bytes go to the device unchanged. Under `--precision full`, the lane matmuls turn them into exact bf16 operands
+(an e2m1 code times
+its block scale fits bf16), so greedy drafted replies equal `"draft": false` ones and prompts keep their bits in any
+chunking. `--parallel` serves concurrent requests as on the MLX checkpoint, each reply equal to the same request
+alone. One GPU: `--tp 2` stops at startup (two ranks read the MLX checkpoint), and so does `--vision` until image
+input is qualified on this checkpoint. The default `--precision checkpoint` selects the checkpoint activation math
+described in [NVFP4 precision](../recipes/cuda.md#nvfp4-precision).
+
+Under `--precision full`, prompts take bf16 rows on a prompt GEMM that reads the stored bytes: each FP8 byte and each NVFP4 code times its
+block scale is exact in bf16, summed in fp32 over the inputs, the tensor scale last. `--prefill-fp8` restores the FP8
+prompt matmul (FP8 projections as stored, NVFP4 ones staged to e4m3 once a chunk, a step that rounds by 2^-4 at most,
+and e4m3 activations). Decode, measured on one DGX Spark (GB10) through `tensorfold serve` against the MLX 4-bit
+checkpoint on the same engine and box, alternating (MLX, NVFP4, NVFP4, MLX), 64 tokens, five seeds, medians:
+
+The tokenizer results come from CPU comparisons of the two files. In the historical coupled-sampler qualification on one DGX Spark (GB10) with the upstream tokenizer,
+the default `--precision checkpoint` and DFlash2, drafted replies equal serial ones token for token (greedy and seeded,
+also under `full`), and a reply resumed from a cached prompt equals a cold one. 512-token replies decoded at 76.4
+(code), 30.5 (chat), 81.1 (JSON) and 11.1 (Hindi) tok/s greedy on the engine at an 8,192-token context, against
+11.2-12.2 serially, and at 31-53 tok/s through `tensorfold serve` at short and 4,096-token prompts. Prompts ran at
+about 1,750 / 2,580 / 2,300 tok/s at 4k / 16k / 32k tokens. The tool, needle and KL gates are pending;
+[the validation record](optimization-validation.md#qwen38-27b-aeon-mixed-nvfp4-2026-10-19) has the conditions,
+including the GB10's thermal observations at long prompts.
+
+Verify windows use the row-invariant EXL3 linear, so greedy drafted replies equal `"draft": false` ones; prompts use the
+EXL3 prompt path (W_q decoded once a chunk, a fixed-tile GEMM), whose bits do not depend on chunking, so the
+engine keeps prompt ends as it does for the MLX checkpoint. The drafter reads the target's 6-bit head over its
+draft vocabulary by slicing the head's 128-column strips as stored: its logits are the target's, bit for bit.
+
+Checked so far: the frequencies come from the shared policy that is tested against Transformers', the q/k rotation
+kernel is tested against a float reference with the amplitude, and a synthetic-model GPU test checks that every forward
+path rotates with it. A full-model run at the extended window (long-context retrieval, the quality gates, memory and
+speed) is pending.
+
+<a id="a-64-gb-m5-pro-on-0351"></a>
+
+#### Historical Apple Silicon results
+
+A contributor measured these on a 64 GB M5 Pro with TensorFold 0.3.5.1 for issue #70.
+The issue's first comment has the archived logs, request bodies and fixture builder.
+
+| | |
+| --- | --- |
+| Machine | MacBook Pro Mac17,9, Apple M5 Pro, 20-core GPU, 64 GB, macOS 26.5.2 (25F84), on AC power |
+| Budget | 44.8 GiB: 70% of 64 GB, under the 55 GiB Metal working set (`iogpu.wired_limit_mb=56320`) |
+| Runtime | TensorFold 0.3.5.1 (`beddbb7`, from the tag), Python 3.12.13, mlx and mlx-metal 0.31.2, mlx-lm 0.31.3 |
+| Checkpoints | `TensorFold/Qwen3.8-27B-MLX-4bit@70ae7fac`, `z-lab/Qwen3.8-27B-DFlash2@50307d4c`, `TensorFold/Qwen3.8-27B-oQ2@8cf0a7da` |
+| Launch | `tensorfold serve <model> --name bench`, plus `--drafter none` or `--no-drafts` where named |
+| Peak memory | `ri_lifetime_max_phys_footprint` from `proc_pid_rusage` |
+
+| Configuration | Fitted context | Peak footprint | Workload that set the peak |
+| --- | ---: | ---: | --- |
+| Qwen3.8-27B + DFlash2 | 140,288 | 43.69 GiB | prompts up to 139,922 tokens, cold and resumed |
+| Qwen3.8-27B, `--drafter none` | 152,576 | 39.87 GiB | a 152,210-token prompt, cold and resumed |
+| Qwen3.8-27B-oQ2 + DFlash2 | 172,032 | 43.81 GiB | a 171,667-token prompt, cold and resumed |
+
+Long prompts used the source of `ggml-org/llama.cpp@90c26fcd` (`src/*.cpp`, then `ggml/src/*.c*`, sorted),
+tokenized by the served model and cut to N tokens behind a nonce line. Replies were 64 tokens, greedy, with
+`ignore_eos` and thinking off; the resumed request adds one assistant and one user turn.
+
+| Rendered prompt | Cold TTFT | Prefill | Decode at depth | Resumed: cached, TTFT |
+| ---: | ---: | ---: | ---: | --- |
+| 8,224 | 19.5 s | 423 tok/s | 25.5 tok/s | 8,192, 0.25 s |
+| 16,417 | 41.0 s | 401 tok/s | 29.8 tok/s | 16,384, 0.31 s |
+| 32,800 | 90.5 s | 363 tok/s | 24.4 tok/s | 32,768, 0.37 s |
+| 65,569 | 221.6 s | 296 tok/s | 20.5 tok/s | 65,536, 0.61 s |
+| 98,337 | 395.1 s | 249 tok/s | 15.8 tok/s | 98,304, 0.69 s |
+| 131,106 | 578.4 s | 227 tok/s | 15.7 tok/s | 0, 574 s (#71) |
+| 139,922 | 640.5 s | 219 tok/s | 16.3 tok/s | 0, 644 s (#71) |
+
+Decode medians from the [public benchmark command](../recipes/README.md#measurements), in tok/s for code sampled, chat
+sampled, code greedy and chat greedy: 62.8, 45.9, 61.2 and 56.2 with DFlash2; 16.6, 16.1, 16.2 and 16.3 with
+`--no-drafts`; 16.2, 16.2, 16.6 and 16.4 with `--drafter none`; 41.8, 37.2, 92.1 and 47.9 for oQ2 with DFlash2.
+`tools/bench_concurrent.py --alone --serial` at 1, 2, 4 and 8 streams found all 180 concurrent replies equal to
+their solo runs and every solo run equal to `"draft": false` (60 of 60 for oQ2 at 1 and 4). Code greedy served
+78.9, 117.7, 158.2 and 201.4 tok/s in aggregate at 1, 2, 4 and 8 streams. The release checks (drafted against
+serial, resumed against fresh, by `token_sha`) matched on 8 of 8 short-prompt cells and 4 of 4 cells at 8,192
+tokens with a real resume, and replays after a restart matched too. A conversation grown by 6,144 tokens a turn
+to the 140,288 window kept swap at 653 to 656 MB, with a 43.57 GiB peak footprint.
+
+The [former calibration procedure](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-27b.md#calibration-and-checks)
+is part of the historical MLX results.
+
+### From `cuda-indexed-header-startup.md`
+
+On the RTX PRO 2000 Blackwell host with 64 GB system RAM, the actual
+Qwen3.8-Flash-Next EXL3 index contained 304,105 entries. Eight alternating paired
+header calls consumed identical complete dictionaries. Mean relative latency
+decreased 84.81%; the conditional paired 95% interval was 83.61–86.01% faster.
+
+Four fresh unprofiled public constructors ran in baseline/candidate/candidate/
+baseline order with four slots, context 2,048, YaRN factor 2, int8 K/V, automatic
+expert caching, eager execution, and prefetch disabled. Initial private compiler
+caches were empty. Constructor times were 277.232/231.081/230.387/279.883 seconds.
+The candidate/baseline geometric latency ratio was 0.8283; its conditional
+paired 95% interval was 0.7650–0.8969. This is two starts per arm and two paired
+log ratios, with an independence/normality assumption; it supplies no population
+tail guarantee.
+
+All four runs had identical capacity plans and 1,767 initialized weight records
+covering 36,063,143,264 observed tensor bytes. Both serial and MTP 64-token
+teacher outputs matched in each run. The byte scope excludes mapped PLE payload,
+mutable scratch, dynamic pointers and cache storage; tensor aliases can be
+counted twice. Resource budgets, no-swap/OOM checks and clean retirement passed.
+This qualifies indexed-header startup in that configuration, without a
+generation-throughput or unrelated loader-lifecycle claim.

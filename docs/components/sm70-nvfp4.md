@@ -1,12 +1,16 @@
-# Explicit software NVFP4 on SM70
+# Software NVFP4 on V100
 
-The maintained candidate imports a manifest-declared ModelOpt recipe into the
-same Flash Next `Weights`, layer execution, scheduler, history allocator and
-capacity planner used by the GGUF provider. It retains row-major E2M1 bytes,
-E4M3 block scales per 16 inputs and the source's direct `weight_scale_2` factor.
-Original floating exclusions convert to the manifest's FP16 representation.
-This is software W4A16. It uses no native NVFP4/FP8 matrix instruction and does
-not expand the complete target to FP16.
+How Flash Next can read NVFP4 weights on a V100, which has no FP4 or FP8 units.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/families/qwen4_exp/cuda/sm70_nvfp4.py`, `sm70_nvfp4_weights.py`, `sm70_weight_manifest.py`, `src/tensorfold/cuda/sm70/nvfp4_*`, `tools/prepare_sm70_nvfp4.py` |
+| Used | optional: only with `--family-manifest`. Compiled and tested on the CPU, no run on a V100 is recorded; the production checkpoint was GGUF |
+| A change must keep | the order of scales and sums, and the refusal of every unknown format |
+
+It imports a ModelOpt export, described by a manifest, into the same engine as the GGUF weights. It keeps the packed E2M1 bytes, the E4M3 scale of each 16
+inputs and the direct `weight_scale_2` factor, and decodes small tiles to FP16 when they are used. Layers that the export leaves in floating point become FP16.
+Images are refused.
 
 The source recipe is deliberately explicit: known Flash Next operators,
 ModelOpt direct global scales, supported group16 shards, and actual floating
@@ -20,10 +24,7 @@ The numerical profile `nvfp4-e2m1-e4m3-fp16-fp32-v1` fixes FP32 scale arithmetic
 in `(e2m1 * e4m3) * global` order, then FP16 operand rounding. Fixed M32/N64/K256
 products and increasing K-tile sums accumulate in FP32. `--precision full`
 disables declared activation quantization; it does not request expanded weight
-storage. Departures from source W4A4/QAT/BF16 computation remain **unqualified**
-until the selected artifact's numerical, model-quality, speculative, resource
-and V100 gates pass. Compilation and small decoded-tile checks cannot establish
-those results.
+storage. The result differs from the export's own W4A4 math, and its quality was not measured.
 
 Prepare a manifest from complete, immutable local files. Supply the actual
 source repository/revision and normalization convention: offset0 means stored
@@ -41,12 +42,12 @@ Preparation hashes source tensors, config and actual default tokenizer/template
 inputs with bounded host buffers. It validates the family tensor graph before
 publishing a new manifest without overwriting an existing file. Reuse it for
 the same source/recipe identity. Any changed file, recipe or transformation
-requires new preparation and invalidates affected qualification. No import or
+requires new preparation. No import or
 conversion runs on request admission. The first recipe pins the checkpoint's
 default tokenizer/template; external overrides need a different implemented
 profile.
 
-The initial reference invocation uses the normal serve command:
+Start the server:
 
 ```bash
 tensorfold serve "$MODEL_ROOT" --backend cuda --family-manifest "$FAMILY_MANIFEST" \
@@ -68,22 +69,19 @@ workspace during import. Loader plans report source encodings, each rank's
 retained bytes/shards, excluded conversions, host PLE mapping, bounded import
 spans, matrix/expert workspace, and actual preparation observations separately.
 Preparation exercises both FP16 and FP32 linear output entrypoints before its
-memory observation. Offline compile/link/import checks passed with the source
-Torch CUDA 12.9 SDK and protected CCCL 3.5/CUTLASS4.8.1 headers; they establish
-build compatibility, while physical residency and device behavior stay pending.
+memory observation.
+
 The reference expert provider uses a bounded CPU selection snapshot and fixed
 activation tiles. The separately named `--linear-kernel wmma` preparation choice
 uses fused M32/N64/K256 FP16 shared tiles with FP32 accumulation, eliminating
 the reference's per-tile decode/GEMM dispatches. `--expert-kernel device` uses
 GPU CUB counts, stable members and actual group work tiles, with fused gate/up,
-FP32 SiLU/product, FP16 activation storage and down WMMA. Both are maintained
-unqualified candidates. Their workspace, residency and complete-step behavior
-must be compared under the capacity-first mission before selection.
-Whole-forward CUDA graphs and optimized execution profiles remain declined.
+FP32 SiLU/product, FP16 activation storage and down WMMA. Nobody has compared the
+kernels on a V100 yet.
+
+Whole-forward CUDA graphs and execution profiles are refused with this format.
 Encoded PLE rows reconstruct directly into FP16 through the existing mapped or
 positional reader lifetimes; import streams every table's finite-range checks.
-Host object, allocator, worker and Future effects remain explicitly unqualified
-runtime measurements alongside construction-derived array payloads.
 
 Retained weight parts and their storage bindings are immutable. Preparation
 validates one shared workspace/device and excludes source/scratch aliases;
@@ -94,15 +92,6 @@ opened file size plus one EOF byte and refuses changed input identity.
 Embedding outputs also reject nonempty writes into retained table storage;
 empty-row and ordinary fresh-output behavior is preserved.
 
-The public serving-profile integration must include `family_manifest` and its
-`required_source_files()` closure in prepared profile identities. Structural
-A-to-B-to-A changes must retire the old weights/workspace/readers before
-replacement allocation. This source increment is not production deployment or
-full-model/V100 performance evidence.
-
-The required initial SC117 IQ3_S image/video profile and pinned processor are
-separate acceptance work. This additional NVFP4 source candidate currently
-refuses visual operators and does not establish the multimodal profile. Native
-or extended RoPE/YaRN selections have distinct effective identities; larger
-coordinate/context quality, MTP/draft positioning and complete resource gates
-remain unqualified rather than inferred from a scaling factor.
+A serving profile must include `family_manifest` and its `required_source_files()`
+in its identity. A switch to other weights must free the old weights, workspace
+and readers before it allocates new ones.

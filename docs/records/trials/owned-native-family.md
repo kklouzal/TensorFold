@@ -1,4 +1,9 @@
-# Private owned native family trial
+# Own kernels for the small layer operations (V100)
+
+Trial of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: compiled kernels instead of Torch for hyper-connections,
+norms, gates and embeddings. Outcome: adopted, both [SC117 profiles](../../../deploy/v100/execution-profiles/) select it
+(`owned-native-family-v1`); without a profile it is off. The lane has been paused since November 2026. Guide: [V100
+deployment](../../../deploy/v100/README.md).
 
 The explicit `preparation.native_family` value `owned-native-family-v1` selects
 existing native family operations for the private RN paged-history owner with

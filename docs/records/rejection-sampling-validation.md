@@ -1,4 +1,9 @@
-# CUDA DFlash rejection sampling
+# Rejection sampling for DFlash drafts, October 2026
+
+The change from coupled sampling to standard rejection sampling for sampled requests with DFlash drafts (Gemma 4, Qwen). Tested on
+CPU and in parts on a GB10 until 2026-10-19. Outcome: adopted, the code is `src/tensorfold/engine/rejection.py`. The full-model
+checks listed as open below: outcome not recorded here. Guides: [Gemma 4](../recipes/gemma-4.md) and
+[Qwen3.6](../recipes/qwen3.6-moe.md).
 
 This integration increment implements the previously selected standard rejection
 sampler for sampled Gemma 4 DFlash, Qwen dense DFlash2 and Qwen3.6 CT NVFP4 DFlash

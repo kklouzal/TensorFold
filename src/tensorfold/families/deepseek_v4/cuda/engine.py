@@ -147,7 +147,7 @@ def prompt_room_bytes() -> int:
 # notation (more ready streams than widths decode ordinarily in the same turn), and the admitted width from which rounds
 # run ordinarily (``LoadAdaptiveDraftDecoder``). Every stream drafts five tokens, and the drafts the checkpoint's
 # confidence head thinks likeliest to be kept share the rows. Where a menu won, the device picks its count each round.
-# The table (2026-12-22, docs/recipes/deepseek-v41-v100.md "Rows by confidence") is the per-width winner of steady-state
+# The table (2026-12-22, docs/records/deepseek-v41-v100-diary.md "Rows by confidence") is the per-width winner of steady-state
 # concurrent-decode sweeps at ETP4 (8x V100, 200 W): paired prompts at 1-7 streams, the best mean of greedy and sampled
 # decode at 8-12 (within 1.2% the smaller count, whose rounds are shorter). At 14 and 16 streams drafted rounds decode
 # 6-17% faster in steady state, yet 16 closed-loop sessions took 2% longer than with ordinary rounds. A frame costs about

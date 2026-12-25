@@ -1,21 +1,24 @@
-# Test-only application integration
+# GPU tests for the ModelOpt calibration image
 
-The separate test application leaves the existing producer Dockerfile, role,
-pins, prefixes and SDK helpers unchanged. Native resolution, acquisition of six
-test wheels, isolated materialization and CPU framework admission have passed.
-Image `dd0f41f0` collected all 39 native GPU cases: 36 passed and three new
-ragged cases failed an invalid cross-path equivalence assumption. The corrected
-test-only source checkpoint passed all 39 cases on image `a0b914aa`, including
-outer integrity/resource/retirement checks; see [evidence](EVIDENCE.md).
+How to run ModelOpt's own FP4 tensor-quantizer tests against the patched source, in a separate image. The [calibration
+image](README.md) stays as it is: its Dockerfile, pins, package directories and SDK helpers are not changed. Only somebody who
+changes the ModelOpt patch needs this page.
 
-1. In the actual admitted fork producer image, original managed CPU interpreter:
+**Status, October 2026.** The final run passed all 39 selected GPU tests on a GB10 (image `a0b914aa`). An earlier run on image
+`dd0f41f0` had 36 passes; three new tests failed because they wrongly expected two code paths to give equal results
+([details](EVIDENCE.md)). One Testfp4 case with more than 2^31 elements was never run, because it does not fit the 2 GiB limit of
+this setup.
+
+## Steps
+
+1. In the calibration image, with its original CPU interpreter,
    run `test_environment.py snapshot --pyproject SOURCE/pyproject.toml
    --producer-image sha256:ACTUAL_ID --output /work/test-baseline`.
    This validates originals, records source/config files and exact full app
    closure, and emits six upstream requirements plus old-version constraints
    with only pytest replaceable. Do not request all dev extras.
-2. Root runs native full pip dry-run with that requirements/constraints pair,
-   acquires exact report-selected native wheels, then runs `prepare --baseline
+2. Run a native full pip dry-run with that requirements/constraints pair,
+   acquire exact report-selected native wheels, then run `prepare --baseline
    .../baseline.json --report ... --wheels ... --output ...`. The manifest
    explicitly authorizes pytest 9.2 replacement and new required plugins, never
    a protected accelerator replacement. Coverage's exact `a1_coverage.pth`
@@ -24,8 +27,7 @@ outer integrity/resource/retirement checks; see [evidence](EVIDENCE.md).
    the admitted producer with the reviewed `test-inputs` context. Its managed
    materialization and CPU smoke commands are authoritative.
 
-   Both image identity and final separate test-app seal require root/D13/D14
-   admission. Materialization copies the old application site into a new venv,
+   Have somebody else review the image ID and the final seal. Materialization copies the old application site into a new venv,
    removes old pytest-owned files ONLY in that copy, installs the actual solved
    set offline, and audits old originals even on failure. No hardlinks or old
    prefix writes are used. Startup files are byte-identical copies of the
@@ -41,6 +43,9 @@ outer integrity/resource/retirement checks; see [evidence](EVIDENCE.md).
        /opt/tensorfold-test-tools/test_environment.py start --output /receipt/out/test39
        /receipt/qualified_gpu_bootstrap_v3_guarded.py RECORD OPERATOR ARGS...
    ```
+
+   The bootstrap script, `RECORD` and `OPERATOR` belong to the person who runs the test. They set the GPU memory limit and are not
+   in this repository.
 
    The operator runs this tool's `pytest` command after the existing bootstrap
    has installed the CUDA quota. It accepts no arbitrary pytest options/nodes;
@@ -60,6 +65,8 @@ outer integrity/resource/retirement checks; see [evidence](EVIDENCE.md).
    Pytest's legitimate temporary source-path additions are restored before
    final namespace validation. GPU collection is not attempted in CPU smoke.
 
+## What counts as a pass
+
 Runtime uses native JUnit plus supported pytest collection/report hooks to
 reconcile all 39 source-bound cases (27/6/6). It rejects empty/missing/duplicate
 cases, skipped/failed/error/xfail/rerun outcomes, incomplete phases and XML/report
@@ -70,7 +77,3 @@ source-bound tests without rewriting their numerical assertions. Direct
 root/gpu/quantization conftests are source-pinned. A test-only source revision
 requires new source hashes and a matching test-app manifest even when producer
 runtime bytes, resolver output and wheels are unchanged.
-
-Pending: full-model calibration, export and consumer/quality qualification.
-The >2^31-element Testfp4 node remains capacity-blocked under the current 2 GiB
-cap; the focused selection does not mark it passed or remove it.

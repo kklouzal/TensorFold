@@ -1,4 +1,8 @@
-# Packed E4B integration checkpoint
+# Packed NVFP4 loading for Gemma 4 E4B, 2026-10-31
+
+How the engine learned to load the ModelOpt export of E4B, with CPU tests only. Outcome: merged; the model served on a GB10 from
+2026-11-01 and was then replaced by 26B-A4B. The GPU runs are in the [measurement
+archive](measurement-archive.md#historical-gb10-e4b-deployment-2026-11-01). Guide: [E4B recipe](../recipes/gemma-4-e4b.md).
 
 Worktree `TensorFold-packed-integration`, branch `gb10-e4b-packed-integration`,
 base `761342ed`. Root owns integration back into canonical python-0.6; unrelated

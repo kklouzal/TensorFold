@@ -1,4 +1,9 @@
-# Explicit GDN chunk64 numerical trial
+# Recurrent layers in blocks of 64 rows: kernel tests (V100)
+
+Trial of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: the FlashQLA kernels that compute 64 rows of a GDN
+recurrence at once, for prompts. The kernels ran on a V100 with finite results and small differences. Outcome: default off and not
+in the SC117 profile; the code (`cuda/sm70/gdn_chunk64.py`) still exists. Use in the engine: [next
+record](gdn-chunk64-prefill-integration.md). Guide: [V100 deployment](../../../deploy/v100/README.md).
 
 The maintained `tools/v100_gdn_native_envelope.py` runs the numerical helper
 with an explicitly hashed, bounded DATA selection. It checks the actual GPU

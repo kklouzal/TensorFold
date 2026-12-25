@@ -5,12 +5,10 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
-- **Developer documentation.** The [developer guide](docs/development/README.md) leads to an architecture guide, the rewritten
-  [testing methodology](docs/testing-methodology.md) with every limit and command, a record of what was tried and why it failed
-  (since the 1214 checkpoint and before), performance engineering on V100, open work, and the release steps. The README is shorter; its
-  measurement history moved to [performance and status history](docs/performance-history.md).
-- **Tools for the checks.** [`tools/ds41_checks`](tools/ds41_checks/README.md) and `tools/quality_eval/forced_decode.py` with their public
-  texts, and [`deploy/v100/ds41`](deploy/v100/ds41/README.md) to build, start and replace a DeepSeek-V4.1 server on eight V100s with the settings in use.
+Newest first within each part.
+
+### DeepSeek-V4.1
+
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
@@ -44,8 +42,6 @@ GitHub has the full notes and the measurements behind them.
 - **DeepSeek-V4.1: a longer conversation no longer makes every count and prompt slower.** With tools (or thinking off),
   a conversation's next prompt starts with its last one, so the server renders and encodes only the messages after it. One
   CPU core: a prompt or `/v1/tokenize` count at 205K tokens takes 23 ms instead of 78, at 705K tokens 72 instead of 250.
-- **`/v1/messages` answers again on CUDA servers.** Every generation through the Anthropic Messages API returned HTTP 500 since
-  2026-11-11: it read a field only Responses replies have. [Messages API](docs/api.md)
 - **DeepSeek-V4.1: images a conversation keeps no longer cost their preparation on every turn.** The server remembers the
   decoded and resized form of inline images and lifts them out of the request before parsing it: a request with five
   1080p screenshots takes 24 ms of CPU instead of 690. Such conversations also recall earlier replies' reasoning when the
@@ -104,30 +100,10 @@ GitHub has the full notes and the measurements behind them.
   `--parallel` below the table's widths works with DSpark (it was refused below 12). A reply's pages now hold a whole
   verify frame past its last token, so its last tokens draft too (before: the last 6 decoded one by one when prompt and
   reply limit filled their pages exactly).
-- **Thinking loop guard (`--thinking-loop-guard`, request `thinking_loop_guard`).** Off by default. While a CUDA chat
-  reply is inside its thought, the server reads the thought a line at a time (a line of 64 tokens or more, such as
-  unbroken text, in chunks cut at content-defined anchors, so a loop without newlines repeats whole chunks with its
-  own period) and, once it repeats itself inside a 1,024-line window (one line 5 times, two lines 4 times or three
-  lines 3 times: a looped block of up to 510 lines closes at its third copy), closes the thought exactly as a thinking
-  budget does, so the reply goes on to its answer. A reply it cut carries `tensorfold.thinking_loop` (`closed`,
-  `rule`, `at`); the server logs one line per close; `/stats` `thinking_loop_guard` and Prometheus
-  `thinking_loop_guard_enabled` and `thinking_loop_closes_total{rule}` count them. For Gemma 4 26B-A4B, which can loop
-  in its thought for 100K tokens or more; thresholds calibrated offline on recorded Gemma 4 roleplay thoughts only (no
-  ordinary thought cut, every recorded loop caught). CPU-tested; coding and maths calibration and GPU runs pending.
 - **DeepSeek-V4.1: a live expert rebalance keeps the captured graphs.** With live balancing every layer loads a route
   map, so a new placement rewrites the maps and expert banks in place and no longer recaptures the decode and DSpark
   verify graphs (about 9 s of held admissions) when a group's slots become or cease to be canonical. On eight V100s
   three live placements under four streams held admissions for 0.1-0.2 s each (before: up to 11 s).
-- **Length-bounded strings no longer stall structured replies.** In strict tools (JSON values, and the raw values of
-  the XML and DeepSeek-V4.1 markup) and strict `response_format` schemas, the server now counts the characters of a
-  string with `minLength` or `maxLength` itself instead of writing the count into the grammar. There, xgrammar had to
-  check nearly the whole vocabulary for every token, and every other request waited: on one CPU core with
-  DeepSeek-V4.1's 129,280 tokens a token mask took about 0.4 s inside such a JSON string and 16 s inside such a DSML
-  value; now the median is 0.03-0.2 ms and the slowest, near a bound, 5 ms. The strings admitted are the same: masks
-  were compared with the counting grammar's on 260,000 random states. (That grammar's own cached masks left out a few
-  legal tokens; they are now offered.) A string that another `anyOf` branch can read with other bounds, or with none, is
-  still counted in the grammar; so are string-or-null raw XML values, Gemma 4's strings, and all strings beside a
-  `pattern` that can run past its closing quote ([length bounds](docs/api.md#strict-function-tools)).
 - **DeepSeek-V4.1: DSpark runs ahead under a reply grammar.** Requests with strict tools or a response format now let
   the next verification launch before the host has read the current one, as requests without a grammar do. While the
   grammar constrains tokens, its masks are applied on every GPU, which then choose the tokens. A grammar that fails on
@@ -142,11 +118,6 @@ GitHub has the full notes and the measurements behind them.
   frame's existing upload, and the once-a-minute counter snapshot no longer copies over the bus or resets the
   counters on the serving stream (one 240 KiB device copy there; the host copy runs on its own stream). On eight
   V100s decode rounds at 1 to 12 requests stayed within 0.2% of the previous build.
-- **Prompt groups beside decoding: one slow layer no longer splits the rest.** A layer whose own time exceeds the
-  decode-gap target now runs as its own group; before, it pushed the planner toward a decode round after every layer
-  (DeepSeek-V4.1 past about 250K tokens of context: about 75 groups per chunk instead of 10 to 16), so a long prompt
-  beside live streams ran far slower than the 160 ms gap intends. Its share of the serving gains below was not measured
-  on its own.
 - **DeepSeek-V4.1: long prompts fill faster, and up to four streams keep drafting beside them.** On eight V100s,
   against the previous production build: a cold 256K prompt fills 18% faster and a 700K one 43% (first token after 158
   instead of 224 s), a 20K append 41% and 87%. While a prompt fills over several turns, rounds now draft with up to
@@ -201,66 +172,11 @@ GitHub has the full notes and the measurements behind them.
   valuable. Each entry records `last_use_ms`, so the order survives restarts; images without it still restore (their
   entries order by value until used), and earlier builds ignore it. A malformed value discards the image before the
   restore vote. Gemma 4 and Flash Next keep their order. From kered59's DeepSeek production (PR #86).
-- **Image time limits cover URL fetching only; DeepSeek-V4.1 bounds decode work by source pixels.** The 30 s
-  request limit counted decode time, so a conversation whose history held enough images for the server's CPU at
-  that moment was refused, and kept being refused on every later turn. Fetching image URLs keeps its 10 s per image
-  and 30 s per request; decoding is bounded by the byte and pixel limits. DeepSeek-V4.1, which admits image history
-  by context instead of by count, now bounds a request's decode work by 1 Gi source pixels across its images (about
-  39 s at the worst measured rate, 8,192 x 8,192 lossless WebP, on the 8x V100 host's CPU), checked from each
-  image's header before it is decoded. The time-limit
-  change is from kered59's DeepSeek production (PR #86); video and audio still count decode time.
 - **DeepSeek-V4.1 reads the upstream llama.cpp `deepseek41` GGUF layout** (ggml-org/llama.cpp#31086), such as the
   AtomicChat Flash 1214 GSQ-RCO builds: the Engram table inside the backbone, its hash constants from metadata, the
   folded F32 Engram gate (bit-identical to the BF16 q x k product) and 2-D `attn_output_a`. `engram_file` then names
   one of the backbone's own shards; only IQ4_NL Engram tables are read. Contributed by kered59 (in their DeepSeek
   production on eight V100s); checked here on CPU fixtures and the real 1214 headers.
-- **Gemma 4: a new chat template, `deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`, for both lanes**
-  (live-checked on 8x V100; not yet run on GB10). Tool declarations now spell out what Google's renderer wrote as an
-  empty type: `$ref`/`$defs`, `allOf`, `anyOf`/`oneOf` (a null member becomes `nullable`), JSON type lists, `const`,
-  enums of any type, `default`, `format`, `pattern`, numeric and length bounds, and free-form object values (no more
-  fake property named `additionalProperties`); a schema without a root type keeps balanced braces. Over 500 generated
-  schemas inside the subset Google's renderer wrote correctly the declarations are byte-identical to its own; empty
-  descriptions and keys outside Gemini's subset (such as `title` inside `items`) are no longer written. Model text
-  renders as written (no trim), and the server's non-streamed Gemma replies keep the text before their calls verbatim,
-  as streaming already did, so an agent step's prompt repeats the previous reply exactly. With thinking off, every
-  earlier model turn keeps the empty thought channel it was generated after, so a new user message extends the
-  previous prompt instead of re-rendering the previous turn. `$ref` expansion is bounded per render (131,072
-  characters), so a small schema of chained definitions cannot stall the server. Scans stop at their first match in
-  the file itself (linear, no server rewrite). Live check on 8x V100 (greedy, production c202173f, 8 agent scenarios x
-  2 thinking modes): a `$ref` argument that the old template made the model send as a string is now an object; prefix
-  breaks within a turn 2 -> 0, with thinking off at new user messages 4 -> 0; all other task checks and long-history
-  answers unchanged.
-- **`/v1/tokenize` capabilities advertise `reasoning_effort_aliases`:** each canonical effort the renderer does not
-  name, with the named level it renders as (Qwen3.8: `high`/`max` -> `xhigh`, `minimal` -> `low`), on both the CUDA
-  server and the GB10 Harness bridge. Harness no longer keeps its own per-template alias table.
-- **Chat templates render faster.** Every template literal used to be rebuilt as a trusted origin string on each
-  evaluation; each is now built once per compiled template. Gemma 4's -20261208-t4 template renders 25 agent tools in
-  6.7 ms instead of 9.4 ms (a 62-message tool session: 15.0 instead of 20.0 ms); all templates benefit.
-- **Gemma 4 on one GPU can store its full-attention KV as RotorQuant Q8 or Q4.** `--kv-dtype rotorquant8-norm` or
-  `rotorquant-iso64-norm4` stores the CT NVFP4 26B-A4B target's five shared K=V layers as five RotorQuant groups per
-  head and position (660 or 340 bytes against BF16's 1,028): the live full-attention KV at 262,144 tokens is 1.61 or
-  0.83 GiB instead of 2.51 GiB, and the default prefix archive (three copies) shrinks with it. Decode and DFlash
-  verification read the codes inside the attention kernel; prompts may decode them once per layer with
-  `--prepare-global-prompt`. Output changes with these formats; BF16 stays the default and unchanged. CPU-tested
-  (format accounting, archive copies, a float64 reference of the layout) and compiled for sm_121 without a GPU
-  (Triton 3.9.0). GB10 (2026-12-10, image of f6a55496, production flags, `--prefix-cache-bytes 3257925632` = one full-context session): GPU tests 131 passed (bit identity across splits, launches, prepared prompts, rollback, graph replay; BF16 regression set unchanged); startup estimate 27.49 GiB (BF16 with the default three-copy archive: 37.53 GiB), so the deployment cap went from 40 to 30 GiB; single-request greedy decode, one run each, BF16 -> Q8: no context 78.5 -> 76.5 tok/s, 5K tokens 67.8 -> 64.8, 42K 55.7 -> 57.3-58.7, 169K 32.2 -> 37.3; cold 169K prefill 168.5 -> 123.6 s. The teacher-forced quality gate against BF16 (tools/quality_eval corpus-v2) and long-context recall are pending. Refused with Sparkulator, ModelOpt/MLX checkpoints and dense E2B.
-- **GB10 Harness bridge reports the pinned Gemma 4 template fingerprint again.** Since the linear-scan rendering
-  of the GB10 Gemma templates (render-equivalent `{% break %}` stops keyed by the template's SHA-256), the bridge
-  compared the active compilation with the unrewritten file, found them different and withheld
-  `chat_template_sha256` from `/v1/tokenize`, so Harness could not match its pin (thinking control and reasoning
-  replay). It now compiles the source the way the server does and reports the file's own SHA-256, as before. Found
-  by the GB10 cutover gate (2026-12-10, c202173f); production stayed on 77c7cf6f.
-- **Gemma 4 on eight V100s verifies fewer DFlash rows at wide batches: decode +3.4%, replies unchanged.** A DFlash
-  round over eight or more requests verifies at most 2 rows per request (one draft); narrower rounds keep
-  `--draft-rows` (DeepSeek V4.1's per-width drafting depth). A 1-rep screen at `--parallel 32` found 2 rows 4-8%
-  faster at 16K from C8 to C32 and 10% slower at C1, 4 rows slower from C8 up.
-  `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."` (the rows of a batch bucket of 1, 2, ... requests, the last
-  for every wider one, each 2 to `--draft-rows`) overrides the table; the startup log prints it, and `/stats` `dflash`
-  `accepted_by_active` lists hold each width's own rows. G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of
-  fd854fca, the table against 3 rows at every width, 10-cell greedy matrix, 2+2 sessions A B B A): aggregate
-  decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7% (1.016-1.038), prefill 0.998 (0.986-1.011);
-  C32 16K decode +6.5%, median +8.2%; C1 rounds unchanged; no cell regressed; a C8 16K newcomer: TTFT 3.68 s both,
-  gap p99 131.7 -> 130.5 ms; replies identical (24 probes, 16 token digests).
 - **Gemma 4 on eight V100s takes three more DeepSeek V4.1 scheduling changes: decode tail +3.6%, prefill +0.8%,
   replies unchanged.** Run-ahead decode rounds: when the round in flight can only continue unchanged (the same greedy or
   device-sampled streams, none near its token limit, no prompt finishing), the next round is staged on the GPUs from
@@ -292,28 +208,6 @@ GitHub has the full notes and the measurements behind them.
   unchanged); the first 34K prompt after startup ran its first 1,024-row chunk in 2 groups (base 15, L18 29), TTFT 8.27
   s against 8.38 s, gap p99 150.6 ms against 154.3 ms, replies identical.
 
-- **Flash Next's `--kv-persist-dir` image now restores on the production TP8 path, an exact repeat after a
-  host-restored turn resumes at its prompt's end again (Flash Next, DeepSeek V4.1), and Gemma 4 refuses `--prefill-rows` above 1,024 at
-  startup.** Every Flash Next slot on the unique TP8 path is bound to a coordinate activation, a namespace drawn
-  fresh at each startup (with or without `--position-profile-manifest`); its State KV identity named it, so the first
-  V100 restart discarded every image ("KV identity matches no slot"). No stored byte depends on that nonce: the image
-  now stores the identity without it and a restore binds the slots' own, while everything the stored rows depend on
-  (checkpoint, KV codec, numerics, position profile, logical context, expert reduction) is still compared, and an
-  SM70 NVFP4 source's family manifest (its linear and expert kernel families) joins the compared numerics.
-  `--position-profile-manifest` is no longer refused with the flag. In every lane with a host prefix tier (Flash
-  Next, Gemma 4, DeepSeek V4.1), a next turn restored from host RAM at the previous prompt's reply-start boundary
-  resumes that boundary in place, so the previous prompt's exact end stays in host RAM only; its exact repeat
-  resumed 4 tokens early from VRAM (recomputing them) because the host point saved less than 64 tokens. An exact
-  repeat whose end only the host tier holds is now restored from there on Flash Next and DeepSeek V4.1 (no prompt
-  row, the end's logits), as a VRAM fork would have kept it (V100, after a restart: DeepSeek V4.1 0.054 s from host
-  RAM, 0.761 s cold; Flash Next's F1 check passes). Gemma 4 keeps resuming the VRAM point: its restore copies the
-  conversation's full-cache rows (402 MiB/rank at 29.5K tokens), and with 8 streams decoding that exact repeat took
-  0.107 s TTFT and stalled decode 69 ms from host RAM against 0.061 s and 22 ms from the VRAM reply-start point (4 rows
-  recomputed, the same reply). Gemma 4 on eight V100s accepted `--prefill-rows` up to 4,096 but its native prompt kernels
-  take at most 1,024 rows, so 2,048 crashed the first prompt forward after loading; option checking and the engine
-  now refuse it naming the limit (one definition, compiled into the kernel's guard: the Gemma 4 SM70 extension
-  rebuilds once). CPU-tested; the V100 reruns are pending.
-
 - **Gemma 4 on eight V100s no longer holds a decoding stream's tokens behind a finishing prompt's last layer group,
   and reports DeepSeek V4.1's capacity and timing readings.** A prompt's last chunk is now read in the next round,
   after that round's tokens are delivered (DeepSeek V4.1 did this first; it removed ~275 ms gaps there): the GPU runs
@@ -328,27 +222,6 @@ GitHub has the full notes and the measurements behind them.
 - **`/stats` `kv.context_tokens` on DeepSeek V4.1 and Gemma 4 (eight V100s) now counts the live requests' reply
   tokens, as documented.** It summed only their computed prompt rows, so a decoding request's reply was missing;
   it now adds the tokens each has taken (each reply's `usage.kv.context_tokens` already counted them).
-- **Flash Next on eight V100s keeps its retained conversations across a graceful restart with `--kv-persist-dir DIR`
-  (`--kv-persist-max-bytes` bounds it), as Gemma 4 and DeepSeek V4.1 do.** At shutdown every kept prompt point is
-  spilled into the host-RAM prefix tier and each GPU writes its share (history rows and indexer pools, MTP rows,
-  recurrent and convolution state, PLE tails, compact-indexer tails, MTP tails and exact-repeat prompt ends) to DIR
-  with the tier's table; the next startup restores it after the warmup and before the first request, and a returning
-  conversation resumes from host RAM with the same bytes as before the restart. The image restores only under the
-  same checkpoint and MTP companion files, KV format, `--prefill-rows`, history placement, layer geometry and
-  arithmetic selections (SM70 profile, `--precision`, prompt FP8, execution preparation numerics), and each entry
-  only into slots with its KV identity (KV codec, logical context, expert reduction, owned expert plan); anything
-  else discards it. Supported where the tier is: unique TP8 GPU histories with MTP drafting, no retention policy, no
-  vision, no serving or position profiles (other modes refuse the flag at startup). The shared image code now lets every
-  rank read the tier's table (Flash Next's ranks each hold it); Gemma 4 and DeepSeek V4.1 images are unchanged.
-  Tested on CPU only: the V100 restart and its persist and restore times are not measured yet.
-- **Gemma 4 on eight V100s samples decode rows on the GPUs.** Sampled requests without grammar, penalties or log
-  probabilities, including the model's default top-k 64 / top-p 0.95, no longer sample on the CPU after each round:
-  each GPU works on its vocabulary slice and only small candidate packets are exchanged (plain serial rounds of up to
-  16 rows, which already gather complete rows inside their graph, draw on the first GPU). DeepSeek V4.1's device
-  sampler is now shared and also handles top-k up to 128 with the host sampler's exact rules. A seed gives the same
-  reply as before except at a near tie where the GPU's last-bit log/exp differs from the CPU's (DeepSeek V4.1's
-  existing contract). Speed on the V100s is not measured yet; top-k above 128, grammar and penalties (including
-  `logit_bias`) keep the CPU sampler.
 - **Gemma 4 on eight V100s keeps its retained conversations across a graceful restart with `--kv-persist-dir DIR`
   (`--kv-persist-max-bytes` bounds it), as DeepSeek V4.1 does.** At shutdown every kept chain is spilled into the host
   tier and each GPU's tier (full-attention rows, ring snapshots, DFlash drafter state, exact-end logits, reply ends) is
@@ -360,10 +233,6 @@ GitHub has the full notes and the measurements behind them.
   directory fails at startup instead of deleting the first one's image. The Gemma compose file now waits 203 s on
   stop (Docker's 10 s default cut even the 45 s drain). Tested on CPU only: the V100 restart and its persist and
   restore times are not measured yet.
-- **GLM-5.3-Flash always attends on the latent cache; `TF_GLM_LATENT` is gone.** The per-head key and value path
-  (`TF_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
-  the latent path, the default since it shipped, is unchanged. The engine no longer loads the unused per-head
-  `kv_b` copies or allocates their key buffers.
 - **Gemma 4 on eight V100s takes three more DeepSeek V4.1 changes; replies are unchanged by construction.** The
   allocator uses growable segments, so small persistent tensors no longer strand device memory outside the KV
   budget. A teacher-forced score projects the head and scores its rows 256 at a time (bitwise the same scores), so
@@ -371,33 +240,10 @@ GitHub has the full notes and the measurements behind them.
   MLP runs on a second stream beside the router and routed experts. On Gemma 4 26B-A4B TP8 (2026-12-09) the KV budget rose
   from 22.81 to 22.95 GiB per GPU, startup round calibration ran 3-6% faster from 3 rows (one calibration, not an
   A B B A), scores and greedy replies matched the previous build exactly, and the worst case kept 1,097 MiB free. Gemma's V100 deployment notes now compact host memory once before each start, as DeepSeek V4.1's do.
-- **New Harness Gemma 4 templates render returned reasoning exactly as the model wrote it.**
-  `deploy/gb10/gemma4-chat-template-harness-20261208.jinja` and `-20261208-t4.jinja` (T5) render an agent step's
-  returned `reasoning_content` as `<|channel>thought\n` + reasoning + `<channel|>` instead of adding a newline before
-  the close. With thinking on, a client that returns the reasoning now re-renders the previous step token for token,
-  so on eight V100s the next step resumes after the previous reply instead of recomputing it. Prompts without
-  returned reasoning are byte-identical to the -20261119 files. Not deployed yet: Harness pins template fingerprints.
 - **Fixed: DeepSeek V4.1 could resume a later request from another conversation's freed KV pages.** When two or more requests finished in the same decode round under KV pressure or at the kept-point cap,
   keeping the first one's reply end could evict the second one's not-yet-retired slot; the second reply end was then
   kept over released pages and a later request resuming it read stale rows. Requests that finish together are now
   never evicted for each other until each is retired.
-- **Gemma 4 on eight V100s resumes a conversation's next turn where its re-rendered prompt still matches, not at
-  the 1,024-token chunk boundary below it.** Each prompt now also keeps its reply-start boundary (before the
-  generation prompt's `<|channel>thought` opener, which the templates do not render back), its exact end resumes
-  prompts that continue it, and a tool-call step without reasoning keeps its reply's end, which the Harness
-  templates render back in the agent's next step. Turns and agent steps re-prefill up to 1,023 fewer prompt tokens,
-  and with thinking off an agent step also skips the previous reply. A request resumed at one of these points may
-  differ from a cold prefill in the last bits (as on DeepSeek V4.1); one resumed at a chunk boundary or an exact
-  repeat replies exactly as before. With thinking on and the current templates, returned reasoning renders
-  differently from what the model wrote, so the previous reply is always recomputed. Each kept turn holds up to two more ring snapshots (about 30
-  MB per GPU each, charged to the KV budget and evicted with the conversation), and kept points are capped at six
-  per kept-conversation slot instead of four. TTFT gains on the V100s are not measured yet.
-- **Gemma 4 streamed replies split reasoning from the answer, and hide calls, in time proportional to the new
-  text.** A round whose new text holds no `<` after a settled read appends it (as DeepSeek V4.1 reads its calls);
-  other rounds read the whole reply as before. Every round's reasoning, content and calls are identical
-  (checked against the whole-text split over 10,000 generated token-by-token streams). For a synthetic
-  20,000-token reply with code and quotes (CPU), the HTTP thread spends 0.6 s instead of 34 s with thinking on,
-  and 0.8 s instead of 51 s with thinking off.
 - **Gemma 4 on eight V100s ports DeepSeek V4.1's serving fixes; prompts, prefix keys and replies are unchanged.**
   A chat that follows its own `/v1/tokenize` reuses the counted ids: this now holds for every Jinja chat template
   that reads neither the clock nor Jinja's randomness, not only DeepSeek V4.1's encoder. The reuse key now keeps
@@ -406,10 +252,6 @@ GitHub has the full notes and the measurements behind them.
   prefix states hold compact ids instead of lists. Thinking-budget and required-call continuations no longer keep
   prefix states of their own (`cache_prompt`). The per-stream `/stats` `load.stream_tokens` and `/metrics`
   `kv_cache_usage_ratio` count prompt plus reply again on DeepSeek V4.1 (they counted only the reply).
-- **Gemma 4 chat prompts render in time linear in the message count.** Google's 4d7ae498 template and both Harness
-  derivatives scanned from every message to the end of the conversation; for these exact files the scans now stop at
-  their first match. The prompt text is identical (checked over a generated corpus). A 661-message tool session
-  renders in 0.12 s instead of 0.93 s on the HTTP thread (CPU, server render), 201 messages in 35 ms instead of 106 ms.
 - **DeepSeek V4.1 drafts through 12 concurrent requests** (superseded by the rows by confidence above)**.** The DSpark
   depth table became `5,4,4,3,3,3,3,3,2,2,3,3`
   (was `5,3,3,3,2,3,3,3`, ordinary from 9 requests). In steady concurrent decode, drafting at 9-12 requests ran
@@ -456,20 +298,6 @@ GitHub has the full notes and the measurements behind them.
   after the DSpark verify capture (it was read before it, overstating the room by its ~0.6 GiB), counts only memory
   a prompt forward can take (not CUDA graph pools' free blocks), and is the smallest over the ranks.
   `device_free_min_bytes` is documented as rank 0's. See [the API](docs/api.md).
-- **The CUDA reply's `tensorfold` block decomposes time to first token** (`stats_version` 3): `admit_s` (prefix
-  lookup and cache restores, now outside `queue_s`), `deliver_s`, and on DeepSeek V4.1 `fill_wait_s`,
-  `prefill_wall_s`, `first_token_s` and `prefill_device_s` (GPU time of the prompt's chunks). `decode_s`, and so
-  `decode_tps` and the `done` line's `tok/s`, now start after the first token is taken. The `done` line logs the
-  parts, and `/metrics` adds `request_prepare_time_seconds`. See [the API](docs/api.md#responses).
-- **CUDA request counters count what was delivered.** A reply whose final write the client cut is an `abort`, a
-  failure after the reply was made is an `error`, shutdown drain-deadline aborts are no longer client
-  disconnections, a request cancelled while its prompt filled no longer adds the host's uptime to decode time, and
-  prefix-cache lookups and tier hits count once per admitted request.
-- **CUDA request errors:** JSON nested past 10,000 levels is HTTP 400 on every route, and a failure of the server's
-  own while preparing or counting a prompt is HTTP 500 (`server_error`) instead of 400. `max_tokens` and
-  `max_completion_tokens` keep their contract: absent, `null` or 0 means the server default (`--max-tokens`), and a
-  negative value is 1.
-
 - **DeepSeek V4.1 builds its native extensions about 4x faster on a first start.** The six extensions its startup
   builds in parallel took 57 s instead of 224 s on 16 CPUs (one after another: 175 s instead of 715 s). The lane's
   other extensions, such as the prompt RoPE and router-gate kernels, still build one at a time when startup first
@@ -480,9 +308,6 @@ GitHub has the full notes and the measurements behind them.
   collection pauses. Retained token ids are now compact arrays, and each serving rank freezes its startup heap. Under
   long-context agent replays, the longest pause was 14 ms. `/stats` `gc` and `/metrics` report collections and slow
   pauses (see [the API](docs/api.md#statistics)).
-- **Sampled requests without `seed` draw a fresh random seed,** as with OpenAI's API, so retries sample
-  independently. A request that sends `seed` is unchanged and reproducible. Prompt-derived seeds and
-  `TENSORFOLD_SEED_SALT` are gone ([request fields](docs/api.md#request-fields)).
 - **DeepSeek V4.1 serving waste removed** (8x V100, each fix checked against the deployed build with replies
   unchanged unless noted):
   - Prompt rendering is linear instead of quadratic, and serving ranks use a 0.5 ms GIL switch interval. While two
@@ -529,16 +354,6 @@ GitHub has the full notes and the measurements behind them.
 - **DeepSeek V4.1 decodes 1-2% faster on eight V100s** with bit-identical outputs. The decode index kernels keep
   more SMs busy (+1.1% aggregate decode at ETP4), and attention layers launch fewer kernels with a rank-local index
   top-k (rounds 1-2% faster at C1, C2 and C8, and 1.0-1.2% faster on 40K-175K agent sessions).
-- **Benchmark tools score what changed.** `tools/matrix_benchmark.py` compare marks cells whose outputs changed
-  between arms and keeps their decode out of the verdict, and reports `decode_tail_tps`, the decode rate after the
-  prompts filled, beside the cohort output rate. `tools/agent_replay.py` compare refuses runs with errors or unequal
-  workloads, and the quality compare adds a cluster-robust interval. See
-  [benchmarking](docs/benchmarking.md#metrics).
-- **TensorFold serves on Linux with NVIDIA CUDA.** This removes the Apple Silicon inference engine, its memory planner,
-  and per-user LaunchAgent management. CUDA still reads supported MLX-formatted checkpoints, and
-  `tensorfold tui --url` still monitors remote endpoints.
-- **Replies wait about 160 ms (was 175 ms) while another request's prompt fills** on every lane that splits prompt
-  passes into layer groups (DeepSeek V4.1, Gemma 4 `--tp 8`, Flash Next tensor-parallel). There is still no setting.
 - **DeepSeek V4.1 on eight V100s drafts through eight concurrent requests** and fuses its draft acceptance and
   sampling. Decode is 2.1% faster at ETP4, at 4.3% fewer KV pages. See the
   [recipe](docs/records/deepseek-v41-v100-diary.md#drafting-through-c8-and-decode-overlap-2026-12-05).
@@ -548,21 +363,224 @@ GitHub has the full notes and the measurements behind them.
   loads. See the [recipe](docs/records/deepseek-v41-v100-diary.md#verified-16-lane-w8-profile)
   for its fixed workload, quality comparison, and capacity.
 
-- **CPython 3.15.2.** The Linux runtime requires Python 3.15.
+
+### Gemma 4
+
+- **Gemma 4: a new chat template, `deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`, for both lanes**
+  (live-checked on 8x V100; not yet run on GB10). Tool declarations now spell out what Google's renderer wrote as an
+  empty type: `$ref`/`$defs`, `allOf`, `anyOf`/`oneOf` (a null member becomes `nullable`), JSON type lists, `const`,
+  enums of any type, `default`, `format`, `pattern`, numeric and length bounds, and free-form object values (no more
+  fake property named `additionalProperties`); a schema without a root type keeps balanced braces. Over 500 generated
+  schemas inside the subset Google's renderer wrote correctly the declarations are byte-identical to its own; empty
+  descriptions and keys outside Gemini's subset (such as `title` inside `items`) are no longer written. Model text
+  renders as written (no trim), and the server's non-streamed Gemma replies keep the text before their calls verbatim,
+  as streaming already did, so an agent step's prompt repeats the previous reply exactly. With thinking off, every
+  earlier model turn keeps the empty thought channel it was generated after, so a new user message extends the
+  previous prompt instead of re-rendering the previous turn. `$ref` expansion is bounded per render (131,072
+  characters), so a small schema of chained definitions cannot stall the server. Scans stop at their first match in
+  the file itself (linear, no server rewrite). Live check on 8x V100 (greedy, production c202173f, 8 agent scenarios x
+  2 thinking modes): a `$ref` argument that the old template made the model send as a string is now an object; prefix
+  breaks within a turn 2 -> 0, with thinking off at new user messages 4 -> 0; all other task checks and long-history
+  answers unchanged.
+- **Gemma 4 on one GPU can store its full-attention KV as RotorQuant Q8 or Q4.** `--kv-dtype rotorquant8-norm` or
+  `rotorquant-iso64-norm4` stores the CT NVFP4 26B-A4B target's five shared K=V layers as five RotorQuant groups per
+  head and position (660 or 340 bytes against BF16's 1,028): the live full-attention KV at 262,144 tokens is 1.61 or
+  0.83 GiB instead of 2.51 GiB, and the default prefix archive (three copies) shrinks with it. Decode and DFlash
+  verification read the codes inside the attention kernel; prompts may decode them once per layer with
+  `--prepare-global-prompt`. Output changes with these formats; BF16 stays the default and unchanged. CPU-tested
+  (format accounting, archive copies, a float64 reference of the layout) and compiled for sm_121 without a GPU
+  (Triton 3.9.0). GB10 (2026-12-10, image of f6a55496, production flags, `--prefix-cache-bytes 3257925632` = one full-context session): GPU tests 131 passed (bit identity across splits, launches, prepared prompts, rollback, graph replay; BF16 regression set unchanged); startup estimate 27.49 GiB (BF16 with the default three-copy archive: 37.53 GiB), so the deployment cap went from 40 to 30 GiB; single-request greedy decode, one run each, BF16 -> Q8: no context 78.5 -> 76.5 tok/s, 5K tokens 67.8 -> 64.8, 42K 55.7 -> 57.3-58.7, 169K 32.2 -> 37.3; cold 169K prefill 168.5 -> 123.6 s. The teacher-forced quality gate against BF16 (tools/quality_eval corpus-v2) and long-context recall are pending. Refused with Sparkulator, ModelOpt/MLX checkpoints and dense E2B.
+- **GB10 Harness bridge reports the pinned Gemma 4 template fingerprint again.** Since the linear-scan rendering
+  of the GB10 Gemma templates (render-equivalent `{% break %}` stops keyed by the template's SHA-256), the bridge
+  compared the active compilation with the unrewritten file, found them different and withheld
+  `chat_template_sha256` from `/v1/tokenize`, so Harness could not match its pin (thinking control and reasoning
+  replay). It now compiles the source the way the server does and reports the file's own SHA-256, as before. Found
+  by the GB10 cutover gate (2026-12-10, c202173f); production stayed on 77c7cf6f.
+- **Gemma 4 on eight V100s verifies fewer DFlash rows at wide batches: decode +3.4%, replies unchanged.** A DFlash
+  round over eight or more requests verifies at most 2 rows per request (one draft); narrower rounds keep
+  `--draft-rows` (DeepSeek V4.1's per-width drafting depth). A 1-rep screen at `--parallel 32` found 2 rows 4-8%
+  faster at 16K from C8 to C32 and 10% slower at C1, 4 rows slower from C8 up.
+  `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."` (the rows of a batch bucket of 1, 2, ... requests, the last
+  for every wider one, each 2 to `--draft-rows`) overrides the table; the startup log prints it, and `/stats` `dflash`
+  `accepted_by_active` lists hold each width's own rows. G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of
+  fd854fca, the table against 3 rows at every width, 10-cell greedy matrix, 2+2 sessions A B B A): aggregate
+  decode +3.4% (1.007-1.062), tail +2.8% (1.015-1.041), median +2.7% (1.016-1.038), prefill 0.998 (0.986-1.011);
+  C32 16K decode +6.5%, median +8.2%; C1 rounds unchanged; no cell regressed; a C8 16K newcomer: TTFT 3.68 s both,
+  gap p99 131.7 -> 130.5 ms; replies identical (24 probes, 16 token digests).
+- **Flash Next on eight V100s keeps its retained conversations across a graceful restart with `--kv-persist-dir DIR`
+  (`--kv-persist-max-bytes` bounds it), as Gemma 4 and DeepSeek V4.1 do.** At shutdown every kept prompt point is
+  spilled into the host-RAM prefix tier and each GPU writes its share (history rows and indexer pools, MTP rows,
+  recurrent and convolution state, PLE tails, compact-indexer tails, MTP tails and exact-repeat prompt ends) to DIR
+  with the tier's table; the next startup restores it after the warmup and before the first request, and a returning
+  conversation resumes from host RAM with the same bytes as before the restart. The image restores only under the
+  same checkpoint and MTP companion files, KV format, `--prefill-rows`, history placement, layer geometry and
+  arithmetic selections (SM70 profile, `--precision`, prompt FP8, execution preparation numerics), and each entry
+  only into slots with its KV identity (KV codec, logical context, expert reduction, owned expert plan); anything
+  else discards it. Supported where the tier is: unique TP8 GPU histories with MTP drafting, no retention policy, no
+  vision, no serving or position profiles (other modes refuse the flag at startup). The shared image code now lets every
+  rank read the tier's table (Flash Next's ranks each hold it); Gemma 4 and DeepSeek V4.1 images are unchanged.
+  Tested on CPU only: the V100 restart and its persist and restore times are not measured yet.
+- **Gemma 4 on eight V100s samples decode rows on the GPUs.** Sampled requests without grammar, penalties or log
+  probabilities, including the model's default top-k 64 / top-p 0.95, no longer sample on the CPU after each round:
+  each GPU works on its vocabulary slice and only small candidate packets are exchanged (plain serial rounds of up to
+  16 rows, which already gather complete rows inside their graph, draw on the first GPU). DeepSeek V4.1's device
+  sampler is now shared and also handles top-k up to 128 with the host sampler's exact rules. A seed gives the same
+  reply as before except at a near tie where the GPU's last-bit log/exp differs from the CPU's (DeepSeek V4.1's
+  existing contract). Speed on the V100s is not measured yet; top-k above 128, grammar and penalties (including
+  `logit_bias`) keep the CPU sampler.
+- **New Harness Gemma 4 templates render returned reasoning exactly as the model wrote it.**
+  `deploy/gb10/gemma4-chat-template-harness-20261208.jinja` and `-20261208-t4.jinja` (T5) render an agent step's
+  returned `reasoning_content` as `<|channel>thought\n` + reasoning + `<channel|>` instead of adding a newline before
+  the close. With thinking on, a client that returns the reasoning now re-renders the previous step token for token,
+  so on eight V100s the next step resumes after the previous reply instead of recomputing it. Prompts without
+  returned reasoning are byte-identical to the -20261119 files. Not deployed yet: Harness pins template fingerprints.
+- **Gemma 4 on eight V100s resumes a conversation's next turn where its re-rendered prompt still matches, not at
+  the 1,024-token chunk boundary below it.** Each prompt now also keeps its reply-start boundary (before the
+  generation prompt's `<|channel>thought` opener, which the templates do not render back), its exact end resumes
+  prompts that continue it, and a tool-call step without reasoning keeps its reply's end, which the Harness
+  templates render back in the agent's next step. Turns and agent steps re-prefill up to 1,023 fewer prompt tokens,
+  and with thinking off an agent step also skips the previous reply. A request resumed at one of these points may
+  differ from a cold prefill in the last bits (as on DeepSeek V4.1); one resumed at a chunk boundary or an exact
+  repeat replies exactly as before. With thinking on and the current templates, returned reasoning renders
+  differently from what the model wrote, so the previous reply is always recomputed. Each kept turn holds up to two more ring snapshots (about 30
+  MB per GPU each, charged to the KV budget and evicted with the conversation), and kept points are capped at six
+  per kept-conversation slot instead of four. TTFT gains on the V100s are not measured yet.
+- **Gemma 4 streamed replies split reasoning from the answer, and hide calls, in time proportional to the new
+  text.** A round whose new text holds no `<` after a settled read appends it (as DeepSeek V4.1 reads its calls);
+  other rounds read the whole reply as before. Every round's reasoning, content and calls are identical
+  (checked against the whole-text split over 10,000 generated token-by-token streams). For a synthetic
+  20,000-token reply with code and quotes (CPU), the HTTP thread spends 0.6 s instead of 34 s with thinking on,
+  and 0.8 s instead of 51 s with thinking off.
+- **Gemma 4 chat prompts render in time linear in the message count.** Google's 4d7ae498 template and both Harness
+  derivatives scanned from every message to the end of the conversation; for these exact files the scans now stop at
+  their first match. The prompt text is identical (checked over a generated corpus). A 661-message tool session
+  renders in 0.12 s instead of 0.93 s on the HTTP thread (CPU, server render), 201 messages in 35 ms instead of 106 ms.
 - **Gemma 4 26B-A4B on eight V100s (`--tp 8`) serves concurrent requests.** `--parallel 1-32` shares batched
   decode rounds through the CUDA scheduler, sampled requests draft with DFlash, and prompt prefixes are reused
   automatically with replies equal to a cold prefill. A pinned host-RAM prefix tier is on by default (64 GiB across
   the ranks, at most a quarter of MemAvailable; `--prefix-host-bytes 0` disables). `--drafter-bits` defaults to 8
   (private INT8 W8A16 drafter copies), and the V100 Compose profile stores the full-attention KV as RotorQuant Q8
   (`--kv-dtype rotorquant8-norm`). See the [Gemma 4 recipe](docs/recipes/gemma-4.md#eight-v100s-tp8etp4).
+
+### Flash Next and GLM
+
+- **Flash Next's `--kv-persist-dir` image now restores on the production TP8 path, an exact repeat after a
+  host-restored turn resumes at its prompt's end again (Flash Next, DeepSeek V4.1), and Gemma 4 refuses `--prefill-rows` above 1,024 at
+  startup.** Every Flash Next slot on the unique TP8 path is bound to a coordinate activation, a namespace drawn
+  fresh at each startup (with or without `--position-profile-manifest`); its State KV identity named it, so the first
+  V100 restart discarded every image ("KV identity matches no slot"). No stored byte depends on that nonce: the image
+  now stores the identity without it and a restore binds the slots' own, while everything the stored rows depend on
+  (checkpoint, KV codec, numerics, position profile, logical context, expert reduction) is still compared, and an
+  SM70 NVFP4 source's family manifest (its linear and expert kernel families) joins the compared numerics.
+  `--position-profile-manifest` is no longer refused with the flag. In every lane with a host prefix tier (Flash
+  Next, Gemma 4, DeepSeek V4.1), a next turn restored from host RAM at the previous prompt's reply-start boundary
+  resumes that boundary in place, so the previous prompt's exact end stays in host RAM only; its exact repeat
+  resumed 4 tokens early from VRAM (recomputing them) because the host point saved less than 64 tokens. An exact
+  repeat whose end only the host tier holds is now restored from there on Flash Next and DeepSeek V4.1 (no prompt
+  row, the end's logits), as a VRAM fork would have kept it (V100, after a restart: DeepSeek V4.1 0.054 s from host
+  RAM, 0.761 s cold; Flash Next's F1 check passes). Gemma 4 keeps resuming the VRAM point: its restore copies the
+  conversation's full-cache rows (402 MiB/rank at 29.5K tokens), and with 8 streams decoding that exact repeat took
+  0.107 s TTFT and stalled decode 69 ms from host RAM against 0.061 s and 22 ms from the VRAM reply-start point (4 rows
+  recomputed, the same reply). Gemma 4 on eight V100s accepted `--prefill-rows` up to 4,096 but its native prompt kernels
+  take at most 1,024 rows, so 2,048 crashed the first prompt forward after loading; option checking and the engine
+  now refuse it naming the limit (one definition, compiled into the kernel's guard: the Gemma 4 SM70 extension
+  rebuilds once). CPU-tested; the V100 reruns are pending.
+
+- **GLM-5.3-Flash always attends on the latent cache; `TF_GLM_LATENT` is gone.** The per-head key and value path
+  (`TF_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
+  the latent path, the default since it shipped, is unchanged. The engine no longer loads the unused per-head
+  `kv_b` copies or allocates their key buffers.
 - **Flash Next on eight V100s keeps evicted prompt points in host RAM by default** (`--prefix-host-bytes`, 64 GiB
   across the ranks, at most a quarter of MemAvailable; `0` disables), restored bit-identically on a later hit.
 - **`--prefill-rows N`** sets the prompt-piece rows of Flash Next on CUDA (256-16,384, overrides
   `TENSORFOLD_PREFILL_ROWS`; default 1,024 on V100) and the prompt-chunk rows of Gemma 4 `--tp 8` (a multiple of 256
   up to 4,096, default 1,024).
+
+### All servers and the API
+
+- **`/v1/messages` answers again on CUDA servers.** Every generation through the Anthropic Messages API returned HTTP 500 since
+  2026-11-11: it read a field only Responses replies have. [Messages API](docs/api.md)
+- **Thinking loop guard (`--thinking-loop-guard`, request `thinking_loop_guard`).** Off by default. While a CUDA chat
+  reply is inside its thought, the server reads the thought a line at a time (a line of 64 tokens or more, such as
+  unbroken text, in chunks cut at content-defined anchors, so a loop without newlines repeats whole chunks with its
+  own period) and, once it repeats itself inside a 1,024-line window (one line 5 times, two lines 4 times or three
+  lines 3 times: a looped block of up to 510 lines closes at its third copy), closes the thought exactly as a thinking
+  budget does, so the reply goes on to its answer. A reply it cut carries `tensorfold.thinking_loop` (`closed`,
+  `rule`, `at`); the server logs one line per close; `/stats` `thinking_loop_guard` and Prometheus
+  `thinking_loop_guard_enabled` and `thinking_loop_closes_total{rule}` count them. For Gemma 4 26B-A4B, which can loop
+  in its thought for 100K tokens or more; thresholds calibrated offline on recorded Gemma 4 roleplay thoughts only (no
+  ordinary thought cut, every recorded loop caught). CPU-tested; coding and maths calibration and GPU runs pending.
+- **Length-bounded strings no longer stall structured replies.** In strict tools (JSON values, and the raw values of
+  the XML and DeepSeek-V4.1 markup) and strict `response_format` schemas, the server now counts the characters of a
+  string with `minLength` or `maxLength` itself instead of writing the count into the grammar. There, xgrammar had to
+  check nearly the whole vocabulary for every token, and every other request waited: on one CPU core with
+  DeepSeek-V4.1's 129,280 tokens a token mask took about 0.4 s inside such a JSON string and 16 s inside such a DSML
+  value; now the median is 0.03-0.2 ms and the slowest, near a bound, 5 ms. The strings admitted are the same: masks
+  were compared with the counting grammar's on 260,000 random states. (That grammar's own cached masks left out a few
+  legal tokens; they are now offered.) A string that another `anyOf` branch can read with other bounds, or with none, is
+  still counted in the grammar; so are string-or-null raw XML values, Gemma 4's strings, and all strings beside a
+  `pattern` that can run past its closing quote ([length bounds](docs/api.md#strict-function-tools)).
+- **Prompt groups beside decoding: one slow layer no longer splits the rest.** A layer whose own time exceeds the
+  decode-gap target now runs as its own group; before, it pushed the planner toward a decode round after every layer
+  (DeepSeek-V4.1 past about 250K tokens of context: about 75 groups per chunk instead of 10 to 16), so a long prompt
+  beside live streams ran far slower than the 160 ms gap intends. Its share of the serving gains below was not measured
+  on its own.
+- **Image time limits cover URL fetching only; DeepSeek-V4.1 bounds decode work by source pixels.** The 30 s
+  request limit counted decode time, so a conversation whose history held enough images for the server's CPU at
+  that moment was refused, and kept being refused on every later turn. Fetching image URLs keeps its 10 s per image
+  and 30 s per request; decoding is bounded by the byte and pixel limits. DeepSeek-V4.1, which admits image history
+  by context instead of by count, now bounds a request's decode work by 1 Gi source pixels across its images (about
+  39 s at the worst measured rate, 8,192 x 8,192 lossless WebP, on the 8x V100 host's CPU), checked from each
+  image's header before it is decoded. The time-limit
+  change is from kered59's DeepSeek production (PR #86); video and audio still count decode time.
+- **`/v1/tokenize` capabilities advertise `reasoning_effort_aliases`:** each canonical effort the renderer does not
+  name, with the named level it renders as (Qwen3.8: `high`/`max` -> `xhigh`, `minimal` -> `low`), on both the CUDA
+  server and the GB10 Harness bridge. Harness no longer keeps its own per-template alias table.
+- **Chat templates render faster.** Every template literal used to be rebuilt as a trusted origin string on each
+  evaluation; each is now built once per compiled template. Gemma 4's -20261208-t4 template renders 25 agent tools in
+  6.7 ms instead of 9.4 ms (a 62-message tool session: 15.0 instead of 20.0 ms); all templates benefit.
+- **The CUDA reply's `tensorfold` block decomposes time to first token** (`stats_version` 3): `admit_s` (prefix
+  lookup and cache restores, now outside `queue_s`), `deliver_s`, and on DeepSeek V4.1 `fill_wait_s`,
+  `prefill_wall_s`, `first_token_s` and `prefill_device_s` (GPU time of the prompt's chunks). `decode_s`, and so
+  `decode_tps` and the `done` line's `tok/s`, now start after the first token is taken. The `done` line logs the
+  parts, and `/metrics` adds `request_prepare_time_seconds`. See [the API](docs/api.md#responses).
+- **CUDA request counters count what was delivered.** A reply whose final write the client cut is an `abort`, a
+  failure after the reply was made is an `error`, shutdown drain-deadline aborts are no longer client
+  disconnections, a request cancelled while its prompt filled no longer adds the host's uptime to decode time, and
+  prefix-cache lookups and tier hits count once per admitted request.
+- **CUDA request errors:** JSON nested past 10,000 levels is HTTP 400 on every route, and a failure of the server's
+  own while preparing or counting a prompt is HTTP 500 (`server_error`) instead of 400. `max_tokens` and
+  `max_completion_tokens` keep their contract: absent, `null` or 0 means the server default (`--max-tokens`), and a
+  negative value is 1.
+
+- **Sampled requests without `seed` draw a fresh random seed,** as with OpenAI's API, so retries sample
+  independently. A request that sends `seed` is unchanged and reproducible. Prompt-derived seeds and
+  `TENSORFOLD_SEED_SALT` are gone ([request fields](docs/api.md#request-fields)).
+- **TensorFold serves on Linux with NVIDIA CUDA.** This removes the Apple Silicon inference engine, its memory planner,
+  and per-user LaunchAgent management. CUDA still reads supported MLX-formatted checkpoints, and
+  `tensorfold tui --url` still monitors remote endpoints.
+- **Replies wait about 160 ms (was 175 ms) while another request's prompt fills** on every lane that splits prompt
+  passes into layer groups (DeepSeek V4.1, Gemma 4 `--tp 8`, Flash Next tensor-parallel). There is still no setting.
+- **CPython 3.15.2.** The Linux runtime requires Python 3.15.
 - **Replies keep decoding while prompts fill** on Flash Next tensor-parallel targets and Gemma 4 `--tp 8`: a prompt
   pass runs in automatic layer groups with a decode round after each, so a reply waits about 175 ms (160 ms from
   2026-12-05) instead of the whole pass. Prompt arithmetic and replies are unchanged; there is no setting.
+
+### Development
+
+- **Documentation in order.** `docs/` holds the guides, [`docs/components`](docs/components/README.md) the contracts of single parts, and
+  [`docs/records`](docs/records/README.md) the dated evidence. Recipes and deployment guides describe the present; their histories are records.
+- **Developer documentation.** The [developer guide](docs/development/README.md) leads to an architecture guide, the rewritten
+  [testing methodology](docs/testing-methodology.md) with every limit and command, a record of what was tried and why it failed
+  (since the 1214 checkpoint and before), performance engineering on V100, open work, and the release steps. The README is shorter; its
+  measurement history moved to [performance and status history](docs/records/performance-history.md).
+- **Tools for the checks.** [`tools/ds41_checks`](tools/ds41_checks/README.md) and `tools/quality_eval/forced_decode.py` with their public
+  texts, and [`deploy/v100/ds41`](deploy/v100/ds41/README.md) to build, start and replace a DeepSeek-V4.1 server on eight V100s with the settings in use.
+- **Benchmark tools score what changed.** `tools/matrix_benchmark.py` compare marks cells whose outputs changed
+  between arms and keeps their decode out of the verdict, and reports `decode_tail_tps`, the decode rate after the
+  prompts filled, beside the cohort output rate. `tools/agent_replay.py` compare refuses runs with errors or unequal
+  workloads, and the quality compare adds a cluster-robust interval. See
+  [benchmarking](docs/benchmarking.md#metrics).
 - **Removed never-adopted experiments.** `TF_GEMMA_WIDE_ROWS` (Gemma 4 `--tp 8` tensor-core decode for wide
   batches, off by default) and the private Flash Next V100 switches `TENSORFOLD_PRIVATE_SM70_MOE_PARTIAL` and
   `TENSORFOLD_PRIVATE_SM70_EMPTY_PREFIX` are gone. Flash Next's `/v1/runtime` drops the history-degree migration

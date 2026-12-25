@@ -1,13 +1,14 @@
-# Bounded CPU media frontend
+# CPU media frontend for V100
 
-The additive SM70 frontend is selected by `--vision --media-profile-manifest FILE
---no-graphs` on Flash Next GGUF TP8 GPU histories; it has no shipping resource
-defaults. The existing eager media frontend for
-other providers retains its behavior. A profile owner must first admit the
-complete media envelope and fixed vision encoder, use the combined source/media
-software authority at bootstrap, and supply the selected GGUF tokenizer's exact
-expanded-token planner. These source controls do not qualify the SC117 visual
-weights, eight V100s, target/draft positions, task quality or service capacity.
+How the V100 lane of Flash Next receives, checks and decodes images and video, with a fixed limit for every resource.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/vision/replay.py`, `media_frontend.py`, `media_work.py`, `media_worker.py` |
+| Used | optional: `--vision --media-profile-manifest FILE --no-graphs`, with GGUF weights on eight V100s. Lane paused since November 2026; tested on the CPU only, no run on V100s is recorded. Other lanes decode pictures with their own code |
+| A change must keep | explicit limits without defaults, and that a buffer lives until its last reader is done |
+
+The [vision encoder](sm70-vision.md) consumes the result. The tokenizer of the GGUF file must supply the plan of the expanded tokens.
 
 ## Ownership and interfaces
 
@@ -134,13 +135,12 @@ CPU media image. They exercise exact whole-official image/video processor
 parity, alpha/grayscale behavior, temporal order/padding, VFR PTS, explicit
 assumptions, malformed/changed inputs, quotas, cancellation, hard resource
 failure and lifetime/poisoning. They use small independent lossless RGB fixtures.
-They are software controls, not a measured maximum media envelope, service
-activation, SC117/mmproj or V100 qualification.
+They do not show how large a media profile may be on a V100.
 
 ## Serving integration
 
-`--media-profile-manifest PATH --vision --no-graphs` selects the source-stage
-GGUF SM70 TP8 adaptive unique-history integration. The manifest parser requires
+`--media-profile-manifest PATH --vision --no-graphs` selects this path for GGUF
+weights at `--tp 8`. The manifest parser requires
 the complete versioned `tensorfold.sm70-media-profile` envelope, pinned processor
 and vision source identity, encoder placement, input/cache rows and workspace.
 There are no inferred CPU or media resource limits. The existing text-only
@@ -157,8 +157,4 @@ Target and MTP borrow those same rows until their staging readers retire.
 The logical App request owns replay across every generation/thinking subrun.
 Backend completion retires its claim; final App closure releases replay only
 after CPU work and all rank consumers retire. Counting and preparation failures
-also release their acquired owners. These software controls do not qualify
-V100/NCCL execution, model output, capacity, numerical quality or performance.
-
-The current v6 FIFO, complete retained-state backing, standard API lifecycle
-and capture/accounting requirements have separate implementation gates.
+also release their acquired owners.

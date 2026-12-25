@@ -1,5 +1,13 @@
 # Nemotron CUDA sampling contracts
 
+How Nemotron draws tokens so that drafted, resumed and serial replies agree.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/families/nemotron_h/cuda/sampler.py`, `mtp.py`, `tp.py` |
+| Used | always |
+| A change must keep | the random key, the tie rules and the order of rounding below |
+
 Nemotron's sampler keys each positive-temperature draw by the existing masked
 63-bit request seed, absolute position `meta[0] + row + 1 + offset`, and global
 token ID. Key hashing, FP64 temperature/Gumbel arithmetic, min-p threshold,
@@ -45,8 +53,6 @@ and stream-ordered copies. Position and settings buffers remain model-owned
 through capture and replay. MTP confidence readback rejects nonfinite or
 out-of-range values before adaptive draft policy consumes them.
 
-Qualification distinguishes guarded source/metadata proofs from real CUDA
-execution. The maintained primitive tests use an independent complete-row FP64
-and Python-integer hash oracle, original valid-region byte comparison, corrected
-metadata failures, exact integer-word exchange, and capture replay. Two synthetic
-shards on one GPU do not establish NCCL, two-GPU model parity, or model performance.
+The tests compare with an independent FP64 and integer-hash calculation over the
+complete row. They simulate two shards on one GPU; a change to the exchange needs a
+run on two.

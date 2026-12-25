@@ -1,4 +1,8 @@
-# Gemma 4 SM70 concurrent serving (`--parallel` 1-32)
+# Gemma 4 on eight V100s: up to 32 requests at once
+
+Design, memory budget and tests of `--parallel 1` to `32` for the 26B-A4B lane on eight V100-SXM2 32 GB, November and December
+2026. Outcome: adopted, it was the production server until 2026-12-20; the lane is paused since. How to start it: [Gemma 4
+recipe](../recipes/gemma-4.md#eight-v100s-tp8etp4).
 
 The eight-V100 Gemma 4 26B-A4B provider (`src/tensorfold/families/gemma4/sm70/`) serves up to 32 requests at once.
 This note records the design, the memory budget, numerical contracts and validation status. Measurements are

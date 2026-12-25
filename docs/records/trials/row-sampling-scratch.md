@@ -1,4 +1,9 @@
-# Private canonical row sampling scratch
+# Reused GPU buffers for sampling (V100)
+
+Trial of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: top-k and log-sum write into buffers that the GPU keeps,
+instead of new ones each row. All 13 component cases passed on a V100. Outcome: default off and not in the SC117 profile; the
+option `row_sampling_scratch` still exists. Model and speed tests: outcome not recorded here. Guide: [V100
+deployment](../../../deploy/v100/README.md).
 
 Set `preparation.row_sampling_scratch` to `canonical-row-scratch-v1` in an
 explicit private `trial: true` manifest. The candidate requires the existing

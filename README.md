@@ -19,10 +19,11 @@ KV storage, several GPUs.
 | You want to | Where to start |
 | --- | --- |
 | **Run a model on an NVIDIA GPU** | [Choose a build and deployment guide](#build-and-run-the-nvidia-container) for your GPU and host |
-| **Run DeepSeek-V4.1 on eight V100s** | [Scripts and settings](deploy/v100/ds41/README.md), then the [recipe](docs/recipes/deepseek-v41-v100.md) |
+| **Run DeepSeek-V4.1 on eight V100s** | [Host settings](#required-host-settings-for-deepseek-v41-on-v100), [scripts](deploy/v100/ds41/README.md), then the [recipe](docs/recipes/deepseek-v41-v100.md) |
 | **Connect a client to a running server** | [API reference](docs/api.md), [installation runbook](RUNBOOK.md#check-the-endpoint) |
 | **Check whether a model or format works** | [Supported models and formats](#supported-models-and-formats) |
 | **Change the code** | [Developing TensorFold](#developing-tensorfold) |
+| **Find any other page** | [Documentation index](docs/README.md) |
 
 ## Build and run the NVIDIA container
 
@@ -37,25 +38,6 @@ operators and checkpoints require newer hardware. V100 uses a separate
 source-built stack. The [NVIDIA build walkthrough](docs/fork-reference.md#build-and-run-the-nvidia-container)
 covers the pinned inputs, and the [CUDA recipe](docs/recipes/cuda.md) maps
 checkpoint formats to their hardware requirements.
-
-### Required host settings for DeepSeek-V4.1 on V100
-
-DeepSeek-V4.1 pins about 230 GiB of host memory with the current settings: the Engram table (103 GiB) and the host prefix
-tier (`--prefix-host-bytes`, 128 GiB). With the kernel defaults, proactive memory compaction and automatic NUMA balancing keep trying
-to move these pinned pages. Every attempt fails, and each one sends TLB-flush interrupts to every rank process. On the
-8x V100 host this added up to about 21 CPU-hours of `kcompactd` time in 58 hours and 13 billion failed page migrations.
-Set the following before you start the container, and persist them in `/etc/sysctl.d/`:
-
-```
-vm.compaction_proactiveness = 0
-kernel.numa_balancing = 0
-```
-
-Proactive compaction is off, so free memory fragments across container restarts. Compact once immediately before starting the container, after any previous one has exited (`sudo sysctl vm.compact_memory=1`, about 50 s). Without it, pinning the host prefix tier at startup slowed from 28 s to 147 s, and production KV restores grew from 77 s to 270 s over four restarts.
-
-Measured over 45 minutes of serving, `kcompactd` used 90% less CPU, failed migrations fell from about 63,000/s to
-14,000/s, and TLB shootdowns fell by 73%. The launcher already pins each rank and its memory to its GPU's NUMA node, so
-NUMA balancing has no work to do. The effect on serving latency was not measured separately.
 
 ## Supported models and formats
 
@@ -113,8 +95,8 @@ What all lanes on eight V100s share:
   versions by the time of a round, never by tokens/s of different replies ([why](docs/testing-methodology.md#5-decode-speed)).
 - The KV pool holds 161,045 pages: 10.3 million tokens over all conversations.
 
-How it got there, and results of other models and hardware: [performance and status history](docs/performance-history.md),
-[measurement archive](docs/records/measurement-archive.md#measured-performance-and-tested-hardware),
+How it got there, and results of other models and hardware: [performance and status history](docs/records/performance-history.md),
+[measurement archive](docs/records/measurement-archive.md),
 [comparison method](docs/benchmarking.md#deepseek-v41-production-matrix).
 
 ### Current DeepSeek-V4.1 deployment
@@ -132,7 +114,37 @@ defaults are the measured ones, and the startup log prints them.
 - Prompts pass the upper 20 layers only where a later step reads the result
   ([prompt rows](docs/records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - Idle chats move to host memory (128 GiB) and to disk on a stop.
-- The host needs the [required settings](#required-host-settings-for-deepseek-v41-on-v100).
+- The host needs the [settings below](#required-host-settings-for-deepseek-v41-on-v100).
+
+### Required host settings for DeepSeek-V4.1 on V100
+
+A server pins about 230 GiB of host memory: the Engram table (103 GiB) and the host prefix tier (`--prefix-host-bytes`, 128 GiB). With the
+kernel's defaults, memory compaction and automatic NUMA balancing keep trying to move these pages. Every attempt fails and interrupts
+every rank. Set this before you start the container, and keep it in `/etc/sysctl.d/`:
+
+```ini
+vm.compaction_proactiveness = 0
+kernel.numa_balancing = 0
+```
+
+Without proactive compaction, free memory breaks into small pieces from one container to the next. So compact it once before each start, after
+the old container has ended:
+
+```bash
+sudo sysctl vm.compact_memory=1     # about 50 s
+```
+
+What it is worth, on the 8x V100 host:
+
+| | Kernel defaults | With these settings |
+| --- | ---: | ---: |
+| CPU time of `kcompactd` | about 21 hours in 58 | 90% less, over 45 minutes of serving |
+| Failed page migrations | about 63,000 a second | 14,000 a second |
+| TLB shootdowns | | 73% fewer |
+
+Without the compaction before a start, pinning the host tier slowed from 28 s to 147 s and restoring the saved chats from 77 s to 270 s
+over four restarts. The launcher already binds each rank and its memory to its GPU's NUMA node, so NUMA balancing has nothing to do. The effect on
+serving latency was not measured separately.
 
 ## Developing TensorFold
 
@@ -142,7 +154,7 @@ defaults are the measured ones, and the startup log prints them.
 | --- | --- |
 | How does it work, and where is the code for X? | [Architecture guide](docs/development/architecture.md) |
 | How do I prove that my change breaks nothing? | [**Testing methodology**](docs/testing-methodology.md) |
-| Which tools run the checks? | [`tools/ds41_checks`](tools/ds41_checks/README.md) |
+| Which tools are there? | [`tools/`](tools/README.md); the release checks are in [`tools/ds41_checks`](tools/ds41_checks/README.md) |
 | Has my idea been tried? | [Since the 1214 checkpoint](docs/development/experiments.md), [before it](docs/development/experiments-before-1214.md) |
 | How do I make a kernel faster on this hardware? | [Performance engineering](docs/development/performance-engineering.md) |
 | What is decided, what is open? | [Goals, decisions and open work](docs/development/roadmap.md) |
@@ -169,13 +181,12 @@ The [testing methodology](docs/testing-methodology.md) has the commands, the lim
 
 ### Development governance and repository status
 
-The maintained fork follows the `python-0.6` branch of
-[upstream TensorFold](https://github.com/ashhart/TensorFold). Start with
-[CONTRIBUTING.md](CONTRIBUTING.md) and [repository instructions](AGENTS.md).
-The [documentation index](docs/README.md) links the
-[ProviderOne design](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md),
-[implementation status](docs/providerone/implementation-status.md), and
-[adaptive V100 evidence](docs/records/v100-adaptive-development-status.md#v100-sm70-adaptive-development-status).
+- This fork follows the `python-0.6` branch of [upstream TensorFold](https://github.com/ashhart/TensorFold); `python-0.6` is also its own main branch.
+- [AGENTS.md](AGENTS.md) is the engineering policy for people and coding agents, [CONTRIBUTING.md](CONTRIBUTING.md) the way to a merged change.
+- The long-term design is in the
+  [ProviderOne documents](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md). What the project aims at today, and what is
+  settled, is in [goals, decisions and open work](docs/development/roadmap.md).
+- Results of a date, for every model and machine, are in the [records](docs/records/README.md).
 
 ## License and contributors
 

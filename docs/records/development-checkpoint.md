@@ -1,4 +1,9 @@
-# Development handoff checkpoint
+# Handover of the V100 work on Flash Next, 10 November 2026
+
+State of the unfinished work when development moved to the V100 host: expert kernels, library candidates, graph capture and NUMA
+placement for Qwen3.8 Flash Next SC117 on eight V100 32 GB. Outcome: the NUMA placement and the graph catalogue went into the
+later SC117 profile; the outcome of the other candidates is not recorded here. The lane has been paused since November 2026.
+Guide: [V100 deployment](../../deploy/v100/README.md).
 
 The retained development branch is `python-0.6`. This checkpoint preserves the
 complete pending source, tests and research drafts so development can continue

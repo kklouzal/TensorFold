@@ -1,4 +1,9 @@
-# Experimental persistent CT global cache
+# Stored rotated keys for the global layers of Gemma 4 (GB10)
+
+Trial of November 2026 with Gemma 4 26B-A4B on one GB10: keep the normalized and rotated keys (and values) of the global layers
+instead of computing them again. The output passed its checks. Outcome: not selected, because its speed was never compared; the
+constructor option `global_cache` still exists, default off, without a command line flag. Guide: [Gemma 4
+recipe](../../recipes/gemma-4.md).
 
 This constructor investigation is default off and unselected, with no public CLI
 flag. The immutable source/image below has passed numerical and scoped service

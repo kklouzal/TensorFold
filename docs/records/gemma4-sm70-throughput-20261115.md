@@ -1,4 +1,9 @@
-# Gemma 4 SM70 throughput checkpoint, 2026-11-15
+# Gemma 4 on eight V100s: faster prompts and decoding, 2026-11-15
+
+First speed work on the 26B-A4B lane with one request at a time, on eight V100-SXM2 32 GB. Outcome: adopted, long prompts gained
+75.2 to 86.4% in the first step; four-row drafting and the groupings G8 and G4 were not adopted. The lane has been paused since
+2026-12-20. Guide: [Gemma 4 recipe](../recipes/gemma-4.md#eight-v100s-tp8etp4); later steps: [performance
+history](performance-history.md).
 
 This checkpoint reduces prefill work and streaming-parser overhead without
 changing target quantization, KV precision, sampling, routing or tool/channel

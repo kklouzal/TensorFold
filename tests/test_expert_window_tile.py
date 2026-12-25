@@ -1,5 +1,6 @@
-"""A decode window's prefill-form expert items by chip (host): 16 pairs only where measured (dev-01's sm_120 with 34
-SMs); every other chip, the GB10 among them, keeps the 64-pair items, and no CUDA device means no kernel to pick for."""
+"""A decode window's prefill-form expert items by chip (host): 16 pairs only where measured (an RTX PRO 2000:
+sm_120 with 34 SMs); every other chip, the GB10 among them, keeps the 64-pair items, and no CUDA device means no
+kernel to pick for."""
 
 from types import SimpleNamespace
 

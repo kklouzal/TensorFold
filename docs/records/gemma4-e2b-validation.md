@@ -1,4 +1,7 @@
-# Gemma 4 E2B deployment validation
+# Gemma 4 E2B on a GB10, 2026-10-31
+
+Tests of the BF16 model with its DFlash2 drafter, and its deployment. Outcome: correct and deployed on 2026-10-31, then replaced
+by E4B and by 26B-A4B. Speed was not compared. Guide: [E2B recipe](../recipes/gemma-4-e2b.md).
 
 The 2026-10-31 GB10 deployment is a correctness baseline for the complete BF16
 DavidAU Gemma 4 E2B checkpoint and its BF16 rasyosef DFlash2 companion. The

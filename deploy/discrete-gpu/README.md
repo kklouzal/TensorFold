@@ -1,64 +1,69 @@
 # Discrete GPU deployment
 
-The current image build requires [audited native foundation inputs](../gb10/foundation.md). Use the optional `../gb10/compose.build.yaml` overlay to build with explicit pin/artifact contexts; serving an already qualified immutable image does not need those directories. The managed image refuses in-place dependency updates.
+How to run Qwen3.8 Flash Next as a persistent service on a native AMD64 Linux host with a separate NVIDIA GPU. The GPU is too
+small for all experts of the model, so they stay in host memory and the GPU keeps a cache of the ones in use. The profile was
+measured on an RTX PRO 2000 Blackwell (16 GB) with
+[turboderp/Qwen3.8-Flash-Next-exl3](https://huggingface.co/turboderp/Qwen3.8-Flash-Next-exl3), branch `2.05bpw_h4_ng4`. For other
+hardware: [GB10](../gb10/README.md), [V100](../v100/README.md).
 
-This profile targets a native AMD64 Linux host with a separate NVIDIA GPU,
-using Flash Next's RAM-backed expert cache. It is separate from the
-[GB10 profile](../gb10/README.md), whose unified-memory limits and CPU affinity
-do not apply here. Build this fork's `runtime` image with the pinned NVIDIA
-stack in the [root guide](../../README.md#build-and-run-the-nvidia-container).
-The image's default entrypoint runs the CUDA compatibility launcher and Harness.
+- [The profile](#the-profile)
+- [Build the image](#build-the-image)
+- [Configure storage and launch](#configure-storage-and-launch): [GPU selection](#select-the-intended-nvidia-devices),
+  [host capacity and restart](#set-host-capacity-and-restart-behavior)
+- [Optional expert ranks and memory policies](#optional-expert-ranks-and-memory-policies)
+- [Readiness, stop and update](#readiness-stop-and-update)
 
-The configured deployment has two request slots, a **262,144-token native
-context**, `rotorquant-iso3` for both K and V, MTP disabled (`--mtp-drafts 0`), automatic
-expert caching, BF16 prompt activations and full default n-gram prefetch. It
-preserves checkpoint RoPE settings by omitting a YaRN override. Thinking and
-checkpoint sampling defaults remain enabled; the Harness requires
-`--thinking-budget 0`. The default reply limit is 32,768 tokens, included in the
-total context alongside the prompt. The HTTP and unfinished-request caps are
-32 and eight; accepted requests beyond the two active slots can queue.
+## The profile
 
-The explicit reply, thinking and KV flags in this profile remain authoritative.
-Omitted model settings use [checkpoint metadata](../../docs/model-metadata.md),
-including quantization sidecars and tokenizer EOS. Mount the complete ancillary
-files with the weights, particularly for offline operation. Template overrides
-must also be mounted read-only and supplied explicitly to the launch command.
+[compose.yaml](compose.yaml) sets:
 
-Three-bit KV is an explicit accuracy/memory tradeoff and can change output.
-`TF_RAM_BYTES` defaults to **56,000,000,000 bytes** (about 52.2 GiB), the
-recorded EXL3 profile. The same value sets RAM and RAM-plus-swap limits, adding
-no swap allowance. Select a checkpoint-specific limit before launch. `--vram-experts auto` reserves required weights, slot
-state and scratch before sizing the shared expert pool, including its safety
-margin. It does not allocate every reported free GPU byte. See the
-[RAM expert contract](../../docs/recipes/ram-experts.md) and
-[KV formats](../../docs/fork-reference.md#kv-cache-formats).
+| Setting | Value |
+| --- | --- |
+| Requests at once | 2 run, 6 more can wait; further ones get HTTP 503. At most 32 HTTP connections |
+| Context | 262,144 tokens for prompt and reply together; the checkpoint's own RoPE, no YaRN |
+| Reply length | 32,768 tokens by default |
+| KV cache | `rotorquant-iso3`, three bits for keys and values: a trade of accuracy for memory; output can change ([formats](../../docs/fork-reference.md#kv-cache-formats)) |
+| Experts | `--vram-experts auto`: weights, slot state and workspace first, then the expert cache takes the remaining GPU memory less a safety margin ([how it works](../../docs/recipes/ram-experts.md)) |
+| Drafting | off (`--mtp-drafts 0`) |
+| Prompt arithmetic | BF16 activations (`--no-prefill-fp8`) |
+| Thinking | on, no server-side limit (`--thinking-budget 0`); a request can set its own |
+| Memory limit | `TF_RAM_BYTES`, 56,000,000,000 bytes (about 52.2 GiB) by default, and no swap: the measured EXL3 profile |
+| Processes, compiler jobs | at most 256, 8 |
+| Address | `127.0.0.1:8080` (`TF_BIND_IP`, `TF_PORT`) |
 
-The profile's limits above are deployment defaults. Dedicated-host validation can
-remove the container memory, CPU and PID caps and set
-`TENSORFOLD_MEMORY_RESERVE_GIB=8` plus
-`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` in the container environment. This grants
-all available discrete VRAM after mandatory allocations while retaining the
-8 GiB host admission reserve. Monitor host `MemAvailable` when sharing RAM with
-other processes; startup admission cannot prevent those processes growing later.
+Everything that the command does not set comes from the [checkpoint's metadata](../../docs/model-metadata.md), including
+quantization settings, end tokens and the chat template. So the model directory must be complete. Another template must be mounted
+read-only and passed with `--chat-template`.
 
-The 2026-10-10 deployment on the RTX PRO 2000 Blackwell host admitted the
-full configured window and completed ordinary and streaming generations.
-Same-container restart and subsequent complete generations also passed, with
-`unless-stopped` restart behavior configured.
-The selected image and measured settings are recorded in the
-[fork reference](../../docs/records/measurement-archive.md#full-native-context-deployment).
-Startup reserves the full configured KV capacity and service workspace; short
-successful generations do not establish performance or quality at a filled
-262,144-token window. Earlier shipping API results used a different context,
-KV format and concurrency and retain their original scope.
+On a machine that does nothing else, you can remove the container's memory, CPU and process limits and set
+`TENSORFOLD_MEMORY_RESERVE_GIB=8` and `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` in the container's environment. TensorFold then keeps
+8 GiB of host memory free at startup and uses all GPU memory that is left. It cannot stop other programs from taking host memory
+later, so watch `MemAvailable`.
+
+**What was tested.** On 2026-10-10 the profile started with its full context on the RTX PRO 2000 Blackwell, answered ordinary and
+streamed requests, and did so again after a restart
+([record](../../docs/records/measurement-archive.md#full-native-context-deployment)). Startup reserves the memory for the full
+context; quality and speed with 262,144 filled tokens were not measured. That run used an older image. The AMD64 image with
+today's pins has been built but never run on a GPU ([status](../gb10/foundation.md#status-of-the-selected-inputs)): test it before
+you rely on it.
+
+## Build the image
+
+1. On an AMD64 machine, run the [input preparation](../gb10/foundation.md#prepare-the-tracked-selected-inputs) with
+   `TF_BUILD_ARCH=amd64`.
+2. In the same shell, run the [build command](../gb10/foundation.md#build-and-audit) with `--target runtime --tag
+   tensorfold-fork:local`. Compose can build it, too, with the overlay `../gb10/compose.build.yaml` that the same section
+   describes.
+
+To run an image that exists already, you need neither step. The entrypoint of the image checks the driver and starts the
+Harness-compatible server.
 
 ## Configure storage and launch
 
-Use current Docker Compose with [GPU support](https://docs.docker.com/reference/compose-file/services/#gpus)
-(`gpus` requires Compose 2.30.0 or newer), Docker Engine, an appropriate NVIDIA host driver and the NVIDIA
-Container Toolkit. Follow the [official Toolkit setup](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-This profile uses rootful Docker with a container UID/GID of **1000:1000**;
-generic rootless Docker is outside its qualification.
+Use current Docker Compose with [GPU support](https://docs.docker.com/reference/compose-file/services/#gpus) (`gpus` requires
+Compose 2.30.0 or newer), Docker Engine, an appropriate NVIDIA host driver and the NVIDIA Container Toolkit. Follow the [official
+Toolkit setup](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). This profile uses
+rootful Docker with a container UID/GID of **1000:1000**; rootless Docker was not tested.
 
 Run these commands from the repository root:
 
@@ -88,20 +93,15 @@ TF_MODEL_DIR=/absolute/path/to/materialized-model
 test ! -e "$TF_MODEL_DIR" && cp -aL -- "$TF_SNAPSHOT" "$TF_MODEL_DIR"
 ```
 
-Allow disk space for the copied payloads, check that the copy completed, and
-verify the checkpoint revision/content before using `TF_MODEL_DIR` in `.env`.
-A complete owned cache may instead be mounted read-only with its directory
-layout preserved and the actual snapshot path supplied to `serve`; a flat
-snapshot-only bind does not supply that layout. Do not make the entire host
-cache writable to solve broken links. The source loader supports managed HF
-shared blobs only through the snapshot's own repository blob link, a real
-shared `blobs` directory with regular `.huggingface-shared-blobs` marker `1\n`,
-and canonical regular `<2-hex-prefix>/<64-hex-hash>` payloads. Other cache paths
-remain outside its authority. See the [HF layout source](https://github.com/huggingface/huggingface_hub/blob/v2.2.0/src/huggingface_hub/utils/_shared_blobs.py).
-Keep the selected model files, their path ancestry and links, the shared marker
-and admitted payloads immutable while loading or serving. Unrelated cache
-entries may change without altering those inputs. Stop their readers before
-modifying or collecting selected files.
+Allow disk space for the copied payloads, check that the copy completed, and verify the checkpoint revision/content before using
+`TF_MODEL_DIR` in `.env`. A complete owned cache may instead be mounted read-only with its directory layout preserved and the
+actual snapshot path supplied to `serve`; a flat snapshot-only bind does not supply that layout. Do not make the entire host cache
+writable to solve broken links. The source loader supports managed HF shared blobs only through the snapshot's own repository blob
+link, a real shared `blobs` directory with regular `.huggingface-shared-blobs` marker `1\n`, and canonical regular
+`<2-hex-prefix>/<64-hex-hash>` payloads. Other cache paths remain outside its authority. See the [HF layout
+source](https://github.com/huggingface/huggingface_hub/blob/v2.2.0/src/huggingface_hub/utils/_shared_blobs.py). Keep the selected
+model files, their path ancestry and links, the shared marker and admitted payloads immutable while loading or serving. Unrelated
+cache entries may change without altering those inputs. Stop their readers before modifying or collecting selected files.
 
 Create the cache, temporary and work directories before launch. UID/GID
 1000:1000 needs write and traverse access to those directories, plus read and
@@ -189,7 +189,7 @@ owner. See [Docker restart behavior](https://docs.docker.com/reference/cli/docke
 
 `TF_BIND_IP` defaults to `127.0.0.1`, and `TF_PORT` defaults to `8080`. For remote
 clients, set a specific trusted host interface and apply the service's access
-controls. API-key authentication is available through the serving flags; configure it when exposing the endpoint.
+controls, for example `--api-key-file` ([API](../../docs/api.md)).
 The default bridge networking needs no host IPC, host network or Docker socket.
 
 ```bash
@@ -201,8 +201,7 @@ docker compose --env-file deploy/discrete-gpu/.env \
   -f deploy/discrete-gpu/compose.yaml logs --tail 100 -f tensorfold
 ```
 
-The service uses eight compiler jobs, a 256-process limit, and rotated local
-logs of 20 MB each with three files. Docker's `unless-stopped` policy restarts
+Logs rotate at 20 MB, three files. Docker's `unless-stopped` policy restarts
 an exited service and starts it after a daemon reboot unless manually stopped.
 Ensure Docker starts at boot if using that policy. The optional `on-failure`
 policy does not provide the same daemon-restart behavior. See
@@ -210,12 +209,10 @@ policy does not provide the same daemon-restart behavior. See
 
 ## Optional expert ranks and memory policies
 
-The checked-in two-slot EXL3 profile keeps its existing command. Affine4 and
-ModelOpt NVFP4 Flash Next models can instead use the same-host NCCL expert
-launcher: rank zero owns the backbone, KV, HTTP and supported vision, while
-followers load their assigned routed-expert banks. It supports rank-zero shared
-request rounds; tensor-parallel `--tp 2` restrictions remain separate. EXL3
-expert partitioning is refused.
+None of this is part of the profile above. Affine 4-bit and ModelOpt NVFP4 Flash Next models can spread their experts over several
+GPUs of one host: rank zero owns the backbone, KV, HTTP and supported vision, while followers load their assigned routed-expert
+banks. It supports rank-zero shared request rounds; tensor-parallel `--tp 2` restrictions remain separate. EXL3 expert
+partitioning is refused.
 
 [Desktop remediation contracts and launch examples](../../docs/records/desktop-report-remediation.md)
 show both explicit UUID and CDI selection, the compatibility launcher before
@@ -287,6 +284,4 @@ To update, retain the old image/configuration, change `TENSORFOLD_IMAGE` in the
 environment file to the new recorded build, and run `up -d` again. Recheck
 health, admitted context, complete generations and restart. Restore the old
 image/configuration if the replacement fails. Do not update installed packages
-inside the running container. Follow [CONTRIBUTING](../../CONTRIBUTING.md) and
-update the root README and affected deployment notes when settings, capabilities
-or qualified results change.
+inside the running container.

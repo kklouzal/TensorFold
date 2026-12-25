@@ -1,4 +1,9 @@
-# Branch consolidation scope
+# Merging and retiring 606 branches, November 2026
+
+Which work of old branches went into `python-0.6` (items C01 to C08 and the GLM protocol), what stayed out, and the checks on
+V100s and CPU. Outcome: the selected changes were merged and the 606 branches deleted from the remote after a verified backup. C06
+was not adopted in this step ([its later component run](v100-adaptive-validation.md)). The open items Q03, Q05, Q06 and Q-GLM:
+outcome not recorded here. How to contribute today: [CONTRIBUTING](../../CONTRIBUTING.md).
 
 The consolidation starts from `python-0.6` at
 `66b86f7e71d462f1eb63db8fd833966ee6790739`, preserving the eight commits after

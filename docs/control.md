@@ -1,6 +1,7 @@
 # Terminal dashboard
 
-Use `tensorfold tui` to monitor TensorFold servers through their HTTP endpoints.
+`tensorfold tui` (the "control room") shows the speed, load and memory of running TensorFold servers in a terminal. It only
+reads their HTTP endpoints.
 Install the optional terminal dependencies in the same Python environment as
 the TensorFold CLI.
 
@@ -30,7 +31,7 @@ completed-request counters. The source appears on the throughput card.
 Use demo mode for an offline preview with simulated telemetry. To export a
 single frame, pass `--snapshot` with a path ending in `.svg`, `.html`, or
 `.txt`. The dashboard needs a terminal at least 72 columns wide and 23 rows
-high. Use `--color mono` for a monochrome display or snapshot.
+high. `--color` is `auto` (default), `truecolor`, `256` or `mono`, for the display and for snapshots.
 
 ```sh
 tensorfold tui --demo

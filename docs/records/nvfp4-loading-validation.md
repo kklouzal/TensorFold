@@ -1,4 +1,8 @@
-# NVFP4 loading and runtime compatibility validation
+# Loading ModelOpt NVFP4 experts on the GPU, October 2026
+
+Packing of routed experts on the GPU during loading, and the search for the NCCL library, tested on an AMD64 host and checked
+on a GB10. Outcome: adopted. The test with Torch 2.14 and Triton 3.8 was stopped before it finished, so that combination
+is untested. Guide: [Flash Next NVFP4 on a GB10](../../deploy/gb10/nvfp4.md).
 
 This is a source-specific composite record. Historical source `abb67d6231903b67da2dd3fbca208c9e8b667180` passed its installed-provenance audits and affected installed 345-case CPU/28-case native gates, including NCCL world1. The selected refresh uses NGC CUDA 13.4.3, genuine official nightly Torch/Triton and protected native-core providers with exact authorized bundled components. Pin/guard promotion, native ARM image audits and the [GB10 bd1 full-checkpoint protocols](gb10-nvfp4-validation.md) are now closed at their recorded identities. The later source297 AUTO model protocols and focused 580-case CPU gate are also closed; its nine-case native fixture follow-up also passed. The [controlled eight-start record](gb10-nvfp4-validation.md#controlled-eight-start-comparison-and-user-selection) documents the user-selected four-stream profile and its observed single-request tradeoffs; no all-region superiority or equivalence is claimed. Old ABB results below retain their original stack identities and do not qualify the new foundation; this document does not announce release completion.
 

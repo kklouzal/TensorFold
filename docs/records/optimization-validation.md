@@ -1,4 +1,9 @@
-# Optimization validation
+# Optimization and release tests, October 2026 to December 2026
+
+Tests of single optimizations, integrations and releases on GB10, RTX PRO 2000 and V100, one section for each. Each section names
+its own outcome; many "private" V100 sections are candidates that were never selected. Verdicts in one line each: [before the 1214
+checkpoint](../development/experiments-before-1214.md) and [since](../development/experiments.md). How to test today: [testing
+methodology](../testing-methodology.md).
 
 Each optimization has a declared workload, platform, precision and sampling
 mode. A result applies to that region while its checkpoint, source, compiler,
@@ -98,9 +103,9 @@ Those measurements precede the sequence-parallel routing repair. Corrected sourc
 vision coverage and the text serving matrix on the same eight-V100 profile. It retained 7,697,600 shared KV
 tokens and the 235 MiB worst-rank tower warm-up transient.
 
-The [paired v2 quality comparison](../recipes/deepseek-v41-v100.md#quality-gate) of `aef6e42a` versus the historical
+The [paired v2 quality comparison](deepseek-v41-v100-diary.md#quality-checks-with-the-served-harness) of `aef6e42a` versus the historical
 `fa3ca06e` build found a prefill NLL increase concentrated in longer prompts. Overall early-decode NLL met the
-equivalence criterion. The corpus, continuation cap, row counts, and prompt-band intervals are in the recipe.
+equivalence criterion. The corpus, continuation cap, row counts, and prompt-band intervals are there.
 
 ## Gemma 4 five-row SM70 decode
 
@@ -1742,7 +1747,7 @@ Unified GPU memory is not fully charged to the cgroup, so host MemAvailable is
 required for accounting. Four configured slots do not imply four full context
 windows fit. Latest-image full-524k stress was not run; the earlier retrieval
 retains its original image scope. Deployment restart and feature receipts are
-recorded with the [GB10 profile](../../deploy/gb10/README.md).
+recorded with the [GB10 deployments of October 2026](../../deploy/gb10/history/deployments-2026-10.md).
 
 ## Acceptance
 

@@ -4,7 +4,7 @@ What the ProviderOne work on eight V100s had implemented, tried and qualified, o
 (SC117); that lane has been paused since November 2026. Entries describe the source and the images of their date.
 
 See also the [design](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md) and the
-[map from design to source](../providerone/implementation-status.md).
+[map from design to source](providerone-implementation-status.md).
 
 ## V100 (SM70) adaptive development status
 

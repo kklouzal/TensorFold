@@ -1,4 +1,8 @@
-# Smaller pretrained NVFP4 validation
+# Qwen3.5-9B NVFP4 on one small GPU, 2026-10-17
+
+A dense ModelOpt checkpoint on one RTX PRO 2000 Blackwell (16 GB): output, API and the speed of FP4 against BF16 activations.
+Outcome: it works, but strict tool calls are refused for its template. The stop string that requests needed here is no longer
+needed ([later test](model-metadata-validation.md)). Guide: [checkpoint metadata](../model-metadata.md).
 
 The installed TensorFold container ran **surogate/Qwen3.5-9B-NVFP4**, revision
 `3410fbc4f4075661f58f6b222d05b6dde646b8c1`, on the single RTX PRO 2000

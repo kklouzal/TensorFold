@@ -1,5 +1,13 @@
 # Native descriptor ownership
 
+A small C extension that owns one file descriptor, so that an interrupted open or close neither leaks it nor closes it twice.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/_fd_owner.c` |
+| Used | always: `src/tensorfold/file_io.py`, the export of offline quantization, and the media workers of the V100 lanes open files through it |
+| A change must keep | one system call per open and close, no retries, and the state published before anything can fail |
+
 `tensorfold._fd_owner.OwnedFD()` constructs a valid closed descriptor slot on the
 declared Linux CPython targets. Construction acquires no descriptor.
 The caller must publish that slot into its operation journal **before** calling
@@ -57,5 +65,4 @@ Startup supplier checks bind `_ownership_version == 2`,
 `_limited_api == 0x030F0000`, and `_source_sha256` to the installed maintained C
 source. They also verify the binary's wheel `RECORD` hash, installed path,
 platform/ABI tag and approved source manifest. These metadata describe build
-inputs and do not authenticate an untrusted binary. Protocol 1 constructor
-acquisition was task-scoped and has no retained compatibility path.
+inputs and do not authenticate an untrusted binary.

@@ -1,4 +1,8 @@
-# GB10 Flash Next NVFP4 validation, 2026-10-18
+# Qwen3.8 Flash Next NVFP4 on a GB10, 2026-10-18
+
+Correctness, API, memory and speed of the ModelOpt checkpoint on one GB10, and the choice of its serving profile. Outcome: profile
+A (MTP with six drafts, RotorQuant 4-bit KV, four streams) was selected and deployed; Gemma 4 replaced it later. Guide: [Flash
+Next NVFP4 on a GB10](../../deploy/gb10/nvfp4.md).
 
 Installed source `bd1f0e9d` passed four full-checkpoint protocols and a separate
 public CLI/strict-tool check on one NVIDIA GB10 (SM12.1, native ARM64). The model

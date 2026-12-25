@@ -1,4 +1,8 @@
-# CUDA native qualification evidence
+# Input checks of six CUDA kernels, October 2026
+
+Six kernel groups (Qwen3.5, GLM, Nemotron, draft attention) got stricter input checks. They were compared byte for byte with the
+earlier builds on one RTX PRO 2000 Blackwell (SM 12.0). Outcome: all six passed and the corrected kernels were kept. No model was
+run. Contracts today: [CUDA kernels](../components/cuda-kernel-contracts.md).
 
 Root's six `actual02` jobs qualified the held extra CUDA packet on one NVIDIA
 RTX PRO 2000 Blackwell device, SM 120, with PyTorch

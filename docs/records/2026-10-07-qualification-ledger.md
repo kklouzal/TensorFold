@@ -1,4 +1,9 @@
-# Qualification ledger, 2026-10-07
+# Test log of the first CUDA integration, 7 to 12 October 2026
+
+Raw notes, in shorthand, of the tests that joined the Python runtime with this fork: kernel checks on a GB10 and an RTX PRO 2000
+Blackwell, CPU suites and image builds. Outcome: adopted; the integrated runtime went into service on the GB10 on 2026-10-12. The
+readable version is [Python-line integration](optimization-validation.md#python-line-integration-2026-10-11); today's guide is the
+[GB10 guide](../../deploy/gb10/README.md).
 
 2026-10-07T18:06:01.532107+00:00 — GPU055 independently-qualified68exactcasePASS plus144compiledvariants,4actualoraclekw2chunks;review0287e57a;rootqualifiedmatrix68/4467,4399remaining. CPUstallcauses actual outdatedMetal-affine mocks +MLX-dependent lane_fakes, HTTPemptyrecv spin exposed; fixture/EOF proposal active, no production fallback. FullMLX admissioncurrentlyinsufficient90–95GB<101.26GB; separateEXL3 publicqualityproposal pending. NormalremoteSSH recheckfailed255/no mutation. Immutable private seed-copy candidate preventsduplicateoraclecompile; source/image/actualcubins identical055/052, versionv5proposal pending. Final completion stillunachieved.
 

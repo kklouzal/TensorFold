@@ -1,5 +1,16 @@
 # Measured SM70 execution profiles
 
+A file that tells the V100 server which measured kernel settings it may use, and on exactly which inputs.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/families/qwen4_exp/cuda/execution_identity.py`, `serving_profiles.py`, `src/tensorfold/cuda/profile_binding.py` |
+| Used | only by Flash Next on eight V100s (lane paused since November 2026). Its [launch profiles](../../deploy/v100/README.md) pass `--execution-profile-manifest` with a `preparation` section; the repository contains no filled `profiles` table |
+| A change must keep | that a profile applies only when checkpoint, software, hardware and placement match |
+
+Contents: [the file](#startup-packet), [prepared kernels](#opt-in-native-preparation-and-qualification-trials), [evidence](#evidence-receipts),
+[changes without a restart](#installing-later-measurements-without-restart).
+
 `--execution-profile-manifest /packet/manifest.json` opts the resident GGUF
 GPU-history engine into exact input verification and a measured profile table.
 Ordinary startup does no checkpoint/source/library hashing for this feature.
@@ -44,6 +55,7 @@ version `1`, and these fields:
 | `evidence` | Optional list of `{path, sha256}` receipt references relative to the packet |
 | `profiles` | Optional `tensorfold.execution-profiles` version 1 table |
 | `preparation` | Optional fixed native attention workspace/partial-graph preparation; see below |
+| `draft_pairing` | Only for the DFlash2 drafter: the exact pairing of drafter, target and tokenizer (`dflash2_manifest.py`) |
 
 The artifact inventory is derived from the actual loader. `target/` contains
 every selected original GGUF shard. `metadata/` contains the prepared config,
@@ -91,9 +103,9 @@ actual allocated windows and measured execution evidence remain distinct.
 
 ## Opt-in native preparation and qualification trials
 
-No preparation section means no additional native workspace, compilation or
-capture for this feature. The following source candidate is not a qualified
-V100 performance configuration:
+Without a `preparation` section there is no additional native workspace, compilation or
+capture for this feature. The settings that ran in service are in `deploy/v100/execution-profiles/`.
+This shorter example shows the format; it was not measured:
 
 ```json
 "preparation": {
@@ -145,9 +157,7 @@ PV and their ordered collectives. Query preparation, canonical indexer
 selection, model-state updates and sampling remain outside capture. Captured
 and uncaptured modes execute the same native pipeline and padded row policy.
 Capture is startup-only and quiescent; a new request, session identity or layer
-does not create another graph key. Startup source-built framework/library and
-eight-V100 component, model, numerical, resource and performance gates remain
-pending until actually executed.
+does not create another graph key.
 
 Graph owners retain both tensors and their original storage objects, together
 with initialized communicator owners, until replay retirement. Capture and
@@ -185,8 +195,6 @@ Ordinary ordered optimization flags remain supported. Torch 2.14's JIT does not
 consume `CPPFLAGS`/`CXXFLAGS`, and these C++ inputs do not consume
 `C_INCLUDE_PATH`; those variables are not blanket-banned. Other hardware and
 images without selected-source authority keep their existing builder behavior.
-The foundation's complete software audit and actual device qualification remain
-separate required gates.
 
 `trial: true` explicitly selects the candidate for qualification and reports
 performance qualification as pending. Preparation with `trial: false` leaves
@@ -195,11 +203,6 @@ receipts select both `kernel_family` and `graph_family` in a profile's execution
 scope. The trial marker does not change qualification identity; the actual
 family, codecs, resources and bucket policy do. Preparation is fixed for the
 loaded profile and cannot be changed by a later `profile_manifest` registration.
-
-The source-built foundation audit and actual loaded binaries govern release
-eligibility. Running source-level CPU controls with an older reference image
-does not qualify that image for the new native stack.
-
 
 ## Evidence receipts
 

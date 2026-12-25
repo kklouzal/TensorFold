@@ -1,6 +1,12 @@
-# GPU foundation refresh — 2026-11-11
+# New CUDA and Torch versions for all images, 2026-11-11
 
-Status: qualification remains in progress. Completed input, producer-image, CPU and bounded native-component milestones are recorded below; complete target/model/performance admission and promotion require their separate gates.
+Work log of the change to CUDA 13.4.3 and newer Torch, Triton and NCCL for the GB10 (ARM64), x86 Blackwell and eight V100s (SM70).
+Outcome on the GB10: adopted, runtime `e0bdd6b4` with Gemma 4 went into service; its speed was not compared with the version
+before. The V100 images were built. x86 Blackwell: no native run recorded here. Its ARM64 versions were replaced on
+[2026-12-01](foundation-refresh-20261201.md).
+
+Guides today: [GB10 foundation](../foundation.md) and [V100 source foundation](../../v100/source-foundation.md). "In progress", "required" and "pending" below
+mean the date of the entry.
 
 ## Current checkpoint
 

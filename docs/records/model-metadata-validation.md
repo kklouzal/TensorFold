@@ -1,4 +1,8 @@
-# Automatic model configuration: local verification
+# Model settings read from the checkpoint, 2026-10-17
+
+Tests that the server takes context, template, EOS and precision from the checkpoint, on one RTX PRO 2000 Blackwell (16 GB) with a
+Qwen NVFP4 model and Flash Next EXL3. Outcome: adopted, this is the normal behavior. Guide: [checkpoint
+metadata](../model-metadata.md).
 
 Application source `8cf97219722a391203ca7602e6047cfeaaa643b5` was built through
 the ordinary Dockerfile runtime and verification targets. The installed package

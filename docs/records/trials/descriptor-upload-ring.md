@@ -1,4 +1,8 @@
-# Private descriptor upload ring trial
+# Two host buffers for attention descriptors (V100)
+
+Trial of November 2026 for Qwen3.8 Flash Next SC117 on eight V100 32 GB: a ring of two pinned buffers, so that the host waits less
+before it uploads attention descriptors. Tested on CPU only here. Outcome: default off and not in the SC117 profile; the option
+`descriptor_upload` still exists. A speed result is not recorded here. Guide: [V100 deployment](../../../deploy/v100/README.md).
 
 Set `preparation.descriptor_upload` to `pinned-descriptor-ring2-v1` in an
 explicit `trial: true` owner preparation manifest. Omission keeps the existing

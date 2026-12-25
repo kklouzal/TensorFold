@@ -124,10 +124,10 @@ DeepSeek lane uses the first one.
 | --- | --- |
 | `src/tensorfold/` | The Python package and all native kernel sources |
 | `tests/` | CPU tests (top level), `tests/cuda/` GPU tests, `tests/control/`, `tests/native/`, `tests/fixtures/` |
-| `tools/` | Launcher, benchmarks, profilers, quality harness, one-off qualification scripts |
+| `tools/` | Launcher, benchmarks, profilers, quality harness, one-off qualification scripts ([list](../../tools/README.md)) |
 | `deploy/` | Container builds and Compose files: `gb10/`, `discrete-gpu/`, `v100/`, with locked dependencies |
-| `docs/` | API, benchmarking, testing, kernel contracts, `docs/recipes/` (one per model), `docs/history/` |
-| `ProviderOne Implementation Docs/`, `docs/providerone/` | Design documents that bind the server's design |
+| `docs/` | Guides. `docs/recipes/` has one page per model, `docs/components/` the contracts of single parts, `docs/records/` dated evidence |
+| `ProviderOne Implementation Docs/` | Design documents that bind the server's design ([what of it existed in November 2026](../records/providerone-implementation-status.md)) |
 | `AGENTS.md`, `CONTRIBUTING.md` | The rules for every change |
 | `CHANGELOG.md`, `RUNBOOK.md` | Release notes and operator steps |
 | `NOTICE`, `THIRD_PARTY_NOTICES.md` | Origin and licence of adopted code |

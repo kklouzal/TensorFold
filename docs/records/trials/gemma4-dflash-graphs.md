@@ -1,4 +1,8 @@
-# Experimental DFlash logits-only graph
+# CUDA graph for the DFlash drafter of Gemma 4 (GB10)
+
+Trial of November 2026 with Gemma 4 26B-A4B on one GB10: capture the drafter's forward pass as a CUDA graph. The output was
+identical. Outcome: not selected, because its speed was never compared; the constructor option `dflash_graph` still exists,
+default off, without a command line flag. Guide: [Gemma 4 recipe](../../recipes/gemma-4.md).
 
 `Gemma4Engine(..., dflash_graph=True)` is a default-off internal constructor
 candidate for an enabled private-FP8 DFlash companion with a block of 2..16 rows.

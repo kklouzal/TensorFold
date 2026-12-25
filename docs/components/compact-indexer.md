@@ -1,5 +1,13 @@
 # Compact unique indexer state
 
+How the keys of the attention index are stored once across eight GPUs, instead of once per GPU.
+
+| | |
+| --- | --- |
+| Code | `src/tensorfold/families/qwen4_exp/cuda/compact_indexer.py`, `src/tensorfold/cuda/sm70/compact_indexer.*` |
+| Used | only by Flash Next on eight V100s (lane paused since November 2026); always on there |
+| A change must keep | one owner per key, and that a rollback restores the exact tail |
+
 The adaptive unique GPU-history path stores each completed pooled indexer key
 once at its canonical owner. Only pooled keys grow with context. Every indexed
 cache owns a four-row FP16 unnormalized, unrotated ring and its int64 THW
@@ -48,8 +56,7 @@ phase/retirement protocol, with one checked ordinal across all roles. Preparatio
 must enclose local leases, windows and staging before any forward collective;
 same-thread nested staging belongs to the outer phase. Device preparation
 defaults to fatal cohort containment on failure. Only explicitly pure preflight
-may agree a validation refusal. This source policy adds control work whose
-V100 end-to-end cost remains unmeasured.
+may agree a validation refusal.
 
 Each recoverable cut owns its pooled-valid frontier, grouping origin and
 pending raw values/coordinates. Accepted-prefix commit promotes only those rows;
@@ -68,11 +75,6 @@ Guarded bitwise publication checks the live slot generation before
 writing persistent compact state. Snapshot/tail storage and execution arenas
 remain owned through their asynchronous consumers. Capacity geometry includes
 their fixed extents, recovery versions and role staging separately from growing
-pooled/KV history. The selected context remains a profile input; these source
-changes establish no new resident-session count.
+pooled/KV history.
 
-Source/host controls and source-stack compilation are separate from actual
-SM70 execution. Eight-V100 address, capture, numerical, resource, extended
-position, media, lifecycle and performance gates remain required before a
-native/extended SC117 profile is released. Historical full-raw or other-target
-receipts do not qualify this representation.
+Tests: `tests/test_compact_indexer.py`.

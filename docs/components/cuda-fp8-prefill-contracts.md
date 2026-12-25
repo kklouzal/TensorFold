@@ -1,5 +1,13 @@
 # Qwen3.5 FP8 prompt admission
 
+When a prompt of the dense Qwen family, or of Qwen3.6, may use FP8 activations.
+
+| | |
+| --- | --- |
+| Code | `fast_prefill` in `src/tensorfold/families/qwen3_5/cuda/weights.py`, `prefill_glue.py` |
+| Used | optional: only with `--prefill-fp8` |
+| A change must keep | that a model which cannot run it is refused before weights load |
+
 The shared prompt path selects FP8 glue only when `prompt_precision.fp8()` is
 enabled before loading and every consumed projection satisfies
 `Weights.fast_prefill`. MLX affine projections require four-bit words, groups
@@ -26,8 +34,7 @@ kernels retain their original order and precision.
 
 Two-rank MLX startup passes `prefill_world=2` before loading full weights. The
 admission uses the eventual per-rank heads; the existing shard routine still
-validates all its other divisibility constraints. No two-device runtime pass is
-inferred from these integer checks.
+validates all its other divisibility constraints.
 
 The public custom MLP callback can declare its consumed gate/up/down projection
 names with `prefill_mlp`, an immutable tuple of unique names. The existing routed

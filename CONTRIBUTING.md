@@ -97,80 +97,47 @@ recorded matching-platform resolver report. Keep wheel hashes, architecture,
 CUDA/PyTorch/Triton pins, and cache identity coherent. Never edit generated
 locks or installed/vendor dependencies to make validation pass.
 
-## Governing implementation contract
+## Design documents
 
-Read the [canonical ProviderOne design](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md)
-(Section 1 and the affected contracts) and [current implementation status](docs/providerone/implementation-status.md)
-before selecting work. The five files in `ProviderOne Implementation Docs/`
-are the single maintained canonical bundle; their relative companion links
-remain intact. `docs/v100-adaptive-inference-design.md` is only a pointer.
-Do not introduce a second editable full design, generated mirror or separate
-per-device API stack. The experimental companion is a conditional backlog,
-not proof of implementation or permission to bypass governing exit gates.
+The five files in [`ProviderOne Implementation Docs/`](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md) are the
+long-term design. Read Section 1 and the contracts that your change touches.
 
-Preserve selected profiles during the SC117-first delivery. Record actual
-source/dirty state, installed/native origins, model/recipe/hardware/method and
-requested/implemented/qualified/effective status. A source implementation,
-loader success, historical CPU suite or another device's result cannot qualify
-the current target. Source/status maps must be refreshed when their baseline
-changes. Keep third-party attribution and historical evidence names intact.
-
-Keep package names, native modules, caches, entry points, deployment images,
-and remotes aligned during any release migration. Validate installed artifacts
-and affected serving profiles before changing their identities. Preserve the
-original identities in historical receipts.
+- There is one copy. Do not add a second full design, a generated mirror, or a separate API for each device.
+- Its delivery order and speed targets were written for Qwen3.8 Flash Next (SC117), whose work is paused. For DeepSeek-V4.1 the
+  [goals and decisions](docs/development/roadmap.md) apply. The [status map](docs/records/providerone-implementation-status.md) shows what had been built
+  by November 2026.
+- The file of experimental candidates is a list of ideas, not proof that something exists and not permission to skip a check.
+- "Requested", "implemented", "qualified" and "in use" are four different things. Say which one you mean. Code that loads, a CPU test or
+  another machine's result does not qualify the target.
 
 ## Documentation and evidence
 
-Update `README.md` in the same change whenever capabilities, supported models
-or platforms, CLI flags, defaults, build inputs, deployment commands, performance
-results, or validation status change. Update the corresponding CLI help, recipe,
-API documentation, and deployment guide when affected. Use the
-[documentation index](docs/README.md) to find the maintained guide. Keep usage examples
-consistent with the actual parser and supported model/backend combinations.
-
-Performance claims must identify the model revision, hardware, runtime pins,
-context, parallelism, cache state, workload, comparison order, and uncertainty.
-Separate source checks, synthetic tests, and actual installed-container or
-full-model results. Record unrun checks as pending; a result for an earlier image
-does not qualify a later image. Keep the current evidence scope in
-[optimization validation](docs/records/optimization-validation.md).
-
-For an ongoing task, retain its decisions, source identities, commands, failures,
-results, and remaining gates in a persistent ledger. Private experiment packets
-under `task-artifacts/` are excluded from ordinary Docker builds; maintained
-tests must work from a fresh checkout without those packets.
+- **Update `README.md` in the same change** when capabilities, supported models or hardware, flags, defaults, build or deployment commands,
+  measured performance or validation status change. Update the help text, the recipe, the API page and the deployment guide with it.
+- [Where a new page belongs](docs/README.md#where-a-new-page-belongs). Guides describe the present; anything with a date is a record.
+- Examples must run as written: check them against the parser and against a supported combination of model and hardware.
+- A performance claim names the model revision, hardware, runtime versions, context, streams, cache state, workload, order of the runs
+  and uncertainty.
+- Keep checks of the source, synthetic tests and full-model results apart. Write down what did not run. A result of an earlier image does not
+  qualify a later one.
+- Do not rename or edit old evidence. Keep the names, sources and images it was recorded with.
+- Tests must work from a fresh checkout, without anybody's `task-artifacts/`.
 
 ## Pulling upstream changes
 
-Keep fork changes on the maintained branch and merge upstream into a reviewable
-integration branch:
+Upstream's `python-0.6` is merged through a branch that can be reviewed. Upstream's `main` is a different engine, written in Zig.
 
 ```bash
-git switch python-0.6
-git pull --ff-only origin python-0.6
-git remote add upstream https://github.com/ashhart/TensorFold.git
-git fetch upstream
-git switch -c integrate-upstream-YYYYMMDD
+git remote add upstream https://github.com/ashhart/TensorFold.git     # once
+git fetch origin upstream
+git worktree add ../tensorfold-upstream -b integrate-upstream-YYYYMMDD origin/python-0.6
+cd ../tensorfold-upstream
 git merge upstream/python-0.6
 ```
 
-The `remote add` command is needed only once. Use `upstream/python-0.6`
-explicitly. Upstream `main` is the separate native Zig engine. Resolve changes
-against the fork's current contracts, update generated inputs and documentation,
-and run the affected checks before merging the integration branch into
-`python-0.6`. Build a new image from the resulting commit; update deployed
-containers by replacing the image rather than modifying their installed code.
-
-## Owned Python release and review boundaries
-
-The fork's default branch follows the upstream Python lineage. Keep upstream
-contributors' authorship and license notices when merging or porting their work.
-Archive former branch tips before removing branch names. Point installation and
-update examples at the owned Python branch or a recorded owned release tag.
-
-Use separate reviewers for cleanup and policy remediation. A clean textual merge
-is insufficient: inspect automatically merged callers, tests and generated inputs.
-Retain valid selected fork implementations and independent oracles. Isolate
-unverified alternatives in evidence packets, with their source identities and
-required target gates, rather than adding production investigation switches.
+- A merge without conflicts proves nothing. Read the merged callers, tests and generated files.
+- Resolve conflicts for this fork's current contracts, and keep its measured choices and independent references.
+- Keep the authors and license notices of upstream work.
+- Run the affected checks, then open a pull request. Servers get the change through a new image, never through edits in a container.
+- Before you delete a branch that holds unmerged work, merge its tip into `archive/deepseek-experiments` (nothing from that branch goes
+  back) and add its name to `docs/experiment-archive-manifest.tsv` there.

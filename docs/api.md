@@ -1,10 +1,24 @@
-# Compatible APIs
+# API reference
 
-The base URL is `http://127.0.0.1:8080/v1` with the default server settings.
+Every route, request field and reply of the TensorFold server. It speaks OpenAI's Chat Completions, Completions and Responses APIs
+and Anthropic's Messages API. The base URL is `http://127.0.0.1:8080/v1` with the default server settings; the server's own flags
+are in the [reference](fork-reference.md#configuration).
+
+| Topic | Sections |
+| --- | --- |
+| Connect | [API keys](#api-keys), [routes](#routes), [models and token counts](#models-and-token-counts), [images, video and audio](#images-video-and-audio) |
+| Ask | [Request fields](#request-fields), [ignored fields](#fields-that-are-accepted-and-ignored), [defaults and ranges](#sampling-defaults-and-ranges), [penalties and logit bias](#penalties), [log probabilities](#log-probabilities), [stop strings](#stop-strings-and-end-tokens) |
+| Same reply again? | [Drafted sampling](#sampling-under-cuda-dflash), [DeepSeek-V4.1](#reproducibility-on-deepseek-v41-cuda), [seeds](#seeds) |
+| Many requests | [Concurrency and disconnects](#concurrency-keepalive-and-disconnects), [priority](#priority) |
+| Tools and formats | [Messages and tools](#messages-and-tools), [structured output](#structured-output), [strict function tools](#strict-function-tools) |
+| Reasoning | [Thinking and effort](#reasoning), [thinking budget](#thinking-budget), [thinking loop guard](#thinking-loop-guard) |
+| Replies and errors | [Errors and context](#context-and-errors), [reply fields and timings](#responses) |
+| Other APIs | [Responses](#the-responses-api), [Conversations](#durable-conversations-and-quotas), [Anthropic Messages](#anthropic-messages), [decisions](#decisions) |
+| Watch and control | [Statistics](#statistics), [metrics](#metrics), [adaptive runtime](#adaptive-runtime-control) |
 
 ## API keys
 
-Both servers accept repeated `--api-key KEY`, comma-separated `TENSORFOLD_API_KEY`, and `--api-key-file PATH`.
+The server accepts repeated `--api-key KEY`, comma-separated `TENSORFOLD_API_KEY`, and `--api-key-file PATH`.
 The sources add keys together. A file has one key per line, optional `label: key` entries, and lines starting with
 `#` for comments. Set its permissions to `0600`; startup refuses a file readable by other users.
 The server stores SHA-256 digests and compares every configured digest for each authentication attempt.
@@ -13,7 +27,7 @@ Send `Authorization: Bearer KEY` from OpenAI-compatible clients, or `x-api-key: 
 Missing or invalid credentials return HTTP 401 with `WWW-Authenticate: Bearer` and the route's error format.
 All `/v1/*`, tokenization, metrics, statistics and their inference aliases require a key; `--metrics-open` opens both
 metrics routes and both statistics routes. `/health` remains open and returns only `{"status":"ok"}` when keys are configured.
-With no keys, the existing open routes and health details stay unchanged; a non-loopback bind prints a warning.
+With no keys, every route is open; a non-loopback bind prints a warning.
 
 Replace the key file atomically to rotate keys. Its modification time is checked at most once a second; SIGHUP
 requests an immediate reload. An empty, unreadable or malformed replacement closes authenticated routes until a
@@ -24,11 +38,22 @@ underscores or hyphens; choose non-secret labels.
 For the [control room](control.md), `tensorfold tui --url URL --token-env VARIABLE` sends that variable's value as a bearer key.
 Prefer a restricted file over command-line keys, which can appear in the operating system's process list.
 
+Enabling authentication, changing `--api-key` or the path of the key file, or changing `--metrics-open` needs a restart.
+
+`tensorfold:requests_total{key,status}` keeps a label's counts while that label is configured, also when its key changes. Removing
+a label ends its series; adding it later starts a new one. `tensorfold:http_replies_total{status}` counts all replies of the
+process.
+
+## Routes
+
+The generation, tokenization, models, Responses, Conversations, decisions, health, metrics and statistics routes also answer
+without `/v1`.
+
 | Route | Behavior |
 | --- | --- |
 | `GET /v1/models` | Served model ID and any configured aliases, each with `created` (this server's start) and vLLM's `max_model_len` (the served context length) |
 | `GET /v1/models/{model}` | One served ID's model object; 404 `model_not_found` for any other |
-| `GET /health` | Server health and available status information |
+| `GET /health`, `GET /v1/health` | Server health and [counters](#health-counters); only the status when API keys are configured |
 | `GET /metrics`, `GET /v1/metrics` | Prometheus text: requests, KV memory, prefix cache, drafts and latency |
 | `GET /stats`, `GET /v1/stats` | One JSON snapshot: server identity, model, limits, load, KV memory, prefix cache and totals |
 | `GET /v1/runtime`, `POST /v1/runtime` | Adaptive GGUF CUDA execution settings, request/prefix-cache counts, placement and verified profile controls; other engines have no such controls |
@@ -40,10 +65,14 @@ Prefer a restricted file over command-line keys, which can appear in the operati
 | `POST /detokenize`, `POST /v1/detokenize` | vLLM's: the text of `tokens`, special tokens included |
 | `POST /v1/responses` | OpenAI's Responses API, run as the equivalent chat completion; streamed or non-streamed |
 | `GET /v1/responses/{id}`, `DELETE /v1/responses/{id}` | A stored response, or remove it |
+| `GET /v1/responses/{id}/input_items` | A stored response's inputs; needs the [durable store](#durable-conversations-and-quotas) |
 | `POST /v1/responses/input_tokens` | A Responses request's input tokens, rendered as its chat completion runs them; no text is generated |
-| `POST /v1/decisions` | Choice, score, and yes/no probabilities from the next-token logits; no text is generated |
+| `/v1/conversations`, `/v1/conversations/{id}`, `/v1/conversations/{id}/items[/{item_id}]` | [Conversations](#durable-conversations-and-quotas); need the durable store |
+| `POST /v1/decisions` | Choice, score, and yes/no probabilities from the next-token logits; no text is generated ([decisions](#decisions)) |
 
-The standard CUDA server supports exact counting for Harness and other clients through `/v1/tokenize`.
+### Models and token counts
+
+`/v1/tokenize` counts exactly what generation would run, for Harness and other clients.
 For chat requests it includes the served `model` (including a requested alias), `context_length`,
 the version-1 count marker `harness_tokenizer_version`, and captured renderer metadata. Counting
 uses generation's CPU preparation without running the engine or reserving a lane. Histories beyond
@@ -99,14 +128,17 @@ chat fields that shape the prompt (`tools`, `reasoning_effort`, `chat_template_k
 (default true). It returns `count`, `max_model_len` (the context window) and
 `tokens`, and `token_strs` with `return_token_strs: true`. The IDs are the ones the chat route runs for the same
 request, images expanded. `/detokenize` takes `tokens` and returns `prompt`.
+
+### Images, video and audio
+
 With `--vision`, supported Qwen3.5/3.8 dense checkpoints accept `image_url` content parts alongside text in user
 messages and in tool results (`role: "tool"`), such as an agent's screenshots.
 See [image input](vision.md) for data URLs, public image URLs, limits and cache behavior.
 The dense Gemma 4 E2B/E4B CUDA frontend adds native image/video and audio input
 with `--vision`; see the [E2B baseline](recipes/gemma-4-e2b.md) and
-[E4B candidate scope](recipes/gemma-4-e4b.md).
-Gemma 4 26B-A4B accepts embedded images and videos with `--vision` on GB10 and on eight V100s (`--tp 8`,
-live on the V100 production server since 2026-12-19); both refuse `--vision-urls`, and the V100 lane refuses prompt scoring of media
+[E4B recipe](recipes/gemma-4-e4b.md).
+Gemma 4 26B-A4B accepts embedded images and videos with `--vision` on GB10 and on eight V100s (`--tp 8`);
+both refuse `--vision-urls`, and the V100 lane refuses prompt scoring of media
 prompts ([recipe](recipes/gemma-4.md#eight-v100s-tp8etp4)).
 Audio uses user content parts shaped as
 `{"type":"input_audio","input_audio":{"data":"BASE64","format":"wav"}}`
@@ -117,14 +149,6 @@ non-text output requests receive HTTP 400.
 Video inputs supply visual frames and timestamps; send a separate `input_audio`
 part when the soundtrack is needed. Automatic soundtrack extraction is not
 currently exposed by this API.
-
-Flash Next's RAM expert cache, optional host pinning, shared KV-window budget and
-same-host NCCL expert ranks are startup settings. Rank 0 owns the HTTP server;
-followers execute their routed experts. The standard CUDA server handles `/v1/tokenize`.
-A shared KV budget can queue a
-request or stop the newest blocked request with an explicit error; existing
-`memory_waits` and `memory_stops` statistics and metrics expose that pressure.
-See [desktop configuration and validation](records/desktop-report-remediation.md).
 
 ## Decisions
 
@@ -150,8 +174,8 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `parallel_tool_calls` | False returns at most one completed call | All families |
 | `max_tokens`, `max_completion_tokens` | Explicit reply limit; rejected if prompt plus reply exceeds the window. Absent, `null` or `0` means the server default (`--max-tokens`), limited to the room the prompt leaves | All families |
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero `temperature` or zero `top_p` is greedy | All families |
-| `presence_penalty`, `frequency_penalty`, `repetition_penalty` | OpenAI presence/frequency and vLLM repetition penalties ([penalties](#penalties)); greedy replies are penalized too | CUDA Gemma 4, Qwen dense and Qwen3.6 MoE CT NVFP4 on one GPU; others 400 |
-| `logit_bias` | Request-local token-ID to additive score map; finite values -100 to 100, before sampling ([penalties](#penalties)) | Same supported single-GPU CUDA penalty paths; active bias elsewhere 400 |
+| `presence_penalty`, `frequency_penalty`, `repetition_penalty` | OpenAI presence/frequency and vLLM repetition penalties ([penalties](#penalties)); greedy replies are penalized too | DeepSeek-V4.1; Gemma 4; Qwen dense and Qwen3.6 CT NVFP4 on one GPU. Others: HTTP 400 |
+| `logit_bias` | Request-local token-ID to additive score map; finite values -100 to 100, before sampling ([penalties](#penalties)) | As the penalties |
 | `seed` | Sampling key; without one each request draws a fresh random seed | All families |
 | `stream` | Server-sent events; the last event carries usage | All families |
 | `stream_options.include_usage` | Usage in its own final event with `"choices": []`, not on the finish event | All families |
@@ -165,24 +189,32 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `thinking_loop_guard` | `true`/`false`: close the reasoning block when it starts repeating itself ([thinking loop guard](#thinking-loop-guard)); omitted/null inherits `--thinking-loop-guard` (off by default); anything else is HTTP 400 | CUDA chat with thinking on |
 | `priority` | `background` yields to foreground requests | All families |
 | `service_tier` | `flex` is `priority: "background"` when the request sends no `priority`; other tiers change nothing | All families |
-| `return_progress` | With `stream`, llama.cpp's `prompt_progress` frames while the prompt prefills (see Responses) | CUDA Flash Next `--parallel`, Gemma 4 |
+| `return_progress` | With `stream`, llama.cpp's `prompt_progress` frames while the prompt prefills ([reply fields](#responses)) | CUDA Flash Next `--parallel`, Gemma 4 |
 | `user` (or header `X-Session-Id`, which wins) | Session id of the request's conversation: when the request finishes its kept prefix chain is evicted last for `--prefix-pin-ttl` seconds, and the session's next request refreshes the pin (without one, a request finishing on the same chain refreshes it). Grants no authority; never changes a reply. Chat and text completions only (Responses and Messages requests pin by chain) | CUDA Gemma 4 and DeepSeek-V4.1 `--tp 8` |
 
-`n` must be 1; multiple choices receive HTTP 400.
+| `logprobs`, `top_logprobs` | Probabilities of the generated tokens ([log probabilities](#log-probabilities)) | Flash Next on one GPU |
+| `return_token_ids` | Adds the reply's token IDs as `token_ids` to the `tensorfold` object | All families |
+| `n` | Must be 1; multiple choices receive HTTP 400 | - |
 
-These fields are accepted and ignored: the reply is the one the request would get without them. Chat: `verbosity`, `functions` and `function_call`,
-`web_search_options`, `moderation` (no moderation result is returned), `prediction`, `store`, `metadata`, `user`
-(except as the session id above), `safety_identifier`, `prompt_cache_key`, `prompt_cache_retention` and `stream_options.include_obfuscation`;
-`tool_choice: {"type": "allowed_tools", ...}` runs as `auto` over every offered tool (the Responses API applies the
-allowed list). Completions: `echo`, `suffix` and `best_of`. The prefix cache is automatic, and replies do not depend on
-it.
+### Fields that are accepted and ignored
+
+The reply is the one the request would get without them. Chat: `verbosity`, `functions` and `function_call`, `web_search_options`,
+`moderation` (no moderation result is returned), `prediction`, `store`, `metadata`, `user` (except as the session id above),
+`safety_identifier`, `prompt_cache_key`, `prompt_cache_retention` and `stream_options.include_obfuscation`; `tool_choice: {"type":
+"allowed_tools", ...}` runs as `auto` over every offered tool (the Responses API applies the allowed list). Completions: `echo`,
+`suffix` and `best_of`. The prefix cache is automatic, and replies do not depend on it.
+
+### Log probabilities
 
 CUDA Flash Next on one GPU supports `logprobs: true` and `top_logprobs` from 0 through 20 for nonstreamed text chat
 with thinking off, without tools, stop strings or structured output. Each visible token has its `token`, `bytes`,
 `logprob` and requested `top_logprobs` in `choices[0].logprobs.content`. Probabilities describe the raw target-model
 distribution at temperature 1, before temperature, top-k or top-p sampling filters, including when generation is
 greedy. Alternatives are tokenizer tokens and may include leading spaces; `bytes` preserves partial UTF-8 sequences.
-Unsupported backends, engines and request modes return HTTP 400 when probabilities are requested.
+Unsupported engines and request modes return HTTP 400 when probabilities are requested.
+
+### Sampling defaults and ranges
+
 `ignore_eos: true` keeps user-supplied `stop` strings active, including when a stop string spans streamed chunks.
 The server rejects a non-boolean `ignore_eos` or a malformed `stop` with HTTP 400 before a stream opens.
 The server rejects malformed `temperature`, `top_p`, `top_k` and `seed` values with HTTP 400, whether or not
@@ -192,14 +224,17 @@ the request samples: booleans, non-finite numbers, non-numeric strings, non-inte
 disables the nucleus cut; `top_p` 0 keeps only the likeliest token, as Transformers' top-p filter always keeps one,
 so the reply is greedy. Fields that the request, the server flags and `generation_config.json` all leave unset
 usually fall back to temperature 0 (greedy), with top-k, top-p and min-p off.
+
 Native CUDA DeepSeek-V4.1 defaults to temperature 1.0 and top-p 1.0 for both
 plain and tool requests. Request values, launch flags and checkpoint defaults
 take precedence for each field.
+
 The omitted reply limit uses the launch `--max-tokens`, then checkpoint
 `max_new_tokens`, then 4096. Reply EOS defaults also include the tokenizer's
 declared EOS; repeatable launch `--eos-token-id` replaces that set before engine
 initialization. Template source/name launch overrides apply to rendering, strict
 format checks and counting together. See [model metadata](model-metadata.md).
+
 With top-k off, a CUDA draw cuts the top-p nucleus by each token's probability mass in 40-bit fixed point, so one GPU
 and two GPUs holding halves of the vocabulary draw the same token: each GPU reads its 1,024 best candidates, and its
 whole vocabulary shard when a row's nucleus runs past them (or with `top_p` 1 and no `min_p`).
@@ -209,23 +244,23 @@ first). A value outside 0 to 1 gets HTTP 400. The same target filter applies wit
 
 ### Sampling under CUDA DFlash
 
-CUDA Gemma 4 DFlash, Qwen dense DFlash2 and Qwen3.6 CT NVFP4 DFlash use standard rejection sampling for sampled
-requests. It preserves the target distribution after grammar masks, penalties, temperature and sampling filters.
-A fixed seed and engine configuration reproduce the same drafted request across cache reuse and supported batching;
-sampled tokens can differ from `"draft": false` or from another proposal precision/configuration. Greedy requests
-retain full-token serial identity. Other engine/backend sampling contracts retain their own scope.
+Gemma 4 DFlash on one GPU, Qwen dense DFlash2 and Qwen3.6 CT NVFP4 DFlash use standard rejection sampling for sampled requests. It
+preserves the target distribution after grammar masks, penalties, temperature and sampling filters. A fixed seed and engine
+configuration reproduce the same drafted request across cache reuse and supported batching; sampled tokens can differ from
+`"draft": false` or from another proposal precision/configuration. Greedy requests retain full-token serial identity. Gemma 4 on
+eight V100s and DeepSeek-V4.1 instead keep a draft only if it equals the token that the target draws at that position with the
+request's seed.
 
 The stochastic drafter uses a fixed request-local linear proposal block with independent proposal, acceptance and
 residual random streams. Greedy drafting retains its existing tree/chain policy. A background request that yields
-its lane continues from the tokens it already sent, at the same positions and keys. See [migration validation](records/rejection-sampling-validation.md) for the
-implementation checkpoint and outstanding installed/native/model gates; historical coupled-sampler measurements
-do not qualify the migrated implementation.
+its lane continues from the tokens it already sent, at the same positions and keys
+([checks](records/rejection-sampling-validation.md)).
 
 ### Reproducibility on DeepSeek-V4.1 CUDA
 
-DeepSeek-V4.1 `--tp 8` (ETP 4, 2 or 1, DSpark on or off) draws each sampled token with noise keyed by the request's
-seed, the position and the token id, and a greedy token is the argmax, so a reply is fixed by its scores. The scores themselves are reproducible bit for bit only
-when the request runs the same kernels on the same row shapes again. That holds for:
+DeepSeek-V4.1 `--tp 8` (ETP 4, 2 or 1, DSpark on or off) draws each sampled token with noise keyed by the request's seed, the
+position and the token id, and a greedy token is the argmax, so a reply is fixed by its scores. The scores themselves are
+reproducible bit for bit only when the request runs the same kernels on the same row shapes again. That holds for:
 
 - the same request sent again alone (one stream, C1) to the same server, with the same prompt, seed, sampling
   settings, `draft` setting and prefix-cache state (for example cold both times, or both resuming the same kept
@@ -264,17 +299,16 @@ another lane and batch, with each later token drawn under the same position key 
 
 ### Penalties
 
-`logit_bias` follows the [additive OpenAI score convention](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create):
-an object such as `{"123": -100, "456": 2.5}` maps canonical decimal token IDs in the actual output vocabulary to
-finite adjustments in [-100, 100]. TensorFold adds them in float32 after repetition/frequency/presence penalties and
-before temperature, top-k, top-p, min-p, greedy argmax and effective target-p extraction. Null, an empty map or only
-zero adjustments is off. A negative finite value is strong suppression, **not a universal hard ban**; the effect
-depends on other scores, temperature and numerical underflow. Grammar masks remain hard masks. Speculative rejection
-uses this actual processed target p; an already drawn proposal/q is never rewritten. A candidate path that processes
-history before its own draw includes the same adjustment in its recorded actual q. Cached raw logits remain reusable
-by an unbiased request, and continuation preserves the request's bias. Unsupported engines and rank configurations refuse active
-bias rather than ignore it. Responses forwards this TensorFold request extension to the same chat path.
-Source support is implemented; container regression and installed live qualification remain pending for this increment.
+`logit_bias` follows the [additive OpenAI score
+convention](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create): an object such as
+`{"123": -100, "456": 2.5}` maps canonical decimal token IDs in the actual output vocabulary to finite adjustments in [-100, 100].
+TensorFold adds them in float32 after repetition/frequency/presence penalties and before temperature, top-k, top-p, min-p, greedy
+argmax and effective target-p extraction. Null, an empty map or only zero adjustments is off. A negative finite value is strong
+suppression, **not a universal hard ban**; the effect depends on other scores, temperature and numerical underflow. Grammar masks
+remain hard masks. Speculative rejection uses this actual processed target p; an already drawn proposal/q is never rewritten. A
+candidate path that processes history before its own draw includes the same adjustment in its recorded actual q. Cached raw logits
+remain reusable by an unbiased request, and continuation preserves the request's bias. Unsupported engines and rank configurations
+refuse active bias rather than ignore it. Responses forwards this TensorFold request extension to the same chat path.
 
 `presence_penalty` and `frequency_penalty` (each -2 to 2; 0 is off) follow the OpenAI definition over the tokens the
 reply has generated so far, reasoning included: a token's score loses `frequency_penalty` times its count plus
@@ -288,10 +322,13 @@ HTTP 400; null keeps the server default: the launch flags `--presence-penalty`, 
 `--repetition-penalty`, else `generation_config.json`'s `repetition_penalty`, else off. A speculative verify row is
 penalized by the reply plus the drafts on its own path. The sampling contract above applies, and replies stay
 independent of the prefix cache. A continuation after a thinking budget or a required tool call counts the reply
-tokens it re-reads as reply. The CUDA Gemma 4, Qwen dense and Qwen3.6 MoE CT NVFP4 (DFlash) engines apply them on
-one GPU, with single or concurrent streams. Two-rank Qwen and other CUDA
-engines return HTTP 400 for an active penalty and report inapplicable penalty
-defaults at startup.
+tokens it re-reads as reply.
+
+DeepSeek-V4.1 and Gemma 4 (one GPU and eight V100s) apply them, and on one GPU Qwen dense and Qwen3.6 CT NVFP4. The other
+engines return HTTP 400 for an active penalty and report inapplicable penalty defaults at startup. DeepSeek-V4.1 and Gemma 4 on
+eight V100s write such a reply without drafts.
+
+### Stop strings and end tokens
 
 On CUDA, stop strings are checked after every token on the generated text, reasoning included. Drafted and
 `"draft": false` replies use the same stopping rule; usage and `token_sha` count the tokens through the one that
@@ -300,45 +337,40 @@ token or the reply limit; the server returns the reply only up to the match. Whe
 `ignore_eos`, end tokens inside the reply are decoded into its text, and `finish_reason` is `length`
 unless a stop string or a tool call ended the reply.
 
-On CUDA, `--parallel auto` serves one request at a time, except Flash Next GGUF GPU histories, which compute equal
-full-context capacity. An explicit `--parallel N` above one shares rounds for Qwen3.8-27B on one or two ranks,
-Flash Next on one rank, Flash Next GGUF/SM70 on TP1/2/4/8, Gemma 4 on eight V100s (`--tp 8`, 1-32) and Qwen3.6 on
-one rank; GLM and Nemotron stay serialized. The GGUF provider uses the same scheduler
-and per-request cancellation. See the [V100 qualification](records/v100-flashnext-validation.md) for its tested scope.
-For engines with a prefill progress callback, development source also polls
-client cancellation at prompt chunk boundaries, including nonstream requests
-without progress frames. This stops further submissions; already submitted CUDA
-work must still retire before its owners can be released.
-Development source emits existing SSE keepalive comments at accepted serial-queue,
-supported prefill and withheld-output checkpoints, independently of
-`return_progress`, with at least one second between these added comments. A tick
-can open an accepted stream's headers; subsequent failures use the existing SSE
-error frame and `[DONE]`. Preparation/admission refusals remain ordinary HTTP
-errors. Nonstreaming replies remain one JSON response, with no keepalive bytes.
-These source changes still require installed/API qualification before deployment.
+### Concurrency, keepalive and disconnects
+
+`--parallel` sets how many requests decode together; [the reference](fork-reference.md#gpus-and-streams) lists what each family
+supports. GLM and Nemotron serve one request at a time.
+
+A stream gets an SSE comment line (`: keepalive`) while it waits for the engine's turn, while its prompt fills (at most one a
+second) and while output is withheld, whether or not it asked for `return_progress`. A comment can open the stream's headers, so a
+later failure arrives as an error event followed by `[DONE]`. Refusals before that are ordinary HTTP errors. A reply that is not
+streamed stays one JSON object.
+
 When a client disconnects, its CUDA request stops at the next round, and a request still waiting behind
 another in one-at-a-time serving does not start; serialized two-rank Flash Next, Nemotron and GLM requests finish on
 both ranks. Under an explicit `--parallel N`, a request that has no tokens yet (queued, or its prompt prefilling) is
 checked every 15 s: a stream whose headers are sent gets an SSE comment line (`: keepalive`), which Messages and
 Responses streams pass on, so a client with an inactivity timeout keeps a long prefill; a queued request whose client
 left is never admitted; and a Flash Next prompt still prefilling stops before its next pass, keeping the state its
-passes committed, so the same prompt sent again resumes there. A background request (`priority: background`, or a
-session-title request) waits behind foreground ones. One decoding yields to a foreground request that waits (between
-rounds when one request runs at a time; its lane under `--parallel` when every lane is taken). Under `--parallel` it
-later continues from its prompt plus the tokens it already sent (they are its context; nothing is sent twice; sampling
-keeps its per-position keys), except a request under a grammar (`response_format`, strict tools) or with images, which
-keeps its lane; FIFO admission orders every request by arrival instead. When one request runs at a time it replays
-from its prompt later, and the server checks and suppresses the tokens it already sent, so the reply equals its solo
-run where the engine reproduces it. A foreground prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
-prefill a background prompt 1,024 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a
-short foreground request 0.3 s into a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s
-without the priority and 0.04 s alone (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving
-one request at a time, finish a background prompt's prefill once it has started. DeepSeek-V4.1 on eight V100s pauses
-any prompt inside its 8,192-row chunks: foreground prompts go before background ones, the one with the fewest tokens left
-first, and a prompt that others pass keeps a guaranteed share. A long background prompt gets 10% of the time while a
-foreground reply is being written
-([order of prompts](recipes/deepseek-v41-v100.md#what-runs)). Two-rank engines serving one request
-at a time only order the queue.
+passes committed, so the same prompt sent again resumes there.
+
+### Priority
+
+A background request (`priority: background`, or a session-title request) waits behind foreground ones. One decoding yields to a
+foreground request that waits (between rounds when one request runs at a time; its lane under `--parallel` when every lane is
+taken). Under `--parallel` it later continues from its prompt plus the tokens it already sent (they are its context; nothing is
+sent twice; sampling keeps its per-position keys), except a request under a grammar (`response_format`, strict tools) or with
+images, which keeps its lane; FIFO admission orders every request by arrival instead. When one request runs at a time it replays
+from its prompt later, and the server checks and suppresses the tokens it already sent, so the reply equals its solo run where the
+engine reproduces it. A foreground prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6 prefill a
+background prompt 1,024 rows a step, so a foreground prompt arriving meanwhile waits less
+([measured](records/measurement-archive.md#priority-of-foreground-prompts-on-one-spark)). Flash Next, and an engine
+serving one request at a time, finish a background prompt's prefill once it has started. DeepSeek-V4.1 on eight V100s pauses any
+prompt inside its 8,192-row chunks: foreground prompts go before background ones, the one with the fewest tokens left first, and a
+prompt that others pass keeps a guaranteed share. A long background prompt gets 10% of the time while a foreground reply is being
+written ([order of prompts](recipes/deepseek-v41-v100.md#what-runs)). Two-rank engines serving one request at a time only order
+the queue.
 
 `--name-priority ID=background` gives one served id (`--name` or an `--alias`) a default priority: a request that
 asks for it and sends no `priority` of its own is treated as `priority: "background"`. The request's own `priority`
@@ -353,6 +385,8 @@ the reply format join the first). Later system and developer messages stay in pl
 render a later system message, the server renders it as a user message. Text content parts concatenate
 in order (DeepSeek-V4.1: joined with a blank line). Caller messages are not mutated.
 Changing earlier rendered tokens can reduce prefix reuse.
+
+### DeepSeek-V4.1 prompts and calls
 
 DeepSeek-V4.1 prompts are TensorFold's version of DeepSeek's own encoder, built
 in and used by default ([what it changes](recipes/deepseek-v41-v100.md#the-prompt)).
@@ -385,6 +419,8 @@ ordinary tokens), `cut` (the block or the reply did not end), `malformed`,
 `placeholder` (a name that is no function's, such as `$TOOL_NAME`), `withheld`
 (a tool `allowed_tools` leaves out) or `quoted` (an example or a mention).
 
+### Function tools
+
 New function-tool definitions require a string name containing a non-whitespace
 character. Invalid definitions are rejected before rendering or generation on
 both endpoints; names are not accepted by converting numbers or objects to text.
@@ -400,20 +436,19 @@ The server repairs Qwen envelope slips before parsing, streamed or not: a double
 `</tool_call>` closer counts once, each complete `<function=…>` block of an envelope holding several is its own call,
 and a finished reply whose last envelope holds only complete functions is read as if it had written the closer.
 
-With `parallel_tool_calls: false`, the server buffers tool deltas until it can return the first valid
-completed call. Prose and reasoning can still stream. On CUDA, a reply whose block is malformed or unoffered and
-that has no other text returns the block's text as its content rather than an empty reply. Usage counts the entire decoded reply, including
-additional calls omitted from the response. Otherwise the server streams each Qwen XML call as it is written: a
-delta with the call's id and name, then its arguments in pieces; a call the streamer can't follow arrives whole at
-the end.
+With `parallel_tool_calls: false`, the server buffers tool deltas until it can return the first valid completed call. Prose and
+reasoning can still stream. On CUDA, a reply whose block is malformed or unoffered and that has no other text returns the block's
+text as its content rather than an empty reply. Usage counts the entire decoded reply, including additional calls omitted from the
+response. Otherwise the server streams each Qwen XML call as it is written: a delta with the call's id and name, then its
+arguments in pieces; a call the streamer can't follow arrives whole at the end.
 
-With `tool_choice: "required"`, or a function named in `tool_choice`, the reply's answer (after any think block
-or thought channel) opens a call to an offered tool. The server replaces the first answer token that isn't
-whitespace with the tool-call opener (`<tool_call>`, or Gemma 4's `<|tool_call>`) and the template's text before a
-tool name, then holds the name to the offered tools: a token that leaves them is replaced by the rest of the first
-offered name its written part starts. The template's own rendered call gives that text. A named function is the
-only tool the template offers. Each fix depends only on the tokens before it; the same prefix receives the same
-envelope fix in drafted, serial and concurrent decoding. The server stops the engine at a fix and decodes on from the reply. The model writes the arguments; a malformed call returns as content. A request with strict
+With `tool_choice: "required"`, or a function named in `tool_choice`, the reply's answer (after any think block or thought
+channel) opens a call to an offered tool. The server replaces the first answer token that isn't whitespace with the tool-call
+opener (`<tool_call>`, or Gemma 4's `<|tool_call>`) and the template's text before a tool name, then holds the name to the offered
+tools: a token that leaves them is replaced by the rest of the first offered name its written part starts. The template's own
+rendered call gives that text. A named function is the only tool the template offers. Each fix depends only on the tokens before
+it; the same prefix receives the same envelope fix in drafted, serial and concurrent decoding. The server stops the engine at a
+fix and decodes on from the reply. The model writes the arguments; a malformed call returns as content. A request with strict
 tools uses their grammar instead (below), which also holds the arguments.
 
 ## Structured output
@@ -423,20 +458,18 @@ DeepSeek-V4.1 also reads the requested format: its prompt states a `response_for
 the fields and allowed values while it thinks. `/v1/tokenize` counts that text. Other models, and the `guided_*` and
 `structured_outputs` fields on every model, only constrain the reply: describe the format in the messages.
 
-Supported model/backend configurations enforce `response_format` (`{"type": "json_schema", "json_schema": {"schema": ...}}`
-or `{"type": "json_object"}`) and vLLM's `guided_json`, `guided_regex`, `guided_choice`, `guided_grammar` (EBNF) and
-`structured_outputs` (`json`, `json_object`, `regex`, `choice` or `grammar`) on CUDA with one or two
-GPUs, alone or under supported `--parallel N` modes. The modern Flash Next provider refuses `--parallel` on two CUDA ranks; other engine/mode support follows
-its family contract. GGUF/SM70 concurrent TP has separate [qualification](records/v100-flashnext-validation.md);
-this V100 foundation does not install the optional grammar extra. It needs xgrammar on the server: `pip install 'tensorfold[grammar]'`, which also
-installs Torch. Drafting stays on. The engine masks each target row to the tokens the grammar allows
-after that row's path and omits invalid verification paths. The sampling contract above applies to constrained
-replies, including its distinction between greedy identity and sampled distribution preservation. Two GPUs compile the same grammar and mask
-their own vocabulary columns. With thinking on, the grammar starts after the think end (`</think>`, or Gemma 4's
-`<channel|>`), and a thinking budget's close stops at that token. The grammar allows the end token only once the value
-is complete; a reply cut at `max_tokens` is incomplete, with `finish_reason: "length"`. JSON grammars allow at most
-32 blank characters between two tokens (pretty-printing fits; a run of blank lines does not), so a model cannot fill
-its reply with whitespace inside an unfinished value.
+Supported model/backend configurations enforce `response_format` (`{"type": "json_schema", "json_schema": {"schema": ...}}` or
+`{"type": "json_object"}`) and vLLM's `guided_json`, `guided_regex`, `guided_choice`, `guided_grammar` (EBNF) and
+`structured_outputs` (`json`, `json_object`, `regex`, `choice` or `grammar`), alone or with `--parallel N`. Flash Next on two
+newer GPUs refuses `--parallel`. It needs xgrammar on the server: the containers have it, a source installation needs `pip install
+'tensorfold[grammar]'`, which also installs Torch. Drafting stays on. The engine masks each target row to the tokens the grammar
+allows after that row's path and omits invalid verification paths. The sampling contract above applies to constrained replies,
+including its distinction between greedy identity and sampled distribution preservation. Two GPUs compile the same grammar and
+mask their own vocabulary columns. With thinking on, the grammar starts after the think end (`</think>`, or Gemma 4's
+`<channel|>`), and a thinking budget's close stops at that token. The grammar allows the end token only once the value is
+complete; a reply cut at `max_tokens` is incomplete, with `finish_reason: "length"`. JSON grammars allow at most 32 blank
+characters between two tokens (pretty-printing fits; a run of blank lines does not), so a model cannot fill its reply with
+whitespace inside an unfinished value.
 
 HTTP 400 comes before any token for a malformed field, a grammar xgrammar cannot compile (with xgrammar's reason), a
 server without xgrammar (with the install command), and a grammar sent with `tool_choice: "required"`, a named
@@ -474,14 +507,13 @@ The grammar holds only the calls and what `tool_choice` asks; prose is the model
   CUDA also enforces Gemma 4's native `<|tool_call>call:NAME{key:value,…}<tool_call|>` markup, with sorted bare keys
   and `<|"|>`-delimited strings. Null is spelled as the selected template renders it: `None` in Google's launch
   template, `null` in its current one. Only that spelling is allowed and read.
-  DeepSeek-V4.1 development source uses its native `<｜DSML｜ calls>` block with `invoke` and `parameter` tags.
+  DeepSeek-V4.1 uses its native `<｜DSML｜ calls>` block with `invoke` and `parameter` tags.
   Its `string="true"` parameters carry raw text, and `string="false"` parameters carry JSON values.
   The flag distinguishes strings from null and other types. A strict DSML call uses only the declared
   parameter names. Standard `/v1/tokenize` validates the same request schema and counts its native prompt.
   With thinking enabled, DeepSeek starts enforcing the answer grammar after its native `</think>` close.
   Tool markup inside still-open reasoning stays in the reasoning stream. Streaming publishes complete
   DSML blocks as tool-call deltas.
-  Full-checkpoint CUDA serving verification is pending.
 - **`tool_choice`:** `auto` leaves text free before, between and after calls, and the model may answer without one;
   `required` or a named function allows only blanks (at most 32) and calls separated by newlines.
   `parallel_tool_calls: false` ends the reply after its first call.
@@ -492,34 +524,31 @@ The grammar holds only the calls and what `tool_choice` asks; prose is the model
   only its scalar spellings to JSON. Streamed deltas add up to the same argument string. A call cut short by
   `max_tokens` or a stop string stays text; streaming clients may already have received its partial call deltas.
   On CUDA, an unfinished strict call reports `length` or `stop`, including when an earlier call completed, and never claims
-  a `tool_calls` finish. Earlier completed calls remain available. In development
-  source, the selected offered-name call header outside code or quoted data
+  a `tool_calls` finish. Earlier completed calls remain available. The selected offered-name call header outside code or quoted data
   confirms strict intent even inside open reasoning. Its tentative bytes are
   withheld until confirmation; the whole header then belongs to the answer and
   arguments are grammar-masked. A bare opener or quoted example is not a call.
 
 The supported schemas are [OpenAI's strict-mode
-subset](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas): types (or a list of
-them), `enum`, `const`, `anyOf`, provably disjoint `oneOf`, `minLength`/`maxLength`, `properties`, `required`, `additionalProperties`, `items`, `minItems`/`maxItems`,
-`pattern` (matched whole, as `response_format` does), `format` (`date-time`, `time`, `date`, `duration`, `email`,
-`hostname`, `ipv4`, `ipv6`, `uuid`), `minimum`/`maximum` and their exclusive forms, `multipleOf` on integers, `$defs`
-with local `$ref` to a subschema and recursion, and annotations (`title`, `description`, `default`, `examples`,
-`$comment`, `deprecated`, `readOnly`, `writeOnly`). Beyond OpenAI's subset, optional properties and `uniqueItems` on
-arrays over at most ten distinct string enum values are accepted for strict tools and strict response schemas. Such arrays use an exact grammar for the remaining
-enum values, preserve every ordering, and obey their item-count bounds. Arbitrary uniqueness constraints are refused.
-A call
-never adds parameters its tool does not declare; a nested object adds properties only as its `additionalProperties`
-allows (none when it is absent). HTTP 400 names the keyword and its path for anything else, including
-general `uniqueItems`, unproved or overlapping `oneOf`, `allOf`, `not`,
-`if`/`then`/`else`, `patternProperties`, `prefixItems`, `multipleOf` on numbers and references to other documents, and
-past OpenAI's limits (10 nesting levels, 5,000 properties, 1,000 enum values, 120,000 characters of names and values;
-an enum with more than 250 values has at most 15,000 string characters).
-String bounds count decoded Unicode characters, not bytes or UTF-16 units. JSON escapes remain available; a
-surrogate-pair escape counts once, while an unpaired surrogate escape follows the server JSON decoder's one-character
-semantics. Raw XML and Gemma strings count their actual characters and retain their delimiter exclusions. Length bounds
-must be non-negative integers in the pinned compiler's signed 32-bit range. Combining length with `pattern`/`format`,
-or with literal constraints, is refused until that intersection can be enforced. The Python-scalar XML profile also
-conservatively refuses nullable counted raw strings when their language may collide with its `None` null word.
+subset](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas): types (or a list of them), `enum`,
+`const`, `anyOf`, provably disjoint `oneOf`, `minLength`/`maxLength`, `properties`, `required`, `additionalProperties`, `items`,
+`minItems`/`maxItems`, `pattern` (matched whole, as `response_format` does), `format` (`date-time`, `time`, `date`, `duration`,
+`email`, `hostname`, `ipv4`, `ipv6`, `uuid`), `minimum`/`maximum` and their exclusive forms, `multipleOf` on integers, `$defs`
+with local `$ref` to a subschema and recursion, and annotations (`title`, `description`, `default`, `examples`, `$comment`,
+`deprecated`, `readOnly`, `writeOnly`). Beyond OpenAI's subset, optional properties and `uniqueItems` on arrays over at most ten
+distinct string enum values are accepted for strict tools and strict response schemas. Such arrays use an exact grammar for the
+remaining enum values, preserve every ordering, and obey their item-count bounds. Arbitrary uniqueness constraints are refused. A
+call never adds parameters its tool does not declare; a nested object adds properties only as its `additionalProperties` allows
+(none when it is absent). HTTP 400 names the keyword and its path for anything else, including general `uniqueItems`, unproved or
+overlapping `oneOf`, `allOf`, `not`, `if`/`then`/`else`, `patternProperties`, `prefixItems`, `multipleOf` on numbers and
+references to other documents, and past OpenAI's limits (10 nesting levels, 5,000 properties, 1,000 enum values, 120,000
+characters of names and values; an enum with more than 250 values has at most 15,000 string characters). String bounds count
+decoded Unicode characters, not bytes or UTF-16 units. JSON escapes remain available; a surrogate-pair escape counts once, while
+an unpaired surrogate escape follows the server JSON decoder's one-character semantics. Raw XML and Gemma strings count their
+actual characters and retain their delimiter exclusions. Length bounds must be non-negative integers in the pinned compiler's
+signed 32-bit range. Combining length with `pattern`/`format`, or with literal constraints, is refused until that intersection can
+be enforced. The Python-scalar XML profile also conservatively refuses nullable counted raw strings when their language may
+collide with its `None` null word.
 
 The server counts the characters of a bounded string beside the grammar, so its token masks take well under a
 millisecond (a few near a bound). Some strings are still counted inside the grammar, where each token can take hundreds
@@ -538,8 +567,7 @@ take more than 40,000 steps to compare is counted inside the grammar whole.
 
 `oneOf` branches must be pairwise disjoint by JSON type (integer overlaps number), finite string/boolean/null values, or a common
 required property with disjoint string/boolean/null constants or enums. An unproved intersection is HTTP 400;
-`oneOf` never silently becomes `anyOf`. These new source adapters still require their pinned-container acceptance
-checks and are not yet a deployed capability.
+`oneOf` never silently becomes `anyOf`.
 
 The server also bounds what OpenAI leaves open: `anyOf` and `$defs` nest at most 10 levels in one another, a JSON
 parameter's schema holds at most 2,000 subschemas with the definitions it refers to (xgrammar 0.2.8 compiles
@@ -564,60 +592,40 @@ before generation or streaming. A grammar's terminal token ends its guarantee, s
 the requested constraint. Ordinary unconstrained requests, non-strict tools and tools disabled by `tool_choice: none`
 retain normal `ignore_eos` behavior.
 
-`response_format.json_schema.strict: true` is checked against the same enforceable subset before compilation;
-unsupported constraints return HTTP 400. The bounded finite-string-enum uniqueness extension uses the same owned grammar in strict function tools and strict
-response schemas; arbitrary `uniqueItems: true` remains explicitly unsupported. Non-strict and `guided_*` schemas retain xgrammar's native
-keyword behavior. All JSON-schema compilation is limited to 2,000 subschemas, regex group nesting is admitted before
-the native parser, and grammar source is capped at 96 MiB. These are resource admission limits, not compile-time or
-memory-use guarantees for every admitted grammar.
+`response_format.json_schema.strict: true` is checked against the same enforceable subset before compilation; unsupported
+constraints return HTTP 400. The bounded finite-string-enum uniqueness extension uses the same owned grammar in strict function
+tools and strict response schemas; arbitrary `uniqueItems: true` remains explicitly unsupported. Non-strict and `guided_*` schemas
+retain xgrammar's native keyword behavior. All JSON-schema compilation is limited to 2,000 subschemas, regex group nesting is
+admitted before the native parser, and grammar source is capped at 96 MiB. These are resource admission limits, not compile-time
+or memory-use guarantees for every admitted grammar.
 
-Verification at source `2dd77a9a` on the local RTX PRO 2000 Blackwell 16 GB uses the installed images in the
-[2026-10-17 qualification](records/optimization-validation.md#apistatistics-and-strict-tools-local-qualification-2026-10-17).
-The affected CPU gate passed 476 tests (one MLX-only skip); the focused GPU gate passed 29, including synthetic
-strict lanes/two-rank/MoE cases and the real Flash Next checkpoint's tokenizer/vocabulary with a four-layer model
-cut. Drafted, concurrent and resumed replies match their serial references in those checks. The ordinary full-model
-HTTP server also completed a forced strict call, refused an unsupported string bound before generation, and accepted
-the actual Harness 31-tool catalog with its nine strict tools and 22 explicitly non-strict tools. All five private
-function requests and four strict JSON requests pass the shared boundary validator. These results do not establish
-exhaustive model quality, actual two-GPU execution, ARM64/GB10 behavior or execution of the former MLX backend.
-
-The later installed Heretic CT NVFP4 qualification at source `099eb4d0` exercises
-the actual checkpoint's XML `True`/`False`/`None` scalar template. Ordinary and
-streamed strict calls preserve booleans, nulls and the literal strings `"True"`
-and `"None"`; strict JSON, prefix reuse, cancellation/recovery and four concurrent
-512-token replies also pass. The [model-specific record](records/qwen36-ct-nvfp4-validation.md)
-keeps this single-GPU CUDA scope separate from the earlier Flash Next results.
+Checks: [strict tools on Flash
+Next](records/optimization-validation.md#apistatistics-and-strict-tools-local-qualification-2026-10-17), [Qwen3.6 CT
+NVFP4](records/qwen36-ct-nvfp4-validation.md).
 
 ## Reasoning
 
-The selected [DavidAU E4B checkpoint](recipes/gemma-4-e4b.md) unconditionally sets
-`enable_thinking=true` inside its shipped template. TensorFold preserves that
-policy: an explicit thinking-off request, including
-`chat_template_kwargs.enable_thinking: false` or `reasoning_effort: none`, returns
-HTTP 400 rather than silently ignoring it. The separate instruct template in
-that repository is not selected. This fixed policy is checkpoint-specific;
-other templates keep their supported controls. Missing E4B sampling fields stay
-App-greedy; the benchmark's explicit `sampled_hf_defaults` region does not change
-API defaults or establish publisher-recommended sampling.
+For templates that support a thinking toggle, `reasoning_effort: none` disables thinking; other effort values enable it and reach
+the chat template. The server also reads it from `chat_template_kwargs.reasoning_effort`, where vLLM's clients send it; the
+top-level field wins. An unnamed level maps to the nearest level the template names, and a tie takes the higher one. GLM-5.3 lists
+`low`, `high` and `max`, so `max` stays `max`, `medium` is heard as `high` and `minimal` as `low`. Qwen3.8 lists `low`, `medium`
+and `xhigh`, so `high` and `max` are heard as `xhigh`. `xhigh` stays `xhigh`. GLM-5.3 renders `xhigh` and `max` as Max. A template
+that names no level hears `max` as `xhigh`. `--reasoning-effort` uses the same rule. An omitted effort, with no startup flag,
+stays the template's own default. An explicit `chat_template_kwargs.enable_thinking` takes precedence. A request without an effort
+gets `--reasoning-effort` when the server was started with one; otherwise the template renders its own default, as vLLM and mlx-lm
+render it (Qwen3.8's is `xhigh`, which adds an instruction to the system prompt; `medium` adds none). The template hears an effort
+only while thinking, and the server renders the same prompt for the same request. Effort support depends on the checkpoint's
+template, and effort does not set a token budget. With thinking off, GLM-5.3's prompt is its thinking-off template's: no
+reasoning-effort line and an empty think block. GLM-5.3 keeps every earlier assistant turn's reasoning in the prompt, as zai-org's
+template does by default (`clear_thinking` false), also on checkpoints whose template still clears it before the last user
+message, so a new user message leaves the earlier turns' tokens, and their kept prompt states, as they were. A request's
+`chat_template_kwargs.clear_thinking: true` drops it, as the model card advises for plain chat; `TF_GLM_CLEAR_THINKING=1` makes
+that the server default.
 
-For templates that support a thinking toggle, `reasoning_effort: none` disables
-thinking; other effort values enable it and reach the chat template. The server also reads it from `chat_template_kwargs.reasoning_effort`, where vLLM's clients send it; the
-top-level field wins. An unnamed level maps to the nearest level the template names, and a tie takes
-the higher one. GLM-5.3 lists `low`, `high` and `max`, so `max` stays `max`, `medium` is heard as `high`
-and `minimal` as `low`. Qwen3.8 lists `low`, `medium` and `xhigh`, so `high` and `max` are heard as `xhigh`.
-`xhigh` stays `xhigh`. GLM-5.3 renders `xhigh` and `max` as Max. A template that names no level hears `max` as
-`xhigh`. `--reasoning-effort` uses the same rule. An omitted effort, with no startup flag, stays
-the template's own default. An explicit `chat_template_kwargs.enable_thinking` takes
-precedence. A request without an effort gets `--reasoning-effort` when the server was started with one; otherwise
-the template renders its own default, as vLLM and mlx-lm render it (Qwen3.8's is `xhigh`, which adds an instruction
-to the system prompt; `medium` adds none). The template hears an effort only while thinking, and the server renders
-the same prompt for the same request. Effort support depends on the checkpoint's template, and effort does not set a
-token budget. With thinking off, GLM-5.3's prompt is its thinking-off template's: no reasoning-effort line and an
-empty think block. GLM-5.3 keeps every earlier assistant turn's reasoning in the prompt, as zai-org's template does by
-default (`clear_thinking` false), also on checkpoints whose template still clears it before the last user message, so
-a new user message leaves the earlier turns' tokens, and their kept prompt states, as they were. A request's
-`chat_template_kwargs.clear_thinking: true` drops it, as the model card advises for plain chat;
-`TF_GLM_CLEAR_THINKING=1` makes that the server default.
+The template of the [DavidAU E4B checkpoint](recipes/gemma-4-e4b.md) always turns thinking on. A request that turns it off gets
+HTTP 400 instead of being ignored.
+
+### Replies that start or end inside the reasoning
 
 On CUDA, when the rendered Gemma 4 prompt ends inside the thought channel it opens, the reply begins inside it.
 Google's current template does this after tool results with thinking on. The reply's text before `<channel|>` is
@@ -630,47 +638,37 @@ before `<channel|>` is not returned. A marker typed as ordinary text is not a ch
 emits a native `<|channel>` or `<|think|>` token, text already streamed stays; from that token on the reply is
 routed as chat replies are, so the channel body is hidden and the answer after `<channel|>` follows.
 
-A tool call written before the think block closes is the reply's tool call when the reply ends inside the block. The reasoning stops where the call starts, and streamed
-reasoning never carries the call's markup.
-A call only mentioned while thinking, with the block closed after it, stays reasoning.
-The strict CUDA path instead recognizes the selected offered-name header as
-an explicit answer transition and constrains the following arguments. Code
-and quoted data are opaque to that transition. Structured-answer bytes after
-the actual transition bypass presentation cleanup, including literal markup
-inside JSON strings. Thinking without an opener still waits for an actual or
-explicit-budget close; unframed output without a close is a model framing case,
-not permission to invent a close or weaken the grammar. A native EOS inside
-thinking remains a reasoning-only stop.
+A tool call written before the think block closes is the reply's tool call when the reply ends inside the block. The reasoning
+stops where the call starts, and streamed reasoning never carries the call's markup. A call only mentioned while thinking, with
+the block closed after it, stays reasoning. The strict CUDA path instead recognizes the selected offered-name header as an
+explicit answer transition and constrains the following arguments. Code and quoted data are opaque to that transition.
+Structured-answer bytes after the actual transition bypass presentation cleanup, including literal markup inside JSON strings.
+Thinking without an opener still waits for an actual or explicit-budget close; unframed output without a close is a model framing
+case, not permission to invent a close or weaken the grammar. A native EOS inside thinking remains a reasoning-only stop.
 
-`thinking_budget` (omitted/null takes `--thinking-budget`; explicit `0` is unlimited) replaces the reply's budget-th token,
-while it is still thinking, with a newline, the closing think marker and a blank line, then continues the answer.
-The cut depends on token count, so serial and drafted decoding use the same cut. A model that closes the block
-earlier is left alone, and a native EOS is never replaced by a CUDA budget close.
-An explicitly requested CUDA budget close is authoritative even if the model left
-code open. The server stops the engine at the cut and decodes on from the
-reply, as for a required tool call.
-Gemma CUDA continuations retain the original request's reusable prompt
-checkpoints rather than publishing generated/forced reply text as a new prompt.
-DeepSeek-V4.1 `--tp 8` continuations likewise keep no prompt point of their own, but resume
-from the request's kept prefix (its reply end when kept, else its prompt's points) and draft
-as any request; before, they prefilled the whole prompt and reply again without drafting
-(CPU-tested; GPU check pending).
-Negative thinking budgets select unlimited reasoning. The new installed
-CUDA/API gates remain pending.
+### Thinking budget
+
+`thinking_budget` (omitted/null takes `--thinking-budget`; `0` or a negative number is unlimited) replaces the reply's budget-th
+token, while it is still thinking, with a newline, the closing think marker and a blank line, then continues the answer. The cut
+depends on token count, so serial and drafted decoding use the same cut. A model that closes the block earlier is left alone, and
+a native EOS is never replaced by a CUDA budget close. An explicitly requested CUDA budget close is authoritative even if the
+model left code open. The server stops the engine at the cut and decodes on from the reply, as for a required tool call. Gemma
+CUDA continuations retain the original request's reusable prompt checkpoints rather than publishing generated/forced reply text as
+a new prompt. DeepSeek-V4.1 `--tp 8` continuations likewise keep no prompt point of their own, but resume from the request's kept
+prefix (its reply end when kept, else its prompt's points) and draft as any request.
 
 ### Thinking loop guard
 
-A model can loop inside its thought, writing the same lines again and again ("Actually, '...' Final. Actually,
-'...'") for tens of thousands of tokens without reaching an answer. `--thinking-loop-guard` (off by default), or a
-chat request's `thinking_loop_guard: true`, watches the thought's text while the reply is inside it and, once the
-text repeats itself, closes the thought exactly as a thinking budget does: the next token becomes a newline, the
-closing think marker and (without structured output) a blank line, and the reply goes on to its answer. A request's
-`false` turns the guard off for that reply under a launch flag that enables it. The guard watches only the thought:
-from the start of a reply whose prompt opened it (Gemma's channel left open by the template, Qwen-style templates
-that open `<think>`), else from the reply's own thought opener (Gemma's `<|channel>`; counting starts with the engine
-round after the one that wrote it), until the thought closes; a reply that answers without opening a thought is never cut. It applies
-to chat requests with thinking on (CUDA server, every family it serves) and combines with `thinking_budget`:
-whichever comes first closes the thought, once.
+A model can loop inside its thought, writing the same lines again and again ("Actually, '...' Final. Actually, '...'") for tens of
+thousands of tokens without reaching an answer. `--thinking-loop-guard` (off by default), or a chat request's
+`thinking_loop_guard: true`, watches the thought's text while the reply is inside it and, once the text repeats itself, closes the
+thought exactly as a thinking budget does: the next token becomes a newline, the closing think marker and (without structured
+output) a blank line, and the reply goes on to its answer. A request's `false` turns the guard off for that reply under a launch
+flag that enables it. The guard watches only the thought: from the start of a reply whose prompt opened it (Gemma's channel left
+open by the template, Qwen-style templates that open `<think>`), else from the reply's own thought opener (Gemma's `<|channel>`;
+counting starts with the engine round after the one that wrote it), until the thought closes; a reply that answers without opening
+a thought is never cut. It applies to chat requests with thinking on (CUDA server, every family it serves) and combines with
+`thinking_budget`: whichever comes first closes the thought, once.
 
 The thought is read a unit at a time: a line shorter than 64 tokens is one unit; a longer line (text without a
 newline) is cut into chunks of 8 to 64 tokens at content-defined anchors (the rightmost smallest hash of 4-token
@@ -686,13 +684,14 @@ tokens of typical reasoning text); longer blocks, or copies farther apart, are n
 is caught within a few periods: in the synthetic tests, every period from 1 to 120 tokens closes within
 8 x max(period, 16) + 128 tokens of the loop's start (about 0.6 of that at worst), and single periods of up to 8,000
 tokens closed at their third copy. The cost is constant per token (each completed unit is decoded once) and its
-memory is bounded by the window. The thresholds were calibrated offline on recorded Gemma 4 26B-A4B roleplay
-thoughts. Replayed through the shipped detector (with a word-piece stand-in for the tokenizer), none of 121 ordinary
-thoughts would have been cut and all 53 looping ones were caught, every one by `single` (median after about 9,400
-characters, roughly 2,300 tokens; at most about 21,000 characters); only 3 lines of those ordinary thoughts were 64
-tokens or longer, so long paragraphs are barely represented. Synthetic loops were caught too: a 30-line block at its
-third copy (`triple`), a repeated word, and an unbroken 17-token sentence after six copies (`single`). Coding and
-mathematics thoughts have not been calibrated, and the guard has not yet been run on a GPU server.
+memory is bounded by the window.
+
+The thresholds were calibrated offline on recorded Gemma 4 26B-A4B roleplay
+thoughts. Replayed through the detector, none of 121 ordinary
+thoughts would have been cut and all 53 looping ones were caught
+([details](records/measurement-archive.md#thinking-loop-guard-calibration)). Coding and
+mathematics thoughts have not been calibrated. Gemma 4 ran with the guard on eight V100s from 2026-12-19; no live close was
+recorded.
 
 A reply whose thought the guard closed carries `thinking_loop` in its `tensorfold` object: `{"closed": true, "rule":
 RULE, "at": INDEX}`, where `INDEX` is the reply token index of the closing think marker it put in (absent on every
@@ -718,16 +717,14 @@ and capturing never changes the reply.
 A route that fails before its reply starts answers HTTP 500 with a `server_error` object; once a
 reply has started, a stream ends with an error event (or the connection closes).
 
-An error reply is OpenAI's error object, `{"error": {"message", "type", "param", "code"}}`, with `param` and `code`
-null where nothing names them. A capacity refusal (a full request queue under `--max-pending-requests`, the image queue)
-is HTTP 503 with `type: "service_unavailable_error"`, `code: "server_is_overloaded"` and a `Retry-After: 1` header, as long as no reply has started. An unknown route is HTTP 404.
+An error reply is OpenAI's error object, `{"error": {"message", "type", "param", "code"}}`, with `param` and `code` null where
+nothing names them. A capacity refusal (a full request queue under `--max-pending-requests`, the image queue) is HTTP 503 with
+`type: "service_unavailable_error"`, `code: "server_is_overloaded"` and a `Retry-After: 1` header, as long as no reply has
+started. An unknown route is HTTP 404.
 
-Adaptive Flash Next GGUF/V100 endpoints require explicit finite
-`--max-pending-requests` and `--max-http-connections` settings before model loading.
-The generation cap includes queued, running and canceled-but-not-retired engine
-work; the HTTP cap bounds retained connection handlers, including slow writers.
-The V100 Compose profile requires `TF_MAX_PENDING_REQUESTS` and
-`TF_MAX_HTTP_CONNECTIONS`; neither has a numeric default.
+Flash Next on eight V100s with the adaptive runtime does not start without `--max-pending-requests` and `--max-http-connections`
+(`TF_MAX_PENDING_REQUESTS` and `TF_MAX_HTTP_CONNECTIONS` in its Compose file). The first counts queued, running and canceled
+requests until the engine released them; the second also counts slow readers.
 
 Each CUDA engine sequence owns at most its validated reply allowance in queued
 token IDs, one coalesced prompt-progress value, and a separate completion/error
@@ -738,6 +735,8 @@ tokens. `output_ownership` reports engine-sequence publication and caller dequeu
 counts, independently of network delivery. `committed_output_tokens` counts each
 reply token once (a yielded background request's continuation adds to it) and advances when model output commits,
 before callbacks.
+
+### Context
 
 The rendered prompt and reserved reply must fit the effective context. An
 explicit `max_tokens` or `max_completion_tokens` that would put prompt plus
@@ -757,35 +756,9 @@ then `[DONE]`. On two CUDA ranks such an error can leave the ranks out of step, 
 `--parallel` decoder refuses every later request until then, and the other two-rank engines don't detect it.
 The engine checks its allocated cache capacity and model window.
 
-Flash Next CUDA supports `--vram-experts auto` on GPUs with separate VRAM. It
-allocates attention and other resident weights, slot state and fixed buffers
-first, accounts for future full-context growth, retained states and workspace,
-and assigns the remaining memory to a shared expert cache with a 512 MiB
-allocation margin. Parallel slots share weights and the expert cache; their
-sequence state is separate. Numeric `--vram-experts GIB` budgets keep their
-existing behavior. See [RAM-backed experts](recipes/ram-experts.md).
-
-Flash Next GGUF on SM70 additionally exposes `--indexer-history gpu|ram`.
-`gpu` is the default. `ram` stores lossless raw FP16 indexer history in verified
-NUMA-local host pages, using bounded GPU ring/staging storage and asynchronous
-copies into small registered local host stages. Attention KV and the complete
-pooled indexer cache remain in VRAM. This option is independent of KV precision
-and drafter selection. The host and container must support the restricted NUMA
-operations described in the [V100 guide](../deploy/v100/README.md#numa-local-indexer-archive);
-unsupported placement fails explicitly. Installed TP8 stock-MTP checks passed
-four full INT8 windows and eight 260,060-token Q4 windows, with same-format
-output comparisons and concurrent/stream/cancellation recovery. Full-context
-payloads and the RAM/DSpark combination remain unqualified; capacity is not a
-throughput guarantee.
-
-On a unified-memory GPU (the DGX Spark's GB10), the CUDA server's allocations come out of the host's RAM but are not
-charged to a container's memory limit (`docker run --memory`, cgroup `memory.max`): the limit neither caps the
-model's weights and cache nor keeps them from crowding other work on the machine. The server sizes its window from the
-host's `MemAvailable` less a reserve (a tenth of RAM, at least 4 GiB); to leave room for other containers, start it
-with a smaller `--context` or `--parallel`. `TENSORFOLD_MEMORY_RESERVE_GIB` replaces that reserve (at least 2 GiB)
-when you know the machine's headroom: a larger one leaves more for other work, a smaller one more for KV caches. The
-reserve also carries CUDA context, NCCL and workspace memory the estimate does not count, and exhausting a unified
-GPU's memory can freeze the host, so lower it only with room to spare.
+How the server sizes the context from free memory, and how to leave room for other programs, is in the
+[runbook](../RUNBOOK.md#memory-and-context). On a DGX Spark, a container's memory limit (`docker run --memory`) does not cover the
+memory that CUDA allocates.
 
 ## Responses
 
@@ -803,24 +776,34 @@ TensorFold also reports generation statistics such as decode rate, time to first
 `tensorfold` object: on a non-streamed reply's top level, and on a stream's finish chunk and (with
 `stream_options.include_usage`) its usage chunk too, so the timings ride the frame that carries usage.
 
-On CUDA the object carries `stats_version` (3), `request_id` (the reply's `x-request-id`), the engine's own
-`prefill_s` (host seconds launching the prompt's chunks), `decode_s` (from the first token taken to the last),
-`rounds`, `drafts`, `cached`, `min_rows`, `drafted` and `accepted`, `token_sha`, and the request's timings, in seconds
-from the moment its request line was read: `prepare_s` (to a prepared prompt: template, tokens and images), `queue_s`
-(waiting for a lane or the engine's turn, held for memory included, and under `--max-pending-requests` for admission;
-waiting only), `ttft_s` (to the first generated token written to a stream, or handed on for a whole reply) and
-`decode_tps` (the tokens after the first over `decode_s`; the `done` line's `tok/s` is the same figure). A reply
-whose thought the [thinking loop guard](#thinking-loop-guard) closed adds `thinking_loop` (`closed`, `rule`, `at`).
+### The `tensorfold` object
 
-Engines that run requests through the CUDA lane scheduler also report `admit_s` (the scheduler's admission work:
-prefix lookup and cache restores, held attempts included; not part of `queue_s`) and, for a streamed or whole reply,
-`deliver_s` (the engine taking the first token to the HTTP thread writing it, or keeping it for a whole reply).
-DeepSeek-V4.1 and Gemma 4 on eight V100s decompose the rest of `ttft_s`: `fill_wait_s` (admitted to the scheduler first turning to its prompt),
-`prefill_wall_s` (from there to its logits being ready: that turn plus the GPU span of its prompt chunks, first unit to
-last, decode rounds that ran between them included), `first_token_s` (logits ready to the first token taken: launch
-lag behind GPU work in flight, DeepSeek-V4.1's image encoding, and the first sample and its read) and `prefill_device_s` (the GPU
-seconds of the prompt's chunks alone, from the same CUDA events; no device wait is added to read them). For a reply of
-one engine run, `prepare_s` + `queue_s` + `admit_s` + `fill_wait_s` + `prefill_wall_s` + `first_token_s` +
+Times are seconds. `prepare_s`, `queue_s` and `ttft_s` count from the moment the request line was read.
+
+| Field | Meaning |
+| --- | --- |
+| `stats_version`, `request_id` | `3`, and the reply's `x-request-id` |
+| `prefill_s` | Host time launching the prompt's chunks |
+| `decode_s`, `decode_tps` | From the first token taken to the last; the tokens after the first over that time (the `tok/s` of the `done` line) |
+| `rounds`, `drafts`, `min_rows`, `drafted`, `accepted` | The engine's decode rounds and draft counts |
+| `cached`, `token_sha` | Prompt tokens found in the cache; a hash of the reply's tokens |
+| `prepare_s` | To a prepared prompt: template, tokens and images |
+| `queue_s` | Waiting only: for a lane or the engine's turn, for memory, and under `--max-pending-requests` for admission |
+| `ttft_s` | To the first generated token written to a stream, or handed on for a whole reply |
+| `admit_s` | Engines with the lane scheduler: its admission work (prefix lookup and cache restores, held attempts included); not part of `queue_s` |
+| `deliver_s` | Engines with the lane scheduler: from the engine taking the first token to the HTTP thread writing it, or keeping it for a whole reply |
+| `thinking_loop` | Only when the [thinking loop guard](#thinking-loop-guard) closed the thought: `closed`, `rule`, `at` |
+
+DeepSeek-V4.1 and Gemma 4 on eight V100s add the parts of the prompt's time:
+
+| Field | Meaning |
+| --- | --- |
+| `fill_wait_s` | Admitted, until the scheduler first turns to the prompt |
+| `prefill_wall_s` | From there until its logits are ready: that turn plus the GPU span of its prompt chunks, decode rounds between them included |
+| `first_token_s` | Logits ready, until the first token is taken: launch lag behind GPU work in flight, DeepSeek-V4.1's image encoding, the first sample and its read |
+| `prefill_device_s` | The GPU time of the prompt's chunks alone, from the same CUDA events; no device wait is added to read them |
+
+For a reply of one engine run, `prepare_s` + `queue_s` + `admit_s` + `fill_wait_s` + `prefill_wall_s` + `first_token_s` +
 `deliver_s` equals `ttft_s` up to the host's submission work between preparing and queueing and the rounding.
 A timing the request did not have (no token, no decode time) is left out
 rather than reported as zero. A background reply that yielded its lane sums its runs. A reply that a thinking budget
@@ -829,18 +812,22 @@ reports the smallest nonzero `min_rows`, and lists one `output_ownership` record
 names the request by the same id and logs `tok/s`, `ttft` and the parts above (`prepare`, `queue`, `admit`,
 `fill_wait`, `prefill_wall`, `prefill_gpu`, `first_token`, `deliver`).
 
-A streamed request may send `return_progress: true` (llama.cpp's field; on CUDA a boolean, else HTTP 400) to receive
-llama.cpp's `prompt_progress` frames while its prompt prefills: a chunk with no output (`delta` `{"role":
-"assistant", "content": null}`, `finish_reason` null) and `prompt_progress` `{"total", "cache", "processed",
-"time_ms"}`: the prompt's tokens, those its resumed prefix cache held, those its state holds now (cached ones
-included), and elapsed prefill milliseconds. Flash Next's concurrent engine (`--parallel N`) publishes status when a
-lane takes the prompt and after each prefill pass. Its bounded mailbox retains the latest status, so intermediate
-updates may coalesce before caller delivery; every published pass is not a separately guaranteed wire frame.
-Gemma 4 reports after each prefill pass, including its reused prefix in `processed`; a fully cached prompt needs
-no prefill pass. Frames stop before the first generated token. Other engines and requests that omit the flag receive no progress frames. Supported engines may still receive an internal prefill callback for disconnect
-and keepalive polling, including nonstream requests; that is independent of opting into progress frames.
+### Prompt progress
 
-On CUDA, `GET /health` also carries counters a poller can difference into rates: `busy`, `requests_running`,
+A streamed request may send `return_progress: true` (llama.cpp's field; on CUDA a boolean, else HTTP 400) to receive llama.cpp's
+`prompt_progress` frames while its prompt prefills: a chunk with no output (`delta` `{"role": "assistant", "content": null}`,
+`finish_reason` null) and `prompt_progress` `{"total", "cache", "processed", "time_ms"}`: the prompt's tokens, those its resumed
+prefix cache held, those its state holds now (cached ones included), and elapsed prefill milliseconds. Flash Next's concurrent
+engine (`--parallel N`) publishes status when a lane takes the prompt and after each prefill pass. Its bounded mailbox retains the
+latest status, so intermediate updates may coalesce before caller delivery; every published pass is not a separately guaranteed
+wire frame. Gemma 4 reports after each prefill pass, including its reused prefix in `processed`; a fully cached prompt needs no
+prefill pass. Frames stop before the first generated token. Other engines and requests that omit the flag receive no progress
+frames. Supported engines may still receive an internal prefill callback for disconnect and keepalive polling, including nonstream
+requests; that is independent of opting into progress frames.
+
+### Health counters
+
+`GET /health` also carries counters a poller can difference into rates: `busy`, `requests_running`,
 `requests_total`, `completion_tokens_total` (the running replies' tokens included as they stream), and totals that
 move when a request ends, taken from the engine's own statistics: `prompt_tokens_total`, `cached_tokens_total`,
 `prefill_seconds_total`, `decode_seconds_total` (first token to end where the engine reports no decode time),
@@ -848,15 +835,16 @@ move when a request ends, taken from the engine's own statistics: `prompt_tokens
 `/stats` and `/metrics` read. A `--parallel` server adds `streams` (decoding, prefilling and the maximum), and
 `context_length` is the served window. The first sample is a baseline, not a rate.
 
-For exactness comparisons, hold the checkpoint, template, runtime, prompt, seed and sampling settings
-constant, then compare the decoded reply with `draft` enabled and disabled. Repeat with fresh and reused
-prefixes and concurrent versus solo requests as supported by the family (DeepSeek-V4.1 promises only the scope in
-[Reproducibility on DeepSeek-V4.1 CUDA](#reproducibility-on-deepseek-v41-cuda)).
+### Seeds
 
 A sampled request without `seed` draws a fresh random 63-bit seed, so a retry or a repeated evaluation samples
 independently, as with OpenAI's API. To reproduce samples, send a `seed` per request (for example one per session and
 turn, as `tools/agent_replay.py` does): the same seed, prompt, sampling settings and engine configuration repeat the
 reply. Token counting (`/tokenize`) checks the sampling fields but draws no seed.
+
+To compare a drafted reply with its serial reference, keep the checkpoint, template, runtime, prompt, seed and sampling settings,
+and send the request once with `"draft": false`. DeepSeek-V4.1 promises equality only in
+[the scope described above](#reproducibility-on-deepseek-v41-cuda).
 
 ## Statistics
 
@@ -892,7 +880,7 @@ Times are seconds, sizes bytes.
 | `load.draining` | True once SIGTERM began a graceful shutdown drain: new generation requests get 503 with `Retry-After` |
 | `load.stream_tokens` | Tokens each live stream's cache holds |
 | `capacity_plan` | Backend startup admission and allocation receipt, or null when unavailable. Resident full-window reservations include each tensor-parallel rank's cache capacities and allocated bytes. DeepSeek's `deepseek-full-windows-auto-v1` records the rank-min free bytes, selected lanes, shared pool pages, stable snapshot charge, ring bytes and graph allowance. |
-| `runtime` (adaptive engines only) | Host snapshot of configured/pending/effective execution settings, retained/active/queued sessions, actual fixed owner-map status and profile-manifest status; see the runtime control contract below |
+| `runtime` (adaptive engines only) | Host snapshot of configured/pending/effective execution settings, retained/active/queued sessions, actual fixed owner-map status and profile-manifest status ([adaptive runtime control](#adaptive-runtime-control)) |
 | `kv.budget_bytes`, `kv.held_bytes` | The memory the stream caches may grow into (less the reserve) and what they hold, kept prefix-cache slots included |
 | `kv.active_bytes`, `kv.usage_ratio` | What the running requests' slots hold beyond their first rows, and its share of the budget (vLLM's KV usage: kept entries count as free, as a request that needs room evicts them; one stream alone may pass 1) |
 | `kv.bytes_per_token`, `kv.free_tokens_estimate` | Cache bytes a token takes; the context the budget less the running requests' share would hold (host memory and the resize copy can still refuse it) |
@@ -932,17 +920,29 @@ Times are seconds, sizes bytes.
 | `thinking_loop_guard.enabled` | Whether replies guard their thoughts against repetition loops by default (`--thinking-loop-guard`; a request can override it) |
 | `thinking_loop_guard.closed`, `.by_rule` | Thoughts the [thinking loop guard](#thinking-loop-guard) closed since start, and by rule (`{single, pair, triple}`), counted whether the launch flag or a request enabled it |
 
-On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from Flash Next's
-concurrent engine (`--parallel N`), DeepSeek-V4.1 and Gemma 4 on eight V100s, whose `lanes.memory_wait` counts queued requests blocked on KV
-memory. DeepSeek-V4.1 and Gemma 4 V100 replies also carry `usage.kv` (`context_tokens` of this conversation, `pool_tokens`,
-`reserved_tokens`, `available_tokens`, `max_request_tokens`) so a client can compact each lane against the shared pool. Gemma publishes its byte-budget prefix archive accounting; other serial
-engines may leave `prefix_cache` null. Where a host prefix tier is on (Flash Next, Gemma 4 and DeepSeek-V4.1 TP8), `prefix_cache.host` reports `capacity_bytes_per_rank` (DeepSeek: lowered to what is pinned after a refused pin), `used_bytes_per_rank`, its entry counts and counters; DeepSeek-V4.1 pins its whole capacity at startup in power-of-two chunks and adds `pinned_bytes_per_rank` (equal to the capacity; Prometheus `prefix_host_pinned_bytes`), and with `--prefix-host-retain` above 0 its idle-retention readings (`retain_seconds`, `retain_tokens`, `retained`, `retained_tokens`, `retained_bytes_per_rank`, `retained_oldest_idle_s`, `retain_evictions`, `retain_skipped`; [prefix cache notes](components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain)). With DeepSeek-V4.1's `--prefix-host-shared` the tier is one copy every rank maps: `prefix_cache.host` then adds `shared: true` and names its bytes without `_per_rank` (`capacity_bytes`, `used_bytes`, `pinned_bytes`, `retained_bytes`: held once on the host); the Prometheus series keep their names, their help says "(one copy every rank maps)", and `prefix_host_shared 1` is added ([one-copy tier](components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared)). Requests are counted when they finish, those whose client left (abort) or that failed
-included.
+Notes on these fields:
 
-Detailed archive fields such as pins, pending batches, eviction history and host
-metadata admission are optional when the archive is disabled. Common legacy
-count keys remain null; reported zero-byte and zero-token index fields remain
-zero rather than becoming unknown.
+- `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from Flash Next's concurrent engine (`--parallel N`),
+  DeepSeek-V4.1 and Gemma 4 on eight V100s. On the last two, `lanes.memory_wait` counts queued requests blocked on KV memory.
+- DeepSeek-V4.1 and Gemma 4 V100 replies also carry `usage.kv` (`context_tokens` of this conversation, `pool_tokens`,
+  `reserved_tokens`, `available_tokens`, `max_request_tokens`), so a client can compact each lane against the shared pool.
+- Engines that serve one request at a time may leave `prefix_cache` null. The detailed fields of Gemma's archive (pins, pending
+  batches, eviction history, host metadata) are missing when the archive is disabled; its byte and token counts are then zero.
+- Requests are counted when they finish, those whose client left (abort) or that failed included.
+
+`prefix_cache.host` appears where a host prefix tier is on (Flash Next, Gemma 4 and DeepSeek-V4.1 TP8):
+
+- `capacity_bytes_per_rank` (DeepSeek: lowered to what is pinned after a refused pin), `used_bytes_per_rank`, entry counts and
+  counters.
+- DeepSeek-V4.1 pins its whole capacity at startup in power-of-two chunks and adds `pinned_bytes_per_rank`, equal to the capacity
+  (Prometheus `prefix_host_pinned_bytes`).
+- With `--prefix-host-retain` above 0: `retain_seconds`, `retain_tokens`, `retained`, `retained_tokens`, `retained_bytes_per_rank`,
+  `retained_oldest_idle_s`, `retain_evictions`, `retain_skipped`
+  ([idle retention](components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain)).
+- With `--prefix-host-shared` every rank maps one copy: `shared: true`, and the byte fields lose `_per_rank` (`capacity_bytes`,
+  `used_bytes`, `pinned_bytes`, `retained_bytes`). The Prometheus series keep their names, their help says "(one copy every rank
+  maps)", and `prefix_host_shared 1` is added ([one-copy
+  tier](components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared)).
 
 For Gemma 4 MoE on CUDA, `--prefix-cache-bytes N` configures the archive byte
 allowance; `0` disables it. The default is computed from the admitted model and
@@ -956,12 +956,13 @@ interior cuts. It requires the corresponding target and drafter state to be
 resident; metadata-only matches are not reported as cached tokens. Generated
 answers are published in the canonical history the client receives, and only a
 materialized legal frontier can be reused. The complete request cost includes
-rendering, copies and canonical publication. Older deployed snapshot images can
-still expose the previous entry-limited statistics until this replacement is
-qualified and rolled out; use the installed image and `store_schema` to identify
-the representation.
+rendering, copies and canonical publication. `store_schema` names the
+representation that a server uses.
 
 ## Adaptive runtime control
+
+Only Flash Next GGUF on V100s with the adaptive runtime has these controls.
+That lane has been paused since November 2026.
 
 `GET /v1/runtime` reports schema `tensorfold.runtime` version 1 on adaptive GGUF
 CUDA engines. The same API-key gate protects reads and writes; `--metrics-open`
@@ -989,9 +990,7 @@ the same PP1 stage; shared experts and nonexpert operators retain TP8. It is not
 a chat-completion field or a `/v1/runtime` execution setting. A change of expert
 degree changes numerical/cache compatibility and requires full qualified profile
 replacement or a drain. Prepared manifests reject invalid degrees and incompatible
-expert coverage before model loading or retiring the current profile. Source and
-installed CPU controls cover the new reference paths; actual V100 qualification
-and PP2 remain pending.
+expert coverage before model loading or retiring the current profile.
 
 For canonical SM70 TP8 GPU-history startup, `capacity_plan.physical_stage`
 reports the accepted basic stage identity: schema version, one server, eight
@@ -999,10 +998,8 @@ logical ranks, host fingerprint and per-rank GPU UUID fingerprints. It is an
 observation bound at startup, separate from numerical state compatibility and
 from full mesh/model/capacity/performance qualification. The guard has no runtime
 disable or retuning setting. Uniform legacy admission has no such receipt;
-mixed participation is refused before NCCL initialization.
-Source and installed CPU protocol controls cover this guard. Actual eight-V100
-mesh/model qualification remains separate; see
-[the current evidence](records/v100-adaptive-validation.md#pp1-physical-stage-admission-a4).
+mixed participation is refused before NCCL initialization
+([checks](records/v100-adaptive-validation.md#pp1-physical-stage-admission-a4)).
 
 The following requests are each standalone, separate from execution settings:
 
@@ -1018,14 +1015,15 @@ The following requests are each standalone, separate from execution settings:
 Profile manifests are opt-in and hash actual checkpoint/tokenizer/source inputs;
 geometry or filenames alone cannot authorize a profile. See the
 [manifest schema and trust boundary](components/execution-profile-manifest.md) and
-[V100 implementation/qualification limits](records/v100-adaptive-validation.md).
+[what was tested on V100](records/v100-adaptive-validation.md).
+
 With startup `--serving-profile-root`, a standalone
 `{"serving_profile":"B.json"}` selects a prepared resident Flash Next SM70
 model/context/KV/method profile. The existing worker and communicator drain old
 borrowers, retire old resources and publish only after all-rank readiness.
 Expected load refusal after retirement reports unavailable and permits an
 in-process retry. `GET /v1/runtime` includes `serving_profile` status even when
-no model is available. See [lifetime, manifest and qualification contracts](serving-profiles.md).
+no model is available. See [serving profiles](serving-profiles.md).
 
 ## Metrics
 
@@ -1035,32 +1033,33 @@ one atomic snapshot), and a family the server cannot count honestly is left out 
 a permanent zero. Histograms share the edges 0.01 s to 4,800 s. Request timings start when the request line is read.
 
 The scrape carries `requests_running`, `requests_waiting`, `prompt_tokens_total`, `generation_tokens_total`,
-`kv_cache_usage_ratio` (one `pool` label per live stream: its tokens over its context window), `mtp_drafted_total` and `mtp_accepted_total`
-(draft tokens verified and kept on finished requests; the engines keep one draft counter, so copies and chain
+`kv_cache_usage_ratio` (one `pool` label per live stream: its tokens over its context window), `mtp_drafted_total` and
+`mtp_accepted_total` (draft tokens verified and kept on finished requests; the engines keep one draft counter, so copies and chain
 drafts share it), `request_latency_seconds` (arrival until the whole reply was written), `time_to_first_token_seconds` and
-`request_decode_seconds` (each finished request's `decode_s`, from its first token taken; `generation_tokens_total`
-less one token per request, over its `_sum`, is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under
-vLLM's names with vLLM's meanings (`num_requests_running`, `num_requests_waiting`,
-`spec_decode_num_draft_tokens_total`, `spec_decode_num_accepted_tokens_total`, `e2e_request_latency_seconds`,
-`request_decode_time_seconds`, `num_preemptions_total`), so a dashboard copied from vLLM fills by swapping the
-`tensorfold:` prefix for the metric name. `kv_cache_usage_perc` is vLLM's KV-cache usage, one unlabeled 0-to-1 reading
-(`/stats`' `kv.usage_ratio`), published where the engine reports KV memory; earlier releases published a per-stream
-token ratio under this name, which `kv_cache_usage_ratio{pool}` keeps.
+`request_decode_seconds` (each finished request's `decode_s`, from its first token taken; `generation_tokens_total` less one token
+per request, over its `_sum`, is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under vLLM's names
+with vLLM's meanings (`num_requests_running`, `num_requests_waiting`, `spec_decode_num_draft_tokens_total`,
+`spec_decode_num_accepted_tokens_total`, `e2e_request_latency_seconds`, `request_decode_time_seconds`, `num_preemptions_total`),
+so a dashboard copied from vLLM fills by swapping the `tensorfold:` prefix for the metric name. `kv_cache_usage_perc` is vLLM's
+KV-cache usage, one unlabeled 0-to-1 reading (`/stats`' `kv.usage_ratio`), published where the engine reports KV memory; earlier
+releases published a per-stream token ratio under this name, which `kv_cache_usage_ratio{pool}` keeps.
 
-More families: `request_queue_time_seconds` (waiting only), `request_prefill_time_seconds` (the engine's
-`prefill_s`), `request_prepare_time_seconds` (`prepare_s`) and `request_time_per_output_token_seconds` (decode
-seconds over the tokens after the first) histograms;
-`request_success_total{finished_reason}` (`stop`, `length`, `tool_calls` once the reply was written, `abort` for a client that left, its final write included, or the shutdown drain deadline, `error`);
-`prefix_cache_queries_total` and `prefix_cache_hits_total` (prompt tokens and those found cached, vLLM's names,
-counted when a request finishes rather than when it is admitted); `process_start_time_seconds`; and `build_info` (1,
-labelled `version`, `backend`, `instance`, `source_revision`, `model`, `kv_dtype`, `mtp_drafts` and `lanes` where
-known). Where the engine counts them: the gauges `lanes{phase}` (`decode`, `prefill`, `memory_wait`), `lanes_max`,
-`requests_held_for_memory`, `kv_memory_budget_bytes`, `kv_memory_held_bytes`, `kv_memory_active_bytes`,
-`prefix_cache_entries`, `prefix_cache_capacity` and `prefix_cache_tokens`, and the counters `memory_waits_total` and
-`memory_stops_total`. The gauge `thinking_loop_guard_enabled` (1 under `--thinking-loop-guard`) and the counter
-`thinking_loop_closes_total{rule}` (thoughts the [thinking loop guard](#thinking-loop-guard) closed, by rule). On the CUDA server, Python garbage collection (`/stats` `gc`): the counters `gc_collections_total{generation}` and `gc_pause_seconds_total{generation}`, and the gauges `gc_pause_max_seconds{generation}` and `gc_pause_recent_p99_seconds`. `client_disconnections_total` (requests the client walked away from, not drain-deadline aborts) and `preemptions_total`
-(background work that gave up a lane to a later request) are published where the server counts those events, and
-never at a fabricated zero.
+More families: `request_queue_time_seconds` (waiting only), `request_prefill_time_seconds` (the engine's `prefill_s`),
+`request_prepare_time_seconds` (`prepare_s`) and `request_time_per_output_token_seconds` (decode seconds over the tokens after the
+first) histograms; `request_success_total{finished_reason}` (`stop`, `length`, `tool_calls` once the reply was written, `abort`
+for a client that left, its final write included, or the shutdown drain deadline, `error`); `prefix_cache_queries_total` and
+`prefix_cache_hits_total` (prompt tokens and those found cached, vLLM's names, counted when a request finishes rather than when it
+is admitted); `process_start_time_seconds`; and `build_info` (1, labelled `version`, `backend`, `instance`, `source_revision`,
+`model`, `kv_dtype`, `mtp_drafts` and `lanes` where known). Where the engine counts them: the gauges `lanes{phase}` (`decode`,
+`prefill`, `memory_wait`), `lanes_max`, `requests_held_for_memory`, `kv_memory_budget_bytes`, `kv_memory_held_bytes`,
+`kv_memory_active_bytes`, `prefix_cache_entries`, `prefix_cache_capacity` and `prefix_cache_tokens`, and the counters
+`memory_waits_total` and `memory_stops_total`. The gauge `thinking_loop_guard_enabled` (1 under `--thinking-loop-guard`) and the
+counter `thinking_loop_closes_total{rule}` (thoughts the [thinking loop guard](#thinking-loop-guard) closed, by rule). On the CUDA
+server, Python garbage collection (`/stats` `gc`): the counters `gc_collections_total{generation}` and
+`gc_pause_seconds_total{generation}`, and the gauges `gc_pause_max_seconds{generation}` and `gc_pause_recent_p99_seconds`.
+`client_disconnections_total` (requests the client walked away from, not drain-deadline aborts) and `preemptions_total`
+(background work that gave up a lane to a later request) are published where the server counts those events, and never at a
+fabricated zero.
 
 ## The Responses API
 
@@ -1177,14 +1176,13 @@ HTTP parsing and slow-client response buffers have a separate transport lifetime
 | `input_text`, assistant output/refusal, function-call/output and plaintext reasoning items | Shared existing chat template/engine; tool-call IDs and assistant phases are retained. |
 | `input_image` data URL | Existing image decoder/processor; the input bytes are self-contained. |
 | `input_image` HTTPS URL | Existing URL security/limits, only with URL fetching enabled. Durable storage preserves the original public URL and separately captures encoded bytes before generation; subsequent turns use that immutable snapshot. SM70 capture reuses its supervised replay worker. |
-| `input_file` with `filename` and base64 `file_data: "data:video/..."` | Enabled for admitted video-capable frontends, including Gemma vision. Embedded video maps to the same bounded decoder/processor route as Chat. The SM70 temporal runtime additionally requires the durable API store and uses its supervised replay decoder. No private video field is exposed; backend-specific model/GPU qualification remains separate. |
+| `input_file` with `filename` and base64 `file_data: "data:video/..."` | Enabled for admitted video-capable frontends, including Gemma vision. Embedded video maps to the same bounded decoder/processor route as Chat. The SM70 temporal runtime additionally requires the durable API store and uses its supervised replay decoder. No private video field is exposed. |
 | Uploaded `file_id`, external `file_url`, PDF/document extraction and hosted tools | Explicitly unsupported. |
 
-The `input_file` field names follow the official schema; OpenAI's [hosted file-input guide](https://developers.openai.com/api/docs/guides/file-inputs) lists document
-formats, so this local video capability is **not a claim that hosted OpenAI models accept video files**.
-Actual V100 video/model quality, resource and performance qualification remains a release gate. The image-only
-workflow is not evidence of pinned video sampling parity. API source checks use CPU/fake-engine execution;
-unmodified SDK checks pin OpenAI Python 3.37.0 separately from production dependencies.
+The `input_file` field names follow the official schema; OpenAI's [hosted file-input
+guide](https://developers.openai.com/api/docs/guides/file-inputs) lists document formats, so this local video capability is **not
+a claim that hosted OpenAI models accept video files**. Its checks ran on the CPU with a fake engine and with an unmodified OpenAI
+Python SDK 3.37.0, not with a model on a V100.
 
 HTTP 400 refuses what this server does not run: built-in tools (web search, file search, computer use and the
 others), `background`, `include` (encrypted reasoning among them), `prompt` templates,
@@ -1194,14 +1192,14 @@ items, and a `previous_response_id` that is not stored.
 
 ## Anthropic Messages
 
-The Messages routes reuse the chat handler and loaded engine. They accept `system`, text/image
-blocks (including mid-conversation system text), `tool_use`/`tool_result`, custom tools and `tool_choice`, sampling, `stop_sequences`, `thinking`
-(disabled, enabled with `budget_tokens`, or adaptive), and `output_config` effort/JSON schema. Image support
-requires a vision-capable model served with `--vision`. Thinking is off unless enabled or adaptive. It round-trips as plaintext with an empty signature;
-`display` does not suppress it. Claude Code's `context_management` keep-all thinking directive is accepted. Mid-conversation system text stays
-in place with its system role; the model's chat template must support later system messages. Turn-scoped
-system messages, per-message output configuration and inline tool changes are unsupported.
-JSON schema output, including Claude Code title requests, requires `pip install 'tensorfold[grammar]'`.
+The Messages routes reuse the chat handler and loaded engine. They accept `system`, text/image blocks (including mid-conversation
+system text), `tool_use`/`tool_result`, custom tools and `tool_choice`, sampling, `stop_sequences`, `thinking` (disabled, enabled
+with `budget_tokens`, or adaptive), and `output_config` effort/JSON schema. Image support requires a vision-capable model served
+with `--vision`. Thinking is off unless enabled or adaptive. It round-trips as plaintext with an empty signature; `display` does
+not suppress it. Claude Code's `context_management` keep-all thinking directive is accepted. Mid-conversation system text stays in
+place with its system role; the model's chat template must support later system messages. Turn-scoped system messages, per-message
+output configuration and inline tool changes are unsupported. JSON schema output, including Claude Code title requests, requires
+[xgrammar](#structured-output).
 
 Usage separates uncached `input_tokens` from `cache_read_input_tokens` and reports `output_tokens_details.thinking_tokens`
 when the backend counts them. Prefix caching remains automatic,
@@ -1214,76 +1212,18 @@ Connect Claude Code using the ID from `/v1/models`:
 ```bash
 ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=local claude --model local-model
 ```
-Maintainers: update the [README deployment guide](../README.md), this API reference and the affected recipes
-in the same change when public request fields, serve options, backend or model capabilities, or container
-deployment instructions change. Keep defaults, runnable examples and validation scope consistent with the source.
-
-## Authentication counter lifetime
-
-Each listener binds authentication configuration at startup. Enabling
-authentication, replacing static keys or the key-file path, or changing
-`--metrics-open` requires a new listener or restart. Contents of an already
-configured key file rotate through atomic replacement and SIGHUP/mtime reload.
-Invalid or empty replacements keep that configured gate enabled and fail closed.
-With no configured keys or key file, handlers use the existing base request path.
-
-
-With API keys configured, `tensorfold:requests_total{key,status}` retains a
-label's counters while that label remains configured. Removing a label retires
-its series; adding it later starts a new series. Changing a key's digest while
-retaining its label preserves its counters. Invalid key-file configuration
-refuses authentication and retires the configured-key series. The unauthenticated
-series remains available.
-
-`tensorfold:http_replies_total{status}` counts replies over the process lifetime,
-including responses whose key label retired while they were in flight. Global
-request, token and timing counters keep their independent engine lifetimes.
-The active configuration bounds per-key series; historical key rotations do not
-retain an unbounded set of labels.
 
 ## Flash Next CUDA proposal and cache options
 
-Flash Next CUDA can select its proposal provider at launch with
-`--draft-method auto|none|mtp|dspark|dflash2` and `--drafter`. DSpark uses the GGUF
-SM70 text provider; DFlash2 requires TP8 GGUF and an exact execution-profile
-pairing manifest. Requests retain the same sampling and `draft` controls;
-provider selection does not replace target verification. Stock MTP remains
-available. See the [Flash Next recipe](recipes/qwen3.8-flash-next.md) and
-[V100 validation limits](records/v100-flashnext-validation.md).
+These are server flags; a request chooses only `draft`, `priority` and its sampling:
 
-Resident Flash Next GGUF concurrent CUDA serving can reserve equal complete
-windows using `--parallel N --kv-full-windows N` (N≥2), or `--kv-full-windows auto`
-for the computed equal full-context capacity. This includes selected
-MTP or DSpark auxiliary KV and serving workspace; the context limit applies to
-each lane. Without the flag, the existing shared growth policy remains.
-On the optimized SM70 profile, positive-temperature requests borrow kept
-prompt state like greedy ones (since 2026-11-19): a cached suffix is computed
-as its own prompt pieces, so it rounds differently from a cold prefill, but it
-is not less accurate. Measured with `tools/quality_eval/quality_eval.py
-cachecheck` (corpus-v2, 185 documents with prompts of at least 64 tokens,
-Q4 `rotorquant-iso64-norm4-h64`, 8x V100): a prompt extending a kept first
-half has decode NLL equivalent to cold (+0.0015, 95% CI [-0.0010, +0.0040],
-margin 0.005) and text-prefill NLL -0.0015 (CI [-0.0053, +0.0032]); an exact
-repeat is equivalent too (+0.0007, CI [-0.0004, +0.0018]) and bitwise
-identical on 157 of 185 documents. With INT8 KV the extension's decode NLL is
-equivalent (+0.00002, CI [-0.0013, +0.0013]); its text-prefill rows are
-+0.0011 (CI [+0.0002, +0.0022]), worse within the 0.005 margin. These are the
-numerics greedy prefix reuse already had; positive temperature now shares
-them. Drafting remains enabled. Raw FP16/INT8 and
-the owned Rotor Q4 formats borrow prompt state; other SM70 Rotor Q4 sides
-prepare cold for either sampler. Independent cold prompts
-retain separate prefill passes while decode windows still batch.
+- `--draft-method auto|none|mtp|dspark|dflash2` and `--drafter` select where drafts come from. The target model checks every
+  draft, whatever the source.
+- `--kv-dtype` and its variants select the cache formats ([formats](fork-reference.md#kv-cache-formats)). On V100, raw FP16 and
+  INT8 and the owned RotorQuant 4-bit formats resume kept prompts, for greedy and sampled requests alike. With
+  `rotorquant-signed128-4` and `rotorquant-signed64-norm4` every prompt starts cold and replies report `tensorfold.cached` 0.
+- `--kv-full-windows N|auto` reserves whole context windows ([V100 options](fork-reference.md#cache-memory-and-vision)).
 
-The Flash Next GGUF/SM70 provider admits FP16, INT8 and the registered RotorQuant
-cache descriptors listed in `families/qwen4_exp/cuda/sm70_kv.py`, independently on
-K and V through the ordinary precision flags. The V100 production launch uses
-`rotorquant-iso64-norm4-h64` (see the [V100 guide](../deploy/v100/README.md)). The
-legacy `rotorquant-signed128-4` and `rotorquant-signed64-norm4` sides keep their
-distinct ordered cache identities and, like any Rotor side outside the owned
-unique-history formats, prepare cold: valid requests report
-`tensorfold.cached == 0`, and MTP stays enabled when requested. This applies to
-serial/twin and concurrent serving. Native and same-format live checks of those
-two legacy sides passed, and actual allocation supported four full 262,144-token
-windows. Same-format functional checks do not imply
-INT8 quality equivalence; measured quality/performance tradeoffs are documented in
-the V100 validation record.
+A resumed prompt computes its last part in other pieces than a cold one and rounds differently. How this changes the quality was
+[measured](records/measurement-archive.md#prompt-reuse-with-positive-temperature-on-flash-next-eight-v100s).
+See the [Flash Next recipe](recipes/qwen3.8-flash-next.md) and its [V100 record](records/v100-flashnext-validation.md).

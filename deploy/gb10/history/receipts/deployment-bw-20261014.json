@@ -28,7 +28,7 @@
   "creation": "make_rollback.py Engine API clone of the replaced container (145d4b86)"
  },
  "changed_configuration": "Image and kernel-cache bind only (cache-python-0.6-bw-52b8f229, was cache-python-0.6-perf-20261013); command and environment equal the rollback clone's.",
- "selection": "docs/optimization-validation.md (decode-bandwidth build) and ~/.tensorfold-bandwidth-ledger-20261014.md on dev-01",
+ "selection": "docs/optimization-validation.md (decode-bandwidth build) and ~/.tensorfold-bandwidth-ledger-20261014.md on DESKTOP_HOST",
  "validation": {
   "installed_package_equals_git_archive": "493 files sha256-equal to git archive 52b8f229 (image adds _fd_owner.abi3.so; 3 READMEs not installed)",
   "gb10_staged_exposure": "test container tf-bw1 (memguard 8192, host monitor): startup, graph capture, then replies at ~30k, ~150k, ~300k and ~650k; no stall or kernel fault; 650k admission showed NVRM NV_ERR_NO_MEMORY retry lines with >= ~17.5 GB available",
@@ -36,7 +36,7 @@
   "gb10_ab": "container A/B ABCCBA vs fd0205a0 image: decode +5.4..+6.5% (mean +5.9%), prompt passes 1.44..1.59x, identical tokens in all 6 starts",
   "post_swap_exactness": "warmup, ~30k explain, ~30k rewrite, ~150k explain on :8888 all EXACT (decode 70.75 / 81.47 / 64.71 tok/s)",
   "gb10_kernel_identity": "every Triton entry run since the cutover has machine code already run on this GB10 (138 from the test container; 3 later _select/_router entries identical to the previous production cache's)",
-  "dev01_sm120": "e2e synthetic hashes ALL 7f47c506ddf9e858 (rq6) and ALL 67a762f3ac80e419 (rq8n/rq8/rq6n) equal the base; GPU suites 693 passed, 2 skipped; KV-pair oracle tests for every six/eight-bit pair 600 passed; multi-graph tests incl. rotorquant8-norm 38 passed; HC decode bit tests and suites 196 passed",
+  "desktop_sm120": "e2e synthetic hashes ALL 7f47c506ddf9e858 (rq6) and ALL 67a762f3ac80e419 (rq8n/rq8/rq6n) equal the base; GPU suites 693 passed, 2 skipped; KV-pair oracle tests for every six/eight-bit pair 600 passed; multi-graph tests incl. rotorquant8-norm 38 passed; HC decode bit tests and suites 196 passed",
   "live_tokenize_count": "55",
   "live_tokenize_metadata": "chat_template_sha256 c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041; context_length 1048576",
   "arithmetic_thinking_off_expected391": true,

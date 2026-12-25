@@ -1,4 +1,8 @@
-# Qwen3.6 CT NVFP4 qualification, 2026-10-17
+# Qwen3.6-35B-A3B NVFP4 with DFlash, 2026-10-17
+
+The compressed-tensors checkpoint with its DFlash drafter on one RTX PRO 2000 Blackwell: tests, API and 54 timed requests.
+Outcome: supported. Reuse of eight head rows (R8) was the fastest and was adopted; since 2026-10-18 a general row policy for all
+BF16 projections replaces it. Guide: [Qwen3.6 recipe](../recipes/qwen3.6-moe.md).
 
 The original `AEON-7/Qwen3.6-35B-A3B-heretic-NVFP4` export and its separate
 DFlash v1 model completed installed-container qualification on the single
