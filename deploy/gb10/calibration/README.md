@@ -1,60 +1,52 @@
-# Additive ModelOpt calibration role (candidate)
+# ModelOpt calibration image
 
-This is a producer-only extension of verification image
-`sha256:2a772b064f593ae9a4436562c4c26ceaa60cec55709992cbf966b74b16bc649c`.
-It does not install packages on the host, replace the serving image, or modify
-the original foundation manifest, bootstrap, prefixes, provider selection or seal.
-The historical upstream-only producer image `91bc` passed CPU API admission,
-including namespace, dependency, file-seal and provider audits. Its guarded GPU
-probe later reached the Hessian pass and failed on Triton 3.9's removed block
-pointer API. Those results do not qualify the new owned source candidate below.
-The owned fork's clean source wheel and `d6b54ef6` producer passed CPU
-admission, followed by a small guarded GPU Local-Hessian calibration. The
-experimental coordinator subsequently completed the full 1,024-sample E4B
-conversion, verified preserved BF16 payloads and exercised the packed target
-with the original BF16 Google assistant in protected development-source runs.
-The corrected focused 39-case GPU regression suite also passed. These are
-separate evidence stages, not installed serving or final quality/performance
-qualification; see [current evidence](EVIDENCE.md) and the
-[test-only application integration](TEST-ENV-INTEGRATION.md).
+An experimental container image with NVIDIA ModelOpt, for turning a BF16 checkpoint into NVFP4 on a GB10. It only produces
+checkpoints. It does not serve models, and serving does not need it: to serve a model, use the [GB10 guide](../README.md).
 
-The public `tensorfold quantize plan` CLI remains planning-only. Execution here
-used experimental coordinator/operator interfaces, not a newly supported public
-conversion command. Runtime checks used original serving image `2a772b06` with
-a source-mounted worktree based on `88277fb5` plus uncommitted integration and
-unselected optimization changes. That commit alone does not reproduce the
-recorded execution. Tested verification widths 1–8, selected 512/4K boundaries,
-rollback, native-head comparisons and request replay/callback checks do not
-replace held-out quality acceptance, quantized native 131,072-token capacity,
-multimodal input, HTTP or immutable installed-image gates. These runs claim no
-performance winner or live cutover; the later installed E4B deployment and its
-own checks are recorded in the [E4B recipe](../../../docs/recipes/gemma-4-e4b.md).
+**Status.** Built and used in October 2026 for one conversion: Gemma 4 E4B with 1,024 calibration samples. That model served on
+the GB10 from 2026-11-01 and was then replaced ([recipe](../../../docs/recipes/gemma-4-e4b.md)). No later conversion and no
+comparison of its quality with the BF16 model on held-out data is recorded here. What ran and what did not:
+[evidence](EVIDENCE.md).
 
-The current pin is owned fork commit
-`a851b028ecbd5f843eb1fc05b93cc2d0abed0de3`, distributed in the
-[TensorFold-hosted incremental bundle](modelopt-fork/modelopt-triton39.bundle)
-with SHA256 `adfee7d91e371c90eebe8c4da33c4eb1572760322187d8f67662990c34a9221d`.
-The commit identifies that bundle's fork history, not a commit claimed to exist
-on NVIDIA's or TensorFold's remote Git history. Its NVIDIA upstream is
-`e352caca3c36236fc15adea2627a9d42788380c4`; the generated
-[source record](modelopt-fork/source.json) and [reconstruction instructions](modelopt-fork/README.md)
-preserve the source, patch and local signature scope. The compatibility change
-remains a producer source candidate; its full-conversion execution evidence is
-not full-featured serving qualification. Base dependencies retain genuine
-upstream metadata. Its HF extra supports Transformers `>=5.5,<5.19`, including
-this baseline's `5.17.0`; stable ModelOpt 0.47 excludes 5.17. The full HF extra
-also adds unrelated DeepSpeed/diffusion dependencies, so this role initially
-requests the base wheel only. Actual quantization and unified HF export imports
-are a required smoke gate; additional genuinely required dependencies must be
-resolved explicitly, not hidden behind import fallbacks.
+**You cannot rebuild it from this repository alone.** The image extends one exact verification image, `sha256:2a772b06…` (CPython
+3.12, 2026-10-30), which is not published. [`role.py`](role.py) checks that ID. For a new base image, change the ID there and
+repeat all steps.
 
-## Prepare native metadata before installation
+There is no public command for a conversion: `tensorfold quantize plan` only writes a plan
+([guide](../../../docs/quantization.md#offline-nvfp4-planning)). The code that ran the conversion is in
+[`src/tensorfold/offline_quantization`](../../../src/tensorfold/offline_quantization/).
+
+| Page or file | Content |
+| --- | --- |
+| [Prepare the inputs](#prepare-native-metadata-before-installation) | baseline, wheel builder, ModelOpt wheel, resolver report, lock |
+| [Build the image](#build-and-api-admission) | the Docker build and its checks |
+| [Rules for GPU runs](#rules-for-gpu-runs) | caches, entrypoint, import paths |
+| [GPU test environment](TEST-ENV-INTEGRATION.md) | a separate image that runs ModelOpt's own GPU tests |
+| [ModelOpt patch](modelopt-fork/README.md) | why ModelOpt is patched, and how to rebuild the patched source |
+
+## The ModelOpt source
+
+The image uses fork commit `a851b028ecbd5f843eb1fc05b93cc2d0abed0de3`. It exists only in the
+[bundle](modelopt-fork/modelopt-triton39.bundle) in this repository (SHA256
+`adfee7d91e371c90eebe8c4da33c4eb1572760322187d8f67662990c34a9221d`), not on NVIDIA's or TensorFold's remote. It is based on
+NVIDIA's `e352caca3c36236fc15adea2627a9d42788380c4`. The [source record](modelopt-fork/source.json) has all hashes.
+
+- Its Hugging Face extra accepts Transformers `>=5.5,<5.19`, which includes the `5.17.0` of the base image used in October 2026; stable
+  ModelOpt 0.47 excludes 5.17. Today's ARM64 pins have 5.22.2, which is outside that range.
+- The full extra also adds DeepSpeed and diffusion packages that are not needed, so only the base wheel is installed. The smoke test
+  imports quantization and the unified Hugging Face export. If it needs another package, resolve that package explicitly.
+- The base image's own packages keep their versions and metadata.
+
+<a id="prepare-native-metadata-before-installation"></a>
+
+## Prepare the inputs
+
+### Conditions
 
 The operator runs all commands in the **exact base image**, CPU only, with no
 NVIDIA devices, the original `foundation_guard.py run` CPU activation, network
 only for metadata/wheel acquisition, bounded memory/no swap and a two-CPU quota.
-Preserve the host's existing affinity policy and record effective affinity:
-this GB10's Docker enforcer selects `5-9,15-19` even when another set is requested.
+Record the CPU set that the container really gets; a host service may change the requested one.
 The original runtime's constraints remain in force. The source checkout/archive
 and built wheel are operator-provided immutable inputs, not an editable copy of
 TensorFold. Preserve the exact archive SHA256, source commit, wheel SHA256,
@@ -74,8 +66,8 @@ baseline. A source-mounted development run must be labeled separately.
 
 ### Bootstrap the wheel builder
 
-The base already has setuptools81 and wheel 0.47. The missing build requirement
-is setuptools-scm; installing the optional `build` frontend is unnecessary.
+The base already has setuptools 81 and wheel 0.47. The missing build requirement
+is setuptools-scm; the optional `build` frontend is not needed.
 First capture the baseline with `role.py snapshot --output /work/baseline`. In that same native
 CPU environment run the full binary-only resolver (no installation):
 
@@ -91,7 +83,7 @@ the same independently audited role with `role.py prepare --kind build-tools`
 and all five preparation flags below. This explicit kind permits only
 setuptools-scm>=8 and its reviewed vcs-versioning dependency; any further
 dependency requires a concrete review. The actual 2026-10-31 native report
-selects setuptools-scm10.3.4 and vcs-versioning2.6.0. The latter's packaging>=26.2
+selects setuptools-scm 10.3.4 and vcs-versioning 2.6.0. The latter's packaging>=26.2
 is satisfied by unchanged baseline 26.3. Hashes come from that actual report;
 these descriptions do not substitute for the generated lock.
 
@@ -99,16 +91,14 @@ Use the generated build-tools context with the same Dockerfile/named context
 and `--target build-tools`. Its CPU smoke imports public backend APIs without
 building source or importing ModelOpt.
 
-The original base has **no Git executable**. A successful Python backend import
-does not qualify it for SCM source building. Source-wheel execution remains
-blocked until the build-tools-only native Git addon is explicitly reviewed.
-Use authenticated Ubuntu 24.04/ARM64 metadata, simulate no-recommends/no-upgrade,
-reject any proposed replacement of an installed package, and retain the exact
-new DEB closure (Depends/Pre-Depends, architecture, versions, URLs and SHA256).
-Materialize only reviewed artifacts offline; preserve every old dpkg version,
-SDK/provider/Python baseline and seal added files/links. Git does not belong to
-the final ModelOpt producer image. No host binary mount or SCM override is a
-replacement for this prerequisite.
+### Add Git to the wheel builder
+
+The original base has **no Git executable**, and setuptools-scm needs one to build the source. So a reviewed Git add-on goes into
+the build-tools image only. Use authenticated Ubuntu 24.04/ARM64 metadata, simulate no-recommends/no-upgrade, reject any proposed
+replacement of an installed package, and retain the exact new DEB closure (Depends/Pre-Depends, architecture, versions, URLs and
+SHA256). Materialize only reviewed artifacts offline; preserve every old dpkg version, SDK/provider/Python baseline and seal added
+files/links. Git does not belong to the final ModelOpt producer image. No host binary mount or SCM override is a replacement for
+this prerequisite.
 
 The read-only archive inspection command is:
 
@@ -142,7 +132,7 @@ install never publishes an OS seal. Python tools and dependency prefixes are
 sealed afterward. The producer's default parent is `sdk`, so it inherits no Git.
 The prerequisite checker verifies the Git OS seal before executing Git itself.
 
-The base's existing dpkg configuration excludes man pages, translations and
+The base's dpkg configuration excludes man pages, translations and
 most documentation, while reincluding copyright and `changelog.*`. Schema2
 inspection pins the exact configuration-file hashes and those five ordered
 rules. It declares every potentially filtered non-runtime path before install;
@@ -153,7 +143,9 @@ This follows dpkg's documented last-match path-filter semantics; dpkg may retain
 extra directory/symlink entries to support included children.
 [Ubuntu 24.04 dpkg path filters](https://manpages.ubuntu.com/manpages/noble/man1/dpkg.1.html).
 
-Before the expensive role audits/source build, run the stdlib-only prerequisite
+### Build the ModelOpt wheel
+
+Before the source build, run the prerequisite
 check in the same CPU environment/user as the forthcoming build:
 
 ```bash
@@ -167,8 +159,7 @@ directory and imports no build backend. The build consumer repeats the checks
 at use and imports Setuptools only after them; it records the actual Git path
 and version. A preflight pass is not a source/build/SCM-version qualification.
 
-After prerequisite/artifact review and D13/D14 admission, the root operator may
-run the sealed source-wheel consumer in CPU mode:
+Then build the wheel in CPU mode:
 
 ```bash
 python3 /opt/tensorfold-calibration/tools/role.py run \
@@ -196,7 +187,9 @@ This build-tools image is not the final producer image and does not become a new
 dependency baseline: producer dependencies are resolved against the original
 exact baseline, using the built wheel as input.
 
-The owned workflow is staged so a dependency conflict fails before installation:
+### Resolve and lock the additions
+
+The steps are ordered so that a dependency conflict fails before installation:
 
 1. Mount the canonical `deploy/gb10/calibration` read-only as `/producer-tools`
    and an empty writable evidence directory as `/work`.
@@ -225,11 +218,12 @@ The generated manifest records baseline-satisfied versions separately from new
 distributions. Local artifacts are permitted only for the source-pinned ModelOpt
 wheel. All other origins require HTTPS, wheel hashes and real native resolution.
 
-## Build and API admission
+<a id="build-and-api-admission"></a>
 
-After D13/D14 review of the actual source, report and generated artifacts,
-assemble a named context containing `manifest.json`, `requirements.lock` and
-`wheels/`, then the root operator may build:
+## Build the image
+
+Have somebody else review the source, the report and the generated files.
+Put `manifest.json`, `requirements.lock` and `wheels/` into one directory, the named context, and build:
 
 ```bash
 set -euo pipefail
@@ -273,6 +267,8 @@ or a promised capability. Any ModelOpt JIT operator later needs separately
 reviewed exact source/cache/compiler identity, bounded workspace and original
 qualified SDK/provider proof before execution.
 
+## Rules for GPU runs
+
 The protected startup mapping supplies the effective compiler/cache paths and
 overrides raw cache environment requests. Isolate producer caches with a
 dedicated host backing mounted at `/cache`, preserving that logical namespace.
@@ -283,14 +279,14 @@ FP8 helper has passed CPU build/load checks and ran in the guarded synthetic GPU
 calibration ([evidence](EVIDENCE.md)); that small run does not qualify its full-model
 numerical behavior.
 
-For future GPU producer execution, preserve the **original** CUDA entrypoint →
-NVIDIA entrypoint → `foundation_guard.py checked-run` chain, and pass
+For a GPU run, keep the **original** chain of CUDA entrypoint, NVIDIA entrypoint and
+`foundation_guard.py checked-run`, and pass
 `python3 /opt/tensorfold-calibration/tools/role.py run SCRIPT` as the final
 consumer. Never substitute a bare Python entrypoint. The producer appends its
 prefix only after managed foundation activation. Actual weights, calibration
 data, resource guard, recipe/export coverage and quality gates remain separate.
 
-The consumer owns a temporary import namespace. Sealed Setuptools81 normally
+The consumer owns a temporary import namespace. Sealed Setuptools 81 normally
 appends its `_vendor` fallback; that exposes its bundled wheel 0.46.3 metadata
 alongside installed wheel 0.47.0 without changing the effective public import.
 The role allows only that exact append after the selected paths and checks the

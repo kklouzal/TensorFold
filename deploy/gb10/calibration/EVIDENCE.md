@@ -1,4 +1,10 @@
-# Producer integration checkpoint
+# ModelOpt calibration: what ran, October 2026
+
+The [ModelOpt calibration image](README.md) on a GB10 (SM 12.1): how it was built, its tests, and the conversion of Gemma 4 E4B
+from BF16 to mixed NVFP4. Outcome: the conversion with 1,024 samples finished, the model ran and was served for a short time from
+2026-11-01 ([recipe](../../../docs/recipes/gemma-4-e4b.md)); a comparison of its quality with BF16 on held-out data is not
+recorded here. Newest results first. "Pending" and "remains" mean the date of the entry. "Root", "D13" and "D14" are the roles of
+the operator and two reviewers.
 
 ## Development-source full conversion and runtime checkpoint
 

@@ -1,10 +1,14 @@
 # Installation runbook
 
-TensorFold needs Linux, CPython 3.15.2 and a supported NVIDIA CUDA environment.
-Choose the [deployment guide](README.md#build-and-run-the-nvidia-container) for
-your host and GPU, then use the [model recipe](docs/recipes/README.md) to select a
-checkpoint and launch options. Check disk space and available memory before
-downloading the checkpoint.
+From an NVIDIA machine to a server that answers, and what to do when it does not. TensorFold needs Linux, CPython 3.15.2 and a
+supported NVIDIA GPU.
+
+1. Choose the [deployment guide](README.md#build-and-run-the-nvidia-container) for your GPU and host. It builds the container.
+2. Choose the [recipe](docs/recipes/README.md) of your model. It names the checkpoint and the options.
+3. Check disk space and free memory, download the checkpoint, start the server.
+4. [Check the endpoint](#check-the-endpoint).
+
+Every option is in the [reference](docs/fork-reference.md#configuration).
 
 ## Check the endpoint
 
@@ -18,146 +22,114 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"local-model","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":128}'
 ```
 
-Use the ID returned by `/v1/models` if the server was started without `--name local-model`.
-The client base URL is `http://127.0.0.1:8080/v1`. Reasoning can appear separately from the answer.
-See [API fields](docs/api.md) for streaming and tool calls.
+Use the ID that `/v1/models` returns if the server was started without `--name local-model`. Clients use the address
+`http://127.0.0.1:8080/v1`. Reasoning can arrive separately from the answer. Streaming, tool calls and images are in the
+[API reference](docs/api.md). A server with API keys needs `-H "Authorization: Bearer $TENSORFOLD_API_KEY"`.
 
 <a id="dgx-spark"></a>
 
 ## NVIDIA GPUs
 
-Use the [pinned NVIDIA build and run instructions](README.md#build-and-run-the-nvidia-container)
-for your GPU and host architecture. The deployment guide supplies the runtime
-and build inputs, and the [model recipe](docs/recipes/README.md) supplies the
-checkpoint and launch options. A source install requires CPython 3.15 and a
-compatible CUDA, Torch, Triton, and extension compiler environment.
+| GPU | Start here |
+| --- | --- |
+| DGX Spark/GB10 | [GB10 guide](deploy/gb10/README.md) |
+| One discrete GPU, Ada or newer | [Discrete-GPU guide](deploy/discrete-gpu/README.md) |
+| Eight V100s, DeepSeek-V4.1 | [Scripts and settings](deploy/v100/ds41/README.md) |
+| Eight V100s, Flash Next or Gemma 4 | [V100 guide](deploy/v100/README.md) |
 
-The first start compiles kernels. Container removal discards an unpersisted installation and cache;
-use a retained container or configure persistent storage when downloads should survive removal.
-There is no `tensorfold[cuda]` extra. Qwen3.8-27B, Flash Next and Nemotron have one- and two-rank CUDA
-engines; Flash Next GGUF on V100s (SM70) also runs `--tp 4` and `--tp 8`; Gemma 4 26B-A4B on eight V100s
-requires `--tp 8`; GLM requires two ranks. Flash Next needs `--no-drafts` when its checkpoint lacks an MTP head. Nemotron CUDA uses its included MTP head and 4-bit/group-64 weights.
-Qwen3.8-27B CUDA requires DFlash2 unless `--no-drafts` selects the serial reference. Flash Next also reads
-the NVFP4 (ModelOpt FP4) checkpoint `ukisai/Swift-1.5-Qwen3.8-Flash-Next-NVFP4` as it ships — its PLE layer
-included, whose table ships as BF16 rows with no per-shard `scales`, a layout the reader takes as it is.
+- The first start compiles kernels and takes minutes. Keep the container, or its cache directory, so that the next start does not.
+- [Which model runs on how many GPUs, with how many requests at once](docs/fork-reference.md#gpus-and-streams).
+- Most models draft tokens to decode faster. If a checkpoint has no draft head or you did not download its drafter, the start says
+  so; `--no-drafts` runs without one.
+- An installation without the container needs matching versions of CUDA, Torch, Triton and a compiler. There is no
+  `tensorfold[cuda]` extra that would bring them ([source installation](docs/fork-reference.md#source-installation)).
 
-CUDA `--parallel auto` serves one request at a time, except Flash Next GGUF GPU histories, which compute
-equal full-context capacity. To share rounds, set `--parallel N` greater than one for Qwen3.8-27B on one or
-two tensor ranks, Flash Next on one rank, Flash Next GGUF/SM70 on TP1/2/4/8, or Gemma 4 `--tp 8` (1-32).
-Other Flash Next checkpoints refuse concurrent tensor-parallel execution. Its separate same-host NCCL expert-rank mode
-keeps request state and vision on rank 0 and supports concurrent requests; see the
-[desktop guide](docs/desktop-report-remediation.md) for asymmetric GPU shards and coverage limits.
-GLM and Nemotron CUDA keep serial request scheduling.
+### Two hosts
 
-For two tensor-parallel ranks, start a container on each host with network devices and locked-memory support:
-
-```bash
-docker run -it --gpus all --ipc=host --network host --device /dev/infiniband \
-  --ulimit memlock=-1 --cap-add IPC_LOCK nvcr.io/nvidia/pytorch:26.07-py3
-```
-
-Install and pull the same checkpoint and drafter on both ranks. Configure `NCCL_SOCKET_IFNAME` and
-`NCCL_IB_HCA` for the actual link if automatic selection fails. Two DGX Sparks on their direct cable expose two
-RoCE devices for the one port; list both, `NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1`. With `rocep1s0f1` alone, the
-27B read a 7k-token prompt about 8% slower in our runs, and decoded at the same speed. Start rank 1 first, then
-rank 0:
+Qwen3.8-27B, Flash Next (affine checkpoints) and Nemotron can share a model between two hosts, and GLM needs at least two GPUs.
+Both hosts need the same TensorFold, checkpoint, drafter and options. Start rank 1 first, then rank 0:
 
 ```bash
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name local-model --host 0.0.0.0
 ```
 
-Replace the documentation address with rank 0's reachable address. Both ranks must agree on context and
-drafting settings. The default rendezvous port is 29551. The rendezvous port and the link between the ranks
-are not authenticated: keep them on a private link, or firewall the port to the peer.
-NCCL discovery first uses the active interpreter's `nvidia.nccl` package locations,
-then Torch's bundled library, then the system linker and native multiarch directories.
-It does not scan unrelated Python installations. A namespace portion without the
-library may be followed by another portion; an installed package with no runtime,
-or a selected wheel/bundled library that cannot load, fails with its original cause.
-Repair that environment instead of silently loading a different NCCL version.
-A nonempty `TF_NCCL_LIB=/absolute/path/to/libnccl.so.2` explicitly selects another
-provider and must itself load successfully; an empty value uses normal discovery.
+A container needs the network devices and permission to lock memory. Add these to `docker run`, and the options above after `serve
+MODEL`:
 
-The same-host expert launcher binds only loopback. Its POSIX listener enables
-`SO_REUSEADDR` before bind so newly started sessions can restart after their peers
-and listener retire, including accepted connections in `TIME_WAIT`. An active
-listener still causes `EADDRINUSE`; no port stealing, `SO_REUSEPORT` or automatic
-different-port retry is enabled. A `TIME_WAIT` socket from an older listener that
-did not enable reuse may still need to expire once. Native FD-handoff failure
-still requires the launcher's rank-process containment, rather than retrying an
-uncertain descriptor in that process.
+```text
+--ipc=host --network host --device /dev/infiniband --ulimit memlock=-1 --cap-add IPC_LOCK
+```
+
+- Replace `192.0.2.1` with an address of rank 0 that rank 1 can reach. The port is 29551 (`--master-port`).
+- **The link has no login.** Keep it on a private cable or network, or open the port to the other host only.
+- If the hosts choose the wrong network, set `NCCL_SOCKET_IFNAME` and `NCCL_IB_HCA`. Two DGX Sparks on their direct cable show two
+  devices for one port; name both: `NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1`. With `rocep1s0f1` alone, the 27B read a 7k-token prompt
+  about 8% slower in our runs, and decoded at the same speed.
+- NCCL comes from the active Python's `nvidia.nccl` package, then from Torch, then from the system. A package that is there but
+  does not load stops the start: repair it, or set `TF_NCCL_LIB=/absolute/path/to/libnccl.so.2`.
+- "Address already in use" after a restart means that an old server still listens, or that an old connection has to expire. The
+  server does not switch to another port by itself.
+
+Several GPUs in one host are started by `tools/launch_cuda_tp.py`, see the [V100 guide](deploy/v100/README.md). To put only the
+experts of Flash Next on further GPUs of a host, see [expert
+ranks](docs/records/desktop-report-remediation.md#same-host-expert-ranks).
 
 ### Managed RTX CUDA installation
 
-For production CUDA, prepare the [audited native foundation inputs](deploy/gb10/foundation.md)
-and build the maintained image. The foundation supplies the selected official
-nightly Torch/Triton and CUDA providers; installing stable Torch or another CUDA
-wheel family into that environment is not an update procedure. App/test installs
-use disjoint hash locks, exact constraints and full foundation audits. Managed
-`tensorfold update` refuses in-place changes and directs an immutable rebuild.
+The container keeps Torch, Triton and the CUDA libraries in a protected part, with pinned versions
+([foundation](deploy/gb10/foundation.md)). Do not install another Torch or CUDA wheel into it. `tensorfold update` refuses to
+change it: build a new image instead.
 
-Unmanaged developer environments retain package/toolkit discovery for diagnosis.
-Their dependency stack and native execution need their own qualification; they
-do not inherit a managed image's provider or model evidence. On a card other jobs
-share, reserve the actual required memory and select context through admission.
+In an environment of your own you choose the versions, and nobody has tested your combination. On a GPU that other jobs use, limit
+the memory (next section).
 
 ## Memory and context
 
-Omit `--context`, or pass `--context 0`, to target the affordable native
-capacity. GLM targets 2,051 tokens and Nemotron targets 16,384 by default,
-subject to the admission estimate. A positive context that cannot fit is
-refused at startup.
+Without `--context`, the server takes the largest window that fits (GLM at most 2,051 tokens, Nemotron at most 16,384). A number
+that does not fit stops the start. Then use a shorter context, a shorter reply limit, a smaller KV format or a smaller checkpoint,
+or [keep experts in system memory](docs/recipes/ram-experts.md).
 
-On CUDA, a discrete card's admission budget is its own free memory less a floor of a tenth of its memory, at
-least 4 GiB (`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` overrides that device floor, down to zero; explicit full-window
-headroom profiles use the free memory as-is); on a unified GPU it is the host's available memory less a floor of a
-tenth of RAM, at least 4 GiB. `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps that
-grant from above in GiB, subject to the free-memory limit:
+| GPU | What the server may use |
+| --- | --- |
+| Discrete | The card's free memory less a tenth of the card, at least 4 GiB |
+| Unified (DGX Spark) | The host's available memory less a tenth of RAM, at least 4 GiB |
+
+| Variable | Changes |
+| --- | --- |
+| `TENSORFOLD_MEMORY_RESERVE_GIB` | What stays free, at least 2 |
+| `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` | The same for a discrete card only, down to 0 |
+| `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | The most that the server uses, in GiB |
 
 ```bash
 TENSORFOLD_CUDA_MEMORY_LIMIT_GB=31 tensorfold serve nvidia/Qwen3.8-27B-NVFP4
 ```
 
-A budget close to a shared pool can end requests with CUDA errors mid-reply, which is why both keep a floor;
-`TENSORFOLD_MEMORY_RESERVE_GIB` (2 GiB or more) moves the unified floor, and the discrete one unless the device
-override is set. A discrete card's host need is its loading
-buffers, which startup checks on its own.
-Requested replies need cache space too. Reduce context, reply length, or checkpoint size after a memory
-refusal.
-Measured memory and speed for the RTX PRO 2000 desktop integration (Source06) are recorded in the
-[default-prefetch reference](docs/fork-reference.md#current-default-prefetch-reference), the
-[RotorQuant7 decoder comparison](docs/fork-reference.md#controlled-rotorquant7-decoder-comparison) and the
-[frozen-source shipping qualification](docs/fork-reference.md#frozen-source-shipping-qualification), each with
-its exact source, image and workload scope; they are not universal release-qualified memory or speed. See the
-[memory/context guide](docs/fork-reference.md#context-rope-and-yarn). Do not assume model-file size is the whole process
-footprint. Prompt caching uses token-derived message boundaries; `--prefill-grid` is no longer an option.
+With too little left free, requests can end with CUDA errors in the middle of a reply, and on a unified GPU the whole host can
+freeze. Lower a reserve only with room to spare. The size of the model's files is not the
+size of the process: KV cache, workspace and compiled kernels come on top
+([context](docs/fork-reference.md#context-rope-and-yarn), [KV formats](docs/fork-reference.md#kv-cache-formats)). Measured sizes
+are in the [archive](docs/records/measurement-archive.md).
 
 ## Updating
 
-Maintain this Python fork through its owned `python-0.6` Git branch. Fetch
-`upstream/python-0.6` into an isolated integration branch, preserve fork contracts,
-and run the affected gates before promotion. Upstream `main` is a separate native
-engine. Follow [the integration workflow](CONTRIBUTING.md#pulling-upstream-changes).
+Build an image from the newer commit, replace the container, and keep the old image until the new one has answered a real request
+([update](docs/fork-reference.md#update)). A `git pull` or a package installation changes nothing in a container that runs.
 
-`tensorfold update --check` checks only this fork's published releases. Its updater
-requires an available validated fork tag and refuses dirty editable checkouts;
-absence of a release is an explicit failure. Deployed containers are updated by
-building and qualifying a new image from the selected commit, then replacing the
-container. Keep the prior image/configuration for rollback. Source merges and
-package installation do not change a running container's code.
+`tensorfold update --check` looks for published releases of this fork only. Upstream's changes are merged as
+[CONTRIBUTING.md](CONTRIBUTING.md#pulling-upstream-changes) describes.
 
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| Command not found | Activate the installation environment |
-| Download failure | Repository ID, access and free disk space |
-| `info` succeeds but `serve` downloads | `info` reads only configuration |
-| Rejected checkpoint | Quantization, model family and draft-head requirements |
-| Client cannot connect | Server process, `/health`, base URL and model ID |
-| Two-rank startup waits | Link reachability, rendezvous port, NCCL devices and matching settings |
-| CUDA start stops after `loading …`, GPU idle | `kill -USR1 <pid>` prints every thread's Python stack. Inspect the named extension-build path and live builder. Pinned Torch uses an OS advisory lock released when its owner exits; its persistent marker must remain. Stop the owning start before retrying; do not delete a live or persistent advisory-lock marker. |
-
-Unsupported architectures or formats need a family implementation. See [adding a CUDA family](docs/recipes/adding-a-cuda-family.md); forcing an unsupported checkpoint to load
-is not an installation fix.
+| Command not found | Is the installation's environment active? |
+| Download fails | Repository ID, access rights, free disk space |
+| `info` works but `serve` downloads | `info` reads only the configuration |
+| Checkpoint rejected | [Weight format, family and draft head](docs/fork-reference.md#supported-models-and-formats). An unknown architecture needs [a new family](docs/recipes/adding-a-cuda-family.md); it cannot be forced to load |
+| Out of memory at the start | [Memory and context](#memory-and-context) |
+| Client cannot connect | Is the process running, does `/health` answer, are address, port and model ID right? In a container: `--host 0.0.0.0` and a published port |
+| HTTP 401 | The server has [API keys](docs/api.md#api-keys) |
+| HTTP 503 | The server is stopping, or `--max-pending-requests` is reached. The reply names how long to wait |
+| Two hosts wait for each other | Network between them, port 29551, NCCL devices, equal options |
+| The start stops after `loading …`, GPU idle | Another process may be compiling. `kill -USR1 <pid>` prints every thread's Python stack; look at the extension's build path and its builder. Stop the start that owns the lock before you try again. Do not delete the lock file: Torch releases the lock when its owner exits, and the file stays by design |

@@ -161,7 +161,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                           help="Flash Next CUDA, or Gemma 4 and DeepSeek-V4.1 at --tp 8: execute whole forwards eagerly; "
                                "required by the initial SM70 media profile")
     endpoint.add_argument("--vision-urls", action="store_true",
-                          help="with --vision, accept public HTTP(S) image URLs (default: data URLs only)")
+                          help="with --vision, accept public HTTPS image URLs (default: data URLs only)")
     endpoint.add_argument("--vision-offload", action="store_true",
                           help="with --vision on CUDA, keep the image tower in host RAM and copy it to the GPU only "
                                "while an image is encoded (frees about 5 GiB of the startup budget on a small card; "

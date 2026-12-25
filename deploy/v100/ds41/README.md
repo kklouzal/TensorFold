@@ -4,11 +4,19 @@ These scripts start the server with the settings that are in daily use. How it w
 [recipe](../../../docs/recipes/deepseek-v41-v100.md). Building a release, testing and rolling back: the
 [release guide](../../../docs/development/releasing.md).
 
+| File | Use |
+| --- | --- |
+| [`ds41.env.example`](ds41.env.example) | the settings that all scripts read: paths, port, memory |
+| [`build.sh`](build.sh) `TAG [COMMIT]` | makes the image of a commit |
+| [`kernels.sh`](kernels.sh) `IMAGE` | compiles the CUDA kernels before a start |
+| [`serve.sh`](serve.sh) `NAME IMAGE [OPTIONS]` | starts the server and waits until it answers |
+| [`release.sh`](release.sh) `OLD NEW IMAGE [TEST COMMAND]` | replaces a running server, and goes back if the new one does not start |
+
 ## What you need
 
 - Eight V100-SXM2 with 32 GB each, in two NVLink groups of four. Other layouts start, but nothing here was measured on them.
-- About 230 GiB of free host memory for the settings below. With less, lower `DS41_HOST_BYTES`: the Engram table alone needs 103 GiB, and
-  the rest holds idle chats.
+- About 230 GiB of free host memory for the settings below. With less, lower `DS41_HOST_BYTES`: the Engram table alone needs 103 GiB,
+  and the rest holds idle chats.
 - The [host settings](../../../README.md#required-host-settings-for-deepseek-v41-on-v100). They matter: without them the kernel moves
   pinned memory around all the time.
 - A TensorFold V100 image with the media layer: [V100 guide](../README.md), [media layer](../media-foundation.md).
@@ -27,7 +35,8 @@ The server reads a small folder with the tokenizer and one `config.json`; the la
 
 In use here: the seven IQ2_XXS shards, the `mmproj` file and `DeepSeek-V4.1-Flash-1214-DSpark.gguf`, all from
 [AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF);
-tokenizer and `config.json` from [the base model](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214). What is in them: [the model](../../../docs/recipes/deepseek-v41-v100.md#the-model).
+tokenizer and `config.json` from [the base model](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214). What is in them:
+[the model](../../../docs/recipes/deepseek-v41-v100.md#the-model).
 
 Added to `config.json` (absolute paths; the scripts mount `DS41_MODELS` at the same path in the container):
 
@@ -80,7 +89,7 @@ Stop it with `docker stop -t 305 ds41`. The server then saves its chats; a short
 | --- | --- | --- |
 | `--parallel` | 16 | rarely. It limits the requests that run at once; more of them wait in line. Drafting works up to 12 streams |
 | `--context` | 1048576 | never for speed: short chats do not pay for a large context |
-| `--kv-full-windows` | 1 | never here: the pool is shared, and this only guarantees that one chat can use the full context |
+| `--kv-full-windows` | 1 | never here: the pool is shared, and this only guarantees that one chat can use the full context. DSpark refuses to start without the option |
 | `--kv-dtype` | `rotorquant-iso64-norm4-h64` | never: 4-bit pages and 8-bit window rows hold several times more than the native format at the measured quality |
 | `--expert-tensor-parallel-size` | 4 | only for more KV memory at lower decode speed (2 or 1; not tuned further) |
 | `--expert-balance-state` | a file in the state folder | keep it. The server learns which experts are busy and moves them at most once an hour; the file keeps that over restarts |
@@ -97,8 +106,8 @@ Do **not** set `TENSORFOLD_DS41_EXPERIMENT_*` in normal use. They exist for test
 
 ## Check that it runs well
 
-- The start is done when the log says `serving deepseek-v4.1-flash at ...`. The lines before it show the KV pool (161,045 pages here), the
-  draft rows (`DSpark verify rows ...`) and whether saved chats were restored or discarded.
+- The start is done when the log says `serving deepseek-v4.1-flash at ...`. The lines before it show the KV pool (161,045 pages here),
+  the draft rows (`DSpark verify rows ...`) and whether saved chats were restored or discarded.
 - `curl -s localhost:8000/stats` shows `server.source_revision` (the commit of the image), the pool, and accepted drafts.
 - Compare with the [measured speeds](../../../README.md#measured-performance-and-tested-hardware). `tools/ds41_checks/decode_sweep.py`
   measures the time of a round on your machine. Lower power limits make rounds longer.
@@ -107,6 +116,6 @@ If something is wrong: [symptoms and causes](../../../docs/development/releasing
 
 ## Status
 
-`serve.sh` gives exactly the options of the running production server (compared on 2026-12-25). `build.sh` built its commit with the same
-files, and `kernels.sh` its 22 kernel modules. Starting a server through `serve.sh` and the whole of `release.sh` were tested with
+`serve.sh` gives exactly the options of the running production server (compared on 2026-12-25). `build.sh` built its commit with the
+same files, and `kernels.sh` its 22 kernel modules. Starting a server through `serve.sh` and the whole of `release.sh` were tested with
 stand-ins for `docker` only, not yet on the GPUs.

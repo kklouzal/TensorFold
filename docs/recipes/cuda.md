@@ -1,111 +1,57 @@
-# CUDA implementation
+# CUDA guide: formats, precision, memory
 
-CUDA families read supported checkpoints through PyTorch loaders and execute family-specific Triton and
-CUDA kernels. Use the [runbook](../../RUNBOOK.md#nvidia-gpus) for the container and two-rank setup.
+What all model families share on NVIDIA GPUs: which checkpoint formats they read, in which arithmetic they run, and how memory is divided. The
+page of your model in the [recipe book](README.md) says how to start it; the [runbook](../../RUNBOOK.md#nvidia-gpus) covers the container and
+servers on two machines.
 
-This fork targets NVIDIA CUDA on Linux.
+- [Families and formats](#families-and-formats)
+- [Prompt precision](#prompt-precision) (`--prefill-fp8`) and [NVFP4 precision](#nvfp4-precision) (`--precision`)
+- [Requests and memory](#requests-and-memory): `--parallel`, `--context`, reserves; [cache memory](#cache-memory)
+- [Rules for the code](#rules-for-the-code) and [measuring](#measuring)
 
-| Family | CUDA execution |
-| --- | --- |
-| [Qwen3.8-27B](qwen3.8-27b.md#cuda) | One or two ranks, DFlash2 trees and context copies |
-| [Flash Next](qwen3.8-flash-next.md#cuda) | One or two ranks, MTP chains and CUDA graphs |
-| [Nemotron 3.5 Lightning](nemotron-3.5.md#cuda) | One or two ranks, MTP chains and CUDA graphs |
-| [GLM-5.3-Flash](glm-5.3-flash.md#cuda) | Two ranks, MTP and optional DFlash2 |
-| [Qwen3.6-35B-A3B](qwen3.6-moe.md#cuda-execution) | One rank, MTP chains and context copies, CUDA graphs |
+## Families and formats
 
-An EXL3 checkpoint's trellis is read by one shared module for every family, any codebook (3inst, mcg, mul1)
-and any width 1 to 8, mixed across a checkpoint and inside one MoE layer: `src/tensorfold/cuda/exl3/`. A family
-whose CUDA engine reads it declares `EXL3_VARIANT = "any"`, and TensorFold checks the checkpoint before
-downloading. The dense linear layer, its plan and its measured throughput are in [EXL3 weights](exl3.md);
-`python -m tensorfold.cuda.exl3.inspect MODEL_DIR` prints what a checkpoint holds.
+| Family | GPUs in one model | NVFP4 | EXL3 | MLX weights | Drafts |
+| --- | --- | --- | --- | --- | --- |
+| [Qwen3.8-27B](qwen3.8-27b.md#cuda) | one; two with MLX weights | one GPU | any codebook and width, one GPU | 2 to 8 bits | DFlash2 trees, copies of the context |
+| [Flash Next](qwen3.8-flash-next.md#cuda) | one; two with MLX weights; eight V100s with GGUF | one GPU | any codebook and width, one GPU | 4-bit | MTP |
+| [Qwen3.6 MoE](qwen3.6-moe.md#cuda-execution) | one | compressed-tensors | no | 4-bit | MTP or DFlash v1, copies of the context |
+| [Nemotron 3.5 Lightning](nemotron-3.5.md#cuda) | one or two | no | no | 4-bit | MTP |
+| [GLM-5.3-Flash](glm-5.3-flash.md#cuda) | two or four | no | 4-bit `mcg` only | 4-bit | MTP, optional DFlash2 |
+| [Gemma 4](gemma-4.md) | one; eight V100s | compressed-tensors, ModelOpt | no | 4-bit and mixed 4/6-bit | DFlash and others |
+| [DeepSeek-V4.1](deepseek-v41-v100.md) | eight V100s | no | no | no, GGUF | DSpark |
 
-The shared [metadata resolver](../model-metadata.md) reconciles recognized
-quantization sidecars before format preflight. NVFP4 activation selection follows
-per-projection declarations and validated scales; W4A16 remains weight-only even
-when a stored input scale exists. Explicit precision flags remain authoritative.
-Reply EOS also includes the tokenizer's declared EOS, and template file/name
-overrides use the same captured source for rendering, probes and counting.
+GGUF is read only by the two V100 lanes, Flash Next and DeepSeek-V4.1. `tensorfold serve` loads the checkpoint you name; it picks none by itself.
+A quantization file beside the weights is compared with `config.json` before loading ([metadata](../model-metadata.md)).
+`python -m tensorfold.cuda.exl3.inspect MODEL_DIR` prints what an [EXL3 checkpoint](exl3.md) holds.
 
-## Checkpoints
+Community checkpoints that were loaded and served here: `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw`, a copy of `brandonmusic/GLM-5.3-Flash-tr3-4bpw`
+under the ShapleyMCG License 1.0, and `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4`. Never tried: `Mia-AiLab/Qwen3.8-27B-EXL3`, its 2.0 and 3.5 bpw versions,
+and the drafter `Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw`.
 
-On CUDA, TensorFold serves NVFP4 and EXL3 checkpoints, usually the ones Mia-AiLab's DGX Spark recipes run or your
-own exports, and MLX-affine 4-bit checkpoints where supported. `tensorfold serve` loads
-the checkpoint you name; it picks none by itself.
-
-| Family | NVFP4 | EXL3 | MLX 4-bit |
-| --- | --- | --- | --- |
-| Qwen3.8-27B | `nvidia/Qwen3.8-27B-NVFP4`, one rank | `turboderp/Qwen3.8-27B-exl3`, one rank | one or two ranks |
-| Flash Next | `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` (a mirror of local-inference-lab's), `local-inference-lab/Qwen3.8-Flash-Next-NVFP4`, `RadixArk/Qwen3.8-Flash-Next-NVFP4`, one rank | `turboderp/Qwen3.8-Flash-Next-exl3`, one rank | one or two ranks |
-| GLM-5.3-Flash | not read | `brandonmusic/GLM-5.3-Flash-tr3-4bpw` (Brandon M. Music's; re-hosted as `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw`), two ranks (experimental) | two ranks |
-| Qwen3.6-35B-A3B | Supported CT NVFP4, one rank ([recipe](qwen3.6-moe.md#original-ct-nvfp4-and-dflash-v1)) | not read yet | one rank |
-| Nemotron 3.5 Lightning | not read yet | not read yet | one or two ranks |
-
-Mia-AiLab's checkpoints on Hugging Face (30 Sep 2026):
-- Loaded and served here: `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw` (two Sparks; a byte-identical re-host of Brandon M.
-  Music's `brandonmusic/GLM-5.3-Flash-tr3-4bpw`, under his ShapleyMCG License 1.0) and
-  `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` (found by its `model_type`, `qwen3_8_flash_next`).
-- Not tried yet: `Mia-AiLab/Qwen3.8-27B-EXL3`, `Mia-AiLab/Qwen3.8-27B-EXL3-2.0bpw`,
-  `Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw`, `Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw` (a drafter),
-  `Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw` and `-3.0bpw` (DeepSeek-V4 then had no CUDA engine; the later
-  [DeepSeek-V4.1 V100 lane](deepseek-v41-v100.md) reads GGUF, not EXL3).
-- Not readable: the GGUF repositories (`Qwable-3.6-27b`, `Qwable-3.6-27b-MTP`, `Qwable-3.6-35b`,
-  `Gemmable-4-12B-MTP-GGUF`, `Gemmable-4-31B-MTP-GGUF`); TensorFold then read no GGUF. Its later GGUF readers
-  are the V100 Flash Next and DeepSeek-V4.1 lanes; the former GLM MLX recipe converted Q8_0 GGUF files offline
-  ([historical GLM recipe](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#8-bit-from-a-q8_0-gguf-without-loss)).
-
-Prompts take bf16 activations by default. What that costs against the FP8 prompt path (`--prefill-fp8`), by
-format ([prompt precision](#prompt-precision)):
-- EXL3, every family: nothing; EXL3 prompts never took FP8 activations.
-- NVFP4: about level on Flash Next (0.94-1.03x from 2k to 64k on local-inference-lab's export; RadixArk's has no
-  FP8 prompt kernel, so nothing changes). The 27B's NVFP4 export runs its prompts in its own math by default
-  ([NVFP4 precision](#nvfp4-precision)): 6,296-7,484 tok/s from 2k to 32k on an RTX PRO 6000, 0.95-0.97x vLLM's;
-  at `--precision full` its bf16 prompts run 3,005-3,267 tok/s.
-- MLX 4-bit: 0.73-0.82x on the 27B and 0.90-0.96x on Qwen3.6 from 2k to 128k; `--prefill-fp8` gives that speed
-  back at FP8's precision. Flash Next's, GLM's and Nemotron's MLX 4-bit prompts were already bf16, so nothing
-  changes for them.
-
-## Arithmetic and state
-
-Each engine defines its own serial reference. A verify row uses the same group order, K split and
-rounding as that row alone. Attention partitions depend on absolute key position; router ties use a
-stable ID order. Recurrent commits replay the accepted path with the same update routine.
-
-A multi-rank engine opens its communicator with `tensorfold.cuda.comm.open_comm`: NCCL (`TF_COMM_BACKEND`, when
-set, must name `nccl`), and the ranks refuse to start with different Store policies. Its `exchange` trades tensors
-with a peer (an NCCL send / receive group), and `check` raises a recorded transfer failure after a synchronizing
-exchange. A transport moves bytes, so a reply never depends on it.
-
-The default two-rank decode paths gather fp32 partials and add them in rank order. The dense Qwen
-prefill path gathers bf16 partials and adds them in fp32. Rank 0 chooses the window and both ranks
-execute the same forwards. Prefix token IDs must describe the state actually cached on each rank.
-CUDA graphs replay the same kernels using stable buffers; changing capture shapes must preserve these rules.
-
-## Shared kernels and prefill
-
-`tensorfold/cuda/kernels/qmm.py` packs 4-bit weights for the shared CUDA matmul. Its decode kernel fixes
-the K split by weight shape, while the prompt kernel (`qmm_prefill.cu`) rounds each weight once to bf16 and adds
-every product over K in one fp32 chain, the arithmetic of MLX's prompt matmul. NVFP4, FP8 and MXFP8 weights take
-`nvfp4/prompt.cu`, where each weight is exact in bf16. Prompts run in chunks of up to 4,096 tokens with bf16
-activations, as decode does. A row's bits never depend on its chunk or the kernel's tile, so a resumed prompt
-equals a fresh one; they differ from decode's, so the engines retain prompt-end states and prefill replies
-again on a follow-up.
-
-`tensorfold/cuda/kernels/gdn.py` and `attention.py` support several streams in one call. Each stream
-supplies its own tree, cache offsets and accepted path. `tensorfold/cuda/experts.py` groups routed
-row/expert pairs so the MLX 4-bit formats of Flash Next, GLM and Nemotron share expert kernels, with
-separate prefill and decode forms. A shared call must preserve each row's arithmetic and each stream's cache.
-
-<a id="prompt-precision"></a>
-
-### Prompt precision
+## Prompt precision
 
 Prompt matmuls take bf16 activations by default. `--prefill-fp8` switches the ones that have an FP8 kernel (the
 27B's and Qwen3.6's MLX 4-bit projections, and the FP8, NVFP4 and MXFP8 layers of NVFP4 checkpoints) to e4m3
 activations with one scale a row, the arithmetic of TensorFold 0.5.0's prompts; `--no-prefill-fp8` asks for bf16 by
 name. A checkpoint with per-channel FP8 layers ([NVFP4 precision](#nvfp4-precision)) refuses `--prefill-fp8` at
-startup: its checkpoint math already gives those layers e4m3 prompt rows, one scale a token. e4m3 keeps 3 mantissa
-bits to bf16's 7, and one scale a row loses a row's small values when one of its channels is large. Either way a drafted reply equals the same server's serial one and a resumed prompt equals a fresh one;
-only the prompt's own arithmetic changes.
+startup: its checkpoint math already gives those layers e4m3 prompt rows, one scale a token.
+
+FP8 prompts are faster and less exact: e4m3 keeps 3 mantissa
+bits to bf16's 7, and one scale a row loses a row's small values when one of its channels is large. Either way a drafted
+reply equals the same server's serial one and a resumed prompt equals a fresh one; only the prompt's own arithmetic
+changes.
+
+What BF16 prompts cost against FP8 prompts:
+
+| Format | Speed of BF16 prompts relative to FP8 |
+| --- | --- |
+| EXL3, all families | the same; EXL3 prompts never used FP8 activations |
+| MLX 4-bit, Qwen3.8-27B | 0.73-0.82x from 2k to 128k tokens |
+| MLX 4-bit, Qwen3.6 | 0.90-0.96x from 2k to 128k |
+| MLX 4-bit, Flash Next, GLM, Nemotron | no FP8 path |
+| NVFP4, Flash Next | 0.94-1.03x from 2k to 64k (local-inference-lab's export); no FP8 path for RadixArk's |
+| NVFP4, Qwen3.8-27B | uses the checkpoint's own math instead, see [NVFP4 precision](#nvfp4-precision) |
 
 Quality over 8 sequences of 4,096 tokens (wikitext-2, CPython source, chats), every position scored. The reference
 is an fp32 forward from the checkpoint (every activation in fp32, the 4-bit weights dequantized exactly); Flash Next
@@ -138,13 +84,10 @@ whose matmuls take FP4 activations (FP8 on their FP8 layers):
 | | FP8 | 7,766 | 8,208 | 7,715 | 6,735 | 5,376 | 3,819 |
 | | vLLM, NVFP4 checkpoint | 5,907 | 5,881 | 5,090 | 3,951 | 2,693 | |
 
-On Flash Next's NVFP4 checkpoint (MXFP8 attention and DeltaNet layers), bf16 prompts run 0.94-1.03x the FP8 ones
-from 2k to 64k. Most of the 27B's prompt time is matmuls, four fifths of a chunk at short context. At bf16 they run at
+Most of the 27B's prompt time is matmuls, four fifths of a chunk at short context. At bf16 they run at
 about 88 TFLOPS, 84% of the GB10's practical bf16 rate, against about 130 for the FP8 kernel.
 
-<a id="nvfp4-precision"></a>
-
-### NVFP4 precision
+## NVFP4 precision
 
 An NVFP4 checkpoint names the formats of its activations as well as its weights. `--precision checkpoint`, the
 default, runs that math, as the checkpoint's own runtimes do: each row is quantized under the checkpoint's static
@@ -163,51 +106,18 @@ GPU runs under `checkpoint` (its startup line says which; no GPU from 8.9 is ref
 | SM 12.x (RTX 50, RTX PRO 6000 Blackwell, DGX Spark) | FP4 x FP4, block-scaled mma | FP8 x FP8 |
 | SM 8.9-10.x (RTX 40, H100, H200, B200) | W4A16 (bf16 activations) | FP8 x FP8 |
 
-Flash Next ModelOpt routed experts follow their per-projection declarations:
-weight-only projections stay W4A16; declared static group-16 A4 uses native math
-on SM12. A routed bank must have uniform activation declarations; mixed A4 and
-weight-only projections require `--precision full`. Its `input_scale` and
-`weight_scale_2` are direct dequantization scales.
-TensorFold uses explicit FP32 round-to-nearest operations and multiplies the
-original scales for alpha, without a reciprocal roundtrip. This defines its
-native arithmetic; it does not promise bit identity with ModelOpt training
-fakequant or another runtime's approximate-reciprocal kernel. Shared experts,
-backbone and MTP retain their own declared representations and draft exclusions.
-An expert group negotiates one math policy before expert payload allocation: all-native ranks
-can use A4; a group containing a nonnative rank uses W4A16 throughout.
+Flash Next's ModelOpt experts follow the declaration of each projection: FP4 activations where the export declares static group-16 inputs, 16-bit
+activations where it declares weights only. One expert bank must be uniform; a mixed one needs `--precision full`. If one GPU of an expert group cannot
+run FP4 math, the whole group uses 16-bit activations. Bit identity with ModelOpt's training code or other engines is not promised.
 
-Installed ARM source `bd1f0e9d` ran the full Flash Next ModelOpt export
-`dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4` on GB10 with resident routed
-experts, SSD n-grams, native MTP, vision and four concurrent slots. The
-[source-specific validation](../gb10-nvfp4-validation.md) records exact 512-token
-serial/MTP/concurrent identity, image/video and strict-tool checks, observed HTTP
-rates and remaining final-composition/performance gates.
+`--prefill-fp8` belongs to `--precision full`: under the checkpoint's math prompts already take FP4 and FP8 activations, so the server refuses the
+pair.
 
-The normal public constructor was exercised on `RishabhSinha/Qwen3.5-9B-NVFP4` revision
-`d51f8fa57a09df7d91a2d84017b7f7cb310887da`, a compressed-tensors `nvfp4-pack-quantized` export,
-on the RTX PRO 2000 Blackwell with 16 GB VRAM and 64 GB RAM. The Source06 image identified in the
-[README](../fork-reference.md#additional-exercised-checkpoints) completed nine 64-token generations each for
-`full` and `checkpoint`, exactly matching each mode's prior teacher. The runs used context 512, one stream,
-max row width 16, BF16 KV, drafts off, `--prefill-fp8` disabled and the default 4 GiB reserve, through the
-public constructor without admission, loader or precision hooks. Checkpoint/model bytes remained unchanged,
-and model allocations and reservations returned to zero on close. This coverage does not establish other
-export layouts, drafted or concurrent decoding, cross-precision equality or broader quality.
+The math of SM 8.9 to 10.x is compiled and was checked on Blackwell cards. It has not run on those older GPUs.
 
-The current installed desktop image also ran the real ModelOpt export
-`surogate/Qwen3.5-9B-NVFP4`, revision `3410fbc4f4075661f58f6b222d05b6dde646b8c1`,
-in both precision modes with four slots and a configured 16,384-token window.
-Each mode reproduced three 512-token coding replies and passed supported
-API/concurrent/strict-JSON checks through composite verification. This export
-needs explicit `stop: ["<|im_end|>"]`; its JSON-call template correctly refuses
-XML-only strict function tools and the strict Harness catalog. The
-[qualification](../small-nvfp4-validation.md) gives exact observed rates,
-resource limits, images and retained failed test assumptions. It does not
-qualify Flash Next's RAM-backed experts or new drafting/vision configurations.
+### Quality and speed on Qwen3.8-27B
 
-`nvidia/Qwen3.8-27B-NVFP4` ran on an RTX PRO 6000 Blackwell Max-Q and a DGX Spark (GB10). The SM 8.9, 9.0 and 10.0
-builds are compiled, and their math is checked on Blackwell: the SM 8.9-10.x choice served with drafted == serial,
-and the split-K reduction those GPUs take without clusters bit for bit against the clusters' one. They have not run
-on those cards yet.
+`nvidia/Qwen3.8-27B-NVFP4` on an RTX PRO 6000 Blackwell Max-Q.
 
 Quality over 8 sequences of 4,095 positions (wikitext-2 test x 4, CPython source x 4), against an fp32 forward of
 the stored weights; vLLM's prompt log-probs give top-1 and perplexity only. Seven sequences leave out one wikitext
@@ -242,49 +152,47 @@ On one DGX Spark (an earlier build, whose prompts ran on the decode kernel), one
 vLLM's 25.32 on code and 40.69 against 24.27 on chat (greedy, checkpoint math), 8 streams 0.85-1.07x vLLM, and the
 first token at 2k came after 1.23 s against vLLM's 0.84 (ahead from 32k).
 
-`--prefill-fp8` belongs to `--precision full`: under the checkpoint's math its prompts already take FP4 and FP8
-activations, so the server refuses the pair. The bf16 GDN gates of NVFP4 and EXL3 checkpoints take a bf16 prompt kernel
-whose rows never depend on their chunk; an EXL3 27B's prompt bits change with it, still equal to its fresh prefill.
+Other NVFP4 exports that were run: two Qwen3.5-9B exports on a 16 GB card and Flash Next on a GB10
+([list](../records/measurement-archive.md#additional-exercised-checkpoints), [small models](../records/small-nvfp4-validation.md),
+[GB10](../records/gb10-nvfp4-validation.md)).
 
 ## Requests and memory
 
-CUDA `--parallel auto` serves one request at a time, except Flash Next GGUF GPU histories, which compute equal
-full-context capacity. Set an explicit `--parallel N` above one for shared rounds: Qwen3.8-27B on one or two ranks,
-Flash Next on one rank, Flash Next GGUF/SM70 on TP1/2/4/8, Gemma 4 on eight V100s (`--tp 8`, 1-32) and Qwen3.6 on
-one rank; Nemotron and GLM remain serialized. The shared
-scheduler admits requests between decode rounds, then verifies each active stream's drafts together and commits
-each stream independently. On the 27B, a new prompt prefills 1,024 tokens a round while the other streams keep
-decoding, and its state is kept at message starts (the second message and the last assistant turn), so prompts that
-share a system prompt or extend a conversation resume there with a fresh prefill's bits.
+**Requests at once.** `--parallel auto` serves one request at a time; Flash Next GGUF on V100s computes its own number. Set `--parallel N` for more:
 
-Cache capacity is fixed at startup and bounds prompt plus reply.
-A positive context that exceeds the startup budget is refused; automatic capacity is an estimate.
-The budget grants a discrete card its free memory less a floor of a tenth of the card, at least 4 GiB, for the
-CUDA context and workspace memory the estimate does not count. `TENSORFOLD_MEMORY_RESERVE_GIB` moves that floor
-(at least 2 GiB), and `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps the grant from above in GiB, an absolute budget like
-the MLX one. A floor close to the smallest can end requests with CUDA errors mid-reply
-(`PYTORCH_CUDA_ALLOC_CONF` `=` `expandable_segments:True` reduces fragmentation near the cap).
-`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` separately sets the discrete GPU reserve,
-accepting finite values from zero to the device's size. It overrides the global
-reserve for discrete CUDA admission and the automatic expert cache's usual
-512 MiB margin, without subtracting it twice. Unset retains existing defaults.
-For a dedicated host with an 8 GiB RAM reserve and all available VRAM, set
-`TENSORFOLD_MEMORY_RESERVE_GIB=8` and `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0`,
-leave absolute memory-cap variables unset, and launch without container CPU/RAM
-caps. Mandatory allocations and future KV/workspace reservations still apply.
-Host admission observes available RAM at its boundary; it cannot reserve that
-headroom against other processes. The local qualification additionally monitors
-`MemAvailable` and stops its owned validation server if it falls below 8 GiB.
-Unified-memory GPUs share physical RAM with host buffers and file-backed model data. Admission uses the
-host's available memory, reclaimable page cache included, less a floor of a tenth of RAM (at least 4 GiB) that
-`TENSORFOLD_MEMORY_RESERVE_GIB` can move, and considers mapped-table residency when sizing an automatic
-window. It accounts for stream count and retained caches where concurrency is enabled.
+| Family | `--parallel` above 1 |
+| --- | --- |
+| Qwen3.8-27B | one or two GPUs |
+| Flash Next | one GPU, or GGUF on 1, 2, 4 or 8 V100s |
+| Qwen3.6 MoE | one GPU |
+| Gemma 4 | eight V100s, 1 to 32 |
+| DeepSeek-V4.1 | eight V100s |
+| Nemotron, GLM, Gemma 4 on one GPU | no: one request at a time |
 
-Two-rank Flash Next, Nemotron and GLM requests finish on both ranks after a client disconnects, keeping the
-collective sequence aligned. `--name` sets the served model ID and `--alias` adds IDs it also answers to. `--thinking`,
-`--reasoning-effort`, `--thinking-budget` and `--thinking-loop-guard` set the defaults a request's
-`chat_template_kwargs.enable_thinking`, `reasoning_effort`, `thinking_budget` and `thinking_loop_guard` override
-([thinking loop guard](../api.md#thinking-loop-guard)).
+The scheduler admits requests between decode rounds, verifies the drafts of all streams together and commits each stream on its own. On the 27B, a
+new prompt fills 1,024 tokens a round while the other replies continue. Prompts that share a system prompt or continue a chat resume from kept
+states and give the same bits as a fresh prefill.
+
+**Context.** The cache size is fixed at startup and covers prompt plus reply. A `--context` that does not fit is refused.
+
+**Memory left free.** Startup keeps a floor free and gives the rest to the model:
+
+| | Card with its own memory | Memory shared with the CPU (GB10) |
+| --- | --- | --- |
+| Default floor | a tenth of the card, at least 4 GiB | a tenth of RAM, at least 4 GiB |
+| `TENSORFOLD_MEMORY_RESERVE_GIB` | sets the floor of card and RAM, from 2 | sets the floor, from 2 |
+| `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` | sets the floor of the card only, from 0 | no effect on the RAM floor |
+| `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | upper limit for the server, in GiB | the same |
+
+- On a dedicated machine with its own GPU memory, `TENSORFOLD_MEMORY_RESERVE_GIB=8` and `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` use the whole card.
+- A very small floor can end a reply with a CUDA memory error. `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` reduces fragmentation near the limit.
+- The check runs at startup. It cannot reserve memory against other programs.
+- On a GB10, files that are mapped into memory (n-gram tables) count too, and memory that the page cache can give back counts as free.
+
+**Client disconnects.** With two GPUs, Flash Next, Nemotron and GLM finish the request on both ranks, so that the ranks stay in step.
+
+**Defaults for requests.** `--thinking`, `--reasoning-effort`, `--thinking-budget` and `--thinking-loop-guard` set what a request can override
+([API](../api.md#thinking-loop-guard)). `--name` sets the model ID, and `--alias` adds more.
 
 ### Cache memory
 
@@ -292,29 +200,62 @@ Qwen3.8-27B and Qwen3.6-35B-A3B keep each attention layer's keys and values in a
 ([`kv_arena.py`](../../src/tensorfold/cuda/kv_arena.py): `cuMemAddressReserve`, `cuMemCreate` and `cuMemMap` through
 `libcuda`). An arena reserves addresses once for the rows its cache may hold and maps physical memory at its end,
 in the driver's allocation granules, as the cache grows: rows never move, so growth copies nothing. Admission rounds
-each cache's rows up to 2 MiB; a supported driver's actual mapping granule divides that bound. A dropped cache's memory goes back to the driver, not to PyTorch's caching allocator, once
-the work queued before it finishes, so `torch.cuda.memory_allocated` leaves it out while `nvidia-smi` shows it. A GPU
+each cache's rows up to 2 MiB; a supported driver's actual mapping granule divides that bound. A dropped cache's memory
+goes back to the driver, not to PyTorch's caching allocator, once the work queued before it finishes, so `torch.cuda.memory_allocated` leaves it out while `nvidia-smi` shows it. A GPU
 or driver that does not report virtual memory management, or whose granularity does not divide 2 MiB, is refused at
 startup before weight loading. Admission rounds each independent retained lineage's K/V mappings separately;
 the current lineage and its clones share their arenas, while MoE MTP graphs retain separate buffers. The NVFP4 MoE
 expert-pool reservation uses the same rounded mappings for live lanes and retained prefixes, with no growth-copy
 allowance. Shared live-memory checks count queued arena releases as allocated until the driver frees them; reading
-the budget does not synchronize or reap caches. The arena implementation was checked on an RTX PRO 2000 Blackwell (2 MiB granules); final composed-source
-GPU checks and GB10 qualification are pending.
+the budget does not synchronize or reap caches. The arena was checked on an RTX PRO 2000 Blackwell (2 MiB
+granules).
 
 If a cache finalizer cannot establish CUDA completion, the driver retains its mappings and reports the original
 failure at the next startup, arena or memory-budget operation. It refuses further ownership operations without
 freeing memory that may still have consumers; restarting the process ends that failed driver's lifetime.
 
+## Rules for the code
+
+Read this part before you change a kernel or add a [CUDA family](adding-a-cuda-family.md). Contracts of single kernels:
+[shared kernels](../components/cuda-kernel-contracts.md).
+
+### Arithmetic and state
+
+Each engine defines its own serial reference. A verify row uses the same group order, K split and
+rounding as that row alone. Attention partitions depend on absolute key position; router ties use a
+stable ID order. Recurrent commits replay the accepted path with the same update routine.
+
+A multi-rank engine opens its communicator with `tensorfold.cuda.comm.open_comm`: NCCL (`TF_COMM_BACKEND`, when
+set, must name `nccl`), and the ranks refuse to start with different Store policies. Its `exchange` trades tensors
+with a peer (an NCCL send / receive group), and `check` raises a recorded transfer failure after a synchronizing
+exchange. A transport moves bytes, so a reply never depends on it.
+
+The default two-rank decode paths gather fp32 partials and add them in rank order. The dense Qwen
+prefill path gathers bf16 partials and adds them in fp32. Rank 0 chooses the window and both ranks
+execute the same forwards. Prefix token IDs must describe the state actually cached on each rank.
+CUDA graphs replay the same kernels using stable buffers; changing capture shapes must preserve these rules.
+
+### Shared kernels and prefill
+
+`tensorfold/cuda/kernels/qmm.py` packs 4-bit weights for the shared CUDA matmul. Its decode kernel fixes
+the K split by weight shape, while the prompt kernel (`qmm_prefill.cu`) rounds each weight once to bf16 and adds
+every product over K in one fp32 chain, the arithmetic of MLX's prompt matmul. NVFP4, FP8 and MXFP8 weights take
+`nvfp4/prompt.cu`, where each weight is exact in bf16. Prompts run in chunks of up to 4,096 tokens with bf16
+activations, as decode does. A row's bits never depend on its chunk or the kernel's tile, so a resumed prompt
+equals a fresh one; they differ from decode's, so the engines retain prompt-end states and prefill replies
+again on a follow-up.
+
+`tensorfold/cuda/kernels/gdn.py` and `attention.py` support several streams in one call. Each stream
+supplies its own tree, cache offsets and accepted path. `tensorfold/cuda/experts.py` groups routed
+row/expert pairs so the MLX 4-bit formats of Flash Next, GLM and Nemotron share expert kernels, with
+separate prefill and decode forms. A shared call must preserve each row's arithmetic and each stream's cache.
+
 ## Measuring
 
 Use the [public benchmark command](README.md#measurements), the same client and fixtures for each engine,
-and record runtime and checkpoint revisions. Decode, prefill, memory and comparative speed for 0.3.5 are
-TBD [release-0.3.5].
+and record runtime and checkpoint revisions.
 
 Compare exact output separately from throughput. Test long prompts as well as short fixtures and compare
 resumed requests with fresh ones. When profiling NCCL, exclude annotation events from summed GPU time to
 avoid counting a collective twice. Record system memory pressure alongside GPU timing on unified-memory
 systems rather than inferring a kernel regression from one slow run.
-
-The [CUDA family guide](adding-a-cuda-family.md) specifies the interface and required checks.

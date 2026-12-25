@@ -1,66 +1,66 @@
-# GB10 Flash Next NVFP4 profile
+# Qwen3.8 Flash Next NVFP4 on a GB10
 
-This guide records the qualified Flash Next profile. The later
-[Gemma4 NVFP4 deployment](../../docs/gemma4-cuda-validation.md) now uses the GB10's
-LAN port 8888; stop that service before launching this alternative profile.
+How to serve `dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4` (revision `be794b990578ef3031eccf9f28e675a289a09ee9`) with
+[compose.nvfp4.yaml](compose.nvfp4.yaml). This profile ran as the GB10 service in October 2026. The GB10 serves Gemma 4 now
+([GB10 guide](README.md)); both use port 8888 and most of the memory, so stop one before you start the other.
 
-[compose.nvfp4.yaml](compose.nvfp4.yaml) serves
-`dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4`, revision
-`be794b990578ef3031eccf9f28e675a289a09ee9`. It uses the measured four-stream
-profile: resident checkpoint-native W4A4 experts, six native MTP drafts at
-0.70 confidence, RotorQuant iso4 KV, SSD n-grams, image/video input and automatic
-CUDA-graph sizing. The configured context is the checkpoint's native 262,144
-tokens. Quantized KV changes output; this is not a BF16-equivalence claim.
+## The profile
 
-The earlier [2026-10-18 receipt](deployment-nvfp4-20261018.json) records the then-healthy
-`qwen38-flash-next-nvfp4` container at `http://GB10_HOST:8888/v1`, on the old
-service's LAN port. Serial/MTP full-token identity, four parallel submitted
-requests, known image/video input and normal/streamed strict tool calls passed.
-Forty other retired TensorFold containers, including `qwen38-flash-next-tf`,
-were removed after preserving their inspect records and logs. Images, model
-files, volumes, caches and unrelated containers were retained.
+| Setting | Value |
+| --- | --- |
+| Experts | resident, the checkpoint's own NVFP4 (W4A4) |
+| Drafting | native MTP, six drafts, confidence 0.70; no separate drafter, no copied text |
+| Requests at once | 4 |
+| Context | the checkpoint's native 262,144 tokens, if memory allows (`--context 0`) |
+| KV cache | RotorQuant 4-bit (`rotorquant-iso4`) for keys and values |
+| N-gram tables | read from SSD (`--ple-on-ssd`) |
+| Input | text, images, video |
+| CUDA graphs | sized automatically |
+| Host memory kept free | 8 GiB (`TENSORFOLD_MEMORY_RESERVE_GIB`) |
+| Model names | `Qwen3.8-Flash-Next`, alias `flash-next-gb10` |
 
-The [qualification](../../docs/gb10-nvfp4-validation.md) records the selected
-four-stream throughput and the small observed single-request tradeoff. Model
-sampling, EOS, chat template and default reply length come from the checkpoint;
-the API can override them. The throughput requests explicitly disabled thinking.
-This service retains the template's thinking default.
+- The quantized KV cache changes output compared with BF16.
+- Sampling, end tokens, chat template and reply length come from the checkpoint; a request can override them. Thinking is on by
+  default.
+- The four requests share one growing cache, so four full contexts are not promised to fit.
+- The container has no limit for memory, swap, processes or CPU time. The 8 GiB reserve holds at startup and when the cache grows,
+  but other programs on the host can still take that memory.
 
-Copy [nvfp4.env.example](nvfp4.env.example) to a host-owned environment file and
-fill in the immutable runtime image, complete model directory, writable cache
-and GB10 GPU UUID. NVIDIA CDI must be installed. On the qualified GB10, the local
-runtime image is
-`sha256:3645d51c532ed42606facc09d86e3b808eec9e0b400f615f9ed23329cb6bc366`,
-built from source `297e8487`; later documentation, deployment files and the
-test-only EOS fixture correction do not change its application, dependency or
-build source. This is a local image ID, not a public registry reference. For a
-fresh machine, [build the pinned runtime](foundation.md#build-and-audit) and use
-its actual image ID.
+## Start it
 
-```bash
-docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml config --quiet
-docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml up -d
-docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml ps
-```
+1. [Prepare the host](README.md#prepare-the-host) and [build a runtime image](README.md#build-the-image).
+2. Copy [nvfp4.env.example](nvfp4.env.example) to a file outside the checkout. Fill in the image ID, the complete model directory,
+   a writable cache directory and the GPU UUID.
+3. Start:
 
-The profile has no Docker RAM, swap, PID or CPU quota. Admission and cache growth
-retain an 8 GiB host-MemAvailable reserve; external host allocations can still
-change available memory. Contexts share the growing cache pool, so four full
-windows are not a fit guarantee. Model files are read-only. Kernel caches,
-bounded logs, health checks and `unless-stopped` restart policy are persistent.
+   ```bash
+   docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml config --quiet
+   docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml up -d
+   docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml ps
+   ```
 
-This GB10 has a separate Docker event service that assigns container affinity
-to ten CPUs (`5-9,15-19`) on create/start. Preserve that host policy and inspect
-the effective affinity after starting or restarting a container:
+4. Check `/health` and one complete reply on port 8888, as in the [GB10 guide](README.md#start-the-service). Update and rollback
+   work the same way, too.
+
+## CPUs
+
+The default CPU set is `0-19`, all cores, as in the measurements. A host service may give containers another set when they start.
+Check the result after each start:
 
 ```bash
 TF_CONTAINER_ID=$(docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml ps -q tensorfold)
 docker inspect --format '{{.HostConfig.CpusetCpus}}' "$TF_CONTAINER_ID"
 ```
 
-The historical twenty-CPU results above describe their recorded configuration;
-the ten-CPU configuration needs its own performance qualification. The deployment
-check records actual process/cgroup affinity before accepting the service.
-The endpoint is `http://GB10:8888/v1`; its primary model ID remains
-`Qwen3.8-Flash-Next`, with `flash-next-gb10` as an alias. The older affine/YaRN
-[profile](compose.yaml) remains a separate historical configuration.
+A run on the ten fast cores (`5-9,15-19`) was not measured with this profile.
+
+## What was measured
+
+On the GB10 on 2026-10-18, with runtime source `297e8487`: 144.1688 and 144.2591 tokens/s for four requests together (two starts),
+and 43.2399 and 43.3203 for one, with thinking off. Another configuration was slightly faster for one request. Replies with and
+without drafting were equal, and images, video and strict tools passed.
+
+- [Validation record](../../docs/records/gb10-nvfp4-validation.md): the comparison of four configurations, all checks and their
+  limits.
+- [Deployment receipt](history/receipts/deployment-nvfp4-20261018.json): the service of 2026-10-18.
+- The images of 2026-10-18 used an older foundation (CPython 3.12). Today's pins were not measured with this profile.

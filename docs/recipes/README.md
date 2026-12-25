@@ -1,98 +1,87 @@
-# Recipe book
+# Recipes: which model runs on which GPU
 
-Each family page describes its supported checkpoint, kernels and operating limits.
+One page per model family: which checkpoints load, how to start the server, which settings matter, and what was measured.
+`tensorfold models` prints the families of your installation, and `tensorfold info MODEL` says which family serves a checkpoint.
 
-| Family | Recipe |
+## Find your model
+
+| Model and recipe | Weights | GPUs | Drafts | Images | Several requests | State |
+| --- | --- | --- | --- | --- | --- | --- |
+| [DeepSeek-V4.1-Flash](deepseek-v41-v100.md) | GGUF | eight V100 32 GB | DSpark | yes | up to 16 | in daily use |
+| [Gemma 4 26B-A4B](gemma-4.md) | compressed-tensors or [ModelOpt](gemma-4-26b-modelopt.md) NVFP4, MLX 4-bit | one | DFlash | yes, and video | no | NVFP4 in daily use on a GB10 |
+| [Gemma 4 26B-A4B](gemma-4.md#eight-v100s-tp8etp4) | compressed-tensors NVFP4 | eight V100 32 GB | DFlash, copies | yes, and video | up to 32 | paused since 2026-12-20 |
+| [Gemma 4 E2B](gemma-4-e2b.md), [E4B](gemma-4-e4b.md) | BF16; mixed NVFP4 and BF16 | one GB10 | DFlash2; EAGLE3 or the assistant model | yes, and audio | no | need an older image |
+| [Gemma 4 31B](gemma-4-31b.md) | NVFP4 | none | none | no | no | does not load |
+| [Qwen3.8 Flash Next](qwen3.8-flash-next.md) | MLX 4-bit, NVFP4, EXL3 | one; two for MLX | own MTP head | [yes, and video](flash-next-vision.md), one GPU | yes | works |
+| [Qwen3.8 Flash Next](qwen3.8-flash-next.md#eight-v100s-gguf) | GGUF | eight V100 32 GB | DSpark, DFlash2, MTP | with a [media profile](../components/sm70-vision.md) | up to 32 | paused since November 2026 |
+| [Qwen3.8-27B and other dense Qwen3.5/3.8](qwen3.8-27b.md) | MLX 2 to 8-bit, NVFP4, FP8, EXL3 | one; two for MLX | DFlash2 | [yes](../vision.md), not NVFP4 | yes | works |
+| [Qwen3.6-35B-A3B](qwen3.6-moe.md) | MLX 4-bit, NVFP4 | one | own MTP head; DFlash for NVFP4 | no | yes | works |
+| [GLM-5.3-Flash](glm-5.3-flash.md) | MLX 4-bit, EXL3 4-bit | two | own MTP head, DFlash2 | no | no | works |
+| [Nemotron 3.5 Lightning](nemotron-3.5.md) | MLX 4-bit | one or two | own MTP head | no | no | works |
+
+"Works" means: the lane was checked on real weights at the date given in its recipe. It is not in daily use here.
+
+## Which GPU is new enough
+
+| GPU | Compute capability | What runs |
+| --- | --- | --- |
+| Blackwell: DGX Spark (GB10), RTX 50, RTX PRO | 12.x | everything in the table except the V100 rows |
+| Ada (RTX 40), Hopper and other cards from 8.9 to 10.x | 8.9 to 10.x | MLX and EXL3 weights. NVFP4 weights of the 27B and Flash Next, with BF16 instead of FP4 activations. Not the NVFP4 checkpoints of Gemma 4 and Qwen3.6 |
+| RTX 30 and other cards from 7.5 to 8.8 | below 8.9 | nothing |
+| V100 | 7.0 | only the rows that name eight V100s |
+
+Most lanes were measured on the GB10 and on Blackwell cards; each recipe says where. The NVFP4 math for older cards was never run on such a card.
+The limits come from `src/tensorfold/cuda/build.py` and `precision.py`.
+
+If the experts of a mixture-of-experts model do not fit your card, keep them in system RAM: [`--vram-experts`](ram-experts.md) works for
+Flash Next and for the NVFP4 checkpoint of Qwen3.6.
+
+## Guides for all families
+
+| Page | For |
 | --- | --- |
-| Nemotron 3.5 Lightning | [CUDA](nemotron-3.5.md) |
-| Qwen3.8-27B | [CUDA and quantization](qwen3.8-27b.md) |
-| Qwen3.8 Flash Next | [CUDA](qwen3.8-flash-next.md), [CUDA images](flash-next-vision.md) |
-| GLM-5.3-Flash | [Two-rank CUDA](glm-5.3-flash.md) |
-| Gemma 4 26B-A4B | [GB10 ModelOpt NVFP4/BF16 and the deployed AEON CT NVFP4 replacement](gemma-4-26b-modelopt.md); [CUDA affine and V100](gemma-4.md) |
-| Gemma 4 31B | [Dense NVFP4-AWQ development record, not serving-qualified](gemma-4-31b.md) |
-| Gemma 4 E2B | [Historical CUDA BF16/DFlash2 correctness baseline, retained rollback](gemma-4-e2b.md) |
-| Gemma 4 E4B | [Historical mixed NVFP4/BF16 deployment, retained rollback](gemma-4-e4b.md) |
-| DeepSeek-V4.1-Flash | [Eight V100s, TP8/ETP4 x EP2, GGUF (ISTA or upstream llama.cpp layout) + host-RAM Engram](deepseek-v41-v100.md) |
-| Qwen3.6-35B-A3B | [One-GPU CUDA](qwen3.6-moe.md) |
-
-## Capability floor
-
-Quoted from the family pages, not measured per card.
-
-| Engine | Floor |
-| --- | --- |
-| CUDA, other families | Compute capability 8.9 or newer: Ada RTX 40, Hopper, and Blackwell cards (RTX 50, RTX PRO 6000, DGX Spark GB10). RTX 30 (8.6) is not supported yet. |
-| Flash Next, CUDA | The maintained modern path targets sm_120 and sm_121: DGX Spark GB10, RTX 50, RTX PRO 6000. The separate [V100 SM70 GGUF source candidate](../../deploy/v100/README.md#current-v6-source-candidate) uses the selected source-built CUDA 12.9 envelope; actual v6 V100 model, quality and performance qualification remains pending. This does not provide general Volta support for other quantized/native NVFP4 routes. |
-
-[CUDA experts backed by system RAM](ram-experts.md) (`--vram-experts`) describes Flash Next's bounded GPU expert cache.
-
-Contributor guides cover [adding a CUDA family](adding-a-cuda-family.md) and [CUDA implementation rules](cuda.md).
-[EXL3 weights](exl3.md) and [universal EXL3 experts](exl3-universal-experts.md) describe the shared EXL3
-module every CUDA family can read: any codebook, any width per tensor, one grouped launch per MoE projection.
+| [CUDA guide](cuda.md) | formats, prompt precision, NVFP4 precision, memory limits, cache memory |
+| [Quantization](../quantization.md) | formats of MLX weights, and making your own |
+| [EXL3 weights](exl3.md) and [EXL3 experts](exl3-universal-experts.md) | the shared reader: file format, use in code, speed |
+| [Adding a CUDA family](adding-a-cuda-family.md) | writing support for a new model |
 
 ## The contract
 
-Greedy drafted output must equal the same engine's serial output (DeepSeek-V4.1 on V100 is an
-[exception](../api.md#reproducibility-on-deepseek-v41-cuda) with its own quality gate). CUDA DFlash
-with sampling uses rejection sampling for supported families. A fixed seed and
-profile reproduces the drafted request under supported batching and prefix
-reuse. The sampled serial and drafted tokens may differ. Native MTP follows
-the family recipe's sampling contract. Rollback restores the state of the
-accepted path, including draft-head state.
-
-Prompt reuse requires an exact matching rendered prefix and compatible model,
-cache and execution identity. A template that rewrites earlier messages can
-invalidate reuse.
+- **Greedy** replies are the same with and without drafts. Exception: DeepSeek-V4.1 on V100, which has
+  [its own rules](../api.md#reproducibility-on-deepseek-v41-cuda) and a quality gate.
+- **Sampled** replies with a separate draft model use rejection sampling: the right distribution, but other tokens than without drafts. Models with
+  their own MTP head follow the sampling section of their recipe.
+- **A fixed seed** with the same settings repeats a reply, also beside other requests or with a reused prompt.
+- **Prompt reuse** needs exactly the same rendered beginning, model and cache format. A chat template that rewrites earlier messages prevents it.
 
 ## Measurements
 
-`tools/bench_openai.py` contains public fixtures: a raw Fibonacci-function prompt and a chat prompt asking
-how matrix multiplication uses a GPU. The chat fixture disables thinking. After starting a server with
-`--name bench`, run from the repository root:
+The public benchmark command. `tools/bench_openai.py` contains its two prompts: a raw prompt for a Fibonacci function, and a chat prompt that asks how
+matrix multiplication uses a GPU, with thinking off. Start a server with `--name bench`, then run from the repository root:
 
 ```bash
 python3 tools/bench_openai.py http://127.0.0.1:8080 bench \
   --tokens 64 --reps 5 --temperatures 1.0,0 --output bench.json
 ```
 
-The client warms each cell, uses seeds 1234 through 1238, and reports the median decode rate after the
-first token. Sampled cells use temperature 1, top-k 20 and top-p 0.95. The client sends `ignore_eos: true`;
-the GLM, Qwen3.8-27B, Qwen3.6, Flash Next and Nemotron CUDA engines honor it.
-It measures throughput; it does not itself prove token equality. Record checkpoint and tokenizer revisions,
-runtime versions, backend, rank count, launch command and output hashes with a result. Validate drafted output under the family
-sampling contract.
+The client warms each cell, uses seeds 1234 through 1238, and reports the median decode rate after the first token. Sampled cells use temperature 1, top-k 20
+and top-p 0.95. It sends `ignore_eos: true`, so every reply has the full length. It measures speed; it does not prove that replies are equal.
 
-For concurrent workloads, compare concurrent and solo requests according to
-the family recipe's contract. Long-context and memory measurements need a
-public prompt fixture and its rendered-token count. Record cold, resumed and
-post-restart requests separately.
+Keep with a result: checkpoint and tokenizer revisions, runtime versions, number of GPUs, launch command and output hashes. Record cold, resumed and
+post-restart requests separately. More: [benchmarking](../benchmarking.md), [testing methodology](../testing-methodology.md).
 
-The upstream 0.3.5 notes did not record decode, prefill, concurrency, or peak-memory results.
-For this fork, see [benchmarking](../benchmarking.md) and [validation evidence](../optimization-validation.md).
+Many tables in the recipes come from the original project's releases. They describe that code and that hardware, not this fork; each table says so
+or gives its date.
 
 ## Kernel checks
 
-Use exact equality for serial versus multi-row kernels and committed caches. Use a separate trusted
-forward for model-quality checks; agreement with one's own serial implementation does not establish
-model fidelity. Include real head dimensions, sparse-attention boundaries, partial keeps and concurrent
-streams at different lengths. After changing a kernel or runtime, regenerate serial references.
+- Compare one row alone with the same row in every window width, and the caches after a partial commit. They must be exactly equal.
+- Include real head sizes, the boundaries of sparse attention, and concurrent streams of different lengths.
+- Check model quality against a separate, trusted forward. Agreement with your own serial path does not prove it.
+- After a change to a kernel or the runtime, make the serial references again.
+- Time dependent operations and whole requests. A microbenchmark hides launch cost, cache effects and lost overlap.
 
-Measure dependent operations and complete requests. Independent microbenchmarks can hide launch cost,
-weight-cache effects and lost overlap with other work.
+## Older recipes
 
-## Python fork qualification
-
-This fork tracks upstream's `python-0.6` history. Upstream release measurements
-retained in recipes describe their original source, platform, checkpoint and
-precision; they are not measurements of the integrated fork. Selected fork
-results and required comparison methods are recorded in
-[optimization validation](../optimization-validation.md). New kernel, cadence,
-cache, graph and prefill alternatives require actual affected-target correctness
-and complete-workload comparison before promotion.
-
-## Historical Apple Silicon results
-
-The pre-removal source contains the former
-[MLX family guide](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/adding-a-family.md),
-[DeepSeek-V4-Flash recipe](deepseek-v4-flash.md), and
-[Ternary Bonsai 2 recipe](ternary-bonsai-2.md).
+The recipes of the removed MLX backend, among them DeepSeek-V4-Flash and Ternary Bonsai 2, are in the
+[Git history](https://github.com/kklouzal/TensorFold/tree/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes).

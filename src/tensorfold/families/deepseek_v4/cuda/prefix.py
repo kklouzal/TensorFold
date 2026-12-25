@@ -45,7 +45,7 @@ cold NLL). An exact repeat computes no prompt row at all (its reply is the cold 
 
 Retention: ``prefixes``' index node values (tokens saved x decayed reuse x recency, ``--prefix-value-halflife``;
 a point two or more forks copied from, a shared preamble, is a canonical home: never a ladder's spare and worth all
-its tokens; docs/deepseek-v41-prefix-cache.md). ``prefix_reach`` lets the host tier compare against where a VRAM point
+its tokens; docs/components/deepseek-v41-prefix-cache.md). ``prefix_reach`` lets the host tier compare against where a VRAM point
 actually resumes (an exact end a prompt does not continue reaches only the point below it).
 
 Token ids: every kept point, host-tier point and row extent holds its ids compact (``prefix_index.compact``,
@@ -61,7 +61,7 @@ One-copy host tier (``--prefix-host-shared``, off by default; kered59's producti
 every rank maps (``HostArena(shared=...)``) instead of one identical copy per rank, so the same host RAM holds eight
 times the rows. A spill's rows and snapshots are the same bytes on every rank (rank-replicated state), so rank 0 alone
 writes them and every rank reads them; ``SlotState._settle`` ends each spill and restore with one collective. Its
-speed is unmeasured on this project's V100s (docs/deepseek-v41-prefix-cache.md).
+speed is unmeasured on this project's V100s (docs/components/deepseek-v41-prefix-cache.md).
 """
 
 from __future__ import annotations

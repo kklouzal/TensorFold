@@ -3,7 +3,7 @@
 An ``Arena`` reserves virtual addresses for the most rows its cache may hold once, then maps physical memory at its
 end as the cache grows. Rows never move: a grow copies nothing, every view keeps its address (graphs and offset
 tables stay valid), and the physical memory an arena holds is the rows it has mapped, rounded up to the driver's
-allocation granularity (one map call, ~55 us on dev-01, per growth past a granule). The memory goes back to the
+allocation granularity (one map call, ~55 us on an RTX PRO 2000, per growth past a granule). The memory goes back to the
 driver, not to the caching allocator, once the arena's last view is gone and the work queued before that has
 finished: long fills cannot strand freed growth buffers in the allocator.
 

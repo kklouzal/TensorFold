@@ -1,19 +1,19 @@
 """Decode rounds of a real-shape synthetic Qwen3.8-Flash-Next on one CUDA GPU (production MultiDecoder rounds).
 
-How to run (dev-01: through ~/tensorfold-bw/bin/gpu-run.sh, which holds the shared GPU lock, runs the pinned
-verification image on a copy of the worktree source and saves logs and host-side nvidia-smi samples in the run dir;
-B = python3 tools/bench_decode_round.py):
+How to run. ``run.sh NAME COMMAND...`` stands for your own wrapper that runs COMMAND in the pinned verification image
+on a copy of the source, with an output folder mounted at /runs and nothing else on the GPU (it is not in this
+repository); B = python3 tools/bench_decode_round.py:
 
-  gpu-run.sh base-n1-150k $B --contexts 150000 --out /runs/base-n1-150k/bench.json
-  gpu-run.sh base-n4 $B --contexts 30000,30000,150000,150000 --out /runs/base-n4/bench.json
+  run.sh base-n1-150k $B --contexts 150000 --out /runs/base-n1-150k/bench.json
+  run.sh base-n4 $B --contexts 30000,30000,150000,150000 --out /runs/base-n4/bench.json
   # nsys over 10 rounds only (cudaProfilerStart/Stop bracket --profile-rounds), graph kernels as nodes:
-  gpu-run.sh nsys-n1 /opt/nsys/bin/nsys profile -t cuda,nvtx -s none --cpuctxsw none --cuda-graph-trace node \
+  run.sh nsys-n1 /opt/nsys/bin/nsys profile -t cuda,nvtx -s none --cpuctxsw none --cuda-graph-trace node \
       --capture-range cudaProfilerApi --capture-range-end stop -o /runs/nsys-n1/trace \
       $B --contexts 150000 --rounds 0 --profile-rounds 10 --out /runs/nsys-n1/bench.json
   # then on the host: /opt/nvidia/nsight-systems/2026.3.2/bin/nsys stats --report cuda_gpu_kern_sum,cuda_gpu_trace \
   #     --format csv -o RUNS/nsys-n1/stats RUNS/nsys-n1/trace.nsys-rep
   # ncu on the profiled rounds' kernels (graph kernel nodes profiled one by one):
-  gpu-run.sh ncu-n1 /opt/ncu/ncu --profile-from-start off --graph-profiling node --launch-count 30 \
+  run.sh ncu-n1 /opt/ncu/ncu --profile-from-start off --graph-profiling node --launch-count 30 \
       --metrics gpu__time_duration.sum,dram__bytes.sum,dram__bytes_op_read.sum,dram__bytes_op_write.sum \
       -o /runs/ncu-n1/prof $B --contexts 150000 --rounds 0 --profile-rounds 1 --out /runs/ncu-n1/bench.json
 
@@ -41,10 +41,10 @@ prompt's passes inside the live streams' rounds; those mixed rounds are not meas
 
 What is synthetic or not represented:
 - Layers: default one real period, 3 DeltaNet + 1 full-attention layer (``--layers LLLA``), not 48 (36 + 12): the
-  real model does not fit dev-01. Per-round costs of the real model are ~12 x the per-period layer kernels (nsys
-  per-kernel sums) plus the once-per-forward parts (embedding, final mixer, LM head; the MTP step and draft head);
-  the per-layer split comes from the kernel trace (graph replays keep no NVTX inside), or from ``--nvtx-layers``
-  eager runs (``--graph-mib 0``).
+  real model does not fit one 16 GB desktop GPU. Per-round costs of the real model are ~12 x the per-period layer
+  kernels (nsys per-kernel sums) plus the once-per-forward parts (embedding, final mixer, LM head; the MTP step and
+  draft head); the per-layer split comes from the kernel trace (graph replays keep no NVTX inside), or from
+  ``--nvtx-layers`` eager runs (``--graph-mib 0``).
 - PLE: the real model's one n-gram layer (``ple_layer_ids [2]``: zero-indexed layer 1, a DeltaNet layer) is
   included, its MLX 4-bit table read from a local file at each lookup through the production reader (``open_table``
   with ``ssd=True``, native reader, read-ahead, late reads during the forward). The table is synthetic and smaller
@@ -60,7 +60,7 @@ What is synthetic or not represented:
   over-estimated. ``--routing-rounds`` (default 20) records it in every report: untimed eager rounds after the
   measured ones (the same kernels and bits as the replays) copy each MoE layer's picks and count unique routed
   experts per verify layer and MTP step. ``--router-skew S`` (default 0: off) scales each routed expert's router
-  row by exp(S z), z ~ N(0, 1), so popular experts win more rows and windows share experts. Measured on dev-01
+  row by exp(S z), z ~ N(0, 1), so popular experts win more rows and windows share experts. Measured on an RTX PRO 2000
   (2026-10-14; unique routed experts / picks in the verify forward, uniform expectation 0.962 at 5 rows, 0.834 at
   20): S = 0: 0.949 (n=1, 5 rows), 0.806 (n=4, 20 rows); S = 0.3: 0.891, 0.641; S = 0.6: 0.795, 0.473. S = 0.3
   matches production's n=1 figure; production's n=4 overlap is unmeasured.
@@ -529,7 +529,7 @@ def main(argv=None) -> int:
     # buffers: decode/MTP windows (small), the prompt pass (its rows' activations and its attention block scores
     # over the window), measured after construction; this is the estimate used for the refusal only
     pass_rows = args.prefill_rows + args.slots * (args.depth + 1)
-    # (+480 MiB: the rest, calibrated on dev-01: 1.334 GiB measured at 2,048 prefill rows and a 1M window)
+    # (+480 MiB: the rest, calibrated on an RTX PRO 2000: 1.334 GiB measured at 2,048 prefill rows and a 1M window)
     buffers = int(pass_rows * cfg.streams * cfg.hidden * 2 * 14 + min(pass_rows, 256) * (args.capacity // 4) * 4
                   + pass_rows * (cfg.top_k + 1) * cfg.moe_width * 2 * 3 + 480 * 2**20)
     graph_cap = args.graph_mib << 20

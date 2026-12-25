@@ -1,6 +1,7 @@
-# Nemotron 3.5 Lightning
+# Nemotron 3.5 Lightning (`nemotron_h`)
 
-The `nemotron_h` family combines Mamba-2, attention and MoE blocks.
+How to serve this model, which combines Mamba-2, attention and MoE blocks, on one or two NVIDIA GPUs. It serves one request at a time, without images.
+The only format is MLX affine 4-bit in groups of 64; prompts use BF16, and `--prefill-fp8` is refused.
 
 ## Run
 
@@ -11,13 +12,11 @@ tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --nam
 
 The checkpoint includes `mtp-4bit.safetensors`; `pull` and `serve` check that it is available.
 `--no-drafts` or request field `"draft": false` selects serial decoding.
-CUDA reads this model's affine 4-bit/group-64 checkpoint. Its prompt matmuls
-use BF16 and refuse `--prefill-fp8`.
 
 ## CUDA
 
-Use the [CUDA container setup](../../RUNBOOK.md#nvidia-gpus). One or two ranks are supported.
-Pull the checkpoint on each rank and start rank 1 first:
+Use the [CUDA container setup](../../RUNBOOK.md#nvidia-gpus). For two GPUs, pull the checkpoint on both
+machines and start rank 1 first:
 
 ```bash
 tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
@@ -92,13 +91,12 @@ rebuild. This subset affects draft proposals only; the target still verifies aga
 
 ## Measurements
 
-Use the [public benchmark command](README.md#measurements) with the server above.
-Compare drafted/serial and resumed/fresh output for each rank count.
+This page has no speed from an NVIDIA GPU. To measure, use the [public benchmark command](README.md#measurements) with the server above.
+After a change, compare drafted with serial output and resumed with fresh output for each number of GPUs. The rules of the sampler:
+[sampling contracts](../components/cuda-nemotron-sampling.md).
 
-## Historical Apple Silicon results
-
-On a 64 GB M5 Pro with TensorFold 0.3.5.1 and `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit@8bbcb5b6`
-(#70; setup in the [Qwen3.8-27B recipe](qwen3.8-27b.md#a-64-gb-m5-pro-on-0351)), the fitted context was the full
+With the removed MLX backend, on a 64 GB M5 Pro with TensorFold 0.3.5.1 and `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit@8bbcb5b6`
+(#70; [setup](../records/measurement-archive.md#a-64-gb-m5-pro-on-0351)), the fitted context was the full
 262,144 tokens and the lifetime peak footprint 42.21 GiB, reached during load and warm-up. A 261,780-token prompt
 prefilled in 311.5 s and resumed in 0.63 s with 261,774 tokens cached. Decode medians were 146.0, 123.3, 131.3 and
 135.3 tok/s with MTP (code sampled, chat sampled, code greedy, chat greedy) and 107.8, 109.0, 109.5 and 109.0 with

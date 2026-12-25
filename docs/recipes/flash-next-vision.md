@@ -1,9 +1,13 @@
-# Flash Next CUDA images and video
+# Images and video for Flash Next on one GPU
 
-Run a complete local Flash Next vision checkpoint with `--vision --parallel 2` (or more), on one CUDA GPU.
-The fork supports multiple images and video for `qwen4_exp` checkpoints that include the vision tower,
-processor files and video token metadata. The GB10 profile uses four slots, a count limit of 50 images,
-and separate 16,384-token image and video resize budgets:
+How to send images and video to [Qwen3.8 Flash Next](qwen3.8-flash-next.md), and which limits apply. It needs one CUDA GPU, `--vision` with `--parallel` 2
+or more, and a checkpoint that includes the vision tower, processor files and video token metadata. The lane on eight V100s has
+[its own media profile](../components/sm70-vision.md).
+
+- [Start](#start), [send a video](#send-images-or-video), [limits](#limits), [EXL3 vision sidecars](#exl3-checkpoints-with-a-vision-sidecar),
+  [memory](#memory-and-what-was-tested)
+
+## Start
 
 ```bash
 TENSORFOLD_IMAGE_TOKENS=16384 TENSORFOLD_VIDEO_TOKENS=16384 \
@@ -11,9 +15,10 @@ TENSORFOLD_IMAGE_TOKENS=16384 TENSORFOLD_VIDEO_TOKENS=16384 \
   --vision-max-images 50 --name Qwen3.8-Flash-Next --port 8888
 ```
 
-Use the [GB10 deployment profile](../../deploy/gb10/README.md) to retain its model mounts, INT8 KV,
-YaRN-2 context, sampler and other service settings. The command above demonstrates vision options;
-its context still follows normal startup admission.
+These are the vision settings of the GB10 profile: four slots, at most 50 images, and 16,384 tokens each for images and video. The
+[GB10 deployment profile](../../deploy/gb10/README.md) has the other settings of that service (model mounts, INT8 KV, YaRN-2 context, sampler).
+
+## Send images or video
 
 Send OpenAI `image_url` content parts for images, or `video_url` parts for clips, in user messages.
 Data URLs work without remote fetching. Public HTTPS URLs require `--vision-urls` and the same URL
@@ -41,6 +46,8 @@ with urlopen(request) as response:
     print(json.load(response)["choices"][0]["message"])
 ```
 
+## Limits
+
 `--vision-max-images` counts images across the entire submitted history. Flash Next's image frontend
 allows 10 MiB encoded per image and 64 MiB total, up to 8,192 pixels per dimension,
 16,777,216 decoded pixels per image and 134,217,728 total. `TENSORFOLD_IMAGE_TOKENS` sets the shared
@@ -61,6 +68,8 @@ continues with the media-position offset. Media prompts prefill from the start a
 in the text-prefix cache, since identical placeholder IDs can name different pixels. Grammar and
 ignore-EOS settings remain available.
 
+## EXL3 checkpoints with a vision sidecar
+
 A floating-point tower in the indexed checkpoint is discovered normally. EXL3 packs whose vision tower is a
 quantized sidecar need a one-time CPU conversion, stored outside the original model snapshot:
 
@@ -75,11 +84,13 @@ replace a mismatched one. Conversion never runs in the serving loader. The FP16 
 existing BF16 CUDA tower; rounding may differ from native quantized vision execution, so compare image
 features and quality for the checkpoint in use. The original weights stay unchanged.
 
+## Memory and what was tested
+
 Admission counts an external tower separately, including its expanded resident bytes. It reserves 4 GiB of
 image workspace by default; `TENSORFOLD_VISION_WORKSPACE_MIB` sets a measured override from 0 to 16384 MiB.
 Image/video requests cannot use yieldable background lanes. Distributed vision and serial-only Flash Next
-vision serving are not supported by this port. The earlier GB10 deployment exercised multiple images and
-MP4 recognition; see its [recorded scope](../../deploy/gb10/README.md). Those checks do not establish
-general video understanding or qualify a changed runtime; each replacement needs its own media smoke checks.
+vision serving are not supported by this port. An earlier GB10 deployment recognized multiple images and
+MP4 clips; see its [recorded scope](../../deploy/gb10/README.md). General video understanding was not tested. After a
+change of the runtime or the checkpoint, send a few images and a clip yourself.
 
 The integration is adapted from MiaAI-Lab patch 0008, with its MIT license in `LICENSES/MiaAI-Lab-MIT.txt`.

@@ -1,5 +1,7 @@
 # Adding a CUDA family
 
+What to write, and what to prove, before TensorFold can serve a new model architecture on NVIDIA GPUs.
+
 New to the code? The [architecture guide](../development/architecture.md) shows how a request runs through the shared parts, and the
 [testing methodology](../testing-methodology.md) how a change is judged.
 

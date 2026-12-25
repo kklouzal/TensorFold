@@ -1,125 +1,75 @@
 # Quantized checkpoints
 
-TensorFold reads the precision stored in a checkpoint, including its per-layer settings.
-Serve a local or Hugging Face checkpoint through the usual CLI:
+What weight formats the server reads, how it treats checkpoints with mixed precision, and how to plan an NVFP4 export of Gemma 4
+E4B. TensorFold serves the precision that a checkpoint stores. It never converts weights while loading.
 
 ```bash
 tensorfold info ./model-8bit
 tensorfold serve ./model-8bit
 ```
 
+[Supported models and formats](fork-reference.md#supported-models-and-formats) lists what each family reads: affine (MLX), EXL3,
+NVFP4, FP8 and GGUF. Every other combination is refused before the weights load. To choose the arithmetic for stored weights, see
+[`--precision`](fork-reference.md#drafts-parallelism-and-precision).
+
+## Affine checkpoints of the dense Qwen family
+
+Qwen3.5 and Qwen3.8 dense models are read from MLX safetensors with 2, 3, 4, 5, 6 or 8 bits and groups of 32, 64 or 128, also
+mixed by layer. Packed words, scales and biases keep their stored precision. If you want 8-bit quality, choose an 8-bit checkpoint
+that was made from the original model.
+
+The common 4-bit layouts have their own fast kernels. The other widths use general kernels, which can be much slower. A higher bit
+width promises neither speed nor quality.
+
+The other affine readers take one layout: Flash Next 4-bit in groups of 32; GLM, Nemotron and Qwen3.6 4-bit in groups of 64.
+
+## Mixed precision
+
+- `quantization` in `config.json` is read before the older `quantization_config`.
+- An entry for one module uses its own defaults: `{"bits": 8}` means affine 8-bit in groups of 64, also when the global group is
+  128.
+- `true` takes the global settings. `false` or an empty entry leaves the module unquantized, where the family supports that.
+- Aliases that contradict each other, and packed shapes that do not match the declared width or group, are refused.
+- Projections are computed together only when width, group, input size and data types agree; otherwise each runs alone.
+- Several GPUs split at whole groups and packed words. The memory estimate counts the real packed sizes.
+- Kept prompts belong to one checkpoint, precision and kernel version. A change of any of them starts with an empty cache.
+
+The checks are in [`tests/test_cuda_affine.py`](../tests/test_cuda_affine.py): packed values, one row against many, drafted
+against serial replies, prompts resumed from the cache, streams together, memory admission.
+
 ## Offline NVFP4 planning
 
-Inspect a local original BF16 dense Gemma4 E4B or Google E4B assistant without
-loading a model, importing a producer, downloading files or changing weights:
+`quantize plan` reads a local, original BF16 checkpoint of Gemma 4 E4B, or of Google's E4B assistant, and prints which tensors an
+NVFP4 export would pack. It loads no model, downloads nothing and changes no weights:
 
 ```bash
 tensorfold quantize plan ./gemma4-e4b-bf16
 tensorfold quantize plan ./gemma4-e4b-assistant-bf16
 ```
 
-The JSON result is explicitly `plan-only` with `execution_implemented=false`.
-Its versioned Local-Hessian W4A4 recipe is a quality candidate, not a measured
-winner. It specifies E2M1 weight codes, E4M3 scales per 16 values, FP32 global
-scales and calibrated per-projection activation globals. Batch-wide activation
-amax fallback is forbidden because it can change serial versus speculative-row
-results. The producer source is pinned; compatible container installation and
-execution remain separate gates.
+The result is JSON with `plan-only` and `execution_implemented=false`: **the public tools do not convert the weights.** What the
+server accepts as a finished export is in the [E4B recipe](recipes/gemma-4-e4b.md#nvfp4-weights).
 
-The initial mixed recipe selects active text attention/MLP projections in E4B,
-or the assistant's 22 ordinary core projections. PLE/token tables, tied output
-heads, norms, native scalar arithmetic, KV and multimodal components retain
-their original precision. Stored shared-KV receiver tensors that the native
-architecture does not execute are identified separately. Raw payload estimates
-include these choices; they exclude runtime layout padding, allocator reserve,
-calibration peaks and metadata. The selected E4B source estimates about 10.4 GB,
-not a uniform four-bit conversion of its approximately 16 GB checkpoint.
+The recipe of the plan is Local-Hessian W4A4: E2M1 weight codes, E4M3 scales for 16 values each, FP32 global scales, and
+calibrated activation scales for each projection. Activation scales taken from the current batch are forbidden, because the result
+would then depend on how many rows run together.
 
-Source header/configuration identities are recorded; full weight-payload
-verification, observed calibration coverage, export validation, a compatible
-packed loader and held-out quality/runtime checks are still required. Seeing
-multimodal prefixes alone cannot prove complete modality coverage. The
-assistant additionally requires actual target-conditioned calibration and an
-explicit adapter before its custom ordered vocabulary head can be quantized.
-
-FP8 and BF16 sensitivity-based component assignments, packed embedding lookup,
-and quantization-aware distillation are further pipeline work; this command
-does not execute those methods. Keep the original BF16 checkpoint as the
-reference and export future derived checkpoints to a separate destination.
-
-### E4B mixed-precision candidates
-
-Precision assignments are separate decisions for storage, arithmetic and
-quality. A smaller table does not establish faster inference, and a BF16
-exception may protect numerical behavior or avoid an expensive conversion path.
-The initial planner intentionally chooses the conservative column below.
-
-| Component | Initial assignment | Candidate requiring qualification |
+| Component | In the plan | Possible later, needs its own tests |
 | --- | --- | --- |
-| Active text attention/MLP projections | Calibrated NVFP4 W4A4 | FP8 or BF16 for projections whose held-out quality requires it |
-| Token embeddings and tied output head | BF16, one shared owner | FP8 table with shared lookup/head storage and separately verified arithmetic |
-| Per-layer embedding tables and associated PLE computation | BF16 | FP8 tables; retain gates, projections and normalization until separately assessed |
-| Vision/audio encoders and modality projectors | Original precision | Explicit modality-aware calibration and quality evaluation before changing precision |
-| Norms, scalars, rotary computation and KV | Original precision | No change in the initial recipe |
-| Assistant core | Planned NVFP4 projections | Target-conditioned calibration, with explicit BF16 exceptions for paths not exercised by ordinary Linear hooks |
+| Active text attention and MLP projections | Calibrated NVFP4 W4A4 | FP8 or BF16 where quality needs it |
+| Token embeddings and the tied output head | BF16, shared | An FP8 table for both |
+| Per-layer embedding tables and their computation | BF16 | FP8 tables |
+| Vision and audio encoders and their projectors | Original precision | Calibration with images and sound |
+| Norms, scalars, rotary computation, KV | Original precision | - |
+| The assistant's 22 ordinary core projections | NVFP4 | Calibration with the target model's states; its ordered vocabulary head needs an adapter |
 
-The experimental source includes packed projection materialization, a native
-dense loader, FP8 row64 embedding lookup, assistant calibration-frame ownership
-and export hashing. The current ModelOpt NVFP4 W4A4 core has an unqualified
-packed-serving integration candidate using the existing dense engine; its
-integrated numerical, quality, media, capacity and HTTP gates remain pending
-([integration checkpoint](history/packed-e4b-integration-ledger.md)).
-FP8 row64 and assistant calibration-frame roles remain separate experimental
-components with CPU contract tests, not enabled by `serve`. FP8 row64 storage
-is a TensorFold-specific format, not MXFP8 or a declaration that GB10 executes
-every operation with FP8 tensor cores. Lookup rounds decoded rows to BF16;
-the shared packed GEMM uses its own scale application arithmetic. Both need
-full-model quality and serial/speculative verification.
+- For E4B the plan estimates about 10.4 GB instead of the checkpoint's approximately 16 GB. The estimate leaves out padding, the
+  allocator's reserve, the calibration's peak and metadata.
+- Tensors that the architecture stores but does not run are listed apart.
+- The plan records the identities of headers and configuration. It does not check the weight bytes, the calibration or the quality
+  of an export.
+- A quantized target has its own output distribution. Exact drafting preserves that one, not the distribution of the BF16
+  original. Keep the original as the reference, and write exports to another directory.
 
-Candidate selection must retain the same model features and evaluate decode,
-prefill and memory separately on the actual GB10 runtime. Quantization changes
-the target distribution: speculative verification can preserve that quantized
-target's distribution, but does not recover the original BF16 distribution.
-
-The Qwen3.5/3.8 dense family reads MLX affine weights at 2, 3, 4, 5, 6 and 8 bits, with group sizes 32, 64 and 128 (first developed on the `quants` branch; released in 0.3.6.2 and 0.4.0, see the [changelog](../CHANGELOG.md)).
-It keeps packed words, scales and biases at their stored precision, including mixed layer formats.
-It does not convert a checkpoint during loading.
-Choose an 8-bit checkpoint made from the original model when you want its 8-bit quality.
-
-## Backend paths
-
-| Path | Formats |
-| --- | --- |
-| Qwen dense, CUDA | Affine 2/3/4/5/6/8-bit, groups 32/64/128 |
-| Nemotron | Existing affine 4-bit recipe; broader expert formats are not enabled here |
-| Flash Next | Affine 4-bit/group-32 recipe |
-| GLM and EXL3 | Existing family recipes and separate EXL3 integration |
-
-
-
-All paths still verify draft rows through the lane engine.
-The existing specialized 4-bit routes remain available; the general readers make different formats executable without expanding the entire model into dense weights.
-Their performance can differ substantially from the specialized routes.
-
-## Mixed precision
-
-The loader reads `quantization` before the legacy `quantization_config`, matching the checkpoint format's metadata precedence.
-A nonempty per-module mapping uses that mapping's own defaults, so `{"bits": 8}` means affine 8-bit with group 64 even when the global group is 128.
-Boolean `true` inherits global settings; `false` and an empty mapping disable quantization for that module where the family supports its resulting unquantized projection.
-Conflicting aliases and packed shapes that disagree with the declared bit width or group size are refused.
-
-Fused stacks combine projections only when bit width, group size, input width and metadata dtypes agree.
-Otherwise the model computes those projections separately with their declared formats.
-CUDA tensor-parallel splits retain complete groups and packed-word boundaries, and memory admission counts the actual packed precision.
-Changing a checkpoint, precision or kernel implementation also changes the conditions under which cached states remain valid.
-
-## Scope and qualification
-
-These affine additions cover MLX affine safetensors checkpoints for the dense Qwen family.
-Other formats (GGUF, AWQ, GPTQ, NVFP4, MXFP, arbitrary 8-bit MoE experts) need their own readers and kernels; the families that have them are listed in the [supported models](fork-reference.md#supported-models-and-formats).
-Unsupported formats remain explicit errors.
-
-CUDA qualification covers packed values, one-row versus batched output, full-model drafted versus serial output,
-prefix resume, concurrent streams, and memory admission. Run the [CUDA affine tests](../tests/test_cuda_affine.py)
-and full-model checks under the machine's existing resource controls.
-No speed or quality improvement is implied by a higher bit width.
+FP8 embedding tables (row64, a TensorFold format that is not MXFP8) and the calibration of the assistant exist as components with
+CPU tests. `serve` does not use them.

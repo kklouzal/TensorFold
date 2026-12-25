@@ -1,176 +1,54 @@
-# In-process Flash Next serving profiles
+# Serving profiles for Flash Next on V100
 
-`--serving-profile-root /profiles` enables prepared structural profile selection
-for resident adaptive Flash Next GGUF GPU histories on SM70. This is an opt-in
-implementation for qualification. Host protocol tests do not qualify actual
-model loading, CUDA recovery, output quality, capacity or performance on V100.
-The current design requires the SC117 IQ3_S source, image/video-to-text with
-pinned visual/processor/decoder inputs, and compact indexer transactions. The
-earlier text/fake-loader checks cover only their unchanged lifetime scope.
-Source/CPU implementation evidence is separate from the open device,
-media-envelope, position/replay, capacity and quality gates. There is no final
-immutable v6 application image yet; an earlier installed baseline or a source
-dependency image does not qualify the new FIFO/retention/API combination.
-Use a final frozen source build and its actual immutable image/source receipts
-for device qualification. The governing maintained design matches the home v6
-text after trailing-whitespace normalization; its home SHA256 is
-`7c9f724346866cfb89382ee2e30d60d9d827222c347610783b37683ba04e5a8c`.
+A serving profile is a prepared JSON file that names a model, its context, its KV formats and its draft method. A server started
+with `--serving-profile-root DIR` can switch to another profile in that directory **without a restart**: it lets running requests
+finish, frees the old model and loads the new one in the same processes.
 
-The existing `/v1/runtime` integer controls keep their meanings. A separate
-standalone request selects model/context/KV/method resources:
+This is for **Qwen3.8 Flash Next GGUF (SC117) on eight V100s** with the adaptive runtime. That lane
+has been paused since November 2026. Profiles were tested on the CPU with a fake loader. **A switch between profiles on eight real
+V100s was never run**, so test one before you rely on it ([what is missing](#what-was-not-tested)).
 
-```json
-{"serving_profile":"flashnext/B.json"}
-```
-
-This selector is relative to the startup directory; traversal and symlink
-escapes are refused. It uses the endpoint's existing authentication policy.
-Operators control the local directory and checkpoint files. The HTTP body
-cannot provide arbitrary constructor options, remote repositories or downloads.
-`profile_manifest` remains the distinct execution-proof registration API.
-
-A profile is a `tensorfold.serving-profile`, version 1 JSON object with exactly
-`schema`, `version`, `id`, `model_dir`, `options`, `api` and `artifacts`.
-`options` uses supported `FlashNextEngine._initialize` arguments, requires an
-explicit `max_len` prompt-plus-reply context, and can select `kv_dtype`, ordered
-K/V formats, maximum `depth`, draft artifact directories and execution bounds.
-Depth0 disables speculative ownership; a positive maximum keeps that method's
-allocated capability available for runtime proposal_limit0. Processes, TP ranks,
-communication settings, expert deployment and indexer-history mode stay fixed.
-The selected model must use the maintained resident GGUF SM70 path.
-
-## Fixed endpoint, FIFO and retention policy
-
-For the new adaptive TP8 unique-history layout, an implemented position profile
-selects FIFO admission. Stock MTP, target-only diagnostic execution and the
-separately selected DFlash path use that capability. Enabled DSpark remains a
-legacy profile without the new positional/context authority and rejects these
-FIFO-only options. Source/layout/method checks run before device allocation.
-
-Startup must provide explicit positive `--max-pending-requests`,
-`--max-http-connections` and `--max-waiting-input-bytes` values in the new region.
-Waiting input credits include queued and reserved live/readmission input through
-the logical caller and backend lifetime. An optional
-`--max-waiting-input-bytes-per-principal` limits those credits by actual
-authenticated principal; it has no default and need not be at most the global
-byte cap. `--max-pending-requests-per-principal` separately bounds unfinished
-requests and requires the global request limit. Both principal limits require
-actual configured API keys before model loading; metric labels are not principals.
-
-`--output-queue-tokens` optionally bounds pending per-request output, including
-callbacks in flight. Omitted/`None` preserves the existing full-reply mailbox
-bound. Positive values do not permit dropping output, redrawing protected
-proposals or rejecting smaller legal production windows. An optional positive
-finite `--queue-timeout-s` supplies a queue deadline, with no inferred wait SLO.
-The actual producer, fair progress, slow-client and cancellation contracts need
-their own device/workload evidence.
-
-The waiting-byte caps, output credits, queue timeout and typed retention policy
-are fixed process settings. Pass the same explicit settings to profile
-preparation and startup. They participate in identity; omitted and explicit
-`None` are equivalent only for unset optional service fields. Configured values
-are retained exactly. They cannot appear as mutable `options` in a profile file
-or be supplied through arbitrary runtime constructor kwargs.
-
-All retention inputs unset means request scope. GPU retention requires explicit
-`--retention-tier gpu`, `--retained-sessions` and `--retention-lifetime-s`.
-RAM retention requires the seven explicit flags below; none is inferred:
-
-| Flag | Meaning |
+| Task | Section |
 | --- | --- |
-| `--retention-tier ram` | Complete inference-state backing in RAM. |
-| `--retained-sessions` | Maximum retained logical sessions, separate from GPU activity. |
-| `--retention-lifetime-s` | Absolute lifetime, not a warm-idle grace period. |
-| `--retention-ram-bytes` | Global host backing budget. |
-| `--retention-chunk-bytes` | Bounded transfer chunk. |
-| `--retention-progress-bytes` | Global host progress reserve; at least two chunks per actual rank. |
-| `--retention-overlap-bytes` | Additional GPU overlap per rank; explicit zero permits serialized copies. |
+| Write and check a profile | [Profile file](#the-profile-file), [prepare it](#prepare-a-profile) |
+| Switch | [Select a profile](#select-a-profile), [what happens during a switch](#lifetime-and-structural-transitions) |
+| Limits that a profile cannot change | [Queue and retention](#fixed-endpoint-fifo-and-retention-policy) |
 
-The parser creates a typed `RetentionPolicy`; the identity binds its versioned
-record. These limits do not promise more simultaneously executing GPU sequences
-or process-crash durability. Resource finalization binds the loaded vocabulary
-and effective decoder to supported size bounds; an unbounded decoder override
-cannot supply that promise. Native structured constraints have no qualified CPU envelope:
-RAM-retention generation and GPU-tier computed-retained operations are refused
-before native constraint compilation. Ordinary nonretained/count-only paths
-keep their separate behavior. Native/RSS, device and full-state qualification
-remain open.
+## The profile file
 
-Durable logical API records are separately enabled by paired
-`--api-record-store` and `--api-record-limits`, with the existing explicit HTTP
-connection cap. The complete `tensorfold.api-record-limits` file provides all
-logical quotas, materialization/history/operation limits and response lifetime;
-no database path or numeric quota is invented. Responses/Conversations JSON and
-canonical items do not themselves reserve computed state. An explicit typed
-retention policy supplies that distinct contract. See the
-[API reference](api.md) and [V100 recipe](../deploy/v100/README.md#current-v6-source-candidate).
+A JSON object with exactly these keys:
 
-Structural changes must drain incompatible retained state and its obligations;
-neither an API record nor a prepared file authorizes deleting a checkpoint to
-force a transition. Source-level handoff/restore checks are not a V100 capacity,
-quality or performance result.
+| Key | Content |
+| --- | --- |
+| `schema`, `version` | `tensorfold.serving-profile`, `1` |
+| `id` | The profile's name |
+| `model_dir` | The local checkpoint |
+| `options` | Engine options. `max_len` (prompt plus reply) is required. Others: `kv_dtype` and the ordered key and value formats, the highest draft `depth`, draft directories, execution bounds, `position_profile_manifest` |
+| `api` | Optional defaults for requests: `served`, `aliases`, `default_thinking`, `sampling` (`temperature`, `top_k`, `top_p`, `min_p`), `max_tokens`, `reasoning_effort`, `thinking_budget`. What it omits comes from the server's start, never from the profile before |
+| `artifacts` | `path`, `size` and SHA-256 of every file that the profile needs: weights, metadata, tokenizer, template, drafter |
 
-## Position, API and artifact bindings
+- `depth` 0 turns drafting off. With a positive depth, `/v1/runtime` can still set `proposal_limit` to 0.
+- These stay as the server was started, and a profile that names one is refused: processes and ranks (`tp`, `rank`, `master`,
+  `port`), expert settings (`vram_experts`, `vram_experts_pin`), `vision`, `indexer_history`, `adaptive_sessions`, and the queue
+  and retention limits [below](#fixed-endpoint-fifo-and-retention-policy).
+- The hashes identify the files. They say nothing about quality or speed. A file that changes, or a new file that would be
+  selected, makes the profile invalid.
 
-`position_profile_manifest` optionally selects the position authority's bounded
-JSON manifest, with its path relative to the serving manifest. The real family
-resolver checks requested rows against the declared native/default or static
-YaRN implementation and independent target/MTP/DFlash coordinate domains. New
-bound positional execution currently requires the actual adaptive TP8 unique
-GPU-history layout with two global KV heads and an eligible SM70 source provider.
-Other maintained layouts retain their existing unbound source/CLI behavior;
-an explicit new position manifest is refused there.
-`max_position_embeddings` is the native reference, not a permanent ceiling on
-prepared extended candidates. For example, `max_len:524288` with `yarn_factor:2`
-requests a target candidate against a 262144 native reference; this is not a
-released context or quality guarantee. Non-power-of-two allowances are subject
-to the same resolved bounds.
+### Longer contexts
 
-A target YaRN override does not change MTP settings. An extended MTP recipe must
-bind the actual companion source and an explicit compatible MTP policy. DFlash2
-keeps its own scalar-position numerical algorithm and native absolute limit;
-its bounded ring never extends those positions. Unsupported combinations are
-refused before structural loading, without substituting another method.
-The existing native DSpark path keeps its source-policy context limit; this
-position authority does not implement an explicit DSpark positional manifest.
+`position_profile_manifest` names a [position profile](components/position-profiles.md), with a path relative to the serving
+profile. It needs the TP8 layout with adaptive sessions; other layouts refuse it.
 
-`api` optionally changes `served`, `aliases`, `default_thinking`, `sampling`,
-`max_tokens`, `reasoning_effort` and `thinking_budget`. Sampling defaults accept
-`temperature`, `top_k`, `top_p` and `min_p`; seeds remain request-scoped. Omitted API defaults come
-from startup, so A-to-B-to-A cannot accidentally inherit B's tokenizer settings
-or defaults. Each new decoder starts with its own allocated execution settings;
-old derived prefix caches, execution proofs and pending controls do not transfer.
-Execution-control updates are refused while a structural transition is pending
-or unavailable; retry them against the new ready profile.
-
-Every `artifacts` entry contains a local `path`, exact byte `size` and SHA256.
-The inventory covers selected target shards, metadata, tokenizer/template and
-draft inputs. Additional selected files appearing after preparation invalidate
-the binding. The coordinator hashes actual content before queueing a transition;
-peer ranks independently check the same manifest, metadata and file identities.
-Files must remain unchanged through final publication. This identifies inputs;
-it does not certify quality or measured execution profiles.
-Hash work is bounded by the opened file size plus one EOF probe; growing,
-truncated or changed inputs are refused. Draft inventory follows the actual
-loader's source closure, including the DFlash2 pairing document and selected
-tokenizer override. Explicit family manifests supply their actual source
-closure through the provider helper. The complete resolved position receipt,
-algorithm hashes, epoch and method/KV/lookahead binding participate in the
-serving identity and `position_profile` record. All resolver-required source and
-manifest files are inventoried; the receipt is resolved again before loading
-and publication. These checks grant input/implementation identity only, and
-report `unqualified-candidate` separately from artifact preparation status.
-Before issuing a bound positional profile, the shared numerical authority constructs
-and checks the actual small CPU frequency vectors, including combined FP32
-intermediates. Its preparation receipt and byte counts are recorded; the
-consumer then releases those CPU operands. Engine loading independently prepares
-and adopts its own version-checked operands before model/device retention.
+- `max_position_embeddings` is the native limit, not the highest that a profile may ask for: `"max_len": 524288` with
+  `"yarn_factor": 2` asks for twice the native 262,144. That is a request, not a promise of quality.
+- A YaRN factor of the target does not change MTP. An extended MTP context must name its own policy.
+- DFlash2 keeps its native limit. DSpark takes no position profile.
+- Combinations that are not supported are refused before anything loads; the server never picks another method by itself.
 
 ## Prepare a profile
 
-Prepare these files outside request execution using the maintained helper.
-Run from the repository root in the selected pinned verification environment.
-The helper does not provision Torch or download missing model inputs.
+Run the helper from the root of the repository in an environment with the pinned Torch. It checks the options against the model's
+metadata, hashes all files and writes the profile in one step. It downloads nothing.
 
 ```bash
 : "${TF_PROFILE_MODEL:?Set the existing local target input}"
@@ -187,85 +65,85 @@ python tools/prepare_serving_profile.py \
   --out "$TF_PROFILE_OUT"
 ```
 
-The options file must contain the explicit positive integer `max_len` and the
-selected method/codec/artifact choices from the qualification profile. Supply
-`--api` only when an explicit API-defaults JSON file is intended. If startup
-configures principal input credits, output credits, queue timeout or retention,
-pass the same corresponding flags to this helper as well; the maintained helper
-uses the same argument declarations and typed retention parser as serving.
-`--tp` and `--adaptive-sessions` describe the actual intended deployment for
-preflight only. They are never stored as process overrides in profile `options`.
-The tool keeps its existing single-rank, nonadaptive default for legacy source
-profiles; explicit new position manifests need the real compatible deployment
-flags, source provider and layout. Programmatic preparation passes the same
-startup settings through `create(..., fixed_options=...)`. The running service
-independently checks its own actual settings before selecting that profile.
+- The options file holds the `options` object, with `max_len` at least. `--api FILE` adds the `api` object.
+- `--tp` and `--adaptive-sessions` describe the server that will load the profile. They are checked, not stored. Without them the
+  helper prepares for one GPU.
+- Pass every queue and retention flag that the server is started with. The server compares them again.
 
-Choose method/artifact/quality settings from the applicable qualification; this
-example supplies no V100 recommendation. The helper performs bounded streaming
-hashes, real metadata preflight and atomic file publication. Model input paths
-must already exist locally. Startup must use the CLI's required finite endpoint
-limits for adaptive V100 serving.
+## Select a profile
+
+Start the server with `--serving-profile-root DIR` and the [required limits](#fixed-endpoint-fifo-and-retention-policy). Then send
+the profile's path relative to that directory:
+
+```bash
+curl -fsS http://127.0.0.1:8080/v1/runtime -H 'Content-Type: application/json' \
+  -d '{"serving_profile":"flashnext/B.json"}'
+```
+
+Paths that leave the directory, also through a symbolic link, are refused. The endpoint uses the server's [API
+keys](api.md#api-keys). The request can carry nothing else: no options, no repository and no download. The other fields of the
+endpoint keep their meaning ([adaptive runtime control](api.md#adaptive-runtime-control)); `profile_manifest` registers measured
+execution settings and is a different thing.
 
 ## Lifetime and structural transitions
 
-Selection first validates every rank while the current model remains available.
-Then new model-bound admissions stop. Already prepared and queued requests stay
-bound to their original model epoch and finish or cancel before retirement.
-A standalone prepared Python request owns its binding until `run`, `close()` or
-garbage collection. Standalone preparations reserve the existing finite
-`max_pending_requests` budget before tokenization; `run` adopts that same owner
-without double counting. A callback creating another preparation needs an
-independent slot. Profile-enabled Apps require that finite pending bound.
-With no explicit retention policy, this API uses request-scoped GPU state.
-Stored Responses JSON keeps canonical transcript data; it does not alone imply
-retained GPU/model/session allocations. An explicit retention policy is a
-separate complete-state obligation with its own future backing/resource claim.
-Interrupted close remains retryable until required release/notification succeeds.
-Pruning/coalesced notification gets one bounded retry for allocation or
-cancellation failure, preserving the original error. Repeated failure closes
-admission and invokes terminal containment rather than stranding an idle drain.
+1. Every rank checks the new profile while the current model still serves. If the check fails, nothing changes.
+2. New requests get HTTP 503 with `Retry-After`. Requests that were prepared or queued stay with their model and finish or are
+   cancelled.
+3. The server frees the old model and everything derived from it, then loads the new one. It never holds two full models.
+4. When all ranks are ready, the new tokenizer and model take requests. Kept prompts, measured execution settings and pending
+   controls of the old model are gone.
 
-Once those borrowers drain, the same worker fences graph/readers, retires the old
-model and derived resources, and runs the actual engine load/admission/allocation/
-warm pipeline using the existing communicator and TP control sequence. It does
-not keep two full GPU models. All ranks must report readiness before the new
-tokenizer/App binding and model epoch admit requests. CUDA graph launches are
-collective where their captured NCCL operations are collective; construction
-frontiers cover both ordinary communicator calls and maintained round replays.
-Those CPU-store readiness wrappers are removed after construction.
+`GET /v1/runtime` shows the configured, pending and effective profile, the stage, the number of requests that still hold the old
+model, and errors. It answers during a switch, as do stored Responses.
 
-`GET /v1/runtime` reports `serving_profile` configured/pending/effective inputs,
-stage, model epoch, availability, borrower count and bounded errors. During a
-drain, new model-bound requests receive HTTP503 with Retry-After. Models,
-tokenization, health/metrics/stats reads also borrow their model binding. Runtime
-status/selection and stored Responses GET/DELETE remain available independently.
-Ready runtime projections borrow their model while reading host fields; during
-a drain or unavailable state the endpoint returns host-only profile status.
-Preserved notification errors never capture the old decoder in selector frames.
+| If this fails | Then |
+| --- | --- |
+| The check before the switch | The old model goes on serving |
+| Loading after the old model was freed | The service is unavailable. Select a profile again; the processes stay |
+| A GPU, a collective operation or a cleanup, in a way that leaves the state unclear | The server ends with an error on all ranks |
 
-Recoverable request failures retain their original exception, causes, contexts
-and groups. After successful decoder cleanup, an actor fence and method-specific
-reader retirement, worker stacks become frame-free diagnostic notes before the
-error reaches a caller. Unknown payload/reader ownership or failed cleanup stays
-retained under fatal containment. Caller-held exceptions cannot invisibly pin an
-old model while a replacement loads. This preserves request-error recovery and
-does not rewind generic RNG or canonical output state.
+State that a [retention policy](#fixed-endpoint-fifo-and-retention-policy) keeps must end before a switch. Neither a stored
+Response nor a new profile allows the server to delete it early.
 
-An expected local bounds/file/allocation refusal before an unissued collective
-can leave the old model running if preflight fails. After retirement it leaves
-the service unavailable, with no effective model or advertised capacity. Select
-a prepared profile again to retry in the same process/worker/CUDA context.
-An already committed collective remains an obligation for every participant.
-Ambiguous device, transport, capture or cleanup failures retain the existing
-fatal cohort/supervisor containment policy.
+## Fixed endpoint, FIFO and retention policy
 
-Required target gates remain actual eight-V100 A-to-B-to-A loading, rank-local
-load refusal/retry, cancellation/slow clients, repeated switches without residual
-model allocations, selected contexts/methods/formats, numerical/quality and
-integrated latency/performance on the selected source-built runtime stack.
-The effective profile must also bind the real visual weights, processor and
-decoder code/configuration, media fidelity policy, placement and declared work/
-staging/replay bounds. Those helpers and the compact raw-ring/pool-frontier/
-cut-tail state APIs must be integrated and qualified before the revised initial
-profile is eligible; a full raw indexer archive is not a reconstruction contract.
+These flags belong to the server's start. They are part of a profile's identity, so pass the same values to the helper and to the
+server. Sessions with an implemented position profile are admitted first in, first out: stock MTP, no drafts, and DFlash2. DSpark
+refuses the FIFO flags.
+
+| Flag | Meaning |
+| --- | --- |
+| `--max-pending-requests N`, `--max-http-connections N` | Required, no default |
+| `--max-waiting-input-bytes N` | Required for FIFO admission. Bytes of input that wait, or are reserved for running requests |
+| `--max-waiting-input-bytes-per-principal N`, `--max-pending-requests-per-principal N` | Optional limits for each API key. They need configured keys |
+| `--output-queue-tokens N` | Optional limit of tokens that wait for a slow client, for each request. No output is dropped |
+| `--queue-timeout-s S` | Optional. A request that waited longer is refused |
+
+**Retention** keeps the computed state of a session after its request. Without these flags, state ends with the request. For the
+GPU, set the first three; for system memory, all seven. No value is guessed.
+
+| Flag | Meaning |
+| --- | --- |
+| `--retention-tier gpu\|ram` | Where the state is kept |
+| `--retained-sessions N` | How many sessions are kept, apart from those that run |
+| `--retention-lifetime-s S` | How long, counted from the start and not from the last use |
+| `--retention-ram-bytes N` | System memory for all kept sessions |
+| `--retention-chunk-bytes N` | Size of one copy |
+| `--retention-progress-bytes N` | Host memory for copies in flight, at least two chunks for each rank |
+| `--retention-overlap-bytes N` | Additional GPU memory for each rank; 0 copies one after the other |
+
+- Retained sessions do not raise the number of requests that run together, and they do not survive the process.
+- Requests with a grammar (structured output, strict tools) are refused while their state would be retained.
+- Stored Responses and Conversations (`--api-record-store` with `--api-record-limits`) keep text, not computed state
+  ([API](api.md#durable-conversations-and-quotas)).
+
+## What was not tested
+
+- loading A, then B, then A on eight V100s, a refused load on one rank with a retry, repeated switches without memory left behind;
+- cancellation and slow clients during a switch;
+- output quality, context limits and speed of a selected profile, and images or video in it.
+
+The flags, records and controls that exist are listed in the [SC117 qualification of October
+2026](../deploy/v100/history/sc117-qualification-2026-10.md) and in the [V100 validation
+record](records/v100-adaptive-validation.md).

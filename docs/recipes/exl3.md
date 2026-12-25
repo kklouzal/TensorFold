@@ -1,16 +1,19 @@
 # EXL3 weights on CUDA, for any family
 
+For developers: how the shared EXL3 module reads ExLlamaV3 checkpoints, how a model family uses it, and how fast it is. Which families serve EXL3
+is in the [recipe index](README.md). The routed experts of mixture-of-experts models have [their own page](exl3-universal-experts.md).
+
 ExLlamaV3's trellis quantization (EXL3) is what the community's best 4-bit and low-bit NVIDIA checkpoints ship as:
 `mul1` codebook at 2 to 6 bits for MiMo-V2.6-Flash, Qwen3.8-27B and Flash Next, `mcg` at 4 bits for
 GLM-5.3-Flash. TensorFold reads all of it with one module, so a family's engine does not need its own EXL3
 kernel:
 
-- `src/tensorfold/cuda/exl3/format.py` — the format, per-tensor metadata out of the safetensors headers, and a
+- `src/tensorfold/cuda/exl3/format.py`: the format, per-tensor metadata out of the safetensors headers, and a
   numpy reference decoder;
-- `src/tensorfold/cuda/exl3/decode.cuh` — header-only device functions that decode a 16x16 tile of any codebook
+- `src/tensorfold/cuda/exl3/decode.cuh`: header-only device functions that decode a 16x16 tile of any codebook
   and width straight into the B fragments of two `mma.m16n8k16`;
-- `src/tensorfold/cuda/exl3/linear.py`, `linear.cu` — a row-invariant linear layer for 1 to 128 rows;
-- `python -m tensorfold.cuda.exl3.inspect MODEL_DIR` — what a checkpoint holds, from its headers alone.
+- `src/tensorfold/cuda/exl3/linear.py`, `linear.cu`: a row-invariant linear layer for 1 to 128 rows;
+- `python -m tensorfold.cuda.exl3.inspect MODEL_DIR`: what a checkpoint holds, from its headers alone.
 
 The GLM-5.3-Flash engine uses the shared `cuda/exl3/experts.py` routed pipeline. Its earlier
 `families/glm5_next/cuda/exl3_mm.py` and `exl3.cu` implementation remains an independent 4-bit `mcg`
@@ -31,7 +34,7 @@ A family that reads one variant declares it as a dict instead (`families/glm5_ne
 layers, projections and the experts of one MoE layer, and `config.json`'s `bits` is only the model's average
 (`head_bits` is the head's, `mtp_bits` the MTP head's).
 
-## The format, in one paragraph
+## The format
 
 A quantized linear layer with K inputs and N outputs (both multiples of 128; ExLlamaV3 pads) is a group of
 tensors under one prefix: `trellis` int16 `[K/16, N/16, 16 * bits]`, `suh` fp16 `[K]` (or the packed sign words
@@ -95,14 +98,14 @@ the bits per category, and every group that does not parse.
 
 ## The layer's arithmetic
 
-```
+```text
 y = ((((x * suh) @ H_K) @ W_q) @ H_N) * svh + bias        H = the 128x128 Hadamard / sqrt(128)
 ```
 
 `rot_in` rotates the input once per call (fp16 out, as ExLlamaV3 does), `linear` decodes each k tile straight
 into tensor-core fragments and multiplies in fp32. Rows are independent by construction: the k ranges of warps
 and of K splits depend only on (K, N) (`plan(k, n)`), every sum runs in a fixed order, and `mma.m16n8k16` keeps
-its rows independent — which is the verify path's contract (`docs/recipes/cuda.md`).
+its rows independent. The verify path needs exactly that ([rules for the code](cuda.md#rules-for-the-code)).
 
 ## Prompts
 
@@ -135,7 +138,7 @@ once and reused by all its rows. 6-bit is at ExLlamaV3's level (221-226 GB/s of 
 this box) and so is 2-bit at 1 row (221 vs 213 GB/s). 2 bits is where the decode itself is the work (four weights
 per byte), so the loader there has a warp fetch a k step's words as one coalesced run and hand each lane its two
 words of a 16x16 tile by shuffle, and keeps the next k step in flight while the current one decodes; that is worth
-40% at 2 bits (q_proj 156 -> 221 GB/s at 1 row, o_proj 76 -> 187) and 10-15% at 3 to 5 bits. Above 6 bits a step
+40% at 2 bits (q_proj from 156 to 221 GB/s at 1 row, o_proj from 76 to 187) and 10-15% at 3 to 5 bits. Above 6 bits a step
 is 224 or 256 B of words a warp and prefetching it measured 1-2% slower than loading per tile, so those widths
 load per tile. What is left is the small-N 3-bit shapes at 16 rows (o_proj 184 vs 198 GB/s) and, on the 27B packs,
 rows 8 and 16 of the 3-bit shapes, where the split a shape alone picks is 3-19% off the best cell of the
@@ -157,7 +160,7 @@ from one line.
 - The Hadamard blocks run along K and N, so both must be multiples of 128. A split of K must keep whole tiles
   and whole blocks: `plan` only ever splits 128-aligned k ranges.
 
-### Consolidated Flash Next n-grams
+## Consolidated Flash Next n-grams
 
 Flash Next EXL3 packs may store `ngram_embedding.trellis` as one int16 `[rows, words]` tensor instead of
 `ngram_embedding.shard_N.trellis`. Both layouts use the same scale-plus-160-values row codec. CUDA maps either

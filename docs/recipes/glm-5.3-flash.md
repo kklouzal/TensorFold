@@ -1,16 +1,19 @@
-# GLM-5.3-Flash
+# GLM-5.3-Flash (`glm5_next`)
 
-The `glm5_next` family serves `TensorFold/GLM-5.3-Flash-MLX-4bit-MTP` on two CUDA ranks.
-The checkpoint uses affine 4-bit weights in groups of 64 and includes its MTP layer.
-Kimi delta attention, sparse MLA and MoE blocks mix four residual streams.
+How to serve GLM-5.3-Flash on two CUDA machines, one GPU each. The model mixes Kimi delta attention, sparse MLA and MoE blocks over four residual
+streams. It serves one request at a time, without images.
+
+| Checkpoint | Weights | Drafts |
+| --- | --- | --- |
+| `TensorFold/GLM-5.3-Flash-MLX-4bit-MTP` | MLX affine 4-bit, groups of 64 | own MTP head, optional DFlash2 |
+| `brandonmusic/GLM-5.3-Flash-tr3-4bpw` ([EXL3](#exl3), experimental) | 4-bit EXL3 experts, BF16 elsewhere | own MTP head, optional DFlash2 |
+
+No other format is read. The code also accepts `--tp 4` for four ranks, but no measurement on four GPUs is recorded.
+
+Contents: [start](#cuda), [EXL3](#exl3), [draft policies](#draft-policies), [context and kept prompts](#context-and-kept-prompts),
+[the latent cache](#long-contexts-the-latent-cache), [replies](#responses-and-exactness), [measurements](#measurements).
 
 ## CUDA
-
-On CUDA GLM-5.3-Flash runs on two ranks from Brandon M. Music's EXL3/TR3 checkpoint
-(`brandonmusic/GLM-5.3-Flash-tr3-4bpw`, re-hosted as `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw`; experimental;
-[EXL3](#exl3)) or from the affine 4-bit checkpoint.
-No NVFP4 checkpoint of it is read. `tensorfold serve` loads the checkpoint you name; it picks none by itself. Prompt
-precision does not change here: neither checkpoint has an FP8 prompt kernel, so `--prefill-fp8` is refused.
 
 Use the [two-rank container setup](../../RUNBOOK.md#nvidia-gpus) and pull the same checkpoint on both ranks:
 
@@ -20,12 +23,15 @@ tensorfold serve TensorFold/GLM-5.3-Flash-MLX-4bit-MTP --tp 2 --rank 1 --master 
 tensorfold serve TensorFold/GLM-5.3-Flash-MLX-4bit-MTP --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
 ```
 
-Rank 1 starts first and rank 0 serves HTTP. Use the same context and drafting settings on both ranks.
+Rank 1 starts first and rank 0 serves HTTP. Use the same context and drafting settings on both ranks. `--prefill-fp8` is refused: neither checkpoint has an
+FP8 prompt path.
+
 The optional `incoai/GLM-5.3-Flash-DFlash2` model has CC BY-NC-ND 4.0 terms; pull it on both ranks only
 when those terms fit the intended use. The CLI uses it automatically once it has been pulled.
 Without it, the engine uses MTP drafts; `--drafter none` explicitly selects MTP-only drafting.
 Give both ranks the same drafter setting. `--no-drafts` disables all drafting for the serial reference.
 A checkpoint with neither an MTP head nor a supplied DFlash2 model is refused unless drafts are disabled.
+
 `TF_GLM_MTP` decides whether the CUDA engine loads the MTP head: `1` (the default) keeps it beside DFlash2, so MTP
 policies and `auto`'s per-round choice stay available; `auto` leaves it out when DFlash2 is loaded or drafts are
 disabled; `0` leaves it out. Left out, it saves each rank the head's weights (about 2 GiB for this checkpoint), its
@@ -40,11 +46,10 @@ which asks for attribution); `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw` is a byte-i
 serves. It is an experimental CUDA checkpoint. The reader supports 4-bit
 mcg-codebook routed experts with BF16 weights elsewhere, not arbitrary EXL3 layouts. Start it with the
 two-rank command above, substituting its checkpoint ID on both ranks. With DFlash2 available, the EXL3
-`auto` policy uses DFlash2; without it, MTP remains available.
+`auto` policy uses DFlash2; without it, MTP remains available. Its speed, memory use and long-context behavior were not measured here.
 
 The expert decoder and BF16 target matmul keep row arithmetic fixed. A quantized copy of the head may
-propose drafts, but target verification retains the BF16 head. EXL3 speed, capacity and long-context
-qualification are TBD [release-0.3.5].
+propose drafts, but target verification retains the BF16 head.
 
 Each CUDA MoE share multiplies an expert's output by its routing weight with
 FP32 rounding, then adds that product to the FP32 accumulator in slot order.
@@ -73,20 +78,25 @@ A request can select a policy after `@` in its model ID, such as `bench@c3:0.35`
 | `cN:P` | MTP chain capped at N and a probability-product threshold |
 | `fN`, `fcN:P`, `fa:...` | Corresponding DFlash2 policies, requiring its checkpoint |
 
+### Context and kept prompts
+
 The default context is 2,051 tokens, where attention stays dense. A larger positive `--context` enables
 sparse attention beyond that boundary if the startup memory estimate admits it on both ranks.
-`--context 0` instead targets the affordable native window. An explicit reply reservation beyond the allocated window receives HTTP 400 before streaming; an omitted reply limit
+`--context 0` instead targets the affordable native window.
+
+An explicit reply reservation beyond the allocated window receives HTTP 400 before streaming; an omitted reply limit
 is capped to the remaining space. Larger-context restart advice appears only when the estimate allows it.
 
-Prompt prefill uses the shared CUDA prefill kernels. Decode uses CUDA graphs, past the dense limit one per
-pool bucket. The engine keeps up to 8 conversations' prompts (`TF_GLM_CACHE_ENTRIES`): when another
-conversation takes the attention caches, a kept prompt's rows are saved. Kept states and saved rows together get
-`TF_GLM_CACHE_GIB` (default 3), or less when the window leaves less memory on either Spark; the startup log says
-when it is less, and the memory estimate includes it. Earlier turns keep their reasoning in the prompt
-(`clear_thinking` false, zai-org's default), so an agent's next user message resumes from its previous tool loop
-instead of filling it again; `TF_GLM_CLEAR_THINKING=1` drops it, as the TR3 checkpoint's template does by default,
-and a request's `chat_template_kwargs.clear_thinking` wins over either. It serves one request at a time. Both ranks
-finish a started reply after a client disconnects.
+The engine keeps the prompts of several conversations, so that the next turn does not read them again:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TF_GLM_CACHE_ENTRIES` | 8 | Conversations kept. |
+| `TF_GLM_CACHE_GIB` | 3 | Memory for kept states and saved rows. The startup log says when a large window leaves less. |
+| `TF_GLM_CLEAR_THINKING` | off | `1` drops the reasoning of earlier turns from the prompt, as the TR3 checkpoint's template does by default. |
+
+By default earlier turns keep their reasoning (`clear_thinking` false, zai-org's default), so an agent's next message resumes from its previous tool
+loop. `chat_template_kwargs.clear_thinking` in a request wins over the variable. Both ranks finish a started reply after a client disconnects.
 
 DFlash2 attends only its 2,048-row sliding window: a block pass reads only the window's tiles, and the drafter keeps
 its context in a ring of that window, its block and a tile (2,176 rows, 21 MiB a rank whatever the window, instead
@@ -126,7 +136,7 @@ window, not measured that far.
 Short prompts, with the recipe's default drafting (DFlash2, `auto`), decode at 53.8 / 43.4 / 85.0 / 50.0 tok/s
 (code and chat, sampled and greedy, 64 tokens, median of 5 seeds) against 0.3.6's 53.4 / 44.1 / 63.7 / 45.5. The
 latent path rounds attention differently, so some replies differ from 0.3.6 (the greedy cells' texts, hence their
-speeds). The per-head key and value path that gave 0.3.6's replies exactly (`TF_GLM_LATENT=0`) has been removed.
+speeds).
 
 ## Responses and exactness
 
@@ -141,11 +151,8 @@ Use a separate fp32 reference for quality checks, with TF32 disabled on that ref
 
 ## Measurements
 
-Use the [public benchmark command](README.md#measurements) with the server above. Retain model and
-runtime revisions with every run. Decode rate, cold/resumed first-token latency and peak memory are
-TBD [release-0.3.5]. Record the selected drafter policy with the result.
+The numbers above are from the original project's releases 0.3.x. To measure again, use the [public benchmark command](README.md#measurements) and
+note the model and runtime revisions and the draft policy.
 
-## Historical Apple Silicon results
-
-The earlier MLX measurements and test conditions remain in the
-[pre-removal recipe](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#apple-silicon-mlx).
+The results of the removed MLX backend are in the
+[recipe of that time](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#apple-silicon-mlx).

@@ -1,11 +1,12 @@
 # Checkpoint metadata and launch overrides
 
-TensorFold resolves model settings during startup. Keep checkpoint files immutable
-while loading or serving, including files selected by explicit template or tokenizer flags.
-`config.json` describes the architecture and supported
-weight representation; tensor headers and scales must agree with that declaration.
-Ancillary metadata supplements it. Conflicting representation declarations are
-errors, rather than permission to reinterpret weights.
+Which settings the server takes from a checkpoint, and which flag replaces each. TensorFold reads them once, during startup.
+
+- `config.json` describes the architecture and the weight format. Tensor headers and scales must agree with it; the other files
+  add to it. A contradiction is an error: weights are never read in another way to make them fit.
+- Do not change checkpoint files, or a template or tokenizer file that you named, while the server loads or runs.
+- `tensorfold info MODEL` shows format and sampling. The startup log shows the effective end tokens, the template's source and
+  hash, and the reply limit.
 
 | Setting | Automatic input | Explicit override |
 | --- | --- | --- |
@@ -18,6 +19,8 @@ errors, rather than permission to reinterpret weights.
 | Reply limit | `generation_config.json` `max_new_tokens`, otherwise 4096 | `--max-tokens`, then the request's reply limit |
 | Context/RoPE | Model's supported native window and RoPE metadata, fitted to available memory | `--context` and supported family-specific RoPE flags |
 
+## Tokenizer and context
+
 CUDA uses the checkpoint tokenizer's vocabulary, normalizer, special tokens and
 postprocessor, or the text handling of an admitted `--tokenizer` file. Saved
 padding/truncation settings describe batch preparation; TensorFold disables them
@@ -25,6 +28,8 @@ on its private inference tokenizer so short prompts are not padded and longer
 prompts are never silently shortened. Token counting sees
 the complete sequence. Generation retains the server's explicit context
 admission, including after image/video expansion.
+
+## Downloads and revisions
 
 Hugging Face metadata is fetched before compatibility checks and large weight
 downloads. Online preflight verifies the published file inventory and exact commit;
@@ -35,31 +40,52 @@ EXL3 sidecars; they do not execute model code. With `HF_HUB_OFFLINE=1`, only fil
 already present can be used. Finish downloading a snapshot before taking it offline.
 Local directories are used as supplied, without remote lookups.
 
+## Quantization
+
 A nonempty declared config/text quantization block takes precedence over legacy EXL3
 inventory sidecars. With no declaration, explicit quantization-method sidecars
 are detected before capability checks; an unsupported method is refused early.
 Unneeded EXL3 tensor inventories are not repeatedly parsed or copied into the
 effective configuration.
 
-Explicit zero/false sampling settings remain overrides. `do_sample: false`
-selects greedy generation unless a launch/request temperature overrides it.
-`max_length` includes the input in Transformers, so TensorFold does not mistake it
-for a reply-only limit. Other Transformers generation processors and decoding
-algorithms are not automatically implemented by reading their configuration.
-Inherited `max_new_tokens` must be a positive integer. Explicit nonpositive
-`--max-tokens` values retain the existing request-owner minimum of one reply token.
-
 Quantization targets support literal module names, the `Linear` class and a bounded
 `re:` subset: literals, escaped punctuation, `.` and `.*`, with optional `^`/`$`
 anchors. Exclusions also support `*`/`?` globs. Other regular-expression operators are refused during preparation.
 Checkpoint-controlled patterns never execute a general backtracking regex.
+
+Automatic precision selection follows the declared numerical contract and actual
+GPU capabilities. An activation scale's presence alone does not authorize FP4/FP8
+activations in a weight-only projection. A faster, different arithmetic mode is
+available through the precision flag; it is not silently substituted.
+The selection for each projection applies to dense Qwen's NVFP4 reader;
+other family readers keep their documented arithmetic, including Flash Next's
+W4A16 expert path. Recognizing metadata does not add a missing kernel.
+
+Native calibrated activation math requires usable positive FP32 calibration,
+inverse and combined scales. Unsupported scale ranges are diagnosed during
+preparation; values are not clamped or repaired.
+
+## Attention layout and RoPE
 
 Dense Qwen CUDA also honors an explicit attention-layer layout, including an
 exactly declared auxiliary MTP tail without enabling MTP. Its supported text RoPE
 is the default unscaled algorithm or static YaRN (declared, or selected with
 `--yarn-factor`); other scaling, non-SiLU activation or attention bias is
 rejected before loading. Native dtype hints do not implicitly
-select lossy activation or KV math.
+select lossy activation or KV math. Default text-RoPE frequencies
+must also remain finite in the actual runtime's FP32 storage.
+
+## Sampling and reply length
+
+Explicit zero/false sampling settings remain overrides. `do_sample: false`
+selects greedy generation unless a launch/request temperature overrides it.
+`max_length` includes the input in Transformers, so TensorFold does not mistake it
+for a reply-only limit. Other Transformers generation processors and decoding
+algorithms are not automatically implemented by reading their configuration.
+Inherited `max_new_tokens` must be a positive integer. A `--max-tokens` of zero or
+less gives replies of one token.
+
+## End tokens and templates
 
 Tokenizer EOS adds only its specifically declared EOS token, rather than every
 special token in its vocabulary. PLE's training EOS is a separate model-owned
@@ -70,32 +96,12 @@ Modern tokenizer configs with `added_tokens_decoder` own their named roles;
 otherwise legacy `special_tokens_map.json` replaces the corresponding config
 roles. Rendering and reply stopping use the same resolved EOS role.
 
-Automatic precision selection follows the declared numerical contract and actual
-GPU capabilities. An activation scale's presence alone does not authorize FP4/FP8
-activations in a weight-only projection. A faster, different arithmetic mode is
-available through the precision flag; it is not silently substituted. Optional
-vision, remote code, GPU topology and lossy KV formats still require their explicit
-controls. Thinking remains enabled by default when supported, with `--no-thinking`
-and per-request controls; arbitrary Jinja defaults are not inferred as a safe
-server-wide reasoning policy.
-The new per-projection activation selection applies to dense Qwen's NVFP4 reader;
-other family readers retain their documented arithmetic, including Flash Next's
-existing W4A16 expert path. Metadata recognition does not add a missing kernel.
+Thinking is on by default where the model supports it; `--no-thinking` and each request can turn it off. Vision and several
+GPUs need their own flag, and so do lossy KV formats, except DeepSeek-V4.1's native one. Code in a checkpoint is never run.
 
-Native calibrated activation math requires usable positive FP32 calibration,
-inverse and combined scales. Unsupported scale ranges are diagnosed during
-preparation; values are not clamped or repaired. Default text-RoPE frequencies
-must also remain finite in the actual runtime's FP32 storage.
+## Sources
 
-Use `tensorfold info MODEL` for format/sampling inspection. Startup reports the
-effective reply EOS, selected template source/hash and reply-token limit on CUDA.
-These identify the bindings actually prepared, rather than rereading files to
-describe running state.
-
-[Local installed-image verification](model-metadata-validation.md) covers real
-NVFP4 defaults and overrides, automatic context fitting, Flash Next regression
-and the dedicated-host zero-VRAM-reserve policy, with execution limits stated.
-
+The behavior was checked with real checkpoints on installed images ([record](records/model-metadata-validation.md)).
 The schema contracts follow the pinned
 [ModelOpt exporter](https://github.com/NVIDIA/Model-Optimizer/blob/0.46.0/modelopt/torch/export/convert_hf_config.py),
 [Transformers generation settings](https://huggingface.co/docs/transformers/main_classes/text_generation)

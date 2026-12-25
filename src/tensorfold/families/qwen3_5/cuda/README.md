@@ -1,9 +1,9 @@
 # Qwen3.8 dense on CUDA
 
-The CUDA engine for Qwen3.8-27B with model type `qwen3_5`, written in PyTorch, Triton and shared CUDA
-extensions. It reads the MLX 4-bit checkpoint (`TensorFold/Qwen3.8-27B-MLX-4bit`, affine 4-bit, groups of 64) as
-stored and drafts with `z-lab/Qwen3.8-27B-DFlash2`. See
-[the recipe](../../../../../docs/recipes/qwen3.8-27b.md#cuda) for setup and public benchmark fixtures.
+A map of this package for developers: which file holds which kernel, and why a row's result does not depend on the other rows. It is the CUDA
+engine for model type `qwen3_5` (Qwen3.8-27B), written in PyTorch, Triton and shared CUDA extensions. The table follows the MLX 4-bit checkpoint
+(affine 4-bit, groups of 64) with `z-lab/Qwen3.8-27B-DFlash2` as the drafter. EXL3, NVFP4 and FP8 weights replace only the matrix products
+(`exl3_load.py`, `nvfp4_load.py`). To run the model, read [the recipe](../../../../../docs/recipes/qwen3.8-27b.md#cuda).
 
 Every kernel on the verify path gives a row the same bits whether it runs alone or as one of up to 128 rows of
 a window. Serial decoding runs through the same kernels, so a drafted token is the token serial decoding
@@ -29,9 +29,9 @@ produces on this machine. Each CUDA profile has its own serial reference.
 
 ## The rest of the package
 
-- `weights.py` loads the checkpoint as stored (the vision tower is skipped).
+- `weights.py` loads the language model as stored. With `--vision`, `tensorfold/vision/qwen_cuda.py` loads the vision tower.
 - `forward.py` has `tree_forward`, `multi_tree_forward`, `commit`, `commit_streams` and `State` for one or several streams. Its attention caches grow in place (`grow`, `reserve`) as `tensorfold/cuda/kv_arena.py` arenas of CUDA virtual memory, which Qwen3.6 (`qwen3_5_moe`) shares.
-- `prefill.py` processes up to 4,096 prompt tokens per chunk through shared `qmm_prefill8.cu`, `gdn_prefill.cu` and `prefill_attention.py` kernels. `prefill_glue.py` produces FP8 activations with row scales and group sums. Two-rank prefill gathers bf16 partials and adds them in fp32. Prefill is chunk invariant but differs from decode, so the prefix cache retains prompt ends and a follow-up prefills the reply again. An entry stops one token before its prompt's end (`engine.entry_end`): when a chat's next turn sends the reply back without its reasoning, it renders the generation prompt's `<think>` and newline as `<think>` and two newlines, a different last token. The chunk holding that point runs its GDN chains as two launches, so the prompt's own state keeps its bits.
+- `prefill.py` processes up to 4,096 prompt tokens per chunk through the shared `qmm_prefill.cu`, `gdn_prefill.cu` and `prefill_attention.py` kernels, with bf16 activations from `prefill_bf16.py`. With `--prefill-fp8`, `prefill_glue.py` makes FP8 activations with row scales and group sums, and `qmm_prefill8.cu` multiplies them. Two-rank prefill gathers bf16 partials and adds them in fp32. Prefill is chunk invariant but differs from decode, so the prefix cache retains prompt ends and a follow-up prefills the reply again. An entry stops one token before its prompt's end (`engine.entry_end`): when a chat's next turn sends the reply back without its reasoning, it renders the generation prompt's `<think>` and newline as `<think>` and two newlines, a different last token. The chunk holding that point runs its GDN chains as two launches, so the prompt's own state keeps its bits.
 - `decode.py` has `prefill` through `prefill.py`, `serial_decode`, `draft_decode` (trees from DFlash2 or copies from the context) and an optional per-round trace.
 - `decode_tp.py` is the two-GPU loop: rank 0 decides each window and shares it; both ranks run the same forwards.
 - `engine.py` is what `tensorfold serve` runs, with startup memory admission, prefix reuse and the rank-1 follow loop.
