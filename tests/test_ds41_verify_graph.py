@@ -56,12 +56,6 @@ def deferred(owner, announce):
     return settle
 
 
-def retained(decoder, done):
-    """The scheduler's step after the replies of ``done``, over streams without a slot to keep."""
-    decoder._broken, decoder.prefix_index = None, SimpleNamespace(release=lambda prompt: None)
-    decoder.retain_finished(done)
-
-
 def owners(device):
     events = []
     slots, width, context = 6, 3, 16_384
@@ -1180,9 +1174,7 @@ def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_
     entries = [decoder._draft_entry(stream) for stream in lanes]
     assert entries == [(0, 10, 5), (1, 10, 6)]
     assert decoder._fixed_round(lanes, entries) == lanes
-    assert [frame[0] for frame in sent] == [OP_DRAFT_VERIFY_BATCH] and decoder.settle_due
-    retained(decoder, lanes)
-    # The clean vector publishes; once the replies are sent, its ended lanes settle it with the acknowledged commit.
+    # The clean vector publishes; its ending lanes then settle it with the acknowledged commit.
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 7, 2, (0, 10, 5, 1, 10, 6)),
                     (OP_DRAFT_COMMIT_BATCH, 7, 2, (0, 2, 1, 0))]
     assert emitted == [(OP_DRAFT_VERIFY_BATCH, [10, 11])] and owner.decided is None
@@ -1314,7 +1306,6 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
                             drafts=lambda event: None)
     decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, announce=announce, settle_draft=deferred(owner, announce))
     assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
-    retained(decoder, streams)
     # no full rows; a grammar without a constrained row sends no masks
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
                     (OP_DRAFT_COMMIT_BATCH, 5, 3, 0, (0, 1, 1, 1, 2, 0 if cancel else 1))]
@@ -2350,8 +2341,7 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
             assert [op for op, _, _ in sent] == [OP_DRAFT_VERIFY_BATCH]
             return
     assert decoder.round() == [] and decoder.round() == [] and decoder.round() == []
-    assert decoder.round() == [lane] and sent[-1][0] == OP_DRAFT_VERIFY_AHEAD
-    retained(decoder, [lane])
+    assert decoder.round() == [lane]
     # Each AHEAD frame decides the vector in flight under the room before its tokens: the host's same decision.
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 0, (0, 10, 5)), (OP_DRAFT_VERIFY_AHEAD, 1, (11, 1, 99)),
                     (OP_DRAFT_VERIFY_AHEAD, 2, (8, 1, 99)), (OP_DRAFT_VERIFY_AHEAD, 3, (5, 1, 99)),
@@ -2450,78 +2440,6 @@ def test_a_grammar_that_fails_on_its_chosen_tokens_ends_only_its_own_run_ahead_l
     assert "grammar failed" in str(ruled.error) and ruled.out == [5]        # nothing of the failed choice is published
     # The free lane keeps its tokens; in the successor already in flight the failed lane commits nothing.
     assert free.out == [5, *range(111, 115)] and owner.settle_rooms()[1] == (free.count - len(free.out), 0)
-
-
-def _ending_lane(monkeypatch, how):
-    """``_idle_grammar_lanes`` after the round in which the free lane ended (``how``) with a run-ahead frame in flight:
-    (decoder, the ended lane, the other one, what the scheduler's ``_finish_ready`` of the round's streams does in order)."""
-    from threading import Event
-
-    from tensorfold.cuda import cohort
-    from tensorfold.cuda.scheduler import Scheduler
-    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_VERIFY_AHEAD
-
-    decoder, owner, free, ruled, sent = _idle_grammar_lanes(fail_at=113 if how == "error" else None)
-    ends, other = (ruled, free) if how == "error" else (free, ruled)
-    order, events = [], []
-    for sid, (lane, name) in enumerate(((free, "free"), (ruled, "ruled"))):
-        lane.sid, lane.st = sid, name
-    if how == "end token":
-        decoder.eos, ruled.stop_eos = (113,), False
-    elif how == "cancel":
-        free.cancel = Event()
-        launched = decoder._launch_vector_ahead
-        decoder._launch_vector_ahead = lambda vector: (launched(vector), free.cancel.set())[0]
-    monkeypatch.setattr(cohort, "notify_failure", lambda: events.append("retired"))
-
-    def settle():
-        if owner.settle_rooms is None:
-            return
-        sequence, rooms, *_ = owner.settle_rooms()
-        order.append(("settle", sequence, tuple(room > 0 for room in rooms)))
-        if how == "settle fails":
-            raise RuntimeError("a rank did not acknowledge")
-        owner.pending = owner.settle_rooms = None
-        owner.device_settled = sequence, (0, 4)
-
-    decoder.e.settle_draft = settle
-    decoder.keep_reply = lambda s: order.append(("keep", s.st))
-    decoder.retire_slot = lambda s: order.append(("retire", s.st))
-    decoder.prefix_index = SimpleNamespace(release=lambda prompt: None)
-    if how == "settle fails":
-        decoder.eos, ruled.stop_eos = (113,), False
-    done = decoder.round()
-    assert done == [ends] and sent[-1][0] == OP_DRAFT_VERIFY_AHEAD and decoder.vector is not None
-    assert not order                                # the round waited for no frame behind the end
-    worker = SimpleNamespace(decoder=decoder, _retiring=[], serving_profiles=None,
-                             _reply=lambda s, kind, value, retired=False: order.append((kind, s.st)))
-    return decoder, ends, other, order, events, lambda: Scheduler._finish_ready(worker, done)
-
-
-@pytest.mark.parametrize("how", ["end token", "error", "cancel"])
-def test_a_reply_ends_before_the_run_ahead_frame_behind_it_settles(monkeypatch, how):
-    """The reply is sent, then the frame launched behind it settles (nothing of the ended lane), then its slot is kept. The
-    other lane goes on from the settled counts."""
-    decoder, ended, other, order, _, finish_ready = _ending_lane(monkeypatch, how)
-    finish_ready()
-    at = 0 if how != "error" else 1
-    assert order == [("error" if how == "error" else "done", ended.st), ("settle", 1, (at != 0, at != 1)),
-                     ("keep", ended.st), ("retire", ended.st)]
-    assert not decoder.settle_due and other.out == [5, *range(111, 115)]
-    decoder.e._draft_verify.device_settled = 1, tuple(0 if i == at else 4 for i in range(2))
-    order.clear()
-    verified = []
-    decoder._fixed_round = lambda live, entries, end=None: verified.append((*live, *entries)) or []
-    assert decoder.round() == []                    # the settled frame is collected; the other lane verifies again
-    assert other.out == [5, *range(111, 119)] and verified == [(other, (other.slot, 18, 118))] and not order
-
-
-def test_a_settle_that_fails_after_the_reply_retires_the_cohort(monkeypatch):
-    decoder, ended, _, order, events, finish_ready = _ending_lane(monkeypatch, "settle fails")
-    with pytest.raises(RuntimeError, match="did not acknowledge"):
-        finish_ready()
-    assert order == [("done", ended.st), ("settle", 1, (False, True))]          # the slot is neither kept nor reused
-    assert events == ["retired"] and "did not acknowledge" in str(decoder.broken)
 
 
 def test_an_idle_strict_grammar_constrains_no_row_before_a_drafted_trigger():
