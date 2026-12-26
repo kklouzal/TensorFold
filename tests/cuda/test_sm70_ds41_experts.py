@@ -6,9 +6,11 @@ depend on the routes beside it; dropped routes write nothing; a captured CUDA gr
 hold some experts compute each route once, by the split whose busier group has the least work; bad operands are refused
 before a launch.
 
-``python test_sm70_ds41_experts.py OUTPUT.json [SKEW]`` times the launch. SKEW: the spread (sigma) of the experts' lognormal
+``python test_sm70_ds41_experts.py OUTPUT.json [SKEW [KEEP]]`` times the launch. SKEW: the spread (sigma) of the experts' lognormal
 popularity; 0, the default, draws all alike, which hardly ever gives an expert more than four routes. 1.25 gives as many
-units, and as many beyond an expert's first, as rows drawn from a server's decode history do (4 to 5% at 32 rows).
+units, and as many beyond an expert's first, as rows drawn from a server's decode history do (4 to 5% at 32 rows). KEEP: the share of the routes that have a weight, 1 by default.
+``python test_sm70_ds41_experts.py fit OUTPUT.json ...`` fits the time of a unit and of a route, the group split's prices, to
+such files. They need several SKEWs, or units and routes grow alike, and several KEEPs, or routes and rows do.
 ``python test_sm70_ds41_experts.py counters ROWS [SKEW]`` launches each case once, outside a graph and between the
 profiler's start and stop, for ``ncu --profile-from-start off``.
 """
@@ -209,7 +211,7 @@ def test_refusals(lane):
             placed({expert: expert for expert in range(LOCAL)}, twice)
 
 
-def cases(rows, skew, calls=40):
+def cases(rows, skew, calls=40, keep=1.0):
     """(types, rows, the calls of ``calls`` launches, the group's mean units and routes) by the types of gate / up and down.
     Each launch has routes of its own to 384 experts, of which the group holds half (random bytes: 0.4 GB of them, so that the
     weights come from HBM)."""
@@ -229,17 +231,18 @@ def cases(rows, skew, calls=40):
                 popular = skew * torch.randn(2 * local, generator=generator)        # a layer's; six experts a row by Gumbel
                 noise = -torch.empty(m, 2 * local).exponential_(generator=generator).log()
                 picks = (popular + noise).topk(6, dim=1).indices
-                counts = picks.flatten().bincount(minlength=2 * local)[:local]
+                weights = torch.where(torch.rand(m, 6, generator=generator) < keep, 0.2, 0.0)
+                counts = picks[weights != 0].bincount(minlength=2 * local)[:local]
                 load += torch.stack(((counts + 3).div(4, rounding_mode="floor").sum(), counts.sum())) / calls
-                routes.append((picks.int().cuda(), torch.full((m, 6), 0.2).cuda()))
+                routes.append((picks.int().cuda(), weights.cuda()))
             yield (g, d), m, [partial(one.partials, x, *route, *place, *banks) for route in routes], load.tolist()
         del banks
 
 
-def bench(path, skew=0.0):
+def bench(path, skew=0.0, keep=1.0):
     """us a launch of each of the ``cases``, in CUDA graphs."""
     found = []
-    for types, m, calls, (units, taken) in cases((3, 6, 8, 12, 16, 24, 32, 48, 64), skew):
+    for types, m, calls, (units, taken) in cases((3, 6, 8, 12, 16, 24, 32, 48, 64), skew, keep=keep):
         calls[0]()
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
@@ -257,7 +260,23 @@ def bench(path, skew=0.0):
                       "us": round(statistics.median(times), 2)})
         print(json.dumps(found[-1]), flush=True)
     with open(path, "w") as f:
-        json.dump({"device": torch.cuda.get_device_name(), "skew": skew, "launches": found}, f, indent=1)
+        json.dump({"device": torch.cuda.get_device_name(), "skew": skew, "keep": keep, "launches": found}, f, indent=1)
+
+
+def fit(*paths):
+    """{types: us of (a launch, a row, a unit, a route)} by least squares on relative errors, and the largest of those."""
+    launches, found = [case for path in paths for case in json.load(open(path))["launches"]], {}
+    for types in sorted({tuple(case["types"]) for case in launches}):
+        rows = [case for case in launches if tuple(case["types"]) == types]
+        us = torch.tensor([case["us"] for case in rows], dtype=torch.float64)
+        terms = torch.tensor([[1, case["rows"], case["units"], case["routes"]] for case in rows], dtype=torch.float64)
+        terms /= us[:, None]
+        prices = torch.linalg.lstsq(terms, torch.ones(len(rows), 1, dtype=torch.float64)).solution
+        found[types] = prices.flatten().tolist(), float((terms @ prices - 1).abs().max())
+        print(json.dumps({"types": types, **dict(zip(("launch", "row", "unit", "route"), (round(v, 3) for v in found[types][0]))),
+                          "condition": round(float(torch.linalg.cond(terms / terms.norm(dim=0)))),
+                          "largest relative error": round(found[types][1], 4)}), flush=True)
+    return found
 
 
 def counters(rows, skew=1.25):
@@ -276,5 +295,7 @@ def counters(rows, skew=1.25):
 if __name__ == "__main__":
     if sys.argv[1] == "counters":
         counters(int(sys.argv[2]), *map(float, sys.argv[3:]))
+    elif sys.argv[1] == "fit":
+        fit(*sys.argv[2:])
     else:
         bench(sys.argv[1], *map(float, sys.argv[2:]))
