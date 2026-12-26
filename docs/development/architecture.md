@@ -526,6 +526,7 @@ directory are in `tests/`. GPU tests are in `tests/cuda/deepseek_v41/` (written 
   slots. A negative count skips a slot, zero rejects the whole block.
 - **Enforced by.** `DS41Engine._run` refuses other operations while a vector is pending. `DS41Engine.settle_draft`
   commits first. `Speculation.commit` restores the ring rows of rejected drafts.
+  When a stream ends, its reply is sent first; `FixedDraftDecoder.retain_finished` then settles, before the slot is kept.
 - **Tests.** `test_ds41_verify_graph.py`, `gpu:test_dspark_speculation.py`, `gpu:test_ds41_round.py`,
   `gpu:test_ds41_c2_commit.py`, `gpu:test_ds41_engram_commit.py`.
 
