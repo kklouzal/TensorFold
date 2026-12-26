@@ -14,6 +14,7 @@ Newest first within each part.
   token still follows the model's distribution. A sampled reply then differs from the undrafted one of its seed.
   `block` verifies the drafts of a round together, by the same law: about 3.3%. Greedy rounds take 0.24% longer with either.
   `TENSORFOLD_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`, and what copied text would have given.
+  `TENSORFOLD_DS41_DRAFT_RECORD=8` records what other drafter temperatures would have kept.
   [Rejection sampling of drafts](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;

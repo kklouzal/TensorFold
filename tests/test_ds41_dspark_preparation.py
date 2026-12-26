@@ -50,15 +50,15 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
         # every width at each verify index class below the context, then the context
         "shape": [((engine, "head", "transaction", 3, 5, context),
                    {"use_prepared_embedding": True, "tokens": 12, "menu": None, "copies": None,
-                    "posted": None, "rejection": False})
+                    "posted": None, "rejection": False, "recorder": None})
                   for context in (32768, 131072)],
-        "owner": [((("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {"copies": None, "plain": ()})],
+        "owner": [((("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {"copies": None, "plain": (), "recorder": None})],
     }
     created.clear()
     engine.context = 32768
     assert prepare(engine, weights, ((1, 5, 6, None), (2, 4, 10, None))) == "owner"
     assert created["owner"] == [((("shape", 1, 5, 32768), ("shape", 2, 4, 32768)),
-                                 {"copies": None, "plain": ()})]
+                                 {"copies": None, "plain": (), "recorder": None})]
     created.clear()
     assert prepare(engine, weights, ((1, 15, 16, ((2, 6), 0.2)), (2, 5, 12, None))) == "owner"
     copies = created["owner"][0][1]["copies"]              # one table for every slot, the scratch slot included

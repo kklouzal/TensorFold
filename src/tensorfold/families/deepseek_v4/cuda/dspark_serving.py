@@ -23,6 +23,20 @@ def rejection_mode() -> str:
     return modes[value]
 
 
+RECORD_ENV = "TENSORFOLD_DS41_DRAFT_RECORD"
+
+
+def record_every() -> int:
+    """Of the frames with drafts tested by rejection, every how manieth is recorded (``ds41_reject.Recorder``; 0, the default:
+    none). Every rank reads the same variable."""
+    value = os.environ.get(RECORD_ENV, "0")
+    if not (value.isascii() and value.isdecimal()) or int(value) > 1 << 20:
+        raise ValueError(f"{RECORD_ENV} must be 0 or a number of frames, such as 8")
+    if int(value) and not rejection_mode():
+        raise ValueError(f"{RECORD_ENV} records drafts that are tested by rejection: it needs {REJECTION_ENV}")
+    return int(value)
+
+
 GRAMMAR_WORD = 6        # of the row words: the nucleus denominator's log2, which nothing reads of a row without a nucleus
 
 
@@ -105,13 +119,18 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
     if rejection:       # the drafter's scores of a frame, which its verify launches read
         head.scores = torch.empty((max(bucket for bucket, *_ in shapes) * dw.BLOCK, dw.VOCAB // layout.world),
                                   dtype=torch.float32, device=target.device)
+    recorder = None
+    if every := record_every():
+        from tensorfold.cuda.sm70.ds41_reject import Recorder
+
+        recorder = Recorder(max(tokens for _, _, tokens, _ in shapes), engine.comm, engine.rank, target.device, every)
     posted = PostedDrafts(target.device) if engine.rank == 0 and target.device.type == "cuda" else None
     build = lambda widths: tuple(
         SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True, tokens=tokens,
-                  menu=menu, copies=copies, posted=posted, rejection=rejection)
+                  menu=menu, copies=copies, posted=posted, rejection=rejection, recorder=recorder)
         for bucket, depth, tokens, menu in widths
         for index_context in verify_classes(bucket, engine.context))
-    return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain))
+    return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain), recorder=recorder)
 
 
 def decide(choices, anchor, proposed, room, eos):

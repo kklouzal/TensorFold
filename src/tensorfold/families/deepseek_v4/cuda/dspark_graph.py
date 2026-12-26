@@ -247,6 +247,8 @@ class SpecShape:
 
     ``posted`` (rank 0): where a frame posts its drafts.
 
+    ``recorder`` (``ds41_reject.Recorder``, off by default): what else reads the tested rows, behind the frame.
+
     ``rejection``: lanes staged with ``VerifyEntry.reject`` verify the
     head's own drafts by rejection sampling (``ds41_reject``), one by one or
     as one block, instead of by the target's keyed draw. Their replies follow the target's distribution
@@ -264,7 +266,7 @@ class SpecShape:
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
                  use_prepared_embedding: bool = False, tokens: int | None = None,
                  menu: tuple[tuple[int, ...], float] | None = None, copies: torch.Tensor | None = None,
-                 posted: PostedDrafts | None = None, rejection: bool = False):
+                 posted: PostedDrafts | None = None, rejection: bool = False, recorder=None):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or bucket not in buckets(engine.streams) or index_context not in
@@ -324,6 +326,7 @@ class SpecShape:
         self._reject = ds41_reject.Reject(tokens, engine.comm, device) if self.rejection else None
         self._own = (torch.empty(self.packets.shape[1], dtype=torch.float32, device=device)     # this rank's packet
                      if self.rejection else None)
+        self.recorder = recorder if self.rejection and depth >= DRAFT_BLOCK else None
         self.flagged = False        # whether the staged frame has a lane whose drafts are tested
         self._steady = (torch.empty((bucket, min(depth, DRAFT_BLOCK)), dtype=torch.float32, device=device)
                         if self.rejection else None)
@@ -558,6 +561,15 @@ class SpecShape:
                          self._staged[REJECT_ROW], self.kept, self._own, first_id=self.engine.rank * logits.shape[1])
         self.engine.comm.all_gather(self._own, self.packets)
 
+    def _note(self, logits, warm: bool = False) -> None:
+        """With a ``recorder``, behind a flagged frame's ``_exchange`` over the same ``logits``."""
+        step = next(step for step in self.steps if step.ids.shape[0] == logits.shape[0])
+        staged = self._staged
+        self.recorder(self._reject, logits, self._scores(),
+                      (step.token_req, step.qsl, step.positions, staged[5:7], staged[REJECT_ROW], self.kept),
+                      (self.recorder.confidence[:self.bucket], staged[0], staged[2], self.copies),
+                      first_id=self.engine.rank * logits.shape[1], warm=warm)
+
     def mask(self, output: VerifyOutput, masks: torch.Tensor) -> VerifyOutput:
         """Every rank, after this shape's last run ``output``: its packets again, with every token a grammar does not
         allow at -inf, in the frame's logits too. ``masks`` INT32 on the device: [bucket * rows] which mask an output row
@@ -577,6 +589,8 @@ class SpecShape:
         (``chosen_size``, ``stepwise_size`` where a lane's drafts are tested, or the one at index ``size``) and lay out its
         rows (``shared_rows``) in the step's tensors; the verified drafts (``kept``)."""
         staged = self._staged
+        if self.recorder is not None:
+            self.recorder.confidence[:self.bucket].copy_(confidence)
         if staged.is_cuda:
             step = self.step
             ds41_round.extension().layout(
@@ -640,6 +654,8 @@ class SpecShape:
             output = self._graph_out
         if self.rejection:
             self._exchange(output.local_logits)
+            if self.recorder is not None and self.flagged:
+                self._note(output.local_logits)
         return output
 
     def accept(self, output: VerifyOutput, sampled, picks, rooms, stops, eos, expert_sample: int = 0) -> torch.Tensor:
@@ -722,6 +738,8 @@ class SpecShape:
             if self.rejection:
                 self.flagged = True
                 self._exchange(warm.local_logits)
+                if self.recorder is not None:
+                    self._note(warm.local_logits, warm=True)
                 self.flagged = False
             self._logits = torch.empty((self.tokens, warm.local_logits.shape[1]), dtype=torch.float32,
                                        device=self._staged.device)
@@ -797,7 +815,8 @@ class FixedVerifyOwner:
     rank 0 can compute while the frame runs (``drafts``).
     """
 
-    def __init__(self, *shapes: SpecShape, copies: torch.Tensor | None = None, plain: tuple[SpecShape, ...] = ()):
+    def __init__(self, *shapes: SpecShape, copies: torch.Tensor | None = None, plain: tuple[SpecShape, ...] = (),
+                 recorder=None):
         if not shapes:
             raise ValueError("fixed DSpark verification needs a verify shape")
         if any(not s.depth for s in shapes):
@@ -829,6 +848,7 @@ class FixedVerifyOwner:
             raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at each of its "
                              "index classes")
         self.copies = copies
+        self.recorder = recorder                              # the shapes' own (``ds41_reject.Recorder``), for /stats
         self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
         self.shape = widest
         self.shapes = tuple(sorted((*shapes, *plain), key=lambda s: (s.bucket, s.index_context, s.tokens)))
