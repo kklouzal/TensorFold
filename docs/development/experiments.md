@@ -348,12 +348,15 @@ number of streams, and the streams share them by the drafter's confidence.
 * **Verify a round's sampled drafts together** (block verification, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=block`, 2026-12-25).
   **Off by default, proposed.** Both rules against the keyed draw in one server, turns of 8 rounds, 66 windows of 25 s, eight GPUs at
   150 W, one standard error in brackets. Sampled tokens/s: one by one +1.86% (0.41), together +3.29% (0.43), together over one by one
-  +1.43% (0.39); together at 1, 2, 4 and 8 streams +3.8, +3.0, +4.0 and +2.4%. An unchanged control +0.07% (0.45). **Greedy frames take
-  0.24% longer** under either rule, for launches that do nothing there, which fails the adoption rule written before the run.
+  +1.43% (0.39); together at 1, 2, 4 and 8 streams +3.8, +3.0, +4.0 and +2.4%. An unchanged control +0.07% (0.45). Greedy frames took
+  0.24% longer under either rule, for launches that did nothing there, which failed the adoption rule written before the run. Since then
+  frames without tested drafts skip them. **Second run with that, all rules passed** (three variants, 66 windows): together +2.95% (0.37),
+  control +0.01% (0.36), time of a greedy frame -0.015% (0.046), greedy tokens a frame +0.17% (0.34).
   `forced_decode` old and new: the same loss. 600 sampled tool calls a rule: 89.5% well formed undrafted, 91.0 and 90.5% (1.7 points).
   A repeat from the same cache state is identical, but a cold prompt and its cached repeat are not (0 of 9; keyed 9 of 9), because the
   drafter's window differs. `prompt_turns` missed the written limits on 2 of about 65 timings together and 4 one by one, different ones,
-  with one or two repeats each; not repeated.
+  with one or two repeats each. Repeated in the second run, two sessions of the old build around the new one: no timing apart. One of its
+  four sessions had only read cached prompts; leaving it out changes nothing.
 * **Scale the noise that drafter and target share.** **Unproven.** Best case x1.017 (0.011) offline.
 * **Depth that follows a stream's own history.** **Not pursued.** The confidence of the drafts predicts better.
 * **The drafter's attention and its experts in one launch each** (`17670ee5`). **Rejected**, reverted. The whole draft
