@@ -425,8 +425,8 @@ In decode rounds the scan is split by position over the ranks, for single rows t
 
 #### Prompt index scans at long context
 
-A prompt chunk of 128 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
-full scan's selections (a shorter one is not split over the ranks and still scans every visible key). `ds41_pool_scores` gives the full
+A prompt chunk of 9 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
+full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores` gives the full
 scan's scores bit for bit on the indexer's FP4 operands.
 
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
@@ -634,7 +634,7 @@ GPUs.
   continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens.
 - **The last 20 layers** run only the rows that a later forward reads
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
-- **Split by rows.** From 1,024 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
+- **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
   before each one translates them to its own experts, for text and for images.
 - **Routed experts.** From 128 rows on they are matrix products grouped by expert (1Cat's TurboMind lattice), with TensorFold's exact
   weight decoding and FP32 gate and up. The decode kernels would be faster up to about 320 rows, but their Q8_1 activations are less

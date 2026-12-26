@@ -52,8 +52,13 @@ FUSED_MIN_WINDOW = 2
 # 51.0 / 50.2 (a tie within the rounds' +-3 us; the tree is the more accurate); M24 - / 70.5 / 53.4.
 FP32_GRID_ROWS, FP32_TREE_ROWS = 2, 16
 # Fewest step tokens for sequence-parallel HC (Shard): prompt chunks from here keep the FP32 HC residual, its
-# transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it.
-SP_MIN = 1024
+# transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it. Every shard
+# needs more than 64 rows, where the kernels for whole requests end (``Target.begin``'s native HC, ``_prompt_rows``): of
+# 577 rows the last rank has 66.
+SP_MIN = 576
+# Rows from which a cold prompt (one chunk from position 0) leaves the FP8 window and E2M1 compact operands of
+# ``Target.begin``'s ``rotor_cold_legacy`` for the stored RotorQuant ones, sharded or not.
+COLD_MAX = 1024
 # Fewest rows whose decode MoE (EM3, no sequence shard) runs the shared expert on a forked stream: captured, a fork
 # and join become parallel graph branches (the shared expert beside the router and routed experts). Target.moe on one
 # V100 in 12-layer graphs (real rank-0 shared rows, synthetic IQ2_XXS ETP4 banks, identity cross-rank sum;
@@ -546,7 +551,7 @@ class Target:
         slice in its own product, then this rank's heads of every row are kept); in KV-source layers the
         compressor projection (ratio 1: the normalized latent; ratio 2: FP32 values and scores, the band the whole
         forward takes). Shard rows exceed every row-count band (rms_norm 64, head_weights 64; SP_MIN / 8 - 6 =
-        122 rows at least), so each operation runs the full-row path's kernel; cuBLAS may pick another tiling
+        66 rows at least), so each operation runs the full-row path's kernel; cuBLAS may pick another tiling
         for the smaller M (the only possible bit difference). Returns (normalized q_a, normalized kv, head
         weights or None, compressor projection or None), every tensor [shard.tokens, ...]."""
         def gather(rows):
@@ -989,7 +994,7 @@ class Target:
             from .rotor_cache import live_rows
 
             shared["rotor_valid"] = live_rows(step, self.slots - 1) if spec is None else valid
-            if (9 <= tokens < 1024 and step.image is None and step.num_reqs == 1
+            if (9 <= tokens < COLD_MAX and step.image is None and step.num_reqs == 1
                     and step.prefill == [(0, 0, tokens, tokens - 1)]):
                 from .kernels.kv_pack import C_DIM
                 from .kernels.mu_packed import RING

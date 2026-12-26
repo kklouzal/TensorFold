@@ -60,7 +60,7 @@ def test_live_slots_equal_the_full_scan_and_dead_slots_are_untouched(ratio, seed
     assert torch.equal(got[live], want[live]) and (got[~live] == 0x7E57).all()
 
 
-@pytest.mark.parametrize("tokens", [128, 1031])
+@pytest.mark.parametrize("tokens", [9, 65, 128, 1031])
 def test_pool_consumer_prompt_rows_select_what_the_full_scan_selects(tokens):
     g = torch.Generator().manual_seed(tokens)
     end = 50_000
@@ -89,7 +89,8 @@ def test_pool_consumer_prompt_rows_select_what_the_full_scan_selects(tokens):
         out = ops.select_rows_split(q[:, 4 * rank:4 * rank + 4].contiguous(), w[:, 4 * rank:4 * rank + 4].contiguous(),
                                     keys, positions, valid, 1, first_position=first, rank=rank, world=8,
                                     all_gather=all_gather, hierarchy=(pool, BLOCK, False))
-        mine = torch.tensor([r for r in range(tokens) if r // 32 % 8 == rank], device="cuda")
+        _, group = ops.split_groups(tokens, 8)
+        mine = torch.tensor([r for r in range(tokens) if r // group % 8 == rank], device="cuda")
         return out[mine], want[mine]
 
     for rank in (0, 3):
