@@ -9,6 +9,10 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: short and medium prompts start sooner.** The index scan of 9 to 127 new rows is split over the GPUs, and
+  prompts run sequence parallel from 576 rows instead of 1,024. Behind a long chat, 60 new tokens take 44 ms of GPU time instead of 76,
+  100 take 106 instead of 164 and 1,000 take 299 instead of 374 (eight GPUs at 150 W). Decoding is not measurably faster.
+  [What was measured](docs/development/experiments.md#scheduling-and-prompts)
 - **DeepSeek-V4.1 on V100: the expert balancer evens out prompts and decoding separately.** It used one weighted sum of both
   loads, in which opposite errors cancelled: on one server's saved history the busier group had 7.2% too much of the prompts'
   work and 2.4% of decoding's, and the sum showed 0.7%. Planned from the same history both fall to 0.4%. The limits on how often
@@ -16,7 +20,7 @@ Newest first within each part.
   measured. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
 - **DeepSeek-V4.1: `tool_choice: "required"` and a named function work without `strict` tools.** They were refused with
   HTTP 400. The reply now follows the grammar of strict tools, which holds its calls' markup and tool names and leaves the
-  arguments free. [Function tools](docs/api.md#function-tools)
+  arguments free, except that a text value cannot contain `</｜DSML｜`. [Function tools](docs/api.md#function-tools)
 - **DeepSeek-V4.1 on V100, off by default: drafts of sampled streams can be verified by rejection sampling.** With
   `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` sampled streams gain about 1.9% in tokens/s, and every
   token still follows the model's distribution. A sampled reply then differs from the undrafted one of its seed.

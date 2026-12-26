@@ -201,6 +201,8 @@ candidates. The compressor makes new index keys and compressed values as tokens 
 * **Compressor key weights evict-first** (`3f34ee9b` (a)). **Unproven.** -0.079% (0.082). It is only 0.13 MB a launch.
 * **One launch for whole rows of contexts above 262,144 tokens.** **Open.** They still take four launches in layers 2,
   8, 14 and 20, because the rows do not fit the kernel's shared memory.
+* **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5`, reverted in `6098b76a`). **Unproven**, not
+  adopted (eight GPUs at 150 W, 2026-12-26). With four chats of 100,000 tokens the former limit is 0.4% slower with an error of 0.5.
 * **Hangs to know about.** The one-launch indexer had two: a part without keys never met the others (`e71cbc63`), and
   an abort released only one part's wait (`c4a5b5f5`). In a host model 33 of 60 random aborts hung before the second
   fix, none after. The abort was not tested on hardware.
@@ -258,6 +260,9 @@ beside the router and the routed experts. The routed experts are the largest par
 * **The unrolled path for single routes at every size.** **Restricted** to launches of up to 24 units. Used everywhere
   it was x1.006 to 1.009 from 33 rows. An earlier verdict of "1.4% faster" was
   [wrong](performance-engineering.md#wrong-comparisons).
+* **An expert's units take the same tile one after another** (`0dc691b5`, reverted in `b903e75e`). **Rejected** (four GPUs at 150 W,
+  2026-12-26). With a server's routes the launch takes 5.5% (0.4) longer at 24 to 48 rows and 7% at 64.
+* **Prices of units and routes fitted at 150 W.** **Rejected.** Sampled tokens/s -0.86% (0.35) in one server.
 * **Read weights with `__ldg`; keep IQ2 signs apart; 64-row down items.** **No gain**, not kept.
 * **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
   -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
@@ -359,6 +364,10 @@ number of streams, and the streams share them by the drafter's confidence.
   A repeat from the same cache state is identical, but a cold prompt and its cached repeat are not (0 of 9; keyed 9 of 9), because the
   drafter's window differs. `prompt_turns` missed the written limits on 2 of about 65 timings together and 4 one by one, different ones,
   with one or two repeats each; not repeated.
+* **Choose a frame's rows step by step under rejection sampling** (`19902a07`). **In the product**, needed for the law of the replies
+  and no slower: sampled tokens/s +0.4% (0.34), eight GPUs at 150 W, 2026-12-26.
+* **Copied drafts start behind four equal tokens instead of eight** (`1cd748e5`). **In the product, no gain shown**: no difference and
+  no cost in one server, eight GPUs at 150 W, 2026-12-26.
 * **Scale the noise that drafter and target share.** **Unproven.** Best case x1.017 (0.011) offline.
 * **Depth that follows a stream's own history.** **Not pursued.** The confidence of the drafts predicts better.
 * **The drafter's attention and its experts in one launch each** (`17670ee5`). **Rejected**, reverted. The whole draft
@@ -395,6 +404,16 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   | 256 | +0.00121 [+0.00044, +0.00201] | fails |
   | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
 
+* **Split the index scan of 9 to 127 rows over the ranks, and a chunk's rows evenly** (`77dd9735`, `18ae7d69`, `06ddfa10`). **Adopted.**
+  GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26, medians of three repeats): 40 rows 60 to 37 ms,
+  60: 76 to 44, 100: 164 to 106, 127: 191 to 123, 128 to 130: 2 ms less. Behind a 20K chat 20 and 40 rows take about 1 ms more.
+  39 of 39 greedy replies are the same.
+* **Sequence parallel from 576 rows instead of 1,024** (`9d5a8efd`). **Adopted.** As above: 600 rows 260 to 206 ms, 1,000: 374 to 299,
+  2,000: 497 to 489; 600 rows of a new chat 242 to 189. Last bits change. Loss of the forced texts +0.00026, interval to +0.00125; the
+  rows after a cut at 576 to 1,023 rows +0.00104, interval to +0.00240, which **missed the limit of +0.002**. By a rule written before the
+  repeat, 660 new documents: -0.00017, to +0.00093; old and new together +0.00051, to +0.00144.
+* **End a reply before the frame behind it settles** (`04d6139e`, reverted in `90a6c6e7`). **Nothing to gain.** `finish_reason` comes 0.7 ms
+  after the last text at one stream, not the 13 ms that were expected.
 * **Queue the next prompt group behind the verify, before its result is read** (`8e8feb0b`, removed in `bab36a73`).
   **Rejected.** Rounds x1.003, prompt x1.005, and the largest gap went from 190 to 241 ms.
 * **Draft beside a prompt at more streams** (fill bypass width 7 or 13 instead of 6). **Not adopted.** At 7, six
