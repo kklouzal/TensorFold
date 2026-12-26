@@ -20,8 +20,9 @@ INVOKE = '<｜DSML｜ invoke name="'
 INVOKE_END = '</｜DSML｜ invoke>'
 PARAM = '<｜DSML｜ parameter name="'
 PARAM_END = '</｜DSML｜ parameter>'
-# Misspelled ends the model writes now and then: as text of a value they would leave it open until the token limit.
-PARAM_SLIPS = ('</｜DSML｜  ', '</｜DSML｜parameter')
+# What every closing tag begins with. The model misspells the rest now and then (a second blank, the name in Chinese); as text
+# of a value that would leave it open until the token limit.
+CLOSING = '</｜DSML｜'
 _NAME_PATTERN = r'[^ \t\r\n"<>]+'
 NAME = re.compile(_NAME_PATTERN)
 _QUOTE = re.compile(r'"')
@@ -75,7 +76,7 @@ def _size(format):
 
 def _ordinary_parameters():
     name = {"type": "regex", "pattern": _NAME_PATTERN}
-    raw = {"type": "any_text", "excludes": [PARAM_END, *PARAM_SLIPS]}
+    raw = {"type": "any_text", "excludes": [CLOSING]}
     value = {"type": "json_schema", "json_schema": {}, "style": "json",
              "max_whitespace_cnt": common.BLANKS}
     typed = {"type": "or", "elements": [common._seq(common._const('" string="true">'), raw),

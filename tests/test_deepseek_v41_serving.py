@@ -1827,7 +1827,7 @@ def test_chat_prompts_reach_an_engine_taking_prompt_ids_compact_with_the_same_id
 
 
 def test_a_misspelled_parameter_end_is_no_text_of_a_required_call(model_dir):
-    """With a second blank in it the end was text of the value, and the reply ran on to its token limit without a call."""
+    """With a second blank or a Chinese name the end was text of the value: the reply ran to its token limit without a call."""
     pytest.importorskip("xgrammar")
     from tensorfold.engine.grammar import matcher
     from tensorfold.families.deepseek_v4 import strict_tools_v41
@@ -1842,5 +1842,5 @@ def test_a_misspelled_parameter_end_is_no_text_of_a_required_call(model_dir):
         m = matcher(grammars.xgr, compiled)
         return all(m.accept_token(i) for i in app.tok.encode(call, add_special_tokens=False).ids)
 
-    assert written("Oslo") and written("a </b>  c </") and written(strict_tools_v41.CLOSE)
-    assert not written(end.replace(" ", "  ")) and not written(end.replace(" ", ""))
+    assert all(written(value) for value in ("Oslo", "", "a </b>  c </", "a <｜DSML｜ b"))
+    assert not any(written(slip) for slip in (end.replace(" ", "  "), end.replace(" ", ""), end.replace("parameter", "参数")))
