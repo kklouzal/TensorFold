@@ -401,8 +401,8 @@ In decode rounds the scan is split by position over the ranks, for single rows t
 
 #### Prompt index scans at long context
 
-A prompt chunk of 65 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
-full scan's selections (a shorter one is not split over the ranks and still scans every visible key). `ds41_pool_scores` gives the full
+A prompt chunk of 9 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
+full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores` gives the full
 scan's scores bit for bit on the indexer's FP4 operands.
 
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
