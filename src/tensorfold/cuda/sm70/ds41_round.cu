@@ -251,15 +251,14 @@ __global__ void commit_kernel(const Commit a) {
         a.backup[((static_cast<int64_t>(layer) * (a.slot_count + 1) + slot) * rows + j) * quads + at % quads];
   }
 }
-// The rows of a frame from its lanes' drafts (dspark_graph.shared_rows, chosen_size and extended_drafts state the rules): the
-// continuation of drafts that a staged copy tells, every draft's chance and its rank among all of them, the row count worth
-// most, and the frame's row tensors, by one CTA: thread (lane, j).
+// The rows of a frame from its lanes' drafts (dspark_graph.shared_rows, chosen_size, stepwise_size and extended_drafts state the
+// rules): the continuation of drafts that a staged copy tells, every draft's chance and its rank among all of them, the row count
+// worth most, and the frame's row tensors, by one CTA: thread (lane, j).
 __global__ void layout_kernel(const Layout a) {
   __shared__ int64_t draft[kMaxLanes][kMaxBlock];
   __shared__ float factor[kMaxLanes][kMaxBlock], chance[kMaxLanes][kMaxBlock], worth[kMaxSizes];
   __shared__ int ahead[kMaxLanes][kMaxBlock], differs[kMaxLanes], rows[kMaxLanes], start[kMaxLanes], chosen;
-  __shared__ float fixed[kMaxLanes][kMaxBlock];
-  __shared__ int above[kMaxLanes][kMaxBlock];
+  __shared__ float steady[kMaxLanes][kMaxBlock], guess[kMaxLanes][kMaxBlock], gain[kMaxLanes][kMaxBlock];
   const int t = threadIdx.x, lane = t / kMaxBlock, j = t % kMaxBlock;
   const bool mine = lane < a.lanes, there = mine && j < a.depth, own = j < a.own;
   const int64_t slot = mine ? a.staged[2 * a.lanes + lane] : a.scratch, first = mine ? a.staged[a.lanes + lane] : 0;
@@ -294,41 +293,57 @@ __global__ void layout_kernel(const Layout a) {
         before += chance[i][k] > own_chance || (chance[i][k] == own_chance && (k < j || (k == j && i < lane)));
   ahead[lane][j] = before;
   __syncthreads();
-  // One lane whose smallest count holds every draft of the head: the choice is about its copies and moves none of its tests.
-  // With more lanes, one's copies can take the rows of another's drafts, so the count must not read those.
-  bool steady = false;
-  if (a.steady && (a.lanes > 1 || a.size[0] < a.own + 1))
-    for (int i = 0; i < a.lanes; ++i) steady |= a.staged[kRejectRow * a.lanes + i] != 0;
-  if (steady) {
-    float value = live && there && own ? 1.f : 0.f;
-    if (value > 0.f)
-      for (int k = 0; k <= j; ++k) {
-        const float logit = a.steady[lane * a.own + k];
-        value *= logit == logit ? 1.f / (1.f + expf(-logit)) : 0.f;
-      }
-    fixed[lane][j] = value;
+  // A lane whose drafts are tested may not have one verified, or left out, for what it is. So a frame with such a lane decides
+  // count by count (dspark_graph.stepwise_size), each time by what the drafts verified so far tell. One lane whose smallest count
+  // holds every draft of the head has nothing to hide: the choice is about its copies alone.
+  bool stepwise = false;
+  if (a.steady && a.sizes > 1 && a.forced < 0 && (a.lanes > 1 || a.size[0] < a.own + 1))
+    for (int i = 0; i < a.lanes; ++i) stepwise |= a.staged[kRejectRow * a.lanes + i] != 0;
+  if (stepwise) {
+    const bool tested = mine && a.staged[kRejectRow * a.lanes + lane] != 0;
+    const float blind = there && own ? a.steady[lane * a.own + j] : -INFINITY;
+    steady[lane][j] = blind == blind ? 1.f / (1.f + expf(-blind)) : 0.f;
+    if (t == 0) chosen = 0;
     __syncthreads();
-    int higher = 0;
-    if (there)
-      for (int i = 0; i < a.lanes; ++i)
+    for (int s = 0; s + 1 < a.sizes; ++s) {
+      const int from = a.size[s] - a.lanes, to = a.size[s + 1] - a.lanes;
+      int in = 0;  // the lane's drafts that count s verifies: a prefix, and all that may be read of a tested lane
+      for (int k = 0; k < a.depth; ++k) in += ahead[lane][k] < from;
+      float value = live && there ? 1.f : 0.f;
+      for (int k = 0; k <= j; ++k) value *= !tested || k <= in || in >= a.own ? factor[lane][k] : steady[lane][k];
+      guess[lane][j] = value;
+      __syncthreads();
+      int higher = 0;
+      if (there)
+        for (int i = 0; i < a.lanes; ++i)
+          for (int k = 0; k < a.depth; ++k)
+            higher += guess[i][k] > value || (guess[i][k] == value && (k < j || (k == j && i < lane)));
+      gain[lane][j] = there && higher >= from && higher < to ? value - a.price : 0.f;
+      __syncthreads();
+      if (t == 0) {
+        float sum = 0.f;
         for (int k = 0; k < a.depth; ++k)
-          higher += fixed[i][k] > value || (fixed[i][k] == value && (k < j || (k == j && i < lane)));
-    above[lane][j] = higher;
+          for (int i = 0; i < a.lanes; ++i) sum += gain[i][k];
+        if (sum > 0.f) chosen = s + 1;
+      }
+      __syncthreads();
+      if (chosen == s) break;  // its next write is two barriers away
+    }
+  } else {
+    if (t < a.sizes) {
+      float sum = 0.f;
+      for (int k = 0; k < a.depth; ++k)
+        for (int i = 0; i < a.lanes; ++i)
+          if (ahead[i][k] < a.size[t] - a.lanes) sum += chance[i][k] - a.price;
+      worth[t] = sum;
+    }
     __syncthreads();
-  }
-  if (t < a.sizes) {
-    float sum = 0.f;
-    for (int k = 0; k < a.depth; ++k)
-      for (int i = 0; i < a.lanes; ++i)
-        if ((steady ? above[i][k] : ahead[i][k]) < a.size[t] - a.lanes) sum += (steady ? fixed[i][k] : chance[i][k]) - a.price;
-    worth[t] = sum;
-  }
-  __syncthreads();
-  if (t == 0) {
-    int best = 0;
-    for (int s = 1; s < a.sizes; ++s)
-      if (worth[s] > worth[best]) best = s;
-    chosen = a.forced < 0 ? best : a.forced;
+    if (t == 0) {
+      int best = 0;
+      for (int s = 1; s < a.sizes; ++s)
+        if (worth[s] > worth[best]) best = s;
+      chosen = a.forced < 0 ? best : a.forced;
+    }
   }
   __syncthreads();
   if (t < a.sizes) a.flags[t] = t == chosen;

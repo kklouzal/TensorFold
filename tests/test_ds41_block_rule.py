@@ -87,7 +87,7 @@ def q_free_choice(drafts):
 
 
 def test_a_length_that_reads_the_draft_it_leaves_out_is_not_allowed():
-    """What the confidences and the menu's steady choice must avoid (``dspark_graph.SpecShape``): dropping a draft for what it
+    """What the confidences and the menu's choice must avoid (``dspark_graph.stepwise_size``): dropping a draft for what it
     is. The first draft is verified only if it is token 0."""
     p, q = tables(3, 1.0)
     total = np.zeros(V)
