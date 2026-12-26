@@ -369,3 +369,74 @@ def test_equal_sure_tokens_pass_through_a_block():
         n = f.first[i + 1] - f.first[i] - 1
         tokens, broken = ds41_reject.resolve_block(got[i * f.block:i * f.block + n + 1].tolist(), drafts[i].tolist())
         assert tokens == [token] * (n + 1) and not any(broken)
+
+
+def recorded(f, sums, copies=True):
+    """The passive record of frame ``f`` (``ds41_record_reference``), rank after rank, into ``sums`` [WORLD, ...]."""
+    from tensorfold.cuda.sm70.ds41_reject import BONUSES, FACTORS, TEMPERED
+
+    native, keep = ds41_reject.extension(), ds41_reject.Reject(f.rows, SimpleNamespace(world=WORLD), "cuda")
+    parts = torch.empty(f.rows * native.PARTS * (len(FACTORS) - 1), dtype=torch.float64, device="cuda")
+    rows = (dev(f.token_req.tolist(), torch.int32), dev(f.first.tolist(), torch.int32), dev(f.positions.tolist()),
+            dev([f.seeds.tolist(), [bits(x) for x in f.inverse]]), dev(f.flags.tolist()), dev(f.drafts.tolist()))
+    lanes = (torch.from_numpy(f.confidence).cuda(), dev(f.anchors.tolist()), dev(f.slots.tolist()),
+             dev(f.copies.tolist()) if copies else None)
+    shards = [(torch.from_numpy(f.p[:, r * WIDTH:(r + 1) * WIDTH].copy()).cuda(),
+               torch.from_numpy(f.q[:, r * WIDTH:(r + 1) * WIDTH].copy()).cuda()) for r in range(WORLD)]
+    terms, more = (torch.zeros((WORLD, f.rows, n), dtype=torch.float64, device="cuda") for n in (4, TEMPERED))
+    shared = lambda r: (*shards[r], rows, keep.found, keep.arrived, r * WIDTH, lanes, list(FACTORS), list(BONUSES))
+    for r in range(WORLD):
+        native.terms(*shards[r], rows, keep.found, keep.arrived, r * WIDTH, terms[r])
+        native.tempered(*shared(r), parts, more[r])
+    before = [x.clone() for x in (*rows, *lanes[:3], terms, more, *shards[0])]
+    for r in range(WORLD):
+        native.record(*shared(r), terms, more, sums[r])
+    assert not keep.arrived.any()
+    assert all(torch.equal(a, b) for a, b in zip(before, (*rows, *lanes[:3], terms, more, *shards[0])))
+
+
+@pytest.mark.parametrize("lanes", [1, 2, 4, 8, 16])
+def test_the_record_is_the_reference_summed_over_the_ranks(lanes):
+    from ds41_record_reference import frame, record
+
+    sums = torch.zeros((WORLD, *ds41_reject.RECORD_SHAPE), dtype=torch.float64, device="cuda")
+    want = 0
+    for seed in range(5):
+        f = frame(100 * lanes + seed, lanes, WIDTH * WORLD)
+        if lanes == 8 and seed == 0:
+            f.copies = None
+        recorded(f, sums, f.copies is not None)
+        want = want + record(f)
+    got = sums.sum(0).cpu().numpy()
+    assert ((got != 0) == (want != 0)).all()
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-12)
+
+
+def test_time_of_the_record_at_a_one_and_a_four_stream_frame():
+    """Two launches; the all-gather between them and the ranks' sums now and then come on top."""
+    from ds41_record_reference import frame
+
+    from tensorfold.cuda.sm70.ds41_reject import BONUSES, FACTORS, RECORD_SHAPE
+
+    native = ds41_reject.extension()
+    for lanes in (1, 4, 8):
+        f = frame(5, lanes, WIDTH, whole=True)
+        f.flags[:] = 1
+        keep = ds41_reject.Reject(f.rows, SimpleNamespace(world=1), "cuda")
+        rows = (dev(f.token_req.tolist(), torch.int32), dev(f.first.tolist(), torch.int32), dev(f.positions.tolist()),
+                dev([f.seeds.tolist(), [bits(x) for x in f.inverse]]), dev(f.flags.tolist()), dev(f.drafts.tolist()))
+        shared = (torch.from_numpy(f.p).cuda(), torch.from_numpy(f.q).cuda(), rows, keep.found, keep.arrived, 0,
+                  (torch.from_numpy(f.confidence).cuda(), dev(f.anchors.tolist()), dev(f.slots.tolist()), dev(f.copies.tolist())),
+                  list(FACTORS), list(BONUSES))
+        parts, own = (torch.zeros(n, dtype=torch.float64, device="cuda") for n in (f.rows * native.PARTS * 4, (f.rows, 6)))
+        sums = torch.zeros(RECORD_SHAPE, dtype=torch.float64, device="cuda")
+        native.terms(*shared[:6], keep.terms)
+        begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        for n in range(1100):
+            if n == 100:
+                begin.record()
+            native.tempered(*shared, parts, own)
+            native.record(*shared, keep.terms[None], own[None], sums)
+        end.record()
+        torch.cuda.synchronize()
+        print(f"{lanes} lanes, {f.rows} rows: {begin.elapsed_time(end):.1f} us")

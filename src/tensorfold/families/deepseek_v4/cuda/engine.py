@@ -467,10 +467,10 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            from .dspark_serving import rejection_mode
+            from .dspark_serving import record_every, rejection_mode
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
                         zlib.crc32(repr(draft_shapes).encode()) if draft_shapes else 0,
-                        zlib.crc32(rejection_mode().encode())]
+                        zlib.crc32(rejection_mode().encode()), record_every()]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -2658,6 +2658,7 @@ class FixedDraftDecoder(Decoder):
     vector = None              # the run-ahead vector in flight (``_Vector``), collected next turn
     copied_slots = None        # the verifier's ``copying``: slots with staged tokens; None: copy-ahead is off
     draft_detail = None        # ``draft_detail.DraftDetail`` under TENSORFOLD_DS41_DRAFT_DETAIL=1
+    draft_record = None        # ``ds41_reject.Recorder`` under TENSORFOLD_DS41_DRAFT_RECORD
 
     def __init__(self, engine):
         super().__init__(engine)
@@ -2675,6 +2676,7 @@ class FixedDraftDecoder(Decoder):
         from . import draft_detail
         if draft_detail.ENABLED:
             self.draft_detail = draft_detail.DraftDetail()
+        self.draft_record = getattr(owner, "recorder", None)
 
     def _count(self, key, n=1):
         counts = getattr(self, "draft_counts", None)
