@@ -1844,3 +1844,35 @@ def test_a_misspelled_parameter_end_is_no_text_of_a_required_call(model_dir):
 
     assert all(written(value) for value in ("Oslo", "", "a </b>  c </", "a <｜DSML｜ b"))
     assert not any(written(slip) for slip in (end.replace(" ", "  "), end.replace(" ", ""), end.replace("parameter", "参数")))
+
+
+def test_a_closing_mark_stays_text_of_an_ordinary_tool_beside_a_strict_one(model_dir):
+    """Only a forced call gives up the mark in its values; elsewhere the value was cut at it, with HTTP 200."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.engine.grammar import matcher
+    from tensorfold.families.deepseek_v4 import strict_tools_v41 as v41
+
+    app = app_for(model_dir)
+    strict = {"type": "function", "function": {"name": "st", "strict": True, "parameters": {
+        "type": "object", "properties": {}, "additionalProperties": False}}}
+    call = (f'{v41.OPEN}\n{v41.INVOKE}weather">\n{v41.PARAM}city" string="true">doc: {v41.CLOSING} note> end{v41.PARAM_END}\n'
+            f'{v41.INVOKE_END}\n{v41.CLOSE}')
+    ids = app.tok.encode(call, add_special_tokens=False).ids
+    for required in (False, True):
+        grammars, plan = app._grammars(), v41.Plan([strict, TOOLS[0]], required=required, parallel=False)
+        m = matcher(grammars.xgr, grammars.compile(plan.spec))
+        assert all(m.accept_token(i) for i in ids) is not required
+
+
+@pytest.mark.parametrize("value", ['" string="true">x {} y', '" string="false">"x {} y"'])
+def test_a_block_end_inside_a_value_does_not_end_the_reading(value):
+    """The reader starts at the first block end it sees. There the real end can be cut anywhere: that is no error yet."""
+    from tensorfold.families.deepseek_v4 import strict_tools_v41 as v41
+
+    plan = v41.Plan(TOOLS[:1], required=False, parallel=False)
+    call = (f'{v41.OPEN}\n{v41.INVOKE}weather">\n{v41.PARAM}city{value.format(v41.CLOSE)}{v41.PARAM_END}\n'
+            f'{v41.INVOKE_END}\n{v41.CLOSE}')
+    reader = plan.reader()
+    parts = [part for i in range(1, len(call) + 1) for delta in reader.feed(call[:i]) for part in delta["tool_calls"]]
+    assert "".join(p["function"].get("arguments", "") for p in parts) == json.dumps({"city": f"x {v41.CLOSE} y"}, ensure_ascii=False,
+                                                                                    separators=(",", ":"))

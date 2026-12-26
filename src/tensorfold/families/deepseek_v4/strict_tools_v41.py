@@ -74,9 +74,10 @@ def _size(format):
     return len(json.dumps(format, ensure_ascii=False, separators=(",", ":")).encode())
 
 
-def _ordinary_parameters():
+def _ordinary_parameters(forced):
+    """Any parameters. In a ``forced`` call only the right end can follow a closing mark: a misspelled end would be text."""
     name = {"type": "regex", "pattern": _NAME_PATTERN}
-    raw = {"type": "any_text", "excludes": [CLOSING]}
+    raw = {"type": "any_text", "excludes": [CLOSING if forced else PARAM_END]}
     value = {"type": "json_schema", "json_schema": {}, "style": "json",
              "max_whitespace_cnt": common.BLANKS}
     typed = {"type": "or", "elements": [common._seq(common._const('" string="true">'), raw),
@@ -111,7 +112,7 @@ class Plan:
                 raise RequestError(f"{where}.parameters must be a JSON schema object")
             strict = common.strict_flag(tool, where)
             content = (_strict_parameters(parameters, f"{where}.parameters", common.MAX_GRAMMAR_BYTES - size, loose)
-                       if strict else _ordinary_parameters())
+                       if strict else _ordinary_parameters(required))
             # DeepSeek's encoder leaves a blank line for an empty parameter list.
             content = common._seq(content, {"type": "optional", "content": common._const("\n")})
             tag = {"type": "tag", "begin": f'{INVOKE}{name}">\n', "content": content, "end": INVOKE_END}
@@ -168,6 +169,12 @@ def _take(text, start, literal):
     raise common.CallMarkupError("the reply left its native DSML grammar")
 
 
+def _cut(text, start, *literals):
+    """Whether ``text`` ends inside one of ``literals`` at ``start``."""
+    rest = text[start:]
+    return any(len(rest) < len(literal) and literal.startswith(rest) for literal in literals)
+
+
 def _quoted_name(text, start):
     final = _QUOTE.search(text, start)
     if final is None:
@@ -206,12 +213,16 @@ def _block(text, start, tools, free=()):
     at = _take(text, start, OPEN + "\n")
     calls = []
     while not text.startswith(CLOSE, at):
+        if _cut(text, at, CLOSE):
+            raise _Incomplete
         name, at = _quoted_name(text, _take(text, at, INVOKE))
         if name not in tools:
             raise common.CallMarkupError("the reply called an unoffered DSML tool")
         at = _take(text, at, ">\n")
         args = {}
         while not text.startswith(INVOKE_END, at) and not text.startswith("\n" + INVOKE_END, at):
+            if _cut(text, at, INVOKE_END, "\n" + INVOKE_END):
+                raise _Incomplete
             key, at = _quoted_name(text, _take(text, at, PARAM))
             if key in args and name not in free:
                 raise common.CallMarkupError("the reply repeated a DSML parameter")
