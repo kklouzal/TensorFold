@@ -37,6 +37,7 @@ struct Args {
   int left_groups;         // the down fragment's first group in its block (0, 2, 4, 6)
   // scratch
   int32_t *units, *order;  // [3][kMaxRoutes]: a unit's slot, first index into order, routes; [kMaxRoutes]
+  int32_t* span;           // [kMaxRoutes]: the first unit of a unit's expert, and above 16 bits how many it has
   int32_t* count;          // [3]: units, and the tickets handed out for gate / up tiles and down items
   int32_t* done;           // [kMaxRoutes]: a unit's finished gate / up blocks
   uint32_t* tiles;         // [kMaxRoutes][kBlocks]: finished tiles, 8 a block and launch, never reset; 0 before the first

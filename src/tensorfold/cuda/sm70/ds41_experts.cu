@@ -627,6 +627,7 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
     a.units[u] = own - 1;
     a.units[kMaxRoutes + u] = first + k * kChunk;
     a.units[2 * kMaxRoutes + u] = min(kChunk, mine - k * kChunk);
+    a.span[u] = (units - pieces) | pieces << 16;
     a.done[u] = 0;
   }
   if (t == kThreads - 1) a.count[0] = units, a.count[1] = a.count[2] = 0;
@@ -655,6 +656,14 @@ __device__ __forceinline__ int next(int32_t* tickets, int warps) {
   return warps + __shfl_sync(kAll, t, 0);
 }
 
+// The piece of work, unit * items + item, of ticket t in a phase with `items` a unit. The units of one expert take the same
+// item one after another, so that all but the first may find its weights in L2; experts follow each other as their units do.
+// Up to kFewUnits units hardly any expert has two, and the ticket itself is the piece.
+__device__ __forceinline__ int piece(const Args& a, int t, int items) {
+  const int span = a.span[t / items], many = span >> 16, first = (span & 0xFFFF) * items, at = t - first;
+  return first + at % many * items + at / many;
+}
+
 template <int G, int D>
 __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   using S = Shared<G, D>;
@@ -676,11 +685,16 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   }
   const int units = a.count[0];
 #pragma unroll 1
-  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps))
-    gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles, units <= kFewUnits);
+  for (int t = me; t < units * kTiles; t = next(a.count + 1, warps)) {
+    const bool few = units <= kFewUnits;
+    const int p = few ? t : piece(a, t, kTiles);
+    gate_up_tile<G, S>(a, shared, p / kTiles, p % kTiles, few);
+  }
 #pragma unroll 1
-  for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
-    down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
+  for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps)) {
+    const int p = units <= kFewUnits ? t : piece(a, t, kDownItems);
+    down_tiles<D, S>(a, shared, p / kDownItems, p % kDownItems);
+  }
 }
 
 int sms() {
