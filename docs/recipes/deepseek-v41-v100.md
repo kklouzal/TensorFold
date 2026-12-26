@@ -551,7 +551,7 @@ PNG of that size 30 ns, lossy WebP 33 ns), Pillow decode and resize on the V100 
 
 A layer's 384 routed experts are divided between the expert groups. If one group gets the busy ones, every stream waits for it. The
 server therefore counts which experts are used, and moves them. `/stats` `expert_balance` shows the state of the history, the epoch,
-the progress to the next move, the imbalance (busiest group over the mean) and the counts of proposals, commits and refusals.
+the progress to the next move, the imbalance of prompts and of decoding (busiest group over the mean) and the counts of proposals, commits and refusals.
 
 | Flag | Meaning |
 | --- | --- |
@@ -564,9 +564,10 @@ the progress to the next move, the imbalance (busiest group over the mean) and t
 they ran; empty places and warm-up do not count. The counters live on the GPU inside the kernels. About once a minute they are copied
 to host memory (240 KiB), and a worker thread updates the history and plans.
 
-**When experts move.** Each layer has one score: the load of prompts and of decoding, each normalized, decoding weighted three times
-(`DECODE_WEIGHT`), since that is where every stream waits. The planner swaps experts between groups and changes a layer only if its
-busiest group falls by at least 2% of the mean load (`MIN_GAIN`). A move needs at least one half-life of routes in the least observed
+**When experts move.** Prompts and decoding are balanced as two loads, each normalized. One weighted sum of them would look even while
+prompts overload one group and decoding the other. The planner swaps experts between groups until both are nearly even; an uneven
+decode load counts three times (`DECODE_WEIGHT`), since that is where every stream waits. It changes a layer only if the busiest group
+of prompts or of decoding falls by at least 2% of the mean load (`MIN_GAIN`), after what the other one loses. A move needs at least one half-life of routes in the least observed
 layer, and at least one hour, both since the last move. Both counts survive a restart. Layers 20 to 39 see only some rows of a prompt,
 so their count grows more slowly than the tokens served.
 

@@ -17,7 +17,7 @@ from threading import Lock
 import time
 
 from .expert_balance import (
-    DECODE_WEIGHT, MIN_GAIN, balance_objective, imbalance, plan_expert_placement, release_gil, rolling_expert_load)
+    DECODE_WEIGHT, MIN_GAIN, imbalance, plan_expert_placement, release_gil, rolling_expert_load)
 from .expert_transfer import ExpertTransferPlan, plan_expert_transfers
 
 
@@ -168,7 +168,6 @@ class ExpertBalanceState:
         self._placement_poisoned = False
         self._lock = Lock()
         self._imbalances = None          # report's (loads, placement, summaries) for the last tables it read
-        self._objective = None           # (loads, balance_objective(loads)) for the last loads planned or reported
         self._settled = None             # (loads, placement, epoch) the last live plan left unchanged
         self._history_fd = _claim_history(self.path)
         legacy_fds = []
@@ -425,7 +424,7 @@ class ExpertBalanceState:
         if settled is not None and settled[0] is loads and settled[1] is active and settled[2] == epoch:
             return None     # planning is deterministic: these tables already planned to no move
         etp = self._etp
-        proposed = plan_expert_placement(self._objective_rows(loads), etp=etp, current=active)
+        proposed = plan_expert_placement(loads, etp=etp, current=active)
         if proposed == active:
             self._settled = loads, active, epoch
             return None
@@ -451,13 +450,6 @@ class ExpertBalanceState:
         row[epoch % group], row[group + epoch % group] = row[group + epoch % group], row[epoch % group]
         return epoch, plan_expert_transfers(active, (tuple(row), *active[1:]), etp=self._etp)
 
-    def _objective_rows(self, loads):
-        """``balance_objective(loads)``, computed once per loads table (planning and the report share it)."""
-        cached = self._objective
-        if cached is None or cached[0] is not loads:
-            cached = self._objective = loads, balance_objective(loads)
-        return cached[1]
-
     def _fresh_routes(self, basis=None):
         """Routes (both phases) in the least observed layer since the last committed placement or `basis`."""
         basis = self._basis if basis is None else basis
@@ -480,7 +472,7 @@ class ExpertBalanceState:
             if self._fresh_routes(((0,) * self._shape[1],) * _PHASES) < minimum_routes:
                 return None
             current = self._current
-            proposed = plan_expert_placement(self._objective_rows(self._loads), etp=self._etp, current=current)
+            proposed = plan_expert_placement(self._loads, etp=self._etp, current=current)
             if proposed == current:
                 return None
             if self._epoch == _MAX_EPOCH:
@@ -511,7 +503,7 @@ class ExpertBalanceState:
         if cached is None or cached[0] is not loads or cached[1] is not placement:
             groups = 8 // self._etp
             summaries = []
-            for name, rows in (("prefill", loads[0]), ("decode", loads[1]), ("objective", self._objective_rows(loads))):
+            for name, rows in zip(("prefill", "decode"), loads, strict=True):
                 ratios = []
                 for row, slots in zip(rows, placement, strict=True):
                     ratio = imbalance(row, slots, groups)
