@@ -448,7 +448,8 @@ tools: a token that leaves them is replaced by the rest of the first offered nam
 rendered call gives that text. A named function is the only tool the template offers. Each fix depends only on the tokens before
 it; the same prefix receives the same envelope fix in drafted, serial and concurrent decoding. The server stops the engine at a
 fix and decodes on from the reply. The model writes the arguments; a malformed call returns as content. A request with strict
-tools uses their grammar instead (below), which also holds the arguments.
+tools uses their grammar instead (below), which also holds the arguments. DeepSeek-V4.1 uses that grammar for every such
+request: without `strict` it holds the calls' markup and tool names, not the arguments.
 
 ## Structured output
 

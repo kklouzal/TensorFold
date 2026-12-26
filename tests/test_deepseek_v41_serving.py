@@ -1151,6 +1151,61 @@ def test_strict_dsml_token_count_and_completion_use_same_native_prompt(model_dir
     assert [(name, json.loads(args)) for name, args in calls] == EXPECTED
 
 
+class Greedy(Scripted):
+    """Writes ``reply`` where the request's grammar allows it, else the lowest token it allows."""
+
+    def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
+        import torch
+
+        self.prompts.append(list(prompt))
+        wanted = [*self.tok.encode(self.reply, add_special_tokens=False).ids, *self.eos]
+        for at in range(max_tokens):
+            row = torch.zeros(self.tok.get_vocab_size())
+            if at < len(wanted):
+                row[wanted[at]] = 1.0
+            if constraint is not None:
+                constraint.mask(row)
+            token = int(row.argmax())
+            if constraint is not None:
+                constraint.advance([token])
+            if on_tokens([token]) or token in self.eos:
+                break
+        return {}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("choice", ["required", {"type": "function", "function": {"name": "weather"}}])
+def test_a_required_call_without_strict_tools_follows_the_native_grammar(model_dir, stream, choice):
+    """It was HTTP 400: only strict tools had a grammar, and the gate of the other templates cannot write DSML."""
+    pytest.importorskip("xgrammar")
+    from tests.test_cuda_admission import http_server, post
+    from tests.test_strict_tools import _reply
+
+    app = app_for(model_dir, default_thinking=True)
+    body = {"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "tool_choice": choice,
+            "stream": stream, "max_tokens": 400}
+    assert not any("strict" in tool["function"] for tool in TOOLS)
+    # a named function is the only tool offered: the block's second call, of another one, is left out
+    block = BLOCK if choice == "required" else BLOCK.split('<｜DSML｜ invoke name="files')[0] + "</｜DSML｜ calls>"
+    app.engine = Greedy(app.tok, "check</think>\n\n" + block)
+    with http_server(app) as port:
+        status, text = post(port, body, True)
+        assert status == 200, text
+        content, calls, finish = _reply(stream, text)
+        assert not (content or "").strip() and finish == "tool_calls"
+        assert [(name, json.loads(args)) for name, args in calls] == EXPECTED[:len(TOOLS) if choice == "required" else 1]
+        # prose is not a call: the grammar holds the reply to the opener of one
+        app.engine = Greedy(app.tok, "check</think>It is sunny.")
+        status, text = post(port, {**body, "stream": False, "max_tokens": 24}, True)
+        assert status == 200 and "sunny" not in text
+        app.engine = Greedy(app.tok, "check</think>It is sunny.")           # auto stays free, and without a grammar
+        status, text = post(port, {**body, "stream": False, "tool_choice": "auto"}, True)
+        assert status == 200 and "It is sunny." in text
+        status, text = post(port, {**body, "response_format": {"type": "json_object"}}, True)
+        assert status == 400 and "cannot be combined with tool_choice" in text
+    assert app.prepare({**body, "tool_choice": "auto"}, True).calls is None
+
+
 def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     """--vision: each image part renders as one trusted placeholder (request text spelling it stays text) and the
     frontend expands it to the image's span; the prompt-cache ids of a span follow the image's pixels."""
