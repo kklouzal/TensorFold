@@ -107,12 +107,14 @@ def test_the_ranking_scratch_grows_in_few_steps():
     assert len(work.sets) == 2
 
 
-@pytest.mark.parametrize("rows,split", [(64, False), (65, True), (127, True), (128, True)])
+@pytest.mark.parametrize("rows,split", [(8, False), (9, True), (64, True), (128, True)])
 def test_which_prompt_chunks_are_split(monkeypatch, rows, split):
     from types import SimpleNamespace
 
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+    from tensorfold.families.deepseek_v4.cuda.target import DECODE_MAX
 
+    assert ops.ROW_SPLIT_MIN == DECODE_MAX + 1       # no request of a step's ``prefill`` list is left out
     ways = []
     picks = lambda name: lambda q, *_, **__: (ways.append(name), torch.zeros(len(q), 512, dtype=torch.int32, device=q.device))[1]
     monkeypatch.setattr(mu_packed, "unpack_request_index", lambda *_, **__: None)

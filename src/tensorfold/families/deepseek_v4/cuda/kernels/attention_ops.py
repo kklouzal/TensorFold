@@ -217,9 +217,10 @@ def select_compressed_positions(
 
 
 # ---- prefill indexer rows split over the TP ranks (the friend's overlay patch 180, ds41_pf_index, at TP8)
-# Fewest prompt rows that are split (patch 180's VLLM_LOCAL_DS41_PF_INDEX_MIN was 128). Fewer score this rank's heads over
-# every key in all eight index layers, the pool layers included, and sum a [32, keys] matrix over the ranks for each tile.
-ROW_SPLIT_MIN = 65
+# Fewest prompt rows that are split (patch 180's VLLM_LOCAL_DS41_PF_INDEX_MIN was 128): every request that is not decode
+# rows (``target.DECODE_MAX``). Fewer score this rank's heads over every key in all eight index layers, the pool layers
+# included, and sum a [32, keys] matrix over the ranks for each tile.
+ROW_SPLIT_MIN = 9
 _ROW_GROUP = 32              # rows per interleave group at most (causal balance)
 _ROW_TILE_BYTES = 64 << 20   # FP16 scores [rows, keys], or block maxima [rows, keys / 8], of one tile of a rank's rows
 
