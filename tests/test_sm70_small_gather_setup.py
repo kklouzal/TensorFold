@@ -50,10 +50,8 @@ def test_hier128_mailbox_bytes_at_64_rows_on_eight_ranks():
 
 
 def test_gather128_mailbox_bytes_at_the_decode_indexers_capacity():
-    # 16 rows of 310 lines with 120 payload bytes: 2 parities x 8 ranks' slots of 4,960 lines, and the 16-byte state.
-    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import GATHER_BYTES
-
-    assert small_gather.gather128_mailbox_bytes(8, GATHER_BYTES) == 2 * 8 * 4960 * 128 + 16
+    # 64 rows of 69 lines with 120 payload bytes: 2 parities x 8 ranks' slots of 4,416 lines, and the 16-byte state.
+    assert small_gather.gather128_mailbox_bytes(8, 64 * 69 * 120) == 2 * 8 * 4416 * 128 + 16
     assert small_gather.gather128_mailbox_bytes(8, 121) == 2 * 8 * 2 * 128 + 16         # a begun line is a whole one
 
 

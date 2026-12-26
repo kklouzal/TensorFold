@@ -53,7 +53,7 @@ pytestmark = pytest.mark.skipif(
     reason="needs at least two SM70 GPUs")
 
 
-@pytest.mark.parametrize("seed, wide, gather128", [(-1, 0, 0), (0xFFFFFFFF - 3, 1, 0), (-1, 1, 4960 * 120)],
+@pytest.mark.parametrize("seed, wide, gather128", [(-1, 0, 0), (0xFFFFFFFF - 3, 1, 0), (-1, 1, 64 * 69 * 120)],
                          ids=["fresh", "near-wrap-wide", "gather128"])
 def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide, gather128):
     devices = _devices()

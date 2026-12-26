@@ -51,8 +51,8 @@ CLASS_MIN = 4
 VERIFY_INDEX_CLASSES = (32768,)
 # Vectors of up to VERIFY_LONG_WIDTH streams also take these. Of the eight indexer layers the three of ratio 2 and the pool's
 # source rank whole rows of keys. At the 1M class each of the four takes four launches, whatever the rows' lengths; here one
-# (``ds41_indexer``) where the frame's rows fit: up to 16 rows at the 128K class and 8 at the 256K class, or 31 and 16 at
-# ratio 2 (14 and 7, 27 and 14 when this was measured). 8x V100, 200 W, ETP4, 2026-12-24, a round of ~100K-token chats against the 1M class's: 128K class -1.55 +-.16% at
+# (``ds41_indexer``) where the frame's rows fit: up to 14 rows at the 128K class and 7 at the 256K class, or 27 and 14 at
+# ratio 2. 8x V100, 200 W, ETP4, 2026-12-24, a round of ~100K-token chats against the 1M class's: 128K class -1.55 +-.16% at
 # one stream, -1.47 +-.16 at two, -1.02 +-.28 at four; 256K class -1.57, -.97, -.26; of ~200K-token chats, which the 128K
 # class does not cover, the 256K class -.80 +-.14% at one stream and -.40 +-.39 at two.
 VERIFY_LONG_CLASSES = (131_072, 262_144)

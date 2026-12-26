@@ -21,7 +21,7 @@ context classes) the shards are not gathered: each rank ranks its own shard and 
 their candidates (``select_rank_local``), with the same selection. Rows that fit the launch below take that instead.
 
 Where the rows fit on the device together and their queries and scores in the gather's mailbox (on a V100 up to 64 rows of at
-most 16,384 keys or pool slots, 59 of 32,768, 31 of 65,536, 16 of 131,072, 8 of 262,144 and none of 524,288), one launch does
+most 16,384 keys or pool slots, 50 of 32,768, 27 of 65,536, 14 of 131,072, 7 of 262,144 and none of 524,288), one launch does
 all of this instead, with the same result (``ds41_indexer``).
 """
 
@@ -32,11 +32,9 @@ from .triton_utils import jit, on_triton_device, tl, triton
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
-# Bytes a rank gathers without NCCL, in whole lines of 120: the mailbox (128 bytes a line, 16 slots) that ``ds41_indexer`` needs
-# for 16 rows of 131,072 keys, each 10 lines of queries and 5 CTAs' 60 lines of scores (8 rows of 262,144: 4,816 lines). It
-# holds 64 rows of the 32K class's shards (8 KiB a row: 4,416 lines), or of the 1M class's candidates (8) and pool blocks (4)
-# up to 48 rows in one gather.
-GATHER_BYTES = 16 * (10 + 5 * 60) * 120
+# Bytes a rank gathers without NCCL: 64 rows of the 32K class's shards (8 KiB a row), or of the 1M class's candidates (8) and
+# pool blocks (4), in one gather up to 43 rows. In whole lines of 120 bytes: a row's shard takes 69 of them.
+GATHER_BYTES = 64 * 69 * 120
 
 
 HEAD_WEIGHT_ROWS = 64     # decode / verify frames up to 64 rows; larger frames and prompt chunks keep cuBLAS
