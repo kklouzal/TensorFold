@@ -43,21 +43,41 @@ def test_the_switch(monkeypatch):
         rejection_mode()
 
 
-@pytest.mark.parametrize("masks", [None, "masks"])
-def test_a_grammar_beside_them_leaves_the_other_streams_their_rule(masks):
-    """The packet that a grammar's masks rewrite has the tested draws of the frame's flagged lanes again."""
+def frame(rejection, flagged):
+    """A verify shape's frame without a GPU: what it launches, in order."""
     import torch
 
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import SpecShape
 
-    calls = []
-    step = SimpleNamespace(token_req=None, qsl=None, positions=None)
-    shape = SimpleNamespace(engine=SimpleNamespace(rank=1), _staged=list(range(9)), packets=torch.empty(8, 4), rows=2, kept=None,
-                            _status=None, rejection=True, _scores=lambda: "scores",
-                            _finish=lambda *a, masks, **k: calls.append(("finish", masks)),
+    calls, logits = [], torch.empty(2, 3)
+    step = SimpleNamespace(token_req=None, qsl=None, positions=None, ids=torch.empty(2))
+    comm = SimpleNamespace(all_gather=lambda own, every: calls.append("gather"))
+    shape = SimpleNamespace(engine=SimpleNamespace(rank=1, comm=comm), _staged=list(range(9)), packets=torch.empty(8, 4), rows=2,
+                            kept=None, _status=None, rejection=rejection, flagged=flagged, steps=(step,), posted=None, _own="own",
+                            _scores=lambda: "scores", _graph_out=SimpleNamespace(local_logits=logits),
+                            graph=SimpleNamespace(replay=lambda: calls.append("graph")),
+                            _finish=lambda *a, masks, **k: calls.append("finish" if masks is None else "masked"),
                             _reject=lambda *a, **k: calls.append(("reject", k["first_id"])))
-    SpecShape._packet(shape, step, torch.empty(2, 3), masks)
-    assert calls == [("finish", masks), ("reject", 3)]
+    shape._packet = lambda *a: SpecShape._packet(shape, *a)
+    shape._exchange = lambda *a: SpecShape._exchange(shape, *a)
+    return SpecShape, shape, calls
+
+
+@pytest.mark.parametrize("rejection,flagged,behind", [(False, False, []), (True, False, ["gather"]),
+                                                      (True, True, [("reject", 3), "gather"])])
+def test_only_a_frame_with_a_tested_lane_launches_the_tests(rejection, flagged, behind):
+    kind, shape, calls = frame(rejection, flagged)
+    kind.replay(shape)
+    assert calls == ["graph", *behind]
+
+
+@pytest.mark.parametrize("rejection,flagged,behind", [(False, False, ["gather"]), (True, False, ["gather"]),
+                                                      (True, True, [("reject", 3), "gather"])])
+def test_a_grammar_beside_them_leaves_the_other_streams_their_rule(rejection, flagged, behind):
+    """The packet that a grammar's masks rewrite has the tested draws of the frame's flagged lanes again."""
+    kind, shape, calls = frame(rejection, flagged)
+    kind.mask(shape, shape._graph_out, "masks")
+    assert calls == ["masked", *behind]
 
 
 def test_the_rule_of_each_mode_by_seed():

@@ -122,7 +122,10 @@ void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optio
     a.post = static_cast<int64_t*>(host.data_ptr());
     a.frames = data<int64_t>(frames, device, at::kLong, {1}, "the count of frames");
   }
-  if (steady) a.steady = data<const float>(*steady, device, at::kFloat, {lanes, own}, "the steady confidences");
+  if (steady) {
+    TORCH_CHECK(staged.size(0) > kRejectRow, "DSpark layout: steady confidences need the lanes' flags");
+    a.steady = data<const float>(*steady, device, at::kFloat, {lanes, own}, "the steady confidences");
+  }
   a.price = static_cast<float>(price);
   a.sizes = static_cast<int>(count);
   a.forced = static_cast<int>(forced);

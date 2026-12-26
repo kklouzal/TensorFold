@@ -98,29 +98,32 @@ def draws(packets, rows):
     return drawn[score.argmax(0), np.arange(rows), 2].astype(np.int64)
 
 
-def test_the_drafters_noise_is_its_own_for_every_round_and_step():
-    seeds, keys = ds41_reject.draft_noise(dev([1, 0]), dev([5, 6]), dev([40, 41]))
-    assert seeds.tolist() == [5 ^ ds41_reject.DRAFT_SALT, 6] and keys.tolist() == [319, 41]
+def staged_frame(anchors, positions, slots, flags):
+    """The staged rows that the layout reads: the first three, and the lanes' flags in row 8."""
+    unread = [[0] * len(anchors)] * 5
+    return dev([anchors, positions, slots, *unread, flags])
 
 
+@pytest.mark.parametrize("flagged", ["all", "one", "none"])
 @pytest.mark.parametrize("lanes,sizes,price", [(2, (8, 12), .26), (3, (8, 14, 16), .24), (5, (16, 24), .32)])
-def test_the_row_count_reads_only_the_steady_confidences_and_the_rows_the_real_ones(lanes, sizes, price):
+def test_the_row_count_reads_the_steady_confidences_where_a_lane_is_tested_and_the_rows_the_real_ones(lanes, sizes, price, flagged):
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import chosen_size, shared_rows
 
     g = torch.Generator().manual_seed(lanes)
     for _ in range(200):
         real, steady = (3 * torch.randn(lanes, HEAD, generator=g) + 1 for _ in range(2))
-        staged = dev([[7] * lanes, [100 * i for i in range(lanes)], list(range(lanes))])
+        flags = {"all": [2] * lanes, "one": [0] * (lanes - 1) + [1], "none": [0] * lanes}[flagged]
+        staged = staged_frame([7] * lanes, [100 * i for i in range(lanes)], list(range(lanes)), flags)
         frame = tuple(torch.zeros(sizes[-1], dtype=kind, device="cuda") for kind in
                       (torch.int64, torch.int64, torch.bool, torch.int32, torch.int64))
         qsl, row_of = dev([0] * (lanes + 1), torch.int32), dev([0] * lanes * (HEAD + 1))
-        kept, flags = dev([[0] * HEAD] * lanes), torch.zeros(len(sizes), dtype=torch.bool, device="cuda")
+        kept, ran = dev([[0] * HEAD] * lanes), torch.zeros(len(sizes), dtype=torch.bool, device="cuda")
         drafts = dev([[10 * i + j for j in range(HEAD)] for i in range(lanes)])
-        ds41_round.extension().layout(drafts, real.cuda(), None, staged, 99, sizes, price, -1, frame, qsl, row_of, kept, flags,
+        ds41_round.extension().layout(drafts, real.cuda(), None, staged, 99, sizes, price, -1, frame, qsl, row_of, kept, ran,
                                       None, steady.cuda())
         live = torch.ones(lanes, dtype=torch.bool)
-        size = chosen_size(steady, live, sizes, price)
-        assert flags.tolist() == [i == size for i in range(len(sizes))]
+        size = chosen_size(real if flagged == "none" else steady, live, sizes, price)
+        assert ran.tolist() == [i == size for i in range(len(sizes))]
         rows = shared_rows(real, live, sizes[size] - lanes)
         assert (qsl[1:] - qsl[:-1]).tolist() == rows.tolist()
 
@@ -155,16 +158,16 @@ def test_one_lanes_copies_never_let_another_lanes_drafts_choose_the_row_count():
     drafts = torch.tensor([[10 * i + j for j in range(HEAD)] for i in range(lanes)])
     copies = torch.full((lanes + 1, 1 + depth), -1, dtype=torch.int64)
     copies[0] = torch.tensor([1, *range(HEAD), *range(50, 50 + depth - HEAD)])      # lane 0 is at position 0
-    staged = torch.tensor([[7] * lanes, [0, 100], [0, 1]])
+    staged = staged_frame([7] * lanes, [0, 100], [0, 1], [1] * lanes)
     for _ in range(100):
         real = 3 * torch.randn(lanes, HEAD, generator=g) + 4
-        told = extended_real(copies, staged, drafts, real, depth, COPY_CONFIDENCE)
+        told = extended_real(copies, staged.cpu(), drafts, real, depth, COPY_CONFIDENCE)
         seen.add(chosen_size(told, torch.ones(lanes, dtype=torch.bool), sizes, price))
         frame = tuple(torch.zeros(sizes[-1], dtype=kind, device="cuda") for kind in
                       (torch.int64, torch.int64, torch.bool, torch.int32, torch.int64))
         qsl, row_of = dev([0] * (lanes + 1), torch.int32), dev([0] * lanes * (depth + 1))
         kept, flags = dev([[0] * depth] * lanes), torch.zeros(len(sizes), dtype=torch.bool, device="cuda")
-        ds41_round.extension().layout(drafts.cuda(), real.cuda(), (copies.cuda(), COPY_CONFIDENCE), staged.cuda(), lanes, sizes,
+        ds41_round.extension().layout(drafts.cuda(), real.cuda(), (copies.cuda(), COPY_CONFIDENCE), staged, lanes, sizes,
                                       price, -1, frame, qsl, row_of, kept, flags, None, steady.cuda())
         assert flags.tolist() == [True, False]
     assert seen == {0, 1}                       # the real confidences would have chosen both

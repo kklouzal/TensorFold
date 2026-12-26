@@ -14,6 +14,7 @@ constexpr int kParts = 16;                 // the CTAs of a verify row's vocabul
 constexpr int kPacketWords = 3;            // a row's words in either half of a packet
 constexpr int kCommitParts = 8;            // the CTAs of a lane's commit
 constexpr int kLatent = 512;               // a C2 state's values, and its scores
+constexpr int kRejectRow = 8;              // dspark_graph.REJECT_ROW
 constexpr int kMaxSizes = 8;               // a frame's choice of row counts
 constexpr int kFrameDraw = -2;             // Accept::pick: the lane's tokens are the packet's keyed draws
 constexpr int kBlockToken = 1 << 20;        // such a draw of a block-verified row (ds41_reject): added to the token it picked; -1: none
@@ -84,7 +85,8 @@ struct Layout {
   const int64_t* drafts;      // [lanes, draft_stride], and the logits of their chances: the head's `own` a lane
   const float* confidence;    // [lanes, confidence_stride]
   int64_t draft_stride, confidence_stride;
-  const float* steady;        // null, or [lanes, own]: logits no draft moves, which then choose the row count (rejection)
+  const float* steady;        // null, or [lanes, own]: logits no draft moves, which choose the row count where a lane's drafts are
+                              //   tested by rejection (staged row kRejectRow not 0)
   const int64_t* copies;      // null (own == depth), or [slots + 1, copies_stride]: the position of a staged continuation's first
   int64_t copies_stride;      //   token, and its copy_tokens tokens, -1 past them; each of them that counts, by copy_logit
   const int64_t* staged;      // [3 .., lanes]: anchors, positions, slots

@@ -25,7 +25,7 @@ void draft(const Tensor& base, const Tensor& weight, const Tensor& embed, const 
            Tensor tokens, const std::optional<Tensor>& residual, const std::optional<Tensor>& pre,
            const std::optional<Tensor>& confidence, std::optional<Tensor> confidences, Tensor scratch, Tensor words,
            const std::vector<int64_t>& boxes, int64_t abort, int64_t first, int64_t rank,
-           std::optional<Tensor> scores, std::optional<Tensor> steady) {
+           std::optional<Tensor> scores, std::optional<Tensor> steady, const std::optional<Tensor>& flags) {
   TORCH_CHECK(base.is_cuda() && tokens.dim() == 2, "draft tokens: CUDA operands and tokens [B, steps]");
   const auto device = base.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -64,6 +64,10 @@ void draft(const Tensor& base, const Tensor& weight, const Tensor& embed, const 
     a.confidences = data<float>(*confidences, device, at::kFloat, {requests, steps}, "confidences");
   }
   if (scores) a.scores = data<float>(*scores, device, at::kFloat, {requests * kBlock, kVocab}, "scores");
+  if (flags) {
+    TORCH_CHECK(seeds.has_value(), "draft tokens: flags are of sampled requests");
+    a.flags = data<const int64_t>(*flags, device, at::kLong, {requests}, "flags");
+  }
   if (steady) {
     TORCH_CHECK(residual.has_value(), "draft tokens: steady confidences are confidences");
     a.steady = data<float>(*steady, device, at::kFloat, {requests, steps}, "steady confidences");

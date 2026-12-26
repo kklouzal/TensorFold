@@ -3,14 +3,15 @@ min(1, p / q) and a refused one is replaced by a draw from the positive part of 
 and a draft survives as often as any rule allows (Leviathan, Kalman and Matias, ICML 2023).
 
 ``Reject`` rewrites the keyed draws of such rows in a frame's ``ds41_round`` packet; what reads the packet, on the device and
-the host, stays as it is. The drafts must be drawn from q with noise of their own (``draft_noise``), and nothing that depends
+the host, stays as it is. The drafts must be drawn from q with noise of their own (``ds41_draft_tokens``' ``flags``), and nothing that depends
 on a draft may decide whether that draft is verified (``dspark_graph.SpecShape``).
 
 A lane flagged ``BLOCK`` has its drafts verified jointly (Sun and others, arXiv 2403.10444): the same law, and never fewer drafts
 kept. Its rows' picks are coded in the packet (``BLOCK_TOKEN`` added, or -1 for "not here"), and ``resolve_block`` reads them;
 ``ds41_round``'s acceptance has the same rule.
 
-Every rank makes the same calls; one small all-gather lies between the two launches. Graph-capturable.
+Every rank makes the same calls; one small all-gather lies between the two launches. They run behind a frame's graph, and only
+behind frames with a flagged lane.
 """
 
 from functools import lru_cache
@@ -52,13 +53,6 @@ def resolve_block(tokens: list[int], drafts: list[int]) -> tuple[list[int], list
     if end >= 0:
         tokens = [*drafts[:end], tokens[end] - BLOCK_TOKEN, *tokens[end + 1:]]
     return tokens, [on and j > end for j, on in enumerate(coded)]
-
-
-def draft_noise(flags, seeds, positions):
-    """(seeds, positions) for ``ds41_draft_tokens``, which keys step j's noise by position + 1 + j: a flagged lane's by the
-    round's anchor and the step, under another seed, so no two rounds share a draw and the target never reads one."""
-    tested = flags != 0
-    return torch.where(tested, seeds ^ DRAFT_SALT, seeds), torch.where(tested, positions * 8 - 1, positions)
 
 
 class Reject:

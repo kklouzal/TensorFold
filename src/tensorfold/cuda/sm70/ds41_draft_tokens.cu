@@ -24,6 +24,7 @@ namespace {
 using namespace tensorfold::small_gather;
 
 constexpr uint32_t kAll = 0xffffffffu;
+constexpr uint64_t kDraftSalt = 0x5851F42D4C957F2Dull;  // ds41_reject.DRAFT_SALT
 constexpr int kStepShift = 24;  // a published token and its step share a word, beside the generation
 struct Pick {
   float value;
@@ -241,8 +242,11 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
         score = a.base[(int64_t(b) * kBlock + step) * a.base_stride + row];
         const float k = factor(b);
         if (k > 0.f) {
-          const uint64_t position = static_cast<uint64_t>(a.positions[b] + 1 + step);
-          const uint64_t key = mix64(mix64(static_cast<uint64_t>(a.seeds[b]) + 0x9E3779B97F4A7C15ull) ^
+          // Drafts that are tested by rejection come from noise nothing else reads, keyed by the round's anchor and the step.
+          const bool tested = a.flags && a.flags[b];
+          const uint64_t position = static_cast<uint64_t>(tested ? a.positions[b] * 8 + step : a.positions[b] + 1 + step);
+          const uint64_t seed = static_cast<uint64_t>(a.seeds[b]) ^ (tested ? kDraftSalt : 0ull);
+          const uint64_t key = mix64(mix64(seed + 0x9E3779B97F4A7C15ull) ^
                                      (position * 0xD1B54A32D192ED03ull));
           score = score * k + gumbel(key, static_cast<uint64_t>(a.first + row));
         }
@@ -284,7 +288,7 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
       const int i = lane >> 1, r = warp * kWarpRows + i;
       Pick p{-INFINITY, INT32_MAX};
       if (i < kWarpRows) p = {offset[b][r] + (k > 0.f ? bias * k : bias), first + r};
-      if (a.scores && k > 0.f && i < kWarpRows && !(lane & 1) && first + r < kVocab)
+      if (a.scores && k > 0.f && (!a.flags || a.flags[b]) && i < kWarpRows && !(lane & 1) && first + r < kVocab)
         a.scores[int64_t(b * kBlock + step) * kVocab + first + r] =
             a.base[(int64_t(b) * kBlock + step) * a.base_stride + first + r] * k + bias * k;
       p = warp_pick(p);

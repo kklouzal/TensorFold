@@ -296,7 +296,9 @@ __global__ void layout_kernel(const Layout a) {
   __syncthreads();
   // One lane whose smallest count holds every draft of the head: the choice is about its copies and moves none of its tests.
   // With more lanes, one's copies can take the rows of another's drafts, so the count must not read those.
-  const bool steady = a.steady && (a.lanes > 1 || a.size[0] < a.own + 1);
+  bool steady = false;
+  if (a.steady && (a.lanes > 1 || a.size[0] < a.own + 1))
+    for (int i = 0; i < a.lanes; ++i) steady |= a.staged[kRejectRow * a.lanes + i] != 0;
   if (steady) {
     float value = live && there && own ? 1.f : 0.f;
     if (value > 0.f)

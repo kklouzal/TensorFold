@@ -88,6 +88,7 @@ def worker(rank, world, port, replays, timings):
     from tensorfold.cuda import small_gather
     from tensorfold.cuda.comm import NCCL
     from tensorfold.cuda.sm70 import ds41_draft_tokens as dt
+    from tensorfold.cuda.sm70.ds41_reject import DRAFT_SALT
     from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
 
     os.environ.setdefault(small_gather.ENV, str(small_gather.MAX_CAPACITY))
@@ -176,6 +177,17 @@ def worker(rank, world, port, replays, timings):
         if (steady.double() - want).abs().max().item() > 4e-6:
             errors.append(f"B{requests}: steady confidences off")
         digest.update(steady.cpu().numpy().tobytes())
+        # A flagged request draws with noise of its own and alone has its scores kept; the others notice nothing.
+        flags = (torch.arange(requests, device="cuda") % 2 == 0).long()
+        own = torch.where(flags != 0, noise[0] ^ DRAFT_SALT, noise[0]), noise[1], torch.where(flags != 0, noise[2] * 8 - 1, noise[2])
+        drafter.draft(shard(base), anchors, plain, **{**given, "noise": own})
+        kept.fill_(7.0)
+        drafter.draft(shard(base), anchors, tokens, **given, kept=kept, steady=steady, flags=flags)
+        if not torch.equal(plain, tokens):
+            errors.append(f"B{requests}: a flagged request's noise")
+        written = (kept != 7.0).any(1).view(requests, BLOCK)
+        if not torch.equal(written, ((flags != 0) & (noise[1] > 0))[:, None].expand(-1, BLOCK)):
+            errors.append(f"B{requests}: scores kept of other requests than the flagged ones")
 
     # Tokens into a wider table's columns (the verify step's ids), equal scores, one finite score, none.
     table = torch.full((2, 7), -1, dtype=torch.int64, device="cuda")
