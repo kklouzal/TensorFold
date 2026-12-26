@@ -218,8 +218,16 @@ def select_compressed_positions(
 
 # ---- prefill indexer rows split over the TP ranks (the friend's overlay patch 180, ds41_pf_index, at TP8)
 ROW_SPLIT_MIN = 128          # fewest prefill rows (patch 180's VLLM_LOCAL_DS41_PF_INDEX_MIN)
-_ROW_GROUP = 32              # rows per interleave group (causal balance)
+_ROW_GROUP = 32              # rows per interleave group at most (causal balance)
 _ROW_TILE_BYTES = 64 << 20   # FP16 scores [rows, keys], or block maxima [rows, keys / 8], of one tile of a rank's rows
+
+
+def split_groups(tokens, world):
+    """(groups, rows) of ``select_rows_split``'s interleave: each rank gets ``groups`` groups of ``rows`` <= _ROW_GROUP
+    consecutive rows, padding included. As few groups as hold ``tokens``, and no more rows in them than they need: the
+    ranks wait for the one with the most rows, and a rank may have padding only."""
+    groups = -(-tokens // (_ROW_GROUP * world))
+    return groups, -(-tokens // (groups * world))
 
 
 def block_rank_min(rows):
@@ -298,7 +306,7 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
     [rows, 4, 128] queries and [rows, 4] weights), scores all 32 heads for its rows only, over each row's causally
     visible keys (``ds41_index_scan``: no score per head in memory), and takes the same top-k; the [rows, 512]
     selections are all-gathered. No [rows, keys] score all-reduce. Rows are interleaved over the ranks in groups of
-    32. The positions of the request's rows are ``first_position + i`` (a prompt chunk).
+    up to 32 (``split_groups``). The positions of the request's rows are ``first_position + i`` (a prompt chunk).
 
     Arithmetic: each head's FP16 score, relu and FP16 weight product as the reference; per-rank 4-head sums as
     Tensor.sum(1); the cross-rank sum of the FP16 partials in FP32 rank order (the reference sums them by the
@@ -311,9 +319,9 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
     tokens, heads = q.shape[0], q.shape[1]
     if q.dtype != torch.float16 or q.shape[2] != 128 or weights.shape != (tokens, heads) or keys.shape[1] != 128:
         raise ValueError("V4.1 row-split indexer requires FP16 [rows, heads, 128] queries")
-    unit = _ROW_GROUP * world
-    padded = -(-tokens // unit) * unit
-    groups = padded // unit
+    groups, group = split_groups(tokens, world)
+    unit = group * world
+    padded = groups * unit
     pad = padded - tokens
 
     def rows_padded(x):
@@ -325,28 +333,28 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
         send = rows_padded(x)
         recv = torch.empty((world,) + tuple(send.shape), dtype=send.dtype, device=send.device)
         all_gather(send, recv)
-        mine = recv.view(world, groups, world, _ROW_GROUP, *x.shape[1:])[:, :, rank]   # [src, G, 32, heads, ...]
+        mine = recv.view(world, groups, world, group, *x.shape[1:])[:, :, rank]        # [src, G, group, heads, ...]
         order = (1, 2, 0) + tuple(range(3, mine.ndim))
-        return mine.permute(order).reshape(groups * _ROW_GROUP, world * heads, *x.shape[2:])
+        return mine.permute(order).reshape(groups * group, world * heads, *x.shape[2:])
 
     def restore_order(local, out=None):
         width = local.shape[1]
         full = local.new_empty((world,) + tuple(local.shape))
         all_gather(local, full)
-        interleaved = full.view(world, groups, _ROW_GROUP, width).transpose(0, 1)
+        interleaved = full.view(world, groups, group, width).transpose(0, 1)
         if out is None:
             return interleaved.reshape(padded, width)[:tokens]
         # Write complete groups directly into the forward-owned candidate
         # buffer. Only the final partial group needs a reordered temporary.
         whole, tail = divmod(tokens, unit)
         end = whole * unit
-        out[:end].view(whole, world, _ROW_GROUP, width).copy_(interleaved[:whole])
+        out[:end].view(whole, world, group, width).copy_(interleaved[:whole])
         if tail:
             out[end:].copy_(interleaved[whole].reshape(unit, width)[:tail])
         return out
 
     mine_q, mine_w = exchange(q), exchange(weights).contiguous()
-    rows = [g * unit + rank * _ROW_GROUP + i for g in range(groups) for i in range(_ROW_GROUP)]
+    rows = [g * unit + rank * group + i for g in range(groups) for i in range(group)]
     lengths = [min((first_position + r + 1) // ratio, keys.shape[0]) if r < tokens else 0 for r in rows]
     # each of my rows' index in the chunk and its visible keys, valid or not (the rankings leave invalid rows out)
     index, visible = torch.tensor([rows, lengths], dtype=torch.long).to(q.device, non_blocking=True)
