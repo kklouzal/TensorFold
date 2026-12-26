@@ -80,6 +80,74 @@ def test_a_grammar_beside_them_leaves_the_other_streams_their_rule(rejection, fl
     assert calls == ["masked", *behind]
 
 
+def staging(rejection=True, bucket=3):
+    """A shape's host staging without a GPU: the real ``_stage`` on the rows a frame reads."""
+    import numpy as np
+    import torch
+
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import REJECT_ROW, SpecShape
+
+    rows = REJECT_ROW + 1 if rejection else REJECT_ROW
+    pages = {slot: range(64) for slot in range(8)}
+    shape = SimpleNamespace(
+        engine=SimpleNamespace(geometry=SimpleNamespace(vocab=100), context=8192),
+        target=SimpleNamespace(pool=SimpleNamespace(owned=pages)),
+        spec=SimpleNamespace(max_rows=6), bucket=bucket, rows=6, scratch=8, index_context=8192, rejection=rejection, flagged=False,
+        expert_sampled=False, _host=np.empty((rows, bucket), dtype=np.int64), _padding=np.zeros((rows, 1), dtype=np.int64),
+        _staged=torch.full((rows, bucket), -7, dtype=torch.int64))
+    shape.stage = lambda entries: SpecShape._stage(shape, entries, 0)
+    return shape, REJECT_ROW
+
+
+def entry(slot, reject=0, noise=(5, 6)):
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyEntry
+
+    return VerifyEntry(slot=slot, position=10, anchor=1, noise=noise, reject=reject)
+
+
+def test_a_frame_is_flagged_exactly_when_a_staged_lane_is():
+    shape, row = staging()
+    for flags in ([0, 0], [0, 2], [1, 0, 0], [0], [2, 1], [0, 0, 0]):       # one after the other: no flag stays behind
+        shape.stage([entry(slot, flag) for slot, flag in enumerate(flags)])
+        assert shape._staged[row].tolist() == flags + [0] * (3 - len(flags))
+        assert shape.flagged is any(flags)
+    shape.stage([entry(0, 0, None), entry(1, 0, None)])                     # greedy lanes
+    assert not shape.flagged and not shape._staged[row].any()
+
+
+@pytest.mark.parametrize("before,after", [(True, False), (False, True)])
+def test_a_run_ahead_frame_on_another_shape_takes_the_flag_with_the_staged_frame(before, after):
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, VerifyOutput
+
+    (shape, row), (successor, _) = staging(), staging()
+    shape.stage([entry(0, int(before)), entry(1)])
+    successor.stage([entry(0, int(after)), entry(1)])                       # what it ran last
+    seen = []
+
+    def replay():
+        seen.append((successor.flagged, bool(successor._staged[row].any())))
+        return VerifyOutput(*[None] * len(VerifyOutput._fields))
+
+    successor.replay = replay
+    owner = SimpleNamespace(pending=(4, (0, 1)), decided=None, next_sequence=5, ahead_shape=lambda end: successor,
+                            _accept=lambda *a: (shape, None), _take_expert_flag=lambda: 0, _landed=lambda: None)
+    FixedVerifyOwner.verify_ahead(owner, 5, [], [], [], 100)
+    assert seen == [(before, before)] and owner.pending_shape is successor
+
+
+def test_the_tests_read_the_step_of_the_rows_the_frame_kept():
+    """A menu keeps the logits of its largest row count, whatever its first step is."""
+    import torch
+
+    kind, shape, _ = frame(True, True)
+    small, large = (SimpleNamespace(token_req=name, qsl=name, positions=name, ids=torch.empty(rows))
+                    for name, rows in (("small", 2), ("large", 4)))
+    shape.steps, read = (small, large), []
+    shape._reject = lambda logits, scores, token_req, qsl, positions, *a, **k: read.append((token_req, qsl, positions))
+    kind._exchange(shape, torch.empty(4, 3))
+    assert read == [("large",) * 3]
+
+
 def test_the_rule_of_each_mode_by_seed():
     odd, even, bound = (verify_words(stream(**kind)) for kind in ({"seed": 7}, {"seed": 8}, {"constraint": object()}))
     want = {"": (0, 0), "all": (TOKEN, TOKEN), "half": (0, TOKEN), "block": (BLOCK, BLOCK), "half-block": (TOKEN, BLOCK)}
