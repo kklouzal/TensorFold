@@ -967,6 +967,8 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     deepseek.engine.expert_tensor_parallel_size = 2
     from tensorfold.cuda.prompt_reuse import PromptReuse
     deepseek._prompt_reuse = PromptReuse()      # App.__init__ makes it (this fixture bypasses __init__)
+    from tensorfold.cuda.reply_audit import ReplyAudit
+    deepseek._reply_audit = ReplyAudit(None)
     from tensorfold.vision.images import ImageCache
     deepseek.vision = SimpleNamespace(image_cache=ImageCache(1))      # --vision's frontend
     from tensorfold.server.gc_pauses import GcPauses

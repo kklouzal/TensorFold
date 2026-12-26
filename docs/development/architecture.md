@@ -169,6 +169,7 @@ DeepSeek lane uses the first one.
 | `kv_persist.py`, `host_arena.py` | Kept KV on disk between restarts; the pinned host arena |
 | `copy_ahead.py` | `CopySource`: drafts copied from earlier text of the same request |
 | `chat_template.py`, `prompt_reuse.py`, `prompt_ids.py` | Templates, reuse of encoded prompts, ID checks |
+| `reply_audit.py` | Counts, behind each reply: prompts that stop matching the last turn, invented tool calls |
 | `build.py` | `load`: builds native extensions for the GPU that is present |
 | `triton_launch.py` | The Triton `jit` wrapper with the SM70 options |
 | `cohort.py`, `expert_launch.py` | Failure pipe and supervisor of a rank group |

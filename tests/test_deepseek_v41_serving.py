@@ -1434,6 +1434,33 @@ def test_the_next_turn_adds_to_the_last_prompts_tuple(model_dir):
     assert len(store._tuples) == 2
 
 
+def test_the_server_counts_returned_replies_in_other_ids_and_invented_calls(model_dir, capfd):
+    """Finished chats reach ``cuda.reply_audit`` with what they were rendered from; its lines hold no text."""
+    app = app_for(_splitting(model_dir), default_thinking=True)
+    letters = [app.tok.token_to_id(c) for c in "weather"]
+    assert None not in letters and len(app.tok.encode("weather", add_special_tokens=False).ids) < len(letters)
+    thought = app.tok.encode("sure</think>", add_special_tokens=False).ids
+    ask = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Weather? " * 60}]
+
+    def reply(ids, messages, **options):
+        app.engine.reply = ids
+        result = app.run({"messages": messages, "tools": TOOLS, "max_tokens": 64, **options}, True, lambda delta: True)
+        app._reply_audit._queue.join()
+        return [*messages, {"role": "assistant", "content": result["content"], "reasoning_content": result["reasoning"]},
+                {"role": "user", "content": "Go on."}]
+
+    then = reply([*thought, *letters], ask)
+    then = reply([*thought, *app.tok.encode("\n<tool_call>days", add_special_tokens=False).ids], then)
+    stats = app._reply_audit.stats()
+    assert stats["turns"] == {"new": 1, "continued": 0, "repeated": 0, "reply": 1, "prompt": 0}
+    assert stats["returned_replies"] == {"same_text": 1, "other_text": 0}
+    assert stats["invented_calls"] == {"tool_call": 1} and stats["failed"] == stats["dropped"] == 0
+    reply(thought, then, reasoning_effort="max")
+    assert app._reply_audit.stats()["changed"] == {"effort": 1, "system": 0, "tools": 0}
+    lines = [line for line in capfd.readouterr().out.splitlines() if " match " in line or " invented_call " in line]
+    assert len(lines) == 3 and not any(word in line for line in lines for word in ("eather", "days", "sure"))
+
+
 def test_the_kept_tuples_are_bounded(monkeypatch):
     from array import array
 
