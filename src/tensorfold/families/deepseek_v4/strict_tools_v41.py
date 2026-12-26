@@ -227,6 +227,8 @@ def _block(text, start, tools, free=()):
             if key in args and name not in free:
                 raise common.CallMarkupError("the reply repeated a DSML parameter")
             at = _take(text, at, ' string="')
+            if _cut(text, at, 'true">'):
+                raise _Incomplete
             if text.startswith('true">', at):
                 first = at + len('true">')
                 at = text.find(PARAM_END, first)
