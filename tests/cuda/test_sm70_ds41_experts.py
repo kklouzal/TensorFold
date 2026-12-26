@@ -4,13 +4,19 @@ Checked: the sum of a token's rows is as close to the FP64 result as the separat
 activations carry the same INT8 rounding) for every pair of gate/up and down types and rank slice; a route's row does not
 depend on the routes beside it; dropped routes write nothing; a captured CUDA graph replays new routing; two EP groups that both
 hold some experts compute each route once, by the split whose busier group has the least work; bad operands are refused
-before a launch. ``python test_sm70_ds41_experts.py OUTPUT.json`` times the launch.
+before a launch.
+
+``python test_sm70_ds41_experts.py OUTPUT.json [SKEW]`` times the launch. SKEW: the spread (sigma) of the experts' lognormal
+popularity; 0, the default, draws all alike, which hardly ever gives an expert more than four routes. 1.25 gives as many
+units, and as many beyond an expert's first, as rows drawn from a server's decode history do (4 to 5% at 32 rows).
+``python test_sm70_ds41_experts.py counters ROWS [SKEW]`` launches each case once, outside a graph and between the
+profiler's start and stop, for ``ncu --profile-from-start off``.
 """
 
 import json
 import statistics
 import sys
-from functools import cache
+from functools import cache, partial
 
 import pytest
 import torch
@@ -203,43 +209,72 @@ def test_refusals(lane):
             placed({expert: expert for expert in range(LOCAL)}, twice)
 
 
-def bench(path):
-    """us a launch in CUDA graphs of 40, each with routes of its own to 384 experts of which the group holds half (random bytes:
-    0.4 GB of them, so that the weights come from HBM), by the types of gate / up and down."""
+def cases(rows, skew, calls=40):
+    """(types, rows, the calls of ``calls`` launches, the group's mean units and routes) by the types of gate / up and down.
+    Each launch has routes of its own to 384 experts, of which the group holds half (random bytes: 0.4 GB of them, so that the
+    weights come from HBM)."""
     from tensorfold.cuda.sm70 import ds41_decode_moe, ds41_experts
 
-    one, local, calls, found = ds41_experts.Workspace(ds41_decode_moe.Workspace("cuda")), 192, 40, []
+    one, local = ds41_experts.Workspace(ds41_decode_moe.Workspace("cuda")), 192
     place = ds41_experts.placed({expert: expert for expert in range(local)}).cuda(), 0
     generator = torch.Generator().manual_seed(1)
     raw = lambda *shape: torch.randint(256, shape, dtype=torch.uint8, device="cuda")
     for g, d in ((29, 29), (16, 29), (17, 29), (16, 16)):
         side = 20 * {16: 66, 17: 74, 29: 56}[g]
         banks = raw(local, 576, side), raw(local, 576, side), raw(local, 5120, {16: 150, 17: 168, 29: 132}[d]), g, d, 0
-        for m in (3, 6, 8, 12, 16, 24, 32, 48, 64):
+        for m in rows:
             x = torch.randn(m, 5120, generator=generator).half().cuda()
-            routes = []
+            routes, load = [], torch.zeros(2)
             for _ in range(calls):
-                picks = torch.stack([torch.randperm(2 * local, generator=generator)[:6] for _ in range(m)])
+                popular = skew * torch.randn(2 * local, generator=generator)        # a layer's; six experts a row by Gumbel
+                noise = -torch.empty(m, 2 * local).exponential_(generator=generator).log()
+                picks = (popular + noise).topk(6, dim=1).indices
+                counts = picks.flatten().bincount(minlength=2 * local)[:local]
+                load += torch.stack(((counts + 3).div(4, rounding_mode="floor").sum(), counts.sum())) / calls
                 routes.append((picks.int().cuda(), torch.full((m, 6), 0.2).cuda()))
-            one.partials(x, *routes[0], *place, *banks)
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph):
-                for ids, p in routes:
-                    one.partials(x, ids, p, *place, *banks)
-            times = []
-            for _ in range(11):
-                a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-                a.record()
-                graph.replay()
-                b.record()
-                b.synchronize()
-                times.append(a.elapsed_time(b) * 1e3 / calls)
-            found.append({"types": [g, d], "rows": m, "us": round(statistics.median(times), 2)})
-            print(json.dumps(found[-1]), flush=True)
+            yield (g, d), m, [partial(one.partials, x, *route, *place, *banks) for route in routes], load.tolist()
         del banks
+
+
+def bench(path, skew=0.0):
+    """us a launch of each of the ``cases``, in CUDA graphs."""
+    found = []
+    for types, m, calls, (units, taken) in cases((3, 6, 8, 12, 16, 24, 32, 48, 64), skew):
+        calls[0]()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            for call in calls:
+                call()
+        times = []
+        for _ in range(11):
+            a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            a.record()
+            graph.replay()
+            b.record()
+            b.synchronize()
+            times.append(a.elapsed_time(b) * 1e3 / len(calls))
+        found.append({"types": types, "rows": m, "units": round(units, 2), "routes": round(taken, 2),
+                      "us": round(statistics.median(times), 2)})
+        print(json.dumps(found[-1]), flush=True)
     with open(path, "w") as f:
-        json.dump({"device": torch.cuda.get_device_name(), "launches": found}, f, indent=1)
+        json.dump({"device": torch.cuda.get_device_name(), "skew": skew, "launches": found}, f, indent=1)
+
+
+def counters(rows, skew=1.25):
+    """The ``cases`` of one row count for a profiler: 8 launches a pair of types, in their order."""
+    for types, m, calls, (units, taken) in cases((rows,), skew, calls=8):
+        calls[0]()
+        torch.cuda.synchronize()
+        torch.cuda.cudart().cudaProfilerStart()
+        for call in calls:
+            call()
+        torch.cuda.synchronize()
+        torch.cuda.cudart().cudaProfilerStop()
+        print(json.dumps({"types": types, "rows": m, "launches": len(calls), "units": units, "routes": taken}), flush=True)
 
 
 if __name__ == "__main__":
-    bench(sys.argv[1])
+    if sys.argv[1] == "counters":
+        counters(int(sys.argv[2]), *map(float, sys.argv[3:]))
+    else:
+        bench(sys.argv[1], *map(float, sys.argv[2:]))
