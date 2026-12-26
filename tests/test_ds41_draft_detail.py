@@ -165,3 +165,11 @@ def test_the_done_line_and_stats_carry_it(capsys):
     print_done("r", 5, 0, False, [1, 2], "stop", {"rounds": 2, "draft_detail": {"cold_rounds": 1, "policy": "greedy"}},
                SimpleNamespace(first=None, started=None))
     assert capsys.readouterr().out.rstrip().endswith("accepted=0/0 cold_rounds=1 policy=greedy")
+
+
+@pytest.mark.parametrize(("thinking", "shown"), [(True, " tokens=3 reasoning=2 sha="), (False, " tokens=3 sha=")])
+def test_the_done_line_tells_a_thinking_replys_reasoning_tokens(capsys, thinking, shown):
+    from tensorfold.cuda.server import print_done
+
+    print_done("r", 5, 0, thinking, [1, 2, 3], "stop", {}, SimpleNamespace(first=None, started=None), 2 if thinking else 0)
+    assert shown in capsys.readouterr().out

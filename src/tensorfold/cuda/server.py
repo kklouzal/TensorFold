@@ -2442,7 +2442,11 @@ class App:
             remember = getattr(self.template, "remember_reply", None)
             if chat and reasoning and remember is not None:
                 remember(body.get("messages"), content, calls, reasoning, conversation=prepared.conversation)
-            print_done(request_id, len(prompt), (cached or [0])[0], thinking, out, finish, stats, request)
+            thought = (min(len(out), grammar_state[0].answer_offset)
+                       if chat and thinking and grammar_state[0] is not None and grammar_state[0].answer_offset is not None
+                       else 0 if gemma and grammar_state[0] is not None and not grammar_state[0].opened_thought
+                       else reasoning_count(out, self.tok.token_to_id(markers[1]) if chat and thinking else None))
+            print_done(request_id, len(prompt), (cached or [0])[0], thinking, out, finish, stats, request, thought)
             if body.get("return_token_ids"):              # the reply's ids in the "tensorfold" block, for exactness checks
                 stats = {**(stats or {}), "token_ids": [int(t) for t in out]}
             logprobs = (self._probability_decoder.format(probabilities.emitted(out), ends)
@@ -2451,10 +2455,7 @@ class App:
                     "stop_sequence": matched_stop(raw_text, stops.strings),
                     **({"logprobs": logprobs} if logprobs is not None else {}),
                     "prompt_tokens": len(prompt), "completion_tokens": len(out), "cached_tokens": (cached or [0])[0],
-                    "reasoning_tokens": (min(len(out), grammar_state[0].answer_offset)
-                        if chat and thinking and grammar_state[0] is not None and grammar_state[0].answer_offset is not None
-                        else 0 if gemma and grammar_state[0] is not None and not grammar_state[0].opened_thought
-                        else reasoning_count(out, self.tok.token_to_id(markers[1]) if chat and thinking else None)),
+                    "reasoning_tokens": thought,
                     "stats": stats, "calls_streamed": streamed,
                     **({"kv": kv} if (kv := self._kv_reading(len(prompt) + len(out))) is not None else {})}
         except BaseException as error:
@@ -2640,8 +2641,8 @@ def timings(stats: dict[str, Any], tokens: int, queued: float, prepare_s: float,
 
 
 def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: list[int], finish: str,
-               stats: dict[str, Any], request: Any) -> None:
-    """Log the request: its ID, the reply's ``decode_tps`` (tokens after the first over the engine's decode time,
+               stats: dict[str, Any], request: Any, reasoning: int = 0) -> None:
+    """Log the request: its ID, how many of its tokens were ``reasoning`` (a thinking reply's), the reply's ``decode_tps`` (tokens after the first over the engine's decode time,
     which starts once the first token is taken; 0 without one), time to first token from arrival and that time's
     parts (``timings`` and the engine's: prepare, queue, admit, fill wait, prefill wall and GPU, first token,
     delivery; a part the engine does not report is left out)."""
@@ -2660,7 +2661,7 @@ def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: l
     if isinstance(detail := stats.get("draft_detail"), dict):
         draft_trace += "".join(f" {name}={value}" for name, value in detail.items())
     print(f"[tensorfold] done {request_id} prompt={prompt} cached={cached} thinking={thinking} "
-          f"tokens={len(out)} sha={token_sha(out)} finish={finish} tok/s={rate:.1f} "
+          f"tokens={len(out)}{f' reasoning={reasoning}' if thinking else ''} sha={token_sha(out)} finish={finish} tok/s={rate:.1f} "
           f"ttft={(first - started) if first is not None and started is not None else -1:.2f}s {parts} "
           f"prefill={stats.get('prefill_s', -1):.2f}s "
           f"rounds={stats.get('rounds', 0)} accepted={stats.get('accepted', 0)}/{stats.get('drafted', 0)}{draft_trace}",

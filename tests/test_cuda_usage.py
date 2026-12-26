@@ -21,7 +21,7 @@ class CachedEngine(ChainEngine):
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("budget", [0, 3])
-def test_usage_counts_the_reply_and_the_first_runs_cache(tmp_path, stream, budget):
+def test_usage_counts_the_reply_and_the_first_runs_cache(tmp_path, stream, budget, capfd):
     engine = CachedEngine()
     body = {"messages": [{"role": "user", "content": "Hi"}], "stream": stream, "thinking_budget": budget}
     with http_server(app_for(tmp_path, engine)) as port:
@@ -33,6 +33,7 @@ def test_usage_counts_the_reply_and_the_first_runs_cache(tmp_path, stream, budge
                      "prompt_tokens_details": {"cached_tokens": 7},
                      # thinking through the budget's close (its third token becomes a newline, then </think>)
                      "completion_tokens_details": {"reasoning_tokens": 4 if budget else 24}}
+    assert f" tokens=24 reasoning={4 if budget else 24} sha=" in capfd.readouterr().out     # the server's done line
 
 
 def streamed(port, body, chat=True):
