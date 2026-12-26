@@ -418,7 +418,8 @@ What makes a captured graph invalid:
 
 1. `SpecShape` drafts for all streams in the vector, and the confidence head scores each draft.
 2. The likeliest drafts share the verify rows (`dspark_graph.shared_rows`). With a menu, the GPU also picks the row
-   count (`dspark_graph.chosen_size`).
+   count (`dspark_graph.chosen_size`). With a stream under rejection sampling it may not read the drafts it decides about
+   (`stepwise_size`).
 3. The target runs all verify rows in one forward. A row is the *anchor* (the last known token) or a draft.
 4. The sampling rule gives the target's own token for each row. A draft is accepted if it equals this token
    (`dspark_serving.decide`, `decide_sampled`; `ds41_reject` replaces this token where rejection sampling is on, and with `block` `resolve_block` reads a round's rows together). So the drafter never adds a bias to the reply. The logits of a verify

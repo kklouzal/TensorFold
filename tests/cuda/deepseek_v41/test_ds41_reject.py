@@ -106,8 +106,11 @@ def staged_frame(anchors, positions, slots, flags):
 
 @pytest.mark.parametrize("flagged", ["all", "one", "none"])
 @pytest.mark.parametrize("lanes,sizes,price", [(2, (8, 12), .26), (3, (8, 14, 16), .24), (5, (16, 24), .32)])
-def test_the_row_count_reads_the_steady_confidences_where_a_lane_is_tested_and_the_rows_the_real_ones(lanes, sizes, price, flagged):
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import chosen_size, shared_rows
+def test_the_row_count_is_chosen_step_by_step_where_a_lane_is_tested(lanes, sizes, price, flagged):
+    """``tests/test_ds41_row_choice.py`` has the law of this choice, and runs the launch on the CPU."""
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import chosen_size, shared_rows, stepwise_size
+
+    seen = set()
 
     g = torch.Generator().manual_seed(lanes)
     for _ in range(200):
@@ -122,10 +125,13 @@ def test_the_row_count_reads_the_steady_confidences_where_a_lane_is_tested_and_t
         ds41_round.extension().layout(drafts, real.cuda(), None, staged, 99, sizes, price, -1, frame, qsl, row_of, kept, ran,
                                       None, steady.cuda())
         live = torch.ones(lanes, dtype=torch.bool)
-        size = chosen_size(real if flagged == "none" else steady, live, sizes, price)
+        size = (chosen_size(real, live, sizes, price) if flagged == "none" else
+                stepwise_size(real, steady, torch.tensor(flags) != 0, live, sizes, price))
+        seen.add(size)
         assert ran.tolist() == [i == size for i in range(len(sizes))]
         rows = shared_rows(real, live, sizes[size] - lanes)
         assert (qsl[1:] - qsl[:-1]).tolist() == rows.tolist()
+    assert seen == set(range(len(sizes)))
 
 
 def test_time_of_both_launches_at_a_one_and_a_four_stream_frame():
@@ -148,29 +154,31 @@ def test_time_of_both_launches_at_a_one_and_a_four_stream_frame():
         print(f"{lanes} lanes, {rows} rows: {begin.elapsed_time(end):.1f} us")
 
 
-def test_one_lanes_copies_never_let_another_lanes_drafts_choose_the_row_count():
-    """Counts that hold every draft of the head still share their rows with copies, which can push another lane's drafts out."""
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_CONFIDENCE, chosen_size
+def test_a_lanes_copies_count_for_the_row_count_once_its_own_drafts_are_all_verified():
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_CONFIDENCE, shared_rows, stepwise_size
 
-    lanes, sizes, price, depth = 2, (12, 24), 0.28, 15
+    lanes, sizes, price, depth = 2, (8, 12, 24), 0.28, 15
     g, seen = torch.Generator().manual_seed(1), set()
-    steady = torch.ones(lanes, HEAD)
     drafts = torch.tensor([[10 * i + j for j in range(HEAD)] for i in range(lanes)])
     copies = torch.full((lanes + 1, 1 + depth), -1, dtype=torch.int64)
     copies[0] = torch.tensor([1, *range(HEAD), *range(50, 50 + depth - HEAD)])      # lane 0 is at position 0
     staged = staged_frame([7] * lanes, [0, 100], [0, 1], [1] * lanes)
-    for _ in range(100):
-        real = 3 * torch.randn(lanes, HEAD, generator=g) + 4
+    live = torch.ones(lanes, dtype=torch.bool)
+    for _ in range(200):
+        real, steady = (3 * torch.randn(lanes, HEAD, generator=g) + 3 for _ in range(2))
         told = extended_real(copies, staged.cpu(), drafts, real, depth, COPY_CONFIDENCE)
-        seen.add(chosen_size(told, torch.ones(lanes, dtype=torch.bool), sizes, price))
         frame = tuple(torch.zeros(sizes[-1], dtype=kind, device="cuda") for kind in
                       (torch.int64, torch.int64, torch.bool, torch.int32, torch.int64))
         qsl, row_of = dev([0] * (lanes + 1), torch.int32), dev([0] * lanes * (depth + 1))
         kept, flags = dev([[0] * depth] * lanes), torch.zeros(len(sizes), dtype=torch.bool, device="cuda")
         ds41_round.extension().layout(drafts.cuda(), real.cuda(), (copies.cuda(), COPY_CONFIDENCE), staged, lanes, sizes,
                                       price, -1, frame, qsl, row_of, kept, flags, None, steady.cuda())
-        assert flags.tolist() == [True, False]
-    assert seen == {0, 1}                       # the real confidences would have chosen both
+        size = stepwise_size(told, steady, live, live, sizes, price)
+        assert flags.tolist() == [i == size for i in range(len(sizes))]
+        rows = (qsl[1:] - qsl[:-1]).tolist()
+        assert rows == shared_rows(told, live, sizes[size] - lanes).tolist()
+        seen.add((size, rows[0] > HEAD + 1))
+    assert {(0, False), (1, False), (1, True), (2, True)} <= seen
 
 
 def extended_real(copies, staged, drafts, real, depth, sure):
