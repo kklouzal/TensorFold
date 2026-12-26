@@ -167,8 +167,10 @@ DRAFT_FILL_BYPASS_WIDTH = 6
 FIXED_WIDTH, FIXED_ROWS = 5, 12
 # Copy-ahead (``copy_ahead.CopySource``): where a stream's last COPY_MATCH tokens occurred before in its prompt or
 # reply, what followed them there may follow again. In vectors of at most COPY_WIDTH streams, a stream whose five
-# drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
-COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 15, 15
+# drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX). A copy thus
+# follows COPY_MATCH + 5 equal tokens. A shorter match finds it sooner, but stages text in more rounds, and one stream's
+# frame with staged text runs the menu's shape, a conditional graph body, even where it takes six rows.
+COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 4, 4, 15, 15
 # The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
 # collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
 # (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).

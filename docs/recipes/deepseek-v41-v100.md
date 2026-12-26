@@ -178,7 +178,7 @@ or probability output do not draft. The target then verifies the drafts of all s
   the likeliest ones take the rows. The row table is built in, measured at ETP4
   ([how](../records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22)). It was not run at ETP2 and ETP1.
 - **Copied drafts.** In frames of up to four streams, a reply that repeats text of its own request drafts up to 15 tokens from it. A
-  host thread indexes the prompt at admission. Where the last 8 tokens of a stream occurred before, the host stages the 128 tokens that
+  host thread indexes the prompt at admission. Where the last 4 tokens of a stream occurred before, the host stages the 128 tokens that
   followed them there. If all five DSpark drafts agree with that text, the stream drafts on from it. A wrong copy costs only the rows
   it takes.
 - **When drafting stops.** From 13 admitted requests on, rounds are ordinary. While a prompt fills over several turns the limit is six
