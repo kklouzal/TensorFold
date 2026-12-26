@@ -1,5 +1,7 @@
 """The expert observer's worker-thread history math against its scalar formulation (the code before vectorizing,
-kept here verbatim as the oracle): every stored value, every persisted byte and every validation error match."""
+kept here verbatim as the oracle): every stored value, every persisted byte and every validation error match. That code
+planned for one weighted sum of the phases: a layer with one observed phase still gets its plan, and one with two is
+checked against a scalar form of the present rule."""
 import json
 import random
 from itertools import combinations
@@ -10,7 +12,6 @@ import pytest
 
 from tensorfold.families.deepseek_v4.cuda import expert_balance_state
 from tensorfold.families.deepseek_v4.cuda.expert_balance import (
-    balance_objective,
     group_loads,
     imbalance,
     plan_expert_placement,
@@ -67,7 +68,7 @@ def old_rolling_expert_load(previous, counts, *, half_life_routes):
     return tuple(result)
 
 
-def old_balance_objective(loads, *, decode_weight=3.0):
+def old_balance_objective(loads, *, decode_weight=3.0):     # the phases' one score, in which their errors cancel
     prefill, decode = loads
     rows = []
     for early, late in zip(prefill, decode, strict=True):
@@ -153,6 +154,39 @@ def old_plan_expert_placement(rows, *, etp, current=None, min_gain=0.02):
     return tuple(result)
 
 
+def scalar_plan_layer(phases, incumbent, groups, min_gain=0.02, decode_weight=3.0):
+    """The rule for two phases, value by value: swaps by the weighted fall of the squared group loads,
+    until both phases are nearly even, then admission."""
+    size, target = len(incumbent) // groups, min_gain / groups
+    shares = [[value / fsum(row) for value in row] for row in phases]
+    weights, slots = (1.0, decode_weight), list(incumbent)
+    peak = lambda row, placement: max(old_group_loads(row, placement, groups))
+    before = [peak(row, incumbent) for row in shares]
+    while True:
+        now = [peak(row, slots) for row in shares]
+        if max(b - n for b, n in zip(before, now)) >= target and max(now) <= 1 / groups + target / 2:
+            break
+        best, move = 0.5 * (0.1 * target) ** 2, None
+        for left, right in combinations(range(len(slots)), 2):
+            if left // size == right // size:
+                continue
+            gain = 0.0
+            for weight, row in zip(weights, shares, strict=True):
+                totals = old_group_loads(row, slots, groups)
+                a, b = totals[left // size], totals[right // size]
+                shift = row[slots[left]] - row[slots[right]]
+                gain += weight * (a * a + b * b - (a - shift) ** 2 - (b + shift) ** 2)
+            if gain > best * (1 + 1e-9):
+                best, move = gain, (left, right)
+        if move is None:
+            break
+        a, b = move
+        slots[a], slots[b] = slots[b], slots[a]
+    chosen = _old_canonical(incumbent, slots, groups)
+    falls = [peak(row, incumbent) - peak(row, chosen) for row in shares]
+    return chosen if max(falls) >= target and falls[0] + decode_weight * falls[1] >= target else incumbent
+
+
 def old_table(values, lengths, valid, description):
     if not isinstance(values, (tuple, list)) or len(values) != lengths[0]:
         raise ValueError(f"invalid {description} shape")
@@ -227,7 +261,7 @@ def test_rolling_loads_match_on_the_exactness_and_overflow_branches():
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_objective_imbalance_and_plans_match_the_scalar_formula(seed):
+def test_imbalance_and_plans_of_one_phase_match_the_scalar_formula(seed):
     rng = random.Random(100 + seed)
     for etp in (1, 2, 4):
         groups = 8 // etp
@@ -236,19 +270,48 @@ def test_objective_imbalance_and_plans_match_the_scalar_formula(seed):
         phases = [rolling_expert_load(None, counts_table(rng, layers, experts, idle=0.25), half_life_routes=4)
                   for _ in range(2)]
         phases[0] = (tuple(1 if e == 0 else 0 for e in range(experts)),) + phases[0][1:]     # int row
-        loads = tuple(phases)
-        for weight in (3.0, 1, 0.5):
-            assert bits(balance_objective(loads, decode_weight=weight)) == bits(
-                old_balance_objective(loads, decode_weight=weight))
-        objective = balance_objective(loads)
         current = tuple(tuple(rng.sample(range(experts), experts)) for _ in range(layers))
-        for row, slots in zip(objective + loads[0], current + current, strict=True):
-            assert bits(group_loads(row, slots, groups)) == bits(old_group_loads(row, slots, groups))
-            assert bits(imbalance(row, slots, groups)) == bits(old_imbalance(row, slots, groups))
-        for start in (None, current):
-            for gain in (0.02, 0.001):
-                assert plan_expert_placement(objective, etp=etp, current=start, min_gain=gain) == \
-                    old_plan_expert_placement(objective, etp=etp, current=start, min_gain=gain)
+        nothing = ((0.0,) * experts,) * layers
+        for loads in phases:
+            for row, slots in zip(loads, current, strict=True):
+                assert bits(group_loads(row, slots, groups)) == bits(old_group_loads(row, slots, groups))
+                assert bits(imbalance(row, slots, groups)) == bits(old_imbalance(row, slots, groups))
+            shares = old_balance_objective((loads, nothing))        # one phase's proportions
+            for start in (None, current):
+                for gain in (0.02, 0.001):
+                    want = old_plan_expert_placement(shares, etp=etp, current=start, min_gain=gain)
+                    for pair in ((loads, nothing), (nothing, loads)):
+                        assert plan_expert_placement(pair, etp=etp, current=start, min_gain=gain) == want
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_plans_of_two_phases_match_the_scalar_rule(seed):
+    rng = random.Random(300 + seed)
+    moved = 0
+    for etp in (1, 2, 4):
+        groups, layers = 8 // etp, 5
+        experts = groups * rng.choice((3, 5, 6))      # of 2 a group, a swap and its complement tie
+        loads = tuple(tuple(tuple(rng.lognormvariate(0, 0.7) for _ in range(experts)) for _ in range(layers))
+                      for _ in range(2))
+        current = tuple(tuple(rng.sample(range(experts), experts)) for _ in range(layers))
+        want = tuple(scalar_plan_layer((early, late), slots, groups) for early, late, slots in zip(*loads, current, strict=True))
+        assert plan_expert_placement(loads, etp=etp, current=current) == want
+        moved += sum(new != old for new, old in zip(want, current, strict=True))
+    assert moved > 5
+
+
+def test_the_former_score_hides_opposite_errors():
+    """Prompts and decoding overload opposite groups, 9% and 3%: at weights 1 and 3 the former score is even."""
+    experts, rng = 32, random.Random(7)
+    loads = []
+    for first_half in (0.545, 0.485):
+        values = [rng.uniform(1, 3) for _ in range(experts)]
+        halves = sum(values[:16]), sum(values[16:])
+        loads.append((tuple(v * (first_half / halves[0] if e < 16 else (1 - first_half) / halves[1])
+                            for e, v in enumerate(values)),))
+    assert old_plan_expert_placement(old_balance_objective(loads), etp=4) == (tuple(range(experts)),)
+    [placement] = plan_expert_placement(loads, etp=4)
+    assert max(old_imbalance(row, placement, 2) for (row,) in loads) <= 1.01
 
 
 BAD_LOAD_ROWS = ((0.5, -0.0, 0.25), (0.5, float("nan"), 0.1), (0.5, float("inf"), 0.1), (0.5, -1e-300, 0.1),
@@ -261,17 +324,17 @@ def test_load_validation_errors_match_the_scalar_checks():
     for row in BAD_LOAD_ROWS:
         assert outcome(lambda row=row: rolling_expert_load((row,), counts, half_life_routes=4)) == outcome(
             lambda row=row: old_rolling_expert_load((row,), counts, half_life_routes=4)), row
-        loads = ((row,), ((0.25, 0.25, 0.5),))
-        assert outcome(lambda loads=loads: balance_objective(loads)) == outcome(
-            lambda loads=loads: old_balance_objective(loads)), row
         rows = (row + (0.0,),) * 2          # four experts: two EP groups
-        assert outcome(lambda rows=rows: plan_expert_placement(rows, etp=4)) == outcome(
-            lambda rows=rows: old_plan_expert_placement(rows, etp=4)), row
+        good = ((0.25, 0.25, 0.25, 0.25),) * 2
+        for loads in ((rows, good), (good, rows)):
+            new = outcome(lambda loads=loads: plan_expert_placement(loads, etp=4))
+            old = outcome(lambda rows=rows: old_plan_expert_placement(rows, etp=4))
+            assert (new[0] == "ok") if old[0] == "ok" else (new == old), row
     for row in ((1, -1, 0), (1, True, 0), (1, 1.0, 0), (1, None, 0), (0, 0, 0), (10**400, 0, 1)):
         assert outcome(lambda row=row: rolling_expert_load(None, (row,), half_life_routes=4)) == outcome(
             lambda row=row: old_rolling_expert_load(None, (row,), half_life_routes=4)), row
     for current in (((0, 0, 2, 3),), ((0, 1, 2, True),), ((0, 1, 2, 3.0),), ((3, 2, 1, 0),)):
-        assert outcome(lambda c=current: plan_expert_placement(((4.0, 1.0, 1.0, 1.0),), etp=4, current=c)) == \
+        assert outcome(lambda c=current: plan_expert_placement((((4.0, 1.0, 1.0, 1.0),),) * 2, etp=4, current=c)) == \
             outcome(lambda c=current: old_plan_expert_placement(((4.0, 1.0, 1.0, 1.0),), etp=4, current=c)), current
 
 
@@ -348,10 +411,5 @@ def test_an_unchanged_no_move_plan_is_not_recomputed(tmp_path, monkeypatch):
     assert len(plans) == 1
     history.record((((8, 8, 0, 0),), ((8, 8, 0, 0),)))        # new loads: planned again, and a move
     assert history.live_recommendation(minimum_routes=4) is not None and len(plans) == 2
-    # the report reuses the objective the plan computed for these loads
-    objectives = []
-    monkeypatch.setattr(expert_balance_state, "balance_objective", lambda loads: objectives.append(loads))
-    history.report(minimum_routes=4)
-    assert objectives == []
     history.close()
 

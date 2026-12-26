@@ -9,6 +9,11 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: the expert balancer evens out prompts and decoding separately.** It used one weighted sum of both
+  loads, in which opposite errors cancelled: on one server's saved history the busier group had 7.2% too much of the prompts'
+  work and 2.4% of decoding's, and the sum showed 0.7%. Planned from the same history both fall to 0.4%. The limits on how often
+  experts move are the same. `/stats` `expert_balance` has no `objective_imbalance` any more. The effect on speed is not
+  measured. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
