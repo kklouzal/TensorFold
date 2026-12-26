@@ -1238,8 +1238,8 @@ class App:
             if continues is not None and continues(self.tok, tools=tools, enable_thinking=thinking):
                 longer = self._continued(key, owners, messages, thinking, kwargs, add_generation_prompt, images)
                 if longer is not None:
-                    ids, seen = longer
-                    made = Prepared(tuple(ids.tolist()), seen, False, owners, ids if self.compact_prompts or images else None)
+                    ids, seen, prompt = longer
+                    made = Prepared(prompt, seen, False, owners, ids if self.compact_prompts or images else None)
                     if self.template.render_state() == state:
                         store.put(key, made, continued=True)
                     return made
@@ -1266,12 +1266,14 @@ class App:
             store.put(key, made)
         if looked is not None and prompt and add_generation_prompt:
             store.begin(key, len(messages), Start(prompt_ids if prompt_ids is not None else array("i", prompt), seen,
-                                                  tuple(looked), len(str.__str__(text).encode("utf-8")), owners))
+                                                  tuple(looked), len(str.__str__(text).encode("utf-8")), owners),
+                        made.ids)
         return made
 
     def _continued(self, key, owners, messages, thinking, kwargs, add_generation_prompt, images):
-        """(ids, recall digest) of a chat prompt that starts with one prepared before (``PromptReuse.start``), or None:
-        it starts with none, or it needs a whole render (which also words every refusal)."""
+        """(ids, recall digest, ids as a tuple) of a chat prompt that starts with one prepared before
+        (``PromptReuse.start``), or None: it starts with none, or it needs a whole render (which also words every
+        refusal)."""
         from jinja2.exceptions import TemplateError
 
         from tensorfold.server.prompt_literals import MAX_RENDER_BYTES, PromptEncodingError
@@ -1280,11 +1282,11 @@ class App:
         found = self._prompt_reuse.start(key, owners, self.template.reasoning.unchanged)
         if found is None or found[0] == len(messages) and not add_generation_prompt:
             return None
-        n, start = found
+        n, start, prompt = found
         budget = getattr(self, "render_budget_bytes", None)
         budget = min(MAX_ORIGIN_CHARS, MAX_RENDER_BYTES if budget is None else budget)
         if n == len(messages):                          # the same prompt again after some reply was remembered
-            return start.ids, start.conversation
+            return start.ids, start.conversation, tuple(start.ids.tolist()) if prompt is None else prompt
         try:
             text, seen, looked = self.template.render_rest(messages[n:], after=start.conversation,
                                                            enable_thinking=thinking, extra=kwargs,
@@ -1296,13 +1298,15 @@ class App:
             values = 2 * key.size + sum(len(found.encode()) for _, found in looked if found)
             if max(values, rendered) > budget:
                 return None
-            ids = start.ids + self.template.encode(self.tok, text, segments=self.segments, compact=True)
+            more = self.template.encode(self.tok, text, segments=self.segments, compact=True)
         except (RequestError, TemplateError, PromptEncodingError, ValueError, AssertionError, NotImplementedError,
                 KeyError):
             return None
+        ids = start.ids + more
+        prompt = tuple(ids.tolist()) if prompt is None else prompt + tuple(more.tolist())
         if add_generation_prompt:
-            self._prompt_reuse.begin(key, len(messages), Start(ids, seen, looked, rendered, owners))
-        return ids, seen
+            self._prompt_reuse.begin(key, len(messages), Start(ids, seen, looked, rendered, owners), prompt, start)
+        return ids, seen, prompt
 
     def _strict_calls(self, body: dict[str, Any], tools: list[dict[str, Any]], spec: Any,
                       policy: ToolCallPolicy, *, for_generation: bool = True) -> "strict_tools.Plan | None":
