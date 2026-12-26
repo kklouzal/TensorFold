@@ -48,6 +48,7 @@ from tensorfold.server.tools import (
 from tensorfold.cuda import health
 from tensorfold.cuda.chat_template import load_chat_template
 from tensorfold.cuda.prompt_reuse import Prepared, PromptReuse, Start
+from tensorfold.cuda.reply_audit import Finished, ReplyAudit
 from tensorfold.cuda.reply_text import StopStrings, StreamDecoder, hide_tool_calls, parse_tool_calls
 from tensorfold.cuda.turns import Turns, Yield
 from tensorfold.server.text import CHANNEL_MARKERS, THINK_MARKERS, is_title_request, reasoning_count, split_thinking
@@ -81,6 +82,7 @@ class PreparedRequest:
     # ``prompt`` compact (``array('i')``, the same ids; the encoder made both) where the engine takes ``prompt_ids``
     # (``App.compact_prompts``): it validates and hashes this instead of a pass over the list. Never mutated.
     prompt_ids: Any = None
+    effort: Any = None      # the reasoning effort the prompt was rendered with (None: the template's own; no thinking: False)
 
     profile_binding: Any = None
     _profile_finalizer: Any = None
@@ -655,6 +657,9 @@ class App:
             raise ValueError("context_window must be 0 or a positive token count")
         self.turns = Turns()                # one request at a time where the engine decodes one
         self._prompt_reuse = PromptReuse()  # /v1/tokenize -> chat of the same conversation renders once
+        # counts of prompts that stop matching and of invented tool calls, for a renderer whose prompts grow by appending
+        self._reply_audit = (ReplyAudit(lambda ids: self.tok.decode(ids, skip_special_tokens=False))
+                             if callable(getattr(self.template, "continues", None)) else None)
         self._finalize_retention_resources()
         profiles = getattr(engine, "serving_profiles", None)
         # The endpoint's actual tokenizer, context and host commitments must
@@ -1167,7 +1172,7 @@ class App:
                                            _metadata_failed=getattr(self.engine, "cache_metadata_failed", None),
                                            _metadata_retire=getattr(self.vision, "retire_cache_metadata", None),
                                            count_only=not for_generation, canonical=canonical,
-                                           conversation=seen if remember else None)
+                                           conversation=seen if remember else None, effort=thinking and effort)
                 except BaseException as primary:
                     if retire is not None:
                         from tensorfold.cleanup import rollback
@@ -1214,7 +1219,7 @@ class App:
                                ignore_eos=ignore_eos, stop=stop, grammar=compiled, think_budget=budget, calls=calls,
                                thinking_loop_guard=loop_guard,
                                thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical,
-                               conversation=conversation, prompt_ids=prompt_ids)
+                               conversation=conversation, prompt_ids=prompt_ids, effort=thinking and effort)
 
     def _chat_ids(self, render, messages, *, tools, thinking, kwargs, add_generation_prompt, credit=None, keep=True,
                   **images: bool) -> Prepared:
@@ -2447,6 +2452,13 @@ class App:
                        else 0 if gemma and grammar_state[0] is not None and not grammar_state[0].opened_thought
                        else reasoning_count(out, self.tok.token_to_id(markers[1]) if chat and thinking else None))
             print_done(request_id, len(prompt), (cached or [0])[0], thinking, out, finish, stats, request, thought)
+            audit = getattr(self, "_reply_audit", None)
+            if audit is not None and chat and getattr(self, "host_payload_pool", None) is None:
+                uncalled = tools and not calls and strict is None and prepared.grammar is None
+                audit.finished(Finished(
+                    request_id, prompt if prepared.prompt_ids is None else prepared.prompt_ids, (cached or [0])[0], out,
+                    body["messages"], tools, prepared.effort, answer_raw[0] if uncalled else None,
+                    tuple(tool_spec_name(tool) for tool in tools) if uncalled else ()))
             if body.get("return_token_ids"):              # the reply's ids in the "tensorfold" block, for exactness checks
                 stats = {**(stats or {}), "token_ids": [int(t) for t in out]}
             logprobs = (self._probability_decoder.format(probabilities.emitted(out), ends)
