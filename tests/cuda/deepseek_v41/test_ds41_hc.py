@@ -111,6 +111,15 @@ def test_the_solved_mixes_serve_expand_hc(tokens):
     assert float((got.double() - want).norm() / want.double().norm()) < 2.0 ** -21
 
 
+@pytest.mark.parametrize("tokens", [5, 8, 40, 80])
+def test_the_pre_mix_does_not_depend_on_the_normalizations(tokens):
+    """The drafter's confidences solve one pass only (``DSparkHead.draft``)."""
+    mix = realistic(tokens, 7 * tokens)["mix"]
+    (pre, post, comb), (pre1, post1, comb1) = ds41_hc.mixes(mix), ds41_hc.mixes(mix, iters=1)
+    assert torch.equal(bits(pre), bits(pre1)) and torch.equal(bits(post), bits(post1))
+    assert not torch.equal(bits(comb), bits(comb1))
+
+
 def test_a_token_does_not_depend_on_its_batch():
     v = realistic(64, 5)
     whole = native(v, True)
