@@ -265,13 +265,44 @@ def test_dense_owned_blocks_validate_full_scale_metadata(tmp_path):
         dw._dense_fp8_arrays(ck, name, codes.shape, slice(0, 32), None)
 
 
+@pytest.mark.parametrize("rows", [5, 64, 65, 80])
+def test_the_head_writes_fp32_logits_itself_in_the_dense_band(monkeypatch, rows):
+    """The verify rows' and the drafter's logits: up to 64 rows one launch into FP32, no FP16 tensor widened after it."""
+    from tensorfold.cuda.sm70 import ds41_dense
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    calls, halves = [], torch.randn(rows, 7, dtype=torch.float16)
+
+    class Group:
+        widths = [7]
+
+        def __call__(self, x, outs=None):
+            assert x is hidden
+            calls.append(None if outs is None else outs[0].dtype)
+            return [halves] if outs is None else [outs[0].copy_(halves)]
+
+    monkeypatch.setattr(ds41_dense, "Group", Group)
+    hidden, target = torch.zeros(rows, 3, dtype=torch.float16), Target.__new__(Target)
+    target.w = SimpleNamespace(head=Group())
+    out = torch.empty(rows, 7)
+    for got in (target.head_logits(hidden), target.head_logits(hidden, out)):
+        assert got.dtype == torch.float32 and torch.equal(got, halves.float())
+    assert got.data_ptr() == out.data_ptr()
+    assert calls == [torch.float32 if rows <= 64 else None] * 2
+
+
 def test_a_draft_scores_every_row_and_stops_its_tokens_at_the_depth(monkeypatch):
     from tensorfold.cuda.sm70 import ds41_hc
     from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     b, vocab, calls = 3, 13, []
     kept, logits, mixed, chances = (object() for _ in range(4))
-    monkeypatch.setattr(ds41_hc, "mixes", lambda mix: (mixed, None, None) if mix is logits else pytest.fail("another mix"))
+
+    def mixes(mix, *, iters):       # only the pre-mix is read, which no Sinkhorn pass changes: one is the kernel's least
+        assert mix is logits and iters == 1
+        return mixed, None, None
+
+    monkeypatch.setattr(ds41_hc, "mixes", mixes)
     anchors, positions, slots = torch.arange(b), 100 * torch.arange(b), torch.arange(b)
     rows, inputs = (torch.zeros(b * dw.BLOCK, dw.HIDDEN, dtype=torch.float16) for _ in range(2))
     base, noise = torch.zeros(b * dw.BLOCK, vocab), (torch.arange(b), torch.ones(b, dtype=torch.float64))

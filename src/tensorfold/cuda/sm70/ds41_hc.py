@@ -67,7 +67,7 @@ def transition(residual, y, mix, norm_weight, gate, fn=None, scale=None, base=No
 
 def mixes(mix, *, hc_eps=1e-6, iters=20):
     """FP32 (pre [M, 4], post [M, 4], comb [M, 4, 4]) of ``mix``, each contiguous, for consumers other than
-    ``transition``."""
+    ``transition``. ``iters`` counts comb's normalizations; pre and post do not depend on it."""
     out = torch.empty_like(mix)
     extension().mixes(mix, out, hc_eps, iters)
     pre, post, comb = out.view(-1).split((4 * len(mix), 4 * len(mix), 16 * len(mix)))

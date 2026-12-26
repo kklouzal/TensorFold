@@ -396,9 +396,6 @@ class SpecShape:
         """The drafter's scores of this shape's lanes, which every shape keeps in one buffer."""
         return self.head.scores[:self.bucket * DRAFT_BLOCK]
 
-    def _head_logits(self, value):
-        return self.target._linear(value, self.target.w.head).float()
-
     def _body(self, size: int | None = None, stream=None):
         """The frame. ``size``: the row count to run by its index, whatever the confidences say. ``stream``: the stream
         a captured frame's menu bodies run on (``_menu``)."""
@@ -434,7 +431,7 @@ class SpecShape:
             kept = {}
             if self.rejection:
                 kept = {"kept": self._scores(), "steady": self._steady, "flags": self._staged[REJECT_ROW]}
-            drafts = self._share(*self.head.draft(anchors, positions, slots, self._embed, self._head_logits,
+            drafts = self._share(*self.head.draft(anchors, positions, slots, self._embed, self.target.head_logits,
                                                   depth=min(self.depth, DRAFT_BLOCK), noise=noise, **kept), size)
         else:
             drafts = self.empty_drafts

@@ -166,10 +166,11 @@ class DSparkHead:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
         from tensorfold.cuda.sm70 import ds41_hc
 
+        # The confidences read only the pre-mix, a sigmoid of its own logits: the Sinkhorn passes over comb are not needed.
         inputs, residual, mix = self.fused.draft_rows(self._proposal_rows(anchors, embed), slots, anchor_pos)
         tokens = torch.empty(anchors.shape[0], depth, dtype=torch.int64, device=self.device)
         scores = self.tokens.draft(head(inputs), anchors, tokens,
                                    noise=None if noise is None else (*noise, anchor_pos),
-                                   residual=residual, pre=ds41_hc.mixes(mix)[0],
+                                   residual=residual, pre=ds41_hc.mixes(mix, iters=1)[0],
                                    **({} if flags is None else {"kept": kept, "steady": steady, "flags": flags}))
         return tokens, scores
