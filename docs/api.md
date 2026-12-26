@@ -452,7 +452,8 @@ rendered call gives that text. A named function is the only tool the template of
 it; the same prefix receives the same envelope fix in drafted, serial and concurrent decoding. The server stops the engine at a
 fix and decodes on from the reply. The model writes the arguments; a malformed call returns as content. A request with strict
 tools uses their grammar instead (below), which also holds the arguments. DeepSeek-V4.1 uses that grammar for every such
-request: without `strict` it holds the calls' markup and tool names, not the arguments.
+request: without `strict` it holds the calls' markup and tool names, not the arguments, except that a text value of a forced
+call cannot contain `</｜DSML｜`.
 
 ## Structured output
 
@@ -521,7 +522,7 @@ The grammar holds only the calls and what `tool_choice` asks; prose is the model
   `required` or a named function allows only blanks (at most 32) and calls separated by newlines.
   `parallel_tool_calls: false` ends the reply after its first call.
 - **Tools without `strict`** in the same request keep their names and markup well formed; their values are not
-  checked and decode as for any request.
+  checked. Under `required` or a named function their text values cannot contain `</｜DSML｜`.
 - **Reading:** the server reads strict replies exactly as the grammar wrote them, not with the lenient parser above.
   `arguments` keeps each JSON value as the model wrote it (spacing included); the Python-scalar XML profile converts
   only its scalar spellings to JSON. Streamed deltas add up to the same argument string. A call cut short by
