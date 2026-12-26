@@ -1170,6 +1170,11 @@ class Target:
             rows = result
         else:
             rows = result.index_select(0, logits_rows - st["skipped"] if st["skipped"] else logits_rows)
+        return self.head_logits(rows, out)
+
+    def head_logits(self, rows: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
+        """This rank's vocabulary-shard logits, FP32 (the head's FP16 values widened), of the normalized FP16 ``rows``, in
+        contiguous FP32 ``out`` when given."""
         from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND, Group
 
         head = self.w.head

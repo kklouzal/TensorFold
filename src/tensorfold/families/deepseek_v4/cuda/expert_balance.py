@@ -10,6 +10,7 @@ interpreter's switch interval (5 ms).
 """
 from itertools import combinations
 from math import exp, expm1, fsum, isfinite, log
+from operator import mul
 from time import sleep
 
 import numpy as np
@@ -95,45 +96,14 @@ def _roll(history, row, half, scale):
     return tuple((mixed / fsum(mixed.tolist())).tolist())
 
 
-# Decode carries this many times prefill's weight in the one placement objective:
-# a layer has a single expert layout, and decode is where an overloaded EP group
-# stalls every active stream. Decode loads are sampled from ordinary decode rounds
-# and DSpark verify frames (FixedVerifyOwner.stage_expert_sample).
+# A layer has one placement for both phases, and each is balanced for itself: one weighted sum of their loads can be even
+# while prompts overload one EP group and decode the other. An uneven decode load counts this many times an equally uneven
+# prefill load, since there an overloaded group stalls every active stream. Decode loads are sampled from ordinary decode
+# rounds and DSpark verify frames (FixedVerifyOwner.stage_expert_sample).
 DECODE_WEIGHT = 3.0
-# A layer moves only when its busiest EP group falls by at least this fraction of
-# the mean group load. It keeps ordinary sampling noise from swapping experts back
-# and forth between rebalances.
+# A layer moves only when the busiest EP group of a phase falls by at least this fraction of the phase's mean group load.
+# It keeps ordinary sampling noise from swapping experts back and forth between rebalances.
 MIN_GAIN = 0.02
-
-
-def balance_objective(loads, *, decode_weight=DECODE_WEIGHT):
-    """Combine (prefill, decode) proportion tables into one load row per layer.
-
-    Each phase is normalized per layer before weighting, so the objective does not
-    depend on how many routes each phase happened to observe. A phase without
-    routes in a layer drops out of that layer's objective.
-    """
-    if len(loads) != 2:
-        raise ValueError("expert balance objective requires prefill and decode loads")
-    prefill, decode = loads
-    if _shape(prefill) != _shape(decode):
-        raise ValueError("expert load phases must have matching shapes")
-    rows = []
-    for early, late in zip(prefill, decode, strict=True):
-        _check_load(early)
-        _check_load(late)
-        mass = fsum(early), fsum(late)
-        weights = (1.0 if mass[0] else 0.0, decode_weight if mass[1] else 0.0)
-        total = sum(weights)
-        if not total:
-            rows.append((0.0,) * len(early))
-            continue
-        # (w0 * share0 + w1 * share1) / total per expert, with an unobserved phase's term 0.0 * 0.0
-        terms = [weight * (np.array(values, dtype=np.float64) / phase_mass) if phase_mass
-                 else np.zeros(len(values)) for weight, values, phase_mass in zip(weights, (early, late), mass)]
-        rows.append(tuple(((terms[0] + terms[1]) / total).tolist()))
-        release_gil()
-    return tuple(rows)
 
 
 def group_loads(row, placement, groups):
@@ -149,23 +119,35 @@ def imbalance(row, placement, groups):
     return max(totals) * groups / mass if mass else None
 
 
-def _refine(weights, groups, floor):
-    """Greedy cross-group swaps that most reduce the sum of squared group loads.
+def _refine(shares, weights, groups, least):
+    """Greedy cross-group swaps that most reduce the phases' weighted sum of squared group loads.
 
-    Exchanging slot i (group l) with slot j (group r) moves s = w_i - w_j from l
-    to r and reduces the sum of squares by 2 s (T_l - T_r) - 2 s^2. Stop when the
-    best swap gains less than `floor`. Each swap strictly lowers a bounded
-    quantity, and the slot count bounds the rounds.
+    ``shares``: [phase][slot]. Exchanging slot i (group l) with slot j (group r) moves s = w_i - w_j of a phase from l to r
+    and reduces its sum of squares by 2 s (T_l - T_r) - 2 s^2. Each swap strictly lowers a bounded quantity, and the slot
+    count bounds the rounds.
+
+    Stop when no swap is worth it, or as soon as two phases are admitted (one gained `least`) and within half of it: evening
+    both out to the end takes half as many swaps again, and the next hour's loads are not more even for it.
     """
-    size = len(weights) // groups
-    order = np.arange(len(weights))
-    for _ in range(len(weights)):
-        table = weights[order].reshape(groups, size)
-        totals = table.sum(axis=1)
+    # Swaps that close a gap smaller than a tenth of the admission gain are not worth moving for.
+    floor = 0.5 * (0.1 * least) ** 2
+    phases, slots = shares.shape
+    size = slots // groups
+    order = np.arange(slots)
+    start = None
+    for _ in range(slots):
+        table = shares[:, order].reshape(phases, groups, size)
+        totals = table.sum(axis=2)
+        peaks = totals.max(axis=1)
+        start = peaks if start is None else start
+        if phases > 1 and max(start - peaks) >= least and max(peaks - totals.mean(axis=1)) <= 0.5 * least:
+            break
         best, move = floor, None
         for left, right in combinations(range(groups), 2):
-            shift = table[left][:, None] - table[right][None, :]
-            gain = 2.0 * shift * (totals[left] - totals[right]) - 2.0 * shift * shift
+            gain = 0.0
+            for weight, loads, total in zip(weights, table, totals, strict=True):
+                shift = loads[left][:, None] - loads[right][None, :]
+                gain = gain + weight * (2.0 * shift * (total[left] - total[right]) - 2.0 * shift * shift)
             index = int(np.argmax(gain))
             if gain.flat[index] > best:
                 best = float(gain.flat[index])
@@ -190,35 +172,36 @@ def _canonical(incumbent, chosen, groups):
     return tuple(slots)
 
 
-def _balance_layer(row, incumbent, groups, min_gain):
-    totals = group_loads(row, incumbent, groups)
-    mass = fsum(totals)
-    if not mass:
-        return incumbent
-    mean = mass / groups
-    weights = np.array(row, dtype=np.float64)[list(incumbent)]
-    # Swaps that close a gap smaller than a tenth of the admission gain are not worth moving for.
-    floor = 0.5 * (0.1 * min_gain * mean) ** 2
-    order = _refine(weights, groups, floor)
+def _balance_layer(shares, weights, incumbent, groups, min_gain):
+    """``shares``: the observed phases' proportions by expert; ``weights``: theirs, the lightest one's 1."""
+    least = min_gain / groups       # of a phase's mean group load
+    order = _refine(np.array(shares, dtype=np.float64)[:, list(incumbent)], weights, groups, least)
     chosen = _canonical(incumbent, tuple(incumbent[i] for i in order), groups)
-    if max(totals) - max(group_loads(row, chosen, groups)) < min_gain * mean:
+    falls = [max(group_loads(row, incumbent, groups)) - max(group_loads(row, chosen, groups)) for row in shares]
+    # One phase must gain enough, and still so after what the other one loses, by weight.
+    if max(falls) < least or fsum(map(mul, weights, falls)) < least:
         return incumbent
     return chosen
 
 
-def plan_expert_placement(rows, *, etp, current=None, min_gain=MIN_GAIN):
+def plan_expert_placement(loads, *, etp, current=None, min_gain=MIN_GAIN, decode_weight=DECODE_WEIGHT):
     """Return [layer][physical slot] global expert IDs for TP8 ETP1/2/4.
 
-    `rows` is one objective load row per layer (see `balance_objective`). Each
-    consecutive equal-size group of slots is one EP group. A layer changes only
-    when its busiest group drops by `min_gain` of the mean group load. Experts that
-    stay in their group keep their physical slots.
+    `loads` are the (prefill, decode) tables. Each phase is normalized per layer, so the plan does not depend on how many
+    routes a phase happened to observe; a phase without routes in a layer has no part in that layer's placement. Each
+    consecutive equal-size group of slots is one EP group. A layer changes only when a phase's busiest group drops by
+    `min_gain` of its mean group load. Experts that stay in their group keep their physical slots.
     """
     if type(etp) is not int or etp not in (1, 2, 4):
         raise ValueError("expert placement requires TP8 ETP1, ETP2 or ETP4")
-    if not _positive_gain(min_gain):
-        raise ValueError("min_gain must be finite and positive")
-    layers, experts = _shape(rows)
+    if not _positive(min_gain) or not _positive(decode_weight):
+        raise ValueError("min_gain and decode_weight must be finite and positive")
+    if len(loads) != 2:
+        raise ValueError("expert placement requires prefill and decode loads")
+    prefill, decode = loads
+    layers, experts = _shape(prefill)
+    if _shape(decode) != (layers, experts):
+        raise ValueError("expert load phases must have matching shapes")
     groups = 8 // etp
     if experts % groups:
         raise ValueError("expert count must divide evenly across EP groups")
@@ -229,14 +212,22 @@ def plan_expert_placement(rows, *, etp, current=None, min_gain=MIN_GAIN):
         raise ValueError("current expert placement must match the load shape")
     expected = set(identity)
     result = []
-    for row, incumbent in zip(rows, current, strict=True):
+    for early, late, incumbent in zip(prefill, decode, current, strict=True):
         if set(map(type, incumbent)) != {int} or set(incumbent) != expected:
             raise ValueError("each layer must contain every expert exactly once")
-        _check_load(row)
-        result.append(_balance_layer(row, tuple(incumbent), groups, min_gain))
+        shares, weights = [], []
+        for row, weight in ((early, 1.0), (late, decode_weight)):
+            _check_load(row)
+            mass = fsum(row)
+            if mass:
+                shares.append((np.array(row, dtype=np.float64) / mass).tolist())
+                weights.append(weight)
+        incumbent = tuple(incumbent)
+        result.append(_balance_layer(shares, [weight / min(weights) for weight in weights], incumbent, groups, min_gain)
+                      if shares else incumbent)
         release_gil()
     return tuple(result)
 
 
-def _positive_gain(value):
+def _positive(value):
     return type(value) in (int, float) and value > 0 and isfinite(value)

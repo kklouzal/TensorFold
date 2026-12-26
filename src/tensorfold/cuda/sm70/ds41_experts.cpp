@@ -20,7 +20,8 @@ struct Scratch {
     bytes += (n + 255) / 256 * 256;
     return at;
   }
-  const int64_t units = take(3 * kMaxRoutes * 4), order = take(kMaxRoutes * 4), count = take(3 * 4);
+  const int64_t units = take(3 * kMaxRoutes * 4), order = take(kMaxRoutes * 4);
+  const int64_t span = take(kMaxRoutes * 4), count = take(3 * 4);
   const int64_t done = take(kMaxRoutes * 4), tiles = take(int64_t(kMaxRoutes) * kBlocks * 4), word = take(8);
   const int64_t xq = take(int64_t(kMaxTokens) * kHidden), xd = take(int64_t(kMaxTokens) * (kHidden / 32) * 4);
   const int64_t projection = take(int64_t(kMaxRoutes) * 2 * kRows * 4), down_q = take(int64_t(kMaxRoutes) * kRows);
@@ -80,6 +81,7 @@ void experts(const at::Tensor& x, const at::Tensor& ids, const at::Tensor& weigh
   a.left_groups = static_cast<int>(left / 32);
   a.units = reinterpret_cast<int32_t*>(s + kScratch.units);
   a.order = reinterpret_cast<int32_t*>(s + kScratch.order);
+  a.span = reinterpret_cast<int32_t*>(s + kScratch.span);
   a.count = reinterpret_cast<int32_t*>(s + kScratch.count);
   a.done = reinterpret_cast<int32_t*>(s + kScratch.done);
   a.tiles = reinterpret_cast<uint32_t*>(s + kScratch.tiles);

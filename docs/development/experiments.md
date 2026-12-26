@@ -272,6 +272,11 @@ beside the router and the routed experts. The routed experts are the largest par
   for the fit (0.5 is ideal), but 0.613 on other data, against 0.595 with no placement at all. The load of an expert
   correlates weakly between workloads (r 0.17 to 0.23).
 * **Place by co-activation of experts.** **Ruled out.** The imbalance of a round matches independent random picks.
+* **Balance prompts and decoding as two loads, not as one weighted sum.** **In the product, speed not measured.** Their errors had
+  opposite signs in 33 of 40 layers of a saved history (epoch 73), so the sum hid them. 50 swaps in 30 layers take the mean error
+  from 7.2% to 0.4% (prompts) and from 2.4% to 0.3% (decoding). Simulated with a load that changes from hour to hour, a
+  move takes more swaps than before (15 instead of 2 on average at a spread of 0.3); stopping at half the admission gain saves a
+  third of them and leaves the next hour equally even.
 * **Give a slower card less work, or more power.** **Declined**, project decision.
 * **At a live placement, exchange only the copies that changed.** **Ruled out.** The moves take 0.1 s at most.
 

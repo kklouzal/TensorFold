@@ -9,6 +9,11 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: the expert balancer evens out prompts and decoding separately.** It used one weighted sum of both
+  loads, in which opposite errors cancelled: on one server's saved history the busier group had 7.2% too much of the prompts'
+  work and 2.4% of decoding's, and the sum showed 0.7%. Planned from the same history both fall to 0.4%. The limits on how often
+  experts move are the same. `/stats` `expert_balance` has no `objective_imbalance` any more. The effect on speed is not
+  measured. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
 - **DeepSeek-V4.1 on V100, off by default: drafts of sampled streams can be verified by rejection sampling.** With
   `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` sampled streams gain about 1.9% in tokens/s, and every
   token still follows the model's distribution. A sampled reply then differs from the undrafted one of its seed.
