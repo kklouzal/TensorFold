@@ -152,6 +152,9 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
     reuse = getattr(app, "_prompt_reuse", None)
     if reuse is not None:
         result["prompt_reuse"] = reuse.stats()     # chat prompts reused from a /v1/tokenize of the same render
+    audit = getattr(app, "_reply_audit", None)
+    if audit is not None:
+        result["reply_audit"] = audit.stats()      # where prompts stop matching the last turn; invented tool calls
     images = getattr(getattr(app, "vision", None), "image_cache", None)
     if images is not None:
         result["image_cache"] = images.stats()     # inline images whose decoded, resized form was kept

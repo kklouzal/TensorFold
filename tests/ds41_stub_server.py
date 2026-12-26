@@ -42,6 +42,8 @@ FAULTS = {
     "other_bits": "sampled replies differ in one word",
     "ends_streams": "a stream ends long before its token limit, without an error",
     "stream_error": "a stream ends with an error event",
+    "invents_calls": "every third reply to an agent writes a call in a format of its own",
+    "wrong_arguments": "a tool call lacks its required arguments",
     "wants_a_key": "requests without the key 'first' are refused",
 }
 
@@ -313,6 +315,13 @@ class StubServer:
 
     def known(self, body: dict, messages: list, question: str) -> dict | None:
         """Questions with one right answer."""
+        if len(tools := body.get("tools") or []) > 3:       # an agent's turn: any call that its schema allows
+            if "invents_calls" in self.faults and body["seed"] % 3 == 0:
+                return {"content": 'I look.\n<tool_call>\n{"name": "look"}\n</tool_call>'}
+            tool = tools[body["seed"] % len(tools)]["function"]
+            values = {"string": "x", "integer": 1, "boolean": True, "array": ["x"]}
+            needed = [] if "wrong_arguments" in self.faults else tool["parameters"]["required"]
+            return {"calls": [(tool["name"], {key: values[tool["parameters"]["properties"][key]["type"]] for key in needed})]}
         colours = self.colours(messages)
         if messages[-1]["role"] == "tool":
             return {"content": ", then ".join(colours)}

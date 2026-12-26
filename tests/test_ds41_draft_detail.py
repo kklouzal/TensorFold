@@ -307,3 +307,11 @@ def test_a_vector_remembers_the_copy_its_frame_reads(on):
     assert vector.staged == ((len(prompt) + 1, sent[0][1], 13),)
     s.copied, first = (99, [1]), vector.staged
     assert decoder._record(vector).staged is first          # masked again: the frame is the same
+
+
+@pytest.mark.parametrize(("thinking", "shown"), [(True, " tokens=3 reasoning=2 sha="), (False, " tokens=3 sha=")])
+def test_the_done_line_tells_a_thinking_replys_reasoning_tokens(capsys, thinking, shown):
+    from tensorfold.cuda.server import print_done
+
+    print_done("r", 5, 0, thinking, [1, 2, 3], "stop", {}, SimpleNamespace(first=None, started=None), 2 if thinking else 0)
+    assert shown in capsys.readouterr().out

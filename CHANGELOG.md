@@ -14,6 +14,9 @@ Newest first within each part.
   work and 2.4% of decoding's, and the sum showed 0.7%. Planned from the same history both fall to 0.4%. The limits on how often
   experts move are the same. `/stats` `expert_balance` has no `objective_imbalance` any more. The effect on speed is not
   measured. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
+- **DeepSeek-V4.1: `tool_choice: "required"` and a named function work without `strict` tools.** They were refused with
+  HTTP 400. The reply now follows the grammar of strict tools, which holds its calls' markup and tool names and leaves the
+  arguments free. [Function tools](docs/api.md#function-tools)
 - **DeepSeek-V4.1 on V100, off by default: drafts of sampled streams can be verified by rejection sampling.** With
   `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` sampled streams gain about 1.9% in tokens/s, and every
   token still follows the model's distribution. A sampled reply then differs from the undrafted one of its seed.

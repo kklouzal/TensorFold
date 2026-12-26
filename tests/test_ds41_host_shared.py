@@ -1,6 +1,6 @@
 """DeepSeek-V4.1 one-copy host prefix tier (--prefix-host-shared) on CPU: every rank maps the same arena pages (a memfd
-rank 0 creates), rank 0 alone writes a spill, every rank restores from the one copy, each spill / restore ends with one
-collective, and the persisted image holds one payload. No descriptor or mapping outlives a released chunk (growth,
+rank 0 creates), rank 0 alone writes a spill, every rank restores from the one copy, one collective comes before a restore
+that follows a spill and after each restore, and the persisted image holds one payload. No descriptor or mapping outlives a released chunk (growth,
 refusal, drop_last, clear, a discarded image); a per-rank image converts explicitly (tools/ds41_kv_image_to_shared.py:
 the directory lock, payload equality, atomic publication). Two ranks run as two threads of this process whose
 collectives meet in ``_World``; the device page lock (cudaHostRegister) is a stub where a test counts it.
@@ -321,7 +321,8 @@ def test_rank_0_alone_writes_a_spill_and_every_rank_restores_it(monkeypatch):
     assert any(bool(x.any()) for x in want)
     assert not any(bool(x.any()) for x in _rows(follower.target, slot.index, 0, 640))   # rank 1's pool: other bytes
     rig.spill(slot)
-    assert rig.tier.counters["spills"] == 1 and rig.collectives == before + 1 and follower.settles == 1
+    assert rig.tier.counters["spills"] == 1 and rig.collectives == before and follower.settles == 0
+    assert rig.rank.unsettled and follower.unsettled                      # the restore below waits for it
     assert follower.host_layout == rig.rank.host_layout and follower.host_extents == rig.rank.host_extents
     entry = rig.tier.entries[0]
     lo, hi = entry["extent"]["start"] * 2 * MIB, (entry["start"] + entry["blocks"]) * 2 * MIB
@@ -332,13 +333,128 @@ def test_rank_0_alone_writes_a_spill_and_every_rank_restores_it(monkeypatch):
     for target in (rig.target, follower.target):
         target.pool.cache[target.pool.owned[dst.index]] = 0
     rig.tier.restore(entry, len(entry["points"]) - 1, dst)
-    assert rig.collectives == before + 2 and follower.settles == 2
+    assert rig.collectives == before + 2 and follower.settles == 2 and not follower.unsettled
     assert all(torch.equal(x, y) for x, y in zip(_rows(rig.target, dst.index, 0, 640), want))
     assert all(torch.equal(x, y) for x, y in zip(_rows(follower.target, dst.index, 0, 640), want))
     assert follower.snaps and follower.snaps == rig.rank.snaps            # the restored snapshots, the same bytes
     for sid in follower.snaps:
         ours = follower.pool.cache[follower.pool.owned[("snap", sid)]]
         assert torch.equal(ours, rig.target.pool.cache[rig.target.pool.owned[("snap", sid)]])
+
+
+class _Stream(torch.overrides.TorchFunctionMode):
+    """One rank's device stream: the copies its ``SlotState`` issues into host pages (``copy_``) and out of them
+    (``tensor[...] = host rows``) run only when something waits for the stream (``drain``), in order. ``late`` False: at
+    once, as on a device that is ahead of the others."""
+
+    def __init__(self, late):
+        super().__init__()
+        self.late, self.queue = late, []
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        if self.late and func in (torch.Tensor.copy_, torch.Tensor.__setitem__):
+            self.queue.append((func, args, kwargs))
+            return args[0]
+        return func(*args, **kwargs)
+
+    def drain(self):
+        queue, self.queue = self.queue, []
+        for func, args, kwargs in queue:
+            func(*args, **kwargs)
+
+
+def _streams(rig, follower, late):
+    """Each rank's host copies on a stream of its own (``late`` each). A collective runs a rank's own copies, then meets the
+    other rank. Rank 1 gets every operation first and rank 0 starts it once rank 1 waits in a collective or is through: the
+    order in which a missing collective shows."""
+    ranks = (rig.rank, follower)
+    streams = [_Stream(one) for one in late]
+    waiting = threading.Event()                             # rank 1 is in a collective, or through
+    meet = threading.Barrier(2, timeout=10)
+
+    def gather(rank):
+        def one(values):
+            with torch._C.DisableTorchFunction():
+                streams[rank].drain()
+            if rank == 1:
+                waiting.set()
+            meet.wait()
+            if rank == 1:
+                waiting.clear()
+            meet.wait()
+            return [list(values), list(values)]
+        return one
+
+    def both(run):
+        def second(args):
+            with streams[1]:
+                run[1](*args)
+            waiting.set()
+
+        def operation(*args):
+            waiting.clear()
+            thread = threading.Thread(target=second, args=(args,))
+            thread.start()
+            assert waiting.wait(10)
+            with streams[0]:
+                run[0](*args)
+            thread.join(10)
+            assert not thread.is_alive()
+        return operation
+
+    for r, rank in enumerate(ranks):
+        rank.gather = gather(r)
+    for name in ("hspill", "hrestore"):
+        setattr(rig.rank, name, both([getattr(rank, name) for rank in ranks]))
+        setattr(follower, name, lambda *args: None)         # it ran beside rank 0's
+    return streams
+
+
+@pytest.mark.parametrize("late", [(True, False), (False, True), (True, True)])
+def test_no_restore_reads_a_page_before_its_spill_or_after_the_next_one(monkeypatch, late):
+    """Spills and restores in random order through an arena that holds a few chains, each rank's copies as late as its
+    stream allows (rank 0's writes, rank 1's reads, both): every restore gives both ranks the rows and snapshots that
+    were spilled, byte for byte."""
+    import random
+
+    rng = random.Random(7)
+    rig, follower = _pair(monkeypatch, cap=16 * MIB)
+    streams = _streams(rig, follower, late)
+    tier, owner, kept, restored, reused = rig.tier, rig.owner, {}, 0, 0
+    ranks = ((rig.rank, rig.target), (follower, follower.target))
+    for step in range(60):
+        if rng.random() < 0.6 or not tier.entries:
+            rows = rng.choice((320, 640, 960))
+            slot = rig.chain(rows, 1000 * step, base=5000 * step)
+            sid = next(k[2]["sid"] for k in owner.kept if k[1] is slot and len(k[0]) == rows)
+            want = _rows(rig.target, slot.index, 0, rows), rig.target.pool.cache[
+                rig.target.pool.owned[("snap", sid)]].clone()
+            before = {e["hid"]: e["start"] for e in tier.entries}
+            rig.spill(slot)
+            entry = tier.entries[-1]
+            kept[entry["hid"]] = rows, *want
+            reused += len(before.keys() - {e["hid"] for e in tier.entries})
+            continue
+        entry = rng.choice(tier.entries[-2:])                   # often the one just spilled
+        rows, want, snap = kept[entry["hid"]]
+        dst = owner.free.pop()
+        assert owner._grow(dst, rows + 64)
+        for _rank, target in ranks:
+            target.pool.cache[target.pool.owned[dst.index]] = 0
+        index = max(range(len(entry["points"])), key=lambda i: len(entry["points"][i][0]))
+        tier.restore(entry, index, dst)
+        assert not any(stream.queue for stream in streams)      # nothing reads the pages any more
+        for rank, target in ranks:
+            assert all(torch.equal(x, y) for x, y in zip(_rows(target, dst.index, 0, rows), want)), step
+            newest = max(rank.snaps)
+            assert rank.snaps[newest] == rows
+            assert torch.equal(target.pool.cache[target.pool.owned[("snap", newest)]], snap), step
+        restored += 1
+        owner._sweep()
+        owner._release(dst)
+        owner.free.append(dst)
+    assert restored > 15 and reused > 10
 
 
 def test_the_per_rank_tier_issues_no_extra_collective(monkeypatch):

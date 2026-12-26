@@ -169,6 +169,7 @@ DeepSeek lane uses the first one.
 | `kv_persist.py`, `host_arena.py` | Kept KV on disk between restarts; the pinned host arena |
 | `copy_ahead.py` | `CopySource`: drafts copied from earlier text of the same request |
 | `chat_template.py`, `prompt_reuse.py`, `prompt_ids.py` | Templates, reuse of encoded prompts, ID checks |
+| `reply_audit.py` | Counts, behind each reply: prompts that stop matching the last turn, invented tool calls |
 | `build.py` | `load`: builds native extensions for the GPU that is present |
 | `triton_launch.py` | The Triton `jit` wrapper with the SM70 options |
 | `cohort.py`, `expert_launch.py` | Failure pipe and supervisor of a rank group |
@@ -527,6 +528,7 @@ directory are in `tests/`. GPU tests are in `tests/cuda/deepseek_v41/` (written 
   slots. A negative count skips a slot, zero rejects the whole block.
 - **Enforced by.** `DS41Engine._run` refuses other operations while a vector is pending. `DS41Engine.settle_draft`
   commits first. `Speculation.commit` restores the ring rows of rejected drafts.
+  When a stream ends, its reply is sent first; `FixedDraftDecoder.retain_finished` then settles, before the slot is kept.
 - **Tests.** `test_ds41_verify_graph.py`, `gpu:test_dspark_speculation.py`, `gpu:test_ds41_round.py`,
   `gpu:test_ds41_c2_commit.py`, `gpu:test_ds41_engram_commit.py`.
 

@@ -48,6 +48,7 @@ from tensorfold.server.tools import (
 from tensorfold.cuda import health
 from tensorfold.cuda.chat_template import load_chat_template
 from tensorfold.cuda.prompt_reuse import Prepared, PromptReuse, Start
+from tensorfold.cuda.reply_audit import Finished, ReplyAudit
 from tensorfold.cuda.reply_text import StopStrings, StreamDecoder, hide_tool_calls, parse_tool_calls
 from tensorfold.cuda.turns import Turns, Yield
 from tensorfold.server.text import CHANNEL_MARKERS, THINK_MARKERS, is_title_request, reasoning_count, split_thinking
@@ -81,6 +82,7 @@ class PreparedRequest:
     # ``prompt`` compact (``array('i')``, the same ids; the encoder made both) where the engine takes ``prompt_ids``
     # (``App.compact_prompts``): it validates and hashes this instead of a pass over the list. Never mutated.
     prompt_ids: Any = None
+    effort: Any = None      # the reasoning effort the prompt was rendered with (None: the template's own; no thinking: False)
 
     profile_binding: Any = None
     _profile_finalizer: Any = None
@@ -655,6 +657,9 @@ class App:
             raise ValueError("context_window must be 0 or a positive token count")
         self.turns = Turns()                # one request at a time where the engine decodes one
         self._prompt_reuse = PromptReuse()  # /v1/tokenize -> chat of the same conversation renders once
+        # counts of prompts that stop matching and of invented tool calls, for a renderer whose prompts grow by appending
+        self._reply_audit = (ReplyAudit(lambda ids: self.tok.decode(ids, skip_special_tokens=False))
+                             if callable(getattr(self.template, "continues", None)) else None)
         self._finalize_retention_resources()
         profiles = getattr(engine, "serving_profiles", None)
         # The endpoint's actual tokenizer, context and host commitments must
@@ -1167,7 +1172,7 @@ class App:
                                            _metadata_failed=getattr(self.engine, "cache_metadata_failed", None),
                                            _metadata_retire=getattr(self.vision, "retire_cache_metadata", None),
                                            count_only=not for_generation, canonical=canonical,
-                                           conversation=seen if remember else None)
+                                           conversation=seen if remember else None, effort=thinking and effort)
                 except BaseException as primary:
                     if retire is not None:
                         from tensorfold.cleanup import rollback
@@ -1214,7 +1219,7 @@ class App:
                                ignore_eos=ignore_eos, stop=stop, grammar=compiled, think_budget=budget, calls=calls,
                                thinking_loop_guard=loop_guard,
                                thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical,
-                               conversation=conversation, prompt_ids=prompt_ids)
+                               conversation=conversation, prompt_ids=prompt_ids, effort=thinking and effort)
 
     def _chat_ids(self, render, messages, *, tools, thinking, kwargs, add_generation_prompt, credit=None, keep=True,
                   **images: bool) -> Prepared:
@@ -1238,8 +1243,8 @@ class App:
             if continues is not None and continues(self.tok, tools=tools, enable_thinking=thinking):
                 longer = self._continued(key, owners, messages, thinking, kwargs, add_generation_prompt, images)
                 if longer is not None:
-                    ids, seen = longer
-                    made = Prepared(tuple(ids.tolist()), seen, False, owners, ids if self.compact_prompts or images else None)
+                    ids, seen, prompt = longer
+                    made = Prepared(prompt, seen, False, owners, ids if self.compact_prompts or images else None)
                     if self.template.render_state() == state:
                         store.put(key, made, continued=True)
                     return made
@@ -1266,12 +1271,14 @@ class App:
             store.put(key, made)
         if looked is not None and prompt and add_generation_prompt:
             store.begin(key, len(messages), Start(prompt_ids if prompt_ids is not None else array("i", prompt), seen,
-                                                  tuple(looked), len(str.__str__(text).encode("utf-8")), owners))
+                                                  tuple(looked), len(str.__str__(text).encode("utf-8")), owners),
+                        made.ids)
         return made
 
     def _continued(self, key, owners, messages, thinking, kwargs, add_generation_prompt, images):
-        """(ids, recall digest) of a chat prompt that starts with one prepared before (``PromptReuse.start``), or None:
-        it starts with none, or it needs a whole render (which also words every refusal)."""
+        """(ids, recall digest, ids as a tuple) of a chat prompt that starts with one prepared before
+        (``PromptReuse.start``), or None: it starts with none, or it needs a whole render (which also words every
+        refusal)."""
         from jinja2.exceptions import TemplateError
 
         from tensorfold.server.prompt_literals import MAX_RENDER_BYTES, PromptEncodingError
@@ -1280,11 +1287,11 @@ class App:
         found = self._prompt_reuse.start(key, owners, self.template.reasoning.unchanged)
         if found is None or found[0] == len(messages) and not add_generation_prompt:
             return None
-        n, start = found
+        n, start, prompt = found
         budget = getattr(self, "render_budget_bytes", None)
         budget = min(MAX_ORIGIN_CHARS, MAX_RENDER_BYTES if budget is None else budget)
         if n == len(messages):                          # the same prompt again after some reply was remembered
-            return start.ids, start.conversation
+            return start.ids, start.conversation, tuple(start.ids.tolist()) if prompt is None else prompt
         try:
             text, seen, looked = self.template.render_rest(messages[n:], after=start.conversation,
                                                            enable_thinking=thinking, extra=kwargs,
@@ -1296,19 +1303,25 @@ class App:
             values = 2 * key.size + sum(len(found.encode()) for _, found in looked if found)
             if max(values, rendered) > budget:
                 return None
-            ids = start.ids + self.template.encode(self.tok, text, segments=self.segments, compact=True)
+            more = self.template.encode(self.tok, text, segments=self.segments, compact=True)
         except (RequestError, TemplateError, PromptEncodingError, ValueError, AssertionError, NotImplementedError,
                 KeyError):
             return None
+        ids = start.ids + more
+        prompt = tuple(ids.tolist()) if prompt is None else prompt + tuple(more.tolist())
         if add_generation_prompt:
-            self._prompt_reuse.begin(key, len(messages), Start(ids, seen, looked, rendered, owners))
-        return ids, seen
+            self._prompt_reuse.begin(key, len(messages), Start(ids, seen, looked, rendered, owners), prompt, start)
+        return ids, seen, prompt
 
     def _strict_calls(self, body: dict[str, Any], tools: list[dict[str, Any]], spec: Any,
                       policy: ToolCallPolicy, *, for_generation: bool = True) -> "strict_tools.Plan | None":
-        """The call grammar of a request whose active tools ask for strict arguments, else None (RequestError: 400)."""
+        """The call grammar of a request whose active tools ask for strict arguments, or that must call a tool in markup
+        only a renderer's own plan writes (``_call_gate`` writes the others'), else None (RequestError: 400)."""
 
-        if not tools or not strict_tools.wanted(tools):
+        native_plan = getattr(self.template, "strict_tool_plan", None)
+        if not tools or not strict_tools.wanted(tools) and (
+                native_plan is None or spec is not None or not tool_choice_requires_call(body.get("tool_choice"))
+                or "constraint" not in inspect.signature(self.engine.generate).parameters):
             return None
         if spec is not None:
             raise RequestError(f"{spec.field} cannot be combined with strict function tools: send one")
@@ -1316,7 +1329,6 @@ class App:
             raise RequestError("this model's engine does not enforce strict function tools: send strict false")
         if for_generation and getattr(self.engine, "refuses_structured_output", None):
             raise RequestError(self.engine.refuses_structured_output)
-        native_plan = getattr(self.template, "strict_tool_plan", None)
         if native_plan is not None:
             return native_plan(tools, required=tool_choice_requires_call(body.get("tool_choice")),
                                parallel=not policy.single, offered=body.get("tools"))
@@ -2438,7 +2450,18 @@ class App:
             remember = getattr(self.template, "remember_reply", None)
             if chat and reasoning and remember is not None:
                 remember(body.get("messages"), content, calls, reasoning, conversation=prepared.conversation)
-            print_done(request_id, len(prompt), (cached or [0])[0], thinking, out, finish, stats, request)
+            thought = (min(len(out), grammar_state[0].answer_offset)
+                       if chat and thinking and grammar_state[0] is not None and grammar_state[0].answer_offset is not None
+                       else 0 if gemma and grammar_state[0] is not None and not grammar_state[0].opened_thought
+                       else reasoning_count(out, self.tok.token_to_id(markers[1]) if chat and thinking else None))
+            print_done(request_id, len(prompt), (cached or [0])[0], thinking, out, finish, stats, request, thought)
+            audit = getattr(self, "_reply_audit", None)
+            if audit is not None and chat and getattr(self, "host_payload_pool", None) is None:
+                uncalled = tools and not calls and strict is None and prepared.grammar is None
+                audit.finished(Finished(
+                    request_id, prompt if prepared.prompt_ids is None else prepared.prompt_ids, (cached or [0])[0], out,
+                    body["messages"], tools, prepared.effort, answer_raw[0] if uncalled else None,
+                    tuple(tool_spec_name(tool) for tool in tools) if uncalled else ()))
             if body.get("return_token_ids"):              # the reply's ids in the "tensorfold" block, for exactness checks
                 stats = {**(stats or {}), "token_ids": [int(t) for t in out]}
             logprobs = (self._probability_decoder.format(probabilities.emitted(out), ends)
@@ -2447,10 +2470,7 @@ class App:
                     "stop_sequence": matched_stop(raw_text, stops.strings),
                     **({"logprobs": logprobs} if logprobs is not None else {}),
                     "prompt_tokens": len(prompt), "completion_tokens": len(out), "cached_tokens": (cached or [0])[0],
-                    "reasoning_tokens": (min(len(out), grammar_state[0].answer_offset)
-                        if chat and thinking and grammar_state[0] is not None and grammar_state[0].answer_offset is not None
-                        else 0 if gemma and grammar_state[0] is not None and not grammar_state[0].opened_thought
-                        else reasoning_count(out, self.tok.token_to_id(markers[1]) if chat and thinking else None)),
+                    "reasoning_tokens": thought,
                     "stats": stats, "calls_streamed": streamed,
                     **({"kv": kv} if (kv := self._kv_reading(len(prompt) + len(out))) is not None else {})}
         except BaseException as error:
@@ -2636,8 +2656,8 @@ def timings(stats: dict[str, Any], tokens: int, queued: float, prepare_s: float,
 
 
 def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: list[int], finish: str,
-               stats: dict[str, Any], request: Any) -> None:
-    """Log the request: its ID, the reply's ``decode_tps`` (tokens after the first over the engine's decode time,
+               stats: dict[str, Any], request: Any, reasoning: int = 0) -> None:
+    """Log the request: its ID, how many of its tokens were ``reasoning`` (a thinking reply's), the reply's ``decode_tps`` (tokens after the first over the engine's decode time,
     which starts once the first token is taken; 0 without one), time to first token from arrival and that time's
     parts (``timings`` and the engine's: prepare, queue, admit, fill wait, prefill wall and GPU, first token,
     delivery; a part the engine does not report is left out)."""
@@ -2656,7 +2676,7 @@ def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: l
     if isinstance(detail := stats.get("draft_detail"), dict):
         draft_trace += "".join(f" {name}={value}" for name, value in detail.items())
     print(f"[tensorfold] done {request_id} prompt={prompt} cached={cached} thinking={thinking} "
-          f"tokens={len(out)} sha={token_sha(out)} finish={finish} tok/s={rate:.1f} "
+          f"tokens={len(out)}{f' reasoning={reasoning}' if thinking else ''} sha={token_sha(out)} finish={finish} tok/s={rate:.1f} "
           f"ttft={(first - started) if first is not None and started is not None else -1:.2f}s {parts} "
           f"prefill={stats.get('prefill_s', -1):.2f}s "
           f"rounds={stats.get('rounds', 0)} accepted={stats.get('accepted', 0)}/{stats.get('drafted', 0)}{draft_trace}",

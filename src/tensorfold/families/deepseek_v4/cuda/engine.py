@@ -2658,6 +2658,7 @@ class FixedDraftDecoder(Decoder):
     one while its successor (decided on the device) verifies."""
 
     vector = None              # the run-ahead vector in flight (``_Vector``), collected next turn
+    settle_due = False         # a stream ended: its slot's vector settles once its reply is sent (``retain_finished``)
     copied_slots = None        # the verifier's ``copying``: slots with staged tokens; None: copy-ahead is off
     draft_detail = None        # ``draft_detail.DraftDetail`` under TENSORFOLD_DS41_DRAFT_DETAIL=1
     draft_record = None        # ``ds41_reject.Recorder`` under TENSORFOLD_DS41_DRAFT_RECORD
@@ -2842,7 +2843,7 @@ class FixedDraftDecoder(Decoder):
                         return done             # steady run-ahead: these lanes alone, no prompt work
                 ready, ordinary, cancelled = self._decode_groups()
                 done.extend(cancelled)
-                if not ready:
+                if not ready and not self.settle_due:
                     self.e.settle_draft()
                 filling = bool(self.filling) and not self._held()
                 if ready:
@@ -2888,7 +2889,7 @@ class FixedDraftDecoder(Decoder):
         return done + super().fence()
 
     def drop(self, error=None) -> list:
-        self.vector = None
+        self.vector, self.settle_due = None, False
         return super().drop(error)
 
     def _settle(self) -> list:
@@ -2905,6 +2906,7 @@ class FixedDraftDecoder(Decoder):
                     self._mask(vector)
                     done = self._collect_vector(vector)
             self.e.settle_draft()
+            self.settle_due = False
             return done
         except BaseException as error:
             self.broken = error
@@ -2982,6 +2984,7 @@ class FixedDraftDecoder(Decoder):
         words = [verify_words(s) if on else () for s, on in zip(live, device)]
         output = e.announce(OP_DRAFT_VERIFY_BATCH, sequence, count, full, sampled,
                             ids=[*(value for entry in entries for value in entry), *(w for row in words for w in row)])
+        self.settle_due = False         # the vector before it settled in or before this one
         cut = tuple(bool(row) and not whole_row(row) for row in words)
         return self._record(_Vector(tuple(live), tuple(entries), sequence, depth, device, full, cut, output, e.readback))
 
@@ -3230,9 +3233,26 @@ class FixedDraftDecoder(Decoder):
             owner.locate({slot: at for slot, at, _ in successor.entries})
             # Another operation before its collection settles it by the device's decision.
             owner.settle_rooms = partial(self._settle_rule, successor)
-        if any(chosen is None for chosen, _ in resolved) or finished:
-            e.settle_draft()                # an ending slot is read, kept or reused before any later verify
+        # An ending slot is read, kept or reused before any later verify, so the pending vector settles first. That waits
+        # for a run-ahead frame, whose rows of this stream are waste: the reply goes out before it (``retain_finished``).
+        if finished:
+            self.settle_due = True
+        elif any(chosen is None for chosen, _ in resolved):
+            e.settle_draft()
         return finished
+
+    def retain_finished(self, done) -> None:
+        """After the replies: settle what a stream's end left pending (``_collect_vector``), then keep and retire the
+        slots. The scheduler runs nothing between the round that ended the stream and this, and an operation of that
+        round itself settles first (``DS41Engine.announce``)."""
+        if self.settle_due and self._broken is None:
+            try:
+                self.settle_due = False
+                self.e.settle_draft()
+            except BaseException as error:
+                self.broken = error
+                raise
+        super().retain_finished(done)
 
 
 class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
