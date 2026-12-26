@@ -2643,6 +2643,7 @@ class _Vector:
         self.device, self.full, self.cut, self.logits = device, full, cut, output.full_logits
         self.accepted, self.kept = None, {}
         self.masked = 0            # bit per lane whose rows a grammar masked (``draft_detail`` only)
+        self.staged = None         # by lane, the copy its frame drafts from (``DraftDetail.staged``; None: not counted)
         self.land(output, readback)
 
     def land(self, output, readback):
@@ -2947,6 +2948,8 @@ class FixedDraftDecoder(Decoder):
                 found = ()
             self.e.announce(OP_DRAFT_COPY, s.slot, source.n, ids=found)       # updates ``copied_slots``
             s.copied = source.n, found
+            if self.draft_detail is not None:
+                s.copy_matched = self.draft_detail.matched(source)
 
     def _fixed_round(self, live, entries, end=None):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
@@ -2988,6 +2991,8 @@ class FixedDraftDecoder(Decoder):
     def _record(self, vector):
         """``vector``, whose outputs the next frame may not overwrite before its copies have landed."""
         self.e._draft_verify.readback = vector.event
+        if self.draft_detail is not None and vector.staged is None and self.copied_slots is not None:
+            vector.staged = self.draft_detail.staged(vector.live, self.copied_slots)
         return vector
 
     def _continue(self, vector):
@@ -3200,13 +3205,16 @@ class FixedDraftDecoder(Decoder):
                     kept += 1
                 histogram[kept] += 1
                 if self.draft_detail is not None:
-                    self.draft_detail.collected(s, count, entries[i][1], len(chosen), len(drafts), kept,
-                                                s.constraint is not None and bool((vector.masked | vector.full) >> i & 1),
-                                                tested=self._tested(s, vector.device[i]))
+                    masked = s.constraint is not None and bool((vector.masked | vector.full) >> i & 1)
+                    tested = self._tested(s, vector.device[i])
+                    self.draft_detail.collected(s, count, entries[i][1], len(chosen), len(drafts), kept, masked, tested=tested)
                 if len(chosen) <= len(drafts) and chosen[-1] == drafts[len(chosen) - 1]:
                     s.accepted += 1
                 s.counted(len(drafts) + 1)
                 s.take(chosen, self._ends(s))
+                if vector.staged is not None:
+                    self.draft_detail.copied(s, count, entries[i][1], len(chosen), drafts, kept, depth, vector.staged[i],
+                                             masked, tested=tested)
             if s.done:
                 finished.append(s)
         successor = self.vector

@@ -58,9 +58,8 @@ class CopySource:
             self.ids[self.n] = token
             self.n += 1
 
-    def drafts(self, count: int) -> list[int] | None:
-        """The ``count`` tokens that followed the last ``match`` tokens where they ended before most recently, or None
-        if they never did. A copy that reaches the present repeats its period."""
+    def _end(self) -> int | None:
+        """Where the last ``match`` tokens ended before most recently (None: nowhere)."""
         m, n = self.match, self.n
         if n <= m or self._sorted is None:
             return None
@@ -71,10 +70,25 @@ class CopySource:
             if at < 0 or int(hashes[at]) != self._hash:
                 return None
             end = int(ends[at])
-        ids = self.ids
-        if not np.array_equal(ids[end - m:end], ids[n - m:n]):
+        return end if np.array_equal(self.ids[end - m:end], self.ids[n - m:n]) else None
+
+    def matched(self, most: int) -> int:
+        """How many of the last tokens, at most ``most``, the place that ``drafts`` continues has too (0: no place)."""
+        end, n = self._end(), self.n
+        if end is None:
+            return 0
+        same = self.match
+        while same < min(most, end) and self.ids[end - same - 1] == self.ids[n - same - 1]:
+            same += 1
+        return same
+
+    def drafts(self, count: int) -> list[int] | None:
+        """The ``count`` tokens that followed the last ``match`` tokens where they ended before most recently, or None
+        if they never did. A copy that reaches the present repeats its period."""
+        end, n = self._end(), self.n
+        if end is None:
             return None
-        found = ids[end:min(end + count, n)].tolist()
+        found = self.ids[end:min(end + count, n)].tolist()
         period = n - end
         while len(found) < count:
             found.append(found[len(found) - period])
