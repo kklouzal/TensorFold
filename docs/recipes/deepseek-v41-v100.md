@@ -207,9 +207,10 @@ survives as often as any rule for single tokens allows (Leviathan, Kalman and Ma
 
 - The drafter draws with noise of its own. A sampled reply therefore depends on how its rounds were cut, and is no longer the undrafted
   reply of the same seed. Do not use `same_replies.py` on sampled requests with it.
-- The number of verify rows in a menu is chosen by confidences that follow the last kept token alone, except at one stream where every
-  count holds all of the drafter's drafts. If the choice could read the drafts it decides about, it would favor some of them, and the
-  replies would no longer follow p.
+- The number of verify rows in a menu is chosen from the smallest count upwards. Each step reads only what the drafts already in the
+  frame tell: the confidences up to each stream's first draft left out, and its copied drafts once all five of the drafter's are in.
+  Later drafts count by a confidence that follows the last kept token alone. If the choice could read the drafts it decides about, it
+  would favor some of them, and the replies would no longer follow p.
 - It applies to sampled streams without a top-p or min-p cut, at temperatures from 0.1. Greedy streams, cut streams and
   replies with a grammar (strict tools, JSON schema) keep the keyed rule.
 

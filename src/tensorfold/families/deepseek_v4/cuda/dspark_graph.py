@@ -133,6 +133,31 @@ def chosen_size(confidence: torch.Tensor, live: torch.Tensor, sizes: tuple[int, 
     return values.index(max(values))
 
 
+def stepwise_size(confidence: torch.Tensor, steady: torch.Tensor, tested: torch.Tensor, live: torch.Tensor,
+                  sizes: tuple[int, ...], price: float) -> int:
+    """``chosen_size`` for a frame with lanes whose drafts are ``tested`` (bool [lanes]) by rejection. Such a draft may
+    not be verified, or left out, for what it is, or the reply no longer follows the target. So the choice starts at
+    the smallest count and goes on to the next while the drafts that one adds are worth their price, judged by what
+    the drafts verified so far tell. They tell the ``confidence`` of every draft up to the lane's first one that is
+    not verified, and once all of the head's are, its copies. For the head's drafts beyond stand their ``steady``
+    logits (FP32 [lanes, the head's depth]), which no draft moves, and copies beyond have no chance. Every length of a
+    lane is then decided by the drafts before it alone, as is the order of ``shared_rows``. A lane that is not tested
+    is read in full: its tokens are the same whatever is verified, and tell nothing of another lane's.
+
+    A later count is never worth it where the next one is not, since the likeliest drafts come first."""
+    lanes, depth = confidence.shape
+    own, column = steady.shape[1], torch.arange(depth, device=confidence.device)
+    blind = torch.cat((steady, steady.new_full((lanes, depth - own), float("-inf"))), 1)
+    for at, (size, more) in enumerate(zip(sizes, sizes[1:])):
+        verified = shared_rows(confidence, live, size - lanes)[:, None] - 1
+        logits = torch.where(~tested[:, None] | (column <= verified) | (verified >= own), confidence, blind)
+        chance = torch.where(logits == logits, torch.sigmoid(logits), 0.0).cumprod(1) * live[:, None]
+        added = chance.reshape(-1).sort(descending=True).values[size - lanes:more - lanes]
+        if not (added - price).sum().item() > 0:
+            return at
+    return len(sizes) - 1
+
+
 def extended_drafts(copies, slots, positions, drafts, confidence, depth: int):
     """(drafts, confidence) of ``depth`` columns: the head's, then, on a lane whose staged continuation (``copies``
     [slots, 1 + COPY_TOKENS]: the position of its first token, the tokens, -1 past them) holds every draft of the head
@@ -229,9 +254,9 @@ class SpecShape:
     needs two things of the frame. The drafts come from noise of their own.
     And whether a draft is verified may not depend on the draft: its rank
     among the frame's drafts does not (its confidence reads only the drafts
-    before it), but a menu's choice by the sampled drafts' confidences would,
-    so the menu of a frame with such a lane reads confidences that follow the
-    anchor alone. A reply with
+    before it), but a menu's choice by all confidences would, so a frame with
+    such a lane chooses count by count and reads only what the drafts
+    verified so far tell (``stepwise_size``). A reply with
     a grammar is never staged so: a draft that starts the grammar would
     choose the rule that decides it (``dspark_serving.rejects``).
     """
@@ -552,8 +577,8 @@ class SpecShape:
 
     def _share(self, drafts, confidence, size: int | None = None) -> torch.Tensor:
         """Continue the head's drafts by the lanes' staged copies (``extended_drafts``), choose this frame's row count
-        (``chosen_size``, or the one at index ``size``) and lay out its rows (``shared_rows``) in the step's tensors; the
-        verified drafts (``kept``)."""
+        (``chosen_size``, ``stepwise_size`` where a lane's drafts are tested, or the one at index ``size``) and lay out its
+        rows (``shared_rows``) in the step's tensors; the verified drafts (``kept``)."""
         staged = self._staged
         if staged.is_cuda:
             step = self.step
@@ -563,7 +588,7 @@ class SpecShape:
                 (step.ids, step.positions, step.valid, step.token_req, self.owners), step.qsl, self.row_of, self.kept,
                 self._flags, None if self.posted is None else (self.posted.host, self.posted.frames), self._steady)
             return self.kept
-        # The host path (CPU tensors), the same rules in torch operations.
+        # The host path (CPU tensors), the same rules in torch operations; no draft is tested here (``rejection``).
         if self.copies is not None:
             drafts, confidence = extended_drafts(self.copies, staged[2], staged[1], drafts, confidence, self.depth)
         live = staged[2] != self.scratch
