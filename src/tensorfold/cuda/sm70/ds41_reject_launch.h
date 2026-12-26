@@ -35,4 +35,37 @@ struct Args {
 cudaError_t terms(const Args& a, cudaStream_t stream);
 cudaError_t draw(const Args& a, cudaStream_t stream);
 
+// The passive record (ds41_reject.Recorder), launched only where it is switched on.
+constexpr int kFactors = 5;                 // inverse factors of the drafter's temperature, the first one 1
+constexpr int kBonuses = 3;                 // bonuses on the score of a staged copy's token, besides none
+constexpr int kTempered = kFactors - 1 + 2; // a row's further terms: sum exp(factor q) of each other factor, exp p(copy), exp q(copy)
+constexpr int kDrafts = 5, kBins = 16;      // the head's drafts; bins of half a logit, from below -2.5 to above 4.5
+constexpr int kGroups = 32;                 // of replies, by the hash of their seed
+// A group's sums for frames of one lane, then of more. In each, by draft position:
+// [rule: one by one, block][position][kLawSums]: rows, then the expected kept drafts under each factor
+// [position][bin][3]: the chance that the drafts before were kept, that times the confidence, that times the true chance
+// [position][kCopySums]: rows of lanes that followed a copy at their anchor, the expected kept drafts without and with each
+//   bonus; rows whose drafts so far are the copy's, their p and q of its next token, and the chance that the copy's tokens up to
+//   there are drafted and kept, without and with each bonus
+constexpr int kLawSums = 1 + kFactors, kCopySums = 1 + (kBonuses + 1) + 3 + (kBonuses + 1);
+constexpr int kBinsAt = 2 * kDrafts * kLawSums, kCopyAt = kBinsAt + kDrafts * kBins * 3;
+constexpr int kSums = kCopyAt + kDrafts * kCopySums;
+
+struct Record {
+  Args a;                    // as the terms and draw launches of the same frame
+  const float* confidence;   // [lanes, kDrafts]: logits
+  const int64_t* anchors;    // [lanes]
+  const int64_t* slots;      // [lanes]
+  const int64_t* copies;     // [slots, copies_stride]: the position of a staged copy's first token, its tokens (-1 past them);
+  int copies_stride;         //   nullptr: the frame's lanes copy nothing
+  double* parts;             // [rows, kParts, kFactors - 1] scratch
+  double* own;               // [rows, kTempered], this rank's (tempered launch)
+  const double* tempered;    // [world, rows, kTempered] (record launch)
+  double* sums;              // [kGroups, 2, kSums]: this rank's vocabulary's share
+  double factor[kFactors], boost[kBonuses];  // boost: e^bonus
+};
+
+cudaError_t tempered(const Record& r, cudaStream_t stream);
+cudaError_t record(const Record& r, cudaStream_t stream);
+
 }  // namespace ds41_reject
