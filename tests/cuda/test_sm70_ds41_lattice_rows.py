@@ -112,7 +112,7 @@ def test_gguf_byte_experts_match_transcoded_oracle(lat, gate_kind, down_kind, le
         moved = torch.where(p == 0, (ids + 5) % experts, ids).to(torch.int32)
         assert torch.equal(bits(got), bits(lat.experts(x, moved, p, gate, up, down, gate_kind, down_kind, left,
                                                        workspace)))
-        if m >= 1024:
+        if m >= 300:                         # below ``target.SP_MIN`` too
             sp = (m + 7) // 8 * 8
             expected = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace,
                                    transcoded=True, fp32_sp_rows=sp)
