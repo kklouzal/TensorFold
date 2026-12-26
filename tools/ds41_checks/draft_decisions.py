@@ -88,7 +88,7 @@ def copy_groups(detail: dict, width: str = "1") -> tuple[list, list]:
 
 def leaves(detail: dict) -> None:
     """How often a draft leaves a followed copy that was right there."""
-    for length, name in (("short", "8 to 15"), ("long", "16 or more")):
+    for length, name in (("short", "fewer than 16"), ("long", "16 or more")):
         held = wrong = steps = 0
         for cell in detail.get("copies", {}).get("1", {}).values():
             row = cell["steps"][length]
@@ -183,7 +183,10 @@ def steer(record: dict, detail: dict, short: float, long: float) -> str:
         print(f"  bonus {bonus:g}: tokens/s {percent(*gain[:2])} (limit {100 * SPEED_LIMIT:.0f} %)")
     if today[2] >= LEAST_GROUPS and today[0] - today[1] > STEP_LIMIT:
         return "DROP: the drafts follow the copy by themselves"
-    return best(gains, SPEED_LIMIT, "BUILD", "DROP")
+    result = best(gains, SPEED_LIMIT, "BUILD", "DROP")
+    if result == "BUILD":           # a frame grows when all five drafts are the copy's, kept or not; only the kept ones are counted
+        print("  provisional: the longer frames of copies that were drafted and not kept are not charged")
+    return result
 
 
 def best(gains: list, limit: float, above: str, below: str) -> str:

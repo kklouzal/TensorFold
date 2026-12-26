@@ -1206,6 +1206,26 @@ def test_a_required_call_without_strict_tools_follows_the_native_grammar(model_d
     assert app.prepare({**body, "tool_choice": "auto"}, True).calls is None
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_required_call_that_repeats_a_parameter_keeps_its_last_value(model_dir, stream):
+    """The grammar of a tool without ``strict`` cannot forbid it, and the finished reply was lost as a server error."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.families.deepseek_v4.strict_tools_v41 import INVOKE, INVOKE_END, PARAM, PARAM_END, Plan
+    from tests.test_cuda_admission import http_server, post
+    from tests.test_strict_tools import _reply
+
+    value = lambda text: f'{PARAM}city" string="true">{text}{PARAM_END}\n'
+    block = f'{Plan.opener}\n{INVOKE}weather">\n{value("Rome")}{value("Oslo")}{INVOKE_END}\n</｜DSML｜ calls>'
+    app = app_for(model_dir, default_thinking=True)
+    app.engine = Greedy(app.tok, "check</think>\n\n" + block)
+    with http_server(app) as port:
+        status, text = post(port, {"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS,
+                                   "tool_choice": "required", "stream": stream, "max_tokens": 400}, True)
+    assert status == 200, text
+    content, calls, finish = _reply(stream, text)
+    assert finish == "tool_calls" and [(name, json.loads(args)) for name, args in calls] == [("weather", {"city": "Oslo"})]
+
+
 def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     """--vision: each image part renders as one trusted placeholder (request text spelling it stays text) and the
     frontend expands it to the image's span; the prompt-cache ids of a span follow the image's pixels."""

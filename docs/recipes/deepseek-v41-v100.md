@@ -195,6 +195,10 @@ drafted reply can differ from an undrafted one at a near tie ([reproducibility](
 background request that yields is computed again without drafts and must repeat what it already sent; if it differs, it ends with an
 error instead of a different reply.
 
+Under [rejection sampling](#rejection-sampling-of-drafts) the same holds only if streams draw independently. Requests without a seed get random ones. Do not
+send several requests with one explicit seed at the same time: where two of them stand at the same position they share the drafter's
+noise, and the choice of rows for one can then depend on a draft of the other.
+
 **After ordinary rounds** a stream's draft window starts again at its newest token, because ordinary rounds write no draft rows. The
 window fills as verified rows come in. This changes how good the drafts are, never which tokens are kept.
 
@@ -576,7 +580,8 @@ so their count grows more slowly than the tokens served.
 move the expert weights and rewrite the route maps in place, the new epoch is saved, and the running requests go on where they were.
 Kept prompts stay valid, because another placement changes only the order of sums. The captured graphs stay valid too; only the
 [W576 experiment](#the-compact-128k-text-profile) captures them again, about 9 s. The log line of a move gives its times. With the
-present code three moves held new requests for 0.1 to 0.2 s
+present code three moves of one expert pair each held new requests for 0.1 to 0.2 s, and a move can now carry 50 swaps, whose time is
+not measured yet
 ([measurements](../records/deepseek-v41-v100-diary.md#moving-experts-in-a-running-server)). If a move fails after it began to change
 weights, the server stops.
 
