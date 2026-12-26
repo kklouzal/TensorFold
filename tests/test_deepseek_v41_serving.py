@@ -1945,8 +1945,8 @@ def test_a_block_end_inside_a_value_does_not_end_the_reading(value):
 
     plan = v41.Plan(TOOLS[:1], required=False, parallel=False)
     call = (f'{v41.OPEN}\n{v41.INVOKE}weather">\n{v41.PARAM}city{value.format(v41.CLOSE)}{v41.PARAM_END}\n'
-            f'{v41.INVOKE_END}\n{v41.CLOSE}')
+            f'{v41.PARAM}note" string="true">z{v41.PARAM_END}\n{v41.INVOKE_END}\n{v41.CLOSE}')
     reader = plan.reader()
     parts = [part for i in range(1, len(call) + 1) for delta in reader.feed(call[:i]) for part in delta["tool_calls"]]
-    assert "".join(p["function"].get("arguments", "") for p in parts) == json.dumps({"city": f"x {v41.CLOSE} y"}, ensure_ascii=False,
-                                                                                    separators=(",", ":"))
+    assert "".join(p["function"].get("arguments", "") for p in parts) == json.dumps(
+        {"city": f"x {v41.CLOSE} y", "note": "z"}, ensure_ascii=False, separators=(",", ":"))
