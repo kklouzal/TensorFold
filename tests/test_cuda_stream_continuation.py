@@ -131,3 +131,17 @@ class Continuation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_the_done_line_tells_image_prompts_and_what_an_admission_walked(capsys):
+    from types import SimpleNamespace
+
+    from tensorfold.cuda.server import print_done
+
+    def line(stats):
+        print_done("r", 5, 0, False, [1, 2], "stop", {"admit_s": 0.01, **stats}, SimpleNamespace(first=None, started=None))
+        return capsys.readouterr().out
+    assert " admit=0.010s image=True host_entries=3000 host_scan=0.0071s prefill=" in line(
+        {"image": True, "host_entries": 3000, "host_scan_s": 0.00712})
+    assert " admit=0.010s image=False prefill=" in line({"image": False})        # no host tier
+    assert " admit=0.010s  prefill=" not in line({}) and "image=" not in line({})   # other engines: as before
