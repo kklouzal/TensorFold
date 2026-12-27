@@ -198,6 +198,9 @@ def best(gains: list, limit: float, above: str, below: str) -> str:
 
 def temperature(record: dict) -> str:
     print("3 a factor on the drafter's inverse temperature")
+    sharpen, steer = record.get("law", (1.0, 0.0))
+    if (sharpen, steer) != (1.0, 0.0):
+        print(f"  the server drafts with factor {sharpen:g} and bonus {steer:g} already: all figures come on top of them")
     out = []
     for more, name in ((False, "one stream"), (True, "more streams")):
         groups = recorded(record, more)

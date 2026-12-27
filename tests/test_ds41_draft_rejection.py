@@ -7,7 +7,8 @@ import pytest
 from tensorfold.cuda.sm70.ds41_reject import BLOCK, BLOCK_TOKEN, TOKEN, resolve_block
 from tensorfold.cuda.device_sampling import lane_noise, policy_values, row_words, whole_row
 from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.deepseek_v4.cuda.dspark_serving import REJECTION_ENV, block_rejection, rejects, verify_words
+from tensorfold.families.deepseek_v4.cuda.dspark_serving import (
+    REJECTION_ENV, SHARPEN, SHARPEN_ENV, STEER, STEER_ENV, block_rejection, proposal_law, rejects, verify_words)
 
 
 def stream(constraint=None, **policy):
@@ -44,6 +45,20 @@ def test_the_switch(monkeypatch):
     monkeypatch.setenv(REJECTION_ENV, "1")
     with pytest.raises(ValueError, match="must be 0 or block"):
         block_rejection()
+
+
+def test_the_drafters_law(monkeypatch):
+    for name in (SHARPEN_ENV, STEER_ENV):
+        monkeypatch.delenv(name, raising=False)
+    assert proposal_law() == (SHARPEN, STEER)
+    monkeypatch.setenv(SHARPEN_ENV, "1")
+    monkeypatch.setenv(STEER_ENV, "0")
+    assert proposal_law() == (1.0, 0.0)
+    for name, wrong in ((SHARPEN_ENV, "0"), (SHARPEN_ENV, "nan"), (STEER_ENV, "-1"), (STEER_ENV, "inf"), (STEER_ENV, "")):
+        with monkeypatch.context() as one:
+            one.setenv(name, wrong)
+            with pytest.raises(ValueError, match=name):
+                proposal_law()
 
 
 def frame(rejection, flagged, recorder=None):

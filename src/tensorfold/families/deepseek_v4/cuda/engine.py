@@ -470,10 +470,11 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            from .dspark_serving import block_rejection, record_every
+            from .dspark_serving import block_rejection, proposal_law, record_every
+            law = proposal_law() if block_rejection() else (1.0, 0.0)
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
                         zlib.crc32(repr(draft_shapes).encode()) if draft_shapes else 0,
-                        int(block_rejection()), record_every()]
+                        int(block_rejection()), record_every(), zlib.crc32(repr(law).encode())]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)

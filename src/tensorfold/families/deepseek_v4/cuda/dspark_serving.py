@@ -137,7 +137,8 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
     if every := record_every():
         from tensorfold.cuda.sm70.ds41_reject import Recorder
 
-        recorder = Recorder(max(tokens for _, _, tokens, _ in shapes), engine.comm, engine.rank, target.device, every)
+        recorder = Recorder(max(tokens for _, _, tokens, _ in shapes), engine.comm, engine.rank, target.device, every,
+                            law=proposal_law())
     posted = PostedDrafts(target.device) if engine.rank == 0 and target.device.type == "cuda" else None
     build = lambda widths: tuple(
         SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True, tokens=tokens,
