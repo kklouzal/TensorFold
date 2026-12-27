@@ -2655,9 +2655,9 @@ def timings(stats: dict[str, Any], tokens: int, queued: float, prepare_s: float,
 def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: list[int], finish: str,
                stats: dict[str, Any], request: Any, reasoning: int = 0) -> None:
     """Log the request: its ID, how many of its tokens were ``reasoning`` (a thinking reply's), the reply's ``decode_tps``
-    (tokens after the first over the engine's decode time, which starts once the first token is taken; 0 without one), time to first token from arrival and that time's
-    parts (``timings`` and the engine's: prepare, queue, admit, fill wait, prefill wall and GPU, first token,
-    delivery; a part the engine does not report is left out)."""
+    (tokens after the first over the engine's decode time, which starts once the first token is taken; 0 without one), time
+    to first token from arrival and that time's parts (``timings`` and the engine's: prepare, queue, admit, fill wait,
+    prefill wall and GPU, first token, delivery; a part the engine does not report is left out)."""
 
     first, started = getattr(request, "first", None), getattr(request, "started", None)
     rate = stats.get("decode_tps") or 0.0
