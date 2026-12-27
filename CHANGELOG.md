@@ -11,7 +11,7 @@ Newest first within each part.
 
 - **DeepSeek-V4.1: `tool_choice: "required"` and a named function work without `strict` tools.** They were refused with
   HTTP 400. The reply now follows the grammar of strict tools, which holds its calls' markup and tool names and leaves the
-  arguments free. [Function tools](docs/api.md#function-tools)
+  arguments free, except that a text value cannot contain `</｜DSML｜`. [Function tools](docs/api.md#function-tools)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
