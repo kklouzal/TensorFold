@@ -37,6 +37,8 @@ def test_cut_cold_and_even_seeded_streams():
 
 def test_the_switch(monkeypatch):
     monkeypatch.delenv(REJECTION_ENV, raising=False)
+    assert rejection_mode() == "block"
+    monkeypatch.setenv(REJECTION_ENV, "0")
     assert rejection_mode() == ""
     monkeypatch.setenv(REJECTION_ENV, "yes")
     with pytest.raises(ValueError, match="0, 1, half, block or half-block"):

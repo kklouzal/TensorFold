@@ -13,10 +13,10 @@ REJECTION_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION"
 
 
 def rejection_mode() -> str:
-    """How sampled drafts are verified: "" by the target's keyed draw (default), "all" by rejection sampling, "block" by its
-    joint form for the whole block. To compare two rules on one server, requests of an odd seed take the second one: "half"
+    """How sampled drafts are verified: "block" (default) by rejection sampling of a round's drafts together, "all" one by one,
+    "" by the target's keyed draw, which alone gives the undrafted reply of a seed. To compare two rules on one server, requests of an odd seed take the second one: "half"
     keyed and rejection, "half-block" rejection and block. Every rank reads the same variable."""
-    value = os.environ.get(REJECTION_ENV, "0")
+    value = os.environ.get(REJECTION_ENV, "block")
     modes = {"0": "", "1": "all", "half": "half", "block": "block", "half-block": "half-block"}
     if value not in modes:
         raise ValueError(f"{REJECTION_ENV} must be 0, 1, half, block or half-block")

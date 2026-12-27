@@ -187,20 +187,22 @@ or probability output do not draft. The target then verifies the drafts of all s
   foreground stream count toward neither limit.
 - **Fewer funded streams** than twelve cut the table to their number. Rank 0 logs the rows and widths in use.
 
-Drafts do not change what the model says, apart from rounding. Each verify row draws the target's own keyed token with the serial
+Drafts do not change the distribution of what the model says, apart from rounding. This section describes the keyed rule: greedy
+streams and the sampled ones named under [rejection sampling](#rejection-sampling-of-drafts) use it, the other sampled streams use
+that one. Each verify row draws the target's own keyed token with the serial
 sampler's seed, position and token key, and a draft survives only if it equals that draw. So a draft survives with the target's
 probability for it, and the drafter adds no bias. For sampled streams the drafter adds the target's keyed Gumbel noise to its own
 scores, so both follow the same draw where they agree. The logits of verify rows are not bit-identical to those of decode rows, so a
 drafted reply can differ from an undrafted one at a near tie ([reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda)). A
-background request that yields is computed again without drafts and must repeat what it already sent; if it differs, it ends with an
-error instead of a different reply.
+background request that yields its lane goes on from the tokens it already sent; nothing is computed again.
 
 **After ordinary rounds** a stream's draft window starts again at its newest token, because ordinary rounds write no draft rows. The
 window fills as verified rows come in. This changes how good the drafts are, never which tokens are kept.
 
 #### Rejection sampling of drafts
 
-Off by default; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` turns it on. The keyed rule above keeps a draft only if two draws agree.
+On by default as [block verification](https://arxiv.org/abs/2403.10444); `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` turns it off, `1` tests each draft alone.
+The keyed rule above keeps a draft only if two draws agree.
 With rejection sampling a draft *d* is kept with chance min(1, p(*d*) / q(*d*)), where p is the target's distribution and q the
 drafter's; a refused one is replaced by a draw from the positive part of p - q. Every token still follows p exactly, and a draft
 survives as often as any rule for single tokens allows (Leviathan, Kalman and Matias, 2023). What changes:
@@ -215,8 +217,7 @@ survives as often as any rule for single tokens allows (Leviathan, Kalman and Ma
 
 A frame with such a stream runs two more launches (`ds41_reject.cu`) and one small all-gather. Other frames run neither.
 
-`block` instead of `1` verifies the drafter's drafts of a round together
-([block verification](https://arxiv.org/abs/2403.10444), Sun and others): a draft that alone would be refused can stay because of those
+The default, `block`, verifies the drafter's drafts of a round together (Sun and others): a draft that alone would be refused can stay because of those
 before and after it. The law is the same, and on average no fewer drafts are kept. Each verified row picks a token or "not here"; the last
 row that picked one ends the round, and the drafts before it are kept. Drafts copied from the text behind them follow the keyed rule.
 Below temperature 0.2 such a stream is verified one by one. It needs no further launch or gather.
@@ -706,7 +707,7 @@ Environment variables, read at startup:
 | --- | --- | --- |
 | `TENSORFOLD_DS41_DRAFT_TRACE=1` | completed requests log why they drafted or not: `ordinary_decode`, `partial_window`, `insufficient_draft_room` and the blockers of the request. No prompt or tool content | |
 | `TENSORFOLD_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` | drafts of sampled streams are verified by [rejection sampling](#rejection-sampling-of-drafts). `block`: all drafts of a round together. To compare two rules in one server by the seed (even, odd): `half` keyed and one by one, `half-block` one by one and together. `0` (default): off | a sampled reply is no longer the undrafted one of its seed |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` | drafts of sampled streams are verified by the keyed draw instead of [rejection sampling](#rejection-sampling-of-drafts). `block` (default): all drafts of a round together. `1`: one by one. To compare two rules in one server by the seed (even, odd): `half` keyed and one by one, `half-block` one by one and together | with `0` a sampled reply is the undrafted one of its seed again; about 3% fewer sampled tokens/s |
 | `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
 | `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, so a start with `--kv-full-windows` is refused |
 | `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`; refused with `--kv-full-windows` |
