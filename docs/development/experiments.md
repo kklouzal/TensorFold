@@ -354,6 +354,12 @@ number of streams, and the streams share them by the drafter's confidence.
   A repeat from the same cache state is identical, but a cold prompt and its cached repeat are not (0 of 9; keyed 9 of 9), because the
   drafter's window differs. `prompt_turns` missed the written limits on 2 of about 65 timings together and 4 one by one, different ones,
   with one or two repeats each; not repeated.
+* **Choose a frame's rows step by step under rejection sampling** (`85ad87a5`). **In the product**, needed for the law of the replies
+  and no slower: sampled tokens/s +0.4% (0.34), eight GPUs at 150 W, 2026-12-26.
+* **Copied drafts start behind four equal tokens instead of eight** (`1cd748e5` (a)). **Unproven**: no difference
+  in one server, eight GPUs at 150 W, 2026-12-26.
+* **The drafter's head writes FP32 itself, and its pre-mix takes one pass** (`82cf0f38`). **In the product**, with the same bits. The
+  estimate is 3 to 8 us of a 12 ms round, too little for a server run to show.
 * **Scale the noise that drafter and target share.** **Unproven.** Best case x1.017 (0.011) offline.
 * **Depth that follows a stream's own history.** **Not pursued.** The confidence of the drafts predicts better.
 * **The drafter's attention and its experts in one launch each** (`17670ee5`). **Rejected**, reverted. The whole draft
