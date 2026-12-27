@@ -197,7 +197,7 @@ def worker(rank, world, port, replays, timings):
         # two tokens, one that reaches the table's last column
         for b in range(requests):
             row, kind = copies[slots[b]], tested.index(b) % 6 if b in tested else 0
-            row[0] = noise[2][b] + 1 - (kind == 1)
+            row[0] = noise[2][b] + 1 - int(kind == 1)
             at = 1 + (kind == 1)
             row[at:at + BLOCK] = plain[b]
             if kind == 1:
