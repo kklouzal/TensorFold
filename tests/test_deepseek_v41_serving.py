@@ -1871,7 +1871,9 @@ def test_a_block_end_inside_a_value_does_not_end_the_reading(value):
 
     plan = v41.Plan(TOOLS[:1], required=False, parallel=False)
     call = (f'{v41.OPEN}\n{v41.INVOKE}weather">\n{v41.PARAM}city{value.format(v41.CLOSE)}{v41.PARAM_END}\n'
-            f'{v41.PARAM}note" string="true">z{v41.PARAM_END}\n{v41.INVOKE_END}\n{v41.CLOSE}')
+            f'{v41.PARAM}note" string="true">z{v41.PARAM_END}\n\n{v41.INVOKE_END}\n{v41.CLOSE}')
+    for end in range(call.index(v41.CLOSE) + len(v41.CLOSE), len(call)):         # a finished reply may end inside a character
+        assert plan.content(call[:end] + "\ufffd", finished=True) == call[:end] + "\ufffd"
     reader = plan.reader()
     parts = [part for i in range(1, len(call) + 1) for delta in reader.feed(call[:i]) for part in delta["tool_calls"]]
     assert "".join(p["function"].get("arguments", "") for p in parts) == json.dumps(

@@ -164,14 +164,14 @@ class _Incomplete(Exception):
 def _take(text, start, literal):
     if text.startswith(literal, start):
         return start + len(literal)
-    if len(text) - start < len(literal) and literal.startswith(text[start:]):
+    if _cut(text, start, literal):
         raise _Incomplete
     raise common.CallMarkupError("the reply left its native DSML grammar")
 
 
 def _cut(text, start, *literals):
-    """Whether ``text`` ends inside one of ``literals`` at ``start``."""
-    rest = text[start:]
+    """Whether ``text`` ends inside one of ``literals`` at ``start``. A reply that ends inside a character ends in U+FFFD."""
+    rest = text[start:].rstrip("\ufffd")
     return any(len(rest) < len(literal) and literal.startswith(rest) for literal in literals)
 
 

@@ -450,7 +450,7 @@ it; the same prefix receives the same envelope fix in drafted, serial and concur
 fix and decodes on from the reply. The model writes the arguments; a malformed call returns as content. A request with strict
 tools uses their grammar instead (below), which also holds the arguments. DeepSeek-V4.1 uses that grammar for every such
 request: without `strict` it holds the calls' markup and tool names, not the arguments, except that a text value of a forced
-call cannot contain `</｜DSML｜`.
+call ends at the first `</｜DSML｜`: whatever the model wanted to write from there on is lost, without an error.
 
 ## Structured output
 
@@ -519,7 +519,8 @@ The grammar holds only the calls and what `tool_choice` asks; prose is the model
   `required` or a named function allows only blanks (at most 32) and calls separated by newlines.
   `parallel_tool_calls: false` ends the reply after its first call.
 - **Tools without `strict`** in the same request keep their names and markup well formed; their values are not
-  checked. Under `required` or a named function their text values cannot contain `</｜DSML｜`.
+  checked. Under `required` or a named function a text value ends at its first `</｜DSML｜`. The model may write a parameter
+  twice in such a call; the last value counts.
 - **Reading:** the server reads strict replies exactly as the grammar wrote them, not with the lenient parser above.
   `arguments` keeps each JSON value as the model wrote it (spacing included); the Python-scalar XML profile converts
   only its scalar spellings to JSON. Streamed deltas add up to the same argument string. A call cut short by
@@ -584,14 +585,14 @@ literal values must exclude the renderer's parameter delimiter (`</parameter>` f
 `</｜DSML｜ parameter>` for DeepSeek-V4.1). Tool and parameter names must fit the renderer's markup.
 Strict tools require a supported renderer and an engine with grammar support. They are refused beside
 `response_format` or the `guided_*` fields and on the modern Flash Next provider on two GPUs under `--parallel`.
-`strict: false` keeps the lenient path. Clients that validate ordinary tool arguments before execution can explicitly
+`strict: false` keeps the lenient path, except for a forced call on DeepSeek-V4.1 ([above](#function-tools)). Clients that validate ordinary tool arguments before execution can explicitly
 choose that path without changing their schemas. TensorFold never retries a strict request without enforcement or
 silently drops its constraints.
 
 Active structured output or strict tools cannot be combined with `ignore_eos: true`; the server returns HTTP 400
 before generation or streaming. A grammar's terminal token ends its guarantee, so continuing past it cannot preserve
 the requested constraint. Ordinary unconstrained requests, non-strict tools and tools disabled by `tool_choice: none`
-retain normal `ignore_eos` behavior.
+retain normal `ignore_eos` behavior, except that a forced call on DeepSeek-V4.1 is refused with it as strict tools are.
 
 `response_format.json_schema.strict: true` is checked against the same enforceable subset before compilation; unsupported
 constraints return HTTP 400. The bounded finite-string-enum uniqueness extension uses the same owned grammar in strict function
