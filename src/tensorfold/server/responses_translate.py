@@ -276,9 +276,13 @@ def translate(body: Any, store: Store, *, principal=None, history=None, allow_vi
     for name, reason in REFUSED.items():
         if body.get(name):
             raise RequestError(reason)
-    if body.get("include"):
-        raise RequestError(f"include is not supported ({', '.join(map(str, body['include']))}): reasoning comes as "
-                           "text in its reasoning item, and nothing is encrypted")
+    include = body.get("include")
+    if include is not None and (not isinstance(include, list) or not all(isinstance(name, str) for name in include)):
+        raise RequestError("include must be a list of strings")
+    # clients that keep no state here ask for this in every request: the reasoning is text already, so there is nothing to add
+    lacking = [name for name in include or () if name != "reasoning.encrypted_content"]
+    if lacking:
+        raise RequestError(f"include is not supported ({', '.join(lacking)})")
     if body.get("truncation") not in (None, "disabled"):
         raise RequestError('truncation must be "disabled": a prompt too long for the context is refused')
     metadata = {} if body.get("metadata") is None else body["metadata"]
