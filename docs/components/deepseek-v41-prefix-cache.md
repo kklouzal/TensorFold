@@ -191,7 +191,8 @@ mostly shares) can rank with them. CPU tests: `tests/test_ds41_host_retain.py`.
 ## One-copy host tier (`--prefix-host-shared`)
 
 DeepSeek-V4.1 `--tp 8` serving with the host tier only; off by default, and off it changes no decision, collective, image or `/stats`
-key. The server of PR #86 runs it with a 48 GiB tier. **Its speed is not measured on this project's V100s**: CPU-tested only.
+key. The server of PR #86 runs it with a 48 GiB tier. It gave right answers under
+pressure on eight V100s (2026-12-26). **Its speed is not measured.**
 
 What changes:
 

@@ -52,7 +52,8 @@ Ordered by expected value. "Unmeasured" means that nobody knows yet; it is not a
 | Prompt points without cutting the chunk | each kept point now ends a chunk. With three points, a prompt of 700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s, one of 32K at 8,189 instead of 9,978 | design: ring rows, compressor partial sums and Engram history at a row inside the chunk |
 | Placement of hot kernels in the L2 cache | a kernel's code address alone changed its time by about ±0.5 % | bounded gain; needs a method that survives every rebuild |
 | Memory reserved for draft graphs | about 800 MiB a GPU of the allowance is unused | more KV pages, not speed. Run the worst case before lowering it |
-| `--prefix-host-retain` and `--prefix-host-shared` | tested on the CPU only | measure on eight V100s |
+| `--prefix-host-retain` | tested on the CPU only | measure on eight V100s |
+| `--prefix-host-shared` | right answers under pressure on eight V100s (2026-12-26) | measure its speed |
 | Image encoding in the first-token breakdown of `/stats` | its time is not shown separately | small host change |
 | A fresh profile of a whole round | the last one is older than the changes of 2026-12-24 | profile, then decide whether anything above 0.3 % of a round is left |
 | Full benchmark of the current release | the last full matrix is older than the current release | the 12-cell matrix, once the items above are settled |

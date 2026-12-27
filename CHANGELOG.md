@@ -9,6 +9,8 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100, `--prefix-host-shared`: a prompt that moves another chat to host memory no longer waits for the copy.** The next
+  restore waits for it instead. Not timed. [One-copy host tier](docs/components/deepseek-v41-prefix-cache.md)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
