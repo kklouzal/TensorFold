@@ -45,6 +45,8 @@ Newest first within each part.
   as before. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` brings the old rule back.
   `TENSORFOLD_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`.
   [Rejection sampling of drafts](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
+  The drafter draws a little sharper than the request's temperature and towards text that repeats; the verification accounts for
+  both. Copied text is found by its last 8 tokens before its last 4. The effect on speed is not measured yet.
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
