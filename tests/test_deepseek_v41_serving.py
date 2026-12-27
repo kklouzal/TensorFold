@@ -1188,7 +1188,7 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     n_llm_h, n_llm_w, _, _ = V.plan_image_grid(600, 400)
     span = V.num_image_tokens(n_llm_h, n_llm_w)
     assert len(vision.blocks) == 1 and vision.blocks[0][1] - vision.blocks[0][0] == span
-    assert list(red.prompt) == list(vision.token_ids) and red.prompt.count(image_id) == span
+    assert red.prompt is vision.token_ids and red.prompt.count(image_id) == span       # never copied
     a, b = vision.blocks[0]
     text = app.tok.decode(list(red.prompt[:a]) + [image_id] + list(red.prompt[b:]), skip_special_tokens=False)
     assert text == (native.bos_token + native.USER_SP_TOKEN + "What is it?\n\n" + native.IMAGE_PLACEHOLDER +
@@ -1197,7 +1197,7 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     assert len(spelled.vision.blocks) == 1 and spelled.prompt.count(image_id) == span
     vocab = 1000
     keys = V.prefix_ids(vision, vocab)
-    assert keys[:a] == list(red.prompt[:a]) and keys[b:] == list(red.prompt[b:])
+    assert list(keys[:a]) == list(red.prompt[:a]) and list(keys[b:]) == list(red.prompt[b:])
     assert all(vocab <= k < 1 << 31 for k in keys[a:b]) and len(set(keys[a:b])) == 8
     assert keys == V.prefix_ids(prepared("red").vision, vocab)
     assert keys[a:b] != V.prefix_ids(prepared("blue").vision, vocab)[a:b]
@@ -1283,7 +1283,7 @@ def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch
     assert cold.vision.blocks == counted.vision.blocks == whole.vision.blocks and len(whole.vision.blocks) == 3
     image_id = V.IMAGE_TOKEN_ID
     for frame, (a, b) in zip(whole.vision.frames, whole.vision.blocks):
-        assert whole.prompt[a - 1] != image_id and whole.prompt[a:b] == [image_id] * frame.tokens
+        assert whole.prompt[a - 1] != image_id and list(whole.prompt[a:b]) == [image_id] * frame.tokens
     assert list(whole.prompt).count(image_id) == sum(frame.tokens for frame in whole.vision.frames)
     import numpy as np
 
@@ -1516,7 +1516,7 @@ def test_a_growing_conversation_with_images_too(model_dir, monkeypatch, real):
         body = {"messages": [*start, *more[:end]], **options}
         counted = app.tokenize({k: v for k, v in body.items() if k != "max_tokens"})
         got, want = app.prepare(body, True), fresh.prepare(body, True)
-        assert counted["tokens"] == list(got.prompt) == list(want.prompt)
+        assert list(counted["tokens"]) == list(got.prompt) == list(want.prompt)
         assert got.vision.blocks == want.vision.blocks and got.conversation == want.conversation
         assert [f.content_hash for f in got.vision.frames] == [f.content_hash for f in want.vision.frames]
         stats = app._prompt_reuse.stats()
@@ -1792,6 +1792,30 @@ def test_streamed_tool_replies_are_the_same_with_incremental_reads(model_dir, mo
     whole = streamed()
     assert incremental == whole
     assert any("tool_calls" in d for d in whole[0]) == (stop != ["Paris"])
+
+
+def test_an_image_prompt_reaches_such_an_engine_uncopied_with_its_compact_ids(model_dir, monkeypatch):
+    pytest.importorskip("PIL")
+    from array import array
+
+    from tensorfold.cuda.server import App
+
+    app, _ = _vision_app(model_dir, monkeypatch, real=False)
+    seen = []
+
+    class Images(Compact):
+        def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, *, vision=None, prompt_ids=None):
+            seen.append((prompt, vision, prompt_ids))
+            return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
+
+    engine = Images(app.tok, "Red.")
+    engine.vision = type(app.vision)(context_window=1_048_576)
+    app = App(engine, model_dir, "ds41")
+    prepared = app.prepare({"messages": _image_conversation(), "max_tokens": 8}, True)
+    app.run({"messages": []}, True, lambda delta: True, prepared=prepared)
+    (prompt, vision, ids), = seen
+    assert vision is prepared.vision and prompt is vision.token_ids is prepared.prompt and ids is vision.compact
+    assert type(ids) is array and tuple(ids) == prompt
 
 
 def test_chat_prompts_reach_an_engine_taking_prompt_ids_compact_with_the_same_ids(model_dir):

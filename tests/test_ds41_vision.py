@@ -1,6 +1,8 @@
 """DeepSeek-V4.1 vision host pieces: resize plan, placeholder expansion, preprocessing and the vision bias file."""
 
 import hashlib
+from array import array
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -124,7 +126,7 @@ def test_prepare_expands_five_images_at_the_exact_context_budget():
 
     frontend = V.Frontend(context_window=1 << 20)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments, compact: array("i", prompt))
     frontend.tokenizer = frontend.segments = None
     images = [ImageInput(1, 1, bytes((index, 0, 0))) for index in range(5)]
     prepared = frontend.prepare_image_stream("rendered", _known(images), len(images), max_prompt_tokens=922)
@@ -139,7 +141,7 @@ def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(m
 
     frontend = V.Frontend(context_window=1 << 20)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments, compact: array("i", prompt))
     frontend.tokenizer = frontend.segments = None
     strip = ImageInput(8192, 1, bytes((12, 34, 56)) * 8192)
     square = ImageInput(1400, 1400, bytes((1, 2, 3)) * (1400 * 1400))
@@ -178,7 +180,7 @@ def test_shared_window_counts_expanded_media_text_and_reply_together(tmp_path):
 
     frontend = V.Frontend(context_window=1 << 20)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 23), 8]
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments, compact: array("i", prompt))
     frontend.tokenizer = frontend.segments = None
     app = cuda_app(frontend, tmp_path)
     app.context_window = app.engine.context_window = 4237
@@ -494,7 +496,8 @@ def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the
     from tensorfold.vision.images import ImageInput
 
     frontend = V.Frontend(context_window=1 << 20)
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _prompt, segments: [5, *([V.IMAGE_TOKEN_ID] * 4)])
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _prompt, segments, compact: array(
+        "i", [5, *([V.IMAGE_TOKEN_ID] * 4)]))
     frontend.tokenizer = frontend.segments = None
     image = ImageInput(8, 8, bytes(8 * 8 * 3))
     span = V.preprocess(image).tokens
@@ -538,7 +541,103 @@ def test_placeholder_expansion_and_prefix_ids_match_their_per_token_definitions(
         prepared = V.expand_placeholders(prompt, frames)
         tokens, keys = expected(prompt, frames, 1000)
         assert prepared.token_ids == tuple(tokens) and all(type(t) is int for t in prepared.token_ids)
-        assert V.prefix_ids(prepared, 1000) == keys
+        assert prepared.compact == array("i", tokens)
+        assert V.prefix_ids(prepared, 1000) == array("i", keys) == V.prefix_ids(replace(prepared, compact=None), 1000)
+        assert prepared.compact == array("i", tokens)          # keyed in a copy
         assert [prepared.token_ids[a:b] for a, b in prepared.blocks] == [(I,) * f.tokens for f in frames]
     with pytest.raises(ValueError, match="2 image placeholders for 3 images"):
         V.expand_placeholders([I, 1, I], frames)
+
+
+def test_image_prompts_are_keyed_and_hashed_off_the_scheduler_thread_with_the_same_placements(monkeypatch):
+    """``Decoder.prepare_prompt`` (the submitting thread) keys an image prompt and finds its hash, message points and
+    header; admission then converts, hashes and scans nothing. Conversations with images place exactly as they did when
+    admission keyed them into a list."""
+    import random
+    import threading
+
+    from tensorfold.families.deepseek_v4.cuda import engine
+    from tensorfold.families.deepseek_v4.cuda.prefix import PrefixOwner, chunk_end
+    from tensorfold.families.gemma4.sm70 import prefix_host
+    from tensorfold.families.qwen4_exp.cuda import prefix_index
+    from tests.test_deepseek_v41_prefix import A, T, U, _Head, _host_owner
+
+    monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)      # the ranks' copies
+    vocab, main = 130000, threading.get_ident()
+
+    def owner():
+        o = _host_owner(mib=8)
+        d = object.__new__(engine.Decoder)
+        d.__dict__.update(o.__dict__, _broken=None)
+        for slot in d.slots:
+            slot.owner = d
+        d.host_tier.owner = d
+        d.e.vocab, header = vocab, lambda ids: len(ids) - 1 if ids[-1] == T else None
+        d.rerendered = header
+        return d
+
+    def serve(o, vision, old):
+        s = SimpleNamespace(prompt=vision.token_ids, count=4, draft=True, vision=vision, publish=True, probabilities=None)
+        if old:
+            s.prompt = V.prefix_ids(vision, vocab).tolist()
+        else:
+            made = threading.Thread(target=o.prepare_prompt, args=(s,))
+            made.start()
+            made.join()
+            assert type(s.prompt) is array and s.keyed is s.prompt
+        PrefixOwner.place(o, s, o._cap(len(s.prompt) + 4), True)
+        cached, start = s.cached, s.pos
+        o.filling.append(s)
+        while start < len(s.prompt) and s.head is None:
+            o.keep_before(s, start)
+            start = chunk_end(s.bounds, start, len(s.prompt))
+        o.filling.remove(s)
+        if s.head is None:
+            o.keep_end(s, _Head())
+        s.out, s.error, s.done, s.fed = [5, 6, 7], None, True, len(s.prompt) + 2
+        o.retain_finished([s])
+        return cached, s.bounds, s.whole, s.message_points, s.header_point
+
+    def state(o):
+        return ([(list(k[0]), k[1].index, k[2]["pos"]) for k in o.kept], dict(o.prefix_counters),
+                [(e["hid"], e["start"], [list(p[0]) for p in e["points"]]) for e in o.host_tier.entries], o.e.ops)
+
+    # nothing on the scheduler thread turns tokens into arrays or hashes them
+    real = prefix_index._int64, prefix_index._chain
+    now, before = owner(), owner()
+    clock = [100.0]
+    for o in (now, before):
+        o.prefix_index.clock = lambda: clock[0]
+    rng = random.Random(5)
+    frames = [_frame(3 * h, 3 * w, name) for h, w, name in ((2, 3, "a"), (5, 9, "b"), (12, 20, "c"), (12, 20, "d"))]
+    chats = [([1, *(10 + i for i in range(300)), U], []) for _ in range(4)]
+    resumed = 0
+    for turn in range(60):
+        clock[0] += rng.choice((1.0, 40.0))
+        ids, images = chats[rng.randrange(4)]
+        if len(ids) > 5000:
+            del ids[302:], images[:]
+        for _ in range(rng.randrange(3)):
+            ids.append(V.IMAGE_TOKEN_ID)
+            images.append(rng.choice(frames))
+        ids += [*(rng.randrange(100, 120000) for _ in range(rng.randrange(5, 900))), A, T]
+        vision = V.expand_placeholders(array("i", ids), images)
+
+        def off_thread(real):
+            def checked(*args):
+                assert threading.get_ident() != main
+                return real(*args)
+            return checked
+        with monkeypatch.context() as patch:
+            patch.setattr(prefix_index, "_chain", off_thread(real[1]))
+            patch.setattr(prefix_index, "PromptHash", type("Off", (prefix_index.PromptHash,), {
+                "__init__": off_thread(prefix_index.PromptHash.__init__), "__slots__": ()}))
+            patch.setattr(now, "keep_reply", lambda s: None)       # (a reply's own blocks are hashed when it ends)
+            got = serve(now, vision, False)
+        with monkeypatch.context() as patch:
+            patch.setattr(before, "keep_reply", lambda s: None)
+            want = serve(before, vision, True)
+        assert got == want and state(now) == state(before), turn
+        resumed += got[0] > 0
+        ids += [5, 6, 7, U]
+    assert resumed > 30 and now.host_tier.counters["spills"]

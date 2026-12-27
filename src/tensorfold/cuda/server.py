@@ -1165,6 +1165,7 @@ class App:
                 try:
                     return PreparedRequest(rendered.tokens, max_tokens, tools, thinking,
                                            self.sampling_for(body, for_generation=for_generation),
+                                           prompt_ids=rendered.compact if self.compact_prompts else None,
                                            ignore_eos=ignore_eos, stop=stop,
                                            vision=rendered.vision, grammar=compiled, think_budget=budget, calls=calls,
                                            thinking_loop_guard=loop_guard,
@@ -2141,7 +2142,8 @@ class App:
                         constraint = self._grammars().constraint(compiled, spec=spec)
                     extra["constraint"] = constraint
                 if prepared.vision is not None:          # a gate's continuation keeps the images, positions extended
-                    same = list(ids) == list(prepared.vision.token_ids)
+                    media = prepared.vision.token_ids
+                    same = ids is media or list(ids) == list(media)
                     if same:
                         extra["vision"] = prepared.vision
                     elif getattr(self.vision, "is_media_runtime", False) or callable(getattr(self.vision, "continued", None)):
