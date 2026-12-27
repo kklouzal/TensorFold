@@ -2663,6 +2663,10 @@ def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: l
     rate = stats.get("decode_tps") or 0.0
     parts = " ".join(f"{name}={stats[key]:.3f}s" for name, key in DONE_PARTS
                      if isinstance(stats.get(key), (int, float)))
+    if isinstance(image := stats.get("image"), bool):      # what an admission walked (``streams.ADMISSION``)
+        parts += f" image={image}"
+        if (entries := stats.get("host_entries")) is not None:
+            parts += f" host_entries={entries} host_scan={stats['host_scan_s']:.4f}s"
     draft_trace = ""
     if (admission := stats.get("dspark_admission")) is not None:
         eligibility = ",".join(admission) or "eligible"

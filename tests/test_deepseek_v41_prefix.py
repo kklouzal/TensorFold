@@ -567,6 +567,26 @@ def _age(o, seconds):
     o.prefix_index.clock = lambda: now
 
 
+def test_an_admission_records_its_host_entries_and_the_time_their_walks_took():
+    from tensorfold.cuda.memory_gate import NoRoom
+    o = _host_owner()
+    _cached, s = _serve(o, [1] + _msg(1, 300) + [A, T])
+    assert s.admission == {"image": False, "host_entries": 0, "host_scan_s": s.admission["host_scan_s"]}
+    assert 0 < s.admission["host_scan_s"] <= round(o.host_tier.scan_s, 6)
+    held = SimpleNamespace(prompt=[1] + _msg(2, 300) + [A, T], count=4, draft=True, vision=object())
+    free, o.free = o.free, []
+    o._busy = lambda: {id(st) for st in o.slots}
+    with pytest.raises(NoRoom):                          # held: every slot busy
+        o.place(held, 512, True)
+    first = held.admission["host_scan_s"]
+    o.free = free
+    del o._busy
+    o.place(held, 512, True)
+    assert held.admission["image"] and held.admission["host_scan_s"] > first       # both attempts', as ``admit_s``
+    none = _owner()
+    assert _serve(none, [1] + _msg(1, 300) + [A, T])[1].admission == {"image": False}
+
+
 def test_owner_extension_spill_restore_and_dead_exact_points(monkeypatch):
     """A conversation's chain is extended (in place), superseded by others until it spills to the host tier, then
     continued from host RAM on a boundary; exact points whose end a resume removed never stay kept or spill."""

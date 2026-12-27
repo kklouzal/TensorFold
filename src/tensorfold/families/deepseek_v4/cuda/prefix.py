@@ -66,7 +66,9 @@ speed is unmeasured on this project's V100s (docs/components/deepseek-v41-prefix
 
 from __future__ import annotations
 
+import time
 from bisect import bisect_right
+from contextlib import contextmanager
 from itertools import chain
 
 import torch
@@ -310,8 +312,17 @@ class PrefixOwner(_gemma.PrefixOwner):
 
     def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
         """Gemma's placement; a prompt that keeps nothing (``reuse`` False) also gets its chunk splits (``_splits``).
-        ``s.whole``: the splits that keep a point, whose state the decoder layers must complete (``Decoder._fill``)."""
-        super().place(s, capacity, reuse, publish)
+        ``s.whole``: the splits that keep a point, whose state the decoder layers must complete (``Decoder._fill``).
+        ``s.admission`` (``streams.ADMISSION``, the ``done`` line): held attempts' walks included, as in ``admit_s``."""
+        tier, seen = self.host_tier, {"image": getattr(s, "vision", None) is not None}
+        if tier is not None:
+            before = tier.scan_s - getattr(s, "admission", {}).get("host_scan_s", 0.0)
+        try:
+            super().place(s, capacity, reuse, publish)
+        finally:
+            if tier is not None:
+                seen.update(host_entries=len(tier.entries), host_scan_s=round(tier.scan_s - before, 6))
+            s.admission = seen
         if not reuse:
             s.bounds = self._splits(s)
         s.whole = tuple(s.stops)
@@ -390,6 +401,21 @@ class HostTier(_gemma_host.HostTier):
         self._held_back = False                      # this spill's ``_place`` spared retained entries
         self.retain_evictions = 0                    # victims that were retained entries
         self.retain_skipped = 0                      # spills skipped because retained entries were spared
+        self.scan_s = 0.0                            # host seconds of the walks over the entries (``scanning``)
+        self._in_scan = False
+
+    @contextmanager
+    def scanning(self):
+        """Scheduler thread: the time a walk over the entries takes adds to ``scan_s``, nested ones once."""
+        if self._in_scan:
+            yield
+            return
+        self._in_scan, began = True, time.perf_counter()
+        try:
+            yield
+        finally:
+            self._in_scan = False
+            self.scan_s += time.perf_counter() - began
 
     def _run(self, k: int) -> int | None:
         """The first block of the lowest run of ``k`` free blocks within one chunk, or None."""
@@ -404,6 +430,11 @@ class HostTier(_gemma_host.HostTier):
         start = self._run(k)
         if start is not None or k > max((blocks for _, blocks in self.arena.spans()), default=0):
             return start
+        with self.scanning():
+            return self._make_room(k)
+
+    def _make_room(self, k: int) -> int | None:
+        """Evict entries until a run of ``k`` blocks is free (``_place``)."""
         # Partial entries go first (pinned ones last among them), then: for a whole spill every other entry; for a
         # partial spill only unpinned whole entries worth less than it (``_value``): its chain's end stays in VRAM,
         # but that end may not serve from here (a reply end or an end resumed without its end), so a long
@@ -454,9 +485,10 @@ class HostTier(_gemma_host.HostTier):
             # What the new entry's ``_retained`` will read: its longest point is the longest servable one.
             servable = [k[0] for k in points if self._servable(k)]
             longest = max(servable, key=len) if servable else None
-            self._incoming_retained = (longest is not None and self._whole
-                                       and self._retains(longest, self._use_of(longest), self._now())
-                                       and self._superseder(principal, self.next_id, longest) is None)
+            with self.scanning():
+                self._incoming_retained = (longest is not None and self._whole
+                                           and self._retains(longest, self._use_of(longest), self._now())
+                                           and self._superseder(principal, self.next_id, longest) is None)
         last = self.entries[-1] if self.entries else None
         skipped = self.counters["spill_skipped"]
         try:
@@ -473,12 +505,13 @@ class HostTier(_gemma_host.HostTier):
             entry["whole"] = whole
             entry["above"] = (st, above)
             if self.retain > 0:                      # the newest copy supersedes the older ones it holds
-                top = self._top(entry)
-                for x in self.entries:
-                    if x is not entry and not x.get("superseded") and self._holds(
-                            entry, top, x["principal"], x["hid"], self._top(x)):
-                        x["superseded"] = entry
-                entry["superseded"] = self._superseder_of(entry)
+                with self.scanning():
+                    top = self._top(entry)
+                    for x in self.entries:
+                        if x is not entry and not x.get("superseded") and self._holds(
+                                entry, top, x["principal"], x["hid"], self._top(x)):
+                            x["superseded"] = entry
+                    entry["superseded"] = self._superseder_of(entry)
 
     def _partial(self, entry) -> bool:
         """Whether VRAM still holds the chain end of ``entry``: a partial spill whose longer VRAM points (by identity,

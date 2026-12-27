@@ -118,6 +118,16 @@ class Continuation(unittest.TestCase):
         resumed.finished = 12345.0
         self.assertEqual(resumed.stats()["decode_s"], 0.5)
 
+    def test_a_reply_keeps_the_admission_record_of_its_own_prompt(self):
+        stream, _ = self.stream()
+        self.assertNotIn("host_entries", stream.stats())    # a decoder that records none
+        stream.admission = {"image": True, "host_entries": 9, "host_scan_s": 0.004}
+        stream.take([97])
+        rest = stream.continued()
+        rest.admission = {"image": False, "host_entries": 8, "host_scan_s": 0.001}
+        got = rest.stats()
+        self.assertEqual((got["image"], got["host_entries"], got["host_scan_s"]), (True, 9, 0.004))
+
 
 if __name__ == "__main__":
     unittest.main()

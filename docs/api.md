@@ -809,7 +809,9 @@ rather than reported as zero. A background reply that yielded its lane sums its 
 or a required tool call continued in further engine runs sums their times and counts, keeps the first run's `cached`,
 reports the smallest nonzero `min_rows`, and lists one `output_ownership` record per run. The server's `done` line
 names the request by the same id and logs `tok/s`, `ttft` and the parts above (`prepare`, `queue`, `admit`,
-`fill_wait`, `prefill_wall`, `prefill_gpu`, `first_token`, `deliver`).
+`fill_wait`, `prefill_wall`, `prefill_gpu`, `first_token`, `deliver`). DeepSeek-V4.1 on eight V100s adds, there and in the block,
+`image` (whether the prompt holds images), `host_entries` (the host prefix tier's entries once it was placed) and `host_scan`
+(`host_scan_s`: the part of `admit` spent walking those entries).
 
 ### Prompt progress
 
