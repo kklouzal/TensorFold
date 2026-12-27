@@ -195,6 +195,10 @@ drafted reply can differ from an undrafted one at a near tie ([reproducibility](
 background request that yields is computed again without drafts and must repeat what it already sent; if it differs, it ends with an
 error instead of a different reply.
 
+Under [rejection sampling](#rejection-sampling-of-drafts) the same holds only if streams draw independently. Requests without a seed get random ones. Do not
+send several requests with one explicit seed at the same time: where two of them stand at the same position they share the drafter's
+noise, and the choice of rows for one can then depend on a draft of the other.
+
 **After ordinary rounds** a stream's draft window starts again at its newest token, because ordinary rounds write no draft rows. The
 window fills as verified rows come in. This changes how good the drafts are, never which tokens are kept.
 
