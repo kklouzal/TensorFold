@@ -231,8 +231,13 @@ class HostTier:
         node's host weight in the owner's ``prefix_index`` (``weight(ids, host=True)``)."""
         if entry["stale"]:
             return 0.0
-        ids = max((point[0] for point in entry["points"]), key=len)
+        ids = self._top(entry)
         return len(ids) * self.owner.prefix_index.weight(ids, host=True)
+
+    @staticmethod
+    def _top(entry):
+        """The entry's longest point."""
+        return max((ids for ids, _meta in entry["points"]), key=len)
 
     def _unpinned(self, entries) -> list:
         """``entries`` holding no pinned point (``prefix_pins``; stale entries hold none)."""
@@ -412,8 +417,9 @@ class HostTier:
         self.counters["spill_bytes"] += x_bytes + need
         self.counters["shared_bytes"] += self._rows_bytes(0, rows) - x_bytes
 
-    def _points(self, principal):
-        """Every (ids, (entry, index)) of ``principal``'s entries, in entry then point order (``best``'s ties)."""
+    def _points(self, principal, _prompt):
+        """Every (ids, (entry, index)) of ``principal``'s entries, in entry then point order (``best``'s ties). A tier
+        may leave out points ``_prompt`` cannot extend."""
         return [(ids, (entry, index)) for entry in self.entries if entry["principal"] == principal
                 for index, (ids, _meta) in enumerate(entry["points"])]
 
@@ -426,7 +432,7 @@ class HostTier:
             ids, meta = found[0]["points"][found[1]]
             return not meta["exact"] or prompt[len(ids)] == meta["prompt_end"]["token"]
 
-        found = index.longest(prompt, self._points(principal), accept, minimum=1)
+        found = index.longest(prompt, self._points(principal, prompt), accept, minimum=1)
         return None if found is None else found[1]
 
     def ends_with(self, entry, index, token) -> bool:
@@ -529,7 +535,7 @@ class HostTier:
         use its image recorded (``load``). -inf without a node (every kept point has one, ``prefixes.remember``, and
         ``prefixes._tidy`` keeps host points' nodes): unknown, the oldest. ``peek``: a reading on another thread
         (/stats) hashes nothing and writes no key cache (``PrefixIndex.cached_key``; an uncached key reads as -inf)."""
-        last = self._use_of(max((ids for ids, _meta in entry["points"]), key=len), peek=peek)
+        last = self._use_of(self._top(entry), peek=peek)
         restored = entry.get("restored_use")
         return restored[1] if restored is not None and last <= restored[0] else last
 

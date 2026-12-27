@@ -153,6 +153,8 @@ def _host_keys(owner) -> set:
     if host is None:
         return set()
     index = owner.prefix_index
+    if getattr(host, "indexed", False):          # its points are known to the index (``tier_index.TierIndex``)
+        return index.held
     with _scan(host):
         return {index.key(point[0]) for entry in host.entries for point in entry["points"]}
 
@@ -350,7 +352,8 @@ def _tidy(owner) -> None:
     host = getattr(owner, "host_tier", None)
     with _scan(host):
         owner.prefix_index.prune([*(k[0] for k in owner.kept),
-                                  *(() if host is None else (p[0] for entry in host.entries for p in entry["points"]))])
+                                  *(() if host is None or getattr(host, "indexed", False)
+                                    else (p[0] for entry in host.entries for p in entry["points"]))])
 
 
 def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent=None):

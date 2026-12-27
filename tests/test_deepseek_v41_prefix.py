@@ -556,7 +556,7 @@ def _host_owner(mib=64):
     o.e.context = 1 << 16
     o.e.layout = _target().pool.layout
     o.e.host_per_rank = mib << 20
-    o.e.host_slab = HostArena.of(torch.zeros(mib << 20, dtype=torch.uint8))
+    o.e.host_slab = HostArena.of(torch.empty(mib << 20, dtype=torch.uint8))     # never read: no memory behind it
     o._init_prefix(o.e, _toy_points)
     return o
 
