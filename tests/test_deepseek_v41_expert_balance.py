@@ -1,8 +1,10 @@
 """CPU contracts for observed expert loads and the placement proposals that balance prompts and decoding."""
 import random
 
+import numpy as np
 import pytest
 
+from tensorfold.families.deepseek_v4.cuda import expert_balance
 from tensorfold.families.deepseek_v4.cuda.expert_balance import (
     DECODE_WEIGHT, MIN_GAIN, group_loads, imbalance, plan_expert_placement, rolling_expert_load)
 
@@ -50,6 +52,21 @@ def test_opposite_errors_of_the_phases_are_both_repaired():
     # A few swaps (two slots each) do it, and planning again moves nothing.
     assert all(sum(old != new for old, new in zip(identity[0], row, strict=True)) <= 8 for row in placement)
     assert plan_expert_placement(loads, etp=4, current=placement) == placement
+
+
+def test_refining_does_not_stop_on_an_order_that_admission_refuses():
+    """Prompts gained enough and both phases are near even, but decoding lost more by weight: further swaps still count."""
+    for seed in range(400):
+        rng = random.Random(seed)
+        shares = np.array([skewed(rng, 48, share) for share in (0.5123, 0.5002)])
+        least = MIN_GAIN / 2
+        order = expert_balance._refine(shares, [1.0, DECODE_WEIGHT], 2, least)
+        peaks = lambda slots: shares[:, slots].reshape(2, 2, 24).sum(axis=2).max(axis=1)
+        falls = peaks(np.arange(48)) - peaks(order)
+        near = max(peaks(order) - 0.5) <= 0.5 * least
+        if falls.max() >= least and near and falls @ (1.0, DECODE_WEIGHT) < least:
+            # refused only because no swap is left that would lower the weighted squares
+            assert (expert_balance._refine(shares[:, order], [1.0, DECODE_WEIGHT], 2, least) == np.arange(48)).all()
 
 
 def test_a_phase_within_the_threshold_does_not_move_a_layer():

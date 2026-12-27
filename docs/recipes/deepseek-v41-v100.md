@@ -552,7 +552,8 @@ so their count grows more slowly than the tokens served.
 move the expert weights and rewrite the route maps in place, the new epoch is saved, and the running requests go on where they were.
 Kept prompts stay valid, because another placement changes only the order of sums. The captured graphs stay valid too; only the
 [W576 experiment](#the-compact-128k-text-profile) captures them again, about 9 s. The log line of a move gives its times. With the
-present code three moves held new requests for 0.1 to 0.2 s
+present code three moves of one expert pair each held new requests for 0.1 to 0.2 s, and a move can now carry 50 swaps, whose time is
+not measured yet
 ([measurements](../records/deepseek-v41-v100-diary.md#moving-experts-in-a-running-server)). If a move fails after it began to change
 weights, the server stops.
 

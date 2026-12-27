@@ -164,7 +164,9 @@ def scalar_plan_layer(phases, incumbent, groups, min_gain=0.02, decode_weight=3.
     before = [peak(row, incumbent) for row in shares]
     while True:
         now = [peak(row, slots) for row in shares]
-        if max(b - n for b, n in zip(before, now)) >= target and max(now) <= 1 / groups + target / 2:
+        falls = [b - n for b, n in zip(before, now)]
+        if (max(falls) >= target and falls[0] + decode_weight * falls[1] >= target
+                and max(now) <= 1 / groups + target / 2):
             break
         best, move = 0.5 * (0.1 * target) ** 2, None
         for left, right in combinations(range(len(slots)), 2):

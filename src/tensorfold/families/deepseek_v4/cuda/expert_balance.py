@@ -126,7 +126,7 @@ def _refine(shares, weights, groups, least):
     and reduces its sum of squares by 2 s (T_l - T_r) - 2 s^2. Each swap strictly lowers a bounded quantity, and the slot
     count bounds the rounds.
 
-    Stop when no swap is worth it, or as soon as two phases are admitted (one gained `least`) and within half of it: evening
+    Stop when no swap is worth it, or as soon as two phases are admitted (``_balance_layer``'s rule) and within half of it: evening
     both out to the end takes half as many swaps again, and the next hour's loads are not more even for it.
     """
     # Swaps that close a gap smaller than a tenth of the admission gain are not worth moving for.
@@ -140,7 +140,9 @@ def _refine(shares, weights, groups, least):
         totals = table.sum(axis=2)
         peaks = totals.max(axis=1)
         start = peaks if start is None else start
-        if phases > 1 and max(start - peaks) >= least and max(peaks - totals.mean(axis=1)) <= 0.5 * least:
+        falls = start - peaks
+        if (phases > 1 and max(falls) >= least and fsum(map(mul, weights, falls)) >= least
+                and max(peaks - totals.mean(axis=1)) <= 0.5 * least):
             break
         best, move = floor, None
         for left, right in combinations(range(groups), 2):
