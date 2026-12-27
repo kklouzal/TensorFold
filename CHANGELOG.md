@@ -11,7 +11,8 @@ Newest first within each part.
 
 - **DeepSeek-V4.1: starting and finishing a turn holds up the other streams for less time.** Image prompts are keyed and
   hashed before they are queued, as text prompts are, and a large host prefix cache is searched by hash instead of entry by
-  entry. What the cache keeps, evicts and serves is the same. The `done` line shows `image=True`, `host_entries` and
+  entry. Looking up a conversation's last prompt digests its messages in a third of the time or less. What the
+  cache keeps, evicts and serves is the same. The `done` line shows `image=True`, `host_entries` and
   `host_scan`. Measured on host code alone; the effect on a server's speed is not measured.
   [Lookup index](docs/components/deepseek-v41-prefix-cache.md#lookup-index-prefix_indexprefixindex)
 - **DeepSeek-V4.1: `/stats` tells why a chat's prompt was computed again.** `reply_audit` counts finished chats by what their prompt

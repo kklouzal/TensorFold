@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import marshal
+import re
 import threading
 from array import array
 from collections import OrderedDict
@@ -26,6 +28,8 @@ STARTS = 64                     # conversations that can be continued, and the t
 START_TOKENS = 32 << 20
 TUPLES = 8                      # of these, the ones whose ids are also kept as a tuple, and the tokens those may hold
 TUPLE_TOKENS = 4 << 20          # (about 36 bytes each: at most 150 MB)
+BOUNDED = 7 << 20               # messages of this many ``marshal`` bytes at most: ``Key.size`` is a bound, not a count
+_SURROGATE = re.compile(rb"\xed[\xa0-\xbf]").search
 _dumps = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
 
 
@@ -52,7 +56,7 @@ class Start:
 class Key:
     digest: bytes               # every argument of the render and the template's state
     marks: tuple[tuple[int, bytes], ...]    # (n, digest of the arguments with only the first n messages), n ascending
-    size: int                   # UTF-8 bytes of the arguments as JSON
+    size: int                   # at least the UTF-8 bytes of the arguments as JSON
 
 
 class PromptReuse:
@@ -81,19 +85,34 @@ class PromptReuse:
             # (as ASCII escapes, two of them would read as the character they spell).
             # Keys in their given order: a render may iterate a mapping in order (a tool's properties through
             # ``tojson``), so the same content in another key order is another render.
+            # A message is digested as its ``marshal`` bytes (version 2: no references, so equal values of equal types
+            # have equal bytes), about a quarter of the time its JSON takes; one that has none, as JSON.
             text = _dumps([tools, bool(thinking), kwargs, max_render_bytes]).encode()
             chain, size, marks, before = hashlib.sha256(text), len(text), [], None
+            packed = 0
             tasks = any(isinstance(m, dict) and m.get("task") is not None for m in messages)      # no reply prefix
             for n, message in enumerate(messages):
                 role = message.get("role") if isinstance(message, dict) and not tasks else None
                 if role == "assistant" and before in ("user", "tool"):
                     marks.append((n, chain.digest()))
-                text, before = _dumps(message).encode(), role
-                chain.update(b"\n" + text)       # no JSON text holds a line break: unambiguous
-                size += len(text)
+                before = role
+                try:
+                    text = marshal.dumps(message, 2)
+                    if b"\xed" in text and _SURROGATE(text):
+                        _dumps(message).encode()             # (or a length's bytes that read like one)
+                    chain.update(text)           # it holds its own length
+                    packed += len(text)
+                except ValueError:
+                    text = _dumps(message).encode()
+                    chain.update(b"\n" + text)   # no JSON text holds a line break, and no marshal type is one
+                    size += len(text)
             if before in ("user", "tool"):
                 marks.append((len(messages), chain.digest()))
             chain.update(_dumps([add_generation_prompt, repr(state)]).encode())
+            if packed <= BOUNDED and max_render_bytes is None:
+                size += 6 * packed               # JSON's longest escape: six characters for a byte
+            else:
+                size = len(_dumps([tools, bool(thinking), kwargs, max_render_bytes, messages]).encode())
         except (TypeError, ValueError):
             return None, None       # not plain JSON text: render it, never reuse it
         return Key(chain.digest(), tuple(marks), size), state
