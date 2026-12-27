@@ -376,7 +376,8 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
 
 * **Split the index scan of 9 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
-  GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26, medians of three repeats): 40 rows 60 to 37 ms,
+  GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
+  of the faster of two sessions, after: 45 prompts of one session in a later window): 40 rows 60 to 37 ms,
   60: 76 to 44, 100: 164 to 106, 127: 191 to 123, 128 to 130: 2 ms less. Behind a 20K chat 20 and 40 rows take about 1 ms more.
   39 of 39 greedy replies are the same.
 * **Sequence parallel from 576 rows instead of 1,024** (`15e1655b`). **Adopted.** As above: 600 rows 260 to 206 ms, 1,000: 374 to 299,
