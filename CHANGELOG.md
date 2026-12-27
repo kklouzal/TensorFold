@@ -9,6 +9,10 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: short and medium prompts start sooner.** The index scan of 9 to 127 new rows is split over the GPUs, and
+  prompts run sequence parallel from 576 rows instead of 1,024. Behind a long chat, 60 new tokens take 44 ms of GPU time instead of 76,
+  100 take 106 instead of 164 and 1,000 take 299 instead of 374 (eight GPUs at 150 W). Decoding is not measurably faster.
+  [What was measured](docs/development/experiments.md#scheduling-and-prompts)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
