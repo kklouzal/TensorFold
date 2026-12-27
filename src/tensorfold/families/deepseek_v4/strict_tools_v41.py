@@ -90,6 +90,7 @@ class Plan:
         self.parallel = parallel
         self.tools = set()
         self.wire_names = {}
+        self.free = set()       # tools without ``strict``: their grammar lets a parameter come twice
         tags = []
         indices = {id(tool): i for i, tool in reversed(list(enumerate(offered or ())))}
         size, loose = 0, common._loose(tools)
@@ -116,6 +117,8 @@ class Plan:
                 raise common._too_large()
             tags.append(tag)
             self.tools.add(name)
+            if not strict:
+                self.free.add(name)
             self.wire_names[name] = wire_name(tool, name)
         invokes = {"type": "tags_with_separator", "tags": tags, "separator": "\n",
                    "at_least_one": True, "stop_after_first": not parallel}
@@ -194,8 +197,9 @@ def _call(wire, arguments):
     return call
 
 
-def _block(text, start, tools):
-    """Read one block. JSON values can contain literal markup inside strings."""
+def _block(text, start, tools, free=()):
+    """Read one block. JSON values can contain literal markup inside strings. In a call of a ``free`` tool the last of
+    several values of one parameter counts, as in a JSON object."""
     at = _take(text, start, OPEN + "\n")
     calls = []
     while not text.startswith(CLOSE, at):
@@ -206,7 +210,7 @@ def _block(text, start, tools):
         args = {}
         while not text.startswith(INVOKE_END, at) and not text.startswith("\n" + INVOKE_END, at):
             key, at = _quoted_name(text, _take(text, at, PARAM))
-            if key in args:
+            if key in args and name not in free:
                 raise common.CallMarkupError("the reply repeated a DSML parameter")
             at = _take(text, at, ' string="')
             if text.startswith('true">', at):
@@ -268,7 +272,7 @@ class Reader:
             try:
                 if answer.find(CLOSE, start + len(OPEN)) < 0:
                     raise _Incomplete
-                end, calls = _block(answer, start, self.plan.tools)
+                end, calls = _block(answer, start, self.plan.tools, self.plan.free)
             except _Incomplete:
                 self.unfinished = True
                 if finished:
