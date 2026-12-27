@@ -82,8 +82,29 @@ class _Chat(NamedTuple):
     head: tuple                 # effort, digests of the system text and of the tools
 
 
+def _brief(value):
+    """``value`` with its long strings shortened: json.dumps of a whole image or prompt would hold the interpreter's lock, and
+    with it every decode round, for its time. A data URL is told by its length and three samples, other text by its hash."""
+    if isinstance(value, str):
+        n = len(value)
+        if n <= 4096:
+            return value
+        if value.startswith("data:"):
+            return ["data", n, value[:256], value[n // 2:n // 2 + 256], value[-256:]]
+        return ["text", n, hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()]
+    if isinstance(value, dict):
+        return {key: _brief(item) for key, item in value.items()}
+    return [_brief(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+
 def _digest(value) -> bytes:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=True, default=repr).encode()).digest()
+    return hashlib.sha256(json.dumps(_brief(value), ensure_ascii=True, default=repr).encode()).digest()
+
+
+def _pictures(messages) -> bool:
+    """Whether a message has a part that is not text. Every image has the same token ids here, not in the prefix cache."""
+    return any(isinstance(part, dict) and part.get("type") not in (None, "text")
+               for message in messages if isinstance(message.get("content"), list) for part in message["content"])
 
 
 def _equal(a, b) -> int:
@@ -179,7 +200,7 @@ class ReplyAudit:
                     self.changed[name] += 1
                 note = f" last_prompt={before.tokens} changed={','.join(changed) or 'messages'}"
         self.outcomes[outcome] += 1
-        lost = shared - reply.cached
+        lost = 0 if _pictures(reply.messages) else shared - reply.cached
         if lost >= LOST:
             self.uncached += 1
             self.uncached_tokens += lost

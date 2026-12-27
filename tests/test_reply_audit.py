@@ -86,6 +86,27 @@ def test_tokens_another_prompt_shares_but_the_cache_lost_are_counted(audit):
     assert (audit.uncached, audit.uncached_tokens) == (2, 8005 + 8000)
 
 
+def test_an_image_is_not_counted_as_lost_by_the_cache(audit):
+    """Another picture of the same size has the same token ids here and other keys in the cache."""
+    ask = [{"type": "text", "text": "what is it"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    turn(audit, ids("p" * 9000), ids("reply"), ask=ask)
+    assert turn(audit, ids("p" * 9000), cached=0, ask=ask) == []
+    assert (audit.uncached, audit.uncached_tokens) == (0, 0)
+
+
+def test_a_digest_never_dumps_a_long_string_and_still_tells_contents_apart(monkeypatch):
+    dumped = []
+    real = reply_audit.json.dumps
+    monkeypatch.setattr(reply_audit.json, "dumps", lambda *a, **k: (dumped.append(real(*a, **k)), dumped[-1])[1])
+    message = lambda text, url: [{"role": "user", "content": [{"type": "text", "text": text},
+                                                              {"type": "image_url", "image_url": {"url": url}}]}]
+    text, url = "a" * 3_000_000 + "é\ud800", "data:image/png;base64," + "A" * 9_000_000
+    one = reply_audit._digest(message(text, url))
+    assert one == reply_audit._digest(message(text, url)) and max(map(len, dumped)) < 2000
+    assert one != reply_audit._digest(message(text[1:] + "b", url)) and one != reply_audit._digest(message(text, url[:-1] + "B"))
+    assert one != reply_audit._digest(message(text, url + "A"))
+
+
 def test_the_remembered_conversations_are_bounded(audit, monkeypatch):
     monkeypatch.setattr(reply_audit, "CHATS", 3)
     for i in range(5):
