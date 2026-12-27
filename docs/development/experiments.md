@@ -258,6 +258,9 @@ beside the router and the routed experts. The routed experts are the largest par
 * **The unrolled path for single routes at every size.** **Restricted** to launches of up to 24 units. Used everywhere
   it was x1.006 to 1.009 from 33 rows. An earlier verdict of "1.4% faster" was
   [wrong](performance-engineering.md#wrong-comparisons).
+* **An expert's units take the same tile one after another** (`0dc691b5` (a)). **Rejected** (four GPUs at 150 W,
+  2026-12-26). With a server's routes the launch takes 5.5% (0.4) longer at 24 to 48 rows and 7% at 64.
+* **Prices of units and routes fitted at 150 W.** **Rejected.** Sampled tokens/s -0.86% (0.35) in one server.
 * **Read weights with `__ldg`; keep IQ2 signs apart; 64-row down items.** **No gain**, not kept.
 * **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
   -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
