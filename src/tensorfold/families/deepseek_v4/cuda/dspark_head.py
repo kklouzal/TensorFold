@@ -149,7 +149,7 @@ class DSparkHead:
         return x
 
     def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None, kept=None, steady=None,
-              flags=None):
+              flags=None, sharpen: float = 1.0, copies=None, bonus: float = 0.0):
         """(drafts int64 [B, depth], their confidence logits FP32 [B, depth], rank 0's on every rank): positions
         p+1 .. p+depth, greedy or keyed ``noise`` rows, for B requests with anchors, anchor positions and slots as int64
         [B]; graph-capturable.
@@ -160,7 +160,7 @@ class DSparkHead:
         ``head(fp16 [B*5, 5120]) -> FP32 [B*5, V_local]`` is this rank's vocabulary shard of the target head.
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
         the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
-        ``kept``, ``steady``, ``flags``: ``ds41_draft_tokens.Tokens.draft``.
+        ``kept``, ``steady``, ``flags``, ``sharpen``, ``copies``, ``bonus``: ``ds41_draft_tokens.Tokens.draft``.
         """
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
@@ -172,5 +172,7 @@ class DSparkHead:
         scores = self.tokens.draft(head(inputs), anchors, tokens,
                                    noise=None if noise is None else (*noise, anchor_pos),
                                    residual=residual, pre=ds41_hc.mixes(mix, iters=1)[0],
-                                   **({} if flags is None else {"kept": kept, "steady": steady, "flags": flags}))
+                                   **({} if flags is None else {"kept": kept, "steady": steady, "flags": flags, "sharpen": sharpen,
+                                       **({} if copies is None or not bonus else
+                                          {"slots": slots, "copies": copies, "bonus": bonus})}))
         return tokens, scores

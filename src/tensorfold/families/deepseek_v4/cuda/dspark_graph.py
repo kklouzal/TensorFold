@@ -13,6 +13,7 @@ import torch
 from tensorfold.cuda.sm70 import ds41_reject, ds41_round
 from tensorfold.cuda.tp_rows import compact_packet
 
+from .dspark_serving import proposal_law
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class, verify_classes
 from .kernels.triton_utils import on_triton_device
@@ -323,6 +324,7 @@ class SpecShape:
         self.packets = torch.empty((engine.world, ds41_round.packet_words(bucket * rows)), dtype=torch.float32,
                                    device=device)
         self._finish = ds41_round.Finish(tokens, device) if device.type == "cuda" else None
+        self.sharpen, self.steer = proposal_law() if self.rejection else (1.0, 0.0)
         self._reject = ds41_reject.Reject(tokens, engine.comm, device) if self.rejection else None
         self._own = (torch.empty(self.packets.shape[1], dtype=torch.float32, device=device)     # this rank's packet
                      if self.rejection else None)
@@ -458,7 +460,8 @@ class SpecShape:
         if self.depth:
             kept = {}
             if self.rejection:
-                kept = {"kept": self._scores(), "steady": self._steady, "flags": self._staged[REJECT_ROW]}
+                kept = {"kept": self._scores(), "steady": self._steady, "flags": self._staged[REJECT_ROW],
+                        "sharpen": self.sharpen, "copies": self.copies, "bonus": self.steer}
             drafts = self._share(*self.head.draft(anchors, positions, slots, self._embed, self.target.head_logits,
                                                   depth=min(self.depth, DRAFT_BLOCK), noise=noise, **kept), size)
         else:

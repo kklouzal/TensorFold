@@ -4,6 +4,8 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/extension.h>
 
+#include <cmath>
+
 #include "ds41_draft_tokens_launch.h"
 #include "ds41_meeting.h"
 
@@ -25,7 +27,8 @@ void draft(const Tensor& base, const Tensor& weight, const Tensor& embed, const 
            Tensor tokens, const std::optional<Tensor>& residual, const std::optional<Tensor>& pre,
            const std::optional<Tensor>& confidence, std::optional<Tensor> confidences, Tensor scratch, Tensor words,
            const std::vector<int64_t>& boxes, int64_t abort, int64_t first, int64_t rank,
-           std::optional<Tensor> scores, std::optional<Tensor> steady, const std::optional<Tensor>& flags) {
+           std::optional<Tensor> scores, std::optional<Tensor> steady, const std::optional<Tensor>& flags,
+           double sharpen, const std::optional<Tensor>& slots, const std::optional<Tensor>& copies, double bonus) {
   TORCH_CHECK(base.is_cuda() && tokens.dim() == 2, "draft tokens: CUDA operands and tokens [B, steps]");
   const auto device = base.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -67,6 +70,16 @@ void draft(const Tensor& base, const Tensor& weight, const Tensor& embed, const 
   if (flags) {
     TORCH_CHECK(seeds.has_value(), "draft tokens: flags are of sampled requests");
     a.flags = data<const int64_t>(*flags, device, at::kLong, {requests}, "flags");
+  }
+  TORCH_CHECK(sharpen > 0. && std::isfinite(sharpen) && std::isfinite(bonus) && slots.has_value() == copies.has_value(),
+              "draft tokens: a positive factor, a finite bonus, and slots with copies");
+  a.sharpen = static_cast<float>(sharpen);
+  if (copies) {
+    TORCH_CHECK(flags.has_value() && copies->dim() == 2 && copies->size(1) >= 2, "draft tokens: copies are of flagged requests");
+    a.slots = data<const int64_t>(*slots, device, at::kLong, {requests}, "slots");
+    a.copies = data<const int64_t>(*copies, device, at::kLong, {copies->size(0), copies->size(1)}, "copies");
+    a.copies_stride = copies->size(1);
+    a.bonus = static_cast<float>(bonus);
   }
   if (steady) {
     TORCH_CHECK(residual.has_value(), "draft tokens: steady confidences are confidences");
