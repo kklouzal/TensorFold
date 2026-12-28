@@ -292,7 +292,7 @@ def test_bucket():
     assert d._bucket(9) == 9
 
 
-@pytest.mark.parametrize("tokens", [57, 64, 1024, 1031, 4100, 8192])
+@pytest.mark.parametrize("tokens", [57, 64, 576, 577, 1024, 1031, 4100, 8192])
 def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     from tensorfold.families.deepseek_v4.cuda.target import Shard
     shards = [Shard.of(tokens, r, 8) for r in range(8)]

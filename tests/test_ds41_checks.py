@@ -5,6 +5,7 @@ import math
 import shutil
 import subprocess
 import time
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ from tools.ds41_checks import (
     same_replies,
     sessions,
     smoke,
+    tool_calls,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -172,6 +174,72 @@ def test_copy_rate_counts_and_pairs_the_copies(tmp_path, capsys):
     assert printed[0].startswith("control  of 240: right 240 -> 0, gained 0, lost 240, p 0.000")
     assert printed[1].startswith("plain    of 240: right 240 -> 240, gained 0, lost 0, p 1.000")
     assert copy_rate.sign_test(1, 9) == pytest.approx(2 * 11 / 1024) and copy_rate.sign_test(5, 5) == 1.0
+
+
+def test_tool_calls_measures_and_pairs_the_failures(corpus, tmp_path, capsys):
+    files = [str(tmp_path / name) for name in ("a", "b", "c", "d")]
+    printed = []
+    for path, faults in zip(files, ((), ("invents_calls",), ("wrong_arguments",))):
+        with StubServer(*faults) as stub:
+            assert tool_calls.main(["run", path, "--url", stub.url, "--corpus", corpus, "--tries", "3"]) == 0
+        printed.append(capsys.readouterr().out.splitlines())
+    asked = [body for path, body in stub.requests if body and "tools" in body]
+    seeds = [body["seed"] for body in asked]
+    assert len(seeds) == len(set(seeds)) == 60 and all(body["max_tokens"] == 4000 for body in asked)
+    invented = sum(seed % 3 == 0 for seed in seeds)
+    assert printed[0][-1].startswith("failed: 0 of 60, 0.0% (95 %: 0.0% to 6.0%); ")
+    assert printed[1][-1].startswith(f"failed: {invented} of 60, ") and f"{invented} tag in text" in printed[1][-1]
+    assert printed[2][-1].startswith("failed: 60 of 60, 100.0%") and "60 arguments" in printed[2][-1]
+    assert sum(tried[0]["prompt"] > 95000 for tried in json.loads(Path(files[0]).read_text())["tries"].values()) == 6
+    for other, said in ((0, "+0.0% over 20 prompts, p 1.000"), (2, "+100.0% over 20 prompts, p 0.000")):
+        assert tool_calls.main(["compare", files[0], files[other]]) == 0 and said in capsys.readouterr().out
+    with StubServer() as stub:              # another limit is another question; a run of cut replies says nothing
+        short = ["--tries", "1", "--max-tokens", "2"]
+        assert tool_calls.main(["run", files[3], "--url", stub.url, "--corpus", corpus, *short]) == 2
+    assert tool_calls.main(["compare", files[0], files[3]]) == 2
+
+
+def test_tool_calls_conversations_are_well_formed():
+    from tensorfold.families.deepseek_v4.prompts_v41 import render
+
+    for name, (kind, _) in tool_calls.CASES.items():
+        tools, made = tool_calls.SETTINGS[kind][0], tool_calls.messages(name, lambda part, tokens: f"[{part} {tokens}]")
+        waiting = []
+        for said in made:
+            for call in said.get("tool_calls", ()):
+                waiting.append(call["id"])
+                reply = {"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [call]}}]}
+                assert tool_calls.failure(reply, tools) is None, (name, call)
+            if said["role"] == "tool":
+                assert waiting.pop(0) == said["tool_call_id"]
+        assert not waiting and made[-1]["role"] in ("user", "tool")
+        assert render(messages=made, tools=tools, thinking=True)
+
+
+@pytest.mark.parametrize(("message", "kind"), [
+    ({"content": "I would read it."}, "no call"), ({"content": "", "reasoning_content": "Hm."}, "no call"),
+    ({"content": "Now:\n<invoke name=\"read_file\">"}, "tag in text"), ({"content": "<｜DSML｜ calls>"}, "tag in text"),
+    ({"content": "<run_command>ls"}, "tag in text"),
+    ({"content": None, "reasoning_content": "So\n<tool_call>"}, "in reasoning"), (("find", "{}"), "unoffered"),
+    (("read_file", '{"path": '), "arguments"), (("read_file", "[]"), "arguments"), (("read_file", '{"path": 3}'), "arguments"),
+    (("read_file", '{"path": "a", "line": 1}'), "arguments"), (("read_file", '{"path": "a", "limit": true}'), "arguments"),
+    (("read_file", '{"path": "a", "limit": 9}'), None)])
+def test_tool_calls_names_the_failure(message, kind):
+    if isinstance(message, tuple):
+        message = {"content": None, "tool_calls": [{"function": dict(zip(("name", "arguments"), message))}]}
+    reply = {"choices": [{"message": message, "finish_reason": "stop"}]}
+    assert tool_calls.failure(reply, tool_calls.CODING) == kind
+    reply["choices"][0]["finish_reason"] = "length"
+    assert tool_calls.failure(reply, tool_calls.CODING) == "cut"
+
+
+def test_tool_calls_interval_widens_when_the_tries_of_a_prompt_fail_together():
+    spread, together = [(1, 10)] * 10, [(10, 10)] + [(0, 10)] * 9
+    assert tool_calls.interval(spread) == pytest.approx((0.1, 0.0552, 0.1744), abs=1e-3)        # Wilson, 10 of 100
+    rate, low, high = tool_calls.interval(together)
+    assert rate == 0.1 and low < 0.03 and high > 0.35
+    assert tool_calls.flip_test([Fraction(1, 6)] * 5 + [Fraction(0)] * 15) == 2 / 32
+    assert tool_calls.flip_test([Fraction(1, 6), Fraction(-1, 6)]) == 1.0
 
 
 # ---------------------------------------------------------------- measurements

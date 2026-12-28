@@ -56,10 +56,14 @@ class Tokens:
         self.boxes, self.abort = self.small.lines_boxes(), self.small.abort_flag()
         self.words = torch.zeros(extension().WORDS, dtype=torch.int32, device=weight.device)
 
-    def draft(self, base, anchors, out, *, noise=None, residual=None, pre=None):
+    def draft(self, base, anchors, out, *, noise=None, residual=None, pre=None, kept=None, steady=None, flags=None):
         """Writes the drafts of B requests into ``out`` INT64 [B, steps] (contiguous rows). ``base`` FP32 [5 B, 16160],
         ``anchors`` INT64 [B]; ``noise``: (seeds INT64 [B], inverse temperatures FP64 [B], anchor positions INT64 [B]).
-        With ``residual`` FP32 [5 B, 4, 5120] and ``pre`` [5 B, 4]: returns rank 0's confidence logits FP32 [B, steps]."""
+        With ``residual`` FP32 [5 B, 4, 5120] and ``pre`` [5 B, 4]: returns rank 0's confidence logits FP32 [B, steps].
+        ``kept`` FP32 [5 B, 16160]: takes the sampled requests' scores times their inverse temperature, without the noise.
+        ``steady`` FP32 [B, steps]: takes the confidences as if every step followed the anchor, which no draft moves.
+        ``flags`` INT64 [B]: a request with one draws step j with the noise of seed ^ ``ds41_reject.DRAFT_SALT`` at 8 times its
+        position + j, so no two rounds share a draw and the target never reads one; only its scores are kept then."""
         native, device = extension(), base.device
         stream = torch._C._cuda_getCurrentRawStream(device.index)
         seeds, inverse, positions = (None, None, None) if noise is None else (n.contiguous() for n in noise)
@@ -68,6 +72,6 @@ class Tokens:
         capture = self.small.begin(stream)
         native.draft(base, self.weight, self.embed, anchors.contiguous(), seeds, inverse, positions, out, residual, pre,
                      None if residual is None else self.confidence, scores, scratch, self.words, self.boxes, self.abort,
-                     self.first, self.comm.rank)
+                     self.first, self.comm.rank, kept, steady, flags)
         self.small.finish(stream, capture)
         return scores

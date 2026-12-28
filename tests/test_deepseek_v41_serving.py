@@ -1151,6 +1151,81 @@ def test_strict_dsml_token_count_and_completion_use_same_native_prompt(model_dir
     assert [(name, json.loads(args)) for name, args in calls] == EXPECTED
 
 
+class Greedy(Scripted):
+    """Writes ``reply`` where the request's grammar allows it, else the lowest token it allows."""
+
+    def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
+        import torch
+
+        self.prompts.append(list(prompt))
+        wanted = [*self.tok.encode(self.reply, add_special_tokens=False).ids, *self.eos]
+        for at in range(max_tokens):
+            row = torch.zeros(self.tok.get_vocab_size())
+            if at < len(wanted):
+                row[wanted[at]] = 1.0
+            if constraint is not None:
+                constraint.mask(row)
+            token = int(row.argmax())
+            if constraint is not None:
+                constraint.advance([token])
+            if on_tokens([token]) or token in self.eos:
+                break
+        return {}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("choice", ["required", {"type": "function", "function": {"name": "weather"}}])
+def test_a_required_call_without_strict_tools_follows_the_native_grammar(model_dir, stream, choice):
+    """It was HTTP 400: only strict tools had a grammar, and the gate of the other templates cannot write DSML."""
+    pytest.importorskip("xgrammar")
+    from tests.test_cuda_admission import http_server, post
+    from tests.test_strict_tools import _reply
+
+    app = app_for(model_dir, default_thinking=True)
+    body = {"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "tool_choice": choice,
+            "stream": stream, "max_tokens": 400}
+    assert not any("strict" in tool["function"] for tool in TOOLS)
+    # a named function is the only tool offered: the block's second call, of another one, is left out
+    block = BLOCK if choice == "required" else BLOCK.split('<｜DSML｜ invoke name="files')[0] + "</｜DSML｜ calls>"
+    app.engine = Greedy(app.tok, "check</think>\n\n" + block)
+    with http_server(app) as port:
+        status, text = post(port, body, True)
+        assert status == 200, text
+        content, calls, finish = _reply(stream, text)
+        assert not (content or "").strip() and finish == "tool_calls"
+        assert [(name, json.loads(args)) for name, args in calls] == EXPECTED[:len(TOOLS) if choice == "required" else 1]
+        # prose is not a call: the grammar holds the reply to the opener of one
+        app.engine = Greedy(app.tok, "check</think>It is sunny.")
+        status, text = post(port, {**body, "stream": False, "max_tokens": 24}, True)
+        assert status == 200 and "sunny" not in text
+        app.engine = Greedy(app.tok, "check</think>It is sunny.")           # auto stays free, and without a grammar
+        status, text = post(port, {**body, "stream": False, "tool_choice": "auto"}, True)
+        assert status == 200 and "It is sunny." in text
+        status, text = post(port, {**body, "response_format": {"type": "json_object"}}, True)
+        assert status == 400 and "cannot be combined with tool_choice" in text
+    assert app.prepare({**body, "tool_choice": "auto"}, True).calls is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_required_call_that_repeats_a_parameter_keeps_its_last_value(model_dir, stream):
+    """The grammar of a tool without ``strict`` cannot forbid it, and the finished reply was lost as a server error."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.families.deepseek_v4.strict_tools_v41 import INVOKE, INVOKE_END, PARAM, PARAM_END, Plan
+    from tests.test_cuda_admission import http_server, post
+    from tests.test_strict_tools import _reply
+
+    value = lambda text: f'{PARAM}city" string="true">{text}{PARAM_END}\n'
+    block = f'{Plan.opener}\n{INVOKE}weather">\n{value("Rome")}{value("Oslo")}{INVOKE_END}\n</｜DSML｜ calls>'
+    app = app_for(model_dir, default_thinking=True)
+    app.engine = Greedy(app.tok, "check</think>\n\n" + block)
+    with http_server(app) as port:
+        status, text = post(port, {"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS,
+                                   "tool_choice": "required", "stream": stream, "max_tokens": 400}, True)
+    assert status == 200, text
+    content, calls, finish = _reply(stream, text)
+    assert finish == "tool_calls" and [(name, json.loads(args)) for name, args in calls] == [("weather", {"city": "Oslo"})]
+
+
 def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     """--vision: each image part renders as one trusted placeholder (request text spelling it stays text) and the
     frontend expands it to the image's span; the prompt-cache ids of a span follow the image's pixels."""
@@ -1823,3 +1898,57 @@ def test_chat_prompts_reach_an_engine_taking_prompt_ids_compact_with_the_same_id
     assert engine.received == [again.prompt]                             # generate_gated did not copy it
     raw = app.prepare({"prompt": want, "max_tokens": 8}, False)          # token ids as given: no compact copy
     assert raw.prompt == want and raw.prompt_ids is None
+
+
+def test_a_misspelled_parameter_end_is_no_text_of_a_required_call(model_dir):
+    """With a second blank or a Chinese name the end was text of the value: the reply ran to its token limit without a call."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.engine.grammar import matcher
+    from tensorfold.families.deepseek_v4 import strict_tools_v41
+
+    app = app_for(model_dir)
+    grammars, plan = app._grammars(), strict_tools_v41.Plan(TOOLS[:1], required=True, parallel=False)
+    compiled, end = grammars.compile(plan.spec), strict_tools_v41.PARAM_END
+
+    def written(value):
+        call = (f'{strict_tools_v41.OPEN}\n{strict_tools_v41.INVOKE}weather">\n{strict_tools_v41.PARAM}city" string="true">'
+                f'{value}{end}\n{strict_tools_v41.INVOKE_END}\n{strict_tools_v41.CLOSE}')
+        m = matcher(grammars.xgr, compiled)
+        return all(m.accept_token(i) for i in app.tok.encode(call, add_special_tokens=False).ids)
+
+    assert all(written(value) for value in ("Oslo", "", "a </b>  c </", "a <｜DSML｜ b"))
+    assert not any(written(slip) for slip in (end.replace(" ", "  "), end.replace(" ", ""), end.replace("parameter", "参数")))
+
+
+def test_a_closing_mark_stays_text_of_an_ordinary_tool_beside_a_strict_one(model_dir):
+    """Only a forced call gives up the mark in its values; elsewhere the value was cut at it, with HTTP 200."""
+    pytest.importorskip("xgrammar")
+    from tensorfold.engine.grammar import matcher
+    from tensorfold.families.deepseek_v4 import strict_tools_v41 as v41
+
+    app = app_for(model_dir)
+    strict = {"type": "function", "function": {"name": "st", "strict": True, "parameters": {
+        "type": "object", "properties": {}, "additionalProperties": False}}}
+    call = (f'{v41.OPEN}\n{v41.INVOKE}weather">\n{v41.PARAM}city" string="true">doc: {v41.CLOSING} note> end{v41.PARAM_END}\n'
+            f'{v41.INVOKE_END}\n{v41.CLOSE}')
+    ids = app.tok.encode(call, add_special_tokens=False).ids
+    for required in (False, True):
+        grammars, plan = app._grammars(), v41.Plan([strict, TOOLS[0]], required=required, parallel=False)
+        m = matcher(grammars.xgr, grammars.compile(plan.spec))
+        assert all(m.accept_token(i) for i in ids) is not required
+
+
+@pytest.mark.parametrize("value", ['" string="true">x {} y', '" string="false">"x {} y"'])
+def test_a_block_end_inside_a_value_does_not_end_the_reading(value):
+    """The reader starts at the first block end it sees. There the real end can be cut anywhere: that is no error yet."""
+    from tensorfold.families.deepseek_v4 import strict_tools_v41 as v41
+
+    plan = v41.Plan(TOOLS[:1], required=False, parallel=False)
+    call = (f'{v41.OPEN}\n{v41.INVOKE}weather">\n{v41.PARAM}city{value.format(v41.CLOSE)}{v41.PARAM_END}\n'
+            f'{v41.PARAM}note" string="true">z{v41.PARAM_END}\n\n{v41.INVOKE_END}\n{v41.CLOSE}')
+    for end in range(call.index(v41.CLOSE) + len(v41.CLOSE), len(call)):         # a finished reply may end inside a character
+        assert plan.content(call[:end] + "\ufffd", finished=True) == call[:end] + "\ufffd"
+    reader = plan.reader()
+    parts = [part for i in range(1, len(call) + 1) for delta in reader.feed(call[:i]) for part in delta["tool_calls"]]
+    assert "".join(p["function"].get("arguments", "") for p in parts) == json.dumps(
+        {"city": f"x {v41.CLOSE} y", "note": "z"}, ensure_ascii=False, separators=(",", ":"))

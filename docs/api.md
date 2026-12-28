@@ -283,9 +283,14 @@ It does not hold, and replies may differ (greedy ones included), when any of the
   experts are added up. The per-row Triton/CUDA kernels themselves are batch invariant (an expert's output, the indexer
   score kernels, dense rows up to 64): what differs are the row-count-dependent choices above.
 - **Drafting.** Verify rows are computed in multi-row frames and decode rows are not, so their scores are not bit
-  identical. Each emitted token is still the target's own keyed draw (greedy: argmax) from its verify row, so drafting
+  identical. Each emitted token is still the target's own keyed draw (greedy: argmax) from its verify row, unless rejection sampling
+  verifies the drafts (next point); either way drafting
   adds no drafter bias to the reply's distribution. A drafted reply can still differ from its `"draft": false` run
   wherever a draw or argmax sits at a near tie.
+- **Rejection sampling of drafts**, on by default for sampled streams without a top-p or min-p cut, a grammar or a temperature below 0.1.
+  Such a reply follows the target's distribution but is not the keyed draw of its seed: it differs from the undrafted reply, and
+  depends on how its rounds were cut, so a cold prompt and its cached repeat give different replies. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0`
+  brings the keyed draw back. [How it works](recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts).
 - **Prefix-cache state.** A resumed prefix holds the KV its first run wrote (reply tokens' KV from decode or verify
   rows), and a cold prompt recomputes it with prefill kernels on other chunk shapes.
 - **Expert placement.** A live rebalance (at most once an hour) sums the experts in another order, and so can a restart:
@@ -448,7 +453,9 @@ tools: a token that leaves them is replaced by the rest of the first offered nam
 rendered call gives that text. A named function is the only tool the template offers. Each fix depends only on the tokens before
 it; the same prefix receives the same envelope fix in drafted, serial and concurrent decoding. The server stops the engine at a
 fix and decodes on from the reply. The model writes the arguments; a malformed call returns as content. A request with strict
-tools uses their grammar instead (below), which also holds the arguments.
+tools uses their grammar instead (below), which also holds the arguments. DeepSeek-V4.1 uses that grammar for every such
+request: without `strict` it holds the calls' markup and tool names, not the arguments, except that a text value of a forced
+call ends at the first `</｜DSML｜`: whatever the model wanted to write from there on is lost, without an error.
 
 ## Structured output
 
@@ -517,7 +524,8 @@ The grammar holds only the calls and what `tool_choice` asks; prose is the model
   `required` or a named function allows only blanks (at most 32) and calls separated by newlines.
   `parallel_tool_calls: false` ends the reply after its first call.
 - **Tools without `strict`** in the same request keep their names and markup well formed; their values are not
-  checked and decode as for any request.
+  checked. Under `required` or a named function a text value ends at its first `</｜DSML｜`. The model may write a parameter
+  twice in such a call; the last value counts.
 - **Reading:** the server reads strict replies exactly as the grammar wrote them, not with the lenient parser above.
   `arguments` keeps each JSON value as the model wrote it (spacing included); the Python-scalar XML profile converts
   only its scalar spellings to JSON. Streamed deltas add up to the same argument string. A call cut short by
@@ -582,14 +590,14 @@ literal values must exclude the renderer's parameter delimiter (`</parameter>` f
 `</｜DSML｜ parameter>` for DeepSeek-V4.1). Tool and parameter names must fit the renderer's markup.
 Strict tools require a supported renderer and an engine with grammar support. They are refused beside
 `response_format` or the `guided_*` fields and on the modern Flash Next provider on two GPUs under `--parallel`.
-`strict: false` keeps the lenient path. Clients that validate ordinary tool arguments before execution can explicitly
+`strict: false` keeps the lenient path, except for a forced call on DeepSeek-V4.1 ([above](#function-tools)). Clients that validate ordinary tool arguments before execution can explicitly
 choose that path without changing their schemas. TensorFold never retries a strict request without enforcement or
 silently drops its constraints.
 
 Active structured output or strict tools cannot be combined with `ignore_eos: true`; the server returns HTTP 400
 before generation or streaming. A grammar's terminal token ends its guarantee, so continuing past it cannot preserve
 the requested constraint. Ordinary unconstrained requests, non-strict tools and tools disabled by `tool_choice: none`
-retain normal `ignore_eos` behavior.
+retain normal `ignore_eos` behavior, except that a forced call on DeepSeek-V4.1 is refused with it as strict tools are.
 
 `response_format.json_schema.strict: true` is checked against the same enforceable subset before compilation; unsupported
 constraints return HTTP 400. The bounded finite-string-enum uniqueness extension uses the same owned grammar in strict function

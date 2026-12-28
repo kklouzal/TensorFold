@@ -175,9 +175,11 @@ def test_row_split_prefill_restores_candidate_rows_in_request_order():
                     recv.copy_(send)
                     return
                 expected_rows = gathered_outputs[send.shape[1]] if publish else picks
-                framed = torch.full((world * 32, send.shape[1]), -1, dtype=send.dtype, device=send.device)
+                groups, group = attention_ops.split_groups(tokens, world)
+                assert groups == 1
+                framed = torch.full((world * group, send.shape[1]), -1, dtype=send.dtype, device=send.device)
                 framed[:tokens].copy_(expected_rows)
-                framed = framed.view(world, 32, -1)
+                framed = framed.view(world, group, -1)
                 assert torch.equal(send, framed[rank])
                 recv.copy_(framed)
 
@@ -274,15 +276,16 @@ def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch, first):
     want = torch.empty(tokens, 512, dtype=torch.int32, device=DEVICE)
     mu_reindex.select_ranked(want, full, positions, valid, 1, mu_topk.topk, candidates=pool, block=block,
                              publish=False)
+    _, group = attention_ops.split_groups(tokens, world)
     for rank in range(world):
         def all_gather(send, recv):
             recv.copy_(send)                     # both ranks hold the same heads; the other rank's rows are unread
 
         got = attention_ops.select_rows_split(q, w, keys, positions, valid, 1, first_position=first, rank=rank,
                                               world=world, all_gather=all_gather, hierarchy=(pool, block, False))
-        mine = [r for r in range(tokens) if r // 32 % world == rank]
+        mine = [r for r in range(tokens) if r // group % world == rank]
         assert torch.equal(got[mine], want[mine]) and (want >= 0).any()
-    assert calls == [32, 32]
+    assert calls == [20, 20]
 
 
 def test_target_publish_consume_and_reset_per_forward(monkeypatch):
