@@ -22,12 +22,12 @@ def _local_bank(ids, weights, first, count):
     return torch.where(owns, ids - first, 0).int(), torch.where(owns, weights, 0)
 
 
-def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=False):
+def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=False, tokens=1025):
     from tensorfold.cuda.sm70 import ds41_lattice_moe, onecat_ds41
     from tensorfold.families.deepseek_v4.cuda import target, vision
     from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc, router
 
-    tokens, experts, width = 1025, 384, 4
+    experts, width = 384, 4
     geometry = SimpleNamespace(top_k=6, routed_scale=1.5)
     x = torch.zeros(tokens, width, dtype=torch.float16, device=device)
     logits = torch.full((tokens, experts), -8.0, dtype=torch.float32, device=device)
@@ -122,14 +122,16 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
     invoke(rows % 3 == 0)  # Exercise both bias vectors on every shard, including the ragged tail.
 
 
+@pytest.mark.parametrize("tokens", (577, 1025))
 @pytest.mark.parametrize("rank", [0, 7])
-def test_sequence_shard_gathers_before_expert_localization(monkeypatch, rank):
-    _exercise_sp_routes(monkeypatch, rank, "cpu")
+def test_sequence_shard_gathers_before_expert_localization(monkeypatch, rank, tokens):
+    _exercise_sp_routes(monkeypatch, rank, "cpu", tokens=tokens)
 
 
+@pytest.mark.parametrize("tokens", (577, 1025))
 @pytest.mark.parametrize("moved", (False, True))
-def test_retained_sp_reuses_padded_fp32_send_only_for_moved_text_layers(monkeypatch, moved):
-    _exercise_sp_routes(monkeypatch, 7, "cpu", fp32_sp=True, moved=moved)
+def test_retained_sp_reuses_padded_fp32_send_only_for_moved_text_layers(monkeypatch, moved, tokens):
+    _exercise_sp_routes(monkeypatch, 7, "cpu", fp32_sp=True, moved=moved, tokens=tokens)
 
 
 @pytest.mark.parametrize(("moved", "round_tag", "fused"), [

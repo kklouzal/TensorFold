@@ -299,7 +299,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     and ETP1 down holds the whole GGUF blocks covering the input cut [left, left + intermediate). transcoded: both
     projections per tile through the canonical bank (the test oracle)."""
     tokens = x.shape[0]
-    if fp32_sp_rows is not None and (out is not None or gate.shape[1] != ROWS or not 1024 <= tokens <= 8192
+    if fp32_sp_rows is not None and (out is not None or gate.shape[1] != ROWS or not MIN_TOKENS <= tokens <= 8192
                                      or type(fp32_sp_rows) is not int or fp32_sp_rows != (tokens + 7) // 8 * 8):
         raise ValueError("a padded FP32 SP output requires the ETP4 grouped prefill path")
     if gate_type not in LATTICE or down_type not in LATTICE:

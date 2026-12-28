@@ -9,6 +9,10 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: short and medium prompts start sooner.** The index scan of 33 to 127 new rows is split over the GPUs, and
+  prompts run sequence parallel from 576 rows instead of 1,024. Behind a long chat, 60 new tokens take 44 ms of GPU time instead of 76,
+  100 take 106 instead of 164 and 1,000 take 299 instead of 374 (eight GPUs at 150 W). Decoding is not measurably faster.
+  [What was measured](docs/development/experiments.md#scheduling-and-prompts)
 - **DeepSeek-V4.1 on V100: sampled replies are about 3% faster; a seed gives another reply than before.** The drafts of a round are
   verified together by rejection sampling (block verification). Every token still follows the model's distribution, but a sampled
   reply is no longer the undrafted one of its seed, and a cold prompt and its cached repeat differ. Greedy replies and rounds are
