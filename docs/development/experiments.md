@@ -416,11 +416,12 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   | 256 | +0.00121 [+0.00044, +0.00201] | fails |
   | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
 
-* **Split the index scan of 9 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
+* **Split the index scan of 33 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
   GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
   of the faster of two sessions, after: 45 prompts of one session in a later window): 40 rows 60 to 37 ms,
-  60: 76 to 44, 100: 164 to 106, 127: 191 to 123, 128 to 130: 2 ms less. Behind a 20K chat 20 and 40 rows take about 1 ms more.
-  39 of 39 greedy replies are the same.
+  60: 76 to 44, 100: 164 to 106, 127: 191 to 123, 128 to 130: 2 ms less. 39 of 39 greedy replies are the same.
+  **From 9 rows on: rejected** (eight GPUs at 200 W, 2026-12-28, medians of 10): 12 to 23 rows took 36.6 instead of 32.0 ms behind a 20K
+  chat and 39.0 instead of 35.5 behind 180K. Up to 32 rows the unsplit scan is one tile; the 33rd starts a second, 46 instead of 40 ms.
 * **Sequence parallel from 576 rows instead of 1,024** (`15e1655b`). **Adopted.** As above: 600 rows 260 to 206 ms, 1,000: 374 to 299,
   2,000: 497 to 489; 600 rows of a new chat 242 to 189. Last bits change. Loss of the forced texts +0.00026, interval to +0.00125; the
   rows after a cut at 576 to 1,023 rows +0.00104, interval to +0.00240, which **missed the limit of +0.002**. By a rule written before the
