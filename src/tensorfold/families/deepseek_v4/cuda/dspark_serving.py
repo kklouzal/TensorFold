@@ -141,12 +141,25 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
         recorder = Recorder(max(tokens for _, _, tokens, _ in shapes), engine.comm, engine.rank, target.device, every,
                             law=proposal_law())
     posted = PostedDrafts(target.device) if engine.rank == 0 and target.device.type == "cuda" else None
-    build = lambda widths: tuple(
+    build = lambda widths, classes=lambda bucket: verify_classes(bucket, engine.context): tuple(
         SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True, tokens=tokens,
                   menu=menu, copies=copies, posted=posted, rejection=rejection, recorder=recorder)
         for bucket, depth, tokens, menu in widths
-        for index_context in verify_classes(bucket, engine.context))
-    return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain), recorder=recorder)
+        for index_context in classes(bucket))
+    owner = FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain), recorder=recorder)
+    from . import ab                    # experiment only
+
+    for number, table in enumerate(ab.tables(), 1):
+        made = []
+        own = [(bucket, depth, *rows) for bucket, depth, tokens, menu in table
+               if (rows := own_rows(bucket, depth, tokens, menu)) is not None]
+        for widths in (table, own):
+            made.append({(shape.bucket, shape.index_context): shape
+                         for shape in build(widths, lambda bucket: verify_classes(bucket, engine.context)[:1])})
+        for shape in (*made[0].values(), *made[1].values()):
+            shape.variant = number
+        owner.alternates[number] = tuple(made)
+    return owner
 
 
 def decide(choices, anchor, proposed, room, eos):
