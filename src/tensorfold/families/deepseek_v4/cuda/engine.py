@@ -1652,8 +1652,8 @@ class DS41Engine:
                         self._expert_events["committed"] += 1
                     moved, captured = self.expert_live.timing
                     print(f"[tensorfold] DeepSeek live expert placement epoch {self.expert_live.epoch} committed "
-                          f"{time.perf_counter() - held:.1f} s after admissions were held (experts moved in "
-                          f"{moved:.1f} s; " + ("captures kept" if captured is None else
+                          f"{time.perf_counter() - held:.4f} s after admissions were held (experts moved in "
+                          f"{moved:.4f} s; " + ("captures kept" if captured is None else
                                                 f"recaptured in {captured:.1f} s")
                           + f"; {decoder.live()} live requests resume)", flush=True)
             self.expert_observer.resume_after_placement()

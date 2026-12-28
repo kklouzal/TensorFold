@@ -32,7 +32,7 @@ class ExpertObserver:
         self.usage = ExpertUsage(device)
         self.history = history
         self.minimum_routes = minimum_routes
-        self.sample_every = sample_every
+        self.sample_every = 1
         self.random = Random(0)
         self.eager_flags = torch.arange(3, dtype=torch.int64, device=device)
         self.worker = ThreadPoolExecutor(1, thread_name_prefix="ds41-expert-history")
@@ -65,21 +65,37 @@ class ExpertObserver:
                 return
             self.copy_pending = False
             self.write = self.worker.submit(self._record, snapshot)
-            self.next_poll = now + 60
+            self.next_poll = now + 0.25
         else:
             if not self.usage.request_snapshot():
                 raise RuntimeError("expert usage snapshot buffer is already owned")
             self.copy_pending = True
-            self.next_poll = now + 1
+            self.next_poll = now + 0.25
 
     def _record(self, snapshot, *, closing=False) -> None:
+        import numpy, time
+        os.makedirs("/state/rec", exist_ok=True)
+        self.recorded = getattr(self, "recorded", -1) + 1
+        numpy.save(f"/state/rec/{self.recorded:06d}.npy", snapshot.numpy().astype("int32"))
+        with open("/state/rec/times.txt", "a") as out:
+            print(self.recorded, time.time(), file=out)
         if self.history.record(snapshot.tolist()) or closing:
             self.history.flush()
         # Check the gate on every snapshot, not only on flushes: a flush follows a
         # half-life of new routes, which the persisted gate may not need.
         if not closing and self.publish_live is not None:
-            proposal = (self.history.live_recommendation(minimum_routes=self.minimum_routes) if TEST_REBALANCES is None
-                        else self.history.test_recommendation(limit=TEST_REBALANCES))
+            proposal = None
+            if os.path.exists("/state/move"):
+                from .expert_transfer import plan_expert_transfers
+                with open("/state/move") as asked:
+                    k = int(asked.read())
+                os.remove("/state/move")
+                epoch, active = self.history.placement_snapshot()
+                rows = [list(row) for row in active]
+                for i in range(k):
+                    row, slot = rows[i % len(rows)], (7 * epoch + i // len(rows)) % 192
+                    row[slot], row[192 + slot] = row[192 + slot], row[slot]
+                proposal = epoch, plan_expert_transfers(active, tuple(map(tuple, rows)), etp=4)
             if proposal is not None:
                 self.publish_live(proposal)
 
