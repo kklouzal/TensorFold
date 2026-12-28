@@ -9,11 +9,13 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
-- **DeepSeek-V4.1 on V100: the expert balancer evens out prompts and decoding separately.** It used one weighted sum of both
-  loads, in which opposite errors cancelled: on one server's saved history the busier group had 7.2% too much of the prompts'
-  work and 2.4% of decoding's, and the sum showed 0.7%. Planned from the same history both fall to 0.4%. The limits on how often
-  experts move are the same. `/stats` `expert_balance` has no `objective_imbalance` any more. The effect on speed is not
-  measured. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
+- **DeepSeek-V4.1 on V100: the expert balancer finds one placement that fits all recent work.** It used one fading average of prompts
+  and decoding, in which opposite errors cancelled, and followed the latest work. Now it keeps the last 24 periods of prompts and of
+  decoding apart and evens the expert groups in all of them, decoding first. Replayed with recorded routes of ten kinds of work, the
+  busier group has 1.3 to 2.4% too much decoding work instead of 3.8 to 6.1%, and 2.1 to 4.3% too much prompt work instead of 7.1 to
+  9.8%, and experts move in about half as many hours, still at most once each. The speed is not measured. The state file becomes
+  version 5: older releases cannot read it, so keep a copy if you may roll back. `/stats` `expert_balance` has `periods` and no
+  `objective_imbalance`. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
 - **DeepSeek-V4.1 on V100, `--prefix-host-shared`: a prompt that moves another chat to host memory no longer waits for the copy.** The next
   restore waits for it instead. Not timed. [One-copy host tier](docs/components/deepseek-v41-prefix-cache.md)
 - **DeepSeek-V4.1: `/stats` tells why a chat's prompt was computed again.** `reply_audit` counts finished chats by what their prompt

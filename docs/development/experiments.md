@@ -277,11 +277,22 @@ beside the router and the routed experts. The routed experts are the largest par
   for the fit (0.5 is ideal), but 0.613 on other data, against 0.595 with no placement at all. The load of an expert
   correlates weakly between workloads (r 0.17 to 0.23).
 * **Place by co-activation of experts.** **Ruled out.** The imbalance of a round matches independent random picks.
-* **Balance prompts and decoding as two loads, not as one weighted sum.** **In the product, speed not measured.** Their errors had
-  opposite signs in 33 of 40 layers of a saved history (epoch 73), so the sum hid them. 50 swaps in 30 layers take the mean error
-  from 7.2% to 0.4% (prompts) and from 2.4% to 0.3% (decoding). Simulated with a load that changes from hour to hour, a
-  move takes more swaps than before (15 instead of 2 on average at a spread of 0.3); stopping at half the admission gain saves a
-  third of them and leaves the next hour equally even.
+* **One expert placement that is even for each recent period of prompts and of decoding.** **In the product, speed not measured.**
+  Prompts and decoding, and also two kinds of work, overload opposite groups: in a saved history (epoch 73) prompts and decoding did
+  so in 33 of 40 layers. One weighted sum hides that, and one fading average follows the latest work. Replay with the routes of ten
+  kinds of work (code, prose, other languages and so on) that a server recorded on 2026-12-28; the plan saw other conversations than
+  those it was scored on. Excess of the busier group over the mean, prompts / decoding, and the share of hours with a move:
+
+  | Rule | Kinds mixed | Long stays | Light traffic | Kinds the plan never saw |
+  | --- | ---: | ---: | ---: | ---: |
+  | never move | 7.9 / 9.7% | 10.3 / 11.6% | 11.1 / 11.5% | 7.4 / 9.4% |
+  | one average of the weighted sum (before) | 7.1 / 4.6%, 1.00 | 8.1 / 3.8%, 0.92 | 9.8 / 6.1%, 1.00 | 6.9 / 6.0%, 1.00 |
+  | two averages, prompts and decoding | 4.4 / 3.9%, 1.00 | 4.7 / 3.0%, 0.99 | 7.5 / 5.2%, 1.00 | 5.8 / 5.4%, 1.00 |
+  | **24 periods of each** | 2.1 / 1.3%, 0.51 | 3.0 / 1.7%, 0.70 | 4.3 / 2.4%, 0.43 | 5.1 / 4.8%, 0.33 |
+
+  Periods of 32,768 routes, 32 of them, gain 0.1 to 0.4 points of decoding for about three times the swaps. Of the other settings, half
+  the admission gain gives 0.1 to 0.2 points for 1.5 to 3 times the swaps; twice that gain, or at most two swaps a layer, lose up to
+  0.5. Limits: ten kinds of synthetic work, and an hour of traffic is a short recording scaled up.
 * **Give a slower card less work, or more power.** **Declined**, project decision.
 * **At a live placement, exchange only the copies that changed.** **Ruled out.** The moves take 0.1 s at most.
 
