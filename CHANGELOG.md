@@ -12,7 +12,7 @@ Newest first within each part.
 - **DeepSeek-V4.1: `tool_choice: "required"` and a named function work without `strict` tools.** They were refused with
   HTTP 400. The reply now follows the grammar of strict tools, which holds its calls' markup and tool names and leaves the
   arguments free, except that a text value ends at its first `</｜DSML｜`. [Function tools](docs/api.md#function-tools)
-- **DeepSeek-V4.1 on V100: short and medium prompts start sooner.** The index scan of 9 to 127 new rows is split over the GPUs, and
+- **DeepSeek-V4.1 on V100: short and medium prompts start sooner.** The index scan of 33 to 127 new rows is split over the GPUs, and
   prompts run sequence parallel from 576 rows instead of 1,024. Behind a long chat, 60 new tokens take 44 ms of GPU time instead of 76,
   100 take 106 instead of 164 and 1,000 take 299 instead of 374 (eight GPUs at 150 W). Decoding is not measurably faster.
   [What was measured](docs/development/experiments.md#scheduling-and-prompts)
