@@ -299,7 +299,7 @@ class DS41Engine:
                  vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", expert_tensor_parallel_size: int | None = None,
                  expert_placement: Path | None = None, expert_balance_state: Path | None = None,
-                 expert_balance_sample_every: int = 64, expert_balance_half_life: int = 262_144,
+                 expert_balance_sample_every: int = 64, expert_balance_half_life: int = 1_572_864,
                  no_expert_balance: bool = False,
                  kv_full_windows: str | None = None,
                  draft_root: Path | None = None, dspark_fixed_depth: int | None = None,
@@ -535,7 +535,7 @@ class DS41Engine:
         if expert_balance_state is not None:
             key = "deepseek-v41/expert-history-startup-v1"
             if rank == 0:
-                from .expert_balance_state import open_startup_history
+                from .expert_balance_state import fresh_routes, open_startup_history
                 from .expert_observer import ExpertObserver
 
                 try:
@@ -550,7 +550,7 @@ class DS41Engine:
                         print(f"[tensorfold] DeepSeek expert startup rebalance from epoch {previous}: "
                               f"{changed} layers changed; placement epoch {epoch} committed", flush=True)
                     self.expert_observer = ExpertObserver(device, history, sample_every=expert_balance_sample_every,
-                                                          minimum_routes=expert_balance_half_life)
+                                                          minimum_routes=fresh_routes(expert_balance_half_life))
                     startup.observer = self.expert_observer
                 except (OSError, ValueError, RuntimeError, OverflowError) as exc:
                     from tensorfold.cleanup import rollback

@@ -432,7 +432,7 @@ The [recipe](recipes/deepseek-v41-v100.md) explains how.
 | `--expert-balance-state FILE` | `expert-balance.json` in the model's directory. The history over restarts. |
 | `--expert-placement PLAN` | Unset. Starts with a given placement instead of the one from the history. |
 | `--expert-balance-sample-every N` | `64`. Looks at one of N passes on average. |
-| `--expert-balance-half-life ROUTES` | `262144`. After how many observed routes old counts weigh half. |
+| `--expert-balance-half-life ROUTES` | `1572864`. After how many observed routes of a phase and layer old ones weigh half. |
 
 ### Environment variables
 

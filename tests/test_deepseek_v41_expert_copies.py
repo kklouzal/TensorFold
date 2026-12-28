@@ -21,7 +21,7 @@ def test_every_rank_gets_the_same_split_and_its_partners_bytes(monkeypatch):
     generator = torch.Generator().manual_seed(0)
     placement = tuple(tuple(torch.randperm(EXPERTS, generator=generator).tolist()) for _ in range(LAYERS))
     shares = torch.rand(LAYERS, EXPERTS, generator=generator).tolist()
-    history = SimpleNamespace(snapshot=lambda: ((None, shares), None))
+    history = SimpleNamespace(decode_load=lambda: shares)
     sent, chosen, engines = {}, [], []
 
     def bytes_of(layer, expert, lane, bank):       # what a rank's slice of an expert holds

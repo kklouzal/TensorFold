@@ -23,7 +23,9 @@ def choose(engine, placement):
     """``busiest`` of ``placement`` by the balancer's history, which only rank 0 keeps. Every rank calls it at the same point."""
     chosen = [0] * (len(placement) * 2 * COPIES)
     if engine.rank == 0:
-        (_, shares), _ = engine.expert_observer.history.snapshot()      # decode routes
+        shares = engine.expert_observer.history.decode_load()
+        if shares is None:              # nothing decoded yet: any two will do
+            shares = [[0.0] * len(row) for row in placement]
         chosen = list(chain.from_iterable(chain.from_iterable(busiest(shares, placement, group_slots=len(placement[0]) // 2))))
     chosen = iter(engine._gather_ints(chosen)[0])
     return tuple(tuple(tuple(islice(chosen, COPIES)) for _ in range(2)) for _ in placement)

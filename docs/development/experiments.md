@@ -260,6 +260,9 @@ beside the router and the routed experts. The routed experts are the largest par
 * **The unrolled path for single routes at every size.** **Restricted** to launches of up to 24 units. Used everywhere
   it was x1.006 to 1.009 from 33 rows. An earlier verdict of "1.4% faster" was
   [wrong](performance-engineering.md#wrong-comparisons).
+* **An expert's units take the same tile one after another** (`0dc691b5` (a)). **Rejected** (four GPUs at 150 W,
+  2026-12-26). With a server's routes the launch takes 5.5% (0.4) longer at 24 to 48 rows and 7% at 64.
+* **Prices of units and routes fitted at 150 W.** **Rejected.** Sampled tokens/s -0.86% (0.35) in one server.
 * **Read weights with `__ldg`; keep IQ2 signs apart; 64-row down items.** **No gain**, not kept.
 * **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
   -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
@@ -274,6 +277,31 @@ beside the router and the routed experts. The routed experts are the largest par
   for the fit (0.5 is ideal), but 0.613 on other data, against 0.595 with no placement at all. The load of an expert
   correlates weakly between workloads (r 0.17 to 0.23).
 * **Place by co-activation of experts.** **Ruled out.** The imbalance of a round matches independent random picks.
+* **One expert placement that is even for each recent period of prompts and of decoding.** **In the product, speed gain not shown.**
+  Prompts and decoding, and also two kinds of work, overload opposite groups: in a saved history (epoch 73) prompts and decoding did
+  so in 33 of 40 layers. One weighted sum hides that, and one fading average follows the latest work. Replay with the routes of ten
+  kinds of work (code, prose, other languages and so on) that a server recorded on 2026-12-28; the plan saw other conversations than
+  those it was scored on. Excess of the busier group over the mean, prompts / decoding, and the share of hours with a move:
+
+  | Rule | Kinds mixed | Long stays | Light traffic | Kinds the plan never saw |
+  | --- | ---: | ---: | ---: | ---: |
+  | never move | 7.9 / 9.7% | 10.3 / 11.6% | 11.1 / 11.5% | 7.4 / 9.4% |
+  | one average of the weighted sum (before) | 7.1 / 4.6%, 1.00 | 8.1 / 3.8%, 0.92 | 9.8 / 6.1%, 1.00 | 6.9 / 6.0%, 1.00 |
+  | two averages, prompts and decoding | 4.4 / 3.9%, 1.00 | 4.7 / 3.0%, 0.99 | 7.5 / 5.2%, 1.00 | 5.8 / 5.4%, 1.00 |
+  | **24 periods of each** | 2.2 / 1.3%, 0.51 | 3.1 / 1.7%, 0.65 | 4.8 / 2.6%, 0.48 | 5.2 / 5.0%, 0.33 |
+
+  Periods of 32,768 routes, 32 of them, gain 0.1 to 0.4 points of decoding for about three times the swaps. Of the other settings, half
+  the admission gain gives 0.1 to 0.2 points for 1.5 to 3 times the swaps; twice that gain, or at most two swaps a layer, lose up to
+  0.5. Limits: ten kinds of synthetic work, and an hour of traffic is a short recording scaled up.
+  The newest period weighs only as much as it is full: with its full weight from the start, 8 to 128 routes in it moved experts in 2 to
+  11 of 12 layers in a simulation of unchanged work, and now in none.
+
+  Speed of the new rule's placements against the old one's, two of each in turns in one server (eight GPUs at 200 W, 2026-12-28, 12 to
+  16 turns, standard error in brackets): decode rounds +1.0% (1.0) at two streams and +0.3% (1.3) at six, prompts of about 12K tokens
+  -1.0% (1.0). Free replies are too uneven to show the few tenths of a percent that the counts promise for decoding; the same
+  comparison with forced replies is open. A live move held new requests for 0.17 s with 50 swaps and 0.19 s with 200 at four streams.
+  The 188 moves of this test, of 331 to 1,134 swaps each, held them for 0.27 s in the median and 1.05 s at most. The moving itself took
+  about 0.2 s of the longest ones; the rest was probably the wait for a begun prompt chunk.
 * **Give a slower card less work, or more power.** **Declined**, project decision.
 * **At a live placement, exchange only the copies that changed.** **Ruled out.** The moves take 0.1 s at most.
 

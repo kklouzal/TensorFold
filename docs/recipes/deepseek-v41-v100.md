@@ -553,12 +553,13 @@ PNG of that size 30 ns, lossy WebP 33 ns), Pillow decode and resize on the V100 
 
 A layer's 384 routed experts are divided between the expert groups. If one group gets the busy ones, every stream waits for it. The
 server therefore counts which experts are used, and moves them. `/stats` `expert_balance` shows the state of the history, the epoch,
-the progress to the next move, the imbalance (busiest group over the mean) and the counts of proposals, commits and refusals.
+the progress to the next move, the number of periods kept, the imbalance of prompts and of decoding (busiest group over the mean,
+averaged over the periods) and the counts of proposals, commits and refusals.
 
 | Flag | Meaning |
 | --- | --- |
 | `--expert-balance-state FILE` | where history and placement are kept (default: `expert-balance.json` in the model folder). Give a writable, persistent folder if the model is mounted read-only |
-| `--expert-balance-sample-every`, `--expert-balance-half-life` | one forward in 64 on average is counted; 262,144 observed routes for each phase and layer are the half-life. Leave them alone outside tests |
+| `--expert-balance-sample-every`, `--expert-balance-half-life` | one forward in 64 on average is counted; after 1,572,864 observed routes of a phase and layer old ones weigh half. Leave them alone outside tests |
 | `--expert-placement PLAN` | start with a given placement: [below](#a-placement-from-a-file) |
 | `--no-expert-balance` | no counting, no saved placement, no second copies |
 
@@ -566,25 +567,35 @@ the progress to the next move, the imbalance (busiest group over the mean) and t
 they ran; empty places and warm-up do not count. The counters live on the GPU inside the kernels. About once a minute they are copied
 to host memory (240 KiB), and a worker thread updates the history and plans.
 
-**When experts move.** Each layer has one score: the load of prompts and of decoding, each normalized, decoding weighted three times
-(`DECODE_WEIGHT`), since that is where every stream waits. The planner swaps experts between groups and changes a layer only if its
-busiest group falls by at least 2% of the mean load (`MIN_GAIN`). A move needs at least one half-life of routes in the least observed
-layer, and at least one hour, both since the last move. Both counts survive a restart. Layers 20 to 39 see only some rows of a prompt,
-so their count grows more slowly than the tokens served.
+**What a placement is planned for.** There is one placement for all work, but each kind of work uses other experts, and prompts others
+than decoding. Added up, two loads can look even while each of them overloads a group. The history therefore keeps the routes of the
+last 24 *periods* of prompts and of decoding, each for itself. A period ends when its most observed layer has 131,072 routes: about 40
+minutes of busy decoding. The planner looks for a placement that is even in all of them. A period weighs half as much as one that is
+12 periods newer, and decoding three times what prompts do (`DECODE_WEIGHT`), since that is where every stream waits. The newest
+period weighs only as much as it is full, so that a few routes, which are uneven by chance, do not move experts. Such a placement
+still fits when an earlier kind of work comes back, so experts seldom have to move.
+
+**When experts move.** A layer changes only if the busiest group's excess over the mean, averaged over the periods with those weights,
+falls by at least 1% of the mean load (`MIN_GAIN`), and by at most six swaps of two experts at a time (`LAYER_SWAPS`). A move needs at
+least 262,144 new routes, prompts and decoding together, in the least observed layer, and at least one hour, both since the last
+move. Both counts survive a restart. Layers 20 to 39 see only some rows of a prompt, so their count grows more slowly than the tokens served.
+[How the rule was chosen](../development/experiments.md#copies-and-placement)
 
 **How they move.** The server keeps running. New requests wait, the round in flight and begun prompt chunks finish, all eight ranks
 move the expert weights and rewrite the route maps in place, the new epoch is saved, and the running requests go on where they were.
 Kept prompts stay valid, because another placement changes only the order of sums. The captured graphs stay valid too; only the
-[W576 experiment](#the-compact-128k-text-profile) captures them again, about 9 s. The log line of a move gives its times. With the
-present code three moves held new requests for 0.1 to 0.2 s
-([measurements](../records/deepseek-v41-v100-diary.md#moving-experts-in-a-running-server)). If a move fails after it began to change
+[W576 experiment](#the-compact-128k-text-profile) captures them again, about 9 s. The log line of a move gives its times. All
+swaps of a plan are one move, and their number hardly matters: with four replies running, one swap held the server for 0.16 to 0.18 s,
+50 for 0.17 and 200 for 0.19. It can take about 1 s if
+running work has to finish first ([measurements](../development/experiments.md#copies-and-placement),
+[earlier ones](../records/deepseek-v41-v100-diary.md#moving-experts-in-a-running-server)). If a move fails after it began to change
 weights, the server stops.
 
 **Second copies.** With balancing at ETP4 each group also holds copies of the other group's two busiest experts of each layer
 ([why](../records/deepseek-v41-v100-diary.md#a-second-copy-of-the-busiest-experts-2026-12-23)).
 
-**At startup** rank 0 reads the file before weights are loaded. With at least one half-life of saved routes it plans once more from the
-saved placement, with the same 2% rule but without the waiting times, and the weights load directly into the result
+**At startup** rank 0 reads the file before weights are loaded. With at least 262,144 saved routes in every layer it plans once more from
+the saved placement, by the same rule but without the waiting times, and the weights load directly into the result
 (`startup_committed` in `/stats`).
 
 ### The state file
@@ -592,9 +603,11 @@ saved placement, with the same 2% rule but without the waiting times, and the we
 One file serves every ETP value of a checkpoint, geometry and half-life: the counts do not depend on ETP, and each ETP keeps its own
 placement, epoch and counts since its last move. A file of another checkpoint, geometry or half-life is refused.
 
-The format is version 4. Older releases wrote one `expert-balance-etpN.json` for each ETP (versions 1 to 3):
+The format is version 5, at most about 3 MB. Version 4 had one fading average instead of periods, and still older releases wrote one
+`expert-balance-etpN.json` for each ETP (versions 1 to 3):
 
-- Such a file at the configured path is rewritten to version 4. Older releases cannot read that: keep a copy if you may roll back.
+- An older file at the configured path is rewritten to version 5, whatever its half-life was: its averages become the first period, and the
+  placements stay. Older releases cannot read that and refuse to start with it: keep a copy if you may roll back.
 - If `NAME.json` does not exist, its siblings `NAME-etp1.json`, `-etp2.json` and `-etp4.json` are imported and left unchanged. The one
   with the most routes gives the history; each gives the placement of its ETP. The import is refused while a server still writes one of
   them.
