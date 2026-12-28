@@ -571,14 +571,15 @@ to host memory (240 KiB), and a worker thread updates the history and plans.
 than decoding. Added up, two loads can look even while each of them overloads a group. The history therefore keeps the routes of the
 last 24 *periods* of prompts and of decoding, each for itself. A period ends when its most observed layer has 131,072 routes: about 40
 minutes of busy decoding. The planner looks for a placement that is even in all of them. A period weighs half as much as one that is
-12 periods newer, and decoding three times what prompts do (`DECODE_WEIGHT`), since that is where every stream waits. Such a placement
+12 periods newer, and decoding three times what prompts do (`DECODE_WEIGHT`), since that is where every stream waits. The newest
+period weighs only as much as it is full, so that a few routes, which are uneven by chance, do not move experts. Such a placement
 still fits when an earlier kind of work comes back, so experts seldom have to move.
 
 **When experts move.** A layer changes only if the busiest group's excess over the mean, averaged over the periods with those weights,
 falls by at least 1% of the mean load (`MIN_GAIN`), and by at most six swaps of two experts at a time (`LAYER_SWAPS`). A move needs at
-least 262,144 new routes in the least observed layer, and at least one hour, both since the last move. Both counts survive a restart.
-Layers 20 to 39 see only some rows of a prompt, so their count grows more slowly than the tokens served.
-[How the rule was chosen](../development/experiments.md#expert-work)
+least 262,144 new routes, prompts and decoding together, in the least observed layer, and at least one hour, both since the last
+move. Both counts survive a restart. Layers 20 to 39 see only some rows of a prompt, so their count grows more slowly than the tokens served.
+[How the rule was chosen](../development/experiments.md#copies-and-placement)
 
 **How they move.** The server keeps running. New requests wait, the round in flight and begun prompt chunks finish, all eight ranks
 move the expert weights and rewrite the route maps in place, the new epoch is saved, and the running requests go on where they were.
@@ -604,8 +605,8 @@ placement, epoch and counts since its last move. A file of another checkpoint, g
 The format is version 5, at most about 3 MB. Version 4 had one fading average instead of periods, and still older releases wrote one
 `expert-balance-etpN.json` for each ETP (versions 1 to 3):
 
-- An older file at the configured path is rewritten to version 5: its averages become the first period, and the placements stay. Older
-  releases cannot read that: keep a copy if you may roll back.
+- An older file at the configured path is rewritten to version 5, whatever its half-life was: its averages become the first period, and the
+  placements stay. Older releases cannot read that and refuse to start with it: keep a copy if you may roll back.
 - If `NAME.json` does not exist, its siblings `NAME-etp1.json`, `-etp2.json` and `-etp4.json` are imported and left unchanged. The one
   with the most routes gives the history; each gives the placement of its ETP. The import is refused while a server still writes one of
   them.

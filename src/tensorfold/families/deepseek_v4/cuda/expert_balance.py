@@ -40,11 +40,12 @@ def release_gil():
     sleep(0)
 
 
-def targets(history):
+def targets(history, *, full=1.0):
     """The loads that a placement should be even for, of ``history``: (prefill, decode), each the periods' route counts
     [layer, expert], newest first. Returns shares [target, layer, expert], each row's sum 1 or, unobserved, 0; and weights
     [target, layer], a layer's sum 1, or 0 if it was never observed. A phase's weight does not depend on its number of periods
-    or routes, and one that a layer never saw has no part there."""
+    or routes, and one that a layer never saw has no part there. A period whose most observed layer has fewer than ``full``
+    routes weighs that much less: a new one has a few at first, whose chance would move experts."""
     if len(history) != 2 or not any(map(len, history)):
         raise ValueError("expert balance needs the prefill and decode periods, and at least one of them")
     shares, weights = [], []
@@ -54,7 +55,8 @@ def targets(history):
         counts = np.asarray(periods, dtype=np.float64)
         mass = counts.sum(axis=2, keepdims=True)
         shares.append(counts / np.maximum(mass, 1.0))
-        by_age = 0.5 ** (np.arange(len(counts)) / HALF_LIFE_PERIODS)[:, None] * (mass[:, :, 0] > 0)
+        by_age = 0.5 ** (np.arange(len(counts)) / HALF_LIFE_PERIODS) * np.minimum(mass[:, :, 0].max(axis=1) / full, 1.0)
+        by_age = by_age[:, None] * (mass[:, :, 0] > 0)
         total = by_age.sum(axis=0)
         weights.append(weight * by_age / np.where(total > 0, total, 1.0))
     shares, weights = np.concatenate(shares), np.concatenate(weights)
@@ -62,9 +64,9 @@ def targets(history):
     return shares, weights / np.where(total > 0, total, 1.0)
 
 
-def mean_load(periods):
+def mean_load(periods, *, full=1.0):
     """[layer, expert] shares of one phase over its ``periods``, by their weight; zeros where it was never observed."""
-    shares, weights = targets((periods, ()))
+    shares, weights = targets((periods, ()), full=full)
     return (shares * weights[:, :, None]).sum(axis=0)
 
 
@@ -91,9 +93,11 @@ def _refine(shares, weights, groups):
         best, move = MIN_SWAP_GAIN / (2.0 * groups), None
         for left, right in combinations(range(groups), 2):
             a, b = table[:, left], table[:, right]
-            pull = weights * (loads[:, left] - loads[:, right])
-            gain = ((pull @ a - weights @ a ** 2)[:, None] - (pull @ b + weights @ b ** 2)[None, :]
-                    + 2.0 * np.einsum("ti,tj->ij", weights[:, None] * a, b))     # not @: no BLAS threads in the server
+            apart = (loads[:, left] - loads[:, right])[:, None]
+            wa, wb = weights[:, None] * a, weights[:, None] * b
+            # No @ on matrices: OpenBLAS would run it on all its threads, which then spin beside the serving ones.
+            gain = ((wa * (apart - a)).sum(axis=0)[:, None] - (wb * (apart + b)).sum(axis=0)
+                    + 2.0 * np.einsum("ti,tj->ij", wa, b))
             index = int(np.argmax(gain))
             if gain.flat[index] > best:
                 best = float(gain.flat[index])
@@ -117,16 +121,16 @@ def _canonical(incumbent, chosen, groups):
     return tuple(slots)
 
 
-def plan_expert_placement(history, *, etp, current=None):
+def plan_expert_placement(history, *, etp, current=None, full=1.0):
     """Return [layer][physical slot] global expert IDs for TP8 ETP1/2/4: ``current`` (default: in order), with the experts
-    swapped that make the groups' loads even over ``history`` (``targets``).
+    swapped that make the groups' loads even over ``history``, whose periods close at ``full`` routes (``targets``).
 
     Each consecutive equal-size group of slots is one EP group. A layer changes only for ``MIN_GAIN``. Experts that stay
     in their group keep their physical slots.
     """
     if type(etp) is not int or etp not in (1, 2, 4):
         raise ValueError("expert placement requires TP8 ETP1, ETP2 or ETP4")
-    shares, weights = targets(history)
+    shares, weights = targets(history, full=full)
     _, layers, experts = shares.shape
     groups = 8 // etp
     if experts % groups:

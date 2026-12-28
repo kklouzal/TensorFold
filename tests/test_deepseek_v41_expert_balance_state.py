@@ -85,6 +85,22 @@ def test_periods_close_when_full_and_the_oldest_leave(tmp_path):
     resumed.close()
 
 
+def test_the_first_routes_of_a_new_period_hardly_weigh(tmp_path):
+    """Else the chance of one short snapshot would move experts of a placement that is even for all work."""
+    history = ExpertBalanceState(tmp_path / "history.json", checkpoint="fixture", etp=4, layers=1, experts=8,
+                                 half_life_routes=8000 * HALF_LIFE_PERIODS)
+    even, few = ((1000,) * 8,), ((2, 2, 2, 2, 0, 0, 0, 0),)
+    history.record((even, even))
+    history.record((even, few))
+    assert [len(phase) for phase in history.snapshot()[0]] == [2, 2]
+    assert history.live_recommendation(minimum_routes=1) is None
+    assert history.report(minimum_routes=1)["decode_imbalance"] == {"mean": 1.0011, "worst": 1.0011}
+    assert history.decode_load()[0] == pytest.approx([0.125] * 8, abs=2e-4)
+    history.record((((0,) * 8,), ((2000, 2000, 2000, 2000, 0, 0, 0, 0),)))      # now it is full
+    assert history.live_recommendation(minimum_routes=1) is not None
+    history.close()
+
+
 def test_v4_history_of_the_former_default_half_life_migrates(tmp_path):
     """The file of a server before periods: its placements stay, its averages become the first periods."""
     path, before = tmp_path / "expert-balance.json", as_json(legacy_v3())
@@ -435,7 +451,7 @@ def test_startup_rebalance_needs_routes_and_gain_and_resets_the_live_gate(tmp_pa
     history.record((((2, 2, 0, 0),), ((0, 0, 0, 0),)))
     history.flush()
     before = path.read_bytes()
-    # Below one half-life in the least observed layer: nothing changes.
+    # Below the required routes in the least observed layer: nothing changes.
     assert history.startup_rebalance(minimum_routes=5) is None
     assert history.placement_snapshot() == (0, ((0, 1, 2, 3),))
     history.close()
@@ -492,6 +508,7 @@ def test_open_startup_history_rebalances_unless_the_placement_is_explicit(tmp_pa
     {"placements": {"8": None}}, {"version": 6}, {"version": 4},
     {"periods": [[]]}, {"periods": [[], [[[1, 0, 0, 0]]]]}, {"periods": [[], [[[1, 0, 0]]]]},
     {"periods": [[], [[[1, 0, 0, -1]]]]}, {"periods": [[], [[[0, 0, 0, 0.5]]]]}, {"periods": [[], [[[0] * 4]] * 25]},
+    {"exposures": [[0], [8]]},
 ])
 def test_current_history_refuses_another_identity_or_layout(tmp_path, change):
     path = tmp_path / "history.json"

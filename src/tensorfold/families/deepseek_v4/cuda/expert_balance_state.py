@@ -177,6 +177,7 @@ class ExpertBalanceState:
         self.path = Path(path).expanduser().absolute()
         self._metadata = dict(checkpoint=checkpoint, layers=layers, experts=experts,
                               half_life_routes=half_life_routes)
+        self._full = half_life_routes / HALF_LIFE_PERIODS      # a period closes with these routes in its most observed layer
         self._etp = etp
         self._shape = (_PHASES, layers, experts)
         identity = (tuple(range(experts)),) * layers
@@ -391,7 +392,7 @@ class ExpertBalanceState:
         result = tuple(tuple(_counts(_table(period, (layers, experts), _COUNT_ROW, "expert balance periods"))
                              for period in phase) for phase in saved)
         for phase, seen in zip(result, exposures, strict=True):
-            if any((period.any(axis=1) & ~np.array([total > 0 for total in seen])).any() for period in phase):
+            if bool(phase) != any(seen) or any((period.any(axis=1) & ~np.array([total > 0 for total in seen])).any() for period in phase):
                 raise ValueError("expert balance periods and route exposure disagree")
         return result
 
@@ -440,7 +441,7 @@ class ExpertBalanceState:
     def decode_load(self):
         """[layer, expert] shares of decoding's routes over its periods (``mean_load``); None before the first."""
         periods = self.snapshot()[0][1]
-        return mean_load(periods) if periods else None
+        return mean_load(periods, full=self._full) if periods else None
 
     def record(self, raw_counts):
         """Add a snapshot's route counts [phase, layer, expert] to each phase's newest period, or to a new one if that is full."""
@@ -453,18 +454,16 @@ class ExpertBalanceState:
                                for phase, more in zip(self._exposures, increment, strict=True))
                 if any(total > _MAX_EXPOSURE for phase in totals for total in phase):
                     raise OverflowError("expert route exposure exceeded the history encoding")
-                full = self._metadata["half_life_routes"] / HALF_LIFE_PERIODS
-                self._periods = tuple(self._extended(periods, phase, full) if any(more) else periods for periods, phase, more
+                self._periods = tuple(self._extended(periods, phase) if any(more) else periods for periods, phase, more
                                       in zip(self._periods, counts, increment, strict=True))
                 self._exposures = totals
             return any(new - old >= fresh_routes(self._metadata["half_life_routes"])
                        for phase, before in zip(self._exposures, self._saved_exposures, strict=True)
                        for new, old in zip(phase, before, strict=True))
 
-    @staticmethod
-    def _extended(periods, counts, full):
+    def _extended(self, periods, counts):
         counts = _counts(counts)
-        if periods and int(periods[0].sum(axis=1).max()) < full:
+        if periods and int(periods[0].sum(axis=1).max()) < self._full:
             counts = periods[0] + counts
             counts.setflags(write=False)
             periods = periods[1:]
@@ -490,7 +489,7 @@ class ExpertBalanceState:
         if settled is not None and settled[0] is periods and settled[1] is active and settled[2] == epoch:
             return None     # planning is deterministic: these tables already planned to no move
         etp = self._etp
-        proposed = plan_expert_placement(periods, etp=etp, current=active)
+        proposed = plan_expert_placement(periods, etp=etp, current=active, full=self._full)
         if proposed == active:
             self._settled = periods, active, epoch
             return None
@@ -538,7 +537,7 @@ class ExpertBalanceState:
             if self._fresh_routes(((0,) * self._shape[1],) * _PHASES) < minimum_routes:
                 return None
             current = self._current
-            proposed = plan_expert_placement(self._periods, etp=self._etp, current=current)
+            proposed = plan_expert_placement(self._periods, etp=self._etp, current=current, full=self._full)
             if proposed == current:
                 return None
             if self._epoch == _MAX_EPOCH:
@@ -571,7 +570,7 @@ class ExpertBalanceState:
             groups, summaries = 8 // self._etp, []
             for name, phase in zip(("prefill", "decode"), periods, strict=True):
                 ratios = []         # a layer's busiest group over the mean, averaged over the phase's periods by their weight
-                shares, weights = targets((phase, ())) if phase else (None, None)
+                shares, weights = targets((phase, ()), full=self._full) if phase else (None, None)
                 for layer, slots in enumerate(placement if phase else ()):
                     if weights[:, layer].any():
                         ratios.append(1.0 + float(weights[:, layer] @ excess(shares[:, layer], slots, groups)))

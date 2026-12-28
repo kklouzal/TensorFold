@@ -13,7 +13,9 @@ Newest first within each part.
   and decoding, in which opposite errors cancelled, and followed the latest work. Now it keeps the last 24 periods of prompts and of
   decoding apart and evens the expert groups in all of them, decoding first. Replayed with recorded routes of ten kinds of work, the
   busier group has 1.3 to 2.4% too much decoding work instead of 3.8 to 6.1%, and 2.1 to 4.3% too much prompt work instead of 7.1 to
-  9.8%, and experts move in about half as many hours, still at most once each. The speed is not measured. The state file becomes
+  9.8%; for kinds that the plan never saw the gain is smaller (4.8% instead of 6.0%, 5.1% instead of 6.9%). Experts move in 33 to 70% of
+  the hours instead of nearly every one, still at most once each. The speed is not measured. The default of
+  `--expert-balance-half-life` is 1,572,864 routes instead of 262,144. The state file becomes
   version 5: older releases cannot read it, so keep a copy if you may roll back. `/stats` `expert_balance` has `periods` and no
   `objective_imbalance`. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
 - **DeepSeek-V4.1 on V100, `--prefix-host-shared`: a prompt that moves another chat to host memory no longer waits for the copy.** The next

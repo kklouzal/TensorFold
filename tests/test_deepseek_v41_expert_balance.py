@@ -37,6 +37,9 @@ def test_targets_are_shares_weighted_by_phase_and_age():
     assert weights.sum(axis=0) == pytest.approx(1)
     ages = targets(((), (period,) * (HALF_LIFE_PERIODS + 1)))[1][:, 0]
     assert ages[0] == pytest.approx(2 * ages[-1])
+    # A period weighs by how full it is: here the newer one has 5 of the 20 routes in its most observed layer.
+    started = targets(((), (np.array([[1, 3], [2, 3]]), 10 * period)), full=20)[1]
+    assert started[:, 0] == pytest.approx(np.array([.25, older]) / (.25 + older)) and started[:, 1].tolist() == [1, 0]
     assert mean_load((np.array([[1, 3]]), np.array([[3, 1]])))[0] == pytest.approx(
         np.array([1 + 3 * older, 3 + older]) / (4 * (1 + older)))
     with pytest.raises(ValueError, match="at least one"):
