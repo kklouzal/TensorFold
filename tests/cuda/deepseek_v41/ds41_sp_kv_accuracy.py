@@ -43,7 +43,7 @@ import os
 import numpy as np
 import torch
 
-TOKENS = (1024, 1025, 2048, 4100, 6000, 8192)
+TOKENS = (576, 577, 1023, 1024, 1025, 2048, 4100, 6000, 8192)
 HIDDEN = 5120
 WORLD = 8
 METRICS = ("rel_l2", "max_abs", "mean_abs", "not_rounded")

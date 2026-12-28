@@ -3,7 +3,8 @@ then send it ~250 ms later) reuses the token ids instead of rendering and encodi
 
 A renderer whose prompts grow by appending (``continues``: DeepSeek-V4.1's) also starts a conversation's next prompt
 from the last one that ended in a user turn or tool results (``Start``): only the messages after it are rendered and
-encoded. At 205K tokens that takes 23 ms instead of 78.
+encoded. At 205K tokens that takes 23 ms instead of 78. The engine takes a prompt as a tuple: the newest starts keep
+theirs too, so the next prompt adds its new ids to it instead of converting all of them again (400K tokens: 1 ms, not 9).
 
 Only templates whose render is a pure function of its arguments plus a state token they report take part
 (``render_state``: DeepSeek-V4.1's encoder and its ``ReasoningMemory`` generation; a Jinja template that reads neither
@@ -23,6 +24,8 @@ from typing import Any
 ENTRIES = 4                     # tokenize -> chat pairs in flight at once; each keeps one prompt's ids
 STARTS = 64                     # conversations that can be continued, and the tokens they may hold (4 bytes each)
 START_TOKENS = 32 << 20
+TUPLES = 8                      # of these, the ones whose ids are also kept as a tuple, and the tokens those may hold
+TUPLE_TOKENS = 4 << 20          # (about 36 bytes each: at most 150 MB)
 _dumps = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
 
 
@@ -61,6 +64,7 @@ class PromptReuse:
         self._entries = int(entries)
         self._starts: OrderedDict[bytes, Start] = OrderedDict()
         self._held = 0
+        self._tuples: OrderedDict[bytes, tuple[int, ...]] = OrderedDict()      # by the digest of a kept start
         self._lock = threading.Lock()
         self.hits = self.misses = self.continued = 0
 
@@ -94,28 +98,42 @@ class PromptReuse:
             return None, None       # not plain JSON text: render it, never reuse it
         return Key(chain.digest(), tuple(marks), size), state
 
-    def start(self, key: Key, owners: tuple[Any, ...], unchanged) -> tuple[int, Start] | None:
-        """The longest kept start of ``key``'s prompt whose recall is ``unchanged``: how many messages it holds, and
-        it."""
+    def start(self, key: Key, owners: tuple[Any, ...], unchanged) -> tuple[int, Start, tuple[int, ...] | None] | None:
+        """The longest kept start of ``key``'s prompt whose recall is ``unchanged``: how many messages it holds, it,
+        and its ids as a tuple if they are kept so."""
         with self._lock:
             for n, digest in reversed(key.marks):
                 found = self._starts.get(digest)
                 if (found is not None and all(a is b for a, b in zip(found.owners, owners, strict=True))
                         and unchanged(found.looked)):
                     self._starts.move_to_end(digest)
-                    return n, found
+                    return n, found, self._tuples.get(digest)
         return None
 
-    def begin(self, key: Key, messages: int, start: Start) -> None:
-        """Keep the prompt of all ``messages`` messages, its reply prefix included, if later ones start with it."""
+    def begin(self, key: Key, messages: int, start: Start, ids: tuple[int, ...] | None = None,
+              after: Start | None = None) -> None:
+        """Keep the prompt of all ``messages`` messages, its reply prefix included, if later ones start with it.
+        ``ids``: its ids as a tuple; the one of ``after``, the start it continues, goes (a conversation keeps one)."""
         if not key.marks or key.marks[-1][0] != messages or self._entries == 0 or len(start.ids) > START_TOKENS:
             return
         with self._lock:
-            old = self._starts.pop(key.marks[-1][1], None)
+            digest = key.marks[-1][1]
+            old = self._starts.pop(digest, None)
             self._held += len(start.ids) - (0 if old is None else len(old.ids))
-            self._starts[key.marks[-1][1]] = start
+            self._starts[digest] = start
+            self._tuples.pop(digest, None)           # never another prompt's
+            if after is not None:
+                for _n, before in key.marks[:-1]:
+                    if self._starts.get(before) is after:
+                        self._tuples.pop(before, None)
+            if ids is not None:
+                self._tuples[digest] = ids
             while len(self._starts) > STARTS or self._held > START_TOKENS:
-                self._held -= len(self._starts.popitem(last=False)[1].ids)
+                gone, dropped = self._starts.popitem(last=False)
+                self._held -= len(dropped.ids)
+                self._tuples.pop(gone, None)
+            while len(self._tuples) > TUPLES or sum(map(len, self._tuples.values())) > TUPLE_TOKENS:
+                self._tuples.popitem(last=False)
 
     def get(self, key: Key, owners: tuple[Any, ...]) -> Prepared | None:
         key = key.digest

@@ -155,6 +155,7 @@ and in a wider batch where promised, a restart of the same version.
 | `prompt_rows.py` | 49 questions whose answer is hidden at the start, middle or end of prompts of 400 to 150,000 tokens, after resumes, forks, cancelled prompts and beside other work | small quality losses |
 | `mixed_widths.py` | greedy, sampled, strict-tool, copy and image requests decoding together at 1 to 16 streams; no failed request | which reply is better |
 | `copy_rate.py` | how many of 480 short copy tasks are exact, compared pair by pair | anything but copying |
+| `tool_calls.py` | how often agent turns behind up to 250,000 tokens do not end in a usable tool call, by kind, with a 95 % interval | whether the call was the right one; a difference below a few percent |
 | `draft_yield.py` | tokens per verify round right after prompts of eight lengths: wrong drafter context shows here first | wrong target output (drafting cannot change it) |
 
 Run a check that fails on the **old** version too. If both versions give the same wrong answer, the change did not cause it.

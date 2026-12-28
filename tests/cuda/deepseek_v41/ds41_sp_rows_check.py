@@ -20,7 +20,7 @@ import sys
 import numpy as np
 import torch
 
-TOKENS = (1024, 1025, 2048, 4100, 6000, 8192)
+TOKENS = (576, 577, 1023, 1024, 1025, 2048, 4100, 6000, 8192)
 HIDDEN = 5120
 EPS = 1e-20
 GATHERED = ("q_norm", "kv_norm", "head", "comp1", "comp2_values", "comp2_scores")

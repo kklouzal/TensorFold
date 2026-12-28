@@ -60,8 +60,9 @@ Snapshots live in pool pages, so the KV ledger (pages) bounds them with the slot
 One-copy host tier (``--prefix-host-shared``, off by default; kered59's production, PR #86): the slab is ONE arena
 every rank maps (``HostArena(shared=...)``) instead of one identical copy per rank, so the same host RAM holds eight
 times the rows. A spill's rows and snapshots are the same bytes on every rank (rank-replicated state), so rank 0 alone
-writes them and every rank reads them; ``SlotState._settle`` ends each spill and restore with one collective. Its
-speed is unmeasured on this project's V100s (docs/components/deepseek-v41-prefix-cache.md).
+writes them and every rank reads them; ``SlotState._settle``, one collective, comes between a spill and the next
+restore, and after each restore. Its speed is unmeasured on this project's V100s
+(docs/components/deepseek-v41-prefix-cache.md).
 """
 
 from __future__ import annotations
@@ -591,6 +592,7 @@ class SlotState:
         # snapshots are the same bytes on every rank (rank-replicated state), so rank 0 alone writes them (``_writes``)
         # and every rank reads them; ``_settle`` orders rank 0's writes and the other ranks' reads across devices.
         self.rank, self.shared = rank, shared
+        self.unsettled = False          # shared: spills whose copies no ``_settle`` has followed yet (equal on every rank)
         self.gather = gather            # one collective: this rank's int list -> every rank's (hpin, OP_HPERSIST)
         self.persist = persist          # kv_persist.Persist (OP_HPERSIST), or None
         ring_bytes = sum(ring.nbytes // ring.shape[0] for ring in self.pool.rings)
@@ -756,13 +758,25 @@ class SlotState:
         return not self.shared or self.rank == 0
 
     def _settle(self) -> None:
-        """The one-copy tier, after a spill's or a restore's copies were issued: one collective every rank reads on
-        the host. A rank's part runs on its stream after its own copies, and no rank's completes before every rank's
-        part ran, so when it returns rank 0's device-to-host copies of a spill are in the shared pages (a later
-        restore on any rank reads them) and every rank's host-to-device copies of a restore are done (a later spill
-        that reuses those blocks cannot overwrite them first). The per-rank tier issues nothing."""
+        """The one-copy tier, between copies of different ranks that touch the same shared pages: one collective every
+        rank reads on the host. A rank's part runs on its stream after its own copies, and no rank's completes before
+        every rank's part ran, so when it returns every copy issued before it is done: rank 0's device-to-host copies of
+        spills are in the shared pages, and every rank's host-to-device copies of a restore have read theirs. The
+        per-rank tier issues nothing.
+
+        Where one is needed, by what touches a page first and then:
+
+          * spill, restore: the other ranks' streams do not wait for rank 0's. ``hrestore`` settles before it reads.
+          * restore, spill into freed blocks: rank 0's stream does not wait for the others'. ``hrestore`` settles at
+            its end, so no later operation finds a read pending.
+          * spill, spill: only rank 0 writes, in the order of its one stream; the others read nothing before their
+            next restore, which settles.
+          * spill, image file: only rank 0 reads, after ``torch.cuda.synchronize`` (``kv_persist.persist_rank``).
+
+        A dropped entry touches no page: its blocks are written again by a spill, or never."""
         if self.shared:
             self.gather([0])
+            self.unsettled = False
 
     def hspill(self, hid: int, slot: int, end: int, block: int, ids) -> None:
         """Host entry ``hid`` <- slot: its KV rows [first, end) as extent xid at slab block xblock (xid -1: none) and
@@ -793,11 +807,13 @@ class SlotState:
             else:
                 at += self.snap_bytes
         self.host_layout[hid] = regions
-        self._settle()
+        self.unsettled = self.shared        # the next restore waits for these copies (``_settle``), nothing else does
 
     def hrestore(self, hid: int, slot: int, copies: int, pairs: int, ids) -> None:
         """Host entry ``hid`` -> slot: ids holds ``pairs`` (entry snapshot index, new snapshot id) pairs, then
         ``copies`` (extent id, first position, end position) row copies."""
+        if self.unsettled:
+            self._settle()
         regions = self.host_layout[hid]
         device = self.pool.cache.device
         owned = self._index(self.pool.owned[slot]) if copies else None

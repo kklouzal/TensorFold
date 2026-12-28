@@ -169,6 +169,7 @@ DeepSeek lane uses the first one.
 | `kv_persist.py`, `host_arena.py` | Kept KV on disk between restarts; the pinned host arena |
 | `copy_ahead.py` | `CopySource`: drafts copied from earlier text of the same request |
 | `chat_template.py`, `prompt_reuse.py`, `prompt_ids.py` | Templates, reuse of encoded prompts, ID checks |
+| `reply_audit.py` | Counts, behind each reply: prompts that stop matching the last turn, invented tool calls |
 | `build.py` | `load`: builds native extensions for the GPU that is present |
 | `triton_launch.py` | The Triton `jit` wrapper with the SM70 options |
 | `cohort.py`, `expert_launch.py` | Failure pipe and supervisor of a rank group |
@@ -421,7 +422,8 @@ What makes a captured graph invalid:
    count (`dspark_graph.chosen_size`).
 3. The target runs all verify rows in one forward. A row is the *anchor* (the last known token) or a draft.
 4. The sampling rule gives the target's own token for each row. A draft is accepted if it equals this token
-   (`dspark_serving.decide`, `decide_sampled`). So the drafter never adds a bias to the reply. The logits of a verify
+   (`dspark_serving.decide`, `decide_sampled`). For most sampled streams `ds41_reject` replaces this token by rejection sampling, and
+   `resolve_block` reads a round's rows together. So the drafter never adds a bias to the reply. The logits of a verify
    row can differ from those of a plain row by rounding, so a near-tie can fall the other way.
 5. The accepted count is committed (`Speculation.commit`, `ds41_round`), usually inside the next frame.
 

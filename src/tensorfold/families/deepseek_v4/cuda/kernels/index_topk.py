@@ -465,7 +465,9 @@ class _RowsWork:
         self.sets = []
 
     def get(self, device, rows, segments):
-        need = (rows * 256, rows * segments * _HIST, rows * segments * 2, rows * 4, rows * 2)
+        # Whole steps of 32 rows of 16 segments: prompt tiles have any row count, and each growth keeps a set.
+        records, rows = -(-rows * segments // 512) * 512, -(-rows // 32) * 32
+        need = (rows * 256, records * _HIST, records * 2, rows * 4, rows * 2)
         if not self.sets or any(have.numel() < n for have, n in zip(self.sets[-1], need)):
             if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
                 raise RuntimeError("index_topk_rows scratch must be allocated by an eager run before graph capture")
