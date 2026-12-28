@@ -70,7 +70,7 @@ using Post = std::tuple<Tensor, Tensor>;                           // pinned hos
 // drafts and confidence: [lanes, the head's depth], row major with any lane stride; kept: [lanes, the frame's depth].
 void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optional<Copies>& copies, const Tensor& staged,
                 int64_t scratch, const std::vector<int64_t>& sizes, double price, int64_t forced, const Rows& frame, Tensor qsl,
-                Tensor row_of, Tensor kept, Tensor flags, const std::optional<Post>& post) {
+                Tensor row_of, Tensor kept, Tensor flags, const std::optional<Post>& post, const std::optional<Tensor>& steady) {
   TORCH_CHECK(drafts.is_cuda() && drafts.dim() == 2 && confidence.dim() == 2 && staged.dim() == 2 && kept.dim() == 2,
               "DSpark layout: CUDA operands");
   const auto device = drafts.device();
@@ -121,6 +121,10 @@ void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optio
                     host.numel() == kPosted + 1, "DSpark layout: pinned host memory of ", kPosted + 1, " words");
     a.post = static_cast<int64_t*>(host.data_ptr());
     a.frames = data<int64_t>(frames, device, at::kLong, {1}, "the count of frames");
+  }
+  if (steady) {
+    TORCH_CHECK(staged.size(0) > kRejectRow, "DSpark layout: steady confidences need the lanes' flags");
+    a.steady = data<const float>(*steady, device, at::kFloat, {lanes, own}, "the steady confidences");
   }
   a.price = static_cast<float>(price);
   a.sizes = static_cast<int>(count);
@@ -246,6 +250,11 @@ void run_commit(const Tensor& slots, const Tensor& counts, const std::optional<F
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("finish", &run_finish);
+  m.def("layout", [](const Tensor& drafts, const Tensor& confidence, const std::optional<Copies>& copies, const Tensor& staged,
+                     int64_t scratch, const std::vector<int64_t>& sizes, double price, int64_t forced, const Rows& frame,
+                     Tensor qsl, Tensor row_of, Tensor kept, Tensor flags, const std::optional<Post>& post) {
+    run_layout(drafts, confidence, copies, staged, scratch, sizes, price, forced, frame, qsl, row_of, kept, flags, post, {});
+  });
   m.def("layout", &run_layout);
   m.def("accept", &run_accept);
   m.def("commit", &run_commit);
