@@ -113,7 +113,10 @@ def draft_graph_bytes(shapes, context):
         at_long = sum(c in VERIFY_LONG_CLASSES for c in classes[:-1])      # the last is the context
         forwards += each * (len(classes) - at_long)
         long += each * at_long
-    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
+    from . import ab                    # experiment only: each variant's captures, at one class a width
+    extra = sum(counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
+                for table in ab.tables() for width, depth, rows, menu in table)
+    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + extra + max(0, long - DRAFT_LONG_FORWARDS))
 
 
 def prompt_room_bytes() -> int:
@@ -1732,6 +1735,9 @@ class DS41Engine:
 
         for shape in self._draft_verify.shapes:
             shape.warm_eager()
+        for sets in self._draft_verify.alternates.values():      # experiment only
+            for shape in (*sets[0].values(), *sets[1].values()):
+                shape.warm_eager()
         torch.cuda.synchronize()
 
     def _warm_draws(self):
@@ -2655,6 +2661,12 @@ class _Vector:
                                          *((output.sampled,) if output.sampled is not None else ()))
 
 
+def ab_single(s):
+    """Experiment only: replies of these even seeds find copies by eight tokens alone."""
+    seed = getattr(s.sampling, "seed", None)
+    return seed is not None and 3 * 10**7 <= seed < 4 * 10**7 and not seed & 1
+
+
 class FixedDraftDecoder(Decoder):
     """D3 serving: one verify vector per scheduler turn, collected in that turn or, under run-ahead, in the next
     one while its successor (decided on the device) verifies."""
@@ -2722,7 +2734,8 @@ class FixedDraftDecoder(Decoder):
             # An image prompt's spans hold cache ids past the vocabulary (``vision.prefix_ids``), which no verify row
             # takes: its own tokens. ``place`` made a text prompt's compact ids unless it keeps no prompt point.
             ids = getattr(s, "prompt_ids", None) if s.vision is None else compact(s.vision.token_ids)
-            s.copies = CopySource(compact(s.prompt) if ids is None else ids, s.count, COPY_MATCH, COPY_SHORTER)
+            s.copies = CopySource(compact(s.prompt) if ids is None else ids, s.count, COPY_MATCH,
+                                  0 if ab_single(s) else COPY_SHORTER)
             s.copied = None                     # (position, tokens) staged last (``_stage_copies``)
             # numpy work outside the GIL, about 0.13 us per token; until it returns the stream copies nothing
             Thread(target=s.copies.index, name="copy-index", daemon=True).start()
@@ -3258,6 +3271,9 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         beside = self.turns.foreground(self.streams.values())
         filling = [s for s in self.filling if not (beside and s.background)]
         long_fill = any(s.sid in self.paused or len(s.prompt) - s.pos > self.e.prompt_rows for s in filling)
+        from . import ab            # experiment only
+        if (limits := ab.limits()) is not None:
+            self.draft_bypass_width, self.draft_fill_bypass_width = limits
         limit = self.draft_fill_bypass_width if long_fill else self.draft_bypass_width
         if len(self.streams) + len(filling) >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())

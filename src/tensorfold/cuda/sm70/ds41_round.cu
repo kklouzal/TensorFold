@@ -259,6 +259,8 @@ __global__ void layout_kernel(const Layout a) {
   __shared__ float factor[kMaxLanes][kMaxBlock], chance[kMaxLanes][kMaxBlock], worth[kMaxSizes];
   __shared__ int ahead[kMaxLanes][kMaxBlock], differs[kMaxLanes], rows[kMaxLanes], start[kMaxLanes], chosen;
   __shared__ float steady[kMaxLanes][kMaxBlock], guess[kMaxLanes][kMaxBlock], gain[kMaxLanes][kMaxBlock];
+  __shared__ float fixed[kMaxLanes][kMaxBlock];
+  __shared__ int above[kMaxLanes][kMaxBlock];
   const int t = threadIdx.x, lane = t / kMaxBlock, j = t % kMaxBlock;
   const bool mine = lane < a.lanes, there = mine && j < a.depth, own = j < a.own;
   const int64_t slot = mine ? a.staged[2 * a.lanes + lane] : a.scratch, first = mine ? a.staged[a.lanes + lane] : 0;
@@ -297,7 +299,7 @@ __global__ void layout_kernel(const Layout a) {
   // count by count (dspark_graph.stepwise_size), each time by what the drafts verified so far tell. One lane whose smallest count
   // holds every draft of the head has nothing to hide: the choice is about its copies alone.
   bool stepwise = false;
-  if (a.steady && a.sizes > 1 && a.forced < 0 && (a.lanes > 1 || a.size[0] < a.own + 1))
+  if (a.steady && a.sizes > 1 && a.forced == -1 && (a.lanes > 1 || a.size[0] < a.own + 1))
     for (int i = 0; i < a.lanes; ++i) stepwise |= a.staged[kRejectRow * a.lanes + i] != 0;
   if (stepwise) {
     const bool tested = mine && a.staged[kRejectRow * a.lanes + lane] != 0;
@@ -330,11 +332,32 @@ __global__ void layout_kernel(const Layout a) {
       if (chosen == s) break;  // its next write is two barriers away
     }
   } else {
+  // experiment only: the rule of python-0.6 (forced -2)
+    bool anchored = false;
+    if (a.forced == -2 && a.steady && (a.lanes > 1 || a.size[0] < a.own + 1))
+      for (int i = 0; i < a.lanes; ++i) anchored |= a.staged[kRejectRow * a.lanes + i] != 0;
+    if (anchored) {
+      float value = live && there && own ? 1.f : 0.f;
+      if (value > 0.f)
+        for (int k = 0; k <= j; ++k) {
+          const float logit = a.steady[lane * a.own + k];
+          value *= logit == logit ? 1.f / (1.f + expf(-logit)) : 0.f;
+        }
+      fixed[lane][j] = value;
+      __syncthreads();
+      int higher = 0;
+      if (there)
+        for (int i = 0; i < a.lanes; ++i)
+          for (int k = 0; k < a.depth; ++k)
+            higher += fixed[i][k] > value || (fixed[i][k] == value && (k < j || (k == j && i < lane)));
+      above[lane][j] = higher;
+      __syncthreads();
+    }
     if (t < a.sizes) {
       float sum = 0.f;
       for (int k = 0; k < a.depth; ++k)
         for (int i = 0; i < a.lanes; ++i)
-          if (ahead[i][k] < a.size[t] - a.lanes) sum += chance[i][k] - a.price;
+          if ((anchored ? above[i][k] : ahead[i][k]) < a.size[t] - a.lanes) sum += (anchored ? fixed[i][k] : chance[i][k]) - a.price;
       worth[t] = sum;
     }
     __syncthreads();
