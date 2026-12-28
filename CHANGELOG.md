@@ -12,8 +12,8 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: the expert balancer finds one placement that fits all recent work.** It used one fading average of prompts
   and decoding, in which opposite errors cancelled, and followed the latest work. Now it keeps the last 24 periods of prompts and of
   decoding apart and evens the expert groups in all of them, decoding first. Replayed with recorded routes of ten kinds of work, the
-  busier group has 1.3 to 2.4% too much decoding work instead of 3.8 to 6.1%, and 2.1 to 4.3% too much prompt work instead of 7.1 to
-  9.8%; for kinds that the plan never saw the gain is smaller (4.8% instead of 6.0%, 5.1% instead of 6.9%). Experts move in 33 to 70% of
+  busier group has 1.3 to 2.6% too much decoding work instead of 3.8 to 6.1%, and 2.2 to 4.8% too much prompt work instead of 7.1 to
+  9.8%; for kinds that the plan never saw the gain is smaller (5.0% instead of 6.0%, 5.2% instead of 6.9%). Experts move in 33 to 65% of
   the hours instead of nearly every one, still at most once each. The speed is not measured. The default of
   `--expert-balance-half-life` is 1,572,864 routes instead of 262,144. The state file becomes
   version 5: older releases cannot read it, so keep a copy if you may roll back. `/stats` `expert_balance` has `periods` and no

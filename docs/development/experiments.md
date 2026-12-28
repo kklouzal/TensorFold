@@ -288,13 +288,13 @@ beside the router and the routed experts. The routed experts are the largest par
   | never move | 7.9 / 9.7% | 10.3 / 11.6% | 11.1 / 11.5% | 7.4 / 9.4% |
   | one average of the weighted sum (before) | 7.1 / 4.6%, 1.00 | 8.1 / 3.8%, 0.92 | 9.8 / 6.1%, 1.00 | 6.9 / 6.0%, 1.00 |
   | two averages, prompts and decoding | 4.4 / 3.9%, 1.00 | 4.7 / 3.0%, 0.99 | 7.5 / 5.2%, 1.00 | 5.8 / 5.4%, 1.00 |
-  | **24 periods of each** | 2.1 / 1.3%, 0.51 | 3.0 / 1.7%, 0.70 | 4.3 / 2.4%, 0.43 | 5.1 / 4.8%, 0.33 |
+  | **24 periods of each** | 2.2 / 1.3%, 0.51 | 3.1 / 1.7%, 0.65 | 4.8 / 2.6%, 0.48 | 5.2 / 5.0%, 0.33 |
 
   Periods of 32,768 routes, 32 of them, gain 0.1 to 0.4 points of decoding for about three times the swaps. Of the other settings, half
   the admission gain gives 0.1 to 0.2 points for 1.5 to 3 times the swaps; twice that gain, or at most two swaps a layer, lose up to
   0.5. Limits: ten kinds of synthetic work, and an hour of traffic is a short recording scaled up.
-  One change came after the replay, which was not repeated: the newest period weighs only as much as it is full. With its full weight
-  from the start, 8 to 128 routes in it moved experts in 2 to 11 of 12 layers in a simulation of unchanged work; now none moved.
+  The newest period weighs only as much as it is full: with its full weight from the start, 8 to 128 routes in it moved experts in 2 to
+  11 of 12 layers in a simulation of unchanged work, and now in none.
 * **Give a slower card less work, or more power.** **Declined**, project decision.
 * **At a live placement, exchange only the copies that changed.** **Ruled out.** The moves take 0.1 s at most.
 
