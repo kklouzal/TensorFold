@@ -9,6 +9,8 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100, `--prefix-host-shared`: a prompt that moves another chat to host memory no longer waits for the copy.** The next
+  restore waits for it instead. Not timed. [One-copy host tier](docs/components/deepseek-v41-prefix-cache.md)
 - **DeepSeek-V4.1: `/stats` tells why a chat's prompt was computed again.** `reply_audit` counts finished chats by what their prompt
   shares with the last one of the same conversation, replies that came back in other tokens, tokens the cache lost, and tool calls
   invented as text. Logged lines hold positions and counts, no text. The log line of a finished thinking reply has `reasoning=`.

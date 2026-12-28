@@ -465,6 +465,9 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   accept about 5.7, commit about 4.3. It replaced about 67 us of tensor operations and 22 to 25 us of delay on rank 0.
 * **Adopted: prepared images are kept** (`1ca301cf`), and a conversation's next prompt starts from its last text
   (`2a83c3b5`). Five images 690 to 24 ms of CPU time; a 705K-token chat 250 to 72 ms ([recipe][r-runs]).
+* **A spill to the one-copy host tier waits for nothing** (`1689785b`). **In the product, gain not measured.** Correct under pressure: 44
+  chats took turns on the GPUs beside two decoding streams, with spills and restores in every round, and all 220 answers held the
+  word hidden at their chat's start (2026-12-26).
 * **Adopted: the next turn's prompt adds to the last one's tuple of ids** (`2d20e307`). `prepare` of a chat that goes on at 286,000
   tokens: 22.5 ms, before 28.6; a branch off an older turn, where nothing can be reused, 30.8, before 28.4 (medians of
   30, one server session each, eight V100s, 2026-12-26).
