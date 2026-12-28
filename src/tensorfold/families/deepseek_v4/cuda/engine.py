@@ -113,7 +113,10 @@ def draft_graph_bytes(shapes, context):
         at_long = sum(c in VERIFY_LONG_CLASSES for c in classes[:-1])      # the last is the context
         forwards += each * (len(classes) - at_long)
         long += each * at_long
-    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
+    from . import ab                    # experiment only: each variant's captures, at one class a width
+    extra = sum(counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
+                for table in ab.tables() for width, depth, rows, menu in table)
+    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + extra + max(0, long - DRAFT_LONG_FORWARDS))
 
 
 def prompt_room_bytes() -> int:
@@ -1728,6 +1731,9 @@ class DS41Engine:
 
         for shape in self._draft_verify.shapes:
             shape.warm_eager()
+        for sets in self._draft_verify.alternates.values():      # experiment only
+            for shape in (*sets[0].values(), *sets[1].values()):
+                shape.warm_eager()
         torch.cuda.synchronize()
 
     def _warm_draws(self):
@@ -3244,6 +3250,9 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         beside = self.turns.foreground(self.streams.values())
         filling = [s for s in self.filling if not (beside and s.background)]
         long_fill = any(s.sid in self.paused or len(s.prompt) - s.pos > self.e.prompt_rows for s in filling)
+        from . import ab            # experiment only
+        if (limits := ab.limits()) is not None:
+            self.draft_bypass_width, self.draft_fill_bypass_width = limits
         limit = self.draft_fill_bypass_width if long_fill else self.draft_bypass_width
         if len(self.streams) + len(filling) >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
