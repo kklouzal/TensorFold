@@ -1306,9 +1306,13 @@ class App:
 
     def _strict_calls(self, body: dict[str, Any], tools: list[dict[str, Any]], spec: Any,
                       policy: ToolCallPolicy, *, for_generation: bool = True) -> "strict_tools.Plan | None":
-        """The call grammar of a request whose active tools ask for strict arguments, else None (RequestError: 400)."""
+        """The call grammar of a request whose active tools ask for strict arguments, or that must call a tool in markup
+        only a renderer's own plan writes (``_call_gate`` writes the others'), else None (RequestError: 400)."""
 
-        if not tools or not strict_tools.wanted(tools):
+        native_plan = getattr(self.template, "strict_tool_plan", None)
+        if not tools or not strict_tools.wanted(tools) and (
+                native_plan is None or spec is not None or not tool_choice_requires_call(body.get("tool_choice"))
+                or "constraint" not in inspect.signature(self.engine.generate).parameters):
             return None
         if spec is not None:
             raise RequestError(f"{spec.field} cannot be combined with strict function tools: send one")
@@ -1316,7 +1320,6 @@ class App:
             raise RequestError("this model's engine does not enforce strict function tools: send strict false")
         if for_generation and getattr(self.engine, "refuses_structured_output", None):
             raise RequestError(self.engine.refuses_structured_output)
-        native_plan = getattr(self.template, "strict_tool_plan", None)
         if native_plan is not None:
             return native_plan(tools, required=tool_choice_requires_call(body.get("tool_choice")),
                                parallel=not policy.single, offered=body.get("tools"))
