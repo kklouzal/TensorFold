@@ -167,9 +167,22 @@ def _step(tokens):
                        prefill=[(0, 0, tokens, tokens - 1)], decode_index=None)
 
 
-@pytest.mark.parametrize("tokens", (1024, 1025))
+def _cold(t, ly, tokens, record):
+    """``t`` with RotorQuant rows, and the shared state ``begin`` makes for a cold prompt below ``COLD_MAX`` rows, whose
+    attention reads an FP8 window and its own pages of FP16 latents."""
+    t.rotor_cache = SimpleNamespace(status=None, pack_window=lambda x, *_, **__: record("packed", x) or x,
+                                    pack=lambda x, *_: record("pages", x) or x)
+    t.pool.layout = SimpleNamespace(block_size=64)
+    shared = {"topk": "previous", "rotor_valid": torch.ones(tokens, dtype=torch.bool), "rotor_cold_legacy": {
+        "table": torch.arange(-(-tokens // 64))[None], "ring": None, "source": (ly.source, None, None)}}
+    if ly.owns_kv:
+        ly.source = ly.index
+    return shared
+
+
+@pytest.mark.parametrize("tokens,cold", ((576, False), (577, True), (1023, True), (1024, False), (1025, False)))
 @pytest.mark.parametrize("kind", ("window", "compressed", "indexer", "source1", "source2"))
-def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(monkeypatch, kind, tokens):
+def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(monkeypatch, kind, tokens, cold):
     from tensorfold.families.deepseek_v4.cuda import target
 
     g = torch.Generator().manual_seed(11)
@@ -186,7 +199,9 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         seen.local.log = {}
         sums = SimpleNamespace(sum=lambda partial, dtype=None: partial.clone(), sum_half=lambda partial: partial.clone(),
                                world=SimpleNamespace(all_gather=None))
-        out = target.Target.attention(_owner(ly, rank, record, sums), ly, x, step, "table", {"topk": "previous"})
+        owner = _owner(ly, rank, record, sums)
+        shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
+        out = target.Target.attention(owner, ly, x, step, "table", shared)
         return seen.local.log, out
 
     def sequence_parallel(rank, c):
@@ -194,14 +209,16 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         shard = target.Shard.of(tokens, rank, WORLD)
         c.scatter_sum = lambda padded, sh: padded[sh.first:sh.first + sh.rows].clone()
         owner = _owner(ly, rank, record, c)
-        out = target.Target.attention(owner, ly, shard.take(x), step, "table", {"topk": "previous"}, shard)
+        shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
+        out = target.Target.attention(owner, ly, shard.take(x), step, "table", shared, shard)
         return shard, seen.local.log, out
 
     if ly.has_indexer:
         ly.idx_proj = ly.idx_proj_all[:HEADS]      # the rank's view; _prompt_rows reads its row count only
     results = _on_ranks(sequence_parallel)
     expected_consumers = {"qr", "window"} | ({"head"} if ly.has_indexer else set()) | (
-        {"latent"} if ly.owns_kv else set()) | ({"c2"} if ly.owns_kv and ly.ratio == 2 else set())
+        {"latent"} if ly.owns_kv else set()) | ({"c2"} if ly.owns_kv and ly.ratio == 2 else set()) | (
+        {"packed"} if cold else set()) | ({"pages"} if cold and ly.owns_kv else set())
     for rank, (shard, log, out) in enumerate(results):
         want, want_out = reference(rank)
         assert set(log) == set(want) == expected_consumers
@@ -212,7 +229,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
 
 
 @pytest.mark.parametrize("tokens, left", ((8192, 2541), (2700, 1030), (2541, 2033), (1525, 1017), (1025, 128),
-                                          (8192, 0), (700, 509)))
+                                          (8192, 0), (700, 509), (576, 509), (1152, 576), (577, 300)))
 def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
     """Target._trim, from and to every kind of shard: this rank's part of the last ``left`` rows, bit for bit, and the
     step and shared state of those rows, after layer 20 stored the compressed KV of all of them."""
@@ -263,8 +280,45 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
         assert st["shared"]["index_candidates"].tolist() == list(range(tokens - left + 7, tokens + 7))
 
 
+def test_every_shard_is_larger_than_the_kernels_for_whole_requests_take():
+    """From SP_MIN rows on no rank's shard falls to 64 rows, where its norms, head weights and HC transitions would be
+    those of whole requests; SP_MIN stays above the band whose output projection does not write the scattered sum."""
+    from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND
+    from tensorfold.cuda.sm70.ds41_gate import MAX_ROWS
+    from tensorfold.families.deepseek_v4.cuda import target
+    from tensorfold.families.deepseek_v4.cuda.kernels import band, index_shard
+
+    whole = max(64, ROWS_BAND, MAX_ROWS, band.HC_ROWS, index_shard.HEAD_WEIGHT_ROWS)
+    assert target.SP_MIN > ROWS_BAND
+    assert min(target.Shard.of(n, WORLD - 1, WORLD).rows for n in range(target.SP_MIN, 8193)) == 66 > whole
+
+
+@pytest.mark.parametrize("tokens,first,cold", ((575, 0, True), (576, 0, True), (1023, 0, True), (1024, 0, False),
+                                               (576, 64, False)))
+def test_cold_prompts_keep_their_operands_when_they_are_sharded(monkeypatch, tokens, first, cold):
+    """``begin``: SP_MIN decides the shard, COLD_MAX the operand formats of a cold prompt's attention."""
+    from dataclasses import replace
+
+    from tensorfold.families.deepseek_v4.cuda import target
+
+    t = object.__new__(target.Target)
+    t.g, t.w = SimpleNamespace(hc=4, hidden=2), SimpleNamespace(rank=7, layers=[None] * 40)
+    t.slots, t.engram_trace, t.native_hc = 3, None, False
+    t.hash_state = type("Hashes", (), {"__call__": lambda *_: None, "commit_all": lambda *_: None})()
+    t.embed = lambda ids, transition: torch.arange(2 * len(ids)).view(-1, 2)
+    t.hc_pre0, t.rotor_cache = torch.eye(1, 4), object()
+    t.pool = SimpleNamespace(layout=SimpleNamespace(block_size=64))
+    step = replace(_step(tokens), positions=torch.arange(first, first + tokens),
+                   prefill=[(0, 0, tokens, first + tokens - 1)])
+    st = t.begin(step)
+    assert (st["shard"] is not None) == (tokens >= target.SP_MIN)
+    rows = torch.arange(tokens)[-(tokens - 7 * -(-tokens // WORLD)):] if st["shard"] else torch.arange(tokens)
+    assert torch.equal(st["hidden"], torch.stack((2 * rows, 2 * rows + 1), 1)[:, None].expand(-1, 4, -1).float())
+    assert ("rotor_cold_legacy" in st["shared"]) == cold
+
+
 def test_shard_fp32_compressor_takes_the_whole_forwards_band(monkeypatch):
-    """The ratio-2 compressor's shard rows (122..1024 at >= SP_MIN tokens) would fall in ds41_gate.rows' band
+    """The ratio-2 compressor's shard rows (66..1024 at >= SP_MIN tokens) would fall in ds41_gate.rows' band
     (<= ROWS_MAX) by their own count; with the forward's row count they take tensor_rows, the full rows' path whose
     rows are independent of M, so the gathered values and scores are the full path's bits."""
     from tensorfold.cuda.sm70 import ds41_gate

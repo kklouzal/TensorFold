@@ -148,7 +148,7 @@ def test_packets_replay_in_a_graph():
 
 
 def test_acceptance_matches_the_host_rule():
-    from tests.test_ds41_verify_graph import _host_acceptance
+    from tests.test_ds41_verify_graph import _host_acceptance, coded_block
 
     rng, native = random.Random(7), ds41_round.extension()
     special = (float("nan"), float("inf"), float("-inf"))
@@ -184,6 +184,13 @@ def test_acceptance_matches_the_host_rule():
         for row in drafts:
             cut = rng.randint(0, 3 * block)
             row[cut:] = [-1] * len(row[cut:])
+        for i, kind in enumerate(kinds):        # some lanes' draws are a block's (ds41_reject): the best rank's token is coded
+            if kind == "frame" and rng.random() < 0.5:
+                coded, sampled[i] = coded_block(rng, drafts[i], sampled[i])
+                for j, token in enumerate(coded):
+                    at = i * block + j
+                    best = max(range(WORLD), key=lambda r: draws[r][at][0])
+                    packets[best, (rows + 1 + at) * 3 + 2] = token
         staged = [[rng.randrange(100) for _ in range(bucket)] for _ in range(8)]
         now, counts, flag = ints(staged), torch.empty(n, dtype=torch.int64, device="cuda"), rng.choice((-1, 7))
         native.accept(packets.cuda(), ints(drafts), ints(drawn) if drawn else None, now, counts, rooms, picks, stops, eos, flag, 2)
