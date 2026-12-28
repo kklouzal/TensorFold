@@ -201,6 +201,8 @@ candidates. The compressor makes new index keys and compressed values as tokens 
 * **Compressor key weights evict-first** (`3f34ee9b` (a)). **Unproven.** -0.079% (0.082). It is only 0.13 MB a launch.
 * **One launch for whole rows of contexts above 262,144 tokens.** **Open.** They still take four launches in layers 2,
   8, 14 and 20, because the rows do not fit the kernel's shared memory.
+* **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5` (a)). **Unproven**, not
+  adopted (eight GPUs at 150 W, 2026-12-26). With four chats of 100,000 tokens the former limit is 0.4% slower with an error of 0.5.
 * **Hangs to know about.** The one-launch indexer had two: a part without keys never met the others (`e71cbc63`), and
   an abort released only one part's wait (`c4a5b5f5`). In a host model 33 of 60 random aborts hung before the second
   fix, none after. The abort was not tested on hardware.
@@ -337,6 +339,26 @@ number of streams, and the streams share them by the drafter's confidence.
 * **Alternatives as a tree: verify the drafter's second choices too.** **Open lead.** Offline, a small tree kept
   x1.047 (0.008) tokens a round with the same rows. The estimate for whole rounds is 1 to 3% at 1 to 3 streams. It
   needs a visibility mask per row, page entries of its own, a commit that moves rows, and second maxima from the head.
+* **Verify sampled drafts by rejection sampling, one by one** (2026-12-25). **Replaced**: verifying a round's drafts together (next
+  entry) keeps more. Only streams at temperatures from 0.1 to below 0.2 still use it. Real agent traffic on one server at 150 W a GPU, 2,542 requests assigned by their random seed, about one million lane
+  rounds: tokens a round 3.503 to 3.645 (all widths), 3.748 to 3.834 at one stream; the first draft kept 78.9 to 81.9%, the second
+  74.4 to 76.5%, the others equal. By request: tokens a round +3.6% [-1.7, 8.8], tokens/s +8.6% [-0.2, 18.0]. 1,220 questions with known
+  answers, asked under both rules: 90.0 and 90.2% right, difference +0.2 points [-0.9, 1.4]. Price: a sampled reply is no longer the
+  undrafted one of its seed. DFlash on one GPU
+  uses the same rule ([record](../records/rejection-sampling-validation.md)). Gemma 4 on eight V100s dropped separate draws for draft and
+  target in November ([before 1214](experiments-before-1214.md#gemma-4-on-v100)); that result was not repeated here.
+* **Verify a round's sampled drafts together** (block verification, 2026-12-25).
+  **In the product, on by default.** Both rules against the keyed draw in one server, turns of 8 rounds, 66 windows of 25 s, eight GPUs at
+  150 W, one standard error in brackets. Sampled tokens/s: one by one +1.86% (0.41), together +3.29% (0.43), together over one by one
+  +1.43% (0.39); together at 1, 2, 4 and 8 streams +3.8, +3.0, +4.0 and +2.4%. An unchanged control +0.07% (0.45). Greedy frames took
+  0.24% longer under either rule, for launches that did nothing there, which failed the adoption rule written before the run. Since then
+  frames without tested drafts skip them. **Second run with that, all rules passed** (three variants, 66 windows): together +2.95% (0.37),
+  control +0.01% (0.36), time of a greedy frame -0.015% (0.046), greedy tokens a frame +0.17% (0.34).
+  `forced_decode` old and new: the same loss. 600 sampled tool calls a rule: 89.5% well formed undrafted, 91.0 and 90.5% (1.7 points).
+  A repeat from the same cache state is identical, but a cold prompt and its cached repeat are not (0 of 9; keyed 9 of 9), because the
+  drafter's window differs. `prompt_turns` missed the written limits on 2 of about 65 timings together and 4 one by one, different ones,
+  with one or two repeats each. Repeated in the second run, two sessions of the old build around the new one: no timing apart. One of its
+  four sessions had only read cached prompts; leaving it out changes nothing.
 * **Scale the noise that drafter and target share.** **Unproven.** Best case x1.017 (0.011) offline.
 * **Depth that follows a stream's own history.** **Not pursued.** The confidence of the drafts predicts better.
 * **The drafter's attention and its experts in one launch each** (`17670ee5`). **Rejected**, reverted. The whole draft
@@ -373,6 +395,17 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   | 256 | +0.00121 [+0.00044, +0.00201] | fails |
   | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
 
+* **Split the index scan of 9 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
+  GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
+  of the faster of two sessions, after: 45 prompts of one session in a later window): 40 rows 60 to 37 ms,
+  60: 76 to 44, 100: 164 to 106, 127: 191 to 123, 128 to 130: 2 ms less. Behind a 20K chat 20 and 40 rows take about 1 ms more.
+  39 of 39 greedy replies are the same.
+* **Sequence parallel from 576 rows instead of 1,024** (`15e1655b`). **Adopted.** As above: 600 rows 260 to 206 ms, 1,000: 374 to 299,
+  2,000: 497 to 489; 600 rows of a new chat 242 to 189. Last bits change. Loss of the forced texts +0.00026, interval to +0.00125; the
+  rows after a cut at 576 to 1,023 rows +0.00104, interval to +0.00240, which **missed the limit of +0.002**. By a rule written before the
+  repeat, 660 new documents: -0.00017, to +0.00093; old and new together +0.00051, to +0.00144.
+* **End a reply before the frame behind it settles** (`04d6139e` (a)). **Nothing to gain.** `finish_reason` comes 0.7 ms
+  after the last text at one stream, not the 13 ms that were expected.
 * **Queue the next prompt group behind the verify, before its result is read** (`8e8feb0b`, removed in `bab36a73`).
   **Rejected.** Rounds x1.003, prompt x1.005, and the largest gap went from 190 to 241 ms.
 * **Draft beside a prompt at more streams** (fill bypass width 7 or 13 instead of 6). **Not adopted.** At 7, six

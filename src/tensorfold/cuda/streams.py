@@ -176,12 +176,17 @@ class Stream:
             own["dspark_fallback"] = getattr(self, "dspark_fallback", None)
             if getattr(self, "dspark_shadow", False):
                 own["dspark_shadow"] = True
+        if (detail := getattr(self, "draft_detail", None)) is not None:       # DeepSeek-V4.1 draft diagnostics
+            own["draft_detail"] = dict(detail)
         if self.carry is None:
             return own
         both = {k: round(self.carry.get(k, 0.0) + own.get(k, 0.0), 4) for k in CARRIED_TIMES
                 if k in own or k in self.carry}
         both.update({k: self.carry[k] + own[k] for k in ("rounds", "drafted", "accepted")})
         rows = [r for r in (self.carry["min_rows"], own["min_rows"]) if r]
+        if "draft_detail" in own:
+            from tensorfold.families.deepseek_v4.cuda.draft_detail import carried
+            both["draft_detail"] = carried(self.carry.get("draft_detail"), own["draft_detail"])
         first = {"_first_token_at": self.carry["_first_token_at"]} if "_first_token_at" in self.carry else {}
         return {**own, **both, **first, "cached": self.carry["cached"], "min_rows": min(rows, default=0)}
 

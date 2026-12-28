@@ -10,7 +10,7 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from tensorfold.cuda.sm70 import ds41_round
+from tensorfold.cuda.sm70 import ds41_reject, ds41_round
 from tensorfold.cuda.tp_rows import compact_packet
 
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
@@ -35,6 +35,7 @@ class VerifyEntry:
     anchor: int
     pending: VerifyCommit | None = None
     noise: tuple[int, int] | None = None    # (keyed seed, inverse temperature FP64 bits) of a sampled lane
+    reject: int = 0                         # its drafts are verified by ``ds41_reject`` (``TOKEN``, ``BLOCK``), if the shape can
 
 
 class VerifyOutput(NamedTuple):
@@ -99,6 +100,7 @@ MAX_END_TOKENS = 16
 # decode), which every capture's router reads (``Step.expert_sample``). Each frame's staging writes it: the frame's
 # host upload (``SpecShape._stage``) or, for a run-ahead successor, the acceptance launch.
 EXPERT_ROW = 7
+REJECT_ROW = 8      # with rejection sampling: each lane's flag
 # A copying lane's drafts past the head's block (``extended_drafts``): COPY_TOKENS of what may follow its text are staged
 # per slot at a time, and each such draft counts as kept with the chance COPY_CONFIDENCE is the logit of (0.925: 36
 # replayed coding-agent turns, 2026-12-22, one stream: of the copies whose first five tokens held, each later one held
@@ -219,12 +221,25 @@ class SpecShape:
     neither waits for the choice nor learns it, and reads the same outputs.
 
     ``posted`` (rank 0): where a frame posts its drafts.
+
+    ``rejection``: lanes staged with ``VerifyEntry.reject`` verify the
+    head's own drafts by rejection sampling (``ds41_reject``), one by one or
+    as one block, instead of by the target's keyed draw. Their replies follow the target's distribution
+    all the same, but are no longer the serial decoder's for the seed. That
+    needs two things of the frame. The drafts come from noise of their own.
+    And whether a draft is verified may not depend on the draft: its rank
+    among the frame's drafts does not (its confidence reads only the drafts
+    before it), but a menu's choice by the sampled drafts' confidences would,
+    so the menu of a frame with such a lane reads confidences that follow the
+    anchor alone. A reply with
+    a grammar is never staged so: a draft that starts the grammar would
+    choose the rule that decides it (``dspark_serving.rejects``).
     """
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
                  use_prepared_embedding: bool = False, tokens: int | None = None,
                  menu: tuple[tuple[int, ...], float] | None = None, copies: torch.Tensor | None = None,
-                 posted: PostedDrafts | None = None):
+                 posted: PostedDrafts | None = None, rejection: bool = False):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or bucket not in buckets(engine.streams) or index_context not in
@@ -265,7 +280,10 @@ class SpecShape:
         # anchor, position, slot, pending accepted count, pending slot, keyed seed, inverse temperature FP64 bits,
         # and on rank 0 with expert balancing the expert-sample flag (EXPERT_ROW, column 0; zero elsewhere)
         self.expert_sampled = getattr(target, "expert_usage", None) is not None
-        staged_rows = EXPERT_ROW + self.expert_sampled
+        self.rejection = bool(rejection and depth)
+        if self.rejection and target.device.type != "cuda":
+            raise ValueError("DSpark rejection sampling runs on SM70 only")
+        staged_rows = REJECT_ROW + 1 if self.rejection else EXPERT_ROW + self.expert_sampled
         self._host = np.empty((staged_rows, bucket), dtype=np.int64)
         self._padding = np.zeros((staged_rows, 1), dtype=np.int64)
         self._padding[:5, 0] = engine.geometry.bos, 0, self.scratch, -1, self.scratch
@@ -278,6 +296,12 @@ class SpecShape:
         self.packets = torch.empty((engine.world, ds41_round.packet_words(bucket * rows)), dtype=torch.float32,
                                    device=device)
         self._finish = ds41_round.Finish(tokens, device) if device.type == "cuda" else None
+        self._reject = ds41_reject.Reject(tokens, engine.comm, device) if self.rejection else None
+        self._own = (torch.empty(self.packets.shape[1], dtype=torch.float32, device=device)     # this rank's packet
+                     if self.rejection else None)
+        self.flagged = False        # whether the staged frame has a lane whose drafts are tested
+        self._steady = (torch.empty((bucket, min(depth, DRAFT_BLOCK)), dtype=torch.float32, device=device)
+                        if self.rejection else None)
         # With drafts: the verify row of each [bucket, rows] output row (a lane's last one past its end), the drafts
         # verified (-1: not verified, which ends every acceptance rule there: no target token is negative), the verify
         # rows' slots, and which of the row counts a frame runs (``_share``).
@@ -354,16 +378,23 @@ class SpecShape:
                 raise ValueError("DSpark pending verify count does not lead to the next anchor")
         host = self._host
         host[:] = self._padding
+        self.flagged = any(entry.reject and entry.noise is not None for entry in entries)
         for i, entry in enumerate(entries):
             host[:3, i] = entry.anchor, entry.position, entry.slot
             if entry.pending is not None:
                 host[3:5, i] = entry.pending.accepted, entry.slot
             if entry.noise is not None:
                 host[5:7, i] = entry.noise
+                if self.rejection:
+                    host[REJECT_ROW, i] = entry.reject
         if self.expert_sampled:
             host[EXPERT_ROW, 0] = expert_sample
         # Like SlotPages.set, the pageable input is staged before the host can rewrite it.
         self._staged.copy_(torch.from_numpy(host), non_blocking=True)
+
+    def _scores(self):
+        """The drafter's scores of this shape's lanes, which every shape keeps in one buffer."""
+        return self.head.scores[:self.bucket * DRAFT_BLOCK]
 
     def _head_logits(self, value):
         return self.target._linear(value, self.target.w.head).float()
@@ -400,8 +431,11 @@ class SpecShape:
                          frame=(slots, step.req_slot[:self.bucket], self._page_table, step.block_table))
         noise = self._staged[5], self._staged[6].view(torch.float64)
         if self.depth:
+            kept = {}
+            if self.rejection:
+                kept = {"kept": self._scores(), "steady": self._steady, "flags": self._staged[REJECT_ROW]}
             drafts = self._share(*self.head.draft(anchors, positions, slots, self._embed, self._head_logits,
-                                                  depth=min(self.depth, DRAFT_BLOCK), noise=noise), size)
+                                                  depth=min(self.depth, DRAFT_BLOCK), noise=noise, **kept), size)
         else:
             drafts = self.empty_drafts
             torch.ne(slots, self.scratch, out=step.valid)
@@ -463,7 +497,9 @@ class SpecShape:
             target.index_context = prior
         if side is not None:
             main.wait_stream(side)
-        self.engine.comm.all_gather(self._packet(step, logits), self.packets)
+        own = self._packet(step, logits)
+        if not self.rejection:      # else behind the graph (``_exchange``)
+            self.engine.comm.all_gather(own, self.packets)
         return VerifyOutput(self.packets, drafts, logits if self._logits is None else self._logits, self.row_of)
 
     def _packet(self, step, logits, masks=None) -> torch.Tensor:
@@ -471,9 +507,11 @@ class SpecShape:
         draws of the lanes with a staged inverse temperature; ``masks`` (``mask``) are applied to ``logits`` first."""
         first_id, noise = self.engine.rank * logits.shape[1], self._staged[5:7]
         if self._finish is not None:
-            out = torch.empty(self.packets.shape[1], dtype=torch.float32, device=logits.device)
-            return self._finish(logits, step.token_req, step.qsl, step.positions, noise, self._status, out,
-                                block=self.rows, first_id=first_id, masks=masks)
+            out = (self._own if self.rejection else
+                   torch.empty(self.packets.shape[1], dtype=torch.float32, device=logits.device))
+            self._finish(logits, step.token_req, step.qsl, step.positions, noise, self._status, out,
+                         block=self.rows, first_id=first_id, masks=masks)
+            return out
         lane = step.token_req.long()
         if masks is not None:
             own, bits = masks[:self.bucket * self.rows], masks[self.bucket * self.rows:].view(-1, logits.shape[1] // 32)
@@ -487,6 +525,17 @@ class SpecShape:
             rows = [part.index_select(0, self.row_of) for part in rows]
         return torch.cat((rows[0].flatten(), self._status_row(), rows[1].flatten()))
 
+    def _exchange(self, logits) -> None:
+        """With ``rejection``, behind the frame's graph: the tested draws of its flagged lanes, then every rank's packet. A
+        frame without such a lane (greedy ones) has nothing but the gather here, which a frame needs anyway: launches inside
+        the graph would run in every frame, and a conditional node costs as much as they do. ``logits`` may have rows past the
+        ones the frame verified; ``qsl`` ends before them."""
+        if self.flagged:
+            step = next(step for step in self.steps if step.ids.shape[0] == logits.shape[0])
+            self._reject(logits, self._scores(), step.token_req, step.qsl, step.positions, self._staged[5:7],
+                         self._staged[REJECT_ROW], self.kept, self._own, first_id=self.engine.rank * logits.shape[1])
+        self.engine.comm.all_gather(self._own, self.packets)
+
     def mask(self, output: VerifyOutput, masks: torch.Tensor) -> VerifyOutput:
         """Every rank, after this shape's last run ``output``: its packets again, with every token a grammar does not
         allow at -inf, in the frame's logits too. ``masks`` INT32 on the device: [bucket * rows] which mask an output row
@@ -494,7 +543,11 @@ class SpecShape:
         word."""
         logits = output.local_logits
         step = next(step for step in self.steps if step.ids.shape[0] == logits.shape[0])
-        self.engine.comm.all_gather(self._packet(step, logits, masks), self.packets)
+        own = self._packet(step, logits, masks)
+        if self.rejection:          # a flagged lane has no masks: its rows are drawn as the first time
+            self._exchange(logits)
+        else:
+            self.engine.comm.all_gather(own, self.packets)
         return output
 
     def _share(self, drafts, confidence, size: int | None = None) -> torch.Tensor:
@@ -508,7 +561,7 @@ class SpecShape:
                 drafts, confidence, None if self.copies is None else (self.copies, COPY_CONFIDENCE), staged, self.scratch,
                 self.sizes, self.price, -1 if size is None else size,
                 (step.ids, step.positions, step.valid, step.token_req, self.owners), step.qsl, self.row_of, self.kept,
-                self._flags, None if self.posted is None else (self.posted.host, self.posted.frames))
+                self._flags, None if self.posted is None else (self.posted.host, self.posted.frames), self._steady)
             return self.kept
         # The host path (CPU tensors), the same rules in torch operations.
         if self.copies is not None:
@@ -559,9 +612,13 @@ class SpecShape:
         if self.posted is not None:
             self.posted.sent += 1
         if self.graph is None:
-            return self._body()
-        self.graph.replay()
-        return self._graph_out
+            output = self._body()
+        else:
+            self.graph.replay()
+            output = self._graph_out
+        if self.rejection:
+            self._exchange(output.local_logits)
+        return output
 
     def accept(self, output: VerifyOutput, sampled, picks, rooms, stops, eos, expert_sample: int = 0) -> torch.Tensor:
         """Every rank, on the device, after this shape's last run ``output`` over ``len(rooms)`` live lanes: each lane's
@@ -595,6 +652,9 @@ class SpecShape:
         tokens = best[:, 1].long().view(n, self.rows)
         error = (packet[:, :, 2].ne(0).any(0) | ~torch.isfinite(best[:, 0])).view(n, self.rows)
         drawn = torch.from_numpy(packet_draws(output.packets.numpy()))[:n * self.rows].view(n, self.rows)
+        blocks = [ds41_reject.resolve_block(own, kept) if pick == ds41_round.FRAME_DRAW else (own, [False] * self.rows)
+                  for own, kept, pick in zip(drawn.tolist(), drafts[:n].tolist(), picks.tolist(), strict=True)]
+        drawn, error = torch.tensor([own for own, _ in blocks]), error | torch.tensor([broken for _, broken in blocks])
         tokens = torch.where(picks[:, None] == ds41_round.FRAME_DRAW, drawn, tokens)
         if sampled is not None:
             tokens[picks >= 0] = sampled.view(-1, self.rows)
@@ -637,6 +697,10 @@ class SpecShape:
             # replayed kernel, the commit's restore included, compiles while live.
             for size in range(len(self.sizes)):
                 warm = self._body(size)
+            if self.rejection:
+                self.flagged = True
+                self._exchange(warm.local_logits)
+                self.flagged = False
             self._logits = torch.empty((self.tokens, warm.local_logits.shape[1]), dtype=torch.float32,
                                        device=self._staged.device)
         torch.cuda.current_stream().wait_stream(stream)
@@ -950,6 +1014,7 @@ class FixedVerifyOwner:
             # The same width at another class: it replays the frame ``accept`` staged (anchors, positions, slots,
             # commits and keyed noise), stream-ordered after it.
             successor._staged.copy_(shape._staged)
+            successor.flagged = shape.flagged
         self._landed()
         output = successor.replay()
         self.pending = sequence, self.pending[1]

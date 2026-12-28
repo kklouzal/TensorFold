@@ -2656,6 +2656,8 @@ def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: l
         draft_trace = f" dspark_mode={phase} dspark_admission={eligibility}"
         if (fallback := stats.get("dspark_fallback")) is not None:
             draft_trace += f" dspark_fallback={fallback}"
+    if isinstance(detail := stats.get("draft_detail"), dict):
+        draft_trace += "".join(f" {name}={value}" for name, value in detail.items())
     print(f"[tensorfold] done {request_id} prompt={prompt} cached={cached} thinking={thinking} "
           f"tokens={len(out)} sha={token_sha(out)} finish={finish} tok/s={rate:.1f} "
           f"ttft={(first - started) if first is not None and started is not None else -1:.2f}s {parts} "
