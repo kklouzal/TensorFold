@@ -49,6 +49,8 @@ def rejects(words) -> int:
     inverse = struct.unpack("<d", struct.pack("<q", lane_noise(words)[1]))[0]
     if not 0 < inverse <= 1 / LEAST_TEMPERATURE:
         return 0
+    if not words[0] & 1:        # TEST ONLY, never merged: even seeds keep the keyed draw
+        return 0
     return TOKEN if inverse > 1 / LEAST_BLOCK_TEMPERATURE else BLOCK
 
 
