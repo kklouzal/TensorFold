@@ -36,6 +36,9 @@ struct Args {
   const float* pre;             // [requests * 5][4]
   const float* confidence;      // [5120 + 256]
   float* confidences;           // [requests][steps]
+  float* steady;                // null, or [requests][steps]: the same with the anchor's embedding at every step (no draft's)
+  float* scores;                // null, or [requests * 5][kVocab]: a sampled request's scores without their noise
+  const int64_t* flags;         // null, or [requests]: not 0, its drafts are tested by rejection: noise of their own, scores kept
   float* best;                  // [kWorkers][16] pairs (value, id) and [kBlock * 16][kChunks] partial sums: scratch
   int* words;                   // [2 + 2 * 16]: arrivals, unused, the requests' (token and step, generation) pairs
   uint4* box[kMaxWorld];        // mailboxes: this rank's, its half's and its partner's

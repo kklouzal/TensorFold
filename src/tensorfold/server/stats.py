@@ -136,6 +136,8 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
                 str(active): list(counts) for active, counts in enumerate(accepted[1:], start=1)}
         if (counts := getattr(decoder, "draft_counts", None)) is not None:
             draft_stats.update(counts)
+        if (detail := getattr(decoder, "draft_detail", None)) is not None:
+            draft_stats["detail"] = detail.record()
         # DeepSeek-V4.1: steady and fill widths; Gemma 4 SM70: the fill width alone (its steady width is None)
         bypass_width = getattr(decoder, "draft_bypass_width", None)
         fill_width = getattr(decoder, "draft_fill_bypass_width", bypass_width)
