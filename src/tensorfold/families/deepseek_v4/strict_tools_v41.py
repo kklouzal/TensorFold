@@ -20,6 +20,9 @@ INVOKE = '<｜DSML｜ invoke name="'
 INVOKE_END = '</｜DSML｜ invoke>'
 PARAM = '<｜DSML｜ parameter name="'
 PARAM_END = '</｜DSML｜ parameter>'
+# What every closing tag begins with. The model misspells the rest now and then (a second blank, the name in Chinese); as text
+# of a value that would leave it open until the token limit.
+CLOSING = '</｜DSML｜'
 _NAME_PATTERN = r'[^ \t\r\n"<>]+'
 NAME = re.compile(_NAME_PATTERN)
 _QUOTE = re.compile(r'"')
@@ -71,9 +74,10 @@ def _size(format):
     return len(json.dumps(format, ensure_ascii=False, separators=(",", ":")).encode())
 
 
-def _ordinary_parameters():
+def _ordinary_parameters(forced):
+    """Any parameters. In a ``forced`` call only the right end can follow a closing mark: a misspelled end would be text."""
     name = {"type": "regex", "pattern": _NAME_PATTERN}
-    raw = {"type": "any_text", "excludes": [PARAM_END]}
+    raw = {"type": "any_text", "excludes": [CLOSING if forced else PARAM_END]}
     value = {"type": "json_schema", "json_schema": {}, "style": "json",
              "max_whitespace_cnt": common.BLANKS}
     typed = {"type": "or", "elements": [common._seq(common._const('" string="true">'), raw),
@@ -90,6 +94,7 @@ class Plan:
         self.parallel = parallel
         self.tools = set()
         self.wire_names = {}
+        self.free = set()       # tools without ``strict``: their grammar lets a parameter come twice
         tags = []
         indices = {id(tool): i for i, tool in reversed(list(enumerate(offered or ())))}
         size, loose = 0, common._loose(tools)
@@ -107,7 +112,7 @@ class Plan:
                 raise RequestError(f"{where}.parameters must be a JSON schema object")
             strict = common.strict_flag(tool, where)
             content = (_strict_parameters(parameters, f"{where}.parameters", common.MAX_GRAMMAR_BYTES - size, loose)
-                       if strict else _ordinary_parameters())
+                       if strict else _ordinary_parameters(required))
             # DeepSeek's encoder leaves a blank line for an empty parameter list.
             content = common._seq(content, {"type": "optional", "content": common._const("\n")})
             tag = {"type": "tag", "begin": f'{INVOKE}{name}">\n', "content": content, "end": INVOKE_END}
@@ -116,6 +121,8 @@ class Plan:
                 raise common._too_large()
             tags.append(tag)
             self.tools.add(name)
+            if not strict:
+                self.free.add(name)
             self.wire_names[name] = wire_name(tool, name)
         invokes = {"type": "tags_with_separator", "tags": tags, "separator": "\n",
                    "at_least_one": True, "stop_after_first": not parallel}
@@ -157,9 +164,15 @@ class _Incomplete(Exception):
 def _take(text, start, literal):
     if text.startswith(literal, start):
         return start + len(literal)
-    if len(text) - start < len(literal) and literal.startswith(text[start:]):
+    if _cut(text, start, literal):
         raise _Incomplete
     raise common.CallMarkupError("the reply left its native DSML grammar")
+
+
+def _cut(text, start, *literals):
+    """Whether ``text`` ends inside one of ``literals`` at ``start``. A reply that ends inside a character ends in U+FFFD."""
+    rest = text[start:].rstrip("\ufffd")
+    return any(len(rest) < len(literal) and literal.startswith(rest) for literal in literals)
 
 
 def _quoted_name(text, start):
@@ -194,21 +207,28 @@ def _call(wire, arguments):
     return call
 
 
-def _block(text, start, tools):
-    """Read one block. JSON values can contain literal markup inside strings."""
+def _block(text, start, tools, free=()):
+    """Read one block. JSON values can contain literal markup inside strings. In a call of a ``free`` tool the last of
+    several values of one parameter counts, as in a JSON object."""
     at = _take(text, start, OPEN + "\n")
     calls = []
     while not text.startswith(CLOSE, at):
+        if _cut(text, at, CLOSE):
+            raise _Incomplete
         name, at = _quoted_name(text, _take(text, at, INVOKE))
         if name not in tools:
             raise common.CallMarkupError("the reply called an unoffered DSML tool")
         at = _take(text, at, ">\n")
         args = {}
         while not text.startswith(INVOKE_END, at) and not text.startswith("\n" + INVOKE_END, at):
+            if _cut(text, at, INVOKE_END, "\n" + INVOKE_END):
+                raise _Incomplete
             key, at = _quoted_name(text, _take(text, at, PARAM))
-            if key in args:
+            if key in args and name not in free:
                 raise common.CallMarkupError("the reply repeated a DSML parameter")
             at = _take(text, at, ' string="')
+            if _cut(text, at, 'true">'):
+                raise _Incomplete
             if text.startswith('true">', at):
                 first = at + len('true">')
                 at = text.find(PARAM_END, first)
@@ -268,7 +288,7 @@ class Reader:
             try:
                 if answer.find(CLOSE, start + len(OPEN)) < 0:
                     raise _Incomplete
-                end, calls = _block(answer, start, self.plan.tools)
+                end, calls = _block(answer, start, self.plan.tools, self.plan.free)
             except _Incomplete:
                 self.unfinished = True
                 if finished:

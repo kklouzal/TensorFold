@@ -167,10 +167,26 @@ __global__ void accept_kernel(const Accept a) {
         if (r == 0 || score > most) most = score, token = static_cast<int64_t>(p[2]);
       }
     }
-    bool ends = false;
-    for (int e = 0; e < a.ends; ++e) ends |= ((a.stop[i] >> e) & 1) && token == a.end[e];
     tokens[threadIdx.x] = token;
     error[threadIdx.x] = bad || !isfinite(best);
+  }
+  __syncthreads();
+  if (live && j == 0 && a.pick[i] == kFrameDraw) {  // ds41_reject.resolve_block
+    int64_t* const own = tokens + i * kMaxBlock;
+    int end = -1;
+    for (int b = 0; b < a.block; ++b)
+      if (own[b] >= kBlockToken) end = b;
+    for (int b = end + 1; b < a.block; ++b) error[i * kMaxBlock + b] |= own[b] == -1;
+    if (end >= 0) {
+      own[end] -= kBlockToken;
+      for (int b = 0; b < end; ++b) own[b] = a.drafts[i * a.draft_stride + b];
+    }
+  }
+  __syncthreads();
+  if (live && j < a.block) {
+    const int64_t token = tokens[threadIdx.x];
+    bool ends = false;
+    for (int e = 0; e < a.ends; ++e) ends |= ((a.stop[i] >> e) & 1) && token == a.end[e];
     go[threadIdx.x] = j + 1 < a.block && j + 1 < a.room[i] && !ends && token == a.drafts[i * a.draft_stride + j];
   }
   __syncthreads();
@@ -242,6 +258,8 @@ __global__ void layout_kernel(const Layout a) {
   __shared__ int64_t draft[kMaxLanes][kMaxBlock];
   __shared__ float factor[kMaxLanes][kMaxBlock], chance[kMaxLanes][kMaxBlock], worth[kMaxSizes];
   __shared__ int ahead[kMaxLanes][kMaxBlock], differs[kMaxLanes], rows[kMaxLanes], start[kMaxLanes], chosen;
+  __shared__ float fixed[kMaxLanes][kMaxBlock];
+  __shared__ int above[kMaxLanes][kMaxBlock];
   const int t = threadIdx.x, lane = t / kMaxBlock, j = t % kMaxBlock;
   const bool mine = lane < a.lanes, there = mine && j < a.depth, own = j < a.own;
   const int64_t slot = mine ? a.staged[2 * a.lanes + lane] : a.scratch, first = mine ? a.staged[a.lanes + lane] : 0;
@@ -276,11 +294,33 @@ __global__ void layout_kernel(const Layout a) {
         before += chance[i][k] > own_chance || (chance[i][k] == own_chance && (k < j || (k == j && i < lane)));
   ahead[lane][j] = before;
   __syncthreads();
+  // One lane whose smallest count holds every draft of the head: the choice is about its copies and moves none of its tests.
+  // With more lanes, one's copies can take the rows of another's drafts, so the count must not read those.
+  bool steady = false;
+  if (a.steady && (a.lanes > 1 || a.size[0] < a.own + 1))
+    for (int i = 0; i < a.lanes; ++i) steady |= a.staged[kRejectRow * a.lanes + i] != 0;
+  if (steady) {
+    float value = live && there && own ? 1.f : 0.f;
+    if (value > 0.f)
+      for (int k = 0; k <= j; ++k) {
+        const float logit = a.steady[lane * a.own + k];
+        value *= logit == logit ? 1.f / (1.f + expf(-logit)) : 0.f;
+      }
+    fixed[lane][j] = value;
+    __syncthreads();
+    int higher = 0;
+    if (there)
+      for (int i = 0; i < a.lanes; ++i)
+        for (int k = 0; k < a.depth; ++k)
+          higher += fixed[i][k] > value || (fixed[i][k] == value && (k < j || (k == j && i < lane)));
+    above[lane][j] = higher;
+    __syncthreads();
+  }
   if (t < a.sizes) {
     float sum = 0.f;
     for (int k = 0; k < a.depth; ++k)
       for (int i = 0; i < a.lanes; ++i)
-        if (ahead[i][k] < a.size[t] - a.lanes) sum += chance[i][k] - a.price;
+        if ((steady ? above[i][k] : ahead[i][k]) < a.size[t] - a.lanes) sum += (steady ? fixed[i][k] : chance[i][k]) - a.price;
     worth[t] = sum;
   }
   __syncthreads();

@@ -14,6 +14,27 @@ Newest first within each part.
   work and 2.4% of decoding's, and the sum showed 0.7%. Planned from the same history both fall to 0.4%. The limits on how often
   experts move are the same. `/stats` `expert_balance` has no `objective_imbalance` any more. The effect on speed is not
   measured. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
+- **DeepSeek-V4.1 on V100, `--prefix-host-shared`: a prompt that moves another chat to host memory no longer waits for the copy.** The next
+  restore waits for it instead. Not timed. [One-copy host tier](docs/components/deepseek-v41-prefix-cache.md)
+- **DeepSeek-V4.1: `/stats` tells why a chat's prompt was computed again.** `reply_audit` counts finished chats by what their prompt
+  shares with the last one of the same conversation, replies that came back in other tokens, tokens the cache lost, and tool calls
+  invented as text. Logged lines hold positions and counts, no text. The log line of a finished thinking reply has `reasoning=`.
+  [Fields](docs/api.md)
+- **DeepSeek-V4.1: the next turn of a long chat is prepared faster.** 22.5 ms instead of 28.6 at 286,000 tokens (medians of 30 turns).
+  The ids of the eight newest conversations are kept once more, at most about 150 MB of host memory.
+- **DeepSeek-V4.1: `tool_choice: "required"` and a named function work without `strict` tools.** They were refused with
+  HTTP 400. The reply now follows the grammar of strict tools, which holds its calls' markup and tool names and leaves the
+  arguments free, except that a text value ends at its first `</｜DSML｜`. [Function tools](docs/api.md#function-tools)
+- **DeepSeek-V4.1 on V100: short and medium prompts start sooner.** The index scan of 9 to 127 new rows is split over the GPUs, and
+  prompts run sequence parallel from 576 rows instead of 1,024. Behind a long chat, 60 new tokens take 44 ms of GPU time instead of 76,
+  100 take 106 instead of 164 and 1,000 take 299 instead of 374 (eight GPUs at 150 W). Decoding is not measurably faster.
+  [What was measured](docs/development/experiments.md#scheduling-and-prompts)
+- **DeepSeek-V4.1 on V100: sampled replies are about 3% faster; a seed gives another reply than before.** The drafts of a round are
+  verified together by rejection sampling (block verification). Every token still follows the model's distribution, but a sampled
+  reply is no longer the undrafted one of its seed, and a cold prompt and its cached repeat differ. Greedy replies and rounds are
+  as before. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` brings the old rule back.
+  `TENSORFOLD_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`.
+  [Rejection sampling of drafts](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
