@@ -65,12 +65,12 @@ class ExpertObserver:
                 return
             self.copy_pending = False
             self.write = self.worker.submit(self._record, snapshot)
-            self.next_poll = now + 60
+            self.next_poll = now + 0.25
         else:
             if not self.usage.request_snapshot():
                 raise RuntimeError("expert usage snapshot buffer is already owned")
             self.copy_pending = True
-            self.next_poll = now + 1
+            self.next_poll = now + 0.05
 
     def _record(self, snapshot, *, closing=False) -> None:
         if self.history.record(snapshot.tolist()) or closing:
@@ -78,8 +78,24 @@ class ExpertObserver:
         # Check the gate on every snapshot, not only on flushes: a flush follows
         # ``fresh_routes`` of new routes, which the persisted gate may not need.
         if not closing and self.publish_live is not None:
-            proposal = (self.history.live_recommendation(minimum_routes=self.minimum_routes) if TEST_REBALANCES is None
-                        else self.history.test_recommendation(limit=TEST_REBALANCES))
+            proposal = None
+            if os.path.exists("/state/place.json"):
+                import json
+                from .expert_transfer import plan_expert_transfers
+                with open("/state/place.json") as asked:
+                    wanted = tuple(map(tuple, json.load(asked)))
+                os.remove("/state/place.json")
+                epoch, active = self.history.placement_snapshot()
+                size = 192          # who stays in its group keeps the slot
+                rows = []
+                for old, new in zip(active, wanted):
+                    row = []
+                    for start in (0, size):
+                        inside = set(new[start:start + size])
+                        coming = iter(sorted(inside - set(old[start:start + size])))
+                        row += [e if e in inside else next(coming) for e in old[start:start + size]]
+                    rows.append(tuple(row))
+                proposal = epoch, plan_expert_transfers(active, tuple(rows), etp=4)
             if proposal is not None:
                 self.publish_live(proposal)
 
@@ -106,7 +122,7 @@ class ExpertObserver:
         self.history.record(snapshot.tolist())
 
     def resume_after_placement(self) -> None:
-        self.next_poll = monotonic() + 60
+        self.next_poll = monotonic() + 0.25
         self.active = True
 
     def abort_startup(self) -> None:
