@@ -277,7 +277,7 @@ beside the router and the routed experts. The routed experts are the largest par
   for the fit (0.5 is ideal), but 0.613 on other data, against 0.595 with no placement at all. The load of an expert
   correlates weakly between workloads (r 0.17 to 0.23).
 * **Place by co-activation of experts.** **Ruled out.** The imbalance of a round matches independent random picks.
-* **One expert placement that is even for each recent period of prompts and of decoding.** **In the product, speed not measured.**
+* **One expert placement that is even for each recent period of prompts and of decoding.** **In the product, speed gain not shown.**
   Prompts and decoding, and also two kinds of work, overload opposite groups: in a saved history (epoch 73) prompts and decoding did
   so in 33 of 40 layers. One weighted sum hides that, and one fading average follows the latest work. Replay with the routes of ten
   kinds of work (code, prose, other languages and so on) that a server recorded on 2026-12-28; the plan saw other conversations than
@@ -295,6 +295,13 @@ beside the router and the routed experts. The routed experts are the largest par
   0.5. Limits: ten kinds of synthetic work, and an hour of traffic is a short recording scaled up.
   The newest period weighs only as much as it is full: with its full weight from the start, 8 to 128 routes in it moved experts in 2 to
   11 of 12 layers in a simulation of unchanged work, and now in none.
+
+  Speed of the new rule's placements against the old one's, two of each in turns in one server (eight GPUs at 200 W, 2026-12-28, 12 to
+  16 turns, standard error in brackets): decode rounds +1.0% (1.0) at two streams and +0.3% (1.3) at six, prompts of about 12K tokens
+  -1.0% (1.0). Free replies are too uneven to show the few tenths of a percent that the counts promise for decoding; the same
+  comparison with forced replies is open. A live move held new requests for 0.17 s with 50 swaps and 0.19 s with 200 at four streams.
+  The 188 moves of this test, of 331 to 1,134 swaps each, held them for 0.27 s in the median and 1.05 s at most. The moving itself took
+  about 0.2 s of the longest ones; the rest was probably the wait for a begun prompt chunk.
 * **Give a slower card less work, or more power.** **Declined**, project decision.
 * **At a live placement, exchange only the copies that changed.** **Ruled out.** The moves take 0.1 s at most.
 

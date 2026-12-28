@@ -14,7 +14,8 @@ Newest first within each part.
   decoding apart and evens the expert groups in all of them, decoding first. Replayed with recorded routes of ten kinds of work, the
   busier group has 1.3 to 2.6% too much decoding work instead of 3.8 to 6.1%, and 2.2 to 4.8% too much prompt work instead of 7.1 to
   9.8%; for kinds that the plan never saw the gain is smaller (5.0% instead of 6.0%, 5.2% instead of 6.9%). Experts move in 33 to 65% of
-  the hours instead of nearly every one, still at most once each. The speed is not measured. The default of
+  the hours instead of nearly every one, still at most once each. A gain in speed is not shown:
+  the test could not resolve less than 2%. The default of
   `--expert-balance-half-life` is 1,572,864 routes instead of 262,144. The state file becomes
   version 5: older releases cannot read it, so keep a copy if you may roll back. `/stats` `expert_balance` has `periods` and no
   `objective_imbalance`. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)

@@ -586,8 +586,9 @@ move the expert weights and rewrite the route maps in place, the new epoch is sa
 Kept prompts stay valid, because another placement changes only the order of sums. The captured graphs stay valid too; only the
 [W576 experiment](#the-compact-128k-text-profile) captures them again, about 9 s. The log line of a move gives its times. All
 swaps of a plan are one move, and their number hardly matters: with four replies running, one swap held the server for 0.16 to 0.18 s,
-50 for 0.17 and 200 for 0.19
-([earlier measurements](../records/deepseek-v41-v100-diary.md#moving-experts-in-a-running-server)). If a move fails after it began to change
+50 for 0.17 and 200 for 0.19. It can take about 1 s if
+running work has to finish first ([measurements](../development/experiments.md#copies-and-placement),
+[earlier ones](../records/deepseek-v41-v100-diary.md#moving-experts-in-a-running-server)). If a move fails after it began to change
 weights, the server stops.
 
 **Second copies.** With balancing at ETP4 each group also holds copies of the other group's two busiest experts of each layer
