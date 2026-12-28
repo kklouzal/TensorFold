@@ -112,7 +112,7 @@ def install_wrappers():
     _wrap(ds41_query.QueryRows, "__call__", "attn.query")
     _wrap(ds41_route, "route", "router.proj")
     _wrap(router, "route_topk", "router.topk")
-    _wrap(norm, "short_rms_norm", "norm")
+    _wrap(norm, "rms_norm", "norm")
     _wrap(onecat_ds41, "v41_experts", "routed")
     _wrap(onecat_ds41, "shared_swiglu", "shared.act")
     _wrap(ds41_decode_moe.Workspace, "experts", "routed")
