@@ -243,7 +243,8 @@ def test_a_streamed_reply_and_a_whole_one_give_the_same_output():
         {"type": "message", "role": "assistant", "status": "completed",
          "content": [{"type": "output_text", "text": "Hi", "annotations": [], "logprobs": []}]},
         {"type": "function_call", "call_id": "c1", "name": "f", "arguments": '{"a": 1}', "status": "completed"}]
-    assert streamed["usage"] == {"input_tokens": 5, "input_tokens_details": {"cached_tokens": 2}, "output_tokens": 7,
+    assert streamed["usage"] == {"input_tokens": 5, "input_tokens_details": {"cached_tokens": 2, "cache_write_tokens": 3},
+                                 "output_tokens": 7,
                                  "output_tokens_details": {"reasoning_tokens": 3}, "total_tokens": 12}
     assert streamed["status"] == "completed" and streamed["completed_at"]
 
