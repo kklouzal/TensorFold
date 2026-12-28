@@ -1486,6 +1486,80 @@ def test_a_growing_conversations_prompts_are_those_of_a_whole_render(model_dir, 
     assert stats["start_tokens"] == sum(len(s.ids) for s in app._prompt_reuse._starts.values())
 
 
+def test_the_next_turn_adds_to_the_last_prompts_tuple(model_dir):
+    """The ids the engine takes are the last turn's tuple and the new ones; a conversation keeps one such tuple."""
+    app = app_for(_splitting(model_dir), default_thinking=True)
+    if app.segments is None:
+        pytest.skip("this tokenizers version is not qualified")
+    app.compact_prompts = True
+    store, messages = app._prompt_reuse, [{"role": "user", "content": "Weather?"}]
+    options = {"tools": TOOLS, "max_tokens": 8}
+    first = app.prepare({"messages": messages, **options}, True)
+    (digest, kept), = store._tuples.items()
+    assert kept is first.prompt and kept == tuple(first.prompt_ids)
+    store._tuples[digest] = marked = (-7, *kept[1:])                    # no other path makes this id
+    longer = [*messages, {"role": "assistant", "content": "Sunny."}, {"role": "user", "content": "And tomorrow?"}]
+    second = app.prepare({"messages": longer, **options}, True)
+    assert second.prompt[:len(kept)] == marked and second.prompt[1:] == tuple(second.prompt_ids[1:])
+    assert list(store._tuples.values()) == [second.prompt] and len(store._starts) == 2
+    # another reply to the first question: its start is still kept, its tuple is not
+    other = [*messages, {"role": "assistant", "content": "Rain."}, {"role": "user", "content": "And tomorrow?"}]
+    third = app.prepare({"messages": other, **options}, True)
+    assert third.prompt == tuple(third.prompt_ids) and store.stats()["continued"] == 2
+    assert len(store._tuples) == 2
+
+
+def test_the_server_counts_returned_replies_in_other_ids_and_invented_calls(model_dir, capfd):
+    """Finished chats reach ``cuda.reply_audit`` with what they were rendered from; its lines hold no text."""
+    app = app_for(_splitting(model_dir), default_thinking=True)
+    letters = [app.tok.token_to_id(c) for c in "weather"]
+    assert None not in letters and len(app.tok.encode("weather", add_special_tokens=False).ids) < len(letters)
+    thought = app.tok.encode("sure</think>", add_special_tokens=False).ids
+    ask = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Weather? " * 60}]
+
+    def reply(ids, messages, **options):
+        app.engine.reply = ids
+        result = app.run({"messages": messages, "tools": TOOLS, "max_tokens": 64, **options}, True, lambda delta: True)
+        app._reply_audit._queue.join()
+        return [*messages, {"role": "assistant", "content": result["content"], "reasoning_content": result["reasoning"]},
+                {"role": "user", "content": "Go on."}]
+
+    then = reply([*thought, *letters], ask)
+    then = reply([*thought, *app.tok.encode("\n<tool_call>days", add_special_tokens=False).ids], then)
+    stats = app._reply_audit.stats()
+    assert stats["turns"] == {"new": 1, "continued": 0, "repeated": 0, "reply": 1, "prompt": 0}
+    assert stats["returned_replies"] == {"same_text": 1, "other_text": 0}
+    assert stats["invented_calls"] == {"tool_call": 1} and stats["failed"] == stats["dropped"] == 0
+    reply(thought, then, reasoning_effort="max")
+    assert app._reply_audit.stats()["changed"] == {"effort": 1, "system": 0, "tools": 0}
+    lines = [line for line in capfd.readouterr().out.splitlines() if " match " in line or " invented_call " in line]
+    assert len(lines) == 3 and not any(word in line for line in lines for word in ("eather", "days", "sure"))
+
+
+def test_the_kept_tuples_are_bounded(monkeypatch):
+    from array import array
+
+    from tensorfold.cuda import prompt_reuse
+    from tensorfold.cuda.prompt_reuse import Key, PromptReuse, Start
+
+    def keep(store, name, size, tupled=True):
+        ids = array("i", range(size))
+        store.begin(Key(name, ((1, name),), 0), 1, Start(ids, b"", (), 0, ()), tuple(ids) if tupled else None)
+
+    store = PromptReuse()
+    for name in range(prompt_reuse.TUPLES + 3):
+        keep(store, b"%d" % name, 10)
+    assert list(store._tuples) == [b"%d" % name for name in range(3, prompt_reuse.TUPLES + 3)]
+    keep(store, b"5", 12, tupled=False)                 # the same messages, another prompt: not the old one's tuple
+    assert store.start(Key(b"", ((1, b"5"),), 0), (), lambda looked: True)[2] is None
+    monkeypatch.setattr(prompt_reuse, "TUPLE_TOKENS", 25)
+    keep(store, b"new", 10)
+    assert list(store._tuples) == [b"%d" % (prompt_reuse.TUPLES + 2), b"new"]
+    monkeypatch.setattr(prompt_reuse, "STARTS", 1)
+    keep(store, b"last", 10)
+    assert list(store._starts) == list(store._tuples) == [b"last"]
+
+
 @pytest.mark.parametrize("real", [False, True])
 def test_a_growing_conversation_with_images_too(model_dir, monkeypatch, real):
     """As above with images in user messages and tool results: the same ids, spans and frames."""

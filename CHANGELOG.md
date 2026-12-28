@@ -9,6 +9,12 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1: `/stats` tells why a chat's prompt was computed again.** `reply_audit` counts finished chats by what their prompt
+  shares with the last one of the same conversation, replies that came back in other tokens, tokens the cache lost, and tool calls
+  invented as text. Logged lines hold positions and counts, no text. The log line of a finished thinking reply has `reasoning=`.
+  [Fields](docs/api.md)
+- **DeepSeek-V4.1: the next turn of a long chat is prepared faster.** 22.5 ms instead of 28.6 at 286,000 tokens (medians of 30 turns).
+  The ids of the eight newest conversations are kept once more, at most about 150 MB of host memory.
 - **DeepSeek-V4.1: `tool_choice: "required"` and a named function work without `strict` tools.** They were refused with
   HTTP 400. The reply now follows the grammar of strict tools, which holds its calls' markup and tool names and leaves the
   arguments free, except that a text value ends at its first `</｜DSML｜`. [Function tools](docs/api.md#function-tools)
