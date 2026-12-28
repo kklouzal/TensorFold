@@ -12,7 +12,7 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: sampled replies are about 3% faster; a seed gives another reply than before.** The drafts of a round are
   verified together by rejection sampling (block verification). Every token still follows the model's distribution, but a sampled
   reply is no longer the undrafted one of its seed, and a cold prompt and its cached repeat differ. Greedy replies and rounds are
-  as before. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` brings the old rule back, `1` tests each draft alone.
+  as before. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` brings the old rule back.
   `TENSORFOLD_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`.
   [Rejection sampling of drafts](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With

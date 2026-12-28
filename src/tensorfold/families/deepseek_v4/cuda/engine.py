@@ -467,10 +467,10 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            from .dspark_serving import rejection_mode
+            from .dspark_serving import block_rejection
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
                         zlib.crc32(repr(draft_shapes).encode()) if draft_shapes else 0,
-                        zlib.crc32(rejection_mode().encode())]
+                        int(block_rejection())]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -879,9 +879,9 @@ class DS41Engine:
             print("[tensorfold] DeepSeek-V4.1 SM70: eager decode (" +
                   ("graphs disabled)" if not graphs else "TENSORFOLD_DS41_ENGRAM_TRACE set)"), flush=True)
         if draft_weights is not None:
-            from .dspark_serving import prepare_verifier, rejection_mode
+            from .dspark_serving import block_rejection, prepare_verifier
 
-            self.draft_rejection = rejection_mode()
+            self.draft_rejection = block_rejection()
 
             self._draft_graph_budget = funding["draft_graph_allowance_bytes"]
             with clock.phase("dspark-capture"):
@@ -1417,8 +1417,8 @@ class DS41Engine:
                 decisions = tuple(tuple(tail[i:i + 2]) for i in range(0, len(tail), 2))
                 verifier._check_decisions(verifier.pending[0], decisions)
                 carried = verifier.carried(decisions, {row[0]: row[1] for row in rows})
-            rule = getattr(self, "draft_rejection", "")
-            tested = {i: rejects(rule, words[k * WORDS:(k + 1) * WORDS]) for k, i in enumerate(lanes)}
+            tested = ({i: rejects(words[k * WORDS:(k + 1) * WORDS]) for k, i in enumerate(lanes)}
+                      if getattr(self, "draft_rejection", False) else {})
             output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, pending=carried.get(row[0]),
                                                                        noise=noise.get(i), reject=tested.get(i, 0))
                                                            for i, row in enumerate(rows)))
@@ -2982,8 +2982,7 @@ class FixedDraftDecoder(Decoder):
         """How ``s``'s drafts are verified by rejection (``_run_draft_vector``'s rule; 0: they are not)."""
         from .dspark_serving import rejects, verify_words
 
-        mode = getattr(self.e, "draft_rejection", "")
-        return rejects(mode, verify_words(s)) if mode and device else 0
+        return rejects(verify_words(s)) if device and getattr(self.e, "draft_rejection", False) else 0
 
     def _record(self, vector):
         """``vector``, whose outputs the next frame may not overwrite before its copies have landed."""

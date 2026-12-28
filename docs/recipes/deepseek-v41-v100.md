@@ -201,14 +201,15 @@ window fills as verified rows come in. This changes how good the drafts are, nev
 
 #### Rejection sampling of drafts
 
-On by default as [block verification](https://arxiv.org/abs/2403.10444); `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` turns it off, `1` tests each draft alone.
+On by default as [block verification](https://arxiv.org/abs/2403.10444); `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` turns it off.
 The keyed rule above keeps a draft only if two draws agree.
 With rejection sampling a draft *d* is kept with chance min(1, p(*d*) / q(*d*)), where p is the target's distribution and q the
 drafter's; a refused one is replaced by a draw from the positive part of p - q. Every token still follows p exactly, and a draft
 survives as often as any rule for single tokens allows (Leviathan, Kalman and Matias, 2023). What changes:
 
 - The drafter draws with noise of its own. A sampled reply therefore depends on how its rounds were cut, and is no longer the undrafted
-  reply of the same seed. Do not use `same_replies.py` on sampled requests with it.
+  reply of the same seed. `same_replies.py` also compares sampled replies: for a change that can alter drafts or how rounds are cut, start
+  both servers with the variable at `0`.
 - In a frame with such a stream the number of verify rows is chosen by confidences that follow the last kept token alone, except at one stream where every
   count holds all of the drafter's drafts. If the choice could read the drafts it decides about, it would favor some of them, and the
   replies would no longer follow p.
@@ -217,7 +218,7 @@ survives as often as any rule for single tokens allows (Leviathan, Kalman and Ma
 
 A frame with such a stream runs two more launches (`ds41_reject.cu`) and one small all-gather. Other frames run neither.
 
-The default, `block`, verifies the drafter's drafts of a round together (Sun and others): a draft that alone would be refused can stay because of those
+The drafter's drafts of a round are verified together (Sun and others): a draft that alone would be refused can stay because of those
 before and after it. The law is the same, and on average no fewer drafts are kept. Each verified row picks a token or "not here"; the last
 row that picked one ends the round, and the drafts before it are kept. Drafts copied from the text behind them follow the keyed rule.
 Below temperature 0.2 such a stream is verified one by one. It needs no further launch or gather.
@@ -707,7 +708,7 @@ Environment variables, read at startup:
 | --- | --- | --- |
 | `TENSORFOLD_DS41_DRAFT_TRACE=1` | completed requests log why they drafted or not: `ordinary_decode`, `partial_window`, `insufficient_draft_room` and the blockers of the request. No prompt or tool content | |
 | `TENSORFOLD_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` | drafts of sampled streams are verified by the keyed draw instead of [rejection sampling](#rejection-sampling-of-drafts). `block` (default): all drafts of a round together. `1`: one by one. To compare two rules in one server by the seed (even, odd): `half` keyed and one by one, `half-block` one by one and together | with `0` a sampled reply is the undrafted one of its seed again; about 3% fewer sampled tokens/s |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` | drafts of sampled streams are verified by the keyed draw instead of [rejection sampling](#rejection-sampling-of-drafts). `block` is the default | with `0` a sampled reply is the undrafted one of its seed again; about 3% fewer sampled tokens/s |
 | `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
 | `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, so a start with `--kv-full-windows` is refused |
 | `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`; refused with `--kv-full-windows` |
