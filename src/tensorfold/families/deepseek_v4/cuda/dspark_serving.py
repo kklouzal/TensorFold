@@ -41,9 +41,10 @@ SHARPEN, STEER = 1.07, 4.0      # recorded on 21 hours of agent traffic (``draft
 
 def proposal_law() -> tuple[float, float]:
     """(factor on the inverse temperature, bonus on the staged copy's next token) of drafts that are tested by rejection,
-    which follow any law the test knows (``ds41_draft_tokens``); (1, 0) is the drafter's own. Every rank reads the same variables."""
+    which follow any law the test knows (``ds41_draft_tokens``); (1, 0) is the drafter's own. The factor stays
+    small so that the weights stay within FP64 at the least temperatures (``ds41_reject.LEAST_TEMPERATURE``). Every rank reads the same variables."""
     law = []
-    for name, usual, low, high in ((SHARPEN_ENV, SHARPEN, 0.5, 2.0), (STEER_ENV, STEER, 0.0, 16.0)):
+    for name, usual, low, high in ((SHARPEN_ENV, SHARPEN, 0.5, 1.25), (STEER_ENV, STEER, 0.0, 16.0)):
         try:
             value = float(os.environ.get(name, usual))
         except ValueError:

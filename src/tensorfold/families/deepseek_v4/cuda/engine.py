@@ -2949,7 +2949,7 @@ class FixedDraftDecoder(Decoder):
 
     def _stage_copies(self, live):
         """Before a vector of ``live``: on every rank, stage what may follow each stream's text (OP_DRAFT_COPY) where
-        its last ``COPY_MATCH`` tokens occurred before (``CopySource``), unless the reply still follows the tokens
+        its last ``COPY_MATCH`` tokens, or else ``COPY_SHORTER``, occurred before (``CopySource``), unless the reply still follows the tokens
         staged last and these reach past every draft of the next two vectors. Tokens the reply no longer follows, or
         an earlier stream's, are forgotten: vectors without any take the verifier's shapes without copies."""
         if self.copied_slots is None:           # copy-ahead is off

@@ -54,7 +54,7 @@ def test_the_drafters_law(monkeypatch):
     monkeypatch.setenv(SHARPEN_ENV, "1")
     monkeypatch.setenv(STEER_ENV, "0")
     assert proposal_law() == (1.0, 0.0)
-    for name, wrong in ((SHARPEN_ENV, "0"), (SHARPEN_ENV, "nan"), (STEER_ENV, "-1"), (STEER_ENV, "inf"), (STEER_ENV, "")):
+    for name, wrong in ((SHARPEN_ENV, "0"), (SHARPEN_ENV, "nan"), (SHARPEN_ENV, "2"), (STEER_ENV, "-1"), (STEER_ENV, "inf"), (STEER_ENV, "")):
         with monkeypatch.context() as one:
             one.setenv(name, wrong)
             with pytest.raises(ValueError, match=name):
