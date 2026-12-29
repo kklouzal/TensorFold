@@ -1104,8 +1104,9 @@ A response carries `access_programs: null`. A refusal of its chat completion nam
 `output` holds a `reasoning` item (its text as `reasoning_text` content, with an empty `summary`), a `message` with
 `output_text`, and `function_call` items (`call_id`, `name` and JSON `arguments`). A reply cut by the token limit has
 `status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`. `usage` has `input_tokens` (with
-`input_tokens_details.cached_tokens`), `output_tokens` (with `output_tokens_details.reasoning_tokens`) and
-`total_tokens`.
+`input_tokens_details.cached_tokens`, and `cache_write_tokens`: every prompt token that was not read from the prefix
+cache, also of a prompt that the cache does not keep), `output_tokens` (with
+`output_tokens_details.reasoning_tokens`) and `total_tokens`.
 
 A stream sends typed events, each with a `sequence_number`: `response.created` and `response.in_progress`; for each
 output item `response.output_item.added`, `response.content_part.added`, its deltas
@@ -1197,7 +1198,7 @@ a claim that hosted OpenAI models accept video files**. Its checks ran on the CP
 Python SDK 3.37.0, not with a model on a V100.
 
 HTTP 400 refuses what this server does not run: built-in tools (web search, file search, computer use and the
-others), `background`, `include` (encrypted reasoning among them), `prompt` templates,
+others), `background`, `include` values other than `reasoning.encrypted_content`, `prompt` templates,
 `truncation: "auto"`, `top_logprobs`, unsupported `input_file` variants and file IDs, encrypted reasoning
 items, and a `previous_response_id` that is not stored.
 `conversation` and `item_reference` require the durable store; a missing/foreign durable reference returns 404.
