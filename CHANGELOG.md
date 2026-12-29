@@ -13,7 +13,8 @@ Newest first within each part.
   hashed before they are queued, as text prompts are, and a large host prefix cache is searched by hash instead of entry by
   entry. Looking up a conversation's last prompt digests its messages in a third of the time or less. What the
   cache keeps, evicts and serves is the same. The `done` line shows `image=True`, `host_entries` and
-  `host_scan`. Measured on host code alone; the effect on a server's speed is not measured.
+  `host_scan`. The next turn of a chat of 286,000 tokens is
+  prepared in 16.7 ms, before 23.2 (medians of 30 turns). The effect on a server's speed is not measured.
   [Lookup index](docs/components/deepseek-v41-prefix-cache.md#lookup-index-prefix_indexprefixindex)
 - **DeepSeek-V4.1 on V100: the expert balancer finds one placement that fits all recent work.** It used one fading average of prompts
   and decoding, in which opposite errors cancelled, and followed the latest work. Now it keeps the last 24 periods of prompts and of
