@@ -431,8 +431,7 @@ What makes a captured graph invalid:
 More rules:
 
 - **Copied drafts.** Where a reply repeats earlier text, more drafts come from that text (`cuda/copy_ahead.py`,
-  `COPY_MATCH`, `COPY_SHORTER`, `COPY_WIDTH`, `COPY_DEPTH`). The latest place with the last 8 tokens is taken; if there is none, the latest
-  with the last 4.
+  `COPY_MATCH`, `COPY_WIDTH`, `COPY_DEPTH`).
 - **Bypass.** With many requests, plain rounds are faster. `LoadAdaptiveDraftDecoder` stops drafting at
   `DRAFT_BYPASS_WIDTH` requests, and at `DRAFT_FILL_BYPASS_WIDTH` while a long prompt runs.
 - **Requests that never draft.** `engine.draft_blockers` lists the reasons, for example penalties.

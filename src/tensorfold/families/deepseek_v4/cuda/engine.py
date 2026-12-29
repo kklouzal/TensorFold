@@ -167,11 +167,8 @@ DRAFT_FILL_BYPASS_WIDTH = 6
 FIXED_WIDTH, FIXED_ROWS = 5, 12
 # Copy-ahead (``copy_ahead.CopySource``): where a stream's last COPY_MATCH tokens occurred before in its prompt or
 # reply, what followed them there may follow again. In vectors of at most COPY_WIDTH streams, a stream whose five
-# drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX). A copy thus
-# follows COPY_MATCH + 5 equal tokens, or COPY_SHORTER + 5 where so many as COPY_MATCH occurred nowhere: that finds text sooner,
-# while the latest place of four tokens alone is too often another line that begins alike. One stream's frame with staged
-# text runs the menu's shape, a conditional graph body, even where it takes six rows.
-COPY_MATCH, COPY_SHORTER, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 4, 15, 15
+# drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
+COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 15, 15
 # The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
 # collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
 # (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).
@@ -2722,9 +2719,9 @@ class FixedDraftDecoder(Decoder):
             # An image prompt's spans hold cache ids past the vocabulary (``vision.prefix_ids``), which no verify row
             # takes: its own tokens. ``place`` made a text prompt's compact ids unless it keeps no prompt point.
             ids = getattr(s, "prompt_ids", None) if s.vision is None else compact(s.vision.token_ids)
-            s.copies = CopySource(compact(s.prompt) if ids is None else ids, s.count, COPY_MATCH, COPY_SHORTER)
+            s.copies = CopySource(compact(s.prompt) if ids is None else ids, s.count, COPY_MATCH)
             s.copied = None                     # (position, tokens) staged last (``_stage_copies``)
-            # numpy work outside the GIL, about 0.25 us per token (two indexes); until it returns the stream copies nothing
+            # numpy work outside the GIL, about 0.13 us per token; until it returns the stream copies nothing
             Thread(target=s.copies.index, name="copy-index", daemon=True).start()
         if TRACE_DRAFT:
             s.dspark_admission = blockers
@@ -2928,7 +2925,7 @@ class FixedDraftDecoder(Decoder):
 
     def _stage_copies(self, live):
         """Before a vector of ``live``: on every rank, stage what may follow each stream's text (OP_DRAFT_COPY) where
-        its last ``COPY_MATCH`` tokens, or else ``COPY_SHORTER``, occurred before (``CopySource``), unless the reply still follows the tokens
+        its last ``COPY_MATCH`` tokens occurred before (``CopySource``), unless the reply still follows the tokens
         staged last and these reach past every draft of the next two vectors. Tokens the reply no longer follows, or
         an earlier stream's, are forgotten: vectors without any take the verifier's shapes without copies."""
         if self.copied_slots is None:           # copy-ahead is off

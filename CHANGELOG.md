@@ -9,10 +9,10 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
-- **DeepSeek-V4.1 on V100: sampled replies are about 3% faster, most where a reply rewrites text.** The drafter draws a little sharper than
+- **DeepSeek-V4.1 on V100: one to four sampled replies are 1 to 3% faster, most where a reply rewrites text.** The drafter draws a little sharper than
   the request's temperature and towards text that repeats; block verification accounts for both, so every token still follows the model's
-  distribution. Copied text is found by its last 8 tokens before its last 4. Two runs gave +4.2% (standard error 1.0) and +0.7% (1.3);
-  rewriting +7.5% (1.1) and new text +2.6% (1.3) in the first of them. A seed gives another reply than before.
+  distribution. At 1 to 4 streams rewriting gains 3.4% (standard error 0.35; 7.8% at one stream) and new text 1.1% (0.4); with more streams
+  nothing is gained or lost. A seed gives another reply than before.
   [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: a round with tested drafts chooses its rows step by step, and can record what other drafters would keep.** Each
   step reads only the drafts already in the round, so replies follow the target at every number of streams. No gain in speed is shown (+0.4%,

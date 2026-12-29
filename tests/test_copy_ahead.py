@@ -64,27 +64,3 @@ def test_the_length_of_a_match_is_counted_to_its_first_difference():
     whole = CopySource(np.array([4, 5, 6, 4, 5, 6], np.int32), 8, 3)
     whole.index()
     assert whole.matched(16) == 3                       # the text begins there
-
-
-@pytest.mark.parametrize("match, shorter", [(3, 1), (4, 2), (8, 4)])
-def test_a_long_match_goes_before_a_later_short_one(match, shorter):
-    rng = random.Random(match)
-    long = short = 0
-    for _ in range(200):
-        words = rng.choice((2, 3, 6))
-        prompt = [rng.randrange(words) for _ in range(rng.randrange(0, 60))]
-        source = CopySource(array.array("i", prompt), 64, match, shorter)
-        assert source.drafts(5) is None
-        source.index()
-        tokens = list(prompt)
-        while len(tokens) < len(prompt) + 60:
-            first, second = direct(tokens, match, 7), direct(tokens, shorter, 7)
-            assert source.drafts(7) == (first or second)
-            assert (source.matched(64) >= (match if first else shorter)) if first or second else source.matched(64) == 0
-            long, short = long + (first is not None and first != second), short + (first is None and second is not None)
-            block = [rng.randrange(words) for _ in range(rng.randrange(1, 4))]
-            source.extend(block)
-            tokens += block
-    assert long > 100 and short > 100
-    with pytest.raises(ValueError, match="second match length"):
-        CopySource(array.array("i", prompt), 64, match, match)
