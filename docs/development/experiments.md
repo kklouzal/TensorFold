@@ -387,8 +387,9 @@ number of streams, and the streams share them by the drafter's confidence.
   drafter's window differs. `prompt_turns` missed the written limits on 2 of about 65 timings together and 4 one by one, different ones,
   with one or two repeats each. Repeated in the second run, two sessions of the old build around the new one: no timing apart. One of its
   four sessions had only read cached prompts; leaving it out changes nothing.
-* **Choose a frame's rows step by step under rejection sampling** (`85ad87a5`). **In the product**, needed for the law of the replies
-  and no slower: sampled tokens/s +0.4% (0.34), eight GPUs at 150 W, 2026-12-26.
+* **Choose a frame's rows step by step under rejection sampling** (`85ad87a5`). **In the product**, although no gain is shown:
+  sampled tokens/s +0.4% (0.34), eight GPUs at 150 W, 2026-12-26. The choice before it, from what the anchor alone tells, kept the law of
+  the replies too (enumerated as in `tests/test_ds41_row_choice.py`); this one also sees the drafts already in the frame.
 * **Copied drafts start behind four equal tokens instead of eight** (`1cd748e5` (a)). **Unproven**: no difference
   in one server, eight GPUs at 150 W, 2026-12-26.
 * **The drafter's head writes FP32 itself, and its pre-mix takes one pass** (`82cf0f38`). **In the product**, with the same bits. The
