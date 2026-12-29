@@ -1197,7 +1197,7 @@ a claim that hosted OpenAI models accept video files**. Its checks ran on the CP
 Python SDK 3.37.0, not with a model on a V100.
 
 HTTP 400 refuses what this server does not run: built-in tools (web search, file search, computer use and the
-others), `background`, `include` (encrypted reasoning among them), `prompt` templates,
+others), `background`, `include` values other than `reasoning.encrypted_content`, `prompt` templates,
 `truncation: "auto"`, `top_logprobs`, unsupported `input_file` variants and file IDs, encrypted reasoning
 items, and a `previous_response_id` that is not stored.
 `conversation` and `item_reference` require the durable store; a missing/foreign durable reference returns 404.
