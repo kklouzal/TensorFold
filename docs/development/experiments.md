@@ -529,7 +529,7 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Adopted: only one form of the experts' down weights for decode** (`a12efcdd`). KV pool 137,692 to 166,836 pages,
   together with the rest of that release.
 * **Adopted: verify graphs share buffers.** 60 captured forwards take 456 MiB.
-* **Open lead: the reserve for those graphs is 1,304 MiB, so about 800 MiB a GPU stay unused.** That is about 9% of
+* **Open lead: the reserve for those graphs is 1,336 MiB, so about 800 MiB a GPU stay unused.** That is about 9% of
   the KV pool. Before you lower it, run the worst case (longest prompts, images, scoring, all streams) and read
   `device_free_min_bytes`.
 
