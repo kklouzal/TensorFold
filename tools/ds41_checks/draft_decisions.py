@@ -198,9 +198,6 @@ def best(gains: list, limit: float, above: str, below: str) -> str:
 
 def temperature(record: dict) -> str:
     print("3 a factor on the drafter's inverse temperature")
-    sharpen, steer = record.get("law", (1.0, 0.0))
-    if (sharpen, steer) != (1.0, 0.0):
-        print(f"  the server drafts with factor {sharpen:g} and bonus {steer:g} already: all figures come on top of them")
     out = []
     for more, name in ((False, "one stream"), (True, "more streams")):
         groups = recorded(record, more)
@@ -273,6 +270,9 @@ def show(stats: dict, short: float, long: float) -> int:
                                  "TENSORFOLD_DS41_DRAFT_RECORD=8, and read them after some hundred recorded frames")
     if record:
         print(f"{record['frames']} recorded frames, every {record['every']}th")
+        sharpen, bonus = record.get("law", (1.0, 0.0))
+        if (sharpen, bonus) != (1.0, 0.0):
+            print(f"the server drafts with factor {sharpen:g} and bonus {bonus:g} already: ideas 2 and 3 come on top of them")
     ideas = [lambda: copy_first(detail, short, long)] if detail.get("copies") else []
     if record:
         ideas += [lambda: steer(record, detail, short, long), lambda: temperature(record), lambda: confidence(record)]

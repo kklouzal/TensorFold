@@ -232,7 +232,7 @@ With block verification the drafter also draws from a slightly different distrib
 long as the scores kept for the verification are those of the distribution the drafts came from; both are changed together, on the GPU:
 
 - **Sharper.** The drafter's inverse temperature is 1.07 times the request's (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARPEN`).
-- **Drawn to the copy.** While a round's drafts follow the stream's staged copy (below: copied drafts), the copy's next token gets 4.0
+- **Drawn to the copy.** While a round's drafts follow the stream's staged copy (above: copied drafts), the copy's next token gets 4.0
   more in the scores (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER`). From the first draft that differs, nothing is added.
 
 A factor of `1` and a bonus of `0` restore the drafter's own distribution. Greedy streams and streams under the keyed rule are not changed.

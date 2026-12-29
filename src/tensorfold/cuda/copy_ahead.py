@@ -22,7 +22,7 @@ class CopySource:
 
     ``shorter``: where the last ``match`` tokens never occurred before, so many of them may point to a place instead. The
     longer match goes first: the latest place of a short one is often another line that only begins alike.
-    Its runs take the same memory again."""
+    Its runs take the same memory and the same time again."""
 
     def __init__(self, prompt, room: int, match: int, shorter: int = 0):
         if match < 1 or room < 0:

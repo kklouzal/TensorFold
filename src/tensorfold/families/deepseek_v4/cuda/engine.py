@@ -2724,7 +2724,7 @@ class FixedDraftDecoder(Decoder):
             ids = getattr(s, "prompt_ids", None) if s.vision is None else compact(s.vision.token_ids)
             s.copies = CopySource(compact(s.prompt) if ids is None else ids, s.count, COPY_MATCH, COPY_SHORTER)
             s.copied = None                     # (position, tokens) staged last (``_stage_copies``)
-            # numpy work outside the GIL, about 0.13 us per token; until it returns the stream copies nothing
+            # numpy work outside the GIL, about 0.25 us per token (two indexes); until it returns the stream copies nothing
             Thread(target=s.copies.index, name="copy-index", daemon=True).start()
         if TRACE_DRAFT:
             s.dspark_admission = blockers
