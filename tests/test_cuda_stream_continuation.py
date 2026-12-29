@@ -118,6 +118,30 @@ class Continuation(unittest.TestCase):
         resumed.finished = 12345.0
         self.assertEqual(resumed.stats()["decode_s"], 0.5)
 
+    def test_a_reply_keeps_the_admission_record_of_its_own_prompt(self):
+        stream, _ = self.stream()
+        self.assertNotIn("host_entries", stream.stats())    # a decoder that records none
+        stream.admission = {"image": True, "host_entries": 9, "host_scan_s": 0.004}
+        stream.take([97])
+        rest = stream.continued()
+        rest.admission = {"image": False, "host_entries": 8, "host_scan_s": 0.001}
+        got = rest.stats()
+        self.assertEqual((got["image"], got["host_entries"], got["host_scan_s"]), (True, 9, 0.004))
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_the_done_line_tells_image_prompts_and_what_an_admission_walked(capsys):
+    from types import SimpleNamespace
+
+    from tensorfold.cuda.server import print_done
+
+    def line(stats):
+        print_done("r", 5, 0, False, [1, 2], "stop", {"admit_s": 0.01, **stats}, SimpleNamespace(first=None, started=None))
+        return capsys.readouterr().out
+    assert " admit=0.010s image=True host_entries=3000 host_scan=0.0071s prefill=" in line(
+        {"image": True, "host_entries": 3000, "host_scan_s": 0.00712})
+    assert " admit=0.010s image=False prefill=" in line({"image": False})        # no host tier
+    assert " admit=0.010s  prefill=" not in line({}) and "image=" not in line({})   # other engines: as before

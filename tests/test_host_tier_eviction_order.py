@@ -18,7 +18,7 @@ class _Index:
     """``prefix_index``: keys are token tuples; host weights drawn from a few values (ties)."""
 
     def __init__(self, weights):
-        self.weights = weights
+        self.weights, self.held = weights, {}         # held: DeepSeek-V4.1's (``tier_index.TierIndex``)
 
     @staticmethod
     def key(ids):
@@ -27,6 +27,13 @@ class _Index:
     def weight(self, ids, host=False):
         assert host
         return self.weights[tuple(ids)]
+
+    def hold(self, ids, payload):
+        self.held.setdefault(tuple(ids), {})[id(payload[0]), payload[1]] = (ids, payload)
+        return tuple(ids), (id(payload[0]), payload[1])
+
+    def drop(self, point):
+        del self.held[point[0]][point[1]]
 
 
 class _Pins:
@@ -47,7 +54,7 @@ class _Arena:
 
 # ------------------------------------------------------------------------------------------- the old algorithm
 def _old_victim(tier, entries):
-    free = tier._unpinned(entries)
+    free = prefix_host.HostTier._unpinned(tier, entries)
     victim = min(free or entries, key=tier._value)
     if not free:
         tier.owner.prefix_pins.overrides += 1
@@ -89,7 +96,7 @@ def _old_place_ds(tier, k):
     while start is None and k <= largest:
         entries = tier._evictable(tier.entries)
         victims = [x for x in entries if tier._partial(x)] or (entries if tier._whole else [
-            x for x in tier._unpinned(entries) if tier._value(x) < tier._incoming])
+            x for x in prefix_host.HostTier._unpinned(tier, entries) if tier._value(x) < tier._incoming])
         if not victims:
             return None
         tier._drop(_old_victim(tier, victims))
@@ -165,6 +172,8 @@ def _tier(seed, ds):
             if not entry["whole"] and rng.random() < 0.6:     # its chain end still kept in VRAM: partial
                 kept.append((above[0], st, {}, None))
         tier.entries.append(entry)
+        if ds:
+            tier._enter(entry)
     for extent in chains:                             # a child extent references its parent
         if extent["parent"] is not None:
             extent["parent"]["refs"] += 1

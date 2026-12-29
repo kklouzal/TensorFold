@@ -34,6 +34,7 @@ def _retaining(monkeypatch, blocks=8, retain=3600.0):
         e.update(principal=principal, points=[(ids, {})])
         if used is not False:                              # False: no node (never used: unknown)
             index.node(ids).last = clock[0] if used is None else used
+        tier._enter(e)                                     # as a spill does
         return e
     return rig, tier, entry, clock
 
@@ -120,8 +121,6 @@ def test_a_newer_copy_supersedes_only_its_own_conversations_older_copies(monkeyp
     longer = entry(6, 1.0, ids=compact(list(chain) + [1]))   # longer than the new copy: holds it
     equal = entry(8, 1.0, ids=chain[:30000])
     new = entry(10, 1.0, ids=chain)
-    for x in tier.entries:
-        x["superseded"] = tier._superseder_of(x)
     assert old["superseded"] is not None and equal["superseded"] is not None and new["superseded"] is longer
     assert other_principal["superseded"] is None and fork["superseded"] is None and longer["superseded"] is None
     assert [x["hid"] for x in tier.entries if tier._retained(x, clock[0])] == [2, 4, 6]
@@ -133,8 +132,6 @@ def test_an_evicted_newest_copy_unsupersedes_the_copy_it_held(monkeypatch):
     old = entry(0, 1.0, ids=chain[:30000])
     other = entry(2, 1.0, ids=chain[:35000])
     new = entry(4, 1.0, ids=chain)
-    for x in tier.entries:
-        x["superseded"] = tier._superseder_of(x)
     assert old["superseded"] is other and other["superseded"] is new
     tier._drop(new)
     assert old["superseded"] is other and other["superseded"] is None and tier._retained(other, clock[0])

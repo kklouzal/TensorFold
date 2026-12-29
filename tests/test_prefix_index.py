@@ -145,7 +145,7 @@ def test_the_index_selects_what_the_linear_scans_selected(seed, pack):
     owner = SimpleNamespace(kept=kept, prefix_index=index)
     owner._at_length = lambda prompt, limit: ds41.PrefixOwner._at_length(owner, prompt, limit)
     tier = SimpleNamespace(entries=host)
-    tier._points = lambda principal: gemma_host.HostTier._points(tier, principal)
+    tier._points = lambda principal, prompt: gemma_host.HostTier._points(tier, principal, prompt)
     qwen = SimpleNamespace(entries=[{**e, "points": [(ids, None, None) for ids, _m in e["points"]]} for e in host],
                            counters={"lookups": 0})
     for prompt in prompts(rng, preambles, convs):

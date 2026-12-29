@@ -178,6 +178,8 @@ class Stream:
                 own["dspark_shadow"] = True
         if (detail := getattr(self, "draft_detail", None)) is not None:       # DeepSeek-V4.1 draft diagnostics
             own["draft_detail"] = dict(detail)
+        if (admission := getattr(self, "admission", None)) is not None:       # DeepSeek-V4.1's prefix placement
+            own.update(admission)
         if self.carry is None:
             return own
         both = {k: round(self.carry.get(k, 0.0) + own.get(k, 0.0), 4) for k in CARRIED_TIMES
@@ -188,6 +190,7 @@ class Stream:
             from tensorfold.families.deepseek_v4.cuda.draft_detail import carried
             both["draft_detail"] = carried(self.carry.get("draft_detail"), own["draft_detail"])
         first = {"_first_token_at": self.carry["_first_token_at"]} if "_first_token_at" in self.carry else {}
+        first.update((k, self.carry[k]) for k in ADMISSION if k in self.carry)      # the reply's own prompt's
         return {**own, **both, **first, "cached": self.carry["cached"], "min_rows": min(rows, default=0)}
 
     def continued(self) -> "Stream":
@@ -212,6 +215,9 @@ class Stream:
 # A continuation's times add to the stream it continues (the reply's first token stays the original's).
 CARRIED_TIMES = ("prefill_s", "decode_s", "queue_s", "admit_s", "fill_wait_s", "prefill_wall_s", "prefill_device_s",
                  "first_token_s")
+# What a decoder may record of a prompt's admission (``PrefixOwner.place``): whether it holds images, the host prefix
+# tier's entries and the seconds the walks over them took.
+ADMISSION = ("image", "host_entries", "host_scan_s")
 
 
 def next_fill(filling: list[Stream]) -> Stream:
