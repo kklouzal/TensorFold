@@ -271,7 +271,7 @@ For tests only. Each variable replaces one built-in value, is read once at start
 
 | Setting | Built in | Meaning |
 | --- | --- | --- |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` | `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,16/24/32@.42,32,32,32,40` | verify rows of a frame of 1, 2, ... streams (1 to 16 entries). For `w` streams from `w + 1` to `6w` rows, the streams' newest tokens included |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` | `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,16/24@.36,24/32@.34,16/24/32@.42,32,32,32,40` | verify rows of a frame of 1, 2, ... streams (1 to 16 entries). For `w` streams from `w + 1` to `6w` rows, the streams' newest tokens included |
 | an entry `r/s/t@p` | | a menu of 2 to 8 ascending row counts, at most 32. Each round the GPU runs the count whose drafts add the most expected tokens, after `p` tokens (below 1, up to four decimals) are taken off for every draft row |
 | `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N` | 15 | the most drafts with copied ones: 0 for none, or 6 to 15. A copied draft counts as kept with a chance of 0.924 given the one before it. A menu may list a count that only copies can fill, at most `(N + 1) w` and 32 |
 | `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` | 13 | admitted requests from which rounds are ordinary (1 to 32) |
@@ -280,7 +280,7 @@ For tests only. Each variable replaces one built-in value, is read once at start
 
 Menus stop at 32 rows because the graph nodes that hold them cannot run the NCCL calls of wider frames. Every row count of a width is
 its own captured forward, at the context and at each [index class](#decode) of that width. They share one memory pool, which the KV
-pool pays for: 632 MiB plus 16 MiB for each captured forward, 1,304 MiB for the built-in table with a context above 32,768. The 632 MiB
+pool pays for: 632 MiB plus 16 MiB for each captured forward, 1,336 MiB for the built-in table with a context above 32,768. The 632 MiB
 hold the pool, the margin of cold prefills and the first 18 forwards at the 131,072 and 262,144 classes.
 
 `tests/cuda/deepseek_v41/test_dspark_fused.py` compares the DSpark head with an independent PyTorch version (`dspark_reference.py`) on

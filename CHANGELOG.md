@@ -9,6 +9,9 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: six replies at a time are about 1% faster.** A round of six streams now verifies 16 or 24 rows, whichever its
+  drafts are worth; before, always 24. New text gains 1.5% sampled and 0.8% greedy (standard error 0.3 each), rewriting nothing. The KV pool
+  is 0.4% smaller. [Drafting](docs/recipes/deepseek-v41-v100.md#drafting-with-dspark)
 - **DeepSeek-V4.1 on V100: one to four sampled replies are 1 to 3% faster, most where a reply rewrites text.** The drafter draws a little sharper than
   the request's temperature and towards text that repeats; block verification accounts for both, so every token still follows the model's
   distribution. At 1 to 4 streams rewriting gains 3.4% (standard error 0.35; 7.8% at one stream) and new text 1.1% (0.4); with more streams
