@@ -180,7 +180,8 @@ def test_tools_choices_and_formats_as_chat_completion_fields():
     ({"tools": [{"type": "file_search", "vector_store_ids": ["v"]}]}, "tools of type 'file_search'"),
     ({"tool_choice": {"type": "web_search_preview"}}, "tool_choice must be"),
     ({"background": True}, "background responses"),
-    ({"include": ["reasoning.encrypted_content"]}, "include is not supported (reasoning.encrypted_content)"),
+    ({"include": ["reasoning.encrypted_content", "file_search_call.results"]}, "include is not supported (file_search_call.results)"),
+    ({"include": "reasoning.encrypted_content"}, "include must be a list"),
     ({"conversation": "conv_1"}, "conversations are not supported"),
     ({"prompt": {"id": "pmpt_1"}}, "prompt templates"),
     ({"truncation": "auto"}, "truncation"),
@@ -200,6 +201,15 @@ def test_what_this_server_lacks_is_a_clear_400(body, words):
     with pytest.raises(RequestError, match=None) as caught:
         responses.translate({"input": "hi", **body}, responses.Store())
     assert words in str(caught.value)
+
+
+def test_asking_for_encrypted_reasoning_changes_nothing():
+    """Clients without stored state send it by default; what they send back of the reply is a summary and no encrypted text."""
+    plain = {"input": [{"role": "user", "content": "hi"}, {"type": "reasoning", "summary": [{"type": "summary_text", "text": "t"}],
+                                                           "encrypted_content": None}, {"role": "user", "content": "go on"}], "store": False}
+    store = responses.Store()
+    asked = responses.translate({**plain, "include": ["reasoning.encrypted_content"]}, store)
+    assert asked.chat == responses.translate(plain, store).chat
 
 
 # -- replies ------------------------------------------------------------------------------------
@@ -233,7 +243,8 @@ def test_a_streamed_reply_and_a_whole_one_give_the_same_output():
         {"type": "message", "role": "assistant", "status": "completed",
          "content": [{"type": "output_text", "text": "Hi", "annotations": [], "logprobs": []}]},
         {"type": "function_call", "call_id": "c1", "name": "f", "arguments": '{"a": 1}', "status": "completed"}]
-    assert streamed["usage"] == {"input_tokens": 5, "input_tokens_details": {"cached_tokens": 2}, "output_tokens": 7,
+    assert streamed["usage"] == {"input_tokens": 5, "input_tokens_details": {"cached_tokens": 2, "cache_write_tokens": 3},
+                                 "output_tokens": 7,
                                  "output_tokens_details": {"reasoning_tokens": 3}, "total_tokens": 12}
     assert streamed["status"] == "completed" and streamed["completed_at"]
 
