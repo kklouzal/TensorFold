@@ -16,24 +16,33 @@ PAGES = 1_048_576 // BLOCK          # a full window's: the largest list of pages
 ROWS = 40_000                       # an extent's positions: 20,000 to 40,000 rows of each source
 
 
-@pytest.fixture(scope="module")
-def slots():
-    from tensorfold.cuda.host_arena import HostArena
+def _state(device, slab, **options):
+    """A rank's prefix copies over a pool of two full windows on ``device``."""
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
 
-    device = torch.device("cuda")
     layout = PackedLayout({2: 2, 8: 2, 14: 2, 20: 1}, BLOCK, rotorquant=True)
     pool = Pool(SimpleNamespace(layers=40), 2 * PAGES + 200, 3, device, layout=layout)
     c2 = {layer: SimpleNamespace(partial=torch.randn(3, 2, 512, device=device),
                                  committed=torch.zeros(3, dtype=torch.int64, device=device)) for layer in (2, 8, 14)}
     history = torch.full((3, 4), 7, dtype=torch.int64, device=device)
-    slab = HostArena.of(torch.zeros(64 << 20, dtype=torch.uint8, pin_memory=True))
-    state = prefix.SlotState(SimpleNamespace(pool=pool, c2=c2, hash_state=SimpleNamespace(history=history)), slab)
+    state = prefix.SlotState(SimpleNamespace(pool=pool, c2=c2, hash_state=SimpleNamespace(history=history)), slab,
+                             **options)
     for slot in (0, 1):
         pool.attach(slot, PAGES * BLOCK)
     pool.cache[state._index(pool.owned[0][:ROWS // BLOCK + 1])] = torch.randint(
         0, 256, (ROWS // BLOCK + 1, layout.page_bytes), dtype=torch.uint8, device=device)
     return state
+
+
+def _slab():
+    from tensorfold.cuda.host_arena import HostArena
+
+    return HostArena.of(torch.zeros(64 << 20, dtype=torch.uint8, pin_memory=True))
+
+
+@pytest.fixture(scope="module")
+def slots():
+    return _state(torch.device("cuda"), _slab())
 
 
 @pytest.fixture(scope="module")
@@ -80,6 +89,80 @@ def test_prefix_copies_leave_queued_work_running(slots, load):
     for (view, per, lo, hi), want in zip(s._segments(0, ROWS), rows, strict=True):
         k = torch.arange(lo, hi, device="cuda")
         assert torch.equal(view[torch.tensor(s.pool.owned[1], device="cuda")[k // per], k % per], want)
+
+
+def test_a_spill_of_the_one_copy_tier_leaves_queued_work_running(load):
+    """No collective, and no wait, before a restore needs the bytes."""
+    def gather(values):
+        raise AssertionError("a spill settled")
+
+    s = _state(torch.device("cuda"), _slab(), shared=True, gather=gather)
+    s.snap(0, ROWS, 1)
+    assert _running(load, lambda i: s.hspill(i, 0, ROWS, 20, [1, 1, 10 + i, 0, 0])) and s.unsettled
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
+@pytest.mark.parametrize("busy", [0, 1])
+def test_two_gpus_restore_what_was_spilled_while_one_of_them_is_behind(busy):
+    """One pinned slab, a rank on each GPU, one of which has 0.2 s of work queued before every operation: rank 1 never
+    restores a page rank 0 has yet to write (0), and rank 0 never overwrites one rank 1 has yet to read (1). Bytes equal
+    those spilled, over ten chains in the same blocks."""
+    import threading
+
+    slab, meet = _slab(), threading.Barrier(2, timeout=60)
+    devices = [torch.device("cuda", i) for i in range(2)]
+    heavy = torch.randn(6000, 6000, device=devices[busy])
+
+    def rank(r):
+        def gather(values):                 # as NCCL: complete once both ranks' streams reached it
+            torch.cuda.current_stream(devices[r]).synchronize()
+            meet.wait()
+            return [list(values)] * 2
+        return _state(devices[r], slab, shared=True, rank=r, gather=gather)
+
+    states, failures = [rank(r) for r in range(2)], []
+    for layer, own in states[1].target.c2.items():          # the state every rank computes alike
+        own.partial.copy_(states[0].target.c2[layer].partial)
+    wanted = [torch.randint(0, 256, (ROWS // BLOCK + 1, states[0].pool.layout.page_bytes), dtype=torch.uint8)
+              for _ in range(10)]
+
+    def serve(r):
+        try:
+            torch.cuda.set_device(devices[r])
+            s = states[r]
+            index = torch.tensor(s.pool.owned[1], device=devices[r])
+            source = torch.tensor(s.pool.owned[0][:ROWS // BLOCK + 1], device=devices[r])
+            got = []
+            for i, pages in enumerate(wanted):
+                fill = pages.to(devices[r])
+                s.pool.cache[source] = fill
+                s.snap(0, ROWS, 100 + i)
+                meet.wait()                 # both start here; then only the operations' own collectives
+                if r == busy:
+                    for _ in range(6):
+                        torch.mm(heavy, heavy)
+                s.hspill(i, 0, ROWS, 20, [1, 100 + i, 200 + i, 0, 0, *((i - 1, 199 + i) if i else ())])
+                s.hrestore(i, 1, 1, 1, [0, 300 + i, 200 + i, 0, ROWS])
+                pairs = [(view[index[k // per], k % per], view[source[k // per], k % per])
+                         for view, per, lo, hi in s._segments(0, ROWS)
+                         for k in (torch.arange(lo, hi, device=devices[r]),)]
+                pairs.append([s.pool.cache[torch.tensor(s.pool.owned[("snap", sid)], device=devices[r])]
+                              for sid in (100 + i, 300 + i)])
+                got.append(torch.stack([(a == b).all() for a, b in pairs]))
+                s.drop(100 + i)
+                s.drop(300 + i)
+            assert all(bool(one.all()) for one in got), f"rank {r}"
+        except BaseException as error:  # noqa: BLE001 - raised on the test's thread
+            failures.append(error)
+            meet.abort()
+
+    threads = [threading.Thread(target=serve, args=(r,)) for r in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(120)
+    if failures:
+        raise failures[0]
 
 
 def test_a_full_windows_page_table_row_leaves_queued_work_running(slots, load):

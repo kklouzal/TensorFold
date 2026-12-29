@@ -409,7 +409,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
     cuda.add_argument("--expert-balance-sample-every", type=int, metavar="N",
                       help="sample one in N expert-routing forwards on average (default 64)")
     cuda.add_argument("--expert-balance-half-life", type=int, metavar="ROUTES",
-                      help="observed routes per phase and layer per load half-life (default 262144)")
+                      help="observed routes of a phase and layer after which old ones weigh half (default 1572864)")
     cuda.add_argument("--expert-ranks", type=int, choices=(1, 2, 3, 4), default=1,
                       help="Flash Next expert-only NCCL ranks; rank zero owns backbone/state, separate from --tp")
     cuda.add_argument("--expert-shards", default=None, metavar="COUNTS",

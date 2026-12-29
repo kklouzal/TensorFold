@@ -201,6 +201,8 @@ candidates. The compressor makes new index keys and compressed values as tokens 
 * **Compressor key weights evict-first** (`3f34ee9b` (a)). **Unproven.** -0.079% (0.082). It is only 0.13 MB a launch.
 * **One launch for whole rows of contexts above 262,144 tokens.** **Open.** They still take four launches in layers 2,
   8, 14 and 20, because the rows do not fit the kernel's shared memory.
+* **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5` (a)). **Unproven**, not
+  adopted (eight GPUs at 150 W, 2026-12-26). With four chats of 100,000 tokens the former limit is 0.4% slower with an error of 0.5.
 * **Hangs to know about.** The one-launch indexer had two: a part without keys never met the others (`e71cbc63`), and
   an abort released only one part's wait (`c4a5b5f5`). In a host model 33 of 60 random aborts hung before the second
   fix, none after. The abort was not tested on hardware.
@@ -258,6 +260,9 @@ beside the router and the routed experts. The routed experts are the largest par
 * **The unrolled path for single routes at every size.** **Restricted** to launches of up to 24 units. Used everywhere
   it was x1.006 to 1.009 from 33 rows. An earlier verdict of "1.4% faster" was
   [wrong](performance-engineering.md#wrong-comparisons).
+* **An expert's units take the same tile one after another** (`0dc691b5` (a)). **Rejected** (four GPUs at 150 W,
+  2026-12-26). With a server's routes the launch takes 5.5% (0.4) longer at 24 to 48 rows and 7% at 64.
+* **Prices of units and routes fitted at 150 W.** **Rejected.** Sampled tokens/s -0.86% (0.35) in one server.
 * **Read weights with `__ldg`; keep IQ2 signs apart; 64-row down items.** **No gain**, not kept.
 * **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
   -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
@@ -272,6 +277,31 @@ beside the router and the routed experts. The routed experts are the largest par
   for the fit (0.5 is ideal), but 0.613 on other data, against 0.595 with no placement at all. The load of an expert
   correlates weakly between workloads (r 0.17 to 0.23).
 * **Place by co-activation of experts.** **Ruled out.** The imbalance of a round matches independent random picks.
+* **One expert placement that is even for each recent period of prompts and of decoding.** **In the product, speed gain not shown.**
+  Prompts and decoding, and also two kinds of work, overload opposite groups: in a saved history (epoch 73) prompts and decoding did
+  so in 33 of 40 layers. One weighted sum hides that, and one fading average follows the latest work. Replay with the routes of ten
+  kinds of work (code, prose, other languages and so on) that a server recorded on 2026-12-28; the plan saw other conversations than
+  those it was scored on. Excess of the busier group over the mean, prompts / decoding, and the share of hours with a move:
+
+  | Rule | Kinds mixed | Long stays | Light traffic | Kinds the plan never saw |
+  | --- | ---: | ---: | ---: | ---: |
+  | never move | 7.9 / 9.7% | 10.3 / 11.6% | 11.1 / 11.5% | 7.4 / 9.4% |
+  | one average of the weighted sum (before) | 7.1 / 4.6%, 1.00 | 8.1 / 3.8%, 0.92 | 9.8 / 6.1%, 1.00 | 6.9 / 6.0%, 1.00 |
+  | two averages, prompts and decoding | 4.4 / 3.9%, 1.00 | 4.7 / 3.0%, 0.99 | 7.5 / 5.2%, 1.00 | 5.8 / 5.4%, 1.00 |
+  | **24 periods of each** | 2.2 / 1.3%, 0.51 | 3.1 / 1.7%, 0.65 | 4.8 / 2.6%, 0.48 | 5.2 / 5.0%, 0.33 |
+
+  Periods of 32,768 routes, 32 of them, gain 0.1 to 0.4 points of decoding for about three times the swaps. Of the other settings, half
+  the admission gain gives 0.1 to 0.2 points for 1.5 to 3 times the swaps; twice that gain, or at most two swaps a layer, lose up to
+  0.5. Limits: ten kinds of synthetic work, and an hour of traffic is a short recording scaled up.
+  The newest period weighs only as much as it is full: with its full weight from the start, 8 to 128 routes in it moved experts in 2 to
+  11 of 12 layers in a simulation of unchanged work, and now in none.
+
+  Speed of the new rule's placements against the old one's, two of each in turns in one server (eight GPUs at 200 W, 2026-12-28, 12 to
+  16 turns, standard error in brackets): decode rounds +1.0% (1.0) at two streams and +0.3% (1.3) at six, prompts of about 12K tokens
+  -1.0% (1.0). Free replies are too uneven to show the few tenths of a percent that the counts promise for decoding; the same
+  comparison with forced replies is open. A live move held new requests for 0.17 s with 50 swaps and 0.19 s with 200 at four streams.
+  The 188 moves of this test, of 331 to 1,134 swaps each, held them for 0.27 s in the median and 1.05 s at most. The moving itself took
+  about 0.2 s of the longest ones; the rest was probably the wait for a begun prompt chunk.
 * **Give a slower card less work, or more power.** **Declined**, project decision.
 * **At a live placement, exchange only the copies that changed.** **Ruled out.** The moves take 0.1 s at most.
 
@@ -337,6 +367,26 @@ number of streams, and the streams share them by the drafter's confidence.
 * **Alternatives as a tree: verify the drafter's second choices too.** **Open lead.** Offline, a small tree kept
   x1.047 (0.008) tokens a round with the same rows. The estimate for whole rounds is 1 to 3% at 1 to 3 streams. It
   needs a visibility mask per row, page entries of its own, a commit that moves rows, and second maxima from the head.
+* **Verify sampled drafts by rejection sampling, one by one** (2026-12-25). **Replaced**: verifying a round's drafts together (next
+  entry) keeps more. Only streams at temperatures from 0.1 to below 0.2 still use it. Real agent traffic on one server at 150 W a GPU, 2,542 requests assigned by their random seed, about one million lane
+  rounds: tokens a round 3.503 to 3.645 (all widths), 3.748 to 3.834 at one stream; the first draft kept 78.9 to 81.9%, the second
+  74.4 to 76.5%, the others equal. By request: tokens a round +3.6% [-1.7, 8.8], tokens/s +8.6% [-0.2, 18.0]. 1,220 questions with known
+  answers, asked under both rules: 90.0 and 90.2% right, difference +0.2 points [-0.9, 1.4]. Price: a sampled reply is no longer the
+  undrafted one of its seed. DFlash on one GPU
+  uses the same rule ([record](../records/rejection-sampling-validation.md)). Gemma 4 on eight V100s dropped separate draws for draft and
+  target in November ([before 1214](experiments-before-1214.md#gemma-4-on-v100)); that result was not repeated here.
+* **Verify a round's sampled drafts together** (block verification, 2026-12-25).
+  **In the product, on by default.** Both rules against the keyed draw in one server, turns of 8 rounds, 66 windows of 25 s, eight GPUs at
+  150 W, one standard error in brackets. Sampled tokens/s: one by one +1.86% (0.41), together +3.29% (0.43), together over one by one
+  +1.43% (0.39); together at 1, 2, 4 and 8 streams +3.8, +3.0, +4.0 and +2.4%. An unchanged control +0.07% (0.45). Greedy frames took
+  0.24% longer under either rule, for launches that did nothing there, which failed the adoption rule written before the run. Since then
+  frames without tested drafts skip them. **Second run with that, all rules passed** (three variants, 66 windows): together +2.95% (0.37),
+  control +0.01% (0.36), time of a greedy frame -0.015% (0.046), greedy tokens a frame +0.17% (0.34).
+  `forced_decode` old and new: the same loss. 600 sampled tool calls a rule: 89.5% well formed undrafted, 91.0 and 90.5% (1.7 points).
+  A repeat from the same cache state is identical, but a cold prompt and its cached repeat are not (0 of 9; keyed 9 of 9), because the
+  drafter's window differs. `prompt_turns` missed the written limits on 2 of about 65 timings together and 4 one by one, different ones,
+  with one or two repeats each. Repeated in the second run, two sessions of the old build around the new one: no timing apart. One of its
+  four sessions had only read cached prompts; leaving it out changes nothing.
 * **Scale the noise that drafter and target share.** **Unproven.** Best case x1.017 (0.011) offline.
 * **Depth that follows a stream's own history.** **Not pursued.** The confidence of the drafts predicts better.
 * **The drafter's attention and its experts in one launch each** (`17670ee5`). **Rejected**, reverted. The whole draft
@@ -373,6 +423,18 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   | 256 | +0.00121 [+0.00044, +0.00201] | fails |
   | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
 
+* **Split the index scan of 33 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
+  GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
+  of the faster of two sessions, after: 45 prompts of one session in a later window): 40 rows 60 to 37 ms,
+  60: 76 to 44, 100: 164 to 106, 127: 191 to 123, 128 to 130: 2 ms less. 39 of 39 greedy replies are the same.
+  **From 9 rows on: rejected** (eight GPUs at 200 W, 2026-12-28, medians of 10): 12 to 23 rows took 36.6 instead of 32.0 ms behind a 20K
+  chat and 39.0 instead of 35.5 behind 180K. Up to 32 rows the unsplit scan is one tile; the 33rd starts a second, 46 instead of 40 ms.
+* **Sequence parallel from 576 rows instead of 1,024** (`15e1655b`). **Adopted.** As above: 600 rows 260 to 206 ms, 1,000: 374 to 299,
+  2,000: 497 to 489; 600 rows of a new chat 242 to 189. Last bits change. Loss of the forced texts +0.00026, interval to +0.00125; the
+  rows after a cut at 576 to 1,023 rows +0.00104, interval to +0.00240, which **missed the limit of +0.002**. By a rule written before the
+  repeat, 660 new documents: -0.00017, to +0.00093; old and new together +0.00051, to +0.00144.
+* **End a reply before the frame behind it settles** (`04d6139e` (a)). **Nothing to gain.** `finish_reason` comes 0.7 ms
+  after the last text at one stream, not the 13 ms that were expected.
 * **Queue the next prompt group behind the verify, before its result is read** (`8e8feb0b`, removed in `bab36a73`).
   **Rejected.** Rounds x1.003, prompt x1.005, and the largest gap went from 190 to 241 ms.
 * **Draft beside a prompt at more streams** (fill bypass width 7 or 13 instead of 6). **Not adopted.** At 7, six
@@ -431,6 +493,9 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   accept about 5.7, commit about 4.3. It replaced about 67 us of tensor operations and 22 to 25 us of delay on rank 0.
 * **Adopted: prepared images are kept** (`1ca301cf`), and a conversation's next prompt starts from its last text
   (`2a83c3b5`). Five images 690 to 24 ms of CPU time; a 705K-token chat 250 to 72 ms ([recipe][r-runs]).
+* **A spill to the one-copy host tier waits for nothing** (`1689785b`). **In the product, gain not measured.** Correct under pressure: 44
+  chats took turns on the GPUs beside two decoding streams, with spills and restores in every round, and all 220 answers held the
+  word hidden at their chat's start (2026-12-26).
 * **Adopted: the next turn's prompt adds to the last one's tuple of ids** (`2d20e307`). `prepare` of a chat that goes on at 286,000
   tokens: 22.5 ms, before 28.6; a branch off an older turn, where nothing can be reused, 30.8, before 28.4 (medians of
   30, one server session each, eight V100s, 2026-12-26).

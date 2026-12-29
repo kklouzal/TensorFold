@@ -196,7 +196,8 @@ mostly shares) can rank with them. CPU tests: `tests/test_ds41_host_retain.py`.
 ## One-copy host tier (`--prefix-host-shared`)
 
 DeepSeek-V4.1 `--tp 8` serving with the host tier only; off by default, and off it changes no decision, collective, image or `/stats`
-key. The server of PR #86 runs it with a 48 GiB tier. **Its speed is not measured on this project's V100s**: CPU-tested only.
+key. The server of PR #86 runs it with a 48 GiB tier. It gave right answers under
+pressure on eight V100s (2026-12-26). **Its speed is not measured.**
 
 What changes:
 
@@ -209,10 +210,10 @@ What changes:
   outlives the step (the mappings keep the pages). `--prefix-host-bytes` is then that one copy's size (the default is
   the same total: 64 GiB, at most a quarter of MemAvailable), so the same host RAM holds eight times the rows.
 - **Spill and restore.** Rank 0 alone copies a spill into the shared pages; every rank restores from them
-  (`SlotState._writes`). Each spill and each restore ends with one extra collective (`SlotState._settle`): rank 0's
-  device-to-host copies are in host memory before any rank reads them, and every rank's host-to-device reads finish
-  before a later spill can reuse their blocks. Its cost per spill/restore (one small all-gather and a host wait on
-  each rank) is the unmeasured part. NUMA: the one copy is placed by rank 0's memory policy (one node), so the other
+  (`SlotState._writes`). An extra collective (`SlotState._settle`) runs before a restore that follows a spill, and after
+  each restore: rank 0's device-to-host copies are in host memory before any rank reads them, and every rank's
+  host-to-device reads finish before a later spill can reuse their blocks. A spill itself waits for nothing. The cost of
+  a settle (one small all-gather and a host wait on each rank) is unmeasured. NUMA: the one copy is placed by rank 0's memory policy (one node), so the other
   ranks' reads cross the interconnect where the per-rank tier read node-local copies.
 - **Persistence (`--kv-persist-dir`).** Rank 0 writes one payload (`rank-0.bin`), every rank its tables;
   `--kv-persist-max-bytes` bounds that one payload. The image identity carries `host_shared`, so a one-copy image is

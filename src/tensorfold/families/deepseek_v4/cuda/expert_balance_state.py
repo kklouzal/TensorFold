@@ -1,14 +1,17 @@
 """Checkpoint-scoped route history and committed live expert placements.
 
-Route loads and exposures do not depend on the expert tensor-parallel degree:
+Observed routes do not depend on the expert tensor-parallel degree:
 every ETP observes the same logical experts. One sidecar therefore holds the
-shared history for a checkpoint, geometry and decay policy, and keeps each
+shared history for a checkpoint, geometry and period, and keeps each
 ETP's committed placement, epoch and live-rebalance gate separately.
+
+The history is the routes [layer, expert] of the last periods of each phase (``expert_balance``: why not one average), and
+their number since the start.
 """
 import contextlib
 import fcntl
 import json
-from math import fsum, isfinite, ulp
+from math import ceil, fsum, isfinite, ulp
 import os
 from pathlib import Path
 import stat
@@ -16,13 +19,17 @@ import tempfile
 from threading import Lock
 import time
 
+import numpy as np
+
 from .expert_balance import (
-    DECODE_WEIGHT, MIN_GAIN, balance_objective, imbalance, plan_expert_placement, release_gil, rolling_expert_load)
+    DECODE_WEIGHT, HALF_LIFE_PERIODS, MIN_GAIN, PERIODS, excess, mean_load, plan_expert_placement, release_gil, targets)
 from .expert_transfer import ExpertTransferPlan, plan_expert_transfers
 
 
 _PHASES = 2  # Prefill and decode, in the device snapshot's order.
-_VERSION = 4  # Version 4 moved the ETP out of the identity; 1-3 are migrated on open.
+# Version 4 moved the ETP out of the identity, version 5 replaced its fading average by periods; older files are migrated on open.
+_VERSION = 5
+_MIGRATED_ROUTES = 1 << 17      # an older file's average becomes one period of this many routes
 _ETPS = (1, 2, 4)
 _MAX_EXPOSURE = (1 << 64) - 1
 # epochs travel in signed int64 fields (the engine's startup history status, its control-frame header and
@@ -30,6 +37,11 @@ _MAX_EXPOSURE = (1 << 64) - 1
 _MAX_EPOCH = (1 << 63) - 1
 # At most one live rebalance per hour, measured in wall time across restarts.
 MIN_REBALANCE_INTERVAL_S = 3600.0
+
+
+def fresh_routes(half_life_routes):
+    """The routes since the last placement that a new one needs, in the least observed layer: two periods' (of both phases)."""
+    return ceil(2 * half_life_routes / HALF_LIFE_PERIODS)
 
 
 def _positive(value):
@@ -65,6 +77,14 @@ def _proportions(row):
 
 
 _EXPOSURE_ROW = _ints(0, _MAX_EXPOSURE)
+_COUNT_ROW = _ints(0, 1 << 53)              # a period's sums stay exact in int64, its shares in binary64
+
+
+def _counts(rows):
+    """Validated rows of route counts as an immutable int64 table."""
+    counts = np.array(rows, dtype=np.int64)
+    counts.setflags(write=False)
+    return counts
 
 
 def _placement(values, layers, experts):
@@ -136,11 +156,11 @@ class ExpertBalanceState:
     The stable companion lock is held until close, after the recorder and any
     final flush have finished.
 
-    Route loads and exposures are shared by every ETP. Each ETP's committed
+    Periods and exposures are shared by every ETP. Each ETP's committed
     placement, epoch, gate basis and commit time are kept separately in the
     same file; other ETPs' entries are preserved unchanged on every save.
     A missing file imports the legacy per-ETP siblings (`_legacy_history_paths`):
-    the one with the most route exposures supplies the loads and exposures, and
+    the one with the most route exposures supplies the periods and exposures, and
     each keeps its placement under its ETP. The siblings are left in place.
     """
 
@@ -157,6 +177,7 @@ class ExpertBalanceState:
         self.path = Path(path).expanduser().absolute()
         self._metadata = dict(checkpoint=checkpoint, layers=layers, experts=experts,
                               half_life_routes=half_life_routes)
+        self._full = half_life_routes / HALF_LIFE_PERIODS      # a period closes with these routes in its most observed layer
         self._etp = etp
         self._shape = (_PHASES, layers, experts)
         identity = (tuple(range(experts)),) * layers
@@ -167,9 +188,9 @@ class ExpertBalanceState:
         self._others = {}
         self._placement_poisoned = False
         self._lock = Lock()
-        self._imbalances = None          # report's (loads, placement, summaries) for the last tables it read
-        self._objective = None           # (loads, balance_objective(loads)) for the last loads planned or reported
-        self._settled = None             # (loads, placement, epoch) the last live plan left unchanged
+        self._imbalances = None          # report's (periods, placement, summaries) for the last tables it read
+        self._texts = {}                 # _encode's {id(period): (period, its JSON)} of the last save
+        self._settled = None             # (periods, placement, epoch) the last live plan left unchanged
         self._history_fd = _claim_history(self.path)
         legacy_fds = []
         try:
@@ -177,11 +198,11 @@ class ExpertBalanceState:
             if saved is None:
                 saved = self._import_legacy(legacy_fds)
             if saved is None:
-                self._loads = (((0.0,) * experts,) * layers,) * _PHASES
+                self._periods = ((),) * _PHASES
                 self._exposures = ((0,) * layers,) * _PHASES
                 entries, current_format = {}, False
             else:
-                self._loads, self._exposures, entries, current_format = saved
+                self._periods, self._exposures, entries, current_format = saved
             entry = entries.pop(etp, None)
             self._others = entries
             # New history or a new ETP: every saved route counts toward the first proposal.
@@ -226,8 +247,8 @@ class ExpertBalanceState:
                 fd, self._history_fd = self._history_fd, None
                 os.close(fd)
 
-    def _encode(self, loads, exposures, placements):
-        """``json.dumps`` of the version 4 document (compact separators, no NaN), byte for byte, built from one
+    def _encode(self, periods, exposures, placements):
+        """``json.dumps`` of the version 5 document (compact separators, no NaN), byte for byte, built from one
         call per table row so no single encoder call holds the GIL for long (``release_gil`` between rows)."""
         def dumps(value):
             return json.dumps(value, separators=(",", ":"), allow_nan=False)
@@ -235,7 +256,7 @@ class ExpertBalanceState:
         def rows(table):
             encoded = []
             for row in table:
-                encoded.append(dumps(row))
+                encoded.append(dumps(row if type(row) is tuple else row.tolist()))
                 release_gil()
             return "[" + ",".join(encoded) + "]"
 
@@ -243,15 +264,20 @@ class ExpertBalanceState:
             f'{dumps(str(etp))}:{{"epoch":{dumps(epoch)},"placement":{rows(placement)},"basis":{dumps(basis)},'
             f'"committed_at":{dumps(committed_at)}}}'
             for etp, (epoch, placement, basis, committed_at) in sorted(placements.items()))
+        # A commit saves while serving is held. Tables are immutable, so only those new since the last save are encoded.
+        texts = {}
+        for period in (period for phase in periods for period in phase):
+            texts[id(period)] = self._texts.get(id(period)) or (period, rows(period))
+        self._texts = texts                 # holds the tables, so no id is reused
         head = dumps({"version": _VERSION, **self._metadata})[:-1]
-        loads = "[" + ",".join(rows(phase) for phase in loads) + "]"
-        return f'{head},"loads":{loads},"exposures":{dumps(exposures)},"placements":{{{entries}}}}}'.encode()
+        periods = "[" + ",".join("[" + ",".join(texts[id(p)][1] for p in phase) + "]" for phase in periods) + "]"
+        return f'{head},"periods":{periods},"exposures":{dumps(exposures)},"placements":{{{entries}}}}}'.encode()
 
     def _save(self, *, epoch, placement, basis=None, committed_at=None):
         if basis is None:
             basis, committed_at = self._basis, self._committed_at
         placements = {**self._others, self._etp: (epoch, placement, basis, committed_at)}
-        _atomic_replace(self.path, self._encode(self._loads, self._exposures, placements))
+        _atomic_replace(self.path, self._encode(self._periods, self._exposures, placements))
         self._saved_exposures = self._exposures
 
     def _import_legacy(self, fds):
@@ -274,9 +300,9 @@ class ExpertBalanceState:
                 found[etp] = saved
         if not found:
             return None
-        # The most observed history supplies the shared loads; ties prefer the active ETP, then the lowest.
+        # The most observed history supplies the shared periods; ties prefer the active ETP, then the lowest.
         source = max(sorted(found), key=lambda etp: (sum(map(sum, found[etp][1])), etp == self._etp))
-        loads, exposures, _, _ = found[source]
+        periods, exposures, _, _ = found[source]
         entries = {}
         for etp in _ETPS:
             holders = [sibling for sibling in sorted(found) if etp in found[sibling][2]]
@@ -288,20 +314,21 @@ class ExpertBalanceState:
                 # Its gate basis counted another history's routes: restart it at the imported exposures.
                 basis = exposures
             entries[etp] = (epoch, placement, basis, committed_at)
-        return loads, exposures, entries, False
+        return periods, exposures, entries, False
 
     def _read(self, path, *, legacy_etp=None):
-        """Return (loads, exposures, {etp: (epoch, placement, basis, committed_at)}, current format) or None.
+        """Return (periods, exposures, {etp: (epoch, placement, basis, committed_at)}, current format) or None.
 
         `legacy_etp` names the ETP of a sibling; a version 1-3 sibling must belong to that ETP.
-        Version 2 entries count every saved route (a zero basis); version 1 files have no entry.
+        Version 2 entries count every saved route (a zero basis); version 1 files have no entry. Before version 5 there was
+        one average a phase, of any half-life: it becomes the first period.
         """
         phases, layers, experts = self._shape
-        # Finite binary64 proportions need at most 24 characters in JSON;
-        # each saved exposure needs at most 20. Also budget the array delimiters,
+        # Counts and exposures need at most 20 characters in JSON, the finite
+        # binary64 proportions of older files 24. Also budget the array delimiters,
         # and one placement, basis, epoch and commit time for each ETP.
         limit = len(json.dumps(self._metadata)) + 1024
-        limit += 2 * phases * (4 + layers * (26 * experts + 24))
+        limit += (PERIODS + 1) * phases * (4 + layers * (26 * experts + 24))
         limit += len(_ETPS) * (layers * (3 + experts * (len(str(experts - 1)) + 1)) + phases * (4 + 21 * layers))
 
         def open_file(name, flags):
@@ -323,10 +350,10 @@ class ExpertBalanceState:
         except (ValueError, RecursionError) as exc:
             raise ValueError(f"invalid expert balance history JSON: {path}") from exc
         version = payload.get("version") if type(payload) is dict else None
-        if type(version) is not int or version not in (1, 2, 3, _VERSION):
+        if type(version) is not int or version not in (1, 2, 3, 4, _VERSION):
             raise ValueError(f"unsupported expert balance history version: {path}")
-        fields = self._metadata.keys() | {"version", "loads", "exposures"}
-        if version == _VERSION:
+        fields = self._metadata.keys() | {"version", "periods" if version == _VERSION else "loads", "exposures"}
+        if version >= 4:
             fields |= {"placements"}
         else:
             fields |= {"etp"}
@@ -335,35 +362,59 @@ class ExpertBalanceState:
             if version == 3:
                 fields |= {"basis", "committed_at"}
         if (payload.keys() != fields
-                or any(type(payload[key]) is not type(expected) or payload[key] != expected
+                or any((type(payload[key]) is not type(expected) or payload[key] != expected)
+                       if version == _VERSION or key != "half_life_routes" else not _positive(payload[key])
                        for key, expected in self._metadata.items())):
-            raise ValueError(f"expert balance history belongs to another checkpoint, geometry or decay policy: {path}")
-        loads = _table(payload["loads"], self._shape, _proportions, "expert load history")
+            raise ValueError(f"expert balance history belongs to another checkpoint, geometry or half-life: {path}")
         exposures = _table(payload["exposures"], (phases, layers), _EXPOSURE_ROW, "expert route exposures")
-        for phase, seen in zip(loads, exposures, strict=True):
-            for row, total in zip(phase, seen, strict=True):
-                mass = fsum(row)
-                if (not total and mass) or (total and abs(mass - 1) > experts * ulp(1.0)):
-                    raise ValueError("expert load history and route exposure disagree")
-        if version == _VERSION:
+        periods = (self._read_periods(payload["periods"], exposures) if version == _VERSION else
+                   self._first_periods(payload["loads"], exposures))
+        if version >= 4:
             placements = payload["placements"]
             if type(placements) is not dict or not placements.keys() <= {str(etp) for etp in _ETPS}:
                 raise ValueError(f"invalid per-ETP expert placements: {path}")
             entries = {int(key): self._entry(value, int(key), exposures, version, path)
                        for key, value in placements.items()}
-            return loads, exposures, entries, True
+            return periods, exposures, entries, version == _VERSION
         etp = payload["etp"]
         if type(etp) is not int or etp not in _ETPS or legacy_etp not in (None, etp):
             raise ValueError(f"expert balance history belongs to another ETP degree: {path}")
         if version == 1:
-            return loads, exposures, {}, False
-        return loads, exposures, {etp: self._entry(payload, etp, exposures, version, path)}, False
+            return periods, exposures, {}, False
+        return periods, exposures, {etp: self._entry(payload, etp, exposures, version, path)}, False
+
+    def _read_periods(self, saved, exposures):
+        """Version 5's: up to ``PERIODS`` tables of route counts [layer, expert] for each phase, newest first."""
+        phases, layers, experts = self._shape
+        if type(saved) is not list or len(saved) != phases or any(
+                type(phase) is not list or len(phase) > PERIODS for phase in saved):
+            raise ValueError("invalid expert balance periods shape")
+        result = tuple(tuple(_counts(_table(period, (layers, experts), _COUNT_ROW, "expert balance periods"))
+                             for period in phase) for phase in saved)
+        for phase, seen in zip(result, exposures, strict=True):
+            if bool(phase) != any(seen) or any((period.any(axis=1) & ~np.array([total > 0 for total in seen])).any() for period in phase):
+                raise ValueError("expert balance periods and route exposure disagree")
+        return result
+
+    def _first_periods(self, saved, exposures):
+        """Versions 1 to 4 kept one average [layer, expert] a phase: as one full period, or none if it was never observed."""
+        experts, result = self._shape[2], []
+        loads = _table(saved, self._shape, _proportions, "expert load history")
+        for phase, seen in zip(loads, exposures, strict=True):
+            for row, total in zip(phase, seen, strict=True):
+                mass = fsum(row)
+                if (not total and mass) or (total and abs(mass - 1) > experts * ulp(1.0)):
+                    raise ValueError("expert load history and route exposure disagree")
+            counts = np.rint(np.array(phase) * _MIGRATED_ROUTES).astype(np.int64)
+            counts.setflags(write=False)
+            result.append((counts,) if counts.any() else ())
+        return tuple(result)
 
     def _entry(self, payload, etp, exposures, version, path):
         """Validate one ETP's committed placement, epoch, gate basis and commit time."""
         phases, layers, experts = self._shape
         fields = {"epoch", "placement"} | ({"basis", "committed_at"} if version >= 3 else set())
-        if version == _VERSION and (type(payload) is not dict or payload.keys() != fields):
+        if version >= 4 and (type(payload) is not dict or payload.keys() != fields):
             raise ValueError(f"invalid per-ETP expert placement entry: {path}")
         if experts % (8 // etp):
             raise ValueError(f"expert balance history requires balanced layer geometry: {path}")
@@ -383,12 +434,18 @@ class ExpertBalanceState:
         return epoch, placement, basis, committed_at
 
     def snapshot(self):
-        """Return immutable load and cumulative exposure tables in phase order."""
+        """Return the immutable periods (newest first) and cumulative exposures of each phase."""
         with self._lock:
-            return self._loads, self._exposures
+            return self._periods, self._exposures
+
+    def decode_load(self):
+        """[layer, expert] shares of decoding's routes over its periods (``mean_load``); None before the first."""
+        periods = self.snapshot()[0][1]
+        return mean_load(periods, full=self._full) if periods else None
 
     def record(self, raw_counts):
-        counts = _table(raw_counts, self._shape, _EXPOSURE_ROW, "expert route counts")
+        """Add a snapshot's route counts [phase, layer, expert] to each phase's newest period, or to a new one if that is full."""
+        counts = _table(raw_counts, self._shape, _COUNT_ROW, "expert route counts")
         increment = tuple(tuple(sum(row) for row in phase) for phase in counts)
         with self._lock:
             self._require_open()
@@ -397,13 +454,20 @@ class ExpertBalanceState:
                                for phase, more in zip(self._exposures, increment, strict=True))
                 if any(total > _MAX_EXPOSURE for phase in totals for total in phase):
                     raise OverflowError("expert route exposure exceeded the history encoding")
-                half_life = self._metadata["half_life_routes"]
-                self._loads = tuple(rolling_expert_load(previous, phase, half_life_routes=half_life)
-                                    for previous, phase in zip(self._loads, counts, strict=True))
+                self._periods = tuple(self._extended(periods, phase) if any(more) else periods for periods, phase, more
+                                      in zip(self._periods, counts, increment, strict=True))
                 self._exposures = totals
-            return any(new - old >= self._metadata["half_life_routes"]
+            return any(new - old >= fresh_routes(self._metadata["half_life_routes"])
                        for phase, before in zip(self._exposures, self._saved_exposures, strict=True)
                        for new, old in zip(phase, before, strict=True))
+
+    def _extended(self, periods, counts):
+        counts = _counts(counts)
+        if periods and int(periods[0].sum(axis=1).max()) < self._full:
+            counts = periods[0] + counts
+            counts.setflags(write=False)
+            periods = periods[1:]
+        return (counts, *periods)[:PERIODS]
 
     def flush(self):
         """Atomically preserve the latest observations without modifying placement."""
@@ -420,19 +484,19 @@ class ExpertBalanceState:
             self._require_open()
             if self._fresh_routes() < minimum_routes or self._interval_left(now) > 0:
                 return None
-            loads, active, epoch = self._loads, self._current, self._epoch
+            periods, active, epoch = self._periods, self._current, self._epoch
         settled = self._settled
-        if settled is not None and settled[0] is loads and settled[1] is active and settled[2] == epoch:
+        if settled is not None and settled[0] is periods and settled[1] is active and settled[2] == epoch:
             return None     # planning is deterministic: these tables already planned to no move
         etp = self._etp
-        proposed = plan_expert_placement(self._objective_rows(loads), etp=etp, current=active)
+        proposed = plan_expert_placement(periods, etp=etp, current=active, full=self._full)
         if proposed == active:
-            self._settled = loads, active, epoch
+            self._settled = periods, active, epoch
             return None
         plan = plan_expert_transfers(active, proposed, etp=etp)
         with self._lock:
             self._require_open()
-            if loads is not self._loads or epoch != self._epoch:
+            if periods is not self._periods or epoch != self._epoch:
                 return None
             return epoch, plan
 
@@ -451,13 +515,6 @@ class ExpertBalanceState:
         row[epoch % group], row[group + epoch % group] = row[group + epoch % group], row[epoch % group]
         return epoch, plan_expert_transfers(active, (tuple(row), *active[1:]), etp=self._etp)
 
-    def _objective_rows(self, loads):
-        """``balance_objective(loads)``, computed once per loads table (planning and the report share it)."""
-        cached = self._objective
-        if cached is None or cached[0] is not loads:
-            cached = self._objective = loads, balance_objective(loads)
-        return cached[1]
-
     def _fresh_routes(self, basis=None):
         """Routes (both phases) in the least observed layer since the last committed placement or `basis`."""
         basis = self._basis if basis is None else basis
@@ -469,7 +526,7 @@ class ExpertBalanceState:
 
         Requires `minimum_routes` in total (both phases) in the least observed
         layer. Nothing moves at startup, so the routes-since-commit and
-        MIN_REBALANCE_INTERVAL_S gates do not apply; MIN_GAIN still does.
+        MIN_REBALANCE_INTERVAL_S gates do not apply; ``MIN_GAIN`` still does.
         Returns (previous epoch, committed epoch, changed layers), or None when
         the data is insufficient or no layer would move.
         """
@@ -480,7 +537,7 @@ class ExpertBalanceState:
             if self._fresh_routes(((0,) * self._shape[1],) * _PHASES) < minimum_routes:
                 return None
             current = self._current
-            proposed = plan_expert_placement(self._objective_rows(self._loads), etp=self._etp, current=current)
+            proposed = plan_expert_placement(self._periods, etp=self._etp, current=current, full=self._full)
             if proposed == current:
                 return None
             if self._epoch == _MAX_EPOCH:
@@ -500,27 +557,27 @@ class ExpertBalanceState:
             # No _require_open: /stats must stay readable after close or a poisoned publication.
             state = ("poisoned" if self._placement_poisoned else
                      "closed" if self._history_fd is None else "open")
-            loads, placement = self._loads, self._current
+            periods, placement = self._periods, self._current
             summary = {"state": state, "epoch": self._epoch, "committed_at": self._committed_at,
                        "routes_since_commit": self._fresh_routes(), "routes_required": minimum_routes,
                        "seconds_until_eligible": round(self._interval_left(None), 1),
+                       "periods": [len(phase) for phase in self._periods],
                        "decode_weight": DECODE_WEIGHT, "min_gain": MIN_GAIN}
-        # Loads and placement are immutable tables the state replaces (a record about once a minute, a commit), so
+        # Periods and placement are immutable tables the state replaces (a record about once a minute, a commit), so
         # their summaries are computed once per pair of tables; a scrape in between reads them back.
         cached = self._imbalances
-        if cached is None or cached[0] is not loads or cached[1] is not placement:
-            groups = 8 // self._etp
-            summaries = []
-            for name, rows in (("prefill", loads[0]), ("decode", loads[1]), ("objective", self._objective_rows(loads))):
-                ratios = []
-                for row, slots in zip(rows, placement, strict=True):
-                    ratio = imbalance(row, slots, groups)
-                    if ratio is not None:
-                        ratios.append(ratio)
+        if cached is None or cached[0] is not periods or cached[1] is not placement:
+            groups, summaries = 8 // self._etp, []
+            for name, phase in zip(("prefill", "decode"), periods, strict=True):
+                ratios = []         # a layer's busiest group over the mean, averaged over the phase's periods by their weight
+                shares, weights = targets((phase, ()), full=self._full) if phase else (None, None)
+                for layer, slots in enumerate(placement if phase else ()):
+                    if weights[:, layer].any():
+                        ratios.append(1.0 + float(weights[:, layer] @ excess(shares[:, layer], slots, groups)))
                     release_gil()
                 summaries.append((name, (round(fsum(ratios) / len(ratios), 4), round(max(ratios), 4)) if ratios
                                   else None))
-            cached = self._imbalances = (loads, placement, tuple(summaries))
+            cached = self._imbalances = (periods, placement, tuple(summaries))
         for name, ratios in cached[2]:
             summary[f"{name}_imbalance"] = {"mean": ratios[0], "worst": ratios[1]} if ratios is not None else None
         return summary
@@ -576,14 +633,14 @@ class ExpertBalanceState:
 def open_startup_history(path, *, checkpoint, etp, layers, experts, half_life_routes, explicit=None):
     """Open one ETP's history before its expert banks load and rebalance it from the saved routes.
 
-    The startup plan needs one half-life of routes in the least observed layer.
+    The startup plan needs ``fresh_routes`` in the least observed layer.
     An explicit placement must match this ETP's committed one and is kept as
     given. Returns the open history and `startup_rebalance`'s result.
     """
     history = ExpertBalanceState(path, checkpoint=checkpoint, etp=etp, layers=layers, experts=experts,
                                  half_life_routes=half_life_routes, current=explicit)
     try:
-        committed = None if explicit is not None else history.startup_rebalance(minimum_routes=half_life_routes)
+        committed = None if explicit is not None else history.startup_rebalance(minimum_routes=fresh_routes(half_life_routes))
     except BaseException as error:
         try:
             history.close()

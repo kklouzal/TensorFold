@@ -631,6 +631,7 @@ def _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows):
                           or not math.isfinite(compact[best][row][0]))
         if i in sampled:
             tokens = sampled[i]
+            errors = [error or token < 0 for error, token in zip(errors, tokens, strict=True)]      # ``coded_block``
         count = 1
         while (count < rows and tokens[count - 1] == drafts[i][count - 1]
                and not any(stops[i] >> e & 1 and tokens[count - 1] == end for e, end in enumerate(eos))
@@ -644,6 +645,22 @@ def _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows):
         staged[3][i] = counts[-1]
         staged[4][i] = staged[2][i]
     return counts, staged
+
+
+def coded_block(rng, drafts, tokens):
+    """(a block's draws as ``ds41_reject`` leaves them for ``tokens``, the draws they stand for: -1 for a row that must not be
+    reached). ``drafts`` of the lane, -1 past the verified ones; the rows past the block keep their keyed ``tokens``."""
+    from tensorfold.cuda.sm70.ds41_reject import BLOCK_TOKEN
+
+    verified = (*drafts, -1).index(-1)
+    last = rng.randint(0, verified)                     # a head's block; copies follow it
+    end = rng.randint(0, last)
+    draws = [t + BLOCK_TOKEN if j < end and rng.random() < 0.5 or j == end else -1 if j <= last else t
+             for j, t in enumerate(tokens)]
+    if rng.random() < 0.1:
+        return ([-1 if j <= last else t for j, t in enumerate(tokens)],) * 2           # no row picked a token
+    stands = [*drafts[:end], *tokens[end:]]
+    return draws, [-1 if end < j <= last else t for j, t in enumerate(stands)]
 
 
 def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
@@ -685,7 +702,11 @@ def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
             later = [i for i in keyed if rng.random() < 0.5]       # drawn after the frame
             picks = [later.index(i) if i in later else FRAME_DRAW if i in keyed else -1 for i in range(n)]
             vector = lambda v: torch.tensor(v, dtype=torch.int64, device=device)
-            drawn = [t for i in range(bucket) for t in (sampled[i] if i in keyed else [0] * rows)]
+            coded = dict(sampled)
+            for i in keyed:
+                if picks[i] == FRAME_DRAW and rng.random() < 0.5:
+                    coded[i], sampled[i] = coded_block(rng, drafts[i], sampled[i])
+            drawn = [t for i in range(bucket) for t in (coded[i] if i in keyed else [0] * rows)]
             output = VerifyOutput(clean(torch.tensor(compact), drawn).to(device), vector(drafts), None)
             counts = shape.accept(output, vector([t for i in later for t in sampled[i]]) if later else None, picks, rooms,
                                   stops, eos)

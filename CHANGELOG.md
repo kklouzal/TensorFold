@@ -15,12 +15,37 @@ Newest first within each part.
   cache keeps, evicts and serves is the same. The `done` line shows `image=True`, `host_entries` and
   `host_scan`. Measured on host code alone; the effect on a server's speed is not measured.
   [Lookup index](docs/components/deepseek-v41-prefix-cache.md#lookup-index-prefix_indexprefixindex)
+- **DeepSeek-V4.1 on V100: the expert balancer finds one placement that fits all recent work.** It used one fading average of prompts
+  and decoding, in which opposite errors cancelled, and followed the latest work. Now it keeps the last 24 periods of prompts and of
+  decoding apart and evens the expert groups in all of them, decoding first. Replayed with recorded routes of ten kinds of work, the
+  busier group has 1.3 to 2.6% too much decoding work instead of 3.8 to 6.1%, and 2.2 to 4.8% too much prompt work instead of 7.1 to
+  9.8%; for kinds that the plan never saw the gain is smaller (5.0% instead of 6.0%, 5.2% instead of 6.9%). Experts move in 33 to 65% of
+  the hours instead of nearly every one, still at most once each. A gain in speed is not shown:
+  the test could not resolve less than 2%. The default of
+  `--expert-balance-half-life` is 1,572,864 routes instead of 262,144. The state file becomes
+  version 5: older releases cannot read it, so keep a copy if you may roll back. `/stats` `expert_balance` has `periods` and no
+  `objective_imbalance`. [Routed expert placement](docs/recipes/deepseek-v41-v100.md#routed-expert-placement)
+- **DeepSeek-V4.1 on V100, `--prefix-host-shared`: a prompt that moves another chat to host memory no longer waits for the copy.** The next
+  restore waits for it instead. Not timed. [One-copy host tier](docs/components/deepseek-v41-prefix-cache.md)
 - **DeepSeek-V4.1: `/stats` tells why a chat's prompt was computed again.** `reply_audit` counts finished chats by what their prompt
   shares with the last one of the same conversation, replies that came back in other tokens, tokens the cache lost, and tool calls
   invented as text. Logged lines hold positions and counts, no text. The log line of a finished thinking reply has `reasoning=`.
   [Fields](docs/api.md)
 - **DeepSeek-V4.1: the next turn of a long chat is prepared faster.** 22.5 ms instead of 28.6 at 286,000 tokens (medians of 30 turns).
   The ids of the eight newest conversations are kept once more, at most about 150 MB of host memory.
+- **DeepSeek-V4.1: `tool_choice: "required"` and a named function work without `strict` tools.** They were refused with
+  HTTP 400. The reply now follows the grammar of strict tools, which holds its calls' markup and tool names and leaves the
+  arguments free, except that a text value ends at its first `</｜DSML｜`. [Function tools](docs/api.md#function-tools)
+- **DeepSeek-V4.1 on V100: short and medium prompts start sooner.** The index scan of 33 to 127 new rows is split over the GPUs, and
+  prompts run sequence parallel from 576 rows instead of 1,024. Behind a long chat, 60 new tokens take 44 ms of GPU time instead of 76,
+  100 take 106 instead of 164 and 1,000 take 299 instead of 374 (eight GPUs at 150 W). Decoding is not measurably faster.
+  [What was measured](docs/development/experiments.md#scheduling-and-prompts)
+- **DeepSeek-V4.1 on V100: sampled replies are about 3% faster; a seed gives another reply than before.** The drafts of a round are
+  verified together by rejection sampling (block verification). Every token still follows the model's distribution, but a sampled
+  reply is no longer the undrafted one of its seed, and a cold prompt and its cached repeat differ. Greedy replies and rounds are
+  as before. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` brings the old rule back.
+  `TENSORFOLD_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`.
+  [Rejection sampling of drafts](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB
